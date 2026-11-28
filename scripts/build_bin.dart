@@ -7,10 +7,13 @@ void main(List<String> args) {
 
   Directory('build/bin').createSync(recursive: true);
 
-  final res = Process.runSync(
-    Platform.resolvedExecutable,
-    ['compile', 'exe', entry, '-o', 'build/bin/$name$ext'],
-  );
+  final res = Process.runSync(Platform.resolvedExecutable, [
+    'compile',
+    'exe',
+    entry,
+    '-o',
+    'build/bin/$name$ext',
+  ]);
   stdout.write(res.stdout);
   stderr.write(res.stderr);
   exit(res.exitCode);
