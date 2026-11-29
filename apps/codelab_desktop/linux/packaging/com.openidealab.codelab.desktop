@@ -17,4 +17,4 @@ Terminal=false
 Categories=Development;IDE;
 Keywords=ACP;agent;AI;code;
 StartupNotify=true
-StartupWMClass=com.example.codelab_desktop
+StartupWMClass=com.openidealab.codelab

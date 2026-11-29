@@ -31,19 +31,19 @@ fvm dart run tool/brand/generate_app_icons.dart
 | iOS | `ios.svg` | `ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-*.png` — на весь квадрат, без альфа-канала | `Contents.json` шаблона |
 | Android | `android-{foreground,background,monochrome,legacy,round,play-store}.svg` | `mipmap-*/ic_launcher{,_round,_foreground,_background,_monochrome}.png`, `mipmap-anydpi-v26/ic_launcher{,_round}.xml`, `play_store_512.png` | `android:icon` и `android:roundIcon` в `AndroidManifest.xml`; `play_store_512.png` загружается в Play Console и в сборку не входит |
 | Windows | `windows.svg` | `windows/runner/resources/app_icon.ico` (16–256) | `IDI_APP_ICON` в `windows/runner/Runner.rc` |
-| Linux | `linux.svg` | `linux/assets/icons/hicolor/<N>x<N>/apps/codelab.png`, `scalable/apps/codelab.svg` | `install(DIRECTORY …/assets/icons)` в `linux/CMakeLists.txt` кладёт их в `data/icons` бандла; окно берёт `256x256` в `linux/runner/my_application.cc`. Для пакета — `linux/packaging/com.example.codelab_desktop.desktop` (`Icon=codelab`), см. ниже |
+| Linux | `linux.svg` | `linux/assets/icons/hicolor/<N>x<N>/apps/codelab.png`, `scalable/apps/codelab.svg` | `install(DIRECTORY …/assets/icons)` в `linux/CMakeLists.txt` кладёт их в `data/icons` бандла; окно берёт `256x256` в `linux/runner/my_application.cc`. Для пакета — `linux/packaging/com.openidealab.codelab.desktop` (`Icon=codelab`), см. ниже |
 | Web | `web-{icon,maskable,favicon}.svg` | `web/favicon.png`, `web/icons/Icon-{192,512}.png`, `Icon-maskable-{192,512}.png` | `web/index.html` и `web/manifest.json` (цвета `#005FB8`) |
 
 ## Пакеты Linux
 
-Ярлык — `apps/codelab_desktop/linux/packaging/com.example.codelab_desktop.desktop`. Имя файла и `StartupWMClass` равны `APPLICATION_ID` из `linux/CMakeLists.txt`: по ним среда рабочего стола связывает окно с ярлыком и его иконкой. При смене `APPLICATION_ID` (сейчас шаблонный `com.example.*`) файл переименовывается вместе с ним.
+Ярлык — `apps/codelab_desktop/linux/packaging/com.openidealab.codelab.desktop`. Имя файла и `StartupWMClass` равны `APPLICATION_ID` из `linux/CMakeLists.txt`: по ним среда рабочего стола связывает окно с ярлыком и его иконкой. При смене `APPLICATION_ID` (сейчас шаблонный `com.example.*`) файл переименовывается вместе с ним.
 
 Пакет ставит:
 
 | Что | Куда |
 |---|---|
 | бандл `build/linux/x64/release/bundle/` | например, `/opt/codelab/`; `codelab_desktop` — в `PATH` (ссылка в `/usr/bin`), иначе поправить `Exec` |
-| `linux/packaging/com.example.codelab_desktop.desktop` | `/usr/share/applications/` |
+| `linux/packaging/com.openidealab.codelab.desktop` | `/usr/share/applications/` |
 | `linux/assets/icons/hicolor/*` | `/usr/share/icons/hicolor/` (после установки — `gtk-update-icon-cache`) |
 
 Особенности форматов:

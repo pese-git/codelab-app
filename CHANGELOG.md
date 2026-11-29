@@ -27,6 +27,10 @@
 - **Сборка и дистрибуция**: добавлена конфигурация сборки и упаковки под macOS (DMG, App Store), Windows (MSIX), Linux (ARM64, `.deb`/AppImage), Android (APK, Play Store), iOS (App Store) и Web — для будущих установщиков. Установщика пока нет: `codelab`, `codelab-agent` и app собираются из исходников; установщик появится с выпуском 1.0.
 - Python-агент выведен из эксплуатации ([retire-python-agent](openspec/changes/archive/2026-11-10-retire-python-agent)); агент по умолчанию — встроенный Dart-агент.
 
+### Изменено
+
+- **Идентификатор приложения** теперь `com.openidealab.codelab` на всех платформах, а не значение шаблона Flutter `com.example.*`: bundle id на macOS и iOS, `applicationId` на Android, `APPLICATION_ID` и ярлык `.desktop` на Linux, `identity_name` MSIX и сведения о компании на Windows. Если вы собирали app из исходников до 0.1.0, настройки окна (раскладка панелей, язык, оформление, пройденный онбординг, последний проект) и журналы остались под старым идентификатором, поэтому после обновления приложение запустится как в первый раз. Проекты, профили и секреты в `$CODELAB_HOME` это не затрагивает. На macOS старые данные удаляются командами `defaults delete com.example.codelabApp` и `rm -rf ~/Library/Application\ Support/com.example.codelabApp`.
+
 ### Безопасность
 
 - Сканирование секретов `gitleaks` и pre-commit-хук перед каждым коммитом.

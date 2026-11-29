@@ -96,7 +96,7 @@ flutter:
 msix_config:
   display_name: CodeLab Desktop
   publisher_display_name: CodeLab
-  identity_name: com.example.codelabDesktop
+  identity_name: com.openidealab.codelab
   msix_version: 0.1.0.1
   sign_msix: true
   install_certificate: false
