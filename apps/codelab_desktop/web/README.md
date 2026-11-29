@@ -1,97 +1,66 @@
-# Сборка и деплой Flutter-приложения для Web
+# Сборка CodeLab Desktop для Web
 
-Документация описывает настройку проекта, передачу переменных окружения, команды Melos, локальное тестирование и конфигурацию веб-серверов для публикации Flutter Web-приложения.
+Документ описывает Melos-скрипты сборки Web-версии и настройку сервера для её публикации. Он для тех, кто собирает дистрибутивы: разработчиков и CI.
 
----
+Поддержка Web у приложения не заявлена ([эксплуатация](../doc/operations.md#платформы)). Приложение использует `dart:io` (например, `Platform.environment` в `lib/main.dart`), которого в браузере нет, поэтому работоспособность Web-сборки не проверялась. Документ описывает настроенные скрипты и файлы, а не проверенный процесс выпуска.
 
-## 1. Подготовка кодовой базы для Web
+## Скрипты Melos
 
-Перед первой сборкой убедитесь, что в коде нет необработанных вызовов `dart:io`, которые в браузере вызывают ошибку `UnsupportedError`:
+Скрипты запускаются из корня репозитория и собирают пакет `codelab_desktop`. Подготовка репозитория — в [запуске из исходников](../../../docs/user/run-from-source.md#1-подготовка).
 
-* **`Platform.environment` и файловая система (`File`, `Directory`):**
-  В браузере недоступны. Используйте проверку `kIsWeb` из `package:flutter/foundation.dart`:
-  ```dart
-  import 'package:flutter/foundation.dart' show kIsWeb;
+| Скрипт | Команда |
+|---|---|
+| `build:web` | `fvm flutter build web --release --base-href=/` |
+| `build:web:wasm` | `fvm flutter build web --release --wasm` |
 
-  if (!kIsWeb) {
-    // Логика чтения локального .env файла через path_provider и dart:io
-  }
-  ```
-* **Переменные окружения в Web:**
-  Передаются только на этапе компиляции через `--dart-define-from-file=.env` и читаются в коде через `const String.fromEnvironment('KEY')`.
-* **Иконки и манифест PWA:**
-  Проверьте файлы в папке `apps/codelab_desktop/web/`:
-  * `index.html` — заголовок `<title>CodeLab</title>`, мета-теги и favicon.
-  * `manifest.json` — имя приложения (`name`, `short_name`), цвета темы (`theme_color`, `background_color`) и иконки для установки как PWA.
-  * `icons/` — `Icon-192.png`, `Icon-512.png`, `Icon-maskable-192.png`, `Icon-maskable-512.png`.
-
----
-
-## 2. Скрипты сборки в Melos
-
-Добавьте задачи сборки в корневой `pubspec.yaml` вашего монорепозитория:
-
-```yaml
-melos:
-  scripts:
-    build:web:
-      description: Сборка Web release приложения
-      run: >
-        melos exec --scope="codelab_desktop" --
-        flutter build web --release --dart-define-from-file=.env
-
-    build:web:wasm:
-      description: Сборка Web release с компиляцией в WebAssembly (WasmGC)
-      run: >
-        melos exec --scope="codelab_desktop" --
-        flutter build web --release --wasm --dart-define-from-file=.env
+```bash
+fvm dart run melos run build:web
 ```
 
-### Полезные флаги `flutter build web`
-* `--base-href=/app/` — обязателен, если приложение размещается не в корне домена (`https://example.com`), а в поддиректории (`https://example.comapp/`). Должен начинаться и заканчиваться символом `/`.
-* `--wasm` — компилирует Dart в WebAssembly (значительно повышает производительность рендеринга и работы с памятью в современных браузерах Chromium/Firefox/Safari, с автоматическим откатом на JS для старых браузеров).
-* `--no-tree-shake-icons` — отключает вырезание неиспользуемых иконок из шрифтов, если иконки формируются динамически по коду.
+Результат: статические файлы в `apps/codelab_desktop/build/web/`.
 
-### Артефакты сборки
-Готовые статические файлы для загрузки на хостинг находятся в:
-`apps/codelab_desktop/build/web/`
+Полезные флаги `flutter build web` (добавляйте при ручной сборке из `apps/codelab_desktop`):
 
----
+- `--base-href=/app/` — если приложение лежит не в корне домена, а в подкаталоге. Значение начинается и заканчивается символом `/`. В скрипте `build:web` задан `--base-href=/`.
+- `--wasm` — компиляция Dart в WebAssembly; для браузеров без поддержки Flutter откатывается на JavaScript.
+- `--no-tree-shake-icons` — оставляет неиспользуемые иконки шрифтов, если иконки выбираются динамически.
 
-## 3. Локальная проверка собранного релиза
+Файлы Web-оболочки лежат в `apps/codelab_desktop/web/`: `index.html`, `manifest.json` (имя приложения, цвета, иконки PWA), `favicon.png` и `icons/`.
 
-Открывать `build/web/index.html` напрямую как файл (`file://...`) нельзя из-за политики безопасности браузера (CORS). Для локальной проверки поднимите HTTP-сервер:
+## Локальная проверка
+
+Открывать `build/web/index.html` как файл (`file://…`) нельзя: браузер блокирует загрузку ресурсов. Запустите HTTP-сервер:
 
 ```bash
 python3 -m http.server 8080 --directory apps/codelab_desktop/build/web
 ```
-После запуска откройте `http://localhost:8080`.
 
----
+Откройте `http://localhost:8080`.
 
-## 4. Настройка веб-сервера и SPA-роутинга
+## Настройка веб-сервера
 
-Если в приложении используется роутинг без символа `#` (`PathUrlStrategy` / `GoRouter`), при прямом переходе по ссылке (например, `https://example.comsettings`) или обновлении страницы сервер должен отдавать `index.html`, а не ошибку `404`.
+Если приложение использует адреса без `#`, при прямом переходе по ссылке или обновлении страницы сервер должен отдавать `index.html`, а не `404`. Примеры конфигураций:
 
 ### Nginx
+
 ```nginx
 server {
     listen 80;
-    server_name ://example.com;
+    server_name example.com;
     root /var/www/codelab/web;
     index index.html;
 
     location / {
-        try_files uri uri/ /index.html;
+        try_files $uri $uri/ /index.html;
     }
 
-    # Отключаем агрессивное кэширование для entrypoint и service worker
-    location ~* (index\.html|flutter_service_worker\.js|flutter_bootstrap\.js|version\.json)\$ {
+    # Точку входа и service worker не кэшируем
+    location ~* (index\.html|flutter_service_worker\.js|flutter_bootstrap\.js|version\.json)$ {
         add_header Cache-Control "no-store, no-cache, must-revalidate";
     }
 
-    # Долгое кэширование для статических ассетов и скомпилированных бандлов
-    location ~* \.(js|wasm|css|png|jpg|jpeg|gif|ico|svg|woff2|ttf|otf)\$ {
+    # Остальные статические файлы кэшируем надолго
+    location ~* \.(js|wasm|css|png|jpg|jpeg|gif|ico|svg|woff2|ttf|otf)$ {
         expires 1y;
         add_header Cache-Control "public, immutable";
     }
@@ -99,6 +68,7 @@ server {
 ```
 
 ### Vercel (`vercel.json`)
+
 ```json
 {
   "rewrites": [
@@ -108,6 +78,7 @@ server {
 ```
 
 ### Firebase Hosting (`firebase.json`)
+
 ```json
 {
   "hosting": {
@@ -120,10 +91,7 @@ server {
 }
 ```
 
----
+## Безопасность и ограничения браузера
 
-## 5. Важные нюансы деплоя и безопасности
-
-* **Безопасность секретов:** Все значения, переданные через `--dart-define-from-file=.env`, встраиваются в клиентский JS/Wasm-код и видны в DevTools браузера. Никогда не передавайте в Web-сборку приватные API-ключи (секреты БД, ключи OpenAI/Claude напрямую и т.д.) — проксируйте такие запросы через ваш бэкенд.
-* **CORS на бэкенде:** В отличие от десктопных и мобильных приложений, браузер блокирует запросы к API на другом домене, если сервер не возвращает заголовок `Access-Control-Allow-Origin`.
-* **Шрифты и кириллица (CanvasKit):** При первом запуске в браузере Flutter загружает движок рендеринга и системные шрифты. Чтобы кириллица отображалась мгновенно без квадратов и зависимости от CDN Google Fonts, добавьте локальный шрифт (например, `Roboto` или `Inter`) в `pubspec.yaml` в секцию `fonts:`.
+- Всё, что попадает в клиентский JavaScript или Wasm, видно в инструментах разработчика браузера. Не передавайте в Web-сборку ключи провайдеров моделей и другие секреты: проксируйте такие запросы через свой сервер.
+- Браузер блокирует запросы к другому домену, если сервер не вернул заголовок `Access-Control-Allow-Origin`.

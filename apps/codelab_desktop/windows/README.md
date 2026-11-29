@@ -1,135 +1,157 @@
-# Сборка и дистрибуция Flutter-приложения для Windows
+# Сборка и упаковка CodeLab Desktop для Windows
 
-Документация описывает требования к окружению, настройку конфигурации, команды Melos и способы упаковки релиза для прямой дистрибуции (`.zip` / `Setup.exe`) и публикации в Microsoft Store (`.msix`).
+Документ описывает, как собрать приложение под Windows, упаковать его в `.msix` и подготовить к распространению. Он для тех, кто собирает дистрибутивы: разработчиков и CI. Здесь же — сборка терминального клиента `codelab` и агента `codelab-agent` на Windows.
 
-> **Важно:** Сборка Windows-версии выполняется только на ОС Windows (локально или в CI-раннере `windows-latest`). Кросс-компиляция с macOS или Linux не поддерживается.
+Сборка выполняется только на Windows. Кросс-компиляция с macOS или Linux не поддерживается. Общая картина сборки, данных и журналов приложения — в [эксплуатации приложения](../doc/operations.md).
 
----
+## Требования к окружению
 
-## 1. Требования к окружению сборки
+1. **FVM и Flutter.** Версия закреплена в `.fvmrc`:
 
-Перед первой сборкой на Windows-машине необходимо подготовить системные компоненты:
-
-1. **Visual Studio 2022** (Community, Professional или Build Tools):
-   * В установщике Visual Studio Installer отметьте рабочую нагрузку **«Разработка классических приложений на C++» (Desktop development with C++)**.
-   * Убедитесь, что в составе выбраны: *MSVC v143 C++ x64/x86 build tools*, *Windows 10/11 SDK* и *C++ CMake tools for Windows*.
-2. **Режим разработчика (Developer Mode):**
-   * Откройте *Параметры Windows → Система → Для разработчиков* (или *Конфиденциальность и защита → Для разработчиков*) и включите **Режим разработчика** (необходимо для создания символических ссылок плагинами Flutter).
-3. **Проверка окружения:**
    ```powershell
-   flutter doctor -v
+   fvm install
+   fvm flutter --version
    ```
-   Убедитесь, что пункт **Visual Studio - develop Windows apps** отмечен галочкой `[✓]`.
 
----
+2. **Visual Studio с компонентами C++.** В Visual Studio Installer выберите рабочую нагрузку «Разработка классических приложений на C++» (Desktop development with C++) и отметьте в ней средства сборки MSVC для вашей архитектуры (x64 или ARM64), Windows SDK и «Средства C++ CMake для Windows». Подходящую версию Visual Studio сообщает `flutter doctor`. После установки перезапустите терминал.
+3. **Режим разработчика.** Включите его в параметрах Windows (раздел «Для разработчиков»): плагины Flutter создают символические ссылки.
+4. **Проверка:**
 
-## 2. Настройка метаданных и иконки приложения
+   ```powershell
+   fvm flutter doctor -v
+   ```
 
-### Иконка приложения
-Замените стандартную иконку Flutter на свою в формате `.ico` (должна содержать размеры от `16x16` до `256x256`):
-* Путь: `windows/runner/resources/app_icon.ico`
+   Пункт «Visual Studio - develop Windows apps» должен быть отмечен. Ошибку `Android toolchain` при сборке только под Windows можно игнорировать.
+5. **Подготовка репозитория** — из корня:
 
-### Метаданные исполняемого файла (`Runner.rc`)
-Отредактируйте информацию о компании, названии продукта и копирайте в файле `windows/runner/Runner.rc`:
+   ```powershell
+   fvm dart pub get
+   fvm dart run melos bootstrap
+   ```
 
-```rc
-VALUE "CompanyName", "OpenIdeaLab" "\0"
-VALUE "FileDescription", "CodeLab Desktop" "\0"
-VALUE "ProductName", "CodeLab" "\0"
-VALUE "LegalCopyright", "Copyright (C) 2026 OpenIdeaLab. All rights reserved." "\0"
-```
+   Генерация кода — шаг из [запуска из исходников](../../../docs/user/run-from-source.md#1-подготовка).
 
-### Имя итогового `.exe` файла
-Задаётся в `windows/CMakeLists.txt` в переменной `BINARY_NAME`:
-```cmake
-set(BINARY_NAME "codelab_app")
-```
+## Идентификаторы сборки
 
----
+| Что | Значение | Где задано |
+|---|---|---|
+| имя исполняемого файла | `codelab_desktop.exe` | `BINARY_NAME` в `windows/CMakeLists.txt` |
+| производитель | `OpenIdeaLab` | `CompanyName` и `LegalCopyright` в `windows/runner/Runner.rc` |
+| иконка | `windows/runner/resources/app_icon.ico` | — |
+| идентификатор MSIX | `com.openidealab.codelab` | `identity_name` в `msix_config` файла `apps/codelab_desktop/pubspec.yaml` |
 
-## 3. Скрипты сборки в Melos
+## Сборка приложения
 
-Добавьте команды сборки в корневой `pubspec.yaml` вашего монорепозитория:
+Из корня репозитория:
 
-```yaml
-melos:
-  scripts:
-    build:windows:
-      description: Сборка Windows release приложения (.exe и библиотеки)
-      run: >
-        melos exec --scope="codelab_desktop" --
-        flutter build windows --release
-
-    build:windows:zip:
-      description: Сборка Windows release и упаковка в портативный ZIP-архив
-      run: >
-        melos exec --scope="codelab_desktop" --
-        powershell -Command "
-          flutter build windows --release;
-          if (LASTEXITCODE -ne 0) exit LASTEXITCODE }
-          New-Item -ItemType Directory -Force -Path build/windows/dist | Out-Null;
-          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath build/windows/dist/codelab_app-windows-x64.zip -Force
-        "
-
-    build:windows:msix:
-      description: Сборка Windows MSIX пакета для Microsoft Store или прямой установки
-      run: >
-        melos exec --scope="codelab_desktop" --
-        dart run msix:create
-```
-
-### Артефакты сборки
-* **Распакованный релиз:** `apps/codelab_desktop/build/windows/x64/runner/Release/`
-  > Приложение запускается **только в комплекте со всеми соседними файлами** (`flutter_windows.dll`, `data/`, `.dll` плагинов и Microsoft Visual C++ Runtime). Отдельно скопированный `.exe` не запустится.
-* **Портативный архив:** `apps/codelab_desktop/build/windows/dist/codelab_app-windows-x64.zip`
-
----
-
-## 4. Упаковка для Microsoft Store (`.msix`)
-
-Для публикации в Microsoft Store используется пакетный формат `.msix`.
-
-### Шаг 1. Подключите пакет `msix`
-В папке пакета `apps/codelab_desktop` выполните:
 ```powershell
-flutter pub add --dev msix
+fvm dart run melos run build:windows
 ```
 
-### Шаг 2. Настройте `msix_config` в `apps/codelab_desktop/pubspec.yaml`
-```yaml
-msix_config:
-  display_name: CodeLab
-  publisher_display_name: OpenIdeaLab
-  identity_name: OpenIdeaLab.CodeLab
-  msix_version: 0.1.0.0 # строго 4 числа: X.Y.Z.0
-  logo_path: windows/runner/resources/app_icon.ico
-  capabilities: internetClient
-  store: true # true — для Microsoft Store (подпись выполнит сам магазин при загрузке)
-```
+Результат: `apps\codelab_desktop\build\windows\x64\runner\Release\codelab_desktop.exe` (на ARM-хосте каталог `arm64` вместо `x64`).
 
-### Шаг 3. Соберите `.msix`
+Приложение запускается только вместе с соседними файлами каталога `Release`: `flutter_windows.dll`, `data\`, библиотеками плагинов. Для переноса на другой компьютер заархивируйте весь каталог:
+
 ```powershell
-melos run build:windows:msix
+Compress-Archive -Path apps\codelab_desktop\build\windows\x64\runner\Release\* -DestinationPath codelab_desktop-windows-x64.zip -Force
 ```
-Готовый пакет появится в `apps/codelab_desktop/build/windows/x64/runner/Release/codelab_app.msix`.
 
----
+Отдельного скрипта Melos для `.zip` нет.
 
-## 5. Создание классического инсталлятора `Setup.exe` (Inno Setup)
+Если после обновления SDK сборка падает с ошибками `C1083` о файлах в `windows\flutter\ephemeral\`, очистите сборку:
 
-Если для прямой дистрибуции с сайта нужен мастер установки с ярлыками и деинсталлятором:
+```powershell
+cd apps\codelab_desktop
+fvm flutter clean
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue windows\flutter\ephemeral
+fvm flutter pub get
+cd ..\..
+```
 
-1. Установите бесплатный компилятор **Inno Setup** (`winget install JRSoftware.InnoSetup`).
-2. Создайте скрипт `windows/installer.iss`:
+## Сборка `codelab.exe` и `codelab-agent.exe`
+
+Скрипты `build:cli` и `build:agent` вызывают `scripts/build_bin.dart`: он создаёт `build/bin` и добавляет `.exe` на Windows.
+
+```powershell
+fvm dart run melos run build:cli
+fvm dart run melos run build:agent
+```
+
+Результат: `build\bin\codelab.exe` и `build\bin\codelab-agent.exe`.
+
+## Пакет MSIX
+
+Пакет `.msix` собирает dev-зависимость `msix`, она уже подключена в `apps/codelab_desktop/pubspec.yaml`. Параметры пакета — блок `msix_config` в том же файле:
+
+| Ключ | Значение |
+|---|---|
+| `display_name` | `CodeLab Desktop` |
+| `publisher_display_name` | `CodeLab` |
+| `identity_name` | `com.openidealab.codelab` |
+| `msix_version` | `0.1.0.1` (четыре числа) |
+| `sign_msix` | `true` |
+| `install_certificate` | `false` |
+
+Версия `msix_version` не берётся из `version`: при выпуске новой версии меняйте её вручную.
+
+Сборка (скрипт Melos запускает `fvm dart run msix:create`; приложение собирается внутри этого шага):
+
+```powershell
+fvm dart run melos run build:windows:msix
+```
+
+Результат: `apps\codelab_desktop\build\windows\x64\runner\Release\codelab_desktop.msix`.
+
+Параметров для публикации в Microsoft Store (например, `store: true`) в `msix_config` нет: текущая конфигурация подписывает пакет тестовым сертификатом. Для магазина настройте их по документации пакета `msix`.
+
+### Локальная установка пакета
+
+Пакет, подписанный тестовым сертификатом, можно установить двойным щелчком или из PowerShell:
+
+```powershell
+Add-AppxPackage .\apps\codelab_desktop\build\windows\x64\runner\Release\codelab_desktop.msix
+```
+
+Если установка падает с ошибкой `0x800B010A` (сертификат не проверен) или `0x800B0100` (пакет не подписан), один раз настройте доверие к сертификату. Выполните в PowerShell от имени администратора:
+
+```powershell
+$msix = Resolve-Path ".\apps\codelab_desktop\build\windows\x64\runner\Release\codelab_desktop.msix"
+
+# 1. Издатель из манифеста пакета
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::OpenRead($msix)
+$manifest = ([System.IO.StreamReader]($zip.GetEntry("AppxManifest.xml").Open())).ReadToEnd()
+$zip.Dispose()
+$publisher = ([xml]$manifest).Package.Identity.Publisher
+
+# 2. Самоподписанный сертификат с этим издателем в доверенные корневые
+$cert = New-SelfSignedCertificate -Type Custom -Subject $publisher -KeyUsage DigitalSignature `
+  -FriendlyName "CodeLab MSIX test" -CertStoreLocation "Cert:\CurrentUser\My" `
+  -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
+Export-Certificate -Cert $cert -FilePath "$env:TEMP\codelab_msix.cer"
+Import-Certificate -FilePath "$env:TEMP\codelab_msix.cer" -CertStoreLocation Cert:\LocalMachine\Root
+
+# 3. Подпись пакета и установка
+$signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+  Sort-Object FullName -Descending | Select-Object -First 1
+& $signtool.FullName sign /fd SHA256 /sha1 $cert.Thumbprint $msix
+Add-AppxPackage $msix
+```
+
+Такой сертификат годится только для локальной проверки: после проверки удалите его из хранилища «Доверенные корневые центры сертификации».
+
+## Установщик `Setup.exe` (необязательно)
+
+В репозитории нет сценария установщика. Если для распространения вне Microsoft Store нужен мастер установки, его можно собрать из каталога `Release` в Inno Setup (`winget install JRSoftware.InnoSetup`). Минимальный сценарий `windows\installer.iss`:
 
 ```iss
 [Setup]
 AppName=CodeLab
-AppVersion=0.1.0
+AppVersion=<версия из pubspec.yaml>
 DefaultDirName={autopf}\CodeLab
 DefaultGroupName=CodeLab
 OutputDir=..\build\windows\dist
-OutputBaseFilename=CodeLab-Setup-0.1.0
+OutputBaseFilename=CodeLab-Setup
 Compression=lzma2
 SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -138,25 +160,16 @@ ArchitecturesInstallIn64BitMode=x64compatible
 Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\CodeLab"; Filename: "{app}\codelab_app.exe"
-Name: "{autodesktop}\CodeLab"; Filename: "{app}\codelab_app.exe"
-
-[Run]
-Filename: "{app}\codelab_app.exe"; Description: "Запустить CodeLab"; Flags: nowait postinstall skipifsilent
+Name: "{group}\CodeLab"; Filename: "{app}\codelab_desktop.exe"
+Name: "{autodesktop}\CodeLab"; Filename: "{app}\codelab_desktop.exe"
 ```
 
-3. Соберите инсталлятор:
+Сборка из каталога `apps\codelab_desktop`:
+
 ```powershell
 iscc windows\installer.iss
 ```
 
----
+## SmartScreen
 
-## 6. Особенности рантайма Windows
-
-* **Динамические переменные окружения (`.env`):**
-  На Windows `getApplicationSupportDirectory()` из пакета `path_provider` указывает в:
-  `C:\Users\<Username>\AppData\Roaming\com.openidealab\codelab_app\`
-  Кладите внешний `.env` файл в эту директорию — приложение сможет читать и обновлять его без прав администратора.
-* **Предупреждение Windows SmartScreen:**
-  При скачивании неподписанного `.exe` или `.zip` из интернета Windows Defender SmartScreen покажет предупреждение *«Система Windows защитила ваш компьютер»*. Для его устранения при прямой дистрибуции (вне Microsoft Store) бинарник и инсталлятор подписываются сертификатом **Code Signing** (или через **Azure Trusted Signing**).
+При скачивании неподписанного `.exe`, `.zip` или установщика из интернета Windows Defender SmartScreen показывает предупреждение «Система Windows защитила ваш компьютер». Чтобы его не было при распространении вне Microsoft Store, подпишите бинарники и установщик сертификатом подписи кода (Code Signing) или через Azure Trusted Signing.

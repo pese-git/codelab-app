@@ -1,151 +1,113 @@
-# Сборка и дистрибуция Flutter-приложения для Linux
+# Сборка и упаковка CodeLab Desktop для Linux
 
-Документация описывает подготовку системного окружения, настройку проекта, команды Melos и способы упаковки релиза для прямой дистрибуции (`.tar.gz` и `.deb`).
+Документ описывает, как собрать релизный бандл приложения под Linux и упаковать его в `.tar.gz`, `.deb` и `.AppImage`. Он для тех, кто собирает дистрибутивы: разработчиков и CI.
 
-> **Важно:** Сборка Linux-версии выполняется только на ОС Linux (локально, в WSL2, Docker или в CI-раннере `ubuntu-latest`). Кросс-компиляция с macOS или Windows не поддерживается.
+Сборка Linux-версии выполняется только на Linux (локально, в WSL2, Docker или в CI-раннере с Ubuntu). Кросс-компиляция с macOS или Windows не поддерживается. Архитектура пакета — архитектура хоста: `x86_64` (`amd64`) или `aarch64` (`arm64`); скрипт упаковки определяет её по `uname -m`.
 
----
+Общая картина сборки, данных и журналов приложения — в [эксплуатации приложения](../doc/operations.md).
 
-## 1. Требования к окружению сборки
+## Требования к окружению
 
-Перед первой сборкой на Ubuntu / Debian необходимо установить компилятор C++, CMake и заголовочные файлы GTK 3:
+1. Подготовьте репозиторий: `fvm install`, `fvm dart run melos bootstrap`, генерация кода — шаги из [запуска из исходников](../../../docs/user/run-from-source.md#1-подготовка). Версия Flutter закреплена в `.fvmrc`.
+2. Поставьте компилятор, CMake и заголовки GTK 3 (Ubuntu / Debian):
 
-```bash
-sudo apt-get update && sudo apt-get install -y \
-  clang cmake git ninja-build pkg-config \
-  libgtk-3-dev liblzma-dev libstdc++-12-dev
-```
+   ```bash
+   sudo apt-get update && sudo apt-get install -y \
+     clang cmake git ninja-build pkg-config \
+     libgtk-3-dev liblzma-dev libstdc++-12-dev
+   ```
 
-*(Опционально: если в проекте используются плагины хранения секретов или системного трея, например `flutter_secure_storage`, дополнительно установите `libsecret-1-dev` и `libjsoncpp-dev`).*
+3. Проверьте окружение:
 
-### Проверка окружения
-```bash
-flutter doctor -v
-```
-Убедитесь, что пункт **Linux toolchain - develop for Linux desktop** отмечен галочкой `[✓]`.
+   ```bash
+   fvm flutter doctor -v
+   ```
 
----
+   Пункт «Linux toolchain - develop for Linux desktop» должен быть отмечен `[✓]`.
 
-## 2. Настройка метаданных и иконки приложения
+Для `.deb` нужен `dpkg-deb`, для `.AppImage` — `appimagetool` в `PATH`.
 
-### Имя бинарника и App ID (`linux/CMakeLists.txt`)
-Откройте `apps/codelab_desktop/linux/CMakeLists.txt` и проверьте идентификатор приложения и имя исполняемого файла:
+## Идентификаторы сборки
 
-```cmake
-set(BINARY_NAME "codelab_app")
-set(APPLICATION_ID "com.openidealab.codelab")
-```
+| Что | Значение | Где задано |
+|---|---|---|
+| имя исполняемого файла | `codelab_desktop` | `BINARY_NAME` в `linux/CMakeLists.txt` |
+| идентификатор приложения | `com.openidealab.codelab` | `APPLICATION_ID` в `linux/CMakeLists.txt` |
+| версия | поле `version` без номера сборки после `+` | `apps/codelab_desktop/pubspec.yaml` |
+| ярлык | `linux/packaging/com.openidealab.codelab.desktop` | имя файла совпадает с `APPLICATION_ID` |
+| иконки | `linux/assets/icons/hicolor/` (от 16×16 до 512×512 и `scalable`) | копируются в бандл в `data/icons/hicolor` |
 
-### Заголовок окна (`linux/my_application.cc`)
-Убедитесь, что заголовок главного GTK-окна задан корректно:
-```cpp
-gtk_window_set_title(window, "CodeLab");
-```
+Имя файла ярлыка и `StartupWMClass` в нём равны `APPLICATION_ID`: по ним GNOME и KDE связывают окно с ярлыком и иконкой `Icon=codelab`. При смене `APPLICATION_ID` переименуйте файл ярлыка и поправьте `StartupWMClass`. Скрипт упаковки не найдёт ярлык, имя которого не совпадает с `APPLICATION_ID`, и остановится.
 
----
+## Скрипты Melos
 
-## 3. Скрипты сборки в Melos
+Все скрипты запускаются из корня репозитория и собирают пакет `codelab_desktop`. Каждый сначала выполняет `fvm flutter build linux --release`.
 
-Добавьте задачи сборки и упаковки в корневой `pubspec.yaml` вашего монорепозитория:
-
-```yaml
-melos:
-  scripts:
-    build:linux:
-      description: Сборка Linux release бандла
-      run: >
-        melos exec --scope="codelab_desktop" --
-        flutter build linux --release
-
-    build:linux:tar:
-      description: Сборка Linux release и упаковка в архив .tar.gz
-      run: >
-        melos exec --scope="codelab_desktop" --
-        sh -c '
-          flutter build linux --release &&
-          mkdir -p build/linux/dist &&
-          rm -f build/linux/dist/codelab_app-linux-x64.tar.gz &&
-          tar -czf build/linux/dist/codelab_app-linux-x64.tar.gz -C build/linux/x64/release/bundle .
-        '
-```
-
-*(Если сборка выполняется на ARM64-устройстве, путь к бандлу будет `build/linux/arm64/release/bundle`).*
-
-### Артефакты сборки
-* **Распакованный бандл:** `apps/codelab_desktop/build/linux/x64/release/bundle/`
-  > Приложение запускается **только в комплекте с соседними директориями `lib/` и `data/`** (они содержат `libflutter_linux_gtk.so`, нативные библиотеки плагинов и ассеты). Отдельно скопированный бинарник `codelab_app` не запустится.
-* **Портативный архив:** `apps/codelab_desktop/build/linux/dist/codelab_app-linux-x64.tar.gz`
-
----
-
-## 4. Упаковка в `.deb` пакет (для Ubuntu / Debian / Linux Mint)
-
-Чтобы пользователи могли установить приложение через `sudo apt install ./codelab.deb` с созданием ярлыка в меню приложений, соберите `.deb` поверх готового бандла:
-
-### Шаг 1. Подготовьте структуру пакета и иконку
-Положите PNG-иконку приложения (`512x512` или `256x256`) в `linux/packaging/icon.png` и выполните скрипт упаковки (можно добавить как задачу `build:linux:deb` в Melos):
+| Скрипт | Что получится |
+|---|---|
+| `build:linux` | только архив `.tar.gz` |
+| `build:linux:deb` | пакет `.deb` |
+| `build:linux:appimage` | файл `.AppImage` |
+| `build:linux:all` | `.tar.gz`, `.deb` и `.AppImage` |
 
 ```bash
-#!/usr/bin/env bash
-set -e
-
-APP_NAME="codelab-app"
-BINARY_NAME="codelab_app"
-VERSION="0.1.0"
-ARCH="amd64"
-PKG_DIR="build/linux/deb/\${APP_NAME}_\({VERSION}_\){ARCH}"
-
-rm -rf "\$PKG_DIR"
-mkdir -p "\$PKG_DIR/DEBIAN"
-mkdir -p "\(PKG_DIR/opt/\)APP_NAME"
-mkdir -p "\$PKG_DIR/usr/bin"
-mkdir -p "\$PKG_DIR/usr/share/applications"
-mkdir -p "\$PKG_DIR/usr/share/icons/hicolor/256x256/apps"
-
-# 1. Копируем собранный Flutter-бандл
-cp -r build/linux/x64/release/bundle/* "\(PKG_DIR/opt/\)APP_NAME/"
-
-# 2. Создаём симлинк для запуска из терминала
-ln -s "/opt/\(APP_NAME/\)BINARY_NAME" "\(PKG_DIR/usr/bin/\)BINARY_NAME"
-
-# 3. Копируем иконку и .desktop файл
-cp linux/packaging/icon.png "\(PKG_DIR/usr/share/icons/hicolor/256x256/apps/\)APP_NAME.png"
-
-cat <<EOF > "\(PKG_DIR/usr/share/applications/\)APP_NAME.desktop"
-[Desktop Entry]
-Name=CodeLab
-Comment=CodeLab Desktop Application
-Exec=/opt/\(APP_NAME/\)BINARY_NAME
-Icon=\$APP_NAME
-Terminal=false
-Type=Application
-Categories=Development;Utility;
-EOF
-
-# 4. Файл метаданных пакета
-cat <<EOF > "\$PKG_DIR/DEBIAN/control"
-Package: \$APP_NAME
-Version: \$VERSION
-Section: devel
-Priority: optional
-Architecture: \$ARCH
-Depends: libgtk-3-0, liblzma5
-Maintainer: OpenIdeaLab <support@openidealab.com>
-Description: CodeLab Desktop Application
-EOF
-
-# 5. Собираем .deb
-mkdir -p build/linux/dist
-dpkg-deb --build --root-owner-group "\(PKG_DIR" "build/linux/dist/\){APP_NAME}_\({VERSION}_\){ARCH}.deb"
+fvm dart run melos run build:linux
 ```
 
----
+Для `.deb` задайте автора пакета — поле `Maintainer` строится из переменных `DEBFULLNAME` и `DEBEMAIL`, без них скрипт останавливается с ошибкой:
 
-## 5. Особенности рантайма Linux
+```bash
+export DEBFULLNAME="Имя Фамилия"
+export DEBEMAIL="you@example.com"
+fvm dart run melos run build:linux:deb
+```
 
-* **Динамические переменные окружения (`.env`):**
-  На Linux `getApplicationSupportDirectory()` из пакета `path_provider` указывает в директорию по стандарту XDG:
-  `~/.local/share/com.openidealab.codelab/` (или `~/.local/share/codelab_app/`).
-  Внешний файл `.env` можно размещать в этой папке для динамической подгрузки при старте приложения.
-* **Совместимость со старыми версиями Ubuntu / Debian:**
-  Скомпилированный бинарник привязывается к версии `glibc` той ОС, на которой проводилась сборка. Чтобы `.tar.gz` и `.deb` запускались у большинства пользователей, собирайте релиз на **Ubuntu 22.04 LTS** (а не на самой свежей версии), так как обратная совместимость `glibc` работает только от старых версий к новым.
+В режиме `build:linux:all` без `appimagetool` шаг `.AppImage` пропускается с предупреждением, а `.tar.gz` и `.deb` собираются. В `build:linux:appimage` отсутствие `appimagetool` — ошибка.
+
+### Где лежат результаты
+
+Пути указаны от `apps/codelab_desktop`; `<arch>` — `x64` или `arm64`.
+
+| Артефакт | Путь |
+|---|---|
+| распакованный бандл | `build/linux/<arch>/release/bundle/` |
+| архив | `build/linux/codelab_app-linux-<uname -m>.tar.gz` |
+| `.deb` | `build/linux/packages/codelab-app_<версия>_<amd64 или arm64>.deb` |
+| `.AppImage` | `build/linux/packages/codelab-app-<версия>-<x86_64 или aarch64>.AppImage` |
+
+Приложение запускается только в комплекте с соседними каталогами `lib/` и `data/` бандла. Один исполняемый файл `codelab_desktop` без них не запустится.
+
+## Упаковка скриптом `scripts/package_linux.sh`
+
+Скрипты `build:linux:deb`, `build:linux:appimage` и `build:linux:all` вызывают `scripts/package_linux.sh` после сборки бандла. Скрипт можно запустить и вручную из любого каталога, если бандл уже собран (`fvm flutter build linux --release` в `apps/codelab_desktop`):
+
+```bash
+scripts/package_linux.sh deb        # или appimage, или all (по умолчанию)
+```
+
+Что он делает:
+
+- Читает версию из `pubspec.yaml`, `APPLICATION_ID` и `BINARY_NAME` из `linux/CMakeLists.txt`.
+- Берёт ярлык из `linux/packaging/<APPLICATION_ID>.desktop` и убирает из него строки-комментарии.
+- Берёт иконки из `data/icons/hicolor` собранного бандла.
+
+Состав `.deb`:
+
+| Что | Куда |
+|---|---|
+| бандл | `/opt/codelab-app/` |
+| ссылка на исполняемый файл | `/usr/bin/codelab_desktop` |
+| ярлык | `/usr/share/applications/com.openidealab.codelab.desktop` |
+| иконки | `/usr/share/icons/hicolor/…` |
+
+Зависимости пакета: `libgtk-3-0`, `libblkid1`, `liblzma5`. Установка:
+
+```bash
+sudo apt install ./apps/codelab_desktop/build/linux/packages/codelab-app_<версия>_<arch>.deb
+```
+
+`.AppImage` содержит бандл в `usr/bin`, ярлык и иконку и запускается без установки (`chmod +x`, затем запуск файла).
+
+## Совместимость со старыми дистрибутивами
+
+Бинарник привязывается к версии `glibc` системы, на которой его собрали. Обратная совместимость `glibc` работает только от старых версий к новым, поэтому релиз стоит собирать на самой старой поддерживаемой системе, например на Ubuntu 22.04 LTS, а не на самой свежей.

@@ -47,20 +47,20 @@ cd apps/codelab_desktop
 fvm flutter build macos
 ```
 
-Получится `apps/codelab_desktop/build/macos/Build/Products/Release/codelab_app.app`. Отдельного скрипта Melos для сборки приложения нет.
+Получится `apps/codelab_desktop/build/macos/Build/Products/Release/codelab_app.app`. Для упаковки есть скрипты Melos `build:macos:dmg` (образ `.dmg`) и `build:macos:appstore` (`.pkg` для Mac App Store), запуск — `fvm dart run melos run <скрипт>`; подробности, подпись и загрузка в App Store Connect — в [README macOS](../macos/README.md).
 
 Параметры сборки:
 
 | Параметр | Значение | Где задан |
 |---|---|---|
 | имя приложения | `codelab_app` | `macos/Runner/Configs/AppInfo.xcconfig` |
-| идентификатор бандла | `com.example.codelabApp` — значение шаблона Flutter | `macos/Runner/Configs/AppInfo.xcconfig` |
+| идентификатор бандла | `com.openidealab.codelab` | `macos/Runner/Configs/AppInfo.xcconfig`, `macos/Runner.xcodeproj/project.pbxproj` |
 | версия | `0.1.0` | `pubspec.yaml` |
 | минимальная macOS | 12.0 | `macos/Podfile`, `macos/Runner.xcodeproj` |
 
 ### Платформы
 
-Собирается и проверяется только macOS. Каталоги `linux/`, `windows/`, `android/`, `ios/` и `web/` в `apps/codelab_desktop` созданы командой `flutter create`, в них лежат иконки CodeLab, а для Linux — ещё иконка окна GTK и ярлык `linux/packaging/*.desktop`. Сборки и проверки для этих платформ в проекте нет, поддержка не заявлена.
+Приложение собирается и проверяется на macOS. Для остальных платформ в репозитории есть скрипты Melos сборки и упаковки и описание к ним: [Linux](../linux/README.md) (`.tar.gz`, `.deb`, `.AppImage`), [Windows](../windows/README.md) (`.exe`, MSIX), [iOS](../ios/README.md), [Web](../web/README.md) и Android (`build:android:apk`, `build:android:playstore`). Эти сборки в проекте не проверяются, поддержка платформ не заявлена, готового установщика нет: приложение собирается из исходников.
 
 ### Ресурсы сборки
 
@@ -70,8 +70,8 @@ fvm flutter build macos
 
 ### Подпись и entitlements
 
-- Сборка подписывается ad-hoc (`CODE_SIGN_IDENTITY = "-"`): без сертификата разработчика и без нотаризации. Для распространения за пределы своей машины подпись и нотаризацию нужно настроить отдельно.
-- App Sandbox выключен: `com.apple.security.app-sandbox = false` в `macos/Runner/Release.entitlements` и `DebugProfile.entitlements`. Приложению нужен доступ к папкам проектов, к `CODELAB_HOME` и запуск процессов (агент, оболочка, MCP-серверы). Включение песочницы потребует пересмотра хранилищ секретов — это отдельное изменение.
+- Подпись задаёт проект Xcode `macos/Runner.xcodeproj`: на уровне проекта `CODE_SIGN_IDENTITY = "-"` (ad-hoc), а у цели `Runner` включена ручная подпись (`CODE_SIGN_STYLE = Manual`) с командой разработчика и профилем `CodeLab Mac AppStore` для macOS. Для распространения за пределы своей машины нужны сертификаты и профиль на машине сборки; нотаризацию (`.dmg`) нужно выполнять отдельно ([README macOS](../macos/README.md)). Как именно Xcode разрешит эти настройки на конкретной машине без профиля, не проверялось.
+- App Sandbox зависит от конфигурации сборки. В `macos/Runner/Release.entitlements` он включён (`com.apple.security.app-sandbox = true`, плюс `network.client` и `files.user-selected.read-write`); в `macos/Runner/DebugProfile.entitlements` выключен (`false`). Какую из двух конфигураций использует сборка, задаёт `CODE_SIGN_ENTITLEMENTS` цели `Runner`: `Debug` и `Profile` берут `DebugProfile.entitlements`, `Release` — `Release.entitlements`. Приложению нужны папки проектов, `CODELAB_HOME` и запуск процессов (агент, оболочка, MCP-серверы); совместимость этих возможностей с включённой песочницей в релизной сборке здесь не проверялась.
 - Для отладочной и profile-сборки (`DebugProfile.entitlements`) добавлены `com.apple.security.cs.allow-jit` и `com.apple.security.network.server` (сервис отладки Dart).
 
 ## Запуск
@@ -101,17 +101,19 @@ CODELAB_HOME="$HOME/.codelab-test" \
 
 | Где | Что |
 |---|---|
-| `~/Library/Preferences/com.example.codelabApp.plist` | настройки окна через `shared_preferences` (ключи с префиксом `flutter.`): снимок рабочего места `codelab.workspace.snapshot` (проект и активная сессия), профиль по умолчанию `codelab.connection.default_profile`, раскладка панелей `codelab.dock.*`, последняя страница настроек `codelab.settings.last_page`, язык интерфейса `codelab.app.language` (`en` или `ru`; для «System» ключа нет), оформление `codelab.app.appearance` (JSON: `version`, `mode` — `light`, `dark` или `system`, `light_theme`, `dark_theme`, `system_accent`; ключа нет, пока оформление не меняли), флаг «приветственные шаги пройдены» `codelab.app.onboarding_done` (только `true`; ключа нет, пока шаги не пройдены), переключатель «Reopen the last project and its tabs» `codelab.workspace.reopen_last_project` (включено — ключа нет; записывается только значение `false`) |
-| `~/Library/Application Support/com.example.codelabApp/logs/` | логи приложения — [ниже](#логи-и-диагностика) |
+| `~/Library/Preferences/com.openidealab.codelab.plist` | настройки окна через `shared_preferences` (ключи с префиксом `flutter.`): снимок рабочего места `codelab.workspace.snapshot` (проект и активная сессия), профиль по умолчанию `codelab.connection.default_profile`, раскладка панелей `codelab.dock.*`, последняя страница настроек `codelab.settings.last_page`, язык интерфейса `codelab.app.language` (`en` или `ru`; для «System» ключа нет), оформление `codelab.app.appearance` (JSON: `version`, `mode` — `light`, `dark` или `system`, `light_theme`, `dark_theme`, `system_accent`; ключа нет, пока оформление не меняли), флаг «приветственные шаги пройдены» `codelab.app.onboarding_done` (только `true`; ключа нет, пока шаги не пройдены), переключатель «Reopen the last project and its tabs» `codelab.workspace.reopen_last_project` (включено — ключа нет; записывается только значение `false`) |
+| `~/Library/Application Support/com.openidealab.codelab/logs/` | логи приложения — [ниже](#логи-и-диагностика) |
 
 Имя файла настроек и каталога берётся из идентификатора бандла: другая сборка с другим идентификатором получит отдельные настройки.
+
+Пути в таблице — для сборки без App Sandbox (`Debug`, `Profile`). Если приложение запущено с включённой песочницей (`Release`, [подпись и entitlements](#подпись-и-entitlements)), macOS обычно переносит эти каталоги внутрь контейнера `~/Library/Containers/com.openidealab.codelab/`. Фактическое расположение в релизной сборке не проверялось: уточните его на своей сборке, прежде чем полагаться на пути из этого документа (включая журналы и `defaults delete`).
 
 Недавние проекты в этом домене больше не хранятся: список лежит в `$CODELAB_HOME/recent_projects.json` и общий с `codelab` ([общие файлы](../../../docs/ops/codelab-home.md#общие-файлы)). В предвыпускных сборках при первом обращении к списку app один раз переносит в файл прежний ключ `codelab.recent_projects` и удаляет его из домена. В журнал пишутся события `recent_projects.migrated`, `recent_projects.legacy_unreadable` (значение ключа не разобрано, ключ удалён) и `recent_projects.migration_failed` (например, файл нечитаем: ключ остаётся); пути в них не попадают. Нечитаемый `recent_projects.json` app не перезаписывает: список пуст, пока вы не удалите файл. Если `CODELAB_HOME` задан неверно, список недоступен, причина видна в диагностике, а ключ в домене остаётся нетронутым. Перенос есть только в предвыпускных сборках: при обновлении с предвыпускной сборки сразу на 1.0 недавние проекты и настройки окна начинаются заново (идентификатор бандла меняется); проекты, открытые в `codelab`, остаются в списке — они в `CODELAB_HOME`.
 
 Сбросить все настройки окна (раскладку, снимок рабочего места, профиль по умолчанию, последнюю страницу настроек, язык, оформление, флаги «открывать последний проект» и «приветственные шаги пройдены») можно, удалив домен настроек при закрытом приложении:
 
 ```bash
-defaults delete com.example.codelabApp
+defaults delete com.openidealab.codelab
 ```
 
 Сессии, профили, недавние проекты и конфигурация агента при этом не затрагиваются: они в `CODELAB_HOME`. Чтобы сбросить недавние проекты, закройте приложение и `codelab` и удалите `$CODELAB_HOME/recent_projects.json`.
@@ -141,9 +143,9 @@ defaults delete com.example.codelabApp
 
 | Где | Что | Когда пишется |
 |---|---|---|
-| `~/Library/Application Support/com.example.codelabApp/logs/application.log` | события приложения строками JSON | только в релизной сборке |
+| `~/Library/Application Support/com.openidealab.codelab/logs/application.log` | события приложения строками JSON | только в релизной сборке |
 | консоль процесса | те же события в читаемом виде | только в отладочной сборке |
-| `~/Library/Application Support/com.example.codelabApp/logs/protocol.log` | полная трассировка сообщений ACP; ротация по 10 МБ, до 5 файлов | по умолчанию выключена; в интерфейсе приложения переключателя нет, а режим «Trace» панели «Protocol» её не включает |
+| `~/Library/Application Support/com.openidealab.codelab/logs/protocol.log` | полная трассировка сообщений ACP; ротация по 10 МБ, до 5 файлов | по умолчанию выключена; в интерфейсе приложения переключателя нет, а режим «Trace» панели «Protocol» её не включает |
 | панель «Protocol» (`/logs`) | вид «Frames» — кадры ACP соединения, вид «Log» — журнал приложения в памяти; в области сессия в фокусе и элементы соединения (без сессии); [подробности](#панель-protocol) | всегда, пока приложение открыто |
 | `$CODELAB_HOME/sessions/` | журналы сессий встроенного агента | всегда для встроенного агента |
 

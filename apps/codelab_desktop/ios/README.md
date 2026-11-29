@@ -1,182 +1,63 @@
-# Конфигурация подписи, прав доступа и сборки Apple (iOS и macOS)
+# Сборка и поставка CodeLab Desktop для iOS
 
-Документация описывает назначение и ключевые флаги конфигурационных файлов `*.entitlements`, `Info.plist` и `ExportOptions-AppStore.plist` для сборки и публикации Flutter-приложения в App Store (iOS / macOS) и прямого распространения (`.dmg`).
+Документ описывает сборку приложения под iOS, упаковку в `.ipa` и загрузку в App Store Connect. Он для тех, кто собирает дистрибутивы: разработчиков и CI. Сборка для macOS — в [README macOS](../macos/README.md). Поддержка iOS у приложения не заявлена ([эксплуатация](../doc/operations.md#платформы)): документ описывает настроенные скрипты и файлы конфигурации, а не проверенный процесс выпуска.
 
----
+Сборка выполняется только на macOS с Xcode.
 
-## 1. Файлы прав доступа (`*.entitlements`)
+## Идентификаторы сборки
 
-Файлы прав доступа определяют возможности песочницы (App Sandbox) и разрешения на уровне ядра ОС. Они вшиваются в цифровую подпись бинарника на этапе компиляции.
+| Что | Значение | Где задано |
+|---|---|---|
+| имя на экране | `Codelab Desktop` | `CFBundleDisplayName` в `ios/Runner/Info.plist` |
+| идентификатор бандла | `com.openidealab.codelab` | `PRODUCT_BUNDLE_IDENTIFIER` в `ios/Runner.xcodeproj/project.pbxproj` |
+| версия и номер сборки | поле `version` (`<версия>+<номер сборки>`) | `apps/codelab_desktop/pubspec.yaml`; в `Info.plist` — `FLUTTER_BUILD_NAME` и `FLUTTER_BUILD_NUMBER` |
+| минимальная iOS | 15.0 | `IPHONEOS_DEPLOYMENT_TARGET` в `project.pbxproj` |
 
-* **Расположение в проекте:**
-  * `macos/Runner/DebugProfile.entitlements` — для сборок `Debug` и `Profile`.
-  * `macos/Runner/Release.entitlements` — для релизных сборок (`Release` / App Store).
-  * `ios/Runner/Runner.entitlements` — для iOS (создаётся при добавлении Capabilities в Xcode).
+## Скрипты Melos
 
-### Флаги безопасности и сети (macOS)
+Скрипты запускаются из корня репозитория. Подготовка репозитория — в [запуске из исходников](../../../docs/user/run-from-source.md#1-подготовка).
 
-| Ключ | Тип | Обязательность | Описание |
-| :--- | :--- | :--- | :--- |
-| `com.apple.security.app-sandbox` | `Boolean` | **Обязателен для Mac App Store** (`true`) | Включает изоляцию приложения в контейнере `~/Library/Containers/<bundle-id>/`. Для прямого распространения через `.dmg` можно установить `false`. |
-| `com.apple.security.cs.allow-jit` | `Boolean` | Только для `Debug` / `Profile` | Разрешает JIT-компиляцию для работы Dart VM в режиме отладки. В `Release` не требуется. |
-| `com.apple.security.network.client` | `Boolean` | При работе с сетью | Разрешает **исходящие** сетевые подключения (HTTP/HTTPS, WebSockets, API). Без этого флага сеть в macOS Sandbox заблокирована. |
-| `com.apple.security.network.server` | `Boolean` | Опционально | Разрешает **входящие** сетевые подключения (если приложение поднимает локальный HTTP/TCP-сервер). |
+| Скрипт | Что делает | Результат (от `apps/codelab_desktop`) |
+|---|---|---|
+| `build:ios:appstore` | `fvm flutter build ipa --release --export-options-plist=ios/ExportOptions-AppStore.plist` | `build/ios/ipa/*.ipa` |
+| `deploy:ios:appstore` | загружает `build/ios/ipa/*.ipa` в App Store Connect через `xcrun altool` | — |
 
-### Флаги доступа к файловой системе в песочнице (macOS)
-
-| Ключ | Тип | Описание |
-| :--- | :--- | :--- |
-| `com.apple.security.files.user-selected.read-only` | `Boolean` | Доступ на чтение к файлам и директориям, которые пользователь явно выбрал через системный диалог (`NSOpenPanel` / `file_selector`). |
-| `com.apple.security.files.user-selected.read-write` | `Boolean` | Доступ на чтение и запись к выбранным пользователем файлам/папкам (например, сохранение проектов или импорт `.env`). |
-| `com.apple.security.files.bookmarks.app-scope` | `Boolean` | Разрешает сохранять *Security-Scoped Bookmarks*, чтобы приложение сохраняло доступ к выбранной пользователем папке после перезапуска. |
-| `com.apple.security.files.downloads.read-write` | `Boolean` | Прямой доступ на чтение и запись в системную папку `~/Downloads` без вызова диалога выбора. |
-
-### Пример `macos/Runner/Release.entitlements` (для Mac App Store)
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
-<plist version="1.0">
-<dict>
-	<key>com.apple.security.app-sandbox</key>
-	<true/>
-	<key>com.apple.security.network.client</key>
-	<true/>
-	<key>com.apple.security.files.user-selected.read-write</key>
-	<true/>
-	<key>com.apple.security.files.bookmarks.app-scope</key>
-	<true/>
-</dict>
-</plist>
+```bash
+fvm dart run melos run build:ios:appstore
+fvm dart run melos run deploy:ios:appstore
 ```
 
----
+`deploy:ios:appstore` читает из окружения идентификаторы ключа API App Store Connect:
 
-## 2. Метаданные приложения (`Info.plist`)
+| Переменная | Что содержит |
+|---|---|
+| `APPSTORE_KEY_ID` | идентификатор ключа API |
+| `APPSTORE_ISSUER_ID` | идентификатор издателя (Issuer ID) |
 
-Файлы содержат базовую конфигурацию бандла, номера версий, системные ограничения и описания запросов приватности.
+Файл ключа `.p8` хранится вне репозитория, в каталоге, где его ищет `altool`. Значения переменных и ключ не записывайте в репозиторий и журналы CI.
 
-* **Расположение в проекте:**
-  * `ios/Runner/Info.plist`
-  * `macos/Runner/Info.plist`
+## Параметры экспорта (`ios/ExportOptions-AppStore.plist`)
 
-### Идентификация, версии и категории
+Файл читает `flutter build ipa`, когда упаковывает архив в `.ipa`.
 
-| Ключ | Платформа | Описание |
-| :--- | :--- | :--- |
-| `CFBundleDisplayName` | iOS / macOS | Отображаемое имя приложения под иконкой на устройстве пользователя. |
-| `CFBundleShortVersionString` | iOS / macOS | Публичная версия приложения (например, `0.1.0`). Во Flutter транслируется из `$(FLUTTER_BUILD_NAME)`. |
-| `CFBundleVersion` | iOS / macOS | Внутренний номер сборки (например, `1`). **Обязан быть целым числом** и увеличиваться при каждой новой загрузке в App Store Connect. Во Flutter берётся из `$(FLUTTER_BUILD_NUMBER)`. |
-| `LSApplicationCategoryType` | **macOS** | **Обязателен для Mac App Store.** UTI-идентификатор категории приложения (например, `public.app-category.developer-tools`, `public.app-category.education`, `public.app-category.productivity`). |
-| `LSMinimumSystemVersion` | **macOS** | Минимальная поддерживаемая версия macOS (например, `12.0`). |
+| Ключ | Значение в репозитории | Смысл |
+|---|---|---|
+| `method` | `app-store` | способ распространения: App Store |
+| `teamID` | идентификатор команды разработчика | задаётся вашей учётной записью Apple Developer |
+| `signingStyle` | `manual` | сертификаты и профиль заданы явно |
+| `signingCertificate` | сертификат `Apple Distribution` | сертификат подписи приложения |
+| `provisioningProfiles` | `com.openidealab.codelab` → `CodeLab Ios AppStore` | профиль для идентификатора бандла |
+| `uploadSymbols` | `true` | включить символы отладки (`dSYM`) для отчётов о сбоях |
+| `manageAppVersionAndBuildNumber` | `true` | разрешить `xcodebuild` управлять версией и номером сборки |
 
-### Экспортное шифрование и интеграция с файловой системой
+Сертификат и профиль `CodeLab Ios AppStore` должны быть установлены на машине сборки. Их значения хранятся у владельца учётной записи Apple Developer, а не в этом документе. Для конфигурации `Release` в `project.pbxproj` заданы ручная подпись и тот же профиль для устройств (`sdk=iphoneos*`).
 
-| Ключ | Платформа | Описание |
-| :--- | :--- | :--- |
-| `ITSAppUsesNonExemptEncryption` | iOS / macOS | Значение `false` указывает, что приложение использует только стандартное шифрование ОС (HTTPS/TLS). Избавляет от ручного заполнения анкеты *Export Compliance* при каждой загрузке билда. |
-| `UIFileSharingEnabled` | **iOS** | Значение `true` делает папку `Documents` приложения видимой в системном приложении **«Файлы» (Files)** на iOS/iPadOS. |
-| `LSSupportsOpeningDocumentsInPlace` | **iOS** | Значение `true` (в паре с `UIFileSharingEnabled`) разрешает открывать и изменять файлы приложения напрямую в приложении «Файлы» без создания копий. |
+## Метаданные (`ios/Runner/Info.plist`)
 
-### Системные разрешения (Privacy Usage Descriptions)
+| Ключ | Значение |
+|---|---|
+| `CFBundleShortVersionString` | `$(FLUTTER_BUILD_NAME)` — версия из `pubspec.yaml` |
+| `CFBundleVersion` | `$(FLUTTER_BUILD_NUMBER)` — номер сборки; для App Store должен расти с каждой загрузкой |
+| `ITSAppUsesNonExemptEncryption` | `false` — приложение использует только стандартное шифрование ОС; анкету Export Compliance при загрузке заполнять не нужно |
 
-Если приложение или подключённые плагины обращаются к аппаратным модулям или личным данным, отсутствие строки с объяснением для пользователя приведёт к автоматическому отклонению сборки при загрузке:
-
-* `NSCameraUsageDescription` — доступ к камере (iOS / macOS).
-* `NSMicrophoneUsageDescription` — доступ к микрофону (iOS / macOS).
-* `NSPhotoLibraryUsageDescription` — чтение медиатеки фото (iOS).
-* `NSLocalNetworkUsageDescription` — обнаружение устройств и сервисов в локальной сети (iOS).
-
----
-
-## 3. Параметры экспорта и подписи (`ExportOptions-AppStore.plist`)
-
-Файлы используются командами `flutter build ipa` и `xcodebuild -exportArchive` для упаковки скомпилированного архива `.xcarchive` в подписанные дистрибутивы `.ipa` (iOS) и `.pkg` (macOS).
-
-* **Расположение в проекте:**
-  * `ios/ExportOptions-AppStore.plist`
-  * `macos/ExportOptions-AppStore.plist`
-
-### Описание ключей
-
-| Ключ | Тип | Платформа | Описание |
-| :--- | :--- | :--- | :--- |
-| `method` | `String` | iOS / macOS | Способ дистрибуции. Для App Store и TestFlight используется `app-store-connect` (или `app-store`). |
-| `teamID` | `String` | iOS / macOS | 10-символьный идентификатор команды разработчика из Apple Developer Portal (например, `ZZ786DRM9C`). |
-| `signingStyle` | `String` | iOS / macOS | Режим подписи: `manual` (явное указание сертификатов и профилей) или `automatic` (автоматический подбор через Xcode). |
-| `signingCertificate` | `String` | iOS / macOS | Сертификат подписи самого приложения (`.app` / `.ipa`). Для App Store используется `Apple Distribution`. |
-| `installerSigningCertificate` | `String` | **Только macOS** | Сертификат подписи установочного пакета `.pkg`: `3rd Party Mac Developer Installer: <Name> (<TeamID>)` или `Mac Installer Distribution`. |
-| `provisioningProfiles` | `Dictionary` | iOS / macOS | Словарь соответствия: ключ — `Bundle ID` (`com.openidealab.codelab`), значение — точное имя профиля из Apple Developer Portal (отдельное для iOS и macOS). |
-| `uploadSymbols` | `Boolean` | iOS / macOS | `true` — включать отладочные символы (`dSYM`) в сборку для дешифровки отчётов о сбоях (Crash Logs) в App Store Connect. |
-| `manageAppVersionAndBuildNumber` | `Boolean` | iOS / macOS | `true` — разрешает `xcodebuild` проверять и управлять версиями при экспорте. |
-| `stripSwiftSymbols` | `Boolean` | **Только iOS** | `true` — удаляет лишние символы Swift для уменьшения итогового размера `.ipa`. |
-
-### Пример `ios/ExportOptions-AppStore.plist`
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
-<plist version="1.0">
-<dict>
-    <key>method</key>
-    <string>app-store</string>
-    <key>teamID</key>
-    <string>XXXXXXXX</string>
-    <key>signingStyle</key>
-    <string>manual</string>
-    <key>signingCertificate</key>
-    <string>Apple Distribution</string>
-    <key>provisioningProfiles</key>
-    <dict>
-        <key>com.openidealab.codelab</key>
-        <string>CodeLab Ios AppStore</string>
-    </dict>
-    <key>uploadSymbols</key>
-    <true/>
-    <key>manageAppVersionAndBuildNumber</key>
-    <true/>
-</dict>
-</plist>
-```
-
-### Пример `macos/ExportOptions-AppStore.plist`
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
-<plist version="1.0">
-<dict>
-    <key>method</key>
-    <string>app-store-connect</string>
-    <key>teamID</key>
-    <string>XXXXXXXX</string>
-    <key>signingStyle</key>
-    <string>manual</string>
-    <key>signingCertificate</key>
-    <string>Apple Distribution</string>
-    <key>installerSigningCertificate</key>
-    <string>3rd Party Mac Developer Installer: Sergey Penkovsky (XXXXXXXX)</string>
-    <key>provisioningProfiles</key>
-    <dict>
-        <key>com.openidealab.codelab</key>
-        <string>CodeLab Mac AppStore</string>
-    </dict>
-    <key>uploadSymbols</key>
-    <true/>
-    <key>manageAppVersionAndBuildNumber</key>
-    <true/>
-</dict>
-</plist>
-```
-
----
-
-## 4. Сводная таблица отличий сборок macOS (App Store vs DMG)
-
-| Параметр | Mac App Store (`.pkg`) | Прямое распространение (`.dmg`) |
-| :--- | :--- | :--- |
-| **App Sandbox** | Обязателен (`true`) | Не требуется (`false`) |
-| **Сертификат приложения** | `Apple Distribution` | `Developer ID Application` |
-| **Сертификат упаковки** | `3rd Party Mac Developer Installer` | Не требуется (нотаризация через `notarytool`) |
-| **Provisioning Profile** | Обязателен (`Mac App Store Connect`) | Не требуется |
-| **`LSApplicationCategoryType`** | Обязателен в `Info.plist` | Рекомендуется |
+Файла `Runner.entitlements` в проекте нет. В `Info.plist` нет строк `NS…UsageDescription` и ключей доступа к папке `Documents`. Если плагин или новая функция потребует камеру, микрофон или локальную сеть, добавьте соответствующий `NS…UsageDescription`: без него App Store отклонит сборку при загрузке.
