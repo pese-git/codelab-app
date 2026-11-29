@@ -4,6 +4,8 @@
 
 Сборка выполняется только на macOS с Xcode и его командной строкой.
 
+В 0.1.0 приложение распространяется через `.dmg`. Публикация в Mac App Store (`build:macos:appstore`, `deploy:macos:appstore`) не работает: Mac App Store требует App Sandbox, а песочница в `Release` выключена, пока её поддержка не спроектирована отдельным OpenSpec change ([права доступа](#права-доступа-entitlements)).
+
 ## Идентификаторы сборки
 
 | Что | Значение | Где задано |
@@ -25,8 +27,7 @@
 | `deploy:macos:appstore` | загружает `build/macos/pkg/*.pkg` в App Store Connect через `xcrun altool` | — |
 
 ```bash
-fvm dart run melos run build:macos:appstore
-fvm dart run melos run deploy:macos:appstore
+fvm dart run melos run build:macos:dmg
 ```
 
 Для `build:macos:dmg` нужна утилита `create-dmg` в `PATH`. Скрипт кладёт в образ `codelab_app.app` из `build/macos/Build/Products/Release/` и ссылку на `Applications`. Подписи и нотаризации в нём нет — подпись берётся из настроек проекта Xcode, нотаризацию (`notarytool`) выполняйте отдельно.
@@ -56,7 +57,7 @@ fvm flutter build macos
 
 | Файл | Конфигурации | Ключи |
 |---|---|---|
-| `macos/Runner/Release.entitlements` | `Release` (App Store) | `app-sandbox` = `true`, `network.client`, `files.user-selected.read-write` |
+| `macos/Runner/Release.entitlements` | `Release` | `app-sandbox` = `false` |
 | `macos/Runner/DebugProfile.entitlements` | `Debug`, `Profile` | `app-sandbox` = `false`, `cs.allow-jit`, `network.server` |
 
 Значение ключей:
@@ -64,9 +65,9 @@ fvm flutter build macos
 | Ключ (`com.apple.security.…`) | Что разрешает |
 |---|---|
 | `app-sandbox` | изоляцию приложения в контейнере; для Mac App Store обязательна |
-| `network.client` | исходящие сетевые соединения |
+| `network.client` | исходящие сетевые соединения в песочнице (сейчас не используется: песочница выключена) |
 | `network.server` | входящие соединения (сервис отладки Dart в `Debug` и `Profile`) |
-| `files.user-selected.read-write` | чтение и запись в файлы и папки, выбранные пользователем в системном диалоге |
+| `files.user-selected.read-write` | доступ песочницы к файлам и папкам, выбранным пользователем в системном диалоге (сейчас не используется) |
 | `cs.allow-jit` | JIT-компиляцию Dart VM в отладочных сборках |
 
 ## Параметры экспорта (`macos/ExportOptions-AppStore.plist`)
@@ -100,7 +101,7 @@ fvm flutter build macos
 
 | Параметр | Mac App Store (`.pkg`) | Прямое распространение (`.dmg`) |
 |---|---|---|
-| App Sandbox | включён в `Release.entitlements` | для распространения вне магазина не обязателен |
+| App Sandbox | обязателен; в 0.1.0 выключен, поэтому публикация в магазин не работает | выключен (`Release.entitlements`) |
 | Сертификат приложения | `Apple Distribution` | `Developer ID Application` |
 | Сертификат пакета | `3rd Party Mac Developer Installer` | не нужен; нужна нотаризация через `notarytool` |
 | Профиль | `CodeLab Mac AppStore` | не нужен |

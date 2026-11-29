@@ -47,7 +47,7 @@ cd apps/codelab_desktop
 fvm flutter build macos
 ```
 
-Получится `apps/codelab_desktop/build/macos/Build/Products/Release/codelab_app.app`. Для упаковки есть скрипты Melos `build:macos:dmg` (образ `.dmg`) и `build:macos:appstore` (`.pkg` для Mac App Store), запуск — `fvm dart run melos run <скрипт>`; подробности, подпись и загрузка в App Store Connect — в [README macOS](../macos/README.md).
+Получится `apps/codelab_desktop/build/macos/Build/Products/Release/codelab_app.app`. Для упаковки есть скрипт Melos `build:macos:dmg` (образ `.dmg`, способ распространения в 0.1.0); скрипт `build:macos:appstore` (`.pkg` для Mac App Store) в 0.1.0 не работает: Mac App Store требует App Sandbox, а песочница в `Release` выключена, пока её поддержка не спроектирована отдельным OpenSpec change. Запуск — `fvm dart run melos run <скрипт>`; подробности, подпись и загрузка в App Store Connect — в [README macOS](../macos/README.md).
 
 Параметры сборки:
 
@@ -71,7 +71,7 @@ fvm flutter build macos
 ### Подпись и entitlements
 
 - Подпись задаёт проект Xcode `macos/Runner.xcodeproj`: на уровне проекта `CODE_SIGN_IDENTITY = "-"` (ad-hoc), а у цели `Runner` включена ручная подпись (`CODE_SIGN_STYLE = Manual`) с командой разработчика и профилем `CodeLab Mac AppStore` для macOS. Для распространения за пределы своей машины нужны сертификаты и профиль на машине сборки; нотаризацию (`.dmg`) нужно выполнять отдельно ([README macOS](../macos/README.md)). Как именно Xcode разрешит эти настройки на конкретной машине без профиля, не проверялось.
-- App Sandbox зависит от конфигурации сборки. В `macos/Runner/Release.entitlements` он включён (`com.apple.security.app-sandbox = true`, плюс `network.client` и `files.user-selected.read-write`); в `macos/Runner/DebugProfile.entitlements` выключен (`false`). Какую из двух конфигураций использует сборка, задаёт `CODE_SIGN_ENTITLEMENTS` цели `Runner`: `Debug` и `Profile` берут `DebugProfile.entitlements`, `Release` — `Release.entitlements`. Приложению нужны папки проектов, `CODELAB_HOME` и запуск процессов (агент, оболочка, MCP-серверы); совместимость этих возможностей с включённой песочницей в релизной сборке здесь не проверялась.
+- App Sandbox выключен во всех конфигурациях: `com.apple.security.app-sandbox = false` и в `macos/Runner/Release.entitlements` (`Release`), и в `macos/Runner/DebugProfile.entitlements` (`Debug`, `Profile`); файл выбирает `CODE_SIGN_ENTITLEMENTS` цели `Runner`. Причина: приложению нужны папки проектов, `CODELAB_HOME` вне контейнера и запуск процессов (агент, оболочка, MCP-серверы), а их работа внутри песочницы не спроектирована. Поэтому в 0.1.0 приложение распространяется через `.dmg`, а не через Mac App Store.
 - Для отладочной и profile-сборки (`DebugProfile.entitlements`) добавлены `com.apple.security.cs.allow-jit` и `com.apple.security.network.server` (сервис отладки Dart).
 
 ## Запуск
@@ -106,7 +106,7 @@ CODELAB_HOME="$HOME/.codelab-test" \
 
 Имя файла настроек и каталога берётся из идентификатора бандла: другая сборка с другим идентификатором получит отдельные настройки.
 
-Пути в таблице — для сборки без App Sandbox (`Debug`, `Profile`). Если приложение запущено с включённой песочницей (`Release`, [подпись и entitlements](#подпись-и-entitlements)), macOS обычно переносит эти каталоги внутрь контейнера `~/Library/Containers/com.openidealab.codelab/`. Фактическое расположение в релизной сборке не проверялось: уточните его на своей сборке, прежде чем полагаться на пути из этого документа (включая журналы и `defaults delete`).
+Пути в таблице верны для всех конфигураций сборки: App Sandbox выключен ([подпись и entitlements](#подпись-и-entitlements)), поэтому macOS не переносит каталоги в контейнер `~/Library/Containers/…`.
 
 Недавние проекты в этом домене больше не хранятся: список лежит в `$CODELAB_HOME/recent_projects.json` и общий с `codelab` ([общие файлы](../../../docs/ops/codelab-home.md#общие-файлы)). В предвыпускных сборках при первом обращении к списку app один раз переносит в файл прежний ключ `codelab.recent_projects` и удаляет его из домена. В журнал пишутся события `recent_projects.migrated`, `recent_projects.legacy_unreadable` (значение ключа не разобрано, ключ удалён) и `recent_projects.migration_failed` (например, файл нечитаем: ключ остаётся); пути в них не попадают. Нечитаемый `recent_projects.json` app не перезаписывает: список пуст, пока вы не удалите файл. Если `CODELAB_HOME` задан неверно, список недоступен, причина видна в диагностике, а ключ в домене остаётся нетронутым. Перенос есть только в предвыпускных сборках: при обновлении с предвыпускной сборки сразу на 1.0 недавние проекты и настройки окна начинаются заново (идентификатор бандла меняется); проекты, открытые в `codelab`, остаются в списке — они в `CODELAB_HOME`.
 
