@@ -89,11 +89,26 @@ AI-agent НЕ ДОЛЖЕН придумывать новую classification са
 
 `fs/read_text_file`, `fs/write_text_file` и `terminal/create`/`terminal/output`/`terminal/wait_for_exit`/`terminal/kill`/`terminal/release` формально попадают в "filesystem write/delete" и "shell/process execution" из списка выше, но явно исключены из client-side approval-гейта (`AGENTS.md §10`).
 
-Причина: сама спецификация ACP делает `session/request_permission` перед этими методами опциональным (`MAY`) решением агента, а не обязательным протокольным шагом клиента — ни `docs/acp/protocol/09-File System.md`, ни `docs/acp/protocol/10-Terminal.md` не связывают эти методы с permission. Введение собственного approval-гейта для них — расширение поведения сверх протокола, а не его требование.
+Причина: сама спецификация ACP делает `session/request_permission` перед этими методами опциональным (`MAY`) решением агента, а не обязательным протокольным шагом клиента — ни `docs/protocols/acp/protocol/09-File System.md`, ни `docs/protocols/acp/protocol/10-Terminal.md` не связывают эти методы с permission. Введение собственного approval-гейта для них — расширение поведения сверх протокола, а не его требование.
 
 Компенсирующий контроль вместо approval: `path`/`cwd` из этих запросов ограничены рабочей директорией активной сессии (working directory containment); выход за её пределы отклоняется как protocol/security error на уровне application, до выполнения операции.
 
-Полное обоснование и рассмотренные альтернативы — `openspec/changes/add-acp-fs-client-support/design.md`, `openspec/changes/add-acp-terminal-client-support/design.md`.
+Полное обоснование и рассмотренные альтернативы — `openspec/changes/archive/2026-09-04-add-acp-fs-client-support/design.md`, `openspec/changes/archive/2026-09-04-add-acp-terminal-client-support/design.md`.
+
+Требование — spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Review-first изменения»: что клиент показывает до ответа на `session/request_permission`, исключение для `fs/*` и `terminal/*` и сценарий «Запись файла без одобрения клиента».
+
+### Терминал пользователя — не действие агента
+
+Панель Terminal десктопного клиента (D-28; change [`add-integrated-terminal`](../../openspec/changes/archive/2026-11-22-add-integrated-terminal/design.md), D8) запускает интерактивный shell **пользователя**. Формально это «shell/process execution» из списка выше, но permission policy охраняет действия агента, а не человека: policy не решает, можно ли человеку набрать команду в собственном shell.
+
+Поэтому:
+
+* команды терминала пользователя не проходят через одобрения, режимы разрешений и классификацию риска (`approval-safety`);
+* containment рабочей папки к ним не применяется: компенсирующий контроль из исключения выше — для `fs/*` и `terminal/*` **агента**, а `cd` пользователя за пределы проекта — обычная работа;
+* агент панель не видит и управлять ей не может: вкладки не получают `terminalId` и не уходят в ACP, ввод и вывод терминала агенту не передаются;
+* панель при первом открытии за запуск app предупреждает, что команды идут вне одобрений агента, а вывод не редактируется.
+
+Это явное решение, а не пробел в policy. Любой путь, по которому команда в этот shell попадает **от агента** (вставка текста агента, автозапуск, передача вывода в промпт), — уже действие агента и требует отдельного OpenSpec change с permission flow.
 
 ---
 
@@ -104,7 +119,7 @@ Permission policy должна иметь одного authoritative owner.
 Предпочтительно:
 
 ```text
-acp_client_core / application security layer
+codelab_client_acp / application security layer
 ```
 
 или отдельный reusable security component, если это оправдано архитектурой.
@@ -113,9 +128,11 @@ acp_client_core / application security layer
 
 * Widget;
 * dialog;
-* `acp_protocol`;
-* `acp_transports`;
+* `codelab_acp_protocol`;
+* `codelab_acp_transports`;
 * platform plugin.
+
+Для действий, которые выполняет агент CodeLab (встроенный или `codelab-agent`), authoritative owner — политика ядра агента (`PermissionPolicy` в `codelab_agent_core`); см. раздел 58.
 
 ---
 
@@ -142,7 +159,7 @@ Presentation НЕ ДОЛЖНА:
 
 ## 5. Protocol responsibility
 
-`acp_protocol` может описывать protocol representation permission request/response, если это часть ACP.
+`codelab_acp_protocol` может описывать protocol representation permission request/response, если это часть ACP.
 
 Он НЕ ДОЛЖЕН:
 
@@ -156,7 +173,7 @@ Presentation НЕ ДОЛЖНА:
 
 ## 6. Transport responsibility
 
-`acp_transports` только доставляет ACP data.
+`codelab_acp_transports` только доставляет ACP data.
 
 Transport НЕ ДОЛЖЕН:
 
@@ -186,6 +203,8 @@ PermissionRequest
 ```
 
 Конкретные поля должны соответствовать ACP/OpenSpec и существующей реализации.
+
+В коде клиента `risk` — уровень `ApprovalRiskLevel` (`codelab_client_acp`), который считает `ApprovalPolicy.classifyToolCall`. Это подсказка для показа пользователю, а не решение: нужно ли одобрение, решает агент, присылая `session/request_permission` (spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Уровни риска», §58). Клиентских режимов разрешений нет: режимы принадлежат агенту (spec [`agent-permissions`](../../openspec/specs/agent-permissions/spec.md), §58), клиент выбирает режим опцией конфигурации сессии ACP (acp-protocol-client «Исходящий session/set_config_option»). Мёртвые `PermissionMode` и `ApprovalPolicy.decidePermission` удалены (change `align-cross-cutting-specs`, D9).
 
 ---
 
@@ -321,6 +340,8 @@ PermissionEvaluation
 Auto-allow допустим только для явно безопасных или ранее одобренных operations, если это разрешено product policy.
 
 Auto-allow НЕ ДОЛЖЕН быть default для неизвестных actions.
+
+В коде клиента автоматический ответ без вопроса пользователю даёт только политика headless CLI `--approve` (spec [`cli-headless`](../../openspec/specs/cli-headless/spec.md) «Политика одобрений headless»): `reject` по умолчанию, `read-only` и `allow-all` — явный выбор пользователя; она опирается на `ApprovalRiskLevel`, а вызов с риском `unknown` `read-only` не одобряет (approval-safety «Риск вызова неизвестного вида и смены режима»). Режимы с автоодобрением — режимы сессии агента `accept-edits` и `bypass` (их клиент выбирает опцией конфигурации сессии `mode`) и режим `autopilot`, который включается только флагом запуска агента; клиентских режимов нет (§58).
 
 ---
 
@@ -589,6 +610,8 @@ Duplicate/replayed tool call не должен показывать второй
 
 Нужна deduplication по stable identity.
 
+В коде повторный `session/request_permission` с тем же id JSON-RPC не создаёт второго ожидающего одобрения. Требование — spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Поток разрешений ACP». Ответ `cancelled` на запрос, пришедший во время отмены хода, задаёт spec [`acp-protocol-client`](../../openspec/specs/acp-protocol-client/spec.md) «Отмена prompt turn» (сценарий «Запрос разрешения во время отмены»). Запрос без активного хода `_handlePermissionRequest` тоже отвечает `cancelled`, но ни требования, ни теста на этот случай нет — кандидат (design.md change [`align-cross-cutting-specs`](../../openspec/changes/align-cross-cutting-specs/design.md), D14).
+
 ---
 
 ## 35. Concurrent permission requests
@@ -777,6 +800,8 @@ deny
 allow because policy failed
 ```
 
+В коде клиента внутренняя ошибка обработки `session/request_permission` (`_handlePermissionRequest`, `acp_client_application.dart`) даёт ответ `cancelled` и диагностику `Failed to handle ACP permission request.`. Требование — spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Поток разрешений ACP», сценарий «Внутренняя ошибка обработки запроса разрешения» (тест «answers cancelled when handling a permission request fails internally», `application_use_cases_test.dart`; change [`align-cross-cutting-specs`](../../openspec/changes/align-cross-cutting-specs/design.md), D10).
+
 ---
 
 ## 47. UI failure
@@ -879,7 +904,7 @@ ACP deny response
 
 ## 53. Test fake
 
-`acp_testing` может предоставлять:
+`codelab_acp_testing` может предоставлять:
 
 * fake permission policy;
 * permission request builder;
@@ -1036,3 +1061,39 @@ evaluate policy
 ```
 
 Если безопасность operation зависит от `if` внутри widget или от того, какой dialog сейчас открыт, permission architecture следует пересмотреть.
+
+---
+
+## 58. Разрешения на стороне агента и клиентский показ
+
+Выше описана модель, когда решение принимает клиент. Агент CodeLab (`codelab_agent_core`) принимает его сам и спрашивает пользователя только там, где правила требуют вопроса. Две модели не конфликтуют: они применяются к разным действиям.
+
+### Кто решает
+
+| Действие | Кто решает | Где |
+|---|---|---|
+| Вызов инструмента агента (`read`, `write`, `edit`, `exec`, сетевые инструменты, MCP) | агент: `PermissionPolicy.decide` — единственная точка перед исполнением любого инструмента | `codelab_agent_core`, `agent-core/07-permissions.md` (PERM-1) |
+| Показ вопроса пользователю | клиент: получает `session/request_permission`, показывает диалог, возвращает выбор | `codelab_client_core` / `codelab_desktop` / `codelab_cli` |
+| `fs/*` и `terminal/*` от агента к клиенту | permission остаётся за агентом; клиент только ограничивает пути рабочей папкой (исключение в разделе 2) | `codelab_agent_core` + `codelab_client_acp` |
+| Команда в панели Terminal десктопа | никто: это действие пользователя, а не агента; одобрения и containment не применяются (раздел 2, «Терминал пользователя — не действие агента») | `codelab_desktop` (`add-integrated-terminal`, D8) |
+
+Агент не показывает диалогов и не знает о UI: `AcpPermissionGate` (в `codelab_agent_acp`) превращает `PermissionRequest` ядра в запрос `session/request_permission` и ждёт ответ. Транспорт и протокольный слой ничего не решают (PERM-005).
+
+### Что гарантирует агент
+
+* Проверка идёт до исполнения любого инструмента и любого побочного эффекта (PERM-1 агента). Явный запрет сильнее любого разрешения; критическая команда сильнее `allow` на инструмент и «разрешить всегда» (PERM-2).
+* Режимы сессии — `plan`, `ask`, `standard`, `accept-edits`, `bypass`; ключ `permissions.mode`, переменная `CODELAB_PERMISSION_MODE`, флаг `--permission-mode`, `session/set_mode` и `session/set_config_option`. Новая сессия стартует в `standard`. Режим `autopilot` включается только флагом запуска `--permission-mode autopilot` (CFG-4): ни слой конфига, ни переменная, ни ACP его не включают. В `autopilot` агент не спрашивает о `read`, `write` и `exec`, а сеть и критические команды запрещает без вопроса (`agent-core/07-permissions.md` §7.3, §7.7).
+* Проектный конфиг (`agent-core/15-configuration.md` §15.3): `permissions.mode` из `<проект>/.codelab/config.yaml` только ужесточает режим нижних слоёв — независимо от доверия к проекту. Пока проект не в `trusted_projects`, то же правило действует для `config.local.yaml`, `permissions.deny` добавляется к спискам нижних слоёв, а `permissions.tools.<t>` применяется, только если он строже нижних слоёв.
+* Нет `PermissionGate` (ядро без ACP-клиента и без UI) — любое «спросить» превращается в отказ `no approval interface is available` (PERM-5, fail closed, §7.7 п. 1). Это не `autopilot`: без gate отклоняется всё, что требует вопроса; общее с `autopilot` только то, что правка конфигурации агента отклоняется без вопроса (`PermissionPolicy`, ветка PERM-11). Headless-запуск `codelab -p` — ACP-клиент, gate у агента есть; CLI отвечает по `--approve`: `reject` по умолчанию, `read-only` и `allow-all` задаёт пользователь явно, критические запросы отклоняются при любой политике.
+* Неизвестная опасная capability запрещена по умолчанию (раздел 12): инструмент без явного уровня получает `exec` (§7.3 `agent-core/07-permissions.md`, «команды и всё неизвестное (MCP)»). Поэтому в `plan` он запрещён, в `ask`, `standard` и `accept-edits` спрашивается; без вопроса он выполняется только в явно выбранных `bypass` и `autopilot`.
+* Правка конфигурационных файлов самого агента спрашивается в любом режиме, не принимает «разрешить всегда» и в `autopilot` отклоняется без вопроса (PERM-11).
+
+### Что показывает и возвращает клиент
+
+* Запрос несёт `toolCallId`, `title`, `kind`, `rawInput`, `locations` и diff правок; клиент показывает их без перевода в собственные правила. Варианты запроса имеют `kind` из `allow_once`, `allow_always`, `reject_once`, `reject_always`; клиент отвечает `RequestPermissionOutcome` ACP — `selected` с `optionId` выбранного варианта или `cancelled` (`docs/protocols/acp/protocol/08-Tool Calls.md`, «Requesting Permission»).
+* Решение относится к одному `toolCallId`; повторный или поздний ответ игнорируется (PERM-4 агента, PERM-003/004 этого документа). `cancelled` — отказ, он не завершает ход (PERM-7).
+* Для критической команды варианта `allow_always` нет; клиент не должен подставлять его сам (PERM-9).
+* «Всегда» живёт до закрытия сессии и в журнал не пишется: после `session/load` агент спросит снова. Хранение стабильных разрешений на стороне клиента этим не отменяется и описано в разделах 23–24.
+* Встроенный агент использует тот же путь: запрос идёт по `InProcessAcpLink`, клиентский слой не знает, встроен агент или внешний, а отдельного обхода одобрения у встроенного режима нет.
+
+Подробности: `docs/architecture/proposals/agent-core/07-permissions.md` (§7.8 `AcpPermissionGate`, §7.9 инварианты PERM-1…PERM-11).

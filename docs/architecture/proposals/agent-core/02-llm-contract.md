@@ -122,7 +122,8 @@ final class ModelRef {
   const ModelRef({required this.provider, required this.id, required this.api,
       required this.baseUrl, required this.contextWindow, required this.maxOutputTokens,
       this.cost, this.supportsImages = false, this.supportsReasoning = false, this.reasoningEffort,
-      this.hiddenReasoning = false, this.supportsTools = true});
+      this.hiddenReasoning = false, this.thinkingMode = ThinkingMode.adaptive,
+      this.supportsTools = true});
   final String provider;          // имя записи провайдера из конфига, например "openrouter"
   final String id;                // id модели у провайдера
   final ProviderApi api;
@@ -132,6 +133,7 @@ final class ModelRef {
   final bool supportsImages, supportsReasoning;
   final ReasoningEffort? reasoningEffort;   // low | medium | high; null — рассуждение выключено (§2.12.3)
   final bool hiddenReasoning;     // модель рассуждает без байтов в потоке до ответа (§2.10.5)
+  final ThinkingMode thinkingMode;  // adaptive | budget — форма thinking у Anthropic (§2.8, §2.12.3)
   final bool supportsTools;   // false — вызов инструментов через промпт (§17.10.11)
 }
 
@@ -331,16 +333,17 @@ AssistantMessageEventStream runProvider(ModelRef model, CancelToken? cancel, Clo
 
 ## 2.6. Алгоритм: SSE-декодер
 
-SSE-декодер — `StreamTransformer<String, ServerSentEvent>`. Байты тела ответа декодируются выше
+SSE-декодер — `StreamTransformer<String, ServerSentEvent>`. `SseDecoder` и `ServerSentEvent` экспортируются из бареля ядра: ими же читает потоки streamable HTTP пакет `codelab_agent_mcp` (второй реализации SSE нет; change `add-agent-mcp-client`, D10). Байты тела ответа декодируются выше
 по цепочке: `response.stream.transform(const Utf8Decoder(allowMalformed: true))` — декодер UTF-8
 сам склеивает многобайтовые символы, разрезанные границей чанка.
 
 ```dart
 final class ServerSentEvent {
-  const ServerSentEvent({this.event, required this.data, this.id});
+  const ServerSentEvent({this.event, required this.data, this.id, this.retry});
   final String? event;    // поле event:, null = "message"
   final String data;      // строки data:, склеенные через \n
   final String? id;
+  final Duration? retry;  // последнее поле retry: (только ASCII-цифры, мс); для MCP legacy
 }
 ```
 
@@ -350,8 +353,8 @@ final class ServerSentEvent {
 2. **BOM.** Если самый первый символ потока — `U+FEFF`, он отбрасывается. Пустые чанки в начале не считаются «первым символом».
 3. **Комментарии.** Строка, начинающаяся с `:`, игнорируется (keep-alive провайдеров).
 4. **Поле и значение.** Строка делится по первому `:`. Нет двоеточия — вся строка = имя поля, значение пустое. Если значение начинается с одного пробела, он срезается (ровно один).
-5. **Поля.** `event` — тип события; `data` — значение добавляется в список строк данных; `id` — запоминается, если не содержит `U+0000`; `retry` — игнорируется (ядро не переподключается); прочие поля — игнорируются.
-6. **Диспетчеризация.** Пустая строка завершает событие: если список `data` непуст, выдаётся `ServerSentEvent(event, data.join('\n'), id)`; затем `event` и `data` сбрасываются (`id` сохраняется). Пустая строка без накопленных `data` ничего не выдаёт.
+5. **Поля.** `event` — тип события; `data` — значение добавляется в список строк данных; `id` — запоминается, если не содержит `U+0000`; `retry` — запоминается как `Duration` в миллисекундах, если значение непусто, состоит только из ASCII-цифр и не больше `maxSseRetry` = 24 ч (`int.tryParse`; сверх предела или при переполнении поле игнорируется, а не бросает исключение), иначе игнорируется; LLM-провайдеры его не используют (ядро не переподключается), а MCP-транспорт legacy берёт из него паузу возобновления потока (change `add-agent-mcp-client`, D10); прочие поля — игнорируются.
+6. **Диспетчеризация.** Пустая строка завершает событие: если список `data` непуст, выдаётся `ServerSentEvent(event, data.join('\n'), id, retry)`; затем `event` и `data` сбрасываются (`id` и `retry` сохраняются между событиями потока). Пустая строка без накопленных `data` ничего не выдаёт.
 7. **Конец потока.** Незавершённая строка и незавершённое событие (нет финальной пустой строки) отбрасываются.
 
 ```dart
@@ -423,6 +426,7 @@ final class ProviderConfig {
       this.reasoningFormat = ReasoningFormat.openai, this.systemRole = 'system',
       this.anthropicVersion = '2023-06-01', this.anthropicBeta = const [],
       this.promptCacheKey = false, this.listModels = true,
+      this.timeouts = LlmTimeouts.defaults, this.retry = const RetryPolicy(),
       this.quirks = ProviderQuirks.none, this.credentials});
   final String name;
   final ProviderApi api;
@@ -438,6 +442,8 @@ final class ProviderConfig {
   final List<String> anthropicBeta;
   final bool promptCacheKey;        // отправлять prompt_cache_key (§2.12.1); только openaiChat
   final bool listModels;            // запрашивать список моделей endpoint (§2.12.2)
+  final LlmTimeouts timeouts;       // connect / idle / idleReasoning провайдера (§2.10.1, §2.10.5, §15.4)
+  final RetryPolicy retry;          // бюджеты повторов провайдера (§2.10.2, §15.4)
   final ProviderQuirks quirks;      // после MVP: особенности сервера, задаёт пресет (§17.10.2)
   final CredentialSource? credentials;   // после MVP: пул ключей или OAuth-токен (§17.10.4, §17.10.6)
 }
@@ -572,7 +578,8 @@ data: [DONE]
 | `tools` | `[{"name","description","input_schema"}]`; у последнего — `"cache_control":{"type":"ephemeral"}`; поле не отправляется, если инструментов нет |
 | `tool_choice` | `{"type":"auto"}`, только если есть `tools` |
 | `stream` | `true` |
-| `thinking` | при `reasoningEffort != null`: `{"type":"enabled","budget_tokens": B}`. `B` = 2048 / 8192 / 16384 для low / medium / high, затем `B = min(B, max_tokens − 1024)`; если `B < 1024` — рассуждение не включается. Рассуждение помещается **внутри** `max_tokens`, а не сверх него. Откуда берётся `reasoningEffort` — §2.12.3 |
+| `thinking` | при `reasoningEffort != null`, по `ModelRef.thinkingMode`. `adaptive` (Claude 4.6 и новее; Claude 5.x отвечают на `budget_tokens` ошибкой 400): `{"type":"adaptive","display":"summarized"}` — модель сама решает, сколько рассуждать, а `summarized` возвращает читаемую сводку рассуждения вместо пустых блоков (умолчание API — `omitted`). `budget` (Claude 4.5 и старше): `{"type":"enabled","budget_tokens": B}`, `B` = 2048 / 8192 / 16384 для low / medium / high, затем `B = min(B, max_tokens − 1024)`; если `B < 1024` — рассуждение не включается. В обоих режимах рассуждение помещается **внутри** `max_tokens`, а не сверх него. Откуда берётся `reasoningEffort` — §2.12.3 |
+| `output_config` | только в режиме `adaptive` при `reasoningEffort != null`: `{"effort": "low" \| "medium" \| "high"}` |
 
 Алгоритм преобразования сообщений:
 
@@ -587,8 +594,8 @@ data: [DONE]
 
 ```json
 {
-  "model": "claude-sonnet-4-5",
-  "max_tokens": 16384,
+  "model": "claude-opus-5-5",
+  "max_tokens": 128000,
   "system": [{"type": "text", "text": "You are CodeLab...", "cache_control": {"type": "ephemeral"}}],
   "messages": [
     {"role": "user", "content": [{"type": "text", "text": "Fix the failing test"}]},
@@ -603,7 +610,8 @@ data: [DONE]
     "properties": {"path": {"type": "string"}}, "required": ["path"]}, "cache_control": {"type": "ephemeral"}}],
   "tool_choice": {"type": "auto"},
   "stream": true,
-  "thinking": {"type": "enabled", "budget_tokens": 8192}
+  "thinking": {"type": "adaptive", "display": "summarized"},
+  "output_config": {"effort": "medium"}
 }
 ```
 
@@ -708,6 +716,8 @@ StreamFunction withFallback(List<ModelRef> chain, StreamFunction Function(ModelR
 StreamFunction withCredentials(CredentialSource? source, StreamFunction Function(String? credential) adapterFor, {required Logger logger});   // после MVP (§17.10.4, §17.10.6)
 StreamFunction withPromptTools(StreamFunction inner, {required Random random, required Logger logger});   // после MVP (§17.10.11)
 StreamFunction createStreamFunction(ProviderConfig config, CoreLlmServices services);   // собирает всю цепочку
+StreamFunction createRoutedStreamFunction(List<ProviderConfig> providers, CoreLlmServices services,
+    {Map<String, String> unavailable = const {}});   // несколько провайдеров конфига; этап 8.5, D11 change add-agent-configuration
 // CoreLlmServices — порты хоста для LLM (http.Client, Clock, Random, Logger); после MVP —
 // поле final LlmDiagnostics? diagnostics;   // снимки зависаний (§17.10.10), из AgentCoreServices.llmDiagnostics (§10.3)
 
@@ -734,8 +744,18 @@ final class FallbackNotice { final ModelRef from, to; final LlmErrorClass cause;
 
 Порядок обёрток (изнутри наружу): адаптер провайдера → `withCredentials` (§17.10.4, §17.10.6) →
 `withWatchdogs` → `withPromptTools` (только при `supportsTools == false`, §17.10.11) →
-`withTransientRetry` → `withFallback`; цепочку `withFallback` даёт `ModelRoleResolver` (§17.10.5). Хост получает уже собранную функцию из `createStreamFunction`. Цикл получает
+`withTransientRetry` → `withFallback`; цепочку `withFallback` даёт `ModelRoleResolver` (§17.10.5). Хост получает уже собранную функцию из `createStreamFunction` (один провайдер) или `createRoutedStreamFunction` (несколько). Цикл получает
 `FallbackNotice` через `onNotice` и эмитит `AgentError(cls: fallback, retrying: true)`.
+
+**Маршрутизация по провайдерам** (`createRoutedStreamFunction`, change `add-agent-configuration`, D11).
+Конфиг (§15.4) задаёт несколько провайдеров, а `ModelRef.provider` уже называет провайдера
+(§2.12.2). Фабрика строит по одной цепочке `createStreamFunction` на провайдера лениво, при первом
+запросе, и выбирает её по `model.provider`; внутренности адаптеров остаются закрытыми (PKG-5), а
+второй копии маршрута у хостов (бинарь, встроенный хост этапа 7) нет. Провайдер из `unavailable`
+(`CoreConfig.providerProblems`: незаданная `api_key_env`, недоступный `api_key_secret`) даёт поток с
+ошибкой класса `auth` и текстом причины (`API key variable <VAR> is not set`) без HTTP-запроса;
+неизвестный провайдер — `badRequest` `unknown provider <id>`. Цепочку `withFallback` фабрика не
+строит: это делает `ModelRoleResolver` (§17.10.5), ключ `agent.fallback` до него не применяется.
 
 ### 2.10.1. Watchdogs
 
@@ -977,11 +997,13 @@ extension type const ModelId(String value) {     // "<provider>/<model>"; model 
 /// Метаданные модели из одного источника; null — источник поле не знает.
 final class ModelInfo {
   const ModelInfo({this.displayName, this.contextWindow, this.maxOutputTokens, this.cost,
-      this.supportsImages, this.supportsReasoning, this.hiddenReasoning, this.supportsTools});
+      this.supportsImages, this.supportsReasoning, this.hiddenReasoning, this.thinkingMode,
+      this.supportsTools});
   final String? displayName;
   final int? contextWindow, maxOutputTokens;
   final ModelCost? cost;
   final bool? supportsImages, supportsReasoning, hiddenReasoning;
+  final ThinkingMode? thinkingMode;
   final bool? supportsTools;   // после MVP: false — вызов инструментов через промпт (§17.10.11)
 }
 
@@ -1050,8 +1072,8 @@ API (§17.10.11).
 лимит ответа < окна).
 
 **Безопасные значения по умолчанию:** окно 32 000, лимит ответа 4 096, без картинок, без
-рассуждения, `hiddenReasoning: false`, `supportsTools: true`, цены неизвестны. Использование хотя бы одного такого поля —
-одна warning-запись `llm.catalog.default_used {model, fields}` на модель за процесс.
+рассуждения, `hiddenReasoning: false`, `thinkingMode: adaptive`, `supportsTools: true`, цены неизвестны. Использование хотя бы одного такого поля,
+кроме цен и `thinkingMode`, — одна warning-запись `llm.catalog.default_used {model, fields}` на модель за процесс.
 
 **Кэш на диске.** `$CODELAB_HOME/cache/models/<provider-id>-<fnv1a32(base_url)>.json` (функция —
 §8.9) и `$CODELAB_HOME/cache/models/metadata-<fnv1a32(metadata_url)>.json`; запись атомарная
@@ -1095,7 +1117,7 @@ refresh(force):
 
 resolve(id, role):
 для каждого поля ModelRef (contextWindow, maxOutputTokens, cost, supportsImages,
-supportsReasoning, hiddenReasoning, после MVP supportsTools) — первое не-null значение по порядку источников:
+supportsReasoning, hiddenReasoning, thinkingMode, после MVP supportsTools) — первое не-null значение по порядку источников:
 1. override      — providers.<p>.models.<m>.<поле> из конфига (явно записал человек)
 2. role          — llm.roles.<role>.context_window / .max_output_tokens (только эти два поля,
                    только при вызове с role)
@@ -1126,12 +1148,13 @@ endpoint, max output 32768 from remote catalog)`.
 
 | Провайдер (`ProviderConfig`) | `low` | `medium` | `high` |
 |---|---|---|---|
-| Anthropic (`anthropicMessages`) | `thinking: {"type":"enabled","budget_tokens": 2048}` | `budget_tokens: 8192` | `budget_tokens: 16384` |
+| Anthropic, `thinkingMode: adaptive` | `thinking: {"type":"adaptive","display":"summarized"}`, `output_config: {"effort":"low"}` | `"effort":"medium"` | `"effort":"high"` |
+| Anthropic, `thinkingMode: budget` | `thinking: {"type":"enabled","budget_tokens": 2048}` | `budget_tokens: 8192` | `budget_tokens: 16384` |
 | OpenAI (`reasoningFormat: openai`) | `"reasoning_effort": "low"` | `"medium"` | `"high"` |
 | OpenRouter (`reasoningFormat: openrouter`) | `"reasoning": {"effort": "low"}` | `"medium"` | `"high"` |
 | `reasoningFormat: none` | — | — | — |
 
-Для Anthropic бюджет ограничивается `min(B, max_tokens − 1024)`; `B < 1024` — рассуждение не
+Для Anthropic в режиме `budget` бюджет ограничивается `min(B, max_tokens − 1024)`; `B < 1024` — рассуждение не
 включается (§2.8). Значение `reasoningFormat` по умолчанию — `openai`; для хоста `openrouter.ai`
 — `openrouter`; конфиг `providers.<id>.reasoning_format` переопределяет.
 
@@ -1250,7 +1273,7 @@ sequenceDiagram
 * `core/openai-prompt-cache-key` (`openai_prompt_cache_key_test.dart`): `api.openai.com` без ключа конфига → `"prompt_cache_key": "<sessionId>"`; другой хост → поля нет; `prompt_cache_key: true` в конфиге другого хоста → поле есть; субагент → id дочерней сессии; суммаризатор → `<sessionId>:summary`; `cached_tokens` и `cache_write_tokens` → `cacheRead`/`cacheWrite`, `input` без них (LLM-12).
 * `model_catalog_test.dart` на fake `http.Client` и `FakeClock`: старт без сети берёт кэш и конфиг, первый HTTP-запрос — после публикации списка (LLM-13); свежий кэш не запрашивается; просроченный — отдаётся сразу и обновляется в фоне; `404` → `unsupported` без повторов до истечения `ttl`; `401` и таймаут — прежний список; пагинация Anthropic по `after_id`; фильтр embedding-моделей; лимит 500.
 * `model_resolution_order_test.dart`: таблица «поле × набор источников» — для каждого поля выигрывает первый источник по порядку §2.12.2; удалённый каталог с моделью, которой нет в списке, список не меняет (LLM-14); только безопасные значения → одно предупреждение `llm.catalog.default_used`.
-* `reasoning_effort_mapping_test.dart`: таблица §2.12.3 для каждого провайдера и уровня; модель без `supportsReasoning` → ни одного из полей `thinking`, `reasoning_effort`, `reasoning` (LLM-15); `budget_tokens` ограничен `max_tokens − 1024`.
+* `reasoning_effort_mapping_test.dart`: таблица §2.12.3 для каждого провайдера и уровня; модель без `supportsReasoning` → ни одного из полей `thinking`, `reasoning_effort`, `reasoning` (LLM-15); в режиме `adaptive` — `thinking.type: adaptive` и `output_config.effort` без `budget_tokens`; в режиме `budget` `budget_tokens` ограничен `max_tokens − 1024`.
 * `core/thinking-resets-idle-timeout` (`watchdog_reasoning_test.dart`, `FakeClock`): дельты рассуждения каждые 100 с в течение 400 с при `idle` 120 с — нет `timeout`; только `ping` каждые 30 с — `timeout` через 120 с; `hiddenReasoning` и 500 с тишины после `StartEvent` — нет `timeout`, 600 с — `timeout` с текстом про hidden reasoning; после первого блока тишина 121 с — `timeout` по `idle` (LLM-16).
 
 ---

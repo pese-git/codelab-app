@@ -1,6 +1,8 @@
 # 17.1. Web-инструменты: `web_fetch` и `web_search`
 
 > Часть [архитектуры ядра агента CodeLab](../agent-core-architecture.md). Status: Accepted. Общие соглашения, термины и порядок чтения — в оглавлении.
+>
+> **Статус реализации (сверено с кодом 2026-11-26).** Не реализовано: инструментов `web_fetch` и `web_search` в ядре нет; ключ `tools.web` распознаётся без применения (`settings_registry.dart`).
 
 ← [17. Спецификации после MVP](17-0-post-mvp.md) · [Оглавление ядра](../agent-core-architecture.md) · [17.2. Skills и шаблоны промптов](17-2-skills-and-templates.md) →
 
@@ -696,7 +698,7 @@ application/pdf. web_fetch returns HTML and text only.`
 * `test/host/profiles/<profile>.golden.json` (§10.12): `web` и `agent-serve` с `tools.web.enabled = false` не содержат схем `web_fetch`, `web_search` и секции `tools.web`; остальные профили содержат (WEB-8, HOST-4).
 * `no_real_network_guard_test.dart` (тест-сторож): в `test/**` пакетов ядра, `_io` и `_acp` нет `http.Client()`, `IOClient(`, `HttpClient(` и `InternetAddress.lookup(` вне `codelab_agent_io/test/net/` (WEB-11).
 * `packages/dart/codelab_agent_io/test/net/io_address_resolver_test.dart`: `localhost` → содержит `127.0.0.1` или `::1`; IP-литерал возвращается как есть; отмена до ответа → `CancelledException`. Внешних имён тест не разрешает.
-* Golden ACP-фикстура **`acp/tool-web-fetch-permission`** (`packages/dart/acp_testing/fixtures/acp/tool-web-fetch-permission.json`, цели T-13, P-01, P-16): кадры §17.1.7 — `tool_call` с `kind: "fetch"`, `session/request_permission` с `allow_always` для хоста, ответ `allow_once`, `in_progress`, `completed` с текстом в ограде; fake-ответ сайта задаётся в `setup.web` (`{"https://example.com/docs/intro": {"status": 200, "headers": {...}, "body": "..."}}`), драйвер conformance подставляет `MockClient`. Вариант `acp/tool-web-fetch-permission-reject`: `reject_once` → `tool_call_update` `failed` с `_meta.codelab.outcome: "rejected"` (расширение §13.12, через OpenSpec), запросов к сайту нет, ход продолжается.
+* Golden ACP-фикстура **`acp/tool-web-fetch-permission`** (`packages/dart/codelab_acp_testing/fixtures/acp/tool-web-fetch-permission.json`, цели T-13, P-01, P-16): кадры §17.1.7 — `tool_call` с `kind: "fetch"`, `session/request_permission` с `allow_always` для хоста, ответ `allow_once`, `in_progress`, `completed` с текстом в ограде; fake-ответ сайта задаётся в `setup.web` (`{"https://example.com/docs/intro": {"status": 200, "headers": {...}, "body": "..."}}`), драйвер conformance подставляет `MockClient`. Вариант `acp/tool-web-fetch-permission-reject`: `reject_once` → `tool_call_update` `failed` с `_meta.codelab.outcome: "rejected"` (расширение §13.12, через OpenSpec), запросов к сайту нет, ход продолжается.
 
 ---
 

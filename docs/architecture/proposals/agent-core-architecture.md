@@ -6,14 +6,23 @@ Date: 2026-10-21
 
 Решение: [ADR-0001](../adr/0001-embed-dart-agent-core-behind-acp.md)
 
-> Это **предложение**. Документ описывает целевое устройство пакета `codelab_agent_core` и его
-> адаптеров, которых в репозитории ещё нет. Общая картина миграции, клиенты и план этапов —
-> в [`dart-agent-and-clients.md`](dart-agent-and-clients.md); здесь — только ядро агента.
+> **Статус реализации (сверено 2026-11-23).** Принято и реализовано: ядро `codelab_agent_core` и
+> его адаптеры (`codelab_agent_io`, `codelab_agent_acp`, `codelab_agent_mcp`), хосты
+> `apps/codelab_agent` и `codelab_embedded` — этапы 0–8 плана миграции, их changes в
+> `openspec/changes/archive/`. Утверждённое поведение — `openspec/specs/agent-*` и
+> `openspec/specs/embedded-agent/`; при расхождении верны они. Спецификации после MVP (§17)
+> реализованы частично — статусы строк в [`agent-parity-goals.md`](agent-parity-goals.md) §3, что входит
+> в 1.0 — [`delivery-roadmap.md`](delivery-roadmap.md) §6.
+> Документ остаётся обоснованием решений и описанием контрактов. Общая картина миграции, клиенты
+> и план этапов — в [`dart-agent-and-clients.md`](dart-agent-and-clients.md); здесь — только
+> ядро агента.
 >
-> Документ (это оглавление и файлы каталога `agent-core/`) — **единственный источник** для реализации ядра. В нём описаны все решения, контракты,
-> алгоритмы, форматы и способы проверки; другие материалы для реализации не нужны. Если чего-то
-> не хватает, сначала дополняется этот документ (или OpenSpec design соответствующего change),
-> затем пишется код. Код, промпты и тесты ядра пишутся с нуля по этому описанию.
+> Документ (это оглавление и файлы каталога `agent-core/`) — основное описание решений, контрактов,
+> алгоритмов, форматов и способов проверки ядра; он подчинён `openspec/specs/` (`AGENTS.md` §3.1):
+> утверждённое поведение задают спецификации, при расхождении верны они, а документ правится
+> вслед за ними. Если для реализации чего-то не хватает, сначала дополняется этот документ (или
+> OpenSpec design соответствующего change), затем пишется код. Код, промпты и тесты ядра пишутся
+> с нуля по этому описанию и спецификациям.
 >
 > Python-агент (`codelab-agent/`, отдельный репозиторий) — не эталон поведения, а источник идей
 > второго этапа (ADR-0001, п. 8 и 10; [`dart-agent-and-clients.md`](dart-agent-and-clients.md) §7б).
@@ -31,7 +40,7 @@ Date: 2026-10-21
 * [`../testing.md`](../testing.md) — тестовая стратегия; сюда добавляются тесты из блоков «Как проверить».
 * [`../layers-and-dependencies.md`](../layers-and-dependencies.md), [`../error-handling.md`](../error-handling.md), [`../observability.md`](../observability.md) — общие правила зависимостей, ошибок и логирования.
 * [`../../../AGENTS.md`](../../../AGENTS.md) — §3.4 (не придумывать ACP), §10 (разрешения), §12 (async), §16 (наблюдаемость).
-* `docs/acp/protocol/` — спецификация ACP: `05-Prompt Turn.md`, `08-Tool Calls.md`, `09-File System.md`, `10-Terminal.md`, `11-Agent Plan.md`, `15-Extensibility.md`, `17-Schema.md`.
+* `docs/protocols/acp/protocol/` — спецификация ACP: `05-Prompt Turn.md`, `08-Tool Calls.md`, `09-File System.md`, `10-Terminal.md`, `11-Agent Plan.md`, `15-Extensibility.md`, `17-Schema.md`.
 
 ## Как пользоваться документом
 
@@ -105,7 +114,7 @@ Date: 2026-10-21
 | 17 | [Спецификации после MVP](agent-core/17-0-post-mvp.md) | `agent-core/17-0-post-mvp.md` | 49 |
 | 17.1 | [Web-инструменты: `web_fetch` и `web_search`](agent-core/17-1-web-tools.md) | `agent-core/17-1-web-tools.md` | 703 |
 | 17.2 | [Skills и шаблоны промптов](agent-core/17-2-skills-and-templates.md) | `agent-core/17-2-skills-and-templates.md` | 695 |
-| 17.3 | [Субагенты: инструмент `task`](agent-core/17-3-subagents.md) | `agent-core/17-3-subagents.md` | 1242 |
+| 17.3 | [Субагенты: инструмент `agent`](agent-core/17-3-subagents.md) | `agent-core/17-3-subagents.md` | 1446 |
 | 17.4 | [Вынос огромного результата инструмента в файл (T-28)](agent-core/17-4-output-spill.md) | `agent-core/17-4-output-spill.md` | 428 |
 | 17.5 | [Настройка агента: провайдеры, секреты, реестр настроек, живая перезагрузка](agent-core/17-5-agent-setup.md) | `agent-core/17-5-agent-setup.md` | 1037 |
 | 17.6 | [Управление сессиями: переименование, ветки, перемотка, lease](agent-core/17-6-session-management.md) | `agent-core/17-6-session-management.md` | 1007 |
@@ -118,3 +127,4 @@ Date: 2026-10-21
 | 17.13 | [Масштаб сессий](agent-core/17-13-session-scale.md) | `agent-core/17-13-session-scale.md` | 1002 |
 | 17.14 | [Расширения: хуки, плагины, обмен провайдерами, Terminal-Bench](agent-core/17-14-extensions.md) | `agent-core/17-14-extensions.md` | 1233 |
 | 17.15 | [A2A: удалённые агенты и агент как A2A-сервер](agent-core/17-15-a2a.md) | `agent-core/17-15-a2a.md` | 606 |
+| 17.16 | [Список задач сессии (менеджер задач)](agent-core/17-16-task-list.md) | `agent-core/17-16-task-list.md` | 281 |

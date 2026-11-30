@@ -1,0 +1,221 @@
+{
+  "llm": {
+    "model": {
+      "provider": "scripted",
+      "modelId": "scripted-1",
+      "contextWindow": 32768
+    },
+    "steps": [
+      {
+        "expect": {
+          "lastMessage": {
+            "role": "user",
+            "$textContains": "start working on the plan"
+          }
+        },
+        "reply": [
+          {
+            "toolCall": {
+              "id": "call_1",
+              "name": "task_create",
+              "arguments": {
+                "subject": "Read auth module and locate token refresh call sites",
+                "priority": "medium"
+              }
+            }
+          }
+        ],
+        "stopReason": "toolUse"
+      },
+      {
+        "expect": {
+          "toolResult": {
+            "toolCallId": "call_1",
+            "isError": false
+          }
+        },
+        "reply": [
+          {
+            "toolCall": {
+              "id": "call_2",
+              "name": "task_create",
+              "arguments": {
+                "subject": "Run melos analyze to confirm no new lint issues",
+                "priority": "high"
+              }
+            }
+          }
+        ],
+        "stopReason": "toolUse"
+      },
+      {
+        "expect": {
+          "toolResult": {
+            "toolCallId": "call_2",
+            "isError": false
+          }
+        },
+        "reply": [
+          {
+            "toolCall": {
+              "id": "call_3",
+              "name": "task_create",
+              "arguments": {
+                "subject": "Open PR for review",
+                "priority": "low"
+              }
+            }
+          }
+        ],
+        "stopReason": "toolUse"
+      },
+      {
+        "expect": {
+          "toolResult": {
+            "toolCallId": "call_3",
+            "isError": false
+          }
+        },
+        "reply": [
+          {
+            "toolCall": {
+              "id": "call_4",
+              "name": "task_update",
+              "arguments": {
+                "id": "1",
+                "status": "completed"
+              }
+            }
+          }
+        ],
+        "stopReason": "toolUse"
+      },
+      {
+        "expect": {
+          "toolResult": {
+            "toolCallId": "call_4",
+            "isError": false
+          }
+        },
+        "reply": [
+          {
+            "toolCall": {
+              "id": "call_5",
+              "name": "task_update",
+              "arguments": {
+                "id": "2",
+                "status": "in_progress"
+              }
+            }
+          }
+        ],
+        "stopReason": "toolUse"
+      },
+      {
+        "expect": {
+          "toolResult": {
+            "toolCallId": "call_5",
+            "isError": false
+          }
+        },
+        "reply": [
+          {
+            "text": "plan started"
+          }
+        ],
+        "stopReason": "stop"
+      },
+      {
+        "expect": {
+          "lastMessage": {
+            "role": "user",
+            "$textContains": "keep going"
+          }
+        },
+        "reply": [
+          {
+            "toolCall": {
+              "id": "call_6",
+              "name": "task_update",
+              "arguments": {
+                "id": "2",
+                "description": "Keep going on the analyze step"
+              }
+            }
+          }
+        ],
+        "stopReason": "toolUse"
+      },
+      {
+        "expect": {
+          "toolResult": {
+            "toolCallId": "call_6",
+            "isError": false
+          }
+        },
+        "reply": [
+          {
+            "text": "still working"
+          }
+        ],
+        "stopReason": "stop"
+      },
+      {
+        "expect": {
+          "lastMessage": {
+            "role": "user",
+            "$textContains": "finish the plan"
+          }
+        },
+        "reply": [
+          {
+            "toolCall": {
+              "id": "call_7",
+              "name": "task_update",
+              "arguments": {
+                "id": "2",
+                "status": "completed"
+              }
+            }
+          }
+        ],
+        "stopReason": "toolUse"
+      },
+      {
+        "expect": {
+          "toolResult": {
+            "toolCallId": "call_7",
+            "isError": false
+          }
+        },
+        "reply": [
+          {
+            "toolCall": {
+              "id": "call_8",
+              "name": "task_update",
+              "arguments": {
+                "id": "3",
+                "status": "completed"
+              }
+            }
+          }
+        ],
+        "stopReason": "toolUse"
+      },
+      {
+        "expect": {
+          "toolResult": {
+            "toolCallId": "call_8",
+            "isError": false
+          }
+        },
+        "reply": [
+          {
+            "text": "plan finished"
+          }
+        ],
+        "stopReason": "stop"
+      }
+    ]
+  }
+}

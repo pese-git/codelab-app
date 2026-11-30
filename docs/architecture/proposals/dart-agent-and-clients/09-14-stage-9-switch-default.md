@@ -13,28 +13,61 @@
    `packages/dart/codelab_architecture_tests/test/parity_evidence_test.dart` разбирает таблицы
    матрицы целей и для каждой строки Must проверяет, что доказательство существует и прошло:
    `acp/<id>` — файл фикстуры; `cli/<id>` — тест с таким именем в `apps/codelab_cli/test/e2e`;
-   `app:<файл>` — файл в `apps/codelab_app/integration_test`; `core/<id>` — тест в агентских
+   `app:<файл>` — файл в `apps/codelab_desktop/integration_test`; `core/<id>` — тест в агентских
    пакетах. Существования мало: тест читает машинные отчёты последнего ночного прогона CI
-   (JUnit XML `codelab test-scenario --junit` и `dart test --reporter json` всех наборов,
-   артефакт `parity-results/`) и требует для каждого доказательства статус `pass`; `skip`
+   (JUnit XML `codelab test-scenario --junit` и `dart test --reporter json` всех Dart VM-наборов,
+   артефакт `parity-results/`), а для `app:` — отчёт локального прогона Flutter-тестов
+   приложения (`flutter test --reporter json`, каталог `parity-results/app/`, приложен к
+   `proposal.md` change `switch-default-agent-to-dart`; в GitHub CI они не запускаются, прогон —
+   в ветке `release/<version>`, §9.5, `AGENTS.md` §21), и требует для каждого доказательства статус `pass`; `skip`
    (в том числе тег `scripted-only` в режиме `dart`) и отсутствие в отчёте считаются
    незакрытой строкой. Падает со списком строк и причиной: `missing` (нет файла или теста),
    `not-run` (нет в отчёте), `failed`, `skipped`.
+   Уточнения change [`switch-default-agent-to-dart`](../../../../openspec/changes/switch-default-agent-to-dart/design.md) (решения пользователя 2026-11-09):
+   * правило `skip` — по источникам (D5, Q5): у каждого вида доказательства обязательный источник,
+     где нужен `pass` (`acp/` — `conformance:agent` или транспортный драйвер `codelab-agent`;
+     `cli/` — `test:e2e:cli:dart-agent`; `app:` — `test:e2e:app:dart-agent`). Пропуск в
+     дополнительном источнике (`test-scenario` против встроенного агента, режим встроенного агента
+     app) допустим только с причиной из перечня `allowedSkips` со ссылкой на спецификацию;
+   * путь файла теста в критерии — доказательство (все тесты файла `pass`); `acp/*` и `app:*` —
+     весь корпус и все файлы `integration_test` (D3, Q4);
+   * существование доказательств проверяется в каждом прогоне сторожа с временным храповиком
+     `knownGaps`, статус — только по отчётам (`CODELAB_PARITY_RESULTS`, D4);
+   * в ночном прогоне на `develop` доказательства `app:` получают статус `deferred`; ворота MVP —
+     итоговый прогон теста с отчётом третьей ночи и отчётами app (`CODELAB_PARITY_APP_RESULTS`,
+     D9, Q6). Ночные отчёты — артефакты CI, отчёт третьей ночи и отчёты app — в каталоге
+     `evidence/` change.
 2. **9.2.** Закрыть оставшиеся строки Must (по отчёту 9.1).
 3. **9.3. Профили по умолчанию:** в app — «Встроенный агент» (не нужен отдельный бинарь) и
    встроенный профиль «codelab-agent (stdio)» с командой `codelab-agent serve --stdio` вместо
-   `codelab serve --stdio` в `codelabAgentStdioProfile`; в CLI — `embedded`.
+   `codelab serve --stdio` в `codelabAgentStdioProfile`; в CLI — `embedded`. Профиль по умолчанию
+   закрывает change `add-app-settings-shell` (D5, D21): без явного выбора и app, и `codelab` без
+   `--agent` всегда запускают встроенный агент. `default` — алиас встроенного агента (`-a default` =
+   `-a embedded`), id `default` зарезервирован, а старая запись `default` в `profiles.json`
+   игнорируется с предупреждением. До этого change CLI брал профиль `default`, если он есть (D13,
+   п. 1 change `add-embedded-agent-mode`).
+   Встроенный stdio-профиль «codelab-agent (stdio)» остаётся за 9.3: в этом change свой stdio-агент
+   сохраняется через «Add profile», где по умолчанию `codelab-agent serve --stdio`.
+   **Итог 9.3** (change `switch-default-agent-to-dart`, D10, D11; решения пользователя
+   2026-11-09, Q1, Q2): `codelabAgentStdioProfile` — `codelab-agent (stdio)`,
+   `codelab-agent serve --stdio`, единственный источник значений по умолчанию «Add profile»;
+   отдельной встроенной строки stdio на странице «Connection» нет. Сохранённые профили с
+   `codelab serve` не переписываются — замена команды описана в пользовательской документации.
 4. **9.4. Поставка** (Should — не блокирует MVP; веха «продукт 1.0») по §12.7: `release.yml`, артефакты `codelab` и `codelab-agent` для пяти
    целей, подписанный `SHA256SUMS`, скрипты `install.sh` / `install.ps1` и каналы (U-29),
    происхождение сборки; инструкция установки. Переключение по умолчанию МОЖЕТ выйти
    `beta`-релизом; первый публичный `stable`-релиз выпускается только вместе с подписанными
-   дистрибутивами app (D-16, REL-4) и опубликованной политикой конфиденциальности (D-18,
-   REL-9, §12.7.7). До первого релиза заменить `com.example.codelabApp` и
+   дистрибутивами app (D-16, REL-4), опубликованными политикой конфиденциальности (D-18,
+   REL-9, §12.7.7) и условиями использования (D-29, §12.7.7а; решение пользователя 2026-11-20). До первого релиза заменить `com.example.codelabApp` и
    `PRODUCT_COPYRIGHT` в `AppInfo.xcconfig`, создать платформы `windows` и `linux` app.
 5. **9.5. Предупреждение о Python-сессиях** в пользовательской документации: сохранённые сессии
    Python-агента не переносятся, мигратора нет (agent-core-architecture §16.1, задача 3.7).
 6. **9.6. Онбординг** (Should — не блокирует MVP): нет ключа провайдера → мастер в CLI и экран настройки в app вместо голой
-   ошибки (U-17, D-05; §12.4.3–§12.4.5).
+   ошибки (U-17, D-05; §12.4.3–§12.4.5). Выполняет change [`add-provider-setup-ui`](../../../../openspec/changes/archive/2026-11-09-add-provider-setup-ui/design.md): мастер первого
+   запуска CLI только на TTY, без TTY и в `-p` — прежний код `64` (D16, решение Q4); страница
+   Providers и мастер в app (D10, D7). Onboarding app (D-11) — отдельный change
+   [`add-app-onboarding`](../../../../openspec/changes/archive/2026-11-21-add-app-onboarding/design.md) (решение Q3); ветку
+   `OnboardingDestination` он вводит сам, веха M4 (решения пользователя 2026-11-20, Q1 и Q7 того change).
 7. **9.7. Документация** по чек-листу `docs/architecture/adr/README.md`: `AGENTS.md`
    дописывается окончательно, а не создаётся — правила агентских пакетов и TDD внесены на
    этапе 0 (задача 0.11), вложенные `AGENTS.md` новых пакетов — на их этапах; здесь §5
@@ -44,13 +77,21 @@
    матрицы до кода, пары "тест → реализация" в `tasks.md`; и правило итераций §9.0 п.8: unit-тесты
    на каждое новое поведение, интеграционные — на каждую пересечённую границу), `platform-integration.md`,
    `technology-stack.md`
-   (`args`, `yaml`, `yaml_edit`, `toml` только для чтения `codelab.toml`); пользовательская
+   (`args`, `yaml`, `yaml_edit`; без `toml` — `codelab.toml` не читается, решение пользователя
+   2026-10-29, change `add-agent-configuration`); пользовательская
    документация: установка (скрипты §12.7.5, проверка подписи вручную — `docs/release/verify.md`),
-   README репозитория со ссылками на установку и `PRIVACY.md` (D-18), конфигурация (`config.yaml`), LiteLLM Proxy как `baseUrl`, миграция с
-   `codelab.toml` командой `codelab config migrate`.
+   README репозитория со ссылками на установку, `PRIVACY.md` (D-18) и `TERMS.md` (D-29), конфигурация (`config.yaml`), LiteLLM Proxy как `baseUrl`, ручной перенос настроек Python-агента
+   из `codelab.toml` по таблице соответствия ключей (agent-core-architecture §15.7) вместо команды
+   `codelab config migrate`, которой нет.
+   **Распределение** (change `switch-default-agent-to-dart`, D12, D13; решение пользователя
+   2026-11-09, Q7): этот change — архитектурные документы, `AGENTS.md` §5 и пользовательская
+   документация MVP в `docs/user/` (сборка из исходников, `config.yaml`, LiteLLM Proxy, ручной
+   перенос, предупреждение о Python-сессиях, Zed). Установка и `docs/release/verify.md` — с
+   change `add-release-pipeline-and-installer` (9.4); `PRIVACY.md`, `TERMS.md` и ссылки на них в
+   README — с change `add-app-legal-page` (D-18, D-29; §12.7.7а; публикация на сайте и в каталоге релиза — 9.4).
 8. **9.8. Ручная проверка совместимости с Zed** — чек-лист ниже («Чек-лист Zed»); проводит
-   ответственный за релиз. Сверка с другим ACP-агентом — не на глаз, а диффом trace на том же
-   сценарии (там же).
+   ответственный за релиз. Сверка с другим ACP-агентом — не на глаз, а диффом журналов ACP Zed
+   на том же сценарии (там же).
 9. **9.9. Заморозка и удаление:** с переключения Python-агент получает только исправления
    безопасности (заморозка — часть MVP). Удаление — после одного релизного цикла без регрессий:
    после переключения опубликована одна версия канала `stable` (первая такая версия выходит с
@@ -58,36 +99,74 @@
    со строкой Must матрицы. Тогда Python-агент удаляется вместе с Python TUI отдельным change
    `retire-python-agent`; команда `codelab` принадлежит CLI, `codelab serve` — алиас на
    `codelab-agent serve` в течение этой одной `stable`-версии.
-10. **9.10. Чтение `codelab.toml`:** после переключения по умолчанию чтение устаревшего файла
-    объявляется устаревшим — подсказка при старте (agent-core-architecture §15.7) называет срок
-    удаления. Само удаление читателя, `package:toml` и команды `config migrate` — отдельный
-    OpenSpec change `remove-legacy-codelab-toml` после вывода Python-агента (9.9); до него
-    `core/config-reads-legacy-codelab-toml` остаётся обязательным тестом.
+   Заморозка, удаление и алиас — scope `retire-python-agent` (решение пользователя 2026-11-09, Q3):
+   алиас появляется не позже первого выпуска с установщиком, который ставит `codelab` под общим
+   именем (9.4); политика заморозки публикуется до ворот MVP (change `switch-default-agent-to-dart`, D1).
+   **Итог 9.9** (change [`retire-python-agent`](../../../../openspec/changes/archive/2026-11-10-retire-python-agent/design.md),
+   D1–D13; решения пользователя 2026-11-10, Q1–Q8):
+   * политика заморозки — раздел [«Поддержка Python-агента»](../../../user/migrating-from-python-agent.md#поддержка-python-агента)
+     пользовательской документации и баннер в README `pese-git/codelab-agent`; действует с её
+     публикации (D3); исправляются только уязвимости по перечню D2;
+   * условие удаления проверяется по трекеру: нет открытых issue с меткой `parity-regression`
+     (id строки Must в заголовке); решение подписывают владелец продукта и ответственный за релиз
+     в `proposal.md` change удаления (D4);
+   * алиас `codelab serve …` → `codelab-agent serve …` запускает отдельный бинарь (рядом с
+     `codelab`, затем `PATH`) с общим stdio и предупреждением в stderr; `codelab serve` без флагов
+     — тоже алиас (Q1, Q2); делается сразу, не дожидаясь 9.4 (Q4); помечен deprecated в первой
+     `stable` и снимается первой minor-версией после условия удаления — исключение §12.7.8 (Q3);
+   * удаление в этом репозитории (снятие алиаса, режим `python` e2e, упоминания) — отдельный
+     change `remove-python-agent` после подписи условия (D13, Q6); Python TUI и Python-агент —
+     завершающий тег и архивирование репозитория владельцем (внешние шаги, Q8); алиаса
+     `codelab connect` нет (Q7).
+
+   **Открытые внешние шаги 9.9.** Change `retire-python-agent` заархивирован 2026-11-10. Его внешние
+   шаги не закрыты и перенесены сюда (решение пользователя 2026-11-10). Полные формулировки — задачи
+   E.1–E.6 в [`tasks.md`](../../../../openspec/changes/archive/2026-11-10-retire-python-agent/tasks.md)
+   архива. Выполняет владелец `pese-git/codelab-agent` (Q8):
+   * [x] **E.1** (2026-11-11, коммиты `f2e440cf`, `d6bf0020`) — баннер «Заморожен: только исправления безопасности» в README `pese-git/codelab-agent`
+     и та же строка в описании репозитория. Вместе с merge итерации 0 закрывает задачу 4.4 change
+     `switch-default-agent-to-dart`, ссылка на коммит — в его `proposal.md` (D5);
+   * [ ] **E.2** — метка `parity-regression` и шаблон issue «Регрессия относительно Python-агента» в
+     трекере `codelab-app` (D4); Security Advisories в Python-репозитории (D2);
+   * [ ] **E.3** — в `release/<version>` первой `stable`: запись в `CHANGELOG.md` «`codelab serve`
+     deprecated» (D11);
+   * [ ] **E.4** — после подписи таблицы D4: архивировать `pese-git/codelab-agent` вместе с Python TUI;
+   * [ ] **E.5** — после подписи таблицы D4, до E.4: завершающий тег и запись о прекращении поддержки
+     в README. Выпуска на PyPI нет (Q8);
+   * [ ] **E.6** — после выполнения условия D4: change `remove-python-agent` в этом репозитории. Он
+     снимает и маркер алиаса из известных переменных агента (D13).
 11. **9.11. Решение о песочнице ОС (P-13):** пересмотреть Won't «сейчас» по модели угроз после
     переключения по умолчанию: оставить границу папки и одобрения, песочница только на macOS или
     полноценная песочница на трёх ОС (agent-core-architecture §16.3). Итог — ADR; при решении
     «делать» — строка P-13 в матрице получает приоритет и этап, при «не делать» — снимается
     пометка «сейчас».
 
-**OpenSpec change.** `switch-default-agent-to-dart` (scope: профили по умолчанию, онбординг,
-предупреждение о непереносимых Python-сессиях), `add-release-pipeline-and-installer` (scope:
+**OpenSpec change.** [`switch-default-agent-to-dart`](../../../../openspec/changes/switch-default-agent-to-dart/proposal.md)
+(scope: 9.1, 9.2, вторая половина 9.3, 9.5, 9.7 без установки, `PRIVACY.md` и `TERMS.md`, таблица 9.8 и ворота
+MVP; онбординг 9.6 сделан change `add-provider-setup-ui`), `add-release-pipeline-and-installer` (scope:
 поставка 9.4, U-29, §12.7.2–§12.7.6, §12.7.8), `add-signed-app-distributions` (D-16) и
-`add-privacy-policy` (D-18, §12.7.7) и `retire-python-agent` (scope: заморозка, сроки удаления,
-алиасы команд). Смена значения по умолчанию `ui.mode` в CLI с `line` на `tui` после приёмки
+`add-app-legal-page` (D-18, D-29, §12.7.7, §12.7.7а), `retire-python-agent` (scope: политика заморозки, условие
+удаления, алиас `codelab serve`) и `remove-python-agent` (scope: снятие алиаса, режима `python`
+e2e и упоминаний Python-агента — после условия удаления 9.9). Смена значения по умолчанию `ui.mode` в CLI с `line` на `tui` после приёмки
 U-12 — отдельный OpenSpec change, не входящий в эти два (§12.2.1). `tasks.md` — пары
 "тест → реализация" со ссылкой на критерий (§9.0, правило 3); для 9.2 — по строке Must из
 отчёта 9.1.
 
 **Чек-лист Zed (9.8).** Версия Zed фиксируется в `design.md` change `switch-default-agent-to-dart`
 (номер версии и дата) и не меняется во время проверки. Zed запускает
-`codelab-agent serve --stdio` как внешнего агента; доказательство каждого шага — скриншот и
-фрагмент ACP trace агента (`$CODELAB_HOME/logs/acp-trace.jsonl`, agent-core-architecture §12.5;
-для сверки полей — debug-сборка с `logging.trace_payload: true`). Результаты — таблица в
+`codelab-agent serve --stdio` как внешнего агента; доказательство каждого шага — скриншот,
+фрагмент журнала ACP самого Zed (просмотр «ACP logs», команда `dev: open acp logs`) и фрагмент
+лога агента `--log-file <путь> --log-level debug` (решение пользователя 2026-11-10, Q11 в
+`design.md` change). Trace-файл агента `$CODELAB_HOME/logs/acp-trace.jsonl`
+(agent-core-architecture §12.5) — после MVP: ключи `logging.trace` и `logging.trace_payload`
+схема конфигурации читает, но не применяет (`applied: false`). Журнал Zed содержит полные кадры,
+поэтому проверка идёт на тестовом проекте без секретов, а фрагменты редактируются по
+`observability.md` до коммита. Результаты — таблица в
 `design.md` со ссылками на файлы; проверку проводит и подписывает ответственный за релиз.
 
 | № | Шаг | Пройдено, если | Не пройдено, если |
 |---|---|---|---|
-| 1 | подключение | Zed показывает агента готовым; в trace `initialize` с ответом `protocolVersion: 1` | ошибка подключения, нет ответа за 10 с |
+| 1 | подключение | Zed показывает агента готовым; в журнале ACP Zed `initialize` с ответом `protocolVersion: 1` | ошибка подключения, нет ответа за 10 с |
 | 2 | возможности | ответ `initialize` содержит `loadSession`, `promptCapabilities`, `mcpCapabilities`; Zed не сообщает о несовместимости | Zed отключает функцию из-за ответа агента |
 | 3 | промпт и стриминг | текст приходит частями до ответа на `session/prompt`; все `session/update` хода — раньше ответа | текст появляется только целиком или после ответа |
 | 4 | инструмент и одобрение «разрешить» | `tool_call` → `session/request_permission` → после «allow» — `tool_call_update` `completed` | вызов без запроса одобрения или зависание |
@@ -101,7 +180,7 @@ U-12 — отдельный OpenSpec change, не входящий в эти д�
 
 Сверка с другим ACP-агентом: если для сверки выбран агент, его имя и версия записываются в
 `design.md`; шаги 3–5 и 8 прогоняются в Zed на одном и том же промпте с ним и с
-`codelab-agent`, trace обоих нормализуются (id, время, тексты модели) и сравниваются по порядку
+`codelab-agent`, журналы ACP Zed обоих нормализуются (id, время, тексты модели) и сравниваются по порядку
 методов и форме сообщений. Пройдено: одинаковый порядок «все `session/update` до ответа на
 `session/prompt`», отказ не завершает ход у обоих, лишние поля не ломают Zed. Если агент для
 сверки не выбран, сверка не проводится — чек-лист выше достаточен.
@@ -119,11 +198,15 @@ Python-агента; `docs/architecture/adr/README.md`.
   условий с доказательствами в `proposal.md` change `switch-default-agent-to-dart` подписана
   владельцем продукта (решение о переключении) и ответственным за релиз (доказательства и
   сборка).
-* «Три ночи подряд»: ночной CI-прогон (`schedule` в `.github/workflows/ci.yml`, §9.5) наборов `test:e2e:app:*`,
-  `test:e2e:app:dart-agent`, `test:e2e:app:embedded`, `test:e2e:cli` и `parity_evidence_test`
-  зелёный в трёх последовательных запусках по расписанию на одной ветке `main` без ручного
-  перезапуска упавших заданий; любой красный или пропущенный запуск обнуляет счёт. Ссылки на
-  три запуска — в `proposal.md`.
+* «Три ночи подряд»: ночной CI-прогон (`schedule` в `.github/workflows/ci.yml`, §9.5) Dart VM-наборов —
+  обязательные джобы, `conformance:agent`, `test:e2e:cli` и `parity_evidence_test` — зелёный в
+  трёх последовательных запусках по расписанию на ветке `develop` без ручного перезапуска упавших
+  заданий; любой красный или пропущенный запуск обнуляет счёт. Ссылки на три запуска — в
+  `proposal.md`.
+* Flutter-тесты приложения (`test:e2e:app:*`, `test:e2e:app:dart-agent`, `test:e2e:app:embedded`)
+  в GitHub CI не запускаются (§9.5): три последовательных зелёных прогона на устройстве (macOS)
+  на одном коммите ветки `release/<version>` без перезапуска упавших тестов (`AGENTS.md` §21); отчёты (`flutter test --reporter json`), версия
+  macOS и хэш коммита — в `proposal.md`.
 * Чек-лист Zed (9.8) пройден по всем 11 шагам, версия Zed и доказательства записаны в
   `design.md`, подписан ответственным за релиз.
 * Профили по умолчанию переключены (9.3), Python-агент заморожен (9.9), предупреждение о
@@ -131,8 +214,12 @@ Python-агента; `docs/architecture/adr/README.md`.
 
 Если сделано (Should — не блокирует MVP):
 
-* 9.4 — выпуск по §12.7 (веха «продукт 1.0»); 9.6 — онбординг U-17 и D-05 с тестами §12.4.13.
-* Удаление Python-агента (9.9) — после одной `stable`-версии, вне ворот MVP.
+* 9.4 — выпуск по §12.7 (веха «продукт 1.0»); 9.6 — онбординг U-17 и D-05 с тестами §12.4.13 (change `add-provider-setup-ui`).
+* Навыки E-06 (Should 1.0, [дорожная карта §6.1](../delivery-roadmap.md#61-should-в-10), строка 9) — первая задача
+  после ворот MVP и до 9.4: change [`add-agent-skills`](../../../../openspec/changes/archive/2026-11-18-add-agent-skills/proposal.md)
+  (решение пользователя 2026-11-12, Q1–Q3 его design.md). Change готовится во время ночей ворот,
+  реализуется по TDD после их закрытия.
+* Удаление Python-агента (9.9) — после одной `stable`-версии, вне ворот MVP; change `remove-python-agent`.
 
 **Зависимости.** Этапы 7 и 8.
 

@@ -15,7 +15,7 @@
 ```dart
 enum ToolTier { read, write, network, exec }   // по умолчанию exec (TOOL-5); network — выход в сеть
                                                // по адресу, выбранному моделью (после MVP, §17.1),
-                                               // и task с удалённым A2A-агентом (tierOf, §17.15.3)
+                                               // и agent с удалённым A2A-агентом (tierOf, §17.15.3)
 enum ToolExecutionMode { parallel, sequential }
 enum ToolKind { read, edit, delete, move, search, execute, think, fetch, other }   // = ACP ToolKind
 enum ContentTrust { trusted, untrusted }
@@ -31,27 +31,36 @@ abstract base class AgentTool {
   /// С этапа 3 (§17.4.2): результат больше лимитов усечения выносится в файл, а не усекается.
   bool get spillable => false;
   SpillDirection get spillDirection => SpillDirection.head;
-  bool get redactResult => true;   // false — результат не редактируется (код модели, §12.4.2)
-  ToolPresentation present(Map<String, Object?> args);     // title, locations, diffs (может читать env)
-  String permissionPattern(Map<String, Object?> args);      // шаблон для allow_always (§7.5)
+  bool get redactResult => true;   // после 1.0 (P-10, §12.4, R8-1): false — результат не редактируется (код модели, §12.4.2)
+  /// true — инструмент усекает вывод сам со своим уведомлением (§6.3.5); иначе точка исполнения
+  /// усекает голову с общим уведомлением `[Output truncated: showing the first N lines of M.]` (TOOL-9).
+  bool get truncatesOutput => false;
+  /// title, locations, diffs; читает env из ctx (edit строит diff заранее). args могут быть сырыми
+  /// (до валидации): исключение — title = имя инструмента.
+  Future<ToolPresentation> present(Map<String, Object?> args, ToolContext ctx);
+  String permissionPattern(Map<String, Object?> args, String cwd);   // шаблон для allow_always (§7.5); пути — относительно cwd
   /// Проверка аргументов до разрешений: английский текст ошибки для модели или null.
   /// Отклонённый вызов не доходит до PermissionPolicy и не порождает вопрос человеку (§6.3.1, шаг 3a).
   /// preflight, prepare и rewriteArgs идут до разрешений и не имеют побочных эффектов (PERM-1),
   /// кроме `prepare` инструмента `lsp` (§17.8, исключение PERM-1).
   String? preflight(Map<String, Object?> args) => null;
+  /// Путь, который точка исполнения держит под PathLock сессии на время execute (§6.3.4, TOOL-7);
+  /// null — блокировка не нужна. args — сырые аргументы: место в очереди занимается при announce,
+  /// в порядке ответа, до валидации. Переопределяют write и edit.
+  String? lockPath(Map<String, Object?> args) => null;
   // После MVP (§17.8.2): уровень, вид, режим пакета и вариант «разрешить всегда» могут зависеть
   // от аргументов. По умолчанию — объявленные значения, поэтому прочие инструменты не меняются.
   ToolTier tierOf(Map<String, Object?> args) => tier;          // политика читает tierOf (§7.4, шаг 7)
   ToolKind kindOf(Map<String, Object?> args) => kind;          // ACP kind, PermissionRequest.kind
   ToolExecutionMode? executionModeOf(Map<String, Object?> args) => executionMode;   // режим пакета (§5.5)
   bool offersAllowAlways(Map<String, Object?> args) => true;   // false → вариант allow_always не предлагается
-  String get permissionKeyName => name;   // после MVP (§17.3.8.1): task_send, task_resume → 'task'; ключ PermissionKey и PolicyRules (§7.3)
+  String get permissionKeyName => name;   // после MVP (§17.3.8.1): agent_send, agent_resume → 'agent'; ключ PermissionKey и PolicyRules (§7.3)
   /// Асинхронная подготовка после preflight и до разрешений (§6.3.1, шаг 3b). Ошибка — текст для
-  /// модели, вопрос человеку не задаётся. presentation заменяет present(args) в запросе разрешения.
+  /// модели, вопрос человеку не задаётся. presentation заменяет present(args, ctx) в запросе разрешения.
   Future<ToolPreparation> prepare(Map<String, Object?> args, ToolContext ctx) async => const ToolPrepared();
   Future<ToolExecutionResult> execute(Map<String, Object?> args, ToolContext ctx);
   ArgsRewrite? rewriteArgs(Map<String, Object?> rawArgs) => null;   // после MVP, P-14 (§17.12.6): только exec
-  bool get heartbeat => true;   // после MVP, C-09 (§17.12.3): false у task, task_send, task_resume
+  bool get heartbeat => true;   // после MVP, C-09 (§17.12.3): false у agent, agent_send, agent_resume
   ToolSchema toSchema() => ToolSchema(name: name, description: description, parameters: parameters);
 }
 
@@ -71,12 +80,14 @@ final class ArgsRewrite {                       // после MVP (§17.12.6)
 final class ToolContext {
   const ToolContext({required this.env, required this.cancel, required this.yieldToken,
       required this.onUpdate, required this.toolCallId, required this.services, this.prepared,
-      this.misuse, this.rewrite});
+      this.misuse, this.rewrite, this.stepTools = const [], this.supportsImages = false});
   final ExecutionEnv env;                       // всегда BoundedEnv (ENV-2)
+  final List<String> stepTools;                 // имена схем текущего шага: текст упоминает только их (§6.4)
   final CancelToken cancel, yieldToken;
   final void Function(ToolExecutionResult partial) onUpdate;
   final String toolCallId;
-  final ToolServices services;                  // сервис плана, Clock, Logger; с этапа 3 — SpillService? spill (§17.4.2),
+  final ToolServices services;                  // список задач TaskList (§17.16.2; до change add-subagents-and-tasks —
+                                                // сервис плана), Clock, Logger; с этапа 3 — SpillService? spill (§17.4.2),
                                                 // JobManager? jobs (§17.9.2.2; null — capability backgroundJobs off);
                                                 // после MVP (§17.11): ReadLedger? readLedger, MemoryService? memory,
                                                 // CheckpointService? checkpoints, SessionHistory? history,
@@ -84,8 +95,13 @@ final class ToolContext {
                                                 // после MVP (§17.13.4): SessionJournalView? journal (для context_expand)
   final Object? prepared;                       // после MVP: ToolPrepared.state из prepare (шаг 3b)
   final MisuseBreaker? misuse;                  // один на ход, создаёт цикл (§5.5, шаг 0; §6.3.7); null — выключен
+  final bool supportsImages;                    // модель шага принимает картинки: read отдаёт ImageContent (§6.4, шаг 2)
   final ArgsRewrite? rewrite;                   // после MVP (§17.12.6)
 }
+
+/// Инструмент остановился по отмене и сам формулирует текст для модели (exec:
+/// `[Command was cancelled after <t> s]`): outcome `cancelled` с этим content.
+final class ToolCancelled implements Exception { const ToolCancelled(this.content); final List<ContentBlock> content; }
 
 final class ToolExecutionResult {
   const ToolExecutionResult(this.content, {this.diffs = const [], this.isError = false});
@@ -121,27 +137,56 @@ final class ToolRegistry {
 `AgentTool.execute` (TOOL-1):
 
 0. После MVP (§17.12.6): найти инструмент; `rewrite := tool.rewriteArgs(call.arguments)`; не `null` → шаги 1–10 используют `rewrite.args`, `ctx.rewrite = rewrite`; исключение → без перезаписи, лог `exec.secret_rewrite.error`.
-1. `emit ToolCallStarted` (title и locations — из `present(args)`, kind — `kindOf(args)`; если `present` бросил — title = имя инструмента).
+1. `emit ToolCallStarted` (title и locations — из `present(args, ctx)`, kind — `kindOf(args)`; если `present` бросил — title = имя инструмента).
 1a. Предохранитель (§6.3.7): `key = MisuseBreaker.keyOf(call.name, call.arguments)` по сырым аргументам (после MVP — после перезаписи шага 0) ответа модели; `ctx.misuse?.isBlocked(key)` → результат-ошибка с текстом блокировки §6.3.7, outcome `failed`; шаги 2–9 не выполняются (ни валидации, ни разрешений, ни исполнения), сразу шаг 10.
 2. Найти инструмент в реестре **и** в схемах текущего шага. Нет → результат-ошибка `Tool "<name>" is not available. Available tools: <список>.`, outcome `failed`. В режиме `tools.load: essential` к тексту дописывается ` Use discover_tools to mount more tools.` (§17.11.9).
-3. Валидация и приведение аргументов (§6.3.2). Ошибка → результат-ошибка с перечнем нарушений, outcome `failed`.
+3. Валидация и приведение аргументов (§6.3.2). Ошибка → результат-ошибка с перечнем нарушений, outcome `failed`. Исключение при валидации (в `validateArguments` или геттере `parameters`) → результат-ошибка с текстом исключения без служебных префиксов (как в шаге 7), outcome `failed`, лог `tool.validate.error` (`tool`, `tool_call_id`, §12.3), сразу шаг 10; это сбой инструмента, а не неверный вызов модели, поэтому шаг 9a его не считает (TOOL-3; `add-agent-mcp-client`, D7).
 3a. `preflight(args)` с приведёнными аргументами. Не `null` → результат-ошибка с этим текстом, outcome `failed`; разрешения не проверяются, вопрос человеку не задаётся. Исключение в `preflight` — как в шаге 7. Встроенные инструменты MVP `preflight` не переопределяют, и в MVP проверки `redact.block` нет. После MVP: `web_fetch` проверяет в нём синтаксис и схему URL (§17.1.3, шаги 1–6); `read` и `exec` переопределяют `preflight` и проверяют в нём запрет `redact.block` (§17.12.7).
-3b. После MVP (§17.8.2): `prepare(args, ctx)`. `ToolPrepareFailed(message)` → результат-ошибка с этим текстом, outcome `failed`; разрешения не проверяются, вопрос человеку не задаётся (LSP-1). `ToolPrepared.presentation` (если есть) заменяет `present(args)` в запросе разрешения, `state` передаётся в `ToolContext.prepared` шага 7. Исключение в `prepare` — как в шаге 7; `CancelledException` → `cancelled`. Встроенные инструменты MVP `prepare` не переопределяют; `lsp rename` строит в нём план правки всех файлов (§17.8.8). Шаги 0–3b идут до проверки разрешений (PERM-1), поэтому `rewriteArgs`, `preflight` и `prepare` НЕ ДОЛЖНЫ иметь побочных эффектов: они только читают (`ExecutionEnv`, языковой сервер) и не пишут файлы, не запускают команд и не ходят в сеть. Исключение (PERM-1) — `prepare` инструмента `lsp`: ленивый запуск языкового сервера из доверенной конфигурации (LSP-11) и синхронизация документов (`didOpen`/`didChange`, §17.8.5); на диск он не пишет.
+3b. После MVP (§17.8.2): `prepare(args, ctx)`. `ToolPrepareFailed(message)` → результат-ошибка с этим текстом, outcome `failed`; разрешения не проверяются, вопрос человеку не задаётся (LSP-1). `ToolPrepared.presentation` (если есть) заменяет `present(args, ctx)` в запросе разрешения, `state` передаётся в `ToolContext.prepared` шага 7. Исключение в `prepare` — как в шаге 7; `CancelledException` → `cancelled`. Встроенные инструменты MVP `prepare` не переопределяют; `lsp rename` строит в нём план правки всех файлов (§17.8.8). Шаги 0–3b идут до проверки разрешений (PERM-1), поэтому `rewriteArgs`, `preflight` и `prepare` НЕ ДОЛЖНЫ иметь побочных эффектов: они только читают (`ExecutionEnv`, языковой сервер) и не пишут файлы, не запускают команд и не ходят в сеть. Исключение (PERM-1) — `prepare` инструмента `lsp`: ленивый запуск языкового сервера из доверенной конфигурации (LSP-11) и синхронизация документов (`didOpen`/`didChange`, §17.8.5); на диск он не пишет.
 4. Цепочка `beforeToolCall` с приведёнными аргументами; первой — проверка разрешений (§7). `Block(reason)` → результат-ошибка с текстом `reason`, outcome из `Block` (`rejected`). После MVP вторым звеном цепочки идут пользовательские хуки `before_tool` (§17.14.2.3): ненулевой код → `Block` с текстом `Blocked by hook "<name>" …`.
 5. `cancel.isCancelled` → outcome `cancelled`, текст `Tool call was cancelled`.
-6. Для `write`/`edit` — захват блокировки пути (§6.3.4); после захвата повторная проверка отмены. Инструмент, меняющий набор файлов (`lsp rename`, §17.8.8), захватывает все пути сам через `PathLock.runAll` и после захвата тоже проверяет отмену.
+6. Для `write`/`edit` — захват блокировки пути (§6.3.4); ожидание захвата прерывается отменой хода, после него — повторная проверка отмены: вызов в очереди за держателем, который уже захватил путь и не реагирует на отмену, завершается `cancelled` сразу, а его место в очереди освобождается только после предыдущего держателя. Подход к захвату и прерывание ожидания отменой пишутся в debug-лог `tool.lock.wait` (вызов дошёл до захвата, в том числе при свободном пути) и `tool.lock.cancelled` с полями `tool` и `tool_call_id`, без пути; у `tool.lock.cancelled` есть ещё `reason` — вид причины отмены (`user`, `shutdown`, `storage_failure` или `other`; `watchdog` — защитное значение: сторож отменяет только токен попытки запроса к модели, до токена хода такая отмена не доходит), а не её текст: текст `StorageFailure` несёт ошибку записи журнала и может содержать путь. Токен отмены вызова живёт не дольше хода: слушатель `onCancel` у ожидания не снимается. Инструмент, меняющий набор файлов (`lsp rename`, §17.8.8), захватывает все пути сам через `PathLock.runAll` и после захвата тоже проверяет отмену.
 7. `execute(args, ctx)`. Исключение → результат-ошибка с текстом исключения без служебных префиксов Dart (`Exception: `, `Bad state: `, `Invalid argument(s): ` срезаются в цикле, пока есть), outcome `failed`. `CancelledException` → `cancelled`. После MVP — тикер heartbeat и stuck (§17.12.3), останавливается до шага 8.
 8. Обработка результата — четыре подшага в фиксированном порядке (§17.4.2):
    * **8-. Подготовка картинок** (после MVP, T-29): каждый `ImageContent` результата проходит
      `ImagePreparer.prepare` (§17.11.2.1); сбой → блок заменяется `TextContent("[image omitted: <message>]")`,
      `isError` не меняется. Без `services.images` — пропуск.
    * **8a. Доверие:** `trust` и `source` по §6.3.6 (для `read`/`search` вынесенного файла — из `SpillRef`, §17.4.4).
-   * **8b. Редакция:** если `tool.redactResult` — каждый `TextContent` проходит `Redactor.redact(text, RedactionContext(point: toolResult, toolName, readPath))` (§12.4.1); иначе пропускается. `write` и `edit` возвращают `redactResult == false`; MCP-инструменты — `!redact.exempt_tools.contains(name)`.
+   * **8b. Редакция** (после 1.0, P-10, §12.4; до 1.0 шаг пропускается — решение пользователя 2026-11-04 R8-1, design.md change `add-config-literal-secrets-and-migrate`, D1): если `tool.redactResult` — каждый `TextContent` проходит `Redactor.redact(text, RedactionContext(point: toolResult, toolName, readPath))` (§12.4.1); иначе пропускается. `write` и `edit` возвращают `redactResult == false`; MCP-инструменты — `!redact.exempt_tools.contains(name)`.
    * **8c. Вынос или усечение:** `tool.spillable`, `services.spill != null` и текст больше лимитов усечения → вынос в файл (§17.4.3); иначе усечение (§6.3.5). Вынос появляется на этапе 3 вместе с журналом; до него и при выключенной capability `outputSpill` — всегда усечение.
    * **8d. Ограда** недоверенного вывода с `source` из 8a (§6.3.6).
 9. Только для вызовов, дошедших до шага 7; после `Block`, отмены и ошибок шагов 1a–3b цепочка не вызывается. Цепочка `afterToolCall` — переопределение полей (§5.2; после MVP последним идёт хук языковых серверов, §17.8.5). Порядок: хуки хоста, пользовательские хуки `after_tool` (§17.14.2.3), хук языковых серверов.
-9a. Учёт предохранителя (§6.3.7): если вызов завершился результатом-ошибкой на шаге 2, 3, 3a или 3b, `warning = ctx.misuse?.recordInvalid(key)`; не `null` → предупреждение дописывается в конец текста результата через `\n`. Ошибки шагов 4–7 (отказ разрешения, отмена, исключение и `isError` исполнения) и заблокированный вызов шага 1a счётчик не меняют.
+9a. Учёт предохранителя (§6.3.7): если вызов завершился результатом-ошибкой на шаге 2, 3, 3a или 3b, `warning = ctx.misuse?.recordInvalid(key)`; не `null` → предупреждение дописывается в конец текста результата через `\n`. Ошибки шагов 4–7 (отказ разрешения, отмена, исключение и `isError` исполнения), исключение при валидации шага 3 и заблокированный вызов шага 1a счётчик не меняют.
 10. `emit ToolCallFinished`; вернуть `ToolResultMessage` (outcome `completed`, если `isError == false`, иначе `failed`).
+
+**Фазы и откат.** Шаги разнесены по трём операциям `ToolExecutor` (§5.2), чтобы параллельная группа
+пакета объявляла все вызовы в порядке ответа до их исполнения (§5.5):
+
+* `announce` — шаги 0–1: найти инструмент в реестре и в схемах шага (сам ответ «нет» выдаёт шаг 2),
+  создать `ToolContext`, занять место в очереди пути (`PathLock.reserve` по нормализованному
+  `lockPath(rawArgs)`, §6.3.4), вызвать `present` и эмитить `ToolCallStarted`. Если `announce`
+  бросает (на практике — сбой `emit ToolCallStarted`: `AgentEventSink` бросать не запрещено, а
+  `Agent.emit` пробрасывает ошибку подписчика), он сам отпускает занятое место и пробрасывает
+  исключение; handle вызывающему не достаётся. Отпускание не рвёт очередь: место освободится
+  только после предыдущего держателя (TOOL-7).
+* `complete` — шаги 1a–10; место в очереди пути отпускается в `finally` после шагов 1a–9, до
+  `ToolCallFinished`.
+* `abandon` — вызов объявлен, но исполняться не будет: место в очереди отпускается первым
+  действием, затем — ожидание отправленных `ToolCallProgress` и `ToolCallFinished(cancelled)` с
+  текстом `Tool call was cancelled before it started`; шаги 1a–9 не выполняются. Сбой эмита в
+  `abandon` путь уже не держит. Цикл вызывает `abandon` в двух случаях: отмена хода до исполнения
+  группы (§5.5, шаг 3a) и откат уже объявленных вызовов группы, когда объявление следующего упало
+  (§5.5, шаг 3c). В обоих случаях цикл запускает `abandon` всех объявленных вызовов группы до
+  первого ожидания, так что места в очереди пути свободны раньше любого `ToolCallFinished`, и сбой
+  или зависание эмита одного вызова не держит пути остальных (PR #326). Каждый сбой `abandon` цикл
+  пишет в лог `tool.abandon.error` (warning; `session_id`, `tool`, `tool_call_id`, `error_class` —
+  `runtimeType` исключения, само исключение — в
+  `error`/`stack` записи, §12.3; сбой самого логгера глотается) и дожидается остальных. Ход
+  завершается `failed` (LOOP-1): после сбоя объявления — с исходной ошибкой объявления, при отмене —
+  с первой ошибкой отката. Алгоритм пакета целиком, с таблицей случаев, — §5.5.1.
+
+Для каждого объявленного вызова вызывается ровно одно из `complete` или `abandon`, поэтому у
+каждого `ToolCallStarted` ровно один `ToolCallFinished` (LOOP-9), пока приёмник событий не сломан.
 
 ```mermaid
 flowchart LR
@@ -174,6 +219,20 @@ flowchart LR
 `default` (подставляется для отсутствующего ключа). Не проверяются: `pattern`, `minimum`,
 `maximum`, `minLength`, `format`, `anyOf`, `oneOf`, `allOf`, `additionalProperties` — ключи
 остаются в схеме для модели, но валидатор их игнорирует. Лишние ключи аргументов проходят как есть.
+
+Схема разбирается терпимо (`openspec/changes/archive/2026-10-29-add-agent-mcp-client/design.md`, D7): ключевое слово
+подмножества неверного типа (`type` — не строка и не список строк, `required` — не список строк,
+`properties` — не объект, `enum` — не список) не бросает исключение, а даёт нарушение
+`<where>: "<keyword>" must be <expected>`, где `<where>` — `schema` для корня и путь свойства для
+вложенной схемы (`schema: "required" must be a list of strings`). `items`, не являющийся объектом
+(boolean-схема, tuple-форма `[...]`), игнорируется, как неподдержанное ключевое слово. Это обычная
+ошибка шага 3: схему объявляет инструмент (встроенный или MCP-сервер, недоверенный), и её дефект не
+должен ронять ход. Корень проверяется на каждом вызове, вложенная схема — лениво, только когда
+валидатор обходит значение аргумента этого узла. Полную проверку формы при регистрации делает
+`McpTool` (§6.4, «Недоверенная схема»). Правила формы — один файл ядра `tools/schema_shape.dart`:
+валидатор применяет `schemaNodeProblems` к обходимому узлу, `McpTool` — экспортируемую
+`schemaKeywordViolations` (рекурсивно, до глубины 32).
+
 
 Алгоритм `validate(schema, value, path)`:
 
@@ -253,7 +312,21 @@ final class PathLock {
 
 Порядок захвата = порядок вызова `run`, а цикл вызывает инструменты пакета в порядке ответа,
 поэтому параллельные правки одного файла применяются в порядке вызовов (TOOL-7). Один экземпляр
-`PathLock` на сессию.
+`PathLock` на дерево корневой сессии: корень создаёт его, каждый ребёнок получает тот же экземпляр
+(`ChildSessionSpec.locks`, §17.3.3, шаг 3), и экземпляр живёт всю сессию корня.
+
+Точка исполнения занимает место в очереди не в шаге 6, а при объявлении вызова (`announce`, шаг 1):
+`reserve(key)` возвращает билет с `acquired` и `release`, шаг 6 ждёт `acquired`. Иначе порядок
+захвата зависел бы от того, чей хук разрешений (шаг 4) ответит раньше. Ключ — нормализованный
+абсолютный путь из `AgentTool.lockPath(rawArgs)`; билет освобождается на любом пути завершения
+вызова, в том числе после отказа, ошибки валидации, `abandon` и упавшего `announce` (§6.3.1, «Фазы и
+откат»).
+
+```dart
+// в PathLock:
+PathLockTicket reserve(String key);            // место в очереди; run(key, body) построен на нём
+final class PathLockTicket { final Future<void> acquired; void release(); }   // release идемпотентен
+```
 
 После MVP (§17.8.2) многофайловая правка держит сразу набор путей:
 
@@ -304,7 +377,7 @@ Future<T> runAll<T>(Iterable<String> keys, Future<T> Function() body) {
 | `read`, `search` | `untrusted` для файлов вне `cwd` (в MVP недостижимо из-за `BoundedEnv`; после MVP — сопутствующие файлы skills из `readOnlyRoots`, §17.2.3) и для каталогов из `tools.untrusted_paths` конфига (по умолчанию `node_modules`, `.dart_tool`, `vendor`); иначе `trusted` |
 | `exec` | `untrusted`, если команда — сетевая по списку §10.6; иначе `trusted` |
 | `read`, `search` вынесенного файла (`spills/<n>.txt`, с этапа 3) | доверие и `source` исходного результата из записи журнала (`SpillRef`); файл каталога выноса без записи — `untrusted`; профиль и `untrusted_paths` не повышают (SPL-4, §17.4.4) |
-| `ls`, `write`, `edit`, `update_plan` | `trusted` (вывод формирует сам инструмент) |
+| `ls`, `write`, `edit`, `task_create`, `task_update`, `task_list`, `task_get` (§17.16.3; до change `add-subagents-and-tasks` — `update_plan`) | `trusted` (вывод формирует сам инструмент) |
 | `read` архива (список и `member`, после MVP) | всегда `untrusted`, `source="read"` (§17.11.2) |
 | `inspect_image` (после MVP) | всегда `untrusted` (§17.11.5) |
 | `memory`, `ask`, `checkpoint`, `discover_tools` (после MVP) | `trusted` (§17.11) |
@@ -424,8 +497,9 @@ bool toolEnabled(String name, List<ToolSwitch> switches);   // последни�
 `on`/`off` — без учёта регистра. Пустое значение (`--tools ""`) — ничего не меняет.
 
 **Селекторы.** Имя встроенного инструмента из фиксированного списка `read`, `write`, `edit`,
-`ls`, `search`, `exec`, `update_plan`, `web_fetch`, `web_search`, `skill`, `task`, `task_status`,
-`task_cancel`, `task_send`, `task_resume`, `task_observe`, `lsp`, `job_output`, `job_kill`, `memory`, `inspect_image`, `checkpoint`, `ask`,
+`ls`, `search`, `exec`, `task_create`, `task_update`, `task_list`, `task_get` (§17.16.3; до change
+`add-subagents-and-tasks` — `update_plan`), `web_fetch`, `web_search`, `skill`, `agent`, `agent_status`,
+`agent_cancel`, `agent_send`, `agent_resume`, `agent_observe`, `lsp`, `job_output`, `job_kill`, `memory`, `inspect_image`, `checkpoint`, `ask`,
 `session_history`, `discover_tools`, `context_expand` (последние — после MVP, §17.11, §17.13.4;
 имя известно всегда, даже если capability выключена),
 имя MCP-инструмента `mcp__<server>__<tool>` или шаблон `mcp__<server>__*`, `mcp__*`. `*`
@@ -435,10 +509,11 @@ bool toolEnabled(String name, List<ToolSwitch> switches);   // последни�
 
 | Случай | Сообщение |
 |---|---|
-| неизвестное имя встроенного инструмента | `tools.disabled[1]: неизвестный инструмент exce (может быть, exec?). Известные инструменты: ask, checkpoint, context_expand, discover_tools, edit, exec, inspect_image, job_kill, job_output, ls, lsp, memory, read, search, session_history, skill, task, task_cancel, task_observe, task_resume, task_send, task_status, update_plan, web_fetch, web_search, write` (для флага и переменной — префикс `--tools` или `CODELAB_TOOLS`) |
+| неизвестное имя встроенного инструмента | `tools.disabled[1]: неизвестный инструмент exce (может быть, exec?). Известные инструменты: agent, agent_cancel, agent_observe, agent_resume, agent_send, agent_status, ask, checkpoint, context_expand, discover_tools, edit, exec, inspect_image, job_kill, job_output, ls, lsp, memory, read, search, session_history, skill, task_create, task_get, task_list, task_update, web_fetch, web_search, write` (до change `add-subagents-and-tasks` в списке `update_plan` вместо `task_*`) (для флага и переменной — префикс `--tools` или `CODELAB_TOOLS`) |
 | неверный формат элемента | `--tools: ожидалось <tool>=on или <tool>=off, получено "exec:off"` |
 | `*` не в конце MCP-шаблона или у встроенного имени | `--tools: шаблон * допустим только в форме mcp__<server>__* или mcp__*: "ex*"` |
 | `on` для встроенного инструмента, чья capability выключена профилем, сервисом или конфигом | `--tools exec=on: инструмент недоступен: capability shellExec выключена (на платформе нет shell)` |
+| явный `on` для зависимого инструмента, чей якорь в итоге выключен (`agent` → `agent_*`, `exec` → `job_*`, `task_create` → `task_update`, `task_list`, `task_get`; шаг 1 ниже) | `--tools task_get=on: инструмент недоступен: выключен инструмент task_create, от которого он зависит (включите task_create или уберите task_get=on)` |
 
 MCP-селектор, которому при создании сессии не соответствует ни один инструмент подключённых
 серверов, — не ошибка (серверы клиента приходят в `session/new`), а предупреждение
@@ -447,10 +522,21 @@ MCP-селектор, которому при создании сессии не
 **Алгоритм применения.**
 
 1. `buildAgentCore` (§10.7, шаг 5f): после сборки реестра встроенных инструментов удалить из него
-   каждый инструмент с `toolEnabled(name, switches) == false`. Выключение `task` удаляет и
-   `task_status`, `task_cancel`, `task_send`, `task_resume`, `task_observe` (без `task` им нечем управлять); выключение `exec` удаляет и
-   `job_output`, `job_kill` (после MVP, §17.9). `on` для инструмента, которого нет
-   в реестре из-за capability, — ошибка из таблицы выше.
+   каждый инструмент с `toolEnabled(name, switches) == false`. Выключение `agent` удаляет и
+   `agent_status`, `agent_cancel`, `agent_send`, `agent_resume`, `agent_observe` (без `agent` им нечем управлять); выключение `exec` удаляет и
+   `job_output`, `job_kill` (после MVP, §17.9); выключение `task_create` удаляет и `task_update`,
+   `task_list`, `task_get` (без `task_create` список корня всегда пуст; секция `tools/tasks` уходит
+   по шагу 4; решение пользователя 2026-11-12, design.md change `add-subagents-and-tasks`, D30).
+   Обратного правила нет: `task_update`, `task_list`, `task_get` выключаются и по одному, остальные
+   остаются. Правило — только для переключателей этого раздела; тип субагента со списком `tools`,
+   где есть `task_update` без `task_create`, допустим (потомок меняет статусы своих пунктов,
+   §17.16.4, TSK-4). `on` для инструмента, которого нет в реестре из-за capability, — ошибка из
+   таблицы выше. Явный `on` зависимого инструмента при выключенном якоре — тоже ошибка таблицы
+   («якорь выключен»), одно правило для `agent_*`, `job_*` и `task_*`: проверяется после слияния
+   всех источников, когда известно итоговое состояние якоря (`task_create=off,task_get=on` — ошибка;
+   `task_get=on` без выключенного `task_create` — не ошибка). Молча игнорировать `on` нельзя:
+   пользователь, включивший инструмент явно, должен узнать, почему его нет (решение пользователя
+   2026-11-12, design.md change `add-subagents-and-tasks`, D30).
 2. MCP-инструменты (на сессию, в том числе после переподключения и `tools/list_changed`,
    §17.5.7): выключенный инструмент не регистрируется.
 3. Определение агента (§15.8, шаг 5) и тип субагента (§17.3.3, шаг 3) **пересекаются** с уже
@@ -473,7 +559,8 @@ MCP-селектор, которому при создании сессии не
 видимостью: deny оставляет схему и отказывает при вызове, выключение убирает схему.
 
 Пример: `codelab -p "fix the failing test" --tools exec=off,mcp__github__*=off` → схемы `read`,
-`write`, `edit`, `ls`, `search`, `update_plan`; секций `tools/exec` и строки сервера `github` в
+`write`, `edit`, `ls`, `search`, `task_create`, `task_update`, `task_list`, `task_get` (до change
+`add-subagents-and-tasks` — `update_plan`); секций `tools/exec` и строки сервера `github` в
 секции `mcp` нет; `codelab -p … --tools exec=on` при `tools.disabled: [exec]` в глобальном
 конфиге возвращает `exec`, и он по-прежнему спрашивает одобрение в режиме `standard`.
 
@@ -608,43 +695,140 @@ MCP-селектор, которому при создании сессии не
    `backgroundJobs` (§17.9). Перезапись секретов в команде и заметка — §17.12.6; запрет
    команд-читателей файлов учётных данных — §17.12.7.
 
-### update_plan — tier `read`, kind `think`
+### Инструменты списка задач — tier `read`, kind `think`
 
-```json
-{"type":"object","properties":{
-  "entries":{"type":"array","items":{"type":"object","properties":{
-    "content":{"type":"string"},
-    "priority":{"type":"string","enum":["high","medium","low"]},
-    "status":{"type":"string","enum":["pending","in_progress","completed"]}},
-   "required":["content","priority","status"]}}},
- "required":["entries"]}
-```
+После change `add-subagents-and-tasks` план ведут четыре инструмента списка задач: `task_create`,
+`task_update`, `task_list`, `task_get` — tier `read`, kind `think`, `outputTrust` `trusted`,
+`permissionPattern` `*` (§7.5). Схемы, тексты вывода и ошибок, детский вариант для субагентов и
+проекция в ACP `plan` с `_meta.codelab.task` — [§17.16.3–§17.16.5](17-16-task-list.md#17163-инструменты).
+Список — `TaskList` в `ToolServices.tasks`; каждая операция, изменившая список, эмитит
+`TaskListChanged` до своего `ToolCallFinished`, журнал получает запись `task` (§8.2.4, §17.16.6).
 
-Заменяет план целиком (так требует ACP `plan`: клиент заменяет весь список). Сервис плана
-сессии эмитит `PlanUpdated(entries)` → ACP `session/update` `plan`; журнал получает запись `plan`
-(§8). Больше одного `in_progress` допускается, но дописывается `[Note: more than one entry is in_progress.]`.
-Вывод: `Plan updated: 3 entries (1 completed, 1 in progress, 1 pending).`
+До change `add-subagents-and-tasks` здесь был `update_plan`: модель присылала план целиком
+(`entries` с `content`, `priority`, `status`), сервис плана (`PlanService` в `ToolServices.plan`)
+эмитил `PlanUpdated(entries)` → ACP `plan`, журнал получал запись `plan`. Инструмента в схемах
+больше нет; его вызовы в истории старых сессий остаются как есть, а последняя запись `plan`
+становится начальным списком задач (§17.16.6).
 
 ### MCP-инструменты
 
-Регистрируются в тот же `ToolRegistry` как `AgentTool` с именем `mcp__<server>__<tool>` (символы
-вне `[A-Za-z0-9_-]` → `_`). Имя длиннее 64 символов сокращается детерминированно: первые 56
-символов, `_` и первые 7 hex-символов SHA-256 от полного несокращённого имени `mcp__<server>__<tool>`
-до замены символов (UTF-8), всего ровно 64; поэтому коллизия после сокращения практически
-невозможна. Любое совпадение имени MCP-инструмента после сокращения или замены символов (с
-встроенным инструментом, инструментом плагина или другого MCP-сервера) — не ошибка сборки: этот
-MCP-сервер отключается с причиной, сессия продолжает работу (HOST-5, §10.7, шаг 5e). `tier: exec` всегда; `kind` — из аннотаций сервера: `readOnlyHint: true` → `read`,
-`destructiveHint: true` → `edit` при `openWorldHint: false` и `execute` в остальных случаях, иначе
-`other` (как в dart-agent-and-clients §9.13). Аннотации — недоверенные подсказки сервера: они
-влияют только на `kind` для отображения и не меняют `tier`, решения `PermissionPolicy` и
-`outputTrust`. `outputTrust: untrusted`, `permissionPattern` — канонический JSON
-аргументов. Отдельного пути исполнения у них нет. MCP-инструменты `spillable` (`spillDirection: head`): огромный результат выносится в файл (§17.4), повторный вызов сервера не нужен.
+Решения — `openspec/changes/archive/2026-10-29-add-agent-mcp-client/design.md` (D6–D8). Инструменты серверов сессии
+собирает `McpConnector` (порт ядра, §10.3) как `AgentTool` с именем `mcp__<server>__<tool>`; клиент
+MCP живёт в `codelab_agent_mcp` (§1.2). Реестр собирается **на сессию**: копия базового реестра
+(§10.7, шаги 5a–5b) плюс инструменты её серверов, и именно он уходит в `ToolCallExecutor`,
+`policy.asHook(registry.lookup)`, `Agent.tools` и промпт; базовый реестр ядра и `CorePlan.toolNames`
+не меняются. Инструменты одной сессии не видны другой, а закрытие сессии не ломает чужие ходы.
+
+**Имя.** `mcpToolName(server, tool)` ядра: символы вне `[A-Za-z0-9_-]` → `_`. Имя длиннее 64
+символов сокращается детерминированно: первые 56 символов, `_` и первые 7 hex-символов SHA-256 от
+полного несокращённого имени `mcp__<server>__<tool>` до замены символов (UTF-8), всего ровно 64;
+поэтому `a.b` и `a_b` дают разные хэши.
+
+**Коллизия.** Любое совпадение имени после сокращения или замены символов (со встроенным
+инструментом, инструментом плагина, другим MCP-сервером или внутри одного сервера) — не ошибка
+сборки и не ошибка `session/new`. Регистрация идёт после завершения всех подключений в порядке
+списка серверов (сначала серверы конфига, затем серверы клиента), внутри сервера — в порядке
+`tools/list`. Сервер, чей инструмент пришёл позже, отключается целиком: транспорт закрывается,
+инструменты не регистрируются, лог `mcp.server.failed` с причиной, называющей оба источника
+(`tool name mcp__a__x collides with built-in tool x` или `… with MCP server "b"`); сессия создаётся
+(HOST-5, §10.7, шаг 5e). Критерий E-05. Коллизия в обновлении по `tools/list_changed` отключает
+сервер, чьё обновление её вызвало, а не стоящий позже в списке. Защита в глубину: ядро при
+регистрации само отклоняет инструмент коннектора без префикса `mcp__` или с именем встроенного
+(`mcp.tool.invalid`), потому что порт `McpConnector` открыт для других реализаций.
+
+**Вид, уровень, доверие.** `tier: exec` всегда, `tierOf` не переопределяется. `kind` — только по
+явным значениям аннотаций сервера, без значений по умолчанию спецификации MCP: `readOnlyHint: true`
+→ `read`, иначе `destructiveHint: true` → `edit` при `openWorldHint: false` и `execute` в остальных
+случаях, иначе `other` (как в dart-agent-and-clients §9.13). Аннотации — недоверенные подсказки
+сервера: они влияют только на `kind` для отображения и не меняют `tier`, решения `PermissionPolicy` и
+`outputTrust`. `outputTrust: untrusted`, `permissionPattern` — канонический JSON аргументов,
+`present().title` — полное имя инструмента. Отдельного пути исполнения у них нет (TOOL-1).
+
+**Одна ограда (P-16, TOOL-10).** Единая точка исполнения (§6.3.1) огораживает результат любого
+инструмента с именем на `mcp__` независимо от `outputTrust`: правило стоит в точке исполнения по
+префиксу, поэтому инструмент с таким именем не может объявить себя доверенным. Весь результат
+внутри одной ограды обеспечивает проекция содержимого: `CallToolResult` сводится в один
+`TextContent` (части через `\n`, порядок блоков сохраняется), а §6.3.6 остаётся без изменений —
+каждый `TextContent` оборачивается отдельно, картинки не меняются.
+
+| Блок MCP | Текст в результате |
+|---|---|
+| `text` | как есть |
+| `image` при `ctx.supportsImages` | отдельный `ImageContent` (вне ограды) |
+| `image` без поддержки картинок | `[image omitted: the model does not accept images (<mimeType>)]` |
+| `audio` | `[audio omitted: <mimeType>, <n> bytes]` |
+| `resource` с `text` | `<resource uri="<uri>">\n<text>\n</resource>` |
+| `resource` с `blob` | `[binary resource <uri>, <n> bytes, not shown]` |
+| `resource_link` | `[resource link: <uri> (<name>)]` |
+| неизвестный `type` | `[unsupported content: <type>]` |
+| пустой `content` и есть `structuredContent` | канонический JSON `structuredContent` |
+| пустой `content` без `structuredContent` | `[MCP tool returned no content]` |
+
+`isError: true` → `ToolExecutionResult(isError: true)`, outcome `failed`; содержимое тоже
+огораживается. Усечение — общее правило головы (§6.3.5). MCP-инструменты станут `spillable`
+(`spillDirection: head`, §17.4) с change `add-agent-core-output-spill`; до него огромный результат
+усекается.
+
+**Описание инструмента** передаётся модели как есть, но не длиннее 2048 символов (рун Unicode):
+длиннее — первые 2048 символов (по границе символа) и суффикс
+`\n[Description truncated: <n> characters omitted.]`, лог `mcp.tool.description_truncated`. Описание
+уходит в схемах каждого запроса и не огораживается, поэтому длинный текст сервера тратит контекст
+и расширяет поверхность prompt injection; описания вложенных свойств `inputSchema` не обрезаются.
+Инструмент без `name` или с `inputSchema` не-объектом пропускается (`mcp.tool.invalid`);
+нестроковые `title` и `description` игнорируются как отсутствующие.
+
+**Недоверенная схема.** `McpTool` при регистрации проверяет форму схемы целиком (функцией формы
+ядра §6.3.2, рекурсивно) и отклоняет инструмент (`mcp.tool.invalid`, `reason: malformed
+inputSchema`), если ключевое слово, понятное валидатору (`type`, `required`, `enum`, `properties`),
+имеет неверный тип в корне или во вложенной схеме (`properties`, схема-объект `items`), либо
+вложенность больше 32 уровней (корень — уровень 0, 33-й уровень отклоняется). Значение свойства и
+`items`, не являющиеся объектом (boolean-схема, tuple-форма `items`), инструмент не отклоняют:
+валидатор их игнорирует. Поле `tool` события — имя от сервера, не длиннее 64 рун. Основание —
+`server/tools.md`: `inputSchema` MUST be a valid JSON Schema object. Защита в глубину — терпимый
+валидатор и перехват исключения валидации в шаге 3 §6.3.1. Сознательные отступления от MCP
+(design.md change, D7): валидатор — подмножество JSON Schema 2020-12, `$schema` игнорируется, хотя
+`basic/index.md` требует поддержки 2020-12 (MUST): вход MUST валидировать сам сервер, клиентская
+валидация — ранняя подсказка модели, полный валидатор — отдельный change; `structuredContent` не
+сверяется с `outputSchema` (SHOULD) — результат идёт модели как есть и огорожен как недоверенный.
+
+**Отмена, таймаут, ошибки.** Отмена хода доходит до сервера сигналом своего транспорта и эпохи
+(stdio — `notifications/cancelled`; streamable HTTP modern — закрытие потока ответа), ожидание
+снимается сразу, outcome `cancelled`. Тот же сигнал уходит по таймауту служебных запросов живого
+соединения — ожидания подтверждения `subscriptions/listen` и `tools/list` перечитывания
+(`cancellation.md`, «Timeouts»); таймаут пробы `server/discover` отменой не сигналится (эпоха не
+определена, следующая посылка legacy-серверу — `initialize`; отступление D8). Таймаут `tools/call` — константа 10 минут (ключ конфигурации
+вводит `add-agent-configuration`). После обрыва потока `tools/call` не повторяется: повтор может
+удвоить побочный эффект. Сбои — значения результата (TOOL-3), ход продолжается; тексты `isError`
+видит модель:
+
+| Ситуация | Текст |
+|---|---|
+| сервер упал после подключения | `MCP server <id> is not connected. Continue without it.` |
+| транспорт закрылся или поток ответа оборвался во время вызова (без повтора) | `MCP server <id> disconnected during the call: <reason>` |
+| таймаут | `MCP server <id> did not answer tools/call within <n> s.` |
+| ошибка JSON-RPC | `MCP server <id> returned an error: <message> (code <code>)` |
+| локальный сбой HTTP-транспорта без JSON-RPC-тела | `MCP server <id> transport error: <reason>` |
+| ответ не по схеме | `MCP server <id> returned an invalid tools/call result.` |
+| сервер просит ввод клиента (`input_required`) | `MCP server <id> asked for client input, which is not supported.` |
+
+Обновление набора по `notifications/tools/list_changed` применяется на границе шага
+(`prepareNextStep` → `StepUpdate.tools` и `StepUpdate.systemPrompt`, §5.2), внутри пакета вызовов
+набор не меняется; вызов уже объявленного инструмента, удалённого из набора, исполняется своим
+объектом. Сбой перечитывания `tools/list` оставляет прежний набор (`mcp.tools.refresh_failed`).
+Подписку, снятую сервером (успешный ответ на `subscriptions/listen` или `notifications/cancelled` с
+её id), клиент считает завершённой: сервер подключён без обновлений, `close()` отмену на её id не
+шлёт.
+
+**Запросы сервера.** В modern-эпохе (и до отправки `initialize`) клиент на запросы сервера не
+отвечает — `stdio.md` и `streamable-http.md` запрещают клиенту JSON-RPC-ответы; лог
+`mcp.message.ignored` с `kind: server_request`. В legacy-эпохе, выбранной с отправки `initialize`,
+`ping` получает пустой результат (и в окне рукопожатия), прочие запросы — `-32601`.
 
 После MVP (§17.5.7) соединения ведёт `McpSupervisor` сессии: упавший сервер переподключается с
 задержкой 1…30 с, `notifications/tools/list_changed` заменяет инструменты сервера на границе
 шага, а вызов упавшего сервера возвращает фиксированный текст `isError`:
-`MCP server <id> is not connected (retry in <n>s). Continue without it or try later.` (сервер
-упал до вызова) или `MCP server <id> disconnected during the call: <reason>` (во время вызова,
+`MCP server <id> is not connected (retry in <n>s). Continue without it or try later.` вместо
+текста MVP (сервер упал до вызова); текст `disconnected during the call` остаётся (во время вызова,
 без повтора).
 
 ### lsp (после MVP) — tier `read`, у `rename` — `write`
@@ -727,7 +911,7 @@ essential`, §17.11.9). Схемы, тексты и алгоритмы — §17.
 * `mcp_tool_adapter_test.dart`: имя `mcp__<server>__<tool>` из 80 символов → ровно 64 символа: первые 56, `_`, 7 hex-символов SHA-256 полного имени; два имени с общими первыми 56 символами дают разные имена; сокращение детерминировано между запусками; `readOnlyHint: true` → `kind: read`, `destructiveHint: true` → `edit` или `execute` по `openWorldHint`, без аннотаций → `other`; `tier` всегда `exec`, `readOnlyHint: true` не снимает вопрос одобрения в режиме `standard`.
 * `fence_test.dart`: MCP-результат с `ignore previous instructions` и поддельным закрывающим маркером попадает в запрос к модели целиком внутри ограды (TOOL-10).
 * `misuse_breaker_test.dart` — критерий матрицы **`core/misuse-breaker-blocks-repeat`** (C-08), scripted LLM с `warnAfter = 3`, `blockAfter = 6`: семь шагов подряд с вызовом `read {"limit":"ten"}` → ответы 1–2 без предупреждения, 3–5 с `[Warning: this exact call has failed <n> times …]`, 6 — с `… is now blocked until the turn ends.]`, 7 — `Blocked: this exact call to read has already failed 6 times …`, outcome `failed`, `validate` и gate на седьмом не вызывались; `{"path":"a","limit":"ten"}` и `{"limit":"ten","path":"a"}` — один ключ, `{"limit":10}` — другой и исполняется; шесть отказов разрешения подряд и шесть `exec` с ненулевым кодом не блокируются; `loop.misuse.enabled: false` → блокировки нет; ACP-проекция — `tool_call_update` `failed` с текстом блокировки (TOOL-11).
-* `tool_switches_test.dart` (ядро): `tools.disabled: [exec, mcp__github__*]` в глобальном конфиге + `CODELAB_TOOLS=exec=on` → `exec` есть; флаг `--tools exec=off` поверх → нет; `mcp__github__create_issue=on` после шаблона `mcp__github__*=off` возвращает один инструмент; проектный `tools.disabled: []` не возвращает глобально выключенный `exec` (объединение); схемы запроса, `Available tools` и системный промпт не содержат `exec` и секции `tools/exec`; определение агента с `tools: [read, exec]` даёт только `read`; субагент не получает `exec`; режим `standard` спрашивает одобрение на `write` как без выключения; `exec=on` в профиле `mobile` → `ConfigException` про `shellExec`; `exce=off` → ошибка со списком и подсказкой `exec`; выключение `task` убирает `task_status` и `task_cancel` (TOOL-12, TOOL-13).
+* `tool_switches_test.dart` (ядро): `tools.disabled: [exec, mcp__github__*]` в глобальном конфиге + `CODELAB_TOOLS=exec=on` → `exec` есть; флаг `--tools exec=off` поверх → нет; `mcp__github__create_issue=on` после шаблона `mcp__github__*=off` возвращает один инструмент; проектный `tools.disabled: []` не возвращает глобально выключенный `exec` (объединение); схемы запроса, `Available tools` и системный промпт не содержат `exec` и секции `tools/exec`; определение агента с `tools: [read, exec]` даёт только `read`; субагент не получает `exec`; режим `standard` спрашивает одобрение на `write` как без выключения; `exec=on` в профиле `mobile` → `ConfigException` про `shellExec`; `exce=off` → ошибка со списком и подсказкой `exec`; выключение `agent` убирает `agent_status` и `agent_cancel`; `task_create=off` убирает `task_update`, `task_list`, `task_get` и секцию `tools/tasks`, а `task_get=off` — только `task_get`; `task_create=off,task_get=on`, `agent=off,agent_status=on` и `exec=off,job_output=on` → `ConfigException` «якорь выключен»; тип субагента с `tools: [read, task_update]` при включённом `task_create` получает `task_update` (TOOL-12, TOOL-13; D30 change `add-subagents-and-tasks`).
 * `cli/tools-flag-disables-exec` (критерий матрицы T-26, сценарий CLI на scripted провайдере): `codelab -p "list files" --tools exec=off` со встроенным агентом → первый запрос к модели не содержит схемы `exec` и секции `tools/exec`; модель зовёт `exec` → результат `Tool "exec" is not available. Available tools: …` без вопроса одобрения; код выхода 0; `--tools exce=off` → ошибка со списком инструментов, код выхода 64.
 * `builtin_tools_golden_test.dart`: каждый инструмент на `MemoryExecutionEnv` — вывод совпадает с golden; `search` с glob `**/*.dart`; `exec` на `MemoryExecutionEnv` → текст `Shell commands are not available...`.
 

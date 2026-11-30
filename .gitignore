@@ -4,9 +4,12 @@
 .codex/
 .opencode/
 .idea/
+.vscode/
 *.iml
-.claude/
-CLAUDE.md
+.claude/*
+!.claude/agents/
+!.claude/commands/
+!.claude/skills/
 .mcp.json
 
 # Dart / Flutter
@@ -17,12 +20,29 @@ CLAUDE.md
 build/
 coverage/
 .widget_preview/
+# Локальные настройки расширений Flutter DevTools, создаются IDE на каждой машине.
+devtools_options.yaml
 pubspec_overrides.yaml
 *.freezed.dart
-!packages/dart/acp_transports/lib/src/stdio_acp_transport.freezed.dart
-!packages/dart/acp_client_core/lib/src/domain/state_machines.freezed.dart
+!packages/dart/codelab_client_acp/lib/src/domain/state_machines.freezed.dart
 
 # FVM: keep the project config tracked, ignore local SDK metadata/binaries.
-.fvm/*
 !.fvm/
 !.fvm/fvm_config.json
+
+# Сайт CodeLab (site/, ADR-0003; design.md add-astro-site, D1)
+site/node_modules/
+site/dist/
+site/.astro/
+
+crash.txt
+
+# FVM Version Cache
+.fvm/
+
+
+**/ExportOptions-AppStore.plist
+
+**/upload_certificate.pem
+**/prod.keystore.properties
+**/openidealab-release-key.jks

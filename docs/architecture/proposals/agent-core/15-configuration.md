@@ -9,27 +9,38 @@
 Конфигурация задаёт провайдеров и модели, режим одобрения, бюджет хода, сжатие, MCP-серверы,
 лимиты инструментов, окружение команд и сужение профиля. Формат — YAML 1.2 в строгом профиле
 (§15.5, «Профиль YAML»); это единственный формат, который агент и клиенты читают и пишут.
-Устаревший `codelab.toml` Python-агента только читается, и только пока YAML-конфига нет (§15.7).
+`codelab.toml` Python-агента не читается: агент только предупреждает, что нашёл его, а перенос
+настроек делает пользователь вручную (§15.7, решение пользователя 2026-10-29).
 Конфиг читает **хост** (`apps/codelab_agent`, `codelab_embedded`) через `ConfigLoader` из
-`codelab_agent_io`. Там же три разборщика: `package:yaml` — чтение YAML с позициями узлов для
+`codelab_agent_io`. Там же два разборщика: `package:yaml` — чтение YAML с позициями узлов для
 сообщений об ошибках (тот же разборщик и тот же профиль читают frontmatter определений агентов,
-§15.8, и skills, §17.2.2); `package:yaml_edit` — запись с сохранением форматирования (§17.5.5);
-`package:toml` — только чтение устаревшего `codelab.toml` (§15.7). Схема и валидатор — чистая
-функция ядра `CoreConfig.fromLayers(List<ConfigTree>)` над уже разобранным деревом и позициями
-его узлов: мобильный и web-хосты передают ей настройки из хранилища приложения (без позиций) и
-получают ту же проверку. Ядро получает готовый провалидированный `CoreConfig` (§10.3), файлов не
-читает и разборщиков YAML и TOML не импортирует (CFG-5). Любая ошибка конфига — отказ при старте
+§15.8, и skills, §17.2.2); `package:yaml_edit` — запись с сохранением форматирования (§17.5.5;
+в зависимости пакета появляется вместе с первой записью конфига, не в этапе 8.5). Схема и
+валидатор — чистая функция ядра `CoreConfig.fromLayers(List<ConfigTree>)` над уже разобранным
+деревом и позициями его узлов: мобильный и web-хосты передают ей настройки из хранилища
+приложения (без позиций) и получают ту же проверку. Ядро получает готовый провалидированный
+`CoreConfig` (§10.3), файлов не читает и разборщиков YAML не импортирует (CFG-5). Любая ошибка конфига — отказ при старте
 с указанием файла, строки, столбца и ключа, а не тихое значение по умолчанию.
 
 ```dart
+/// Вид слоя: порядок и правила доверия (§15.2, §15.3).
+enum ConfigLayerKind { defaults, user, project, projectLocal, extra, environment, flags, appStorage }
+
 /// Разобранный слой конфига (codelab_agent_core/lib/src/config/config_tree.dart).
 final class ConfigTree {
-  final String source;                         // путь файла, "defaults", "env:…", "flags", "app-storage"
+  final ConfigLayerKind kind;
+  final String source;                         // путь файла, "defaults", "env", "flags", "app-storage"
   final Map<String, Object?> values;           // ключи — только String; значения — String, int, double, bool, List, Map
   final Map<String, ConfigPosition> positions; // путь ключа ("mcp.servers[github].url") → позиция; пусто — без строк
 }
 final class ConfigPosition { final int line, column; }   // нумерация с 1, как у package:yaml + 1
 ```
+
+Результат проверки — `ConfigLoadResult {config, host, issues, warnings, sources}` (§17.5.2).
+`ConfigIssue.kind` (`syntax | profile | unknownKey | type | value | inlineSecret | semantic`)
+даёт тестам и `ConfigInlineSecretException` класс проблемы без разбора текста. Ключи, которые
+читает хост, а не ядро (`sessions.dir`, `sessions.fsync`, `logging.level`, `logging.file`,
+сужение `profile.<name>.*`), лежат в `HostSettings` результата, а не в `CoreConfig`.
 
 ## 15.2. Расположение и приоритет
 
@@ -40,9 +51,19 @@ final class ConfigPosition { final int line, column; }   // нумерация �
 | 1 | встроенные значения по умолчанию | `ConfigLoader` в `codelab_agent_io` | разработчики |
 | 2 | глобальный конфиг | `$CODELAB_HOME/config.yaml` (по умолчанию `~/.codelab/config.yaml`) | пользователь |
 | 3 | проектный конфиг | `<cwd>/.codelab/config.yaml` | репозиторий (коммитится) |
-| 4 | локальный проектный конфиг | `<cwd>/.codelab/config.local.yaml` | пользователь (в `.gitignore`) |
-| 5 | переменные окружения `CODELAB_*`; после MVP — первой в слое предконфигурация провайдера `CODELAB_PROVIDER_*` (§17.5.3) | §15.6 | окружение запуска |
-| 6 | флаги командной строки | §15.6 | запуск |
+| 4 | локальный проектный конфиг | `<cwd>/.codelab/config.local.yaml` | пользователь (обычно в `.gitignore`); пока проект не в `trusted_projects`, подчиняется тем же правилам доверия, что слой 3 (§15.3) |
+| 5 | дополнительный файл `--config <path>` / `CODELAB_CONFIG` (ниже) | путь из флага или переменной | тот, кто запускает агента |
+| 6 | переменные окружения `CODELAB_*`; с этапа 8.10 первой в слое — предконфигурация провайдера `CODELAB_PROVIDER_*` (§17.5.3) | §15.6 | окружение запуска |
+| 7 | флаги командной строки; с этапа 8.10 первой в слое — предконфигурация `--provider-type`/`--provider-config` (§17.5.3) | §15.6 | запуск |
+
+Слои 3–4 берутся от `<cwd>/.codelab/`. Для корня запуска хоста их читает стартовая загрузка; для
+сессии другой папки хост с портом `ProjectConfigLoader` читает слои *её* папки тем же загрузчиком на
+каждое открытие сессии (change `require-project-folder`, D21); слои 1–2 и 5–7 общие. Относительный
+`--config` разрешается от корня запуска, а не от папки сессии.
+
+Нумерация совпадает со спецификацией agent-configuration, требование «Слои конфигурации и их
+порядок», и с D3 change `add-config-writer-and-reload` (до этапа 8.10 здесь файл `--config`
+назывался слоем 4а, окружение — слоем 5, флаги — слоем 6).
 
 `CODELAB_HOME` — корень глобального состояния: конфиг, сессии (§8.9), логи. По умолчанию
 `~/.codelab`; на мобильных платформах и web — каталог документов приложения (задаёт хост).
@@ -51,29 +72,44 @@ final class ConfigPosition { final int line, column; }   // нумерация �
 заменяются целиком (список `fallback` из проектного конфига не дописывается к глобальному, а
 заменяет его); список `mcp.servers` сливается по `name`: сервер с тем же `name` заменяется, новый
 добавляется, `enabled: false` в более приоритетном файле выключает сервер. Исключение: `tools.disabled`
-слоёв 2–4 объединяется, а не заменяется (§6.3.8); после MVP так же объединяется `tools.mounted`
+слоёв 2–4 объединяется, а не заменяется (§6.3.8). В проектных слоях недоверенного проекта (§15.3) `permissions.deny` объединяется со списком нижних слоёв, а `permissions.tools.<t>` применяется, только если не мягче значения нижних слоёв (`deny` > `ask` > `allow`; равное применяется): недоверенный проект не снимает глобальные запреты; после MVP так же объединяется `tools.mounted`
 (§17.11.10). После MVP списки `hooks.before_tool` и `hooks.after_tool` сливаются по `name`, как
 `mcp.servers` (§17.14.2.4).
 
-Файлы `codelab.toml` Python-агента в этой таблице отсутствуют: они не дополняют YAML-слои, а
-занимают места слоёв 2–4 целиком, только когда ни одного YAML-файла нет (§15.7).
+Файлы `codelab.toml` Python-агента в этой таблице отсутствуют: агент их не читает. Если нет ни
+одного YAML-файла слоёв 2–4 и не задан `--config`, загрузчик пишет одно предупреждение
+`config.legacy_found` (§15.7).
+Слой 5 — `--config <path>` / `CODELAB_CONFIG` — читается всегда, когда задан,
+и не подчиняется правилам доверия §15.3: файл назвал тот, кто запускает агента. Поэтому
+`CODELAB_CONFIG` — только абсолютный путь (относительный — ошибка использования: переменная
+переживает смену каталога, и путь от корня склонированного репозитория обошёл бы доверие), а
+`--config` может быть относительным и разрешается от текущего каталога процесса. Явно названный, но
+отсутствующий файл — проблема конфига `cannot read the file` (источник `--config` или
+`CODELAB_CONFIG`), а не пропуск; отсутствующие слои 2–4 пропускаются (change
+`add-agent-configuration`, D4).
 
 ## 15.3. Доверие к проектному конфигу
 
 Проектный конфиг приходит из репозитория, который пользователь мог только что склонировать.
-Поэтому слои 3 и 4 ограничены:
+Поэтому слои 3 и 4 ограничены. Оба слоя лежат в дереве проекта, и репозиторий может принести и
+`config.local.yaml`; поэтому, пока проект не в `trusted_projects`, слой 4 подчиняется тем же
+правилам, что слой 3 (столбец «Слой 3»), а столбец «Слой 4» действует только для доверенного
+проекта (решение пользователя 2026-10-30, change `add-agent-configuration`, D7). Сравнение «только уменьшение», «не мягче», «ужесточение» — с результатом
+слияния нижних слоёв; смягчение отбрасывается с предупреждением `config.project.untrusted_key`.
 
 | Ключи | Слой 3 (проект) | Слой 4 (локальный) | Условие снятия ограничения |
 |---|---|---|---|
 | `agent.default_model`, `compaction.*`, `budget.*` (только уменьшение), `tools.output.*` | да | да | — |
-| `permissions.mode` | только ужесточение: итоговый режим — `narrow(режим нижних слоёв, режим проекта)` (§7.3.1, как у субагента §17.3.3, шаг 4): `bypass → accept-edits → standard → ask`; `plan` добавляет запреты `write`/`exec` к режиму нижних слоёв (`ask` + `plan` → `ask` с запретом) | да | — |
-| `permissions.deny`, `permissions.tools` со значениями `ask` и `deny` | да | да | — |
-| `permissions.tools` со значением `allow` | нет | да | проект в `trusted_projects` |
+| `permissions.mode` | только ужесточение: итоговый режим — `narrow(режим нижних слоёв, режим проекта)` (§7.3.1, как у субагента §17.3.3, шаг 4): `bypass → accept-edits → standard → ask`; `plan` добавляет запреты `write`/`exec` к режиму нижних слоёв: `ask` + `plan` и `plan` + `ask` → `ask` с дополнительно запрещёнными уровнями `write`/`exec` (`PermissionsConfig.extraDeniedTiers`, §7.3.1) | да | — |
+| `permissions.deny` | да — объединяется с нижними слоями | да | — |
+| `permissions.tools.<t>` со значением не мягче нижних слоёв (`deny` > `ask` > `allow`; равное применяется) | да | да | — |
+| `permissions.tools.<t>` мягче нижних слоёв | нет | да | проект в `trusted_projects` |
 | `mcp.servers` | нет (игнорируется с предупреждением) | да | проект в `trusted_projects` |
 | `providers.*` (адреса, заголовки) | нет | да | проект в `trusted_projects` |
 | `prompts.*` (включая `append_system`, `append_system_text`, §11.6.1) | нет | да | проект в `trusted_projects` |
 | `loop.*` (C-07, C-08), кроме ключей `loop.final_response.*` из строк §17.12 | да | да | — |
 | `tools.disabled` (T-26) | да — только добавляет (объединение слоёв, §6.3.8) | да | — |
+| `tools.project_context.max_bytes` | да — только уменьшение (как `budget.*`; design.md change `add-agent-project-files`, D5) | да | увеличение — проект в `trusted_projects` |
 | `agent.effort` | да | да | — |
 | `redact.enabled = true`, добавление слоёв `redact.layers`, удаление записей `redact.allowlist.*` | да | да | — |
 | `redact.enabled = false`, удаление слоёв, новые `redact.allowlist.*`, `redact.exempt_tools` | нет | да | проект в `trusted_projects` |
@@ -83,16 +119,18 @@ final class ConfigPosition { final int line, column; }   // нумерация �
 | `tools.web.enabled = false`; уменьшение `tools.web.fetch_max_bytes`, `fetch_timeout`, `max_redirects` (после MVP, §17.1.6) | да | да | — |
 | `tools.web.allow_private_network`, `tools.web.user_agent`, `tools.web.search.*` (после MVP) | нет | да | проект в `trusted_projects` |
 | `permissions.tools.web_fetch = "allow"` (после MVP) | нет — как любое `allow` | да | проект в `trusted_projects` |
-| `skills.enabled = false`, `skills.disabled`, уменьшение `skills.max_skills` и `skills.catalog_max_chars`, `skills.operative.enabled = false` (после MVP, §17.2.8) | да | да | — |
-| `skills.extra_roots`, `prompts.templates_dirs` (после MVP) | нет | да | — (согласие даёт только пользователь) |
+| `skills.enabled = false`, `skills.disabled`, уменьшение `skills.max_skills`, `skills.catalog_max_chars` и `skills.reattach.*` (change `add-agent-skills`, §17.2.8); `skills.operative.enabled = false` (после 1.0, K-06) | да | да | — |
+| увеличение `skills.max_skills`, `skills.catalog_max_chars`, `skills.reattach.*` (change `add-agent-skills`, Q40) | да — только уменьшение (как `budget.*`) | да | увеличение — проект в `trusted_projects` |
+| `skills.enabled = true` поверх `false` нижних слоёв; `skills.disabled` (change `add-agent-skills`, Q43) | `enabled = true` отбрасывается, `disabled` объединяется с нижними слоями (как `permissions.deny`) | так же | проект в `trusted_projects` |
+| `skills.extra_roots` (change `add-agent-skills`), `prompts.templates_dirs` (после MVP) | нет | да, только для доверенного проекта | — (согласие даёт только пользователь) |
 | `skills.operative.lines`, `skills.operative.max_tokens` (после MVP) | нет | да | проект в `trusted_projects` |
-| каталоги `.codelab/skills`, `.codelab/prompts` (после MVP) | нет | — | проект в `trusted_projects` |
+| корни навыков `.codelab/skills`, `.agents/skills` от `cwd` до корня git (change `add-agent-skills`), каталог `.codelab/prompts` | нет | — | проект в `trusted_projects` |
 | `subagents.*` (после MVP, §17.3.10) | только ужесточение (меньшие лимиты, `enabled = false`; `follow_ups = false`, уменьшение `max_follow_ups`, `max_resumes`, но не включение и не увеличение, §17.3.8.1) | да | — |
 | `tools.spill.enabled = false`; уменьшение любых ключей `tools.spill.*` (этап 3, §17.4.8) | да | да | — |
 | увеличение ключей `tools.spill.*` (этап 3) | нет | да | глобальный конфиг или проект в `trusted_projects` |
-| `secrets.*` (после MVP, §17.5.9) | нет | нет | только глобальный конфиг |
+| `secrets.*` (с этапа 8.9, §17.5.9; change `add-agent-secret-store`, D7) | нет | нет | только пользовательский конфиг и `--config`/`CODELAB_CONFIG`; из обоих проектных слоёв отбрасывается всегда с `config.project.untrusted_key` (`ignored: secrets is read only from the global config`) |
 | `config.*` (после MVP) | нет | да | — |
-| `${secret:<name>}` в `headers`, `env` (после MVP, §17.5.4) | нет (подстановка — литерал с предупреждением) | да | проект в `trusted_projects` |
+| `${secret:<name>}` в `headers`, `env` (с этапа 8.9, §17.5.4) | нет: `providers` и `mcp.servers` недоверенного проекта отбрасываются целиком, ссылка до резолвера не доходит (change `add-agent-secret-store`, D4) | да | проект в `trusted_projects`; у провайдеров и HTTP-серверов MCP — ещё привязка к origin (ниже, «Группа провайдера и привязка ключа к адресу»; changes `require-project-folder`, D23, и `bind-mcp-secrets-to-origin`, D1–D4); stdio-серверам MCP достаточно доверия, но `${secret:…}` в `env` stdio-сервера закоммиченного `config.yaml` даёт предупреждение `config.mcp.stdio_secret_reference` (D12) |
 | `steering.enabled = false`; уменьшение `steering.max_steps`, `steering.max_pending`, `steering.max_bytes` (после MVP, §17.7.7) | да (только ужесточение) | да | — |
 | увеличение лимитов `steering.*` (после MVP) | нет | да | проект в `trusted_projects` |
 | `lsp.enabled = false`, `lsp.servers.<id>.enabled = false`; уменьшение `lsp.max_servers`, таймаутов, `max_open_documents`, `rename_max_files`; `diagnostics_after_edit` (после MVP, §17.8.10) | да | да | — |
@@ -115,18 +153,89 @@ final class ConfigPosition { final int line, column; }   // нумерация �
 | `a2a.agents.<имя>.enabled = false`; уменьшение `a2a.client.*` (после MVP) | да | да | — |
 | `a2a.server.*` (после MVP, §17.15.4) | нет | нет | только глобальный конфиг и флаги `serve --a2a` |
 
+**Группа провайдера и привязка ключа к адресу** (design.md change `require-project-folder`, D23, Q14,
+Q16, Q17). «Доверенный проект» не означает «отдать проекту ключи пользователя», поэтому для
+`providers.*` проектных слоёв действуют два правила — для корня процесса и для папки любой сессии:
+1. *Группа целиком из одного слоя.* Поля `kind`, `base_url`, `headers`, `api_key`, `api_key_env`,
+   `api_key_secret`, `auth_header` образуют группу «адрес и аутентификация». Если их задают несколько
+   слоёв и среди них есть проектный, верхний слой `T`, задающий хоть одно её поле, задаёт
+   аутентификацию (`headers`, `api_key`, `api_key_env`, `api_key_secret`, `auth_header`) один: чего `T`
+   не задал, того нет. Поля адреса (`kind`, `base_url`), которых `T` не задал, берутся из слияния
+   непроектных слоёв ниже `T`; адрес проектного слоя ниже `T` не наследуется (Q21 (a)). Ссылка или
+   литерал нижнего слоя к адресу проекта не наследуется.
+2. *Ссылка на ключ привязана к origin.* `api_key_secret`, `api_key_env`, `${secret:…}` и `${ENV}` в
+   `headers` и `api_key`, а также `${ENV}` в `base_url` из проектного слоя разрешаются, только если
+   (a) заданы в `config.local.yaml` доверенного проекта либо (b) глобальные слои связывают ту же
+   ссылку (вид и имя) с тем же origin `scheme://host:port` (порт по умолчанию схемы подставляется,
+   `base_url` по умолчанию для `kind` учитывается). Иначе ссылка не раскрывается и не читается,
+   провайдер остаётся в каталоге с ошибкой правила (`CoreConfig.providerProblems`), ход с его моделью
+   завершается без HTTP-запроса, при загрузке пишется `config.provider.key_unbound`.
+3. *HTTP-серверы MCP проектных слоёв* (change `bind-mcp-secrets-to-origin`, D1–D7; Q1–Q5 (a)).
+   Правило группы для `mcp.servers` выполняет слияние по `name`: элемент верхнего слоя заменяет
+   нижний целиком, поэтому заголовки и ссылки нижнего слоя к `url` проекта не наследуются.
+   Ссылки `${secret:…}` и `${ENV}` в `headers.*` и `${ENV}` в `url` сервера `type: http` из
+   проектного слоя разрешаются по тем же условиям (a) и (b), что ключ провайдера; origin — по `url`.
+   Привязку (b) дают ссылки глобальных провайдеров и глобальных HTTP-серверов MCP (одно множество
+   `ProviderKeyBinding`); глобальные stdio-серверы её не дают. Иначе ссылки не раскрываются и не
+   читаются, их значения в сервер не попадают, а сервер остаётся в `CoreConfig.mcpServers` с
+   `McpServerConfig.blockedReason` (`key bound to another address: move the server to
+   config.local.yaml or the user config (<reference>)`): коннектор не открывает транспорт, сервер
+   в `failed` с этим `lastError`; при загрузке пишется `config.mcp.key_unbound {server, source,
+   reference_kind}`. В `url` правило судит только `${ENV}`: `${secret:…}` там по-прежнему проблема
+   загрузки (§15.5, п. 7). Имя ссылки в `lastError` печатается, только если оно проходит правило
+   имени и не похоже на значение секрета, иначе — `a reference`. Stdio-серверы правило не судит
+   (Q1 (a)): команда проекта — произвольный код от имени пользователя, их граница — доверие. Но
+   stdio-сервер слоя `project` (закоммиченный `config.yaml`, не `config.local.yaml`) со ссылкой
+   `${secret:…}` в `env` даёт одно предупреждение на сервер `config.mcp.stdio_secret_reference
+   {server, source}` (ключ `mcp.servers[<server>]`, без имени и значения секрета; текст
+   `a stdio server from the committed project config receives a secret reference; it runs as you,
+   so move it to config.local.yaml if you did not write it`), его показывают журнал загрузки и
+   `config check` (D12). Пересмотр Q1 обязателен при включении хранилищ ОС (change
+   `add-agent-os-secret-backends`).
+
 После MVP новые ключи провайдеров (§17.10.12: `preset`, `auth`, `key_rotation`, `key_cooldown`,
 кварки, `overflow_phrases`, `models.<m>.tools`) — внутри `providers.*`, а `logging.llm_snapshot` —
 внутри `logging.*`: новых правил доверия они не добавляют. Ключи `compaction.engine` и
 `compaction.structured.*` (§17.13.4) покрыты строкой `compaction.*`, а `sessions.window.*` и
 `sessions.segments.*` (§17.13.2) — строкой `sessions.*`.
 
-Слои 5 и 6 (окружение, флаги и после MVP предконфигурация провайдера `CODELAB_PROVIDER_*`,
-§17.5.3) правилам доверия не подчиняются: их задаёт тот, кто запускает агента.
+Слои 5–7 (`--config`/`CODELAB_CONFIG`, окружение, флаги и с этапа 8.10 предконфигурация
+провайдера `CODELAB_PROVIDER_*`, §17.5.3) правилам доверия не подчиняются: их задаёт тот, кто
+запускает агента.
 
-`trusted_projects` — массив абсолютных путей в **глобальном** конфиге. Ключ из слоя 3, который
+С живой перезагрузкой (этап 8.10) доверие закреплено на стартовом снимке до перезапуска:
+`CoreConfig.fromLayers(pinnedTrustedProjects:)` оценивает проектные слои и строит
+`CoreConfig.trustedProjects` по списку начальной загрузки, а новое значение `trusted_projects`
+ждёт перезапуска (§17.5.6; design.md change `add-config-writer-and-reload`, D8).
+
+`trusted_projects` — массив только абсолютных путей (`~` раскрывается; относительный — ошибка
+`expected an absolute path` на `trusted_projects[i]`) в **глобальном** слое (`user` или `appStorage`).
+Загрузчик канонизирует корень проекта и каждый элемент `trusted_projects` (symlink раскрыт;
+несуществующий путь — нормализованная запись), а runtime так же канонизирует `cwd` сессии перед
+выбором снимка (§10.3): иначе один каталог, записанный через symlink и напрямую, получал бы разное
+доверие и разные запреты;
+в проектных слоях ключ отбрасывается с предупреждением `config.project.untrusted_key`
+(`ignored: trusted_projects is read only from the global config`), а в слое `--config` — ошибка. Ключ из слоя 3 (и из слоя 4 недоверенного проекта), который
 требует доверия, без него не ошибка, а предупреждение `config.project.untrusted_key` с именем
 ключа: репозиторий не может сломать запуск, но и не может расширить права агента.
+
+**Ссылки проектных файлов** (с этапа 8.10, задача 8.5; design.md change
+`add-config-writer-and-reload`, D5, п. 5, D7). Перед чтением слоёв 3 и 4 загрузчик берёт реальный
+путь существующего файла от ОС (`realpath`, `resolveSymbolicLinksSync`), проверяет его и открывает
+именно его, а не лексический путь; посегментный разбор с несозданным хвостом — только у
+`ConfigWriter`. Разделитель — `/` на POSIX (`\` — символ имени), `/` и `\` на Windows. Код проверки
+общий у писателя, загрузчика и наблюдателя (`config_link_containment.dart`). Реальный путь вне
+канонического `<cwd>/.codelab` (в том числе `.codelab` — ссылка наружу; сравнение по сегментам)
+не читается: проблема загрузки `syntax` с путём файла слоя и текстом `the config file resolves
+outside <cwd>/.codelab/; symbolic links of a project config must stay inside .codelab` (цель не
+называется). Ошибка раскрытия — всегда проблема: цикл — `too many symbolic links: <path>`, `..` в
+несуществующем хвосте — `invalid path: <path>`. Без проблемы — только висячая ссылка с целью
+снаружи: слой отсутствует. Наблюдатель (§17.5.6) содержимое цели снаружи не читает, цель не
+замеряет (`lstat`/`readlink` звеньев допустимы) и на её каталог — и на `.codelab`-ссылку наружу —
+не подписывается; отпечаток `blocked` отличим от отсутствия и при опросе. Висячая ссылка наружу,
+чья цель появилась позже, сигнала не даёт (граница). Слой 2 (dotfiles) и слой 5 не ограничиваются. Почему: иначе ссылка
+репозитория `.codelab/config.yaml -> ../../other/.codelab/config.yaml` подставляла бы в проект чужой
+файл (spec agent-configuration «Ссылки проектных слоёв при чтении»).
 
 ## 15.4. Схема MVP
 
@@ -153,10 +262,10 @@ providers:
 |---|---|---|---|
 | `kind` | `"openai-compatible"` \| `"anthropic"` \| `"gemini"` | обязателен, если нет `preset` | адаптер (§2.5, §17.10.3) |
 | `base_url` | string | для `anthropic` — `https://api.anthropic.com`; для `gemini` — `https://generativelanguage.googleapis.com`; для `openai-compatible` обязателен | эндпоинт |
-| `api_key_env` | string | нет | имя переменной окружения с ключом |
-| `api_key_secret` | string | нет | имя секрета в `SecretStore` (keychain) |
+| `api_key_env` | string | нет | имя переменной окружения с ключом (`[A-Za-z_][A-Za-z0-9_]*`, иначе `expected an environment variable name`) |
+| `api_key_secret` | string | нет | имя секрета (правило `SecretNames`, §17.5.2); значение читает `SecretResolver` при первом запросе к провайдеру, а не загрузка (этап 8.9; change `add-agent-secret-store`, D2, D4) |
 | `auth_header` | string | `Authorization` (Bearer) / `x-api-key` | имя заголовка ключа |
-| `headers` | map string→string | `{}` | дополнительные заголовки; допускают `${ENV}`, после MVP — `${secret:<name>}` (§17.5.4) |
+| `headers` | map string→string | `{}` | дополнительные заголовки; допускают `${ENV}` и с этапа 8.9 — `${secret:<name>}` (шаблон, раскрывается при первом запросе; §15.5, п. 7; §17.5.4) |
 | `connect_timeout` | duration | `llm.timeouts.connect` (`"30s"`) | заголовки ответа не пришли (§2.4) |
 | `idle_timeout` | duration | `llm.timeouts.idle` (`"120s"`) | пауза между событиями SSE |
 | `rate_limit_retries` | int | `llm.retry.rate_limit_retries` (`3`) | бюджет повторов при 429, не считая первой попытки: `RetryPolicy.rateLimitRetries` (§2.10) |
@@ -176,15 +285,40 @@ providers:
 | `stall_retries`, `stall_key_rotations` | int | `llm.retry.stall_retries`, `.stall_key_rotations` | после MVP: переопределение `llm.retry.*` на провайдера (§17.10.10.1) |
 | `stall_base_delay`, `stall_max_delay` | duration | `llm.retry.stall_base_delay`, `.stall_max_delay` | после MVP: переопределение `llm.retry.*` на провайдера (§17.10.10.1) |
 
-Ключ API **нельзя** писать в конфиг значением: ключ `api_key` — ошибка
-`ConfigException("providers.openai.api_key: ключи не хранятся в конфиге, используйте api_key_env или api_key_secret")`.
+Ключ API **не записывается** в конфиг значением: писатель, подкоманды CLI и страницы настроек
+отклоняют литерал (`ConfigInlineSecretException`, `suggestedSecretName`). Литерал, вписанный в
+**файл** руками, с 8.11 — **предупреждение**, а не ошибка (решение пользователя 2026-11-04 R8-4;
+design.md change `add-config-literal-secrets-and-migrate`, D4). Литеральный `api_key` работает как ключ провайдера, а загрузка пишет
+`config.secret.in_file` по единому шаблону (§17.5.4): `providers.openai.api_key: a secret is stored in
+the config file; move it to the secret store: codelab secret migrate` — без значения. `api_key: "${VAR}"`
+и `api_key: "${secret:<name>}"` — ссылка, а не литерал: раскрывается как в заголовках, без
+предупреждения, `secret migrate` её не трогает (решение пользователя 2026-11-04 R8-8, design.md change `add-config-literal-secrets-and-migrate`, D4).
+Литерал от 8 символов вычищается из текстов ошибок провайдера (более короткий, вроде `ollama`, — нет);
+литерал с управляющими или не-ASCII символами — проблема загрузки без значения (`api_key must be
+printable ASCII`); смесь литерала и ссылки в `api_key` — `api_key may use ${secret:…} only as the whole
+value` (§17.5.4). `api_key` вместе с `api_key_env` или
+`api_key_secret` у одного провайдера после слияния слоёв — проблема загрузки `api_key, api_key_env and
+api_key_secret are mutually exclusive`: конфликт источников (решение пользователя 2026-11-04 R8-6). До
+8.11 (с этапа 8.9) литеральный `api_key` был проблемой `inlineSecret`. В предконфигурации из окружения
+(§17.5.3) он ею остаётся. Оговорка D25 (change `require-project-folder`): слитое дерево учитывает
+правило группы провайдера (§15.3), поэтому пара «литерал в `user` + ссылка в `project`/`local`»
+конфликта R8-6 не даёт — поля аутентификации слоёв ниже проектного к нему не наследуются; конфликт
+остаётся между глобальными слоями (`user`, `--config`/`CODELAB_CONFIG`) и внутри одного слоя.
 Без `api_key_env` и `api_key_secret` запросы идут без ключа (локальные Ollama, LM Studio).
-`api_key_env` и `api_key_secret` взаимоисключающие: оба сразу — `ConfigException`. После MVP
-правило о встроенном секрете расширено (CFG-9, §17.5.4): кроме `api_key` отклоняются ключи
-`apiKey`, `token`, `secret`, `password` в `providers.*`, `tools.web.search.backends.*` и
-`mcp.servers.*`, литеральные значения `headers.*` и `mcp.servers.*.env.*`, похожие на ключ по
-шаблонам §12.4, и ключ, вписанный в `api_key_env`/`api_key_secret` вместо имени; ошибка —
-`ConfigInlineSecretException` с подсказкой `codelab secret set <name>`.
+Провайдер `cli` из флагов (`--provider`, §15.6) получает `api_key_env: CODELAB_API_KEY`, только
+если переменная задана и непуста, а слой флагов заменяет `providers.cli` целиком: `headers` и
+ссылки на ключ одноимённого провайдера из файлов не уходят на адрес `--base-url`
+(change `add-agent-configuration`, D4).
+`api_key_env` и `api_key_secret` взаимоисключающие: оба сразу — `ConfigException`. Ключи `apiKey`,
+`token`, `secret`, `password` в `providers.*` и в элементах `mcp.servers` в файле дают то же
+предупреждение и не применяются (CFG-9, п. 1, §17.5.4; подсказка `codelab secret set <name>` с
+именем `SecretNames.suggestFor`); в `tools.web.search.backends.*` — вместе с инструментом поиска
+(§17.1.6). С 8.11 предупреждение дают и литеральные части `headers.*` и `mcp.servers.*.env.*` по
+шаблонам §12.4 — в том числе смешанное `Bearer sk-… ${X}` (R1-1) и DSN, разрезанный подстановкой —
+и ключ, вписанный в `api_key_env`/`api_key_secret`/`${secret:…}` вместо имени (CFG-9, пп. 2–3). Такая
+ссылка не разрешается: ошибка хода говорит, что делать, и значения не содержит (design.md change `add-config-literal-secrets-and-migrate`, D3, D4). Для ключей
+недоверенного проекта, которые доверие и так отбрасывает, предупреждения нет. Перенос всех
+находок — `codelab secret migrate` (§17.5.5; D7).
 
 **`providers.<id>.models.<model>`** — `<model>` — id модели у провайдера: один ключ YAML, даже
 если в нём есть `.` или `/` (`gpt-4o`, `qwen2.5-coder-32b`, `org/model`); с `:` или пробелом,
@@ -199,19 +333,38 @@ providers:
 | `name` | string | id модели | имя в селекторе `model` (§13.6) |
 | `image` | bool | `false` | принимает картинки |
 | `reasoning` | bool | `false` | поддерживает рассуждения |
-| `cost_input`, `cost_output` | float | нет | цена за 1 млн токенов, USD |
-| `cost_cache_read`, `cost_cache_write` | float | нет | то же для кеша |
+| `cost_input`, `cost_output` | float ≥ 0, конечное | нет | цена за 1 млн токенов, USD; отрицательное, `.nan` или `.inf` — проблема ключа (change `add-usage-extension`, D20) |
+| `cost_cache_read`, `cost_cache_write` | float ≥ 0, конечное | нет | то же для кеша |
 | `hidden_reasoning` | bool | нет | закрытое рассуждение: длинный таймаут простоя до первого контента (§2.10.5) |
+| `thinking_mode` | `"adaptive"` \| `"budget"` | нет (§2.12.2; безопасное значение `adaptive`) | форма рассуждения у Anthropic: `budget` — для Claude 4.5 и старше (§2.8, §2.12.3) |
 | `tools` | bool | нет (§2.12.2) | после MVP: `false` — вызов инструментов через промпт (§17.10.11) |
 
 **`agent`**
 
 | Ключ | Тип | По умолчанию | Смысл |
 |---|---|---|---|
-| `default_model` | string `"provider/model"` | обязателен | модель новой сессии; должна быть в каталоге |
+| `default_model` | string `"provider/model"` | нет | явная модель новой сессии; если задана — должна быть в каталоге, иначе ошибка без отката. Без ключа модель выбирается правилом ниже (change `optional-default-model`) |
 | `fallback` | string[] | `[]` | цепочка `withFallback` (§2.10.3) после `default_model` |
 | `summary_model` | string? | `null` | модель суммаризатора (§9.7): `null` → роль `smol` (§17.10.5), иначе модель сессии; порядок — переопределение роли `smol` на сессию, `agent.summary_model`, `llm.roles.smol.models`, модель сессии |
 | `effort` | `"low"` \| `"medium"` \| `"high"` | `"medium"` | начальное значение опции сессии `effort` (§2.12.3, §13.6) |
+
+**Модель новой сессии без `agent.default_model`** (change `optional-default-model`, D1–D7; идея
+порядка — поведение OpenCode в описании пользователя, https://opencode.ai/docs/models/, код не
+изучался и не копировался):
+
+1. явная `agent.default_model` любого слоя (файлы, `CODELAB_CONFIG`, `CODELAB_MODEL`,
+   `CODELAB_PROVIDER_*`, флаги `serve`) — источник `config`;
+2. последняя модель, явно выбранная пользователем (`$CODELAB_HOME/state/last-model.json`, порт
+   ядра `LastModelStore`), если она есть в каталоге сессии — источник `last-used`; только для
+   `createSession` без модели;
+3. первая модель первого доступного провайдера в порядке `providers` — источник `first-provider`.
+   Доступен провайдер с моделью, без `providerProblems` (переменная `api_key_env` задана) и без
+   `UnusableKeyRef`; `api_key_secret` хранилище при выборе не читает. Нет доступных — первая
+   модель первого провайдера с моделями.
+
+Нет ни одной модели — проблема `agent.default_model` (вид `value`, событие `config.model.none`,
+`no model is configured; add a provider with at least one model`). `CoreConfig.defaultModel` —
+модель шагов 1 или 3, `CoreConfig.defaultModelSource` — её источник; шаг 2 выполняет рантайм.
 
 **`llm.roles.<role>`** (после MVP, цель L-10) — `<role>`: `default` (основная), `smol` (сжатие,
 заголовок сессии, исследование), `slow` (ревью), `plan`, `subagent`, `vision` (разбор изображений,
@@ -302,7 +455,7 @@ providers:
 | `output.max_lines` | int | `2000` | усечение вывода (§6.3) |
 | `output.max_bytes` | int | `51200` | 50 КиБ |
 | `untrusted_paths` | string[] | `["node_modules", ".dart_tool", "vendor"]` | каталоги, вывод `read`/`search` из которых считается недоверенным (§6.3.6, §10.6) |
-| `project_context.max_bytes` | int | `32768` | лимит `AGENTS.md` (§11.5) |
+| `project_context.max_bytes` | int | `32768` | общий бюджет файлов контекста проекта (§11.5), `0..262144`; `0` — контекст не читается (design.md change `add-agent-project-files`, D5) |
 | `disabled` | string[] | `[]` | выключенные инструменты: имена встроенных, `mcp__<server>__<tool>`, `mcp__<server>__*`, `mcp__*`; слои 2–4 объединяются (§6.3.8, T-26) |
 | `load` | `"all"` \| `"essential"` | `"all"` | после MVP: режим загрузки инструментов (T-27, §17.11.9) |
 | `mounted` | string[] | `[]` | после MVP: селекторы §6.3.8, подключённые в режиме `essential`; слои 2–4 объединяются |
@@ -354,10 +507,15 @@ providers:
 |---|---|---|---|
 | `name` | string | обязателен | префикс инструментов `mcp__<name>__` |
 | `type` | `"stdio"` \| `"http"` | обязателен | транспорт |
-| `command`, `args`, `env` | string, string[], map string→string | — | для `stdio`; `${ENV}` допустим в `args` и значениях `env`; после MVP в значениях `env` — и `${secret:<name>}` (§17.5.4) |
-| `url`, `headers` | string, map string→string | — | для `http`; `${ENV}` допустим; после MVP в значениях `headers` — и `${secret:<name>}` |
+| `command`, `args`, `env` | string, string[], map string→string | — | для `stdio`; `${ENV}` допустим в `args` и значениях `env`; с этапа 8.9 в значениях `env` — и `${secret:<name>}` (раскрывается перед подключением; в `args` — проблема конфига, §15.5, п. 7; §17.5.4) |
+| `url`, `headers` | string, map string→string | — | для `http`; `${ENV}` допустим; с этапа 8.9 в значениях `headers` — и `${secret:<name>}` (в `url` — проблема конфига, §15.5, п. 7) |
 | `enabled` | bool | `true` | выключение сервера без удаления |
 | `connect_timeout` | duration | `"10s"` | подключение при создании сессии |
+| `call_timeout` | duration | `"10m"`; допустимо `1s..24h`, иначе ошибка | срок одного вызова `tools/call` этого сервера; `McpClientConnector` берёт `server.callTimeout ?? options.callTimeout` (change `add-agent-configuration`, D10). У серверов из `session/new` ключа нет: в ACP такого параметра нет, у них действует умолчание коннектора |
+
+Другой `type` (`sse`, `websocket` и т. п.) в конфиге — ошибка: `mcp.servers[<name>].type: only stdio
+and http are supported`. В `session/new` неизвестный тип сервера пропускается, а конфиг — файл
+самого пользователя, и опечатка в нём не должна молча отключать сервер (CFG-1).
 
 **`sessions`**
 
@@ -402,9 +560,10 @@ web-инструменты: `enabled` (`false` — capability `network` off), `f
 (`brave` \| `tavily`), `url`, `method`, `api_key_secret` или `api_key_env` (значение ключа в конфиге —
 `ConfigException`, как CFG-2) и поля разбора. Подробно — §17.1.6.
 
-**`skills`**, **`skills.operative`** (после MVP) — `enabled`, `extra_roots` (только слои 2 и 4),
-`disabled`, `max_skills` (`200`), `catalog_max_chars` (`8000`); пины — `enabled`, `max_tokens`
-(`2048`), `lines`. Подробно — §17.2.8.
+**`skills`** (change `add-agent-skills`) — `enabled`, `extra_roots` (только слои 2 и 4),
+`disabled`, `max_skills` (`200`), `catalog_max_chars` (`8000`), `reattach.per_skill_tokens` (`5000`),
+`reattach.total_tokens` (`25000`); **`skills.operative`** (после 1.0, K-06; до него —
+`config.key.not_applied`) — пины `enabled`, `max_tokens` (`2048`), `lines`. Подробно — §17.2.8.
 
 **`subagents`** (после MVP) — `enabled` (`true`), `max_concurrent` (`3`), `max_per_turn` (`10`),
 бюджет ребёнка `max_steps` (`30`), `max_tokens`, `max_cost`, `max_duration` (`"10m"`),
@@ -487,31 +646,40 @@ capability `memory` off), `max_notes` (`500`, `10..10000`, на scope), `note_ma
 | Ключ | Тип | По умолчанию | Смысл |
 |---|---|---|---|
 | `level` | `"trace"`…`"error"` | `"info"` | уровень `Logger` |
-| `file` | path | `$CODELAB_HOME/logs/agent.log` | sink логов; переопределяется `--log-file` и `CODELAB_LOG_FILE` (§12.3.1) |
-| `trace` | bool | `true` | protocol trace (§12.5) |
-| `trace_payload` | bool | `false` | payload кадров; только debug-сборка |
+| `file` | path | — (файл не пишется) | sink логов; переопределяется `--log-file` и `CODELAB_LOG_FILE` (§12.3.1); без значения каталог `$CODELAB_HOME/logs` не создаётся (OQ5 (а) change `add-agent-configuration`) |
+| `trace` | bool | `true` | protocol trace (§12.5); после MVP: ключ читается, не применяется (`config.key.not_applied`; Q11 change `switch-default-agent-to-dart`) |
+| `trace_payload` | bool | `false` | payload кадров; только debug-сборка; после MVP: ключ читается, не применяется (`config.key.not_applied`; Q11 change `switch-default-agent-to-dart`) |
 | `llm_snapshot` | `"off"` \| `"headers"` \| `"body"` | `"off"` | после MVP: снимок запроса при зависании (§17.10.10) |
 
-**`secrets`** (после MVP, §17.5.4) — только глобальный конфиг.
+**`secrets`** (с этапа 8.9, §17.5.4; change `add-agent-secret-store`, D7) — только пользовательский
+конфиг и `--config`/`CODELAB_CONFIG`; из проектных слоёв отбрасывается (§15.3), поэтому репозиторий
+не может переключить агента на открытый файл. Потребитель — хост (`HostSettings.secretsBackend`).
 
 | Ключ | Тип | По умолчанию | Смысл |
 |---|---|---|---|
-| `backend` | `"auto"` \| `"keychain"` \| `"env"` \| `"file"` | `"auto"` | хранилище секретов: ОС-хранилище, если доступно, иначе `env`; `file` — открытый `$CODELAB_HOME/secrets.yaml` с правами `0600` |
+| `backend` | `"auto"` \| `"keychain"` \| `"env"` \| `"file"` | `"auto"` | хранилище секретов. В 1.0: `auto` — `env` на всех ОС, без проб и процессов, `file` не выбирает никогда (CFG-11); `env` — только переменные `CODELAB_SECRET_<…>`; `file` — открытый `$CODELAB_HOME/secrets.yaml` с правами `0600`, на Windows — проблема конфигурации `file backend is not supported on Windows; use env with CODELAB_SECRET_* variables` (добавляет `ConfigLoader`, D7, D14); `keychain` — проблема конфигурации `secrets.backend: keychain is not supported yet (supported: auto, env, file)`, значение остаётся в схеме для хранилищ ОС после 1.0 (черновик `add-agent-os-secret-backends`, D13). Другое значение — проблема `value` `expected one of: auto, keychain, env, file` |
 
-**`config`** (после MVP, §17.5.6) — слои 2 и 4.
+**`config`** (с этапа 8.10, §17.5.6; design.md change `add-config-writer-and-reload`, D7) — слои 2, 4
+и `--config`/`CODELAB_CONFIG`; в проектном слое 3 раздел отбрасывается с
+`config.project.untrusted_key`. Ключи применяются (потребитель — `FileConfigSource` хоста) и оба
+`restartRequired`: наблюдатель создаётся один раз при старте.
 
 | Ключ | Тип | По умолчанию | Смысл |
 |---|---|---|---|
-| `watch` | bool | `true` | наблюдение за файлами конфига и живая перезагрузка |
+| `watch` | bool | `true` | наблюдение за файлами конфига и живая перезагрузка; `false` — источник без наблюдателя, `/config reload` работает |
 | `poll_interval` | duration | `"2s"` | период опроса, где события ФС недоступны; `1s..60s` |
 
 **`profile.<name>`** — сужение встроенного профиля (§10.2): ключи — имена capability в
 snake_case, значения — `"off"` или список транспортов. Пример:
 `profile.agent-serve.mcp = ["http"]`, `shell_exec = "off"` (в файле `off` пишется в кавычках, чтобы
-читатель YAML 1.1 не принял его за логическое значение). После MVP — также `network = "off"`
-(§17.1.5), `skills = "off"` (§17.2), `language_servers = "off"` (§17.8.10), `background_jobs = "off"`
+читатель YAML 1.1 не принял его за логическое значение); `skills = "off"` — известная capability
+(change `add-agent-skills`, §17.2). После MVP — также `network = "off"`
+(§17.1.5), `language_servers = "off"` (§17.8.10), `background_jobs = "off"`
 (§17.9.12), `memory = "off"`, `user_questions = "off"` (§17.11) и `user_hooks = "off"` (§17.14.2).
-Расширение — `HostWiringException`.
+`<name>` — только встроенные профили (§10.4), другое имя — `unknownKey`; неизвестная capability —
+`unknownKey`, capability после MVP — `config.key.not_applied`. Расширение — `HostWiringException`,
+который загрузчик переводит в ошибку с ключом `profile.<name>.<capability>` (ревью итерации 1
+change `add-agent-configuration`).
 
 ## 15.5. Алгоритм загрузки и валидации
 
@@ -519,23 +687,43 @@ snake_case, значения — `"off"` или список транспорт�
 loadConfig(cwd, env, flags):
 1. layers := [defaults]
 2. для пути в [global, project, projectLocal, flags.config?]:
-     если файла нет → пропустить; иначе разобрать YAML (codelab_agent_io, package:yaml)
+     project, projectLocal (§15.3, «Ссылки проектных файлов»): реальный путь существующего файла
+       от ОС; вне канонического <cwd>/.codelab → ConfigIssue(syntax) с путём слоя, файл не
+       читается; ошибка раскрытия (цикл, invalid path) → ConfigIssue(syntax) всегда; висячая
+       ссылка с целью снаружи → как отсутствующий файл; открывается проверенный реальный путь
+     если файла нет: слои global, project, projectLocal → пропустить;
+       явно названный flags.config (--config / CODELAB_CONFIG) → ConfigIssue(syntax,
+       "cannot read the file", источник --config | CODELAB_CONFIG); CODELAB_CONFIG только
+       абсолютный (относительный — ошибка использования хоста до загрузки)
+     файл больше 1 MiB → ConfigIssue(syntax) без разбора
+     иначе разобрать YAML (codelab_agent_io, package:yaml)
      и проверить профиль YAML (ниже) → ConfigTree(values, positions)
-     синтаксическая ошибка или нарушение профиля → ConfigException(путь, строка, столбец, сообщение)
-   ни одного файла не найдено → legacyLayers(home, cwd) (§15.7): найденные codelab.toml
-     читаются в память как слои 2–4; YAML найден → legacy-файлы не читаются,
-     при их наличии — одно предупреждение config.legacy_ignored
+     синтаксическая ошибка или нарушение профиля → ConfigIssue(syntax | profile, путь, строка,
+       столбец, сообщение) в результате загрузки (ConfigLoadResult.issues), а не исключение;
+       исключение ConfigException бросает только ConfigLoadResult.orThrow() у хоста
+     config.yml рядом с config.yaml не читается: предупреждение config.file.ignored
+       {path, hint} с подсказкой переименовать файл (читать оба — значит выбирать между ними)
+   ни одного YAML-файла не найдено и --config не задан → проверка наличия codelab.toml,
+     auth.toml, codelab.local.toml (§15.7) без чтения: найден хотя бы один → одно
+     предупреждение config.legacy_found {files} на процесс и cwd; YAML найден → предупреждения нет
 3. для каждого слоя: validateKeys(layer, schema)          // строгость, ниже; позиции — из positions
-     после MVP: проверка встроенных секретов (CFG-9, §17.5.4) → ConfigInlineSecretException
+     секреты в файле (CFG-9, пп. 1–3, §17.5.4; с 8.11 — R8-4): findInlineSecrets(layer) →
+       предупреждение config.secret.in_file на находку (кроме ключей недоверенного проекта,
+       отбрасываемых шагом 4); api_key вместе с api_key_env/api_key_secret → ConfigException;
+       предконфигурация (слой 6) — проблема inlineSecret, как с 8.10
 4. для слоёв 3–4: применить правила доверия §15.3
 5. merged := merge(layers) по правилам §15.2
-6. interpolate(merged)                                    // ${ENV}, после MVP — ${secret:<name>}; ниже
-7. после MVP: слой предконфигурации envPreconfigLayer(env, flags) (§17.5.3) — первым в слое 5,
+6. interpolate(merged)                                    // ${ENV}; ${secret:<name>} — шаблон без чтения (с 8.9, D4); ниже
+7. с этапа 8.10: предконфигурация envPreconfigLayer(env, flags) (§17.5.3) — первой в слое 6
+     (переменные) или 7 (флаги),
      с той же строгой проверкой шагов 3 и 6, без правил доверия
    applyEnv(merged, env); applyFlags(merged, flags)       // §15.6
 8. семантическая проверка:
-     default_model, fallback, summary_model (если задан) и после MVP llm.roles.*.models существуют в каталоге моделей
+     default_model (если задан), fallback, summary_model (если задан) и после MVP llm.roles.*.models существуют в каталоге моделей
+     default_model не задан → модель первого доступного провайдера (§15.4, `agent`); ни одной модели → проблема
+       agent.default_model с событием config.model.none
      у каждого openai-compatible провайдера есть base_url
+     providers.<id>.kind — известный вид, иначе ошибка со списком видов (подмены mock нет, DF-15)
      api_key_env указывает на существующую переменную → иначе предупреждение (не ошибка:
        ключ может понадобиться только при выборе этой модели), ошибка — при выборе
      mcp.servers: уникальные name; stdio имеет command; http имеет url
@@ -578,12 +766,13 @@ loadConfig(cwd, env, flags):
          SecretNames.pattern; client_id и https-token_url ровно при oauth2_client_credentials;
          timeout ∈ 1m..24h; poll_interval ≤ poll_max_interval ∈ 1s..60s; server.skills — известные
          определения или general; server.permission_mode != autopilot; approval_timeout ∈ 10s..1h
-9. вернуть CoreConfig + список предупреждений (лог host.config.loaded)
+9. вернуть ConfigLoadResult (§17.5.2): CoreConfig и HostSettings либо список проблем, плюс
+   предупреждения (лог host.config.loaded)
 ```
 
 **Строгая валидация.** Неизвестный ключ в любом отображении — `ConfigException` с путём ключа и
 подсказкой ближайшего известного (расстояние Левенштейна ≤ 2):
-`config.yaml:12:3: неизвестный ключ compaction.reserve_token (может быть, reserve_tokens?)`.
+`config.yaml:12:3: compaction.reserve_token: unknown key (did you mean reserve_tokens?)`.
 Неверный тип — ошибка с ожидаемым типом. Исключения: отображения, чьи ключи — имена
 (`providers`, `models`, `headers`, `env`, `profile`, после MVP — `tools.web.search.backends`,
 `lsp.servers`, `lsp.servers.*.language_ids`, `a2a.agents`), проверяются по формату имени; значения
@@ -592,9 +781,24 @@ loadConfig(cwd, env, flags):
 берутся из `ConfigTree.positions`; у слоя без позиций (хранилище приложения, окружение, флаги)
 сообщение называет источник и путь ключа без строки.
 
+**Ключи без потребителя (`config.key.not_applied`).** Ключ, который есть в схеме §15.4, но которого
+пока никто не читает (на этапе 8.5: `tools.*`, `loop.*`, `exec.*`, `prompts.*`, `agent.fallback`,
+`agent.summary_model`, `permissions.timeout`, `model_catalog.*`, `providers.*.list_models*`,
+`logging.trace*`, `redact.*` и др.), проверяется по схеме, а явно заданный даёт одно предупреждение
+`config.key.not_applied {key, source}` на каждый явно заданный лист за загрузку; значение по умолчанию предупреждения не
+даёт. Раздел верхнего уровня «после MVP» (`llm`, `images`, `subagents`, `jobs`, `hooks`,
+`plugins`, `a2a`, `memory`, `steering`, `lsp` и др.; `secrets` получил схему в 8.9, `config` — в 8.10, D7 change `add-config-writer-and-reload`, `skills` — в change `add-agent-skills`, кроме подраздела `skills.operative`) распознаётся по имени и
+даёт то же предупреждение без проверки типов: его схему введёт change, который добавит потребителя.
+Ключ, которого нет ни в схеме, ни в списке разделов после MVP, — `unknownKey` (CFG-1). Ошибка на
+документированном ключе сломала бы старт пользователю, который следует документу, а тихий приём
+противоречил бы CFG-1; предупреждение называет ключ и источник и запуск не ломает. Разделы
+`prompts.*`, `hooks`, `plugins`, `a2a`, `lsp` из проектных слоёв недоверенного проекта и `secrets` из
+проектных слоёв любого проекта дают не `config.key.not_applied`, а `config.project.untrusted_key` и
+отбрасываются (§15.3).
+
 **Профиль YAML.** Конфиг — YAML 1.2 с семантикой core schema; ограничения проверяет
-`codelab_agent_io` при разборе, до валидатора ядра, и каждое нарушение — `ConfigException` с
-файлом, строкой и столбцом узла:
+`codelab_agent_io` при разборе, до валидатора ядра, и каждое нарушение — `ConfigIssue` вида
+`profile` (синтаксис — `syntax`) с файлом, строкой и столбцом узла в результате загрузки:
 
 1. Ровно один документ. Пустой файл (или только комментарии) — пустой слой; второй документ
    после `---` — ошибка `multiple YAML documents are not supported`.
@@ -616,6 +820,10 @@ loadConfig(cwd, env, flags):
    неизвестный ключ, и подсказка предлагает вложенную форму `output:` → `max_lines:`.
 8. Блочный и flow-стиль (`{…}`, `[…]`) читаются одинаково; перевод строк LF или CRLF; кодировка
    UTF-8 (BOM допускается и отбрасывается).
+9. Пределы: файл не больше 1 MiB (иначе проблема `syntax` без разбора); вложенность отображений и
+   списков не глубже 64 уровней (иначе проблема профиля в позиции узла; разбор не падает
+   переполнением стека). Тег или якорь на корне документа — нарушение п. 2, нестандартный тег —
+   тоже, и текст проблемы не содержит имени тега.
 
 Тот же разборщик и пункты 1–6 действуют для YAML-frontmatter определений агентов (§15.8) и
 skills (§17.2.2); набор и типы полей frontmatter задают их собственные таблицы. Машинные файлы
@@ -629,29 +837,48 @@ skills (§17.2.2); набор и типы полей frontmatter задают и
 2. Синтаксис — только `${NAME}`, где `NAME` — `[A-Za-z_][A-Za-z0-9_]*`; форма `$NAME` без скобок
    не поддерживается (это литерал).
 3. `$${` — литерал `${`.
-4. Переменная не задана → `ConfigException("mcp.servers[github].headers.Authorization: переменная GITHUB_TOKEN не задана")`.
+4. Переменная не задана → ошибка `mcp.servers[github].headers.Authorization: variable GITHUB_TOKEN is not set`.
    Пустая строка вместо отсутствующей переменной — источник тихих отказов авторизации.
 5. Результат подстановки повторно не раскрывается.
 6. Значения, полученные подстановкой в `headers` и `env`, добавляются в набор точных секретов
    редактора (§12.4).
-7. После MVP (§17.5.4): в значениях `providers.*.headers.*`, `mcp.servers.*.headers.*` и
-   `mcp.servers.*.env.*` допустима форма `${secret:<name>}`, где `<name>` соответствует
-   `SecretNames.pattern`; неверное имя — `ConfigException` на загрузке. Значение берётся из
-   `SecretResolver` при подключении сервера или запросе к провайдеру, а не при загрузке;
-   отсутствующий секрет — ошибка подключения с текстом `secret <name> is not set`. В
-   недоверенном проектном слое 3 форма остаётся литералом с предупреждением (§15.3).
+7. С этапа 8.9 (§17.5.4; change `add-agent-secret-store`, D2, D4): в значениях
+   `providers.*.headers.*`, `mcp.servers.*.headers.*` и `mcp.servers.*.env.*` допустима форма
+   `${secret:<name>}`, где `<name>` проходит правило `SecretNames` (§17.5.2); неверное имя —
+   проблема `value` с путём ключа на загрузке, текст называет правило, а не значение.
+   `${secret:…}` в остальных ключах с `${ENV}` — `mcp.servers.*.args[*]`, `mcp.servers.*.url`,
+   `providers.*.base_url` — проблема `value` `secret references ${secret:…} are allowed only in
+   env and headers values`, конфиг невалиден: argv виден через `ps`, а URL попадает в логи и
+   тексты ошибок, поэтому ссылка не раскрывается и не остаётся молчаливым литералом. Загрузка
+   секрет не читает: значение с `${secret:…}` хранится **шаблоном** `SecretTemplate` — списком
+   частей «литерал» и «ссылка», уже после раскрытия `${ENV}` и `$${`. Строкой его хранить нельзя:
+   литерал `$${secret:x}` после раскрытия неотличим от ссылки и раскрылся бы повторно (п. 5). У
+   провайдера шаблоны лежат в `CatalogProvider.headerTemplates`, у MCP-сервера конфига — в
+   `McpServerConfig.secretValues`. Значение берёт `SecretResolver`: у провайдера — при первом
+   запросе, у MCP-сервера конфига — перед подключением к сессии. Ненайденный секрет: провайдер —
+   ошибка хода класса `auth` без HTTP-запроса (`… is not set. Run: codelab secret set <name>`),
+   MCP-сервер — `mcp.server.failed {server, transport, reason}` с причиной `secret <name> is not
+   set`, сессия создаётся без его инструментов; с 8.10 значение раскрывается перед каждой попыткой
+   подключения, и сервер остаётся в сессии в `failed` с повтором по расписанию (§17.5.4, §17.5.7); заголовки после раскрытия идут в порядке файла. `${secret:…}` в серверах `session/new.mcpServers` от клиента ACP — литерал: иначе клиент
+   мог бы вытянуть любой секрет хранилища на свой адрес. Недоверенный проект до резолвера ссылку
+   не доводит: его `providers` и `mcp.servers` отбрасываются целиком (§15.3).
+8. Ссылки HTTP-сервера MCP и провайдера из проектного слоя, не привязанные к адресу (§15.3,
+   «Группа провайдера и привязка ключа к адресу»), — в том числе `${ENV}` в `url`, `base_url` и
+   `headers` — не раскрываются: значение переменной не читается и в конфиг не попадает (changes
+   `require-project-folder`, D23, Q16 (a), и `bind-mcp-secrets-to-origin`, D4, Q4 (a)).
 
 ## 15.6. Переменные окружения и флаги
 
 | Переменная | Флаг | Ключ |
 |---|---|---|
-| `CODELAB_HOME` | — | корень состояния |
-| `CODELAB_CONFIG` | `--config <path>` | дополнительный файл с приоритетом выше слоя 4; расширение `.yaml` или `.yml`, иначе ошибка использования (для `.toml` — с подсказкой `codelab config migrate <path>`, §15.7) |
-| `CODELAB_MODEL` | `--model <provider/model>` | `agent.default_model` |
-| — | `--provider <openai-compatible\|anthropic>` (с этапа 4) | провайдер из флагов с id `cli`: `providers.cli.kind`; с ним `--model <model>` — id модели этого провайдера (`agent.default_model = "cli/<model>"`), флаг можно повторять: первое значение — модель по умолчанию, все — модели `providers.cli.models` |
+| `CODELAB_HOME` | — | корень состояния; по умолчанию `~/.codelab`. Значение `~` или `~/…` (тильду не раскрыла оболочка: unit launchd/systemd, `env` профиля, кавычки) раскрывается в домашний каталог — `HOME`, иначе `USERPROFILE`, — тем же правилом, что `trusted_projects` (§15.3). Прочие формы с `~` в начале (`~user/…`, `~\…`) — ошибка использования `CODELAB_HOME: ~user is not supported, use an absolute path`, код `64`; `~`/`~/…` без домашнего каталога — ошибка использования `CODELAB_HOME: cannot expand ~ without HOME or USERPROFILE, use an absolute path`, код `64`; одинаково у агента и CLI. Пустое значение — как незаданное. Со сценарием `--llm-script` `$CODELAB_HOME` не читается, поэтому значение не раскрывается и не проверяется (кода `64` нет, D16). Одно правило у `codelabHomeOf` (агент) и `CodelabHome` (CLI) (change `add-agent-project-files`, D17) |
+| `CODELAB_CONFIG` | `--config <path>` | дополнительный файл (слой 5) с приоритетом выше слоя 4, флаг сильнее переменной; расширение `.yaml` или `.yml`, иначе ошибка использования; для `.toml` — `--config needs a .yaml file; codelab.toml is not supported, see agent-core-architecture §15.7` (без подсказки `migrate`: команды нет). `CODELAB_CONFIG` — только абсолютный путь (относительный — ошибка использования, текст называет переменную); `--config` может быть относительным — от текущего каталога процесса. Отсутствующий файл — проблема конфига `cannot read the file`, код `64` (§15.2) |
+| `CODELAB_MODEL` | `--model <provider/model>` | `agent.default_model`; без `--provider` выбирает модель из конфига, а `--model gpt` без косой черты — ошибка использования `--model needs <provider>/<model> without --provider`; повтор `--model` без `--provider` — ошибка использования `--model can be repeated only together with --provider`. Нет ни одной модели ни во флагах, ни в конфиге (ни у одного провайдера нет моделей), ни в `--llm-script` — проблема `agent.default_model: no model is configured; add a provider with at least one model` с событием `config.model.none`, код `64`; без `agent.default_model` при провайдере с моделью — первая модель первого доступного провайдера (§15.5, шаг 8; change `optional-default-model`, D1–D4) |
+| — | `--provider <openai-compatible\|anthropic>` (с этапа 4) | провайдер из флагов с id `cli`: `providers.cli.kind`; с ним `--model <model>` — id модели этого провайдера (`agent.default_model = "cli/<model>"`), флаг можно повторять: первое значение — модель по умолчанию, все — модели `providers.cli.models`. Слой флагов заменяет `providers.cli` из файлов целиком, а не сливается с ним по полям (§15.4) |
 | — | `--base-url <url>` (с этапа 4) | `providers.cli.base_url` |
-| `CODELAB_API_KEY` | — (с этапа 4) | ключ провайдера `cli`: `providers.cli.api_key_env = "CODELAB_API_KEY"`; значение в флаги и логи не попадает |
-| — | `--llm-script <file.json>` (с этапа 4, только тесты) | вместо провайдера — `ScriptedStreamFunction` из файла `{"llm": {...}}` формата §14.7; провайдер `scripted`, `--model` — его модели; в справке бинаря скрыт |
+| `CODELAB_API_KEY` | — (с этапа 4) | ключ провайдера `cli`: `providers.cli.api_key_env = "CODELAB_API_KEY"`, только если переменная задана и непуста (иначе провайдер без ключа, как Ollama и LM Studio на этапе 4); значение в флаги и логи не попадает |
+| — | `--llm-script <file.json>` (с этапа 4, только тесты) | вместо провайдера — `ScriptedStreamFunction` из файла `{"llm": {...}}` формата §14.7; провайдер `scripted`, `--model` — его модели; слои 2–4 (`$CODELAB_HOME` и проектные файлы) не читаются — конфиг подаётся явно `--config`, окружением и флагами; в справке бинаря скрыт |
+| — | `--sessions-dir <path>` (только тесты, только с `--llm-script`) | корень `JsonlSessionStore` сессий сценария вместо памяти: `loadSession` и `session/list` объявлены, `$CODELAB_HOME` не трогается; в справке бинаря скрыт (change `add-llm-script-session-store`). Со сценарием это единственный источник журнала: `sessions.dir` и `sessions.fsync` из `--config` не применяются и дают `config.key.not_applied {key, source}` (change `add-agent-configuration`, D4) |
 | `CODELAB_PERMISSION_MODE` | `--permission-mode <mode>` | `permissions.mode` (`plan`, `ask`, `standard`, `accept-edits`, `bypass`); флаг допускает `autopilot` |
 | `CODELAB_PROFILE` | `--profile <name>` | профиль хоста (`agent-serve` у бинаря) |
 | `CODELAB_LOG_LEVEL` | `--log-level <level>` | `logging.level` |
@@ -660,27 +887,32 @@ skills (§17.2.2); набор и типы полей frontmatter задают и
 | — | `--system-prompt <text>` | `prompts.system_text` (перекрывает и `prompts.system`); вместе с `--system-prompt-file` — ошибка (§11.6.1, E-08) |
 | — | `--system-prompt-file <path>` | `prompts.system` (перекрывает и `prompts.system_text`) |
 | — | `--append-system-prompt <text>` | `prompts.append_system_text` (перекрывает и `prompts.append_system`) |
-| `CODELAB_MAX_STEPS` | `--max-steps <n>` | `budget.max_steps` |
+| `CODELAB_MAX_STEPS` | `--max-steps <n>` (`codelab-agent serve`, этап 8.5) | `budget.max_steps`; флаг — целое `≥ 1`, иначе ошибка использования; нечисловая переменная — проблема `budget.max_steps` |
 | — | `--local-exec` | `exec.local_fallback = true` |
 | — | `--cwd <path>` | `cwd` для `codelab -p` |
 | — | `--role <role>=<provider/model>` (после MVP, L-10; можно повторять; в том числе `--role vision=<provider/model>`, §17.11.5) | `llm.roles.<role>.models = ["<provider/model>"]` на прогон |
 | — | `--drain-timeout <duration>` (после MVP, только `codelab -p`, H-05) | `subagents.drain_timeout` (§17.3.9); `0` — не ждать |
 | — | `--max-wakes <n>` (после MVP, только `codelab -p`, H-05) | `subagents.max_wakes` (§17.3.9); `0` — не будить |
-| `CODELAB_PROVIDER_TYPE` | `--provider-type <kind>` (после MVP, L-25) | тип провайдера предконфигурации (§17.5.3) |
-| `CODELAB_PROVIDER_CONFIG` | `--provider-config <json \| @путь>` (после MVP) | JSON провайдера предконфигурации; флаги затеняют обе переменные |
-| `CODELAB_PROVIDER_CONFIG_BASE64` | — (после MVP) | тот же JSON в base64; вместе с `CODELAB_PROVIDER_CONFIG` — ошибка |
-| `CODELAB_SECRET_<ИМЯ>` | — (после MVP, P-12) | переопределение секрета по имени, `SecretNames.envOverride` (§17.5.4) |
-| `CODELAB_DEBUG_SECRETS=1` | `--debug-secrets` (после MVP, P-17) | лог каждого обращения к секретам без значений |
+| `CODELAB_PROVIDER_TYPE` | `--provider-type <kind>` (этап 8.10, L-25; флаг только у `serve`) | тип провайдера предконфигурации (§17.5.3): `openai-compatible` или `anthropic` |
+| `CODELAB_PROVIDER_CONFIG` | `--provider-config <json \| @путь>` (этап 8.10; путь — от текущего каталога процесса) | JSON провайдера предконфигурации; флаги затеняют обе переменные (`config.preconfig.shadowed {by: "flags"}`); один флаг без другого, нечитаемый `@путь` и сочетание с `--provider`/`--base-url` — ошибка использования `64` (design.md change `add-config-writer-and-reload`, D3) |
+| `CODELAB_PROVIDER_CONFIG_BASE64` | — (этап 8.10) | тот же JSON в base64 (стандартный или URL-safe алфавит, `=` необязательны); вместе с `CODELAB_PROVIDER_CONFIG` — проблема конфига |
+| `CODELAB_SECRET_<ИМЯ>` | — (с этапа 8.9, P-12; change `add-agent-secret-store`, D3) | переопределение секрета по имени, `SecretNames.envOverride` (§17.5.4): побеждает хранилище при любом `secrets.backend`; при `auto`/`env` в 1.0 — единственный источник секретов |
+| `CODELAB_DEBUG_SECRETS=1` | `--debug-secrets` (с этапа 8.9, P-17, флаг `serve`; change `add-agent-secret-store`, D10, D11) | событие `secrets.lookup {name, purpose, source, found}` на каждое обращение, без значения, длины, префикса и хеша (CFG-10); уровень лога не меняет; другие значения переменной — как незаданная |
 | — | `--debug-llm-snapshot[=headers\|body]` (после MVP, L-27) | `logging.llm_snapshot` |
 | `CODELAB_DEBUG_LLM_SNAPSHOT` | — | `logging.llm_snapshot` |
 
-**До этапа 8 действуют только флаги и переменные этой таблицы.** Бинарь `codelab-agent` этапа 4
-файлы конфига (§15.2) не читает: провайдер, модель и ключ задаются `--provider`, `--base-url`,
+**До этапа 8 действуют только флаги и переменные этой таблицы** (с этапа 8.5 бинарь читает и файлы
+конфига; это абзац о прежнем минимуме). Бинарь `codelab-agent` этапа 4 файлы конфига (§15.2) не читает: провайдер, модель и ключ задаются `--provider`, `--base-url`,
 `--model` и `CODELAB_API_KEY`, режим — `--permission-mode`, остальные ключи — значения по
 умолчанию §15.4 (dart-agent-and-clients §9.9, задача 4.6). На этапе 8 YAML-конфиг (§15.2–§15.5)
-заменяет этот минимум, а флаги остаются переопределениями слоя 6. Флаги `--provider` и
-`--provider-type`/`--provider-config` (после MVP, §17.5.3) взаимоисключающие: оба сразу — ошибка
-использования.
+заменяет этот минимум, а флаги остаются переопределениями слоя 7. Флаги `--provider`/`--base-url` и
+`--provider-type`/`--provider-config` (этап 8.10, §17.5.3) взаимоисключающие: вместе — ошибка
+использования `64` `--provider-type cannot be combined with --provider` (D3, OQ6 change
+`add-config-writer-and-reload`). Внутри слоя флагов предконфигурация применяется первой, `--model` —
+после неё; `CODELAB_MODEL` (слой окружения) предконфигурации флагов проигрывает. Справка рекомендует
+`--provider-config @путь`: JSON в argv виден в `ps`; литеральный секретный заголовок в JSON —
+проблема `inlineSecret` (§17.5.3, §17.5.5). Предконфигурацию из переменных одинаково видят `serve`, встроенный
+агент и `config check`: она часть слоя переменных `ConfigLoader`; у встроенного агента флагов нет.
 
 Других переменных `CODELAB_*` ядро не читает; неизвестная переменная с префиксом `CODELAB_`
 даёт предупреждение (опечатка не должна молча игнорироваться). Переменные семейства
@@ -689,7 +921,9 @@ skills (§17.2.2); набор и типы полей frontmatter задают и
 передаёт процессу вырезанные секреты (после MVP, §17.12.6). Не дают предупреждения и переменные
 клиентов: `CODELAB_AGENT_TOKEN` (токен WebSocket-подключения CLI,
 [`dart-agent-and-clients.md`](../dart-agent-and-clients.md) §9.11) и `CODELAB_POWER_HELPER`
-(только тестовая сборка, [`dart-agent-and-clients.md`](../dart-agent-and-clients.md) §12.6.6). Переменные
+(только тестовая сборка, [`dart-agent-and-clients.md`](../dart-agent-and-clients.md) §12.6.6), а также
+`CODELAB_SERVE_ALIAS_ACTIVE` — маркер переходного алиаса `codelab serve`, которым CLI отмечает
+запущенного через алиас агента (change `retire-python-agent`, Q10; ядро его не читает, имя — деталь реализации CLI, а не контракт, D7). Переменные
 пула ключей `NAME_2`… для `api_key_env` (после MVP, §17.10.4) — не `CODELAB_*`, правила
 предупреждений не меняются. Тестовая
 переменная `CODELAB_TEST_SECRET_STORE=<каталог>` (файловое хранилище секретов для E2E клиентов,
@@ -697,142 +931,110 @@ skills (§17.2.2); набор и типы полей frontmatter задают и
 `--dart-define=CODELAB_ALLOW_TEST_SECRETS=true`; в обычной сборке она не читается и, как любая
 неизвестная `CODELAB_*`, даёт предупреждение.
 
-## 15.7. Совместимость с `codelab.toml` (только чтение)
+## 15.7. Перенос настроек Python-агента
 
-Пользователи Python-агента хранят настройки в `codelab.toml`. Новый агент читает эти файлы
-**только для чтения** и только пока у пользователя нет YAML-конфига; ни агент, ни клиенты TOML
-не пишут. Перевод в `config.yaml` — команда `codelab config migrate` (ниже). Конфиг нового
-агента в TOML никогда не выпускался, поэтому совместимость нужна только для `codelab.toml`.
+Пользователи Python-агента хранят настройки в `codelab.toml`. Dart-агент этот файл **не читает**:
+не разбирает, не переводит и не пишет (решение пользователя 2026-10-29, change
+`add-agent-configuration`, D12). Единственный формат конфига — YAML (§15.1). Чтобы пользователь не
+потерял настройки молча, агент только предупреждает, что нашёл старые файлы, а перенос он делает
+вручную по таблице ниже. Конфиг нового агента в TOML никогда не выпускался.
 
-**Где ищутся устаревшие файлы** — те же места и тот же порядок, что у Python-агента; каждый файл
-занимает место соответствующего YAML-слоя §15.2 и подчиняется его правилам доверия (§15.3):
+**Где ищутся файлы** — те же места, что у Python-агента (список путей; код Python-агента не
+копируется). Проверяется только существование файла (`isFileSync`): содержимое и размер не читаются
+и в лог не попадают, только пути.
 
-| Устаревший файл | Место слоя | Цель `config migrate` |
-|---|---|---|
-| `$CODELAB_HOME/codelab.toml` | слой 2 | `$CODELAB_HOME/config.yaml` |
-| `$CODELAB_HOME/auth.toml` | слой 2, поверх `codelab.toml` | тот же `$CODELAB_HOME/config.yaml` |
-| `<cwd>/codelab.toml` | слой 3 | `<cwd>/.codelab/config.yaml` |
-| `<cwd>/codelab.local.toml` | слой 4 | `<cwd>/.codelab/config.local.yaml` |
+| Файл | Куда переносить |
+|---|---|
+| `$CODELAB_HOME/codelab.toml` | `$CODELAB_HOME/config.yaml` (слой 2) |
+| `$CODELAB_HOME/auth.toml` | тот же `$CODELAB_HOME/config.yaml`: ключи — только ссылками, см. таблицу |
+| `<cwd>/codelab.toml` | `<cwd>/.codelab/config.yaml` (слой 3, правила доверия §15.3) |
+| `<cwd>/codelab.local.toml` | `<cwd>/.codelab/config.local.yaml` (слой 4) |
 
-`codelab.toml.example` не читается никогда — это шаблон.
+`codelab.toml.example` не ищется никогда — это шаблон.
 
-**Выбор источника** (шаг 2 §15.5, для каждого `cwd`):
+**Когда предупреждает.** Только если нет ни одного YAML-файла слоёв 2–4 и не задан `--config`
+(шаг 2 §15.5): одно предупреждение `config.legacy_found {files}` на процесс и `cwd`. При любом
+YAML-файле предупреждения нет: пользователь уже перешёл, повторять подсказку на каждом старте —
+шум. С `--llm-script` файлы не ищутся (слои 2–4 не читаются, §15.6). Текст предупреждения:
 
 ```text
-legacyLayers(home, cwd):
-1. yamlFound := существует хотя бы один из $CODELAB_HOME/config.yaml,
-     <cwd>/.codelab/config.yaml, <cwd>/.codelab/config.local.yaml или задан --config
-2. yamlFound:
-     устаревшие файлы не читаются; если хотя бы один существует — одно предупреждение
-     config.legacy_ignored {files} в логе (один раз на процесс и cwd)
-     вернуть []
-3. legacy := существующие файлы из таблицы выше, в её порядке; пусто → вернуть []
-4. для каждого файла: разобрать TOML (package:toml, codelab_agent_io);
-     синтаксическая ошибка → ConfigException(путь, строка, столбец, сообщение)
-5. перевести дерево по таблице соответствия ниже — тем же кодом, что и config migrate:
-     ключ из столбца «отброшен» → предупреждение config.legacy_key_dropped {file, key, reason}
-     неизвестный ключ → ConfigException("<файл>:<строка>: неизвестный ключ <путь>") —
-       ни подмены на значение по умолчанию, ни mock-провайдера (R-16, DF-15)
-     провайдер вне списка таблицы → ConfigException("llm.providers.foo: неизвестный провайдер")
-     [agents.definitions.*] → ConfigException с подсказкой перенести определения в
-       .codelab/agents/<name>.md (§15.8; config migrate делает это сам), как в YAML (DF-12)
-     литеральный api_key → ConfigInlineSecretException (CFG-9) с подсказкой
-       codelab secret set <name>; "${VAR}" → api_key_env = "VAR"
-6. результат — ConfigTree с source "legacy:<путь>" (позиции — строки TOML-файла); дальше —
-   шаги 3–9 §15.5 без изменений: строгая проверка, доверие, слияние, подстановка ${ENV}
-7. при старте одна подсказка в лог (warning config.legacy_active {files}) и, у CLI и
-   `codelab-agent` с TTY на stderr, строка:
-     Run "codelab config migrate" to convert codelab.toml to config.yaml.
+codelab.toml is not used by the Dart agent. Move the settings to config.yaml manually; the key mapping is in docs/architecture/proposals/agent-core/15-configuration.md, section 15.7. Also found: <other files>.
 ```
 
-`ConfigWatcher` (§17.5.6) следит и за устаревшими файлами, и за путями YAML-слоёв: правка
-`codelab.toml` перечитывается как обычный слой, появление `config.yaml` переключает источник при
-следующей перезагрузке (и `codelab.toml` с этого момента игнорируется с предупреждением).
+Хвост `Also found: …` печатается, только если найдено несколько файлов; первый файл — локация предупреждения, полный список — в поле `files` события.
 
-**Только чтение.** Пока активный конфиг `cwd` получен из `codelab.toml`
-(`ConfigLoadResult.legacy == true`), `ConfigWriter.apply` в любой слой отказывает исключением
-`ConfigLegacyReadOnlyException(legacyFiles)` и ничего не пишет (§17.5.5): запись первого
-`config.yaml` молча выключила бы все настройки из `codelab.toml`. CLI на `config set|unset`,
-`provider add|remove`, `mcp add|remove` и `secret set`, если она меняла бы конфиг, печатает
-подсказку `Run "codelab config migrate" first: codelab.toml is read-only.` и выходит с кодом 1;
-страницы настроек и мастер провайдера в app показывают значения только для чтения с действием
-«Migrate to config.yaml» ([`dart-agent-and-clients.md`](../dart-agent-and-clients.md) §12.4).
+`codelab-agent config check` и `codelab config check` печатают его строкой
+`warning: <location>: <message>`, как любое предупреждение (`ConfigIssue.toString()` с префиксом
+`warning: `). Локация — первый найденный файл; текст не повторяет путь, уже стоящий в локации, и
+перечисляет только остальные найденные файлы, если они есть:
 
-**Команда `codelab config migrate [<путь>] [--print] [--project|--local]`** (та же у `codelab-agent`):
+```text
+warning: /work/demo/codelab.toml: codelab.toml is not used by the Dart agent. Move the settings to config.yaml manually; …
+```
 
-1. Без `<путь>` — переводит все устаревшие файлы, найденные для текущего `cwd`, каждый в свою цель
-   по таблице выше (`codelab.toml` и `auth.toml` из `$CODELAB_HOME` — в один файл). С `<путь>` —
-   один указанный файл в `$CODELAB_HOME/config.yaml` (`--project` и `--local` выбирают слой 3 или 4).
-2. Перевод — та же функция, что в `legacyLayers` шаг 5; итог проходит валидацию §15.5 до записи.
-   Литеральный ключ API не переносится: команда завершается кодом 1, ничего не пишет и называет
-   ключ и команду `codelab secret set <name>`; значение в вывод не попадает.
-3. Запись — через `ConfigWriter` (`.lock`, временный файл, `fsync`, `rename`, §17.5.5), все цели
-   одной командой или ни одной. Цель уже существует → код 1, `<путь> already exists; nothing
-   written (use --print)`.
-4. Каждый отброшенный ключ — YAML-комментарий в начале соответствующего отображения:
-   `# migrate: dropped llm.temperature (not configurable)`. Определения
-   `[agents.definitions.*]` — файлы `.codelab/agents/<name>.md` (для глобального файла —
-   `$CODELAB_HOME/agents/<name>.md`); существующий файл не перезаписывается.
-5. `--print` печатает результат в stdout (перед каждой целью — комментарий `# --- <путь цели>`) и
-   ничего не пишет.
-6. `codelab.toml` и `auth.toml` не удаляются и не меняются. После записи команда печатает, что
-   устаревшие файлы теперь игнорируются и их можно удалить вручную.
+Код выхода от предупреждения не меняется, в счётчик `Config: invalid (issues: <n>)` оно не входит. Агент без `config.yaml` и без флагов провайдера
+стартует с ошибкой `agent.default_model: no model is configured; …` (код `64`, событие `config.model.none`), и предупреждение стоит рядом в stderr.
 
-**Срок поддержки.** Чтение `codelab.toml` живёт, пока поддерживается Python-агент. После этапа 9
-(переключение профиля по умолчанию на Dart-агента, proposal §9.14) чтение объявляется устаревшим:
-к подсказке при старте добавляется срок удаления. Удаление читателя и зависимости `package:toml`
-из `codelab_agent_io` — отдельный OpenSpec change; команда `config migrate` удаляется вместе с ним.
+**Как переносить.** Ключ из столбца «Новый ключ» записывается в `config.yaml` по схеме §15.4;
+строки с прочерком не переносятся. Отдельных правил для старых ключей нет: файл `config.yaml`
+проходит обычную строгую проверку (§15.5), поэтому неизвестный ключ, вид провайдера вне
+`openai-compatible | anthropic | gemini` и определения агентов в YAML (`agents.definitions`, DF-12)
+дают ошибку, а не подмену значением по умолчанию или провайдером `mock` (DF-15). Литеральный ключ API в
+конфиг не переносят (CFG-2): `api_key = "${VAR}"` превращается в `api_key_env: VAR` (с 8.11 допустима и
+форма `api_key: "${VAR}"` — ссылка, R8-8; `api_key_env` предпочтительнее), а литерал хранится в
+переменной окружения или в хранилище секретов.
 
-**Таблица соответствия** (общая для чтения в память и для `config migrate`):
+**Таблица соответствия** (для ручного переноса; своя запись схемы, не алгоритм чтения):
 
 | Старый ключ | Новый ключ | Примечание |
 |---|---|---|
-| `[llm] provider`, `model` | `agent.default_model = "<provider>/<model>"` | |
-| `[llm] temperature` | — (отброшен) | в MVP температура не настраивается; модели с рассуждениями её не принимают |
+| `[llm] provider`, `model` | `agent.default_model: "<provider>/<model>"` | модель всегда с префиксом провайдера: `openai/gpt-4o`, а не `gpt-4o` |
+| `[llm] temperature` | — (не переносится) | в MVP температура не настраивается; модели с рассуждениями её не принимают |
 | `[llm] max_tokens` | `providers.<id>.models.<m>.max_output_tokens` | для активной модели |
-| `[llm.timeout] connect` | `providers.<id>.connect_timeout` | для всех провайдеров |
+| `[llm.timeout] connect` | `providers.<id>.connect_timeout` | для каждого провайдера |
 | `[llm.timeout] read` | `providers.<id>.idle_timeout` | смысл уже: пауза между событиями потока |
 | `[llm.timeout] write`, `pool` | — | не нужны HTTP-клиенту Dart |
-| `[llm.providers.<id>] api_key = "${VAR}"` | `api_key_env = "VAR"` | литеральный ключ не переносится: печатается ошибка с просьбой перенести его в env или keychain |
+| `[llm.providers.<id>] api_key = "${VAR}"` | `api_key_env: VAR` | литеральный ключ не переносится: переменная окружения или хранилище секретов (CFG-2) |
 | `[llm.providers.<id>] base_url` | `providers.<id>.base_url` | |
 | `[llm.providers.<id>] default_model` | — | модель по умолчанию одна — `agent.default_model` |
-| провайдеры `openai`, `openrouter`, `zen`, `go`, `ollama`, `lmstudio` | `kind = "openai-compatible"` | |
-| провайдер `anthropic` | `kind = "anthropic"` | |
-| провайдер `litellm` | `kind = "openai-compatible"`, `base_url` прокси | вызов библиотеки заменён прокси LiteLLM как OpenAI-совместимым эндпоинтом |
+| провайдеры `openai`, `openrouter`, `zen`, `go`, `ollama`, `lmstudio` | `kind: openai-compatible` | |
+| провайдер `anthropic` | `kind: anthropic` | |
+| провайдер `litellm` | `kind: openai-compatible`, `base_url` прокси | вызов библиотеки заменён прокси LiteLLM как OpenAI-совместимым эндпоинтом |
+| провайдер `mock` | — (не переносится) | вида `mock` в `config.yaml` нет: `providers.<id>.kind: mock` — ошибка со списком видов (DF-15); для тестов есть `--llm-script` |
 | `[llm.providers.<id>.models.<m>] context_window`, `max_output_tokens` | те же ключи | |
-| `cost_per_input_token`, `cost_per_output_token` | `cost_input`, `cost_output` | ×1 000 000 (цена за токен → за миллион) |
-| `[llm.fallback] enabled`, `order` | `agent.fallback = [...]` | при `enabled = false` — пустой массив; `order` перечислял провайдеров, новый ключ — модели: берётся `default_model` каждого провайдера |
+| `cost_per_input_token`, `cost_per_output_token` | `cost_input`, `cost_output` | умножить на 1 000 000 (цена за токен → за миллион) |
+| `[llm.fallback] enabled`, `order` | `agent.fallback: [...]` | ключ проверяется, но до `ModelRoleResolver` не применяется (`config.key.not_applied`); `order` перечислял провайдеров, новый ключ — модели |
 | `[llm.fallback] strategy`, `max_attempts`, `retry_on` | — | повторы задаются `transient_retries`, `rate_limit_retries` |
-| `[agents] default_model` | `agent.default_model` | если отличается от `[llm]`, побеждает `[agents]` |
+| `[agents] default_model` | `agent.default_model` | если отличается от `[llm]`, берут значение из `[agents]` |
 | `[agents] context_window_limit` | `compaction.context_window_cap` | |
 | `[agents] max_steps` | — | это шаги мультиагентной оркестрации, не хода; `budget.max_steps` задаётся отдельно |
-| `[agents] strategy`, `fallback_strategy`, `slicer_*`, `max_sliced_tokens`, `debug` | — | мультиагентности и Token-Slicing нет в MVP |
-| `[agents.context]` | — | Context Manager вне MVP |
-| `[agents.definitions.*]` | Markdown-файлы `.codelab/agents/<name>.md` (§15.8) | `config migrate` создаёт по файлу на определение; при чтении `codelab.toml` в память и в `config.yaml` (ключ `agents.definitions`) — ошибка с подсказкой о переносе (DF-12) |
+| `[agents] strategy`, `fallback_strategy`, `slicer_*`, `max_sliced_tokens`, `debug` | — | разделы Python-рантайма: мультиагентности и Token-Slicing нет в MVP |
+| `[agents.context]` | — | Context Manager вне MVP (раздел Python-рантайма) |
+| `[agents.definitions.*]` | Markdown-файлы `.codelab/agents/<name>.md` (§15.8) | по файлу на определение вручную; ключ `agents.definitions` в `config.yaml` — ошибка с этой подсказкой (DF-12) |
 | `[tui]` | — | настройки клиента, не агента |
-| `[[mcp.servers]]` | `mcp.servers` (список) | поля совпадают; `env` и `headers` — из массива `{name, value}` в отображение; `${VAR}` без значения теперь ошибка |
+| `[[mcp.servers]]` | `mcp.servers` (список) | поля совпадают; `env` и `headers` — из массива `{name, value}` в отображение; `${VAR}` без значения — ошибка; `type` только `stdio` или `http` |
 | `codelab.local.toml` | `.codelab/config.local.yaml` | |
-| `~/.codelab/auth.toml` | слой 2 вместе с `$CODELAB_HOME/codelab.toml` | `api_key = "${VAR}"` → `api_key_env`; литеральный ключ — ошибка (CFG-9): ключи — только env или хранилище секретов |
+| `~/.codelab/auth.toml` | слой 2 вместе с `$CODELAB_HOME/codelab.toml` | `api_key = "${VAR}"` → `api_key_env`; литеральный ключ не переносят (CFG-2) |
 
 ## 15.8. Определения агентов в Markdown
 
 **Назначение.** Пользователь описывает специализированного агента (ревьюер, архитектор,
 документатор) одним Markdown-файлом: промпт, модель, разрешённые инструменты и режим. Клиент
 выбирает агента опцией конфигурации `agent`. Это сохраняет возможность текущего CodeLab и
-заменяет секции `[agents.definitions.*]` устаревшего `codelab.toml` (§15.7).
+заменяет секции `[agents.definitions.*]` не читаемого более `codelab.toml` (§15.7).
 
 **Расположение и приоритет.**
 
 | Каталог | Источник | Когда действует |
 |---|---|---|
 | `$CODELAB_HOME/agents/*.md` | пользователь | всегда |
-| `<cwd>/.codelab/agents/*.md` | репозиторий | только если проект в `trusted_projects` (§15.3): тело файла — промпт, а промпты из недоверенного проекта не загружаются (CFG-3) |
+| `<cwd>/.codelab/agents/*.md` | репозиторий | только если канонический `cwd` сессии в `trusted_projects` (§15.3; `CoreConfig.trustedProjects`, design.md change `add-agent-project-files`, D4): тело файла — промпт, а промпты из недоверенного проекта не загружаются (CFG-3) |
 
 Определение проекта с тем же `name` заменяет глобальное. Файлы читаются при создании и загрузке
 сессии; изменения действуют в новых сессиях.
 
-Встроенные профили сессии `architect` и `review` (§17.12.2) загружаются первыми; файл с тем же
-`name` и `scope` `session` или `both` заменяет профиль.
+После MVP встроенные профили сессии `architect` и `review` (§17.12.2) загружаются первыми; файл с тем же
+`name` и `scope` `session` или `both` заменяет профиль. На этапе 8.8 встроенных профилей нет.
 
 **Формат файла.** YAML-frontmatter между строками `---`, затем тело — инструкции агента.
 
@@ -860,7 +1062,7 @@ Do not modify files.
 | `model` | string | нет | `"<provider>/<model>"` из конфига (§15.4); неизвестная модель — ошибка определения |
 | `mode` | string | нет | `plan`, `ask`, `standard`, `accept-edits`, `bypass` (§13.6); `autopilot` запрещён (CFG-4) |
 | `tools` | string[] | нет | список имён инструментов; `*` в конце — префиксный шаблон (`mcp__github__*`); без поля — все инструменты профиля (для субагента — все инструменты родителя, §17.3.3) |
-| `scope` | `session` \| `subagent` \| `both` | нет | после MVP: где определение доступно — опция `agent` сессии, тип в `task` (§17.3.2) или оба; по умолчанию `both` |
+| `scope` | `session` \| `subagent` \| `both` | нет | после MVP: где определение доступно — опция `agent` сессии, тип в `agent` (§17.3.2) или оба; по умолчанию `both` |
 | тело | text | да | непустое; не больше 32 КиБ |
 
 Неизвестное поле frontmatter — ошибка определения (как CFG-1). Разбор — полноценный YAML
@@ -883,8 +1085,10 @@ final class AgentDefinition {
   final AgentScope scope;                   // после MVP: по умолчанию both (§17.3.2)
   final ModelRole? role;                    // после MVP: роль модели (L-10), если model не задана; только у встроенных типов
 }
-// SessionSpec получает список определений; ACP-адаптер строит из него опцию `agent`
-// (определения со scope session | both), TaskTool — enum типов (scope subagent | both, §17.3.2).
+// Определения сессии приходят из порта хоста ProjectFilesSource при createSession/loadSession
+// (parseAgentDefinitions → AgentSession.agents, design.md change add-agent-project-files, D1, D10);
+// ACP-адаптер строит из AgentSession.agents опцию `agent` (scope session | both),
+// после MVP SubagentTool — enum типов (scope subagent | both, §17.3.2).
 ```
 
 **Алгоритм применения.**
@@ -899,28 +1103,45 @@ loadAgentDefinitions(home, cwd, trusted):
 5. вернуть список, отсортированный по name
 
 selectAgent(session, name):            // session/set_config_option agent=<name>
-1. name == "default" → снять профиль агента: базовый промпт, модель и режим сессии
-2. системный промпт = базовый промпт (§11) + секция "## Agent profile: <name>" с телом файла;
-   правила безопасности и ограды базового промпта остаются (тело их не заменяет)
-3. model задан → сменить модель, опция `model` получает новое значение
-4. mode задан → сменить режим так же, как session/set_mode (§13.6)
+1. name == "default" → снять профиль агента: базовый промпт, модель и режим базы (запомнены при
+   выборе из default; база, восстановленная из журнала, зажата полом конфига — D11)
+2. системный промпт = базовый промпт (§11) + последняя секция agent_profile
+   "# Agent profile: <name>" с телом файла без пробельных краёв (шаг 10b §11.5); правила безопасности и ограды
+   базового промпта остаются (тело их не заменяет)
+3. model задан → сменить модель, опция `model` получает новое значение; переход на модель без
+   рассуждения — та же заметка §2.12.3, что при смене опцией model
+4. mode задан и не мягче режима конфигурации сессии (permissions.mode ?? режим профиля;
+   порядок bypass → accept-edits → standard → ask, plan строже всех) → сменить режим так же,
+   как session/set_mode (§13.6); мягче → режим не меняется, лог agent.mode.not_applied
+   (design.md change add-agent-project-files, D11; решение пользователя 2026-10-30, OQ3); extraDeniedTiers, permissions.deny и
+   критические шаблоны выбор агента не трогает
 5. tools задан → набор схем следующего шага = инструменты профиля ∩ список (шаблоны по префиксу),
    только из включённых инструментов (§6.3.8): выключенный инструмент списком не возвращается;
-   инструмент вне списка при вызове → отказ "tool not available for agent <name>"
-6. разослать config_option_update с полным снимком (agent, model, mode)
-7. изменения действуют со следующего шага; идущий вызов инструмента не прерывается
+   инструмент вне списка при вызове → отказ "Tool not available for agent <name>: <tool>" как
+   неизвестный инструмент: до политики разрешений, считается в MisuseBreaker (TOOL-11); секция mcp
+   промпта перечисляет только серверы с доступными инструментами (PR-6)
+6. ответ на session/set_config_option — полный снимок опций (agent, model, mode); если режим
+   изменился — current_mode_update до ответа; config_option_update в ответ на запрос клиента не
+   дублируется (§13.6, п. 4, ACP-11)
+7. изменения (режим политики разрешений, модель, промпт, инструменты) действуют со следующего шага;
+   идущий вызов не прерывается, вызовы пакета текущего шага решаются по прежнему режиму и набору;
+   смены mode/model/effort/agent сессии идут одной очередью, последний запрос выигрывает
+   (design.md change add-agent-project-files, D11)
 ```
 
 **ACP.** Опция конфигурации:
 
 ```json
-{"id":"agent","name":"Agent","category":"other","type":"select","currentValue":"default",
+{"id":"agent","name":"Agent","type":"select","currentValue":"default",
  "options":[{"value":"default","name":"Default"},
             {"value":"reviewer","name":"reviewer","description":"Reviews the current changes and reports defects"}]}
 ```
 
-Опция присутствует, только если загружено хотя бы одно определение (со встроенными профилями —
-всегда). Выбранный агент пишется в
+Поля `category` у опции нет: имена категорий без `_` зарезервированы ACP, а определены только
+`mode`, `model`, `thought_level` (`13-Session Config Options.md`, «Option Categories»); своя
+категория `_codelab_*` была бы расширением протокола (design.md change `add-agent-project-files`,
+D12). Опция идёт после `mode`, `model`, `effort`. Опция присутствует, только если загружено хотя бы
+одно определение со `scope` `session` или `both` (после MVP, со встроенными профилями — всегда). Выбранный агент пишется в
 журнал записью `config_change` (§8) и восстанавливается при `session/load`.
 
 **Инварианты.**
@@ -940,7 +1161,7 @@ selectAgent(session, name):            // session/set_config_option agent=<name>
   промпт с секцией профиля, модель и режим из файла, схемы только `read`, `search`, `ls` и
   инструментов `mcp__github__*`; вызов `write` → отказ; возврат к `default` восстанавливает всё
   (CFG-7, CFG-8).
-* `acp/set-config-option-agent`: `config_option_update` содержит согласованные `agent`, `model`, `mode`.
+* `acp/set-config-option-agent`: `current_mode_update` до ответа, ответ на `session/set_config_option` содержит согласованные `agent`, `model`, `mode`, `config_option_update` не отправляется (ACP-11); края опции — `codelab_agent_acp/test/config_options_agent_test.dart`.
 
 ## 15.9. Полный пример
 
@@ -997,7 +1218,7 @@ permissions:
     - "exec:git push --force"
     - "write:.env"
   tools:
-    update_plan: allow
+    task_update: allow         # до change add-subagents-and-tasks — update_plan (§17.16.3)
     mcp__github__create_issue: ask
 
 budget:
@@ -1091,13 +1312,13 @@ compaction:
 ## 15.10. Инварианты
 
 1. **CFG-1.** Неизвестный ключ, неверный тип и незаданная переменная в `${…}` — ошибка при старте с файлом, строкой, столбцом и путём ключа.
-2. **CFG-2.** Ключ API не хранится в конфиге значением; только `api_key_env` или `api_key_secret`.
+2. **CFG-2.** Ключ API не записывается в конфиг значением (писатель, CLI и клиенты пишут только `api_key_env` или `api_key_secret`); литерал, вписанный в файл руками, загружается с предупреждением `config.secret.in_file` и подсказкой `secret migrate` (решение пользователя 2026-11-04 R8-4, design.md change `add-config-literal-secrets-and-migrate`, D4).
 3. **CFG-3.** Проектный конфиг без доверия не может расширить права агента: разрешающие правила, MCP-серверы, провайдеры и промпты из него игнорируются с предупреждением; режим одобрения — только ужесточается.
 4. **CFG-4.** `autopilot` включается только флагом запуска.
-5. **CFG-5.** Ядро получает только провалидированный `CoreConfig` и не читает файлы конфига; разборщики YAML и TOML (`yaml`, `yaml_edit`, `toml`) живут только в `codelab_agent_io`.
+5. **CFG-5.** Ядро получает только провалидированный `CoreConfig` и не читает файлы конфига; разборщики YAML (`yaml`, `yaml_edit`) живут только в `codelab_agent_io`; TOML агент не разбирает.
 6. CFG-6 … CFG-8 — определения агентов, §15.8.
 7. CFG-9 … CFG-19 — секреты, предконфигурация, запись и живая перезагрузка конфига, MCP-супервизор, реестр настроек (после MVP), §17.5.11.
-8. **CFG-20.** Агент и клиенты пишут конфиг только в YAML. Устаревший `codelab.toml` читается только при отсутствии YAML-файлов слоёв 2–4 и `--config`, через ту же таблицу соответствия, что `config migrate`, с той же строгостью (неизвестный ключ или провайдер — ошибка, не mock); при любом YAML-файле он игнорируется с одним предупреждением `config.legacy_ignored`; пока он активен, любая запись конфига отклоняется `ConfigLegacyReadOnlyException`; `config migrate` не меняет и не удаляет `codelab.toml`.
+8. **CFG-20.** Агент и клиенты читают и пишут конфиг только в YAML. `codelab.toml` Python-агента не читается; если нет ни одного YAML-файла слоёв 2–4 и не задан `--config`, а старый файл найден, загрузчик пишет одно предупреждение `config.legacy_found` с путями и ссылкой на §15.7 (решение пользователя 2026-10-29).
 9. **CFG-21.** Конфиг и YAML-frontmatter разбираются в одном профиле (§15.5): один документ, без якорей, ссылок, ключей слияния и тегов, ключи — только строки и без повторов, логические — только `true` и `false`; нарушение — ошибка с файлом, строкой и столбцом, а не тихое значение.
 
 ## 15.11. Обоснование решения
@@ -1115,12 +1336,14 @@ compaction:
   (`package:yaml_edit`), поэтому писателю (§17.5.5) не нужен собственный построчный редактор.
   Строгий профиль снимает известные ловушки YAML: `no`/`off` как логическое значение, скрытые
   связи через якоря, повторяющиеся ключи, которые молча перекрывают друг друга.
-* **Устаревший файл — только чтение, перевод — командой.** Пользователь Python-агента запускает
-  новый агент без подготовки: его `codelab.toml` читается через ту же таблицу, что и
-  `config migrate`, поэтому чтение и миграция не расходятся. Половина старых ключей не
-  действовала или меняет смысл: предупреждения при чтении и комментарии миграции показывают, что
-  отброшено. Запись в TOML потребовала бы второго писателя и второго формата навсегда; запрет
-  записи до миграции не даёт первому `config.yaml` молча отключить настройки из `codelab.toml`.
+* **Старый файл не читается, а только замечается.** Поддержка `codelab.toml` потребовала бы
+  второго формата и второй таблицы перевода ради временной совместимости: читателя, зависимости
+  `package:toml`, правил записи при активном старом файле и команды `config migrate`. Решение
+  пользователя 2026-10-29: файл не читается; взамен одно предупреждение `config.legacy_found` не
+  даёт потерять настройки молча, а таблица §15.7 делает ручной перенос быстрым. Половина старых
+  ключей не действовала или меняет смысл, и перенос вручную заставляет увидеть это. Прежняя
+  редакция (чтение в память и `config migrate`) снята этим решением; вернуть чтение можно только
+  отдельным OpenSpec change.
 
 ## 15.12. Как проверить
 
@@ -1128,16 +1351,18 @@ compaction:
 * Тест слияния: списки заменяются, элементы `mcp.servers` сливаются по `name`, `enabled: false` выключает.
 * Тест доверия: проектный конфиг с `mcp.servers` и `permissions.tools` = `allow` без `trusted_projects` → предупреждения, серверов и правил нет; с доверием — есть (CFG-3).
 * Тесты подстановки: `${VAR}`, `$${`, `$VAR` как литерал, незаданная переменная — ошибка, подстановка вне разрешённых ключей — литерал.
-* `config_yaml_profile_test.dart` (`codelab_agent_io`): якорь и ссылка, `<<: *base`, тег `!!str`, второй документ, ключ `1:` и составной ключ, повторяющийся ключ (обе позиции в сообщении) → `ConfigException` со строкой и столбцом; `compaction.enabled: yes`, `on`, `off` → ошибка типа с подсказкой `use true or false`, а `shell_exec: off` в `profile.*` — строка; `"30s"` и `30s` равны; `output.max_lines: 2000` внутри `tools:` → неизвестный ключ с подсказкой вложенной формы; `key:` без значения → ошибка типа; пустой файл и файл из комментариев → пустой слой; flow-стиль и CRLF читаются так же, как блочный стиль и LF (CFG-21).
+* `config_yaml_profile_test.dart` (`codelab_agent_io`): якорь и ссылка, `<<: *base`, тег `!!str`, второй документ, ключ `1:` и составной ключ, повторяющийся ключ (обе позиции в сообщении) → проблема `profile` со строкой и столбцом; пустой файл и файл из комментариев → пустой слой; flow-стиль, CRLF и BOM читаются так же, как блочный стиль и LF; `yes` и `on` остаются строками — тип проверяет схема ядра (CFG-21).
+* `config_schema_test.dart` (ядро): `compaction.enabled: yes` → ошибка типа с подсказкой `use true or false`, а `shell_exec: off` в `profile.*` — строка без проблемы; `output.max_lines: 2000` внутри `tools:` → неизвестный ключ с подсказкой вложенной формы; `null` у ключа схемы → ошибка типа (CFG-1, CFG-4, CFG-21).
+* Файлы тестов 8.5 (change `add-agent-configuration`, D17): ядро — `codelab_agent_core/test/config/` (схема, позиции, `config.key.not_applied`, слияние, доверие, подстановка, секреты, `redact`, MCP-серверы), `test/llm/routed_stream_function_test.dart`, `test/runtime/config_outside_root_test.dart`; загрузчик — `codelab_agent_io/test/config/` (`config_yaml_profile_test.dart`, `config_loader_test.dart` с DoD этапа «invalid config reports key path and line», `config_legacy_found_test.dart`) и `test/cli/config_commands_test.dart`; бинарь — `apps/codelab_agent/test/` (`agent_host_config_test.dart`, `config_invalid_process_test.dart`, `config_mcp_servers_test.dart`, `config_mcp_ws_test.dart`, `config_untrusted_project_process_test.dart`, `config_run_test.dart`, `config_command_process_test.dart`); CLI — `apps/codelab_cli/test/config_command_test.dart` и e2e `cli/config-check-reports-issues`.
 * `config_validator_positions_test.dart` (ядро): `ConfigTree` с позициями → `ConfigIssue` со строкой и столбцом; тот же слой без позиций (хранилище приложения) → сообщение с источником и путём ключа без строки (CFG-1).
 * `agent_definition_parse_test.dart` и `skill_parse_test.dart` дополнены: якорь во frontmatter и `disable-model-invocation: yes` → ошибка по профилю §15.5 (CFG-21).
-* `config_reads_legacy_codelab_toml_test.dart` — критерий **`core/config-reads-legacy-codelab-toml`** (R-16): только `codelab.toml` с `[llm.providers.local]`, `[[mcp.servers]]` и `api_key = "${API_KEY}"` → провайдер с ключом из окружения и MCP-сервер, предупреждения `config.legacy_key_dropped` для `temperature`, подсказка `config migrate`; неизвестный провайдер `foo` → `ConfigException("llm.providers.foo: неизвестный провайдер")`, агент не стартует; неизвестный ключ → ошибка с путём и строкой; `[agents.definitions.reviewer]` → ошибка с подсказкой о Markdown (DF-12); литеральный ключ → `ConfigInlineSecretException` без значения; `<cwd>/codelab.toml` с `mcp.servers` без доверия → предупреждение, сервера нет (CFG-3).
-* `config_legacy_ignored_test.dart`: есть `$CODELAB_HOME/config.yaml` и `codelab.toml` → действует только YAML, ровно одно предупреждение `config.legacy_ignored`; появление `config.yaml` при живом агенте → перезагрузка переключает источник (CFG-20).
-* `config_writer_legacy_test.dart`: при активном `codelab.toml` `ConfigWriter.apply` в каждый слой → `ConfigLegacyReadOnlyException`, ни одного файла не создано; байты `codelab.toml` не изменились (CFG-20).
-* Golden-тест `config migrate` на `codelab.toml.example` Python-агента: результат — `config.yaml`, совпадающий с golden, проходит валидацию, каждый отброшенный ключ упомянут YAML-комментарием; `--print` ничего не пишет; существующая цель → код 1, ничего не записано; `codelab.toml` после команды побайтово тот же (CFG-20).
+* `config_legacy_found_test.dart` (`codelab_agent_io`) — критерий **`core/config-legacy-found-warning`** (R-16): только `<cwd>/codelab.toml` (даже с синтаксической ошибкой TOML) и нет `config.yaml` → загрузка без проблем из этого файла, ровно одно `config.legacy_found` с путём файла и ссылкой на §15.7, содержимое в лог не попало; `config.yaml` рядом с `codelab.toml` → предупреждения нет; с `--llm-script` файлы не ищутся (CFG-20).
+* `core/config-rejects-yaml-agent-definitions` (DF-12): `agents.definitions.reviewer` в `config.yaml` → проблема с ключом и подсказкой `.codelab/agents/reviewer.md`.
+* `core/config-unknown-provider-error` (DF-15): `providers.foo.kind: mock` → проблема `providers.foo.kind` со списком известных видов, агент не стартует, провайдер `mock` не подставлен.
+* Тест `config.yml`: рядом с `config.yaml` или без него → предупреждение `config.file.ignored` с подсказкой переименовать, файл не читается.
 * После MVP: `config_sessions_test.dart` — `sessions.lease.stale_after < 3 × heartbeat` → `ConfigException`, `sessions.lease` в проектном конфиге игнорируется с предупреждением (§17.6.16); `config_steering_test.dart` — `yield_long_tools: true` при `jobs.enabled: false` → `ConfigException`, увеличение `steering.max_steps` в проектном конфиге без доверия отклонено, уменьшение принято (§17.7.11); `lsp_config_test.dart` — серверы из недоверенного проекта игнорируются, одно расширение у двух серверов → `ConfigException` (§17.8.14); `config_jobs_test.dart` (§17.9.16).
-* `config_loop_test.dart`: диапазоны `loop.empty_response_retries` и `loop.misuse.*`; `warn_after > block_after` → `ConfigException` (C-07, C-08).
-* Тест-сторож: `codelab_agent_core` не импортирует `package:yaml`, `package:yaml_edit` и `package:toml`; `package:toml` импортируется только из `codelab_agent_io/lib/src/config/legacy/` (CFG-5).
+* `config_loop_test.dart` (с потребителем `loop.*`; до него ключи дают `config.key.not_applied`, §15.5): диапазоны `loop.empty_response_retries` и `loop.misuse.*`; `warn_after > block_after` → `ConfigException` (C-07, C-08).
+* Тест-сторож: `codelab_agent_core` не импортирует `package:yaml`, `package:yaml_edit` и `package:toml`; `package:toml` нет в allowlist `codelab_agent_io` (CFG-5).
 
 ---
 

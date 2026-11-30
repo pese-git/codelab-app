@@ -2,7 +2,7 @@
 
 > Часть предложения [«Dart-агент и клиенты CodeLab»](../dart-agent-and-clients.md). Status: Accepted. Исходные решения, связанные документы и порядок чтения — в оглавлении.
 
-← [12.1. Общая модель отображения в `acp_client_kit`](12-1-view-model.md) · [Оглавление](../dart-agent-and-clients.md) · [12.3. Десктоп-приложение: отображение](12-3-desktop-display.md) →
+← [12.1. Общая модель отображения в `codelab_client_core`](12-1-view-model.md) · [Оглавление](../dart-agent-and-clients.md) · [12.3. Десктоп-приложение: отображение](12-3-desktop-display.md) →
 
 **Назначение.** Как codelab_cli рисует модели §12.1 и принимает ввод в двух режимах: построчном
 REPL (§9.11, этап 6) и полноэкранном TUI (U-12, после MVP). Раздел дополняет «Спецификацию CLI»
@@ -176,27 +176,46 @@ TTY: вывод headless — данные для скриптов.
 
 | Сегмент | Пример | Источник | Отбрасывается |
 |---|---|---|---|
-| режим | `plan` | `modeLabel` | никогда |
-| модель | `gpt-4.1` | `modelLabel`; при нехватке места — часть после последнего `/` | 5-м (сначала сокращается) |
-| контекст | `ctx 18%` | `usage.contextFraction`; ≥ 80 % — жёлтым, ≥ 95 % — красным | 4-м |
-| токены | `↑12.3k ↓1.1k` | `usage.session`: вход = `input + cacheRead + cacheWrite`, выход = `output`; `~` перед числами при `sessionPartial` | 3-м |
-| стоимость | `$0.04` | `usage.sessionCost`; `~` при `sessionPartial` | 2-м |
-| ветка | `⎇ main` (ASCII: `git:main`) | `gitBranch` | 1-м |
-| очередь | `в очереди: 2`; после MVP при ожидающем steering — `в очереди: 2 · направлено: 1` | `queued > 0`; `steered > 0` (длина `SessionView.pendingSteers`, C-03, §12.1, agent-core-architecture §17.7.6) | никогда |
+| ход (только TUI) | `• 12s` | значок `SpinnerModel` и время идущего хода | никогда |
+| профиль (только TUI) | `embedded` | профиль подключения | 1-м |
+| режим | `plan` | `currentValue` опции с id `mode`, иначе категории `mode` (`sessionOptionValue`) | никогда |
+| модель | `gpt-4.1` | то же для `model`; при нехватке места — часть после последнего `/` | 5-м (сначала сокращается) |
+| контекст | `ctx 18%` | `usageContextOf(usage.context)` (§12.1.5, п. 4b): целый процент вниз, `<1%`; ≥ 80 % — жёлтым, ≥ 95 % — красным (только TUI) | 4-м |
+| токены | `↑12.3k ↓1.1k` | `usage.session.tokens`: вход — `usageInputTokens` (`input + cacheRead + cacheWrite`), выход — `output`; `~` перед `↑` при причинах `noUsage` или `beforeLoad`; оба числа нулевые — сегмента нет | 3-м |
+| стоимость | `$0.04` | `formatUsageMoney(usage.session.cost)` (целые микроединицы); `~` перед суммой при любой причине `partial`; цена неизвестна — сегмента нет, известный ноль — `$0.00` | 2-м |
+| ветка | `⎇ main` (ASCII: `git:main`) | `gitBranch` — вне change `add-usage-extension`, в коде нет | — |
+| очередь | `queue: 2`; после MVP при ожидающем steering — ещё `направлено: 1` | `queued > 0`; `steered > 0` (длина `SessionView.pendingSteers`, C-03, §12.1, agent-core-architecture §17.7.6) | никогда |
+| одобрение (только TUI) | `approval pending · esc to answer` | запрос разрешения ждёт ответа под модальным экраном (change `add-provider-setup-ui`, D17) | никогда |
 | только чтение | `read-only` | после MVP: `readOnly` (`SessionHandle.access` — `ReadOnlyAccess`, S-09, agent-core-architecture §17.6.11) | никогда |
 
-Разделитель ` · `; сегмент без данных не выводится (VIEW-6). Если даже режим и очередь не
-помещаются — строка обрезается с `…`. Числа токенов: до 1000 — как есть, далее `12.3k`, `1.2M`.
+Разделитель ` · `; сегмент без данных не выводится, `0` вместо неизвестного не печатается
+(VIEW-6). Usage приходит уведомлением `_codelab/session/usage` (change `add-usage-extension`, D12):
+сегменты контекста, токенов и стоимости собирает одна чистая функция `usageSegmentsOf`
+(`apps/codelab_cli/lib/src/render/usage_segments.dart`) для TUI и REPL поверх функций форматирования
+kit (D24, §12.1.5, п. 4b), своих правил формата у CLI нет. TUI отбрасывает сегменты в порядке
+профиль, стоимость, токены, контекст, модель; если даже режим, очередь и одобрение не помещаются —
+строка обрезается с `…`. `~` ставится префиксом, как в desktop: артборд CliStatus ставит его после
+суммы — отступление подтвердил пользователь 2026-11-13 (D12 того change); подсказок и текста причин
+у `~` в терминале нет (D23 Т9 п. 1). Все сегменты — режим, модель, профиль, стоимость с валютой —
+проходят очистку `sanitizeStatusText` (управляющие символы, переводы строки) до вывода: тексты
+опций приходят от агента (D23 Т9 п. 5, TUI-11).
 
-* **Построчный режим:** после каждого хода печатается одна приглушённая строка
-  `─ plan · gpt-4.1 · ctx 18% · ↑12.3k ↓1.1k · $0.04 · ⎇ main`; на `plain` — без цвета; на `raw` и
-  в headless — не печатается (в `stream-json` usage идёт полем `usage` событий `turn_end` и
-  `result`; `null` без расширения, §12.5.3).
-  Ключ `status_line.after_turn = true|false` (по умолчанию `true`).
+* **Построчный режим (REPL):** после каждого исхода хода, кроме постановки в очередь, — в том
+  числе после `cancelled` и сбоя, следом за их строкой (Q18 (а)), — печатается одна строка
+  `─ plan · gpt-4.1 · ctx 18% · ↑12.3k ↓1.1k · $0.04` (`afterTurnStatusLine`,
+  `TerminalRenderer.afterTurnStatus`): на `ansi` приглушённо и без цвета порогов, на `plain` — без
+  SGR; на `raw` и в headless — не печатается. Без usage строка содержит только режим и модель;
+  без них и без usage — не печатается. Ширина не ограничивается. В `stream-json` usage идёт полем
+  `usage` событий `turn_end` и `result` (`null` без расширения, §12.5.3) — после MVP, вне change.
 * **TUI:** последняя строка экрана, обновляется при каждой ревизии `SessionView`; во время хода
-  слева добавляется значок хода и время `• 12s`.
-* **Набор сегментов:** `status_line.segments = ["mode", "model", "context", "tokens", "cost",
-  "branch", "queue"]` — список и порядок; неизвестное имя — предупреждение при старте и пропуск.
+  слева добавляется значок хода и время `• 12s`. Раскладка — `statusLayout`
+  (`tui/core/status_line.dart`): строка без SGR и границы сегмента контекста, цвет порога вставляет
+  `render` внутрь приглушённой строки; `TuiRunner._printSummary` печатает ту же строку при выходе.
+* **Настройки (после MVP, в коде нет):** ключ `status_line.after_turn = true|false` (по умолчанию
+  `true`) и набор сегментов `status_line.segments = ["mode", "model", "context", "tokens", "cost",
+  "branch", "queue"]` — список и порядок; неизвестное имя — предупреждение при старте и пропуск
+  (§12.2.10). Change `add-usage-extension` их не вводит: строка REPL печатается всегда, состав
+  сегментов фиксирован.
 
 ## 12.2.7. Полноэкранный TUI
 
@@ -204,20 +223,24 @@ TTY: вывод headless — данные для скриптов.
 [`dart_tui`](https://pub.dev/packages/dart_tui) (MIT, `^3.0.0`; [технологический стек](../../technology-stack.md),
 §20а) — каркас Model–Update–View в духе Elm и Bubble Tea: `Model` с `init()`, `update(Msg)` и
 `view()`, асинхронные команды `Cmd`, `Program`, который владеет циклом событий и терминалом.
-Пакет импортируется только из `apps/codelab_cli/lib/src/tui/` (правило сторожа, §9.5);
-построчный REPL, headless, рендеры `lib/src/render/` и декодер `lib/src/input/key_decoder.dart`
-о нём не знают и пишут в stdout сами. Возможности, которые проверяет разведка этапа 6
-(задача 6.11), — «Чек-лист разведки» ниже.
+Пакет импортируется только из `apps/codelab_cli/lib/src/tui/`, а ядро экрана
+`lib/src/tui/core/` не импортирует ни его, ни `dart:io` (два правила сторожа, §9.5; design.md
+change `add-cli-tui`, D2, D3); построчный REPL, headless, рендеры `lib/src/render/` и декодер
+`lib/src/input/key_decoder.dart` о нём не знают и пишут в stdout сами. Возможности, которые
+проверила разведка этапа 6 (задача 6.11), — «Чек-лист разведки» ниже, итог — D14 того же
+`design.md`.
 
 **Архитектура Model–Update–View.** Два слоя.
 
-1. **Чистое ядро экрана** (`tui_model.dart`, `tui_update.dart`, `tui_view.dart`) — без
+1. **Чистое ядро экрана** (`lib/src/tui/core/`: `tui_model.dart`, `tui_update.dart`,
+   `tui_view.dart`, `composer.dart`, `transcript_lines.dart`, `frame.dart` и др.) — без
    `package:dart_tui` и `dart:io`. Состояние экрана — неизменяемая `TuiModel`; `reduce(model,
    msg)` — чистая функция, возвращающая новую модель и список команд-данных `TuiCmd`;
-   `render(model)` — чистая функция, возвращающая кадр (`Frame`: строки ширины `size.columns`
-   и позиция курсора). Ядро тестируется без терминала и без пакета (TUI-5).
+   `render(model, chrome)` — чистая функция, возвращающая кадр (`Frame`: строки ширины
+   `size.columns` и позиция курсора); `chrome` (`TuiChrome`) — готовые строки компонентов
+   dart_tui (ниже). Ядро тестируется без терминала и без пакета (TUI-5).
 2. **Адаптер к `dart_tui`** (`tui_app.dart`, `tui_input.dart`, `tui_effects.dart`,
-   `tui_runner.dart`). `TuiApp implements Model` (dart_tui): `update(Msg)` переводит сообщение
+   `registry_key_map.dart`, `tui_command_context.dart`, `tui_runner.dart` в `lib/src/tui/`). `TuiApp implements Model` (dart_tui): `update(Msg)` переводит сообщение
    dart_tui в `TuiMsg` (`TuiInput`: `KeyPressMsg` — через реестр клавиш §12.2.9, `PasteMsg`,
    `WindowSizeMsg`, после MVP — мышь), вызывает `reduce` и переводит `List<TuiCmd>` в один `Cmd`
    dart_tui (`TuiEffects.toDartTuiCmd`, несколько команд — `batch`); `view()` вызывает `render` и
@@ -239,8 +262,11 @@ TTY: вывод headless — данные для скриптов.
 `render`, а ядро и его тесты не меняются.
 
 ```dart
-// apps/codelab_cli/lib/src/tui/tui_model.dart — без package:dart_tui и dart:io
+// Эскиз полной модели после MVP. Реализация MVP — apps/codelab_cli/lib/src/tui/core/
+// (без package:dart_tui и dart:io); её поля — design.md change `add-cli-tui`, D5.
 final class TuiModel {
+  // После MVP (U-37, §12.6.13): поля сессии — composer, scroll, expanded, approval —
+  // переезжают в SessionScreen, а модель держит open, active и screens по SessionId.
   final SessionView? session;          // из SessionHandle.view
   final WorkspaceState workspace;
   final ComposerState composer;        // текст, курсор, вложения, история, режим вставки
@@ -276,9 +302,11 @@ final class QuitCmd extends TuiCmd {}
 final class RunShellCmd extends TuiCmd { final String command; } // после MVP: `!<cmd>` (§12.6.2)
 final class RestartAgentCmd extends TuiCmd {}                    // после MVP: `/restart` (§12.6.7)
 final class CopyCmd extends TuiCmd { final String text; }        // после MVP: копирование (U-28, §12.6.10)
+final class SwitchSessionCmd extends TuiCmd { final SessionId id; }               // после MVP: U-37, §12.6.13
+final class CloseSessionCmd extends TuiCmd { final SessionId id; final bool cancelTurn; } // после MVP: U-37
 
 (TuiModel, List<TuiCmd>) reduce(TuiModel model, TuiMsg msg);    // tui_update.dart
-Frame render(TuiModel model);                                   // tui_view.dart
+Frame render(TuiModel model, TuiChrome chrome);                 // tui_view.dart
 ```
 
 ```dart
@@ -342,7 +370,9 @@ sequenceDiagram
 
 **Раскладка кадра** (сверху вниз): транскрипт (всё оставшееся место); строка «↓ N новых» (только
 в режиме удержания); зона одобрения или композер (1–10 строк, дальше композер прокручивается
-внутри); строка подсказок клавиш (скрывается при высоте < 15 строк); статус-строка.
+внутри); строка подсказок клавиш (скрывается при высоте < 15 строк); статус-строка. Модальный
+экран (мастер, `/settings`) занимает место пикера, зоны одобрения и композера (ниже, «Модальные
+экраны»).
 
 **Цикл `Program`.** В каждом шаге сказано, что делает dart_tui и что — наш код.
 
@@ -367,7 +397,8 @@ sequenceDiagram
    переписывает только изменённые строки и оборачивает вывод в synchronized output
    `ESC[?2026h … ESC[?2026l`, если терминал подтвердил режим 2026 на запрос DECRQM; иначе пишет
    без обёртки (выбор `withCellRenderer()` для таких терминалов — пункт чек-листа). Содержимое
-   `View` пакет пишет как есть, поэтому за него отвечает наш `render`: каждая строка не шире
+   `View` пакет пишет как есть и длинные строки не режет (разведка, D14 `add-cli-tui`), поэтому
+   за него отвечает наш `render` (`fitLine` в `core/frame.dart`): каждая строка не шире
    `size.columns` (ширина символов — §12.2.2), кончается сбросом атрибутов (TUI-9), а текст
    агента и инструментов проходит санитизацию до попадания в кадр (TUI-11).
 5. **Размер.** dart_tui на macOS и Linux слушает `ProcessSignal.sigwinch` и присылает
@@ -399,7 +430,12 @@ sequenceDiagram
    `ESC[?2026h … l`. Команда `raw()` dart_tui не используется: в 3.0.0 `Program` не пишет
    `RawMsg` в терминал.
 
-**Компоненты dart_tui.** Используются: `SpinnerModel` — значок хода в статус-строке и значок
+**Компоненты dart_tui.** Компоненты — `Model` пакета, поэтому живут в адаптере (`TuiApp`),
+а не в `TuiModel`: ядро решает, *что* показывать (идёт ли ход, открыт ли пикер и какой —
+`PickerSpec`), адаптер — *как*, и отдаёт `view()` компонентов в `render` строками `TuiChrome`;
+раскладка, ширина и сброс атрибутов остаются за ядром (design.md change `add-cli-tui`, D12). В
+MVP используются `SpinnerModel`, `ListModel` и `HelpModel`; остальное ниже — после MVP.
+Используются: `SpinnerModel` — значок хода в статус-строке и значок
 `running` строк инструментов (кадры `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`, 100 мс, §12.2.4); `ViewportModel` —
 оверлеи со статичным длинным текстом (подробности `/inspect` и Enter на строке инструмента,
 `/help keys`, полный diff по `?` в зоне одобрения); `ListModel` (с фильтром) и
@@ -416,8 +452,9 @@ OSC 8 и санитизацией, строки инструментов §12.2.
 композер, транскрипт с кэшем переносов, slash-меню и дополнение путей §12.2.8 (нечёткий поиск
 `CommandCatalog`, семантика Tab U-24), реестр клавиш §12.2.9, темы §12.6.3.
 
-**Чек-лист разведки** (задача 6.11, исключение (д) §9.0; итог — таблица в `design.md` change
-`add-codelab-cli`, по строке на пункт: «да», «нет → запасной путь», ссылка на файл спайка).
+**Чек-лист разведки** (задача 6.11, исключение (д) §9.0; итог — таблица D14 в `design.md` change
+`add-cli-tui`, по строке на пункт: «да», «нет → запасной путь», ссылка на файл спайка; пакет
+подтверждён).
 Пункты 1–6 по исходникам 3.0.0 поддерживаются и подтверждаются запуском в терминалах из
 таблицы §12.2.9; 7–10 по исходникам не установлены и проверяются впервые.
 
@@ -453,12 +490,37 @@ OSC 8 и санитизацией, строки инструментов §12.2.
 Enter — подробности, Esc — назад; другой печатный символ возвращает фокус в композер и вводится
 туда; при ожидающем одобрении режим выбора выключен (U-28, §12.6.10, шаг 8; UX-22).
 
-**Композер.** Многострочный редактор (`lib/src/tui/composer.dart`): курсор в 2D, перенос по
+**Композер.** Многострочный редактор (`lib/src/tui/core/composer.dart`): курсор в 2D, перенос по
 ширине, история (общая с REPL, `~/.codelab/cli_history`), чипы вложений над текстом
 (`[img clipboard-1.png 34 КБ] [file lib/a.dart]`; Backspace в начале пустой строки удаляет
 последний чип). Ввод `/` в начале открывает slash-меню (U-03), `@` — дополнение путей
 (§12.2.8). Пока ждёт одобрение, вместо композера — зона одобрения с той же разметкой и клавишами,
 что в §9.11.
+
+**Модальные экраны** (change `add-provider-setup-ui`, D17). Мастер `/provider add` и экран
+`/settings` занимают область между транскриптом и статус-строкой вместо пикера, зоны одобрения и
+композера. Поле `overlay` ядра — закрытая иерархия `TuiOverlay`: `PickerOverlay`,
+`ProviderWizardOverlay`, `SettingsOverlay`.
+
+* **Мастер** ведёт тот же автомат `ProviderSetupFlow` (§12.4.4), что `codelab provider add` и REPL;
+  шаги и тексты — §12.4.10, «Первый запуск CLI». Ключ в поле показывается маской `*` по числу рун:
+  Ctrl+R показывает и снова прячет значение, Ctrl+U очищает поле. Значение живёт в `SecretValue`
+  автомата и в буфере поля. Буфер очищается после отправки шага, при `Cancel` и закрытии экрана. В
+  строки кадра (кроме показа по Ctrl+R), историю композера, `cli_history`, статус-строку и лог CLI
+  значение не попадает; вставка идёт в поле, а не в композер.
+* **Экран `/settings`** — разделы слева, таблица `key · value · source` справа, строка-подсказка о
+  слое и полоса клавиш `↑↓ move · enter edit · ←→ choose · tab section · r reset · esc close`.
+  Строки — только ключи `SettingsRegistry` со `scope: shared` по секциям реестра (решение Q8 (i)).
+  Ключей `cli.yaml` (§12.2.10: `display.*`, `input.*`, `update.*`, `power.*`) на экране нет: файла
+  `cli.yaml` пока нет. По умолчанию значение пишется в слой, где ключ определён, если он
+  редактируемый, иначе в `user`; `ctrl+u` пишет в `user`. Ключ проектного файла пишется в
+  `.codelab/config.local.yaml` (SETUP-3). В построчном REPL `/settings` — список и пикер (§12.4.9).
+* **Фокус.** Пока открыт модальный экран, клавиши получает только он: Enter не отправляет промпт,
+  Esc и Ctrl+C закрывают экран (кроме записи) и не отменяют ход. Клавиши зоны одобрения не
+  обрабатываются; ожидающий запрос виден в статус-строке (`approval pending · esc to answer`) и
+  отвечается после закрытия экрана в зоне одобрения с контекстом вызова.
+* **Первый запуск** (§12.4.3) в `--ui tui` остаётся построчным и идёт до старта экрана: агент ещё не
+  запущен.
 
 ## 12.2.8. Вложения и дополнение путей
 
@@ -491,7 +553,7 @@ Enter — подробности, Esc — назад; другой печатн�
 это не инструмент агента и не проходит одобрение.
 
 **Дополнение путей по Tab** (`lib/src/input/path_completer.dart`, перечисление файлов — через
-`acp_client_io`):
+`codelab_client_io`):
 
 1. Токен под курсором: начинается с `@`, или содержит `/`, или начинается с `./`, `../`, `~/`.
    Строка, начинающаяся с `/` без второго `/`, — команда (дополнение команд §9.11), а не путь.
@@ -560,6 +622,10 @@ REPL): конечный автомат над потоком байт stdin.
    строке, заканчивающейся `\`, — `\` удаляется и вставляется перевод строки (запасной путь,
    который работает в любом терминале).
 
+В TUI Ctrl+J не различается с Enter: `dart_tui` присылает его как Enter (разведка, D14 change
+`add-cli-tui`, пункт 3). Поэтому таблица `KeyBindings.tui` строится из таблицы REPL без Ctrl+J,
+а `newline` в TUI — Shift+Enter (где терминал различает), Alt+Enter и `\` + Enter.
+
 **Реестр клавиш** (`lib/src/input/key_bindings.dart`): одна таблица действий; из неё строятся
 обработка, строка подсказок TUI и `/help keys`. Действие, на которое ссылается подсказка, но нет
 в реестре, — ошибка теста. Переопределение — отображение `keys` в `~/.codelab/cli.yaml`
@@ -572,7 +638,7 @@ REPL): конечный автомат над потоком байт stdin.
 | Действие | Клавиши по умолчанию | Область | Режим |
 |---|---|---|---|
 | `submit` | Enter | композер | REPL, TUI |
-| `newline` | Shift+Enter, Alt+Enter, Ctrl+J; `\` + Enter | композер | REPL, TUI |
+| `newline` | Shift+Enter, Alt+Enter, Ctrl+J (только REPL); `\` + Enter | композер | REPL, TUI |
 | `cancel_turn` | Esc, Ctrl+C | идёт ход | REPL, TUI |
 | `cancel_shell` | Esc, Ctrl+C | идёт команда `!` (приоритет над `cancel_turn`, §12.6.2) | REPL, TUI |
 | `decline_ask` | Esc | вопрос `ask` (после MVP; ответ `declined`, agent-core-architecture §17.11.7; приоритет над `cancel_turn`) | REPL, TUI |
@@ -581,7 +647,7 @@ REPL): конечный автомат над потоком байт stdin.
 | `history_prev` / `history_next` | ↑ / ↓ (на первой/последней строке композера) | композер | REPL, TUI |
 | `complete` | Tab | композер, меню | REPL, TUI |
 | `paste_image` | Ctrl+V | композер | TUI (`/paste-image` в REPL) |
-| `toggle_thoughts` | Ctrl+O | транскрипт | TUI |
+| `toggle_details` | Ctrl+O (change `add-subagents-and-tasks`, D48 п. 2) | транскрипт; раскрывает и сворачивает сразу все строки `agent`: вложенные вызовы потомков с `↳` и отчёт до 20 строк; подсказка `ctrl+o details` после `ctrl+t tasks`. Заменяет зарезервированный `toggle_thoughts`: свёрнутые мысли (режим `collapsed`) раскрываются тем же действием, когда появятся | TUI |
 | `scroll_up` / `scroll_down` | PgUp / PgDn | транскрипт | TUI |
 | `follow` | End | транскрипт | TUI |
 | `select_item` | Ctrl+↑ / Ctrl+↓, Enter — подробности | транскрипт | TUI |
@@ -591,6 +657,10 @@ REPL): конечный автомат над потоком байт stdin.
 | `line_start` / `line_end` / `kill_line` / `kill_word` | Ctrl+A / Ctrl+E / Ctrl+K / Ctrl+W | композер | REPL, TUI |
 | ответы одобрения | `y`, `a`, `n`, `N`, `?` (§9.11) | одобрение | REPL, TUI |
 | `steer` | Ctrl+Enter (после MVP, C-03) | композер, идёт ход | REPL, TUI |
+| `toggle_tasks` | Ctrl+T (C-20, change `add-subagents-and-tasks`, D26) | любая; прячет и показывает блок списка задач над композером (заголовок `Tasks <c>/<n> done · ctrl+t hide`); доска субагентов и фоновых задач (U-21, §12.3, A15) открывается только командой `/tasks`, без сочетания клавиш | TUI |
+| `session_switcher` | Ctrl+G (после MVP, U-37, §12.6.13) | любая | TUI |
+| `session_1` … `session_9` | Alt+1 … Alt+9 (после MVP, U-37) | любая | TUI |
+| `session_next` / `session_prev` | Ctrl+PgDn / Ctrl+PgUp (после MVP, U-37) | любая | TUI |
 
 **Steering** (после MVP, C-03, agent-core-architecture §17.7.6). Enter во время хода по-прежнему
 ставит сообщение в очередь (U-15); действие `steer` направляет его в идущий ход через
@@ -619,8 +689,8 @@ Shift+Enter и, после MVP, Ctrl+Enter для `steer` — по факту п
 | VS Code (`TERM_PROGRAM=vscode`) | добавить в `keybindings.json` правило `shift+enter` → `workbench.action.terminal.sendSequence` с `\u001b[13;2u` |
 | tmux | `set -s extended-keys on` и `set -as terminal-features 'xterm*:extkeys'` в `~/.tmux.conf` |
 | kitty, WezTerm, Ghostty, foot | протокол поддерживается; ничего настраивать не нужно |
-| Windows Terminal | Shift+Enter различим при modifyOtherKeys; иначе Alt+Enter или Ctrl+J |
-| неизвестно | Alt+Enter, Ctrl+J и `\` + Enter работают везде |
+| Windows Terminal | Shift+Enter различим при modifyOtherKeys; иначе Alt+Enter или Ctrl+J (в TUI — Alt+Enter) |
+| неизвестно | Alt+Enter и `\` + Enter работают везде; Ctrl+J — только в REPL |
 
 ## 12.2.10. Конфигурация клиента
 
@@ -651,6 +721,7 @@ keys:
 | `display.diff_max_lines` | целое ≥ 0 | `40` |
 | `display.ascii` | `true`/`false` | `false` (авто: `true` без UTF-8 в локали) |
 | `display.markdown` | `true`/`false` (`false` — ответ как текст на любой поверхности) | `true` |
+| `display.language` | `auto`, `en`, `ru` — язык строк CLI (ниже, «Язык строк CLI») | `auto` |
 | `status_line.after_turn` | `true`/`false` | `true` |
 | `status_line.segments` | список из `mode`, `model`, `context`, `tokens`, `cost`, `branch`, `queue` | все в этом порядке |
 | `keys.<действие>` | список сочетаний | таблица §12.2.9 |
@@ -675,12 +746,44 @@ keys:
 | `headless.stream_thinking` | после MVP (H-08, §12.6.11): `true`/`false` | `false` |
 | `headless.liveness_interval` | после MVP (H-08): `0` (выключено) или длительность 5s–5m | `10s` |
 
-Слой проекта не задаёт `shell.command`, `update.channel`, `update.base_url` (§12.6.13, UX-14).
+Слой проекта не задаёт `shell.command`, `update.channel`, `update.base_url` (§12.6.14, UX-14).
 CLI сам пишет только файлы состояния (`~/.codelab/cli_state.json` — модели папок, U-27, §12.6.9;
 `update_state.json` — §12.6.4); `cli.yaml` он по-прежнему только читает.
 
-Флаги командной строки побеждают файл: `--ui`, `--no-color`; новый флаг `--attach <файл>`
+Флаги командной строки побеждают файл: `--ui`, `--no-color`, `--lang`; новый флаг `--attach <файл>`
 (повторяемый).
+
+**Язык строк CLI.** Правило то же, что у app (D-19): строки, которые codelab_cli показывает
+человеку, по умолчанию английские, русский — через слой локализации. Это статус-строка, строки
+инструментов и мыслей, зона одобрения, подсказки клавиш и `/help`, вопросы мастера §12.4,
+предупреждения и ошибки клиента.
+
+1. Строки берутся из каталога `lib/src/l10n/` (`CliStrings`: ключ → шаблон с параметрами), а не
+   из литералов в коде рендера. Языки — `en` (по умолчанию и запасной) и `ru`.
+2. Выбор: флаг `--lang en|ru`, затем `display.language`. При `auto` CLI смотрит `LC_ALL`,
+   `LC_MESSAGES` и `LANG` по порядку; первая непустая переменная с языком `ru` даёт русский,
+   любая другая или ни одной — английский. Нет строки в каталоге `ru` — выводится английская
+   строка, а не ключ.
+3. Не переводятся: тексты, которые видит модель, и строки ядра (agent-core-architecture
+   §12.2) — CLI печатает их как есть; ответ и мысли агента, вывод инструментов, пути и команды;
+   машинные форматы — stream-json §12.5, коды выхода, имена команд, флагов, ключей `cli.yaml` и
+   клавиш.
+4. Примеры строк в этом разделе и в §9.11 записаны по-русски: это вид каталога `ru`. Тексты
+   мастера в §12.4 записаны по-английски: это каталог `en`. Основные строки в обоих языках:
+
+| Ключ | `en` (по умолчанию) | `ru` |
+|---|---|---|
+| `thoughts.done` / `thoughts.running` | `▸ thought 12s` / `… thinking 4s` | `▸ думал 12s` / `… думает 4s` |
+| `tool.rejected` | `Rejected by user` | `Отклонено пользователем` |
+| `diff.more` | `… 120 more lines (/inspect call_7)` | `… ещё 120 строк (/inspect call_7)` |
+| `diff.binary` | `binary file changed` | `бинарный файл изменён` |
+| `diff.too_large` | `file rewritten: +N -M lines (diff not shown)` | `файл переписан: +N -M строк (diff не показан)` |
+| `diff.simplified` | `diff simplified: shown as a full replacement` | `diff упрощён: показана замена целиком` |
+| `status.queue` / `status.steered` | `queued: 2` · `steered: 1` | `в очереди: 2` · `направлено: 1` |
+| `approval.title` / `approval.risk` | `Permission: exec npm test` · `risk: medium` | `Разрешение: exec npm test` · `риск: средний` |
+| `approval.command` / `approval.folder` | `command:` / `folder:` | `команда:` / `папка:` |
+| `approval.keys` | `[y] allow once  [a] always allow  [n] reject  [N] always reject  [?] details` | `[y] разрешить один раз  [a] разрешить всегда  [n] отклонить  [N] отклонить всегда  [?] подробнее` |
+| `md.image` | `[image: alt]` | `[картинка: alt]` |
 
 ## 12.2.11. Инварианты
 
@@ -715,6 +818,9 @@ CLI сам пишет только файлы состояния (`~/.codelab/cl
     C1, в том числе `ESC`, вырезаются до построения кадра. Управляющие последовательности в кадре
     — только те, что создал сам рендер (SGR, OSC 8 по TUI-10); dart_tui пишет содержимое `View`
     без фильтрации.
+12. **TUI-12.** Язык меняет только человекочитаемые строки клиента. При `en` в выводе нет строк
+    каталога `ru`; строка без перевода выводится по-английски, а не ключом. Stdout headless,
+    stream-json и коды выхода при `--lang en` и `--lang ru` совпадают байт в байт.
 
 ## 12.2.12. Обоснование
 
@@ -736,10 +842,10 @@ CLI сам пишет только файлы состояния (`~/.codelab/cl
   и зависимость `ffi`; один издатель.
 * **Меры.** (1) Изоляция: `package:dart_tui/` разрешён только в `apps/codelab_cli/lib/src/tui/`
   (сторож §9.5), а ядро экрана внутри `tui/` не импортирует его вовсе (TUI-5) — замена пакета
-  затрагивает четыре файла адаптера. (2) Версия `^3.0.0` в `pubspec.yaml`, точная — в
+  затрагивает только файлы адаптера в `lib/src/tui/`, а не ядро `lib/src/tui/core/`. (2) Версия `^3.0.0` в `pubspec.yaml`, точная — в
   `pubspec.lock`; переход на новую мажорную версию — отдельный PR с прогоном PTY-тестов и
   чек-листа §12.2.7. (3) Разведка в начале этапа 6 (задача 6.11, исключение (д) §9.0) по
-  чек-листу §12.2.7; итог — в `design.md` `add-codelab-cli`. (4) Модульные тесты чистых
+  чек-листу §12.2.7; итог — D14 в `design.md` change `add-cli-tui` (пакет подтверждён). (4) Модульные тесты чистых
   `reduce`/`render` не зависят от dart_tui; адаптер тестируется через `withInput`/`withOutput`
   (`test/tui/tui_app_test.dart`); PTY-e2e (`cli/tui-smoke` и после MVP `cli/tui-*`) не
   меняются. (5) Запасной путь: если разведка отвергнет пакет (нет пункта 2 чек-листа или
@@ -766,8 +872,16 @@ CLI сам пишет только файлы состояния (`~/.codelab/cl
 ## 12.2.13. Как проверить
 
 Модульные тесты — `apps/codelab_cli/test/`; E2E — `apps/codelab_cli/test/e2e/` через PTY
-(§9.11, задача 6.10) против scripted stdio-агента из `acp_testing`. Имена E2E = id строк
-матрицы.
+(§9.11, задача 6.10) против scripted stdio-агента из `codelab_acp_testing`. Имена E2E = id строк
+матрицы. Тесты, которые сверяют текст строк ниже по-русски, запускают CLI с `--lang ru`; без
+флага ожидается каталог `en`.
+
+* **`cli/strings-localized`** (`test/e2e/strings_localized_test.dart`, «Язык строк CLI»,
+  TUI-12): одобрение `exec` и отклонённый `edit` в PTY с `LANG=en_US.UTF-8` — `Permission:` и
+  `Rejected by user`; с `LANG=ru_RU.UTF-8` — `Разрешение:` и `Отклонено пользователем`; с
+  `LANG=ru_RU.UTF-8 --lang en` — снова английские. Headless `-p --output-format stream-json`
+  при `--lang en` и `--lang ru` даёт одинаковые байты. Модульно —
+  `test/l10n/cli_strings_test.dart`: у каждого ключа есть `en`, нет ключа в `ru` → `en`.
 
 * **`cli/thought-rendered-dimmed`** (`test/e2e/thought_rendered_dimmed_test.dart`, U-08):
   агент шлёт три `agent_thought_chunk`, затем ответ; в PTY текст мыслей окружён `ESC[2m`
@@ -798,22 +912,30 @@ CLI сам пишет только файлы состояния (`~/.codelab/cl
 * **`cli/tui-smoke`** (`test/e2e/tui_smoke_test.dart`, U-12): `codelab --ui tui` в PTY 100×30;
   вывод содержит `ESC[?1049h`; промпт → ответ появляется в области транскрипта, статус-строка
   в последней строке; Ctrl+D → `ESC[?1049l`, `ESC[?2004l`, курсор виден (TUI-4); SIGTERM во время
-  хода — то же восстановление. Модульно, без dart_tui — `test/tui/tui_update_test.dart` (клавиши
-  → модель и команды `TuiCmd`), `test/tui/tui_view_golden_test.dart` (кадры; строки не шире
+  хода — то же восстановление; одобрение `y` и пикер `/model` с выбором другой модели (change
+  `add-cli-tui`). Модульно, без dart_tui — `test/tui/tui_update_test.dart` и
+  `tui_interaction_test.dart` (клавиши, одобрение, пикеры, Tab → модель и команды `TuiCmd`),
+  `test/tui/tui_view_test.dart` (кадры; строки не шире
   терминала, сброс атрибутов в конце, TUI-9; `ESC` из текста агента вырезан, TUI-11). Адаптер —
   `test/tui/tui_app_test.dart`: `Program` с `withInput` (поток байт), `withOutput` (буфер),
   `withWindowSize(100, 30)` и `withoutSignalHandler()`; Shift+Enter в kitty и modifyOtherKeys →
   `newline`, вставка → одно `PasteMsg`, `Program.send(DomainMsg(SessionViewMsg))` → строка в
   буфере вывода; исключение в `reduce` → кадр прежний, три подряд → выход и последовательности
   восстановления в буфере (TUI-4). `test/tui/tui_effects_test.dart` — каждая ветка
-  `toDartTuiCmd` на фальшивом `SessionHandle`; исключение команды → `EffectFailedMsg`.
+  `toDartTuiCmd` на фальшивом `SessionHandle`; исключение команды → `EffectFailedMsg`;
+  `test/tui/tui_command_context_test.dart` — вывод команд заметками и смена сессии.
   `test/tui/tui_input_test.dart` — §12.2.9, «Два источника клавиш».
-* **`cli/status-line-usage`** (`test/e2e/status_line_usage_test.dart`, U-13): scripted-агент
-  отвечает с usage в форме, утверждённой OpenSpec; после хода строка содержит модель, режим,
-  `ctx 9%`, `↑…k ↓…`, `$0.04`, ветку временного git-репозитория; тот же сценарий без usage — нет
-  сегментов токенов, стоимости и контекста и нет `0` (VIEW-6). Модульно —
-  `test/render/status_line_renderer_test.dart`: ширины 120, 60, 30, 15 — сегменты отбрасываются в
-  порядке таблицы §12.2.6.
+* **`cli/status-line-usage`** (`test/e2e/status_line_usage_test.dart`, U-13): `--ui tui` против
+  scripted-агента в режиме `withUsage` (change `add-usage-extension`, задачи 3.5, 3.9) — после хода
+  строка содержит `ctx 9%`, `↑… ↓…`, `$0.04`; с Dart-агентом и встроенным агентом — сценарий модели
+  `test/e2e/llm_scripts/with_usage.json`, проверяется форма сегментов. Тот же сценарий без usage
+  (только scripted-агент, тег `scripted-only`) — нет сегментов токенов, стоимости и контекста и
+  нет `0` (VIEW-6). Ветка git не проверяется: её нет в коде (вне change). Модульно —
+  `test/tui/status_line_test.dart`: ширины 120, 60, 40, 25 — сегменты отбрасываются в порядке
+  таблицы §12.2.6; `approval pending · esc to answer` не отбрасывается; цвет порога по целому
+  проценту; управляющие символы в профиле, режиме, модели и валюте не попадают в строку. Строка
+  REPL — `test/repl/after_turn_status_test.dart` (`ansi`, `plain`, нет на `raw`, после
+  `cancelled` и сбоя, промпт в очереди), headless — `test/headless/headless_usage_status_test.dart`.
 * **`cli/prompt-steer-during-turn`** (после MVP, C-03, agent-core-architecture §17.7.11): во время
   хода Ctrl+Enter и `/steer` шлют `_codelab/session/steer`, Enter — в очередь
   (`cli/prompt-queue-drains-after-turn` не меняется); строка `↳` в транскрипте и сегмент
@@ -845,4 +967,4 @@ CLI сам пишет только файлы состояния (`~/.codelab/cl
 
 ---
 
-← [12.1. Общая модель отображения в `acp_client_kit`](12-1-view-model.md) · [Оглавление](../dart-agent-and-clients.md) · [12.3. Десктоп-приложение: отображение](12-3-desktop-display.md) →
+← [12.1. Общая модель отображения в `codelab_client_core`](12-1-view-model.md) · [Оглавление](../dart-agent-and-clients.md) · [12.3. Десктоп-приложение: отображение](12-3-desktop-display.md) →

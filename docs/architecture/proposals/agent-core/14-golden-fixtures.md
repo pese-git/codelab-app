@@ -16,7 +16,7 @@
 ## 14.2. Раскладка и именование
 
 ```text
-packages/dart/acp_testing/
+packages/dart/codelab_acp_testing/
   fixtures/acp/                     все фикстуры — плоско, без подкаталогов групп; справа — этап появления
     initialize-capabilities.json    этап 0
     session-new-modes-config.json   этап 0
@@ -50,7 +50,7 @@ packages/dart/codelab_agent_core/
 
 `ScriptedStreamFunction` живёт в ядре (`lib/src/testing/`, экспорт только через
 `package:codelab_agent_core/testing.dart`, основной барель его не экспортирует): она нужна с
-этапа 1 тестам адаптеров и декораторов LLM, а проигрыватель фикстур `acp_testing` берёт её
+этапа 1 тестам адаптеров и декораторов LLM, а проигрыватель фикстур `codelab_acp_testing` берёт её
 оттуда.
 
 * id фикстуры = `acp/` + имя файла без `.json`: `acp/prompt-tool-permission-allow` —
@@ -65,7 +65,7 @@ packages/dart/codelab_agent_core/
   `stdio`, `ws`, `multi` (несколько сессий одного соединения), `agent-serve` (поведение,
   зависящее от профиля `agent-serve`). После MVP добавляются области `skill`, `steer`, `jobs`,
   `authenticate`, `plugin`, а `tool` — для новых инструментов: `acp/tool-web-fetch-permission`
-  и `acp/tool-web-fetch-permission-reject` (§17.1.10), `acp/skill-command-listed`, `acp/skill-invoke` (§17.2.12); субагенты — `acp/prompt-subagent-tool-call`, `acp/prompt-subagent-permission`, `acp/prompt-subagent-background`, `acp/session-load-subagent-interrupted`, `acp/slash-tasks` (§17.3, §17.9.16), `acp/prompt-subagent-follow-up` (§17.3.8.1); `acp/slash-mcp-list` (§17.5); `acp/prompt-image-block` (U-14); `acp/session-seal-on-close` (§8). После MVP также: управление сессиями — `acp/session-rename`,
+  и `acp/tool-web-fetch-permission-reject` (§17.1.10), `acp/skill-command-listed`, `acp/skill-invoke` (§17.2.12); субагенты — `acp/prompt-subagent-tool-call`, `acp/prompt-subagent-permission`, `acp/prompt-subagent-nested-permission`, `acp/prompt-subagent-tool-tree`, `acp/session-load-subagent-tool-tree` (change `add-subagents-and-tasks`), `acp/prompt-subagent-background`, `acp/session-load-subagent-interrupted`, `acp/slash-tasks` (§17.3, §17.9.16), `acp/prompt-subagent-follow-up` (§17.3.8.1); `acp/slash-mcp-list` (§17.5); `acp/prompt-image-block` (U-14); `acp/session-seal-on-close` (§8). После MVP также: управление сессиями — `acp/session-rename`,
   `acp/session-fork`, `acp/session-rewind`, `acp/session-leaf-branch-changed`,
   `acp/session-commands-no-extension`, `acp/session-load-locked` (§17.6.16), с `"extensions"` — `acp/session-search` (§17.6.17); steering —
   `acp/prompt-steer-during-tool`, `acp/steer-no-active-turn`, `acp/steer-returned-on-cancel`,
@@ -74,11 +74,11 @@ packages/dart/codelab_agent_core/
   фоновые команды — `acp/tool-exec-background-terminal`, `acp/tool-exec-background-local`,
   `acp/session-load-background-job`, `acp/jobs-board` (§17.9.16). Режим `accept-edits` —
   `acp/set-mode-accept-edits` (P-06, область `set-mode`, §7.11).
-* Корпус MVP по этапам (этап — когда фикстура входит в корпус; агентский прогон фикстур с ролью `agent` — с этапа 4, §14.9; клиентский прогон фикстур с ролью `client` — с этапа 0, §14.10). Итого к этапу 4 — 49 фикстур (12 + 37), к этапу 8 — 63 (+ 14):
+* Корпус MVP по этапам (этап — когда фикстура входит в корпус; агентский прогон фикстур с ролью `agent` — с этапа 4, §14.9; клиентский прогон фикстур с ролью `client` — с этапа 0, §14.10). Итого к этапу 4 — 47 фикстур (12 + 35), к этапу 8 — 61 (+ 14):
   * этап 0 — ровно 12 фикстур с клиентским прогоном (dart-agent-and-clients §9.5): `acp/initialize-capabilities`, `acp/session-new-modes-config`, `acp/prompt-text-end-turn`, `acp/prompt-cancel-mid-tool`, `acp/prompt-tool-permission-allow`, `acp/prompt-tool-permission-reject-continues`, `acp/tool-status-lifecycle`, `acp/tool-read-range`, `acp/tool-exec-terminal-embed`, `acp/prompt-update-plan`, `acp/set-config-option-model`, `acp/errors-unknown-session-update-tolerated`;
-  * этап 4 — ровно 37 фикстур, возможности этапов 1–4, проверяемые через ACP-адаптер (dart-agent-and-clients §9.9, задача 4.8): `acp/session-load-replay`, `acp/session-list-cwd-filter`, `acp/prompt-max-turn-requests`, `acp/prompt-failed-provider-auth`, `acp/errors-bad-frame-survives`, `acp/config-effort-option` (опция `effort` — часть `configOptions` этапа 4, §13.6), `acp/prompt-streaming-text`, `acp/prompt-thought-chunk`, `acp/prompt-anthropic-tool-call`, `acp/prompt-network-drop`, `acp/prompt-provider-error`, `acp/prompt-cancel-mid-stream`, `acp/prompt-parallel-tool-calls`, `acp/prompt-turn-budget-exceeded`, `acp/prompt-cancel-during-terminal`, `acp/tool-write-permission-diff`, `acp/tool-edit-exact-replace`, `acp/tool-edit-ambiguous-match-error`, `acp/tool-list-dir`, `acp/tool-search-content`, `acp/tool-invalid-args-error`, `acp/tool-exec-terminal-env-array`, `acp/permission-allow-always-scoped`, `acp/permission-critical-pattern-in-bypass`, `acp/permission-options-all-four`, `acp/permission-outcome-cancelled`, `acp/set-mode-bypass-no-prompt`, `acp/set-mode-plan-rejects-edit`, `acp/set-mode-updates-current-mode`, `acp/session-info-title`, `acp/session-load-interrupted-turn`, `acp/compaction-long-session-continues`, `acp/multi-session-concurrent-prompts`, `acp/ws-auth-bearer-required`, `acp/stdio-framing-large-line`; вынос результата в файл (сам вынос — этап 3, §17.4; фикстуры — с ACP-адаптером) — `acp/tool-exec-spill`, `acp/agent-serve-spill-local-read`. Встроенных slash-команд на этапе 4 нет (они — этап 8): `available_commands_update` после `session/new` уходит с `availableCommands: []`, и фикстуры этапов 0 и 4 сверяют этот список матчером `{"$any": true}`; состав списка проверяют фикстуры этапа 8. Фикстуры этапа 4, которые ожидают `_meta.codelab.outcome` (например, `acp/permission-outcome-cancelled`, `acp/session-load-interrupted-turn`), объявляют `"extensions": ["outcome"]` (FIX-4); так же `acp/prompt-max-turn-requests` — `"extensions": ["budgetExceeded"]`, `acp/prompt-failed-provider-auth` — `"extensions": ["errorData"]` (`data.codelab`, §13.8). Базовые фикстуры этапа 0 (`acp/prompt-cancel-mid-tool`, `acp/prompt-tool-permission-reject-continues`) `_meta.codelab` в ожидаемых кадрах не пишут: `_meta` сравнивается через `$partial` (§14.6), поэтому агент, который его добавляет, их проходит;
-  * этап 8 — ровно 14 фикстур, MCP, конфигурация, команды: `acp/slash-help`, `acp/slash-mode-plan` (встроенные slash-команды — этап 8), `acp/session-new-with-mcp`, `acp/mcp-stdio-tool-call`, `acp/mcp-http-tool-call`, `acp/mcp-tool-permission`, `acp/mcp-result-fenced`, `acp/mcp-prompt-command`, `acp/set-mode-plan-rejects-mcp-write`, `acp/available-commands-no-tools`, `acp/config-model-options-from-endpoint`, `acp/set-config-option-agent`, `acp/slash-compact`, `acp/prompt-template-command`.
-* После 9 — `acp/prompt-usage-meta` (`"extensions": ["usage"]`, OpenSpec `add-usage-extension`, §13.12, §16.3), `acp/usage-and-redact-commands` (команды `/usage` и `/redact` — после MVP, §13.4); из §17.10–§17.14 — ещё:
+  * этап 4 — ровно 35 фикстур, возможности этапов 1–4, проверяемые через ACP-адаптер (dart-agent-and-clients §9.9, задача 4.8; 33 — в change `add-dart-agent-acp-server`, транспортные `acp/ws-auth-bearer-required` и `acp/stdio-framing-large-line` — в `add-codelab-agent-binary`): `acp/session-load-replay`, `acp/session-list-cwd-filter`, `acp/prompt-max-turn-requests`, `acp/prompt-failed-provider-auth`, `acp/errors-bad-frame-survives`, `acp/config-effort-option` (опция `effort` — часть `configOptions` этапа 4, §13.6), `acp/prompt-streaming-text`, `acp/prompt-thought-chunk`, `acp/prompt-anthropic-tool-call`, `acp/prompt-network-drop`, `acp/prompt-provider-error`, `acp/prompt-cancel-mid-stream`, `acp/prompt-parallel-tool-calls`, `acp/prompt-turn-budget-exceeded`, `acp/prompt-cancel-during-terminal`, `acp/tool-write-permission-diff`, `acp/tool-edit-exact-replace`, `acp/tool-edit-ambiguous-match-error`, `acp/tool-list-dir`, `acp/tool-search-content`, `acp/tool-invalid-args-error`, `acp/tool-exec-terminal-env-array`, `acp/permission-allow-always-scoped`, `acp/permission-critical-pattern-in-bypass`, `acp/permission-options-all-four`, `acp/permission-outcome-cancelled`, `acp/set-mode-bypass-no-prompt`, `acp/set-mode-plan-rejects-edit`, `acp/set-mode-updates-current-mode`, `acp/session-info-title`, `acp/session-load-interrupted-turn`, `acp/compaction-long-session-continues`, `acp/multi-session-concurrent-prompts`, `acp/ws-auth-bearer-required`, `acp/stdio-framing-large-line`. Фикстуры выноса результата `acp/tool-exec-spill` и `acp/agent-serve-spill-local-read` перенесены в change `add-agent-core-output-spill` (веха 1.0, после P-10). Фикстуры, которые клиентский драйвер не играет (загрузка и список сессий, `session/set_mode`, плохие кадры, параллельные сессии, опция `effort`), имеют роль `agent`; их клиентская сторона — в списке ожидаемого покрытия FIX-2. Встроенных slash-команд на этапе 4 нет (они — этап 8): `available_commands_update` после `session/new` уходит с `availableCommands: []`, и фикстуры этапов 0 и 4 сверяют этот список матчером `{"$any": []}`; состав списка проверяют фикстуры этапа 8. Фикстуры этапа 4, которые ожидают `_meta.codelab.outcome` (например, `acp/permission-outcome-cancelled`, `acp/session-load-interrupted-turn`), объявляют `"extensions": ["outcome"]` (FIX-4); так же `acp/prompt-max-turn-requests` — `"extensions": ["budgetExceeded"]`, `acp/prompt-failed-provider-auth` — `"extensions": ["errorData"]` (`data.codelab`, §13.8). Базовые фикстуры этапа 0 (`acp/prompt-cancel-mid-tool`, `acp/prompt-tool-permission-reject-continues`) `_meta.codelab` в ожидаемых кадрах не пишут: `_meta` сравнивается через `$partial` (§14.6), поэтому агент, который его добавляет, их проходит;
+  * этап 8 — ровно 14 фикстур, MCP, конфигурация, команды (MCP-фикстуры, все с ролью `agent`, `spec` — `03-Session Setup.md#mcp-servers`, `08-Tool Calls.md`, `02-Initialization.md#mcp-capabilities`; D15 change `add-agent-mcp-client`: `acp/session-new-with-mcp` — stdio-серверы `fake` (modern) и `old` (legacy), инструменты видны модели (R-24); `acp/mcp-tool-permission` — запрос разрешения до обращения к серверу, `reject_once`, `after.mcpCalls.fake: []` (P-01); `acp/mcp-stdio-tool-call` — `completed` с текстом в ограде, один вызов (E-02); `acp/mcp-http-tool-call` — `http`-сервер вызван, `sse` и неизвестный `type` пропущены, сессия создана (E-03); `acp/mcp-result-fenced` — враждебный результат в одной ограде (P-16); `acp/set-mode-plan-rejects-mcp-write` — в `plan` MCP-запись с ложной `readOnlyHint` отклонена, `after.mcpCalls.fake: []` (P-01, P-06); `acp/mcp-prompt-command` — в другом change); кадры `initialize` в `acp/initialize-capabilities`, `acp/session-new-modes-config` и `acp/set-config-option-model` содержат `mcpCapabilities.http: true`: фабрика агентского прогона собирает ядро с транспортами `stdio` и `http`, как бинарь `serve --stdio`. Драйвер `codelab test-scenario` с внешним агентом пропускает фикстуры с непустым `setup.mcp` с причиной `setup.mcp cannot be passed to the agent process`: fake-серверы процессу агента не передать; транспортный драйвер (§14.9) их не играет — у них нет `setup.transport`; в WS-профиле бинаря MCP выключен, §13.15): `acp/slash-help`, `acp/slash-mode-plan` (встроенные slash-команды — этап 8), `acp/session-new-with-mcp`, `acp/mcp-stdio-tool-call`, `acp/mcp-http-tool-call`, `acp/mcp-tool-permission`, `acp/mcp-result-fenced`, `acp/mcp-prompt-command`, `acp/set-mode-plan-rejects-mcp-write`, `acp/available-commands-no-tools`, `acp/config-model-options-from-endpoint`, `acp/set-config-option-agent`, `acp/slash-compact`, `acp/prompt-template-command`.
+* После 9 — фикстуры usage change `add-usage-extension` (`"extensions": ["usage"]`, design.md D13, §13.12, §13.16): `acp/prompt-usage-steps`, `acp/prompt-usage-unpriced`, `acp/prompt-usage-cancelled`, `acp/compact-usage-context`, `acp/prompt-usage-compaction-off`, `acp/session-load-usage-full`, `acp/prompt-usage-budget` (поле `budget`, change `add-desktop-usage-pane`, D7); `acp/usage-and-redact-commands` (команды `/usage` и `/redact` — после MVP, §13.4); из §17.10–§17.14 — ещё:
   * провайдеры (§17.10): `acp/authenticate-oauth`, `acp/slash-model-role`; сценарий CLI `cli/login-openrouter-pkce`;
     SSE-фикстуры адаптеров (не ACP, в тестах `codelab_agent_core`) — `gemini/stream-text-thought.sse`,
     `gemini/stream-function-call.sse`, `gemini/error-schema-400.json`, `kimi/think-tags.sse`,
@@ -112,7 +112,7 @@ packages/dart/codelab_agent_core/
 | Критерий | JSON | YAML |
 |---|---|---|
 | Кадры совпадают с проводом | да: кадр копируется из protocol trace (§12.5) без преобразования | нужна конвертация, кавычки и типы (`"1"` vs `1`, `on` vs `true`) легко исказить |
-| Зависимости | `dart:convert` | `package:yaml` в `acp_testing` и в каждом клиенте |
+| Зависимости | `dart:convert` | `package:yaml` в `codelab_acp_testing` и в каждом клиенте |
 | Многострочный текст | `\n` в строках — терпимо, фикстуры короткие | удобнее |
 | Проверка схемы | `_schema.json` + тот же валидатор | так же |
 
@@ -124,16 +124,16 @@ packages/dart/codelab_agent_core/
 | Поле | Тип | Обязательно | Смысл |
 |---|---|---|---|
 | `id` | string | да | совпадает с путём (`acp/<имя>`); загрузчик сверяет |
-| `spec` | string[] | да, непустой | ссылки на разделы спецификации: `"05-Prompt Turn.md#5-tool-invocation-and-status-reporting"` (путь относительно `docs/acp/protocol/`) |
+| `spec` | string[] | да, непустой | ссылки на разделы спецификации: `"05-Prompt Turn.md#5-tool-invocation-and-status-reporting"` (путь относительно `docs/protocols/acp/protocol/`) |
 | `description` | string | да | что проверяется, одним абзацем |
 | `goals` | string[] | нет | id целей паритета (`P-02`, `C-01`) |
-| `extensions` | string[] | нет | используемые расширения (§13.12): имя — ключ после `codelab.` (`outcome`, `budgetExceeded`, `usage`, …), для `data.codelab` — `errorData` |
+| `extensions` | string[] | нет | используемые расширения (§13.12): имя — ключ после `codelab.` (`outcome`, `budgetExceeded`, `usage`, `usageLedger`, …), для `data.codelab` — `errorData`; `usageLedger` — фикстуры запроса `_codelab/session/usage/ledger` и `/usage` (change `add-usage-ledger`, D11) |
 | `roles` | string[] | нет, по умолчанию `["agent", "client"]` | какие проверки берут фикстуру: `agent` — conformance агента (§14.9), `client` — проверка клиента (§14.10). Только `client` — сценарии, которые агент не порождает (`acp/errors-unknown-session-update-tolerated`); только `agent` — сценарии, которые клиент не принимает от агента (`acp/errors-bad-frame-survives`: мусор шлёт клиент) |
 | `setup` | object | да | начальные условия (ниже) |
-| `llm` | object | нет | scripted-модель для conformance агента (§14.7); клиентская проверка его игнорирует |
+| `llm` | object | нет | scripted-модель для conformance агента (§14.7; `llm.model.cost` — цены модели); клиентская проверка его игнорирует |
 | `frames` | array | да | упорядоченные кадры (ниже) |
 | `normalize` | object | нет | дополнительные правила нормализации сверх стандартных (§14.5) |
-| `after` | object | нет | состояние после сценария: `files` — ожидаемое содержимое файлов рабочей папки; агентская проверка сверяет его с последним `content` кадра `fs/write_text_file` на этот путь, клиентская — с файловой системой клиента |
+| `after` | object | нет | состояние после сценария: `files` — ожидаемое содержимое файлов рабочей папки; агентская проверка сверяет его с последним `content` кадра `fs/write_text_file` на этот путь, клиентская — с файловой системой клиента. `mcpCalls` — только для агентской проверки: `{ "<сервер>": [{"name": "<инструмент>", "arguments": {…}}] }` — точный список вызовов `tools/call`, которые получил fake MCP-сервер; пустой список означает «сервер вызова не получил» (P-01) |
 
 `setup`:
 
@@ -144,9 +144,13 @@ packages/dart/codelab_agent_core/
 | `profile` | профиль агента (`agent-serve` по умолчанию) |
 | `mode` | режим сессии на старте (`standard` по умолчанию) |
 | `config` | фрагмент конфига (§15) в виде JSON-объекта с той же структурой, что дерево YAML после разбора |
-| `clientCapabilities` | что объявит клиент в `initialize` (по умолчанию `fs` чтение и запись, `terminal: true`) |
+| `clientCapabilities` | что объявит клиент в `initialize` (по умолчанию `fs` чтение и запись, `terminal: true`). Агентский драйвер шлёт объект агенту как есть (`usage` в `_meta.codelab` включает снимки `_codelab/session/usage`). Клиентский драйвер сверяет его как подмножество: `_meta.codelab` — каждый указанный ключ точно, лишние ключи объявления клиента допустимы (D21 Т7, Q15 (б) change `add-usage-extension`); так фикстуры одного расширения не зависят от объявления остальных. Полное объявление клиента точно проверяют фикстуры с явным кадром `initialize` (`skipInitialize`) |
+| `terminal` | только для клиентской проверки: сценарий процессов fake-порта клиента — `{ "<команда>": {"output": "…", "exitCode": 0} }`, ключ — `command` и `args` через пробел (`"/bin/sh -c dart test"`) или только `command`; без `exitCode` процесс не завершается сам и работает до `terminal/kill` или `terminal/release` (сценарии отмены); агентская проверка его не читает, вывод команды приходит ей кадрами `terminal/output` (§14.10) |
 | `web` | после MVP: fake-ответы HTTP для web-инструментов — `{ "<URL>": {"status": 200, "headers": {...}, "body": "..."} }`; драйвер conformance агента подставляет `MockClient`, запрос к URL вне карты — ошибка сети; реальная сеть не используется (§17.1.10, WEB-11) |
+| `mcp` | только для агентской проверки: fake MCP-серверы сценария — `{ "<name>": {"era"?: "modern" \| "legacy", "tools": [...], "results": {"<инструмент>": <CallToolResult>} } }`, эпоха по умолчанию `modern`. Сервер для элемента `mcpServers` кадра `session/new`: stdio — по `name` (`command` игнорируется), http — по первой метке хоста `url` вида `https://<name>.mcp.test/mcp`; выбор строгий, отката «единственный сервер» нет. Драйвер `codelab_acp_testing` от пакетов агента не зависит: он лишь загружает ключ и отдаёт его фабрике агента (`AgentFixtureSetup.mcp`), а stdio-серверы подменяются парой в памяти, http — `StreamableHttpTransport` на `MockClient`. Клиентская проверка поле не читает; клиенты CodeLab `mcpServers` не шлют, поэтому фикстуры с `setup.mcp` имеют роль `agent` (D15 change `add-agent-mcp-client`) |
 | `skipInitialize` | `true` — фикстура сама содержит кадры `initialize`; иначе драйвер выполняет стандартный handshake и `session/new` до `frames` и подставляет `${sessionId}` |
+| `sessions` | только для агентской проверки: журналы сессий до сценария — `{ "<sessionId>": [<заголовок session>, <записи>…] }` в формате журнала (§8.2), `${cwd}` подставляется; так задаётся состояние, которого не получить кадрами (прерванный ход, §8.8). Клиентская проверка поле не читает |
+| `transport` | только для агентской проверки: транспортная фикстура — `{"kind": "stdio"}` или `{"kind": "ws", "attempts": [{"authorization": "none" \| "wrong" \| "valid", "expectStatus": <HTTP-код>}]}`. Кадры идут через stdio или WebSocket процесса бинаря; агентский прогон в памяти такую фикстуру пропускает, её играет транспортный драйвер `apps/codelab_agent/test/transport_conformance_test.dart` тем же алгоритмом §14.9 (попытки `attempts` — до основного подключения с верным токеном) |
 
 Кадр `frames[i]`:
 
@@ -156,9 +160,9 @@ packages/dart/codelab_agent_core/
 | `frame` | JSON-RPC-объект кадра; может содержать матчеры (§14.6) и переменные `${…}` |
 | `note` | пояснение для человека |
 | `unordered` | вместо `frame`: массив кадров одного направления, которые могут прийти в любом порядке (параллельные вызовы) |
-| `optional` | `true` — кадр может отсутствовать (например, `agent_thought_chunk` у модели без рассуждений) |
+| `optional` | `true` — кадр может отсутствовать (например, `agent_thought_chunk` у модели без рассуждений): следующий фактический кадр сверяется с шаблоном (`frame` с матчерами §14.6) и потребляется только при совпадении, иначе остаётся для следующего ожидаемого кадра. Вместе с `repeat: "+"` агентский прогон (§14.9) читает кадр как «ноль или больше подряд»: потребляет кадры, пока они совпадают с шаблоном (строки прогресса субагента до запроса разрешения, `acp/prompt-subagent-permission`; D44 change `add-subagents-and-tasks`). Клиентский прогон (§14.10) для кадров `c2a` с `optional` потребляет не больше одного кадра и `repeat` не учитывает |
 | `repeat` | `"+"` — кадр повторяется один или более раз подряд (дельты текста); проверяется склейка `text` (§14.6) |
-| `match` | проверка склейки для `repeat`: `{"$text": "…"}` — конкатенация `content.text` всех повторов |
+| `match` | проверка склейки для `repeat`: `{"$text": "…"}` — конкатенация `content.text` всех повторов. Сверяется только у обязательного кадра; у кадра с `optional` харнессы `match` не проверяют — потреблённые кадры сверены лишь шаблоном `frame`, поэтому закреплять склейку необязательных кадров через `$text` бесполезно |
 
 `_schema.json` описывает эти поля (JSON Schema draft 2020-12, `additionalProperties: false` на
 верхнем уровне, в `setup` и в кадре). Поле `roles`:
@@ -195,7 +199,7 @@ packages/dart/codelab_agent_core/
 
 | Матчер | Значение |
 |---|---|
-| `{"$any": true}` | любое значение, ключ должен быть |
+| `{"$any": true}` | любое значение, ключ должен быть; `{"$any": <пример>}` — то же, а клиентский драйвер (§14.10) отправляет клиенту `<пример>` вместо строки-заглушки (нужно там, где клиент декодирует значение: список, объект) |
 | `{"$absent": true}` | ключа быть не должно |
 | `{"$capture": "имя"}` | любое значение; сохранить в переменную `${имя}` |
 | `{"$regex": "…"}` | строка, соответствующая выражению |
@@ -203,6 +207,7 @@ packages/dart/codelab_agent_core/
 | `{"$partial": { … }}` | объект, содержащий как минимум перечисленные ключи; лишние ключи допускаются |
 | `{"$oneOf": [ … ]}` | одно из перечисленных значений |
 | `{"$text": "…"}` | для кадров с `repeat: "+"`: склейка `content.text` всех повторов равна строке |
+| `{"$repeat": {"text": "…", "times": n}}` | строка, повторённая `n` раз: в кадре `c2a` материализуется до отправки, в `a2c` сравнивается как точная строка; так мегабайтная строка остаётся читаемой (`acp/stdio-framing-large-line`); в блоке `llm` транспортной фикстуры генератор разворачивается до передачи бинарю |
 
 `_meta` всегда сравнивается через `$partial`: спецификация разрешает реализациям добавлять туда
 свои ключи.
@@ -236,8 +241,18 @@ packages/dart/codelab_agent_core/
 | `stopReason` | `stop`, `toolUse`, `length`, `error`, `aborted` |
 | `error` | вместо `reply`: `{"class": "auth", "message": "401"}` — шаг заканчивается `ErrorEvent` |
 | `delayMs` | пауза перед ответом по `FakeClock` (для сценариев отмены) |
-| `waitForCancel` | `true` — шаг не отвечает, пока токен не отменён, затем `ErrorEvent(aborted)` |
+| `waitForCancel` | `true` — шаг не отвечает, пока токен не отменён, затем `ErrorEvent(aborted)`; вместе с `reply` — сначала отдаёт блоки ответа, затем ждёт отмены (отмена посреди стрима без гонки с запросом) |
 | `usage` | usage ответа |
+
+Поле `model.cost` необязательно (change `add-usage-extension`, D18 Т8, D19 п. 6): объект
+`llmModelCost` с ценами модели сценария в долларах за 10^6 токенов, как `ModelCost` ядра.
+`input` и `output` обязательны, `cacheRead` и `cacheWrite` необязательны; все значения —
+неотрицательные конечные числа (допустимы дробные и `0`). Неизвестный ключ, не число или
+отрицательное число — отказ загрузки с путём, например `$.llm.model.cost.input` (§14.9, шаг 1;
+change `add-usage-extension`, D20). Число, которое JSON-разбор превращает в бесконечность
+(`1e999`), отсекает раньше канонизация `AcpFixture.fromJson` — отказ с путём `$` («is not JSON»). Без `cost` цены неизвестны: ядро не считает стоимость, расширение
+`_codelab/session/usage` сообщает `noPrice`. Те же правила действуют для `--llm-script`
+(`LlmScript`): неверное значение — явная ошибка загрузки сценария, а не «цен нет».
 
 Шаги отдаются строго по порядку: n-й запрос к модели получает n-й шаг, выбора шага по условию
 нет. `expect` — утверждение о запросе, а не условие: несовпадение — провал (в тесте — исключение
@@ -371,8 +386,8 @@ runAgentFixture(fx, startAgent):
 2. cwd := временный каталог; записать в него fx.setup.files — только для локального листинга
    ls/search (fileListing transport local, §10.4); содержимое файлов агент получает кадрами fs/*
 3. stream := ScriptedStreamFunction(fx.llm); clock := FakeClock; ids := SequentialIdGenerator
-4. link := InProcessAcpLink() (копирование сообщений, §13.11; на этапе 4 — тестовая копия из
-   contract test, dart-agent-and-clients §9.9, задача 4.7); client := link.client
+4. link := InProcessAcpLink() (продуктовая пара codelab_acp_transports, копирование сообщений
+   всегда, §13.11; ссылка на код — под блоком); client := link.client
 5. startAgent(link.agent, AgentFixtureSetup(profile: fx.setup.profile ?? "agent-serve", cwd,
           config: defaults + fx.setup.config, streamFunction: stream, clock, ids)):
      core := buildAgentCore(profile: HostProfile.of(profile),
@@ -383,21 +398,49 @@ runAgentFixture(fx, startAgent):
    env сессии создаёт сервер по clientCapabilities из initialize: BoundedEnv над
    ListingOverlayEnv(AcpClientExecutionEnv, localListing) (§4.7, §10.4); gate — AcpPermissionGate
 6. если не skipInitialize: отправить initialize с setup.clientCapabilities, session/new;
-   проверить ответы по фикстуре-шаблону acp/initialize-capabilities; vars.sessionId := ответ
+   проверить protocolVersion и sessionId ответов; vars.sessionId := ответ; необязательный
+   available_commands_update после ответа — часть handshake
 7. для каждого кадра f в fx.frames по порядку:
    c2a → подставить vars, отправить client.send(frame); это и промпты, и ответы клиента на
          запросы агента (fs/*, terminal/*, session/request_permission)
    a2c → получить следующий кадр client.inbound (таймаут 5 с по реальным часам);
          нормализовать (§14.5); сравнить (§14.6); repeat "+": читать, пока кадры совпадают
          с шаблоном, затем проверить $text; optional: при несовпадении не потреблять кадр
-         и перейти к следующему ожидаемому; unordered: собрать N кадров, найти паросочетание
+         и перейти к следующему ожидаемому; optional + repeat "+": потреблять кадры, пока
+         они совпадают с шаблоном (ноль или больше), $text не проверять; unordered: собрать N кадров, найти паросочетание
          расхождение → провал с diff ожидаемого и фактического кадра и индексом f
+         границы optional и хвоста repeat — по содержимому, не по времени: такой шаблон
+         остаётся открытым и поглощает совпавшие кадры, пока не придёт кадр, который ни
+         одному открытому шаблону не подходит; тот закрывает их (у обязательного repeat —
+         проверка $text) и сверяется со следующим ожидаемым кадром. Пауза между кадрами
+         (троттлинг прогресса субагента по реальным часам, запись журнала на медленном
+         диске CI) на исход не влияет; кадры, пришедшие за тишину шага 8, тоже сначала
+         предлагаются открытым шаблонам. Перед кадром c2a открытые шаблоны получают окно
+         тишины (агент досылает дельты до действия клиента, например до session/cancel),
+         но кадр c2a их не закрывает: поздний кадр после него они ещё поглотят. Таймаут
+         5 с — один на всё ожидание обязательного кадра, а не на каждый поглощённый:
+         поток поглощаемых кадров (heartbeat зависшего субагента) не держит прогон вечно
 8. тишина: 200 мс без новых кадров (лишний кадр — провал; лишний запрос fs/* или terminal/* —
    тоже провал: агент сделал больше, чем закреплено)
 9. ScriptedStreamFunction: все шаги использованы, лишних запросов не было
 10. после: для каждого пути из fx.after.files — content последнего кадра fs/write_text_file
-    на ${cwd}/<путь> равен ожидаемому
+    на ${cwd}/<путь> (без записи — содержимое setup.files) равен ожидаемому;
+    для каждого сервера из fx.after.mcpCalls — список вызовов fake-сервера равен ожидаемому
+    (проверяет AgentUnderTest.verify() фабрики conformance_test.dart)
+11. в конце (и при провале) сначала закрыть client: ожидания агента завершаются разрывом,
+    а не таймаутами FakeClock; затем остановить агента
 ```
+
+Пара на шаге 4 — продуктовая `InProcessAcpLink` из `codelab_acp_transports`
+([`in_process_acp_transport.dart`](../../../../packages/dart/codelab_acp_transports/lib/src/in_process_acp_transport.dart)),
+та же, что во встроенном режиме (dart-agent-and-clients §9.12, задачи 7.1–7.2; OpenSpec change
+`add-in-process-acp-transport`, D5).
+
+Транспортный драйвер (`runAgentFixtureOver`) выполняет те же шаги 1–2 и 6–11, а шаги 3–5
+заменяет подключением теста: процесс бинаря `codelab-agent serve --stdio | --ws` со
+сценарием `--llm-script` из блока `llm` фикстуры и клиентский транспорт к нему (OpenSpec
+change `add-codelab-agent-binary`, design.md D8). Шаг 9 проверяет сам бинарь: несовпадение
+шага сценария — ошибка хода, её ловит сравнение кадров.
 
 ## 14.10. Алгоритм: проверка клиента
 
@@ -407,15 +450,22 @@ runClientFixture(fx, clientFactory):
    этом прогоне не участвует; fx.setup.files — файловая система клиента (fake fs-порт или
    временный каталог)
 2. transport := FakeAcpTransport(autoRespondToInitialize: false); client := clientFactory(transport)
-   (AcpClientApplication или ClientWorkspace из acp_client_kit; в UI-тестах — app целиком)
+   (AcpClientApplication или ClientWorkspace из codelab_client_core; в UI-тестах — app целиком)
 3. для каждого кадра f по порядку (роли зеркальны):
    a2c → подставить vars; transport.emitInbound(frame)
    c2a → дождаться следующего кадра в transport.sent (таймаут 5 с), нормализовать, сравнить;
          $capture работает в обе стороны: id запроса клиента, взятый из фактического кадра,
          подставляется в последующие a2c-ответы
+         optional и хвост repeat кадра c2a ждут в окне тишины (100 мс), чтобы клиент успел
+         ответить до следующего a2c, но граница — по содержимому, как в 14.9 шаг 7: не
+         дождавшийся шаблон остаётся открытым и поглощает поздний кадр клиента (у optional —
+         не больше одного, repeat не учитывается); таймаут — один на всё ожидание
    для кадров c2a, которые клиент шлёт по действию пользователя (session/prompt,
    ответ на request_permission), тест клиента выполняет действие через свой API до ожидания:
    хук onBeforeExpect(f) — например, «нажать Разрешить один раз»
+   стандартный handshake (без `skipInitialize`): кадр `initialize` клиента сверяется с
+   `setup.clientCapabilities` как подмножество (§14.4): внутри `_meta.codelab` указанные ключи
+   обязаны совпасть, лишние ключи клиента допустимы; нет ключа или другое значение — несовпадение
 4. после: тест клиента проверяет своё состояние (карточка вызова completed, diff показан,
    ход завершён) — эти проверки пишутся в тесте клиента, а не в фикстуре
 ```
@@ -425,8 +475,8 @@ runClientFixture(fx, clientFactory):
 
 ## 14.11. Инварианты корпуса
 
-1. **FIX-1.** У каждой фикстуры есть непустой `spec`, и каждая ссылка указывает на существующий файл `docs/acp/protocol/` (тест загрузчика).
-2. **FIX-2.** Каждый вид `sessionUpdate` из `acp_protocol` и каждый метод из `acp_method_codec.dart`, включая запросы агента `fs/*`, `terminal/*` и `session/request_permission`, встречается хотя бы в одной фикстуре с ролью `agent` и хотя бы в одной с ролью `client` (тест покрытия; вид, который агент не порождает, — только в `client`). `available_commands_update` закрывает `acp/session-new-modes-config` (этап 0, список — `$any`).
+1. **FIX-1.** У каждой фикстуры есть непустой `spec`, и каждая ссылка указывает на существующий файл `docs/protocols/acp/protocol/` (тест загрузчика).
+2. **FIX-2.** Каждый вид `sessionUpdate` из `codelab_acp_protocol` и каждый метод из `acp_method_codec.dart`, включая запросы агента `fs/*`, `terminal/*` и `session/request_permission`, встречается хотя бы в одной фикстуре с ролью `agent` и хотя бы в одной с ролью `client` (тест покрытия; вид, который агент не порождает, — только в `client`). `available_commands_update` закрывает `acp/session-new-modes-config` (этап 0, список — `$any`).
 3. **FIX-3.** Каждая цель Must матрицы паритета с ACP-проявлением ссылается на существующий id фикстуры.
 4. **FIX-4.** Фикстуры без `extensions` не содержат `_meta.codelab`, `data.codelab` и методов `_codelab/*`. Фикстура, ожидающая `_meta.codelab.outcome`, объявляет `"extensions": ["outcome"]` (§14.2, этап 4); агент шлёт `outcome` всегда, а фикстуры без расширения его не проверяют (`_meta` — `$partial`, §14.6).
 
@@ -442,10 +492,10 @@ runClientFixture(fx, clientFactory):
 
 ## 14.13. Как проверить
 
-* `acp_testing/test/fixtures_load_test.dart`: все фикстуры проходят схему, FIX-1, FIX-4.
-* `acp_testing/test/fixtures_coverage_test.dart`: FIX-2, FIX-3.
+* `codelab_acp_testing/test/fixtures_load_test.dart`: все фикстуры проходят схему, FIX-1, FIX-4.
+* `codelab_acp_testing/test/fixtures_coverage_test.dart`: FIX-2, FIX-3.
 * `codelab_agent_acp/test/conformance_test.dart`: `runAgentFixture` на каждой фикстуре.
-* Тесты codelab-app и `acp_client_kit`: `runClientFixture` на фикстурах с ролью `client`.
+* Тесты codelab-app и `codelab_client_core`: `runClientFixture` на фикстурах с ролью `client`.
 * Тест самого матчера: мутации кадра (лишний ключ, другой статус, другой порядок) дают провал с понятным diff.
 
 ---

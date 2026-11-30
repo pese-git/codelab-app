@@ -1,115 +1,127 @@
-# Observability в ACP Client
+# Наблюдаемость в CodeLab
 
-Этот документ определяет правила логирования, tracing, correlation и diagnostics в ACP Client.
+Документ задаёт правила журналирования, трассировки протокола, корреляции событий и диагностики в клиентах CodeLab (desktop, CLI) и в Dart-агенте.
 
 Цели:
 
-* сделать lifecycle ACP диагностируемым;
+* сделать жизненный цикл ACP диагностируемым;
 * быстро находить причины ошибок;
-* связывать события между transport, session, request и tool call;
-* не допускать утечки sensitive data;
-* отделить debug diagnostics от production logging;
-* сохранить разумный объём logs.
+* связывать события транспорта, сессии, запроса и вызова инструмента;
+* не допускать утечки чувствительных данных;
+* отделить отладочную диагностику от журнала рабочей сборки;
+* держать объём журналов разумным.
 
-Связанные документы:
+Общие правила — корневой `AGENTS.md` (§2, §9, §10, §12, §16), [`acp-boundary.md`](acp-boundary.md), [`session-lifecycle.md`](session-lifecycle.md), [`streaming.md`](streaming.md), [`concurrency.md`](concurrency.md), [`permissions.md`](permissions.md), [`error-handling.md`](error-handling.md), [`testing.md`](testing.md). Технология журнала — [`technology-stack.md`](technology-stack.md) §17. Журнал и трасса ядра агента — [`proposals/agent-core/12-observability-and-errors.md`](proposals/agent-core/12-observability-and-errors.md) (§12.3–§12.5).
 
-* `AGENTS.md`
-* `docs/architecture/acp-boundary.md`
-* `docs/architecture/session-lifecycle.md`
-* `docs/architecture/streaming.md`
-* `docs/architecture/concurrency.md`
-* `docs/architecture/permissions.md`
-* `docs/architecture/testing.md`
+Термины:
+
+* **Журналирование** (application logging) — структурные записи о значимых событиях приложения: событие, уровень, поля, корреляция (§7).
+* **Трассировка протокола** (protocol tracing) — запись каждого кадра ACP; у клиента — запись `protocol_message` и кадры `ProtocolFrame` (§10).
+* **Корреляционный идентификатор** (correlation identifier) — поле, связывающее записи одной сессии, запроса, вызова инструмента или соединения: `session_id`, `request_id`, `tool_call_id`, `connection_generation` и др. (§4, §61).
+* **Поколение соединения** (connection generation) — локальный номер экземпляра транспорта; растёт при каждой его замене (§5, `session-lifecycle.md` §15).
+* **Маскирование** (masking, redaction) — замена значения секрета на `<redacted>` до того, как запись попадёт в журнал (§13, §14).
+* **Политика payload** (payload policy) — решение, хранится ли полное содержимое кадра ACP (`full`) или только его метаданные (`metadataOnly`) (§48а).
+* **Кольцевой буфер** (ring buffer) — буфер с пределом размера, вытесняющий самые старые записи (§28).
+* **Sink** — получатель записей журнала: консоль, файл, буфер окна журнала, пересылка на dev-сервер.
+* **Отладочная / рабочая сборка** (debug / release build) — режим сборки desktop-клиента; у CLI его роль играет флаг `--verbose` (§48).
+
+Где в коде. Порт журнала клиента — `Logger` (`packages/dart/codelab_client_acp/lib/src/domain/logger.dart`: уровни `trace`, `debug`, `info`, `warning`, `error`, `critical`, связывание `bind`, корреляция `withCorrelation` с ключами `session_id`, `request_id`, `connection_generation`, `tool_call_id`, `message_id`, `operation_id`); адаптер на `structured_log` — `StructuredLogLogger`, процессор маскирования `secretRedactionProcessor`, настройка sinks `configureCodeLabLogging`, переключатель файла трассы `setProtocolTracingEnabled`, ключи `category` (`application`, `protocol`) и `component` (`protocol`, `transport`, `client`, `presentation`) (`lib/src/infrastructure/structured_log_logger.dart`). Маскирование — `SecretRedactor` (`lib/src/domain/secret_redaction.dart`). Протокольный клиент `AcpClientApplication` (`lib/src/application/acp_client_application.dart`): записи `connection_state_changed`, `event_ignored`, `protocol_message`, диагностика `DiagnosticEntry` (`lib/src/domain/domain_models.dart`) в единственном кольцевом буфере `AcpClientApplication.diagnostics` на 500 записей (`_recordDiagnostic`, `_logDiagnosticEntry`; снимок сессии `AcpSession` диагностику не несёт), текст причины `_causeDetail`; кадры — `ProtocolFrame` и `ProtocolPayloadPolicy` (`lib/src/application/protocol_frame.dart`), их строит `ProtocolFrameRecorder` (`protocol_frame_recorder.dart`). Ядро клиента `codelab_client_core`: `ClientWorkspace` пишет в тот же порт `Logger` и публикует `WorkspaceDiagnostic` (`lib/src/diagnostics/diagnostics.dart`), буфер кадров — `ProtocolFrameLog` (`lib/src/protocol/protocol_frame_log.dart`), инспектор — `InspectorProjection` (`lib/src/inspector/inspector_projection.dart`). Desktop: модуль `CodeLabLoggingModule` (`apps/codelab_desktop/lib/app/app_scope.dart`) настраивает sinks — консоль в debug, `application.log` в release, `protocol.log` (выключен по умолчанию), буфер окна журнала `LogBuffer` (`structured_log_flutter`), необязательная пересылка `RemoteSyncLogOutput` на dev-сервер; окно журнала читает `LogBufferRecordSource` (`lib/app/log_buffer_record_source.dart`), панель Protocol — `ProtocolPaneCubit` и экспорт `protocol_export.dart` (`lib/features/protocol/application/`), журнал встроенного агента переводит `CodeLabEmbeddedLogger` (`lib/app/embedded_logger.dart`). CLI: `CliLogger` и `CliEmbeddedLogger` пишут в stderr только с `--verbose`, кроме событий `secrets.lookup` встроенного агента (имена и источник, без значений) при `--debug-secrets` или `CODELAB_DEBUG_SECRETS=1` (`apps/codelab_cli/lib/src/cli_logger.dart`, `embedded_logger.dart`). Агент: порт `Logger`, `LogLevel` (`trace` … `error`), `LogRecord`, `BoundLogger` (`packages/dart/codelab_agent_core/lib/src/util/logger.dart`), события вида `<область>.<действие>` (`llm.retry`, `permission.decided`); бинарь `codelab-agent` пишет журнал через `HostLogger` в stderr и, по `--log-file` или `CODELAB_LOG_FILE`, в файл JSON Lines (`apps/codelab_agent/lib/src/log/`).
 
 ---
 
 ## 1. Основной принцип
 
-Каждое значимое ACP/application событие должно быть диагностируемо без необходимости логировать весь payload целиком.
+Каждое значимое событие ACP и приложения ДОЛЖНО быть диагностируемым без записи всего payload целиком.
 
 Предпочтительный подход:
 
 ```text
-event
-  + correlation ids
-  + lifecycle state
-  + outcome
+событие
+  + корреляционные идентификаторы
+  + состояние жизненного цикла
+  + исход
 ```
 
 вместо:
 
 ```text
-dump everything
+выгрузить всё
 ```
 
 ---
 
-## 2. Уровни observability
+## 2. Виды наблюдаемости
 
-Следует различать:
+СЛЕДУЕТ различать:
 
 ```text
-application logging
-protocol tracing
-debug diagnostics
-security audit
-crash/error reporting
+журналирование приложения (application logging)
+трассировку протокола (protocol tracing)
+отладочную диагностику (debug diagnostics)
+журнал аудита безопасности (security audit)
+отчёты о сбоях и ошибках (crash/error reporting)
 ```
 
-Это разные concerns.
+Это разные задачи.
 
-Обычный logger НЕ ДОЛЖЕН автоматически считаться полноценным audit log или crash reporting system.
+Обычный логгер НЕ ДОЛЖЕН автоматически считаться полноценным журналом аудита или системой отчётов о сбоях.
+
+В коде есть первые три вида: журналирование — категория `application`, трассировка — категория `protocol` и кадры `ProtocolFrame` (§10), отладочная диагностика — `DiagnosticEntry`, `WorkspaceDiagnostic`, инспектор и панель Protocol (§27). Журнала аудита (§57) и системы отчётов о сбоях (§24) нет.
 
 ---
 
-## 3. Logging ownership
+## 3. Кто владеет журналированием
 
-Каждый layer логирует события своей ответственности.
+Каждый слой журналирует события своей ответственности.
 
-### `acp_protocol`
+### `codelab_acp_protocol`
 
-Может логировать:
+МОЖЕТ журналировать:
 
-* parse failure;
-* unsupported message;
-* invalid schema;
-* protocol version mismatch.
+* сбой разбора;
+* неподдерживаемое сообщение;
+* нарушение схемы;
+* несовпадение версии протокола.
 
-### `acp_transports`
+### `codelab_acp_transports`
 
-Может логировать:
+МОЖЕТ журналировать:
 
-* connect/disconnect;
-* process start/exit;
-* stream closure;
-* transport error.
+* подключение и отключение;
+* запуск и завершение процесса;
+* закрытие потока;
+* ошибку транспорта.
 
-### `acp_client_core`
+### `codelab_client_acp`
 
-Может логировать:
+МОЖЕТ журналировать:
 
-* session transitions;
-* request lifecycle;
-* reconnect;
-* cancellation;
-* permission lifecycle;
-* stale/duplicate events.
+* переходы сессии;
+* жизненный цикл запроса;
+* переподключение;
+* отмену;
+* жизненный цикл разрешений;
+* устаревшие и повторные события.
 
 ### Presentation
 
-Может логировать:
+МОЖЕТ журналировать:
 
-* significant user intents;
-* UI-level failures;
-* navigation diagnostics при необходимости.
+* значимые намерения пользователя;
+* сбои уровня UI;
+* при необходимости — диагностику навигации.
 
-Presentation НЕ ДОЛЖНА дублировать весь ACP trace.
+Presentation НЕ ДОЛЖНА дублировать всю трассу ACP.
+
+В коде `codelab_acp_protocol` и `codelab_acp_transports` сами не журналируют и зависимости `structured_log` не имеют (`technology-stack.md` §17.1): протокол сообщает об ошибках исключениями (`JsonRpcProtocolException`, `AcpProtocolError`), транспорт — событиями `AcpTransportEvent` (`diagnostic`, `failure`). Записи о них пишет `AcpClientApplication` с ключом `component` — `protocol` или `transport` (константы `protocolComponent`, `transportComponent`); собственные события клиента — `component: client`. В app логгеры с `component` связывает composition root (`app_scope.dart`): `app`, `terminal`, `protocol`, `project_files`, `usage`, `onboarding`, `workbench`, `recent_projects`, `settings`, `secret_migration`; журнал встроенного агента получает `component: embedded` в адаптере `CodeLabEmbeddedLogger` (`embedded_logger.dart`). Ядро агента пишет в собственный порт `Logger`; куда идут записи, решает хост (`12-observability-and-errors.md` §12.3).
+
+Проверяемая часть — кто ставит `component` `protocol`, `transport` и `client` и что протокол и транспорты сами не журналируют — требование spec [`structured-logging`](../../openspec/specs/structured-logging/spec.md) «Логирование по слоям согласно ownership». Правило «presentation не дублирует трассу» тестом не проверяется и остаётся нормой этого раздела и §55.
 
 ---
 
-## 4. Correlation identifiers
+## 4. Корреляционные идентификаторы
 
-Для связанных событий следует использовать explicit identifiers.
+Для связанных событий СЛЕДУЕТ использовать явные идентификаторы.
 
 По возможности:
 
@@ -129,25 +141,29 @@ request_id=r-42
 connection_generation=8
 ```
 
----
-
-## 5. Connection generation
-
-Local connection generation следует логировать при:
-
-* connect;
-* reconnect;
-* stale event;
-* disconnect;
-* transport replacement.
-
-Это помогает отличать late event старого transport от current connection.
+В коде клиент получает эти ключи через `Logger.withCorrelation` (`codelab_client_acp`): `StructuredLogLogger` передаёт их в `structured_log`, `CliLogger` кладёт в контекст под теми же именами в snake_case. Агент передаёт `session_id`, `tool_call_id`, `request_id` полями записи; постоянные поля связывает `BoundLogger`. Поля `messageId` в схеме ACP нет (`acp-boundary.md` §12), поэтому `message_id` в записях не заполняется.
 
 ---
 
-## 6. Lifecycle transitions
+## 5. Поколение соединения
 
-Significant state transitions следует логировать в structured form.
+Локальное поколение соединения СЛЕДУЕТ журналировать при:
+
+* подключении;
+* переподключении;
+* устаревшем событии;
+* отключении;
+* замене транспорта.
+
+Это помогает отличить позднее событие старого транспорта от событий текущего соединения.
+
+В коде `AcpClientApplication` связывает `connection_generation` с записями о соединении, кадрах, диагностике и устаревших событиях (`withCorrelation(connectionGeneration: …)`). Устаревшее событие помечается поколением, которому оно принадлежит, а не текущим (`_logStaleEvent`).
+
+---
+
+## 6. Переходы жизненного цикла
+
+Значимые переходы состояния СЛЕДУЕТ журналировать в структурном виде.
 
 Например:
 
@@ -168,11 +184,13 @@ reason=transport_closed
 generation=8
 ```
 
+В коде все переходы соединения проходят через одну точку — `AcpClientApplication._transitionConnection`: запись `connection_state_changed` с `component: client`, полями `from`, `to` (имена классов состояния `ClientConnectionState`) и `connection_generation`; уровень `info`, для перехода в `ClientConnectionFailed` — `warning`. Переходы сессии и хода общей записью не журналируются; есть отдельные события — `turn_interrupted`, `turn_interrupt_marked`, `turn_interrupt_mark_rolled_back` (`codelab_client_acp`) и диагностика ядра клиента, например `Cancelled prompt turn <id>.` (`ClientWorkspace`).
+
 ---
 
-## 7. Structured logging
+## 7. Структурное журналирование
 
-Следует предпочитать structured fields вместо построения длинной строки вручную.
+СЛЕДУЕТ предпочитать структурные поля длинной строке, собранной вручную.
 
 Предпочтительно:
 
@@ -188,64 +206,68 @@ reason=transport_lost
 "Request r-42 failed because transport was lost"
 ```
 
-Human-readable message может существовать дополнительно.
+Читаемое человеком сообщение МОЖЕТ существовать дополнительно.
+
+В коде события app называются `<область>.<действие>` (`project.drop`, `protocol_pane.trace`, `app.exit_timeout`), события протокольного клиента — в snake_case (`connection_state_changed`, `event_ignored`, `request_timeout`). Исключение — записи диагностики `DiagnosticEntry`: `_logDiagnosticEntry` пишет их с читаемым текстом вместо имени события (`Failed to send ACP request session/prompt.`), а различающие поля — `source` и контекст. Так же пишется предупреждение `Unknown ACP tool kind treated as other.`.
 
 ---
 
-## 8. Log levels
+## 8. Уровни журнала
 
-Рекомендуемая semantics:
+Уровням СЛЕДУЕТ придавать такую семантику.
 
 ### trace
 
-Очень подробные internal events.
+Очень подробные внутренние события.
 
 Например:
 
-* каждый streaming event;
-* reducer decisions;
-* deduplication details.
+* каждое потоковое событие;
+* решения редьюсера;
+* подробности устранения дублей.
 
 ### debug
 
-Диагностика development workflow.
+Диагностика для разработки.
 
 Например:
 
-* state transitions;
-* reconnect attempts;
-* protocol mapping details.
+* переходы состояния;
+* попытки переподключения;
+* подробности преобразования протокола.
 
 ### info
 
-Значимые нормальные lifecycle события.
+Значимые штатные события жизненного цикла.
 
 Например:
 
-* connected;
-* session created;
-* request completed.
+* соединение установлено;
+* сессия создана;
+* запрос завершён.
 
 ### warning
 
-Recoverable abnormal condition.
+Восстановимое нештатное состояние.
 
 Например:
 
-* reconnect attempt;
-* stale event;
-* unknown optional field;
-* retryable failure.
+* попытка переподключения;
+* устаревшее событие;
+* неизвестное необязательное поле;
+* сбой, который можно повторить.
 
 ### error
 
-Operation failed или нарушен expected flow.
+Операция не удалась или нарушен ожидаемый ход работы.
 
 ### fatal
 
-Application не может безопасно продолжать работу.
+Приложение не может безопасно продолжать работу.
 
-Конкретные levels должны соответствовать project logger.
+Конкретные уровни ДОЛЖНЫ соответствовать логгеру проекта.
+
+В коде уровень `fatal` у клиента называется `critical` (порт `Logger`, `LogLevel` пакета `structured_log`); у порта `Logger` агента уровни `trace` … `error`, без `critical`. Что попадает в sink, решает его минимальный уровень: у sinks `structured_log` по умолчанию — `debug`, буфер окна журнала (`debug-panel`) и файл трассы `protocol.log` принимают с `trace` (`configureCodeLabLogging`); CLI пишет с `info` (`CliLogger`, `CliEmbeddedLogger`); бинарь агента — с уровня из `--log-level` или `CODELAB_LOG_LEVEL`, по умолчанию `info`. Устаревшее событие клиент пишет на уровне `debug` (`event_ignored`, `response_ignored`), а не `warning`, как в примере выше.
 
 ---
 
@@ -259,60 +281,64 @@ Application не может безопасно продолжать работу
 reconnect attempt 1
 ```
 
-обычно warning/debug, а не error.
+обычно `warning` или `debug`, а не `error`.
 
-Иначе production logs становятся шумными.
-
----
-
-## 10. Protocol tracing
-
-ACP protocol tracing может существовать отдельно от обычного logging.
-
-Он полезен для:
-
-* debugging compatibility;
-* расследования malformed messages;
-* воспроизведения protocol flow.
-
-Protocol tracing НЕ ДОЛЖЕН быть включён в release по умолчанию.
+Иначе журнал рабочей сборки становится шумным.
 
 ---
 
-## 11. Full payload logging
+## 10. Трассировка протокола
 
-Полный ACP payload МОЖЕТ логироваться только в debug/diagnostic mode, если это безопасно.
+Трассировка протокола ACP МОЖЕТ существовать отдельно от обычного журналирования.
 
-В production по умолчанию следует логировать:
+Она полезна для:
 
-* method/type;
-* ids;
-* size;
-* sequence;
-* outcome;
+* отладки совместимости;
+* расследования некорректных сообщений;
+* воспроизведения хода обмена по протоколу.
 
-без полного content.
+Трассировка протокола НЕ ДОЛЖНА быть включена в release по умолчанию.
 
----
-
-## 12. Sensitive data
-
-Нельзя логировать без необходимости:
-
-* API keys;
-* auth tokens;
-* passwords;
-* credentials;
-* secret environment variables;
-* secure storage values;
-* private file contents;
-* user prompts целиком, если это чувствительные данные.
+В коде у клиента два канала трассировки. Запись `protocol_message` (уровень `trace`, категория `protocol`) идёт в буфер окна журнала и в файл `protocol.log`; файл выключен по умолчанию и включается только явно — `setProtocolTracingEnabled`. Кадры `ProtocolFrame` идут в буфер `ProtocolFrameLog` панели Protocol (§27а). Что именно они содержат, решает политика payload (§48а). У агента трасса ACP — после MVP: ключи `logging.trace` и `logging.trace_payload` читаются, но не применяются (`12-observability-and-errors.md` §12.5).
 
 ---
 
-## 13. Masking
+## 11. Запись полного payload
 
-Sensitive value должно быть masked ДО передачи logger.
+Полный payload ACP МОЖЕТ журналироваться только в режиме отладки или диагностики и только если это безопасно.
+
+В рабочей сборке по умолчанию СЛЕДУЕТ журналировать:
+
+* метод или тип;
+* идентификаторы;
+* размер;
+* порядковый номер;
+* исход;
+
+без полного содержимого.
+
+Как это устроено у клиента — §48а.
+
+---
+
+## 12. Чувствительные данные
+
+ЗАПРЕЩЕНО журналировать без необходимости:
+
+* API-ключи;
+* токены авторизации;
+* пароли;
+* учётные данные;
+* секретные переменные окружения;
+* значения из защищённого хранилища;
+* содержимое приватных файлов;
+* промпты пользователя целиком, если это чувствительные данные.
+
+---
+
+## 13. Маскирование
+
+Чувствительное значение ДОЛЖНО маскироваться ДО передачи логгеру.
 
 Например:
 
@@ -320,45 +346,56 @@ Sensitive value должно быть masked ДО передачи logger.
 token=sk-***redacted***
 ```
 
-Нельзя рассчитывать на то, что downstream log collector сам всё скроет.
+ЗАПРЕЩЕНО рассчитывать на то, что сборщик журналов дальше по цепочке сам всё скроет.
+
+В коде клиент маскирует в процессе: процессор `secretRedactionProcessor` стоит первым в цепочке `structured_log` и действует для всех sinks (`configureCodeLabLogging`); `CliLogger` и `CliEmbeddedLogger` прогоняют контекст через `SecretRedactor` сами; `_recordDiagnostic` маскирует текст и контекст `DiagnosticEntry` до хранения. Журнал бинаря `codelab-agent` (`HostLogger`) маскирования не делает — оно отложено до после 1.0 (`12-observability-and-errors.md` §12.4); до тех пор действует правило ядра (§12.3): значения секретов не пишутся ни в одно событие на любом уровне, а тексты сообщений и аргументы инструментов — только на уровне `debug`. У встроенного агента записи проходят маскирование журнала клиента (`CodeLabEmbeddedLogger`, `CliEmbeddedLogger`).
 
 ---
 
-## 14. Structured redaction
+## 14. Маскирование по схеме
 
-Если payload имеет known sensitive fields, redaction should be schema-aware.
+Если у payload есть известные чувствительные поля, маскированию СЛЕДУЕТ учитывать схему.
 
-Например:
+Маскирование централизовано в `SecretRedactor` (`codelab_client_acp`); правила — требование spec `approval-safety` «Редактирование секретов», решения — design.md change `extend-secret-name-redaction` (D1–D7):
 
-```text
-authorization
-token
-api_key
-password
-secret
-```
+* **Секретные слова в имени** (регистр не важен): `api_key`, `auth`, `authorization`, `bearer`, `cookie`, `credential`, `jwt`, `pass`/`password`, `private_key`, `secret`, `session_token`/`session_cookie`/`session_secret`/`session_key`, `token`. Голое `session` (`sessionId`) — корреляционный идентификатор, не секрет.
+* **Признаки `key`**: последний сегмент `_key`/`-key` (`OPENAI_KEY`, `X-Functions-Key`, `Ocp-Apim-Subscription-Key`), `access_key` в любом месте (`AWS_ACCESS_KEY_ID`, `accessKeyId`), camelCase `…Key` (`openaiKey`). Имя `key` целиком, `keyboard`, `monkey`, `key_count`, `KEY_ID` секретами не считаются; `cache_key`, `primary_key`, `public_key`, `hotKey` скрываются осознанно.
+* **Счётчики токенов**: число под именем `tokens`, `tokens_*`, `*_tokens` видно, если остаток имени не секретный и не содержит сегмента-стоп-слова (`access`, `refresh`, `id`, `csrf`, `otp`, `pin`, `session`, `key`).
+* **Текст**: PEM-блок приватного ключа (без строки `END` — до конца текста), значение заголовка авторизации (`Bearer …`), userinfo адреса (`postgres://user:pass@host` → `postgres://<redacted>@host`, любая схема с `://`), значение присваивания `имя=значение` / `имя: значение` с секретным именем по тем же словам и признакам `key`.
+* Пары `{name, value}` (`HttpHeader`, `EnvVariable`) сверяют `name` с тем же правилом имён, отдельного списка нет (правило пары вводит change `redesign-protocol-pane`).
+* Все шаблоны работают за линейное время по длине текста: маскируются большие payload, и квадратичный откат на длинной строке без разделителей недопустим.
 
-следует маскировать централизованно.
+### 14а. Секрет в паре `name`/`value`
 
----
+Источник — change [`redesign-protocol-pane`](../../openspec/changes/redesign-protocol-pane/design.md), D4.
 
-## 15. Tool-call logging
-
-Для tool calls полезно логировать:
-
-* tool name/capability;
-* tool call id;
-* session/request id;
-* lifecycle;
-* permission outcome.
-
-Не следует по умолчанию логировать полный arguments payload.
+* Централизованное маскирование клиента — `SecretRedactor` (`codelab_client_acp`). Оно скрывает значение по имени **ключа**. В ACP заголовки HTTP и переменные окружения MCP-серверов — объекты `{name, value}` (`HttpHeader`, `EnvVariable`, `docs/protocols/acp/protocol/17-Schema.md`): имя секрета лежит в значении поля `name`, а сам секрет — под нейтральным ключом `value`. Правило по ключу такой секрет не видит.
+* Поэтому правило имён применяется и к паре: если у объекта есть строковое `name`, подпадающее под правило секретных имён (с тем же исключением для счётчиков токенов), и есть ключ `value`, значение `value` заменяется на `<redacted>`. Остальные поля объекта маскируются как раньше. Пример: `{"name": "Authorization", "value": "<redacted>"}`, `{"name": "GITHUB_TOKEN", "value": "<redacted>"}`, а `{"name": "PATH", "value": "/usr/bin"}` остаётся открытым.
+* Это расширение существующего правила, а не второй набор правил: оно действует везде, где уже работает `SecretRedactor`, — записи журнала, диагностика, кадры панели Protocol (§27а).
+* Пара выбрана по схеме ACP. Другие пары (`key`/`val`) не трогаются — в ACP их нет. ЗАПРЕЩЕНО маскировать `value` любого объекта с `name`: кадры потеряли бы безвредные данные (`ResourceLink`, переменная `PATH`) и стали бы бесполезны для отладки.
+* Цена: слово из правила имён внутри безвредного имени (`AUTHOR` содержит `auth`) скрывает значение. Это свойство общего правила имён, отдельных исключений нет.
 
 ---
 
-## 16. Permission logging
+## 15. Журналирование вызовов инструментов
 
-Для permission flow полезно логировать:
+Для вызовов инструментов полезно журналировать:
+
+* имя инструмента или возможность;
+* id вызова инструмента;
+* id сессии и запроса;
+* жизненный цикл;
+* исход проверки разрешения.
+
+НЕ СЛЕДУЕТ по умолчанию журналировать полный payload аргументов.
+
+В коде вызовы инструментов журналирует агент: события `permission.asked` и `permission.denied` (§16) несут `tool_call_id` и имя инструмента `tool`, `permission.decided` — `tool_call_id` и `decision`; аргументов нет. Клиент отдельных записей о вызовах инструментов не пишет — они видны в трассе протокола (`protocol_message`, кадры).
+
+---
+
+## 16. Журналирование разрешений
+
+Для потока разрешений полезно журналировать:
 
 ```text
 permission_requested
@@ -369,42 +406,44 @@ permission_user_denied
 permission_stale
 ```
 
-с correlation identifiers.
+с корреляционными идентификаторами.
+
+В коде имена другие. Агент (`codelab_agent_core/lib/src/permissions/policy.dart`): `permission.asked` (`debug`; `tool_call_id`, `tool`, `tier`, `critical`), `permission.decided` (`debug`; `tool_call_id`, `decision`), `permission.denied` (`info`; `tool_call_id`, `tool`, `reason`). Клиент: диагностика `Pending permission request dropped: <reason>` (`warning`, `source: application.permission`) при снятии одобрения оборванного соединения и `Resolved approval <id> (<status>).` ядра клиента (`WorkspaceDiagnostic` с `source: approval`).
 
 ---
 
-## 17. Security-sensitive actions
+## 17. Действия, значимые для безопасности
 
-Для dangerous operations следует логировать минимум:
+Для опасных операций СЛЕДУЕТ журналировать минимум:
 
-* action type;
-* target summary;
-* decision;
-* correlation;
-* outcome.
+* тип действия;
+* краткое описание цели;
+* решение;
+* корреляцию;
+* исход.
 
-Но logs не должны превращаться в копию sensitive payload.
+Но журнал НЕ ДОЛЖЕН превращаться в копию чувствительного payload.
 
 ---
 
-## 18. User decision
+## 18. Решение пользователя
 
-User decision следует логировать как факт:
+Решение пользователя СЛЕДУЕТ журналировать как факт:
 
 ```text
 decision=allow
 scope=once
 ```
 
-без ненужных personal details.
+без лишних персональных подробностей.
 
 ---
 
-## 19. Streaming logs
+## 19. Журналирование потоков
 
-Не следует логировать каждый text token на обычном `debug/info`.
+НЕ СЛЕДУЕТ журналировать каждый текстовый токен на обычных уровнях `debug` и `info`.
 
-Для high-frequency stream полезнее:
+Для высокочастотного потока полезнее:
 
 ```text
 request_id=r-42
@@ -413,13 +452,15 @@ seq=18
 size=124
 ```
 
-на `trace`, если tracing включён.
+на уровне `trace`, если трассировка включена.
+
+В коде так устроена запись `protocol_message`: одна запись `trace` на кадр с `direction`, `kind`, `method`, `size` и корреляцией (§48а).
 
 ---
 
-## 20. Duplicate event
+## 20. Повторное событие
 
-Duplicate/stale event полезно логировать:
+Повторное или устаревшее событие полезно журналировать:
 
 ```text
 event=ignored
@@ -434,13 +475,15 @@ seq=18
 reason=stale_generation
 ```
 
-Это критично для диагностики reconnect races.
+Это критично для диагностики гонок при переподключении.
+
+В коде: `event_ignored` с `reason: stale_generation`, `kind` (например, `inbound_message`, `transport_event`, `send_prompt_result`, `operation_result`; для ответов на `terminal/*` — `terminal_create_result`, `terminal_response` с `method` и `request_id`) и поколением события; ответ без ожидающего запроса — `response_ignored` с `reason: no_pending_request`. Оба на уровне `debug` (§8).
 
 ---
 
-## 21. Error context
+## 21. Контекст ошибки
 
-Error log должен содержать context, достаточный для поиска причины.
+Запись об ошибке ДОЛЖНА содержать контекст, достаточный для поиска причины.
 
 Например:
 
@@ -459,45 +502,49 @@ Something went wrong
 
 ---
 
-## 22. Exception stack trace
+## 22. Стек исключения
 
-Stack trace следует сохранять для unexpected internal exceptions.
+Стек СЛЕДУЕТ сохранять для неожиданных внутренних исключений.
 
-Expected typed failure не всегда требует stack trace.
+Ожидаемый типизированный сбой не всегда требует стека.
+
+В коде порт `Logger` клиента параметра для стека не имеет; у порта агента он есть (`stack` в `Logger.log`, `LogRecord.stack`). Подробности — `error-handling.md` §21.
 
 ---
 
-## 23. Error normalization
+## 23. Разделение ошибок
 
-Logger должен различать:
+Логгер ДОЛЖЕН различать:
 
 ```text
-expected application failure
-unexpected exception
-programming error
+ожидаемый сбой приложения
+неожиданное исключение
+ошибку программиста
 ```
 
-Не следует писать stack trace для каждого validation failure.
+НЕ СЛЕДУЕТ писать стек для каждого сбоя проверки.
 
 ---
 
-## 24. Crash reporting
+## 24. Отчёты о сбоях
 
-Если используется crash reporting system, он должен получать:
+Если используется система отчётов о сбоях, она ДОЛЖНА получать:
 
-* normalized error;
-* stack trace;
-* app version;
-* platform;
-* non-sensitive correlation context.
+* нормализованную ошибку;
+* стек;
+* версию приложения;
+* платформу;
+* нечувствительный корреляционный контекст.
 
-Нельзя автоматически прикладывать full ACP payload.
+ЗАПРЕЩЕНО автоматически прикладывать полный payload ACP.
+
+В коде системы отчётов о сбоях нет.
 
 ---
 
-## 25. Breadcrumbs
+## 25. Хлебные крошки
 
-Полезные breadcrumbs:
+Полезные хлебные крошки (breadcrumbs):
 
 ```text
 connected
@@ -509,114 +556,136 @@ connection_lost
 reconnect_started
 ```
 
-помогают понять crash context без full trace.
+Они помогают понять контекст сбоя без полной трассы.
 
 ---
 
-## 26. Session correlation
+## 26. Корреляция с сессией
 
-Если crash происходит во время session, можно прикладывать session identifier, если это безопасно.
+Если сбой происходит во время сессии, к отчёту МОЖНО прикладывать идентификатор сессии, если это безопасно.
 
-Identifier не должен содержать sensitive data сам по себе.
-
----
-
-## 27. Debug diagnostics panel
-
-В debug build может существовать diagnostics panel.
-
-Он может показывать:
-
-* connection state;
-* current session id;
-* request ids;
-* active tool calls;
-* connection generation;
-* recent protocol events.
-
-Не следует включать такой panel в release без product decision.
+Идентификатор сам по себе НЕ ДОЛЖЕН содержать чувствительных данных.
 
 ---
 
-## 28. Ring buffer
+## 27. Панель отладочной диагностики
 
-Для recent debug events полезен bounded ring buffer.
+В отладочной сборке МОЖЕТ существовать панель диагностики.
+
+Она МОЖЕТ показывать:
+
+* состояние соединения;
+* id текущей сессии;
+* id запросов;
+* активные вызовы инструментов;
+* поколение соединения;
+* недавние события протокола.
+
+НЕ СЛЕДУЕТ включать такую панель в release без решения продукта.
+
+### 27а. Панель Protocol desktop-клиента: решение продукта
+
+Источник — change [`redesign-protocol-pane`](../../openspec/changes/redesign-protocol-pane/design.md), D3, D5, D17; решение пользователя 2026-11-22 (Q7).
+
+Панель Protocol (кадры ACP соединения и вид Log над журналом app) **есть в release-сборке**. Это и есть решение продукта, которого требует абзац выше. Его условия:
+
+* **По умолчанию в release — только метаданные кадра**: направление, вид, метод, id, `session_id`, поколение соединения, краткая подробность из полей схемы, код ошибки, размер. Payload кадра не строится и в памяти не хранится; текст `error.message` агента тоже не хранится — в нём бывают пути и фрагменты данных. Политику задаёт хост (§48а).
+* **Полные payload кадров в release — только в режиме Trace**: явное включение в самой панели, не сохраняется между запусками (§49а). Debug-сборка хранит payload всегда.
+* **Секреты маскируются до хранения при любой политике** (§13, §14, §14а). Copy и Export берут только замаскированное.
+* **Память ограничена** (§28, §29): буфер кадров `ProtocolFrameLog` (`codelab_client_core`) — 2000 кадров и 8 MiB payload; буфер один на рабочее пространство (`ClientWorkspace`), а не на сессию, и переподключение его не очищает — кадры несут поколение соединения (Q6). Payload больше 256 KiB не хранится. Буфер живёт только в памяти.
+* **Вид Log** показывает тот же `LogBuffer`, что и полноэкранный просмотр; содержимое записей `protocol_message` определяет базовая политика (§48а), Trace его не меняет.
+
+---
+
+## 28. Кольцевой буфер
+
+Для недавних отладочных событий полезен кольцевой буфер с пределом.
 
 Например:
 
 ```text
-last 500 events
+последние 500 событий
 ```
 
 вместо бесконечного списка.
 
----
-
-## 29. Memory limits
-
-Diagnostics buffer должен иметь bounded memory.
-
-Особенно нельзя хранить:
-
-* все streaming chunks;
-* все raw payload;
-* бесконечную history transport events.
+В коде: `AcpClientApplication.diagnostics` — единственный буфер диагностики протокольного клиента, последние 500 записей `DiagnosticEntry` (`_maxDiagnostics`); каждая запись публикуется и потоком `diagnosticChanges`, но в продукте подписчиков у него нет — это API для хостов. В app и CLI диагностика протокольного клиента доходит через журнал: `_logDiagnosticEntry` пишет её в `Logger`, дальше — окно журнала desktop и `--verbose` CLI. `ClientWorkspace.diagnostics` — отдельный поток `WorkspaceDiagnostic` ядра клиента; записи `DiagnosticEntry` он не пересылает. Требование — spec [`structured-logging`](../../openspec/specs/structured-logging/spec.md) «Ограниченная (bounded) история diagnostic-событий». `LogBuffer` окна журнала app — 500 записей (ёмкость по умолчанию `structured_log_flutter`), `ProtocolFrameLog` — 2000 кадров и 8 MiB payload (§27а).
 
 ---
 
-## 30. Performance
+## 29. Пределы памяти
 
-Logging не должен заметно влиять на streaming/rendering performance.
+Буфер диагностики ДОЛЖЕН быть ограничен по памяти.
 
-Для high-frequency events следует:
+Особенно ЗАПРЕЩЕНО хранить:
 
-* снижать level;
-* aggregate;
-* sample;
-* lazy-format fields.
+* все потоковые чанки;
+* все сырые payload;
+* бесконечную историю событий транспорта.
+
+В коде диагностика протокольного клиента хранится только в буфере `AcpClientApplication.diagnostics` (§28): снимок сессии `AcpSession` её не несёт, и запись диагностики не публикует `sessionChanges` (structured-logging «Ограниченная (bounded) история diagnostic-событий»; change `align-cross-cutting-specs`, D3). На диске: `protocol.log` ротируется (10 MiB, 5 копий), а `application.log` release-сборки desktop и файл `--log-file` бинаря агента дописываются без ротации.
 
 ---
 
-## 31. Lazy serialization
+## 30. Производительность
 
-Не следует сериализовать большой payload только для log, если текущий log level отключён.
+Журналирование НЕ ДОЛЖНО заметно влиять на производительность потоков и отрисовки.
+
+Для высокочастотных событий СЛЕДУЕТ:
+
+* понижать уровень;
+* агрегировать;
+* делать выборку;
+* форматировать поля лениво.
+
+---
+
+## 31. Ленивая сериализация
+
+НЕ СЛЕДУЕТ сериализовать большой payload только ради журнала, если текущий уровень журнала выключен.
 
 ---
 
 ## 32. `print` и `debugPrint`
 
-Production code НЕ ДОЛЖЕН использовать:
+Рабочий код НЕ ДОЛЖЕН использовать:
 
 ```dart
 print(...)
 debugPrint(...)
 ```
 
-как основной logging mechanism.
+как основной механизм журналирования.
 
-Использовать project logger.
+Использовать логгер проекта.
 
----
-
-## 33. Logger abstraction
-
-Logger должен предоставляться через shared/core abstraction или установленный project mechanism.
-
-Application code не должен зависеть от конкретного backend logger без необходимости.
+В коде правило `avoid_print` включено в корневом `analysis_options.yaml`; проверяемая часть нормы — spec [`structured-logging`](../../openspec/specs/structured-logging/spec.md) «Logger-абстракция вместо print/debugPrint». `debugPrint` линтер не ловит, поэтому запрет на него остаётся нормой этого раздела.
 
 ---
 
-## 34. Logger DI
+## 33. Абстракция логгера
 
-Если logger является dependency, его следует передавать через DI/composition root.
+Логгер ДОЛЖЕН предоставляться через общую абстракцию ядра или установленный механизм проекта.
 
-Не следует создавать новый logger instance в каждом feature.
+Код приложения НЕ ДОЛЖЕН без необходимости зависеть от конкретной реализации журнала.
+
+В коде это порты `Logger` клиента (`codelab_client_acp`) и агента (`codelab_agent_core`); от `structured_log` зависят только `codelab_client_acp` (адаптер `StructuredLogLogger`) и `apps/codelab_desktop` (настройка sinks). Требование — structured-logging «Logger-абстракция вместо print/debugPrint».
 
 ---
 
-## 35. Categories/components
+## 34. Внедрение логгера
 
-Useful log categories:
+Если логгер — зависимость, его СЛЕДУЕТ передавать через DI и composition root.
+
+НЕ СЛЕДУЕТ создавать новый экземпляр логгера в каждой feature.
+
+В коде `AcpClientApplication` и `ClientWorkspace` принимают `Logger` параметром; без него берут `StructuredLogLogger` (`codelab_client_acp`, `codelab_client_core`), который читает глобальную настройку `structured_log` — осознанное исключение из запрета глобального локатора (design.md change `add-structured-logging`, D7). Логгеры app с `component` создаёт composition root (`app_scope.dart`).
+
+---
+
+## 35. Категории и компоненты
+
+Полезные категории журнала:
 
 ```text
 protocol
@@ -628,22 +697,47 @@ permissions
 platform
 persistence
 ui
+terminal
 ```
 
-Это помогает фильтровать diagnostics.
+Это помогает фильтровать диагностику.
+
+В коде ключ `category` различает только два канала — `application` и `protocol`; какой sink какую категорию получает — требование spec [`structured-logging`](../../openspec/specs/structured-logging/spec.md) «Маршрутизация категорий журнала по sink», полноту payload — политика §48а. Область записи задаёт ключ `component` (§3).
+
+`terminal` — панель Terminal десктопа (терминал пользователя; change [`add-integrated-terminal`](../../openspec/changes/archive/2026-11-22-add-integrated-terminal/design.md), D9), логгер `codelab_desktop.terminal`. Ввод и вывод терминала **не логируются вовсе**: их нет в журнале, `LogBuffer`, debug log, пересылке логов, диагностике рабочего места и инспекторе. Редакция секретов (§13–§14) к ним не применяется, потому что редактировать нечего — содержимое не покидает экран. События — только метаданные:
+
+* `terminal.tab_opened` — `tab_id`, `session_id` (сессия-владелец вкладки, корреляционный идентификатор §16 `AGENTS.md`), `shell` (базовое имя исполняемого файла), `columns`, `rows`; остальные события ссылаются на вкладку по `tab_id`;
+* `terminal.tab_exited` — `tab_id`, `exit_code` (поля нет, если PTY-бэкенд кода не сообщил);
+* `terminal.tab_closed` — `tab_id`, `forced` (понадобился ли `kill` — и при закрытии вкладки, и при выходе из app);
+* `terminal.start_failed` — `tab_id`, `reason` — вариант ошибки старта (`shellNotFound`, `folderNotFound`, `ptyUnavailable`); для неожиданной ошибки — `reason: ptyUnavailable` и `error_type` (`runtimeType`) без текста и стека: текст `Error` может содержать путь;
+* `terminal.exit_wait_failed` — `tab_id`, `error_type` — имя типа ошибки ожидания выхода (`exitCode` порта завершился ошибкой; вкладка становится «exited» без кода);
+* `terminal.link_opened`, `terminal.link_refused` — только `scheme` (схема адреса ссылки OSC 8), без адреса; `link_refused` — и для запрещённой схемы, и для адреса с bidi, нулевой шириной или управляющими символами;
+* `terminal.close_all` — `count`, `forced`;
+* `terminal.signal_failed` — `tab_id`, `signal` (`hangup` или `kill`), `error_type`: сигнал вкладке бросил исключение, закрытие остальных продолжается;
+* `app.exit_requested` (компонент `app`) — ОС запросила выход, без полей;
+* `app.exit_close_failed` (компонент `app`) — `error_type`: закрытие при выходе бросило целиком, выход не отменяется;
+* `app.exit_closed` (компонент `app`) — `duration_ms`: закрытие root scope при выходе уложилось в предел;
+* `app.exit_timeout` (компонент `app`, `warning`) — `timeout_ms`, `pending` (имена всех незавершённых шагов, в том числе не начатых, из закрытого набора `terminal`, `cubits`, `workspace`, `embedded`, `migration_offer`, `transport`, `client`, `language`; `language` — только если в root scope есть `AppLanguageCubit`, change `add-desktop-localization`, D2): предел выхода истёк, app всё равно выходит;
+* `app.shutdown_step_failed` (компонент `app`, `error`) — `step`, `error_type`: шаг закрытия root scope бросил, следующие шаги выполняются. `step: root_scope` — сбой самого закрытия scope при снятии `CodeLabBootstrap` (`Disposable` вне шагов `CodeLabRootLifecycle`, например сброс файловых журналов): ошибка fire-and-forget закрытия пишется в журнал, а не уходит необработанной (`_closeScopeLogged` в `apps/codelab_desktop/lib/app/app_scope.dart`). В отличие от шагов, после такого сбоя закрытие scope не продолжается: `Scope.dispose` CherryPick обрывается на первом бросившем `Disposable`, и оставшиеся владельцы scope не закрываются. Процессы клиента это не затрагивает: `CodeLabBootstrap` закрывает `CodeLabRootLifecycle` до scope и независимо от него.
+
+События `app.exit_*` и `app.shutdown_step_failed` — change [`add-client-process-shutdown-on-exit`](../../openspec/changes/archive/2026-11-13-add-client-process-shutdown-on-exit/design.md), D6. Протокольный клиент (`AcpClientApplication`) пишет `terminal_processes_killed` — `count`, `reason` (`connection_closed` | `dispose`), без команд, путей и идентификаторов терминалов; событие пишется после отправки сигналов, сбой журнала не мешает завершению процессов. Ответ на `terminal/*`, не отправленный из-за смены соединения или закрытия ядра, виден как `event_ignored {reason: stale_generation, kind}` (`kind`: `terminal_create_result` или `terminal_response`; §20, D15 change).
+
+Уведомление `_codelab/session/usage` (change `add-usage-extension`, D14, D21 Т5, D22): клиентский слой `codelab_client_acp` пишет DEBUG `usage.received` — `session_id`, `seq`, `trigger` (только `step`, `turn` или `compaction`, любое другое значение — `other`; без токенов и денег; payload — только в трассировке `category=protocol`) и DEBUG `usage.dropped` — `reason` (уведомление без строкового `sessionId` отброшено до ядра клиента; без payload). Ядро клиента (`ClientWorkspace`, необязательный `Logger`) пишет DEBUG `usage.stale` — `session_id`, `seq`, `last_seq`, `connection_generation` (дубль или опоздание по правилу `seq`), DEBUG `usage.unknown_session` — `session_id`, `connection_generation` (снимок сессии, которой нет в рабочем пространстве) и WARNING `usage.decode_failed` — `session_id`, `field`, `reason`, `connection_generation`, не чаще раза на сессию и поле. Сумм, цен и текста уведомления в записях нет.
+
+Путей, окружения, аргументов и `toString()` исключений в них нет (§43–§45).
 
 ---
 
-## 36. Operation duration
+## 36. Длительность операций
 
-Для значимых операций полезно логировать duration:
+Для значимых операций полезно журналировать длительность:
 
-* connect;
-* session create;
-* reconnect;
-* request completion;
-* persistence;
-* process startup.
+* подключения;
+* создания сессии;
+* переподключения;
+* завершения запроса;
+* сохранения данных;
+* запуска процесса.
 
 Например:
 
@@ -653,26 +747,30 @@ duration_ms=482
 outcome=success
 ```
 
----
-
-## 37. Performance metrics
-
-Если metrics subsystem появится, его следует отделять от обычных logs.
-
-Metrics подходят для:
-
-* latency;
-* reconnect count;
-* failure rate;
-* request duration.
-
-Logs — для диагностического контекста.
+В коде `duration_ms` пишут, например, `app.exit_closed` (app), `acp.usage.ledger` и `acp.usage.seeded` (ACP-проекция агента).
 
 ---
 
-## 38. Retry logging
+## 37. Метрики производительности
 
-Retry следует логировать с attempt number.
+Если появится подсистема метрик, её СЛЕДУЕТ отделять от обычных журналов.
+
+Метрики подходят для:
+
+* задержек;
+* числа переподключений;
+* доли сбоев;
+* длительности запросов.
+
+Журналы — для диагностического контекста.
+
+В коде подсистемы метрик нет. Учёт токенов, стоимости и длительности хода (usage) агент передаёт клиенту не журналом, а расширением `_codelab/session/usage` (`12-observability-and-errors.md` §12.6).
+
+---
+
+## 38. Журналирование повторов
+
+Повтор СЛЕДУЕТ журналировать с номером попытки.
 
 Например:
 
@@ -682,13 +780,15 @@ attempt=2
 max_attempts=5
 ```
 
-Не следует логировать один и тот же stack trace на каждой retry попытке, если это создаёт шум.
+НЕ СЛЕДУЕТ записывать один и тот же стек на каждой попытке, если это создаёт шум.
+
+В коде у клиента автоматических повторов переподключения нет (`error-handling.md` §79). Агент пишет `llm.retry` (`info`; `attempt`, `class`, `delay_ms`, `provider`, `model`, без `max_attempts`).
 
 ---
 
-## 39. Final retry failure
+## 39. Окончательный сбой повторов
 
-Когда retry policy exhausted, final error должен быть явно виден.
+Когда политика повторов исчерпана, итоговая ошибка ДОЛЖНА быть явно видна.
 
 Например:
 
@@ -700,9 +800,9 @@ outcome=terminal
 
 ---
 
-## 40. Shutdown logging
+## 40. Журналирование завершения
 
-Orderly shutdown полезно логировать:
+Штатное завершение полезно журналировать:
 
 ```text
 shutdown_started
@@ -712,78 +812,89 @@ agent_process_terminated
 shutdown_completed
 ```
 
-Это помогает находить orphan resources.
+Это помогает находить ресурсы, оставшиеся без владельца.
+
+В CodeLab desktop эту роль играют `app.exit_requested` (shutdown_started), `terminal.close_all` и `terminal_processes_killed` (процессы закрыты), `embedded.close_timeout` и `app.exit_closed` / `app.exit_timeout {pending}` (shutdown_completed или что не успело); см. события компонента `app` выше.
 
 ---
 
-## 41. Unexpected shutdown
+## 41. Неожиданное завершение
 
-Unexpected process/transport exit должен отличаться от intentional shutdown.
+Неожиданное завершение процесса или транспорта ДОЛЖНО отличаться от намеренного завершения.
 
-Иначе diagnostics будет путать нормальное закрытие с failure.
-
----
-
-## 42. Platform context
-
-При platform error полезно включать:
-
-* OS;
-* operation;
-* capability;
-* adapter.
-
-Не нужно логировать лишние machine identifiers.
+Иначе диагностика будет путать штатное закрытие со сбоем.
 
 ---
 
-## 43. File paths
+## 42. Контекст платформы
 
-Filesystem path может содержать sensitive information.
+При ошибке платформы полезно включать:
 
-Следует решить, можно ли логировать:
+* ОС;
+* операцию;
+* возможность;
+* адаптер.
 
-* full path;
-* basename;
-* workspace-relative path;
-* redacted path.
+Лишние идентификаторы машины журналировать не нужно.
+
+---
+
+## 43. Пути файлов
+
+Путь в файловой системе может содержать чувствительную информацию.
+
+СЛЕДУЕТ решить, что можно журналировать:
+
+* полный путь;
+* базовое имя;
+* путь относительно рабочей папки;
+* замаскированный путь.
 
 По умолчанию предпочтителен минимально достаточный вариант.
 
+### 43а. Путь проекта в desktop-клиенте
+
+Источник — change [`add-empty-project-screen`](../../openspec/changes/archive/2026-11-22-add-empty-project-screen/design.md), D4, D7.
+
+* Путь выбранной папки проекта **не считается чувствительным полем**. Пользователь выбрал его сам, он виден в интерфейсе, а диагностика — журнал app на этой машине. Поэтому полный путь пишется в диагностику (`WorkspaceDiagnostic`): `Selected project: <path>.`, `Project folder not found: <path>. …`, `Dropped item rejected (<reason>): <path>.`.
+* События структурированного журнала app о выборе проекта путей и имён папок **не содержат**: `project.drop {outcome, reason?, count}`, `project.picker_failed {error_class}`. Структурированный журнал может пересылаться на dev-сервер (`structured_log_remote_sync`, `technology-stack.md` §17.2), поэтому в нём — минимально достаточные поля (§43).
+* Строка, брошенная в окно и не прошедшая проверку «абсолютный локальный путь» (URI со схемой, относительный путь), **не пишется никуда** — ни в диагностику, ни в журнал, ни в состояние. В такой строке бывают userinfo и токены (`https://user:token@…`). Диагностика отказа в этом случае — `Dropped item rejected (unsupported).` без пути.
+* Текст исключений порта выбора папки не пишется: в нём может быть путь или ответ платформы. Пишется только класс ошибки.
+
 ---
 
-## 44. Commands
+## 44. Команды
 
-Shell command logging может быть sensitive.
+Запись команд оболочки может раскрыть чувствительные данные.
 
-В production лучше логировать:
+В рабочей сборке лучше журналировать:
 
 ```text
 executable=git
 operation=process_run
 ```
 
-чем полный command line, если arguments могут содержать secrets.
+чем полную командную строку, если аргументы могут содержать секреты.
 
 ---
 
-## 45. Environment
+## 45. Окружение
 
-Environment variables целиком логировать запрещено.
-
----
-
-## 46. Network endpoints
-
-Host/port обычно можно логировать, если это не sensitive.
-
-Authorization headers, tokens и query secrets — нельзя.
+Журналировать переменные окружения целиком ЗАПРЕЩЕНО.
 
 ---
 
-## 47. ACP methods
+## 46. Сетевые адреса
 
-Method/type ACP обычно полезно логировать.
+Хост и порт обычно МОЖНО журналировать, если они не чувствительны.
+
+Заголовки авторизации, токены и секреты в строке запроса журналировать ЗАПРЕЩЕНО.
+
+---
+
+## 47. Методы ACP
+
+Метод или тип сообщения ACP обычно полезно журналировать.
 
 Например:
 
@@ -793,139 +904,172 @@ method=session/update
 request_id=r-42
 ```
 
-при условии, что method name сам по себе не sensitive.
+при условии, что имя метода само по себе не чувствительно.
 
 ---
 
-## 48. Debug vs release
+## 48. Debug и release
 
-Следует иметь явную разницу:
+СЛЕДУЕТ иметь явную разницу.
 
 ### Debug
 
-* более подробные logs;
-* protocol trace;
-* diagnostics panel;
-* state transitions.
+* более подробные журналы;
+* трасса протокола;
+* панель диагностики;
+* переходы состояния.
 
 ### Release
 
-* bounded structured logs;
-* masked payload;
-* без full protocol dump;
-* без developer-only diagnostics.
+* ограниченные структурные журналы;
+* замаскированный payload;
+* без полной выгрузки протокола;
+* без диагностики только для разработчиков.
+
+В коде desktop в debug пишет записи `application` в консоль, в release — в `application.log` (JSON Lines); файл трассы `protocol.log` выключен по умолчанию в обоих режимах; пересылка на dev-сервер создаётся, только если при сборке заданы `CODELAB_LOG_SERVER_URL` и `CODELAB_LOG_SERVER_KEY` (`CodeLabLoggingModule`, `technology-stack.md` §17.2). CLI без `--verbose` молчит, кроме `secrets.lookup` встроенного агента при `--debug-secrets` (§13).
+
+### 48а. Политика payload протокола у хоста клиента
+
+Источник — change [`redesign-protocol-pane`](../../openspec/changes/redesign-protocol-pane/design.md), D3.
+
+* Разницу debug и release для протокола задаёт **базовая политика payload** `ProtocolPayloadPolicy` (`full` или `metadataOnly`) — параметр конструктора `AcpClientApplication(protocolPayloads: …)`. Значение по умолчанию — `metadataOnly`: хост, забывший параметр, не открывает полный payload в release.
+* Пакет — чистый Dart и не знает режима сборки, поэтому политику выбирает composition root, как и выходы `configureCodeLabLogging`:
+  * desktop — `full` только при `kDebugMode`, иначе `metadataOnly` (`apps/codelab_desktop/lib/app/app_scope.dart`);
+  * CLI — `full` только с `--verbose`, иначе `metadataOnly` (`apps/codelab_cli/lib/src/composition_root.dart`); без `--verbose` логгер CLI и так молчит.
+* Одна базовая политика на процесс задаёт **и кадры, и запись журнала `protocol_message`** — во всех sinks категории `protocol`: во встроенном журнале app (`debug-panel`) и в файле `protocol.log` (пересылка на dev-сервер категорию `protocol` не получает). При `metadataOnly` запись несёт `direction`, `kind`, `method`, `request_id`, `size` и корреляцию `session_id`, `connection_generation`, но не `payload`. Sink встроенного журнала по-прежнему принимает категорию `protocol`: видимость — фильтр категории, содержимое — политика.
+* То же правило действует на диагностику ядра в ветках ошибок (сбой декодирования или обработки ответа и запроса, пропуск неподдерживаемого `sessionUpdate`): при `metadataOnly` в контексте только метаданные, без сырых `params`, `result` и `payload` (решение пользователя 2026-11-23). Нормы — требования spec [`structured-logging`](../../openspec/specs/structured-logging/spec.md) «Причина сбоя в диагностике по политике payload» (текст `cause` и вложенной причины `context['cause']`, `_causeDetail`) и spec [`acp-protocol-client`](../../openspec/specs/acp-protocol-client/spec.md) «Жизненный цикл prompt turn» (payload пропущенного `sessionUpdate`). Исключение: обычная запись журнала `attempt_superseded` (debug, `_requireCurrentAttempt`) несёт замаскированный текст ошибки вытесненной попытки при любой политике — это не `DiagnosticEntry`, но расходится со смыслом правила.
+* Поверх базовой политики для **кадров** действует runtime-режим Trace (§49а): действующая политика кадров — `full`, если базовая `full` или Trace включён. Запись `protocol_message` Trace не меняет: `LogBuffer` не умеет снять поле с уже записанных записей, и payload пережил бы выключение Trace.
 
 ---
 
-## 49. Runtime enabling diagnostics
+## 49. Включение диагностики во время работы
 
-Если full diagnostics можно включить в runtime, это должно быть explicit user/developer action.
+Если полную диагностику можно включить во время работы, это ДОЛЖНО быть явным действием пользователя или разработчика.
 
-Нельзя включать sensitive tracing автоматически после любой ошибки.
+ЗАПРЕЩЕНО автоматически включать трассировку чувствительных данных после любой ошибки.
+
+### 49а. Режим Trace панели Protocol
+
+Источник — change [`redesign-protocol-pane`](../../openspec/changes/redesign-protocol-pane/design.md), D17; решение пользователя 2026-11-22 (Q7, Q8).
+
+Trace — единственный способ включить полные payload кадров в release-сборке desktop. Он удовлетворяет требованиям этого раздела так:
+
+* **Явное действие пользователя.** Переключатель `Trace` в шапке панели Protocol; есть только в release-сборке (в debug payload и так полные). Сочетания клавиш и пункта палитры нет: включение — осознанное действие в самой панели.
+* **Никогда автоматически.** Ни ошибка, ни переподключение, ни сохранённые настройки Trace не включают.
+* **Не сохраняется между запусками.** При каждом старте Trace выключен: согласие хранить промпты и содержимое файлов даётся в том запуске, где данные собираются. Переподключение и смена профиля в том же процессе Trace не выключают.
+* **Только память.** Trace меняет политику кадров в ядре клиента (`AcpClientApplication.setFrameTrace`, через `AgentBackend` и `ProtocolFrameLog.setTrace`). Файл `protocol.log`, его выключенность по умолчанию и запись `protocol_message` в журнале он **не трогает** (§48а). Поэтому для этой цели не годится существующий `setProtocolTracingEnabled`: он включает файл, и данные пережили бы процесс. Не годится и минимальный уровень журнала `trace`: это фильтр показа, а не согласие на сбор.
+* **Выключение снимает payload.** Ядро сразу возвращается к `metadataOnly`, буфер снимает payload со всех кадров, app — с выбранного кадра и снимка паузы. Кадр, построенный до выключения, но доставленный после, payload не приносит.
+* **Видимая индикация**: нажатый переключатель и предупреждение `Trace on: full payloads.` в панели выбранного кадра.
+* **Маскирование секретов действует всегда** (§14а). Экспорт набора с payload требует подтверждения (§50).
+* Наблюдаемость самого режима: info `protocol_pane.trace {enabled}` в app, info `protocol_frames.policy {policy, reason}` в ядре клиента, debug `protocol_frames.payloads_dropped {count}` в kit при выключении.
 
 ---
 
-## 50. Export diagnostics
+## 50. Экспорт диагностики
 
-Если приложение позволяет экспортировать diagnostic bundle, необходимо:
+Если приложение позволяет экспортировать набор диагностики, оно ДОЛЖНО:
 
-* маскировать secrets;
-* предупреждать о возможных sensitive data;
+* маскировать секреты;
+* предупреждать о возможных чувствительных данных;
 * ограничивать объём;
-* включать app/platform version;
-* включать correlation data.
+* включать версию приложения и платформы;
+* включать корреляционные данные.
+
+В коде экспорт есть только у панели Protocol: файл JSON Lines с видимыми кадрами или записями журнала (`protocol_export.dart`, D10 change `redesign-protocol-pane`). Заголовок файла несёт `build`, `app_version`, `platform`, `session_id`; данные берутся из буферов уже замаскированными; объём ограничен буферами (§28); если среди кадров есть payload, экспорт сначала спрашивает подтверждение (`exportHasPayload`, `ProtocolPaneCubit.exportActive`).
 
 ---
 
-## 51. Diagnostic bundle
+## 51. Набор диагностики
 
-Potential contents:
+Возможное содержимое:
 
 ```text
-app version
-platform
-recent lifecycle events
-recent protocol metadata
-error summaries
-configuration summary
+версия приложения
+платформа
+недавние события жизненного цикла
+недавние метаданные протокола
+сводки ошибок
+сводка конфигурации
 ```
 
 не обязательно:
 
 ```text
-all prompts
-all file contents
-all environment variables
+все промпты
+содержимое всех файлов
+все переменные окружения
 ```
 
 ---
 
-## 52. Testing observability
+## 52. Тестирование наблюдаемости
 
-Следует тестировать минимум:
+СЛЕДУЕТ проверять тестами как минимум:
 
-* secrets masked;
-* stale event содержит correlation;
-* lifecycle transition emits expected structured event;
-* debug payload logging disabled in release configuration;
-* permission decision logs without secret payload.
+* секреты замаскированы;
+* устаревшее событие несёт корреляцию;
+* переход жизненного цикла даёт ожидаемое структурное событие;
+* запись отладочного payload выключена в конфигурации release;
+* решение о разрешении журналируется без секретного payload.
 
----
-
-## 53. Logger tests
-
-Не нужно проверять каждый log message дословно.
-
-Тестировать следует semantic fields, если они являются важным contract diagnostics.
+В коде такие проверки, например, в `secret_redaction_test.dart`, `structured_logging_test.dart` и `payload_policy_diagnostics_test.dart` (`codelab_client_acp`).
 
 ---
 
-## 54. Error reporting tests
+## 53. Тесты логгера
 
-Unexpected exception должна сохранять:
+Проверять каждое сообщение журнала дословно не нужно.
 
-* type;
-* stack trace;
-* correlation context.
-
-Expected denial не должен ошибочно считаться crash.
+Тестировать СЛЕДУЕТ смысловые поля, если они — важный контракт диагностики.
 
 ---
 
-## 55. Не логировать дважды
+## 54. Тесты отчётов об ошибках
 
-Если lower layer уже логирует transport error с полной technical context, upper layer может логировать application transition, но не обязательно повторять тот же stack trace.
+Неожиданное исключение ДОЛЖНО сохранять:
+
+* тип;
+* стек;
+* корреляционный контекст.
+
+Ожидаемый отказ НЕ ДОЛЖЕН ошибочно считаться аварийным сбоем.
+
+---
+
+## 55. Не журналировать дважды
+
+Если нижний слой уже записал ошибку транспорта с полным техническим контекстом, верхний слой МОЖЕТ записать переход состояния приложения, но повторять тот же стек не обязательно.
 
 Например:
 
 ```text
-transport:
+транспорт:
 ProcessExited(exitCode=1)
 
-application:
+приложение:
 SessionState → reconnecting
 ```
 
-Это полезнее двух одинаковых error logs.
+Это полезнее двух одинаковых записей об ошибке.
 
 ---
 
-## 56. Log ownership example
+## 56. Пример владения журналом
 
-Хороший flow:
+Хороший поток:
 
 ```text
-acp_transports
-    → transport closed
+codelab_acp_transports
+    → транспорт закрыт
 
-acp_client_core
-    → connection state: connected → reconnecting
+codelab_client_acp
+    → состояние соединения: connected → reconnecting
 
 presentation
-    → reconnect banner shown
+    → показан баннер переподключения
 ```
 
-Не нужно, чтобы каждый слой логировал:
+Не нужно, чтобы каждый слой писал:
 
 ```text
 ERROR: CONNECTION LOST!!!
@@ -933,51 +1077,51 @@ ERROR: CONNECTION LOST!!!
 
 ---
 
-## 57. Audit trail
+## 57. Журнал аудита
 
-Если продукту потребуется security audit trail, нужно создать отдельный документ/модель.
+Если продукту понадобится журнал аудита безопасности, для него ДОЛЖНЫ быть созданы отдельный документ и модель (или модель в документе).
 
-Audit trail должен определять:
+Журнал аудита ДОЛЖЕН определять:
 
 * какие действия фиксируются;
-* immutable ли записи;
-* retention;
-* export;
-* privacy;
-* integrity.
+* неизменяемы ли записи;
+* срок хранения;
+* экспорт;
+* приватность;
+* целостность.
 
-Обычный application log этого не гарантирует.
-
----
-
-## 58. PII и user data
-
-User-generated content следует считать потенциально sensitive.
-
-Не следует логировать:
-
-* prompts;
-* responses;
-* filenames;
-* tool output;
-
-целиком без явной diagnostic необходимости.
+Обычный журнал приложения этого не гарантирует.
 
 ---
 
-## 59. Sampling
+## 58. Персональные и пользовательские данные
 
-Sampling допустим для high-frequency informational events.
+Содержимое, созданное пользователем, СЛЕДУЕТ считать потенциально чувствительным.
 
-Не следует sampling critical errors или security decisions.
+НЕ СЛЕДУЕТ журналировать:
+
+* промпты;
+* ответы;
+* имена файлов;
+* вывод инструментов;
+
+целиком без явной диагностической необходимости.
 
 ---
 
-## 60. Correlation consistency
+## 59. Выборка
 
-Один identifier должен иметь одинаковое имя во всех layers.
+Выборку (sampling) МОЖНО применять к высокочастотным информационным событиям.
 
-Например, не следует использовать одновременно:
+НЕ СЛЕДУЕТ применять выборку к критическим ошибкам и решениям безопасности.
+
+---
+
+## 60. Согласованность корреляции
+
+Один идентификатор ДОЛЖЕН называться одинаково во всех слоях.
+
+Например, НЕ СЛЕДУЕТ использовать одновременно:
 
 ```text
 req
@@ -986,15 +1130,17 @@ requestId
 request_id
 ```
 
-в structured logs.
+в структурных журналах.
 
-Project logger должен иметь согласованный naming convention.
+Логгер проекта ДОЛЖЕН иметь согласованное соглашение об именах.
+
+В коде ключи `withCorrelation` согласованы (snake_case, §61), но контекст части записей диагностики `AcpClientApplication` использует camelCase рядом с ними: `sessionId`, `approvalId`, `toolCallId` (снятие одобрения), `sessionUpdate`, `toolKind` (незнакомый вид инструмента).
 
 ---
 
-## 61. Suggested field naming
+## 61. Рекомендуемые имена полей
 
-Рекомендуется snake_case:
+СЛЕДУЕТ использовать snake_case:
 
 ```text
 session_id
@@ -1011,71 +1157,71 @@ duration_ms
 
 ---
 
-## 62. Main invariants
+## 62. Основные инварианты
 
-### OBS-001 — Significant lifecycle диагностируем
+### OBS-001 — Значимый жизненный цикл диагностируем
 
-Connection/session/request transitions имеют structured context.
+Переходы соединения, сессии и запроса имеют структурный контекст.
 
-### OBS-002 — Secrets masked
+### OBS-002 — Секреты замаскированы
 
-Sensitive values не записываются в logs в открытом виде.
+Чувствительные значения не попадают в журнал в открытом виде.
 
-### OBS-003 — Correlation explicit
+### OBS-003 — Корреляция явная
 
-Events можно связать через stable IDs/generation.
+События можно связать через стабильные идентификаторы и поколение соединения.
 
-### OBS-004 — Debug trace bounded
+### OBS-004 — Отладочная трасса ограничена
 
-Detailed tracing не создаёт unbounded memory/log growth.
+Подробная трассировка не приводит к неограниченному росту памяти или журнала.
 
-### OBS-005 — Release не содержит full protocol dump по умолчанию
+### OBS-005 — Release не содержит полной выгрузки протокола по умолчанию
 
-Raw payload tracing developer-only.
+Трассировка сырого payload — только для разработчика.
 
-### OBS-006 — Layers логируют свою semantics
+### OBS-006 — Слои журналируют свою семантику
 
-Transport не логирует UX, UI не дублирует protocol internals.
+Транспорт не журналирует UX, UI не дублирует внутренности протокола.
 
 ---
 
-## 63. Checklist перед добавлением logging
+## 63. Чек-лист перед добавлением записи в журнал
 
-Перед новым log event определить:
+Перед новым событием журнала определить:
 
-1. Зачем он нужен?
-2. Какой layer владеет событием?
-3. Какой level правильный?
-4. Какие correlation fields нужны?
-5. Есть ли sensitive data?
-6. Нужен ли stack trace?
-7. Может ли event происходить часто?
-8. Нужен ли sampling/throttling?
-9. Дублирует ли он lower-level log?
-10. Полезен ли он для реальной диагностики?
+1. Зачем оно нужно?
+2. Какой слой владеет событием?
+3. Какой уровень правильный?
+4. Какие корреляционные поля нужны?
+5. Есть ли чувствительные данные?
+6. Нужен ли стек?
+7. Может ли событие происходить часто?
+8. Нужны ли выборка или ограничение частоты?
+9. Дублирует ли оно запись нижнего уровня?
+10. Полезно ли оно для реальной диагностики?
 
 ---
 
 ## 64. Основная модель
 
-Хорошая observability позволяет восстановить flow:
+Хорошая наблюдаемость позволяет восстановить поток:
 
 ```text
-connect
+подключение
   ↓
-session created
+сессия создана
   ↓
-request started
+запрос начат
   ↓
-streaming
+поток обновлений
   ↓
-tool call
+вызов инструмента
   ↓
-permission allowed
+разрешение получено
   ↓
-completion
+завершение
 ```
 
-через structured events и correlation IDs без необходимости хранить полный sensitive payload.
+через структурные события и корреляционные идентификаторы, без хранения полного чувствительного payload.
 
-Если для расследования любой ошибки приходится добавлять `print()` в десяток мест, observability architecture недостаточна.
+Если для расследования любой ошибки приходится добавлять `print()` в десяток мест, архитектура наблюдаемости недостаточна.

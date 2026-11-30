@@ -1,0 +1,165 @@
+import 'package:codelab_client_acp/codelab_client_acp.dart';
+import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
+import 'package:freezed_annotation/freezed_annotation.dart';
+
+import '../connection/connection_profile.dart';
+import '../connection/connection_view.dart';
+import '../queue/prompt_queue.dart';
+import '../session/session_views.dart';
+import '../session/subagent_rows.dart';
+import '../transcript/transcript_item.dart';
+import '../usage/usage_ledger_models.dart';
+import '../usage/usage_models.dart';
+
+part 'workspace_state.freezed.dart';
+
+/// Снимок рабочего пространства: соединение, профиль, проект и сессии.
+///
+/// Почему: UI и CLI читают одно неизменяемое значение вместо нескольких
+/// потоков ядра клиента (`09-10`, «Публичный API `codelab_client_core`»).
+///
+/// Для чего: публикуется `ClientWorkspace.state` при каждом изменении
+/// соединения, списка сессий, статуса сессии или активной сессии.
+///
+/// Как использовать: подписаться на `ClientWorkspace.state` или прочитать
+/// `ClientWorkspace.current`. [sessions] — список сайдбара проекта: сначала
+/// сессии, открытые в этом запуске, от новой к старой, затем ещё не
+/// открытые сессии агента из `session/list` в его порядке ([SessionStatusView.notLoaded]);
+/// [hasMoreSessions] — у агента есть следующая страница
+/// (`ClientWorkspace.loadMoreSessions`, design D3 change
+/// `add-session-list-and-reload`).
+@freezed
+abstract class WorkspaceState with _$WorkspaceState {
+  const factory WorkspaceState({
+    @Default(ConnectionView.disconnected()) ConnectionView connection,
+    ConnectionProfile? profile,
+    String? projectDirectory,
+    String? agentDirectory,
+    @Default([]) List<SessionSummaryView> sessions,
+    SessionId? activeSessionId,
+    @Default(false) bool hasMoreSessions,
+  }) = _WorkspaceState;
+}
+
+/// Строка списка сессий: id, рабочая папка, статус, заголовок и время
+/// последнего изменения.
+///
+/// [title] — заголовок сессии в ядре клиента (`session_info_update`), а у
+/// неоткрытой — из `session/list`; [updatedAt] — из `session/list`, если
+/// агент его прислал.
+@freezed
+abstract class SessionSummaryView with _$SessionSummaryView {
+  const factory SessionSummaryView({
+    required SessionId id,
+    required String cwd,
+    required SessionStatusView status,
+    String? title,
+    DateTime? updatedAt,
+  }) = _SessionSummaryView;
+}
+
+/// Представление одной сессии для отображения.
+///
+/// Почему: UI сравнивает представления дёшево по [revision], а не обходом
+/// полей (`09-10`, «Публичный API»).
+///
+/// Для чего: `SessionHandle.current` и поток `SessionHandle.view`.
+@freezed
+abstract class SessionView with _$SessionView {
+  const SessionView._();
+
+  const factory SessionView({
+    required int revision,
+    required SessionStatusView status,
+
+    /// Транскрипт сессии; строит `TranscriptProjector` (design D5).
+    @Default([]) List<TranscriptItem> transcript,
+
+    /// Отложенные промпты сессии по порядку отправки (design D7).
+    @Default([]) List<QueuedPrompt> queue,
+
+    /// Опции конфигурации сессии; `configOptionInFlight` — `configId`
+    /// запроса `session/set_config_option` в полёте (design D4).
+    @Default([]) List<ConfigOptionView> configOptions,
+    String? configOptionInFlight,
+
+    /// Команды агента из последнего `available_commands_update`.
+    @Default([]) List<AgentCommandView> agentCommands,
+
+    /// Запросы `session/request_permission`, ждущие ответа пользователя.
+    @Default([]) List<PendingApprovalView> pendingApprovals,
+
+    /// Ожидания одобрений корня текущего хода (design.md change
+    /// `fix-usage-pane-live-cards`, D3): хост вычитает их из Time. Список
+    /// неизменяемый и сравнивается по значению.
+    @Default(<ApprovalWaitView>[]) List<ApprovalWaitView> approvalWaits,
+
+    /// План последнего `plan` сессии в порядке агента; каждое обновление
+    /// заменяет его целиком (design.md change `add-codelab-cli`, D14).
+    @Default([]) List<PlanEntryView> plan,
+
+    /// Можно ли повторить последний ход через `SessionHandle.retry`: он
+    /// сорвался не из-за потери соединения, агент не запретил повтор
+    /// (`retryable: false`), а сессия свободна и связана с агентом
+    /// (design D4 change `add-connection-and-error-states`). Соединение
+    /// хост проверяет сам — оно в `WorkspaceState.connection`.
+    @Default(false) bool canRetry,
+
+    /// Строки панели Agents v1 (D33): вызовы `agent` сессии обходом
+    /// транскрипта в глубину; пусто без субагентов и у стороннего агента.
+    @Default(<SubagentRowView>[]) List<SubagentRowView> subagents,
+
+    /// Расход сессии по снимкам `_codelab/session/usage` (change
+    /// `add-usage-extension`, D8): без расширения агента — `unknown`, числа
+    /// не рисуются. Единственное поле, которое не выводится из `AcpSession`:
+    /// его ведёт `UsageFold`, а сбрасывают `session/load` и смена
+    /// соединения.
+    @Default(UsageView()) UsageView usage,
+
+    /// Журнал usage сессии по запросу `_codelab/session/usage/ledger`
+    /// (change `add-usage-ledger`, D10): `unavailable` — агент не объявил
+    /// `usageLedger`, `idle` — не запрашивали или сброшен переподключением и
+    /// `session/load`, затем `loading`, `loaded` или `failed`. Не выводится из
+    /// `AcpSession`: состояние ведёт `ClientWorkspace.refreshUsageLedger`;
+    /// со снимками `usage` kit журнал не складывает (хост сравнивает
+    /// `view.seq` с `usage.lastSeq`).
+    @Default(UsageLedgerState.unavailable()) UsageLedgerState usageLedger,
+  }) = _SessionView;
+
+  /// Число строк [subagents] в состоянии [state] (счётчики заголовка панели).
+  int subagentCount(SubagentRowState state) =>
+      subagents.where((row) => row.state == state).length;
+}
+
+/// Статус сессии для UI и CLI.
+///
+/// Почему: `SessionLifecycleStatus` ядра различает ожидание одобрения и
+/// ход, а для «занята ли сессия» это одно состояние (design D4).
+///
+/// Для чего: [running] — идёт ход, в том числе с ожидающими одобрениями;
+/// [cancelling] — отмена отправлена, ход ждёт ответа агента; обе значат
+/// «сессия занята»; [notLoaded] — сессия есть у агента (`session/list`), но
+/// в этом запуске не открыта: у неё нет `SessionHandle`, открывает её
+/// `ClientWorkspace.loadSession` (design D3 change
+/// `add-session-list-and-reload`); [detached] — сессия была открыта, но
+/// после переподключения новое соединение её не знает: промпты в неё не
+/// отправляются, очередь не сливается (design D5).
+enum SessionStatusView {
+  idle,
+  running,
+  cancelling,
+  failed,
+  notLoaded,
+  detached;
+
+  /// Статус представления для статуса жизненного цикла ядра клиента.
+  static SessionStatusView of(SessionLifecycleStatus status) =>
+      switch (status) {
+        SessionLifecycleStatus.idle ||
+        SessionLifecycleStatus.active => SessionStatusView.idle,
+        SessionLifecycleStatus.runningTurn ||
+        SessionLifecycleStatus.awaitingApproval => SessionStatusView.running,
+        SessionLifecycleStatus.cancellingTurn => SessionStatusView.cancelling,
+        SessionLifecycleStatus.failed => SessionStatusView.failed,
+      };
+}

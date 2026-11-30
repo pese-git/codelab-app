@@ -1,0 +1,224 @@
+name: ci
+
+on:
+  push:
+    branches: [master, develop]
+  pull_request:
+  schedule:
+    - cron: "0 3 * * *" # nightly full run of the Dart VM suites
+  workflow_dispatch: # full run of any branch on request
+
+# Read-only token: no job writes to the repository or to pull requests.
+permissions:
+  contents: read
+
+# Push and pull request runs of one ref replace each other. The nightly run
+# and workflow_dispatch get their own groups and are never cancelled: a merge
+# into develop while the nightly run is going used to cancel it and reset the
+# three-nights count of the MVP gate (switch-default-agent-to-dart, task 4.1).
+concurrency:
+  group: >-
+    ci-${{ github.ref }}-${{ github.event_name == 'schedule' && 'nightly'
+    || github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id)
+    || 'changes' }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+
+# Integration tests run on the Dart VM only: real processes and sockets in the
+# package tests, the ACP fixture corpus, and the CLI PTY e2e. The Flutter macOS
+# app tests (`melos run test:e2e:app:*`) are a local acceptance gate of
+# release/* and are not run in GitHub CI.
+#
+# Scope (AGENTS.md §21, docs/architecture/testing.md §74): a pull request from
+# feature/* or hotfix/* into develop checks only what it affects —
+# tool/ci/affected.dart turns the changed files into the job matrix. Everything
+# runs in full on push to develop and master, on pull requests from release/*
+# or into master, nightly, and on workflow_dispatch.
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.scope.outputs.matrix }}
+      site: ${{ steps.scope.outputs.site }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dart-lang/setup-dart@v1
+      - id: scope
+        env:
+          BASE: origin/${{ github.base_ref || 'develop' }}
+          FULL_REASON: >-
+            ${{ github.event_name != 'pull_request' && format('event {0}', github.event_name)
+            || github.base_ref == 'master' && 'pull request into master'
+            || startsWith(github.head_ref, 'release/') && 'pull request from release/*'
+            || '' }}
+        # An empty package config: `dart run` would resolve the whole pub
+        # workspace, which needs the FVM Flutter SDK; the script uses dart:io only.
+        run: |
+          echo '{"configVersion":2,"packages":[]}' > "$RUNNER_TEMP/package_config.json"
+          dart --packages="$RUNNER_TEMP/package_config.json" tool/ci/affected.dart --base "$BASE" --full-reason "$FULL_REASON"
+
+  checks:
+    name: ${{ matrix.job }}
+    needs: scope
+    if: needs.scope.outputs.matrix != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.scope.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare
+      # MELOS_PACKAGES narrows melos exec to the affected packages; it is set
+      # only when non-empty, because an empty value selects no packages at all.
+      #
+      # CODELAB_TEST_REPORT_DIR (machine reports of the Melos scripts) is set
+      # only for the nightly run and workflow_dispatch: pull requests and
+      # pushes keep their output and timing (design.md change
+      # switch-default-agent-to-dart, D7). An empty value means "no reports".
+      - env:
+          PACKAGES: ${{ matrix.packages }}
+          CODELAB_TEST_REPORT_DIR: >-
+            ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+            && format('{0}/parity-results', github.workspace) || '' }}
+        run: |
+          if [ -n "$PACKAGES" ]; then export MELOS_PACKAGES="$PACKAGES"; fi
+          for s in ${{ matrix.scripts }}; do fvm dart run melos run "$s" || exit 1; done
+      # Reports are published even when the job failed: the parity job names
+      # the Must rows that went red (D7). But never with a leaked secret: the
+      # check runs in the environment of this very job, before the upload
+      # (D16); the upload is skipped when it fails.
+      # Rule: secrets that tests receive must be set at the JOB level
+      # (`env:` of the job), otherwise this step does not see their values and
+      # cannot detect a leak. Today CI has no such secrets.
+      - id: leaks
+        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        env:
+          CODELAB_REPORT_LEAKS_DIR: ${{ github.workspace }}/parity-results
+        run: fvm dart test packages/dart/codelab_architecture_tests/test/report_leaks_test.dart
+      - if: always() && steps.leaks.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity-results-${{ matrix.job }}
+          path: parity-results
+          if-no-files-found: warn
+
+  # Проверка сайта site/ (ADR-0003; design.md change add-astro-site, D13).
+  # Почему отдельный джоб, а не строка матрицы checks: сайту нужен только Node
+  # из site/.nvmrc, а шаг prepare ставит FVM и Flutter. Запускается, когда scope
+  # выдал site=true: изменён site/** или опубликованная документация, либо
+  # полный прогон. Идёт параллельно с checks.
+  # Почему без публикации: джоб только собирает и проверяет сайт (astro check,
+  # тесты, сборка с непустым SITE_BASE, внутренние ссылки), артефакт не
+  # загружает и секретов не получает; хостинг — отдельное решение.
+  # Полный checkout не нужен: документы читаются из рабочей копии, а ссылки на
+  # GitHub берут коммит из GITHUB_SHA, без истории git.
+  site:
+    needs: scope
+    if: needs.scope.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: site
+    env:
+      ASTRO_TELEMETRY_DISABLED: "1"
+      SITE_BASE: /codelab-app/
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: site/.nvmrc
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm run verify
+
+  # Nightly check of the evidence of the Must rows of the goals matrix
+  # (docs/architecture/proposals/agent-parity-goals.md, §1.4): reads the
+  # reports of the checks job. Runs after a red checks job too, and is skipped
+  # on pull requests and pushes (D7).
+  parity:
+    needs: [scope, checks]
+    if: >-
+      always() && needs.scope.result == 'success'
+      && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: parity-results-*
+          merge-multiple: true
+          path: parity-results
+      - name: Write meta.json
+        env:
+          COMMIT: ${{ github.sha }}
+          REF: ${{ github.ref }}
+          EVENT: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          mkdir -p parity-results
+          jq -nc \
+            --arg commit "$COMMIT" --arg ref "$REF" --arg event "$EVENT" \
+            --arg run_id "$RUN_ID" --argjson run_attempt "$RUN_ATTEMPT" \
+            --arg created_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{commit: $commit, ref: $ref, event: $event, run_id: $run_id, run_attempt: $run_attempt, created_at: $created_at}' \
+            > parity-results/meta.json
+      - name: Check evidence of the Must rows
+        env:
+          CODELAB_PARITY_RESULTS: ${{ github.workspace }}/parity-results
+        run: |
+          set -o pipefail
+          fvm dart test --reporter expanded packages/dart/codelab_architecture_tests/test/parity_evidence_test.dart \
+            | tee "$RUNNER_TEMP/parity-output.txt"
+      # The table repeats the lines the test prints: row, evidence, status,
+      # source and reason (D16). Lines are taken from the log, so the test
+      # needs no knowledge of the CI.
+      - name: Step Summary
+        if: always()
+        run: |
+          {
+            echo '### Parity: evidence of the Must rows'
+            echo
+            grep -m1 '^{' "$RUNNER_TEMP/parity-output.txt" || echo '(no meta.json line)'
+            echo
+            echo '| row | evidence | status | source and reason |'
+            echo '|---|---|---|---|'
+            grep -E '^[A-Z]+-[0-9]+ ' "$RUNNER_TEMP/parity-output.txt" | awk '!seen[$0]++' |
+              awk '{ rest = ""; for (i = 4; i <= NF; i++) rest = rest (i > 4 ? " " : "") $i; gsub(/\|/, "\\|", rest); print "| " $1 " | " $2 " | " $3 " | " rest " |" }'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # The merged artifact lives 90 days: publish it only if neither the
+      # per-job artifacts nor meta.json leaked a secret (D16).
+      - id: leaks
+        if: always()
+        env:
+          CODELAB_REPORT_LEAKS_DIR: ${{ github.workspace }}/parity-results
+        run: fvm dart test packages/dart/codelab_architecture_tests/test/report_leaks_test.dart
+      - if: always() && steps.leaks.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity-results
+          path: parity-results
+          retention-days: 90
+
+  # Единственный статус для защиты ветки: зелёный, когда каждая запланированная
+  # проверка прошла или проверять было нечего. checks и site пропускаются, если
+  # их часть не затронута: только документация вне сайта — без checks, правка
+  # пакета без опубликованных документов — без site. Красный site при зелёных
+  # Dart-джобах делает ci красным (project-site «Проверка сайта в CI», D13).
+  # parity пропускается на pull request и push.
+  ci:
+    needs: [scope, checks, site, parity]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "scope=${{ needs.scope.result }} checks=${{ needs.checks.result }} site=${{ needs.site.result }} parity=${{ needs.parity.result }}"
+          [ "${{ needs.scope.result }}" = success ] || exit 1
+          case "${{ needs.checks.result }}" in success|skipped) ;; *) exit 1;; esac
+          case "${{ needs.site.result }}" in success|skipped) ;; *) exit 1;; esac
+          case "${{ needs.parity.result }}" in success|skipped) ;; *) exit 1;; esac

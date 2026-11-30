@@ -22,12 +22,15 @@
 | Usage | L-11, OpenSpec `add-usage-extension` после этапа 9 | `usage` всегда есть и до расширения равно `null` |
 
 Этап — 6 (задача 6.7, `apps/codelab_cli/lib/src/headless/`); формат утверждается OpenSpec change
-`add-codelab-cli` как «stream-json v1». Префикс инвариантов — `SJ-`.
+`add-cli-stream-json` как «stream-json v1». MVP CLI (`add-codelab-cli`) выводит только текст:
+проекции нужны поля, которых в модели отображения kit ещё нет (§12.1), поэтому формат, `json`,
+флаги `--include-*` и отвод кадров вынесены в отдельный change (design.md change
+`add-codelab-cli`, D1). Префикс инвариантов — `SJ-`.
 
 ## 12.5.2. Решение о формате
 
 **Решение.** `stream-json` — собственная стабильная схема CodeLab с номером версии в строке
-`init`. Это проекция модели отображения `acp_client_kit` (§9.10, §12.1) плюс события, которые
+`init`. Это проекция модели отображения `codelab_client_core` (§9.10, §12.1) плюс события, которые
 знает только headless-раннер (границы ходов, решения политики, итог прогона). Совместимость с
 `--output-format stream-json` Claude Code **не обещается**. Исходные кадры ACP доступны для отладки
 флагом `--include-acp` отдельными строками типа `acp`; на их содержимое гарантии стабильности не
@@ -56,7 +59,7 @@ flowchart LR
         PR["ответ session/prompt<br/>stopReason или ошибка"]
         RP["session/request_permission"]
     end
-    subgraph Kit["acp_client_kit"]
+    subgraph Kit["codelab_client_core"]
         TP["TranscriptProjector"]
         SV["SessionView<br/>ревизии"]
         AP["approvals"]
@@ -136,7 +139,7 @@ flowchart LR
 
 `usage` (в `turn_end` и `result`) — `{"input","output","cacheRead","cacheWrite","reasoning",
 "cost":{"amount":"0.0041","currency":"USD"}|null,"context":{"used","size"}|null}`. Источник —
-`UsageView` (§12.1.5): в `turn_end` — `lastTurn` и `lastTurnCost`; в `result` — сумма по ходам
+`UsageView` (§12.1.5): в `turn_end` — `lastTurn` (токены и `cost`); в `result` — сумма по ходам
 прогона, если у всех ходов `usage != null`, иначе `null`. Пока `add-usage-extension` не принят,
 `usage` всегда `null`, нулей вместо неизвестного нет (VIEW-6). Сумма денег — строка десятичной
 дроби из `Money.micros`, а не число с плавающей точкой.
@@ -526,7 +529,7 @@ sequenceDiagram
 ## 12.5.8. Как проверить
 
 **E2E** (`apps/codelab_cli/test/e2e/`, собранный бинарь против scripted stdio-агента из
-`acp_testing`; golden-файлы — `test/e2e/golden/`, нормализация `sessionId` → `<session>`,
+`codelab_acp_testing`; golden-файлы — `test/e2e/golden/`, нормализация `sessionId` → `<session>`,
 `durationMs` → `0`, путей `cwd` и каталога сессий → `<cwd>`, `<sessions>`, версий → `<version>`):
 
 * `cli/headless-stream-json-golden` — сценарий примера §12.5.5 (чтение, фоновый субагент,

@@ -84,10 +84,10 @@ final class SessionHeader {
 | `diff` | object | только у `toolResult` с правкой одного файла (`write`, `edit`): `{path, oldText, newText}` (`FileDiff`) |
 | `diffs` | array | после MVP, только у `toolResult` с правкой двух и более файлов (`lsp rename`, §17.8.9): `[{path, oldText, newText}, …]`. Писатель пишет `diff` при одном файле и `diffs` при нескольких, никогда оба; читатель принимает оба поля и приводит их к списку `diffs` (`ToolExecutionResult.diffs`, §6.2) |
 | `toolMeta` | object | только у `toolResult`: `title`, `kind`, `locations` из `ToolCallStarted` — для реплея без повторного вызова `present()` |
-| `command` | object | после MVP, необязательно, только у `user`: сообщение получено разворачиванием команды — `{"source": "skill" \| "template" \| "plugin", "name", "args"}` (`args` — как введены). По нему реплей показывает исходный текст `/skill:<name> <args>` или `/<name> <args>`, а пины узнают об активации skill (§17.2.3, §17.2.7); `plugin` — результат `CommandPrompt` команды плагина (§17.14.3.3) |
+| `command` | object | необязательно, только у `user`; `source: "template"` — с этапа 8.7 (design.md change `add-agent-project-files`, D8), `skill` и `plugin` — после MVP: сообщение получено разворачиванием команды — `{"source": "skill" \| "template" \| "plugin", "name", "args"}` (`args` — как введены). По нему реплей показывает исходный текст `/skill:<name> <args>` или `/<name> <args>`, а пины узнают об активации skill (§17.2.3, §17.2.7); `plugin` — результат `CommandPrompt` команды плагина (§17.14.3.3) |
 | `auxUsage` | object | после MVP, только у `toolResult`: `{model, usage}` вспомогательного запроса инструмента (`inspect_image`, §17.11.5); читается журналом usage (§12.6.1) |
 | `spill` | object | с этапа 3, необязательно, только у `toolResult`: результат вынесен в файл — `{n, path, bytes, lines, trust, source}`; `path` — относительно `sessions/`, `trust` — `"trusted"` \| `"untrusted"`, `source` — `source` ограды исходного результата; `message.content` — огороженный фрагмент (§17.4.5) |
-| `origin` | string | необязательно; откуда сообщение, если его написал не пользователь напрямую. `"steer"` (после MVP, только у `user`) — сообщение пользователя, доставленное посреди хода (steering, §17.7.5); вместе с ним `steerId`. Реплей его **не** пропускает: это слова пользователя, они уходят `user_message_chunk` с `_meta.codelab.steer` (§13.5, шаг 5). `"subagent_notice"` (после MVP, только у `user`) — уведомление фонового субагента, а не слова пользователя; вместе с ним `subagentId`. Реплей его пропускает, по нему восстанавливаются недоставленные уведомления (§17.3.8, SUB-14). `"job_notice"` (после MVP, только у `user`) — уведомление о завершении фоновой команды (§17.9.6); вместе с ним `jobId`. Реплей его пропускает, по нему восстанавливаются недоставленные уведомления (JOB-4). `"loop_nudge"` (MVP, только у `user`) — подсказка цикла после пустого ответа модели (§5.4.1); вместе с ним `nudge: "empty_response"` и `attempt` (int, номер повтора с 1). Реплей её пропускает; транскрипт после загрузки её содержит, поэтому payload следующего хода тот же, что в живой сессии. `"loop_note"` (MVP, только у `assistant`) — синтетическая заметка цикла, когда повторы пустого ответа исчерпаны (§5.4.1); вместе с ним `nudge`: `"empty_response"` или (после MVP) `"deadline"`. Реплей отдаёт её обычным текстом агента (`agent_message_chunk`). `"deadline_notice"` (после MVP, только у `user`) — уведомление о пороге дедлайна (§17.12.5); вместе с ним `deadlineId` и `thresholds` (`[50, 10, 1]`-подмножество). Реплей его пропускает. `"parent_message"` (после MVP, только у `user`, только в журнале субагента) — сообщение родителя `task_send` (§17.3.8.1); вместе с ним `run` и `toolCallId`. `"subagent_resume"` (после MVP, только у `user`, только в журнале субагента) — текст продолжения `task_resume`; вместе с ним `run` и `failure`. Какие значения — слова пользователя, решает только `isUserWords` (§8.2.5) |
+| `origin` | string | необязательно; откуда сообщение, если его написал не пользователь напрямую. `"steer"` (после MVP, только у `user`) — сообщение пользователя, доставленное посреди хода (steering, §17.7.5); вместе с ним `steerId`. Реплей его **не** пропускает: это слова пользователя, они уходят `user_message_chunk` с `_meta.codelab.steer` (§13.5, шаг 5). `"subagent_notice"` (после MVP, только у `user`) — уведомление фонового субагента, а не слова пользователя; вместе с ним `subagentId`. Реплей его пропускает, по нему восстанавливаются недоставленные уведомления (§17.3.8, SUB-14). `"job_notice"` (после MVP, только у `user`) — уведомление о завершении фоновой команды (§17.9.6); вместе с ним `jobId`. Реплей его пропускает, по нему восстанавливаются недоставленные уведомления (JOB-4). `"loop_nudge"` (MVP, только у `user`) — подсказка цикла после пустого ответа модели (§5.4.1); вместе с ним `nudge: "empty_response"` и `attempt` (int, номер повтора с 1). Реплей её пропускает; транскрипт после загрузки её содержит, поэтому payload следующего хода тот же, что в живой сессии. `"loop_note"` (MVP, только у `assistant`) — синтетическая заметка цикла, когда повторы пустого ответа исчерпаны (§5.4.1); вместе с ним `nudge`: `"empty_response"` или (после MVP) `"deadline"`. Реплей отдаёт её обычным текстом агента (`agent_message_chunk`). `"deadline_notice"` (после MVP, только у `user`) — уведомление о пороге дедлайна (§17.12.5); вместе с ним `deadlineId` и `thresholds` (`[50, 10, 1]`-подмножество). Реплей его пропускает. `"parent_message"` (после MVP, только у `user`, только в журнале субагента) — сообщение родителя `agent_send` (§17.3.8.1); вместе с ним `run` и `toolCallId`. `"subagent_resume"` (после MVP, только у `user`, только в журнале субагента) — текст продолжения `agent_resume`; вместе с ним `run` и `failure`. Какие значения — слова пользователя, решает только `isUserWords` (§8.2.5) |
 
 `outcome`, `diff`/`diffs`, `toolMeta`, `spill`, `auxUsage`, `command` и `origin` (с `subagentId`, `steerId`, `jobId`, `deadlineId` и `thresholds`, `nudge` и `attempt` или `run`, `toolCallId`, `failure`) — поля **записи**, а не сообщения: модель их не видит, `Message`
 остаётся ровно в форме §2.2, а реплей (§13.5) получает итоговый статус, diff и заголовок вызова.
@@ -130,14 +130,15 @@ final class SessionHeader {
 | `model_change` | `provider`, `modelId`, `baseUrl?` | нет | модель для следующих шагов; последняя на ветке выигрывает |
 | `mode_change` | `modeId` | нет | режим сессии (§13.6); последняя на ветке выигрывает |
 | `config_change` | `optionId`, `value` | нет | смена опции конфигурации, кроме `mode` и `model` (у них свои записи); после MVP `optionId` `model_role.<role>` со значением `provider/model` или `null` — переопределение роли на сессию (§17.10.5) |
-| `plan` | `entries[]`: `content`, `priority`, `status` | нет | полный снимок плана после `update_plan` |
-| `compaction` | `summary`, `firstKeptId`, `tokensBefore`, `tokensAfter`, `details?` (после MVP — также `details.usage`: usage суммаризатора в форме `usage` §8.2.3, читается журналом usage §12.6.1) | user-сообщение с резюме вместо записей до `firstKeptId` (§8.7) | сжатие (§9) |
+| `plan` | `entries[]`: `content`, `priority`, `status` | нет | старый формат, только чтение: до change `add-subagents-and-tasks` — полный снимок плана после `update_plan`; после change не пишется, но читается всегда — в свёртке `buildTaskList` заменяет весь список пунктами `"1"…"n"` (§17.16.6) |
+| `task` | `op` (`create` \| `update` \| `delete` \| `assign`), `actor` (`main` или id субагента), `items` (полные снимки изменённых пунктов), `deleted` (удалённые id) | нет | change `add-subagents-and-tasks`: одна запись на `TaskListChanged`, кроме `op: restore` (восстановление из ветки не пишется, TSK-1), только в журнале корневой сессии; список восстанавливается свёрткой `buildTaskList` активной ветки, счётчик id — по всему журналу (§17.16.6) |
+| `compaction` | `summary`, `firstKeptId`, `tokensBefore`, `tokensAfter`, `details?` (с change `add-usage-ledger`, D4, — также `details.usage`: usage суммаризатора в форме `usage` §8.2.3 и его модель в `summaryModel`, читается журналом usage §12.6.1; у записей до change поля нет) | user-сообщение с резюме вместо записей до `firstKeptId` (§8.7) | сжатие (§9) |
 | `label` | `targetId`, `label?` | нет | закладка на запись; `null` или пустая строка снимает метку |
 | `leaf` | `targetId` | нет | перемещение активного листа (MVP); после §17.6 ядро её не пишет, но читает по правилу §8.4 |
 | `branch` | `targetId`, `fromLeafId`, `reason` (`"switch"` \| `"rewind"` \| `"checkpoint"`; `checkpoint` — после MVP, откат к метке, §17.11.6), `summaryStatus` (`"generated"` \| `"skipped"` \| `"failed"`), `summary?`, `details` (с `details.usage` при сгенерированной сводке, §12.6.1; при `reason: "checkpoint"` — `details.checkpoint: {label, rewindToolCallId}`) | user-сообщение со сводкой покинутой ветки и/или заметкой о неоткатанных эффектах либо ничего (§8.7, шаг 6) | после MVP: переключение ветки или перемотка (§17.6.2); `parentId` равен `targetId`, лист после записи — её `id` |
 | `session_info` | `title?`, `source?` | нет | заголовок сессии; последняя запись с непустым `title` выигрывает. После MVP `source`: `"auto"` (по умолчанию, поле отсутствует) \| `"user"`; заголовок с `source: "user"` автоматика не перезаписывает (§17.6.4, SESM-6) |
-| `custom` | `customType`, `data` | нет | данные хоста; неизвестный `customType` сохраняется и игнорируется |
-| `subagent` | `subagentId`, `toolCallId`, `agent`, `description`, `childSessionId?`, `journal?`, `status`, `failure?`, `report?`, `usage?`, `background?`, `remote?` (`{agent, contextId, taskId, state}`) | нет | после MVP: связь с журналом субагента и его итоговый отчёт; последняя запись с данным `subagentId` выигрывает (§17.3.6); `remote` — у удалённого A2A-агента (§17.15.3) |
+| `custom` | `customType`, `data` | нет | данные хоста; неизвестный `customType` сохраняется и игнорируется. Известные `customType` ядра — ниже, после таблицы |
+| `subagent` | `subagentId`, `toolCallId`, `agent`, `description`, `childSessionId?`, `journal?`, `status`, `failure?`, `report?`, `usage?`, `toolCalls?`, `durationMs?`, `background?`, `remote?` (`{agent, contextId, taskId, state}`) | нет | после MVP (база — change `add-subagents-and-tasks`): связь с журналом субагента и его итоговый отчёт, в журнале **прямого** родителя (запись о внуке — в журнале ребёнка); последняя запись с данным `subagentId` выигрывает (§17.3.6); `remote` — у удалённого A2A-агента (§17.15.3) |
 | `job` | `jobId`, `toolCallId`, `command`, `cwd`, `kind` (`"local"` \| `"terminal"`), `status` (`"running"` \| `"exited"` \| `"killed"` \| `"timed_out"` \| `"lost"` \| `"interrupted"`), `exitCode?`, `signal?`, `killedBy?`, `notice?`, `pid?`, `procStart?`, `host?`, `terminalId?`, `log?` (`{path, bytes?, lines?, trust, source}`), `startedAt`, `endedAt?`, `maxDurationMs`, `yielded?` | нет | после MVP: состояние фоновой команды; последняя запись с данным `jobId` выигрывает; задачи принадлежат процессу, а не ветке — восстановление читает записи `job` по всем веткам (§17.9.10) |
 | `memory_recall` | `noteIds`, `text` | user-сообщение с `text` | после MVP: заметки памяти перед сообщением пользователя (§17.11.4); реплей пропускает |
 | `tools_mount` | `names` | нет | после MVP: подключённые инструменты режима `essential`; объединение по всему файлу (§17.11.9) |
@@ -146,6 +147,14 @@ final class SessionHeader {
 | `response_review` | `targetId`, `decision` (`"approved"`), `note?` | нет | после MVP: `/approve` (§17.12.4) |
 | `hide` | `n`, `mode` (`"elide"` \| `"fold"`), `items?` (`[{targetId, tool, tokens, isError, preview?, spillPath?}]`), `from?`, `to?`, `records?`, `tokens?`, `turns?`, `merges?`, `tokensBefore`, `tokensAfter` | маркеры вместо скрытых записей (§17.13.4) | после MVP: структурное сжатие (K-05) |
 | `pin` | `targetIds`, `by` (`"model"`), `toolCallId?` | нет | после MVP: записи, которые структурное сжатие не скрывает (§17.13.4) |
+
+**Известные `customType` ядра.** Читатель, который их не знает, сохраняет запись и игнорирует её
+по общему правилу `custom`; в контекст модели и в реплей они не попадают.
+
+| `customType` | `data` | Кто пишет | Кто читает |
+|---|---|---|---|
+| `codelab.cwd_changed` | `from`, `to` | `loadSession` с `cwd`, отличным от заголовка (§13.5, шаг 2) | ядро не читает; след смены рабочей папки для диагностики |
+| `codelab.compaction_discarded` | `usage` (форма `usage` §8.2.3; сумма запросов прохода), `summaryModel` (`<provider>/<id>`; ядро пишет всегда, свёртка терпит отсутствие — модель «неизвестна»), `reason` (`"no reduction"` \| `"stale"`), `trigger`, `pass`, `tokensBefore`, `tokensAfter`; текста резюме нет | компактор, когда суммаризатор ответил, а сжатие не записано по CMP-10 или CMP-12 (§9.8, CMP-13; change `fix-discarded-compaction-usage`, D1) | журнал usage: вызов суммаризатора в `summaries` и `discarded` при любом `reason` (§12.6.1) |
 
 Строка `segment` (после MVP, §17.13.2) — не служебная запись, а заголовок сегмента журнала
 (§8.2.1): в дерево не входит и в таблице выше не значится.
@@ -200,7 +209,7 @@ isUserWords(r):
                                          записи проецируются в user-сообщения, но слов
                                          пользователя не содержат)
 2  r.message.role != user → false     (assistant, toolResult; loop_note — assistant)
-3  r.origin отсутствует → true        (промпт session/prompt; в журнале субагента — задача task)
+3  r.origin отсутствует → true        (промпт session/prompt; в журнале субагента — задание вызова agent)
 4  o := RecordOrigin.parse(r.origin)
    o != null → classifyOrigin(o) == userWords
 5  o == null (журнал записан более новой версией) → false;
@@ -214,7 +223,7 @@ isUserWordsEvent(m, origin): m.role != user → false; origin == null → true;
 пользователя при сжатии и не показывается в ленте как реплика человека. Сам текст из контекста
 модели не пропадает: `buildLlmContext` (§8.7) берёт все записи `message` независимо от `origin`.
 
-**Журнал субагента.** Принципал дочерней сессии — родитель, а не человек: задача `task` (без
+**Журнал субагента.** Принципал дочерней сессии — родитель, а не человек: задача `agent` (без
 `origin`) и `parent_message` (§17.3.8.1) для ребёнка — «слова пользователя» (по ним ребёнок
 сжимается и отвечает), `subagent_resume` — служебный текст. Журнал ребёнка в `session/list` не
 попадает (SUB-9), поэтому заголовок и `/resume` его не видят.
@@ -288,6 +297,7 @@ isUserWordsEvent(m, origin): m.role != user → false; origin == null → true;
 {"type":"custom","id":"u1i2o3p4","parentId":"a9s8d7f6","timestamp":"2026-10-21T09:32:02.000Z","customType":"codelab.app.draft","data":{"text":"draft"}}
 {"type":"branch","id":"w8e7r6t5","parentId":"p7d2e8b4","timestamp":"2026-10-21T09:40:00.000Z","targetId":"p7d2e8b4","fromLeafId":"u1i2o3p4","reason":"switch","summaryStatus":"generated","summary":"- Tried to fix the expectation in test/a_test.dart; dart test still failed.","details":{"abandonedMessages":4,"modifiedFiles":["/work/demo/test/a_test.dart"],"otherEffects":true}}
 {"type":"job","id":"j4k5l6m7","parentId":"w8e7r6t5","timestamp":"2026-10-21T09:41:00.000Z","jobId":"job_k3f9a1c2","toolCallId":"call_5","command":"npm run dev","cwd":"/work/demo","kind":"local","status":"running","pid":48213,"procStart":"2026-10-21T09:41:00Z","host":"mbp.local","log":{"path":"work-demo-9c3e51a7/2026-10-21T08-00-00-000Z_01JB8Q2W6R9T3M5K7N1P4X8Z0C/spills/job_k3f9a1c2.log","trust":"trusted","source":"exec"},"startedAt":"2026-10-21T09:41:00.000Z","maxDurationMs":28800000}
+{"type":"task","id":"k2j3h4g5","parentId":"j4k5l6m7","timestamp":"2026-10-21T09:42:00.000Z","op":"update","actor":"main","items":[{"id":"2","subject":"Fix the expectation","status":"in_progress","priority":"high","owner":"main","blockedBy":["1"]}],"deleted":[]}
 ```
 
 ## 8.3. Контракт: SessionStore и проекции
@@ -298,6 +308,8 @@ abstract interface class SessionStore {
   Future<void> create(SessionHeader header);
   /// Одна полная строка JSON за операцию; завершается после записи байтов (§8.5).
   Future<void> append(SessionId id, SessionRecord record, {bool durable = false});
+  /// Сброс записанного на носитель без новой записи — на TurnEnded (таблица ниже).
+  Future<void> flush(SessionId id);
   /// Читает, ремонтирует (§8.6) и возвращает снимок. SessionNotFound, если файла нет.
   Future<SessionSnapshot> open(SessionId id);
   /// Сводки для session/list (§8.10), отсортированы по updatedAt по убыванию.
@@ -308,6 +320,19 @@ abstract interface class SessionStore {
   Future<SessionSnapshot> openReadOnly(SessionId id);
   /// После MVP: новый файл целиком (заголовок и записи) через <file>.tmp и rename — fork (§17.6.7).
   Future<void> createFrom(SessionHeader header, List<SessionRecord> records);
+  /// Change add-subagents-and-tasks (§17.3.6; D36, Т4): журнал потомка в subagents/ корневой сессии;
+  /// header.parent обязателен. Возвращает непрозрачный адрес журнала (поле journal записи subagent).
+  /// Дальше append/flush/close — по id ребёнка; open, list и index.json дочерних журналов не видят.
+  Future<String> createChild(SessionHeader header);
+  /// Там же, с итерации 4 change: чтение и ремонт журнала потомка по адресу из записи subagent —
+  /// рекурсивное лечение (§8.8); дальше append/flush/close — по id потомка. Отвергается
+  /// (SessionNotFound) адрес чужого корня, заголовок с id, не совпадающим с именем файла, и ссылка
+  /// за пределы хранилища (D45 Т7).
+  Future<SessionSnapshot> openChild(String journal, {required SessionId rootSessionId});
+  /// Там же, итерация 5 change (D47 Т5): журнал потомка для реплея дерева (§17.3.7) — те же проверки
+  /// адреса, что у openChild, но разбор и ремонт только в памяти, как openReadOnly: файл, дескриптор
+  /// живого журнала и lease не трогаются, оборванная последняя строка пропускается.
+  Future<SessionSnapshot> openChildReadOnly(String journal, {required SessionId rootSessionId});
   /// После MVP (§17.6.17, D-17): поиск по тексту сообщений; только чтение, без lease и ремонта на диске.
   Future<SessionSearchPage> search(SessionSearchQuery query, {required Redactor redactor});
   /// После MVP: текущая длина файла в байтах — сравнение ревизии перед append (§17.6.8).
@@ -336,9 +361,14 @@ final class RepairReport {
 // Чистые функции ядра:
 List<SessionRecord> pathToLeaf(SessionSnapshot s, [String? leafId]);    // root-first
 LlmContextProjection buildLlmContext(SessionSnapshot s);                 // §8.7
+({List<TaskItem> items, int nextId}) buildTaskList(SessionSnapshot s);  // change add-subagents-and-tasks, §17.16.6:
+                                                                         // items — активная ветка, nextId — весь журнал (TSK-3);
+                                                                         // вход TaskList.restore при open и смене ветки; форма — по коду
 Iterable<AgentEvent> buildReplay(SessionSnapshot s);                     // §13.5
-SessionSummary summarize(SessionHeader h, List<SessionRecord> records);  // §8.10
-List<SessionRecord> healInterruptedTurn(SessionSnapshot s, IdGenerator ids, Clock c); // §8.8
+SessionSummary summarize(SessionSnapshot s);                             // §8.10; экспортируется: её зовут хранилища
+List<ToolCall> findInterruptedCalls(SessionSnapshot s);                  // §8.8, шаг 1
+List<MessageRecord> healInterruptedTurn(SessionSnapshot s, IdGenerator ids, Clock c,
+    {Map<String, ToolMeta> meta = const {}});                             // §8.8; meta — заголовки из present()
 ```
 
 `SessionWriter` — объект ядра, через который `AgentSession` пишет журнал. Он держит текущий
@@ -352,11 +382,11 @@ List<SessionRecord> healInterruptedTurn(SessionSnapshot s, IdGenerator ids, Cloc
 | `ModeChanged` | `mode_change` | нет |
 | смена модели (`setConfigOption("model")`, fallback не пишет) | `model_change` | нет |
 | `ConfigOptionChanged` (событие уровня `AgentSession`, дополняет §5.3) | `config_change` | нет |
-| `PlanUpdated` | `plan` | нет |
+| `TaskListChanged` (change `add-subagents-and-tasks`, §17.16.6; до него — `PlanUpdated` → `plan`) | `task`; при `change.op == restore` (список восстановлен из новой ветки или, у читателя, из журнала владельца) — ничего: состояние выводится из ветки (TSK-1) | нет |
 | `ContextCompacted` | `compaction` (пишется **до** события, событие подтверждает запись) | **да** |
 | `SessionTitleChanged` (событие уровня `AgentSession`, дополняет §5.3) | `session_info` | нет |
 | `SubagentStarted` (после MVP, уровень `AgentSession`, §17.3.2) | `subagent` со `status: "running"` | **да** |
-| `SubagentFinished` (после MVP) | `subagent` с итоговым `status`, `report`, `usage` (пишется **до** `ToolCallFinished(task)`, SUB-10) | **да** |
+| `SubagentFinished` (после MVP) | `subagent` с итоговым `status`, `report`, `usage` (пишется **до** `ToolCallFinished(agent)`, SUB-10) | **да** |
 | `SubagentProgress` (после MVP) | ничего | — |
 | `switchBranch` / `rewind` `AgentSession` (после MVP, §17.6.5) | `branch` (пишется **до** `BranchChanged`, событие подтверждает запись) | **да** |
 | `rename` (после MVP, §17.6.4) | `session_info` с `source: "user"` | нет |
@@ -390,7 +420,9 @@ final class SessionTitleChanged extends AgentEvent { final String title; final D
 
 **Идентификатор записи** (`RecordId`):
 
-1. Взять 8 символов из алфавита `0-9a-z` у `IdGenerator.nextChars(8)`.
+1. Взять 8 символов из алфавита `0-9a-z` у `IdGenerator.nextChars(8, alphabet)` (порт
+   `IdGenerator` — `nextId()` и `nextChars(count, alphabet)`; реализация над `Random` хоста —
+   `RandomIdGenerator`, design.md change `add-agent-core-sessions-and-compaction`, D3).
 2. Если id уже есть в `byId` текущего снимка — повторить, не более 16 раз.
 3. После 16 неудач — 12 символов (практически недостижимо: 36^8 ≈ 2,8·10^12).
 4. Id записи никогда не переиспользуется и не меняется. Ссылки (`parentId`, `targetId`,
@@ -403,7 +435,9 @@ final class SessionTitleChanged extends AgentEvent { final String title; final D
 **Правила дерева.**
 
 1. Новая запись получает `parentId` = текущий лист (для первой записи — `null`); единственное
-   исключение после MVP — запись `branch` (правило 2).
+   исключение после MVP — запись `branch` (правило 2). «Текущий лист» — лист после предыдущей
+   записи очереди писателя, а не в момент вызова: родитель и id вычисляются, когда до записи
+   дошла очередь (§8.5, «Сериализация»; SES-16).
 2. Лист после обычной записи — её `id`; после записи `leaf` — её `targetId`. Сама запись `leaf`
    висит дочерним узлом старого листа, но следующая запись прикрепится к `targetId`. После MVP
    (§17.6.2) переключение пишется записью `branch`: её `parentId` — не текущий лист, а её
@@ -482,7 +516,16 @@ append(sessionId, record, durable):
 * **Порядок «файл → индекс».** Индекс в памяти (`byId`, лист) обновляется только после успешной
   записи. Ошибка записи не оставляет в памяти записи, которой нет в файле.
 * **Сериализация.** Очередь на путь общая для всех писателей процесса (сообщения, план, сжатие),
-  поэтому байты строк не перемешиваются (SES-4). Межпроцессной блокировки в MVP нет: одна сессия
+  поэтому байты строк не перемешиваются (SES-4). Очередь хранилища не защищает дерево: родителя
+  записи выбирает `SessionWriter`. Поэтому у писателя своя очередь (change
+  `fix-config-change-during-background-compaction`, D1): `append`, `appendBuilt`, записи по
+  событиям и `appendWith` идут строго по одной, построитель записи вызывается в очереди — от листа
+  и снимка после предыдущей записи. Без неё смена режима во время записи сообщения хода или во
+  время сжатия получала того же родителя, и одна из записей уходила с активной ветки. Сбой записи
+  уходит её вызывающему и не рвёт очередь. `appendWith(build)` отдаёт построителю текущий снимок;
+  `null` — ничего не пишется (так компактор перестраивает или отменяет запись `compaction`,
+  §9.8, шаг 10). Без одновременных вызовов порядок обращений к `IdGenerator` и `Clock` прежний
+  (PKG-6). Межпроцессной блокировки в MVP нет: одна сессия
   — один процесс-писатель; второй процесс, открывший тот же файл, — нарушение конфигурации.
   После MVP одного писателя обеспечивает lease (§17.6.8, цель S-09): `SessionWriter` перед
   каждым `append` (в очереди, шаг 3) проверяет состояние lease и сравнивает `lengthOf(id)` с
@@ -503,7 +546,9 @@ append(sessionId, record, durable):
 При падении **процесса** (не ОС) данные не теряются ни в одном режиме: `writeString` отдаёт
 байты ядру ОС без буфера в пространстве пользователя. `fsync` защищает от отключения питания.
 Выбран `checkpoints`: точки восстановления SES-9 надёжны, а потоковые ответы модели не платят
-`fsync` за каждый шаг.
+`fsync` за каждый шаг. Заголовок нового журнала (`create`) пишется как `durable`. Сброс выполняет
+`FileSync` хранилища (по умолчанию `RandomAccessFile.flush`); тесты подменяют его, чтобы считать
+вызовы и имитировать сбой операции.
 
 ### 8.5.1. Запечатывание сессии (S-15)
 
@@ -576,7 +621,7 @@ open(sessionId):
    a. первая непустая строка разбирается; если type == "session" → проверить version
       - version ∉ {1} → SessionOpenException(unsupportedVersion, version) — файл не трогается
    b. если первая строка не заголовок (или нечитаема) → headerMissing = true;
-      заголовок синтезируется в памяти: id из имени файла, cwd из store-индекса каталога
+      заголовок синтезируется в памяти: id из имени файла, cwd из `index.json` по имени файла (§8.9)
       (если неизвестен — ""), created = mtime; в файл НЕ дописывается
 4. для каждой следующей строки i:
    a. пустая → пропустить
@@ -584,7 +629,11 @@ open(sessionId):
       с сохранённым исходным объектом (запись не теряется, в проекции не участвует)
    c. ошибка разбора (оборванная строка, мусор, не объект, нет id) → quarantine.add(i, line)
    d. дубликат id → вторая копия в quarantine (первая копия выигрывает)
-5. если quarantine не пуст:
+5. хранилище закрывает свой дескриптор файла: переписывание заменяет файл через rename, и старый
+   дескриптор писал бы в удалённый файл; следующая запись открывает файл заново
+   если quarantine пуст, а последняя строка целая, но без '\n' → дописать '\n' (иначе следующая
+   запись склеится с ней) и перейти к шагу 6
+   если quarantine не пуст:
    a. дописать строки в <file>.corrupt: по строке JSON {"line": i, "text": "<исходная строка>",
       "reason": "...", "at": "<ts>"}
    b. переписать основной файл из заголовка и уцелевших строк через <file>.tmp + rename
@@ -636,6 +685,8 @@ final class LlmContextProjection {
   final String? modeId;                // последняя mode_change на ветке
   final Map<String, String> config;    // последние config_change по optionId
   final CompactionRecord? lastCompaction;
+  final int compactionCovered;         // число начальных messages, порождённых lastCompaction и сохранённой
+                                       // частью до неё (резюме, сообщение навыков, сохранённые); 0 без сжатия
 }
 ```
 
@@ -674,7 +725,9 @@ buildLlmContext(snapshot):
       isError, toolCallId и toolName сохраняются; картинки результата не передаются
 7. ремонт парности здесь не делается: он применяется только к payload запроса (§6.3),
    проекция возвращает транскрипт как есть
-8. вернуть LlmContextProjection(messages, model, modeId, config, c)
+8. вернуть LlmContextProjection(messages, model, modeId, config, c,
+                                compactionCovered: число messages от записей kept до ci включительно
+                                                   и сообщения навыков §17.2.7а)
 ```
 
 `renderSummary(summary)` — текст из промпта `compaction/summary_wrapper.md` (§11):
@@ -693,6 +746,20 @@ a file before editing it.
 ассистента. Ответы, полученные до сжатия, несут размер **несжатого** контекста; без обнуления
 оценка после сжатия осталась бы выше порога и сжатие запускалось бы снова и снова. Обнуление
 делается в проекции, а не в файле: журнал остаётся неизменным, а результат детерминирован (SES-7).
+
+Обнулённый usage не оставляет оценку без опоры: до первого ответа с usage после сжатия оценщик
+якорится на `tokensAfter` последней записи `compaction` (§9.3, «Якорь на последнее сжатие»; change
+`anchor-context-estimate-after-compaction`, D1–D5). Якорь — состояние сессии, его фиксирует
+`compactionAnchorOf` по этой проекции: `tokensAfter` записи и эвристика первых `compactionCovered`
+сообщений с системным промптом и схемами, по которым посчитан `tokensAfter`. При сжатии это
+промпт и схемы, снятые на старте прохода компактора (`compact`), а не текущие на момент записи:
+смена режима или набора MCP-инструментов во время фонового сжатия учитывается потом как
+разность эвристик (§9.3, «Изменения после фиксации»). При загрузке якорь фиксируется после
+восстановления агента (режим, набор инструментов, промпт) — с промптом и схемами восстановленного
+агента. Правило: операция, которая строит транскрипт сессии из журнала (запись сжатия, загрузка
+сессии; в будущем — смена ветки и откат к метке внутри открытой сессии), ОБЯЗАНА менять
+транскрипт и якорь единым методом сессии, принимающим проекцию, промпт и схемы, — иначе оценка
+считала бы новый контекст от `tokensAfter` старого.
 
 Ссылки на картинки (после MVP, C-16, §17.11.2.2) делает не проекция, а сборка payload (§5.2,
 шаг 1b): `buildLlmContext` возвращает картинки как в журнале. Номера даёт `ImageRefRegistry`
@@ -723,7 +790,7 @@ healInterruptedTurn(snapshot):
        content: [text("Tool call was interrupted: the agent process stopped before the result " +
                       "was recorded. The tool may have partially run. Check the current state " +
                       "(for example, re-read the file) before retrying.")]})
-2a. после MVP — вызов `task` (§17.3.6): s := последняя запись subagent с toolCallId == вызов.id
+2a. после MVP — вызов `agent` (§17.3.6): s := последняя запись subagent с toolCallId == вызов.id
      s.status ∈ {completed, failed} → вместо синтетического результата — результат из s.report и
        s.status с обёрткой §17.3.5, outcome записи = completed | failed (отчёт не теряется)
      иначе (s нет или status running) → синтетический interrupted шага 2, затем запись
@@ -773,7 +840,7 @@ $CODELAB_HOME/                              по умолчанию ~/.codelab (
       2026-10-21T08-00-00-000Z_01JB8Q2W6R9T3M5K7N1P4X8Z0C/subagents/*.jsonl   журналы субагентов (после MVP, §17.3.6)
       2026-10-21T08-00-00-000Z_01JB8Q2W6R9T3M5K7N1P4X8Z0C/spills/<n>.txt      вынесенные результаты инструментов (с этапа 3, §17.4)
       2026-10-21T08-00-00-000Z_01JB8Q2W6R9T3M5K7N1P4X8Z0C/spills/job_<id>.log  журналы вывода фоновых команд (после MVP, §17.9.4)
-      2026-10-21T08-00-00-000Z_01JB8Q2W6R9T3M5K7N1P4X8Z0C/usage.json              журнал usage, производный, можно удалить (после MVP, §12.6.1)
+      2026-10-21T08-00-00-000Z_01JB8Q2W6R9T3M5K7N1P4X8Z0C/usage.json              журнал usage, производный, можно удалить (change `add-usage-ledger`, §12.6.1)
       2026-10-21T08-00-00-000Z_01JB8Q2W6R9T3M5K7N1P4X8Z0C/segments/<seq:06>.jsonl  сегменты журнала после первого (после MVP, §17.13.2)
       2026-10-21T08-00-00-000Z_01JB8Q2W6R9T3M5K7N1P4X8Z0C/index/records.idx, segments.json   индекс смещений, производный, можно удалить (после MVP, §17.13.2)
     index.json                                 кеш сводок для session/list (§8.10), можно удалить
@@ -786,9 +853,13 @@ $CODELAB_HOME/                              по умолчанию ~/.codelab (
 * Имя файла: `<created в ISO-8601 UTC, где ':' и '.' заменены на '-'>_<sessionId>.jsonl`.
   Время в начале имени даёт сортировку `ls`, id в конце — поиск файла по `sessionId` по
   суффиксу без чтения содержимого.
+* `index.json` — `{"v":1,"sessions":{"<слаг>/<файл>":{"size","mtime","id","cwd","title",
+  "updatedAt","messageCount","lastTurnFailed"}}}`, `mtime` в миллисекундах, ключ — путь
+  относительно `sessions/` через `/`. Кеш пишется через `index.json.tmp` и `rename`; нечитаемый
+  кеш игнорируется и пересоздаётся. Отсюда же берётся `cwd` при синтезе заголовка (§8.6, шаг 3b).
 * Каталог `sessions/` новый: Python-агент хранил JSON-сессии в `$CODELAB_HOME/data/sessions`,
   форматы не пересекаются, оба агента могут жить рядом (§16).
-* Каталог сессии `<файл журнала без .jsonl>/` (`spills/` — с этапа 3; после MVP — `subagents/`, журналы вывода задач в `spills/`, `usage.json`) принадлежит
+* Каталог сессии `<файл журнала без .jsonl>/` (`spills/` — с этапа 3; `usage.json` — с change `add-usage-ledger` через порт `UsageLedgerStore`, §12.6.1; после MVP — `subagents/`, журналы вывода задач в `spills/`) принадлежит
   журналу. Удаление сессии любой операцией хоста ДОЛЖНО удалять его целиком вместе с `.jsonl`,
   `.corrupt` и `.lease` (§17.4.7, §17.6.8). Файл `<stem>.lease` шаблон `sessions/*/*.jsonl` не
   видит.
@@ -813,13 +884,16 @@ $CODELAB_HOME/                              по умолчанию ~/.codelab (
 ```dart
 String fnv1a32Hex(List<int> bytes) {
   var h = 0x811c9dc5;
-  for (final b in bytes) { h ^= b; h = (h * 0x01000193) & 0xffffffff; }
+  for (final b in bytes) { h ^= b; h = (h * 0x193 + (h & 0xff) * 0x01000000) & 0xffffffff; }
   return h.toRadixString(16).padLeft(8, '0');
 }
 ```
 
-`(h * 0x01000193) & 0xffffffff` корректно и в dart2js: произведение 32-битных чисел помещается в
-53 бита мантиссы double.
+Прямое `(h * 0x01000193) & 0xffffffff` в dart2js неверно: произведение 32-битного `h` на
+`0x01000193` доходит до 2^56 и теряет младшие биты (мантисса double — 53 бита). Реализация
+раскладывает множитель на `0x193` и `0x01000000`:
+`h = (h * 0x193 + (h & 0xff) * 0x01000000) & 0xffffffff` — обе части меньше 2^42, результат
+одинаков на Dart VM и в JavaScript.
 
 ## 8.10. Сводка для `session/list`
 
@@ -838,7 +912,7 @@ enum TitleSource { user, auto, derived }   // session_info source:user | session
 ```
 
 ```text
-summarize(header, records):
+summarize(snapshot):                 // заголовок, cwd и записи — из снимка
 1. title := title последней session_info с непустым title (titleSource := её source, по умолчанию auto);
    иначе — первый text-блок первой записи с isUserWords (§8.2.5): пробелы схлопнуты, обрезан до 80 символов
    по границе слова с '…' (titleSource := derived); иначе null
@@ -964,6 +1038,7 @@ probeSummary(file, cached?):                       // HEAD = 1 МиБ, TAIL = 25
 12. **SES-12.** После MVP: после `SessionWriter.seal()` ни одна новая запись не попадает в файл: файл побайтово равен состоянию после операций, поставленных в очередь до `seal`; на каждый вид отброшенной записи — одно предупреждение `session.sealed.dropped`. Запечатывание в файл не пишется: повторное открытие даёт незапечатанный писатель.
 13. **SES-13.** После MVP: `close(seal: true)` запечатывает писатель после `TurnEnded` идущего хода и до остановки субагентов и фоновых команд; сессия, открытая с `_meta.codelab.sealOnClose`, закрывается с `seal: true` при отсоединении открывшего её соединения, если других подключённых соединений нет.
 14. **SES-14, SES-15.** После MVP: решение «слова пользователя» принимает только `isUserWords` / `isUserWordsEvent`, классификация `origin` полна и явна — §8.2.5, «Инварианты».
+15. **SES-16.** Одновременные вызовы записи одного писателя дают цепочку: каждая запись получает родителем лист после предыдущей записи очереди писателя, и ни одна не уходит с активной ветки (§8.5, «Сериализация»).
 
 ## 8.12. Обоснование решения
 
@@ -1001,6 +1076,7 @@ probeSummary(file, cached?):                       // HEAD = 1 МиБ, TAIL = 25
 * Тест dangling leaf: запись `leaf` с несуществующим `targetId` → лист — последняя уцелевшая запись (SES-6).
 * Тест цикла `parentId` и отсутствующего родителя: `pathToLeaf` завершается, лог содержит `session.cycle` / `session.broken_link`.
 * Тест 100 параллельных `append` в одну сессию: 100 разбираемых строк, у каждой уникальный id (SES-4).
+* Тест одновременных записей писателя: первая запись ждёт хранилище, вторая вызвана без ожидания → у второй родитель — первая, обе на активной ветке; сбой первой не останавливает вторую; смена режима во время записи сообщения хода после `loadSession` на активной ветке (SES-16).
 * Тест неизвестной версии заголовка: `SessionOpenException(unsupportedVersion)`, файл побайтово не изменён (SES-2).
 * Тест обнуления usage: снимок со сжатием → assistant-сообщения до сжатия имеют `Usage.zero` в проекции и исходный usage в файле (SES-7).
 * Тест «сбой после инструмента»: scripted LLM, fake-инструмент со счётчиком; процесс убит после записи результата; `open` + `prompt("продолжай")` → счётчик = 1, запрос к модели содержит пару вызов-результат (SES-9).

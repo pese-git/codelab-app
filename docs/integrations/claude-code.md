@@ -2,7 +2,7 @@
 
 Документ описывает, как CodeLab работает с агентом Claude Code по ACP и **чем фактическое поведение этого агента отличается от эталонного протокола ACP**.
 
-* **Эталон (reference)** — вендоренный снапшот официальной спецификации в `docs/acp/protocol/` (схема — `17-Schema.md`). Это источник истины ACP для проекта (AGENTS.md §3.4).
+* **Эталон (reference)** — вендоренный снапшот официальной спецификации в `docs/protocols/acp/protocol/` (схема — `17-Schema.md`). Это источник истины ACP для проекта (AGENTS.md §3.4).
 * **Агент** — отдельный процесс, который CodeLab запускает по stdio. Claude Code напрямую ACP не говорит: его оборачивает ACP-совместимый адаптер.
 
 Последняя проверка: 2026-10-09 (macOS, stdio). Снимок ответов агента, на котором основаны таблицы ниже, воспроизводится рецептом из раздела 7.
@@ -22,14 +22,17 @@
 
 ## 2. Как подключить
 
-В диалоге подключения (**Configure connection**), транспорт **stdio**:
+Настройки → **Connection** → **Add profile**, в диалоге **Add connection profile** тип **Local stdio**:
 
 | Поле | Значение |
 |---|---|
+| Name | любое, например `Claude Code` |
 | Command | `/opt/homebrew/bin/npx` (абсолютный путь, см. примечание) |
-| Args | `--yes @agentclientprotocol/claude-agent-acp` |
+| Arguments | `--yes @agentclientprotocol/claude-agent-acp` |
 
-Затем **Close** → **Connect**, открыть проект, создать сессию (`/new`).
+Сохраните профиль, нажмите **Use** в его строке и **Restart agent**, затем откройте проект и создайте сессию (`/new`). Профиль сохраняется в `profiles.json` в `CODELAB_HOME` и доступен терминальному клиенту как `codelab -a <id>`. Страница целиком описана в [руководстве app, глава «Подключение и профили»](../../apps/codelab_desktop/doc/user/06-connection-and-profiles.md).
+
+Диалог подключения сверен с приложением 2026-11-26; таблицы раздела 3 — со снимком 2026-10-09.
 
 Условия, которые не относятся к протоколу, но без них подключение не работает:
 
@@ -130,7 +133,7 @@
 | Уведомление `session/update` (любая вложенность) | неизвестные корневые поля игнорируются; неизвестный вид обновления пропускается; структура известных видов проверяется строго |
 | Запросы агента (`session/request_permission`, `fs/*`, `terminal/*`) | строго по эталону (на них нужен ответ, они относятся к безопасности) |
 
-Терпимость реализована централизованно в `acp_protocol` (`decodeAcpResult` и `decodeAcpNotificationParams` для `session/update` → `tolerateUnknownRootFields`), а не в каждой модели; пропуск неизвестного вида обновления — `unsupportedSessionUpdateKind` в клиенте.
+Терпимость реализована централизованно в `codelab_acp_protocol` (`decodeAcpResult` и `decodeAcpNotificationParams` для `session/update` → `tolerateUnknownRootFields`), а не в каждой модели; пропуск неизвестного вида обновления — `unsupportedSessionUpdateKind` в клиенте.
 
 ---
 
@@ -145,7 +148,7 @@
 
 ## 6. Связанные материалы
 
-* Эталон протокола: `docs/acp/protocol/` (особенно `02-Initialization.md`, `03-Session Setup.md`, `13-Session Config Options.md`, `15-Extensibility.md`, `17-Schema.md`).
+* Эталон протокола: `docs/protocols/acp/protocol/` (особенно `02-Initialization.md`, `03-Session Setup.md`, `13-Session Config Options.md`, `15-Extensibility.md`, `17-Schema.md`).
 * Граница ACP в архитектуре: `docs/architecture/acp-boundary.md`.
 * OpenSpec: `fix-acp-capability-forward-compat`, `tolerate-unknown-agent-response-fields`, требования `acp-protocol-client` и `agent-workbench-ui`.
 
