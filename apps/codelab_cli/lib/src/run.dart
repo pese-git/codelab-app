@@ -654,6 +654,7 @@ Future<int> _runRepl(
     stderr: io.stderr,
     verbose: options.verbose,
     debugSecrets: options.debugSecrets,
+    debugLlmErrors: options.debugLlmErrors,
     embeddedOpener: embeddedOpener,
     profileSecrets: profileSecrets,
   );
@@ -763,6 +764,7 @@ Future<int> _runTui(
     stderr: io.stderr,
     verbose: options.verbose,
     debugSecrets: options.debugSecrets,
+    debugLlmErrors: options.debugLlmErrors,
     embeddedOpener: embeddedOpener,
     profileSecrets: profileSecrets,
   );
@@ -857,6 +859,7 @@ Future<int> _runHeadless(
     stderr: io.stderr,
     verbose: options.verbose,
     debugSecrets: options.debugSecrets,
+    debugLlmErrors: options.debugLlmErrors,
     embeddedOpener: embeddedOpener,
     profileSecrets: profileSecrets,
   );
