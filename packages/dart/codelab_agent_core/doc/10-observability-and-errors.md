@@ -47,7 +47,7 @@ flowchart LR
 | Хост | Реализация | Куда пишет |
 |---|---|---|
 | `codelab-agent` | `HostLogger` (`apps/codelab_agent/lib/src/log/host_logger.dart`) | `StderrLogSink` всегда; `FileLogSink` (JSON Lines) при `--log-file`, `CODELAB_LOG_FILE` или `logging.file` |
-| встроенный агент в `codelab` | `CliEmbeddedLogger` (`apps/codelab_cli/lib/src/embedded_logger.dart`) | stderr только с `--verbose`; исключение — `secrets.lookup` при `--debug-secrets`, он пишется и без `--verbose` |
+| встроенный агент в `codelab` | `CliEmbeddedLogger` (`apps/codelab_cli/lib/src/embedded_logger.dart`) | stderr только с `--verbose`; исключения — `secrets.lookup` при `--debug-secrets` и `llm.provider_error*` при `--debug-llm-errors`: они пишутся и без `--verbose` (фильтр `CliEmbeddedLogger.onlyEvents`) |
 | встроенный агент в app | `CodeLabEmbeddedLogger` (`apps/codelab_desktop/lib/app/embedded_logger.dart`) | журнал приложения |
 | тесты | `RecordingLogger`; `SilentLogger` в `codelab_agent_io` | память; никуда |
 
@@ -62,7 +62,7 @@ flowchart LR
 | `host` | `host.plan` | `lib/src/host/build_agent_core.dart`: профиль, инструменты, что выключено и почему |
 | `session` | `session.append.failed`, `session.leaf.healed`, `session.cycle`, `session.broken_link`, `session.compaction.lost_anchor`, `session.origin.unknown`, `session.model.selected`, `session.model.not_restored` | `lib/src/session/`, `lib/src/runtime/` |
 | `compaction` | `compaction.done`, `compaction.skipped`, `compaction.failed`, `compaction.anchor` | `lib/src/compaction/`, `agent_runtime.dart` |
-| `llm` | `llm.retry`, `llm.stream.failed`, `llm.finish_reason.unknown`, `llm.stream.event_ignored`, `llm.catalog.default_used` | `lib/src/llm/` |
+| `llm` | `llm.retry`, `llm.provider_error`, `llm.provider_error.body`, `llm.provider_error.body_enabled`, `llm.stream.failed`, `llm.finish_reason.unknown`, `llm.stream.event_ignored`, `llm.catalog.default_used` | `lib/src/llm/` (`llm.provider_error*` — `providers/provider_error_log.dart`; `body_enabled` — хосты) |
 | `loop`, `tool` | `loop.empty_response`, `loop.empty_response.stopped`, `tool.validate.error`, `tool.present.error`, `tool.misuse.warned`, `tool.misuse.blocked`, `tool.lock.wait` (`debug`), `tool.lock.cancelled`, `tool.abandon.error` | `lib/src/loop/`, `lib/src/tools/executor.dart` |
 | `permission` | `permission.asked` (`debug`), `permission.decided` (`debug`), `permission.denied` (`info`) | `lib/src/permissions/policy.dart` |
 | `config` | `config.reload.applied`, `config.reload.noop`, `config.reload.failed`, `config.reload.restart_required`, `config.key.not_applied`, `config.project.untrusted_key`, `config.secret.in_file`, `config.provider.key_missing`, `config.session.*` | `lib/src/config/`, `agent_runtime.dart` |
@@ -75,6 +75,37 @@ flowchart LR
 | `serve` | `serve.stdio.start`, `serve.ws.listening`, `serve.stop`, `serve.config.invalid` | `apps/codelab_agent/lib/src/` |
 
 Новое событие нужно называть по этой схеме, поля брать из имён, которые уже есть (`session_id`, `tool_call_id`, `tool`, `provider`, `model`, `trigger`), и не писать в поля значения секретов, тексты промптов и аргументы вызовов.
+
+### Ошибки провайдера: запись и режим диагностики
+
+На ответ провайдера с ошибкой ядро пишет события, по которым можно установить причину (`lib/src/llm/providers/provider_error_log.dart`; требования — [`proposals/agent-core/12-observability-and-errors.md`](../../../../docs/architecture/proposals/agent-core/12-observability-and-errors.md) §12.3, §12.4.2).
+
+Почему: шлюз вроде OpenRouter отвечает `400 Provider returned error`, а настоящая причина лежит в `error.metadata.raw`. Без записи ошибку нельзя было диагностировать по логу.
+
+| Событие | Уровень | Когда | Поля |
+|---|---|---|---|
+| `llm.provider_error` | `warning` | всегда, на каждый ответ с ошибкой: статус не `200`, `200` без `text/event-stream`, событие или чанк `error` внутри потока; на каждую попытку, в том числе перед повтором (`llm.retry` идёт следом) | `source` (`http` или `stream`), `provider`, `model`, `http_status`, `error_class`, `content_type`, `body_chars`, `body_truncated`, `provider_error_code`, `provider_error_type`, `upstream_provider`, `provider_request_id`, а также `session_id` и `step` из `LlmContext.logFields` |
+| `llm.provider_error.body` | `info` | только при `CoreLlmServices.logProviderErrorBodies` | `source`, `provider`, `model`, `http_status`, корреляция, `body` — тело после маскирования, до 2000 символов, `body_truncated` |
+| `llm.provider_error.body_enabled` | `warning` | один раз при старте хоста с включённым режимом; пишет хост (`codelab-agent`, `localEmbeddedAgentOpener`), не адаптер | нет |
+
+Текстовых полей в `llm.provider_error` нет: код, тип и имя вышестоящего провайдера проходят проверку формата идентификатора, а `provider_request_id` — формата `[A-Za-z0-9._:-]{1,128}`; значение другого вида опускается. Поэтому запись безопасна на `info` и выше и есть в release. Форма тела (`error.code`, `error.metadata`) не входит в контракт CodeLab, поэтому все поля — best effort.
+
+Тело ответа пишется только по явному согласию пользователя. `CoreLlmServices.logProviderErrorBodies` (`bool`, по умолчанию `false`) один на процесс, потому что сервисы LLM одни на процесс; хост включает его флагом `--debug-llm-errors` или переменной `CODELAB_DEBUG_LLM_ERRORS=1`. Режим не меняет уровень лога: запись идёт на `info`, а не на `debug`, потому что в app и у внешнего агента клиента `debug` включён по умолчанию, и тело попало бы в release-логи без согласия. Режим один, без уровней маскирования: `maskProviderErrorBody` всегда применяет полное маскирование (подробности — в разделе «Маскирование» ниже). Тело может содержать фрагменты запроса, потому что провайдеры цитируют запрос в ошибке; полного тела нет в журнале сессии ни в каком режиме.
+
+`LlmContext.logFields` (`lib/src/llm/stream_function.dart`) несёт поля корреляции адаптеру, который сам не знает сессии: цикл заполняет `{'session_id': …, 'step': …}`, суммаризатор сжатия — `{'session_id': …}`. Адаптер добавляет их к обеим записям (поля самой записи важнее), а в тело запроса к провайдеру `logFields` не попадает. Идентификатор запроса JSON-RPC ядру не известен: связь с кадрами ACP идёт по `session_id` и времени.
+
+В видимый текст ошибки (`AssistantMessage.errorMessage`, а через него журнал сессии, `data.codelab.message` ACP и лента клиента) идёт не тело, а короткая причина. `describeHttpError` строит `<провайдер> <статус>: <message>[ (upstream: <имя>)][: <причина>]`: `<message>` — `error.message`, `<имя>` — `error.metadata.provider_name` проверенного формата, `<причина>` — сообщение из `error.metadata.raw` (поля `error.message`, `message` или строка `error`; у не-JSON `raw` — первая строка до 200 символов), замаскированное и сведённое в одну строку, до 500 символов. Для `200` без потока и ошибок внутри потока `streamErrorText` строит ту же форму без статуса. Статус остаётся в начале, поэтому `isContextOverflow` работает как прежде; `isPairingError` теперь видит причину вышестоящего провайдера. Класс ошибки (`errorClass`) от причины не зависит.
+
+Где искать записи в каждом хосте:
+
+| Хост | `llm.provider_error` | `llm.provider_error.body` | Как включить режим |
+|---|---|---|---|
+| `codelab-agent serve` | stderr; файл при `--log-file`, `CODELAB_LOG_FILE` или `logging.file` | там же | `--debug-llm-errors` или `CODELAB_DEBUG_LLM_ERRORS=1` |
+| внешний `codelab-agent` для app | stderr агента → журнал приложения (`application.log` release, окно журнала) | там же | переменная в окружении app или флаг в профиле агента |
+| app, встроенный агент | `application.log` release, консоль debug-сборки, окно журнала | там же | `CODELAB_DEBUG_LLM_ERRORS=1` при запуске app из терминала; переключателя нет |
+| `codelab`, встроенный агент | stderr, только с `--verbose` | stderr: с `--verbose` или `--debug-llm-errors` без `--verbose`; в файл — `2> файл` | `--debug-llm-errors` или `CODELAB_DEBUG_LLM_ERRORS=1` |
+
+Для эксплуатации то же описано в [переменных окружения](../../../../docs/ops/environment.md#ошибки-провайдера-модели-где-искать-записи).
 
 ### Корреляция
 
@@ -120,7 +151,10 @@ flowchart LR
 - текст исключения из внешней библиотеки в поля не кладут: пишут `runtimeType` (так делают, например, `acp.usage.seed_failed` и `subagent.replay_failed`) или очищенное сообщение;
 - `ConfigIssue` и отчёты перезагрузки несут пути ключей, но не значения.
 
-Единственное маскирование на стороне ядра — вычистка известных значений секретов из текста ошибки провайдера: `redactSecrets` (`lib/src/llm/providers/http_support.dart`) заменяет каждое значение из `ProviderConfig.secrets` на `[REDACTED]` в сообщении об HTTP-ошибке.
+Маскирование на стороне ядра касается только ошибок провайдера:
+
+- `redactSecrets` (`lib/src/llm/providers/http_support.dart`) заменяет каждое значение из `ProviderConfig.secrets` на `[REDACTED]` во всём тексте HTTP-ошибки;
+- `maskProviderErrorBody` и `maskReasonText` (`provider_error_log.dart`) маскируют тело в `llm.provider_error.body` и причину в `errorMessage`. Порядок для тела: сначала управляющие символы (C0 кроме `\n` и `\t`, U+007F, C1) заменяются пробелом, чтобы шаблоны вроде `Bearer <токен>` не обходились вставкой `\u0000`; затем маскирование; затем обрезка. JSON маскируется по дереву: значения под секретными ключами (`isSecretLikeName`) заменяются на `<redacted>`, имена ключей проходят текстовые шаги, строка `metadata.raw` с вложенным JSON обходится как дерево, остальные строки проходят текстовые шаги. Не-JSON тело целиком проходит текстовые шаги: точные секреты провайдера; адреса через `maskUrl` (логин и пароль, секретные параметры); литеральные секреты по таблице §12.4 (`maskInlineSecretSpans` в `inline_secrets.dart`), в том числе пары JSON с секретным именем; `${…}` считается обычным текстом. В текстовом теле `\n` затем экранируется литералом, чтобы тело не подделывало строки лога. Причина в `errorMessage`: нормализация (управляющие символы и переводы строк — пробел, пробелы сводятся) → маскирование → обрезка до 500 символов с `…` или, у причины из текстового `raw`, строго до 200 без суффикса. Маскирование идёт до обрезки, чтобы секрет на границе не остался разрезанным. Шаблоны секретов в других местах не заводятся: распознавание живёт только в `inline_secrets.dart`. Остаточный риск — секрет без известного формата, не из `ProviderConfig.secrets`: его маскирование не найдёт.
 
 Универсального редактора (ключи `redact.*`) пока нет. Схема принимает раздел `redact`, `RedactSettings` его читает, но потребителя нет: явно заданный ключ даёт предупреждение `config.key.not_applied`. То же с `logging.trace` и `logging.trace_payload`: протокольной трассы агента нет. Пользователю это объяснено в [`docs/user/configuration.md`](../../../../docs/user/configuration.md#что-попадает-в-логи-и-журналы): до выпуска 1.0 тексты промптов и вывод инструментов в журналах сессий и логах не редактируются.
 

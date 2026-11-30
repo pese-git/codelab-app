@@ -38,6 +38,7 @@ Options:
     --no-color              No ANSI colors.
 -v, --verbose               Connection diagnostics in stderr.
     --debug-secrets         Embedded agent: log secret lookups (names, never values).
+    --debug-llm-errors      Embedded agent: log provider error responses (masked, but the body may echo fragments of the request).
     --version               Print the version.
 -h, --help                  Print this help.
 
@@ -62,6 +63,7 @@ Note: before 1.0, tool output, prompts and session logs are not redacted: secret
 | `--no-color` | вывод без цветов | — |
 | `-v`, `--verbose` | диагностика соединения в stderr | — |
 | `--debug-secrets` | в stderr — имена секретов, которые искал встроенный агент | [секреты](07-secrets.md#что-секрет-не-защищает) |
+| `--debug-llm-errors` | в stderr — записи об ошибке провайдера модели, в том числе замаскированное тело ответа; тело может содержать фрагменты вашего запроса | [если что-то пошло не так](12-troubleshooting.md#ошибка-провайдера-модели-provider-returned-error) |
 | `--version` | печатает `codelab 0.1.0` | — |
 | `-h`, `--help` | справка | — |
 
@@ -115,7 +117,7 @@ Note: before 1.0, tool output, prompts and session logs are not redacted: secret
 
 ## Переменные окружения и файлы
 
-- `CODELAB_HOME` — каталог настроек (по умолчанию `~/.codelab`), `CODELAB_CONFIG`, `CODELAB_SECRET_<ИМЯ>`, `CODELAB_AGENT_TOKEN`, `CODELAB_DEBUG_SECRETS` — [переменные окружения](../../../../docs/ops/environment.md).
+- `CODELAB_HOME` — каталог настроек (по умолчанию `~/.codelab`), `CODELAB_CONFIG`, `CODELAB_SECRET_<ИМЯ>`, `CODELAB_AGENT_TOKEN`, `CODELAB_DEBUG_SECRETS`, `CODELAB_DEBUG_LLM_ERRORS` — [переменные окружения](../../../../docs/ops/environment.md).
 - `NO_COLOR` (непустая) и `TERM=dumb` выключают цвета; `LC_ALL`, `LC_CTYPE`, `LANG` со значением `UTF-8` включают символы Unicode — [эксплуатация](../operations.md#переменные-окружения).
 - Файлы клиента и общие файлы с CodeLab app — [`CODELAB_HOME`](../../../../docs/ops/codelab-home.md) и [файлы `codelab`](../operations.md#файлы).
 
