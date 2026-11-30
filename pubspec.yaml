@@ -187,11 +187,12 @@ melos:
 
     build:agent:
       description: Compile the codelab-agent binary to build/bin/codelab-agent (not part of check).
-      run: mkdir -p build/bin && fvm dart compile exe apps/codelab_agent/bin/codelab_agent.dart -o build/bin/codelab-agent
+      run: fvm dart run scripts/build_bin.dart apps/codelab_agent/bin/codelab_agent.dart codelab-agent
 
     build:cli:
       description: Compile the codelab terminal client to build/bin/codelab (not part of check).
-      run: mkdir -p build/bin && fvm dart compile exe apps/codelab_cli/bin/codelab.dart -o build/bin/codelab
+      run: fvm dart run scripts/build_bin.dart apps/codelab_cli/bin/codelab.dart codelab
+
 
     test:e2e:cli:
       description: Run the codelab_cli end-to-end tests (the CLI process against the scripted stdio agent, Dart VM; also part of test).
@@ -286,3 +287,132 @@ melos:
         - conformance:agent
         - conformance:embedded
         - web-compile
+
+
+    build:ios:appstore:
+      description: Сборка iOS release IPA для App Store
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        fvm flutter build ipa --release --export-options-plist=ios/ExportOptions-AppStore.plist
+
+    build:macos:appstore:
+      description: Сборка и упаковка macOS release PKG для App Store
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        sh -c '
+          fvm flutter build macos --release &&
+          rm -rf build/macos/Runner.xcarchive build/macos/pkg &&
+          xcodebuild -workspace macos/Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -archivePath build/macos/Runner.xcarchive \
+            archive &&
+          xcodebuild -exportArchive \
+            -archivePath build/macos/Runner.xcarchive \
+            -exportPath build/macos/pkg \
+            -exportOptionsPlist macos/ExportOptions-AppStore.plist
+        '
+
+    build:macos:dmg:
+      description: Сборка macOS release DMG для прямого распространения
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        sh -c '
+          fvm flutter build macos --release &&
+          mkdir -p build/macos/dmg &&
+          rm -f build/macos/dmg/codelab_app.dmg &&
+          create-dmg \
+            --volname "Codelab App" \
+            --window-pos 200 120 \
+            --window-size 600 400 \
+            --icon-size 100 \
+            --icon "codelab_app.app" 175 190 \
+            --hide-extension "codelab_app.app" \
+            --app-drop-link 425 190 \
+            "build/macos/dmg/codelab_app.dmg" \
+            "build/macos/Build/Products/Release/codelab_app.app"
+        '
+
+    deploy:ios:appstore:
+      description: Загрузка iOS IPA в App Store Connect
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        xcrun altool --upload-app -f build/ios/ipa/*.ipa -t ios
+        --apiKey "$APPSTORE_KEY_ID" --apiIssuer "$APPSTORE_ISSUER_ID"
+
+    deploy:macos:appstore:
+      description: Загрузка macOS PKG в App Store Connect
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        xcrun altool --upload-app -f build/macos/pkg/*.pkg -t macos
+        --apiKey "$APPSTORE_KEY_ID" --apiIssuer "$APPSTORE_ISSUER_ID"
+
+
+    build:android:playstore:
+      description: Сборка Android release App Bundle (.aab) для Google Play
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        fvm flutter build appbundle --release
+
+    build:android:apk:
+      description: Сборка Android release APK для прямой установки
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        fvm flutter build apk --release
+
+    build:web:
+      description: Сборка Web release с переменными окружения
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        fvm flutter build web --release --base-href=/
+
+    build:web:wasm:
+      description: Сборка Web release с компиляцией в WebAssembly (WasmGC)
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        fvm flutter build web --release --wasm
+        
+    build:windows:
+      description: Сборка Windows release приложения (.exe)
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        fvm flutter build windows --release
+
+    build:windows:msix:
+      description: Сборка Windows MSIX пакета для Microsoft Store или прямой установки
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        fvm dart run msix:create
+
+    build:linux:
+      description: Сборка Linux release и упаковка в архив (.tar.gz)
+      exec: |
+        fvm flutter build linux --release
+        tar -czf build/linux/codelab_app-linux-$(uname -m).tar.gz -C build/linux/*/release/bundle .
+      packageFilters:
+        scope: "codelab_desktop"
+
+    build:linux:deb:
+      description: Сборка Linux release и упаковка в .deb пакет
+      exec: |
+        fvm flutter build linux --release
+        ../../scripts/package_linux.sh deb
+      packageFilters:
+        scope: "codelab_desktop"
+
+    build:linux:appimage:
+      description: Сборка Linux release и упаковка в .AppImage
+      exec: |
+        fvm flutter build linux --release
+        ../../scripts/package_linux.sh appimage
+      packageFilters:
+        scope: "codelab_desktop"
+
+    build:linux:all:
+      description: Сборка Linux release во всех форматах (.tar.gz, .deb, .AppImage)
+      exec: |
+        fvm flutter build linux --release
+        tar -czf build/linux/codelab_app-linux-$(uname -m).tar.gz -C build/linux/*/release/bundle .
+        ../../scripts/package_linux.sh all
+      packageFilters:
+        scope: "codelab_desktop"

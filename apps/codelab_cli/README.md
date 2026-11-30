@@ -20,7 +20,7 @@ embedded · standard · lmstudio/qwen/qwen3-1.7b
 |---|---|
 | пользоваться `codelab` | [Руководство пользователя](doc/user-guide.md) |
 | собрать, запустить в CI, разобраться с файлами и кодами выхода | [Эксплуатация](doc/operations.md) |
-| менять код клиента | [Разработка](doc/development.md) |
+| менять код клиента | [Руководство разработчика](doc/README.md); как собрать и проверить — [Разработка](doc/development.md); обзор и карта кода — [глава 01](doc/01-overview.md) |
 
 ## Быстрый старт
 
@@ -50,7 +50,7 @@ embedded · standard · lmstudio/qwen/qwen3-1.7b
        Custom Anthropic-compatible endpoint
    ```
 
-   Другие способы — в разделе [«Настроить провайдера модели»](doc/user-guide.md#настроить-провайдера-модели).
+   Другие способы — в разделе [«Настроить провайдера модели»](doc/user/06-providers.md).
 
 4. Проверьте настройки:
 

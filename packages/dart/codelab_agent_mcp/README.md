@@ -96,7 +96,7 @@ sequenceDiagram
   core->>con: McpTool.execute
   con->>srv: tools/call
   srv-->>con: результат tools/call
-  con-->>core: результат; ToolCallExecutor ограждает его как untrusted
+  con-->>core: результат, ToolCallExecutor ограждает его как untrusted
 ```
 
 Если сервер недоступен, сессия всё равно создаётся: коннектор пишет `mcp.server.failed` и повторяет попытки с задержкой не больше 30 секунд. Инструменты упавшего сервера остаются в реестре и отвечают `is not connected (retry in <n>s)`. Автомат состояний сервера — `connecting`, `connected`, `failed`, `disabled`.
@@ -129,6 +129,10 @@ fvm dart test
 ```
 
 Сервер в тестах — `FakeMcpServer` из `lib/testing.dart`: он умеет эпохи `modern`, `legacy`, `dualEra` и записывает вызовы и отмены. Реального процесса и сети нет; stdio-процесс проверяет `apps/codelab_agent`. Время — `FakeClock`, HTTP — `MockClient`. Тесты супервизора лежат в `test/supervisor/`.
+
+## Руководство разработчика
+
+Устройство пакета по частям — клиент протокола, streamable HTTP, супервизор серверов, тестирование, рецепты расширения и частые проблемы — описано в [`doc/README.md`](doc/README.md).
 
 ## Правила пакета
 
