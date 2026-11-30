@@ -711,6 +711,19 @@ JSON-RPC ошибку: ответ всегда `cancelled`, как требуе�
 {"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"Turn failed: provider authentication error","data":{"codelab":{"errorClass":"auth","message":"401 Unauthorized from openai: check api_key_env","retryable":false}}}}
 ```
 
+`data.codelab.message` — это `AgentError.message`, то есть `errorMessage` провайдера (§2.9); тот же
+текст стоит в `error.message` кадра после `Turn failed: ` (`event_projection.dart`, `_turnFailed`).
+С change `log-provider-error-body` (D9) в нём видна причина отказа вышестоящего провайдера у
+шлюза: `(upstream: <имя>)` и сообщение, извлечённое из `error.metadata.raw`, после маскирования и
+обрезки до 500 символов. Форма кадра не меняется: `message` остаётся строкой для показа, новых
+полей в `data.codelab` и `_meta` нет, клиенты текст не разбирают. Полное тело ошибки провайдера в
+ACP не попадает — только в лог агента в режиме диагностики (§12.3). Golden-фикстуры с ошибкой
+провайдера берут текст из сценария модели и от этого формата не зависят.
+
+```json
+{"jsonrpc":"2.0","id":9,"error":{"code":-32603,"message":"Turn failed: openrouter 400: Provider returned error (upstream: Anthropic): messages.1.content.0: tool_use input should be a valid dictionary","data":{"codelab":{"errorClass":"badRequest","message":"openrouter 400: Provider returned error (upstream: Anthropic): messages.1.content.0: tool_use input should be a valid dictionary","retryable":false}}}}
+```
+
 ## 13.9. Запросы агента к клиенту
 
 `AcpClientExecutionEnv` (§4.3) и `AcpPermissionGate` (§7) отправляют запросы через
