@@ -87,7 +87,8 @@ final class CliRuntime {
 ///
 /// Встроенный агент (`EmbeddedProfile`) открывает [embeddedOpener]; по
 /// умолчанию — `localEmbeddedAgentOpener` с окружением процесса, логгером в
-/// [stderr] при [verbose] и [debugSecrets] (`--debug-secrets`). Тестовая точка
+/// [stderr] при [verbose], [debugSecrets] (`--debug-secrets`) и
+/// [debugLlmErrors] (`--debug-llm-errors`). Тестовая точка
 /// входа подменяет открыватель сценарием модели (D8): `testing.dart` в рабочий
 /// код не импортируется.
 ///
@@ -101,6 +102,7 @@ CliRuntime buildCliRuntime({
   required StringSink stderr,
   required bool verbose,
   bool debugSecrets = false,
+  bool debugLlmErrors = false,
   embedded.EmbeddedAgentOpener? embeddedOpener,
   ProfileSecrets? profileSecrets,
   Duration embeddedCloseTimeout = const Duration(seconds: 10),
@@ -126,15 +128,21 @@ CliRuntime buildCliRuntime({
         ? ProtocolPayloadPolicy.full
         : ProtocolPayloadPolicy.metadataOnly,
   );
-  // Лог агента: полный с `--verbose`; `--debug-secrets` (или
-  // `CODELAB_DEBUG_SECRETS=1`) без `--verbose` пишет только `secrets.lookup`
-  // (имена и источник, без значений); иначе тишина — stdout и stderr
-  // headless не засоряются.
-  final debug = debugSecrets || environment['CODELAB_DEBUG_SECRETS'] == '1';
+  // Лог агента: полный с `--verbose`; иначе только события включённых режимов
+  // диагностики — `--debug-secrets` (или `CODELAB_DEBUG_SECRETS=1`):
+  // `secrets.lookup`; `--debug-llm-errors` (или `CODELAB_DEBUG_LLM_ERRORS=1`):
+  // `llm.provider_error*` (design.md change `log-provider-error-body`, D11);
+  // без режимов тишина — stdout и stderr headless не засоряются.
+  final allowedEvents = <String>{
+    if (debugSecrets || environment['CODELAB_DEBUG_SECRETS'] == '1')
+      ...CliEmbeddedLogger.secretLookupEvents,
+    if (debugLlmErrors || environment['CODELAB_DEBUG_LLM_ERRORS'] == '1')
+      ...CliEmbeddedLogger.providerErrorEvents,
+  };
   final embedded.Logger agentLogger = verbose
       ? CliEmbeddedLogger(stderr)
-      : debug
-      ? CliEmbeddedLogger.secretLookupsOnly(stderr)
+      : allowedEvents.isNotEmpty
+      ? CliEmbeddedLogger.onlyEvents(stderr, allowedEvents)
       : const CliEmbeddedLogger.silent();
   final resolver = EmbeddedTransportResolver(
     embeddedOpener ??
@@ -142,6 +150,7 @@ CliRuntime buildCliRuntime({
           environment: environment,
           logger: agentLogger,
           debugSecrets: debugSecrets,
+          debugLlmErrors: debugLlmErrors,
         ),
   );
   final workspace = ClientWorkspace(

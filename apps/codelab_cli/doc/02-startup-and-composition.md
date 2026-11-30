@@ -159,9 +159,9 @@ Headless читает промпт раньше всего (`readPrompt`): пу�
 | Класс | Порт | Что пишет |
 |---|---|---|
 | `CliLogger` | `Logger` клиентского слоя | `[info] событие ключ=значение…` с уровня `info`; контекст проходит `SecretRedactor`, текст — `sanitizeTerminalText` |
-| `CliEmbeddedLogger` | `Logger` ядра агента | то же для записей агента; ошибки — только `error_class=<тип>`, без текста; вариант `secretLookupsOnly` — только `secrets.lookup` |
+| `CliEmbeddedLogger` | `Logger` ядра агента | то же для записей агента; ошибки — только `error_class=<тип>`, без текста; вариант `onlyEvents` — только перечисленные события (`secrets.lookup`, `llm.provider_error*`) |
 
-Оба пишут только в stderr и только с `--verbose`. Без него `CliLogger.silent()` и `CliEmbeddedLogger.silent()` не пишут ничего: логгер ядра клиента по умолчанию писал бы JSON в stdout и ломал headless. С `--debug-secrets` (или `CODELAB_DEBUG_SECRETS=1`) без `--verbose` включается `CliEmbeddedLogger.secretLookupsOnly`. Файла лога у `codelab` нет.
+Оба пишут только в stderr и только с `--verbose`. Без него `CliLogger.silent()` и `CliEmbeddedLogger.silent()` не пишут ничего: логгер ядра клиента по умолчанию писал бы JSON в stdout и ломал headless. С `--debug-secrets` (или `CODELAB_DEBUG_SECRETS=1`) без `--verbose` включается `CliEmbeddedLogger.onlyEvents` с `secrets.lookup`; с `--debug-llm-errors` (или `CODELAB_DEBUG_LLM_ERRORS=1`) — с `llm.provider_error`, `llm.provider_error.body` и `llm.provider_error.body_enabled` (тело ответа провайдера после маскирования; может содержать фрагменты запроса); оба режима вместе объединяют наборы. Файла лога у `codelab` нет.
 
 ## Коды выхода
 

@@ -62,7 +62,18 @@ final class EmbeddedHostServices {
     this.projectConfig,
     this.closeConfigSource,
     this.usageLedger,
+    this.logProviderErrorBodies = false,
   });
+
+  /// Режим диагностики ошибок провайдера (design.md change
+  /// `log-provider-error-body`, D3, D11): `true` — сервисы LLM каждого снимка
+  /// конфигурации получают `CoreLlmServices.logProviderErrorBodies`, и вслед
+  /// за `llm.provider_error` пишется `llm.provider_error.body` с телом
+  /// ответа после маскирования. Выключен по умолчанию; настольный открыватель
+  /// включает его по параметру `debugLlmErrors` или `CODELAB_DEBUG_LLM_ERRORS=1`
+  /// и сам пишет `llm.provider_error.body_enabled`. Основной барель окружения
+  /// не читает (web-безопасность).
+  final bool logProviderErrorBodies;
 
   /// Локальный env хоста: базовое окружение инструментов ядра.
   final ExecutionEnv baseEnv;

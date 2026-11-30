@@ -97,14 +97,29 @@ LlmContext _context({
   List<ToolSchema> tools = const [],
   String? cacheKey,
   String systemPrompt = 'You are CodeLab, a coding agent...',
+  Map<String, Object?> logFields = const {},
 }) => LlmContext(
   systemPrompt: systemPrompt,
   messages: messages ?? _transcript(),
   tools: tools,
   cacheKey: cacheKey,
+  logFields: logFields,
 );
 
 void main() {
+  test('logFields не влияют на тело и заголовки запроса (D6)', () async {
+    final plain = await _send(_context(tools: [_readSchema]));
+    final tagged = await _send(
+      _context(
+        tools: [_readSchema],
+        logFields: const {'session_id': 's1', 'step': 2},
+      ),
+    );
+
+    expect(tagged.body, plain.body);
+    expect(tagged.request.headers, plain.request.headers);
+  });
+
   test('URL and headers', () async {
     final request = await _send(
       _context(),

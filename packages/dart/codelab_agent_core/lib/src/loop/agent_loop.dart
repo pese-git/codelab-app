@@ -452,6 +452,9 @@ final class _Turn {
         messages: payload.messages,
         tools: [for (final tool in _context.tools) tool.toSchema()],
         cacheKey: _session.value,
+        // Корреляция записей адаптера об ошибке провайдера (D6); тело
+        // запроса поле не читает.
+        logFields: {'session_id': _session.value, 'step': _step},
       );
       final estimated = _config.estimateTokens?.call(context) ?? 0;
       final window = effectiveContextWindow(

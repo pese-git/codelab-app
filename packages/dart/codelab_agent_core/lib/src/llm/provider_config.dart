@@ -204,10 +204,24 @@ final class CoreLlmServices {
     required this.clock,
     required this.random,
     required this.logger,
+    this.logProviderErrorBodies = false,
   });
 
   final http.Client httpClient;
   final Clock clock;
   final Random random;
   final Logger logger;
+
+  /// Режим диагностики ошибок провайдера (design.md change
+  /// `log-provider-error-body`, D3): `true` — адаптеры пишут вслед за
+  /// `llm.provider_error` запись `llm.provider_error.body` (уровень `info`)
+  /// с замаскированным телом ответа (D4).
+  ///
+  /// Почему по умолчанию `false`: тело может нести фрагменты запроса (D5), а
+  /// в release его не должно быть без согласия пользователя (`AGENTS.md`
+  /// §16). Сервисы одни на процесс (PKG-6), поэтому признак не протягивается
+  /// в каждую сессию. Хост включает его флагом или переменной
+  /// `CODELAB_DEBUG_LLM_ERRORS` и пишет одну запись
+  /// `llm.provider_error.body_enabled` при старте.
+  final bool logProviderErrorBodies;
 }

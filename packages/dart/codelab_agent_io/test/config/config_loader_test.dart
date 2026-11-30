@@ -604,6 +604,16 @@ mcp:
         expect(warning.toString(), isNot(contains('3')));
       });
 
+      test('CODELAB_DEBUG_LLM_ERRORS is a known variable: no warning '
+          '(change log-provider-error-body, D3)', () {
+        write('$home/config.yaml', provider);
+
+        final result = load(environment: {'CODELAB_DEBUG_LLM_ERRORS': '1'});
+
+        expect(result.issues, isEmpty);
+        expect(unknown(result), isEmpty);
+      });
+
       test('the warning survives invalid config and several typos are '
           'sorted by name', () {
         write('$home/config.yaml', 'budgett: {}\n');

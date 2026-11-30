@@ -103,6 +103,12 @@ final class AgentHost {
     final config = loadedConfig.orThrow();
     final settings = loadedConfig.host!;
     logConfigWarnings(logger, loadedConfig);
+    if (options.debugLlmErrors) {
+      // Переменная легко остаётся в профиле оболочки: одна запись при старте
+      // сообщает, что лог содержит тела ответов провайдера (D3, «Режим,
+      // забытый включённым»). Полей нет: ни значений, ни путей.
+      logger.log(LogLevel.warning, 'llm.provider_error.body_enabled');
+    }
 
     final stdio = options.transport == ServeTransport.stdio;
     final narrowing = <HostCapability, CapabilityState>{
@@ -239,6 +245,9 @@ final class AgentHost {
         clock: clock,
         random: Random.secure(),
         logger: logger,
+        // Режим диагностики (design.md change `log-provider-error-body`, D3):
+        // сервисы одни на процесс, перезагрузка конфига их переиспользует.
+        logProviderErrorBodies: options.debugLlmErrors,
       );
       reloadModels =
           modelsFor ??

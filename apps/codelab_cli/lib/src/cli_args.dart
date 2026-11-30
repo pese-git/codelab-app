@@ -103,6 +103,7 @@ final class CliOptions {
     required this.noColor,
     required this.verbose,
     required this.debugSecrets,
+    required this.debugLlmErrors,
     required this.argvHasSecret,
     required this.ui,
     this.filter,
@@ -152,6 +153,13 @@ final class CliOptions {
   /// codelab-cli «Встроенный агент в CLI»; design.md change
   /// `add-embedded-agent-mode`, D5).
   final bool debugSecrets;
+
+  /// `--debug-llm-errors`: включает режим диагностики ошибок провайдера
+  /// встроенного агента — записи `llm.provider_error*` (в том числе
+  /// замаскированное тело ответа) идут в stderr даже без `--verbose`. Внешнего
+  /// агента не касается (spec codelab-cli «Флаг --debug-llm-errors встроенного
+  /// агента CLI»; design.md change `log-provider-error-body`, D11).
+  final bool debugLlmErrors;
 
   /// В argv есть слово `secret`: тексты ошибок не цитируют присланные слова и
   /// пути, среди них мог быть секрет (design.md change
@@ -254,6 +262,13 @@ ArgParser _parser() {
       'debug-secrets',
       negatable: false,
       help: 'Embedded agent: log secret lookups (names, never values).',
+    )
+    ..addFlag(
+      'debug-llm-errors',
+      negatable: false,
+      help:
+          'Embedded agent: log provider error responses (masked, but the '
+          'body may echo fragments of the request).',
     )
     ..addFlag('version', negatable: false, help: 'Print the version.')
     ..addFlag('help', abbr: 'h', negatable: false, help: 'Print this help.');
@@ -659,6 +674,7 @@ const _connectionFlags = [
   'timeout',
   'ui',
   'debug-secrets',
+  'debug-llm-errors',
 ];
 
 /// Справка `codelab config` (в stderr при коде `64`).
@@ -930,6 +946,7 @@ CliOptions _options(
   noColor: results.flag('no-color'),
   verbose: results.flag('verbose'),
   debugSecrets: results.flag('debug-secrets'),
+  debugLlmErrors: results.flag('debug-llm-errors'),
   argvHasSecret: argvHasSecret,
   subcommand: subcommand,
   ui: UiMode.values.firstWhere((mode) => mode.flag == results.option('ui')),

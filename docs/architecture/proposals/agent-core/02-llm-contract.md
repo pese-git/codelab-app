@@ -147,13 +147,23 @@ final class ToolSchema {
 
 final class LlmContext {
   const LlmContext({required this.systemPrompt, required this.messages, this.tools = const [],
-      this.cacheKey});
+      this.cacheKey, this.logFields = const {}});
   final String systemPrompt;
   final List<Message> messages;
   final List<ToolSchema> tools;
   final String? cacheKey;         // ключ кэша промпта (§2.12.1): id сессии; null — не передавать
+  final Map<String, Object?> logFields;   // корреляция записей лога адаптера (§2.9); провайдеру не уходит
 }
 ```
+
+`logFields` (change `log-provider-error-body`, D6) — поля корреляции, которые адаптер добавляет
+к своим записям лога (`llm.provider_error`, `llm.provider_error.body`, §12.3). Неизменяемое, по
+умолчанию пустое. `AgentLoop` кладёт `{session_id, step}` при сборке контекста шага, суммаризатор
+сжатия — `{session_id}`. Сборка тела запроса (`buildOpenAiBody`, `buildAnthropicBody`) поле не
+читает: тело и заголовки запроса с `logFields` и без него совпадают побайтно. `cacheKey` для
+корреляции не годится: он `null` при выключенном кэше промпта, а у суммаризатора имеет вид
+`<id>:summary`. JSON-RPC id `session/prompt` в ядро не протягивается (протокол — слой §13);
+связь с кадрами ACP — по `session_id` и времени, с поддержкой провайдера — по `provider_request_id`.
 
 Все типы неизменяемы; списки внутри — неизменяемые копии (`List.unmodifiable`). Каноническая
 JSON-форма (она же формат журнала, §8):
@@ -500,7 +510,7 @@ enum ReasoningFormat { openai, openrouter, none }
 
 | Поле чанка | Действие адаптера |
 |---|---|
-| `error` (объект) | `fail` с классом по `error.code` / `error.type` / тексту (§2.9) |
+| `error` (объект) | `fail` с классом по `error.code` / `error.type` / тексту (§2.9); `errorMessage` — форма без статуса с причиной `metadata.raw` (§2.9); запись `llm.provider_error` с `source: stream`, в режиме диагностики — `llm.provider_error.body` с JSON всего чанка (§12.3). Содержимое, уже выданное до чанка, сохраняется |
 | `choices[0].delta.reasoning_content` или `delta.reasoning` (строка) | если открытый «текущий» блок не thinking — закрыть его и открыть thinking; `append` |
 | `choices[0].delta.content` (непустая строка) | если текущий блок не text — закрыть его и открыть text; `append` |
 | `choices[0].delta.tool_calls[]` | накопление вызовов, алгоритм ниже; текущий text/thinking-блок закрывается при первом фрагменте вызова |
@@ -633,7 +643,7 @@ data: [DONE]
 | `message_delta` | `delta.stop_reason` → `rawStopReason`; `usage.output_tokens` — накопительное значение, заменяет `output` |
 | `message_stop` | `finish` по таблице stop reason ниже |
 | `ping` | игнорировать |
-| `error` | `fail` по `error.type` (§2.9) |
+| `error` | `fail` по `error.type` (§2.9); `errorMessage` — форма без статуса с причиной `metadata.raw`, если она есть (§2.9); запись `llm.provider_error` с `source: stream`, в режиме диагностики — `llm.provider_error.body` с JSON объекта `data` события (§12.3) |
 | неизвестное событие | игнорировать с debug-логом (API добавляет события) |
 
 | `stop_reason` | Итог |
@@ -694,9 +704,74 @@ data: {"type":"message_stop"}
 | неизвестный `finish_reason` / `stop_reason` | `unknown` | да, с warning-логом |
 | отмена через `CancelToken` | `aborted` | нет |
 
-`errorMessage` формируется как `<Provider name> <HTTP status>: <message из тела>`; тело ошибки
-обрезается до 2000 символов и проходит редакцию секретов (§12). `retryAfter` берётся из заголовков
-по алгоритму §2.10.4.
+`errorMessage` HTTP-ошибки строит `describeHttpError(provider, status, body, {secrets})`
+(change `log-provider-error-body`, D9):
+
+```text
+<provider> <status>: <message>[ (upstream: <upstream>)][: <reason>]
+```
+
+* `<message>` — `error.message` тела; без него — тело или `HTTP <status>`, как раньше; не длиннее
+  2000 символов. Маскируется только точными значениями `ProviderConfig.secrets` (`redactSecrets`)
+  — закреплённые тексты существующих ошибок не меняются;
+* `<upstream>` — `error.metadata.provider_name` (имя вышестоящего провайдера у шлюза, например
+  OpenRouter), только если значение проходит формат идентификатора
+  `^[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,63}$`, не распознаётся `literalSecretTag` и не содержит точного
+  значения из `ProviderConfig.secrets`; иначе часть опускается (fail closed);
+* `<reason>` — сообщение из `error.metadata.raw`: если `raw` — JSON-объект, массив или строка,
+  которая начинается с `{` или `[`, она разбирается как JSON; у массива берётся первый
+  элемент-объект; из объекта — первое строковое значение по путям `error.message`, `message`,
+  строковое `error`. JSON-подобная строка, которая не разобралась (усечённая), или значение без этих
+  путей причины не дают: сырой текст такой строки в `errorMessage` не идёт (fail closed). Иначе —
+  первая непустая строка `raw`. Причина опускается, если после маскирования пуста, совпадает с
+  `<message>` или входит в него;
+* порядок обработки `<reason>`: (1) управляющие символы C0, `U+007F` и C1, включая `\n`, `\r` и
+  `\t`, дают пробел, пробелы сводятся; (2) маскирование всей строки — точные секреты, `maskUrl` для
+  каждого адреса `http(s)://…`, `maskInlineSecretSpans` (§12.4.2); (3) обрезка — до 500 символов с
+  `…` у JSON-причины, строго до 200 без `…` у текстового `raw`, без разрыва суррогатной пары.
+  Обрезка после маскирования: секрет, пересекающий предел, заменяется маркером целиком, а не
+  остаётся открытым префиксом. Отдельного предела на весь хвост после `<message>` нет: ` (upstream: …)` (имя до 64 символов) плюс причина (≤ 501 с `…`) дают не более ~580 символов;
+* статус HTTP остаётся в начале строки, поэтому `isContextOverflow` (`^\S+ (400|413|422): `)
+  работает как раньше; подсказка `prompt_cache_key` добавляется, если её содержит `<message>` или
+  причина.
+
+Пример (ответ OpenRouter `400`, где отказал вышестоящий провайдер):
+
+```text
+openrouter 400: Provider returned error (upstream: Anthropic): messages.1.content.0: tool_use input should be a valid dictionary
+```
+
+Ответ `200` без `text/event-stream` с JSON-объектом `error`, SSE-событие `error` Anthropic (§2.8) и
+чанк с `error` OpenAI-совместимого API (§2.7) дают форму без статуса — её строит `streamErrorText`:
+`<provider>: <message>[ (upstream: <upstream>)][: <reason>]`. Здесь `<message>` — `error.message`,
+иначе `error.type`, иначе `provider error`, как раньше; `<upstream>` и `<reason>` — по тем же
+правилам. Статуса нет, потому что HTTP-ответ был `200`, и `isContextOverflow` на ошибку внутри
+потока по-прежнему не срабатывает. Ошибка может прийти после частичного вывода; класс и решение о
+повторе прежние (LLM-8, повтор только до видимого вывода).
+
+Класс не зависит от причины: `classifyHttpError` и `classifyStreamError` смотрят только на статус и
+верхний объект `error`. Логика по тексту видит причину: `isPairingError` на `badRequest` с
+`tool_use`/`tool_result` в причине вышестоящего провайдера даёт один ремонт пар и повтор, как у
+прямого Anthropic; `isContextOverflow` видит фразу переполнения в причине, но класс остаётся
+`badRequest` — переполнение по причине `raw` классифицируется отдельным change.
+
+Эхо запроса. В видимый текст (`errorMessage` → `AgentError`, журнал сессии, ACP
+`data.codelab.message`, лента клиентов) идут только поля сообщения: `error.message`,
+`metadata.provider_name` проверенного формата и извлечённое сообщение `raw`. Сырое тело,
+`metadata` целиком, `param`, `details` и вложенные массивы не идут никогда. Текстовый `raw` обычно
+HTML или заглушка шлюза, поэтому от него — только первая строка до 200 символов. Остаточный риск:
+провайдер цитирует фрагмент запроса прямо в сообщении (`Invalid value for 'messages[3].content':
+'<текст>'`) — тот же класс, что у `error.message` раньше; фрагмент виден только самому
+пользователю, предел 500 символов ограничивает объём, модель ошибок провайдера не видит (§12.2).
+
+Полное тело ошибки в `errorMessage`, журнал и ACP не попадает. Адаптер пишет запись
+`llm.provider_error` (метаданные без текстов, всегда) и, только в режиме диагностики
+(`CoreLlmServices.logProviderErrorBodies`), `llm.provider_error.body` с телом после маскирования
+§12.4.2 (§12.3; change `log-provider-error-body`, D2, D3). Поля корреляции записей — из
+`LlmContext.logFields` (§2.2). Сетевой сбой, обрыв тела и отказ в редиректе тела не имеют и
+записей не дают; их `errorMessage` прежний.
+
+`retryAfter` берётся из заголовков по алгоритму §2.10.4.
 
 После MVP (L-32, §17.10.4.1): для `rateLimited` тело в `errorMessage` не входит — `classifyHttpError`
 один раз вызывает `decodeRateLimit`, кладёт `RateLimitInfo` в `ErrorEvent.rateLimit`, а
@@ -718,7 +793,8 @@ StreamFunction withPromptTools(StreamFunction inner, {required Random random, re
 StreamFunction createStreamFunction(ProviderConfig config, CoreLlmServices services);   // собирает всю цепочку
 StreamFunction createRoutedStreamFunction(List<ProviderConfig> providers, CoreLlmServices services,
     {Map<String, String> unavailable = const {}});   // несколько провайдеров конфига; этап 8.5, D11 change add-agent-configuration
-// CoreLlmServices — порты хоста для LLM (http.Client, Clock, Random, Logger); после MVP —
+// CoreLlmServices — порты хоста для LLM (http.Client, Clock, Random, Logger) и признак
+// logProviderErrorBodies (bool, по умолчанию false; режим диагностики ошибок провайдера, §2.9, §12.3); после MVP —
 // поле final LlmDiagnostics? diagnostics;   // снимки зависаний (§17.10.10), из AgentCoreServices.llmDiagnostics (§10.3)
 
 final class RetryPolicy {

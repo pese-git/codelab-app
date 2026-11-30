@@ -77,6 +77,7 @@ final class ServeOptions {
     required this.codelabHome,
     required this.configPath,
     required this.debugSecrets,
+    required this.debugLlmErrors,
     required this.flags,
     required this.preconfig,
     required this.environment,
@@ -122,6 +123,14 @@ final class ServeOptions {
   /// `secrets.lookup` у `SecretResolver`; уровень лога не меняет. Другие
   /// значения переменной — как не заданная.
   final bool debugSecrets;
+
+  /// Режим диагностики ошибок провайдера: `--debug-llm-errors` или
+  /// `CODELAB_DEBUG_LLM_ERRORS=1` (design.md change `log-provider-error-body`,
+  /// D3). Включает `CoreLlmServices.logProviderErrorBodies`: вслед за
+  /// `llm.provider_error` пишется `llm.provider_error.body` с телом ответа
+  /// после маскирования. Уровень лога режим не меняет; другие значения
+  /// переменной — как не заданная.
+  final bool debugLlmErrors;
 
   /// Слой флагов для `ConfigLoader`: провайдер `cli`, модель, режим, лимит
   /// шагов и логи из флагов (§15.6). Секретов в нём нет: ключ провайдера
@@ -217,6 +226,14 @@ final ArgParser _serveParser = ArgParser()
     help:
         'Log secrets.lookup (name, source, found) for every secret lookup; '
         'never the value (CODELAB_DEBUG_SECRETS=1).',
+  )
+  ..addFlag(
+    'debug-llm-errors',
+    negatable: false,
+    help:
+        'Log the masked body of a provider error response as '
+        'llm.provider_error.body; the body may include fragments of the '
+        'request (CODELAB_DEBUG_LLM_ERRORS=1).',
   )
   ..addOption(
     'max-steps',
@@ -436,6 +453,9 @@ ServeOptions parseServeResults(
     debugSecrets:
         serve.flag('debug-secrets') ||
         environment['CODELAB_DEBUG_SECRETS'] == '1',
+    debugLlmErrors:
+        serve.flag('debug-llm-errors') ||
+        environment['CODELAB_DEBUG_LLM_ERRORS'] == '1',
     flags: flags,
     preconfig: preconfig,
     environment: Map.unmodifiable(environment),

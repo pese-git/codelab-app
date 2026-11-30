@@ -3,6 +3,7 @@
 // AGENTS.md §9, §12).
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:codelab_acp_transports/codelab_acp_transports.dart'
@@ -193,6 +194,181 @@ agent:
 
     expect(io.stderrText, contains('secrets.lookup'));
     expect(io.stderrText, isNot(contains('sk-unit-secret-value')));
+  });
+
+  group('--debug-llm-errors (design.md change log-provider-error-body, D11)', () {
+    // Настоящий открыватель: запись `llm.provider_error.body_enabled` пишется
+    // при открытии агента, до хода, поэтому сеть не нужна.
+    void writeConfig() {
+      Directory('${tmp.path}/home').createSync();
+      File('${tmp.path}/home/config.yaml').writeAsStringSync('''
+providers:
+  p:
+    kind: openai-compatible
+    base_url: http://127.0.0.1:1/v1
+    api_key_secret: codelab/p
+    models:
+      m: {}
+agent:
+  default_model: p/m
+''');
+    }
+
+    Future<FakeCliIo> run(
+      List<String> flags, {
+      Map<String, String> extraEnv = const {},
+    }) async {
+      writeConfig();
+      final io = FakeCliIo();
+      await runCodelab(
+        [
+          '-a',
+          'embedded',
+          ...flags,
+          '-p',
+          'hi',
+          '--timeout',
+          '5s',
+          '-C',
+          tmp.path,
+        ],
+        environment: {
+          'CODELAB_HOME': '${tmp.path}/home',
+          'CODELAB_SECRET_CODELAB_P': 'sk-unit-secret-value',
+          ...extraEnv,
+        },
+        io: io,
+      ).timeout(const Duration(seconds: 90));
+      return io;
+    }
+
+    test('the flag without --verbose reaches the opener: only '
+        'llm.provider_error* events are on stderr, stdout has none', () async {
+      final io = await run(['--debug-llm-errors']);
+
+      expect(io.stderrText, contains('llm.provider_error.body_enabled'));
+      expect(io.stderrText, isNot(contains('host.plan')));
+      expect(io.stderrText, isNot(contains('secrets.lookup')));
+      expect(io.stdoutText, isNot(contains('llm.provider_error')));
+    });
+
+    test('without the flag the agent log stays silent', () async {
+      final io = await run(const []);
+
+      expect(io.stderrText, isNot(contains('llm.provider_error')));
+      expect(io.stdoutText, isNot(contains('llm.provider_error')));
+    });
+
+    test('CODELAB_DEBUG_LLM_ERRORS=1 works like the flag', () async {
+      final io = await run(
+        const [],
+        extraEnv: {'CODELAB_DEBUG_LLM_ERRORS': '1'},
+      );
+
+      expect(io.stderrText, contains('llm.provider_error.body_enabled'));
+      expect(io.stderrText, isNot(contains('host.plan')));
+    });
+
+    test('with --debug-secrets the lookups join the allowed events', () async {
+      final io = await run(['--debug-llm-errors', '--debug-secrets']);
+
+      expect(io.stderrText, contains('llm.provider_error.body_enabled'));
+      expect(io.stderrText, contains('secrets.lookup'));
+      expect(io.stderrText, isNot(contains('host.plan')));
+    });
+
+    // Сквозной сценарий spec codelab-cli «Флаг без --verbose»: локальный
+    // HTTP-сервер отвечает 400 в форме OpenRouter; `package:http` в
+    // зависимостях CLI нет, поэтому шов `httpClient` не нужен.
+    Future<({FakeCliIo io, int code})> runAgainst400(List<String> flags) async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      const raw =
+          r'{"error":{"message":"Invalid value: REASON-TEXT",'
+          r'"param":"MARKER-IN-PARAM Bearer sk-body-secret-0123456789abcdef"}}';
+      server.listen((request) async {
+        await request.drain<void>();
+        request.response
+          ..statusCode = 400
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode({
+              'error': {
+                'message': 'Provider returned error',
+                'code': 400,
+                'metadata': {'provider_name': 'Google', 'raw': raw},
+              },
+            }),
+          );
+        await request.response.close();
+      });
+      Directory('${tmp.path}/home').createSync();
+      File('${tmp.path}/home/config.yaml').writeAsStringSync('''
+providers:
+  p:
+    kind: openai-compatible
+    base_url: http://127.0.0.1:${server.port}/v1
+    api_key_secret: codelab/p
+    models:
+      m: {}
+agent:
+  default_model: p/m
+''');
+      final io = FakeCliIo();
+      final code = await runCodelab(
+        [
+          '-a',
+          'embedded',
+          ...flags,
+          '-p',
+          'hi',
+          '--timeout',
+          '30s',
+          '-C',
+          tmp.path,
+        ],
+        environment: {
+          'CODELAB_HOME': '${tmp.path}/home',
+          'CODELAB_SECRET_CODELAB_P': 'sk-unit-secret-value',
+        },
+        io: io,
+      ).timeout(const Duration(seconds: 90));
+      return (io: io, code: code);
+    }
+
+    test('end to end: a 400 with the flag logs the three records, the marker '
+        'only in the body record, secrets masked; the turn error has the '
+        'reason without the marker', () async {
+      final (:io, :code) = await runAgainst400(['--debug-llm-errors']);
+
+      final lines = io.stderrText.split('\n');
+      final body = lines.where((l) => l.contains('llm.provider_error.body '));
+      expect(io.stderrText, contains('llm.provider_error.body_enabled'));
+      expect(
+        lines.where((l) => l.contains('] llm.provider_error ')),
+        hasLength(1),
+      );
+      expect(body, hasLength(1));
+      expect(body.single, contains('MARKER-IN-PARAM'));
+      expect(body.single, isNot(contains('sk-body-secret-0123456789abcdef')));
+      expect(lines.where((l) => l.contains('MARKER-IN-PARAM')), hasLength(1));
+      expect(io.stderrText, isNot(contains('sk-unit-secret-value')));
+      expect(io.stderrText, contains('REASON-TEXT'));
+      expect(io.stderrText, isNot(contains('host.plan')));
+      expect(io.stdoutText, isNot(contains('MARKER-IN-PARAM')));
+      expect(code, isNot(0));
+    });
+
+    test('end to end without the flag: the marker is nowhere, the reason is '
+        'still in the turn error', () async {
+      final (:io, :code) = await runAgainst400(const []);
+
+      expect(io.stderrText, isNot(contains('MARKER-IN-PARAM')));
+      expect(io.stdoutText, isNot(contains('MARKER-IN-PARAM')));
+      expect(io.stderrText, isNot(contains('llm.provider_error')));
+      expect(io.stderrText, contains('REASON-TEXT'));
+      expect(code, isNot(0));
+    });
   });
 
   test('the workspace connects to the embedded profile', () async {

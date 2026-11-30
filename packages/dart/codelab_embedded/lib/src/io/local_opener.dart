@@ -28,7 +28,12 @@ import '../embedded_agent_config.dart';
 /// Как использовать: [environment] — `Platform.environment` процесса
 /// (`CODELAB_HOME`, `CODELAB_SECRET_*`, `CODELAB_CONFIG`); тест передаёт
 /// временный. [debugSecrets] включает `secrets.lookup` (`--debug-secrets`;
-/// `CODELAB_DEBUG_SECRETS=1` читается здесь же). [httpClient] — шов тестов
+/// `CODELAB_DEBUG_SECRETS=1` читается здесь же). [debugLlmErrors] включает
+/// режим диагностики ошибок провайдера (`--debug-llm-errors` клиента;
+/// `CODELAB_DEBUG_LLM_ERRORS=1` читается здесь же): вслед за
+/// `llm.provider_error` пишется `llm.provider_error.body` с замаскированным
+/// телом, а при открытии — одна запись `llm.provider_error.body_enabled`
+/// (design.md change `log-provider-error-body`, D3, D11). [httpClient] — шов тестов
 /// (`MockClient`): переданный клиент агент не закрывает, созданный
 /// самостоятельно — закрывает в `dispose` (D6). [clock] — шов детерминизма
 /// (PKG-6): часы сессий, MCP и таймеров источника конфигурации; тест
@@ -50,6 +55,7 @@ EmbeddedAgentOpener localEmbeddedAgentOpener({
   required Map<String, String> environment,
   required Logger logger,
   bool debugSecrets = false,
+  bool debugLlmErrors = false,
   web.Client? httpClient,
   Clock clock = const SystemClock(),
 }) => ({required String cwd, required String hostProfile}) async {
@@ -74,6 +80,13 @@ EmbeddedAgentOpener localEmbeddedAgentOpener({
   }
   final config = loaded.config!;
   final settings = loaded.host!;
+  final logLlmErrorBodies =
+      debugLlmErrors || environment['CODELAB_DEBUG_LLM_ERRORS'] == '1';
+  if (logLlmErrorBodies) {
+    // Переменная легко остаётся в профиле оболочки: одна запись при открытии
+    // сообщает, что лог содержит тела ответов провайдера (D3). Полей нет.
+    logger.log(LogLevel.warning, 'llm.provider_error.body_enabled');
+  }
 
   // Один резолвер на агента: им пользуются и функция модели, и ядро
   // (MCP-серверы конфигурации); `selectionReason` не передаётся (D15
@@ -140,6 +153,7 @@ EmbeddedAgentOpener localEmbeddedAgentOpener({
             LocalExecutionEnv(cwd: sessionCwd, hostEnvironment: environment),
         sessions: journals,
         usageLedger: JsonlUsageLedgerStore(journals),
+        logProviderErrorBodies: logLlmErrorBodies,
         secrets: secrets,
         http: http,
         closeHttpOnDispose: owned,
