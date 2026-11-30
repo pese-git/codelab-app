@@ -31,6 +31,7 @@ import '../secrets/secret_names.dart';
 import 'config_issue.dart' show inlineSecretKeys;
 import 'config_tree.dart';
 import 'key_path.dart';
+import 'secret_name_rule.dart' show isSecretLikeName;
 
 /// Вид находки CFG-9 (design.md change `add-config-literal-secrets-and-migrate`,
 /// D3, D7): от него зависит, что делают с находкой загрузка и мигратор.
@@ -322,6 +323,74 @@ List<InlineSecretFinding> valueFindings(KeyPath path, String value) {
   return out;
 }
 
+/// Заменяет участки литеральных секретов в [text] меткой
+/// `[REDACTED:<tag>]` (по одной на участок).
+///
+/// Почему здесь: распознавание форматов токенов живёт только в этом файле
+/// (`AGENTS.md` ядра §5), а маскированию тела HTTP-ошибки провайдера нужна
+/// именно замена участков, а не только ответ «есть ли секрет»
+/// (design.md change `log-provider-error-body`, D4).
+///
+/// Для чего: внутренний потребитель — `maskProviderErrorBody` и причина
+/// ошибки в `describeHttpError`. Текст целиком считается литералом: `${…}` в
+/// нём не ссылка конфига, и `${sk-ant-…}` маскируется. Если участков больше предела ([_maxSpans]) —
+/// fail closed: возвращается `<redacted: too many secrets>`, а не частично
+/// замаскированный текст.
+///
+/// Как использовать: вызывать после замены точных секретов и масок адресов.
+/// Функция внутренняя: в барель `codelab_agent_core.dart` не экспортируется
+/// (набор `show` у `inline_secrets.dart` не меняется), повторный вызов на
+/// своём результате его не меняет.
+String maskInlineSecretSpans(String text) {
+  // Сначала пары JSON с секретным именем: значение в усечённом теле может
+  // не иметь закрывающей кавычки, и шаблоны формата его не увидят.
+  final jsonMasked = _maskJsonSecretPairs(text);
+  final scan = _scan(jsonMasked, wholeText: true);
+  if (scan.truncated) {
+    return '<redacted: too many secrets>';
+  }
+  if (scan.matches.isEmpty) {
+    return jsonMasked;
+  }
+  // С конца к началу: смещения предыдущих участков не сдвигаются.
+  final ordered = [...scan.matches]..sort((a, b) => b.start.compareTo(a.start));
+  var result = jsonMasked;
+  for (final m in ordered) {
+    result =
+        '${result.substring(0, m.start)}[REDACTED:${m.pattern.tag}]'
+        '${result.substring(m.end)}';
+  }
+  return result;
+}
+
+/// Пара `"имя": "значение"` (в том числе с `\"` внутри строки текста), где
+/// имя секретное по `isSecretLikeName`: значение заменяется на
+/// `[REDACTED:json-key]`. Значение идёт до закрывающей кавычки или до конца
+/// текста — тело, усечённое на пределе чтения, остаётся замаскированным
+/// (fail closed). Имя ограничено 64 символами, поиск линеен.
+final _jsonPair = RegExp(
+  r'\\?"([A-Za-z0-9_\-]{1,64})\\?"\s{0,16}:\s{0,16}\\?"((?:[^"\\]|\\[^"])+)',
+);
+
+String _maskJsonSecretPairs(String text) {
+  if (!text.contains(':')) {
+    return text;
+  }
+  final spans = <(int, int)>[];
+  for (final m in _jsonPair.allMatches(text)) {
+    if (isSecretLikeName(m.group(1)!)) {
+      final value = m.group(2)!;
+      spans.add((m.end - value.length, m.end));
+    }
+  }
+  var result = text;
+  for (final (start, end) in spans.reversed) {
+    result =
+        '${result.substring(0, start)}[REDACTED:json-key]${result.substring(end)}';
+  }
+  return result;
+}
+
 // ---- шаблоны §12.4 ---------------------------------------------------------
 
 /// Подстановка `${…}`: `${VAR}` или `${secret:name}`. Тело без `$` и `}` и
@@ -544,15 +613,26 @@ final _urlPattern = _Pattern('connection-string', _urlWithPassword, group: 1);
 /// Иначе возвращаются все участки; список упорядочен по приоритету шаблона,
 /// затем по началу, участок с меньшим приоритетом, пересёкшийся с уже
 /// выбранным, отбрасывается (`Bearer ghp_…` даёт один участок `github`).
-_Scan _scan(String value, {bool firstOnly = false, bool asName = false}) {
+_Scan _scan(
+  String value, {
+  bool firstOnly = false,
+  bool asName = false,
+  bool wholeText = false,
+}) {
   if (value.isEmpty) {
     return (matches: const [], truncated: false);
   }
   // Литеральные части между подстановками: `Bearer ${secret:x}` даёт часть
   // `Bearer `, и шаблоны порознь её не принимают.
+  //
+  // [wholeText] — текст не из конфигурации (тело ошибки провайдера, причина):
+  // `${…}` в нём не ссылка, а обычные символы, и обёртка `${sk-ant-…}` не
+  // должна выводить секрет из-под маскирования (design.md change
+  // `log-provider-error-body`, D4).
   final parts = <(int, String)>[];
   var cursor = 0;
-  for (final m in _substitution.allMatches(value)) {
+  for (final m
+      in wholeText ? const <RegExpMatch>[] : _substitution.allMatches(value)) {
     if (m.start > cursor) {
       parts.add((cursor, value.substring(cursor, m.start)));
     }
@@ -596,7 +676,10 @@ _Scan _scan(String value, {bool firstOnly = false, bool asName = false}) {
     // Литеральные куски пароля: подстановки из них вырезаны.
     var from = 0;
     final chunks = <(int, int)>[];
-    for (final s in _substitution.allMatches(password)) {
+    for (final s
+        in wholeText
+            ? const <RegExpMatch>[]
+            : _substitution.allMatches(password)) {
       if (s.start > from) {
         chunks.add((base + from, base + s.start));
       }

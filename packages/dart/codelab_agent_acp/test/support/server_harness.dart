@@ -130,6 +130,10 @@ final class ServerHarness {
   /// запись определённого события бросить исключение (сбой в `after:` ответа).
   /// `ServerHarness.logger` остаётся внутренним `RecordingLogger`.
   ///
+  /// [provider] — настоящий адаптер провайдера вместо сценария модели:
+  /// тест подаёт `MockClient` и проверяет, что доходит до ACP (design.md
+  /// change `log-provider-error-body`, D9, задача 2.4).
+  ///
   /// [defaultModel] и [compaction] — модель по умолчанию (например, с ценами
   /// `ModelCost`) и пороги сжатия для `CoreConfig`, когда нет
   /// [configSource] и [rootConfig] (design.md change `add-usage-extension`,
@@ -160,6 +164,7 @@ final class ServerHarness {
     CompactionOverrides compaction = const CompactionOverrides(),
     UsageLedgerStore? usageLedger,
     Logger Function(RecordingLogger inner)? wrapLogger,
+    StreamFunction Function(Clock clock, Logger logger)? provider,
   }) async {
     final clock = FakeClock();
     final recording = RecordingLogger();
@@ -176,6 +181,7 @@ final class ServerHarness {
     final initial = configSource?.initial.config ?? rootConfig;
     ModelCatalog catalogOf(CoreConfig config) =>
         StaticModelCatalog(config.providers, logger: logger);
+    final providerStream = provider?.call(clock, logger);
     final core = buildAgentCore(
       profile: HostProfile.of(profile).narrowed({
         if (localListing == null && localEnv == null)
@@ -216,10 +222,12 @@ final class ServerHarness {
                   model.call(model_, context, cancel: cancel),
               catalog: catalogOf(config),
             ),
-      streamFunction: (model_, context, {cancel}) {
-        toolsSeen.add([for (final tool in context.tools) tool.name]);
-        return model.call(model_, context, cancel: cancel);
-      },
+      streamFunction:
+          providerStream ??
+          (model_, context, {cancel}) {
+            toolsSeen.add([for (final tool in context.tools) tool.name]);
+            return model.call(model_, context, cancel: cancel);
+          },
     );
     final server = AcpAgentServer(
       core: wrapRuntime == null

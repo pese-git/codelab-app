@@ -1,0 +1,4 @@
+data: {"id":"chatcmpl-fixture","object":"chat.completion.chunk","created":1767225600,"model":"gpt-fixture","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}
+
+data: {"error":{"code":502,"message":"Provider returned error","metadata":{"provider_name":"Google AI Studio","raw":"{\"error\":{\"message\":\"Internal error encountered.\",\"status\":\"INTERNAL\",\"param\":\"PARAM-MARKER-5c1e\"}}"},"api_key":"sk-live-0123456789abcdefghij"}}
+
