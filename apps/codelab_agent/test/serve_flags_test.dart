@@ -74,6 +74,46 @@ void main() {
     );
   });
 
+  group('--debug-llm-errors (change log-provider-error-body, D3)', () {
+    test('флаг включает режим, по умолчанию он выключен', () {
+      expect(parse(scripted).debugLlmErrors, isFalse);
+      expect(parse([...scripted, '--debug-llm-errors']).debugLlmErrors, isTrue);
+    });
+
+    test('CODELAB_DEBUG_LLM_ERRORS=1 включает режим; другие значения нет', () {
+      expect(
+        parse(scripted, {'CODELAB_DEBUG_LLM_ERRORS': '1'}).debugLlmErrors,
+        isTrue,
+      );
+      for (final other in ['0', 'true', '', 'yes']) {
+        expect(
+          parse(scripted, {'CODELAB_DEBUG_LLM_ERRORS': other}).debugLlmErrors,
+          isFalse,
+          reason: other,
+        );
+      }
+    });
+
+    test('режим не меняет уровень лога', () {
+      expect(
+        parse([...scripted, '--debug-llm-errors']).logLevel,
+        parse(scripted).logLevel,
+      );
+    });
+
+    test('флаг без значения', () {
+      expect(
+        () => parse([...scripted, '--debug-llm-errors=1']),
+        throwsA(isA<UsageError>()),
+      );
+    });
+
+    test('справка называет флаг и предупреждает о фрагментах запроса', () {
+      expect(serveUsage(), contains('--debug-llm-errors'));
+      expect(serveUsage(), contains('may include fragments of the request'));
+    });
+  });
+
   group('transport', () {
     test('--stdio and --ws with defaults', () {
       expect(parse(scripted).transport, ServeTransport.stdio);
