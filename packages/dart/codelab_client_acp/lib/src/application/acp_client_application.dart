@@ -949,10 +949,8 @@ final class AcpClientApplication {
               // журнал идут только класс и код, а не `toString()`.
               if (_basePayloadPolicy == ProtocolPayloadPolicy.full)
                 'error': _redactor.redactText('$error')
-              else ...{
-                'error_class': error.runtimeType.toString(),
-                'error_code': ?jsonRpcErrorCodeOf(error),
-              },
+              else
+                ...failureMetadataContext(error),
             },
           );
     }
@@ -1586,7 +1584,7 @@ final class AcpClientApplication {
           'method': pending.method,
           'requestId': response.id.toJsonValue(),
           if (metadataOnly)
-            'error_code': agentError.code
+            ...failureMetadataContext(agentError)
           else
             'error': agentError.toJson(),
         },
