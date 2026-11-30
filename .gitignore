@@ -34,6 +34,8 @@ pubspec_overrides.yaml
 site/node_modules/
 site/dist/
 site/.astro/
+# Лог локальной сборки Docker-образа сайта.
+site/build.log
 
 crash.txt
 
