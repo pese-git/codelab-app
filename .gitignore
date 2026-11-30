@@ -20,6 +20,8 @@
 build/
 coverage/
 .widget_preview/
+# Локальные настройки расширений Flutter DevTools, создаются IDE на каждой машине.
+devtools_options.yaml
 pubspec_overrides.yaml
 *.freezed.dart
 !packages/dart/codelab_client_acp/lib/src/domain/state_machines.freezed.dart
@@ -37,3 +39,10 @@ crash.txt
 
 # FVM Version Cache
 .fvm/
+
+
+**/ExportOptions-AppStore.plist
+
+**/upload_certificate.pem
+**/prod.keystore.properties
+**/openidealab-release-key.jks

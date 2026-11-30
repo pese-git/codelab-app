@@ -146,16 +146,38 @@ void main() {
       );
       expect(find.textContaining('echo subagent-hello'), findsWidgets);
 
+      // Переходы строки внука пишет подписка на Cubit, оформленная до Allow:
+      // `tester.pump` ждёт кадр окна, а при фоновом окне macOS кадры могут
+      // стоять секунды, и опрос по кадрам пропускает короткое `running`
+      // (задержка ответа внука в сценарии — лишь 3 с). Поток Cubit-а отдаёт
+      // каждое состояние независимо от кадров, поэтому проверка видимого
+      // `running` не зависит от скорости отрисовки.
+      final seenStates = <SubagentRowState>[];
+      final subscription = shellCubit.stream.listen((_) {
+        final state = grandchild()?.state;
+        if (state != null && (seenStates.isEmpty || seenStates.last != state)) {
+          seenStates.add(state);
+        }
+      });
+      addTearDown(subscription.cancel);
+
       await tester.tap(allow);
       await tester.pump();
 
-      // Сценарий держит ответ внука 3 с (`delayMs`), поэтому строка успевает
-      // побыть `running`, а не сразу `completed`.
       await waitFor(
-        () => grandchild()?.state != SubagentRowState.awaitingApproval,
-        'the row must leave awaiting approval after Allow',
+        () => seenStates.contains(SubagentRowState.completed),
+        'the row must reach completed after Allow',
       );
-      expect(grandchild()?.state, SubagentRowState.running);
+      // Спецификация (agent-workbench-ui, «Панель Agents v1»): после Allow
+      // строка возвращается в `running`, а не перескакивает сразу в
+      // `completed`.
+      expect(
+        seenStates.indexOf(SubagentRowState.running),
+        allOf(greaterThanOrEqualTo(0), lessThan(seenStates.length - 1)),
+        reason:
+            'after Allow the row passes through running to completed: '
+            '$seenStates',
+      );
 
       shellCubit.openPane(ToolPane.agents);
       await tester.pump(const Duration(milliseconds: 300));

@@ -109,7 +109,7 @@
 **Показать шаги снова.** Закройте приложение и удалите флаг:
 
 ```bash
-defaults delete com.example.codelabApp flutter.codelab.app.onboarding_done
+defaults delete com.openidealab.codelab flutter.codelab.app.onboarding_done
 ```
 
 Префикс `flutter.` добавляет `shared_preferences`; идентификатор домена — как в [эксплуатации](../operations.md#данные-приложения-вне-codelab_home). Конфигурация агента и сессии не затрагиваются.
