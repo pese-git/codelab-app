@@ -4,6 +4,7 @@
 .codex/
 .opencode/
 .idea/
+.vscode/
 *.iml
 .claude/*
 !.claude/agents/
@@ -19,12 +20,13 @@
 build/
 coverage/
 .widget_preview/
+# Локальные настройки расширений Flutter DevTools, создаются IDE на каждой машине.
+devtools_options.yaml
 pubspec_overrides.yaml
 *.freezed.dart
 !packages/dart/codelab_client_acp/lib/src/domain/state_machines.freezed.dart
 
 # FVM: keep the project config tracked, ignore local SDK metadata/binaries.
-.fvm/*
 !.fvm/
 !.fvm/fvm_config.json
 
@@ -32,3 +34,17 @@ pubspec_overrides.yaml
 site/node_modules/
 site/dist/
 site/.astro/
+# Лог локальной сборки Docker-образа сайта.
+site/build.log
+
+crash.txt
+
+# FVM Version Cache
+.fvm/
+
+
+**/ExportOptions-AppStore.plist
+
+**/upload_certificate.pem
+**/prod.keystore.properties
+**/openidealab-release-key.jks

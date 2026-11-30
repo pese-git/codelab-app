@@ -2,6 +2,8 @@
 
 Набор Fluent UI виджетов рабочего места CodeLab: лента диалога, одобрения, панели дока, настройки, боковая панель сессий. Пакет только рисует. Решения и данные приходят из приложения `apps/codelab_desktop` уже готовыми.
 
+Подробное руководство разработчика — слои, тема, устройство ключевых виджетов, локализация, сочетания клавиш, тесты, рецепты и частые проблемы — в [`doc/README.md`](doc/README.md). Этот файл — краткий обзор.
+
 ## Место в архитектуре
 
 Пакет лежит в `packages/flutter/`, поэтому ему разрешена зависимость от Flutter. Внутренних пакетов CodeLab он не использует. Единственный потребитель сейчас — `apps/codelab_desktop`.
@@ -18,7 +20,7 @@ flowchart LR
 
 Зависимости на схеме взяты из `pubspec.yaml`. `gpt_markdown` и `val_highlight` импортируются только из `lib/src/rendering/`.
 
-Модели ACP и состояние клиента в пакет не попадают. Маппер приложения (`apps/codelab_desktop/lib/features/workbench/application/ui_mappers.dart`) переводит их в типы кита: `CodeLabTranscriptRow`, `CodeLabToolCallRow`, `CodeLabNoticeRow`, `CodeLabTranscriptApproval`. Слои приложения описаны в [`docs/architecture/layers-and-dependencies.md`](../../../docs/architecture/layers-and-dependencies.md), приложение — в [`development.md`](../../../apps/codelab_desktop/doc/development.md).
+Модели ACP и состояние клиента в пакет не попадают. Маппер приложения (`apps/codelab_desktop/lib/features/workbench/application/ui_mappers.dart`) переводит их в типы кита: `CodeLabTranscriptRow`, `CodeLabToolCallRow`, `CodeLabNoticeRow`, `CodeLabTranscriptApproval`. Слои приложения описаны в [`docs/architecture/layers-and-dependencies.md`](../../../docs/architecture/layers-and-dependencies.md), приложение — в [обзор приложения](../../../apps/codelab_desktop/doc/01-overview.md).
 
 ## Граница: никакой логики
 
@@ -33,7 +35,7 @@ flowchart LR
 | Слой (`lib/src/`) | Для чего | Примеры |
 |---|---|---|
 | `atomics/` | базовые элементы без составных частей кита | `CodeLabText` (роли `title`…`mono`), `CodeLabBadge`, `CodeLabButton`, `CodeLabIconButton`, `CodeLabIcon`, `CodeLabMonospaceBlock`, `CodeLabStatusIndicator`, `CodeLabResizeHandle`, `CodeLabDialogTitle`, `CodeLabProgressIndicator`, `CodeLabTone`, `CodeLabShortcut` (каталог сочетаний), `CodeLabKeycaps`, `CodeLabPalette` (цвета тонов из темы) |
-| `molecules/` | составные из атомов | `CodeLabKeyValueList`, `CodeLabStepBreadcrumb`, `CodeLabSetupSteps`, `CodeLabThoughtBlock`, `CodeLabToolCallSummary`, `CodeLabPromptComposer`, `CodeLabApprovalOptionGroup`, `CodeLabSessionStatusBar`, `CodeLabConnectionBanner`, `CodeLabForm`, `CodeLabSettingsRow`, `CodeLabSettingsSection`, `CodeLabExpanderCard`, `CodeLabSelectorBar`, `CodeLabTextDisclosure`, `CodeLabConnectionStatusRow`, `CodeLabToolPane` |
+| `molecules/` | составные из атомов | `CodeLabKeyValueList`, `CodeLabStepBreadcrumb`, `CodeLabSetupSteps`, `CodeLabThoughtBlock`, `CodeLabToolCallSummary`, `CodeLabPromptComposer`, `CodeLabApprovalOptionGroup`, `CodeLabSessionStatusBar`, `CodeLabConnectionBanner`, `CodeLabForm`, `CodeLabSettingsRow`, `CodeLabSettingsSection`, `CodeLabExpanderCard`, `CodeLabSelectorBar`, `CodeLabTextDisclosure`, `CodeLabConnectionStatusRow`, `ToolPane` и `toolPaneTitleOf` |
 | `rendering/` | отрисовка ответа агента как markdown | `CodeLabMarkdown`, `CodeLabMarkdownConfig`, `CodeLabMarkdownScope`, `CodeLabCodeBlock`, `CodeLabCodeTheme`, `CodeLabCodeHighlighter`, `CodeLabMarkdownStats`, `escapeForDisplay` (экранирование недоверенного текста) |
 | `organisms/` | ленты, плитки, панели, экраны | `CodeLabTranscriptPanel`, `CodeLabToolCallTile`, `CodeLabApprovalPrompt`, `CodeLabStatusTable`, `CodeLabUsagePane`, `CodeLabTerminalPane`, `CodeLabAgentsPane`, `CodeLabToolDock`, `CodeLabSessionSidebar`, `CodeLabFileTree`, `CodeLabFilePreview`, `CodeLabProgressChecklist`, `CodeLabPromptQueuePanel`, `CodeLabSettingsNavigation`, `CodeLabConnectionScreen`, `CodeLabStartScreen`, `CodeLabOpenProjectScreen`, `CodeLabOpenProjectBody`, `CodeLabAppBar`, `CodeLabActivityBar`, `CodeLabSessionPaneHeader`, `CodeLabWorkbenchLayout`, `CodeLabWorkbenchShortcuts`, `CodeLabShortcutTable` |
 
@@ -171,5 +173,6 @@ fvm dart analyze
 
 ## Смотрите также
 
-- [`apps/codelab_desktop/doc/development.md`](../../../apps/codelab_desktop/doc/development.md) — как приложение собирает данные для виджетов.
+- [`doc/README.md`](doc/README.md) — руководство разработчика по UI-киту: оглавление и порядок чтения.
+- [`apps/codelab_desktop/doc/03-state-flow.md`](../../../apps/codelab_desktop/doc/03-state-flow.md) — как приложение собирает данные для виджетов.
 - [`docs/architecture/layers-and-dependencies.md`](../../../docs/architecture/layers-and-dependencies.md) — слои и направление зависимостей.

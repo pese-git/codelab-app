@@ -106,6 +106,10 @@ fvm dart test
 
 Тесты идут на Dart VM: настоящие файлы во временной папке, дочерние процессы `/bin/sh`, агент из `codelab_acp_testing` и WebSocket-сервер на loopback. Сети наружу нет.
 
+## Руководство разработчика
+
+Подробнее — в [`doc/README.md`](doc/README.md): карта `lib/src/`, кто собирает адаптеры, форматы файлов и рецепт нового JSON-хранилища.
+
 ## Правила пакета
 
 Правила для изменений — в [`AGENTS.md`](AGENTS.md). Главное: `lib/**` не импортирует Flutter, секреты не пишутся в файлы, политики в пакете нет.
@@ -116,4 +120,4 @@ fvm dart test
 - [`codelab_client_acp`](../codelab_client_acp/README.md) — протокольный клиент и порты `fs/*`, `terminal/*`.
 - [`codelab_acp_transports`](../codelab_acp_transports/README.md) — транспорты stdio и WebSocket.
 - [`codelab_embedded`](../codelab_embedded/README.md) — встроенный агент, который открывают резолверы приложений.
-- [Разработка `codelab`](../../../apps/codelab_cli/doc/development.md), [разработка CodeLab app](../../../apps/codelab_desktop/doc/development.md).
+- [Разработка `codelab`](../../../apps/codelab_cli/doc/01-overview.md), [разработка CodeLab app](../../../apps/codelab_desktop/doc/01-overview.md).

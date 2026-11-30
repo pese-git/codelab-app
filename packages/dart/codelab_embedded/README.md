@@ -76,7 +76,7 @@ await agent.dispose();
 - Переменная `CODELAB_TEST_SECRET_STORE` читается только в сборке с `-DCODELAB_ALLOW_TEST_SECRETS=true`.
 - Необязательные параметры `localEmbeddedAgentOpener`: `debugSecrets`, `httpClient`, `clock`.
 
-Профиль подключения `embedded` (и его алиас `default`) — профиль клиента по умолчанию; значение `hostProfile` в нём выбирает клиент: `embedded-cli` у `codelab`, `embedded-app-desktop` у приложения. Как пользователь выбирает агента — [руководство `codelab`](../../../apps/codelab_cli/doc/user-guide.md#выбрать-агента).
+Профиль подключения `embedded` (и его алиас `default`) — профиль клиента по умолчанию; значение `hostProfile` в нём выбирает клиент: `embedded-cli` у `codelab`, `embedded-app-desktop` у приложения. Как пользователь выбирает агента — [руководство `codelab`](../../../apps/codelab_cli/doc/user/05-folder-model-agent.md#выбрать-агента).
 
 ## Ключевой поток
 
@@ -133,17 +133,21 @@ fvm dart run melos run web-compile
 
 `benchmark/stream_latency_benchmark.dart` замеряет задержку потока с настоящим клиентским слоем.
 
+## Руководство разработчика
+
+Подробнее об устройстве моста, тестах, рецептах расширения и частых проблемах — в [руководстве разработчика](doc/README.md).
+
 ## Правила пакета
 
 Правила для изменений — в [`AGENTS.md`](AGENTS.md). Главное: `dependencies` — подмножество allowlist сторожа, расширение требует OpenSpec change; метод, поле или состояние ACP мост не добавляет.
 
 ## Смотрите также
 
-- [`codelab_agent_core`](../codelab_agent_core/README.md) и [порты хоста](../codelab_agent_core/doc/host-ports.md) — ядро и `AgentCoreServices`;
+- [`codelab_agent_core`](../codelab_agent_core/README.md) и [сборка ядра и порты хоста](../codelab_agent_core/doc/02-assembly-and-hosts.md) — ядро и `AgentCoreServices`;
 - [`codelab_agent_io`](../codelab_agent_io/README.md) — `dart:io`-реализации портов, `ConfigLoader`;
 - [`codelab_agent_mcp`](../codelab_agent_mcp/README.md) — MCP-клиент;
 - [`codelab_agent_acp`](../codelab_agent_acp/README.md) — `AcpAgentServer`;
 - [`codelab_acp_transports`](../codelab_acp_transports/README.md) — `InProcessAcpLink`;
 - [`codelab_setup`](../codelab_setup/README.md) — второй мост, настройки агента для клиентов;
-- [`apps/codelab_cli/doc/development.md`](../../../apps/codelab_cli/doc/development.md) и [`apps/codelab_desktop/doc/development.md`](../../../apps/codelab_desktop/doc/development.md) — как клиенты используют мост;
+- [`apps/codelab_cli/doc/02-startup-and-composition.md`](../../../apps/codelab_cli/doc/02-startup-and-composition.md) и [`apps/codelab_desktop/doc/07-embedded-agent-and-connections.md`](../../../apps/codelab_desktop/doc/07-embedded-agent-and-connections.md) — как клиенты используют мост;
 - [`openspec/specs/embedded-agent/spec.md`](../../../openspec/specs/embedded-agent/spec.md), [`09-12-stage-7-embedded.md`](../../../docs/architecture/proposals/dart-agent-and-clients/09-12-stage-7-embedded.md).

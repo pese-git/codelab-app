@@ -15,6 +15,7 @@ import '../domain/state_machines.dart';
 import '../domain/terminal_access.dart';
 import '../infrastructure/structured_log_logger.dart';
 import 'application_models.dart';
+import 'failure_metadata.dart';
 import 'protocol_frame.dart';
 import 'protocol_frame_recorder.dart';
 import 'usage_ledger_reply.dart';
@@ -327,6 +328,16 @@ final class AcpClientApplication {
   /// Исходящий кадр публикуется до передачи транспорту: кадр — «что клиент
   /// отдал транспорту». Подписаться нужно до `connect`, поток broadcast.
   Stream<ProtocolFrame> get protocolFrames => _frameController.stream;
+
+  /// Базовая политика payload, переданная в конструктор (D2, D3).
+  ///
+  /// Почему геттер: kit и app решают, что писать в диагностику о сбое, по
+  /// единственному источнику — этому параметру ядра; второго параметра у них
+  /// нет, рассинхронизация невозможна (D3, «Текст ошибки агента»).
+  ///
+  /// Это НЕ действующая политика кадров: режим Trace ([setFrameTrace]) её не
+  /// меняет — он касается только кадров, а не журнала.
+  ProtocolPayloadPolicy get protocolPayloads => _basePayloadPolicy;
 
   /// `true`, если базовая политика — `metadataOnly`, и режим Trace возможен
   /// (D17); при базовой `full` payload и так полные.
@@ -647,8 +658,10 @@ final class AcpClientApplication {
       }
       final failedSession = SessionStateMachine.failTurn(
         _requireSession(command.sessionId),
-        message: error.toString(),
-        failure: _promptFailureOf(error),
+        // Текст для пользователя (транскрипт): текст агента сохраняется при
+        // любой политике, но проходит через маскирование (D3).
+        message: _redactor.redactText(error.toString()),
+        failure: _redactPromptFailure(_promptFailureOf(error)),
         completedAt: DateTime.now(),
       ).stateOrThrow;
 
@@ -656,6 +669,27 @@ final class AcpClientApplication {
       rethrow;
     }
   }
+
+  /// Маскирует секреты в тексте типизированного сбоя хода.
+  ///
+  /// Почему: `PromptFailure.message` несёт текст агента, и его показывают
+  /// заметка app и вывод CLI (в headless — stderr); spec structured-logging
+  /// требует «после маскирования секретов» при любой политике (D3, «Текст
+  /// ошибки агента»). Единственное место: значение строится здесь же, в
+  /// ядре, потребители получают уже безопасный текст.
+  PromptFailure _redactPromptFailure(PromptFailure failure) =>
+      switch (failure) {
+        AgentPromptFailure() => failure.copyWith(
+          message: _redactor.redactText(failure.message),
+        ),
+        RequestPromptFailure() => failure.copyWith(
+          message: _redactor.redactText(failure.message),
+        ),
+        UnknownPromptFailure() => failure.copyWith(
+          message: _redactor.redactText(failure.message),
+        ),
+        ConnectionLostPromptFailure() => failure,
+      };
 
   Future<PromptTurn> cancelTurn(CancelTurnCommand command) async {
     final generation = _generation;
@@ -896,6 +930,11 @@ final class AcpClientApplication {
   ///
   /// Ошибка проходит редакцию секретов: сообщения транспортов могут
   /// содержать командную строку или заголовки.
+  ///
+  /// Текст ошибки агента — payload (D3, «Текст ошибки агента»): при базовой
+  /// `metadataOnly` запись несёт только `error_class` и `error_code` (если
+  /// причина — `JsonRpcError`), без `error`; при `full` — `error` с текстом
+  /// после маскирования.
   void _requireCurrentAttempt(int generation, String phase, Object error) {
     if (generation != _generation) {
       _logger
@@ -906,7 +945,12 @@ final class AcpClientApplication {
             context: {
               'phase': phase,
               'current_generation': _generation,
-              'error': _redactor.redactText('$error'),
+              // Текст ошибки агента — payload (D3): при `metadataOnly` в
+              // журнал идут только класс и код, а не `toString()`.
+              if (_basePayloadPolicy == ProtocolPayloadPolicy.full)
+                'error': _redactor.redactText('$error')
+              else
+                ...failureMetadataContext(error),
             },
           );
     }
@@ -1521,24 +1565,34 @@ final class AcpClientApplication {
           .debug('response_ignored', context: {'reason': 'no_pending_request'});
       return;
     }
-    if (response.error != null) {
+    final agentError = response.error;
+    if (agentError != null) {
+      // Текст ответа-ошибки агента — payload (D3, «Текст ошибки агента»):
+      // при `metadataOnly` запись журнала несёт метод, id, код и стандартное
+      // имя, а текст агента получает только вызывающий через исключение.
+      final metadataOnly =
+          _basePayloadPolicy == ProtocolPayloadPolicy.metadataOnly;
       _recordDiagnostic(
         message:
-            'ACP request ${pending.method} failed: ${response.error?.message}',
+            'ACP request ${pending.method} failed: '
+            '${metadataOnly ? describeFailureMetadata(agentError) : agentError.message}',
         severity: DiagnosticSeverity.error,
         source: 'application.protocol',
-        cause: response.error,
+        cause: agentError,
         requestId: response.id.toJsonValue().toString(),
         context: {
           'method': pending.method,
           'requestId': response.id.toJsonValue(),
-          'error': response.error?.toJson(),
+          if (metadataOnly)
+            ...failureMetadataContext(agentError)
+          else
+            'error': agentError.toJson(),
         },
       );
       pending.completeError(
         AcpClientApplicationException(
-          'ACP request ${pending.method} failed: ${response.error?.message}',
-          cause: response.error,
+          'ACP request ${pending.method} failed: ${agentError.message}',
+          cause: agentError,
         ),
       );
       return;
@@ -2655,15 +2709,23 @@ final class AcpClientApplication {
           source: 'transport',
           component: transportComponent,
           cause: error,
-          context: {'code': error.code.name, 'cause': error.cause?.toString()},
+          // Внутренняя причина (`SocketException`, исключение разбора с
+          // фрагментом кадра) проходит ту же политику, что и `cause` записи:
+          // при `metadataOnly` — только класс (observability.md §48а). Ключ
+          // `inner_cause`, а не `cause`: ключ `cause` записи журнала занят
+          // причиной самой диагностики и перекрывал бы вложенную (D3).
+          context: {
+            'code': error.code.name,
+            'inner_cause': _causeDetail(error.cause),
+          },
         );
-        // Unexpected transport loss (e.g. the stdio child process dying)
-        // must reach `connectionStateChanges`, not just diagnostics —
-        // otherwise the UI has no way to observe it and stays stuck showing
-        // a connection/turn that no longer exists. `disconnected` is the
-        // only state `ConnectionStateMachine._fail` rejects, so guard
-        // against it the same way `_establishConnection` already does
-        // before an intentional disconnect.
+        // Неожиданная потеря транспорта (например, смерть дочернего процесса
+        // stdio) должна дойти до `connectionStateChanges`, а не только до
+        // диагностики: иначе UI её не увидит и продолжит показывать
+        // соединение и ход, которых уже нет. `ConnectionStateMachine._fail`
+        // отвергает только состояние `disconnected`, поэтому оно
+        // исключается так же, как `_establishConnection` делает перед
+        // намеренным отключением.
         final wasReady = _connectionState is ClientConnectionReady;
         // Агент может завершиться и во время `initialize` (неверные
         // аргументы, сбой старта): ответа на него тоже не будет, и `connect`
@@ -2776,7 +2838,7 @@ final class AcpClientApplication {
 
   /// Сырые данные сообщения для диагностики и журнала по базовой политике.
   ///
-  /// Почему: диагностика уходит в поток `diagnostics`, в состояние сессий и во
+  /// Почему: диагностика уходит в поток `diagnostics`, в буфер клиента и во
   /// встроенный журнал, где в release не должно быть ни промптов, ни
   /// содержимого файлов (решение пользователя к ревью change
   /// `redesign-protocol-pane`; D3). Trace эти данные не раскрывает — как и
@@ -2795,6 +2857,45 @@ final class AcpClientApplication {
     }
   }
 
+  /// Описание причины сбоя для диагностики и журнала по базовой политике.
+  ///
+  /// Почему: текст исключения может нести данные агента и окружения — путь,
+  /// текст `SocketException`, фрагмент кадра в исключении разбора, — а в
+  /// release журнал и диагностика не должны их содержать (D3 change
+  /// `redesign-protocol-pane`, `observability.md` §48а).
+  ///
+  /// Для чего: единственное место, где решается, попадёт ли текст причины
+  /// наружу: поле [DiagnosticEntry.cause] и вложенные причины в `context`.
+  ///
+  /// Как использовать: при `full` — замаскированный `toString()`, иначе —
+  /// только класс ошибки; без причины — `null`. Trace на результат не
+  /// влияет, как и у [_rawPayloadContext].
+  String? _causeDetail(Object? cause) => switch (cause) {
+    null => null,
+    _ when _basePayloadPolicy == ProtocolPayloadPolicy.full =>
+      _redactor.redactText(cause.toString()),
+    _ => cause.runtimeType.toString(),
+  };
+
+  /// Записывает диагностическое событие в единственный буфер клиента.
+  ///
+  /// Почему: копия записи в каждой сессии росла без предела и публиковала
+  /// `sessionChanges` на каждое событие транспорта (OBS-004, D3 change
+  /// `align-cross-cutting-specs`).
+  ///
+  /// Для чего: запись попадает только в ограниченный буфер
+  /// [AcpClientApplication.diagnostics] (последние 500), поток
+  /// `diagnosticChanges` и журнал; снимки сессий не меняются. До потребителей
+  /// app и CLI запись доходит через журнал (`_logDiagnosticEntry` →
+  /// `Logger`); у `diagnosticChanges` в продукте подписчиков нет — это API
+  /// для хостов.
+  ///
+  /// Как использовать: вызывают обработчики ошибок транспорта и протокола
+  /// внутри [AcpClientApplication] (разбор ответа, входящие запросы, сбой
+  /// отправки, диагностика транспорта). `message`, `context` и причина
+  /// маскируются здесь же; `component`/`sessionId`/`requestId`/`toolCallId`
+  /// нужны для корреляции записи журнала. Хосты читают `diagnostics` или
+  /// подписываются на `diagnosticChanges`, а не берут данные из сессии.
   void _recordDiagnostic({
     required String message,
     required DiagnosticSeverity severity,
@@ -2812,14 +2913,7 @@ final class AcpClientApplication {
       severity: severity,
       source: source,
       context: _redactor.redactMap(context),
-      // Текст исключения может нести данные агента (путь, значение поля): при
-      // базовой `metadataOnly` пишется только класс ошибки (D3 change
-      // `redesign-protocol-pane`).
-      cause: cause == null
-          ? null
-          : _basePayloadPolicy == ProtocolPayloadPolicy.full
-          ? _redactor.redactText(cause.toString())
-          : cause.runtimeType.toString(),
+      cause: _causeDetail(cause),
       createdAt: DateTime.now(),
     );
 
@@ -2831,12 +2925,6 @@ final class AcpClientApplication {
       _diagnosticController.add(entry);
     }
 
-    for (final session in _sessions.values.toList(growable: false)) {
-      _storeSession(
-        session.copyWith(diagnostics: [...session.diagnostics, entry]),
-      );
-    }
-
     _logDiagnosticEntry(
       entry,
       component: component ?? _componentForSource(source),
@@ -2846,10 +2934,14 @@ final class AcpClientApplication {
     );
   }
 
-  /// Emits [entry] (already redacted by [_recordDiagnostic] — reused as-is,
-  /// not re-derived, so both `DiagnosticEntry` and this structured event
-  /// come from a single redaction pass, see `design.md` Decision 3) through
-  /// the structured Logger, tagged with layer ownership and correlation.
+  /// Пишет [entry] в структурированный логгер с владельцем слоя и
+  /// корреляцией.
+  ///
+  /// Почему запись берётся как есть: [_recordDiagnostic] уже замаскировала
+  /// секреты, и `DiagnosticEntry` с этим событием получаются за один проход
+  /// редакции (design.md Decision 3 change `structured-logging`). Ключ
+  /// `cause` записи — причина самой диагностики; одноимённый ключ контекста
+  /// уходит в `inner_cause` и не затирает уже стоящий (D3).
   void _logDiagnosticEntry(
     DiagnosticEntry entry, {
     required String component,
@@ -2865,11 +2957,19 @@ final class AcpClientApplication {
           requestId: requestId,
           toolCallId: toolCallId,
         );
-    final logContext = {
+    final logContext = <String, Object?>{
       if (entry.source != null) 'source': entry.source,
-      ...entry.context,
-      if (entry.cause != null) 'cause': entry.cause,
+      for (final MapEntry(:key, :value) in entry.context.entries)
+        if (key != 'cause') key: value,
     };
+    // Одноимённый ключ контекста — вложенная причина: в `inner_cause`, но не
+    // поверх уже стоящего значения.
+    if (entry.context.containsKey('cause')) {
+      logContext.putIfAbsent('inner_cause', () => entry.context['cause']);
+    }
+    if (entry.cause != null) {
+      logContext['cause'] = entry.cause;
+    }
 
     switch (entry.severity) {
       case DiagnosticSeverity.debug:

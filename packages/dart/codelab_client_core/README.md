@@ -23,6 +23,8 @@ flowchart LR
 
 ## Что внутри
 
+Устройство слоя подробно описывает [руководство разработчика](doc/README.md): владение состоянием, подключение, сессии, транскрипт, очередь промптов, одобрения, расход, порты и рецепты расширения.
+
 Публичное API экспортирует `lib/codelab_client_core.dart`. Дополнительных барелей нет.
 
 | Область | Главные типы | Для чего |
@@ -37,7 +39,7 @@ flowchart LR
 | Каталог команд палитры | `CommandCatalog`, `HostCommand`, `CatalogCommand` | слияние команд хоста и агента, конфликты имён, нечёткий поиск; `HostCommand.searchAliases` — дополнительные строки поиска (например, английская подпись при локализованной), по умолчанию пусты, CLI их не заполняет |
 | Расход (usage) | `UsageView`, `UsageDecoder`, `UsageFold`, `UsageLedgerDecoder`, `UsageLedgerState` | разбор `_codelab/session/usage` и журнала расхода; деньги — целые микроединицы |
 | Инспектор | `InspectorProjection`, `InspectorEntry`, `InspectorCategory` | записи для панели инспектора |
-| Диагностика | `WorkspaceDiagnostic`, `describeFailure` | события, которыми владеет пакет, без секретов |
+| Диагностика | `WorkspaceDiagnostic`, `describeFailure` | события, которыми владеет пакет, без секретов; при базовой политике `metadataOnly` диагностика сбоя не несёт текст ошибки агента, а `describeFailure` (текст для пользователя) сохраняет его после маскирования |
 | Файлы проекта | `ProjectFiles`, `ProjectEntry`, `DirectoryListing`, `FilePreview`, `normalizeRelativePath`, `classifyPreview`, `isMaybeSecretFileName`, `sortProjectEntries` | порт чтения папки проекта и чистые правила превью |
 | Восстановление | `WorkspaceSnapshot`, `WorkspaceSnapshotStore`, `InMemoryWorkspaceSnapshotStore` | снимок «проект, активная сессия, открытые сессии» после перезапуска хоста |
 | Хранилища | `ProfileStore`, `RecentProjectsStore`, `RecentProject`, `mergeRecentProjects` | порты постоянных данных клиента и правило слияния недавних проектов |
@@ -94,8 +96,8 @@ await workspace.dispose(); // бэкенд закрывает его владе�
 
 ## Как app и CLI используют слой
 
-- `apps/codelab_desktop` оборачивает `ClientWorkspace` в Cubit-ы рабочего места и фасад `CodeLabShellCubit`; Cubit-ы только отображают состояние. См. [`apps/codelab_desktop/doc/development.md`](../../../apps/codelab_desktop/doc/development.md).
-- `apps/codelab_cli` держит `ClientWorkspace` в REPL, headless-режиме `-p` и драйвере фикстур `test-scenario`. См. [`apps/codelab_cli/doc/development.md`](../../../apps/codelab_cli/doc/development.md).
+- `apps/codelab_desktop` оборачивает `ClientWorkspace` в Cubit-ы рабочего места и фасад `CodeLabShellCubit`; Cubit-ы только отображают состояние. См. [`apps/codelab_desktop/doc/03-state-flow.md`](../../../apps/codelab_desktop/doc/03-state-flow.md).
+- `apps/codelab_cli` держит `ClientWorkspace` в REPL, headless-режиме `-p` и драйвере фикстур `test-scenario`. См. [`apps/codelab_cli/doc/01-overview.md`](../../../apps/codelab_cli/doc/01-overview.md).
 - Оба приложения регистрируют резолверы и порты в composition root и не разбирают `_meta.codelab.*` сами.
 
 ## Тесты

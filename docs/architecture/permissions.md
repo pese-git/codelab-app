@@ -93,7 +93,9 @@ AI-agent НЕ ДОЛЖЕН придумывать новую classification са
 
 Компенсирующий контроль вместо approval: `path`/`cwd` из этих запросов ограничены рабочей директорией активной сессии (working directory containment); выход за её пределы отклоняется как protocol/security error на уровне application, до выполнения операции.
 
-Полное обоснование и рассмотренные альтернативы — `openspec/changes/add-acp-fs-client-support/design.md`, `openspec/changes/add-acp-terminal-client-support/design.md`.
+Полное обоснование и рассмотренные альтернативы — `openspec/changes/archive/2026-09-04-add-acp-fs-client-support/design.md`, `openspec/changes/archive/2026-09-04-add-acp-terminal-client-support/design.md`.
+
+Требование — spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Review-first изменения»: что клиент показывает до ответа на `session/request_permission`, исключение для `fs/*` и `terminal/*` и сценарий «Запись файла без одобрения клиента».
 
 ### Терминал пользователя — не действие агента
 
@@ -201,6 +203,8 @@ PermissionRequest
 ```
 
 Конкретные поля должны соответствовать ACP/OpenSpec и существующей реализации.
+
+В коде клиента `risk` — уровень `ApprovalRiskLevel` (`codelab_client_acp`), который считает `ApprovalPolicy.classifyToolCall`. Это подсказка для показа пользователю, а не решение: нужно ли одобрение, решает агент, присылая `session/request_permission` (spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Уровни риска», §58). Клиентских режимов разрешений нет: режимы принадлежат агенту (spec [`agent-permissions`](../../openspec/specs/agent-permissions/spec.md), §58), клиент выбирает режим опцией конфигурации сессии ACP (acp-protocol-client «Исходящий session/set_config_option»). Мёртвые `PermissionMode` и `ApprovalPolicy.decidePermission` удалены (change `align-cross-cutting-specs`, D9).
 
 ---
 
@@ -336,6 +340,8 @@ PermissionEvaluation
 Auto-allow допустим только для явно безопасных или ранее одобренных operations, если это разрешено product policy.
 
 Auto-allow НЕ ДОЛЖЕН быть default для неизвестных actions.
+
+В коде клиента автоматический ответ без вопроса пользователю даёт только политика headless CLI `--approve` (spec [`cli-headless`](../../openspec/specs/cli-headless/spec.md) «Политика одобрений headless»): `reject` по умолчанию, `read-only` и `allow-all` — явный выбор пользователя; она опирается на `ApprovalRiskLevel`, а вызов с риском `unknown` `read-only` не одобряет (approval-safety «Риск вызова неизвестного вида и смены режима»). Режимы с автоодобрением — режимы сессии агента `accept-edits` и `bypass` (их клиент выбирает опцией конфигурации сессии `mode`) и режим `autopilot`, который включается только флагом запуска агента; клиентских режимов нет (§58).
 
 ---
 
@@ -604,6 +610,8 @@ Duplicate/replayed tool call не должен показывать второй
 
 Нужна deduplication по stable identity.
 
+В коде повторный `session/request_permission` с тем же id JSON-RPC не создаёт второго ожидающего одобрения. Требование — spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Поток разрешений ACP». Ответ `cancelled` на запрос, пришедший во время отмены хода, задаёт spec [`acp-protocol-client`](../../openspec/specs/acp-protocol-client/spec.md) «Отмена prompt turn» (сценарий «Запрос разрешения во время отмены»). Запрос без активного хода `_handlePermissionRequest` тоже отвечает `cancelled`, но ни требования, ни теста на этот случай нет — кандидат (design.md change [`align-cross-cutting-specs`](../../openspec/changes/align-cross-cutting-specs/design.md), D14).
+
 ---
 
 ## 35. Concurrent permission requests
@@ -791,6 +799,8 @@ deny
 ```text
 allow because policy failed
 ```
+
+В коде клиента внутренняя ошибка обработки `session/request_permission` (`_handlePermissionRequest`, `acp_client_application.dart`) даёт ответ `cancelled` и диагностику `Failed to handle ACP permission request.`. Требование — spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Поток разрешений ACP», сценарий «Внутренняя ошибка обработки запроса разрешения» (тест «answers cancelled when handling a permission request fails internally», `application_use_cases_test.dart`; change [`align-cross-cutting-specs`](../../openspec/changes/align-cross-cutting-specs/design.md), D10).
 
 ---
 
@@ -1076,7 +1086,7 @@ evaluate policy
 * Проектный конфиг (`agent-core/15-configuration.md` §15.3): `permissions.mode` из `<проект>/.codelab/config.yaml` только ужесточает режим нижних слоёв — независимо от доверия к проекту. Пока проект не в `trusted_projects`, то же правило действует для `config.local.yaml`, `permissions.deny` добавляется к спискам нижних слоёв, а `permissions.tools.<t>` применяется, только если он строже нижних слоёв.
 * Нет `PermissionGate` (ядро без ACP-клиента и без UI) — любое «спросить» превращается в отказ `no approval interface is available` (PERM-5, fail closed, §7.7 п. 1). Это не `autopilot`: без gate отклоняется всё, что требует вопроса; общее с `autopilot` только то, что правка конфигурации агента отклоняется без вопроса (`PermissionPolicy`, ветка PERM-11). Headless-запуск `codelab -p` — ACP-клиент, gate у агента есть; CLI отвечает по `--approve`: `reject` по умолчанию, `read-only` и `allow-all` задаёт пользователь явно, критические запросы отклоняются при любой политике.
 * Неизвестная опасная capability запрещена по умолчанию (раздел 12): инструмент без явного уровня получает `exec` (§7.3 `agent-core/07-permissions.md`, «команды и всё неизвестное (MCP)»). Поэтому в `plan` он запрещён, в `ask`, `standard` и `accept-edits` спрашивается; без вопроса он выполняется только в явно выбранных `bypass` и `autopilot`.
-* Правка конфигурационных файлов самого агента спрашивается в любом режиме, не принимает «разрешить всегда» и в `autopilot` отклоняется без вопроса (PERM-11).
+* Правка конфигурационных файлов самого агента спрашивается в любом режиме, не принимает «разрешить всегда» и в `autopilot` отклоняется без вопроса (PERM-11). Вопрос критический — та же пометка `_meta.codelab.critical` с меткой `write to agent configuration`, что у записи в конфигурацию через `exec`, поэтому headless `allow-all` его отклоняет (change `mark-agent-config-edits-critical`).
 
 ### Что показывает и возвращает клиент
 
