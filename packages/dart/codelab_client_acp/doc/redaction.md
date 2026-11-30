@@ -18,7 +18,7 @@
 | ошибка запуска процесса агента | `StdioAcpTransport` убирает аргументы из `ProcessException` |
 | промпт модели | не входит: клиент не маскирует то, что агент отправляет модели (раздел «Пределы») |
 
-Требования: [`structured-logging`](../../../../openspec/specs/structured-logging/spec.md) («Маскирование секретов в structured-выводе»), [`approval-safety`](../../../../openspec/specs/approval-safety/spec.md) («Редактирование секретов»). Решения — [`design.md` change `extend-secret-name-redaction`](../../../../openspec/changes/extend-secret-name-redaction/design.md) (D1–D8) и [`design.md` change `redesign-protocol-pane`](../../../../openspec/changes/redesign-protocol-pane/design.md) (D3, D4, D17). Правила имён с `key` (K1–K5) и стоп-слово `key` у счётчиков токенов описаны только в дельте [`approval-safety` change `extend-secret-name-redaction`](../../../../openspec/changes/extend-secret-name-redaction/specs/approval-safety/spec.md): change ещё не архивирован, в `openspec/specs/` их пока нет. Общий принцип — [`observability.md`](../../../../docs/architecture/observability.md) §13–14а.
+Требования: [`structured-logging`](../../../../openspec/specs/structured-logging/spec.md) («Маскирование секретов в structured-выводе»), [`approval-safety`](../../../../openspec/specs/approval-safety/spec.md) («Редактирование секретов»). Решения — [`design.md` change `extend-secret-name-redaction`](../../../../openspec/changes/archive/2026-11-23-extend-secret-name-redaction/design.md) (D1–D8) и [`design.md` change `redesign-protocol-pane`](../../../../openspec/changes/redesign-protocol-pane/design.md) (D3, D4, D17). Правила имён с `key` (K1–K5) и стоп-слово `key` у счётчиков токенов описаны только в дельте [`approval-safety` change `extend-secret-name-redaction`](../../../../openspec/changes/archive/2026-11-23-extend-secret-name-redaction/specs/approval-safety/spec.md): change ещё не архивирован, в `openspec/specs/` их пока нет. Общий принцип — [`observability.md`](../../../../docs/architecture/observability.md) §13–14а.
 
 ## Вход и выход
 
@@ -172,10 +172,10 @@ F5. действующая политика кадров = full, если баз
 
 - число — только число; строка под `tokens_in` скрывается как прежде;
 - из имени вырезается часть `tokens`, остаток не должен быть секретным (`secret_tokens`, `tokens_api_key`, `auth_tokens` скрыты);
-- сегмент-стоп-слово (`access`, `refresh`, `id`, `csrf`, `otp`, `pin`, `session`; `key` — только по дельте активного change) делает имя множественным числом учётных данных: `access_tokens`, `id_tokens`, `session__tokens` скрыты;
+- сегмент-стоп-слово (`access`, `refresh`, `id`, `csrf`, `otp`, `pin`, `session`; `key` — по отдельным правилам K1–K5 ниже) делает имя множественным числом учётных данных: `access_tokens`, `id_tokens`, `session__tokens` скрыты;
 - стоп-слово сравнивается с целым сегментом, поэтому `input_tokens`, `hidden_tokens`, `monkey_tokens` видны.
 
-**Имена с `key` проверяются отдельно (K1–K5; пока только в дельте активного change).** Слово `key` в любом месте имени скрыло бы `keyboard` и `monkey`. Поэтому нужен конец имени (`OPENAI_KEY`, `X-Functions-Key`), `access_key` в любом месте (`AWS_ACCESS_KEY_ID`) или camelCase `…Key` (`openaiKey`); camelCase проверяется с учётом регистра (D1 change `extend-secret-name-redaction`). Голое `key` и `KEY_ID` не скрываются. Цена правила — `cache_key` и `hotKey` скрыты осознанно.
+**Имена с `key` проверяются отдельно (K1–K5).** Слово `key` в любом месте имени скрыло бы `keyboard` и `monkey`. Поэтому нужен конец имени (`OPENAI_KEY`, `X-Functions-Key`), `access_key` в любом месте (`AWS_ACCESS_KEY_ID`) или camelCase `…Key` (`openaiKey`); camelCase проверяется с учётом регистра (D1 change `extend-secret-name-redaction`). Голое `key` и `KEY_ID` не скрываются. Цена правила — `cache_key` и `hotKey` скрыты осознанно.
 
 **Пара `{name, value}`.** Заголовки HTTP и переменные окружения MCP-серверов в ACP — объекты `{"name": "Authorization", "value": "…"}`: секрет лежит не под своим ключом, а в `value`. `_redactMap` применяет к `name` то же правило имён (M2), отдельного списка нет. Маскировать `value` любого объекта с `name` нельзя: `PATH` и `ResourceLink` стали бы бесполезны для отладки (`observability.md` §14а, D4 change `redesign-protocol-pane`).
 
