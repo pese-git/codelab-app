@@ -285,6 +285,8 @@ Result<T>
 
 В коде это `AcpTransportException` с `AcpTransportErrorCode` и причиной `cause`/`stackTrace`; приходит событием `AcpTransportEvent.failure` в `events`, а не ошибкой потока. Отказ рукопожатия WebSocket различается по `cause is AcpWebSocketHandshakeRejected` с HTTP-статусом, а не по тексту.
 
+`message` у `AcpTransportException` — только текст CodeLab: постоянный шаблон и метаданные транспорта (код выхода процесса, имя заголовка). Строки stdout и stderr агента, фрагменты кадров и текст исключений разбора, сокета и процесса лежат только в `cause` (§20; spec `agent-transports` «Сообщение ошибки транспорта — текст CodeLab», change `clarify-release-log-payload` D2).
+
 ---
 
 ## 15. Ошибка транспорта ≠ сбой сессии
@@ -403,6 +405,14 @@ ConnectionFailure(
 Исходная причина НЕ ДОЛЖНА автоматически становиться содержимым для пользователя.
 
 В коде поле `cause` есть у `AcpTransportException`, `AcpProtocolError`, `AcpClientApplicationException`, `ClientConnectionState.failed`, `AcpClientApplicationFailure` и `DiagnosticEntry`; текст причины в записях диагностики (`_recordDiagnostic`) выбирает `_causeDetail` в `AcpClientApplication`: при `ProtocolPayloadPolicy.full` это `toString()` после `SecretRedactor`, при `metadataOnly` — только класс ошибки (`observability.md` §48а; D3 change `redesign-protocol-pane`). По этому правилу пишутся поле `DiagnosticEntry.cause` и внутренняя причина сбоя транспорта: `_handleTransportEvent` кладёт в `context` записи `code` и `inner_cause`, и при `metadataOnly` там класс внутренней причины (`SocketException`, `JsonRpcProtocolException`), а не её текст с путями и фрагментами кадра. В журнале ключ `cause` — только поле `DiagnosticEntry.cause`, вложенная причина идёт под `inner_cause`, значения не перекрывают друг друга (`_logDiagnosticEntry`; D3, «Текст ошибки агента»). Проверяют `payload_policy_diagnostics_test.dart` и `agent_error_text_test.dart` (`codelab_client_acp`).
+
+Текст собеседника — только в `cause`. Поле `message` у `AcpClientApplicationException` (с подклассами), `AcpTransportException`, `StateTransitionException` и `ClientWorkspaceException` ДОЛЖНО быть текстом CodeLab: постоянным шаблоном с метаданными, которые CodeLab знает сам, — метод, id запроса и сессии, таймаут, код выхода, `message` другого исключения CodeLab. В него НЕ ДОЛЖНЫ попадать:
+* `error.message` и `error.data` ответа-ошибки агента;
+* строки stderr;
+* фрагменты кадров;
+* текст исключений разбора, ОС и плагинов.
+
+Это кладётся в `cause`. Ответ-ошибка агента даёт исключение с `message` = `ACP request <метод> failed` и `cause` = `JsonRpcError`. На этом инварианте держится журнал release: при `metadataOnly` он пишет `message`, не разбирая строку (`observability.md` §48а). Проверяют тесты с маркером агента: `exception_message_invariant_test.dart` (`codelab_client_acp`) и тесты транспортов (change `clarify-release-log-payload`, D2, D5).
 
 ---
 
@@ -689,7 +699,9 @@ Text(error.toString())
 
 В коде ядро клиента даёт текст для UI и CLI через `describeFailure`: поле `message` известных исключений вместо `ClassName: message`, после `SecretRedactor.redactText`. Для прочих объектов используется `toString()` после той же редакции.
 
-`describeFailure` — текст **для пользователя**. Для журнала при базовой политике `metadataOnly` текст ошибки агента не используется: запись о сбое строится через `describeFailureMetadata` (класс, код JSON-RPC и его стандартное имя, код транспортной ошибки) — `observability.md` §48а, change `redesign-protocol-pane` D3.
+`describeFailure` — текст **для пользователя**. Для `AcpClientApplicationException` он берёт `userMessage`: это `message`, а если причина — ответ-ошибка агента, то ещё `: <error.message>`. Так пользователь видит прежний текст `ACP request <метод> failed: <текст агента>`, хотя в `message` текста агента нет (§20). На `userMessage` построены и `toString()` исключения (заметка хода в транскрипте), и текст сбоя use case-ов (change `clarify-release-log-payload`, D3).
+
+Для журнала при базовой политике `metadataOnly` текст ошибки агента не используется: запись о сбое строится через `describeFailureMetadata`. Её вид — `<класс>: <message>`, у транспорта ещё код, плюс один уровень причины: у ответа-ошибки агента код JSON-RPC и его стандартное имя, у прочих класс. `observability.md` §48а, change `redesign-protocol-pane` D3, change `clarify-release-log-payload` D4.
 
 ---
 
