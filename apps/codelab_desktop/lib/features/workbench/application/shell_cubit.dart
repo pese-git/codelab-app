@@ -2,16 +2,19 @@ import 'dart:async';
 
 import 'package:codelab_client_acp/codelab_client_acp.dart';
 import 'package:codelab_client_io/codelab_client_io.dart' show DirectoryExists;
+
 import 'package:codelab_client_core/codelab_client_core.dart'
     show
         AcpClientBackend,
         ClientWorkspace,
         ConfigTransportResolver,
         ConnectionProfile,
+        EmbeddedProfile,
         ProfileSecretSource,
         RecentProjectsStore,
         SecretSource,
         SessionStatusView,
+        StdioProfile,
         WebSocketProfile,
         WorkspaceDiagnostic;
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
@@ -21,13 +24,20 @@ import 'package:codelab_ui/codelab_ui.dart';
 import 'package:flutter/painting.dart' show ImageProvider;
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../app/language/app_language_cubit.dart' show AppStrings;
 import '../../../app/provider_setup_offer.dart';
 import '../../../core/platform/dock_layout_store.dart';
 import '../../../core/platform/external_link_opener.dart';
 import '../../../core/platform/limited_network_image.dart';
 import '../../../core/platform/link_policy.dart';
+import '../../../core/platform/local_path_kind.dart';
 import '../../../core/platform/project_folder_picker.dart';
+import '../../../core/platform/startup_preferences.dart';
+import '../../../core/platform/usage_csv_saver.dart';
 import '../../settings/application/default_profile_resolver.dart';
+import 'agents_pane_data.dart' show AgentsShowTarget;
+import 'approval_go_to_target.dart';
+import 'approval_shortcut_decision.dart';
 import 'active_session_cubit.dart';
 import 'connection_cubit.dart';
 import 'layout_cubit.dart';
@@ -51,11 +61,6 @@ export 'layout_cubit.dart'
         kSessionsPaneMaxWidth,
         kSessionsPaneMinWidth;
 export 'shell_state.dart';
-export 'ui_mappers.dart'
-    show
-        CodeLabInspectorCategory,
-        CodeLabInspectorDetail,
-        CodeLabInspectorEntry;
 
 /// Пять частей рабочего места и их общие пакет изменений и журнал.
 ///
@@ -72,10 +77,29 @@ export 'ui_mappers.dart'
 /// [initialProfile] — профиль окна до первого старта; с
 /// [defaultProfiles] его заменяет профиль по умолчанию (D5, change
 /// `add-app-settings-shell`), [eventLogger] получает события старта и
-/// перезапуска агента (D17). Выбор проекта стартует агента: сборка связывает
+/// перезапуска агента (D17). [clock] — часы задержек ответа сочетанием.
+/// Выбор проекта стартует агента: сборка связывает
 /// `SettingsCubit.onProjectSelected` с `ConnectionCubit.startAgent` (D13).
+/// Монотонные часы для отсчётов безопасности (D14).
+///
+/// Почему: пороги 150 мс (зажатие Alt и Shift) и 500 мс (свежесть запроса)
+/// защищают от случайного ответа; прыжок системного времени вперёд по
+/// `DateTime.now` сократил бы их. Здесь «сейчас» = момент создания + `Stopwatch`,
+/// поэтому часы не убывают и не зависят от перевода системных часов.
+///
+/// Как использовать: вызвать один раз на сборку (`CodeLabShellParts.build`) и
+/// раздавать одну и ту же функцию — стабильная идентичность не даёт
+/// `CodeLabWorkbenchShortcuts` пересоздавать трекер. Для меток журнала и дат
+/// на экране не годятся: там нужен `DateTime.now`.
+DateTime Function() createMonotonicClock() {
+  final epoch = DateTime.now();
+  final stopwatch = Stopwatch()..start();
+  return () => epoch.add(stopwatch.elapsed);
+}
+
 final class CodeLabShellParts {
   CodeLabShellParts._({
+    required this.strings,
     required this.changes,
     required this.diagnostics,
     required this.connection,
@@ -84,6 +108,7 @@ final class CodeLabShellParts {
     required this.settings,
     required this.layout,
     required this.transcriptView,
+    required this.clock,
   });
 
   factory CodeLabShellParts.build({
@@ -93,15 +118,27 @@ final class CodeLabShellParts {
     required ProjectFolderPicker projectFolderPicker,
     required RecentProjectsStore recentProjectsStore,
     DirectoryExists? directoryExists,
+    LocalPathKindOf? localPathKind,
     DockLayoutStore? dockLayoutStore,
     DefaultProfileResolver? defaultProfiles,
     Logger? logger,
     Logger? eventLogger,
     ProfileSecretSource? tokenSecrets,
     ProviderSetupOffer? providerSetupOffer,
+    required UsageCsvSaver usageCsvSaver,
+    required AppStrings strings,
+    Logger? usageLogger,
+    StartupPreferences? startupPreferences,
+    Logger? appLogger,
+    DateTime Function()? clock,
+    bool projectStartHeld = false,
   }) {
+    final now = clock ?? createMonotonicClock();
     final changes = ShellChanges();
-    final diagnostics = ShellDiagnostics(logger: logger);
+    final diagnostics = ShellDiagnostics(
+      logger: logger,
+      payloads: application.protocolPayloads,
+    );
     final settings = SettingsCubit(
       changes: changes,
       workspace: workspace,
@@ -109,11 +146,22 @@ final class CodeLabShellParts {
       projectFolderPicker: projectFolderPicker,
       recentProjectsStore: recentProjectsStore,
       directoryExists: directoryExists,
+      localPathKind: localPathKind ?? ioLocalPathKind,
+      startupPreferences: startupPreferences,
+      appLogger: appLogger,
+      projectStartHeld: projectStartHeld,
     );
     final activeSession = ActiveSessionCubit(
       changes: changes,
       workspace: workspace,
       diagnostics: diagnostics,
+      usageCsvSaver: usageCsvSaver,
+      strings: strings,
+      usageLogger: usageLogger,
+      approvalLogger: appLogger,
+      clock: now,
+      // Имя CSV — настоящее время стены; монотонные часы нужны только отсчётам.
+      wallClock: clock ?? DateTime.now,
     );
     final connection = ConnectionCubit(
       changes: changes,
@@ -126,9 +174,12 @@ final class CodeLabShellParts {
       eventLogger: eventLogger,
       tokenSecrets: tokenSecrets,
       providerSetupOffer: providerSetupOffer,
+      strings: strings,
     );
     settings.bindProjectStart(connection.startAgent);
     return CodeLabShellParts._(
+      clock: now,
+      strings: strings,
       changes: changes,
       diagnostics: diagnostics,
       connection: connection,
@@ -140,6 +191,7 @@ final class CodeLabShellParts {
         connection: connection,
         settings: settings,
         activeSession: activeSession,
+        strings: strings,
         eventLogger: eventLogger,
       ),
       activeSession: activeSession,
@@ -153,6 +205,9 @@ final class CodeLabShellParts {
     );
   }
 
+  /// Порт языка: фасад читает из него каталог для палитры, а Cubit-ы с
+  /// текстом подписаны на него сами (`add-desktop-localization`, D5).
+  final AppStrings strings;
   final ShellChanges changes;
   final ShellDiagnostics diagnostics;
   final ConnectionCubit connection;
@@ -161,6 +216,11 @@ final class CodeLabShellParts {
   final SettingsCubit settings;
   final LayoutCubit layout;
   final TranscriptViewCubit transcriptView;
+
+  /// Часы рабочего места: по ним отсчитываются задержка ответа сочетанием
+  /// (500 мс) и срок зажатия Alt и Shift (150 мс), D14. Шов тестов: без него
+  /// `DateTime.now`, и тест ждал бы реальное время (`testing.md` §20).
+  final DateTime Function() clock;
 
   Future<void> close() async {
     await sessions.close();
@@ -216,6 +276,9 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
     ImageProviderFor? imageProviderFor,
     Logger? eventLogger,
     bool projectFilesBound = false,
+    UsageCsvSaver? usageCsvSaver,
+    AppStrings? strings,
+    void Function()? onShowLogs,
   }) {
     // Без графа токена из окружения нет: ссылки `env:` дают подключение без
     // токена (тесты передают свой источник).
@@ -240,6 +303,7 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
       imageProviderFor: imageProviderFor ?? defaultImageProviderFor,
       eventLogger: eventLogger ?? logger,
       projectFilesBound: projectFilesBound,
+      onShowLogs: onShowLogs,
       parts:
           parts ??
           CodeLabShellParts.build(
@@ -256,6 +320,15 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
             directoryExists: directoryExists,
             dockLayoutStore: dockLayoutStore,
             logger: logger,
+            // Запасной путь без графа (тесты): настоящий порт открывает
+            // диалог только по `Export CSV`, а в обычной сборке порт
+            // приходит из `app_scope` через [parts].
+            usageCsvSaver: usageCsvSaver ?? const FileSelectorUsageCsvSaver(),
+            strings:
+                strings ??
+                (throw ArgumentError.notNull(
+                  'strings (required without parts)',
+                )),
           ),
     );
   }
@@ -268,7 +341,9 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
     required ImageProviderFor imageProviderFor,
     Logger? eventLogger,
     required bool projectFilesBound,
+    void Function()? onShowLogs,
   }) : _workspace = workspace,
+       _onShowLogs = onShowLogs,
        _ownsWorkspace = ownsWorkspace,
        _parts = parts,
        _externalLinkOpener = externalLinkOpener,
@@ -276,22 +351,37 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
        _eventLogger = eventLogger,
        _projectFilesBound = projectFilesBound,
        super(_compose(parts, projectFilesBound, workspace: workspace)) {
-    _parts.changes.listen(
-      () => emit(
+    _focusedSessionId = parts.activeSession.state.sessionId;
+    _parts.changes.listen(() {
+      // Запрос показа ленты разовый (D49 Т7): со сменой сессии в фокусе он
+      // гасится, иначе возврат в сессию повторил бы прокрутку. Гашение само
+      // сообщает об изменении, поэтому `_focusedSessionId` обновляется до него.
+      final focused = _parts.activeSession.state.sessionId;
+      if (focused != _focusedSessionId) {
+        _focusedSessionId = focused;
+        _parts.transcriptView.dropShowRequestOutside(focused);
+      }
+      emit(
         _compose(
           _parts,
           _projectFilesBound,
           workspace: _workspace,
           linkNote: _linkNote,
         ),
-      ),
-    );
+      );
+    });
     _diagnosticSubscription = _workspace.diagnostics.listen(
       _handleKitDiagnostic,
     );
   }
 
   final ClientWorkspace _workspace;
+
+  /// `/logs` в палитре: переключает панель Protocol на вид Log (design.md
+  /// change `redesign-protocol-pane`, D8). Состояние панели живёт в
+  /// `ProtocolPaneCubit` root scope, а фасад рабочего места его не знает,
+  /// поэтому вид переключает колбэк composition root.
+  final void Function()? _onShowLogs;
 
   /// Рабочее пространство создал сам Cubit (без графа cherrypick) — тогда он
   /// и закрывает его в [close].
@@ -304,9 +394,16 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
   /// исход, без пути и query.
   final Logger? _eventLogger;
 
+  /// Часы рабочего места (общие с отсчётом задержек ответа сочетанием, D14).
+  DateTime Function() get clock => _parts.clock;
+
+  /// Сессия в фокусе на прошлом изменении: по её смене гасится запрос показа.
+  String? _focusedSessionId;
+
   /// Заметка о неудачном открытии ссылки; живёт в фасаде, а не в частях, потому
-  /// что принадлежит только ему.
-  String? _linkNote;
+  /// что принадлежит только ему. Типизирована: текст собирает presentation по
+  /// каталогу (D5, разовое сообщение).
+  ShellLinkNote? _linkNote;
 
   /// Хост привязал порт `ProjectFiles`: без него панель Files не предлагается
   /// ни при каком профиле (design.md change `add-file-preview-and-tree`, D7).
@@ -319,9 +416,18 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
   SettingsCubit get _settings => _parts.settings;
   LayoutCubit get _layout => _parts.layout;
 
-  Future<void> selectProject(String path) => _settings.selectProject(path);
+  Future<String?> selectProject(String path) => _settings.selectProject(path);
 
-  Future<void> browseForProject() => _settings.browseForProject();
+  /// Системный выбор папки; возвращает принятую папку или `null`.
+  Future<String?> browseForProject() => _settings.browseForProject();
+
+  /// Брошенные в окно пути (перетаскивание из ОС): решение принимает
+  /// `SettingsCubit` (design.md change `add-empty-project-screen`, D4).
+  Future<String?> openDroppedPaths(List<String?> paths) =>
+      _settings.openDroppedPaths(paths);
+
+  /// Снимает сообщение об отказе брошенной папки.
+  void clearDropRejection() => _settings.clearDropRejection();
 
   /// «Use» (D18): выбирает [profile] для следующего старта агента. Работающий
   /// агент и профиль по умолчанию не меняются.
@@ -350,7 +456,15 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
       _connection.connectAfterProviderSetup(notice);
 
   /// Триггер запуска (D19): app зовёт его после первого кадра.
-  Future<void> startOnLaunch() => _connection.startOnLaunch();
+  ///
+  /// Первым шагом снимает удержание триггера выбора проекта (D5 change
+  /// `add-onboarding-project-step`): папка, выбранная на шаге onboarding, не
+  /// стартовала агента под onboarding, и единственный старт делает
+  /// [ConnectionCubit.startOnLaunch] ниже. Без удержания вызов — no-op.
+  Future<void> startOnLaunch() {
+    _settings.releaseProjectStart();
+    return _connection.startOnLaunch();
+  }
 
   void resizeSessionsPane(double width) => _layout.resizeSessionsPane(width);
 
@@ -407,7 +521,7 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
       },
     );
     if (outcome == ExternalLinkOutcome.failed) {
-      _setLinkNote("Couldn't open the link.");
+      _setLinkNote(ShellLinkNote.openFailed);
     } else if (outcome == ExternalLinkOutcome.opened) {
       _setLinkNote(null);
     }
@@ -452,7 +566,7 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
   /// Закрывает заметку об открытии ссылки.
   void dismissLinkNote() => _setLinkNote(null);
 
-  void _setLinkNote(String? note) {
+  void _setLinkNote(ShellLinkNote? note) {
     if (_linkNote == note) {
       return;
     }
@@ -493,6 +607,197 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
   }
 
   void openPane(ToolPane pane) => _layout.openPane(pane);
+
+  /// Открывает панель Usage и делает её активной; повторный вызов её не
+  /// закрывает (клик по строке статуса и пункт палитры, D6, D11).
+  void openUsagePane() => _layout.openPane(ToolPane.usage);
+
+  /// Панель Usage показана или скрыта — сигнал виджета панели; правило
+  /// автоматического запроса журнала у `ActiveSessionCubit` (D3).
+  void usagePaneShown(bool shown) => _activeSession.usagePaneShown(shown);
+
+  /// `Retry` панели Usage: запрос журнала без `rebuild` (D3).
+  Future<void> refreshUsageLedger() => _activeSession.refreshUsageLedger();
+
+  /// `Rebuild from log`: запрос журнала с `rebuild: true` (D3, Q3).
+  Future<void> rebuildUsageLedger() =>
+      _activeSession.refreshUsageLedger(rebuild: true);
+
+  /// `Export CSV`: сохраняет журнал панели через порт `UsageCsvSaver` (D5).
+  Future<UsageCsvSaveResult> exportUsageCsv() =>
+      _activeSession.exportUsageCsv();
+
+  /// Выбор строки панели Agents сессии в фокусе (D49 Т8); без сессии — no-op.
+  void selectAgent(String agentId) {
+    final sessionId = _parts.activeSession.state.sessionId;
+    if (sessionId == null) {
+      return;
+    }
+    _parts.transcriptView.selectAgent(sessionId: sessionId, agentId: agentId);
+  }
+
+  /// «Show in transcript» панели Agents: раскрывает путь и прокручивает
+  /// ленту к строке [agentId] (D49 Т7). Только навигация по уже показанным
+  /// данным; строки нет — no-op.
+  void showAgentInTranscript(String agentId) {
+    final sessionId = _parts.activeSession.state.sessionId;
+    final target = state.agents.showTargetOf(agentId);
+    if (sessionId == null || target == null) {
+      return;
+    }
+    _parts.transcriptView.requestShow(sessionId: sessionId, target: target);
+  }
+
+  /// «Go to approval» панели Agents: прокручивает ленту к блоку одобрения
+  /// строки или шага [id]. Решение принимается только в самом блоке
+  /// (PERM-4); этот метод ответа не отправляет.
+  void goToAgentApproval(String id) =>
+      _goToApproval(state.agents.approvalTargetOf(id, state.transcriptRows));
+
+  /// «Go to approval» шага дерева [id] (id элемента ленты): одобрение берётся
+  /// только из `pendingApprovals`, строки панели с таким id не ищутся.
+  void goToAgentStepApproval(String id) => _goToApproval(
+    state.agents.stepApprovalTargetOf(id, state.transcriptRows),
+  );
+
+  void _goToApproval(AgentsShowTarget? target) {
+    final sessionId = _parts.activeSession.state.sessionId;
+    if (sessionId == null || target == null) {
+      return;
+    }
+    _parts.transcriptView.requestShow(sessionId: sessionId, target: target);
+  }
+
+  /// Сочетание «Go to approval» (Cmd/Ctrl+Shift+A): прокручивает ленту к
+  /// активному одобрению активной сессии и ставит клавиатурный фокус на его
+  /// полосу (`fix-approval-focus`, D3, D4). Цель выбирается в момент нажатия
+  /// (`goToApprovalTargetOf`); нет цели или открыта палитра команд — ничего
+  /// не делает. Ответа на запрос не отправляет: решение принимается только в
+  /// самой полосе (PERM-4, AGENTS.md §10).
+  void goToApproval() {
+    final sessionId = _parts.activeSession.state.sessionId;
+    if (sessionId == null || state.isCommandPaletteOpen) {
+      return;
+    }
+    final target = goToApprovalTargetOf(
+      connectionStatus: state.connectionStatus,
+      view: _workspace.session(SessionId(sessionId))?.current,
+      rows: state.transcriptRows,
+    );
+    if (target == null) {
+      return;
+    }
+    _parts.transcriptView.requestShow(
+      sessionId: sessionId,
+      target: target,
+      focusApproval: true,
+    );
+  }
+
+  /// Сочетание ответа на активное одобрение (⌘Y, ⌥⌘Y, ⌥⌘Z, ⌥⇧⌘Z; Alt+Shift+Y,
+  /// Q, X, W): решение — `approvalShortcutDecisionOf` (D14). Отвечает только
+  /// активному, видимому и не только что появившемуся одобрению; иначе —
+  /// событие `workbench.approval_shortcut_skipped` и, где решено, показ полосы
+  /// без фокуса. [isVisible] — ручка ленты (`CodeLabApprovalVisibility`),
+  /// виджет решения не принимает (AGENTS.md §10).
+  ///
+  /// [visibilityDetail] — диагностика ленты (`CodeLabApprovalVisibility.check`
+  /// → `diagnostic`): при `not_visible` уходит в поле `visibility_detail`
+  /// события, чтобы видеть причину (геометрия и тип перекрывшего слоя).
+  ///
+  /// [modifiersHeldFor] — сколько Alt и Shift зажаты вместе к нажатию буквы
+  /// (Windows и Linux; смена раскладки не должна отвечать), `null` на macOS.
+  void answerApprovalByShortcut(
+    CodeLabApprovalOptionKind kind, {
+    required bool Function(String sessionId, String approvalId) isVisible,
+    required Duration? modifiersHeldFor,
+    String Function(String sessionId, String approvalId)? visibilityDetail,
+  }) {
+    // Палитра и диалог открытия сессии в корне диска закрывают рабочее место:
+    // ответ из них не уходит (D14); оба лежат внутри поддерева сочетаний.
+    // Молчаливый выход не оставил бы следа в журнале (D9, §16): пишем
+    // событие без `request_id` — решение о цели здесь ещё не принималось.
+    final sessionId = _parts.activeSession.state.sessionId;
+    if (state.isCommandPaletteOpen || state.pendingRootSession != null) {
+      _parts.activeSession.logApprovalShortcutSkipped(
+        ApprovalShortcutSkipped(
+          reason: state.isCommandPaletteOpen
+              ? ApprovalShortcutSkipReason.paletteOpen
+              : ApprovalShortcutSkipReason.rootDialog,
+          sessionId: sessionId,
+        ),
+      );
+      return;
+    }
+    final decision = approvalShortcutDecisionOf(
+      connectionStatus: state.connectionStatus,
+      view: sessionId == null
+          ? null
+          : _workspace.session(SessionId(sessionId))?.current,
+      kind: kind,
+      isVisible: isVisible,
+      activation: _parts.activeSession.activation,
+      modifiersHeldFor: modifiersHeldFor,
+    );
+    switch (decision) {
+      case ApprovalShortcutAnswer():
+        // Предыдущий ответ ещё в полёте: `respondToApproval` молча вышел бы,
+        // а нажатие должно оставить след в журнале.
+        if (_parts.activeSession.state.isRespondingToApproval) {
+          _parts.activeSession.logApprovalShortcutSkipped(
+            ApprovalShortcutSkipped(
+              reason: ApprovalShortcutSkipReason.answerInFlight,
+              sessionId: decision.sessionId,
+              approvalId: decision.approvalId,
+            ),
+          );
+          return;
+        }
+        unawaited(
+          _parts.activeSession.respondToApproval(
+            approvalId: decision.approvalId,
+            sessionId: SessionId(decision.sessionId),
+            optionId: decision.optionId.value,
+            source: ApprovalAnswerSource.shortcut,
+          ),
+        );
+      case ApprovalShortcutSkipped():
+        _parts.activeSession.logApprovalShortcutSkipped(
+          decision,
+          visibilityDetail:
+              decision.reason == ApprovalShortcutSkipReason.notVisible &&
+                  decision.approvalId != null
+              ? visibilityDetail?.call(
+                  decision.sessionId!,
+                  decision.approvalId!.value,
+                )
+              : null,
+        );
+        // Полоса, которую пользователь увидит только сейчас, получает свои
+        // 500 мс от показа, а не от активации (D14, п. 2).
+        if (decision.reason == ApprovalShortcutSkipReason.notVisible &&
+            decision.approvalId != null) {
+          _parts.activeSession.activation.restart(decision.approvalId!);
+        }
+        if (decision.show && sessionId != null) {
+          final target = goToApprovalTargetOf(
+            connectionStatus: state.connectionStatus,
+            view: _workspace.session(SessionId(sessionId))?.current,
+            rows: state.transcriptRows,
+          );
+          if (target != null) {
+            _parts.transcriptView.requestShow(
+              sessionId: sessionId,
+              target: target,
+            );
+          }
+        }
+    }
+  }
+
+  /// Лента закончила показ запроса [serial]: запрос разовый и гасится.
+  void finishTranscriptShow(int serial) =>
+      _parts.transcriptView.finishShowRequest(serial);
 
   void selectPane(ToolPane pane) => _layout.selectPane(pane);
 
@@ -621,9 +926,22 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
         // Тот же единственный перезапуск с подтверждением D22 (Q24).
         unawaited(restartAgent());
       case 'logs':
-        // Протокол и debug log теперь — панель Protocol дока (change
-        // `redesign-workbench-shell`, D5).
+        // Протокол и журнал — панель Protocol дока (change
+        // `redesign-workbench-shell`, D5); `/logs` открывает вид Log
+        // (`redesign-protocol-pane`, D8).
+        _onShowLogs?.call();
         _layout.openPane(ToolPane.protocol);
+      case 'agents':
+        // Пункт «Agents» палитры: открывает панель, пока у сессии есть
+        // субагенты (D49 Т11).
+        if (state.agentsAvailable) {
+          _layout.openPane(ToolPane.agents);
+        }
+      case 'usage-pane':
+        // Пункт «Usage» палитры: открывает панель, пока она доступна (D11).
+        if (state.usageAvailable) {
+          openUsagePane();
+        }
       case 'files':
         // Пункт «Files» палитры: тот же переключатель, что у app bar и
         // Cmd/Ctrl+Shift+E (design.md change `add-file-preview-and-tree`, D7).
@@ -671,7 +989,7 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
     CodeLabShellParts parts,
     bool projectFilesBound, {
     required ClientWorkspace workspace,
-    String? linkNote,
+    ShellLinkNote? linkNote,
   }) {
     final connection = parts.connection.state;
     final sessions = parts.sessions.state;
@@ -684,6 +1002,11 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
     return CodeLabShellState(
       connectionStatus: connection.connectionStatus,
       transportLabel: connection.transportLabel,
+      transportKind: switch (connection.shownProfile) {
+        StdioProfile() => ProfileTransportKind.stdio,
+        WebSocketProfile() => ProfileTransportKind.webSocket,
+        EmbeddedProfile() => ProfileTransportKind.embedded,
+      },
       profileLabel: connection.selectedProfileLabel,
       connectionDetail: connection.selectedConnectionDetail,
       connectionMessage: connection.connectionMessage,
@@ -699,7 +1022,6 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
       shownImages: transcriptView.shownImagesFor(active.sessionId),
       linkNote: linkNote,
       turnState: active.turnState,
-      inspectorEntries: active.inspectorEntries,
       viewMode: CodeLabViewMode.normal,
       isPromptEnabled: true,
       isPromptSubmitting: active.isPromptSubmitting,
@@ -712,11 +1034,40 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
       activePane: layout.activePane,
       dockOverlayOpen: layout.dockOverlayOpen,
       projectFilesAvailable: projectFilesAvailable,
+      agents: active.agents,
+      selectedAgentId: switch (transcriptView.selectedAgentFor(
+        active.sessionId,
+      )) {
+        final id? when active.agents.rowOf(id) != null => id,
+        _ => null,
+      },
+      transcriptShowRequest: switch (transcriptView.showRequestFor(
+        active.sessionId,
+      )) {
+        final request? => CodeLabTranscriptShowRequest(
+          rowId: request.rowId,
+          targetId: request.targetId,
+          serial: request.serial,
+          focusApproval: request.focusApproval,
+          sessionId: request.sessionId,
+          approvalId: request.approvalId,
+        ),
+        null => null,
+      },
       sessionMode: active.sessionMode,
+      statusBar: active.statusBar,
+      usage: active.usage,
       agentCommands: active.agentCommands,
+      // Каталог на языке порта: язык меняет состояние Cubit-ов с текстом, и
+      // этот пересчёт идёт следом за ними (D4, R1). Для локального агента
+      // пункт `reconnect` называется «Restart agent» (Q24).
       commandCatalog: paletteCatalogOf(
         active.agentCommandViews,
+        l10n: parts.strings.current,
         filesAvailable: projectFilesAvailable,
+        agentsAvailable: !active.agents.isEmpty,
+        usageAvailable: active.usage.available,
+        localRestart: connection.profile is! WebSocketProfile,
       ),
       composerDraft: active.composerDraft,
       composerDraftRevision: active.composerDraftRevision,
@@ -725,10 +1076,10 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
       sessionsPaneWidth: layout.sessionsPaneWidth,
       dockWidth: layout.dockWidth,
       selectedProjectPath: settings.selectedProjectPath,
+      dropRejection: settings.dropRejection,
       recentProjects: settings.recentProjects,
       hasMoreSessions: sessions.hasMoreSessions,
       pendingRootSession: sessions.pendingRootSession,
-      restartsRemote: connection.profile is WebSocketProfile,
       sessionFolders: {
         for (final summary in workspace.current.sessions)
           summary.id.value: summary.cwd,

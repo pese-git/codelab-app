@@ -6,7 +6,10 @@ import '../connection/connection_profile.dart';
 import '../connection/connection_view.dart';
 import '../queue/prompt_queue.dart';
 import '../session/session_views.dart';
+import '../session/subagent_rows.dart';
 import '../transcript/transcript_item.dart';
+import '../usage/usage_ledger_models.dart';
+import '../usage/usage_models.dart';
 
 part 'workspace_state.freezed.dart';
 
@@ -63,6 +66,8 @@ abstract class SessionSummaryView with _$SessionSummaryView {
 /// Для чего: `SessionHandle.current` и поток `SessionHandle.view`.
 @freezed
 abstract class SessionView with _$SessionView {
+  const SessionView._();
+
   const factory SessionView({
     required int revision,
     required SessionStatusView status,
@@ -84,6 +89,11 @@ abstract class SessionView with _$SessionView {
     /// Запросы `session/request_permission`, ждущие ответа пользователя.
     @Default([]) List<PendingApprovalView> pendingApprovals,
 
+    /// Ожидания одобрений корня текущего хода (design.md change
+    /// `fix-usage-pane-live-cards`, D3): хост вычитает их из Time. Список
+    /// неизменяемый и сравнивается по значению.
+    @Default(<ApprovalWaitView>[]) List<ApprovalWaitView> approvalWaits,
+
     /// План последнего `plan` сессии в порядке агента; каждое обновление
     /// заменяет его целиком (design.md change `add-codelab-cli`, D14).
     @Default([]) List<PlanEntryView> plan,
@@ -94,7 +104,31 @@ abstract class SessionView with _$SessionView {
     /// (design D4 change `add-connection-and-error-states`). Соединение
     /// хост проверяет сам — оно в `WorkspaceState.connection`.
     @Default(false) bool canRetry,
+
+    /// Строки панели Agents v1 (D33): вызовы `agent` сессии обходом
+    /// транскрипта в глубину; пусто без субагентов и у стороннего агента.
+    @Default(<SubagentRowView>[]) List<SubagentRowView> subagents,
+
+    /// Расход сессии по снимкам `_codelab/session/usage` (change
+    /// `add-usage-extension`, D8): без расширения агента — `unknown`, числа
+    /// не рисуются. Единственное поле, которое не выводится из `AcpSession`:
+    /// его ведёт `UsageFold`, а сбрасывают `session/load` и смена
+    /// соединения.
+    @Default(UsageView()) UsageView usage,
+
+    /// Журнал usage сессии по запросу `_codelab/session/usage/ledger`
+    /// (change `add-usage-ledger`, D10): `unavailable` — агент не объявил
+    /// `usageLedger`, `idle` — не запрашивали или сброшен переподключением и
+    /// `session/load`, затем `loading`, `loaded` или `failed`. Не выводится из
+    /// `AcpSession`: состояние ведёт `ClientWorkspace.refreshUsageLedger`;
+    /// со снимками `usage` kit журнал не складывает (хост сравнивает
+    /// `view.seq` с `usage.lastSeq`).
+    @Default(UsageLedgerState.unavailable()) UsageLedgerState usageLedger,
   }) = _SessionView;
+
+  /// Число строк [subagents] в состоянии [state] (счётчики заголовка панели).
+  int subagentCount(SubagentRowState state) =>
+      subagents.where((row) => row.state == state).length;
 }
 
 /// Статус сессии для UI и CLI.

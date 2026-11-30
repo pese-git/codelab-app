@@ -155,7 +155,11 @@ final class E2eCliAgent {
   static Future<E2eCliLaunch> _scripted(Directory dir, _Mode mode) async =>
       E2eCliLaunch._(
         agent: await scriptedAgent(dir, mode: mode),
-        answer: 'hello from compatible stdio agent',
+        // Режим `withUsage` отвечает своим текстом (`usage reply <ход>`,
+        // add-usage-extension, 3.9); остальные — общим.
+        answer: mode == _Mode.withUsage
+            ? 'usage reply 1'
+            : 'hello from compatible stdio agent',
         permissionTitle: 'Run test command',
         criticalTitle: 'Run rm -rf build',
         permissionCommand: 'echo hello',
@@ -186,7 +190,10 @@ final class E2eCliAgent {
       _Mode.withSessionList ||
       _Mode.hangsUntilCancel ||
       _Mode.promptError ||
-      _Mode.emptyResponse => const <String>[],
+      _Mode.emptyResponse ||
+      // Сценарий `llm_scripts/with_usage.json` с ценами модели и usage шагов
+      // (change `add-usage-extension`, D23 Т3; задача 3.9).
+      _Mode.withUsage => const <String>[],
       _Mode.withPermissionRequest ||
       _Mode.withCriticalPermission => const ['--permission-mode', 'standard'],
       _Mode.withConfigOptions => const ['--model', 'gpt-5', '--model', 'gpt-4'],
@@ -230,6 +237,7 @@ final class E2eCliAgent {
       _Mode.hangsUntilCancel ||
       _Mode.promptError ||
       _Mode.emptyResponse ||
+      _Mode.withUsage ||
       _Mode.withConfigOptions => null,
       _ => throw StateError(
         'no embedded script for ${mode.wireName}: tag the test '

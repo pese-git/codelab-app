@@ -1,6 +1,10 @@
 import 'package:codelab_client_acp/codelab_client_acp.dart';
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 
+import '../session/session_views.dart';
+import 'subagent_views.dart';
+import 'task_ops.dart';
+import 'tool_call_tree.dart';
 import 'transcript_item.dart';
 
 /// Инкрементальная проекция транскрипта одной сессии.
@@ -47,6 +51,10 @@ final class TranscriptProjector {
       _turns.clear();
       changed = true;
     }
+    // План, действовавший к началу хода: разница первой операции со списком
+    // задач хода считается от него (acp-client-kit «Операции со списком
+    // задач в ленте»).
+    List<PlanEntry>? prior;
     for (final (index, turn) in turns.indexed) {
       if (index < _turns.length && _turns[index].turnId != turn.id) {
         _turns.removeRange(index, _turns.length);
@@ -55,7 +63,8 @@ final class TranscriptProjector {
       if (index == _turns.length) {
         _turns.add(_TurnProjection(turn.id));
       }
-      changed = _turns[index].apply(turn) || changed;
+      changed = _turns[index].apply(turn, prior) || changed;
+      prior = _turns[index].lastPlan ?? prior;
     }
     if (!changed) {
       return false;
@@ -73,9 +82,41 @@ List<PendingApprovalView> pendingApprovalViews(AcpSession session) => [
   for (final turn in session.turns)
     for (final approval in turn.approvals.values)
       if (approval.status == ApprovalStatus.pending)
-        _approvalView(approval, _earliestPendingApprovalId(turn))!
+        _approvalView(turn, approval, _earliestPendingApprovalId(turn))!
             as PendingApprovalView,
 ];
+
+/// Ожидания одобрений корня последнего хода, по `requestedAt`.
+///
+/// Почему: Time панели Usage вычитает время, когда корень ждёт пользователя;
+/// ожидание потомка время корня не останавливает (design.md change
+/// `fix-usage-pane-live-cards`, D3, решение Q4 (а)).
+///
+/// Для чего: `SessionView.approvalWaits`. В список входят одобрения только
+/// корня (`subagentRequester` не разбирается — тем же правилом, что у
+/// `PendingApprovalView.subagent`) с известным `requestedAt`. Решённое
+/// одобрение без `resolvedAt` пропускается: хост принял бы его за ожидающее
+/// и заморозил Time. Предыдущие ходы не нужны: их ожидания закончились до
+/// `receivedAt` бюджета идущего хода.
+List<ApprovalWaitView> approvalWaitViews(AcpSession session) {
+  if (session.turns.isEmpty) {
+    return const [];
+  }
+  final waits = <ApprovalWaitView>[
+    for (final approval in session.turns.last.approvals.values)
+      if (approval.requestedAt != null &&
+          parseSubagentRequester(approval.subagentRequester) == null &&
+          (approval.status == ApprovalStatus.pending ||
+              approval.resolvedAt != null))
+        ApprovalWaitView(
+          requestedAt: approval.requestedAt!,
+          resolvedAt: approval.status == ApprovalStatus.pending
+              ? null
+              : approval.resolvedAt,
+        ),
+  ]..sort((a, b) => a.requestedAt.compareTo(b.requestedAt));
+  return List.unmodifiable(waits);
+}
 
 /// Транскрипт сессии, пересчитанный с нуля по всем ходам.
 ///
@@ -86,11 +127,17 @@ List<PendingApprovalView> pendingApprovalViews(AcpSession session) => [
 ///
 /// Для чего: тест свойства «инкрементальная проекция == пересчёт» и разовый
 /// показ сессии без истории изменений.
-List<TranscriptItem> projectTranscript(AcpSession session) => [
-  for (final turn in session.turns) ..._rebuildTurn(turn),
-];
+List<TranscriptItem> projectTranscript(AcpSession session) {
+  final items = <TranscriptItem>[];
+  List<PlanEntry>? prior;
+  for (final turn in session.turns) {
+    items.addAll(_rebuildTurn(turn, prior));
+    prior = lastPlanOf(turn, prior);
+  }
+  return items;
+}
 
-List<TranscriptItem> _rebuildTurn(PromptTurn turn) {
+List<TranscriptItem> _rebuildTurn(PromptTurn turn, List<PlanEntry>? prior) {
   final items = <TranscriptItem>[];
   final user = _userItem(turn);
   if (user != null) {
@@ -99,6 +146,7 @@ List<TranscriptItem> _rebuildTurn(PromptTurn turn) {
 
   final agent = <TranscriptItem>[];
   final seen = <ToolCallId>{};
+  final announced = _announcedIds(turn);
   final focused = _earliestPendingApprovalId(turn);
   _StreamKind? runKind;
   var runStart = 0;
@@ -118,7 +166,7 @@ List<TranscriptItem> _rebuildTurn(PromptTurn turn) {
       case ToolCallSessionUpdate(:final toolCall):
         flush();
         if (seen.add(toolCall.toolCallId)) {
-          agent.add(_toolItem(turn, toolCall.toolCallId, focused));
+          agent.add(_toolItem(turn, toolCall.toolCallId, focused, announced));
         }
       case ToolCallUpdateSessionUpdate():
         flush();
@@ -140,11 +188,14 @@ List<TranscriptItem> _rebuildTurn(PromptTurn turn) {
     }
   }
   flush();
-  agent.addAll(_unannouncedApprovalItems(turn, seen, focused));
+  final body = [...buildToolCallTree(agent, taskOperationsOf(turn, prior))];
+  body.addAll(_unannouncedApprovalItems(turn, seen, focused, announced));
 
   items
-    ..addAll(agent)
-    ..addAll(_notices(turn, hasAgentItems: agent.isNotEmpty));
+    ..addAll(body)
+    // `body` уже включает одобрения без `tool_call`: ход с ними не пустой
+    // (так же считает инкрементальная проекция).
+    ..addAll(_notices(turn, hasAgentItems: body.isNotEmpty));
   return items;
 }
 
@@ -164,6 +215,11 @@ final class _TurnProjection {
   final _toolPositions = <ToolCallId, int>{};
   var _processed = 0;
 
+  /// Последний `plan` этого хода (`null` — хода без плана) и признак плана
+  /// со списком задач: без него разница операций не считается.
+  List<PlanEntry>? lastPlan;
+  var _taskPlanSeen = false;
+
   /// Открытый отрезок потокового текста: вид, индекс первого обновления,
   /// накопленный текст и позиция элемента (`null`, пока текст пуст).
   _StreamKind? _runKind;
@@ -173,7 +229,7 @@ final class _TurnProjection {
 
   List<TranscriptItem> items = const [];
 
-  bool apply(PromptTurn turn) {
+  bool apply(PromptTurn turn, List<PlanEntry>? prior) {
     if (identical(turn, _turn)) {
       return false;
     }
@@ -192,21 +248,31 @@ final class _TurnProjection {
     // обновления: так их показывал и прежний пересчёт
     // (embed-approval-in-thread/design.md, Decision 1).
     final focused = _earliestPendingApprovalId(turn);
+    final announced = _toolPositions.keys.toSet();
     for (final MapEntry(key: toolCallId, value: position)
         in _toolPositions.entries) {
-      final next = _toolItem(turn, toolCallId, focused);
+      final next = _toolItem(turn, toolCallId, focused, announced);
       if (next != _body[position]) {
         _body[position] = next;
       }
     }
 
-    final unannounced = _unannouncedApprovalItems(turn, {
-      ..._toolPositions.keys,
-    }, focused);
+    final unannounced = _unannouncedApprovalItems(
+      turn,
+      {...announced},
+      focused,
+      announced,
+    );
     final hasAgentItems = _body.isNotEmpty || unannounced.isNotEmpty;
+    // Дерево вызовов потомков строится из плоского `_body` на каждом
+    // применении: родитель может прийти позже ребёнка (D21, D47 Т9).
+    final body = buildToolCallTree(
+      _body,
+      _taskPlanSeen ? taskOperationsOf(turn, prior) : const {},
+    );
     items = [
       ?_user,
-      ..._body,
+      ...body,
       ...unannounced,
       ..._notices(turn, hasAgentItems: hasAgentItems),
     ];
@@ -230,6 +296,10 @@ final class _TurnProjection {
         });
       case ToolCallUpdateSessionUpdate():
         _closeRun();
+      case PlanUpdate(:final entries, :final meta):
+        _closeRun();
+        lastPlan = entries;
+        _taskPlanSeen = _taskPlanSeen || hasTaskChangeCall(meta);
       default:
         final kind = _StreamKind.of(update);
         if (kind == null) {
@@ -271,6 +341,8 @@ final class _TurnProjection {
     _body.clear();
     _toolPositions.clear();
     _processed = 0;
+    lastPlan = null;
+    _taskPlanSeen = false;
     _closeRun();
   }
 }
@@ -330,10 +402,19 @@ UserItem? _userItem(PromptTurn turn) {
 String _toolItemId(PromptTurnId turnId, ToolCallId toolCallId) =>
     '${turnId.value}/tool-${toolCallId.value}';
 
+/// Id вызовов, объявленных `tool_call` хода: у вызова потомка без дерева
+/// их нет, и его запрос не заводит строки, пока есть строка корня (D43 п. 2);
+/// с деревом (итерация 5) вызов потомка объявлен и стоит вложенной строкой.
+Set<ToolCallId> _announcedIds(PromptTurn turn) => {
+  for (final update in turn.updates)
+    if (update case ToolCallSessionUpdate(:final toolCall)) toolCall.toolCallId,
+};
+
 TranscriptItem _toolItem(
   PromptTurn turn,
   ToolCallId toolCallId,
   ApprovalRequestId? focused,
+  Set<ToolCallId> announced,
 ) {
   final record = turn.toolCalls[toolCallId];
   return TranscriptItem.toolCall(
@@ -341,8 +422,125 @@ TranscriptItem _toolItem(
     toolCallId: toolCallId,
     title: record?.title ?? toolCallId.value,
     details: record == null ? null : _callView(record),
-    approval: _approvalView(_approvalFor(turn, toolCallId), focused),
+    approval: _approvalView(turn, _approvalFor(turn, toolCallId), focused),
+    childApprovals: [
+      for (final approval in turn.approvals.values)
+        if (_hostRowOf(turn, approval, announced) == toolCallId)
+          _approvalView(turn, approval, focused)!,
+    ],
   );
+}
+
+/// Строка `agent` корня, под которой стоит блок одобрения потомка, или `null`.
+///
+/// Почему: панель решения у запроса потомка одна — блок под строкой корня
+/// (PERM-4, D43 п. 2, D47 Т9). Без дерева вызовов (клиент без согласия) у
+/// запроса потомка нет своих кадров `tool_call`, и отдельная строка навсегда
+/// осталась бы `pending`, поэтому одобрение переезжает под строку корня, если
+/// она есть в ходе; иначе `null` — вызов остаётся прежним элементом «только
+/// запрос» в конце хода. С деревом (итерация 5) вызов потомка объявлен своим
+/// `tool_call` и стоит вложенной строкой: блок с панелью — у верхнего предка
+/// дерева, а вложенная строка показывает только ожидание и исход (то же
+/// одобрение лежит в её `approval`).
+ToolCallId? _hostRowOf(
+  PromptTurn turn,
+  ApprovalRequest approval,
+  Set<ToolCallId> announced,
+) {
+  final requester = approval.subagentRequester;
+  if (parseSubagentRequester(requester) == null) {
+    return null;
+  }
+  final own = approval.toolCall.id;
+  if (announced.contains(own)) {
+    return _treeRootOf(turn, own, announced);
+  }
+  final parent = requester?['parentToolCallId'];
+  if (parent is! String) {
+    return null;
+  }
+  final host = ToolCallId(parent);
+  return announced.contains(host) ? host : null;
+}
+
+/// Верхний предок вызова [id] в дереве хода или `null`, если вызов сам на
+/// верхнем уровне (родителя нет, он неизвестен или родители зациклены).
+///
+/// Совпадает с раскладкой `buildToolCallTree`: неизвестный родитель — верхний
+/// уровень (D21).
+ToolCallId? _treeRootOf(
+  PromptTurn turn,
+  ToolCallId id,
+  Set<ToolCallId> announced,
+) {
+  // Та же карта, что у `buildToolCallTree`: вызов цикла A↔B остаётся на
+  // верхнем уровне и в обеих раскладках, иначе одно одобрение получило бы две
+  // панели (PERM-4).
+  final parents = effectiveToolCallParents({
+    for (final callId in announced)
+      callId: turn.toolCalls[callId]?.parentToolCallId,
+  });
+  ToolCallId? root;
+  var cursor = id;
+  for (var parent = parents[cursor]; parent != null; parent = parents[cursor]) {
+    root = parent;
+    cursor = parent;
+  }
+  return root;
+}
+
+/// Тип вызова `agent` по записи: `subagentCall.type` → `rawInput.type`.
+String? _agentTypeOf(ToolCallRecord? record) {
+  final byCall = parseSubagentCall(record?.subagentMeta)?.type;
+  final byInput = record?.rawInput?['type'];
+  return byCall ?? (byInput is String && byInput.isNotEmpty ? byInput : null);
+}
+
+/// Спрашивающий потомок запроса с цепочкой типов для пути (D27, D43 п. 4).
+///
+/// Корень цепочки: `subagentCall.type` → `rawInput.type` → неизвестно. С
+/// деревом вызовов (D47 Т9) промежуточные звенья берутся подъёмом по
+/// `parentToolCallId` от вызова запроса; не найденное деревом звено остаётся
+/// `…`, без дерева путь прежний.
+SubagentRequester? _requesterOf(PromptTurn turn, ApprovalRequest approval) {
+  final raw = approval.subagentRequester;
+  final parsed = parseSubagentRequester(raw);
+  if (parsed == null || parsed.depth <= 1) {
+    return parsed;
+  }
+  final rootType = _agentTypeOf(
+    turn.toolCalls[ToolCallId(parsed.parentToolCallId)],
+  );
+  final withRoot = parsed.withRootType(rootType);
+
+  // Предки вызова запроса, ближайший первым.
+  final ancestors = <ToolCallId>[];
+  var cursor = approval.toolCall.id;
+  while (ancestors.length < parsed.depth) {
+    final parent = turn.toolCalls[cursor]?.parentToolCallId;
+    if (parent == null) {
+      break;
+    }
+    cursor = ToolCallId(parent);
+    ancestors.add(cursor);
+  }
+  if (ancestors.isEmpty) {
+    return withRoot;
+  }
+  // Предок k стоит на позиции `depth - 1 - k` пути; последняя позиция —
+  // спрашивающий, его тип берётся из запроса.
+  final chain = List<String>.filled(parsed.depth, '…');
+  chain[parsed.depth - 1] = parsed.type;
+  chain[0] = rootType ?? '…';
+  for (var k = 1; k < ancestors.length; k++) {
+    final position = parsed.depth - 1 - k;
+    if (position < 0) {
+      break;
+    }
+    chain[position] =
+        _agentTypeOf(turn.toolCalls[ancestors[k]]) ?? chain[position];
+  }
+  return withRoot.withChainTypes(chain);
 }
 
 /// Одобрения вызовов, о которых агент не объявлял `tool_call`.
@@ -365,21 +563,51 @@ TranscriptItem _toolItem(
 /// показывается `cancelled`: он так и не исполнился. Отмена одобрения
 /// отдельной командой при идущем ходе, терминальные `completed`/`failed` и
 /// одобрения, выбранные до отмены, статус не меняют.
+///
+/// Запрос потомка при строке корня сюда не попадает: его одобрение лежит в
+/// `ToolCallItem.childApprovals` строки корня (D43 п. 2). [announced] —
+/// вызовы, объявленные `tool_call` хода.
+///
+/// Элемент один на `toolCallId`; его одобрение выбирается правилом D13
+/// (`_approvalFor`): самое раннее ожидающее, иначе последнее.
 List<TranscriptItem> _unannouncedApprovalItems(
   PromptTurn turn,
   Set<ToolCallId> seen,
   ApprovalRequestId? focused,
-) => [
-  for (final approval in turn.approvals.values)
-    if (seen.add(approval.toolCall.id))
-      TranscriptItem.toolCall(
-        id: _toolItemId(turn.id, approval.toolCall.id),
-        toolCallId: approval.toolCall.id,
-        title: approval.toolCall.title,
-        details: _callView(_cancelledWithTurn(turn, approval)),
-        approval: _approvalView(approval, focused),
-      ),
-];
+  Set<ToolCallId> announced,
+) {
+  bool own(ApprovalRequest a) => _hostRowOf(turn, a, announced) == null;
+  return [
+    for (final first in turn.approvals.values)
+      // Элемент один на `toolCallId`, на месте первого запроса; одобрение
+      // элемента выбирается правилом D13 среди запросов этого вызова.
+      if (own(first) && seen.add(first.toolCall.id))
+        _unannouncedItem(
+          turn,
+          _chooseApproval(
+            turn.approvals.values.where(
+              (a) => a.toolCall.id == first.toolCall.id && own(a),
+            ),
+          )!,
+          focused,
+        ),
+  ];
+}
+
+TranscriptItem _unannouncedItem(
+  PromptTurn turn,
+  ApprovalRequest approval,
+  ApprovalRequestId? focused,
+) => TranscriptItem.toolCall(
+  id: _toolItemId(turn.id, approval.toolCall.id),
+  toolCallId: approval.toolCall.id,
+  title: approval.toolCall.title,
+  details: _callView(
+    _cancelledWithTurn(turn, approval),
+    subagent: _requesterOf(turn, approval),
+  ),
+  approval: _approvalView(turn, approval, focused),
+);
 
 /// Запись вызова без `tool_call` для показа: при отмене хода вместе с
 /// одобрением нетерминальный вызов помечается отменённым (см.
@@ -428,18 +656,20 @@ List<TranscriptItem> _notices(
   if (!hasAgentItems &&
       turn.isTerminal &&
       turn.status != PromptTurnStatus.failed &&
-      _stoppedNoticeText(turn.stopReason) == null)
+      _stoppedNoticeText(turn) == null)
     TranscriptItem.notice(
       id: '${turn.id.value}/completed',
       kind: NoticeKind.emptyTurn,
       text: 'Completed with stopReason ${turn.stopReason?.name ?? 'unknown'}.',
+      reason: EmptyTurnReason(turn.stopReason),
     ),
   if (turn.status != PromptTurnStatus.failed &&
-      _stoppedNoticeText(turn.stopReason) != null)
+      _stoppedNoticeText(turn) != null)
     TranscriptItem.notice(
       id: '${turn.id.value}/stopped',
       kind: NoticeKind.turnStopped,
-      text: _stoppedNoticeText(turn.stopReason)!,
+      text: _stoppedNoticeText(turn)!,
+      reason: _stoppedReason(turn),
     ),
   if (turn.status == PromptTurnStatus.failed && turn.failureMessage != null)
     TranscriptItem.notice(
@@ -451,69 +681,144 @@ List<TranscriptItem> _notices(
     ),
 ];
 
+/// Лимиты бюджета хода, которые заметка называет по имени (D10 change
+/// `add-usage-extension`): значения `BudgetLimit.name` агента CodeLab.
+/// Незнакомое значение (открытое множество) даёт прежний текст — подставлять
+/// в заметку произвольную строку от агента нельзя.
+const _knownBudgetLimits = {'steps', 'tokens', 'cost', 'duration', 'deadline'};
+
+/// Известный лимит бюджета хода или `null` (D4/D6): общий критерий текста и
+/// причины заметки, чтобы они не расходились.
+String? _knownBudgetLimit(PromptTurn turn) => switch (turn.budgetExceeded) {
+  final limit? when _knownBudgetLimits.contains(limit) => limit,
+  _ => null,
+};
+
+/// Типизированная причина заметки `turnStopped` (D6 change
+/// `add-desktop-localization`); `null` — заметка не нужна. Общая для
+/// инкрементальной проекции и эталона `projectTranscript`: причины равны
+/// (spec acp-client-kit «Типизированная причина заметки транскрипта»).
+/// Имя лимита только у `max_turn_requests` и только из известного набора.
+NoticeReason? _stoppedReason(PromptTurn turn) => switch (turn.stopReason) {
+  final stop? when _stoppedNoticeText(turn) != null => TurnStoppedReason(
+    stop,
+    budgetLimit: stop == StopReason.maxTurnRequests
+        ? _knownBudgetLimit(turn)
+        : null,
+  ),
+  _ => null,
+};
+
 /// Текст заметки исхода хода (D27, Q33); `null` — заметка не нужна.
 /// Смысл причин — `docs/protocols/acp/protocol/05-Prompt Turn.md`.
-String? _stoppedNoticeText(StopReason? reason) => switch (reason) {
+///
+/// Принимает ход, а не только `stopReason`: при `max_turn_requests` агент
+/// CodeLab называет исчерпанный лимит (`PromptTurn.budgetExceeded`, D10,
+/// D21 Т6). Функция общая для инкрементальной проекции и эталона
+/// `projectTranscript`, поэтому они остаются равными.
+String? _stoppedNoticeText(PromptTurn turn) => switch (turn.stopReason) {
   StopReason.maxTokens =>
     'The model reached its token limit, so the turn ended.',
-  StopReason.maxTurnRequests => 'The turn reached the limit of model requests.',
+  StopReason.maxTurnRequests => switch (_knownBudgetLimit(turn)) {
+    final limit? => 'The turn stopped: budget exceeded: $limit.',
+    _ => 'The turn reached the limit of model requests.',
+  },
   StopReason.refusal => 'The agent refused to continue.',
   StopReason.endTurn || StopReason.cancelled || null => null,
 };
 
-ToolCallView _callView(ToolCallRecord record) => ToolCallView(
-  kind: record.kind,
-  status: switch (record.status) {
-    _ when record.cancelledByClient => ToolCallStatusView.cancelled,
-    ToolCallStatus.pending => ToolCallStatusView.queued,
-    ToolCallStatus.inProgress => ToolCallStatusView.running,
-    ToolCallStatus.completed => ToolCallStatusView.succeeded,
-    ToolCallStatus.failed => ToolCallStatusView.failed,
-  },
-  command: _command(record),
-  rawInput: record.rawInput,
-  paths: [for (final location in record.locations) location.path],
-  textOutput: [
-    for (final item in record.content)
-      if (item case ToolCallContentBlock(content: TextContent(:final text)))
-        text,
-  ],
-);
+ToolCallView _callView(ToolCallRecord record, {SubagentRequester? subagent}) =>
+    ToolCallView(
+      kind: record.kind,
+      status: switch (record.status) {
+        _ when record.cancelledByClient => ToolCallStatusView.cancelled,
+        // Агент сообщил исход: `failed` + `outcome: cancelled` — отмена для
+        // любого вызова; прочие значения остаются `failed` (D41 п. 1).
+        ToolCallStatus.failed when record.outcome == 'cancelled' =>
+          ToolCallStatusView.cancelled,
+        ToolCallStatus.pending => ToolCallStatusView.queued,
+        ToolCallStatus.inProgress => ToolCallStatusView.running,
+        ToolCallStatus.completed => ToolCallStatusView.succeeded,
+        ToolCallStatus.failed => ToolCallStatusView.failed,
+      },
+      command: _command(record),
+      rawInput: record.rawInput,
+      paths: [for (final location in record.locations) location.path],
+      textOutput: [
+        for (final item in record.content)
+          if (item case ToolCallContentBlock(content: TextContent(:final text)))
+            text,
+      ],
+      subagentCall: parseSubagentCall(record.subagentMeta),
+      subagentSummary: parseSubagentSummary(record.subagentMeta),
+      subagentFailure: parseSubagentFailure(record.subagentMeta),
+      subagent: subagent,
+      parentToolCallId: record.parentToolCallId,
+    );
 
 String? _command(ToolCallRecord record) {
   final command = record.rawInput?['command'];
   return command is String && command.trim().isNotEmpty ? command : null;
 }
 
-ApprovalRequest? _approvalFor(PromptTurn turn, ToolCallId toolCallId) {
-  for (final approval in turn.approvals.values) {
-    if (approval.toolCall.id == toolCallId) {
-      return approval;
+/// Одобрение элемента вызова [toolCallId] среди одобрений хода.
+///
+/// Почему: агент вправе спросить разрешение на тот же вызов повторно, а
+/// «первое по порядку» показывало решённый запрос поверх ожидающего — ответить
+/// на него в ленте было нельзя (D13 change `fix-approval-focus`).
+///
+/// Правило: самое раннее ожидающее по `requestedAt` (без него — по порядку
+/// прихода), иначе последнее по порядку прихода (его исход — тег строки).
+ApprovalRequest? _approvalFor(PromptTurn turn, ToolCallId toolCallId) =>
+    _chooseApproval(
+      turn.approvals.values.where(
+        (approval) => approval.toolCall.id == toolCallId,
+      ),
+    );
+
+/// Выбор одобрения по правилу D13 из [candidates] в порядке прихода.
+ApprovalRequest? _chooseApproval(Iterable<ApprovalRequest> candidates) =>
+    _earliestPending(candidates) ?? candidates.lastOrNull;
+
+/// Строгое «раньше» в едином порядке «самое раннее ожидающее» (D13).
+///
+/// Почему: сравнение «0 при отсутствии времени» нетранзитивно, и строка вызова
+/// с `focused` могли указывать на разные запросы (A(t2), B(null), C(t1)).
+/// Порядок: сначала запросы с `requestedAt` (по времени), затем без него;
+/// равные остаются в порядке прихода — это делает порядок полным и
+/// транзитивным.
+bool _isEarlierPending(ApprovalRequest a, ApprovalRequest b) {
+  final aTime = a.requestedAt;
+  final bTime = b.requestedAt;
+  if (aTime == null) {
+    return false;
+  }
+  return bTime == null || aTime.isBefore(bTime);
+}
+
+/// Самое раннее ожидающее одобрение из [candidates] (порядок прихода) по
+/// [_isEarlierPending]; `null`, если ожидающих нет. Общая для выбора строки
+/// вызова и признака `focused`, чтобы они всегда указывали на один запрос.
+ApprovalRequest? _earliestPending(Iterable<ApprovalRequest> candidates) {
+  ApprovalRequest? best;
+  for (final approval in candidates) {
+    if (approval.status != ApprovalStatus.pending) {
+      continue;
+    }
+    if (best == null || _isEarlierPending(approval, best)) {
+      best = approval;
     }
   }
-  return null;
+  return best;
 }
 
-/// Самое раннее по `requestedAt` ожидающее одобрение хода — единственное,
-/// которому принадлежат клавиши одобрения (embed-approval-in-thread/
-/// design.md, Decision 6).
-ApprovalRequestId? _earliestPendingApprovalId(PromptTurn turn) {
-  final pending =
-      turn.approvals.values
-          .where((approval) => approval.status == ApprovalStatus.pending)
-          .toList()
-        ..sort((a, b) {
-          final aTime = a.requestedAt;
-          final bTime = b.requestedAt;
-          if (aTime == null || bTime == null) {
-            return 0;
-          }
-          return aTime.compareTo(bTime);
-        });
-  return pending.firstOrNull?.id;
-}
+/// Самое раннее ожидающее одобрение хода — единственное, которому принадлежат
+/// клавиши одобрения (embed-approval-in-thread/design.md, Decision 6; D13).
+ApprovalRequestId? _earliestPendingApprovalId(PromptTurn turn) =>
+    _earliestPending(turn.approvals.values)?.id;
 
 ApprovalStateView? _approvalView(
+  PromptTurn turn,
   ApprovalRequest? approval,
   ApprovalRequestId? focused,
 ) {
@@ -523,7 +828,9 @@ ApprovalStateView? _approvalView(
   if (approval.status != ApprovalStatus.pending) {
     return ApprovalStateView.resolved(
       label: _resolvedLabel(approval),
+      agentLabel: _agentLabel(approval),
       outcome: _resolvedOutcome(approval),
+      subagent: _requesterOf(turn, approval),
     );
   }
   return ApprovalStateView.pending(
@@ -535,16 +842,24 @@ ApprovalStateView? _approvalView(
     options: approval.options,
     focused: approval.id == focused,
     critical: approval.critical,
+    subagent: _requesterOf(turn, approval),
+    toolTitle: approval.toolCall.title,
   );
 }
 
-String _resolvedLabel(ApprovalRequest approval) {
+String _resolvedLabel(ApprovalRequest approval) =>
+    _agentLabel(approval) ??
+    (approval.status == ApprovalStatus.cancelled ? 'Cancelled' : 'Resolved');
+
+/// Подпись от агента для [ApprovalStateView.resolved] (`agentLabel`, D6):
+/// `null` при отмене и когда вариант не выбран — тогда подпись запасная.
+String? _agentLabel(ApprovalRequest approval) {
   if (approval.status == ApprovalStatus.cancelled) {
-    return 'Cancelled';
+    return null;
   }
   final selectedId = approval.selectedOptionId;
   if (selectedId == null) {
-    return 'Resolved';
+    return null;
   }
   for (final option in approval.options) {
     if (option.optionId == selectedId) {

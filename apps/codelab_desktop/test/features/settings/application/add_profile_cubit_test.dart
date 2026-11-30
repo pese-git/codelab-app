@@ -18,6 +18,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../support/fake_profile_secrets.dart';
 import '../../../support/recording_logger.dart';
+import 'package:codelab_desktop/l10n/app_localizations_en.dart';
+import '../../../support/app_strings.dart';
+import '../../../support/typed_messages.dart';
 
 const _defaultKey = 'codelab.connection.default_profile';
 
@@ -104,6 +107,7 @@ void main() {
         const SharedPreferencesConnectionPreferences(),
   }) {
     final cubit = AddProfileCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       store: store,
       openSecrets: () async => secrets,
       preferences: preferences,
@@ -180,6 +184,7 @@ void main() {
   group('profiles file in the subtitle (D20)', () {
     AddProfileCubit withPath(String? path, Map<String, String> env) {
       final cubit = AddProfileCubit(
+        strings: FixedAppStrings(AppLocalizationsEn()),
         store: store,
         openSecrets: () async => secrets,
         preferences: const SharedPreferencesConnectionPreferences(),
@@ -916,7 +921,8 @@ void main() {
 
       final form = formOf(cubit);
       expect(form.newTokenAvailable, isFalse);
-      expect(form.newTokenHint, readOnlyHint);
+      expect(form.newTokenHint, 'Secret store env is read-only.');
+      expect(form.newTokenDetail, readOnlyHint);
       cubit.selectTokenNew();
       expect(formOf(cubit).tokenKind, AddProfileTokenKind.none);
       cubit.selectTokenEnv();
@@ -1103,7 +1109,7 @@ void main() {
         expect(cubit.state, isA<SaveFailed>());
         expect(
           (cubit.state as SaveFailed).message,
-          'Secret store env is read-only.',
+          'The secret store is read-only. Secret store env is read-only.',
         );
         expect(store.saves, 0);
         expect(logger.entries.toString(), isNot(contains(_leak)));
@@ -1240,6 +1246,7 @@ void main() {
         'late open after close is dropped', () async {
       final gate = Completer<void>();
       final cubit = AddProfileCubit(
+        strings: FixedAppStrings(AppLocalizationsEn()),
         store: store,
         openSecrets: () async {
           await gate.future;
@@ -1275,6 +1282,7 @@ void main() {
       );
       AddProfileCubit dialog() {
         final cubit = AddProfileCubit(
+          strings: FixedAppStrings(AppLocalizationsEn()),
           store: store,
           openSecrets: reopen,
           preferences: const SharedPreferencesConnectionPreferences(),
@@ -1371,7 +1379,8 @@ void main() {
           texts
             ..addAll(form.errors.values)
             ..add(form.warning ?? '')
-            ..add(form.newTokenHint);
+            ..add(form.newTokenHint)
+            ..add(form.newTokenDetail ?? '');
         }
         if (state case SaveFailed(:final message)) {
           texts.add(message);

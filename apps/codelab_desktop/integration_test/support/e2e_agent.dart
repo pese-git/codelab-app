@@ -4,14 +4,19 @@ import 'dart:io';
 
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
 import 'package:codelab_client_core/codelab_client_core.dart'
-    show ConnectionProfile, ProfileSecrets, parseShellWords;
+    show ConnectionProfile, ProfileSecrets, ThemeLibrary, parseShellWords;
 import 'package:codelab_client_io/codelab_client_io.dart'
     show JsonFileProfileStore;
 import 'package:codelab_desktop/app/app_scope.dart';
+import 'package:codelab_desktop/app/appearance/app_appearance_start.dart';
+import 'package:codelab_desktop/app/onboarding/onboarding_start.dart';
 import 'package:codelab_desktop/app/client_profile_secrets.dart';
 import 'package:codelab_desktop/app/codelab_app_widget.dart';
 import 'package:codelab_desktop/app/connection_environment.dart';
 import 'package:codelab_desktop/app/embedded_logger.dart';
+import 'package:codelab_desktop/core/platform/project_folder_picker.dart';
+import 'package:codelab_desktop/core/platform/theme_file_picker.dart';
+import 'package:codelab_desktop/core/platform/usage_csv_saver.dart';
 import 'package:codelab_desktop/features/workbench/application/shell_cubit.dart';
 import 'package:codelab_embedded/codelab_embedded.dart'
     show EmbeddedAgent, LogLevel, Logger;
@@ -183,6 +188,12 @@ void main() {
   /// «Add connection profile» проверяют, что записал app (общий файл с CLI).
   String get profilesPath => '${_homeDirectory.path}/profiles.json';
 
+  /// Путь к `recent_projects.json` временного `CODELAB_HOME`: недавние проекты
+  /// app общие с CLI и лежат здесь, а не в `shared_preferences` (change
+  /// `share-recent-projects-store`, D1).
+  String get recentProjectsPath =>
+      '${_homeDirectory.path}/recent_projects.json';
+
   /// Сохраняет [profile] в `profiles.json` временного `CODELAB_HOME`.
   Future<void> saveProfile(ConnectionProfile profile) => JsonFileProfileStore(
     '${_homeDirectory.path}/profiles.json',
@@ -206,8 +217,32 @@ void main() {
   /// Как использовать: `await tester.pumpWidget(E2eAgent.current.bootstrap())`.
   /// Каждый вызов создаёт новый root scope, поэтому перезапуск app в тесте
   /// закрывает прежний `closeCodeLabRootScope()`.
-  Widget bootstrap({ProfileSecrets? profileSecrets}) =>
-      _bootstrap(profileSecrets);
+  ///
+  /// [usageCsvSaver] — шов порта сохранения CSV панели Usage (change
+  /// `add-desktop-usage-pane`, задача 3.5): без него приёмка открыла бы
+  /// системный диалог, который тест не закроет.
+  ///
+  /// [appearance], [themeLibrary] и [themeFilePicker] — швы страницы
+  /// «Appearance» (change `add-app-appearance-page`, задача 5.7): настоящий
+  /// выбор файла открыл бы системный диалог, а перезапуск app в тесте должен
+  /// получить оформление, прочитанное так же, как в `main`.
+  Widget bootstrap({
+    ProfileSecrets? profileSecrets,
+    UsageCsvSaver? usageCsvSaver,
+    AppAppearanceStart? appearance,
+    ThemeLibrary? themeLibrary,
+    ThemeFilePicker? themeFilePicker,
+    OnboardingStart? onboarding,
+    ProjectFolderPicker? projectFolderPicker,
+  }) => _bootstrap(
+    profileSecrets,
+    usageCsvSaver,
+    appearance,
+    themeLibrary,
+    themeFilePicker,
+    onboarding,
+    projectFolderPicker,
+  );
 
   /// Окружение app теста: временный `CODELAB_HOME` и токен WebSocket-агента.
   Map<String, String> get _environment => {
@@ -241,11 +276,29 @@ void main() {
   /// Один корень для всех режимов: окружение app задаёт `CODELAB_HOME` с
   /// профилями теста и токен WebSocket-агента (D7, D15); открыватель со
   /// сценарием нужен только встроенному режиму (D9).
-  Widget _bootstrap(ProfileSecrets? profileSecrets) => CodeLabBootstrap(
+  Widget _bootstrap(
+    ProfileSecrets? profileSecrets,
+    UsageCsvSaver? usageCsvSaver,
+    AppAppearanceStart? appearance,
+    ThemeLibrary? themeLibrary,
+    ThemeFilePicker? themeFilePicker,
+    OnboardingStart? onboarding,
+    ProjectFolderPicker? projectFolderPicker,
+  ) => CodeLabBootstrap(
     scope: createCodeLabRootScope(
       embeddedOpener: kind == E2eAgentKind.embedded ? _embeddedOpener : null,
       environment: _environment,
       profileSecrets: profileSecrets,
+      usageCsvSaver: usageCsvSaver,
+      appearance: appearance,
+      themeLibrary: themeLibrary,
+      themeFilePicker: themeFilePicker,
+      // Onboarding первого запуска (`add-app-onboarding`, задача 4.1): без
+      // шва он не показывается.
+      onboarding: onboarding,
+      // Шаг «Open a project» onboarding (`add-onboarding-project-step`, 4.1):
+      // системный диалог из теста не закрыть, тест подставляет свой выбор.
+      projectFolderPicker: projectFolderPicker,
     ),
     child: const CodeLabApp(),
   );
@@ -274,10 +327,19 @@ void main() {
 
   /// scripted: пишет агента из `codelab_acp_testing` в [tempDir]; dart: ничего не
   /// пишет, сценарий — `integration_test/llm_scripts/<mode.wireName>.json`.
+  ///
+  /// [script] — имя сценария модели без `.json`, отдельное от [mode]: режим
+  /// задаёт только настройки агента (режим разрешений, модели, журнал), а
+  /// сценарий по умолчанию носит имя режима. Нужен тесту, чьего режима нет в
+  /// `CodelabCompatibleStdioAgentMode` (панель Agents: сценарий
+  /// `agents_pane.json` с режимом `withPermissionRequest`; change
+  /// `add-subagents-and-tasks`, D49 Т12). Для `scripted` не действует:
+  /// scripted-агент сценарии `llm_scripts/` не читает.
   Future<E2eLaunch> launch(
     Directory tempDir, {
     CodelabCompatibleStdioAgentMode mode =
         CodelabCompatibleStdioAgentMode.normal,
+    String? script,
   }) async {
     switch (kind) {
       case E2eAgentKind.scripted:
@@ -309,8 +371,8 @@ void main() {
             '(melos run test:e2e:app:dart-agent)',
           );
         }
-        final script = File(
-          'integration_test/llm_scripts/${mode.wireName}.json',
+        final scriptPath = File(
+          'integration_test/llm_scripts/${script ?? mode.wireName}.json',
         ).absolute.path;
         return await _launched(
           command: _noSpaces(File(bin).absolute.path),
@@ -318,7 +380,7 @@ void main() {
             'serve',
             '--stdio',
             '--llm-script',
-            _noSpaces(script),
+            _noSpaces(scriptPath),
             ..._dartFlags(mode, tempDir),
           ].join(' '),
           sessionLabel: equals('New session'),
@@ -329,7 +391,7 @@ void main() {
           rawInputMarker: 'timeout',
         );
       case E2eAgentKind.embedded:
-        _embeddedSetup = _EmbeddedSetup.of(mode, tempDir);
+        _embeddedSetup = _EmbeddedSetup.of(mode, tempDir, script: script);
         // Сброс в конце теста, а не в `bootstrap()`: тест вправе вызвать
         // `launch()` до `bootstrap()` и перезапустить app внутри себя
         // (session_list_load_flow_test).
@@ -478,31 +540,37 @@ void main() {
   /// Единая таблица режимов сценария для бинаря Dart-агента (флаги) и
   /// встроенного агента (параметры `scriptedEmbeddedAgentOpener`): режим без
   /// сценария падает одинаково — [StateError], а не молча без настроек.
-  static _ModeSettings _modeSettings(CodelabCompatibleStdioAgentMode mode) =>
-      switch (mode) {
-        CodelabCompatibleStdioAgentMode.normal ||
-        CodelabCompatibleStdioAgentMode.withPlan ||
-        CodelabCompatibleStdioAgentMode.withMarkdownReply ||
-        CodelabCompatibleStdioAgentMode.echoesCwd => const _ModeSettings(),
-        CodelabCompatibleStdioAgentMode.withConfigOptions =>
-          const _ModeSettings(models: ['gpt-5', 'gpt-4']),
-        CodelabCompatibleStdioAgentMode.withPermissionRequest ||
-        CodelabCompatibleStdioAgentMode.withQueuedPromptDrain ||
-        CodelabCompatibleStdioAgentMode.withConcurrentSessions =>
-          const _ModeSettings(permissionMode: 'standard'),
-        CodelabCompatibleStdioAgentMode.withFsAccess => const _ModeSettings(
-          permissionMode: 'accept-edits',
-        ),
-        CodelabCompatibleStdioAgentMode.withTerminalExecution =>
-          const _ModeSettings(permissionMode: 'bypass'),
-        CodelabCompatibleStdioAgentMode.withSessionList => const _ModeSettings(
-          sessions: true,
-        ),
-        final other => throw StateError(
-          '${other.name} has no Dart agent scenario: tag the test '
-          '$scriptedOnly',
-        ),
-      };
+  static _ModeSettings _modeSettings(
+    CodelabCompatibleStdioAgentMode mode,
+  ) => switch (mode) {
+    CodelabCompatibleStdioAgentMode.normal ||
+    CodelabCompatibleStdioAgentMode.withPlan ||
+    CodelabCompatibleStdioAgentMode.withMarkdownReply ||
+    // Режим `withUsage` (задача 3.8 change `add-usage-extension`): настройки
+    // по умолчанию; цены модели и `contextWindow` задаёт сценарий
+    // `llm_scripts/with_usage.json` (D23 Т2).
+    CodelabCompatibleStdioAgentMode.withUsage ||
+    CodelabCompatibleStdioAgentMode.echoesCwd => const _ModeSettings(),
+    CodelabCompatibleStdioAgentMode.withConfigOptions => const _ModeSettings(
+      models: ['gpt-5', 'gpt-4'],
+    ),
+    CodelabCompatibleStdioAgentMode.withPermissionRequest ||
+    CodelabCompatibleStdioAgentMode.withQueuedPromptDrain ||
+    CodelabCompatibleStdioAgentMode.withConcurrentSessions =>
+      const _ModeSettings(permissionMode: 'standard'),
+    CodelabCompatibleStdioAgentMode.withFsAccess => const _ModeSettings(
+      permissionMode: 'accept-edits',
+    ),
+    CodelabCompatibleStdioAgentMode.withTerminalExecution =>
+      const _ModeSettings(permissionMode: 'bypass'),
+    CodelabCompatibleStdioAgentMode.withSessionList => const _ModeSettings(
+      sessions: true,
+    ),
+    final other => throw StateError(
+      '${other.name} has no Dart agent scenario: tag the test '
+      '$scriptedOnly',
+    ),
+  };
 
   /// Относительная команда разрешается от `apps/codelab_desktop`: спавн агента
   /// идёт из папки проекта, где относительный путь уже не найдётся. Голое
@@ -680,18 +748,22 @@ final class _EmbeddedSetup {
 
   factory _EmbeddedSetup.of(
     CodelabCompatibleStdioAgentMode mode,
-    Directory tempDir,
-  ) {
+    Directory tempDir, {
+    String? script,
+  }) {
     // Таблица режимов — общая с бинарём; неизвестный режим падает здесь же.
     final settings = E2eAgent._modeSettings(mode);
-    final script = File('integration_test/llm_scripts/${mode.wireName}.json');
-    if (!script.existsSync()) {
+    final scriptFile = File(
+      'integration_test/llm_scripts/${script ?? mode.wireName}.json',
+    );
+    if (!scriptFile.existsSync()) {
       throw StateError(
-        '${mode.name} has no model script ${script.path}: tag the test '
+        '${mode.name} has no model script ${scriptFile.path}: tag the test '
         '$scriptedOnly',
       );
     }
-    final json = jsonDecode(script.readAsStringSync()) as Map<String, Object?>;
+    final json =
+        jsonDecode(scriptFile.readAsStringSync()) as Map<String, Object?>;
     return _EmbeddedSetup._(
       llm: json['llm']! as Map<String, Object?>,
       // Путь вводится не в форму, а передаётся открывателю: пробелы не мешают.

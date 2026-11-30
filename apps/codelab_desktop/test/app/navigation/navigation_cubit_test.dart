@@ -10,6 +10,7 @@ import 'package:codelab_desktop/app/navigation/app_destination.dart';
 import 'package:codelab_desktop/app/navigation/navigation_cubit.dart';
 import 'package:codelab_desktop/app/navigation/settings_page.dart';
 import 'package:codelab_desktop/app/navigation/settings_page_store.dart';
+import 'package:codelab_desktop/features/settings/application/legal_documents.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -70,7 +71,9 @@ void main() {
   NavigationCubit build({
     SettingsPages? withPages,
     SettingsPageStore? withStore,
+    AppDestination? initial,
   }) => NavigationCubit(
+    initial: initial ?? const WorkbenchDestination(),
     store: withStore ?? store,
     pages: withPages ?? pages,
     activeSessionId: () => activeSession,
@@ -435,6 +438,263 @@ void main() {
     await cubit.close();
   });
 
+  // Вкладка страницы «Legal» (задача 4.1 change `add-app-legal-page`; design.md
+  // D1; spec app-settings «Страница «Legal»: видимость и вкладки»). Вкладку
+  // при открытии задаёт навигация; `last_page` хранит только страницу.
+  group('Legal tab', () {
+    const withLegal = SettingsPages(
+      available: {
+        SettingsPage.connection,
+        SettingsPage.general,
+        SettingsPage.legal,
+      },
+    );
+
+    test('selectSettingsPage(legal, legalTab:) emits the destination with '
+        'the tab and keeps returnTo', () async {
+      final cubit = build(withPages: withLegal);
+      await open(cubit);
+
+      await cubit.selectSettingsPage(
+        SettingsPage.legal,
+        legalTab: LegalTab.termsOfUse,
+      );
+
+      expect(
+        cubit.state,
+        const SettingsDestination(
+          SettingsPage.legal,
+          returnTo: 'B',
+          legalTab: LegalTab.termsOfUse,
+        ),
+      );
+      await cubit.close();
+    });
+
+    test('last_page keeps only the page: legal without a tab', () async {
+      final cubit = build(withPages: withLegal);
+      await open(cubit);
+
+      await cubit.selectSettingsPage(
+        SettingsPage.legal,
+        legalTab: LegalTab.license,
+      );
+
+      expect(store.saved, 'legal');
+      await cubit.close();
+    });
+
+    test(
+      'reopening settings after leaving Legal gives legalTab null',
+      () async {
+        final cubit = build(withPages: withLegal);
+        await open(cubit);
+        await cubit.selectSettingsPage(
+          SettingsPage.legal,
+          legalTab: LegalTab.license,
+        );
+        cubit.back();
+
+        await open(cubit);
+
+        expect(
+          cubit.state,
+          const SettingsDestination(SettingsPage.legal, returnTo: 'B'),
+        );
+        expect((cubit.state as SettingsDestination).legalTab, isNull);
+        await cubit.close();
+      },
+    );
+
+    test('selecting Legal without a tab gives legalTab null', () async {
+      final cubit = build(withPages: withLegal);
+      await open(cubit);
+
+      await cubit.selectSettingsPage(SettingsPage.legal);
+
+      expect((cubit.state as SettingsDestination).legalTab, isNull);
+      await cubit.close();
+    });
+
+    test('the tab is passed only for the Legal page', () async {
+      final cubit = build(withPages: withLegal);
+      await open(cubit);
+
+      await cubit.selectSettingsPage(
+        SettingsPage.general,
+        legalTab: LegalTab.termsOfUse,
+      );
+
+      expect((cubit.state as SettingsDestination).page, SettingsPage.general);
+      expect((cubit.state as SettingsDestination).legalTab, isNull);
+      await cubit.close();
+    });
+
+    test('the tab takes part in equality', () {
+      expect(
+        const SettingsDestination(
+          SettingsPage.legal,
+          legalTab: LegalTab.license,
+        ),
+        isNot(const SettingsDestination(SettingsPage.legal)),
+      );
+      expect(
+        const SettingsDestination(
+          SettingsPage.legal,
+          legalTab: LegalTab.license,
+        ),
+        const SettingsDestination(
+          SettingsPage.legal,
+          legalTab: LegalTab.license,
+        ),
+      );
+    });
+
+    test('a hidden Legal page ignores selectSettingsPage with a tab', () async {
+      final cubit = build();
+      await open(cubit);
+
+      await cubit.selectSettingsPage(
+        SettingsPage.legal,
+        legalTab: LegalTab.termsOfUse,
+      );
+
+      expect(
+        (cubit.state as SettingsDestination).page,
+        SettingsPage.connection,
+      );
+      await cubit.close();
+    });
+
+    test('the saved value legal opens Legal without a tab', () async {
+      store.saved = 'legal';
+      final cubit = build(withPages: withLegal);
+
+      await open(cubit);
+
+      expect(
+        cubit.state,
+        const SettingsDestination(SettingsPage.legal, returnTo: 'B'),
+      );
+      await cubit.close();
+    });
+  });
+
+  // Onboarding первого запуска (change `add-app-onboarding`, задача 1.5;
+  // design.md D1; spec app-onboarding «Шаги onboarding и переходы»,
+  // сценарий «Esc и настройки на onboarding»). Красный до задачи 1.6:
+  // нет `OnboardingDestination`, параметра `initial` и `finishOnboarding`.
+  group('onboarding', () {
+    test('стартует с переданного назначения OnboardingDestination', () async {
+      final cubit = build(initial: const OnboardingDestination());
+
+      expect(cubit.state, const OnboardingDestination());
+      expect(
+        const OnboardingDestination(),
+        isNot(const WorkbenchDestination()),
+      );
+      await cubit.close();
+    });
+
+    test('openSettings на onboarding ничего не меняет и пишет '
+        'settings.open_skipped', () async {
+      final cubit = build(initial: const OnboardingDestination());
+      final states = <AppDestination>[];
+      final sub = cubit.stream.listen(states.add);
+
+      await open(cubit, SettingsPage.general);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(cubit.state, const OnboardingDestination());
+      expect(states, isEmpty);
+      expect(
+        logger.entries.where((e) => e['event'] == 'settings.open_skipped'),
+        hasLength(1),
+      );
+      expect(
+        logger.entries.where((e) => e['event'] == 'settings.opened'),
+        isEmpty,
+      );
+      // Страница не запоминается: настройки не открывались.
+      expect(store.saved, isNull);
+      await sub.cancel();
+      await cubit.close();
+    });
+
+    test('finishOnboarding ведёт на рабочее место', () async {
+      final cubit = build(initial: const OnboardingDestination());
+
+      cubit.finishOnboarding();
+
+      expect(cubit.state, const WorkbenchDestination());
+      await cubit.close();
+    });
+
+    // Раздел 5 change (ревью 2026-11-21, п. 5, D1): событию нужна причина.
+    test(
+      'settings.open_skipped на onboarding несёт reason: onboarding',
+      () async {
+        final cubit = build(initial: const OnboardingDestination());
+
+        await open(cubit, SettingsPage.general);
+
+        final skipped = logger.entries.singleWhere(
+          (e) => e['event'] == 'settings.open_skipped',
+        );
+        expect(skipped['level'], 'debug');
+        expect(skipped['reason'], 'onboarding');
+        await cubit.close();
+      },
+    );
+
+    // Раздел 5 change (п. 7, D5): колбэк `onFinished` может пережить Cubit при
+    // закрытии root scope; `emit` на закрытом Cubit бросил бы `StateError`.
+    test('finishOnboarding на закрытом Cubit — no-op без исключения', () async {
+      final cubit = build(initial: const OnboardingDestination());
+      await cubit.close();
+
+      expect(cubit.finishOnboarding, returnsNormally);
+      expect(cubit.state, const OnboardingDestination());
+    });
+
+    test('finishOnboarding вне onboarding ничего не меняет', () async {
+      final cubit = build();
+      final states = <AppDestination>[];
+      final sub = cubit.stream.listen(states.add);
+
+      cubit.finishOnboarding();
+      await open(cubit, SettingsPage.general);
+      final settings = cubit.state;
+      cubit.finishOnboarding();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(cubit.state, settings);
+      expect(cubit.state, isA<SettingsDestination>());
+      expect(states, [settings]);
+      await sub.cancel();
+      await cubit.close();
+    });
+
+    test('back на onboarding ничего не меняет', () async {
+      final cubit = build(initial: const OnboardingDestination());
+
+      cubit.back();
+
+      expect(cubit.state, const OnboardingDestination());
+      await cubit.close();
+    });
+
+    test('после finishOnboarding настройки открываются как обычно', () async {
+      final cubit = build(initial: const OnboardingDestination());
+
+      cubit.finishOnboarding();
+      await open(cubit, SettingsPage.general);
+
+      expect((cubit.state as SettingsDestination).page, SettingsPage.general);
+      await cubit.close();
+    });
+  });
+
   group('SharedPreferencesSettingsPageStore', () {
     test('save writes codelab.settings.last_page', () async {
       SharedPreferences.setMockInitialValues({});
@@ -485,16 +745,23 @@ void main() {
       );
     });
 
-    test('has the eleven pages of section 12.4.9 in two groups', () {
-      expect(SettingsPage.values, hasLength(11));
+    test('has the twelve pages of section 12.4.9 in two groups', () {
+      expect(SettingsPage.values, hasLength(12));
       expect(
         SettingsPage.values.where((p) => p.group == SettingsGroup.agent),
         hasLength(8),
       );
       expect(
         SettingsPage.values.where((p) => p.group == SettingsGroup.app),
-        hasLength(3),
+        hasLength(4),
       );
+    });
+
+    test('Legal is the last page of the App group', () {
+      expect(SettingsPage.values.last, SettingsPage.legal);
+      expect(SettingsPage.legal.group, SettingsGroup.app);
+      expect(SettingsPage.legal.navKey, 'settings-nav-legal');
+      expect(SettingsPage.fromSlug('legal'), SettingsPage.legal);
     });
   });
 }

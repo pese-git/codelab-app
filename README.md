@@ -2,30 +2,36 @@
 
 Monorepo CodeLab на Dart и Flutter: desktop-клиент (`apps/codelab_desktop`) для работы с AI-агентами по ACP (Agent Client Protocol) и встраиваемое ядро Dart-агента, которое подключается к клиентам через ACP. Решение и план — ADR-0001 (`docs/architecture/adr/0001-embed-dart-agent-core-behind-acp.md`) и дорожная карта `docs/architecture/proposals/delivery-roadmap.md`.
 
+Статус: выпусков пока нет (тегов нет, в [`CHANGELOG.md`](CHANGELOG.md) разделов выпусков нет); приложения `codelab_desktop`, `codelab_cli` и `codelab_agent` имеют версию 0.1.0. Собирать приходится из исходников — [`docs/user/run-from-source.md`](docs/user/run-from-source.md); установщик появится с выпуском 1.0.
+
 ## Структура
 
 Пакеты называются по схеме `codelab_<сторона>_<слой>` (ADR-0002, `docs/architecture/adr/0002-name-packages-codelab-side-layer.md`): сторона — `acp` (общий протокольный слой), `client` или `agent`; слой — `core` (логика без IO), `io` (адаптеры `dart:io`), `acp` (проекция стороны в протокол).
 
 | Путь | Что это |
 |---|---|
-| `apps/codelab_desktop` | Flutter Desktop клиент ACP |
-| `apps/codelab_agent` | бинарь Dart-агента: `codelab-agent serve --stdio \| --ws` |
-| `packages/dart/codelab_acp_protocol` | типизированные модели ACP JSON-RPC, кодеки и валидация |
-| `packages/dart/codelab_acp_transports` | транспорты ACP; `io.dart` — stdio и WebSocket |
-| `packages/dart/codelab_acp_testing` | fake-транспорты, фикстуры и помощники conformance-тестов |
-| `packages/dart/codelab_client_acp` | протокольный клиент `AcpClientApplication`: domain, состояние и use cases |
-| `packages/dart/codelab_client_core` | общий клиентский слой без UI и IO для desktop и CLI: рабочее пространство, соединение, сессии, транскрипт |
-| `packages/dart/codelab_client_io` | `dart:io`-адаптеры клиента: файлы, процессы, транспорты, хранилища профилей |
-| `packages/dart/codelab_agent_core` | встраиваемое ядро Dart-агента на чистом Dart: LLM, цикл, инструменты, разрешения, сессии |
-| `packages/dart/codelab_agent_io` | `dart:io`-реализации портов ядра агента: файлы, процессы, журналы сессий |
-| `packages/dart/codelab_agent_acp` | ACP-сервер агента: проекция `AgentRuntime` в протокол |
-| `packages/dart/codelab_agent_mcp` | MCP-клиент агента: dual-era JSON-RPC, streamable HTTP, проекция инструментов MCP в `AgentTool` |
-| `packages/dart/codelab_setup` | мост настроек агента для клиентов: реэкспорт чистых типов конфигурации и общих подкоманд `config`, мастер провайдера (`ProviderSetupFlow`, пресеты, проверка `/models`), модели страниц Providers и MCP servers и их запись (`ProviderSetupCommitter`, `McpServerCommitter`, `McpServerRemover`); `io.dart` — `ClientSecretAccess` и IO-адаптеры |
-| `packages/dart/codelab_embedded` | мост встроенного агента для клиентов: агент в процессе клиента через `InProcessAcpLink`; основной барель web-безопасен, `io.dart` — настольный открыватель, `testing.dart` — сценарий модели для тестов |
-| `packages/dart/codelab_architecture_tests` | сторож границ пакетов и схемы имён (`melos run guard`) |
-| `packages/flutter/codelab_ui` | Fluent UI виджеты рабочего места |
+| [`apps/codelab_desktop`](apps/codelab_desktop/README.md) | Flutter Desktop клиент ACP |
+| [`apps/codelab_cli`](apps/codelab_cli/README.md) | терминальный клиент `codelab` на чистом Dart: REPL, headless `-p`, драйвер фикстур `test-scenario`, `config check` |
+| [`apps/codelab_agent`](apps/codelab_agent/README.md) | бинарь Dart-агента: `codelab-agent serve --stdio \| --ws` |
+| [`packages/dart/codelab_acp_protocol`](packages/dart/codelab_acp_protocol/README.md) | типизированные модели ACP JSON-RPC, кодеки и валидация |
+| [`packages/dart/codelab_acp_transports`](packages/dart/codelab_acp_transports/README.md) | транспорты ACP; `io.dart` — stdio и WebSocket |
+| [`packages/dart/codelab_acp_testing`](packages/dart/codelab_acp_testing/README.md) | fake-транспорты, фикстуры и помощники conformance-тестов |
+| [`packages/dart/codelab_client_acp`](packages/dart/codelab_client_acp/README.md) | протокольный клиент `AcpClientApplication`: domain, состояние и use cases |
+| [`packages/dart/codelab_client_core`](packages/dart/codelab_client_core/README.md) | общий клиентский слой без UI и IO для desktop и CLI, web-безопасный: рабочее пространство, соединение, сессии, транскрипт, очередь промптов, одобрения, инспектор, формат пользовательских тем |
+| [`packages/dart/codelab_client_io`](packages/dart/codelab_client_io/README.md) | `dart:io`-адаптеры клиента: файлы, процессы, транспорты, хранилища профилей и недавних проектов, каталог тем |
+| [`packages/dart/codelab_agent_core`](packages/dart/codelab_agent_core/README.md) | встраиваемое ядро Dart-агента на чистом Dart: LLM, цикл, инструменты, разрешения, сессии |
+| [`packages/dart/codelab_agent_io`](packages/dart/codelab_agent_io/README.md) | `dart:io`-реализации портов ядра агента: файлы, процессы, журналы сессий, загрузка конфигурации (`ConfigLoader`), файлы проекта (`AGENTS.md`, шаблоны команд, определения агентов), общие подкоманды `config` |
+| [`packages/dart/codelab_agent_acp`](packages/dart/codelab_agent_acp/README.md) | ACP-сервер агента: проекция `AgentRuntime` в протокол |
+| [`packages/dart/codelab_agent_mcp`](packages/dart/codelab_agent_mcp/README.md) | MCP-клиент агента без `dart:io`: протокол MCP, streamable HTTP, проекция инструментов MCP в инструменты ядра; stdio-процесс сервера приходит портом из `codelab_agent_io` |
+| [`packages/dart/codelab_setup`](packages/dart/codelab_setup/README.md) | мост настроек агента для клиентов: реэкспорт чистых типов конфигурации и общих подкоманд `config`, мастер провайдера (`ProviderSetupFlow`, пресеты, проверка `/models`), модели страниц Providers и MCP servers и их запись (`ProviderSetupCommitter`, `McpServerCommitter`, `McpServerRemover`); `io.dart` — `ClientSecretAccess` и IO-адаптеры |
+| [`packages/dart/codelab_embedded`](packages/dart/codelab_embedded/README.md) | мост встроенного агента для клиентов: агент в процессе клиента через `InProcessAcpLink`; основной барель web-безопасен, `io.dart` — настольный открыватель, `testing.dart` — сценарий модели для тестов |
+| [`packages/dart/codelab_architecture_tests`](packages/dart/codelab_architecture_tests/README.md) | сторож границ пакетов и схемы имён (`melos run guard`) |
+| [`packages/flutter/codelab_ui`](packages/flutter/codelab_ui/README.md) | Fluent UI виджеты рабочего места |
 | `openspec/` | спецификации поведения и активные изменения |
-| `docs/` | архитектура, спецификация ACP, интеграции |
+| [`docs/`](docs/README.md) | указатель документации: архитектура, руководства пользователя и эксплуатации, референсные протоколы (ACP, A2A, MCP, Agent Skills), backlog, дизайн, интеграции, исторический `codelab-spec.md` |
+| `site/` | сайт CodeLab на Astro: главная, возможности, документация из `docs/user/`, `docs/ops/`, README и `doc/` приложений и пакетов без копий, новости; вне pub workspace (ADR-0003, `docs/architecture/adr/0003-build-project-site-with-astro-in-monorepo.md`) |
+
+Документация пакета и приложения — `README.md` в его каталоге; сквозные руководства — [`docs/user/README.md`](docs/user/README.md) и [`docs/ops/README.md`](docs/ops/README.md).
 
 ### Граф зависимостей
 
@@ -80,20 +86,12 @@ flowchart TD
   client_acp --> transports
   transports --> protocol
 
-  classDef app fill:#F1EFE8,stroke:#5F5E5A,color:#444441
-  classDef acp fill:#EEEDFE,stroke:#534AB7,color:#3C3489
-  classDef client fill:#E1F5EE,stroke:#0F6E56,color:#085041
-  classDef agentside fill:#FAECE7,stroke:#993C1D,color:#712B13
   classDef testonly stroke-dasharray:1 3
 
-  class desktop,cli,agent,arch,setup,embedded app
-  class protocol,transports,testing acp
-  class ui,client_io,client_core,client_acp client
-  class agent_io,agent_acp,agent_mcp,agent_core agentside
   class testing,arch testonly
 ```
 
-Цвета: серый — приложения, инфраструктура и мосты между сторонами, сиреневый — `codelab_acp_*`, зелёный — `codelab_client_*` и `codelab_ui`, терракотовый — `codelab_agent_*`. Точечная рамка — пакет только для тестов. Мосты между сторонами (ADR-0002, без префикса `codelab_agent_`):
+Сторону пакета видно по имени: `codelab_acp_*` — общий протокольный слой, `codelab_client_*` и `codelab_ui` — клиент, `codelab_agent_*` — агент; приложения, сторож и мосты — без стороны. Точечная рамка — пакет только для тестов. Схема без цветов, чтобы читаться в светлой и тёмной теме. Мосты между сторонами (ADR-0002, без префикса `codelab_agent_`):
 
 - `codelab_cli` → `codelab_setup` и `codelab_desktop` → `codelab_setup` — мост настроек (change `add-agent-configuration`, D14; ребро app — change `add-provider-setup-ui`, D20): клиенты получают типы и подкоманды `config` и хранилище секретов агента через него, а не импортом `codelab_agent_*`. В app его IO-барель `codelab_setup/io.dart` импортирует только composition root `lib/app/`, а `dart:io` и этот барель запрещены в `lib/features/settings/presentation/` (SETUP-9);
 - `codelab_desktop` → `codelab_embedded` и `codelab_cli` → `codelab_embedded` — мост встроенного агента (change `add-embedded-agent-mode`, D1–D3). Рёбра `codelab_embedded` к `codelab_agent_core`, `codelab_acp_protocol` и `codelab_acp_transports` транзитивны (через `codelab_agent_acp` и `codelab_agent_io`) и не рисуются.
@@ -112,18 +110,25 @@ Flutter SDK закреплён в `.fvmrc` и ставится через [FVM](
 fvm install
 fvm flutter pub get
 fvm dart run melos exec -c 1 --depends-on=build_runner -- "fvm dart run build_runner build --delete-conflicting-outputs"
-fvm dart run melos run check
+fvm dart run melos run guard
 ```
 
-Сгенерированный код (`*.freezed.dart`) в git не хранится — третья команда создаёт его после checkout. `check` запускает формат, анализ, сторож архитектуры, проверку промптов ядра, тесты, protocol conformance, прогон golden-фикстур ACP в роли клиента (`conformance:client`) и агента (`conformance:agent`) и web-компиляцию ядра; интеграционные тесты в `feature/*` и `hotfix/*` идут только на Dart VM. Прогон приложения на устройстве или симуляторе — `fvm dart run melos run test:e2e:app:<имя>` (список — `fvm dart run melos run --list`) — выполняется только в ветке `release/<version>` (`AGENTS.md` §21).
+Сгенерированный код (`*.freezed.dart`) в git не хранится — третья команда создаёт его после checkout. Четвёртая — короткий прогон сторожа архитектуры: границы пакетов и зависимости. Полная проверка monorepo — `fvm dart run melos run check`, она идёт больше 10 минут; перед pull request из `feature/*` достаточно проверить затронутое (`AGENTS.md` §21). `check` запускает формат, анализ, сторож архитектуры, проверку промптов ядра, тесты, protocol conformance, прогон golden-фикстур ACP в роли клиента (`conformance:client`) и агента (`conformance:agent`) и web-компиляцию ядра; интеграционные тесты в `feature/*` и `hotfix/*` идут только на Dart VM. Прогон приложения на устройстве или симуляторе — `fvm dart run melos run test:e2e:app:<имя>` (список — `fvm dart run melos run --list`) — выполняется только в ветке `release/<version>` (`AGENTS.md` §21).
 
 ## Правила разработки
 
 - Обязательные правила для разработчиков и AI-агентов — `AGENTS.md`.
+- Весь состав документации — [`docs/README.md`](docs/README.md).
 - Архитектура — `docs/architecture/README.md`; ядро агента — `docs/architecture/proposals/agent-core-architecture.md`.
 - Поведение продукта — `openspec/specs/`; изменения — через OpenSpec change (`AGENTS.md` §17).
 - Ветвление — git flow: `feature/*` от `develop`, pull request в `develop` (`AGENTS.md` §22).
 
+## История изменений
+
+Изменения по выпускам — [`CHANGELOG.md`](CHANGELOG.md).
+
 ## Лицензия
 
 Код распространяется по лицензии MIT — см. [`LICENSE`](LICENSE). Учёт воспроизведённых внешних фрагментов — [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+Политика конфиденциальности — [`PRIVACY.md`](PRIVACY.md) ([`PRIVACY.ru.md`](PRIVACY.ru.md)); условия использования — [`TERMS.md`](TERMS.md) ([`TERMS.ru.md`](TERMS.ru.md)). Условия справочные, принимать их не нужно.

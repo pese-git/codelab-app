@@ -14,6 +14,11 @@
 /// Как использовать: CI вызывает `tool/ci/affected.dart`, который читает граф
 /// через [readWorkspace], берёт изменённые файлы из `git diff` и передаёт их в
 /// [ciScope]. Тесты — `codelab_architecture_tests/test/ci_scope_test.dart`.
+///
+/// У охвата два измерения: Dart-матрица [CiScope.jobs] и признак джоба сайта
+/// [CiScope.site] (`site/`, ADR-0003; change `add-astro-site`, D13). Сайт
+/// собирается из документации репозитория, поэтому его запускают и правки
+/// документов, которые Dart-джобов не запускают.
 library;
 
 import 'dart:io';
@@ -106,6 +111,7 @@ final class CiScope {
     this.changed = const {},
     this.affected = const {},
     this.reason,
+    this.site = false,
   });
 
   final bool full;
@@ -113,6 +119,17 @@ final class CiScope {
   final Set<String> changed;
   final Set<String> affected;
   final String? reason;
+
+  /// Нужен ли джоб `site` — сборка и проверка сайта (change
+  /// `add-astro-site`, D13; ADR-0003).
+  ///
+  /// Почему отдельный признак, а не строка матрицы: джобу сайта не нужны FVM
+  /// и Flutter из шага `prepare`, и его запускают файлы, которые Dart-матрицу
+  /// не меняют (документация, `site/`).
+  ///
+  /// Для чего: `affected.dart` пишет его в `$GITHUB_OUTPUT` как `site=…`,
+  /// а `ci.yml` запускает по нему джоб `site`. В полном прогоне всегда `true`.
+  final bool site;
 }
 
 /// Джобы полного прогона — те же шаги, что у `melos run check`.
@@ -126,6 +143,9 @@ const fullJobs = [
         'conformance:embedded',
   ),
   CiJob('guard', 'guard prompts:check'),
+  // Сгенерированный код локализации совпадает с ARB (change
+  // add-desktop-localization, D3).
+  CiJob('l10n', 'l10n:check'),
   CiJob('web-compile', 'web-compile'),
   // Тесты CLI против scripted-агента идут внутри `test`, здесь — те же
   // тесты против codelab-agent (change add-cli-e2e-agent-matrix).
@@ -149,6 +169,20 @@ const _cliE2e = {'codelab_cli', 'codelab_agent'};
 /// e2e `embedded` играет CLI (`conformance:embedded`, `test:e2e:cli:embedded`).
 const _embeddedCli = {'codelab_cli', 'codelab_embedded'};
 
+/// Пакеты с каталогами локализации (`l10n.yaml`, ARB, сгенерированный код);
+/// их правка запускает `l10n:check` (change add-desktop-localization, D3).
+const _l10nPackages = {'codelab_desktop', 'codelab_ui'};
+
+/// Файл каталога локализации, его сгенерированного кода или настроек
+/// генерации (`pubspec.yaml`: `generate`, `flutter_localizations`, `intl`).
+bool _isL10nFile(String file) {
+  final name = file.split('/').last;
+  return name == 'l10n.yaml' ||
+      name == 'pubspec.yaml' ||
+      name.endsWith('.arb') ||
+      RegExp(r'_localizations(_\w+)?\.dart$').hasMatch(name);
+}
+
 /// Точка входа `web-compile` собирает ядро агента и его зависимости.
 const _webSmoke = 'codelab_agent_core';
 
@@ -163,27 +197,36 @@ const _parityMatrix = 'docs/architecture/proposals/agent-parity-goals.md';
 ///
 /// Правила (`AGENTS.md` §21):
 /// * [fullReason] задан (push, `release/*`, ночной запуск) или изменён файл
-///   вне пакетов workspace и вне документации — полный прогон [fullJobs];
+///   вне пакетов workspace, вне документации и вне `site/` — полный прогон
+///   [fullJobs] и джоб сайта;
 /// * только документация (`docs/`, `openspec/`, `.claude/`, `*.md` в корне,
 ///   `AGENTS.md`, `README.md` и `CHANGELOG.md` пакетов) — без джобов, кроме
 ///   матрицы целей [_parityMatrix]: её правка добавляет `guard` (D7);
 /// * иначе `format` по всему репозиторию (он быстрый), `analyze` и `test`
 ///   для затронутых пакетов, `guard` всегда, остальное — по границе.
+///
+/// Независимо от матрицы [CiScope.site] — `true`, если хотя бы один файл
+/// влияет на сайт ([_affectsSite], D13). Файлы `site/` Dart-матрицу не
+/// меняют: правка только сайта не запускает Dart-джобов.
 CiScope ciScope({
   required List<WorkspacePackage> packages,
   required Iterable<String> changedFiles,
   String? fullReason,
 }) {
   if (fullReason != null) {
-    return CiScope(full: true, jobs: fullJobs, reason: fullReason);
+    return CiScope(full: true, jobs: fullJobs, reason: fullReason, site: true);
   }
 
+  final site = changedFiles.any(_affectsSite);
   final changed = <String>{};
+  var l10nChanged = false;
   final outside = <String>[];
   var matrixChanged = false;
   for (final file in changedFiles) {
     if (file == _parityMatrix) matrixChanged = true;
-    if (_isDocumentation(file)) continue;
+    // Файлы сайта не принадлежат pub workspace (ADR-0003), но и не «вне
+    // пакетов»: иначе правка `site/` давала бы полный Dart-прогон (D13).
+    if (_isDocumentation(file) || file.startsWith(_siteDir)) continue;
     final owner = packages
         .where((pkg) => file.startsWith('${pkg.dir}/'))
         .firstOrNull;
@@ -191,6 +234,9 @@ CiScope ciScope({
       outside.add(file);
     } else {
       changed.add(owner.name);
+      if (_l10nPackages.contains(owner.name) && _isL10nFile(file)) {
+        l10nChanged = true;
+      }
     }
   }
   if (outside.isNotEmpty) {
@@ -198,12 +244,14 @@ CiScope ciScope({
       full: true,
       jobs: fullJobs,
       reason: 'changed outside workspace packages: ${outside.join(', ')}',
+      site: true,
     );
   }
   if (changed.isEmpty) {
     return CiScope(
       full: false,
       jobs: [if (matrixChanged) const CiJob('guard', 'guard')],
+      site: site,
     );
   }
 
@@ -220,6 +268,7 @@ CiScope ciScope({
     full: false,
     changed: changed,
     affected: affected,
+    site: site,
     jobs: [
       const CiJob('format', 'check-format'),
       CiJob('analyze', 'analyze:packages', packages: scoped),
@@ -231,6 +280,7 @@ CiScope ciScope({
         'guard',
         changed.contains(_webSmoke) ? 'guard prompts:check' : 'guard',
       ),
+      if (l10nChanged) const CiJob('l10n', 'l10n:check'),
       if (changed.any(webDependencies.contains))
         const CiJob('web-compile', 'web-compile'),
       if (affected.any(_cliE2e.contains))
@@ -253,6 +303,60 @@ bool _isDocumentation(String file) {
   final name = file.split('/').last;
   if (!file.contains('/')) return name.endsWith('.md');
   return const {'AGENTS.md', 'README.md', 'CHANGELOG.md'}.contains(name);
+}
+
+/// Каталог Astro-проекта сайта вне pub workspace (ADR-0003; D1, D13).
+///
+/// Для чего: один литерал для [_affectsSite] и для [ciScope], где файлы сайта
+/// исключаются из Dart-матрицы: переименование каталога правится в одном месте.
+const _siteDir = 'site/';
+
+/// Каталоги пакетов, чьи `*.arb` служат источником строк витрины (D6).
+///
+/// Соответствует [_l10nPackages]; пути заданы явно, потому что [_affectsSite]
+/// не получает граф пакетов.
+const _siteL10nDirs = {'apps/codelab_desktop/', 'packages/flutter/codelab_ui/'};
+
+/// Влияет ли [file] на сборку сайта — запускать ли джоб `site` (D13).
+///
+/// Почему: сайт строит страницы из документации репозитория и переводит её
+/// относительные ссылки (D3, D5), поэтому сломать его может не только
+/// `site/`, но и правка опубликованного документа или перенос файла, на
+/// который документ ссылается. Шаблоны — path-фильтр из решения
+/// пользователя плюс весь `openspec/**`: точный разбор ссылок на Dart был бы
+/// второй реализацией плагина сайта (D13, ответ на Q6).
+///
+/// Витрина берёт строки интерфейса из каталогов локализации `codelab_ui` и
+/// `codelab_desktop` (`*.arb`) и бренд из `docs/design/brand/` (change
+/// redesign-site-showcase, D6). Бренд лежит под `docs/` и уже в охвате; каталоги
+/// `*.arb` лежат в пакетах и без этого правка ключа не запустила бы сайт, а
+/// рассинхрон прошёл бы pull request. Сгенерированный код локализации и
+/// `l10n.yaml` источниками витрины не служат, поэтому берутся только `*.arb`.
+/// Список путей повторяет `site/test/ci-scope-sync.test.ts`.
+///
+/// Для чего: единственный предикат «файл сайта» для [ciScope]; на
+/// Dart-матрицу он не влияет — её по-прежнему решает [_isDocumentation] и
+/// владелец-пакет.
+bool _affectsSite(String file) {
+  if (file.startsWith(_siteDir) ||
+      file.startsWith('docs/') ||
+      file.startsWith('openspec/')) {
+    return true;
+  }
+  if (file.endsWith('.arb') && _siteL10nDirs.any(file.startsWith)) {
+    return true;
+  }
+  final parts = file.split('/');
+  if (parts.first == 'apps' && parts.length >= 3) {
+    // `apps/*/README.md` и `apps/*/doc/**`.
+    return (parts.length == 3 && parts[2] == 'README.md') || parts[2] == 'doc';
+  }
+  if (parts.first == 'packages') {
+    // `packages/**/README.md` и `packages/**/doc/**`.
+    return parts.last == 'README.md' ||
+        parts.sublist(1, parts.length - 1).contains('doc');
+  }
+  return false;
 }
 
 /// [roots] и все пакеты, которые от них зависят, транзитивно.

@@ -112,9 +112,27 @@ export 'src/permissions/modes.dart';
 export 'src/permissions/pattern.dart';
 export 'src/permissions/policy.dart' show PolicyRules;
 export 'src/project/project_context.dart';
+export 'src/project/project_extensions.dart';
 export 'src/project/project_files.dart';
 export 'src/skills/skill_catalog.dart';
 export 'src/skills/skill_files.dart';
+export 'src/skills/skill_root_entry.dart';
+export 'src/usage/usage_ledger.dart';
+export 'src/usage/usage_ledger_report.dart';
+export 'src/usage/usage_ledger_store.dart';
+export 'src/subagents/subagent_model.dart'
+    show
+        SubagentCallRef,
+        SubagentFailure,
+        SubagentId,
+        SubagentReport,
+        SubagentRequestRef,
+        SubagentSnapshot,
+        SubagentState,
+        SubagentWait,
+        SubagentsInfo;
+export 'src/subagents/subagent_types.dart' show builtinSubagentTypes;
+export 'src/subagents/subagents_config.dart' show SubagentsConfig;
 export 'src/skills/skills_config.dart';
 export 'src/runtime/agent_runtime.dart' show AgentRuntime, coreAgentVersion;
 export 'src/runtime/agent_session.dart';
@@ -130,10 +148,12 @@ export 'src/secrets/secret_template.dart';
 export 'src/session/memory_session_store.dart';
 export 'src/session/parse.dart';
 export 'src/session/records.dart';
+export 'src/subagents/subagent_report.dart' show failureWire;
 export 'src/session/session_store.dart';
 export 'src/session/slug.dart';
 export 'src/session/summary.dart';
 export 'src/tools/agent_tool.dart';
+export 'src/tools/tasks/task_list.dart';
 export 'src/tools/schema_shape.dart' show schemaKeywordViolations;
 export 'src/util/canonical_json.dart' show canonicalJson;
 export 'src/util/clock.dart' show Clock, ClockTimer, SystemClock;

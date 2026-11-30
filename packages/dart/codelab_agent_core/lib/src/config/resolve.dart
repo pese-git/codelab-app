@@ -11,6 +11,7 @@ import '../permissions/modes.dart';
 import '../permissions/pattern.dart';
 import '../permissions/policy.dart';
 import '../skills/skills_config.dart';
+import '../subagents/subagents_config.dart';
 import '../secrets/secret_names.dart';
 import '../secrets/secret_template.dart';
 import '../tools/agent_tool.dart' show ToolTier;
@@ -383,6 +384,7 @@ ConfigLoadResult _resolve(
             redact: full.redact,
             projectContextMaxBytes: full.projectContextMaxBytes,
             skills: full.skills,
+            subagents: full.subagents,
             trustedProjects: full.trustedProjects,
             projectRoot: projectRoot,
             withoutProject: bare,
@@ -576,6 +578,7 @@ final class _Builder {
     final profiles = _profiles();
     final projectContextMaxBytes = _projectContextMaxBytes();
     final skills = _skills();
+    final subagents = _subagents();
     final secretsBackend = _secretsBackend();
     final configWatch = _bool(['config', 'watch']);
     final configPollInterval = _configPollInterval();
@@ -596,6 +599,7 @@ final class _Builder {
       redact: redact,
       projectContextMaxBytes: projectContextMaxBytes,
       skills: skills,
+      subagents: subagents,
       trustedProjects:
           pinnedTrustedProjects ?? _trustedRoots(layers, environment),
     );
@@ -1273,6 +1277,24 @@ final class _Builder {
     final output = _num([...at, 'cost_output']);
     final read = _num([...at, 'cost_cache_read']);
     final write = _num([...at, 'cost_cache_write']);
+    // Цена — конечное число не меньше нуля (add-usage-extension, решение
+    // 2026-11-16, D20 п. 2): `inf`/`nan` достижимы из TOML/YAML и дали бы
+    // бесконечную или NaN-стоимость в usage и бюджете.
+    var pricesOk = true;
+    for (final (key, price) in [
+      ('cost_input', input),
+      ('cost_output', output),
+      ('cost_cache_read', read),
+      ('cost_cache_write', write),
+    ]) {
+      if (price != null && (!price.isFinite || price < 0)) {
+        _bad([...at, key], 'must be a finite number not less than 0');
+        pricesOk = false;
+      }
+    }
+    if (!pricesOk) {
+      return null;
+    }
     ModelCost? cost;
     if ((input == null) != (output == null) ||
         (input == null && (read != null || write != null))) {
@@ -1934,7 +1956,9 @@ final class _Builder {
     if (tokens != null && tokens < 1) {
       _bad(['budget', 'max_tokens'], 'must be greater than 0');
     }
-    if (cost != null && cost <= 0) {
+    // `nan` и `inf` достижимы из TOML/YAML; `nan <= 0` ложно, и без
+    // isFinite бюджет стоимости молча отключался бы (как у цен модели).
+    if (cost != null && (!cost.isFinite || cost <= 0)) {
       _bad(['budget', 'max_cost'], 'must be greater than 0');
     }
     if (duration != null && duration <= Duration.zero) {
@@ -1945,6 +1969,77 @@ final class _Builder {
       maxTokens: tokens,
       maxCost: cost,
       maxDuration: duration,
+    );
+  }
+
+  /// Раздел `subagents` (change `add-subagents-and-tasks`, D17): диапазоны
+  /// ключей; значение вне диапазона — проблема конфига, ключ остаётся со
+  /// значением по умолчанию.
+  SubagentsConfig _subagents() {
+    const defaults = SubagentsConfig();
+    int bounded(String key, int lower, int upper, int fallback) {
+      final value = _int(['subagents', key]);
+      if (value == null) {
+        return fallback;
+      }
+      if (value < lower || value > upper) {
+        _bad(
+          ['subagents', key],
+          'must be between $lower and $upper',
+          kind: ConfigIssueKind.value,
+        );
+        return fallback;
+      }
+      return value;
+    }
+
+    Duration positive(String key, Duration fallback) {
+      final value = _dur(['subagents', key]);
+      if (value == null) {
+        return fallback;
+      }
+      if (value <= Duration.zero) {
+        _bad(['subagents', key], 'must be greater than 0');
+        return fallback;
+      }
+      return value;
+    }
+
+    // Неверное значение — проблема конфига, ключ остаётся без значения.
+    var tokens = _int(['subagents', 'max_tokens']);
+    if (tokens != null && tokens < 1) {
+      _bad(['subagents', 'max_tokens'], 'must be 1 or greater');
+      tokens = null;
+    }
+    var cost = _num(['subagents', 'max_cost']);
+    if (cost != null && (!cost.isFinite || cost <= 0)) {
+      _bad(['subagents', 'max_cost'], 'must be greater than 0');
+      cost = null;
+    }
+    return SubagentsConfig(
+      enabled: _bool(['subagents', 'enabled']) ?? defaults.enabled,
+      maxDepth: bounded('max_depth', 1, 3, defaults.maxDepth),
+      maxConcurrent: bounded('max_concurrent', 1, 8, defaults.maxConcurrent),
+      maxPerTurn: bounded('max_per_turn', 1, 50, defaults.maxPerTurn),
+      maxSteps: bounded('max_steps', 1, 500, defaults.maxSteps),
+      maxTokens: tokens,
+      maxCost: cost,
+      maxDuration: positive('max_duration', defaults.maxDuration),
+      reportMaxBytes: bounded(
+        'report_max_bytes',
+        1024,
+        1048576,
+        defaults.reportMaxBytes,
+      ),
+      progressInterval: positive(
+        'progress_interval',
+        defaults.progressInterval,
+      ),
+      heartbeatInterval: positive(
+        'heartbeat_interval',
+        defaults.heartbeatInterval,
+      ),
+      cancelGrace: positive('cancel_grace', defaults.cancelGrace),
     );
   }
 

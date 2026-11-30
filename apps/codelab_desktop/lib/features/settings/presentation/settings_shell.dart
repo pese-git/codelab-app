@@ -1,12 +1,20 @@
 import 'package:codelab_ui/codelab_ui.dart';
 import 'package:fluent_ui/fluent_ui.dart';
-import 'package:flutter/services.dart';
 
 import '../../../app/navigation/settings_page.dart';
+import '../../../l10n/app_localizations_en.dart';
+import '../../../l10n/l10n.dart';
 import '../application/settings_search_index.dart';
+import 'agents_modes_page.dart';
 import 'connection_page.dart';
+import 'appearance_page.dart';
+import 'general_page.dart';
+import 'keyboard_page.dart';
+import 'legal_page.dart';
 import 'mcp_page.dart';
 import 'providers_page.dart';
+import 'settings_titles.dart';
+import 'skills_page.dart';
 
 /// Тела страниц настроек.
 ///
@@ -17,12 +25,20 @@ import 'providers_page.dart';
 /// Как использовать: каждая страница из `SettingsPages.available` ДОЛЖНА
 /// иметь запись (проверяет тест). Итерация 2 change `add-app-settings-shell`
 /// добавила «Connection», итерация 2 change `add-provider-setup-ui` —
-/// «Providers».
+/// «Providers», change `add-app-skills-page` — «Skills & extensions», change
+/// `add-app-keyboard-page` — «Keyboard», change `add-app-legal-page` —
+/// «Legal».
 final Map<SettingsPage, WidgetBuilder> settingsPageBuilders =
     Map.unmodifiable(<SettingsPage, WidgetBuilder>{
       SettingsPage.connection: buildConnectionPage,
       SettingsPage.providers: buildProvidersPage,
       SettingsPage.mcpServers: buildMcpPage,
+      SettingsPage.agentsAndModes: buildAgentsModesPage,
+      SettingsPage.skillsAndExtensions: buildSkillsPage,
+      SettingsPage.general: buildGeneralPage,
+      SettingsPage.appearance: buildAppearancePage,
+      SettingsPage.keyboard: buildKeyboardPage,
+      SettingsPage.legal: buildLegalPage,
     });
 
 /// Ширина окна, меньше которой навигация настроек уходит наверх.
@@ -109,7 +125,21 @@ class _SettingsShellState extends State<SettingsShell> {
   Widget build(BuildContext context) {
     final builders = widget.builders ?? settingsPageBuilders;
     final narrow = MediaQuery.sizeOf(context).width < settingsNarrowBreakpoint;
-    final matches = SettingsSearchIndex.search(widget.pages.visible, _query);
+    final l10n = context.l10n;
+    final matches = SettingsSearchIndex.search(
+      widget.pages.visible,
+      _query,
+      titlesOf: (page) => {
+        settingsPageTitleOf(l10n, page),
+        settingsPageTitleOf(AppLocalizationsEn(), page),
+      },
+      // Слова языка интерфейса и английские: слова другого языка страницу не
+      // находят (D15, `add-app-general-page`).
+      localizedKeywordsOf: (page) => {
+        ...settingsPageKeywordsOf(l10n, page),
+        ...settingsPageKeywordsOf(AppLocalizationsEn(), page),
+      },
+    );
     final body = builders[widget.selected];
 
     // Собственная область фокуса: Tab и Shift+Tab ходят только по настройкам
@@ -120,9 +150,8 @@ class _SettingsShellState extends State<SettingsShell> {
       node: _scopeNode,
       child: FocusTraversalGroup(
         child: CallbackShortcuts(
-          bindings: {
-            const SingleActivator(LogicalKeyboardKey.escape): widget.onBack,
-          },
+          // Esc экрана настроек — запись каталога кита (D3).
+          bindings: CodeLabShortcut.leaveSettings.bind(widget.onBack),
           child: Focus(
             focusNode: _focusNode,
             child: CodeLabSettingsNavigation(
@@ -133,9 +162,9 @@ class _SettingsShellState extends State<SettingsShell> {
                 for (final page in matches)
                   CodeLabSettingsNavItem(
                     id: page.slug,
-                    title: page.title,
+                    title: settingsPageTitleOf(l10n, page),
                     icon: _iconOf(page),
-                    group: page.group.title,
+                    group: settingsGroupTitleOf(l10n, page.group),
                   ),
               ],
               selectedId: widget.selected.slug,
@@ -161,13 +190,11 @@ class _SettingsShellState extends State<SettingsShell> {
                             padding: const EdgeInsets.only(bottom: 16),
                             child: InfoBar(
                               key: const ValueKey('settings-pending-approval'),
-                              title: const Text(
-                                'Agent is waiting for your approval',
-                              ),
+                              title: Text(l10n.settingsShellPendingApproval),
                               severity: InfoBarSeverity.warning,
                               action: Button(
                                 onPressed: widget.onBackToApproval,
-                                child: const Text('Back to session'),
+                                child: Text(l10n.settingsShellBackToSession),
                               ),
                             ),
                           ),
@@ -196,5 +223,6 @@ class _SettingsShellState extends State<SettingsShell> {
     SettingsPage.general => FluentIcons.settings,
     SettingsPage.appearance => FluentIcons.color,
     SettingsPage.keyboard => FluentIcons.keyboard_classic,
+    SettingsPage.legal => FluentIcons.document,
   };
 }

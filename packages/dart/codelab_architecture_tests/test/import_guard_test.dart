@@ -491,12 +491,14 @@ void main() {
 
     final violations = [
       for (final rule in rules.where(
-        (r) => r.dir == 'apps/codelab_cli/lib/src',
+        (r) =>
+            r.dir == 'apps/codelab_cli/lib' &&
+            r.forbidden.contains('package:codelab_setup/io.dart'),
       ))
         ...scan(
           tmp.path,
           PackageRule(
-            'lib/src',
+            'lib',
             forbidden: rule.forbidden,
             exclude: rule.exclude,
             sealExclude: rule.sealExclude,
@@ -509,6 +511,51 @@ void main() {
     expect(
       violations.single,
       endsWith('lib/src/repl/repl.dart:1 -> package:codelab_setup/io.dart'),
+    );
+  });
+
+  // workspace-architecture «Автоматический сторож границ пакетов», сценарий
+  // «IO-барель моста настроек вне run.dart CLI» (задача 3.4 change
+  // `align-cross-cutting-specs`, D6): барель `lib/codelab_cli.dart` и `bin/`
+  // не могут импортировать или реэкспортировать `codelab_setup/io.dart`.
+  test('the IO barrel of the setup bridge is forbidden in the barrel and bin/ '
+      'of the terminal client, allowed only in run.dart', () {
+    final tmp = Directory.systemTemp.createTempSync('guard_cli_setup_all_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    const import = "import 'package:codelab_setup/io.dart';\n";
+    for (final file in [
+      'lib/codelab_cli.dart',
+      'bin/codelab.dart',
+      'lib/src/run.dart',
+    ]) {
+      File(p.join(tmp.path, file))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(import);
+    }
+
+    final violations = [
+      for (final rule in rules.where(
+        (r) =>
+            r.dir.startsWith('apps/codelab_cli') &&
+            r.forbidden.contains('package:codelab_setup/io.dart'),
+      ))
+        ...scan(
+          tmp.path,
+          PackageRule(
+            rule.dir.replaceFirst('apps/codelab_cli/', ''),
+            forbidden: rule.forbidden,
+            exclude: rule.exclude,
+            sealExclude: rule.sealExclude,
+          ),
+        ),
+    ];
+
+    expect(
+      violations,
+      unorderedEquals([
+        endsWith('lib/codelab_cli.dart:1 -> package:codelab_setup/io.dart'),
+        endsWith('bin/codelab.dart:1 -> package:codelab_setup/io.dart'),
+      ]),
     );
   });
 
@@ -826,6 +873,53 @@ void main() {
         ),
       ]),
     );
+  });
+
+  // Onboarding app (change `add-app-onboarding`, задача 1.7; design.md D15;
+  // spec workspace-architecture «Onboarding app без dart:io»). Красный до
+  // задачи 1.8: правила для каталога в `rules.dart` ещё нет, поэтому
+  // фикстура с `dart:io` не ловится.
+  group('onboarding desktop-клиента', () {
+    const onboardingDir = 'apps/codelab_desktop/lib/features/onboarding';
+
+    test('rules.dart содержит правило с запретом dart:io', () {
+      final matching = rules.where((r) => r.dir == onboardingDir);
+
+      expect(matching, hasLength(1), reason: 'нужно правило $onboardingDir');
+      expect(matching.single.forbidden, contains('dart:io'));
+    });
+
+    test('ловит dart:io в application и presentation onboarding, '
+        'не трогает чистый файл', () {
+      final tmp = Directory.systemTemp.createTempSync('guard_onboarding_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      for (final layer in ['application', 'presentation']) {
+        final dir = Directory(p.join(tmp.path, 'lib', layer))
+          ..createSync(recursive: true);
+        File(
+          p.join(dir.path, 'bad.dart'),
+        ).writeAsStringSync("import 'dart:io';\n");
+        File(
+          p.join(dir.path, 'ok.dart'),
+        ).writeAsStringSync("import 'dart:async';\n");
+      }
+      // Правило берётся из rules.dart; пути правила относительны каталога.
+      final rule = rules.where((r) => r.dir == onboardingDir).toList();
+      expect(rule, hasLength(1), reason: 'нужно правило $onboardingDir');
+
+      final violations = scan(
+        tmp.path,
+        PackageRule('lib', forbidden: rule.single.forbidden),
+      );
+
+      expect(
+        violations,
+        unorderedEquals([
+          endsWith('lib/application/bad.dart:1 -> dart:io'),
+          endsWith('lib/presentation/bad.dart:1 -> dart:io'),
+        ]),
+      );
+    });
   });
 
   // Встроенный агент `codelab_embedded` (design.md change
@@ -1439,6 +1533,22 @@ void main() {
     );
   });
 
+  // workspace-architecture «Плагин перетаскивания из ОС только в адаптере
+  // платформы», сценарий «Плагин в ките» (задача 3.6 change
+  // `align-cross-cutting-specs`, D6): `desktop_drop` запрещён в
+  // `codelab_ui/lib`; разрешён только `core/platform/os_drop_region.dart` app.
+  test('reports the OS drag-and-drop plugin imported by the UI kit', () {
+    final violations = scanMarkdownRules('packages/flutter/codelab_ui/lib', {
+      'src/x.dart': "import 'package:desktop_drop/desktop_drop.dart';\n",
+    });
+
+    expect(violations, hasLength(1), reason: violations.join('\n'));
+    expect(
+      violations.single,
+      endsWith('lib/src/x.dart:1 -> package:desktop_drop/desktop_drop.dart'),
+    );
+  });
+
   test('forbids Material, Cupertino, highlight/latex widgets and SVG in '
       'codelab_ui and the desktop app, even in the rendering layer', () {
     const import =
@@ -1504,6 +1614,210 @@ void main() {
     );
   });
 
+  // Системный акцент app (design.md change `add-app-appearance-page`, D1, D7;
+  // задача 4.9): пакет `system_theme` — нативный плагин и инфраструктура
+  // (`AGENTS.md` §11); его импортирует только адаптер
+  // `core/platform/system_accent_source.dart`, остальной код видит порт
+  // `SystemAccentSource`. Правила в `rules.dart` ещё нет — тест красный по
+  // причине «нет правила».
+  test(
+    'reports system_theme outside core/platform/system_accent_source.dart',
+    () {
+      const import = "import 'package:system_theme/system_theme.dart';\n";
+      final matching = rules.where(
+        (r) =>
+            r.dir == 'apps/codelab_desktop/lib' &&
+            r.forbidden.contains('package:system_theme/'),
+      );
+      expect(
+        matching,
+        hasLength(1),
+        reason:
+            'в rules.dart нет ровно одного правила apps/codelab_desktop/lib '
+            'для package:system_theme/',
+      );
+      final rule = matching.single;
+      expect(rule.exclude, ['core/platform/system_accent_source.dart']);
+
+      final tmp = Directory.systemTemp.createTempSync('guard_system_theme_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      for (final file in const [
+        'core/platform/system_accent_source.dart',
+        'core/platform/user_shell_launcher.dart',
+        'app/appearance/app_appearance_cubit.dart',
+        'features/settings/presentation/appearance_page.dart',
+      ]) {
+        File(p.join(tmp.path, 'lib', file))
+          ..createSync(recursive: true)
+          ..writeAsStringSync(import);
+      }
+
+      final violations = scan(
+        tmp.path,
+        PackageRule(
+          'lib',
+          forbidden: rule.forbidden,
+          exclude: rule.exclude,
+          sealExclude: rule.sealExclude,
+        ),
+      );
+
+      expect(violations, hasLength(3), reason: violations.join('\n'));
+      expect(
+        violations,
+        isNot(contains(contains('system_accent_source.dart'))),
+        reason: 'адаптер — единственное разрешённое место',
+      );
+      expect(
+        violations,
+        containsAll([
+          endsWith(
+            'lib/core/platform/user_shell_launcher.dart:1 -> '
+            'package:system_theme/system_theme.dart',
+          ),
+          endsWith(
+            'lib/app/appearance/app_appearance_cubit.dart:1 -> '
+            'package:system_theme/system_theme.dart',
+          ),
+          endsWith(
+            'lib/features/settings/presentation/appearance_page.dart:1 -> '
+            'package:system_theme/system_theme.dart',
+          ),
+        ]),
+      );
+    },
+  );
+
+  // Перетаскивание из ОС (design.md change `add-empty-project-screen`, D3, D12;
+  // задача 5.1; spec workspace-architecture «Плагин перетаскивания из ОС только
+  // в адаптере платформы»): пакет `desktop_drop` — нативный плагин и
+  // инфраструктура (`AGENTS.md` §11); его импортирует только адаптер
+  // `core/platform/os_drop_region.dart`, остальной код видит список путей и
+  // колбэки. Правила в `rules.dart` ещё нет — тест красный по причине «нет
+  // правила».
+  test('reports desktop_drop outside core/platform/os_drop_region.dart', () {
+    const import = "import 'package:desktop_drop/desktop_drop.dart';\n";
+    final matching = rules.where(
+      (r) =>
+          r.dir == 'apps/codelab_desktop/lib' &&
+          r.forbidden.contains('package:desktop_drop/'),
+    );
+    expect(
+      matching,
+      hasLength(1),
+      reason:
+          'в rules.dart нет ровно одного правила apps/codelab_desktop/lib '
+          'для package:desktop_drop/',
+    );
+    final rule = matching.single;
+    expect(rule.exclude, ['core/platform/os_drop_region.dart']);
+
+    final tmp = Directory.systemTemp.createTempSync('guard_desktop_drop_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    for (final file in const [
+      'core/platform/os_drop_region.dart',
+      'features/workbench/presentation/widgets/open_project_screen.dart',
+      'features/workbench/application/settings_cubit.dart',
+    ]) {
+      File(p.join(tmp.path, 'lib', file))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(import);
+    }
+
+    final violations = scan(
+      tmp.path,
+      PackageRule(
+        'lib',
+        forbidden: rule.forbidden,
+        exclude: rule.exclude,
+        sealExclude: rule.sealExclude,
+      ),
+    );
+
+    // Адаптер нарушением не считается; виджет рабочего места и Cubit — да,
+    // отчёт называет файл и импорт.
+    expect(violations, hasLength(2), reason: violations.join('\n'));
+    expect(
+      violations,
+      isNot(contains(contains('core/platform/os_drop_region.dart'))),
+    );
+    expect(
+      violations,
+      containsAll([
+        endsWith(
+          'lib/features/workbench/presentation/widgets/open_project_screen.dart:1 -> '
+          'package:desktop_drop/desktop_drop.dart',
+        ),
+        endsWith(
+          'lib/features/workbench/application/settings_cubit.dart:1 -> '
+          'package:desktop_drop/desktop_drop.dart',
+        ),
+      ]),
+    );
+  });
+
+  // Выбор файла темы (design.md change `add-app-appearance-page`, D1, D9;
+  // задача 5.1): `file_selector` — системный диалог, то есть нативный API и
+  // инфраструктура (`AGENTS.md` §11); его импортируют только адаптеры
+  // `lib/core/platform/` (выбор папки проекта, сохранение CSV, выбор файла
+  // темы), а Cubit-ы и виджеты видят порты. Правила в `rules.dart` ещё нет —
+  // тест красный по причине «нет правила».
+  test('reports file_selector outside core/platform/', () {
+    const import = "import 'package:file_selector/file_selector.dart';\n";
+    final matching = rules.where(
+      (r) =>
+          r.dir == 'apps/codelab_desktop/lib' &&
+          r.forbidden.contains('package:file_selector/'),
+    );
+    expect(
+      matching,
+      hasLength(1),
+      reason:
+          'в rules.dart нет ровно одного правила apps/codelab_desktop/lib '
+          'для package:file_selector/',
+    );
+    final rule = matching.single;
+    expect(rule.exclude, ['core/platform/']);
+
+    final tmp = Directory.systemTemp.createTempSync('guard_file_selector_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    for (final file in const [
+      'core/platform/project_folder_picker.dart',
+      'core/platform/theme_file_picker.dart',
+      'features/settings/presentation/appearance_page.dart',
+      'features/settings/application/appearance_settings_cubit.dart',
+    ]) {
+      File(p.join(tmp.path, 'lib', file))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(import);
+    }
+
+    final violations = scan(
+      tmp.path,
+      PackageRule(
+        'lib',
+        forbidden: rule.forbidden,
+        exclude: rule.exclude,
+        sealExclude: rule.sealExclude,
+      ),
+    );
+
+    expect(violations, hasLength(2), reason: violations.join('\n'));
+    expect(
+      violations,
+      containsAll([
+        endsWith(
+          'lib/features/settings/presentation/appearance_page.dart:1 -> '
+          'package:file_selector/file_selector.dart',
+        ),
+        endsWith(
+          'lib/features/settings/application/appearance_settings_cubit.dart:1 '
+          '-> package:file_selector/file_selector.dart',
+        ),
+      ]),
+    );
+  });
+
   // Панель Files: чтение файлов — дело `ProjectFiles` kit и `IoProjectFiles`,
   // а feature в app не знает `dart:io` (design.md change
   // `add-file-preview-and-tree`, D10).
@@ -1524,5 +1838,202 @@ void main() {
 
     expect(violations, hasLength(1), reason: violations.join('\n'));
     expect(violations.single, endsWith('-> dart:io'));
+  });
+
+  // Application панели Usage не знает Flutter и `dart:io` (design.md change
+  // `add-desktop-usage-pane`, D12; задача 1.1): правило обновления журнала и
+  // CSV остаются чистыми, запись файла — только порт `lib/core/platform/`.
+  test(
+    'reports Flutter and dart:io imported by the usage pane application',
+    () {
+      final tmp = Directory.systemTemp.createTempSync('guard_usage_app_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      File(p.join(tmp.path, 'lib', 'usage_csv.dart'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          "import 'dart:io';\n"
+          "import 'package:flutter/widgets.dart';\n"
+          "import 'dart:async';\n",
+        );
+      final rule = rules.singleWhere(
+        (r) => r.dir == 'apps/codelab_desktop/lib/features/usage/application',
+      );
+
+      final violations = scan(
+        tmp.path,
+        PackageRule('.', forbidden: rule.forbidden),
+      );
+
+      expect(
+        violations,
+        unorderedEquals([
+          endsWith('lib/usage_csv.dart:1 -> dart:io'),
+          endsWith('lib/usage_csv.dart:2 -> package:flutter/widgets.dart'),
+        ]),
+      );
+    },
+  );
+
+  // Application панели Protocol не знает Flutter, `dart:io` и пакеты
+  // отображения журнала (design.md change `redesign-protocol-pane`, D15):
+  // область, фильтры, маппер и сборка JSON Lines остаются чистыми, запись
+  // файла — только порт `lib/core/platform/`, а буфер журнала `LogBuffer`
+  // приходит портом `LogRecordSource` из `lib/app/`.
+  test('reports Flutter, dart:io and the log packages imported by the protocol '
+      'pane application', () {
+    final tmp = Directory.systemTemp.createTempSync('guard_protocol_app_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    File(p.join(tmp.path, 'lib', 'protocol_export.dart'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync(
+        "import 'dart:io';\n"
+        "import 'package:flutter/widgets.dart';\n"
+        "import 'package:structured_log_flutter/structured_log_flutter.dart';\n"
+        "import 'package:structured_log_fluent/structured_log_fluent.dart';\n"
+        "import 'package:structured_log/structured_log.dart';\n"
+        "import 'dart:convert';\n",
+      );
+    final rule = rules.singleWhere(
+      (r) => r.dir == 'apps/codelab_desktop/lib/features/protocol/application',
+    );
+
+    final violations = scan(
+      tmp.path,
+      PackageRule('.', forbidden: rule.forbidden),
+    );
+
+    // `package:structured_log/` (уровни `LogLevel`) разрешён: фильтр Log
+    // принимает `LogLevel`, как `LogViewerController`.
+    expect(
+      violations,
+      unorderedEquals([
+        endsWith('lib/protocol_export.dart:1 -> dart:io'),
+        endsWith('lib/protocol_export.dart:2 -> package:flutter/widgets.dart'),
+        endsWith(
+          'lib/protocol_export.dart:3 -> '
+          'package:structured_log_flutter/structured_log_flutter.dart',
+        ),
+        endsWith(
+          'lib/protocol_export.dart:4 -> '
+          'package:structured_log_fluent/structured_log_fluent.dart',
+        ),
+      ]),
+    );
+  });
+
+  // Задача 5.5 change `add-app-general-page` (D1): архитектуру процесса даёт
+  // `Abi.current()` из `dart:ffi`, и платформенный код app изолирован
+  // (AGENTS.md §11): `dart:ffi` в `apps/codelab_desktop/lib` разрешён только
+  // файлу `core/platform/build_info.dart`. Красный тест: правила в
+  // `rules.dart` ещё нет, оно появится в задаче 5.6.
+  group('dart:ffi в apps/codelab_desktop/lib (add-app-general-page, D1)', () {
+    List<String> scanDesktop(Map<String, String> files) {
+      final tmp = Directory.systemTemp.createTempSync('guard_ffi_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      files.forEach((path, content) {
+        File(p.join(tmp.path, 'lib', path))
+          ..createSync(recursive: true)
+          ..writeAsStringSync(content);
+      });
+      return [
+        for (final rule in rules.where(
+          (r) => r.dir == 'apps/codelab_desktop/lib',
+        ))
+          ...scan(
+            tmp.path,
+            PackageRule(
+              'lib',
+              forbidden: rule.forbidden,
+              exclude: rule.exclude,
+              sealExclude: rule.sealExclude,
+            ),
+          ),
+      ];
+    }
+
+    test('в rules.dart есть правило для dart:ffi с исключением build_info', () {
+      final ffiRules = [
+        for (final rule in rules)
+          if (rule.dir == 'apps/codelab_desktop/lib' &&
+              rule.forbidden.contains('dart:ffi'))
+            rule,
+      ];
+
+      expect(ffiRules, hasLength(1));
+      expect(ffiRules.single.exclude, ['core/platform/build_info.dart']);
+    });
+
+    test('reports dart:ffi outside core/platform/build_info.dart', () {
+      final violations = scanDesktop({
+        'core/platform/build_info.dart': "import 'dart:ffi';\n",
+        'core/platform/other_port.dart': "import 'dart:ffi';\n",
+        'features/settings/application/about.dart':
+            "import 'dart:ffi' show Abi;\n",
+        'app/app_scope.dart': "import 'dart:ffi';\n",
+      });
+
+      expect(
+        violations,
+        unorderedEquals([
+          endsWith('lib/core/platform/other_port.dart:1 -> dart:ffi'),
+          endsWith(
+            'lib/features/settings/application/about.dart:1 -> dart:ffi',
+          ),
+          endsWith('lib/app/app_scope.dart:1 -> dart:ffi'),
+        ]),
+      );
+    });
+
+    test('other files may use BuildInfo: the exclusion is not sealed', () {
+      final violations = scanDesktop({
+        'core/platform/build_info.dart': "import 'dart:ffi';\n",
+        'app/app_scope.dart': "import '../core/platform/build_info.dart';\n",
+        'features/settings/application/about.dart':
+            "import '../../../core/platform/build_info.dart';\n",
+      });
+
+      expect(violations, isEmpty, reason: violations.join('\n'));
+    });
+  });
+
+  // Ядро клиента не зависит от языка интерфейса: intl и flutter_localizations
+  // в `codelab_client_core` и `codelab_client_acp` запрещены (spec
+  // workspace-architecture «intl в ядре клиента»; design.md change
+  // `add-desktop-localization`, D6, D10). `webUnsafe` их не ловит: intl
+  // web-безопасен.
+  group('язык интерфейса не попадает в ядро клиента', () {
+    for (final dir in [
+      'packages/dart/codelab_client_core',
+      'packages/dart/codelab_client_acp',
+    ]) {
+      for (final uri in [
+        'package:intl/intl.dart',
+        'package:flutter_localizations/flutter_localizations.dart',
+      ]) {
+        test('$dir: $uri запрещён правилом', () {
+          final rule = rules.where((r) => r.dir == dir).toList();
+          expect(rule, isNotEmpty, reason: '$dir не описан в rules.dart');
+          final forbidden = [for (final r in rule) ...r.forbidden];
+          expect(
+            forbidden.any(uri.startsWith),
+            isTrue,
+            reason: 'правило $dir не запрещает $uri',
+          );
+
+          final tmp = Directory.systemTemp.createTempSync('guard_l10n_');
+          addTearDown(() => tmp.deleteSync(recursive: true));
+          File(p.join(tmp.path, 'lib', 'src', 'x.dart'))
+            ..createSync(recursive: true)
+            ..writeAsStringSync("import '$uri';\n");
+
+          final violations = scan(
+            tmp.path,
+            PackageRule('.', forbidden: forbidden),
+          );
+
+          expect(violations.single, endsWith('lib/src/x.dart:1 -> $uri'));
+        });
+      }
+    }
   });
 }

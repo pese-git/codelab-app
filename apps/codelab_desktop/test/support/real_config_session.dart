@@ -18,13 +18,7 @@ import 'package:codelab_setup/io.dart' as setup;
 import 'fake_provider_wizard.dart';
 import 'recording_logger.dart';
 
-/// Конфиг дома с одним локальным провайдером: достаточно, чтобы загрузчик
-/// построил `loaded.config`. Бэкенд секретов — по умолчанию (`env`, только
-/// для чтения): значения идут в двойник `FakeWizardKeys`, а файловому
-/// бэкенду нужны права 0700 на дом, то есть внешний процесс `chmod`.
-const realHomeConfig = '''
-agent:
-  default_model: local/m
+const _realHomeProviders = '''
 providers:
   local:
     kind: openai-compatible
@@ -33,6 +27,18 @@ providers:
       m:
         context_window: 32000
 ''';
+
+/// Конфиг дома с одним локальным провайдером: достаточно, чтобы загрузчик
+/// построил `loaded.config`. Бэкенд секретов — по умолчанию (`env`, только
+/// для чтения): значения идут в двойник `FakeWizardKeys`, а файловому
+/// бэкенду нужны права 0700 на дом, то есть внешний процесс `chmod`.
+const realHomeConfig = 'agent:\n  default_model: local/m\n$_realHomeProviders';
+
+/// То же с `agent.effort` в блоке `agent:` (второй блок `agent:` в YAML —
+/// ошибка дублирующего ключа).
+String realHomeConfigWith({String? effort}) =>
+    'agent:\n  default_model: local/m\n'
+    '${effort == null ? '' : '  effort: $effort\n'}$_realHomeProviders';
 
 final class RealConfigSession implements ProviderSettingsSession {
   RealConfigSession._(this.config, this.secrets, this.access)
@@ -44,9 +50,16 @@ final class RealConfigSession implements ProviderSettingsSession {
     required String home,
     required String project,
     String config = realHomeConfig,
+    Map<String, String> extraEnvironment = const {},
   }) async {
     File('$home/config.yaml').writeAsStringSync(config);
-    final environment = {'HOME': home, 'CODELAB_HOME': home};
+    // `extraEnvironment` — окружение, которое сессии передаёт страница
+    // (переменные app и `env` профиля): по нему store строит слой `env`.
+    final environment = {
+      'HOME': home,
+      'CODELAB_HOME': home,
+      ...extraEnvironment,
+    };
     final access = await setup.ClientSecretAccess.open(
       codelabHome: home,
       environment: environment,
@@ -135,6 +148,11 @@ final class RealConfigSession implements ProviderSettingsSession {
       entry: entry,
     );
   }
+
+  /// Страница «Skills & extensions» этой сессией не открывается.
+  @override
+  Future<AgentExtensionsView> extensions(AgentConfigSnapshot snapshot) =>
+      throw UnimplementedError('extensions');
 
   @override
   Future<ProviderCheckResult> checkProvider({

@@ -1,10 +1,33 @@
 import 'dart:convert';
 
 import 'package:codelab_desktop/app/app_scope.dart';
+import 'package:codelab_desktop/app/appearance/app_appearance_start.dart';
+import 'package:codelab_desktop/app/language/app_language_start.dart';
+import 'package:codelab_desktop/app/onboarding/onboarding_start.dart';
+import 'package:codelab_desktop/core/platform/local_path_kind.dart';
+import 'package:codelab_desktop/core/platform/onboarding_preferences.dart'
+    show OnboardingPreferences;
+import 'package:codelab_desktop/features/onboarding/application/onboarding_probe.dart'
+    show OnboardingProbe;
+import 'package:codelab_setup/codelab_setup.dart' show NoProviderConfigured;
+import 'package:codelab_desktop/core/platform/app_appearance_preferences.dart'
+    show AppAppearancePreferences;
+import 'package:codelab_desktop/core/platform/system_accent_source.dart'
+    show SystemAccentSource;
+import 'package:codelab_desktop/core/platform/local_folder_opener.dart';
+import 'package:codelab_desktop/core/platform/startup_preferences.dart';
+import 'package:codelab_desktop/features/settings/application/about_diagnostics.dart';
+import 'package:codelab_desktop/features/settings/application/legal_ports.dart';
+import 'package:codelab_desktop/core/platform/app_language_preferences.dart'
+    show AppLanguagePreference, AppLanguagePreferences;
 import 'package:codelab_desktop/core/platform/shared_preferences_workspace_snapshot_store.dart'
     show kWorkspaceSnapshotPrefsKey;
 import 'package:codelab_desktop/app/navigation/settings_page.dart';
 import 'package:codelab_desktop/core/platform/external_link_opener.dart';
+import 'package:codelab_desktop/core/platform/protocol_export_saver.dart'
+    show ProtocolExportSaver;
+import 'package:codelab_desktop/core/platform/usage_csv_saver.dart'
+    show UsageCsvSaver;
 import 'package:codelab_desktop/core/platform/user_shell_launcher.dart'
     show UserShellLauncher;
 import 'package:codelab_desktop/core/platform/project_folder_picker.dart'
@@ -16,7 +39,12 @@ import 'package:codelab_acp_testing/codelab_acp_testing.dart';
 import 'package:codelab_acp_transports/codelab_acp_transports.dart'
     show codelabAgentStdioProfile;
 import 'package:codelab_client_core/codelab_client_core.dart'
-    show ProfileSecrets, ProfileStore, ProjectFiles;
+    show
+        ProfileSecrets,
+        ProfileStore,
+        ProjectFiles,
+        RecentProjectsStore,
+        ThemeLibrary;
 import 'package:codelab_desktop/features/settings/application/provider_settings_session.dart'
     show ProviderSettingsOpener;
 import 'package:codelab_client_io/codelab_client_io.dart' show DirectoryExists;
@@ -28,6 +56,8 @@ import 'package:flutter_test/flutter_test.dart'
     show TestWidgetsFlutterBinding, addTearDown;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'fake_onboarding.dart';
+import 'fake_recent_projects_store.dart';
 import 'in_memory_profile_store.dart';
 
 /// stdio-профиль, который тестовая сборка делает профилем по умолчанию.
@@ -88,10 +118,17 @@ final class CodeLabTestBinding {
     CodeLabWebSocketTransportFactory? webSocketTransportFactory,
     Map<String, Object> preferences = const {},
     DirectoryExists? directoryExists,
+    // Вид брошенного пути (`add-empty-project-screen`, D4): без шва — реальная
+    // файловая система.
+    LocalPathKindOf? localPathKind,
     EmbeddedAgentOpener? embeddedOpener,
     Map<String, String>? environment,
     SettingsPages? settingsPages,
     ProfileStore? profileStore,
+    // Недавние проекты прошлого запуска (D7 `share-recent-projects-store`):
+    // начальный список хранилища в памяти; [recentProjectsStore] — свой двойник.
+    List<String> recentProjects = const [],
+    RecentProjectsStore? recentProjectsStore,
     ProfileSecrets? profileSecrets,
     ProviderSettingsOpener? providerSettingsOpener,
     Future<bool> Function(String cwd)? providerSetupProbe,
@@ -101,15 +138,56 @@ final class CodeLabTestBinding {
     bool stdioDefault = true,
     String? project,
     ProjectFolderPicker? projectFolderPicker,
+    UsageCsvSaver? usageCsvSaver,
+    // Режим сборки и порт экспорта панели Protocol (`redesign-protocol-pane`,
+    // D3, D10): без швов — `kDebugMode` и диалог `file_selector`.
+    bool? debugBuild,
+    ProtocolExportSaver? protocolExportSaver,
+    // Язык первого кадра (D9): по умолчанию `en`, поэтому существующие
+    // проверки текстов на английском не меняются.
+    Locale locale = const Locale('en'),
+    // Выбор пользователя в начальном состоянии; по умолчанию `system`, как
+    // без сохранённого значения (язык при этом задаёт [locale]).
+    AppLanguagePreference languagePreference = AppLanguagePreference.system,
+    // Целиком начальный язык с диагностикой чтения (события `app.*`).
+    AppLanguageStart? languageStart,
+    // Onboarding первого запуска (`add-app-onboarding`, D3): без шва он не
+    // показывается, и прежние тесты рабочего места не меняются. Порты фактов и
+    // флага подменены двойниками, чтобы тест не читал `~/.codelab` и
+    // `shared_preferences`.
+    OnboardingStart? onboarding,
+    OnboardingProbe? onboardingProbe,
+    OnboardingPreferences? onboardingPreferences,
+    // Порт хранения языка: тесты сбоя записи подставляют двойник; без него
+    // запись идёт в `shared_preferences` (мок в памяти).
+    AppLanguagePreferences? languagePreferences,
+    // Оформление первого кадра (`add-app-appearance-page`, D13): по умолчанию
+    // `Match system` и встроенные темы, как без сохранённого выбора.
+    AppAppearanceStart? appearance,
+    // Порт хранения оформления: тесты сбоя записи подставляют двойник.
+    AppAppearancePreferences? appearancePreferences,
+    // Каталог пользовательских тем: по умолчанию пустой, в памяти.
+    ThemeLibrary? themeLibrary,
+    // Порт системного акцента: по умолчанию платформа без акцента.
+    SystemAccentSource? systemAccentSource,
+    // Порт настроек запуска (D9): тесты сбоя чтения и записи подставляют
+    // двойник; без него — `shared_preferences` (мок в памяти).
+    StartupPreferences? startupPreferences,
+    // Данные раздела «About» (D11): тесты задают версии и пути сами.
+    AboutInfo? aboutInfo,
+    // Порты страницы «Legal» (`add-app-legal-page`, D7): тесты не читают
+    // `rootBundle` и реестр лицензий.
+    LegalPorts? legalPorts,
+    LocalFolderOpener? localFolderOpener,
+    // Часы рабочего места (задержки ответа сочетанием, D14): тест двигает их
+    // явно, а не ждёт реальное время (`testing.md` §20).
+    DateTime Function()? clock,
   }) : transport = transport ?? FakeAcpTransport() {
-    // Корневой scope собирает настоящий `SharedPreferencesRecentProjectsStore`,
-    // а у плагина в тестах нет реализации канала: без моков каждая загрузка
-    // недавних проектов падает `MissingPluginException`. Cubit её
-    // перехватывает, но статический completer плагина может отдать ошибку в
-    // зону уже завершившегося теста, и раннер засчитает её как сбой («failed
-    // after test completion»). Пустое хранилище убирает обращение к каналу.
-    // [preferences] — сохранённое прошлым запуском (недавние проекты,
-    // снимок рабочего пространства).
+    // `shared_preferences` в тестах нужен остальным настройкам (снимок
+    // рабочего пространства, профиль по умолчанию): у плагина нет реализации
+    // канала, и без мока его чтение падало бы `MissingPluginException`.
+    // Недавние проекты в нём больше не живут (D7): они в хранилище памяти.
+    // [preferences] — сохранённое прошлым запуском.
     SharedPreferences.setMockInitialValues({
       if (stdioDefault)
         'codelab.connection.default_profile': testStdioProfile.id,
@@ -121,12 +199,31 @@ final class CodeLabTestBinding {
       ...preferences,
     });
     scope = createCodeLabRootScope(
+      languagePreferences: languagePreferences,
+      appearance: appearance,
+      appearancePreferences: appearancePreferences,
+      themeLibrary: themeLibrary,
+      systemAccentSource: systemAccentSource,
+      startupPreferences: startupPreferences,
+      aboutInfo: aboutInfo,
+      legalPorts: legalPorts,
+      localFolderOpener: localFolderOpener,
+      onboarding: onboarding,
+      onboardingProbe:
+          onboardingProbe ??
+          FakeOnboardingProbe(onboardingFacts(const NoProviderConfigured())),
+      onboardingPreferences:
+          onboardingPreferences ?? FakeOnboardingPreferences(),
+      language:
+          languageStart ??
+          AppLanguageStart(preference: languagePreference, locale: locale),
       transportFactory: () => this.transport,
       stdioTransportFactory: stdioTransportFactory,
       webSocketTransportFactory: webSocketTransportFactory,
       // Тесты работают с вымышленными путями вроде `/work/app`; по
       // умолчанию любая папка считается существующей.
       directoryExists: directoryExists ?? (_) async => true,
+      localPathKind: localPathKind,
       // Без своего окружения настоящий открыватель читал бы реальный
       // `~/.codelab/config.yaml` разработчика: исход теста зависел бы от
       // машины, а открытый агент оставлял бы таймер опроса конфига
@@ -145,6 +242,11 @@ final class CodeLabTestBinding {
       profileStore:
           profileStore ??
           InMemoryProfileStore([if (stdioDefault) testStdioProfile]),
+      // Настоящий файл читал бы `$CODELAB_HOME` разработчика и зависал бы в
+      // fake-async зоне: по умолчанию — хранилище в памяти (D7).
+      recentProjectsStore:
+          recentProjectsStore ??
+          FakeRecentProjectsStore.ofPaths(recentProjects),
       // Настоящее хранилище читало бы `$CODELAB_HOME` разработчика: тесты
       // передают двойник (`FakeProfileSecrets`) либо остаются с хранилищем
       // «не открыто».
@@ -162,16 +264,22 @@ final class CodeLabTestBinding {
       // умолчанию app (без вкладок он ничего не делает), тесты терминала
       // передают `FakeUserShellLauncher`.
       userShellLauncher: userShellLauncher,
+      debugBuild: debugBuild,
+      protocolExportSaver: protocolExportSaver,
       // Настоящий `url_launcher` открывал бы браузер: тесты ссылок терминала
       // передают `FakeExternalLinkOpener`.
       externalLinkOpener: externalLinkOpener,
       // Без подмены «Open folder…» открыл бы системный диалог.
       projectFolderPicker: projectFolderPicker ?? const _NoFolderPicker(),
+      // Настоящий порт открывал бы системный диалог сохранения: тесты панели
+      // Usage передают `FakeUsageCsvSaver` (change `add-desktop-usage-pane`, D5).
+      usageCsvSaver: usageCsvSaver,
       // Настоящий `IoProjectFiles` читал бы диск разработчика и зависал бы в
       // fake-async зоне: панель Files в тестах есть, только если тест передал
       // двойник (`FakeProjectFiles`).
       projectFiles: projectFiles,
       projectFilesEnabled: projectFiles != null,
+      clock: clock,
     );
     // `CherryPick.openRootScope()` is a process-global singleton that
     // silently REUSES an unclosed scope, so a test that fails before its own

@@ -246,6 +246,233 @@ void main() {
     expect(dependent.keys, isNot(contains('web-compile')));
   });
 
+  test('l10n:check runs when a catalog or generated localization code of '
+      'the app or the kit changes (change add-desktop-localization, D3)', () {
+    for (final file in [
+      'apps/codelab_desktop/lib/l10n/app_en.arb',
+      'apps/codelab_desktop/lib/l10n/app_ru.arb',
+      'apps/codelab_desktop/l10n.yaml',
+      'apps/codelab_desktop/lib/l10n/app_localizations_ru.dart',
+      'packages/flutter/codelab_ui/lib/src/l10n/codelab_ui_en.arb',
+      'packages/flutter/codelab_ui/l10n.yaml',
+      // `generate`, `flutter_localizations` и `intl` задают генерацию.
+      'apps/codelab_desktop/pubspec.yaml',
+      'packages/flutter/codelab_ui/pubspec.yaml',
+      'packages/flutter/codelab_ui/lib/src/l10n/codelab_localizations.dart',
+    ]) {
+      final jobs = _byName(_scope([file]));
+
+      expect(jobs['l10n']?.scripts, 'l10n:check', reason: file);
+    }
+  });
+
+  test('l10n:check does not run for ordinary code', () {
+    expect(
+      _byName(_scope(['apps/codelab_desktop/lib/a.dart'])).keys,
+      isNot(contains('l10n')),
+    );
+    expect(
+      _byName(_scope(['packages/dart/codelab_acp_protocol/lib/a.dart'])).keys,
+      isNot(contains('l10n')),
+    );
+  });
+
+  test('a change of the l10n:check script runs everything with l10n:check', () {
+    final scope = _scope(['tool/l10n_check.dart']);
+
+    expect(scope.full, isTrue);
+    expect(_byName(scope)['l10n']?.scripts, 'l10n:check');
+  });
+
+  test('the full run has the l10n job of the check script', () {
+    expect(
+      {for (final job in fullJobs) job.job: job}['l10n']?.scripts,
+      'l10n:check',
+    );
+  });
+
+  // Второе измерение охвата — джоб сайта (change add-astro-site, D13;
+  // project-site «Проверка сайта в CI»). Признак `site` не меняет
+  // Dart-матрицу: те же файлы дают те же джобы, что и до change.
+  group('site (add-astro-site, D13)', () {
+    List<Map<String, String>> matrix(CiScope scope) => [
+      for (final job in scope.jobs) job.toJson(),
+    ];
+
+    test('только файлы site/ запускают сайт без Dart-джобов: они не '
+        '«вне пакетов»', () {
+      for (final files in [
+        ['site/src/pages/index.astro'],
+        ['site/.nvmrc'],
+        ['site/package-lock.json'],
+      ]) {
+        final scope = _scope(files);
+
+        expect(scope.site, isTrue, reason: '$files');
+        expect(scope.full, isFalse, reason: '$files');
+        expect(scope.jobs, isEmpty, reason: '$files');
+      }
+    });
+
+    test('опубликованная документация docs/ запускает сайт без '
+        'Dart-джобов', () {
+      final scope = _scope(['docs/user/configuration.md']);
+
+      expect(scope.site, isTrue);
+      expect(scope.full, isFalse);
+      expect(scope.jobs, isEmpty);
+    });
+
+    test('doc/ приложения запускает сайт, а Dart-матрица прежняя — '
+        'это файл пакета codelab_cli', () {
+      final scope = _scope(['apps/codelab_cli/doc/user-guide.md']);
+      // Та же матрица, что у правки кода того же пакета: классификация
+      // `apps/*/doc/**` для Dart-джобов не меняется.
+      final code = _scope(['apps/codelab_cli/lib/a.dart']);
+
+      expect(scope.site, isTrue);
+      expect(scope.full, isFalse);
+      expect(scope.changed, {'codelab_cli'});
+      expect(matrix(scope), matrix(code));
+      expect(matrix(scope), isNotEmpty);
+    });
+
+    test('README.md пакета запускает сайт без Dart-джобов', () {
+      final scope = _scope(['packages/dart/codelab_setup/README.md']);
+
+      expect(scope.site, isTrue);
+      expect(scope.full, isFalse);
+      expect(scope.jobs, isEmpty);
+    });
+
+    test('README.md приложения запускает сайт без Dart-джобов: это '
+        'документация, а не файл кода приложения', () {
+      final scope = _scope(['apps/codelab_cli/README.md']);
+
+      expect(scope.site, isTrue);
+      expect(scope.full, isFalse);
+      expect(scope.changed, isEmpty);
+      expect(scope.jobs, isEmpty);
+    });
+
+    test('код пакета без документации не запускает сайт, матрица '
+        'прежняя', () {
+      final scope = _scope([
+        'packages/dart/codelab_agent_core/lib/src/loop.dart',
+      ]);
+      final jobs = _byName(scope);
+
+      expect(scope.site, isFalse);
+      expect(scope.full, isFalse);
+      expect(jobs.keys, [
+        'format',
+        'analyze',
+        'test',
+        'conformance',
+        'guard',
+        'web-compile',
+        'e2e-cli-dart',
+        'e2e-cli-embedded',
+      ]);
+      expect(jobs['guard']!.scripts, 'guard prompts:check');
+    });
+
+    test('openspec/ запускает сайт без Dart-джобов, в том числе перенос '
+        'change в архив (D13, ответ на Q6)', () {
+      for (final files in [
+        ['openspec/specs/x/spec.md'],
+        [
+          'openspec/changes/add-x/proposal.md',
+          'openspec/changes/archive/2026-11-18-add-x/proposal.md',
+        ],
+      ]) {
+        final scope = _scope(files);
+
+        expect(scope.site, isTrue, reason: '$files');
+        expect(scope.full, isFalse, reason: '$files');
+        expect(scope.jobs, isEmpty, reason: '$files');
+      }
+    });
+
+    test('.claude/ и корневой CHANGELOG.md не запускают ни сайт, ни '
+        'Dart-джобы', () {
+      for (final file in ['.claude/agents/x.md', 'CHANGELOG.md']) {
+        final scope = _scope([file]);
+
+        expect(scope.site, isFalse, reason: file);
+        expect(scope.full, isFalse, reason: file);
+        expect(scope.jobs, isEmpty, reason: file);
+      }
+    });
+
+    // Источники строк витрины (change redesign-site-showcase, D6; project-site
+    // «Проверка сайта в CI»). Список файлов здесь повторяет `scopePatterns` в
+    // `site/test/ci-scope-sync.test.ts`: правка одного списка без другого
+    // ломает тот или другой тест.
+    test('каталог локализации запускает сайт, а Dart-матрица прежняя '
+        '(redesign-site-showcase, D6)', () {
+      for (final file in [
+        'packages/flutter/codelab_ui/lib/src/l10n/codelab_ui_ru.arb',
+        'apps/codelab_desktop/lib/l10n/app_ru.arb',
+      ]) {
+        final scope = _scope([file]);
+        final owner = file.startsWith('apps/')
+            ? 'codelab_desktop'
+            : 'codelab_ui';
+
+        expect(scope.site, isTrue, reason: file);
+        expect(scope.full, isFalse, reason: file);
+        expect(scope.changed, {owner}, reason: file);
+        expect(_byName(scope)['l10n']?.scripts, 'l10n:check', reason: file);
+      }
+    });
+
+    test('бренд docs/design/brand/ запускает сайт без Dart-джобов '
+        '(redesign-site-showcase, D6)', () {
+      final scope = _scope(['docs/design/brand/codelab-logo.svg']);
+
+      expect(scope.site, isTrue);
+      expect(scope.full, isFalse);
+      expect(scope.jobs, isEmpty);
+    });
+
+    test('виджет codelab_ui вне каталога локализации не запускает сайт '
+        '(redesign-site-showcase, D6)', () {
+      final scope = _scope([
+        'packages/flutter/codelab_ui/lib/src/widgets/x.dart',
+      ]);
+
+      expect(scope.site, isFalse);
+      expect(scope.full, isFalse);
+    });
+
+    test('остальные файлы локализации пакетов не запускают сайт '
+        '(redesign-site-showcase, D6; project-site «Проверка сайта в CI»)', () {
+      // `pubspec.yaml` и `l10n.yaml` не служат источниками строк витрины:
+      // с ними джоб `site` шёл бы на каждую правку зависимостей этих пакетов.
+      for (final file in [
+        'packages/flutter/codelab_ui/pubspec.yaml',
+        'apps/codelab_desktop/l10n.yaml',
+      ]) {
+        final scope = _scope([file]);
+
+        expect(scope.site, isFalse, reason: file);
+        expect(scope.full, isFalse, reason: file);
+      }
+    });
+
+    test('полный прогон всегда включает сайт', () {
+      final explicit = _scope(['docs/x.md'], fullReason: 'push to develop');
+      final outside = _scope(['.github/workflows/ci.yml']);
+
+      for (final scope in [explicit, outside]) {
+        expect(scope.full, isTrue);
+        expect(scope.site, isTrue);
+        expect(scope.jobs.map((j) => j.job), fullJobs.map((j) => j.job));
+      }
+    });
+  });
+
   test('a package pubspec lists workspace dependencies only', () {
     final package = WorkspacePackage.fromPubspec(
       'apps/codelab_cli',
@@ -295,5 +522,65 @@ flutter:
       Directory(p.join(repoRoot(), byName['codelab_ui']!.dir)).existsSync(),
       isTrue,
     );
+  });
+
+  // Требование «Проверки workspace», сценарий «Полный прогон CI совпадает с
+  // check» (change align-cross-cutting-specs, задача 3.1).
+  test('Полный прогон CI совпадает с check', () {
+    final lines = File(p.join(repoRoot(), 'pubspec.yaml')).readAsLinesSync();
+    // Строковый разбор без пакета yaml: блок `    check:` секции melos,
+    // внутри него `steps:` и элементы списка `- шаг`.
+    final checkAt = lines.indexOf('    check:');
+    expect(checkAt, isNonNegative, reason: 'скрипт check не найден');
+    final stepsAt = lines.indexOf('      steps:', checkAt);
+    expect(stepsAt, greaterThan(checkAt));
+    final steps = <String>{};
+    for (var i = stepsAt + 1; i < lines.length; i++) {
+      final match = RegExp(r'^\s+-\s+(\S+)\s*$').firstMatch(lines[i]);
+      if (match == null) break;
+      steps.add(match.group(1)!);
+    }
+    expect(steps, isNotEmpty);
+
+    final ciScripts = {for (final job in fullJobs) ...job.scripts.split(' ')};
+    expect(ciScripts, steps);
+    expect(
+      ciScripts.where(
+        (s) =>
+            s.startsWith('test:e2e:app:') || s == 'test:e2e:cli:python-agent',
+      ),
+      isEmpty,
+    );
+  });
+
+  // Требование «Непрерывная интеграция», сценарий «Джобов на macOS нет»
+  // (задача 3.3).
+  test('Джобов на macOS нет', () {
+    final lines = File(
+      p.join(repoRoot(), '.github', 'workflows', 'ci.yml'),
+    ).readAsLinesSync();
+    final runsOn = <String>[];
+    for (final line in lines) {
+      final match = RegExp(r'^\s*runs-on:\s*(.*)$').firstMatch(line);
+      if (match == null) continue;
+      final value = match.group(1)!.split('#').first.trim();
+      if (value.isNotEmpty) runsOn.add(value);
+    }
+    expect(
+      runsOn.every((v) => v == 'ubuntu-latest'),
+      isTrue,
+      reason: '$runsOn',
+    );
+
+    // Джобы — ключи с отступом в два пробела внутри секции `jobs:`.
+    final jobsAt = lines.indexOf('jobs:');
+    expect(jobsAt, isNonNegative);
+    final jobs = <String>{};
+    for (var i = jobsAt + 1; i < lines.length; i++) {
+      final match = RegExp(r'^  ([a-z][\w-]*):\s*$').firstMatch(lines[i]);
+      if (match != null) jobs.add(match.group(1)!);
+    }
+    expect(jobs, containsAll(['scope', 'checks', 'site', 'parity', 'ci']));
+    expect(runsOn.length, greaterThanOrEqualTo(5));
   });
 }

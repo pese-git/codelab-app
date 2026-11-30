@@ -54,7 +54,8 @@ export 'src/config/config_loader.dart'
         ConfigUsageException,
         checkConfigFileName,
         codelabHomeOf,
-        maxConfigBytes;
+        maxConfigBytes,
+        userHomeOf;
 export 'src/config/config_watcher.dart'
     show
         ConfigFileProbe,
@@ -74,7 +75,22 @@ export 'src/env/host_path.dart';
 export 'src/env/local_execution_env.dart';
 export 'src/mcp/stdio_process_transport.dart'
     show StdioMcpTransportFactory, StdioProcessTransport;
+// Типы результата `loadProjectExtensions` живут в ядре (чистые данные, чтобы
+// основной барель `codelab_setup` строил по ним вид без `dart:io`); реэкспорт
+// сохраняет потребителям один импорт (design.md change `add-app-skills-page`, D3).
+export 'package:codelab_agent_core/codelab_agent_core.dart'
+    show
+        PhaseFailed,
+        PhaseLoaded,
+        PhaseOutcome,
+        PhaseTimedOut,
+        ProjectExtensions,
+        SkillRootInfo;
+export 'src/project/project_extensions.dart'
+    show ProjectExtensionsLoader, loadProjectExtensions;
+export 'src/project/load_agent_definitions.dart';
 export 'src/project/project_files_loader.dart';
+export 'src/project/project_trust.dart';
 export 'src/secrets/client_secret_access.dart';
 export 'src/secrets/env_secret_store.dart';
 export 'src/secrets/file_secret_store.dart';
@@ -101,4 +117,5 @@ export 'src/secrets/secret_process_runner.dart' hide chmodExecutablePath;
 export 'src/secrets/secrets_backend_problem.dart';
 export 'src/session/host_sessions.dart' show openHostSessions;
 export 'src/session/jsonl_session_store.dart';
+export 'src/session/jsonl_usage_ledger_store.dart';
 export 'src/state/last_model_file.dart';

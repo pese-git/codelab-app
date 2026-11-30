@@ -1,6 +1,8 @@
 # 17.16. Список задач сессии (менеджер задач)
 
-> Часть [архитектуры ядра агента CodeLab](../agent-core-architecture.md). Status: Proposed (OpenSpec change `add-subagents-and-tasks`; решения пользователя 2026-11-10 и 2026-11-12 внесены). Общие соглашения, термины и порядок чтения — в оглавлении.
+> Часть [архитектуры ядра агента CodeLab](../agent-core-architecture.md). Status: Proposed (OpenSpec change `add-subagents-and-tasks`; решения пользователя 2026-11-10 и 2026-11-12 внесены). Реализовано (статус предложения не пересматривался): change архивирован 2026-11-18 ([design.md](../../../../openspec/changes/archive/2026-11-18-add-subagents-and-tasks/design.md)); утверждённое поведение — `openspec/specs/agent-tools/` и `openspec/specs/agent-sessions/`. Общие соглашения, термины и порядок чтения — в оглавлении.
+>
+> **Статус реализации (сверено с кодом 2026-11-26).** Реализовано: change `add-subagents-and-tasks` архивирован 2026-11-18, поведение — спеки `agent-tools` и `agent-sessions`.
 
 ← [17.15. A2A](17-15-a2a.md) · [Оглавление ядра](../agent-core-architecture.md)
 
@@ -58,16 +60,19 @@ final class TaskItem {
 /// Кто выполняет операцию: корневая сессия или субагент (детский вариант, §17.16.4).
 sealed class TaskActor { const TaskActor(); }
 final class MainActor extends TaskActor { const MainActor(); }
-final class SubagentActor extends TaskActor { final SubagentId id; const SubagentActor(this.id); }
+final class SubagentActor extends TaskActor { final String id; const SubagentActor(this.id); }   // id субагента: String, SubagentId — псевдоним §17.3.2
 
 sealed class TaskOp { const TaskOp(); }
 final class CreateTask extends TaskOp { /* subject, description?, priority?, owner?, blockedBy? */ }
 final class UpdateTask extends TaskOp { /* id, subject?, description?, status?, priority?, owner?, blockedBy? */ }
 final class DeleteTask extends TaskOp { final TaskId id; }
+final class AssignTask extends TaskOp { final TaskId id; final TaskOwner owner; }   // назначение при получении слота, без вызова модели (TSK-4)
 
 final class TaskChange {                       // что записать в журнал и показать клиенту
   final String op;                             // create | update | delete | assign | restore
   final TaskActor actor;
+  final String? toolCallId;                    // вызов task_* в пространстве id корня (у потомка — цепочка
+                                               // §17.3.3); null у assign и restore (D35 change add-subagents-and-tasks)
   final List<TaskItem> changed;                // полные снимки изменённых пунктов
   final List<TaskId> deleted;
 }
@@ -78,13 +83,22 @@ abstract interface class TaskList {
   List<TaskId> blocksOf(TaskId id);            // обратные рёбра blockedBy, вычисляются
   /// Проверяет и применяет операцию атомарно; публикует TaskListChanged до возврата.
   /// Ошибка проверки — TaskRejected с текстом для модели, список не меняется.
-  Future<TaskResult> apply(TaskOp op, TaskActor actor);
+  /// Отмену не проверяет: начатая операция применяется и после session/cancel (D35).
+  /// precheck — проверка по живым пунктам под тем же замком (владелец пункта у ребёнка, TSK-4):
+  /// непустой TaskRejected возвращается как результат, список не меняется.
+  Future<TaskResult> apply(TaskOp op, TaskActor actor,
+      {String? toolCallId, TaskRejected? Function(List<TaskItem> items)? precheck});
   /// Состояние пришло извне, а не операцией модели (§17.16.6): из журнала при open
   /// (announce: false — без публикации) или из новой ветки после BranchChanged
   /// (announce: true — TaskListChanged с op: restore). Записи task не даёт (TSK-1).
   /// Берёт тот же замок, что apply; nextId не убывает — max(текущий, переданный) (TSK-3).
   Future<void> restore(List<TaskItem> items, {required int nextId, required bool announce});
 }
+
+sealed class TaskResult { const TaskResult(); }
+final class TaskApplied extends TaskResult { /* change, item?, snapshot, unblocked */ }
+final class TaskRejected extends TaskResult { final String message; final TaskRejectReason reason; }
+enum TaskRejectReason { validation, limit, unknownId, cycle, owner, blockedBy }
 
 final class TaskListChanged extends AgentEvent {   // заменяет PlanUpdated (§5.3)
   final List<TaskItem> items;                  // весь список после операции
@@ -95,6 +109,10 @@ final class TaskListChanged extends AgentEvent {   // заменяет PlanUpdat
 `TaskList` заменяет `PlanService` в `ToolServices` (`ToolServices.tasks`). Операции одного
 списка сериализуются внутренним замком: параллельные вызовы пакета и вызовы потомков
 применяются по одному в порядке прихода, и каждая проверка видит состояние после предыдущей.
+Вызов, который уже начал исполнение и ждёт замка, при отмене хода применяет операцию и получает
+обычный результат: операция короткая и атомарная, а обрыв после ожидания оставил бы модель без
+ответа о применённом изменении (решение пользователя 2026-11-12, D35 change
+`add-subagents-and-tasks`).
 
 **Порт и его реализация (решение пользователя 2026-11-12, design.md change
 `add-subagents-and-tasks`, D29).** `TaskList` — порт, которым пользуются инструменты `task_*`,
@@ -104,6 +122,11 @@ final class TaskListChanged extends AgentEvent {   // заменяет PlanUpdat
 реализация со своим хранилищем, ветке не следует. Поэтому имена контракта нейтральны: `restore`
 значит «состояние пришло извне», а не «пришло из ветки». Второй реализации и общего хранилища в
 1.0 нет, порт не расширяется заранее (`AGENTS.md` §13).
+
+Реализации порта в `codelab_agent_core`: `SessionTaskList` (`lib/src/tools/tasks/task_list.dart`) —
+список дерева, один на корневую сессию, и `SubagentTaskList` (`lib/src/subagents/subagent_task_list.dart`) —
+детский вариант: тот же список, но операции идут от имени субагента с проверкой владельца (TSK-4,
+§17.16.4). Инструменты `task_*` — `lib/src/tools/tasks/task_tools.dart`.
 
 ## 17.16.3. Инструменты
 
@@ -116,8 +139,22 @@ final class TaskListChanged extends AgentEvent {   // заменяет PlanUpdat
 |---|---|---|
 | `task_create` | `subject` (обязательный), `description`, `priority` (`high` / `medium` / `low`, по умолчанию `medium`), `blocked_by` (массив id), `owner` (`main` или id субагента) | `Created task #<id>: <subject>.` + строка сводки |
 | `task_update` | `id` (обязательный); `subject`, `description`, `status` (`pending` / `in_progress` / `completed` / `deleted`), `priority`, `owner`, `blocked_by` (заменяет список целиком) | `Updated task #<id>: <поля через ", ">.` или `Deleted task #<id>.` + `Unblocked: #<id> <subject>` для пунктов, которые эта операция разблокировала + строка сводки |
-| `task_list` | — | строка на пункт `#<id> [<status>] <subject>[ (owner: <owner>)][ (blocked by #<id>, …)]` в порядке создания; пусто — `The task list is empty.` |
-| `task_get` | `id` (обязательный) | все поля пункта, `blocks` и `blocked by` с заголовками |
+| `task_list` | — | строка на пункт `#<id> [<status>] <subject>[ (owner: <owner>)][ (blocked by #<id>, …)]` в порядке создания; `owner` — только у владельца не `main`, `blocked by` — только незавершённые блокеры; пусто — `The task list is empty.` |
+| `task_get` | `id` (обязательный) | строки в фиксированном порядке (ниже, «Формат `task_get`») |
+
+**Формат `task_get`** (golden `codelab_agent_core/test/tools/golden/tasks.txt`):
+
+```text
+Task #<id>: <subject>
+Status: <pending | in_progress | completed>
+Priority: <high | medium | low>
+Owner: <main | id субагента>
+Description: <описание | none>
+Blocks: #<id> <subject>, … | none
+Blocked by: #<id> <subject>, … | none
+```
+
+Ребро «A блокирует B» (A в `blocked_by` пункта B) показывается, пока A не `completed`: `Blocked by` — незавершённые блокеры пункта, `Blocks` — пункты, которые ждут этот пункт, пока он сам не завершён; в порядке создания. Пустой список и пустое описание — `none`. Поле `blocked_by` пункта при завершении блокера не меняется (его видит `_meta.codelab.task.blockedBy`), фильтр — только в выводе, как пометка «blocked by» у клиентов. Заметок и строки сводки у `task_get` нет.
 
 Строка сводки: `Task list: <n> items (<c> completed, <i> in progress, <p> pending).` Заметки:
 `[Note: task #<id> is in_progress, but #<a>, #<b> are not completed yet.]` — статус
@@ -128,7 +165,7 @@ final class TaskListChanged extends AgentEvent {   // заменяет PlanUpdat
 
 | Случай | Текст |
 |---|---|
-| нет пункта | `Unknown task #<id>. Known: #<id>, ….` (пусто — `The task list is empty.`) |
+| нет пункта | `Unknown task #<id>. Known: #<id>, ….` (id живых пунктов в порядке создания); список пуст — `Unknown task #<id>. The task list is empty.` |
 | заголовок | `Invalid task: subject must be 1-200 characters.` |
 | описание | `Invalid task: description must be at most 4000 characters.` |
 | пунктов больше 100 | `Task limit reached: at most 100 items. Delete completed items first.` |
@@ -158,13 +195,17 @@ final class TaskListChanged extends AgentEvent {   // заменяет PlanUpdat
 * **Потомок** (`SubagentActor`) — детский вариант набора (SUB-1): `task_list`, `task_get` и
   `task_update`, где допустим только `status` и только у пунктов с `owner` = id этого потомка;
   `task_create` в набор потомка не входит. Тексты пунктов остаются словами модели корневой
-  сессии, а потомок не может переписать чужую работу.
+  сессии, а потомок не может переписать чужую работу. Описание детского `task_update` — своё,
+  `prompts/tool_descriptions/task_update_subagent.md` («менять можно только статус пункта, назначенного
+  тебе»), схема та же: с описанием корня дети пытались отмечать чужие пункты (ручной прогон,
+  `task.rejected reason=owner`; D46, п. 4 change `add-subagents-and-tasks`).
 * **Назначение.** Вызов `agent` корневой сессии с полем `task: "<id>"` (§17.3.2) проверяет пункт
   до запуска (нет пункта → `Unknown task #<id>…`, ребёнок не создаётся). Когда ребёнок получает
   слот, ядро от имени корневой сессии ставит пункту `owner` = id ребёнка и, если пункт был
   `pending`, `status: in_progress` — операция `assign`, отдельный `TaskListChanged`. В системный
   промпт ребёнка добавляется строка `Your task: #<id> <subject>.` Пункт, удалённый, пока ребёнок
-  стоял в очереди, не назначается (лог `task.assign.skipped`). По завершении ребёнка ядро статус
+  стоял в очереди, не назначается (лог `task.assign.skipped`). Прежний владелец не проверяется:
+  последнее назначение побеждает, и прежний владелец дальше получает отказ `owner` (D46, п. 3). По завершении ребёнка ядро статус
   не меняет: закрыть пункт решает тот, кто прочитал отчёт.
 * Владелец `owner` — только `main` или id субагента, когда-либо запущенного в дереве; id
   завершившегося ребёнка допустим (пункт остаётся за ним в истории).
@@ -180,8 +221,17 @@ final class TaskListChanged extends AgentEvent {   // заменяет PlanUpdat
  {"content":"Read the failing test","priority":"high","status":"completed",
   "_meta":{"codelab":{"task":{"id":"1","owner":"main","blockedBy":[]}}}},
  {"content":"Fix the parser","priority":"medium","status":"in_progress",
-  "_meta":{"codelab":{"task":{"id":"2","owner":"sub_k3f9a1c2","blockedBy":["1"]}}}}]}
+  "_meta":{"codelab":{"task":{"id":"2","owner":"sub_k3f9a1c2","blockedBy":["1"]}}}}],
+ "_meta":{"codelab":{"taskChange":{"op":"update","actor":"main","toolCallId":"call_7",
+  "changed":["2"],"deleted":[]}}}}
 ```
+
+* `_meta.codelab.taskChange` у самого `plan` (решение пользователя 2026-11-12, D35 change
+  `add-subagents-and-tasks`) — проекция `TaskChange`: `op`, `actor` (`"main"` или `"sub_…"`),
+  `toolCallId` (только у операции вызова `task_*`; у `assign`, `restore` нет), `changed`,
+  `deleted`. Клиент по нему привязывает операцию к вызову без эвристики порядка кадров: с
+  итерации 2 потомки правят общий список параллельно с корнем. Реплей шлёт один `plan` после
+  истории без `taskChange`.
 
 * `content` — `subject`; `description` в ACP не уходит (клиенту он не нужен для чек-листа, а
   `rawInput` вызова его уже показывает).
@@ -354,9 +404,9 @@ final class TaskListChanged extends AgentEvent {   // заменяет PlanUpdat
   §17.16.3; id после удаления не повторяется (TSK-1, TSK-3).
 * `task_list_cycle_test.dart` (`core/task-list-cycle-rejected`): `#2 blocked_by #1`, затем
   `#1 blocked_by #2` → ошибка с цепочкой, список и журнал не изменились (TSK-2).
-* `task_list_owner_test.dart`: `agent` с `task: "2"` → `assign` при получении слота; ребёнок
+* `task_list_owner_test.dart` и `subagents/subagent_task_assign_test.dart`, `subagents/subagent_task_owner_test.dart`: `agent` с `task: "2"` → `assign` при получении слота; ребёнок
   закрывает свой пункт; попытка ребёнка изменить `subject` или чужой пункт — ошибка (TSK-4).
-* `task_list_journal_test.dart`: свёртка записей `task` даёт тот же список после `open`; журнал только с
+* `test/session/task_list_journal_test.dart`: свёртка записей `task` даёт тот же список после `open`; журнал только с
   записью `plan` открывается со списком `"1"…"n"`, первая операция `task_update` продолжает его
   (TSK-6); журнал с двумя ветками (запись `leaf`, §8.2.4), где покинутая ветка выдала `#4` и `#5`,
   а активная — `#1`…`#3`, открывается со списком `#1`…`#3`, следующий `task_create` даёт `#6`
@@ -365,11 +415,16 @@ final class TaskListChanged extends AgentEvent {   // заменяет PlanUpdat
   публикует один `TaskListChanged` с `op: restore`, `changed` — весь новый список, `deleted` — id
   исчезнувших пунктов; `SessionWriter` на него ничего не пишет; `nextId` меньше текущего не
   уменьшает счётчик (TSK-1, TSK-3).
-* `session_branch_task_list_test.dart` (в change, вводящем `switchBranch`, §17.6): переключение на
+* `session_branch_task_list_test.dart` (ещё не создан; делается в change, вводящем `switchBranch`, §17.6, D29–D31): переключение на
   ветку до первого `task_create` → `BranchChanged`, затем `TaskListChanged(restore)` с пустым
   списком; перемотка на ветку с другим списком → список этой ветки, записи `task` нет; `checkpoint
   rewind` — то же внутри хода; читатель `JournalTail` после записи `branch` владельца — то же
   (TSK-7).
+* `task_batch_order_test.dart` — операции одного пакета идут по одному, `task_*` — барьер пакета (D39);
+  `task_list_cancel_test.dart` — `TaskChange.toolCallId` и применение начатой операции при отмене во
+  время ожидания замка (D35); `task_list_robustness_test.dart` — логи `task.op` и `task.rejected` без
+  текста пунктов (D18); `task_snapshot_test.dart` — ответ `task_create`/`task_update` строится по снимку
+  `TaskApplied`, а не по `items` вне замка (все в `test/tools/tasks/`).
 * `acp/prompt-task-plan` (C-20, C-05): три `task_create`, `task_update` → четыре `plan` со всем
   списком и `_meta.codelab.task`; `task_list` не даёт `plan`.
 * `acp_projection_exhaustive_test.dart`: `TaskListChanged` с `op: restore` → `plan` со всем списком,

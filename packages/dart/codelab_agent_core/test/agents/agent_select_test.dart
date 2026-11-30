@@ -9,14 +9,25 @@ import '../permissions/fake_gate.dart';
 import '../support/models.dart';
 import '../tools/fake_tools.dart';
 
-const _base = ['read', 'write', 'edit', 'update_plan', 'ls', 'search'];
+const _base = [
+  'read',
+  'write',
+  'edit',
+  'task_create',
+  'task_update',
+  'task_list',
+  'task_get',
+  'ls',
+  'search',
+  'agent',
+];
 
 final _other = ModelRef(
   provider: 'test',
   id: 'other',
   api: ProviderApi.openaiChat,
   baseUrl: Uri.parse('http://localhost:8080/v1'),
-  contextWindow: 32000,
+  contextWindow: 32768,
   maxOutputTokens: 4096,
 );
 
@@ -78,7 +89,7 @@ void main() {
       sessions: store,
       steps: steps,
       mcp: mcp,
-      models: FixedModelCatalog([testModel, _other]),
+      models: FixedModelCatalog([subagentTestModel, _other]),
       permissions: permissions,
       projectFiles: _Port(agents ?? [reviewer]),
     );
@@ -365,7 +376,7 @@ void main() {
         await session.prompt([const TextContent('go')]);
 
         final prompt = h.requestedContexts.single.systemPrompt;
-        expect(prompt, isNot(contains('update_plan')));
+        expect(prompt, isNot(contains('task_create')));
         expect(prompt, isNot(contains('mcp__other__')));
       },
     );

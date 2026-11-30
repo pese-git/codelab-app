@@ -59,7 +59,7 @@ Date: 2026-10-22
 | **PoC** | срез P0: «промпт → LLM → read/edit/exec → ответ в codelab-app по stdio» без этапа 3 (§5) | M1 |
 | **Первый полезный результат** | этапы 4 и 6 выполнены полностью: Dart-агент работает с неизменённым codelab-app по stdio; codelab_cli MVP работает с Python-, scripted- и Dart-агентом ([§9.2](dart-agent-and-clients/09-00-migration-plan.md#92-первый-полезный-результат)) | M2 |
 | **MVP** | все Must-строки матрицы зелёные **и** профиль по умолчанию в обоих клиентах переключён на Dart-агента: ворота этапа 9, критерий матрицы [§6](agent-parity-goals.md#6-критерий-вывода-python-агента-и-переключения-по-умолчанию). MVP — внутренняя сборка, публичный релиз в него не входит | M3 |
-| **Продукт 1.0** | MVP + публичный релиз (задача 9.4: U-29, D-16, D-18, [§12.7](dart-agent-and-clients/12-7-release-and-distribution.md)) + выбранные Should (§6.1) + нефункциональные документы (§6.3) | M4 |
+| **Продукт 1.0** | MVP + публичный релиз (задача 9.4: U-29, D-16, D-18, D-29, [§12.7](dart-agent-and-clients/12-7-release-and-distribution.md)) + выбранные Should (§6.1) и onboarding app D-11 (Could, §6.1) + нефункциональные документы (§6.3) | M4 |
 | **1.x** | остальной пул Should и Could по приоритету (§6.2) | M5 |
 
 **Единственное определение MVP.** MVP = все строки **Must** из §3 и §4.1 матрицы зелёные + все
@@ -83,7 +83,7 @@ Should не блокирует MVP, даже если стоит на этапа
 | **M1** | PoC | 0 полностью; срезы 1, 2, 4 | три теста app проходят против `codelab-agent serve --stdio` |
 | **M2** | первый полезный результат | 1–6 полностью | DoD этапов 4 и 6; 62 Must этапов 1–6 зелёные |
 | **M3** | MVP | 8, 7, 9 (без 9.4, 9.6) | критерий §6 матрицы; профиль по умолчанию — Dart-агент |
-| **M4** | продукт 1.0 | 9.4, 9.6, 9.9–9.11; Should 1.0 | первый публичный `stable`-релиз |
+| **M4** | продукт 1.0 | 9.4, 9.6, 9.9–9.11; Should 1.0; Could D-11 | первый публичный `stable`-релиз |
 | **M5** | 1.x | Should и Could 9+; этап 10 | по каждой строке — её критерий приёмки |
 
 ```mermaid
@@ -110,7 +110,7 @@ flowchart LR
     end
     subgraph M4["M4. Продукт 1.0"]
         R1["9.4 выпуск, 9.6 онбординг"]
-        R2["Should 1.0"]
+        R2["Should 1.0<br/>и onboarding app D-11"]
         R3["НФ-документы<br/>ADR песочницы 9.11"]
     end
     subgraph M5["M5. 1.x"]
@@ -211,7 +211,7 @@ macOS и Linux, ручная проверка Windows откладывается
 **OpenSpec change этапа 9** — [`switch-default-agent-to-dart`](../../../openspec/changes/switch-default-agent-to-dart/proposal.md):
 итерации 0–3 — 9.1 (`parity_evidence_test`, машинные отчёты, ночной джоб `parity`,
 `codelab test-scenario --junit`), вторая половина 9.3 (`codelabAgentStdioProfile` —
-`codelab-agent serve --stdio`), 9.2 по отчёту 9.1, 9.5 и 9.7 без установки и `PRIVACY.md`;
+`codelab-agent serve --stdio`), 9.2 по отчёту 9.1, 9.5 и 9.7 без установки, `PRIVACY.md` и `TERMS.md`;
 итерация 4 — ворота MVP (три ночи, три прогона app на macOS в `release/<version>`, чек-лист Zed
 9.8, подписи). Заморозка Python-агента и алиас `codelab serve` — change
 [`retire-python-agent`](../../../openspec/changes/archive/2026-11-10-retire-python-agent/proposal.md): политика заморозки
@@ -245,24 +245,34 @@ macOS и Linux, ручная проверка Windows откладывается
 **Объём.** Задачи 9.4 (поставка по §12.7), 9.6 (онбординг), 9.11 (решение о песочнице ОС;
 задача 9.10 «объявление `codelab.toml` устаревшим» удалена: файл не читается, решение пользователя
 2026-10-29, change `add-agent-configuration`); незавершённые задачи «Should — не блокирует MVP»
-(3.8, часть 7.5 для D-05, 8.10, 8.11); выбранные Should (§6.1); нефункциональные документы (§6.3).
+(3.8, часть 7.5 для D-05, 8.10, 8.11); выбранные Should (§6.1) и Could D-11 — onboarding app (решение
+пользователя 2026-11-20, §6.1); нефункциональные документы (§6.3).
 Первая задача вехи — навыки E-06 (§6.1, строка 11): change
-[`add-agent-skills`](../../../openspec/changes/add-agent-skills/proposal.md) реализуется сразу после
+[`add-agent-skills`](../../../openspec/changes/archive/2026-11-18-add-agent-skills/proposal.md) реализуется сразу после
 ворот MVP (итерация 4 change `switch-default-agent-to-dart`) и до выпуска 9.4 (решение пользователя
-2026-11-12, Q1–Q3 design.md change).
+2026-11-12, Q1–Q3 design.md change). Сделано (§6.1, строка 11; страница app — change `add-app-skills-page`, экран 24 §10.1).
 Переключение может сначала выйти `beta`-релизом; первый `stable` выпускается только вместе с
-подписанными дистрибутивами app и опубликованной политикой конфиденциальности (задача 9.4).
+подписанными дистрибутивами app, опубликованными политикой конфиденциальности и условиями
+использования (задача 9.4; D-29 — решение пользователя 2026-11-20).
 
 **Критерии выхода.**
 
 * `release.yml` выпустил `stable`: артефакты `codelab` и `codelab-agent` для пяти целей,
-  подписанный `SHA256SUMS`, `install.sh` / `install.ps1` (критерии U-29, D-16, D-18);
-* критерии приёмки всех строк §6.1 зелёные;
+  подписанный `SHA256SUMS`, `install.sh` / `install.ps1` (критерии U-29, D-16, D-18, D-29);
+* критерии приёмки всех строк §6.1 зелёные, включая onboarding app D-11 (spec `app-onboarding`; ссылки
+  шага «Privacy» на `PRIVACY.md` и `TERMS.md` включены вместе с задачей 9.4);
 * документы §6.3 приняты; ADR о песочнице ОС (9.11) принят, строка P-13 матрицы исправлена;
 * Python-агент заморожен, алиас `codelab serve` есть в первой `stable` с пометкой deprecated. Удаление —
   после одного релизного цикла без регрессий (задача 9.9): change `remove-python-agent` по условию
   D4 change `retire-python-agent`; сам алиас снимается первой minor-версией после условия, не
-  patch-версией 1.0.x (§12.7.8, решение пользователя 2026-11-10, Q3).
+  patch-версией 1.0.x (§12.7.8, решение пользователя 2026-11-10, Q3);
+* код переноса недавних проектов из `shared_preferences` (`MigratingRecentProjectsStore` app,
+  design.md change `share-recent-projects-store`, D4, D9) удалён до первого `stable`: перенос
+  живёт только в предвыпускных сборках, change `remove-recent-projects-migration` (решение
+  пользователя 2026-11-22, Q2 (б); строка §10.4). Удаление выполняется вместе со сменой
+  идентификатора бандла (задача 9.4) или сразу после неё: под новым идентификатором прежний ключ
+  не виден, а сборки со старым идентификатором, в том числе `beta`, перенос сохраняют (решение
+  пользователя 2026-11-22, Q1 (в) change `remove-recent-projects-migration`).
 
 **Блокирует.** 1.x и этап 10.
 
@@ -273,13 +283,24 @@ macOS и Linux, ручная проверка Windows откладывается
   (имя издателя в Gatekeeper и SmartScreen) — до задачи 9.4;
 * хранение закрытых ключей `release-ed25519` и `sums-p256`: два владельца офлайн-копии, кто
   одобряет джобы окружения `release` — до задачи 9.4;
-* домен источника релизов `kUpdateBaseUrl`, страница политики конфиденциальности, постоянный
-  идентификатор пакета app вместо `com.example.codelabApp` — до задачи 9.4;
+* домен источника релизов `kUpdateBaseUrl`, страницы правовых документов `<сайт>/privacy` и
+  `<сайт>/terms`, постоянный идентификатор пакета app вместо `com.example.codelabApp` — до задачи 9.4.
+  Недавние проекты от идентификатора не зависят: они в `$CODELAB_HOME/recent_projects.json`
+  (change `share-recent-projects-store`). Остальные настройки app в `shared_preferences` (снимок
+  рабочего места, профиль по умолчанию, раскладка, язык, оформление, флаг onboarding) при смене
+  идентификатора начинаются заново — это отмечается в разделе выпуска 1.0 `CHANGELOG.md`.
+  Вместе со сменой идентификатора реализуется change `remove-recent-projects-migration`
+  (удаление переноса ключа `codelab.recent_projects`);
+* юридическая проверка `PRIVACY.md` и `TERMS.md` и язык документов — до задачи 9.4
+  ([CL §11](dart-agent-and-clients/11-assumptions-and-open-questions.md), §12.7.7а);
 * песочница ОС (P-13): граница папки и одобрения, песочница только на macOS или на трёх ОС —
   задача 9.11 по модели угроз (§6.3), итог — ADR;
 * пути Windows: достаточно ли приведения `C:\proj` к `/c/proj` — до выпуска Windows-целей;
-* новые зависимости десктопа (`desktop_drop`, `pasteboard`) — архитектурное решение и проверка
-  лицензии до D-12; для D-06 решено 2026-11-11 (change
+* новые зависимости десктопа: `desktop_drop` решён change
+  [`add-empty-project-screen`](../../../openspec/changes/archive/2026-11-22-add-empty-project-screen/design.md) (D3;
+  после проверки его задачи 1.1 — §20и `technology-stack.md`), D-12 переиспользует адаптер
+  `OsDropRegion`; `pasteboard` — архитектурное решение и проверка лицензии до D-12; для D-06
+  решено 2026-11-11 (change
   [`add-desktop-markdown`](../../../openspec/changes/archive/2026-11-11-add-desktop-markdown/design.md): `gpt_markdown`,
   `val_highlight`, `url_launcher`); пороги отображения diff — при D-07.
 
@@ -291,7 +312,10 @@ macOS и Linux, ручная проверка Windows откладывается
 тот же конвейер релиза, что у 1.0.
 
 **Вопросы до соответствующих строк.** Форма расширения usage (`add-usage-extension`) — до U-13 и
-D-09; обобщение «разрешить всегда» до префикса команды или маски пути; порог Terminal-Bench
+D-09 — решена пользователем 2026-11-13: уведомление `_codelab/session/usage` (change
+`add-usage-extension`, design.md D1, D17); затем `add-usage-ledger` (открыт и влит 2026-11-17, решения Q1–Q9 —
+пользователь 2026-11-17: запрос `_codelab/session/usage/ledger`, снимок `load`, `usage.json`, `/usage`), `add-desktop-usage-pane` (открыт 2026-11-17, решения Q1–Q10 — пользователь 2026-11-17: вкладка дока, CSV одной таблицей, поле `budget` в `_codelab/session/usage`; завершён 2026-11-18, D-09 и C-13 закрыты),
+`add-session-deadline`; обобщение «разрешить всегда» до префикса команды или маски пути; порог Terminal-Bench
 (H-06); публикация ядра и корпуса фикстур на pub.dev; вопросы A2A (§16.3 ядра) — до E-22;
 передача токена WebSocket из web-сборки — этап 10; подстройка OSC 52 — после U-28; индекс
 полнотекстового поиска по журналам — после D-17.
@@ -345,7 +369,7 @@ changes остаются открытыми до выполнения полно
 ## 6. Содержание продукта 1.0
 
 > **Предложение, утверждается владельцем продукта.** Выбор ниже — из Should-строк матрицы
-> [§3](agent-parity-goals.md#3-матрица-целей) с этапом 9 и 9+ (48 строк с C-20, добавленной 2026-11-09). Should-строки
+> [§3](agent-parity-goals.md#3-матрица-целей) с этапом 9 и 9+ (49 строк с C-20, добавленной 2026-11-09, и D-29, добавленной 2026-11-20). Should-строки
 > этапов 1–8 делаются в своих этапах, если дёшево; не сделанные к MVP попадают в 1.0, только если
 > они перечислены ниже, иначе — в 1.x.
 
@@ -353,7 +377,7 @@ changes остаются открытыми до выполнения полно
 
 | Порядок | Тема | Строки | Почему в 1.0 |
 |---|---|---|---|
-| 1 | Публичный релиз | U-29, D-16, D-18 | определение 1.0: установщик и каналы, подписанные дистрибутивы, политика конфиденциальности |
+| 1 | Публичный релиз | U-29, D-16, D-18, D-29 | определение 1.0: установщик и каналы, подписанные дистрибутивы, политика конфиденциальности и условия использования |
 | 2 | Первый запуск | U-17, D-05 (задачи 9.6 и часть 7.5; запись конфига и предконфигурация провайдера — задача 8.10: E-04, E-15, L-25) | публичный пользователь не правит YAML руками: без ключа — мастер, а не голая ошибка |
 | 3 | Устойчивость к провайдеру | L-32, L-33 | лимит 429 и зависший стрим — самые частые сбои у настоящих пользователей |
 | 4 | Целостность сессий | S-09, S-16, T-28 (задача 3.8); P-10 — после 1.0 (R8-1) | app и CLI теперь ставятся вместе: второй писатель журнала и огромный вывод не должны портить сессию, а секреты из вывода инструментов — попадать в журнал |
@@ -362,11 +386,11 @@ changes остаются открытыми до выполнения полно
 | 7 | Отображение ответа | U-10, U-11, D-06, D-07 | markdown и diff правок — базовая читаемость в обоих клиентах |
 | 8 | Ежедневное удобство | U-27, U-28, H-08, D-17 | модель по папке, копирование из TUI, мысли в headless, поиск сессий |
 | 9 | Субагенты и задачи (этапы 1 и 2, панель Agents v1) | C-06, C-20; меняется Must C-05; D-25 — частично (панель v1) | решения пользователя 2026-11-09 и 2026-11-10: цель — поведение уровня Claude Code, путь — поэтапный; базовый этап (§6.4, этап 1) закладывает то, что дорого переделывать потом: вложенность до 3, состояния и журнал ребёнка, запрос разрешения ребёнка, список задач (`task_*`) вместо `update_plan` и его проекцию в ACP `plan`; этап 2 показывает шаги потомков деревом; решение 2026-11-12 (Q13): облегчённая панель Agents v1 в доке app над теми же данными, без нового протокола (change `add-subagents-and-tasks`, итерация 5b) |
-| 10 | Терминал в app | D-28 (итерации 1–2 change `add-integrated-terminal`; Q24 и итерация 3 — после 1.0) | команды вроде `git` и `melos` рядом с ходом агента без переключения окна; выпускается с известными ограничениями (D14 change, решение пользователя 2026-11-12) |
-| 11 | Навыки | E-06 | повторяемые инструкции команды и пользователя подгружаются моделью по задаче, а не копируются в каждый промпт; формат `SKILL.md` общий с другими агентами |
+| 10 | Терминал в app | D-28 (итерации 1–2 change `add-integrated-terminal`; Q24 и итерация 3 — после 1.0, change `add-terminal-keys-and-isolate`) | команды вроде `git` и `melos` рядом с ходом агента без переключения окна; выпускается с известными ограничениями (D14 change, решение пользователя 2026-11-12) |
+| 11 | Навыки | E-06 | повторяемые инструкции команды и пользователя подгружаются моделью по задаче, а не копируются в каждый промпт; формат `SKILL.md` общий с другими агентами. **Сделано** (E-06): реализовано change [`add-agent-skills`](../../../openspec/changes/archive/2026-11-18-add-agent-skills/tasks.md), итерации 1–5 (PR #308, #310, #311, #313, #318); страница app — change `add-app-skills-page` (экран 24 в §10.1); известные пределы — design.md change `add-agent-skills`, раздел «Risks / Trade-offs»: `--approve allow-all` одобряет вопросы PERM-11 по корням навыков (будущий change `mark-agent-config-edits-critical`, PR #315), пути хоста `skills.extra_roots` — снимок запуска, не обновляются при перезагрузке, доверие `read` к файлам навыка решается лексически (Q30), пути сессии PERM-11 без фазы навыков не защищены (Q46) |
 
 Строка 11 добавлена решением пользователя 2026-11-12 (Q1 change
-[`add-agent-skills`](../../../openspec/changes/add-agent-skills/design.md)): навыки перенесены из пула 1.x
+[`add-agent-skills`](../../../openspec/changes/archive/2026-11-18-add-agent-skills/design.md)): навыки перенесены из пула 1.x
 (бывший пункт 9 §6.2) и делаются **первыми** после ворот MVP, до выпуска 9.4, хотя стоят в таблице
 последними (номера групп 1–8 не меняются: на них ссылаются changes). Архитектура закладывается
 для всей группы навыков (E-18, E-19, K-06), реализуется только E-06.
@@ -377,9 +401,29 @@ E-15, L-25; P-10 — после 1.0, R8-1), то есть все задачи «
 в 1.0 от неё — только панель Agents v1 строки 9 (решение пользователя 2026-11-12, Q13), строку закрывает доска
 этапа 5 (§6.4).
 
+**Could в 1.0 — onboarding app (D-11).** Решение пользователя 2026-11-20 (Q7 change
+[`add-app-onboarding`](../../../openspec/changes/archive/2026-11-21-add-app-onboarding/design.md), D17): экран 07 входит в 1.0, хотя
+цель остаётся Could и в счёт Should не входит. Первый публичный `stable` ставят люди, которые впервые
+видят агента с доступом к файлам и командам; app встречает их так же, как CLI (U-17, строка 2): что
+агент делает, где спрашивает, мастер провайдера и что уходит с компьютера. Ссылки шага «Privacy» на
+`PRIVACY.md` и `TERMS.md` открывают документы страницы «Legal» (change
+[`add-app-legal-page`](../../../openspec/changes/archive/2026-11-20-add-app-legal-page/proposal.md), влит 2026-11-21)
+внутри экрана onboarding (D10 change `add-app-onboarding`, редакция 2026-11-21). Onboarding смартфона и
+планшета — этап 10, M5.
+
 ### 6.2. Пул 1.x по порядку
 
-1. Usage и стоимость: L-11, L-29, U-13, D-09 (после OpenSpec change `add-usage-extension`).
+1. Usage и стоимость: L-11, L-29, U-13, D-09 — четыре changes по порядку: `add-usage-extension`
+   (контракт `_codelab/session/usage`, строка статуса desktop, статус-строка CLI и TUI, причина
+   бюджета в заметке хода), `add-usage-ledger` (L-29: журнал `usage.json`, `/usage [rebuild]`, запрос
+   истории `_codelab/session/usage/ledger`, полная сумма после `session/load`, суммаризатор в сумме
+   сессии; влит 2026-11-17), `add-desktop-usage-pane` (панель Usage в доке, CSV,
+   клик по строке статуса, прогресс бюджета C-13 полем `budget`; открыт 2026-11-17, завершён 2026-11-18:
+   итерации 1–4; все три архивированы 2026-11-18), затем `fix-usage-pane-live-cards` (наблюдения ручной
+   проверки панели SMK-42…SMK-45: карточки во время хода, время бюджета при одобрении, строка журнала,
+   Cost пустой сессии; открыт 2026-11-18, завершён 2026-11-18: PR #358 и ручная проверка; архивирован
+   2026-11-18), `add-session-deadline` (C-15, `/timer`) — отложен решением пользователя
+   2026-11-18. Следующий кандидат — по порядку пула, п. 2; выбор change — за пользователем.
 2. Полноэкранный TUI и ввод: U-12, U-24, U-36, U-37.
 3. Вложения: U-14, D-12.
 4. Провайдеры и сессии: L-24, S-06.
@@ -426,11 +470,11 @@ Code; реализация поэтапная, и каждый следующи�
 
 | Этап | Строки | Объём | Веха |
 |---|---|---|---|
-| 1 — база | C-06, C-20, C-05 | `agent` с типами `general`, `explore`, `review`, `plan`; вложенность до 3 настройкой; лимиты дерева без взаимоблокировки; журнал ребёнка; запрос разрешения ребёнка через gate родителя; список задач и `_meta.codelab.task`; строка `agent`, запрос ребёнка и чек-лист в app и CLI (change `add-subagents-and-tasks`) | M4 (1.0) |
-| 2 — шаги ребёнка деревом | C-06 (SUB-12) | `tool_call` потомков с `_meta.codelab.parentToolCallId` клиентам с `subagentToolCalls`, дерево шагов в app и CLI (change `add-subagents-and-tasks`, итерация 5) | M4 (1.0) |
+| 1 — база | C-06, C-20, C-05 | `agent` с типами `general`, `explore`, `review`, `plan`; вложенность до 3 настройкой; лимиты дерева без взаимоблокировки; журнал ребёнка; запрос разрешения ребёнка через gate корневой сессии; список задач и `_meta.codelab.task`; строка `agent`, запрос ребёнка и чек-лист в app и CLI (change `add-subagents-and-tasks`) — выполнено | M4 (1.0) |
+| 2 — шаги ребёнка деревом | C-06 (SUB-12) | `tool_call` потомков с `_meta.codelab.parentToolCallId` клиентам с `subagentToolCalls`, дерево шагов в app и CLI (change `add-subagents-and-tasks`, итерация 5) — выполнено | M4 (1.0) |
 | 3 — фон и пробуждение | C-06, H-05 | `run_in_background`, `agent_status`, `agent_cancel`, `wake` (§17.3.8–§17.3.9; SUB-13, SUB-15) | M5, первым |
 | 4 — продолжение ребёнка | C-17 | `agent_send`, `agent_resume`, `agent_observe`; `output_schema` | M5, третьим |
-| 5a — панель Agents v1 | D-25 (частично) | список субагентов сессии в доке app из уже приходящих данных этапов 1 и 2: тип, заголовок, состояние, время, вызовы, токены, последнее действие, глубина, пункты `#N`, «waiting for approval» с переходом к блоку одобрения, дерево шагов выбранного потомка, переход к строке `agent` в ленте; без протокола и ядра, CLI не меняется (change `add-subagents-and-tasks`, итерация 5b, D33; решение пользователя 2026-11-12, Q13) | M4 (1.0) |
+| 5a — панель Agents v1 | D-25 (частично) | список субагентов сессии в доке app из уже приходящих данных этапов 1 и 2: тип, заголовок, состояние, время, вызовы, токены, последнее действие, глубина, пункты `#N`, «waiting for approval» с переходом к блоку одобрения, дерево шагов выбранного потомка, переход к строке `agent` в ленте; без протокола и ядра, CLI не меняется (change `add-subagents-and-tasks`, итерация 5b, D33; решение пользователя 2026-11-12, Q13) — выполнено | M4 (1.0) |
 | 5 — доска и `/tasks` | U-21, D-25 | `_codelab/subagents/*` (change `add-subagent-board`) в ту же панель Agents: `queued`/`waiting`, шаги и токены работающего, стоимость, «Stop», «Open transcript» только для чтения; вид CLI `tasks` | M5, вторым |
 | 6 — фоновые команды | T-10 | `_codelab/jobs/*` на той же доске (change `add-background-jobs`) | M5, четвёртым |
 | позже | — | общий список задач между сессиями; изоляция ребёнка в git worktree (вне объёма решения 2026-11-09); потомки создают свои пункты списка задач (формат записи `task` это допускает) | 1.x |
@@ -511,34 +555,35 @@ Design «CodeLab Desktop — Feature UI/UX» (номера 01–27 и C1–C14 �
 |---|---|---|---|---|---|
 | 01 | рабочее место | D-01, D-02, D-03, D-08, R-18…R-21 (этапы 4–5, задача 5.9) | D-04 (встроенный агент) | D-06, D-07, T-28, C-20 (чек-лист задач с id, владельцем и блокерами) | D-09, D-12, D-22, D-23, C-03 |
 | 02 | идущий ход | D-08, R-18, L-05 | — | C-06 (строка `agent` с прогрессом, отчётом и итогом «N tool calls · N.Nk tokens · время»; шаги потомков вложенными строками и «хвост» свёрнутой строки — этап 2; компактный вид: свёрнутая строка `agent`, тихие строки операций со списком задач, сводка плана скрыта при открытой панели Plan; артборды 30, 31) | C-03, D-23, D-25 |
-| 03 | файлы проекта (панель Files дока) | — | — | — | D-13 (change `add-file-preview-and-tree`; делается в фоне, не блокирует 1.0 — решение пользователя 2026-11-11) |
+| 03 | файлы проекта (панель Files дока) | — | — | — | D-13 (change `add-file-preview-and-tree` — итерации 1–2, остаток — change `add-file-tree-ignore-watch-follow`; делается в фоне, не блокирует 1.0 — решение пользователя 2026-11-11) |
 | 04 | сессии | D-03, R-03, R-04 | — | D-17, S-09 | S-18, D-10 |
 | 05 | Providers | — | — | D-05 (часть 7.5, 8.10) — реализовано change `add-provider-setup-ui` (итерации 2, 3, 6a) | L-24 — реализовано тем же change (мастер); L-17 — позже |
 | 05b | MCP servers | — | — | — | E-13 — реализовано change `add-provider-setup-ui` (итерации 5, 6a: состав из конфига, редактор, «Agent status») |
 | 06 | мастер провайдера | — | — | готовые пресеты для D-05 и U-17 (задача 9.6) — реализовано change `add-provider-setup-ui` (итерация 3) | L-24 (свой провайдер) — реализовано тем же change |
-| 07 | onboarding | — | — | — | D-11 (отдельный change после `add-app-navigation-shell`; решение Q3 change `add-provider-setup-ui`) |
+| 07 | onboarding | — | — | D-11 (change [`add-app-onboarding`](../../../openspec/changes/archive/2026-11-21-add-app-onboarding/proposal.md): четыре шага первого запуска, мастер провайдера с шага «Choose a model», агент стартует после onboarding; ветку `OnboardingDestination` вводит сам change — решения пользователя 2026-11-20, Q1 и Q7; ссылки шага «Privacy» открывают политику и условия внутри onboarding — D10, редакция 2026-11-21, после влития `add-app-legal-page`; change [`add-onboarding-project-step`](../../../openspec/changes/archive/2026-11-22-add-onboarding-project-step/proposal.md) делает шагов пять, последний — выбор проекта «Open a project» с `Skip for now`, агент стартует в выбранной папке после перехода — решения пользователя 2026-11-22) | смартфон и планшет — этап 10 |
 | 08 | сторож запуска | D-15 | — | — | — |
 | 09 | узкий макет | — | — | — | D-21 (этап 10) |
-| 10 | Appearance | — | — | — | D-20 |
+| 10 | Appearance | — | — | — | D-20 (change [`add-app-appearance-page`](../../../openspec/changes/archive/2026-11-20-add-app-appearance-page/proposal.md): режим и «Match system», системный акцент, встроенные и пользовательские темы из `$CODELAB_HOME/themes/*.json` с предупреждениями и проверкой контраста; формат файла — общий с CLI U-18, spec `client-themes`) |
 | 11 | выбор проекта | R-22 | U-06 (встроенный профиль) | — | — |
 | 12 | палитра | R-20 | R-08 (команды агента) | — | U-26, S-21 |
 | 13 | меню композера | U-05 (R-05, R-06), L-16, R-18 | E-07 | P-06, U-27, E-06 (команды `skill:<name>` из `available_commands_update`) | D-12, C-03, C-04, U-31 |
 | 14 | история сессии | — | — | — | S-06, S-07, S-08, S-21 |
 | 15 | вопрос и одобрения | D-02, P-02, P-07 | — | C-06 (запрос разрешения потомка — блок под строкой `agent` корня с путём «review › explore wants to run», артборд 30) | T-13, T-22 |
-| 16 | доска агентов и задач | — | — | D-25 частично — панель Agents v1: список субагентов сессии, «waiting for approval», дерево шагов, переходы к ленте (change `add-subagents-and-tasks`, итерация 5b, D33; решение пользователя 2026-11-12, Q13) | D-25 (доска `_codelab/subagents/*`: «Stop», «Open transcript», `queued`/`waiting`, шаги), C-17, T-10, E-22, фоновые субагенты (этапы 5, 4, 6, 3 §6.4) |
+| 16 | доска агентов и задач | — | — | D-25 частично — панель Agents v1: список субагентов сессии, «waiting for approval», дерево шагов, переходы к ленте — реализовано change `add-subagents-and-tasks` (итерация 5b; D33; решение пользователя 2026-11-12, Q13) | D-25 (доска `_codelab/subagents/*`: «Stop», «Open transcript», `queued`/`waiting`, шаги), C-17, T-10, E-22, фоновые субагенты (этапы 5, 4, 6, 3 §6.4) |
 | 17 | usage | — | — | — | D-09, L-29, C-15 (после `add-usage-extension`) |
 | 18 | инспектор протокола | R-23, E-16 | — | — | — |
 | 19 | соединение и ошибки | L-04, C-02, C-13, K-01, K-02, переподключение (§9.10) | L-08 | L-32, S-09 | C-14, U-26 |
 | 20 | Settings › Connection | — | U-06, D-04, R-12 — закрыты change `add-app-settings-shell` в части без хранилища секретов; токен профиля в хранилище секретов агента («Use stored secret», «Store a new token», `secret:<имя>`) — change `add-provider-setup-ui` (итерация 1) | — | D-10, U-26 |
-| 21 | Settings › Agents & modes | — | P-05, R-15 | P-06, U-27 | C-04, U-31, L-10, U-30, E-22 |
+| 21 | Settings › Agents & modes | — | P-05, R-15 — реализовано change `add-settings-agents-modes` (итерация 1 — режим новой сессии с подтверждением `bypass` и effort новой сессии, значение по умолчанию L-16, сама опция — экран 13; итерация 2 — таблица определений агентов с ошибками, «Open file», «Open folder») | P-06 — вариант `accept-edits` той же радиогруппы, реализовано тем же change (итерация 1); U-27 — change `add-folder-model-memory` | C-04, U-31 (CLI `/agents`), L-10, U-30 и L-34 (change `add-model-limits`), E-22 — отдельные changes |
 | 22 | Settings › Permissions & tools | — | T-26, `permissions.*` | — | T-35 |
 | 23 | Settings › Redaction | — | — | — | D-24, P-18, P-19 |
-| 24 | Settings › Skills & extensions | — | E-01, E-17 (только чтение) | — | E-06, E-09, E-10, E-18, E-19 |
+| 24 | Settings › Skills & extensions | — | E-01, E-07 — реализовано change `add-app-skills-page` (цепочка `AGENTS.md` и шаблоны промптов, только чтение); E-17 — в агенте нет, строка на экране появится с его change | — | E-06 — реализовано change `add-app-skills-page` (навыки с выключателями `skills.disabled` и согласием на каталоги `skills.extra_roots`; сам E-06 в агенте — §6.1 строка 11); E-09, E-10, E-18, E-19 — остаются, экран реализован частично; E-08 — в агенте нет, строка появится с его change |
 | 25 | Settings › Code & web | — | — | — | T-13, T-14, T-15, T-17, E-12 |
 | 26 | Settings › General | — | — | E-15 (8.10), D-16, D-18 («About») | D-19 |
-| 27 | Settings › Keyboard | список сочетаний A13 | — | — | — |
+| 27 | Settings › Keyboard | список сочетаний A13 — только привязки сборки (change `add-app-keyboard-page`); сочетания холста без поведения — со своими changes | — | — | — |
 | 28 | панель Terminal в доке (A16) | — | — | — | D-28 (change `add-integrated-terminal`) |
 | 29 | split view сессий, сайдбар по проектам, док панелей инструментов (A13, шаг 0) | — | — | — | R-21, S-18 (раскладка; док с панелями Plan и Protocol введён change `redesign-workbench-shell`, Files добавляет D-13, Terminal — D-28) |
+| 32, 33, 34 | Settings › Legal (вкладки «Privacy policy», «Terms of use», «License», «Third-party notices») | — | — | D-18, D-29 (§12.7.7а) — реализовано change [`add-app-legal-page`](../../../openspec/changes/archive/2026-11-20-add-app-legal-page/proposal.md): документы `en`/`ru`, страница с четырьмя вкладками, ссылки из «General»; те же документы открывает шаг «Privacy» onboarding (07). Публикация на сайте и в релизе, `codelab --help` и перечень сетевых вызовов — задача 9.4 | — |
 
 Навигация настроек (§12.4.9) появляется на M3 вместе с первой страницей группы Agent — «Connection»
 (change `add-app-settings-shell`); этот change удаляет `ConnectionSetupDialog`. Страницы Providers и
@@ -599,15 +644,17 @@ Definition of Done и правки ленты по ручной регресси
 | Change (рабочее имя) | Что вводит | Веха |
 |---|---|---|
 | `add-app-settings-shell` (создан) | `NavigationCubit` и `AppDestination` в части workbench ↔ настройки, Cmd/Ctrl+,, оболочка и навигация настроек §12.4.9, страница «Connection» (20) и «Add connection profile» (20a) с токеном только из переменной окружения: U-06, D-04, R-12 (частично); профиль по умолчанию в app — часть 9.3 | M3 (с первой страницей настроек) |
-| `add-app-navigation-shell` | остальные ветки `AppDestination` (Boot, Onboarding, ProjectPicker, оверлеи) и сочетания A13 вне настроек — вместе с их экранами | M3–M5, по экранам |
+| `add-app-navigation-shell` | остальные ветки `AppDestination` (Boot, ProjectPicker, оверлеи) и сочетания A13 вне настроек — вместе с их экранами; ветку Onboarding вводит `add-app-onboarding` (решение пользователя 2026-11-20) | M3–M5, по экранам |
 | `add-provider-setup-ui` (создан) | страницы Providers (05) и MCP servers (05b), мастер провайдера (06) в app и CLI, первый запуск CLI (C5), `/settings` (C13), токен профиля в хранилище секретов агента (20, R-12 в app), ребро `codelab_desktop → codelab_setup`; без хранилищ ОС и onboarding | M4 (D-05, U-17), M5 (L-24, E-13, U-19) |
-| `add-app-onboarding` (рабочее имя) | onboarding app (07, D-11) поверх того же `ProviderSetupFlow` — после `add-app-navigation-shell` (решение Q3 change `add-provider-setup-ui`) | M5 |
-| `add-usage-extension` (уже назван) | usage хода и шага; затем вкладки Usage и Timeline (A14) | M5 |
-| `add-subagents-and-tasks` (создан 2026-11-09, решения 2026-11-10 и 2026-11-12) | этапы 1 и 2 субагентов и список задач (§6.4): `agent`, вложенность до 3, запрос ребёнка, `task_*` вместо `update_plan`, `_meta.codelab.subagent`, `_meta.codelab.task`, схема объявлений `_meta.codelab` в `initialize`; строка `agent`, пометка запроса ребёнка, чек-лист с id в app и CLI; этап 2 — `_meta.codelab.parentToolCallId` и шаги потомков деревом; панель Agents v1 в доке app (итерация 5b, Q13) | M4 |
+| `add-app-onboarding` (архивирован 2026-11-21, PR #409) | onboarding app (07, D-11) поверх того же `ProviderSetupFlow`; ветка `OnboardingDestination` (D1), флаг `codelab.app.onboarding_done`, отложенный старт агента; решение Q3 change `add-provider-setup-ui`, решения пользователя 2026-11-20 (Q1–Q7) | M4 (решение пользователя 2026-11-20, Q7) |
+| `add-app-legal-page` (архивирован 2026-11-20, влит в ветку onboarding 2026-11-21) | `PRIVACY.md`, `TERMS.md` на `en` и `ru`, страница «Settings › Legal» (32–35), `legal_documents_test`; публикация и перечень сетевых вызовов — задача 9.4 | M4 |
+| `add-usage-extension` (открыт 2026-11-13, архивирован 2026-11-18) | уведомление `_codelab/session/usage`: usage шага, хода и сессии, заполнение контекста; строка статуса desktop и CLI; затем `add-usage-ledger`, `add-desktop-usage-pane` и Timeline (A14) | M5 |
+| `add-usage-ledger` (открыт 2026-11-17, влит; следующий — `add-desktop-usage-pane`, открыт 2026-11-17, завершён 2026-11-18; оба архивированы 2026-11-18; затем `fix-usage-pane-live-cards`, открыт 2026-11-18, завершён 2026-11-18 (PR #358), архивирован 2026-11-18; `add-session-deadline` отложен решением пользователя 2026-11-18) | журнал usage сессии (L-29): свёртка журнала, `usage.json`, `/usage [rebuild]`, запрос `_codelab/session/usage/ledger` с ходами и шагами, полная сумма после `session/load` (снимок `load`), суммаризатор в сумме сессии; затем `add-desktop-usage-pane` | M5 |
+| `add-subagents-and-tasks` (создан 2026-11-09, решения 2026-11-10 и 2026-11-12, архивирован 2026-11-18) | этапы 1 и 2 субагентов и список задач (§6.4): `agent`, вложенность до 3, запрос ребёнка, `task_*` вместо `update_plan`, `_meta.codelab.subagent`, `_meta.codelab.task`, схема объявлений `_meta.codelab` в `initialize`; строка `agent`, пометка запроса ребёнка, чек-лист с id в app и CLI; этап 2 — `_meta.codelab.parentToolCallId` и шаги потомков деревом; панель Agents v1 в доке app (итерация 5b, Q13) | M4 |
 | `add-subagent-board` | `_codelab/subagents/*` (§17.3.7) в панели Agents v1 (A15) и вид `tasks` CLI | M5 (второй этап пула, §6.4) |
 | `add-background-jobs` (уже назван) | `_codelab/jobs/*` (§17.9.11) на той же доске | M5 |
 | `add-redaction-settings` | страница «Redaction», `RedactionPreview` (§12.4.9) | M5 |
-| `add-integrated-terminal` (уже создан) | панель терминала пользователя (D-28, §12.3 A16); PTY-стратегия решена (Q1, настоящий PTY), выбор пакетов — спайк, задача 1.1 change; входит в 1.0 с ограничениями (итерации 1–2), доработка (Q24, итерация 3) — после 1.0 (решение 2026-11-12) | M4 (итерации 1–2), M5 (Q24, итерация 3) |
+| `add-integrated-terminal` (уже создан) | панель терминала пользователя (D-28, §12.3 A16); PTY-стратегия решена (Q1, настоящий PTY), выбор пакетов — спайк, задача 1.1 change; входит в 1.0 с ограничениями (итерации 1–2), доработка (Q24, итерация 3) — после 1.0 (решение 2026-11-12), выделена в change `add-terminal-keys-and-isolate` (2026-11-23) | M4 (итерации 1–2), M5 (Q24, итерация 3) |
 
 ### 10.4. Backlog: задачи вне changes
 
@@ -616,8 +663,10 @@ Definition of Done и правки ленты по ручной регресси
 
 | Задача | Исполнитель | Откуда | Суть |
 |---|---|---|---|
-| Запрет редиректов WebSocket-транспорта | `[protocol]` | ревью итерации 3 `add-app-settings-shell` (design.md, Risks; решение пользователя 2026-11-05) | `WebSocket.connect` следует редиректу, в том числе `wss://` → `http://` другого origin, и через `IOWebSocketChannel` это не отключается. Токен SDK не переносит (`shouldCopyHeaderOnRedirect`), но промпты и файлы пошли бы открытым текстом без подтверждения SETUP-10. Нужно: `WebSocketAcpTransport` не следует редиректам (ответ 3xx — отказ рукопожатия со статусом), тест на loopback. Поведение то же в `develop` |
-| Таймаут открытия транспорта / отмена переподключения | `[protocol]` | финальное ревью итерации 4 `add-app-settings-shell` (design.md, Risks, safety LOW) | У открытия WebSocket-транспорта нет своего таймаута (`IOWebSocketChannel.connect`/`channel.ready`): зависшее рукопожатие держит `reconnecting` до таймаута ОС, а у строки «Current» в это время нет ни «Connect», ни «Restart agent» (обход — «Connect» другой строки). Нужно: таймаут открытия в `codelab_acp_transports` с типизированной ошибкой и отмена идущего переподключения в kit (`ClientWorkspace`), тест на loopback-сервере, который не отвечает на upgrade |
+| Удаление переноса недавних проектов | `[desktop]` | change `share-recent-projects-store` (design.md, D4, D9; решение пользователя 2026-11-22, Q2 (б)) | Перенос ключа `codelab.recent_projects` из `shared_preferences` в `$CODELAB_HOME/recent_projects.json` нужен только предвыпускным сборкам: 1.0 выходит с постоянным идентификатором бандла (задача 9.4) и прежний домен настроек не читает. Нужно: change `remove-recent-projects-migration` до первого `stable` — удалить `MigratingRecentProjectsStore`, чтение и удаление ключа, события `recent_projects.migrated`, `recent_projects.legacy_unreadable`, `recent_projects.migration_failed` и требование о переносе в spec `agent-workbench-ui`; привязать `JsonFileRecentProjectsStore` напрямую. Условие выхода M4 (§4.5). Change [`remove-recent-projects-migration`](../../../openspec/changes/remove-recent-projects-migration/proposal.md) подготовлен; реализуется вместе со сменой идентификатора бандла (задача 9.4) или сразу после неё, до первого `stable` (решение пользователя 2026-11-22, Q1 (в)) |
+| Запрет редиректов WebSocket-транспорта | `[protocol]` | ревью итерации 3 `add-app-settings-shell` (design.md, Risks; решение пользователя 2026-11-05); issue [#433](https://github.com/pese-git/codelab-app/issues/433) | `WebSocket.connect` следует редиректу, в том числе `wss://` → `http://` другого origin, и через `IOWebSocketChannel` это не отключается. Токен SDK не переносит (`shouldCopyHeaderOnRedirect`), но промпты и файлы пошли бы открытым текстом без подтверждения SETUP-10. Нужно: `WebSocketAcpTransport` не следует редиректам (ответ 3xx — отказ рукопожатия со статусом), тест на loopback. Поведение то же в `develop` |
+| Таймаут открытия транспорта / отмена переподключения | `[protocol]` | финальное ревью итерации 4 `add-app-settings-shell` (design.md, Risks, safety LOW); issue [#434](https://github.com/pese-git/codelab-app/issues/434) | У открытия WebSocket-транспорта нет своего таймаута (`IOWebSocketChannel.connect`/`channel.ready`): зависшее рукопожатие держит `reconnecting` до таймаута ОС, а у строки «Current» в это время нет ни «Connect», ни «Restart agent» (обход — «Connect» другой строки). Нужно: таймаут открытия в `codelab_acp_transports` с типизированной ошибкой и отмена идущего переподключения в kit (`ClientWorkspace`), тест на loopback-сервере, который не отвечает на upgrade |
+| Секреты в журнале `terminal/create` | `[client]` | ручная проверка change `add-client-process-shutdown-on-exit` 2026-11-13; issue [#306](https://github.com/pese-git/codelab-app/issues/306) | Запись `Started terminal process via terminal/create.` пишет `command`, `args` и `cwd` целиком; `SecretRedactor` не ловит значение после флага (`--password hunter2`), userinfo в URL и слитные флаги (`-phunter2`). Готовится change `redact-terminal-create-diagnostics` (в записи — имя программы, число аргументов и относительный `cwd`; редактор — защита в глубину) |
 | `agentInfo` агента в `WorkspaceState` | `[client]` | итерация 2 `add-provider-setup-ui` (design.md, D5; решение оркестратора) | Имени агента из ответа `initialize` в `WorkspaceState` kit нет, поэтому `SettingsAccess` stdio-профиля решается только по базовому имени команды. Нужно: публиковать `agentInfo` (`name`, `version`) принятого подключения в `WorkspaceState` и в app/CLI опровергать `EditableSettings`, если агент с командой `codelab-agent` назвался иначе; тест на scripted-агенте с другим `agentInfo.name` |
 | `SecretAdmin.create` — запись, только если имени нет | `[agent]` | ревью итерации 1 `add-provider-setup-ui` (design.md, D4, Risks; решение оркестратора) | `SecretAdmin.store` перезаписывает существующее имя (`SecretUpdated`); проверка имени и запись не атомарны, поэтому значение, записанное другим процессом между `checkStore` и `store`, перезаписывается значением пользователя app. Сейчас клиент считает `SecretUpdated` равным `Exists` и не откатывает такой секрет; мастер провайдера (итерация 3) различает «создан»/«существовал» по `SecretStored`/`SecretUpdated` и сужает окно перепроверкой имени перед записью (design.md, D9), поэтому `create` для итерации 3 не нужен. Нужно: `SecretAdmin.create(name, value)` с исходом `Exists` без записи, атомарный для бэкенда `file` (под очередью записи `secrets.yaml`), и переход `ProfileCommitter`, мастера и MCP на него; тест гонки двух экземпляров |
 | ~~`codelab-agent provider add`: модель по умолчанию у первого провайдера~~ **Отклонено** | `[agent]` | smoke 2026-11-06, change `add-provider-setup-ui` (design.md, Open Questions, Q10 (а); решение пользователя) | **Отклонено** change `optional-default-model` (решение пользователя 2026-11-06): `provider add` не ставит `agent.default_model` сам — ключ стал необязательным, и без него агент берёт последнюю выбранную модель или первую модель первого доступного провайдера (design.md, D1–D5, D9); предупреждения `agent.default_model: required` больше нет. Прежняя формулировка: ~~При отсутствии `agent.default_model` во всех слоях `provider add` ставит его сам (`<id>/<model>`) и печатает об этом строку вывода; сейчас по спеке agent-configuration («Первая запись в пустой конфиг») файл пишется с предупреждением `agent.default_model: required`, и агент после команды не стартует. Отдельный change, MODIFIED agent-configuration; флаговая форма `codelab provider add` меняется вместе с ней (общая реализация, D15 change `add-provider-setup-ui`)~~ |
@@ -631,8 +680,9 @@ Definition of Done и правки ленты по ручной регресси
 | ERROR-лог при намеренном «Restart agent» | `[client]` | smoke app 2026-11-06 | При перезапуске встроенного агента кнопкой «Restart agent» в журнал пишется `ERROR: In-process client transport peer closed the connection.` и переход `ClientConnectionReady → ClientConnectionFailed`, хотя закрытие ожидаемое. Нужно: различать намеренное закрытие транспорта при перезапуске и обрыв (уровень `info`, без `Failed`), не теряя диагностики настоящих обрывов (§16); тест на `InProcessAcpTransport` |
 | Восстановление сессий из другого `CODELAB_HOME` | `[desktop]` | smoke и регресс app 2026-11-06 | Снимок рабочего места app (`codelab.workspace.snapshot` в `shared_preferences`) не привязан к `CODELAB_HOME`: при запуске с другим домом app пытается загрузить сессии из прошлого, получает `Session not found` и пишет два `ERROR` плюс строку «could not be restored» в ленте. Нужно: привязать снимок к дому агента (или к профилю) либо понизить ожидаемый «не найдено» до `info` с одной понятной строкой; тест |
 | flutter_driver не нажимает во время хода | `[desktop]` (тесты) | регресс app с LM Studio 2026-11-06 | Индикатор на кнопке Send крутится весь ход, и flutter_driver (ручные smoke через Dart MCP) ждёт окончания анимаций — нажатия Allow/Reject/Cancel во время хода уходят в таймаут. Нужно: для сборки `test_driver/app.dart` отключать бесконечные анимации (или драйвер-режим с `timeDilation`/статичным индикатором), чтобы сценарии одобрения и отмены можно было проходить драйвером; интеграционные тесты проверить на ту же проблему |
-| Отменённый вызов после `session/load` показан «Failed» | `[agent]`/`[client]` | smoke macOS 2026-11-09 (после PR #261) | В живой сессии вызов, отменённый вместе с ходом, показан «Cancelled» — это клиентский признак `cancelledByClient`. После `session/load` тот же вызов приходит в реплее со статусом `failed`, и лента показывает «Failed». В ACP у `ToolCallStatus` нет значения `cancelled` (`pending`, `in_progress`, `completed`, `failed`; `docs/protocols/acp/protocol/08-Tool Calls.md` «Status»), поэтому агент не может передать отмену статусом, а клиент без признака не может её восстановить. Нужно решение через архитектора (§3.4): принять как ограничение реплея по образцу Q36 или передавать признак отмены, не выдумывая полей ACP (например, текстом результата вызова). Новых полей ACP без OpenSpec change не вводить |
+| ~~Отменённый вызов после `session/load` показан «Failed»~~ **Закрыто** | `[agent]`/`[client]` | smoke macOS 2026-11-09 (после PR #261) | Закрыто change [`add-subagents-and-tasks`](../../../openspec/changes/archive/2026-11-18-add-subagents-and-tasks/design.md) (D41, коммит `97e91de2`, сверка с кодом 2026-11-22): реплей агента передаёт `failed` с `_meta.codelab.outcome: "cancelled"`, клиент показывает такой вызов «Cancelled» (`transcript_projector.dart`). Вызов, оборванный потерей соединения (`outcome: interrupted`), по-прежнему показан «Failed» — это отдельный сценарий. Исходное описание: В живой сессии вызов, отменённый вместе с ходом, показан «Cancelled» — это клиентский признак `cancelledByClient`. После `session/load` тот же вызов приходит в реплее со статусом `failed`, и лента показывает «Failed». В ACP у `ToolCallStatus` нет значения `cancelled` (`pending`, `in_progress`, `completed`, `failed`; `docs/protocols/acp/protocol/08-Tool Calls.md` «Status»), поэтому агент не может передать отмену статусом, а клиент без признака не может её восстановить. Нужно решение через архитектора (§3.4): принять как ограничение реплея по образцу Q36 или передавать признак отмены, не выдумывая полей ACP (например, текстом результата вызова). Новых полей ACP без OpenSpec change не вводить |
 | Ответ слэш-команды пропадает после `session/load` | `[agent]` | smoke macOS 2026-11-09 (после PR #261) | Ответ `/mcp list` (и других встроенных слэш-команд ядра) виден в живой сессии, но после `session/load` его нет в ленте: ход слэш-команды не попадает в журнал сессии, который проигрывается при загрузке. Нужно: решить через архитектора, пишутся ли ходы встроенных команд в журнал (и как это согласуется со spec `agent-slash-commands` и сжатием истории) либо это принятое ограничение с записью в spec; тест на загрузку сессии с ходом `/mcp list` |
+| ~~Карточки панели Usage во время хода; время бюджета при одобрении~~ **Закрыто** | `[desktop]`/`[client]` | ручная проверка 4.1 change `add-desktop-usage-pane` 2026-11-17 и 2026-11-18 (design.md, D16; решение пользователя 2026-11-18) | Во время хода карточки Input, Output, Cost берутся из журнала и показывают 0 и «— price unknown», хотя строка статуса и «Turn budget» уже показывают стоимость; при запросе одобрения Time откатывается к `usedMs` последнего снимка. Оба поведения — по спецификации, поэтому нужен OpenSpec change (кандидат `fix-usage-pane-live-cards`). Карточки SMK-42…SMK-45 — [smoke-2026-11-18-desktop-usage-pane.md](../../backlog/smoke-2026-11-18-desktop-usage-pane.md). Закрыто change [`fix-usage-pane-live-cards`](../../../openspec/changes/archive/2026-11-18-fix-usage-pane-live-cards/design.md) (PR #358, ручная проверка 2026-11-18). Новое наблюдение той проверки — SMK-46 (P3, `[desktop]`): подпись хода в `Per turn` подходит вплотную к столбцу Input, в том же файле бэклога |
 
 ---
 

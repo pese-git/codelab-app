@@ -11,8 +11,8 @@
 стоимость в статусе чата (D-09) и вложения в композере (D-12). Работа идёт после разделения
 Cubit-ов (задача 5.9): app получает `SessionView` из `codelab_client_core` и только отображает его.
 Логика проекции, построения hunks
-(`LineDiff`, §12.1.3), строки инструмента (`ToolRowFormatter`, §12.1.6), статус-строки
-(`SessionStatusBar`, §12.1.5) и выбора `ContentBlock` (`PromptContentBuilder.build`, §12.1.7)
+(`LineDiff`, §12.1.3), строки инструмента (`ToolRowFormatter`, §12.1.6), usage и его форматирования
+(`SessionView.usage`, `usage_format.dart`, §12.1.5) и выбора `ContentBlock` (`PromptContentBuilder.build`, §12.1.7)
 остаётся в kit.
 
 > **Уточнение 2026-11-11 (решение пользователя, change [`add-desktop-markdown`](../../../../openspec/changes/archive/2026-11-11-add-desktop-markdown/design.md), D1).** Markdown
@@ -59,7 +59,8 @@ Cubit-ов (задача 5.9): app получает `SessionView` из `codelab_
 | `CodeLabMarkdown`, `CodeLabMarkdownConfig`, `CodeLabMarkdownScope`, `CodeLabCodeBlock` | `codelab_ui/lib/src/rendering/` | ui_kit | ответ агента через `gpt_markdown`: тема и builder'ы, созданные один раз; политика ссылок и изображений из app; код с подсветкой, языком и кнопкой копирования (`add-desktop-markdown`, D2–D4) |
 | `AcpThoughtBlock` | `codelab_ui/lib/src/molecules/` | ui_kit | сворачиваемый блок мыслей |
 | `AcpDiffView`, `AcpDiffViewerDialog` | `codelab_ui/lib/src/molecules/`, `organisms/` | ui_kit | unified и side-by-side, свёрнутый предпросмотр, полный просмотр в диалоге |
-| `AcpSessionStatusBar` | `codelab_ui/lib/src/molecules/` | ui_kit | модель, режим, токены, стоимость, заполнение контекста |
+| `CodeLabSessionStatusBar`, `CodeLabSessionStatusData`, `CodeLabStatusSegment` | `codelab_ui/lib/src/molecules/codelab_session_status_bar.dart` | ui_kit | строка статуса под композером: модель, режим, токены хода, стоимость, контекст из готовых подписей, подсказок и тона; логики нет (change `add-usage-extension`, D11, D23 Т1) |
+| `sessionStatusDataOf` | `apps/codelab_desktop/lib/features/workbench/application/ui_mappers.dart` | application | `SessionView` → `CodeLabSessionStatusData`: состав сегментов поверх функций форматирования kit (D24) |
 | `AcpAttachmentChip`, композер с вложениями | `codelab_ui/lib/src/molecules/` | ui_kit | чипы, удаление, подсветка зоны сброса |
 | `CodeLabCodeHighlighter`, `CodeLabCodeTheme` | `codelab_ui/lib/src/rendering/` | ui_kit | токенизация кода на `val_highlight` (синхронно или в isolate), кеш, палитры светлой и тёмной темы (`add-desktop-markdown`, D4) |
 | `TranscriptRowMapper` | `apps/codelab_desktop/lib/features/workbench/application/ui_mappers.dart` | application | `SessionView` → `List<AcpTranscriptRow>` с переиспользованием неизменившихся строк |
@@ -77,8 +78,8 @@ Cubit-ов (задача 5.9): app получает `SessionView` из `codelab_
 | `AppDestination`, `NavigationCubit` (A13) | `apps/codelab_desktop/lib/app/navigation/` | application | закрытый список экранов, текущий экран и вкладка инспектора, последняя страница настроек; переходы — только через Cubit |
 | `CommandPaletteCubit` (A13, R-20) | `.../workbench/application/` | application | группы палитры: команды агента из `available_commands_update`, действия сессии, переходы, действия app; нечёткий поиск |
 | `AcpTurnTimeline`, `AcpTurnStepData` (после MVP, D-22, A14) | `codelab_ui/lib/src/organisms/`, `models/` | ui_kit | панель дока «Timeline»: шаги хода, раскрытие шага до его вызовов |
-| `SubagentRowView`, `SessionView.subagents` (1.0, панель Agents v1, A15) | `codelab_client_core/lib/src/` | kit | список субагентов сессии из `_meta.codelab.subagent`, итога, дерева вызовов, запросов потомков и владельцев пунктов списка (design.md change `add-subagents-and-tasks`, D33) |
-| панель Agents v1 и выбор строки по сессиям (1.0, A15) | `codelab_ui/lib/src/organisms/`; `.../workbench/presentation/`, UI-часть по образцу `TranscriptViewCubit` | ui_kit, presentation | строки субагентов, «Go to approval», «Show in transcript», дерево шагов выбранного потомка |
+| `SubagentRowView`, `SessionView.subagents` (1.0, панель Agents v1, A15) | `codelab_client_core/lib/src/session/` | kit | список субагентов сессии из `_meta.codelab.subagent`, итога, дерева вызовов (`ToolCallItem.children`, `tail`, `subtreeCalls`), запросов потомков и владельцев пунктов списка; часы `ClientWorkspace(clock:)` для времени работающих (design.md change `add-subagents-and-tasks`, D33, D49 Т2–Т6) |
+| панель Agents v1 и выбор строки по сессиям (1.0, A15) | `codelab_ui/lib/src/organisms/` (`CodeLabAgentsPane`, запрос показа строки в `CodeLabTranscriptPanel`); `.../workbench/presentation/` (виджет панели с тиком раз в секунду); выбор строки и запрос показа — в `TranscriptViewCubit` (`.../workbench/application/`) | ui_kit, presentation, application | строки субагентов, «Go to approval», «Show in transcript», дерево шагов выбранного потомка (design.md change `add-subagents-and-tasks`, D49 Т7–Т11) |
 | `SubagentBoardCubit`, `JobBoardCubit` (после MVP, D-25, A15) | `.../workbench/application/` | application | снимки `_codelab/subagents/*` и `_codelab/jobs/*` через kit, действия «Stop», «Kill», «Output» |
 | `AcpTaskBoard`, `AcpTaskRowData` (после MVP, D-25, A15) | `codelab_ui/lib/src/organisms/`, `models/` | ui_kit | таблицы субагентов и фоновых задач, панель транскрипта ребёнка только для чтения |
 
@@ -103,7 +104,7 @@ flowchart LR
     end
     subgraph UI["codelab_ui + presentation"]
         TP["CodeLabTranscriptPanel"]
-        SB["AcpSessionStatusBar"]
+        SB["CodeLabSessionStatusBar"]
         PC["CodeLabPromptComposer + ComposerDropZone"]
     end
     SV --> MAP --> ASC --> TP
@@ -125,7 +126,7 @@ final class ActiveSessionState {
   final SessionId? sessionId;
   final int sourceRevision;                  // SessionView.revision, из которого построены rows
   final List<AcpTranscriptRow> rows;         // результат TranscriptRowMapper
-  final AcpSessionStatusData status;         // из SessionView.statusBar; UsageView.unknown → null-поля
+  final CodeLabSessionStatusData? statusBar; // sessionStatusDataOf(SessionView) показываемой сессии (A7; change add-usage-extension, D23 Т1)
   // план, очередь, команды, опции конфигурации — как в 5.9, без изменений
 }
 
@@ -228,19 +229,21 @@ class AcpDiffView extends StatelessWidget {
 enum AcpDiffPresentation { summaryLine, preview, full }
 enum AcpDiffLayoutPreference { auto, unified, sideBySide }
 
-class AcpSessionStatusBar extends StatelessWidget {
-  const AcpSessionStatusBar({required AcpSessionStatusData data, Key? key});
+// Как реализовано change add-usage-extension (D11, D23 Т1): готовые подписи, подсказки и тон,
+// без сырых счётчиков — числа и «~» форматирует маппер app функциями kit (D24).
+class CodeLabSessionStatusBar extends StatelessWidget {
+  const CodeLabSessionStatusBar({required CodeLabSessionStatusData data, Key? key});
 }
-final class AcpSessionStatusData {
-  final String? model; final String? mode;                // modelLabel, modeLabel
-  final AcpUsageData? turn; final AcpUsageData? session;  // null — агент не сообщает usage
-  final double? contextFraction;                          // UsageView.contextFraction, null — неизвестно
-  final bool turnRunning;
+class CodeLabSessionStatusData {
+  final String? modelLabel; final String? modeLabel;      // из опций сессии
+  final CodeLabStatusSegment? usage;                      // токены хода или «usage: —»; null — нет сегмента
+  final CodeLabStatusSegment? cost;                       // «$0.0041 · session $1.20», «—»
+  final CodeLabStatusSegment? context;                    // «85% context · compaction soon»
+  final bool busy;                                        // индикатор вместо usage и cost
 }
-final class AcpUsageData {                                // из TokenCounts и Money (§12.1.1)
-  final int input, output, cacheRead, cacheWrite, reasoning;
-  final String? costLabel;                                // готовая строка из Money; null — цена неизвестна
-  final bool partial;                                     // UsageView.sessionPartial → префикс «~»
+class CodeLabStatusSegment {
+  final String label; final String? tooltip;              // tooltip == null — Tooltip не создаётся
+  final CodeLabTone tone;                                 // neutral по умолчанию
 }
 
 // Композер: новые параметры, существующие не меняются.
@@ -483,34 +486,56 @@ userinfo не загружается. Выбор хранится в `Transcript
 4. Мысли не попадают в «Копировать ответ» и не подсвечиваются как ответ. При `summary` блок
    остаётся одной строкой заголовка.
 
-**A7. Статус чата и usage.** `AcpSessionStatusBar` стоит строкой под композером, слева
-направо: модель · режим · контекст · токены · стоимость.
+**A7. Статус чата и usage.** `CodeLabSessionStatusBar` стоит строкой под композером показываемой
+сессии (`state.activeSessionId != null`; на стартовом экране строки нет), слева направо: модель ·
+режим · токены хода · стоимость · контекст (`Wrap`: в узком окне сегменты переносятся).
 
-Источник — `SessionView.statusBar` (`SessionStatusBar`, §12.1.5); десктоп ничего не собирает
-сам.
+Источник — `SessionView.usage` (`UsageView`, §12.1.5) и опции сессии; данные строки собирает
+функция `sessionStatusDataOf` в `ui_mappers.dart`, числа форматируют функции kit
+`usage_format.dart` (D24), своих правил формата и суммирования у app нет. `SessionStatusBar` и
+`StatusBarProjector` из §12.1.1 change `add-usage-extension` не вводит (D8).
 
-| Поле | Источник | Неизвестно |
+| Сегмент (ключ) | Источник | Неизвестно |
 |---|---|---|
-| модель | `SessionStatusBar.modelLabel` (kit уже выбрал опцию категории `model`) | поле скрыто |
-| режим | `SessionStatusBar.modeLabel` (опция категории `mode` или `current_mode_update`) | поле скрыто |
-| контекст | `usage.contextFraction` (из `contextUsed`/`contextWindow`) | индикатор скрыт; 0 % не показывается |
-| токены хода и сессии | `usage.lastTurn`, `usage.session` (`TokenCounts`); при `sessionPartial` — префикс `~` | `UsageView.unknown`: «usage: —» с подсказкой «агент не сообщает расход» |
-| стоимость хода и сессии | `usage.lastTurnCost`, `usage.sessionCost` (`Money`) | «—»; при известных токенах без цены — «цена неизвестна» |
+| модель | `modelLabelOf`: опция категории `model`, подпись — `name` выбранного значения, иначе `currentValue` | поле скрыто |
+| режим | `modeLabelOf`: то же для категории `mode` | поле скрыто |
+| токены хода (`status-bar-usage`) | `usage.lastTurn.tokens`: `<вход> → <выход>`, вход — `usageInputTokens` (`input + cacheRead + cacheWrite`); `~` перед входом при `noUsage` или `beforeLoad` хода | `unknown` — «usage: —» с подсказкой `agent does not report usage`; нет снимка хода или все счётчики хода `0` — сегмента нет |
+| стоимость (`status-bar-cost`) | `usage.lastTurn.cost` и `usage.session.cost` (`Money`): `<ход> · session <сессия>`; `~` перед суммой при любой причине `partial` её агрегата | цена хода неизвестна — `— · session $X`; неизвестны обе — `—` с подсказкой `price unknown`; цены сессии нет — только стоимость хода; нет снимка хода и цены сессии — сегмента нет |
+| контекст (`status-bar-context`) | `usageContextOf(usage.context)`: `<N>% context`, ` · compaction soon` при `compactionSoon`; тон по уровню kit: `warning` от 80 %, `danger` от 95 % | без `size` и при `used = 0` — сегмента нет |
 
 `gitBranch` и `queued` статус-бар десктопа не показывает: очередь видна в своей панели (R-18),
 ветка — вне объёма D-09.
 
-Данные usage приходят от агента через расширение ACP для usage (L-11, OpenSpec change
-`add-usage-extension`, §12.1.5). Без расширения kit отдаёт `UsageView.unknown`, поля остаются в
-состоянии «неизвестно» и никогда не превращаются в нули (VIEW-6). Подпись:
-`12,3k → 1,2k · $0,042 · сессия $1,20`; вход — `input + cacheRead + cacheWrite`, выход —
-`output`, как в CLI (§12.2.6). Подсказка показывает `input`, `output`, `cacheRead`,
-`cacheWrite`, `reasoning`. Если агент шлёт usage во время хода, значение хода обновляется на
-месте. Если только в ответе `session/prompt`, оно появляется в конце хода; до этого рядом с полем
-хода крутится `CodeLabProgressIndicator`. Пороги контекста: ≥ 80 % — `CodeLabTone.warning`, ≥ 95 % —
-`CodeLabTone.danger`. Стоимость форматируется из целых микроединиц `Money.micros` без `double` по
-локали: 2 значащих знака после первой ненулевой цифры для сумм меньше 0,01 и 2 знака после
-запятой для остальных. Валюта — `Money.currency`; десктоп ничего не пересчитывает.
+Данные usage приходят от агента уведомлением расширения `_codelab/session/usage` (L-11, change
+`add-usage-extension`, D11; §12.1.5). Состояния: `unknown` — «usage: —»; `awaiting` (агент объявил
+usage, снимков нет) — сегментов usage нет, при статусе сессии `running` или `cancelling` вместо них
+крутится `CodeLabProgressIndicator` (D23 Т9 п. 2: отмена — ещё не исход хода, снимок `turn` может
+прийти до ответа `cancelled`); `reported` — значения, индикатора нет, между шагами числа хода
+обновляются на месте. Без расширения поля остаются в состоянии «неизвестно» и никогда не
+превращаются в нули (VIEW-6, DSK-11). Подпись: `12.3k → 1.2k  $0.042 · session $1.20  62% context`;
+числа — по D24 (§12.1.5, п. 4b): точка, без локали, деньги от 0,01 — два знака, меньше — две
+значащие цифры; `USD` — префикс `$`, иная валюта — суффикс (`12.34 EUR`). Подсказка
+`status-bar-usage` — первая строка `input N · output N · cache read N · cache write N` и
+` · reasoning N`, если `reasoning` известен; при непустом `partial` хода — вторая строка
+`approximate: <причины>` в порядке `noUsage`, `noPrice`, `beforeLoad` с текстами
+`agent sent no usage for some steps`, `price unknown for some steps`,
+`before the session was loaded` (D23 Т9 п. 1). У `status-bar-cost` своей подсказки причин нет:
+если токены хода скрыты нулями (отмена на первом шаге без usage провайдера, D26), «~» видна
+только у стоимости — решение пользователя 2026-11-17, Q20 (а). Клик по строке открывает панель
+Usage дока и делает её активной (A17; change `add-desktop-usage-pane`, D6, решение пользователя
+Q10 (а)): строка кликабельна (курсор-рука, фокус, Enter и Space), только пока панель Usage
+доступна; повторный клик панель не закрывает. Без доступной панели строка некликабельна.
+
+После загрузки сессии агент CodeLab (change `add-usage-ledger`, D8) шлёт снимок `trigger: "load"` с
+полной суммой сессии без `beforeLoad`: до первого хода строка показывает `— · session $X` без «~»
+(снимка хода ещё нет). `beforeLoad` и «~» от него остаются только для других или старых агентов.
+Панель Usage (экран 17, A17, change `add-desktop-usage-pane`) берёт историю ходов, шагов и моделей из
+`SessionView.usageLedger` (§12.1.5, п. 3a), а подпись шага — из транскрипта по `toolCallIds`.
+
+Обновление: снимок usage меняет только `SessionView` (новая ревизия без нового `AcpSession`), поэтому
+`ActiveSessionCubit` подписан на `SessionHandle.view` показываемой сессии и пересчитывает только
+данные строки; подписка одна, переподписка при смене сессии, отмена при `showMissing` и в `close`
+(D23 Т1, `AGENTS.md` §9).
 
 **A8. Вложения.**
 
@@ -593,9 +618,23 @@ sequenceDiagram
   N процентов».
 * Фокус: `FocusTraversalGroup` для ленты, композера и чипов. В ряду чипов работают стрелки
   влево и вправо. Backspace в пустом поле переводит фокус на последний чип. Существующие
-  сочетания не переназначаются: Cmd/Ctrl+K — палитра, Esc — отмена, Cmd/Ctrl+Enter и
-  Cmd/Ctrl+Backspace — одобрить и отклонить, Alt+←/→ — инспектор. Поэтому удаление чипа
-  делается простым Delete/Backspace, а не Cmd+Backspace.
+  сочетания не переназначаются: Cmd/Ctrl+K — палитра, Esc — отмена, Cmd/Ctrl+Enter — отправка,
+  Alt+←/→ — кадры панели Protocol (DSK-18). Удаление чипа делается простым Delete/Backspace, а не Cmd+Backspace:
+  Cmd/Ctrl+Backspace в поле — удаление слова или строки.
+* Фокус одобрения: полоса решения не забирает фокус сама (`autofocus` нет). Фокус попадает в неё
+  клавишей Tab или Cmd/Ctrl+Shift+A «Go to approval»: сочетание прокручивает ленту к полосе и
+  фокусирует саму полосу, а не кнопку. После ухода полосы фокус возвращается в композер,
+  следующее одобрение фокус сам не получает (change
+  [`fix-approval-focus`](../../../../openspec/changes/archive/2026-11-20-fix-approval-focus/design.md), D1–D5).
+* Ответ с клавиатуры (решение пользователя 2026-11-20, по образцу Zed): с любого места рабочего
+  места, включая композер, самому раннему ожидающему одобрению активной сессии. macOS: ⌘Y —
+  `allow_once`, ⌥⌘Y — `allow_always`, ⌥⌘Z — `reject_once`, ⌥⇧⌘Z — `reject_always`; Windows и Linux:
+  Alt+Shift+Y, Alt+Shift+Q, Alt+Shift+X, Alt+Shift+W (Ctrl+Z и Ctrl+Shift+Z остаются правкой текста, Ctrl+Y не занят, Ctrl+Alt —
+  это AltGr); Alt+Shift+буква отвечает, только если Alt и Shift зажаты не меньше 150 мс до буквы —
+  защита от наложения на смену раскладки. Невидимый запрос первое нажатие только показывает; запрос, ставший активным
+  меньше 500 мс назад или только что показанный нажатием, не отвечает; автоповтор не отвечает. Из настроек, диалогов (в том числе
+  встроенного диалога корня диска), палитры и терминала сочетания не действуют. Локальных клавиш у полосы нет: Cmd/Ctrl+Enter — только
+  отправка (change `fix-approval-focus`, D14, D15).
 * Контраст палитр подсветки и фонов diff — не ниже 4,5:1 к фону темы. Масштаб текста ОС
   учитывается, размеры в логических пикселях не фиксируются.
 
@@ -623,10 +662,15 @@ sequenceDiagram
 
 * Во время хода кнопка отправки — разделённая: основное действие «В очередь» (Enter),
   дополнительное «Направить» (Cmd+Shift+Enter на macOS, Ctrl+Shift+Enter на остальных:
-  Cmd/Ctrl+Enter уже одобряет запрос, A9) — `SessionHandle.steer`. Без
+  Cmd/Ctrl+Enter — отправка, A9) — `SessionHandle.steer`. Без
   `agentCapabilities._meta.codelab.steering` вторая часть кнопки скрыта. Настройка
   app `codelab.input.enter_while_running` (`queue` | `steer`, `shared_preferences`, §12.6.1;
   не ключ `cli.yaml`) меняет действия местами.
+  Строка этой настройки на странице «Settings › General» (§12.4.9) появится с change steering
+  (C-03): до него Enter во время хода только ставит сообщение в очередь, и строка с одним
+  вариантом ничего бы не меняла (change
+  [`add-app-general-page`](../../../../openspec/changes/archive/2026-11-20-add-app-general-page/design.md), D8;
+  решение пользователя Q1, 2026-11-19).
 * Панель очереди (R-18): у каждой строки рядом с «Отправить сейчас» (отмена хода) — «Направить»
   (без отмены), `PromptQueue.steer(id)`.
 * Ожидающее steering (`SessionView.pendingSteers`) — полупрозрачный пузырь над композером с фазой
@@ -706,7 +750,7 @@ final class ToolDockState {
 final class SettingsDestination extends AppDestination { final SettingsPage page; }  // §12.4.9
 ```
 
-Иерархия вводится двумя OpenSpec changes. `add-app-settings-shell` вводит `NavigationCubit`,
+Иерархия вводится по экранам, каждая ветка — вместе со своим экраном. `add-app-settings-shell` вводит `NavigationCubit`,
 `WorkbenchDestination`, `SettingsDestination` (с `returnTo` — сессией, к которой ведут Esc и «Back»),
 сочетание Cmd/Ctrl+, и кнопку «Settings» сайдбара (design.md этого change, D1, D2). В этом change
 `WorkbenchDestination` без полей — поля из листинга выше появляются вместе со своими экранами, —
@@ -714,7 +758,9 @@ final class SettingsDestination extends AppDestination { final SettingsPage page
 Переходы — `NavigationCubit.openSettings({page, required source})`, `selectSettingsPage(page)` и
 `back({toSession})`; последняя страница хранится slug-ом в `codelab.settings.last_page`
 (`apps/codelab_desktop/lib/app/navigation/`).
-`add-app-navigation-shell` добавляет остальные ветки (`Boot`, `Onboarding`, `ProjectPicker`, оверлеи
+Ветку `OnboardingDestination` (без полей: шаг — состояние `OnboardingCubit`) вводит change
+[`add-app-onboarding`](../../../../openspec/changes/archive/2026-11-21-add-app-onboarding/design.md) (D1; решение пользователя
+2026-11-20, Q1). `add-app-navigation-shell` добавляет остальные ветки (`Boot`, `ProjectPicker`, оверлеи
 workbench) и сочетания шага 3 вместе с их экранами. Пустых веток «на вырост» нет (AGENTS.md §13).
 
 0. **Раскладка рабочего места** (идея — Claude desktop, собрано из виджетов `fluent_ui`):
@@ -759,7 +805,7 @@ workbench) и сочетания шага 3 вместе с их экранам�
    | 15 | вопрос агента и одобрения `web_fetch` и критических шаблонов | T-22, T-13, P-07 | запрос агента |
    | 16 | панель Agents: субагенты (v1 — 1.0) и фоновые задачи | D-25, T-10, E-22 | переключатель Agents, палитра; чип в статус-баре — с доской (A15) |
    | 17 | панель Usage: usage и стоимость | D-09, L-29, C-13, C-15 | клик по статус-бару, переключатель Usage |
-   | 18 | панель Protocol: кадры ACP и лог | R-23, E-16 | Cmd/Ctrl+Shift+I, палитра |
+   | 18 | панель Protocol: виды Frames (кадры ACP) и Log (журнал app) для сессии в фокусе (change [`redesign-protocol-pane`](../../../../openspec/changes/redesign-protocol-pane/design.md), D1, D6) | R-23, E-16 | Cmd/Ctrl+Shift+I, палитра, `/logs` (вид Log) |
    | 19 | состояния соединения и ошибок хода | L-04, L-32, L-08, K-04, S-09 | значок соединения в app bar, уведомления ленты |
    | 28 | панель Terminal: терминал пользователя (A16) | D-28 | переключатель Terminal, Ctrl+`, палитра |
    | 29 | split view: две сессии рядом | R-21 | «Open to the side» в шапке сессии, Cmd/Ctrl+\\, перетаскивание сессии из сайдбара к краю |
@@ -770,7 +816,15 @@ workbench) и сочетания шага 3 вместе с их экранам�
    платформах — Terminal (Ctrl+Shift+` — новая вкладка терминала; A16, шаг 2), Cmd/Ctrl+Shift+I —
    Protocol; повторное сочетание закрывает панель. Исключение — Ctrl+`: повторное нажатие из
    терминала возвращает фокус композеру, а панель закрывают переключатель или крестик вкладки дока
-   (A16, шаг 2). Cmd/Ctrl+/ — список сочетаний (страница 27). Существующие по DSK-18 не меняются.
+   (A16, шаг 2). Cmd/Ctrl+/ — список сочетаний (страница 27). Cmd/Ctrl+Shift+A — перейти к
+   ожидающему одобрению активной сессии (A9; change
+   [`fix-approval-focus`](../../../../openspec/changes/archive/2026-11-20-fix-approval-focus/design.md), D3). Существующие по DSK-18 не меняются.
+   Сочетание входит в сборку вместе с экраном или действием, которое оно вызывает; до этого его
+   нет ни в привязках, ни на странице 27. Активаторы всех привязок app и кита берутся из одного
+   каталога `CodeLabShortcut` (`codelab_ui`, `atomics/`), и страница «Settings › Keyboard»
+   строится из него же: новое сочетание добавляется строкой каталога, текстами строки в ARB и
+   тестом привязки в том же change (change
+   [`add-app-keyboard-page`](../../../../openspec/changes/archive/2026-11-20-add-app-keyboard-page/design.md), D2, D3).
 4. **Палитра (R-20).** `CommandPaletteCubit` строит четыре группы: «Agent commands» — команды из
    `available_commands_update` с меткой источника (агент, MCP-prompt, skill, шаблон); выбор
    отправляет `session/prompt`, а `/compact` и `/plan` выполняют действие; «Session» — Rename,
@@ -785,7 +839,8 @@ workbench) и сочетания шага 3 вместе с их экранам�
    (A14), Usage (D-09), Agents (A15), Branches (A10) — стали панелями дока наравне с Files, Diff,
    Terminal и Protocol. Панель без данных не предлагается: Timeline — без соответствующего
    расширения агента, Agents — пока у сессии в фокусе нет вызова `agent` с
-   `_meta.codelab.subagent` (A15, «Панель Agents v1»), Branches — без `sessionTree`.
+   `_meta.codelab.subagent` (A15, «Панель Agents v1»), Usage — пока агент сессии в фокусе не
+   объявил ни `usage`, ни `usageLedger` (A17), Branches — без `sessionTree`.
 6a. **Split view (29).** В центре одна или две панели сессии; третья сессия, открытая сбоку,
    заменяет ту, что не в фокусе. Фокус — по клику в панель; к сессии в фокусе привязаны панели
    инструментов и сочетания композера. Закрытие панели сессии не закрывает сессию, она остаётся в
@@ -817,9 +872,11 @@ D27; артборд 30 холста «CodeLab Desktop — Feature UI/UX», ут�
 вид, ориентир — Claude Code; протокол и ядро для него не меняются, всё — проекция kit:
 
 1. **Операции со списком задач** (`task_*`) — тихие строки без рамки и тега: иконка списка и
-   «Tasks #1–#4 added to the plan», «Task #2 done»; подряд идущие сливаются. Kit узнаёт их по
-   `plan` с `_meta.codelab.task`, пришедшему во время успешного вызова. Ошибка операции —
-   обычная строка вызова с причиной.
+   «Tasks #1–#4 added to the plan», «Task #2 done»; подряд идущие сливаются. Kit узнаёт их только
+   по ключу `plan._meta.codelab.taskChange.toolCallId` успешного вызова (D35 change
+   `add-subagents-and-tasks`), без сравнения планов и порядка кадров. Ошибка операции —
+   обычная строка вызова с причиной. Операции потомков — такие же тихие строки во вложенном списке
+   строки `agent`; сливаются только с соседями того же родителя (D48 п. 3 change).
 2. **Завершённый `agent`** свёрнут в одну строку: глиф статуса, `Subagent <type>: <description>`,
    справа «4 tool calls · 18.2k · 48s» (итог `_meta.codelab.subagent.summary`), шеврон. Тег «Done»
    и `#id` пункта в свёрнутом виде не показываются; «Failed» и «Cancelled» остаются. Раскрытие —
@@ -828,8 +885,10 @@ D27; артборд 30 холста «CodeLab Desktop — Feature UI/UX», ут�
    потомков и «+N more tool calls»; токенов у работающего нет — только в итоге завершённого (Q15);
    строка прогресса — только без вызовов потомков.
 4. **Вопрос потомка** — блок под строкой `agent` корневого уровня с путём «review › explore wants
-   to run», командой и обычной панелью решения; деревья предков не раскрываются, заголовок задачи
-   спрашивающего — в подсказке. В дереве вызов виден на своём месте.
+   to run», заголовком вызова (команда или инструмент и путь — `Write .codelab/config.yaml`, без
+   раскрытия `{}`), тегом риска тем же видом, что у корня, и обычной панелью решения; отдельной
+   пометки критичности в app пока нет ни у корня, ни у потомка (follow-up F.2 change); деревья предков не раскрываются, заголовок задачи спрашивающего — в подсказке.
+   В дереве вызов виден на своём месте (change `add-subagents-and-tasks`, D44 п. 4).
 5. **Сводка плана над композером** скрыта, пока открыта панель Plan.
 
 **A15. Доска субагентов и фоновых задач (после MVP, D-25, Could; agent-core-architecture
@@ -893,9 +952,9 @@ D27; артборд 30 холста «CodeLab Desktop — Feature UI/UX», ут�
    `add-subagents-and-tasks`, D26); без capability — только текст `/tasks`.
 
 **A16. Панель терминала пользователя (1.0 с ограничениями, D-28; OpenSpec change `add-integrated-terminal`).**
-Входит в 1.0 с ограничениями — итерации 1–2 change; доработка (Q24, итерация 3: Ctrl+`, палитра, приёмочный тест) — после 1.0 (решение пользователя 2026-11-12, вариант 2; обработчик выхода из app перенесён в 1.0 тем же днём, пересмотр варианта 2; design.md change, D14, «Известные ограничения терминала в 1.0»).
+Входит в 1.0 с ограничениями — итерации 1–2 change; доработка (Q24, итерация 3: Ctrl+`, палитра, приёмочный тест) — после 1.0, change `add-terminal-keys-and-isolate` (решение пользователя 2026-11-12, вариант 2; обработчик выхода из app перенесён в 1.0 тем же днём, пересмотр варианта 2; design.md change, D14, «Известные ограничения терминала в 1.0»).
 Поведение задаёт change: требования — `specs/integrated-terminal/spec.md`, решения и риски —
-[`design.md`](../../../../openspec/changes/add-integrated-terminal/design.md) (решения пользователя 2026-11-11). Здесь — только место панели в рабочем
+[`design.md`](../../../../openspec/changes/archive/2026-11-22-add-integrated-terminal/design.md) (решения пользователя 2026-11-11). Здесь — только место панели в рабочем
 месте и связь с остальными экранами.
 
 1. **Место.** Панель Terminal — одна из панелей дока инструментов справа (A13, шаг 0), вкладка
@@ -931,6 +990,122 @@ D27; артборд 30 холста «CodeLab Desktop — Feature UI/UX», ут�
    проекта, а не к `cwd` сессии.
 7. **Ключи тестов:** `tool-pane-terminal`, `tool-toggle-terminal`, `terminal-tab-<id>`,
    `terminal-tab-close-<id>`, `terminal-new-tab`, `terminal-disclosure`, `palette-item-terminal`.
+
+**A17. Панель Usage (D-09, C-13; OpenSpec change `add-desktop-usage-pane`, решения пользователя
+2026-11-17, Q1–Q10 — все (а); поправки change `fix-usage-pane-live-cards`, решения пользователя
+2026-11-18, Q1–Q6 — все по рекомендации).** Вкладка дока `ToolPane.usage` показывает расход сессии в фокусе
+(экран 17, артборд «17 Usage pane»; блок «Session deadline» — change `add-session-deadline`).
+
+1. **Слои.** Как у Agents (A15), а не как у Files: своего порта данных нет, всё — из `SessionView`.
+   `codelab_ui` — организм `CodeLabUsagePane` без логики. `apps/codelab_desktop/lib/features/usage/`:
+   `application/` (без Flutter и `dart:io`, правило сторожа) — `UsagePaneData`, маппер
+   `usagePaneDataOf`, подписи шагов, правило обновления журнала, сборка CSV; `presentation/` —
+   слот дока `WorkbenchUsagePane` (сигнал «панель показана», тик таймера бюджета). Данные панели
+   собирает `ActiveSessionCubit` в той же подписке на `SessionHandle.view`, что и строку статуса
+   (A7); второй подписки нет. Ревизии `SessionView` приходят на каждый фрагмент ответа, поэтому
+   данные панели кэшируются: `usagePaneDataOf` пересчитывается только при смене сессии, `cwd`,
+   identity `usage` и `usageLedger` или ревизии транскрипта (её признак — identity всех `ToolCallItem` ленты;
+   индекс вызовов для подписей шагов строится один раз на ревизию, D4); для блока «Turn budget» ключ кэша расширяется статусом сессии и списком ожиданий одобрений корня хода (`SessionView.approvalWaits`, сравнение по значению; заголовок, Time и тик, п. 6; D5 change `fix-usage-pane-live-cards`). Сохранение CSV — порт
+   `UsageCsvSaver` в `lib/core/platform/` (`file_selector` и `dart:io`).
+2. **Доступность** (`usageAvailable`, Q7). `usageLedger` не `unavailable` — полная панель; есть
+   только `usage` (`awaiting` или `reported`) — карточки из `usage.session`, заметка `This agent
+   does not provide usage history.`, без таблиц, CSV и «Rebuild»; нет ни того, ни другого — панели
+   нет (переключателя, вкладки и пункта палитры), раскладка не меняется. Пункт палитры — `Usage`,
+   команда `/usage-pane`: имя `/usage` остаётся у команды агента.
+3. **Состав** (Q3, Q8, Q9). Шапка `This session`, «Rebuild from log»
+   (`refreshUsageLedger(rebuild: true)` без подтверждения), «Export CSV», строка состояния журнала
+   (`Ledger: up to date · N records`, `rebuilt from journal (<reason>) · N records`, `in memory`,
+   `not saved`). Пересборка с причиной `stale` или `missing` — штатное обновление ленивого кэша
+   `usage.json` после хода или у новой сессии — показывается как `Ledger: up to date · N records`,
+   причина — в подсказке строки `refreshed from the session journal (<reason>)`; `invalid`,
+   `explicit` и незнакомая причина — `rebuilt from journal (<reason>)` (D7, Q5 (а) change
+   `fix-usage-pane-live-cards`; причины на проводе и текст `/usage` не меняются).
+
+   Карточки строятся целиком из одного агрегата (D1, Q1 (в) change `fix-usage-pane-live-cards`):
+   из `total` журнала, если журнал для показа есть и `ledger.seq ≥ usage.lastSeq`; иначе из
+   `usage.session` (как строка статуса A7); без живых снимков — из журнала. Так во время хода и
+   пока журнал после хода `loading` или `failed` с отставшим журналом, карточки идут за снимками, а
+   после ответа журнала совпадают с таблицами и CSV. Журнал и снимки в одной карточке не
+   смешиваются; таблицы и CSV — только из журнала.
+   * Input — `input + cacheRead + cacheWrite`, как A7; вторая строка `cache read N · write N`;
+   * Output — `output`, вторая строка `reasoning N`;
+   * Cost — «~», `—` и `price unknown`, тексты причин A7; у агрегата без шагов, без `cost`, с нулевыми
+     токенами (и `reasoning`) и без причин неполноты — `—` и `no usage yet` (у пустой сессии агент не шлёт ни
+     `cost`, ни `currency`, поэтому `$0.00` не показывается; D8, Q6 (а));
+   * Turns · steps — `<ходы> · <шаги>` и `avg N.N steps per turn` в целых; ходы — `turnCount`
+     журнала или `usage.session.turns` (§12.1.5, п. 3); без числа ходов — только шаги. Число ходов
+     снимков может быть больше журнального (ход от уведомления субагента журнал сливает с
+     предыдущим, R2 change `add-usage-ledger`), поэтому во время хода карточка иногда показывает
+     на ход больше, чем строк в `Per turn` (R1 change `fix-usage-pane-live-cards`).
+
+   Карточка с неполной суммой (значение с «~») рисуется тоном `warning`. Решение принимает
+   application (`UsagePaneCard.approximate`, правила те же, что у «~»), виджет берёт тон из данных.
+   Карточка со значением `—` тона не получает.
+   
+   «Turn budget» — п. 6. «Per turn» — ходы от нового к старому, `N · “<title>”`, пометка
+   `running`, раскрытие до шагов `step <index + 1> · <подпись>` (модель — в подсказке), строка
+   `subagents · N runs` — в раскрытом ходе после его шагов. «Per model» — модели журнала (`<provider> / <id>`) и строки `Subagents` и
+   `Summaries`. Строка без usage — `—` во всех столбцах, без цены — `—` в Cost; нулей вместо
+   неизвестного нет (DSK-11). Числа — функции kit `usage_format.dart`. Ширина столбцов Input, Output,
+   Cost — по самому широкому значению таблицы, общая для шапки и всех строк: значение не обрезается
+   (фиксированные 64 px резали `$0.00058` до `$0.0005` — ручная проверка 4.1, design.md change, D16).
+   Отступления от артборда:
+   нет пометки `fallback` (её нет в журнале), есть строки `Subagents` и `Summaries` и строка
+   состояния журнала.
+4. **Обновление журнала** (Q4). `refreshUsageLedger(id)` без `rebuild` уходит, когда панель
+   показана (вкладка активна, док виден), сессия не `running` и не `cancelling`, журнал `idle` или
+   `loaded` с `seq < usage.lastSeq`, и автоматический запрос ещё не уходил для этого
+   `usage.lastSeq` **или** журнал вернулся в `idle` из другого состояния. Возврат в `idle` — сброс
+   kit при переподключении или загрузке; `lastSeq` при этом может не измениться, и без нового
+   запроса панель ждала бы следующего хода. Поэтому возврат в `idle` даёт ровно один новый
+   автозапрос при том же `lastSeq`. Учёт ведётся по сессии в фокусе, смена сессии его сбрасывает.
+   Поводы получаются сами: показ, конец хода, фоновое сжатие, загрузка, переподключение, смена
+   фокуса. `failed` сам не повторяется — только «Retry» и «Rebuild». Опроса нет.
+5. **Подпись шага** (Q6) — по транскрипту клиента: первый `toolCallId` шага среди вызовов
+   корневого уровня — метка и деталь `ToolRowFormatter` (`Read lib/acp_transcript_panel.dart`),
+   остальные вызовы — ` +N`; без вызовов — `reply`; вызов не найден — `N tool calls`.
+6. **Бюджет хода** (C-13, Q5). Источник — `usage.budget` (§12.1.5, п. 3b), поле `budget` снимков
+   `step` и `turn`: агент шлёт его только при заданных `max_tokens`, `max_cost` или
+   `max_duration`. Блок стоит между карточками и `Per turn` и не зависит от журнала: он есть и у
+   агента без журнала (п. 2). Заголовок `This turn` во время хода (`running`, `cancelling`) при неитоговом
+   бюджете, иначе `Last turn`: от начала нового хода до его первого снимка `step` — `Last turn` прошлого
+   хода без тика (`ended`, решение пользователя Q11 (а)). Строки Steps, Tokens,
+   Cost, Time — только присутствующие в `budget`, с полосой и подписью `<израсходовано> / <лимит>`:
+   `3 / 50`, `92.0k / 200.0k` (`formatUsageTokens`), `$0.41 / $0.50` (`formatUsageMoney`),
+   `3:00 / 10:00` (`m:ss`, от часа `h:mm:ss`, формат — маппер desktop). Тон в целых без переполнения: `warning` при
+   `used ≥ ⌈4·limit/5⌉` (`limit − limit ~/ 5`), `danger` при `used ≥ limit`; больше 100 % — в подписи как есть, полоса не
+   длиннее 100 %, лимит 0 — полоса полная, `danger`. Без израсходованной стоимости — `— / $0.50`,
+   `not checked: price unknown`, без тона; подсказка Tokens — `input + output, including subagents`;
+   под блоком — `When a limit is hit, the turn stops at the next step boundary.` Бюджет «живой»,
+   пока сессия `running` или `cancelling` и бюджет не итоговый. У живого бюджета Time —
+   `usedMs + max(0, (now − receivedAt) − W)`, где `W` — длительность объединения интервалов
+   ожидания одобрений корня текущего хода (`SessionView.approvalWaits`, §12.1.5, п. 3c), обрезанных
+   отрезком `(receivedAt, now]`; ожидающее одобрение — интервал до `now` (D4, Q2 (б) change
+   `fix-usage-pane-live-cards`). Поэтому Time не откатывается при запросе одобрения, стоит, пока оно
+   ждёт, и не прыгает вперёд после ответа; два одновременных одобрения вычитаются один раз, как в
+   цикле (§5.2 `05-agent-loop.md`). Одобрение субагента Time корня не останавливает: цикл корня это
+   время считает (Q4 (а)). Во время `cancelling` Time идёт до итогового снимка `turn`: цикл считает
+   время до `TurnEnded`. Отрицательная разность — ноль, сложение насыщающее до 2⁶³ − 1; у
+   неживого бюджета — `usedMs` снимка. Тик — `Timer.periodic` раз в секунду в
+   `WorkbenchUsagePane`, как у Agents (A15): идёт, пока панель смонтирована, бюджет живой, нет
+   ожидающего одобрения корня и есть `duration`; признак тика даёт application, часы виджета
+   (`clock`) внедряют тесты. Без `budget` блока нет.
+7. **CSV** (Q2). RFC 4180, разделитель `,`, CRLF, UTF-8 без BOM. Столбцы
+   `kind,turn,step,title,model,input,output,cache_read,cache_write,reasoning,cost,currency,partial`.
+   Строки хронологически: `turn`, его `step` и `subagents`, затем `model`, группы сессии
+   `subagents` и `summaries`, последней — `total`. Токены целыми, деньги — `formatUsageMoneyExact`
+   kit, неизвестное — пустая ячейка, причины через `;`. У «немой» строки (без usage: счётчики
+   нулевые и `noUsage`) пусты все числовые ячейки, включая `cost` и `currency`. Текст, начинающийся
+   с `=`, `+`, `-`, `@`, TAB или CR, получает префикс `'`. Порт сохранения не бросает, а возвращает
+   исход `saved`, `cancelled` или `failed`; при `failed` — класс ошибки, без текста и пути. Запись
+   идёт во временный файл рядом с целевым и `rename`: сбой не оставляет обрезанный CSV. Отказ в
+   диалоге — без заметки; сбой записи — `Couldn't save the file.`. События `usage_pane.refresh` и
+   `usage_pane.export` (`error_class` при сбое — класс исключения порта) — без пути, подписей,
+   токенов и денег. Экспорт без журнала — `cancelled` без диалога и без события.
+8. **Ключи тестов:** `tool-pane-usage`, `tool-toggle-usage`, `palette-item-usage-pane`,
+   `usage-rebuild`, `usage-export`, `usage-ledger-status`, `usage-card-input`, `usage-card-output`,
+   `usage-card-cost`, `usage-card-turns`, `usage-budget-<limit>`, `usage-turn-<index>`,
+   `usage-step-<turn>-<index>`, `usage-model-<n>`.
 
 **A13. Секреты в файле конфига встроенного агента (задача 8.11; решения пользователя 2026-11-04
 R8-3, R8-4; design.md change `add-config-literal-secrets-and-migrate`, D8).** Литеральный секрет в файле
@@ -970,9 +1145,9 @@ R8-3, R8-4; design.md change `add-config-literal-secrets-and-migrate`, D8).** Л
 `lib/a.dart  +900 −300`, первые 20 строк side-by-side без подсветки (вне лимита) и кнопка
 «Показать полностью». Диалог показывает все строки с прокруткой.
 
-Агент без расширения usage: статус-бар показывает `claude-sonnet · standard · usage: —`. Тот же
-агент после включения расширения через OpenSpec показывает
-`claude-sonnet · standard · ▮▮▮▯ 62 % · 12,3k → 1,2k · $0,042 · сессия $1,20`.
+Агент без расширения usage: статус-бар показывает `claude-sonnet  standard  usage: —`. Агент с
+расширением (`_codelab/session/usage`, change `add-usage-extension`) после хода показывает
+`claude-sonnet  standard  12.3k → 1.2k  $0.042 · session $1.20  62% context`.
 
 Пользователь перетаскивает `shot.png` (800 КиБ) и `/etc/hosts` в сессию с `cwd = ~/proj`.
 Агент объявил `image: true, embeddedContext: false`. Получаются чипы `shot.png · 800 КБ ·
@@ -1017,7 +1192,8 @@ R8-3, R8-4; design.md change `add-config-literal-secrets-and-migrate`, D8).** Л
     с экрана. Мысли НЕ ДОЛЖНЫ попадать в «Копировать ответ».
 11. **DSK-11.** При отсутствии данных usage, стоимости или заполнения контекста статус-бар ДОЛЖЕН
     показывать состояние «неизвестно» (скрытое поле или «—») и НЕ ДОЛЖЕН показывать нули.
-    Расширение ACP для usage вводится только через OpenSpec.
+    Расширение ACP для usage вводится только через OpenSpec — change `add-usage-extension`
+    (`_codelab/session/usage`).
 12. **DSK-12.** Вид доставки на чипе ДОЛЖЕН совпадать с тем, что уйдёт в `session/prompt`:
     оба вычисляет `PromptContentBuilder.build` kit по актуальным `promptCapabilities` (VIEW-13);
     app НЕ ДОЛЖЕН выбирать вид доставки сам.
@@ -1035,11 +1211,21 @@ R8-3, R8-4; design.md change `add-config-literal-secrets-and-migrate`, D8).** Л
 17. **DSK-17.** Существующее поведение НЕ ДОЛЖНО регрессировать: встроенное одобрение и
     автопрокрутка к новому ожидающему одобрению (D-01, D-02), очередь (R-18), чек-лист (R-19),
     палитра и её сочетания (R-20), вкладки со статусом (R-21), выбор проекта (R-22), инспектор и
-    лог-вьюер (R-23). Все существующие интеграционные тесты app проходят без правок сценариев;
+    лог-вьюер (R-23; карточки инспектора заменены кадрами панели Protocol решением пользователя
+    2026-11-22, change `redesign-protocol-pane`, D9). Все существующие интеграционные тесты app проходят без правок сценариев;
     меняются только ожидания `permission_flow_test.dart` о виде diff в карточке одобрения
     (`AcpDiffView` в режиме `preview` вместо текстового `diffSummary`, A5, шаг 6).
 18. **DSK-18.** Новые сочетания клавиш НЕ ДОЛЖНЫ переназначать существующие (Cmd/Ctrl+K, Esc,
-    Cmd/Ctrl+Enter, Cmd/Ctrl+Backspace, Alt+←/→).
+    Cmd/Ctrl+Enter — отправка, ⌘Y / ⌥⌘Y / ⌥⌘Z / ⌥⇧⌘Z и Alt+Shift+Y / Q / X / W — ответ на одобрение,
+    Alt+←/→, Alt+↑/↓). Alt+←/→, зарезервированные за навигацией инспектора (change
+    `add-app-keyboard-page`, D3), привязаны к ней: в панели Protocol они выбирают предыдущий и
+    следующий кадр вида Frames, а Alt+↑/↓ — предыдущую и следующую запись вида Log. Обе пары
+    действуют, только пока фокус в панели и не в текстовом поле: в поле поиска Alt+←/→ на macOS
+    двигают курсор по словам, и это не перехватывается (change
+    [`redesign-protocol-pane`](../../../../openspec/changes/redesign-protocol-pane/design.md), D11).
+    Одобрение на Cmd/Ctrl+Enter и Cmd/Ctrl+Backspace снято
+    решением пользователя 2026-11-20: ответ получил свои клавиши, отличные от отправки (change
+    `fix-approval-focus`, D14).
 19. **DSK-19.** Цвета ДОЛЖНЫ браться из `FluentTheme`, `CodeLabTone` и `CodeLabCodeTheme`; литералы цветов
     в виджетах ленты НЕ ДОЛЖНЫ появляться. Обе темы ДОЛЖНЫ давать контраст не ниже 4,5:1.
 20. **DSK-20.** Состояние раскрытия и выбор формы diff НЕ ДОЛЖНЫ храниться в kit и в журнале
@@ -1117,7 +1303,7 @@ R8-3, R8-4; design.md change `add-config-literal-secrets-and-migrate`, D8).** Л
 |---|---|---|---|
 | `gpt_markdown` (≥ 1.4.1 < 1.5.0) | `codelab_ui` (`lib/src/rendering/`) | разбор и отрисовка markdown ответа со стримингом (кеш сегментов), таблицы, задачи, формулы; решение пользователя 2026-11-11, change `add-desktop-markdown` | своего разбора в проекте нет; свой разбор и отрисовка (прежняя редакция) отклонены после прототипа; `flutter_markdown` прекращён |
 | `val_highlight` | `codelab_ui` (`lib/src/rendering/`) | токенизация кода, чистый Dart, работает в фоновый isolate (`Isolate.spawn` с `kill` по таймауту 5 с) | приходит с `gpt_markdown`; `re_highlight` (прежний выбор) стал бы вторым движком |
-| `desktop_drop` | app (presentation) | приём файлов, перетаскиваемых из ОС, на macOS, Windows, Linux | Flutter не даёт drop внешних файлов на десктопе; `file_selector` покрывает только диалог |
+| `desktop_drop` | app (`core/platform`, адаптер `OsDropRegion`) | приём файлов, перетаскиваемых из ОС, на macOS, Windows, Linux; решение принято change `add-empty-project-screen` (D3) для экрана без проекта, D-12 переиспользует адаптер для вложений композера | Flutter не даёт drop внешних файлов на десктопе; `file_selector` покрывает только диалог |
 | `pasteboard` | app (`core/platform`) | изображения и файлы из системного буфера | `Clipboard` Flutter читает только текст |
 | `url_launcher` | app (`core/platform`) | открытие http/https/mailto по клику; принят change `add-desktop-markdown` | вызов `open`/`xdg-open` через процесс разносит проверки платформ по коду (AGENTS.md §11) |
 
@@ -1125,7 +1311,11 @@ R8-3, R8-4; design.md change `add-config-literal-secrets-and-migrate`, D8).** Л
 сопровождения, поддержку целевых платформ и отсутствие нативной сборки, ломающей текущий CI
 macOS. Для `gpt_markdown`, `val_highlight` и `url_launcher` проверка — задача 1.1 change
 `add-desktop-markdown` (лицензии транзитивных пакетов, шрифты JetBrains Mono и Latin Modern в
-`THIRD_PARTY_NOTICES.md`); `desktop_drop` и `pasteboard` остаются до D-12.
+`THIRD_PARTY_NOTICES.md`). Для `desktop_drop` решение принял change
+[`add-empty-project-screen`](../../../../openspec/changes/archive/2026-11-22-add-empty-project-screen/design.md) (D3):
+импорт только в адаптере `OsDropRegion` (`apps/codelab_desktop/lib/core/platform/`), проверка —
+его задача 1.1, итог — §20и `technology-stack.md`; D-12 переиспользует этот адаптер, а не
+добавляет второй (`platform-integration.md` §37а). `pasteboard` остаётся до D-12.
 
 ## 12.3.7. Как проверить
 
@@ -1157,8 +1347,14 @@ macOS. Для `gpt_markdown`, `val_highlight` и `url_launcher` проверка
 | `acp_thought_block_test.dart: visually distinct from agent answer and excluded from copy` | D-08 |
 | `acp_thought_block_test.dart: thought text is shown as is without markdown parsing` | D-08 |
 | `acp_thought_block_test.dart: Enter and Space toggle with expanded semantics` | A9 |
-| `acp_session_status_bar_test.dart: unknown usage shows dash and never zero` | D-09, DSK-11 |
-| `acp_session_status_bar_test.dart: context thresholds switch tone at 80 and 95 percent` | D-09 |
+| `codelab_session_status_bar_test.dart: unknown usage: «usage: —» with a hint and no other segments`; `unknown price: «—» with the hint «price unknown», not $0` | D-09, DSK-11 |
+| `codelab_session_status_bar_test.dart: the tone of a segment comes from the data, not from the label`; пороги 80 и 95 % — `apps/codelab_desktop/test/features/workbench/application/usage_status_mapper_test.dart` (группа `context`) | D-09 |
+| `codelab_session_status_bar_test.dart`, группа `onTap (D6)`: `a click on the row calls onTap`; `the gap between segments is part of the row too`; `a click on a segment also calls onTap and keeps its tooltip`; `the row shows the hand cursor`; `Enter and Space on the focused row call onTap`; `without onTap the row is not clickable: no hand cursor and no focus stop` | D-09 (A7, A17; R9 change `add-desktop-usage-pane`) |
+| `codelab_usage_pane_test.dart: shows the header, the ledger status and the four cards as ready strings`; `the tone of a card comes from the data: a toned value is a badge, a neutral one is plain text`; `a card without a second line shows no empty line` | D-09 (A17 п. 3) |
+| `codelab_usage_pane_test.dart: turns keep the order of the data; the running mark and the dashes are shown as given`; `a turn expands to its steps on tap and collapses on the second tap`; `the subagents line of an expanded turn goes after its steps (D2 item 4)`; `the model of a step is the tooltip of its row`; `a turn without steps does not expand`; `models are numbered by position and carry the group note` | D-09 (A17 п. 3) |
+| `codelab_usage_pane_test.dart: without a ledger yet an indicator replaces the tables`; `refreshing keeps the old tables and shows the indicator in the header`; `no indicator when the journal is idle of work`; `a failure note shows the text and Retry, and the hint is its tooltip`; `the no-history note has no Retry action` | D-09, DSK-11 (A17 пп. 2–3) |
+| `codelab_usage_pane_test.dart: Rebuild from log and Export CSV report taps`; `a button without a callback is disabled, not hidden`; `buttons the data does not offer are absent` | D-09 (A17 пп. 3, 7) |
+| `codelab_usage_pane_test.dart`, группа `числа в столбцах не обрезаются на ширине дока`: `значения целиком, без overflow, подпись переносится`; `столбцы Input/Output/Cost выровнены между строками и шапкой` | D-09 (A17 п. 3; D16 change `add-desktop-usage-pane`) |
 | `acp_prompt_composer_test.dart: chips render delivery and warnings and remove by button and Delete` | D-12 |
 | `acp_prompt_composer_test.dart: Cmd+Backspace still rejects approval and does not remove chip` | DSK-18 |
 | `acp_transcript_panel_test.dart: pending approval auto-scroll unchanged with row model` | DSK-17 |
@@ -1193,6 +1389,40 @@ macOS. Для `gpt_markdown`, `val_highlight` и `url_launcher` проверка
 * `composer_cubit_test.dart: outside cwd attachment asks confirmation and cancel keeps draft` (DSK-15);
 * `composer_cubit_test.dart: queued prompt keeps attachments after text edit` (R-18);
 * `attachment_intake_test.dart: symlink is resolved to realpath, directory and unreadable file are rejected`.
+
+Панель Usage (A17, D-09; change `add-desktop-usage-pane`, задачи 1.4 и 1.6) —
+`apps/codelab_desktop/test/features/usage/`:
+
+| Файл: тест | Цель |
+|---|---|
+| `application/usage_pane_data_test.dart`, группа `доступность панели (D10, Q7)`: `журнал объявлен — панель доступна независимо от usage`; `только usage (awaiting или reported) — доступна`; `ни usage, ни журнала — недоступна; без сессии — недоступна`; `недоступная панель — пустые данные` | A17 п. 2 |
+| `usage_pane_data_test.dart`, группы `карточки из журнала (D2 п. 2, Q8)`, `Cost и неполнота (…)`, `Тон карточек: «немая» карточка не жёлтая (D2 п. 2)`: `Input — input + cacheRead + cacheWrite, вторая строка — кэш`; `Turns · steps — ходы · шаги и среднее в целых десятых`; `среднее: половина вверх, десятые считаются в целых`; `noUsage: «~» перед стоимостью и текст причины`; `цена неизвестна: «—» и price unknown, не $0`; `«~» перед токенами при noUsage и beforeLoad, но не при noPrice`; `Cost со значением «—» не approximate, со значением — approximate`; `Input и Output со значением «—» не approximate` | A17 п. 3, DSK-11 |
+| `usage_pane_data_test.dart`, группы `«Per turn» (D2 п. 4)`, `Неизвестное — «—», не 0 (…)`, `«Per model» (D2 п. 5, Q9)`: `ходы идут от нового к старому`; `подпись N · “title”, без title — N`; `у хода с субагентами — строка subagents · N runs`; `ход без usage — «—» в Input, Output и Cost`; `«0» и «$0.00» не встречаются там, где значение неизвестно`; `группы Subagents и Summaries — строками после моделей` | A17 п. 3, DSK-11 |
+| `usage_pane_data_test.dart`, группы `строка состояния журнала (Q3)`, `состояния журнала (D2 п. 6)`, `агент без журнала, но с usage (…)`: `rebuilt с причиной и числом записей`; `loading с прежним журналом: прежние данные, Export есть, Rebuild недоступен`; `failed: заметка, код ошибки в подсказке, прежний журнал сохранён`; `таблиц, Export CSV и Rebuild нет, есть заметка noLedger` | A17 пп. 2–3 |
+| `application/usage_step_label_test.dart`: `шаг с одним вызовом: метка и деталь строки ленты`; `шаг с тремя вызовами: подпись первого найденного и суффикс +2`; `шаг без вызовов — reply`; `вызовы не найдены в транскрипте — N tool calls`; `вызов потомка не ищется на вложенном уровне: вызов только корня`; `первый вызов шага не найден, найден второй: подпись второго` | A17 п. 5 |
+| `application/ledger_refresh_test.dart`, группа `ledgerRefreshNeeded (D3)`: `панель не показана — не нужен`; `во время хода (running, cancelling) — не нужен`; `loaded с seq меньше lastSeq — нужен; с равным и большим — нет`; `loading, failed и unavailable автоматически не повторяются`; `для значения lastSeq запрос уже уходил — не нужен` | A17 п. 4 |
+| `ledger_refresh_test.dart`, группа `ActiveSessionCubit владеет обновлением журнала (D1, D3)`: `показ панели запускает один запрос без rebuild`; `журнал загружен (seq 7), ход идёт и завершается: ровно один запрос после перехода в idle, …`; `журнал не догоняет снимки: второй запрос для того же lastSeq не уходит, …`; `сбой загрузки не повторяется автоматически`; `переподключение сбрасывает журнал в idle: ровно один новый автозапрос при том же lastSeq (D3)`; `смена сессии в фокусе: данные панели — сессии B, запрос уходит для B, поздняя ревизия A ничего не меняет` | A17 п. 4, §9 `AGENTS.md` |
+| `application/usage_csv_test.dart`, группы `формат (D5, Q2)`, `строки и их порядок`: `первая строка — заголовок, перевод строки — CRLF, без BOM`; `хронологический порядок: turn, его steps и subagents, затем model, группы сессии, total`; `точные числа и деньги: 184200, 0.000041, USD, noUsage`; `неизвестная цена — пустые cost и currency, а не 0`; `причины partial — через «;» в порядке noUsage, noPrice, beforeLoad` | A17 п. 7 |
+| `usage_csv_test.dart`, группы `кавычки и защита от формул (D5)`, `«немая» строка без usage (D5, DSK-11)`: `запятая и кавычка: поле в кавычках, кавычка удваивается`; `одиночный CR внутри значения: поле в кавычках`; `формула: префикс ' и затем обычное квотирование`; `модель агента с формулой тоже защищена`; `числа префикса не получают`; `шаг без usage при цене 0: токены, cost и currency пустые, как «—» в панели` | A17 п. 7, DSK-11 |
+| `presentation/usage_pane_test.dart`, группа `доступность и клик по строке статуса (D6, D10)`: `«Агент без usage»: …, сохранённая раскладка не меняется`; `«Строка без данных некликабельна»: …`; `«Клик открывает панель Usage»: док показывает вкладку активной, повторный клик её не закрывает`; `пункт палитры Usage (/usage-pane) стоит рядом с командой агента /usage и открывает панель`; `панель только с usage без журнала доступна и в палитре есть` | A7, A17 п. 2 |
+| `usage_pane_test.dart`, группа `слот дока (D1, D3)`: `«Панель с журналом»: открытие даёт один запрос журнала без rebuild, …`; `«Rebuild from log»: запрос с rebuild: true, строка состояния обновляется`; `«Сбой загрузки журнала»: заметка и Retry, …, Retry шлёт один`; `«Агент без журнала»: …`; `закрытая панель журнал не запрашивает` | A17 пп. 1–4 |
+| `usage_pane_test.dart`, группа `экспорт CSV (D5; «Отказ в диалоге»)`: `сохранено: порт получил CSV с заголовком и предложенное имя codelab-usage-<sessionId>-<дата>.csv, заметки нет`; `отказ в диалоге: ни файла, ни заметки`; `сбой записи: заметка Couldn't save the file.` (двойник порта — `test/support/fake_usage_csv_saver.dart`) | A17 п. 7 |
+
+| `application/usage_budget_test.dart`, группы `строки по присутствующим подполям (D9)`, `подписи строк (D9, «Прогресс во время хода»)`, `Cost без израсходованной суммы (R8, «Цена неизвестна»)`: `все четыре: порядок Steps, Tokens, Cost, Time`; `Time есть, только если есть duration`; `Steps 3 / 50, Tokens 92.0k / 200.0k, Cost $0.41 / $0.50, Time 3:00 / 10:00`; `Cost в другой валюте печатает kit`; `подсказка Tokens называет правило input + output, including subagents (R2)`; `подпись — / $0.50, не $0.00 / $0.50`; `пояснение not checked: price unknown`; `без тона и с пустой полосой` | A17 п. 6 |
+| `usage_budget_test.dart`, группы `тон по доле в целых (D9)`, `заполнение полосы и больше 100 %`, `formatUsageDuration: m:ss и h:mm:ss, секунды вниз`: `граница без double: 79999 из 100000 — нейтральный, 80000 — warning`; `числа около 2^62 с провода: тон без переполнения умножения`; `граница warning равна ceil(4·L/5) на малых лимитах`; `больше 100 %: полоса не больше 1, подпись с настоящими числами`; `лимит 0: полоса полная, danger, деления на ноль нет`; `от часа — h:mm:ss`; `отрицательное значение считается нулём` | A17 п. 6 |
+| `usage_budget_test.dart`, группы `заголовок This turn / Last turn (Q11 (а))`, `признак тика (D9)`, `Time на момент now (D9, «Время между снимками», R3)`: `running с итоговым бюджетом прошлого хода — Last turn с его числами, без тика («Начало нового хода»)`; `первый step нового хода (ended ложен) переключает на This turn и включает тик`; `ожидающее одобрение отключает тик`; `итоговый бюджет — без тика`; `running без одобрений: usedMs + (now − receivedAt)`; `usedMs около 2^63−1: сложение насыщается, не уходит в минус`; `отрицательная разность (часы позади часов kit) считается нулём` | A17 п. 6, R3 |
+| `usage_budget_test.dart`, группы `блок без журнала и без бюджета (D10, «Без лимитов»)`, `ActiveSessionCubit: ключ кэша данных панели (D1, D9)`: `агент без журнала: панель доступна, блок есть из usage`; `без budget блока нет`; `смена статуса без новой ревизии usage меняет заголовок и тик`; `появление и снятие ожидающего одобрения меняют признак тика` | A17 пп. 2, 6 |
+| `presentation/usage_budget_tick_test.dart` (`WorkbenchUsagePane(clock:)`, часы виджета от `receivedAt` kit со сдвигом): `«Время идёт между шагами»: … Time обновляется раз в секунду`; `панель скрыта: часов не спрашивают, таймера нет`; `скрытая панель при показе снова тикает`; `«Таймер только при показанной панели»: конец хода отменяет таймер`; `ожидающее одобрение останавливает тик, Time остаётся 3:00 / 10:00`; `без duration в бюджете таймера нет`; `«Начало нового хода»: до первого step нового хода блок Last turn с итогом прошлого и без тика; первый step включает This turn и тик`; `без бюджета блока и таймера нет` | A17 п. 6, `AGENTS.md` §12 |
+| `packages/flutter/codelab_ui/test/codelab_usage_pane_test.dart`, группа `Turn budget`: `показывает заголовок, подписи строк и пояснение из данных`; `строки только по присутствующим подполям, в порядке данных`; `блок стоит между карточками и Per turn`; `больше 100 %: полоса не шире дорожки, подпись — как пришла`; `тон из данных: warning и danger — плашка того же тона, нейтральная строка — без плашки`; `подсказка строки Tokens — в Tooltip`; `Cost без израсходованной суммы: подпись и пояснение строки приходят готовыми и без тона`; `смена данных (тик времени) обновляет подпись без смены остальных строк` | A17 п. 6 |
+| `application/usage_pane_data_test.dart`, группа `источник карточек: свежий из двух (D1, Q1 (в))` (change `fix-usage-pane-live-cards`, задача 1.3): `ledger.seq равен usage.lastSeq — журнал`; `ledger.seq больше usage.lastSeq — журнал`; `ledger.seq меньше usage.lastSeq — живые снимки («Карточки во время хода»)`; `таблицы остаются на журнале, даже когда карточки — из снимков`; `«Карточки во время хода»: журнал seq 0 без шагов, снимок step с seq 1 — Cost $0.00038, Turns · steps 1 · 1, без price unknown`; `без usage.session карточки — из журнала, каким бы старым он ни был`; `«Карточки после ответа журнала»: loading с прежним журналом seq 0 при lastSeq 3 — снимок, …`; `«Карточки после ответа журнала»: журнал с seq 3 при lastSeq 3 — total журнала`; `loading с прежним журналом, который свеж (Rebuild при seq == lastSeq) — журнал`; `«Журнал отстал после сбоя»: failed с прежним журналом seq 5 при lastSeq 9 — usage.session, таблицы — прежний журнал, заметка`; `failed со свежим прежним журналом — журнал`; `журнала для показа нет (idle, loading без прежнего, failed без прежнего) — карточки из снимков`; `ни журнала, ни снимков — карточек нет`; `в одной карточке числа одного агрегата: …`; `Cost из снимка с причиной неполноты — «~» и тон по правилу агрегата, а не журнала` | A17 п. 3 |
+| `usage_pane_data_test.dart`, группы `Turns · steps из снимка (D2; «Агент без журнала»)`, `Cost пустой сессии (D8, Q6 (а); «Пустая сессия»)` (задача 1.3): `turns 2 и steps 5 — 2 · 5 и avg 2.5 steps per turn`; `среднее — в целых десятых, половина вверх (как у журнала)`; `без turns в снимке — только шаги и без среднего`; `turns 0 — ходы показаны, среднего нет`; `агрегат без шагов, токены нули, без cost и partial: — и no usage yet, без тона`; `price unknown и $0.00 у пустой сессии не показываются`; `Input, Output и Turns · steps пустой сессии — известные нули`; `нулевые шаги с причиной noUsage — прежнее правило: — и текст причины`; `нулевые шаги, но токены ненулевые — прежнее правило price unknown`; `нулевые шаги, токены нули, но reasoning > 0 — price unknown, не no usage yet`; `шаги есть, токены нули, цены нет — price unknown, не no usage yet`; `известная стоимость пустого по токенам агрегата показывается как есть` | A17 п. 3, DSK-11 |
+| `usage_pane_data_test.dart`, группа `строка состояния и подсказка (D7, Q5 (а); «Журнал пересобран после хода», «Rebuild from log»)` (задача 1.3): `rebuilt со stale — как upToDate, причина в подсказке`; `rebuilt с missing — как upToDate, причина в подсказке`; `stale без числа записей — строка без хвоста, подсказка есть`; `rebuilt с invalid и explicit — видны, без подсказки`; `rebuilt с незнакомой причиной или без неё — как invalid, без подсказки`; `upToDate, inMemory, notSaved и отсутствие статуса — без подсказки`; `подсказка не мешает прежним текстам: upToDate, inMemory, notSaved`; `журнала для показа нет — ни строки, ни подсказки`; `прежний журнал при loading сохраняет строку и подсказку` | A17 п. 3 |
+| `packages/flutter/codelab_ui/test/codelab_usage_pane_test.dart`, группа `подсказка строки состояния журнала (D7)` (задача 1.3): `statusHint — Tooltip строки состояния, текст строки прежний`; `без statusHint у строки состояния нет Tooltip`; `строка состояния с управляющим и bidi символом экранируется`; `подсказка проходит escapeForDisplay: причина — строка агента, управляющие символы не доходят до экрана`; `подсказка с bidi-символом U+202E экранируется в Tooltip.message` | A17 п. 3 |
+| `presentation/usage_pane_test.dart`, группа `слот дока (D1, D3)` (задача 1.3): `«Журнал пересобран после хода»: stale — Ledger: up to date, причина в подсказке; invalid — строка rebuilt from journal, без подсказки`; `«Карточки во время хода»: снимок поднял lastSeq выше журнала — карточки из снимка, таблица остаётся на журнале` | A17 пп. 3–4 |
+| `application/usage_budget_test.dart`, группа `признак тика (D9)` (change `fix-usage-pane-live-cards`, задача 2.5): `cancelling без ожиданий — тик есть: цикл считает время до TurnEnded (D4, «Отмена хода»)`; `cancelling с ожидающим одобрением корня — без тика`; `cancelling с итоговым бюджетом — без тика`; `ожидающее одобрение потомка тик не останавливает (Q4 (а))`; `решённое ожидание корня тик не останавливает`; `ожидающее одобрение корня среди решённых останавливает тик`; `idle и failed — без тика`. Группа `Time на момент now (…)`: `«Отмена хода»: cancelling — время идёт, 3:07, а не 3:00`; `«Отмена хода»: после снимка turn — его usedMs без добавки, заголовок Last turn` | A17 п. 6 |
+| `usage_budget_test.dart`, группа `Time и ожидания одобрений корня (D4, Q2 (б), Q4 (а))` (задача 2.5): `«Время идёт между шагами»: без ожиданий — usedMs + (now − receivedAt)`; `«Одобрение не откатывает время»: ожидание с T+2 с — до запроса 0:05, во время ожидания стоит на 0:05, не возвращается к 0:03`; `«Одобрение не откатывает время»: после ответа в T+62 с через 3 с Time — 0:08, а не 1:08`; `ожидания не по порядку requestedAt: …`; `Time не убывает на всём пути: тик, ожидание, ответ, тик`; `ожидающее и тут же решённое: …`; `«Два одобрения одновременно»: T+1 с и T+2 с, оба решены в T+61 с, сейчас T+64 с — 0:04, ожидание вычтено один раз`; `два одобрения, одно уже решено, другое ждёт: объединение до now`; `пересекающиеся интервалы вычитаются объединением: [1,10] и [5,20] дают 19 с, а не 24`; `непересекающиеся интервалы суммируются: [1,3] и [10,14] — 6 с`; `«Одобрение субагента»: approvalWaits пуст, ожидает только потомок — 3:05 и тик`; `одобрение потомка при ожидании корня: вычитается только корень`; `ожидание, начатое до receivedAt, учитывается только после него: [T−10 с, T+3 с] вычитает 3 с`; `ожидание целиком до receivedAt не вычитается`; `открытое ожидание, начатое до receivedAt, замораживает Time на usedMs`; `часы позади receivedAt: …`; `ожидание не может увести Time ниже usedMs`; `насыщение: usedMs около 2^63−1 и ожидание — не уходит в минус`; `итоговый бюджет и свободная сессия: ожидания не влияют, Time — usedMs`; `«Отмена хода»: cancelling с ожидающим одобрением корня стоит, после ответа идёт без добавки ожидания` | A17 п. 6, R2 change `fix-usage-pane-live-cards` |
+| `usage_budget_test.dart`, группа `ActiveSessionCubit: ключ кэша данных панели (D1, D9)` (D5, задача 2.5): `ответ на одобрение без новой ревизии usage меняет данные блока: интервал закрылся — Time перестал вычитать ожидание`; `фрагменты ответа при равных по значению ожиданиях данные панели не пересчитывают (D5)`; `ожидающее одобрение потомка корня не касается: данные панели не пересчитываются, тик остаётся`; `новое ожидание корня меняет ключ: данные пересчитаны, тик остановлен`; `смена списка ожиданий при том же статусе и тех же ожидающих одобрениях (закрылось одно из двух) меняет ключ` | A17 пп. 1, 6 |
+| `presentation/usage_budget_tick_test.dart` (задача 2.5; тесты на реальных часах, метки одобрений ставит домен — отступление в `tasks.md` 2.5): `«Одобрение не откатывает время»: запрос одобрения корня останавливает тик, а Time не уменьшается (SMK-43)`; `«Одобрение не откатывает время»: ответ возобновляет тик без прыжка на длину ожидания`; `«Одобрение субагента»: ожидающее одобрение потомка тик не останавливает, Time идёт`; `«Одобрение субагента» при ожидании корня: тик стоит, пока ждёт корень, и возвращается после его ответа`; `«Отмена хода»: cancelling тикает до снимка turn, Time идёт, а не стоит на 3:00` | A17 п. 6, `AGENTS.md` §12 |
 
 Сигнатуры файлов, лимиты и пометка «вне папки» проверяются тестами kit (§12.1.10,
 `attachments/prompt_content_builder_test.dart`); app их не дублирует.
@@ -1230,16 +1460,33 @@ macOS. Для `gpt_markdown`, `val_highlight` и `url_launcher` проверка
   «Направить» в композере и в строке очереди шлёт `_codelab/session/steer`; пузырь с меткой «во
   время хода»; агент без capability — второй части кнопки нет; «Отправить сейчас» (R-18)
   по-прежнему отменяет ход (`app:prompt_queue_flow_test.dart` не меняется).
-* `app:usage_display_flow_test.dart` (D-09):
-  1. агент без расширения usage → `status-bar-usage` показывает «—», стоимость скрыта;
-  2. агент с расширением (режим scripted-агента после принятия расширения через OpenSpec)
-     присылает usage двух ходов → поле хода показывает второй ход, поле сессии — сумму;
-     подсказка содержит пять счётчиков; контекст 85 % в тоне `warning`.
+* `app:usage_display_flow_test.dart` (D-09; change `add-usage-extension`, задача 3.8):
+  1. агент без расширения usage → `status-bar-usage` показывает «usage: —», стоимости и контекста
+     нет; только scripted-агент (Dart-агент и встроенный агент объявляют `usage` всегда, тест
+     помечен `skip` с причиной в имени);
+  2. агент с расширением (режим `withUsage` scripted-агента; для `dart` и `embedded` — сценарий
+     `integration_test/llm_scripts/with_usage.json`) присылает usage двух ходов → поле хода
+     показывает второй ход, поле сессии — сумму; подсказка содержит пять счётчиков; контекст 85 %
+     в тоне `warning`.
+  Модульно — `usage_status_mapper_test.dart` (маппер), `active_session_status_bar_test.dart`
+  (подписка `ActiveSessionCubit`), `presentation/session_status_bar_test.dart` (граф app на
+  `FakeAcpTransport`).
+* `app:usage_pane_flow_test.dart` (D-09, C-13; change `add-desktop-usage-pane`, задача 3.5;
+  приёмка `release/*`). Сценарии разделены по агентам (решение пользователя Q12 (а)): scripted-агент
+  не даёт журнала, а Dart-агент и встроенный в e2e не дают лимитов. Scripted `withUsageBudget`
+  (`test:e2e:app:usage`) — клик по строке статуса открывает панель без журнала, после хода блок
+  `Last turn` (`1 / 50`, `12.8k / 200.0k`, `$0.04 / $0.50`, `0:01 / 10:00`); Dart и встроенный с
+  `withUsage` (`test:e2e:app:dart-agent`, `test:e2e:app:embedded`) — раскрытие хода до шагов,
+  «Rebuild from log», экспорт CSV во временный каталог через шов порта
+  (`E2eAgent.bootstrap(usageCsvSaver:)`). `This turn` и тик в e2e не проверяются — только
+  widget-тестами (`usage_budget_tick_test.dart`). Модульно —
+  `test/features/usage/application/` (маппер, подписи, правило обновления, CSV),
+  `codelab_usage_pane_test.dart`, `test/features/usage/presentation/usage_pane_test.dart`.
 * `app:transcript_rendering_flow_test.dart` (новый, D-06/D-07/D-08 сквозь весь стек): scripted
   агент стримит мысли, markdown с блоком кода и правку файла → блок мыслей свёрнут после конца,
   код подсвечен, diff показан и открывается полностью, одобрение правки показывает diff.
 * Терминал (D-28) — тесты change `add-integrated-terminal` (`tasks.md`, итерации 1–3 и 2a): Cubit
-  вкладок, панель в доке, клавиши и палитра (итерация 3), выход из app (итерация 2a, до 1.0); на устройстве —
+  вкладок, панель в доке, клавиши и палитра (итерация 3, change `add-terminal-keys-and-isolate`), выход из app (итерация 2a, до 1.0); на устройстве —
   `integration_test/terminal_flow_test.dart` только в `release/*`.
 * `app:workbench_layout_flow_test.dart` (новый, A13, шаги 0 и 6–6b): сайдбар группирует сессии по
   проекту и показывает «Pinned»; «Open to the side» открывает вторую панель сессии, третья заменяет
@@ -1250,7 +1497,9 @@ macOS. Для `gpt_markdown`, `val_highlight` и `url_launcher` проверка
   возвращает на исходную вкладку; при ожидающем одобрении вопрос агента ждёт в ленте (DSK-25).
 * Панель Agents v1 (1.0, A15) — тесты итерации 5b change `add-subagents-and-tasks`: `session_subagents_test.dart`
   kit, widget-тесты панели app и `codelab_ui`; `app:agents_pane_flow_test.dart` — ребёнок с внуком и
-  запрос внука: строки, «Go to approval», ответ в ленте, дерево шагов; на устройстве — только в `release/*`.
+  запрос внука: строки, «Go to approval», ответ в ленте, дерево шагов; только с Dart-агентом и встроенным
+  агентом (`test:e2e:app:dart-agent`, `test:e2e:app:embedded`), scripted-агент его пропускает; на устройстве —
+  только в `release/*` (D49 Т12 change).
 * `app:subagent_board_flow_test.dart` (после MVP, D-25): scripted-агент с `subagentBoard` и
   `jobBoard` запускает ребёнка и фоновую команду → строки на вкладке «Agents»; «Open transcript»
   показывает реплей только для чтения, лента родителя не меняется; «Stop» и «Kill» шлют
@@ -1270,9 +1519,13 @@ macOS. Для `gpt_markdown`, `val_highlight` и `url_launcher` проверка
 * запись полученных `ContentBlock` каждого `session/prompt`, чтобы тест проверял точный состав
   блоков (сценарии `prompt_attachments_flow_test.dart`);
 * отказ `-32602` на промпт с `resource_link` (проверка повтора с путями текстом, §12.1.7, шаг 5);
-* usage в форме, утверждённой OpenSpec change `add-usage-extension` — добавляется только после
-  принятия расширения; до этого сценарий 2 `usage_display_flow_test.dart` помечен `skip` со
-  ссылкой на change;
+* usage уведомлением `_codelab/session/usage` — режим `withUsage` (`with_usage`) scripted-агента
+  (change `add-usage-extension`, задача 3.9, тест 3.5 `codelab_acp_testing/test/usage_agent_test.dart`):
+  объявляет `usage` и шлёт снимки `step` и `turn` до ответа только клиенту, объявившему `usage`;
+* бюджет хода — отдельный режим `withUsageBudget` (`with_usage_budget`; change
+  `add-desktop-usage-pane`, D12, задача 2.4, тест `codelab_acp_testing/test/usage_budget_agent_test.dart`):
+  `withUsage` плюс поле `budget` в снимках `step` и `turn` для `app:usage_pane_flow_test.dart`.
+  `withUsage` не меняется: его числа закреплены тестами CLI и app;
 * стрим мыслей, markdown с оградой и правки с `content` типа `diff` по сценарию из фикстуры
   (`transcript_rendering_flow_test.dart`).
 

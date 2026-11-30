@@ -1,8 +1,8 @@
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:flutter/services.dart';
 
 import '../atomics/atomics.dart';
+import '../l10n/strings.dart';
 import '../organisms/codelab_command_palette_surface.dart';
 import 'codelab_command_action.dart';
 import 'codelab_config_option.dart';
@@ -17,7 +17,7 @@ class CodeLabPromptComposer extends StatefulWidget {
     this.onCancel,
     this.initialPrompt = '',
     this.draftRevision = 0,
-    this.placeholder = 'Message the agent',
+    this.placeholder,
     this.isSubmitting = false,
     this.canCancel = false,
     this.enabled = true,
@@ -28,6 +28,7 @@ class CodeLabPromptComposer extends StatefulWidget {
     this.configOptions = const [],
     this.onConfigOptionSelected,
     this.isRespondingToConfigOption = false,
+    this.textFocusNode,
     super.key,
   });
 
@@ -47,7 +48,10 @@ class CodeLabPromptComposer extends StatefulWidget {
   /// осталось бы пустым (найдено e2e R-20, change
   /// `add-command-palette-agent-commands`).
   final int draftRevision;
-  final String placeholder;
+
+  /// Подсказка пустого поля; `null` — текст кита («Message the agent»,
+  /// `add-desktop-localization`, D4).
+  final String? placeholder;
 
   /// Shows the Send button's loading spinner. Purely visual — it does not
   /// disable typing or submitting: [onSubmit] must stay reachable while a
@@ -56,6 +60,12 @@ class CodeLabPromptComposer extends StatefulWidget {
   final bool isSubmitting;
   final bool canCancel;
   final bool enabled;
+
+  /// Узел фокуса поля ввода, которым владеет хост (change
+  /// `fix-approval-focus`, D5): через него хост возвращает фокус в композер
+  /// после ухода полосы одобрения (узел принадлежит хосту: он создаёт и
+  /// освобождает его сам). Без параметра композер заводит свой узел.
+  final FocusNode? textFocusNode;
   final bool shortcutsEnabled;
 
   /// Commands available for the inline `/` trigger. An empty list (the
@@ -94,7 +104,13 @@ class CodeLabPromptComposer extends StatefulWidget {
 
 class _AcpPromptComposerState extends State<CodeLabPromptComposer> {
   late final TextEditingController _controller;
-  late final FocusNode _textFocusNode;
+
+  /// Собственный узел поля: заводится только без `textFocusNode` хоста и
+  /// освобождается здесь; узел хоста композер не освобождает.
+  FocusNode? _ownFocusNode;
+
+  FocusNode get _textFocusNode =>
+      widget.textFocusNode ?? (_ownFocusNode ??= FocusNode());
   final LayerLink _composerLayerLink = LayerLink();
   final OverlayPortalController _paletteOverlayController =
       OverlayPortalController();
@@ -118,7 +134,6 @@ class _AcpPromptComposerState extends State<CodeLabPromptComposer> {
     super.initState();
     _controller = TextEditingController(text: widget.initialPrompt);
     _controller.addListener(_handleTextChanged);
-    _textFocusNode = FocusNode();
   }
 
   @override
@@ -137,7 +152,7 @@ class _AcpPromptComposerState extends State<CodeLabPromptComposer> {
     _controller
       ..removeListener(_handleTextChanged)
       ..dispose();
-    _textFocusNode.dispose();
+    _ownFocusNode?.dispose();
     super.dispose();
   }
 
@@ -160,7 +175,9 @@ class _AcpPromptComposerState extends State<CodeLabPromptComposer> {
             enabled: widget.enabled,
             minLines: 1,
             maxLines: 4,
-            placeholder: widget.placeholder,
+            placeholder:
+                widget.placeholder ??
+                codeLabStringsOf(context).codeLabComposerPlaceholder,
             suffix: _buildCommandHintSuffix(),
             onSubmitted: (_) => _submit(),
           ),
@@ -168,7 +185,7 @@ class _AcpPromptComposerState extends State<CodeLabPromptComposer> {
         const SizedBox(width: 8),
         CodeLabButton(
           key: const ValueKey('composer-send-button'),
-          label: 'Send',
+          label: codeLabStringsOf(context).codeLabActionSend,
           icon: FluentIcons.send,
           emphasis: CodeLabButtonEmphasis.primary,
           isLoading: widget.isSubmitting,
@@ -178,7 +195,7 @@ class _AcpPromptComposerState extends State<CodeLabPromptComposer> {
           const SizedBox(width: 8),
           CodeLabButton(
             key: const ValueKey('composer-cancel-button'),
-            label: 'Cancel',
+            label: codeLabStringsOf(context).codeLabActionCancel,
             icon: FluentIcons.cancel,
             onPressed: widget.enabled ? widget.onCancel : null,
           ),
@@ -279,21 +296,34 @@ class _AcpPromptComposerState extends State<CodeLabPromptComposer> {
     List<CodeLabCommandAction> filteredCommands,
   ) {
     final bindings = <ShortcutActivator, VoidCallback>{
-      const SingleActivator(LogicalKeyboardKey.enter, control: true): _submit,
-      const SingleActivator(LogicalKeyboardKey.enter, meta: true): _submit,
+      ...CodeLabShortcut.send.bind(_submit),
     };
 
     if (showInlinePalette) {
-      bindings[const SingleActivator(LogicalKeyboardKey.enter)] = () =>
-          _handleInlineEnter(filteredCommands);
-      bindings[const SingleActivator(LogicalKeyboardKey.arrowDown)] = () =>
-          _moveInlineSelection(1, filteredCommands.length);
-      bindings[const SingleActivator(LogicalKeyboardKey.arrowUp)] = () =>
-          _moveInlineSelection(-1, filteredCommands.length);
-      bindings[const SingleActivator(LogicalKeyboardKey.escape)] =
-          _closeInlinePalette;
+      // Альтернативы записи идут в порядке показа: ↑ первая, ↓ вторая
+      // (порядок защищают тест каталога и сторож 2).
+      final move = CodeLabShortcut.commandMenuMove.combos;
+      final up = move[0];
+      final down = move[1];
+      bindings
+        ..addEntries(
+          CodeLabShortcut.commandMenuRun
+              .bind(() => _handleInlineEnter(filteredCommands))
+              .entries,
+        )
+        ..addEntries(
+          {
+            for (final a in down.activators)
+              a: () => _moveInlineSelection(1, filteredCommands.length),
+            for (final a in up.activators)
+              a: () => _moveInlineSelection(-1, filteredCommands.length),
+          }.entries,
+        )
+        ..addEntries(
+          CodeLabShortcut.commandMenuClose.bind(_closeInlinePalette).entries,
+        );
     } else if (widget.onCancel != null && widget.canCancel) {
-      bindings[const SingleActivator(LogicalKeyboardKey.escape)] = _cancel;
+      bindings.addAll(CodeLabShortcut.cancelTurn.bind(_cancel));
     }
 
     return bindings;

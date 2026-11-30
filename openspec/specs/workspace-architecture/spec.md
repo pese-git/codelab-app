@@ -211,3 +211,38 @@ CodeLab SHALL проверять границы пакетов тестом `pac
 - **WHEN** в `dependencies` файла `packages/dart/codelab_embedded/pubspec.yaml` появляется `codelab_client_core`
 - **THEN** `pubspec_allowlist_test.dart` падает и называет `codelab_client_core`
 
+### Requirement: Ядро клиента не зависит от языка интерфейса
+`codelab_client_core` и `codelab_client_acp` НЕ SHALL импортировать `package:intl/` и `package:flutter_localizations/`. Локализованный текст строит хост (desktop) по типизированным данным ядра. CLI показывает английские тексты ядра. Нарушение SHALL ловить сторож `codelab_architecture_tests` (`melos run guard`).
+
+Каталоги сообщений и сгенерированный код локализации SHALL жить только в `apps/codelab_desktop/lib/l10n/` и `packages/flutter/codelab_ui/lib/src/l10n/`. Сгенерированный код SHALL совпадать с каталогами ARB; это проверяет скрипт Melos `l10n:check` в составе `check`.
+
+#### Scenario: intl в ядре клиента
+- **WHEN** файл в `packages/dart/codelab_client_core/lib/` импортирует `package:intl/intl.dart`
+- **THEN** `melos run guard` падает и называет файл и импорт
+
+#### Scenario: Устаревший сгенерированный код
+- **WHEN** в `app_en.arb` изменён текст сообщения, а `lib/l10n/app_localizations_en.dart` не перегенерирован
+- **THEN** `melos run l10n:check` завершается с ошибкой и называет файл
+
+### Requirement: Onboarding app без dart:io
+Код `apps/codelab_desktop/lib/features/onboarding/` НЕ SHALL импортировать `dart:io`: файлы, хранилище секретов и `shared_preferences` onboarding получает только портами (`OnboardingProbe`, `OnboardingPreferences`), а их адаптеры лежат в `lib/app/` и `lib/core/platform/` (SETUP-9; design.md change `add-app-onboarding`, D15). Сторож `codelab_architecture_tests` SHALL проверять это правилом в `test/support/rules.dart`; запрет `package:codelab_setup/io.dart` вне `lib/app/` действует для этого каталога по существующему правилу app.
+
+#### Scenario: dart:io в onboarding
+- **WHEN** файл в `apps/codelab_desktop/lib/features/onboarding/application/` импортирует `dart:io`
+- **THEN** `melos run guard` сообщает нарушение и называет файл
+
+#### Scenario: IO-барель моста в onboarding
+- **WHEN** файл в `apps/codelab_desktop/lib/features/onboarding/presentation/` импортирует `package:codelab_setup/io.dart`
+- **THEN** `melos run guard` сообщает нарушение, а тот же импорт в `apps/codelab_desktop/lib/app/onboarding_probe.dart` нарушением не является
+
+### Requirement: Плагин перетаскивания из ОС только в адаптере платформы
+В `apps/codelab_desktop/lib` импорт `package:desktop_drop/` SHALL быть разрешён только файлу `core/platform/os_drop_region.dart` (адаптер `OsDropRegion`). Остальной код app получает от него список путей и колбэки входа и выхода перетаскивания. Типы плагина (`DropTarget`, `DropDoneDetails`, `XFile` плагина) за пределы адаптера НЕ SHALL выходить (AGENTS.md §11, `platform-integration.md` §8, §37; design.md change `add-empty-project-screen`, D3). Нарушение SHALL ловить сторож `codelab_architecture_tests` (`melos run guard`) правилом в `test/support/rules.dart`. `packages/flutter/codelab_ui` от плагина НЕ SHALL зависеть.
+
+#### Scenario: Плагин в виджете рабочего места
+- **WHEN** файл `apps/codelab_desktop/lib/features/workbench/presentation/widgets/open_project_screen.dart` импортирует `package:desktop_drop/desktop_drop.dart`
+- **THEN** `melos run guard` сообщает нарушение и называет файл и импорт
+
+#### Scenario: Плагин в адаптере
+- **WHEN** импорт `package:desktop_drop/desktop_drop.dart` есть только в `apps/codelab_desktop/lib/core/platform/os_drop_region.dart`
+- **THEN** `melos run guard` нарушений этого правила не находит
+

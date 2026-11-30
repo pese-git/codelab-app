@@ -1,18 +1,24 @@
 import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/widget_previews.dart';
 
 import '../atomics/atomics.dart';
+import '../l10n/codelab_localizations.dart';
 import '../molecules/molecules.dart';
 import 'codelab_activity_bar.dart';
+import 'codelab_agents_pane.dart';
 import 'codelab_app_bar.dart';
 import 'codelab_approval_prompt.dart';
 import 'codelab_command_palette_surface.dart';
 import 'codelab_connection_screen.dart';
 import 'codelab_file_preview.dart';
 import 'codelab_file_tree.dart';
+import 'codelab_open_project_screen.dart';
 import 'codelab_progress_checklist.dart';
+import 'codelab_protocol_pane.dart';
 import 'codelab_session_pane_header.dart';
 import 'codelab_session_sidebar.dart';
+import 'codelab_shortcut_table.dart';
 import 'codelab_settings_navigation.dart';
 import 'codelab_start_screen.dart';
 import 'codelab_status_table.dart';
@@ -20,6 +26,7 @@ import 'codelab_terminal_pane.dart';
 import 'codelab_tool_dock.dart';
 import 'codelab_transcript_panel.dart';
 import 'codelab_transcript_row.dart';
+import 'codelab_usage_pane.dart';
 import 'codelab_workbench_layout.dart';
 
 const codelabOrganismPreviewGroup = 'ACP organisms';
@@ -27,7 +34,7 @@ const codelabOrganismPreviewGroup = 'ACP organisms';
 @Preview(
   name: 'Status table',
   group: codelabOrganismPreviewGroup,
-  size: Size(820, 260),
+  size: Size(820, 320),
 )
 Widget codelabStatusTablePreview() {
   return const _AcpOrganismPreviewSurface(child: _StatusTableSample());
@@ -36,7 +43,7 @@ Widget codelabStatusTablePreview() {
 @Preview(
   name: 'Status table dark',
   group: codelabOrganismPreviewGroup,
-  size: Size(820, 260),
+  size: Size(820, 320),
   brightness: Brightness.dark,
 )
 Widget codelabStatusTableDarkPreview() {
@@ -85,11 +92,92 @@ class _StatusTableSample extends StatelessWidget {
         ),
         const CodeLabStatusTableRow(
           cells: [
+            CodeLabStatusTableCell('filesystem', mono: true),
+            // Длинный статус переносится на вторую строку (`maxLines: 3`).
+            CodeLabStatusTableCell(
+              'failed · retry in 24 s after the connection was refused',
+              tone: CodeLabStatusTone.danger,
+              maxLines: 3,
+            ),
+            CodeLabStatusTableCell('—', muted: true),
+            CodeLabStatusTableCell('—', muted: true),
+          ],
+        ),
+        const CodeLabStatusTableRow(
+          cells: [
             CodeLabStatusTableCell('playwright', mono: true),
             CodeLabStatusTableCell('disabled', tone: CodeLabStatusTone.idle),
             CodeLabStatusTableCell('—', muted: true),
             CodeLabStatusTableCell('—', muted: true),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+@Preview(
+  name: 'Skills table',
+  group: codelabOrganismPreviewGroup,
+  size: Size(820, 300),
+)
+Widget codelabSkillsTablePreview() {
+  return const _AcpOrganismPreviewSurface(child: _SkillsTableSample());
+}
+
+/// Пример таблицы навыков (артборд `Extensions`, change `add-app-skills-page`,
+/// D12): описание второй строкой, теги, включённый и неактивный переключатели,
+/// недоверенный текст с видимым `U+202E`.
+class _SkillsTableSample extends StatelessWidget {
+  const _SkillsTableSample();
+
+  @override
+  Widget build(BuildContext context) {
+    return CodeLabStatusTable(
+      columns: const ['SKILL', 'SOURCE'],
+      columnFlex: const [3, 1],
+      rows: [
+        CodeLabStatusTableRow(
+          cells: const [
+            CodeLabStatusTableCell(
+              'review',
+              mono: true,
+              secondary: 'Review a pull request and summarize follow-ups.',
+              tags: [
+                CodeLabStatusTableTag('Overrides user skill'),
+                CodeLabStatusTableTag(
+                  '1 warning',
+                  tone: CodeLabTone.warning,
+                  tooltip: 'SKILL.md: unknown frontmatter key',
+                ),
+              ],
+              untrusted: true,
+            ),
+            CodeLabStatusTableCell('project'),
+          ],
+          toggle: CodeLabStatusTableToggle(
+            value: true,
+            label: 'Enable review',
+            onChanged: (_) {},
+          ),
+        ),
+        const CodeLabStatusTableRow(
+          cells: [
+            CodeLabStatusTableCell(
+              'deploy\u202Egpj',
+              mono: true,
+              secondary: 'Deploy from a file written by another agent.',
+              tags: [CodeLabStatusTableTag('Command only')],
+              untrusted: true,
+            ),
+            CodeLabStatusTableCell('~/.agents/skills'),
+          ],
+          toggle: CodeLabStatusTableToggle(
+            value: false,
+            label: 'Enable deploy',
+            onChanged: null,
+            tooltip: 'Set in project config; edit it there.',
+          ),
         ),
       ],
     );
@@ -350,6 +438,122 @@ Widget codelabApprovalPromptPreview() {
   );
 }
 
+/// Пример экрана на русском: полоса одобрения с делегатом кита и `ru`
+/// (`add-desktop-localization`, D4). Подписи вариантов — текст агента, они
+/// остаются как пришли.
+@Preview(
+  name: 'Approval prompt (ru)',
+  group: codelabOrganismPreviewGroup,
+  size: Size(620, 160),
+)
+Widget codelabApprovalPromptRuPreview() {
+  return const _AcpOrganismPreviewSurface(
+    locale: Locale('ru'),
+    child: SizedBox(
+      width: 620,
+      child: CodeLabApprovalPrompt(
+        reason: 'The agent wants to verify the Flutter UI package.',
+        rawInput: '{\n  "command": "fvm dart run melos run analyze"\n}',
+        onOptionSelected: codelabPreviewApprovalSelected,
+        options: [
+          CodeLabApprovalOption(
+            id: 'allow_once',
+            label: 'Allow once',
+            kind: CodeLabApprovalOptionKind.allowOnce,
+          ),
+          CodeLabApprovalOption(
+            id: 'allow_always',
+            label: 'Always allow melos run analyze',
+            kind: CodeLabApprovalOptionKind.allowAlways,
+          ),
+          CodeLabApprovalOption(
+            id: 'reject_once',
+            label: 'Reject',
+            kind: CodeLabApprovalOptionKind.rejectOnce,
+          ),
+          CodeLabApprovalOption(
+            id: 'reject_always',
+            label: 'Always reject',
+            kind: CodeLabApprovalOptionKind.rejectAlways,
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Пример полосы одобрения с клавиатурным фокусом: рамка вместо подсказки
+/// перехода (change `fix-approval-focus`, D4). Фокус ставится после первого
+/// кадра, как это делает лента по «Go to approval». Обычное превью
+/// «Approval prompt» показывает полосу без фокуса, с подсказкой.
+@Preview(
+  name: 'Approval prompt (focused)',
+  group: codelabOrganismPreviewGroup,
+  size: Size(620, 160),
+)
+Widget codelabApprovalPromptFocusedPreview() {
+  return const _AcpOrganismPreviewSurface(
+    child: SizedBox(width: 620, child: _FocusedApprovalPrompt()),
+  );
+}
+
+/// Полоса одобрения, которой после первого кадра передан фокус.
+///
+/// Почему: фокус полосы нельзя задать параметром — он принадлежит её
+/// `State` (D4, п. 3), а превью должно показать рамку.
+/// Как использовать: только в превью; ищет узел полосы по
+/// [CodeLabApprovalPrompt.barKey], как лента.
+class _FocusedApprovalPrompt extends StatefulWidget {
+  const _FocusedApprovalPrompt();
+
+  @override
+  State<_FocusedApprovalPrompt> createState() => _FocusedApprovalPromptState();
+}
+
+class _FocusedApprovalPromptState extends State<_FocusedApprovalPrompt> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      Element? bar;
+      void visit(Element element) {
+        if (bar != null) return;
+        if (element.widget.key == CodeLabApprovalPrompt.barKey) {
+          bar = element;
+          return;
+        }
+        element.visitChildren(visit);
+      }
+
+      (context as Element).visitChildren(visit);
+      if (bar case final found?) {
+        Focus.maybeOf(found, createDependency: false)?.requestFocus();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return const CodeLabApprovalPrompt(
+      reason: 'The agent wants to verify the Flutter UI package.',
+      onOptionSelected: codelabPreviewApprovalSelected,
+      options: [
+        CodeLabApprovalOption(
+          id: 'allow_once',
+          label: 'Allow once',
+          kind: CodeLabApprovalOptionKind.allowOnce,
+        ),
+        CodeLabApprovalOption(
+          id: 'reject_once',
+          label: 'Reject',
+          kind: CodeLabApprovalOptionKind.rejectOnce,
+        ),
+      ],
+    );
+  }
+}
+
 @Preview(
   name: 'Activity bar — plan collapsed',
   group: codelabOrganismPreviewGroup,
@@ -464,6 +668,130 @@ Widget codelabStartScreenPreview() {
     ),
   );
 }
+
+/// Экран «проект не выбран» (кадр 11a, change `add-empty-project-screen`,
+/// D1): герой, пояснение, кнопка с подсказкой, зона, карточка агента и
+/// InfoBar. Тёмная тема, язык `en`.
+@Preview(
+  name: 'Open project screen (dark)',
+  group: codelabOrganismPreviewGroup,
+  size: Size(620, 640),
+)
+Widget codelabOpenProjectScreenPreview() => _openProjectPreview(
+  const Locale('en'),
+  title: 'Open a project',
+  description:
+      'Choose the folder you want to work in. The agent starts in it, and '
+      "sessions get it as their working directory. The agent can't read or "
+      'write outside it.',
+  openLabel: 'Open folder…',
+  dropLabel: 'Drop a folder here to open it',
+  dropHint: 'Files are not accepted — only a folder',
+  agentName: 'Embedded agent',
+  agentNote: 'Starts when you open a folder. Nothing runs before that.',
+  settingsLinkLabel: 'Change in Settings › Connection',
+  infoTitle: 'New session needs a folder',
+  infoBody:
+      'Ctrl+N without a project opens the same folder picker. Opened folders '
+      'appear in the sidebar as recent projects.',
+);
+
+/// То же на языке `ru` (проверка длинных русских подписей).
+@Preview(
+  name: 'Open project screen (dark, ru)',
+  group: codelabOrganismPreviewGroup,
+  size: Size(620, 640),
+)
+Widget codelabOpenProjectScreenRuPreview() => _openProjectPreview(
+  const Locale('ru'),
+  title: 'Откройте проект',
+  description:
+      'Выберите папку, в которой хотите работать. Агент запускается в ней, '
+      'а сессии получают её рабочей папкой. Агент не читает и не пишет вне неё.',
+  openLabel: 'Открыть папку…',
+  dropLabel: 'Бросьте папку сюда, чтобы открыть её',
+  dropHint: 'Файлы не принимаются — только папка',
+  agentName: 'Встроенный агент',
+  agentNote: 'Запускается, когда вы откроете папку. До этого ничего не идёт.',
+  settingsLinkLabel: 'Изменить в «Настройки › Подключение»',
+  infoTitle: 'Для новой сессии нужна папка',
+  infoBody:
+      'Ctrl+N без проекта открывает тот же выбор папки. Открытые папки '
+      'попадают в сайдбар как недавние проекты.',
+);
+
+Widget _openProjectPreview(
+  Locale locale, {
+  required String title,
+  required String description,
+  required String openLabel,
+  required String dropLabel,
+  required String dropHint,
+  required String agentName,
+  required String agentNote,
+  required String settingsLinkLabel,
+  required String infoTitle,
+  required String infoBody,
+}) {
+  return _AcpOrganismPreviewSurface(
+    brightness: Brightness.dark,
+    locale: locale,
+    child: SizedBox(
+      width: 620,
+      height: 640,
+      child: CodeLabOpenProjectScreen(
+        title: title,
+        description: description,
+        openLabel: openLabel,
+        openShortcut: 'Ctrl+O',
+        onOpen: codelabPreviewConnect,
+        dropLabel: dropLabel,
+        dropHint: dropHint,
+        agentName: agentName,
+        agentDetail: 'in-process · profile of this window',
+        agentNote: agentNote,
+        settingsLinkLabel: settingsLinkLabel,
+        onOpenSettings: codelabPreviewConnect,
+        infoTitle: infoTitle,
+        infoBody: infoBody,
+      ),
+    ),
+  );
+}
+
+/// Тело экрана «проект не выбран» без ссылки в настройки и без InfoBar
+/// (шаг «Open a project» onboarding, change `add-onboarding-project-step`,
+/// D4). Тёмная тема, язык `en`; прокрутку и заголовок даёт хост.
+@Preview(
+  name: 'Open project body (dark)',
+  group: codelabOrganismPreviewGroup,
+  size: Size(620, 480),
+)
+Widget codelabOpenProjectBodyPreview() => _AcpOrganismPreviewSurface(
+  brightness: Brightness.dark,
+  locale: const Locale('en'),
+  child: SizedBox(
+    width: 620,
+    height: 480,
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: CodeLabOpenProjectBody(
+        description:
+            'Choose the folder you want to work in. The agent starts in it, '
+            "and sessions get it as their working directory. The agent can't "
+            'read or write outside it.',
+        openLabel: 'Open folder…',
+        openShortcut: 'Ctrl+O',
+        onOpen: codelabPreviewConnect,
+        dropLabel: 'Drop a folder here to open it',
+        dropHint: 'Files are not accepted — only a folder',
+        agentName: 'Embedded agent',
+        agentDetail: 'in-process · profile of this window',
+        agentNote: 'Starts when you open a folder. Nothing runs before that.',
+      ),
+    ),
+  ),
+);
 
 /// Дерево файлов (артборд `Files`): раскрытая папка, ссылка наружу и строка
 /// «… N more». Пути вымышленные, без данных пользователя.
@@ -725,6 +1053,233 @@ Widget codelabSettingsNavigationPreview() {
 }
 
 @Preview(
+  name: 'Protocol pane',
+  group: codelabOrganismPreviewGroup,
+  size: Size(440, 640),
+)
+Widget codelabProtocolPanePreview() {
+  return _AcpOrganismPreviewSurface(
+    child: CodeLabProtocolPane(
+      view: CodeLabProtocolView.frames,
+      onViewChanged: (_) {},
+      framesCount: 412,
+      logCount: 1284,
+      viewHint: 'Alt+← / Alt+→ previous / next frame',
+      columns: const ['', 'Method', 'Id', 'Time'],
+      rows: const [
+        CodeLabProtocolTableRow(
+          id: '1',
+          cells: ['→', 'session/new', '1', '12:00:01'],
+          tag: 'connection',
+        ),
+        CodeLabProtocolTableRow(
+          id: '2',
+          cells: ['←', 'session/update · tool_call', '—', '12:00:02'],
+          selected: true,
+        ),
+        CodeLabProtocolTableRow(
+          id: '3',
+          cells: ['←', 'error -32603 · Internal error', '5', '12:00:03'],
+          tone: CodeLabTone.danger,
+        ),
+      ],
+      onRowSelected: (_) {},
+      detail: CodeLabProtocolDetail(
+        title: '← session/update · tool_call',
+        tags: const [
+          CodeLabProtocolTag(label: 'agent → client'),
+          CodeLabProtocolTag(label: '2.0 KB', tone: CodeLabTone.accent),
+        ],
+        info: const CodeLabProtocolInfo(
+          title: 'Debug build: full payloads.',
+          message:
+              'Release builds keep metadata only. Secrets are masked before '
+              'a frame is stored.',
+          tone: CodeLabTone.warning,
+        ),
+        segments: const [
+          CodeLabMaskedSegment('{\n  "apiKey": "', masked: false),
+          CodeLabMaskedSegment('<redacted>', masked: true),
+          CodeLabMaskedSegment('"\n}', masked: false),
+        ],
+        onCopy: codelabPreviewCancel,
+      ),
+      footer: 'Panes follow the focused session · ⇧⌘I',
+    ),
+  );
+}
+
+@Preview(
+  name: 'Usage pane',
+  group: codelabOrganismPreviewGroup,
+  size: Size(440, 640),
+)
+Widget codelabUsagePanePreview() {
+  return _AcpOrganismPreviewSurface(
+    child: SingleChildScrollView(
+      child: CodeLabUsagePane(
+        title: 'This session',
+        statusLine: 'Ledger: up to date · 12 records',
+        statusHint: 'refreshed from the session journal (stale)',
+        showRebuild: true,
+        showExport: true,
+        onRebuild: codelabPreviewCancel,
+        onExport: codelabPreviewCancel,
+        cards: const [
+          CodeLabUsageCard(
+            id: 'input',
+            title: 'Input',
+            value: '184.2k',
+            detail: 'cache read 121.0k · write 18.4k',
+          ),
+          CodeLabUsageCard(
+            id: 'output',
+            title: 'Output',
+            value: '9.8k',
+            detail: 'reasoning 1.2k',
+          ),
+          CodeLabUsageCard(
+            id: 'cost',
+            title: 'Cost',
+            value: r'~$2.26',
+            detail: 'agent sent no usage for some steps',
+            tone: CodeLabTone.warning,
+          ),
+          CodeLabUsageCard(
+            id: 'turns',
+            title: 'Turns · steps',
+            value: '3 · 7',
+            detail: 'avg 2.3 steps per turn',
+          ),
+        ],
+        budget: const CodeLabUsageBudget(
+          title: 'This turn',
+          footnote:
+              'When a limit is hit, the turn stops at the next step boundary.',
+          rows: [
+            CodeLabUsageBudgetRow(
+              id: 'steps',
+              label: 'Steps',
+              value: '3 / 50',
+              fill: 0.06,
+            ),
+            CodeLabUsageBudgetRow(
+              id: 'tokens',
+              label: 'Tokens',
+              value: '92.0k / 200.0k',
+              fill: 0.46,
+              hint: 'input + output, including subagents',
+            ),
+            CodeLabUsageBudgetRow(
+              id: 'cost',
+              label: 'Cost',
+              value: r'$0.41 / $0.50',
+              fill: 0.82,
+              tone: CodeLabTone.warning,
+            ),
+            CodeLabUsageBudgetRow(
+              id: 'time',
+              label: 'Time',
+              value: '3:00 / 10:00',
+              fill: 0.3,
+            ),
+          ],
+        ),
+        turns: const [
+          CodeLabUsageRow(
+            id: '3',
+            label: '3 · “Fix the build”',
+            input: '41.0k',
+            output: '2.1k',
+            cost: r'$0.0041',
+            running: true,
+            children: [
+              CodeLabUsageRow(
+                id: '3-0',
+                label: 'step 1 · Read lib/main.dart',
+                input: '20.0k',
+                output: '600',
+                cost: r'$0.002',
+                hint: 'openai/gpt-5',
+              ),
+              CodeLabUsageRow(
+                id: '3-1',
+                label: 'step 2 · reply',
+                input: '21.0k',
+                output: '1.5k',
+                cost: r'$0.0021',
+              ),
+            ],
+          ),
+          CodeLabUsageRow(
+            id: '2',
+            label: '2',
+            input: '—',
+            output: '—',
+            cost: '—',
+          ),
+        ],
+        models: const [
+          CodeLabUsageRow(
+            id: 'openai/gpt-5',
+            label: 'openai / gpt-5',
+            input: '184.2k',
+            output: '9.8k',
+            cost: r'$2.26',
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+@Preview(
+  name: 'Agents pane',
+  group: codelabOrganismPreviewGroup,
+  size: Size(620, 360),
+)
+Widget codelabAgentsPanePreview() {
+  return _AcpOrganismPreviewSurface(
+    child: CodeLabAgentsPane(
+      counts: const {
+        CodeLabAgentRowState.running: 1,
+        CodeLabAgentRowState.done: 1,
+      },
+      selectedId: 'a1',
+      rows: const [
+        CodeLabAgentRow(
+          id: 'a1',
+          depth: 1,
+          type: 'review',
+          title: 'Review the change',
+          state: CodeLabAgentRowState.running,
+          time: '12s',
+          calls: '3 tool calls',
+        ),
+        CodeLabAgentRow(
+          id: 'a2',
+          depth: 2,
+          type: 'explore',
+          title: 'Find auth code',
+          state: CodeLabAgentRowState.done,
+          time: '19s',
+          calls: '2 tool calls',
+          tokens: '10.2k',
+        ),
+      ],
+      steps: const [
+        CodeLabToolCallRow(
+          id: 's1',
+          status: CodeLabToolCallStatus.succeeded,
+          label: 'Read',
+          detail: 'lib/auth.dart',
+        ),
+      ],
+    ),
+  );
+}
+
+@Preview(
   name: 'Terminal pane',
   group: codelabOrganismPreviewGroup,
   size: Size(520, 260),
@@ -758,13 +1313,103 @@ Widget codelabTerminalPanePreview() {
   );
 }
 
+/// Таблица сочетаний страницы «Keyboard» на английском (change
+/// `add-app-keyboard-page`, D6). Тексты передаёт app, здесь они фиктивные.
+@Preview(
+  name: 'Shortcut table',
+  group: codelabOrganismPreviewGroup,
+  size: Size(860, 360),
+)
+Widget codelabShortcutTablePreview() {
+  return _AcpOrganismPreviewSurface(
+    child: CodeLabShortcutTable(
+      actionHeader: 'Action',
+      shortcutHeader: 'Shortcut',
+      whereHeader: 'Where',
+      groups: _shortcutTableGroups(
+        global: 'Global',
+        approvals: 'Approvals',
+        openPalette: 'Open the command palette',
+        workbench: 'Workbench',
+        allowAlways: 'Allow always',
+        pendingApproval: 'Pending approval in focus',
+      ),
+    ),
+  );
+}
+
+/// Тот же экран на русском: делегат кита переводит союз в подписи
+/// альтернатив, клавиши не переводятся (D5).
+@Preview(
+  name: 'Shortcut table (ru)',
+  group: codelabOrganismPreviewGroup,
+  size: Size(860, 360),
+)
+Widget codelabShortcutTableRuPreview() {
+  return _AcpOrganismPreviewSurface(
+    locale: const Locale('ru'),
+    child: CodeLabShortcutTable(
+      actionHeader: 'Действие',
+      shortcutHeader: 'Сочетание',
+      whereHeader: 'Где',
+      groups: _shortcutTableGroups(
+        global: 'Общие',
+        approvals: 'Одобрения',
+        openPalette: 'Открыть палитру команд',
+        workbench: 'Рабочее место',
+        allowAlways: 'Всегда разрешать',
+        pendingApproval: 'Ожидающее одобрение в фокусе',
+      ),
+    ),
+  );
+}
+
+List<CodeLabShortcutTableGroup> _shortcutTableGroups({
+  required String global,
+  required String approvals,
+  required String openPalette,
+  required String workbench,
+  required String allowAlways,
+  required String pendingApproval,
+}) => [
+  CodeLabShortcutTableGroup(
+    key: const ValueKey('preview-group-global'),
+    title: global,
+    rows: [
+      CodeLabShortcutTableRow(
+        key: const ValueKey('preview-row-command-palette'),
+        action: openPalette,
+        combos: CodeLabShortcut.commandPalette.combos,
+        where: workbench,
+      ),
+    ],
+  ),
+  CodeLabShortcutTableGroup(
+    key: const ValueKey('preview-group-approvals'),
+    title: approvals,
+    rows: [
+      CodeLabShortcutTableRow(
+        key: const ValueKey('preview-row-allow-always'),
+        action: allowAlways,
+        combos: CodeLabShortcut.allowAlways.combosFor(defaultTargetPlatform),
+        where: pendingApproval,
+      ),
+    ],
+  ),
+];
+
 class _AcpOrganismPreviewSurface extends StatelessWidget {
   const _AcpOrganismPreviewSurface({
     required this.child,
     this.brightness = Brightness.light,
+    this.locale = const Locale('en'),
   });
 
   final Widget child;
+
+  /// Язык превью: `en` по умолчанию, `ru` — пример экрана с делегатом кита
+  /// (`add-desktop-localization`, D4).
+  final Locale locale;
 
   /// Тема превью: тёмный вариант нужен таблице с тегами и обводками (D19).
   final Brightness brightness;
@@ -774,8 +1419,9 @@ class _AcpOrganismPreviewSurface extends StatelessWidget {
     // `InfoBar` заметок ленты читает `FluentLocalizations`; превью
     // рендерятся без `FluentApp`, поэтому локализации подключаются здесь.
     return Localizations(
-      locale: const Locale('en'),
+      locale: locale,
       delegates: const [
+        CodeLabLocalizations.delegate,
         FluentLocalizations.delegate,
         DefaultWidgetsLocalizations.delegate,
       ],

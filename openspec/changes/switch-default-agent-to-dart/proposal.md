@@ -32,7 +32,7 @@
 ## Не входит
 
 - **9.4 — поставка** (`release.yml`, установщики, каналы U-29, подписанные `SHA256SUMS`). Это change `add-release-pipeline-and-installer`, веха M4. Вместе с ним в 9.7 входят инструкция установки и `docs/release/verify.md`.
-- **Подписанные дистрибутивы app (D-16)** — change `add-signed-app-distributions`. **Политика конфиденциальности (D-18)**, `PRIVACY.md` и ссылка на неё в README — change `add-privacy-policy`.
+- **Подписанные дистрибутивы app (D-16)** — change `add-signed-app-distributions`. **Политика конфиденциальности (D-18)** и **условия использования (D-29**, решение пользователя 2026-11-20), `PRIVACY.md`, `TERMS.md` и ссылки на них в README — change `add-app-legal-page` (архив `openspec/changes/archive/2026-11-20-add-app-legal-page/`; `dart-agent-and-clients` §12.7.7, §12.7.7а).
 - **9.6 — онбординг** — сделан change `add-provider-setup-ui` (архив `2026-11-09`). Onboarding app (D-11) — отдельный change после `add-app-navigation-shell`.
 - **9.9 — заморозка и удаление Python-агента, алиас `codelab serve`** — change `retire-python-agent`: по плану этапа 9 в его scope входят «заморозка, сроки удаления, алиасы команд». Заморозка входит в ворота MVP, поэтому итерация 4 этого change зависит от того, что `retire-python-agent` хотя бы опубликовал политику заморозки (design.md, D1; решение Q3). Политика — раздел [«Поддержка Python-агента»](../../../docs/user/migrating-from-python-agent.md#поддержка-python-агента); задача 4.4 закрывается итерацией 0 `retire-python-agent` и его внешним шагом E.1 (README Python-репозитория). Закрыто 2026-11-11: итерация 0 влита в `develop` коммитом `44e9b78e` (pese-git/codelab-app#274); баннер — [`f2e440cf`](https://github.com/pese-git/codelab-agent/commit/f2e440cf66a9a9cdc5027975156cde7a64abe232), ссылки на условия поддержки и `docs/user/` — [`d6bf0020`](https://github.com/pese-git/codelab-agent/commit/d6bf0020af2166a7b4abf6f44996b7068d930fef); описание репозитория на GitHub — «Заморожен: только исправления безопасности. CodeLab теперь — pese-git/codelab-app».
 - **9.11 — решение о песочнице ОС (P-13)** — ADR вехи M4.
@@ -97,11 +97,13 @@
 
 | № | Дата | Коммит | Запуск | Обязательные джобы, `parity` | Итог |
 |---|---|---|---|---|---|
-| 1 | — | — | — | — | — |
-| 2 | — | — | — | — | — |
-| 3 | — | — | — | — | — |
+| 1 | 2026-11-22 | `cf7c2fad` | https://github.com/pese-git/codelab-app/actions/runs/45013491670 (попытка 1) | все 14 `success`, `parity` `success` | ✅ |
+| 2 | 2026-11-23 | `c1161066` | https://github.com/pese-git/codelab-app/actions/runs/45167547895 (попытка 1) | все 14 `success`, `parity` `success` | ✅ |
+| 3 | 2026-11-24 | `2eabe0ec` | https://github.com/pese-git/codelab-app/actions/runs/45401129101 (попытка 1) | все 14 `success`, `parity` `success` | ✅ |
 
 Красный, пропущенный или вручную перезапущенный запуск обнуляет счёт.
+
+Счёт начат с первого зелёного `parity` после merge pull request #413 (задача 4.0). Ночь 2026-11-21 (https://github.com/pese-git/codelab-app/actions/runs/44895089449) красная и в счёт не входит. Отчёт третьей ночи — [`evidence/nightly/`](evidence/nightly/README.md): 173 доказательства 77 строк Must, `pass` 154, `deferred` 19 (только `app:`), прочих статусов нет.
 
 ### Flutter-тесты приложения на macOS (`release/<version>`, один коммит)
 

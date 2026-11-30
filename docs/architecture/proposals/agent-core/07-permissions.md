@@ -28,17 +28,24 @@ final class PermissionKey {                        // никогда не «ви
 final class PermissionRequest {
   const PermissionRequest({required this.toolCallId, required this.tool, required this.kind,
       required this.tier, required this.title, required this.rawInput, this.locations = const [],
-      this.diffs = const [], this.reason, this.allowAlwaysOffered = true, this.criticalLabel});
+      this.diffs = const [], this.pattern, this.reason, this.allowAlwaysOffered = true,
+      this.criticalLabel, this.subagent});
   final String toolCallId, tool, title;
   final ToolKind kind; final ToolTier tier;      // tool.kindOf(args), tool.tierOf(args) (§6.2)
   final Map<String, Object?> rawInput;             // приведённые аргументы (PERM-6)
   final List<Location> locations;
   final List<FileDiff> diffs;                      // по одному на файл; из ToolPrepared.presentation или present(args, ctx)
+  final String? pattern;                           // шаблон «разрешить всегда» (§7.5): им клиент называет
+                                                   // варианты allow_always / reject_always (§13.9)
   final String? reason;                            // например, 'critical command: recursive delete of /'
   final bool allowAlwaysOffered;                   // false для критических шаблонов
   final String? criticalLabel;                     // после MVP: метка критического шаблона §7.6 или
                                                    // 'agent configuration' (§7.6.1); из неё AcpPermissionGate
                                                    // берёт _meta.codelab.label, A2aPermissionGate отклоняет (§17.15.4)
+  final SubagentRequestRef? subagent;              // change add-subagents-and-tasks, итерация 3: кто из потомков
+                                                   // спрашивает — {id, type, description, depth, path,
+                                                   // parentToolCallId}; ставит SubagentPermissionGate (§17.3.3),
+                                                   // AcpPermissionGate кладёт в _meta.codelab.subagent; у корня null
 }
 
 enum PermissionDecision { allowOnce, allowAlways, rejectOnce, rejectAlways, cancelled }
@@ -67,8 +74,11 @@ final class PermissionPolicy {
       : decisions = decisions ?? PermissionDecisionStore();
   PermissionMode mode;
   /// Если задан, читается при каждом решении вместо `mode` (после MVP: эффективный режим
-  /// субагента `narrow(parentMode(), type.mode)`, SUB-2, §17.3.3).
-  final PermissionMode Function()? modeOf;
+  /// субагента `narrow(parentMode(), type.mode)`, SUB-2, §17.3.3). Значение — пара «режим
+  /// разрешений и запрещённые без вопроса уровни»: сужение `ask` + `plan` даёт `alwaysAsk` с
+  /// запретом write/exec, одного `PermissionMode` для этого мало (сверка с кодом, design.md
+  /// change add-subagents-and-tasks, D36, Т3).
+  final ModeResolution Function()? modeOf;   // typedef ModeResolution = ({PermissionMode mode, Set<ToolTier> deniedTiers})
   final PermissionGate? gate;
   final PolicyRules rules;
   final PermissionDecisionStore decisions;          // allowAlways и rejectAlways
@@ -171,10 +181,12 @@ decide(tool, args, id):
 ask(reason, allowAlwaysOffered = true):
   allowAlwaysOffered &= tool.offersAllowAlways(args)                     # после MVP: lsp rename (§17.8.9)
   if gate == null: return Denied('no approval interface is available')
-  t0 = clock.now()
-  d = await gate.request(PermissionRequest(kind: tool.kindOf(args), tier: tool.tierOf(args),
-        title, locations, diffs из ToolPrepared.presentation ?? present(args, ctx), allowAlwaysOffered, ...), cancel)
-  ctx.services.approvalWait.add(clock.now() - t0)   # исключается из maxDuration хода (§5.2)
+  ctx.services.approvalWait.begin(clock.now())       # объединение ожиданий исключается из maxDuration хода
+  try:                                               # (§5.2; change fix-usage-pane-live-cards, D6)
+    d = await gate.request(PermissionRequest(kind: tool.kindOf(args), tier: tool.tierOf(args),
+          title, locations, diffs из ToolPrepared.presentation ?? present(args, ctx), allowAlwaysOffered, ...), cancel)
+  finally:
+    ctx.services.approvalWait.end(clock.now())       # закрывается и при отмене
   switch d:
     allowOnce   → Allowed('user')
     allowAlways → allowAlways.add(key) (если allowAlwaysOffered, иначе как allowOnce); Allowed('user')
@@ -861,6 +873,7 @@ sequenceDiagram
 * `acp/set-mode-accept-edits` (критерий матрицы P-06, фикстура §14): `session/new` перечисляет пять режимов в порядке `plan`, `ask`, `standard`, `accept-edits`, `bypass`; `session/set_mode` с `modeId: "accept-edits"` → `{}` и `current_mode_update`; ход, где scripted модель зовёт `edit`, затем `exec` → для `edit` нет `session/request_permission`, `tool_call_update` `completed` с diff; для `exec` — `session/request_permission` без `_meta.codelab.critical`; синоним `acceptEdits` на входе нормализуется в `accept-edits` (PERM-10).
 * `agent_config_paths_test.dart` (8.10): пути от хоста в `bypass` и `autopilot`, symlink dotfiles, проектный конфиг корня запуска из сессии с другим `cwd`, файл `--config`, `exec` с `mv`/`rename`/`ln -sf`/`install`/`dd of=`/`cd ~/.codelab && …`, пути `~/…`, `$HOME/…`, `${CODELAB_HOME}/…`, `../../.codelab/…`, регистр, подмена каталога ссылкой (PERM-11; design.md change `add-config-writer-and-reload`, D8).
 * `exec_working_dir_test.dart` (change `harden-exec-cwd-tracking`): `cd -`, `pushd`/`popd`, `CDPATH` в строке, неизвестная цель, неудачный `cd`, подоболочка, конвейер, фон, внешний лаунчер, `eval`, `if`, цикл, функция, `find -execdir`, `git -c alias`, правила ревью D16–D18 (`&` и and-or список, `for x do`, `trap` со сменой каталога и без неё, динамическое имя, `command -v` и лаунчер по пути, пустой вход, косвенная запись переменной-команды, `..` после компоненты, `~+`/`~-`/`~user`, бюджет обхода с порогом 1 с, состояние вложенных оболочек, `trap` и цикл, меняющие состояние, скрытый текст, `enable` по имени команды, `~+`/`~-` в правиле «неизвестно», литеральное присваивание без команды, пределы стека и длины пути). Метка `write in unknown working directory` в `bypass` и `autopilot`. Обычная работа (`cd sub && make`, `pushd a; popd; make`) и чтение в неизвестном каталоге не критичны (§7.6.2). В `critical_patterns_test.dart` — зарезервированные слова, `trap`, `${…}` и `$((…))` с подстановками, `a+=1`/`a[0]=1` в префиксе, двойной `!`, кавычки и `$'…'` в `${…}`, условия арифметики, вложенность раскрытий (правило 9). `shell_dir_state_test.dart` — переходы `cd`/`pushd`/`popd`/`dirs`.
+* `permissions/approval_wait_policy_test.dart` (change `fix-usage-pane-live-cards`, D6; §7.4, псевдокод `ask`): `два одновременных одобрения политики — объединение, не сумма`; `отмена во время вопроса закрывает ожидание`; `исключение шлюза (не отмена) закрывает ожидание в finally`.
 * `acp_permission_gate_test.dart` на fake-клиенте: состав запроса совпадает с примером §7.8 (`rawInput`, `locations`, diff) (PERM-6); `cancelled` → отказ, ход продолжается (PERM-7); неизвестный `optionId` → отказ; поздний ответ после отмены игнорируется (PERM-4).
 
 ---

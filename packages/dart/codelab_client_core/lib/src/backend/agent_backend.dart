@@ -1,3 +1,4 @@
+import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_client_acp/codelab_client_acp.dart';
 
 /// Источник данных kit: соединение и сессии одного агента.
@@ -19,6 +20,38 @@ abstract interface class AgentBackend {
   Stream<ClientConnectionState> get connectionStates;
 
   Stream<AcpSession> get sessionChanges;
+
+  /// Уведомления `_codelab/session/usage` текущих соединений: сырые `params`
+  /// и поколение (change `add-usage-extension`, D8, D21 Т2). Кадры прежнего
+  /// транспорта реализация отбрасывает сама, как и для остальных потоков.
+  Stream<UsageNotification> get usageNotifications;
+
+  /// Кадры ACP текущих соединений (change `redesign-protocol-pane`, D2, D5);
+  /// кадры прежнего транспорта реализация отбрасывает сама. Поток закрывается
+  /// владельцем ядра.
+  Stream<ProtocolFrame> get protocolFrames;
+
+  /// Базовая политика payload ядра клиента (D3 change
+  /// `redesign-protocol-pane`, «Текст ошибки агента»).
+  ///
+  /// Почему в порту: kit решает по ней, что писать в `WorkspaceDiagnostic` о
+  /// сбое — текст агента (`full`) или только метаданные (`metadataOnly`).
+  /// Единственный источник — параметр конструктора ядра; второго параметра у
+  /// kit нет, рассинхронизация невозможна. Это не действующая политика
+  /// кадров: режим Trace её не меняет.
+  ProtocolPayloadPolicy get protocolPayloads;
+
+  /// Режим Trace кадров возможен: базовая политика ядра — `metadataOnly`
+  /// (D17).
+  bool get traceAvailable;
+
+  /// Включает или выключает режим Trace кадров (D17); при
+  /// `traceAvailable == false` — без эффекта.
+  void setFrameTrace(bool enabled);
+
+  /// Поколение текущего соединения (растёт при замене транспорта): по нему
+  /// kit отличает ответ запроса старого соединения (`AGENTS.md` §9).
+  int get generation;
 
   Future<ClientConnectionState> connect(AcpTransport transport);
 
@@ -43,6 +76,14 @@ abstract interface class AgentBackend {
   Future<AcpSession> setSessionConfigOption(
     SetSessionConfigOptionCommand command,
   );
+
+  /// Журнал usage сессии `_codelab/session/usage/ledger` (change
+  /// `add-usage-ledger`, D9): сырой результат и поколение отправки; только
+  /// при объявленном агентом `usageLedger`, иначе — исключение без кадра.
+  Future<UsageLedgerReply> requestUsageLedger({
+    required SessionId sessionId,
+    bool rebuild = false,
+  });
 }
 
 /// [AgentBackend] поверх `AcpClientApplication`.
@@ -66,6 +107,25 @@ final class AcpClientBackend implements AgentBackend {
 
   @override
   Stream<AcpSession> get sessionChanges => _application.sessionChanges;
+
+  @override
+  Stream<UsageNotification> get usageNotifications =>
+      _application.usageNotifications;
+
+  @override
+  Stream<ProtocolFrame> get protocolFrames => _application.protocolFrames;
+
+  @override
+  ProtocolPayloadPolicy get protocolPayloads => _application.protocolPayloads;
+
+  @override
+  bool get traceAvailable => _application.traceAvailable;
+
+  @override
+  void setFrameTrace(bool enabled) => _application.setFrameTrace(enabled);
+
+  @override
+  int get generation => _application.generation;
 
   @override
   Future<ClientConnectionState> connect(AcpTransport transport) =>
@@ -104,4 +164,10 @@ final class AcpClientBackend implements AgentBackend {
   Future<AcpSession> setSessionConfigOption(
     SetSessionConfigOptionCommand command,
   ) => _application.setSessionConfigOption(command);
+
+  @override
+  Future<UsageLedgerReply> requestUsageLedger({
+    required SessionId sessionId,
+    bool rebuild = false,
+  }) => _application.requestUsageLedger(sessionId: sessionId, rebuild: rebuild);
 }
