@@ -1,4 +1,5 @@
 import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/widget_previews.dart';
 
 import 'codelab_approval_option_group.dart';
@@ -7,12 +8,16 @@ import 'codelab_connection_status_row.dart';
 import 'codelab_form.dart';
 import 'codelab_key_value_list.dart';
 import 'codelab_prompt_composer.dart';
+import 'codelab_selector_bar.dart';
+import 'codelab_session_status_bar.dart';
+import 'codelab_setup_steps.dart';
 import 'codelab_settings_row.dart';
 import 'codelab_settings_section.dart';
 import 'codelab_step_breadcrumb.dart';
 import 'codelab_tool_call_summary.dart';
 import 'codelab_view_mode.dart';
 import '../atomics/atomics.dart';
+import '../l10n/codelab_localizations.dart';
 
 const codelabMoleculePreviewGroup = 'ACP molecules';
 
@@ -99,6 +104,69 @@ Widget codelabConnectionStatusRowPreview() {
 }
 
 @Preview(
+  name: 'Session status bar',
+  group: codelabMoleculePreviewGroup,
+  size: Size(620, 100),
+)
+Widget codelabSessionStatusBarPreview() {
+  // `Tooltip` сегментов требует `Overlay`; превью рендерится без `FluentApp`.
+  return _AcpPreviewSurface(
+    child: Overlay(
+      initialEntries: [
+        OverlayEntry(
+          builder: (_) => const CodeLabSessionStatusBar(
+            data: CodeLabSessionStatusData(
+              modelLabel: 'GPT-5',
+              modeLabel: 'Standard',
+              usage: CodeLabStatusSegment(
+                label: '12.3k → 1.2k',
+                tooltip:
+                    'input 9300 · output 1200 · cache read 3000 · '
+                    'cache write 0',
+              ),
+              cost: CodeLabStatusSegment(label: r'$0.0041 · session $1.20'),
+              context: CodeLabStatusSegment(
+                label: '85% context',
+                tone: CodeLabTone.warning,
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+@Preview(
+  name: 'Session status bar (clickable)',
+  group: codelabMoleculePreviewGroup,
+  size: Size(620, 100),
+)
+Widget codelabSessionStatusBarClickablePreview() {
+  // Со строкой связано `onTap` (change `add-desktop-usage-pane`, D6): вся
+  // строка кликабельна, подсказки сегментов остаются.
+  return _AcpPreviewSurface(
+    child: Overlay(
+      initialEntries: [
+        OverlayEntry(
+          builder: (_) => CodeLabSessionStatusBar(
+            onTap: () {},
+            data: const CodeLabSessionStatusData(
+              modelLabel: 'GPT-5',
+              usage: CodeLabStatusSegment(
+                label: '12.3k → 1.2k',
+                tooltip: 'input 9300 · output 1200',
+              ),
+              cost: CodeLabStatusSegment(label: r'$0.0041 · session $1.20'),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+@Preview(
   name: 'Connection banner lost',
   group: codelabMoleculePreviewGroup,
   size: Size(620, 140),
@@ -110,6 +178,7 @@ Widget codelabConnectionBannerPreview() {
     child: Localizations(
       locale: const Locale('en'),
       delegates: const [
+        CodeLabLocalizations.delegate,
         FluentLocalizations.delegate,
         DefaultWidgetsLocalizations.delegate,
       ],
@@ -118,6 +187,45 @@ Widget codelabConnectionBannerPreview() {
         message: 'Agent process exited with code 1.',
         onReconnect: () {},
         onConfigureConnection: () {},
+      ),
+    ),
+  );
+}
+
+/// Пример пользовательской палитры (`add-app-appearance-page`, D4): теги и
+/// значок берут цвета из `CodeLabPalette` в расширениях темы. Данные
+/// фиктивные.
+@Preview(
+  name: 'Custom palette tags',
+  group: codelabMoleculePreviewGroup,
+  size: Size(360, 120),
+)
+Widget codelabCustomPalettePreview() {
+  return FluentApp(
+    debugShowCheckedModeBanner: false,
+    theme: FluentThemeData(
+      extensions: const [
+        CodeLabPalette(
+          success: Color(0xFFA6E3A1),
+          warning: Color(0xFFF9E2AF),
+          danger: Color(0xFFF38BA8),
+          accent: Color(0xFF89B4FA),
+          info: Color(0xFF89B4FA),
+          diffAddBackground: Color(0x331E3A2A),
+          diffRemoveBackground: Color(0x333A1E26),
+          selection: Color(0x3345475A),
+        ),
+      ],
+    ),
+    home: const Padding(
+      padding: EdgeInsets.all(16),
+      child: Wrap(
+        spacing: 8,
+        children: [
+          CodeLabBadge(label: 'Done', tone: CodeLabTone.success),
+          CodeLabBadge(label: 'Failed', tone: CodeLabTone.danger),
+          CodeLabIcon(FluentIcons.info, tone: CodeLabTone.accent),
+        ],
       ),
     ),
   );
@@ -162,7 +270,7 @@ void codelabPreviewCancel() {}
 @Preview(
   name: 'Settings section with rows',
   group: codelabMoleculePreviewGroup,
-  size: Size(640, 220),
+  size: Size(640, 300),
 )
 Widget codelabSettingsSectionPreview() {
   return _AcpPreviewSurface(
@@ -180,6 +288,18 @@ Widget codelabSettingsSectionPreview() {
           title: 'Restart agent',
           description: 'Cancels running turns and reloads open sessions.',
           trailing: Button(onPressed: () {}, child: const Text('Restart')),
+        ),
+        // Элемент под описанием внутри карточки: узкая область, длинная подпись.
+        CodeLabSettingsRow(
+          title: 'Accent color',
+          description: 'Buttons, selection and focus use the system accent',
+          footer: Row(
+            children: [
+              ToggleSwitch(checked: false, onChanged: (_) {}),
+              const SizedBox(width: 8),
+              const Expanded(child: Text('Use system accent')),
+            ],
+          ),
         ),
       ],
     ),
@@ -243,6 +363,33 @@ Widget codelabFormPreview() {
 )
 Widget codelabFormDarkPreview() {
   return _AcpPreviewSurface(brightness: Brightness.dark, child: _formSample());
+}
+
+/// Образец полосы вкладок страницы «Legal» на `ru`: длинные подписи в узкой
+/// области показывают прокрутку вместо многоточия (design.md change
+/// `add-app-legal-page`, D6, задача 3.2).
+@Preview(
+  name: 'Selector bar (ru)',
+  group: codelabMoleculePreviewGroup,
+  size: Size(400, 80),
+)
+Widget codelabSelectorBarPreview() {
+  return _AcpPreviewSurface(
+    child: CodeLabSelectorBar<String>(
+      value: 'privacy',
+      semanticLabel: 'Правовые документы',
+      onChanged: (_) {},
+      items: const [
+        CodeLabSelectorItem(
+          value: 'privacy',
+          label: 'Политика конфиденциальности',
+        ),
+        CodeLabSelectorItem(value: 'terms', label: 'Условия использования'),
+        CodeLabSelectorItem(value: 'license', label: 'Лицензия'),
+        CodeLabSelectorItem(value: 'notices', label: 'Сторонние уведомления'),
+      ],
+    ),
+  );
 }
 
 @Preview(
@@ -319,6 +466,65 @@ class _BreadcrumbSample extends StatelessWidget {
       current: 3,
     );
   }
+}
+
+/// Строка шагов onboarding: два пройденных шага и текущий (change
+/// `add-app-onboarding`, D12).
+@Preview(
+  name: 'Setup steps',
+  group: codelabMoleculePreviewGroup,
+  size: Size(720, 60),
+)
+Widget codelabSetupStepsPreview() {
+  return const _AcpPreviewSurface(child: _SetupStepsSample());
+}
+
+@Preview(
+  name: 'Setup steps (dark)',
+  group: codelabMoleculePreviewGroup,
+  size: Size(720, 60),
+  brightness: Brightness.dark,
+)
+Widget codelabSetupStepsDarkPreview() {
+  return const _AcpPreviewSurface(
+    brightness: Brightness.dark,
+    child: _SetupStepsSample(),
+  );
+}
+
+class _SetupStepsSample extends StatelessWidget {
+  const _SetupStepsSample();
+
+  @override
+  Widget build(BuildContext context) {
+    return const CodeLabSetupSteps(
+      steps: ['What CodeLab does', 'Permissions', 'Choose a model', 'Privacy'],
+      current: 2,
+      done: {0, 1},
+    );
+  }
+}
+
+/// Кейкапы сочетаний: одна комбинация и альтернативы (change
+/// `add-app-keyboard-page`, D6). Клавиши по платформе выбирает каталог.
+@Preview(
+  name: 'Keycaps',
+  group: codelabMoleculePreviewGroup,
+  size: Size(420, 120),
+)
+Widget codelabKeycapsPreview() {
+  return _AcpPreviewSurface(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        CodeLabKeycaps(
+          combos: CodeLabShortcut.allowAlways.combosFor(defaultTargetPlatform),
+        ),
+        const SizedBox(height: 12),
+        CodeLabKeycaps(combos: CodeLabShortcut.fileTreeMove.combos),
+      ],
+    ),
+  );
 }
 
 class _AcpPreviewSurface extends StatelessWidget {

@@ -22,6 +22,7 @@ import 'dart:io';
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart'
     show AgentMessageChunk, SessionId, TextContent;
 import 'package:codelab_client_core/codelab_client_core.dart';
+import 'package:codelab_desktop/l10n/app_localizations.dart';
 import 'package:codelab_desktop/features/settings/application/embedded_profile.dart';
 import 'package:codelab_desktop/features/settings/application/mcp_settings_cubit.dart';
 import 'package:codelab_desktop/features/settings/presentation/mcp_page.dart';
@@ -30,8 +31,10 @@ import 'package:codelab_setup/codelab_setup.dart';
 import 'package:codelab_ui/codelab_ui.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../support/l10n_app.dart';
 import '../../../support/fake_mcp_status.dart';
 import '../../../support/fake_provider_settings.dart';
 import '../../../support/real_config_session.dart';
@@ -149,6 +152,8 @@ void main() {
     }
     await tester.pumpWidget(
       FluentApp(
+        localizationsDelegates: l10nTestDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: ScaffoldPage(
           content: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(40, 28, 40, 40),
@@ -1286,6 +1291,108 @@ void main() {
       expect(_key('mcp-status'), findsOneWidget);
       expect(_key('mcp-status-refresh'), findsOneWidget);
       expect(find.textContaining(leakMarker), findsNothing);
+    });
+  });
+
+  group('the Agent status panel at a 400 pt content column', () {
+    // Окно 800 pt минус навигация настроек (320, NavigationPane) и поля
+    // 2x40 даёт колонке 400 pt; здесь окно 480, поля те же.
+    Future<void> openNarrow(WidgetTester tester) async {
+      final view = TestWidgetsFlutterBinding.ensureInitialized()
+          .platformDispatcher
+          .views
+          .single;
+      view.physicalSize = const Size(480, 2400);
+      await openPage(tester);
+    }
+
+    void expectOneLineTitle(WidgetTester tester) {
+      expect(tester.takeException(), isNull);
+      expect(tester.getSize(find.text('Agent status')).height, lessThan(24));
+    }
+
+    testWidgets('the count line puts the config caption under the counter '
+        'with its full text in a tooltip', (tester) async {
+      await openNarrow(tester);
+
+      expect(tester.takeException(), isNull);
+      final count = find.text('2 servers');
+      final caption = find.textContaining('Composition from the config');
+      expect(caption, findsOneWidget);
+      expect(
+        tester.getTopLeft(caption).dy,
+        greaterThanOrEqualTo(tester.getBottomLeft(count).dy),
+      );
+      expect(
+        find.byWidgetPredicate(
+          (w) =>
+              w is Tooltip &&
+              w.message == 'Composition from the config · agent status below',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    // Тестовый шрифт Ahem шире настоящего: подпись «Composition…» (48
+    // символов) занимает ~690 pt. Окно 800 pt даёт колонку 720 pt: подпись
+    // помещается одна, но вместе со счётчиком — нет.
+    testWidgets('the config caption is not truncated on a narrow column', (
+      tester,
+    ) async {
+      final view = TestWidgetsFlutterBinding.ensureInitialized()
+          .platformDispatcher
+          .views
+          .single;
+      view.physicalSize = const Size(800, 2400);
+      await openPage(tester);
+
+      final caption = find.textContaining('Composition from the config');
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.descendant(of: caption, matching: find.byType(RichText)),
+      );
+      expect(paragraph.didExceedMaxLines, isFalse);
+      expect(
+        tester.getTopLeft(caption).dy,
+        greaterThanOrEqualTo(tester.getBottomLeft(find.text('2 servers')).dy),
+      );
+    });
+
+    testWidgets('on a wide column the caption shares the line with the '
+        'counter', (tester) async {
+      await openPage(tester);
+
+      final caption = find.textContaining('Composition from the config');
+      expect(
+        tester.getCenter(caption).dy,
+        closeTo(tester.getCenter(find.text('2 servers')).dy, 2),
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the live table keeps the title on one line', (tester) async {
+      source.ports[_s1] = FakeMcpStatusPort(
+        'p1',
+        servers: [mcpSummary('github', tools: 42)],
+      );
+      connect(embeddedConnectionProfile, active: _s1);
+      await openNarrow(tester);
+      expectOneLineTitle(tester);
+      expect(find.text('Live from the embedded agent · 14:02'), findsOneWidget);
+      expect(_key('mcp-status-reload-all'), findsOneWidget);
+    });
+
+    testWidgets('the text variant keeps the title on one line', (tester) async {
+      externalSession();
+      connect(_remote, active: _s1);
+      await openNarrow(tester);
+      expectOneLineTitle(tester);
+      expect(_key('mcp-status-refresh'), findsOneWidget);
+      expect(_key('mcp-status-reload-all'), findsOneWidget);
+      // Между Refresh и Reload all 8 pt, как до переноса в Wrap.
+      final gap =
+          tester.getTopLeft(_key('mcp-status-reload-all')).dx -
+          tester.getTopRight(_key('mcp-status-refresh')).dx;
+      expect(gap, anyOf(8, lessThan(0)));
     });
   });
 

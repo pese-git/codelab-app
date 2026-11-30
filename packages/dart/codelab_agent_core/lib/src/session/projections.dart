@@ -17,7 +17,14 @@ import '../llm/usage.dart';
 import '../loop/agent_events.dart';
 import '../permissions/modes.dart';
 import '../prompts/prompts.g.dart';
+import '../skills/reattach.dart';
+import '../skills/skill_catalog.dart';
+import '../skills/skills_config.dart';
+import '../subagents/subagent_model.dart';
+import '../subagents/subagent_report.dart';
+import '../tools/fence.dart';
 import '../tools/agent_tool.dart';
+import '../tools/tasks/task_list.dart';
 import '../util/clock.dart';
 import '../util/ids.dart';
 import '../util/logger.dart';
@@ -36,6 +43,7 @@ final class LlmContextProjection {
     this.model,
     this.modeId,
     this.lastCompaction,
+    this.compactionCovered = 0,
   }) : messages = List.unmodifiable(messages),
        config = Map.unmodifiable(config);
 
@@ -51,6 +59,17 @@ final class LlmContextProjection {
   /// Последние `config_change` по `optionId`.
   final Map<String, String> config;
   final CompactionRecord? lastCompaction;
+
+  /// Число начальных сообщений [messages], порождённых последней записью
+  /// `compaction` и сохранённой частью до неё: резюме, сообщение навыков (если
+  /// есть) и сохранённые сообщения; 0 без сжатия.
+  ///
+  /// Почему поле: `tokensAfter` записи покрывает ровно эту часть контекста, а
+  /// сообщения после записи — хвост. Якорь сжатия (§9.3, design.md change
+  /// `anchor-context-estimate-after-compaction`, D1, D4) считает `raw` по
+  /// покрытым сообщениям, поэтому границу знает проекция, а не оценщик.
+  /// Читает его `compactionAnchorOf`.
+  final int compactionCovered;
 }
 
 /// Записи активной ветки [path], которые видит модель: последнее сжатие,
@@ -106,9 +125,18 @@ int lastCompactionIndex(List<SessionRecord> path) =>
 /// несжатого контекста — без обнуления сжатие запускалось бы снова и снова.
 /// Ремонт парности здесь не делается: он применяется только к payload
 /// запроса (§6.3).
+///
+/// [skillCatalog] и [skillsConfig] включают приложение навыков после резюме
+/// (design.md change `add-agent-skills`, D15, D20): одно сообщение
+/// пользователя с блоками навыков из `compaction.skills`, производное и в
+/// журнал не пишется. `skillCatalog == null` — приложения нет, проекция
+/// побайтово прежняя. Расхождение отпечатка пишет предупреждение
+/// `skills.reattach.changed` в [logger].
 LlmContextProjection buildLlmContext(
   SessionSnapshot snapshot, {
   Logger? logger,
+  SkillCatalog? skillCatalog,
+  SkillsConfig skillsConfig = const SkillsConfig(),
 }) {
   final path = pathToLeaf(snapshot, logger: logger);
   ModelChangeRecord? model;
@@ -136,7 +164,16 @@ LlmContextProjection buildLlmContext(
   );
   final position = {for (final (i, r) in path.indexed) r.id: i};
   final messages = <Message>[];
-  for (final record in kept) {
+  // Записи `kept` после сжатия — хвост; всё до него покрыто `tokensAfter`
+  // (D1): резюме с навыками и сохранённая часть.
+  final coveredRecords = compaction == null
+      ? 0
+      : kept.length - (path.length - compactionIndex - 1);
+  var covered = 0;
+  for (final (index, record) in kept.indexed) {
+    if (index == coveredRecords) {
+      covered = messages.length;
+    }
     switch (record) {
       case MessageRecord(:final message):
         messages.add(
@@ -144,7 +181,11 @@ LlmContextProjection buildLlmContext(
               ? message.copyWith(usage: Usage.zero)
               : message,
         );
-      case CompactionRecord(:final summary, :final timestamp):
+      case CompactionRecord(
+        :final summary,
+        :final timestamp,
+        skills: final recorded,
+      ):
         messages.add(
           UserMessage([
             TextContent(
@@ -152,9 +193,34 @@ LlmContextProjection buildLlmContext(
             ),
           ], timestamp: timestamp),
         );
+        if (skillCatalog != null && recorded != null) {
+          final result = reattachSkills(recorded, skillCatalog, skillsConfig);
+          for (final skill in result.attached) {
+            if (skill.fingerprintChanged) {
+              logger?.log(
+                LogLevel.warning,
+                'skills.reattach.changed',
+                fields: {
+                  'session_id': snapshot.header.id.value,
+                  'name': skill.skill.name,
+                },
+              );
+            }
+          }
+          if (result.attached.isNotEmpty) {
+            messages.add(
+              UserMessage([
+                TextContent(renderReattachedMessage(result)),
+              ], timestamp: timestamp),
+            );
+          }
+        }
       default:
         break;
     }
+  }
+  if (coveredRecords > 0 && coveredRecords == kept.length) {
+    covered = messages.length;
   }
   return LlmContextProjection(
     messages: messages,
@@ -162,6 +228,7 @@ LlmContextProjection buildLlmContext(
     model: model,
     modeId: modeId,
     lastCompaction: compaction,
+    compactionCovered: covered,
   );
 }
 
@@ -174,33 +241,68 @@ List<AgentEvent> buildReplay(SessionSnapshot snapshot, {Logger? logger}) {
   final session = snapshot.header.id;
   final calls = <String, ToolCall>{};
   final events = <AgentEvent>[];
-  for (final record in pathToLeaf(snapshot, logger: logger)) {
+  final path = pathToLeaf(snapshot, logger: logger);
+  // Последняя запись `subagent` по вызову `agent`: из неё реплей берёт id и
+  // тип (первый кадр, D28) и итог (D24).
+  final children = <String, SubagentRecord>{
+    for (final record in path)
+      if (record is SubagentRecord) record.toolCallId: record,
+  };
+  for (final record in path) {
     switch (record) {
       case MessageRecord(message: final ToolResultMessage result):
         final call = calls[result.toolCallId];
         final meta = record.toolMeta;
-        events
-          ..add(
-            ToolCallStarted(
+        final child = result.toolName == 'agent'
+            ? children[result.toolCallId]
+            : null;
+        events.add(
+          ToolCallStarted(
+            session,
+            toolCallId: result.toolCallId,
+            tool: result.toolName,
+            kind: meta?.kind ?? ToolKind.other,
+            title: meta?.title ?? result.toolName,
+            input: call?.arguments ?? const {},
+            locations: meta?.locations ?? const [],
+            subagent: child == null
+                ? null
+                : SubagentCallRef(id: child.subagentId, type: child.agent),
+          ),
+        );
+        if (child != null && child.status != 'running') {
+          final failure = parseFailure(child.failure);
+          events.add(
+            SubagentFinished(
               session,
-              toolCallId: result.toolCallId,
-              tool: result.toolName,
-              kind: meta?.kind ?? ToolKind.other,
-              title: meta?.title ?? result.toolName,
-              input: call?.arguments ?? const {},
-              locations: meta?.locations ?? const [],
-            ),
-          )
-          ..add(
-            ToolCallFinished(
-              session,
-              toolCallId: result.toolCallId,
-              outcome: _outcome(record.outcome, result),
-              content: result.content,
-              diffs: [?record.diff],
-              interrupted: record.outcome == 'interrupted',
+              subagentId: child.subagentId,
+              parentToolCallId: child.toolCallId,
+              agent: child.agent,
+              description: child.description,
+              status: switch (child.status) {
+                'completed' => SubagentState.completed,
+                'cancelled' => SubagentState.cancelled,
+                _ => SubagentState.failed,
+              },
+              failure: failure.failure,
+              budgetExceeded: failure.limit,
+              usage: child.usage ?? Usage.zero,
+              toolCalls: child.toolCalls ?? 0,
+              duration: Duration(milliseconds: child.durationMs ?? 0),
+              report: child.report ?? '',
             ),
           );
+        }
+        events.add(
+          ToolCallFinished(
+            session,
+            toolCallId: result.toolCallId,
+            outcome: _outcome(record.outcome, result),
+            content: result.content,
+            diffs: [?record.diff],
+            interrupted: record.outcome == 'interrupted',
+          ),
+        );
       case MessageRecord(:final message):
         if (message is UserMessage && !isUserWords(record, logger: logger)) {
           continue;
@@ -225,19 +327,27 @@ List<AgentEvent> buildReplay(SessionSnapshot snapshot, {Logger? logger}) {
         events
           ..add(MessageStarted(session, message: shown))
           ..add(MessageEnded(session, message: shown));
-      case PlanRecord(:final entries):
-        events.add(PlanUpdated(session, entries: entries));
       case ModeChangeRecord(:final modeId):
         if (ModeId.values.where((m) => m.value == modeId).firstOrNull
             case final mode?) {
           events.add(ModeChanged(session, mode: mode));
         }
-      case CompactionRecord(:final tokensBefore, :final tokensAfter):
+      case CompactionRecord(
+        :final tokensBefore,
+        :final tokensAfter,
+        :final details,
+      ):
+        // Usage и модель суммаризатора — из `details` (design.md change
+        // `add-usage-ledger`, D4); у старой записи без них — `null`.
+        final usage = details?['usage'];
+        final model = details?['summaryModel'];
         events.add(
           ContextCompacted(
             session,
             tokensBefore: tokensBefore,
             tokensAfter: tokensAfter,
+            usage: usage is Map<String, Object?> ? Usage.fromJson(usage) : null,
+            model: model is String ? model : null,
           ),
         );
       case SessionInfoRecord(title: final title?, :final timestamp)
@@ -249,7 +359,92 @@ List<AgentEvent> buildReplay(SessionSnapshot snapshot, {Logger? logger}) {
         break;
     }
   }
+  // Реплей плана (`agent-core/17-16-task-list.md` §17.16.6): после истории
+  // уходит один снимок списка активной ветки, если список непуст или в ветке
+  // была хоть одна запись task/plan — иначе клиент, продолжающий показывать
+  // прежний список, не узнал бы, что он опустел. Это не операция модели:
+  // `op: restore`, журнал его не пишет.
+  final state = buildTaskList(snapshot, logger: logger);
+  if (state.items.isNotEmpty ||
+      path.any((r) => r is TaskRecord || r is PlanRecord)) {
+    events.add(
+      TaskListChanged(
+        session,
+        items: state.items,
+        change: TaskChange(
+          op: TaskChange.restoreOp,
+          actor: const MainActor(),
+          changed: state.items,
+          deleted: const [],
+        ),
+      ),
+    );
+  }
   return events;
+}
+
+/// Список задач и счётчик id из журнала (`agent-core/17-16-task-list.md`
+/// §17.16.6; change `add-subagents-and-tasks`, D12, D29).
+///
+/// Почему чистая функция над снимком: список выводится из журнала
+/// детерминированно, поэтому после `session/load` и смены ветки он равен
+/// списку до закрытия (TSK-6, TSK-7), а восстановление ничего не пишет.
+///
+/// Что считается: `items` — свёртка записей **активной ветки** по порядку
+/// (`task` вставляет или заменяет пункты и убирает `deleted`; запись `plan`
+/// старого формата заменяет весь список пунктами «1»…«n» с `owner: main`);
+/// `nextId` — максимум id, выданных во **всём журнале** (все ветки: `items` и
+/// `deleted` записей `task`, число entries записей `plan`), плюс 1. Счётчик
+/// по одной ветке выдал бы снова id, занятый на покинутой ветке (TSK-3).
+({List<TaskItem> items, int nextId}) buildTaskList(
+  SessionSnapshot snapshot, {
+  Logger? logger,
+}) {
+  // Dart-словарь хранит порядок вставки: замена пункта оставляет его место.
+  final items = <TaskId, TaskItem>{};
+  for (final record in pathToLeaf(snapshot, logger: logger)) {
+    switch (record) {
+      case TaskRecord(items: final changed, :final deleted):
+        for (final item in changed) {
+          items[item.id] = item;
+        }
+        deleted.forEach(items.remove);
+      case PlanRecord(:final entries):
+        items.clear();
+        for (final (i, entry) in entries.indexed) {
+          items['${i + 1}'] = TaskItem(
+            id: '${i + 1}',
+            subject: entry.content,
+            status: entry.status,
+            priority: entry.priority,
+          );
+        }
+      default:
+        break;
+    }
+  }
+  var issued = 0;
+  void note(TaskId id) {
+    final n = int.tryParse(id);
+    if (n != null && n > issued) {
+      issued = n;
+    }
+  }
+
+  for (final record in snapshot.records) {
+    switch (record) {
+      case TaskRecord(items: final changed, :final deleted):
+        changed.map((i) => i.id).forEach(note);
+        deleted.forEach(note);
+      case PlanRecord(:final entries):
+        if (entries.length > issued) {
+          issued = entries.length;
+        }
+      default:
+        break;
+    }
+  }
+  return (items: List.unmodifiable(items.values), nextId: issued + 1);
 }
 
 ToolOutcome _outcome(String? outcome, ToolResultMessage result) =>
@@ -310,19 +505,42 @@ List<MessageRecord> healInterruptedTurn(
   for (final call in findInterruptedCalls(snapshot)) {
     final id = newRecordId(ids, taken.contains);
     taken.add(id);
+    // Вызов `agent` с итоговой записью `subagent`: сбой случился между
+    // записью итога и записью результата — отчёт не теряется, вызов не
+    // повторяется (S-13; `17-3-subagents.md` §17.3.6, «Прерывание»).
+    final done = call.name == 'agent'
+        ? _lastSubagentRecord(snapshot, call.id)
+        : null;
+    final finished = done != null && done.status != 'running';
+    final isFailure = finished && done.status != 'completed';
     healed.add(
       MessageRecord(
         id: id,
         parentId: parent,
         timestamp: now,
-        outcome: 'interrupted',
+        outcome: finished
+            ? switch (done.status) {
+                'completed' => 'completed',
+                'cancelled' => 'cancelled',
+                _ => 'failed',
+              }
+            : 'interrupted',
         toolMeta:
             meta[call.id] ?? ToolMeta(title: call.name, kind: ToolKind.other),
         message: ToolResultMessage(
           toolCallId: call.id,
           toolName: call.name,
-          content: const [TextContent(interruptedResultText)],
-          isError: true,
+          content: [
+            TextContent(
+              finished
+                  ? fenceUntrusted(
+                      wrapSubagentReport(_reportOf(done), withSteps: false),
+                      source: 'agent',
+                    )
+                  : interruptedResultText,
+            ),
+          ],
+          isError: finished ? isFailure : true,
           timestamp: now,
         ),
       ),
@@ -330,4 +548,75 @@ List<MessageRecord> healInterruptedTurn(
     parent = id;
   }
   return healed;
+}
+
+/// Последняя запись `subagent` активной ветки для вызова [toolCallId].
+SubagentRecord? _lastSubagentRecord(
+  SessionSnapshot snapshot,
+  String toolCallId,
+) {
+  SubagentRecord? last;
+  for (final record in pathToLeaf(snapshot)) {
+    if (record is SubagentRecord && record.toolCallId == toolCallId) {
+      last = record;
+    }
+  }
+  return last;
+}
+
+/// Отчёт, восстановленный из итоговой записи `subagent`.
+SubagentReport _reportOf(SubagentRecord record) {
+  final failure = parseFailure(record.failure);
+  return SubagentReport(
+    id: record.subagentId,
+    agent: record.agent,
+    status: switch (record.status) {
+      'completed' => SubagentState.completed,
+      'cancelled' => SubagentState.cancelled,
+      _ => SubagentState.failed,
+    },
+    failure: failure.failure,
+    budgetExceeded: failure.limit,
+    text: record.report ?? '',
+    truncated: record.truncated,
+    toolCalls: record.toolCalls ?? 0,
+    usage: record.usage ?? Usage.zero,
+    duration: Duration(milliseconds: record.durationMs ?? 0),
+  );
+}
+
+/// Записи `subagent{status: failed, failure: interrupted}` для вызовов
+/// `agent` без результата, чья последняя запись — `running` (S-13).
+///
+/// Ребёнок после сбоя не перезапускается: журнал честно фиксирует, что он
+/// прерван. Записи — шаблоны без `id`, родителя и времени: вызывающий вызывает
+/// функцию до [healInterruptedTurn] и дописывает их после синтетических
+/// результатов через `SessionWriter.append`; рекурсивное лечение журнала самого ребёнка —
+/// задача 4.4.
+List<SubagentRecord> interruptedSubagentRecords(SessionSnapshot snapshot) {
+  final out = <SubagentRecord>[];
+  for (final call in findInterruptedCalls(snapshot)) {
+    final last = call.name == 'agent'
+        ? _lastSubagentRecord(snapshot, call.id)
+        : null;
+    if (last == null || last.status != 'running') {
+      continue;
+    }
+    out.add(
+      SubagentRecord(
+        id: '',
+        parentId: null,
+        timestamp: DateTime.fromMillisecondsSinceEpoch(0),
+        subagentId: last.subagentId,
+        toolCallId: last.toolCallId,
+        agent: last.agent,
+        description: last.description,
+        childSessionId: last.childSessionId,
+        journal: last.journal,
+        status: 'failed',
+        failure: 'interrupted',
+      ),
+    );
+  }
+  return out;
 }

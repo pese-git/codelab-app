@@ -5,10 +5,13 @@ import 'package:codelab_ui/codelab_ui.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 
 import '../../../../core/platform/link_policy.dart';
+import '../../../../l10n/l10n.dart';
 import '../../application/shell_cubit.dart';
+import '../../application/ui_mappers.dart' show projectNameOf;
 import '../workbench_shell.dart'
     show openConnectionSettings, selectPaletteCommand;
-import '../../application/ui_mappers.dart' show projectNameOf;
+import '../workbench_focus.dart';
+import 'open_project_screen.dart';
 import 'provider_setup_banner.dart';
 
 class WorkbenchMainPane extends StatelessWidget {
@@ -36,7 +39,11 @@ class WorkbenchMainPane extends StatelessWidget {
     // visible would mean it stays until manually dismissed).
     final plan = state.currentPlan;
     final activityBarSections = <CodeLabActivityBarSection>[
+      // Пока в доке открыта панель Plan, сводка её дублирует и скрыта
+      // (agent-workbench-ui «Чек-лист задач…», D27 change
+      // `add-subagents-and-tasks`).
       if (plan != null &&
+          !state.openPanes.contains(ToolPane.plan) &&
           plan.any((entry) => entry.status != CodeLabPlanEntryStatus.completed))
         CodeLabProgressChecklist.section(
           id: 'plan',
@@ -69,14 +76,16 @@ class WorkbenchMainPane extends StatelessWidget {
     final notice = state.connectionStatus == CodeLabConnectionStatus.failed
         ? state.providerSetupNotice
         : null;
+    // Текст «нет провайдера» — текст app по каталогу; причина сбоя иначе
+    // приходит из состояния готовой (ядро клиента или отказ app, D5).
     final connectionMessage = notice == null
         ? state.connectionMessage
-        : noProviderMessage;
+        : context.l10n.workbenchNoProviderConfigured;
     final Widget content;
     if (showConnectionScreen) {
       content = startFailed
           ? _failureScreen(context, connectionMessage, notice)
-          : _startScreen();
+          : _startScreen(context);
     } else {
       // Политику ссылок и изображений ответа агента принимает app (D2, D5,
       // D6): кит получает функции-решения и колбэки действий пользователя.
@@ -98,11 +107,19 @@ class WorkbenchMainPane extends StatelessWidget {
           rows: state.transcriptRows,
           viewMode: state.viewMode,
           expansionOverrides: state.transcriptExpansion,
+          showRequest: state.transcriptShowRequest,
+          onShowRequestDone: cubit.finishTranscriptShow,
+          onApprovalFocusReleased: WorkbenchFocus.maybeOf(
+            context,
+          )?.onApprovalFocusReleased,
+          approvalVisibility: WorkbenchFocus.maybeOf(
+            context,
+          )?.approvalVisibility,
           onExpansionChanged: (change) =>
               cubit.setTranscriptRowExpanded(change.rowId, change.expanded),
           emptyLabel: state.activeSessionId == null
-              ? 'Start a new session to talk to the agent.'
-              : 'Send a message to start.',
+              ? context.l10n.workbenchTranscriptEmptyNoSession
+              : context.l10n.workbenchTranscriptEmptySession,
         ),
       );
     }
@@ -120,7 +137,7 @@ class WorkbenchMainPane extends StatelessWidget {
               status: status,
               message: connectionMessage,
               onReconnect: cubit.retryStart,
-              reconnectLabel: 'Retry',
+              reconnectLabel: context.l10n.commonRetry,
               onConfigureConnection: () => openConnectionSettings(context),
               extraAction: notice == null
                   ? null
@@ -132,7 +149,10 @@ class WorkbenchMainPane extends StatelessWidget {
           // Платформа отказала открыть ссылку из ответа (D5).
           if (state.linkNote case final note?) ...[
             InfoBar(
-              title: Text(note),
+              title: Text(switch (note) {
+                ShellLinkNote.openFailed =>
+                  context.l10n.workbenchLinkOpenFailed,
+              }),
               severity: InfoBarSeverity.warning,
               onClose: cubit.dismissLinkNote,
             ),
@@ -147,6 +167,7 @@ class WorkbenchMainPane extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         CodeLabPromptComposer(
+          textFocusNode: WorkbenchFocus.maybeOf(context)?.composerNode,
           enabled: state.isPromptEnabled,
           isSubmitting: state.isPromptSubmitting,
           canCancel: state.canCancel,
@@ -162,6 +183,16 @@ class WorkbenchMainPane extends StatelessWidget {
           onConfigOptionSelected: cubit.setSessionConfigOption,
           isRespondingToConfigOption: state.isRespondingToConfigOption,
         ),
+        // Строка статуса — только у показываемой сессии: композер виден и на
+        // стартовом экране, где «usage» говорить не о чем (D23 Т1, D11).
+        if (state.activeSessionId != null && state.statusBar != null) ...[
+          const SizedBox(height: 6),
+          CodeLabSessionStatusBar(
+            data: state.statusBar!,
+            // Клик открывает панель Usage только когда она доступна (D6, D10).
+            onTap: state.usageAvailable ? cubit.openUsagePane : null,
+          ),
+        ],
       ],
     );
   }
@@ -174,7 +205,8 @@ class WorkbenchMainPane extends StatelessWidget {
     ProviderSetupNotice? notice,
   ) {
     final repeat = state.connectionRepeat;
-    final reason = connectionMessage ?? 'Could not start the agent.';
+    final l10n = context.l10n;
+    final reason = connectionMessage ?? l10n.workbenchConnectionStartFailed;
     return LayoutBuilder(
       builder: (context, constraints) {
         return SingleChildScrollView(
@@ -197,7 +229,7 @@ class WorkbenchMainPane extends StatelessWidget {
                   // Причина сбоя видна и до первой записи ленты, а не только
                   // в баннере над ней.
                   description: repeat > 0
-                      ? '$reason Failed again ($repeat)'
+                      ? l10n.workbenchConnectionFailedAgain(reason, repeat)
                       : reason,
                   extraAction: notice == null
                       ? null
@@ -205,7 +237,7 @@ class WorkbenchMainPane extends StatelessWidget {
                   // С «Add provider» третья кнопка перенесла бы ряд на вторую
                   // строку, а «Retry» после записи провайдера даёт баннер.
                   onReconnect: notice == null ? cubit.retryStart : null,
-                  reconnectLabel: 'Retry',
+                  reconnectLabel: l10n.commonRetry,
                   onConfigureConnection: () => openConnectionSettings(context),
                 ),
               ),
@@ -219,28 +251,25 @@ class WorkbenchMainPane extends StatelessWidget {
   /// Стартовый экран без сессии в фокусе (D18): без проекта — «Open
   /// folder…», с проектом — «New session»; пока агент стартует — индикатор
   /// `Starting <profile>…`.
-  Widget _startScreen() {
+  Widget _startScreen(BuildContext context) {
+    final l10n = context.l10n;
     final project = state.selectedProjectPath;
     final starting =
         state.connectionStatus == CodeLabConnectionStatus.connecting ||
         state.connectionStatus == CodeLabConnectionStatus.reconnecting;
-    final busy = starting ? 'Starting ${state.profileLabel}…' : null;
+    final busy = starting ? l10n.workbenchStarting(state.profileLabel) : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _SessionHeader(state: state),
         Expanded(
           child: project == null
-              ? CodeLabStartScreen(
-                  message: 'Open a project to start a session.',
-                  actionLabel: 'Open folder…',
-                  actionKey: const ValueKey('start-open-project'),
-                  onAction: () => unawaited(cubit.browseForProject()),
-                  busyLabel: busy,
-                )
+              ? WorkbenchOpenProjectScreen(state: state, cubit: cubit)
               : CodeLabStartScreen(
-                  message: 'Start a new session in ${projectNameOf(project)}.',
-                  actionLabel: 'New session',
+                  message: l10n.workbenchStartNewSessionIn(
+                    projectNameOf(project),
+                  ),
+                  actionLabel: l10n.commonNewSession,
                   actionKey: const ValueKey('start-new-session'),
                   onAction: () => unawaited(cubit.createSession()),
                   busyLabel: busy,

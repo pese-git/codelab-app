@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_acp_transports/codelab_acp_transports.dart';
 
 import '../domain/approval_policy.dart';
+import '../domain/codelab_extensions.dart';
 import '../domain/domain_models.dart';
 import '../domain/fs_access.dart';
 import '../domain/logger.dart';
@@ -13,6 +15,11 @@ import '../domain/state_machines.dart';
 import '../domain/terminal_access.dart';
 import '../infrastructure/structured_log_logger.dart';
 import 'application_models.dart';
+import 'failure_metadata.dart';
+import 'protocol_frame.dart';
+import 'protocol_frame_recorder.dart';
+import 'usage_ledger_reply.dart';
+import 'usage_notification.dart';
 
 final class AcpClientApplicationException implements Exception {
   const AcpClientApplicationException(this.message, {this.cause});
@@ -97,7 +104,17 @@ final class AcpClientApplication {
     TerminalProcessRunner? terminalProcessRunner,
     Duration requestTimeout = defaultRequestTimeout,
     Logger? logger,
+
+    /// Базовая политика payload кадров и записи `protocol_message` (D3 change
+    /// `redesign-protocol-pane`): `full` только по явному решению хоста
+    /// (debug-сборка, `--verbose`); по умолчанию — безопасная `metadataOnly`.
+    ProtocolPayloadPolicy protocolPayloads = ProtocolPayloadPolicy.metadataOnly,
+
+    /// Часы для `ProtocolFrame.time`; по умолчанию `DateTime.now`.
+    DateTime Function()? clock,
   }) : _transport = transport,
+       _basePayloadPolicy = protocolPayloads,
+       _frameRecorder = ProtocolFrameRecorder(clock: clock ?? DateTime.now),
        _requestTimeout = requestTimeout,
        _reconnectTransport = reconnectTransport,
        _clientInfo = clientInfo,
@@ -220,6 +237,26 @@ final class AcpClientApplication {
     logCategoryKey: protocolTraceLogCategory,
   });
   final _sessionController = StreamController<AcpSession>.broadcast(sync: true);
+
+  /// Базовая политика payload (D3): единственный источник решения для
+  /// `protocol_message`; Trace её не меняет (D17).
+  final ProtocolPayloadPolicy _basePayloadPolicy;
+
+  /// Режим Trace кадров (D17): выключен при создании, включается только
+  /// явным [setFrameTrace], никогда автоматически и не сохраняется.
+  var _frameTrace = false;
+  final ProtocolFrameRecorder _frameRecorder;
+
+  /// Поток кадров ACP (D2): `sync: false`, чтобы подписчик не мог войти
+  /// обратно в ядро из обработчика транспорта; закрывается в [dispose].
+  final _frameController = StreamController<ProtocolFrame>.broadcast();
+
+  /// Снимки `_codelab/session/usage` (D8, D21 Т2); владелец — ядро клиента,
+  /// закрывается в [dispose]. `sync: true`, как у [sessionChanges]: порядок
+  /// доставки совпадает с порядком кадров.
+  final _usageController = StreamController<UsageNotification>.broadcast(
+    sync: true,
+  );
   final _diagnosticController = StreamController<DiagnosticEntry>.broadcast(
     sync: true,
   );
@@ -258,19 +295,80 @@ final class AcpClientApplication {
   ClientConnectionState _connectionState =
       const ClientConnectionState.disconnected();
 
-  /// Incremented every time the underlying transport is replaced
-  /// (initial [connect] counts as generation 0, each [reconnect] bumps it).
+  /// Поколение соединения: растёт на единицу при каждой замене транспорта,
+  /// то есть при каждом [connect] и [reconnect] (0 — до первой замены).
   ///
-  /// In-flight operations capture the generation they started with and
-  /// discard their result instead of mutating session state if a reconnect
-  /// happened while they were awaiting a response, so a stale prompt/cancel/
-  /// permission outcome from a superseded transport can never be applied on
-  /// top of the state produced by a newer connection.
+  /// Почему: ответы и события прежнего транспорта не должны менять состояние,
+  /// созданное более новым (AGENTS.md §9).
+  ///
+  /// Для чего: поколение — номер попытки подключения. Долгие операции
+  /// (промпт, отмена, одобрение) запоминают его при старте и после `await`
+  /// отбрасывают результат, если поколение сменилось; попытка подключения
+  /// ([_replaceTransport], [_establishConnection]) так же определяет, что её
+  /// вытеснила более новая.
   var _generation = 0;
 
   int get generation => _generation;
 
   Stream<AcpSession> get sessionChanges => _sessionController.stream;
+
+  /// Принятые уведомления `_codelab/session/usage` с сырыми `params` и
+  /// поколением соединения (change `add-usage-extension`, D8, D21 Т2).
+  ///
+  /// Почему отдельный поток, а не часть [AcpSession]: расход не участвует в
+  /// автомате хода (D7) и разбирается ядром клиента в одной реализации.
+  /// Кадры прежнего транспорта сюда не попадают — их отбрасывает
+  /// `_bindTransport` до маршрутизации.
+  Stream<UsageNotification> get usageNotifications => _usageController.stream;
+
+  /// Кадры ACP: по одному на каждое сообщение, отданное транспорту, и на
+  /// каждое входящее сообщение текущего поколения (spec acp-protocol-client
+  /// «Кадры ACP клиента»; design.md change `redesign-protocol-pane`, D2).
+  ///
+  /// Исходящий кадр публикуется до передачи транспорту: кадр — «что клиент
+  /// отдал транспорту». Подписаться нужно до `connect`, поток broadcast.
+  Stream<ProtocolFrame> get protocolFrames => _frameController.stream;
+
+  /// Базовая политика payload, переданная в конструктор (D2, D3).
+  ///
+  /// Почему геттер: kit и app решают, что писать в диагностику о сбое, по
+  /// единственному источнику — этому параметру ядра; второго параметра у них
+  /// нет, рассинхронизация невозможна (D3, «Текст ошибки агента»).
+  ///
+  /// Это НЕ действующая политика кадров: режим Trace ([setFrameTrace]) её не
+  /// меняет — он касается только кадров, а не журнала.
+  ProtocolPayloadPolicy get protocolPayloads => _basePayloadPolicy;
+
+  /// `true`, если базовая политика — `metadataOnly`, и режим Trace возможен
+  /// (D17); при базовой `full` payload и так полные.
+  bool get traceAvailable =>
+      _basePayloadPolicy == ProtocolPayloadPolicy.metadataOnly;
+
+  /// Включает или выключает режим Trace кадров (D17): пока он включён,
+  /// действующая политика кадров — `full`. Запись `protocol_message` не
+  /// меняется — её определяет только базовая политика.
+  ///
+  /// Идемпотентен; при базовой `full` — no-op без события и исключения. Смена
+  /// политики пишется событием `protocol_frames.policy {policy, reason}`.
+  void setFrameTrace(bool enabled) {
+    if (!traceAvailable || _frameTrace == enabled) {
+      return;
+    }
+    _frameTrace = enabled;
+    _logger.info(
+      'protocol_frames.policy',
+      context: {
+        'policy': _framePolicy.name,
+        'reason': enabled ? 'trace_on' : 'trace_off',
+      },
+    );
+  }
+
+  /// Действующая политика кадров: базовая `full` или включённый Trace.
+  ProtocolPayloadPolicy get _framePolicy =>
+      _basePayloadPolicy == ProtocolPayloadPolicy.full || _frameTrace
+      ? ProtocolPayloadPolicy.full
+      : ProtocolPayloadPolicy.metadataOnly;
 
   Stream<DiagnosticEntry> get diagnosticChanges => _diagnosticController.stream;
 
@@ -289,8 +387,11 @@ final class AcpClientApplication {
     AcpTransport transport, {
     Duration? closeTimeout,
   }) async {
-    await _replaceTransport(transport, closeTimeout: closeTimeout);
-    return _establishConnection();
+    final generation = await _replaceTransport(
+      transport,
+      closeTimeout: closeTimeout,
+    );
+    return _establishConnection(generation);
   }
 
   Future<AcpSession> createSession(CreateSessionCommand command) async {
@@ -448,6 +549,42 @@ final class AcpClientApplication {
     );
   }
 
+  /// Запрос журнала usage сессии `_codelab/session/usage/ledger` (change
+  /// `add-usage-ledger`, D6, D7, D9).
+  ///
+  /// Без объявленного агентом `usageLedger` кадр не отправляется:
+  /// [AcpClientApplicationException]. Ошибка JSON-RPC агента — то же
+  /// исключение с `cause` `JsonRpcError` (код — `cause.code`), соединение
+  /// остаётся живым. [rebuild] уходит на провод только при `true`.
+  ///
+  /// Почему сырой путь: `_codelab/session/usage/ledger` — расширение CodeLab,
+  /// его нет в реестре методов ACP, а форму результата разбирает ядро клиента
+  /// (D9; `codelab_client_core/AGENTS.md` §5). Поколение берётся ДО
+  /// отправки: ответ, пришедший после `reconnect`, потребитель отличает по
+  /// нему (`AGENTS.md` §9). Ожидающий запрос при замене транспорта
+  /// завершается ошибкой — потребитель считает её устаревшим исходом.
+  Future<UsageLedgerReply> requestUsageLedger({
+    required SessionId sessionId,
+    bool rebuild = false,
+  }) async {
+    final state = _connectionState;
+    if (state is! ClientConnectionReady ||
+        !state.codelabExtensions.usageLedger) {
+      throw const AcpClientApplicationException(
+        'The ACP agent does not support _codelab/session/usage/ledger.',
+      );
+    }
+    final generation = _generation;
+    final result = await _sendRawRequest(
+      method: usageLedgerMethod,
+      params: <String, Object?>{
+        'sessionId': sessionId.value,
+        if (rebuild) 'rebuild': true,
+      },
+    );
+    return UsageLedgerReply(result: result, generation: generation);
+  }
+
   Future<AcpSession> setSessionConfigOption(
     SetSessionConfigOptionCommand command,
   ) async {
@@ -508,6 +645,7 @@ final class AcpClientApplication {
       final completedSession = SessionStateMachine.completeTurn(
         _requireSession(command.sessionId),
         stopReason: response.stopReason,
+        budgetExceeded: _budgetExceededOf(response),
         completedAt: DateTime.now(),
       ).stateOrThrow;
 
@@ -520,8 +658,10 @@ final class AcpClientApplication {
       }
       final failedSession = SessionStateMachine.failTurn(
         _requireSession(command.sessionId),
-        message: error.toString(),
-        failure: _promptFailureOf(error),
+        // Текст для пользователя (транскрипт): текст агента сохраняется при
+        // любой политике, но проходит через маскирование (D3).
+        message: _redactor.redactText(error.toString()),
+        failure: _redactPromptFailure(_promptFailureOf(error)),
         completedAt: DateTime.now(),
       ).stateOrThrow;
 
@@ -529,6 +669,27 @@ final class AcpClientApplication {
       rethrow;
     }
   }
+
+  /// Маскирует секреты в тексте типизированного сбоя хода.
+  ///
+  /// Почему: `PromptFailure.message` несёт текст агента, и его показывают
+  /// заметка app и вывод CLI (в headless — stderr); spec structured-logging
+  /// требует «после маскирования секретов» при любой политике (D3, «Текст
+  /// ошибки агента»). Единственное место: значение строится здесь же, в
+  /// ядре, потребители получают уже безопасный текст.
+  PromptFailure _redactPromptFailure(PromptFailure failure) =>
+      switch (failure) {
+        AgentPromptFailure() => failure.copyWith(
+          message: _redactor.redactText(failure.message),
+        ),
+        RequestPromptFailure() => failure.copyWith(
+          message: _redactor.redactText(failure.message),
+        ),
+        UnknownPromptFailure() => failure.copyWith(
+          message: _redactor.redactText(failure.message),
+        ),
+        ConnectionLostPromptFailure() => failure,
+      };
 
   Future<PromptTurn> cancelTurn(CancelTurnCommand command) async {
     final generation = _generation;
@@ -595,11 +756,14 @@ final class AcpClientApplication {
 
   /// Переподключение на транспорт из фабрики.
   ///
-  /// Параллельные вызовы не сериализуются здесь: это забота вызывающего.
-  /// Kit вытесняет устаревшую попытку номером `_attempt`
-  /// (`ClientWorkspace._reconnect`, `_isStale`), а `open` встроенного агента
-  /// сериализует `EmbeddedTransportResolver` (`_tail`). Откат метки при сбое
-  /// фабрики закрывает основные случаи наложения.
+  /// Параллельные вызовы не сериализуются очередью. Начиная с
+  /// [_replaceTransport] ядро само вытесняет устаревшую попытку поколением:
+  /// она закрывает свой транспорт, не делает переходов автомата соединения и
+  /// завершается `StateTransitionException`. Окно самой фабрики
+  /// `createTransport()` остаётся заботой вызывающего: kit вытесняет попытку
+  /// номером `_attempt` (`ClientWorkspace._reconnect`, `_isStale`), а `open`
+  /// встроенного агента сериализует `EmbeddedTransportResolver` (`_tail`).
+  /// Откат метки при сбое фабрики закрывает основные случаи наложения.
   Future<ClientConnectionState> reconnect(ReconnectCommand command) async {
     final createTransport = command.transportFactory ?? _reconnectTransport;
     if (createTransport == null) {
@@ -642,15 +806,33 @@ final class AcpClientApplication {
       await _closeUnusedTransport(replacement);
       throw const AcpClientApplicationException('ACP application disposed.');
     }
-    await _replaceTransport(replacement, closeTimeout: command.closeTimeout);
+    final generation = await _replaceTransport(
+      replacement,
+      closeTimeout: command.closeTimeout,
+    );
 
-    return _establishConnection();
+    return _establishConnection(generation);
   }
 
-  /// Starts the freshly bound transport and performs the ACP `initialize`
-  /// handshake required before any session operation, per
-  /// `docs/protocols/acp/protocol/02-Initialization.md`.
-  Future<ClientConnectionState> _establishConnection() async {
+  /// Запускает привязанный транспорт и выполняет ACP `initialize`,
+  /// обязательный до любой операции с сессией
+  /// (`docs/protocols/acp/protocol/02-Initialization.md`).
+  ///
+  /// [generation] — поколение, которое вернул [_replaceTransport] этой
+  /// попытке. Почему: повторный `connect()`/`reconnect()` вытесняет попытку в
+  /// любой точке ожидания после [_replaceTransport], а автомат соединения
+  /// общий; без проверки `fail`/`ready` устаревшей попытки попали бы в
+  /// [connectionStateChanges] во время подключения новой, и хост показал бы
+  /// чужой сбой или мигающее «подключено» (требование «Явный автомат
+  /// соединения» спецификации `acp-client-kit`, AGENTS.md §9). Вытесненная
+  /// попытка не делает переходов и завершается `StateTransitionException`
+  /// ([_requireCurrentGeneration]); её транспорт закроет замена новой
+  /// попытки. Исходная ошибка вытесненной попытки пишется в журнал
+  /// ([_requireCurrentAttempt], §16), чтобы причина не терялась.
+  Future<ClientConnectionState> _establishConnection(int generation) async {
+    // Продолжение после `await _replaceTransport` могло выполниться уже после
+    // вытеснения: до первого перехода проверяем поколение.
+    _requireCurrentGeneration(generation);
     if (_connectionState is! ClientConnectionDisconnected) {
       _transitionConnection(const ConnectionStateEvent.disconnect());
     }
@@ -659,6 +841,7 @@ final class AcpClientApplication {
     try {
       await _transport.start();
     } on Object catch (error) {
+      _requireCurrentAttempt(generation, 'start', error);
       _transitionConnection(
         ConnectionStateEvent.fail(
           reason: ConnectionFailureReason.startFailed,
@@ -676,6 +859,7 @@ final class AcpClientApplication {
     if (_disposed) {
       throw const AcpClientApplicationException('ACP application disposed.');
     }
+    _requireCurrentGeneration(generation);
 
     _transitionConnection(const ConnectionStateEvent.initialize());
 
@@ -692,10 +876,15 @@ final class AcpClientApplication {
               writeTextFile: _textFileWriter != null,
             ),
             terminal: _terminalProcessRunner != null,
+            meta: codelabClientExtensionsMeta,
           ),
         ),
       );
     } on Object catch (error) {
+      // Замена транспорта новой попыткой роняет ожидающий `initialize`
+      // ошибкой «transport was replaced»: это не сбой соединения, а
+      // вытеснение, и `fail` в автомат не попадает.
+      _requireCurrentAttempt(generation, 'initialize', error);
       _transitionConnection(
         ConnectionStateEvent.fail(
           reason: ConnectionFailureReason.protocolViolation,
@@ -705,6 +894,9 @@ final class AcpClientApplication {
       );
       rethrow;
     }
+
+    // Ответ мог прийти до вытеснения, а продолжение — после него.
+    _requireCurrentGeneration(generation);
 
     if (response.protocolVersion != supportedProtocolVersion) {
       final failure = UnsupportedProtocolVersionException(
@@ -730,6 +922,39 @@ final class AcpClientApplication {
     );
 
     return _connectionState;
+  }
+
+  /// Как [_requireCurrentGeneration], но для ошибки попытки подключения:
+  /// если попытку вытеснили, исходная [error] пишется в журнал до того, как
+  /// её заменит `StateTransitionException` (§16: причина не теряется).
+  ///
+  /// Ошибка проходит редакцию секретов: сообщения транспортов могут
+  /// содержать командную строку или заголовки.
+  ///
+  /// Текст ошибки агента — payload (D3, «Текст ошибки агента»): при базовой
+  /// `metadataOnly` запись несёт только `error_class` и `error_code` (если
+  /// причина — `JsonRpcError`), без `error`; при `full` — `error` с текстом
+  /// после маскирования.
+  void _requireCurrentAttempt(int generation, String phase, Object error) {
+    if (generation != _generation) {
+      _logger
+          .bind({logComponentKey: clientComponent})
+          .withCorrelation(connectionGeneration: generation)
+          .debug(
+            'attempt_superseded',
+            context: {
+              'phase': phase,
+              'current_generation': _generation,
+              // Текст ошибки агента — payload (D3): при `metadataOnly` в
+              // журнал идут только класс и код, а не `toString()`.
+              if (_basePayloadPolicy == ProtocolPayloadPolicy.full)
+                'error': _redactor.redactText('$error')
+              else
+                ...failureMetadataContext(error),
+            },
+          );
+    }
+    _requireCurrentGeneration(generation);
   }
 
   void _transitionConnection(ConnectionStateEvent event) {
@@ -801,7 +1026,16 @@ final class AcpClientApplication {
         session.id,
   };
 
-  Future<void> _replaceTransport(
+  /// Заменяет транспорт и возвращает поколение этой замены.
+  ///
+  /// Замены не сериализуются очередью, вместо этого каждая запоминает своё
+  /// поколение: вторая замена, начатая, пока первая ждёт закрытия прежнего
+  /// транспорта, делает первую устаревшей. Устаревшая замена закрывает
+  /// свой транспорт, не привязывая его, и бросает `StateTransitionException`;
+  /// иначе она привязала бы транспорт, а победитель перезаписал бы `_transport`
+  /// без отмены подписок и закрытия — процесс агента осиротел бы (§9: у
+  /// подписки один owner, reconnect не плодит подписки).
+  Future<int> _replaceTransport(
     AcpTransport transport, {
     Duration? closeTimeout,
   }) async {
@@ -809,7 +1043,7 @@ final class AcpClientApplication {
     // старом транспорте, увидят новое поколение, как только продолжатся,
     // даже если их продолжение запланировано, пока этот метод закрывает
     // старый транспорт (§9, поздние события).
-    _generation++;
+    final generation = ++_generation;
     // Ход, шедший в момент замены, агент отменил вместе с соединением; ход
     // остаётся `running` до `session/load`, который и покажет его
     // отменённым (D2 change `cancel-turn-on-ws-disconnect`).
@@ -828,7 +1062,19 @@ final class AcpClientApplication {
     _failPendingRequests(
       const AcpClientApplicationException('ACP transport was replaced.'),
     );
-    await _transport.close(timeout: closeTimeout);
+    // Ошибка закрытия прежнего транспорта не должна оставить переданный
+    // [transport] без владельца: сначала разбираются ветки «ядро закрыто» и
+    // «попытку вытеснили», потом ошибка пробрасывается. Подписки прежнего
+    // транспорта уже сняты, а ошибка закрытия остаётся ошибкой этой попытки
+    // (как и раньше); транспорт, который не привязан, закрывается всегда.
+    Object? closeError;
+    StackTrace? closeStackTrace;
+    try {
+      await _transport.close(timeout: closeTimeout);
+    } on Object catch (error, stackTrace) {
+      closeError = error;
+      closeStackTrace = stackTrace;
+    }
 
     // [dispose] мог прийти, пока закрывался прежний транспорт: новый не
     // привязывается и не запускается (D12 change
@@ -837,9 +1083,25 @@ final class AcpClientApplication {
       await _closeUnusedTransport(transport);
       throw const AcpClientApplicationException('ACP application disposed.');
     }
+    // Пока закрывался прежний транспорт, пришла более новая замена: этот
+    // транспорт проиграл и никому не принадлежит.
+    if (generation != _generation) {
+      await _closeUnusedTransport(transport);
+      // Ошибка закрытия прежнего транспорта вытесненной попытки не
+      // пробрасывается (её заменяет вытеснение), но в журнал попадает.
+      if (closeError != null) {
+        _requireCurrentAttempt(generation, 'replace', closeError);
+      }
+      _requireCurrentGeneration(generation);
+    }
+    if (closeError != null) {
+      await _closeUnusedTransport(transport);
+      Error.throwWithStackTrace(closeError, closeStackTrace!);
+    }
 
     _transport = transport;
     _bindTransport();
+    return generation;
   }
 
   /// Закрывает транспорт, который так и не был привязан к ядру.
@@ -945,21 +1207,42 @@ final class AcpClientApplication {
     ]);
     await _diagnosticController.close();
     await _sessionController.close();
+    await _usageController.close();
+    await _frameController.close();
     await _connectionStateController.close();
   }
 
-  Future<T> _sendRequest<T>({
+  Future<T> _sendRequest<T>({required String method, required Object params}) =>
+      _exchange<T>(
+        method: method,
+        frame: (id) => encodeAcpRequest(id: id, method: method, params: params),
+      );
+
+  /// Запрос расширения CodeLab вне реестра методов ACP: [params] — готовый
+  /// объект JSON, результат возвращается как есть (`Map`), без кодека.
+  Future<Map<String, Object?>> _sendRawRequest({
     required String method,
-    required Object params,
+    required Map<String, Object?> params,
+  }) => _exchange<Map<String, Object?>>(
+    method: method,
+    frame: (id) =>
+        JsonRpcMessage.request(id: id, method: method, params: params),
+    raw: true,
+  );
+
+  /// Общая часть запроса: регистрация ожидания, отправка кадра [frame],
+  /// таймаут и ожидание ответа.
+  Future<T> _exchange<T>({
+    required String method,
+    required JsonRpcMessage Function(JsonRpcId id) frame,
+    bool raw = false,
   }) async {
     final id = JsonRpcId.integer(_nextRequestId++);
-    final pending = _PendingAcpRequest(method);
+    final pending = _PendingAcpRequest(method, raw: raw);
     _pendingRequests[id] = pending;
 
     try {
-      await _sendTracedMessage(
-        encodeAcpRequest(id: id, method: method, params: params),
-      );
+      await _sendTracedMessage(frame(id));
     } on Object catch (error) {
       _pendingRequests.remove(id);
       _recordDiagnostic(
@@ -1042,22 +1325,62 @@ final class AcpClientApplication {
     }
   }
 
-  /// Sends [message] over the transport, tracing its full raw payload to
-  /// the developer-only protocol-trace channel first — a single choke
-  /// point covering every outbound ACP wire message (`design.md`
-  /// Decision 4/6), used in place of `_transport.send(...)` everywhere in
-  /// this class.
+  /// Отправляет [message] транспорту, предварительно записав кадр и запись
+  /// трассы `protocol_message` (design.md change `redesign-protocol-pane`,
+  /// D2): единственная точка для всех исходящих ACP-сообщений, вместо
+  /// `_transport.send(...)` везде в этом классе.
   Future<void> _sendTracedMessage(JsonRpcMessage message) {
-    _traceProtocolMessage('outbound', message);
+    _traceProtocolMessage(ProtocolFrameDirection.outbound, message);
     return _transport.send(message);
   }
 
-  void _traceProtocolMessage(String direction, JsonRpcMessage message) {
+  /// Строит кадр, публикует его и пишет запись `protocol_message`.
+  ///
+  /// Почему вместе: размер и поля кадра считаются один раз для кадра и
+  /// трассы (D2). Запись `protocol_message` несёт `payload` только при
+  /// базовой `full` — Trace её не меняет (D3, D17); при сбое построения
+  /// кадра запись идёт без `size` и без `payload`, а кадр не публикуется.
+  void _traceProtocolMessage(
+    ProtocolFrameDirection direction,
+    JsonRpcMessage message,
+  ) {
+    final recorded = _frameRecorder.record(
+      direction,
+      message,
+      generation: _generation,
+      payloads: _framePolicy,
+    );
+    final frame = recorded.frame;
+    if (frame != null) {
+      if (!_frameController.isClosed) {
+        _frameController.add(frame);
+      }
+    } else {
+      _logger.debug(
+        'protocol_frame.build_failed',
+        context: {
+          'method': ?recorded.method,
+          'error_class': recorded.failure.runtimeType.toString(),
+        },
+      );
+    }
     _protocolTraceLogger
-        .withCorrelation(connectionGeneration: _generation)
+        .withCorrelation(
+          connectionGeneration: _generation,
+          sessionId: recorded.sessionId,
+          requestId: recorded.requestId,
+        )
         .trace(
           'protocol_message',
-          context: {'direction': direction, 'payload': message.toJson()},
+          context: {
+            'direction': direction.name,
+            'kind': recorded.kind.name,
+            'method': ?recorded.method,
+            'size': ?recorded.size,
+            if (frame != null &&
+                _basePayloadPolicy == ProtocolPayloadPolicy.full)
+              'payload': message.toJson(),
+          },
         );
   }
 
@@ -1068,7 +1391,7 @@ final class AcpClientApplication {
         _logStaleEvent('inbound_message', boundGeneration);
         return;
       }
-      _traceProtocolMessage('inbound', message);
+      _traceProtocolMessage(ProtocolFrameDirection.inbound, message);
       _handleInboundMessage(message);
     });
     _eventSubscription = _transport.events.listen((event) {
@@ -1194,6 +1517,8 @@ final class AcpClientApplication {
         unawaited(_handleReleaseTerminalRequest(message));
       case JsonRpcNotification(method: sessionUpdateMethod):
         _handleSessionUpdate(message);
+      case JsonRpcNotification(method: usageNotificationMethod):
+        _handleUsageNotification(message);
       case JsonRpcNotification():
         // A notification gets no reply, so an unknown one (e.g. a custom
         // `_vendor/...` extension) is simply not our concern.
@@ -1240,30 +1565,50 @@ final class AcpClientApplication {
           .debug('response_ignored', context: {'reason': 'no_pending_request'});
       return;
     }
-    if (response.error != null) {
+    final agentError = response.error;
+    if (agentError != null) {
+      // Текст ответа-ошибки агента — payload (D3, «Текст ошибки агента»):
+      // при `metadataOnly` запись журнала несёт метод, id, код и стандартное
+      // имя, а текст агента получает только вызывающий через исключение.
+      final metadataOnly =
+          _basePayloadPolicy == ProtocolPayloadPolicy.metadataOnly;
       _recordDiagnostic(
         message:
-            'ACP request ${pending.method} failed: ${response.error?.message}',
+            'ACP request ${pending.method} failed: '
+            '${metadataOnly ? describeFailureMetadata(agentError) : agentError.message}',
         severity: DiagnosticSeverity.error,
         source: 'application.protocol',
-        cause: response.error,
+        cause: agentError,
         requestId: response.id.toJsonValue().toString(),
         context: {
           'method': pending.method,
           'requestId': response.id.toJsonValue(),
-          'error': response.error?.toJson(),
+          if (metadataOnly)
+            ...failureMetadataContext(agentError)
+          else
+            'error': agentError.toJson(),
         },
       );
       pending.completeError(
         AcpClientApplicationException(
-          'ACP request ${pending.method} failed: ${response.error?.message}',
-          cause: response.error,
+          'ACP request ${pending.method} failed: ${agentError.message}',
+          cause: agentError,
         ),
       );
       return;
     }
 
     try {
+      if (pending.raw) {
+        final result = response.result;
+        if (result is! Map) {
+          throw JsonRpcProtocolException.invalidShape(
+            'the result of ${pending.method} must be an object.',
+          );
+        }
+        pending.complete(Map<String, Object?>.from(result));
+        return;
+      }
       pending.complete(
         decodeAcpResponseResult(method: pending.method, response: response),
       );
@@ -1277,7 +1622,7 @@ final class AcpClientApplication {
         context: {
           'method': pending.method,
           'requestId': response.id.toJsonValue(),
-          'result': response.result,
+          ..._rawPayloadContext('result', response.result),
         },
       );
       pending.completeError(
@@ -1331,6 +1676,9 @@ final class AcpClientApplication {
         toolCall: toolCall,
         options: permissionRequest.options,
         riskLevel: toolCall.riskLevel,
+        // Ключ `subagent` в запросе — сведения о спрашивающем потомке, не о
+        // вызове `agent` (D43 п. 1): в `toolCall.subagentMeta` не попадает.
+        subagentRequester: subagentMetaOf(permissionRequest.toolCall.meta),
         critical:
             _isCritical(permissionRequest.meta) ||
             _isCritical(permissionRequest.toolCall.meta),
@@ -1356,7 +1704,7 @@ final class AcpClientApplication {
         context: {
           'method': request.method,
           'requestId': request.id.toJsonValue(),
-          'params': request.params,
+          ..._rawPayloadContext('params', request.params),
         },
       );
     }
@@ -2222,7 +2570,10 @@ final class AcpClientApplication {
         severity: DiagnosticSeverity.error,
         source: 'application.protocol',
         cause: error,
-        context: {'method': notification.method, 'params': notification.params},
+        context: {
+          'method': notification.method,
+          ..._rawPayloadContext('params', notification.params),
+        },
       );
     }
   }
@@ -2333,7 +2684,7 @@ final class AcpClientApplication {
           context: {
             'source': 'application.protocol',
             'sessionUpdate': kind,
-            'payload': params,
+            ..._rawPayloadContext('payload', params),
           },
         );
   }
@@ -2358,15 +2709,23 @@ final class AcpClientApplication {
           source: 'transport',
           component: transportComponent,
           cause: error,
-          context: {'code': error.code.name, 'cause': error.cause?.toString()},
+          // Внутренняя причина (`SocketException`, исключение разбора с
+          // фрагментом кадра) проходит ту же политику, что и `cause` записи:
+          // при `metadataOnly` — только класс (observability.md §48а). Ключ
+          // `inner_cause`, а не `cause`: ключ `cause` записи журнала занят
+          // причиной самой диагностики и перекрывал бы вложенную (D3).
+          context: {
+            'code': error.code.name,
+            'inner_cause': _causeDetail(error.cause),
+          },
         );
-        // Unexpected transport loss (e.g. the stdio child process dying)
-        // must reach `connectionStateChanges`, not just diagnostics —
-        // otherwise the UI has no way to observe it and stays stuck showing
-        // a connection/turn that no longer exists. `disconnected` is the
-        // only state `ConnectionStateMachine._fail` rejects, so guard
-        // against it the same way `_establishConnection` already does
-        // before an intentional disconnect.
+        // Неожиданная потеря транспорта (например, смерть дочернего процесса
+        // stdio) должна дойти до `connectionStateChanges`, а не только до
+        // диагностики: иначе UI её не увидит и продолжит показывать
+        // соединение и ход, которых уже нет. `ConnectionStateMachine._fail`
+        // отвергает только состояние `disconnected`, поэтому оно
+        // исключается так же, как `_establishConnection` делает перед
+        // намеренным отключением.
         final wasReady = _connectionState is ClientConnectionReady;
         // Агент может завершиться и во время `initialize` (неверные
         // аргументы, сбой старта): ответа на него тоже не будет, и `connect`
@@ -2451,8 +2810,8 @@ final class AcpClientApplication {
   }
 
   void _sendCancelledPermissionResponse(JsonRpcId requestId) {
-    final response = _transport
-        .send(
+    final response =
+        _sendTracedMessage(
           encodeAcpResponse(
             id: requestId,
             method: sessionRequestPermissionMethod,
@@ -2460,8 +2819,7 @@ final class AcpClientApplication {
               outcome: RequestPermissionOutcome.cancelled(),
             ),
           ),
-        )
-        .catchError((Object error) {
+        ).catchError((Object error) {
           _recordDiagnostic(
             message:
                 'Failed to send cancelled ACP response $sessionRequestPermissionMethod.',
@@ -2478,6 +2836,66 @@ final class AcpClientApplication {
     unawaited(response);
   }
 
+  /// Сырые данные сообщения для диагностики и журнала по базовой политике.
+  ///
+  /// Почему: диагностика уходит в поток `diagnostics`, в буфер клиента и во
+  /// встроенный журнал, где в release не должно быть ни промптов, ни
+  /// содержимого файлов (решение пользователя к ревью change
+  /// `redesign-protocol-pane`; D3). Trace эти данные не раскрывает — как и
+  /// запись `protocol_message`, решает только базовая политика.
+  ///
+  /// При `full` — `{[key]: raw}` (дальше маскирует `SecretRedactor`), иначе —
+  /// только `size` в байтах UTF-8; если размер посчитать нельзя — пусто.
+  Map<String, Object?> _rawPayloadContext(String key, Object? raw) {
+    if (_basePayloadPolicy == ProtocolPayloadPolicy.full) {
+      return {key: raw};
+    }
+    try {
+      return {'size': utf8.encode(jsonEncode(raw)).length};
+    } on Object {
+      return const {};
+    }
+  }
+
+  /// Описание причины сбоя для диагностики и журнала по базовой политике.
+  ///
+  /// Почему: текст исключения может нести данные агента и окружения — путь,
+  /// текст `SocketException`, фрагмент кадра в исключении разбора, — а в
+  /// release журнал и диагностика не должны их содержать (D3 change
+  /// `redesign-protocol-pane`, `observability.md` §48а).
+  ///
+  /// Для чего: единственное место, где решается, попадёт ли текст причины
+  /// наружу: поле [DiagnosticEntry.cause] и вложенные причины в `context`.
+  ///
+  /// Как использовать: при `full` — замаскированный `toString()`, иначе —
+  /// только класс ошибки; без причины — `null`. Trace на результат не
+  /// влияет, как и у [_rawPayloadContext].
+  String? _causeDetail(Object? cause) => switch (cause) {
+    null => null,
+    _ when _basePayloadPolicy == ProtocolPayloadPolicy.full =>
+      _redactor.redactText(cause.toString()),
+    _ => cause.runtimeType.toString(),
+  };
+
+  /// Записывает диагностическое событие в единственный буфер клиента.
+  ///
+  /// Почему: копия записи в каждой сессии росла без предела и публиковала
+  /// `sessionChanges` на каждое событие транспорта (OBS-004, D3 change
+  /// `align-cross-cutting-specs`).
+  ///
+  /// Для чего: запись попадает только в ограниченный буфер
+  /// [AcpClientApplication.diagnostics] (последние 500), поток
+  /// `diagnosticChanges` и журнал; снимки сессий не меняются. До потребителей
+  /// app и CLI запись доходит через журнал (`_logDiagnosticEntry` →
+  /// `Logger`); у `diagnosticChanges` в продукте подписчиков нет — это API
+  /// для хостов.
+  ///
+  /// Как использовать: вызывают обработчики ошибок транспорта и протокола
+  /// внутри [AcpClientApplication] (разбор ответа, входящие запросы, сбой
+  /// отправки, диагностика транспорта). `message`, `context` и причина
+  /// маскируются здесь же; `component`/`sessionId`/`requestId`/`toolCallId`
+  /// нужны для корреляции записи журнала. Хосты читают `diagnostics` или
+  /// подписываются на `diagnosticChanges`, а не берут данные из сессии.
   void _recordDiagnostic({
     required String message,
     required DiagnosticSeverity severity,
@@ -2495,7 +2913,7 @@ final class AcpClientApplication {
       severity: severity,
       source: source,
       context: _redactor.redactMap(context),
-      cause: cause == null ? null : _redactor.redactText(cause.toString()),
+      cause: _causeDetail(cause),
       createdAt: DateTime.now(),
     );
 
@@ -2507,12 +2925,6 @@ final class AcpClientApplication {
       _diagnosticController.add(entry);
     }
 
-    for (final session in _sessions.values.toList(growable: false)) {
-      _storeSession(
-        session.copyWith(diagnostics: [...session.diagnostics, entry]),
-      );
-    }
-
     _logDiagnosticEntry(
       entry,
       component: component ?? _componentForSource(source),
@@ -2522,10 +2934,14 @@ final class AcpClientApplication {
     );
   }
 
-  /// Emits [entry] (already redacted by [_recordDiagnostic] — reused as-is,
-  /// not re-derived, so both `DiagnosticEntry` and this structured event
-  /// come from a single redaction pass, see `design.md` Decision 3) through
-  /// the structured Logger, tagged with layer ownership and correlation.
+  /// Пишет [entry] в структурированный логгер с владельцем слоя и
+  /// корреляцией.
+  ///
+  /// Почему запись берётся как есть: [_recordDiagnostic] уже замаскировала
+  /// секреты, и `DiagnosticEntry` с этим событием получаются за один проход
+  /// редакции (design.md Decision 3 change `structured-logging`). Ключ
+  /// `cause` записи — причина самой диагностики; одноимённый ключ контекста
+  /// уходит в `inner_cause` и не затирает уже стоящий (D3).
   void _logDiagnosticEntry(
     DiagnosticEntry entry, {
     required String component,
@@ -2541,11 +2957,19 @@ final class AcpClientApplication {
           requestId: requestId,
           toolCallId: toolCallId,
         );
-    final logContext = {
+    final logContext = <String, Object?>{
       if (entry.source != null) 'source': entry.source,
-      ...entry.context,
-      if (entry.cause != null) 'cause': entry.cause,
+      for (final MapEntry(:key, :value) in entry.context.entries)
+        if (key != 'cause') key: value,
     };
+    // Одноимённый ключ контекста — вложенная причина: в `inner_cause`, но не
+    // поверх уже стоящего значения.
+    if (entry.context.containsKey('cause')) {
+      logContext.putIfAbsent('inner_cause', () => entry.context['cause']);
+    }
+    if (entry.cause != null) {
+      logContext['cause'] = entry.cause;
+    }
 
     switch (entry.severity) {
       case DiagnosticSeverity.debug:
@@ -2605,6 +3029,10 @@ final class AcpClientApplication {
       locations: update.locations ?? const [],
       rawInput: update.rawInput,
       rawOutput: update.rawOutput,
+      // Итог вызова `agent` переносится из известной записи, а ключ запроса —
+      // нет: он описывает спрашивающего потомка (D43 п. 1).
+      subagentMeta: known?.subagentMeta,
+      parentToolCallId: known?.parentToolCallId,
     );
   }
 
@@ -2644,6 +3072,73 @@ final class AcpClientApplication {
     return session;
   }
 
+  /// Причина остановки по бюджету из `_meta.codelab.budgetExceeded` ответа
+  /// (D10, D21 Т3); не строка или чужая форма — `null`, без ошибки: сторонний
+  /// агент вправе не слать расширение. Значение — открытое множество, поэтому
+  /// не сверяется со списком известных лимитов; осмысленна лишь при
+  /// `max_turn_requests`, что проверяет автомат хода.
+  String? _budgetExceededOf(PromptResponse response) {
+    final codelab = response.meta?['codelab'];
+    if (codelab is! Map) {
+      return null;
+    }
+    final value = codelab['budgetExceeded'];
+    return value is String ? value : null;
+  }
+
+  /// Маршрут `_codelab/session/usage` (D8, D14, D21 Т2, Т5): передаёт
+  /// `sessionId` и сырые `params` подписчику, ничего не разбирая и не
+  /// отвечая (у уведомления нет id).
+  ///
+  /// Без строкового `params.sessionId` кадр отбрасывается DEBUG-записью без
+  /// payload: полный текст — только в трассировке протокола, которая уже
+  /// пишет каждое входящее сообщение (`observability.md`).
+  void _handleUsageNotification(JsonRpcNotification notification) {
+    final params = notification.params;
+    final sessionId = params is Map ? params['sessionId'] : null;
+    if (params is! Map || sessionId is! String) {
+      _logger
+          .bind({logComponentKey: protocolComponent})
+          .withCorrelation(connectionGeneration: _generation)
+          .debug('usage.dropped', context: {'reason': 'missing_session_id'});
+      return;
+    }
+    final seq = params['seq'];
+    final trigger = params['trigger'];
+    // В журнал — только элемент закрытого множества: строка с провода может
+    // быть сколь угодно длинной или содержать лишнее (D14, §16).
+    final loggedTrigger = trigger is! String
+        ? null
+        : const {'step', 'turn', 'compaction'}.contains(trigger)
+        ? trigger
+        : 'other';
+    _logger
+        .bind({logComponentKey: protocolComponent})
+        .withCorrelation(
+          connectionGeneration: _generation,
+          sessionId: sessionId,
+        )
+        .debug(
+          'usage.received',
+          context: {
+            // Размер записи ограничен: `seq` — целое, `trigger` — элемент
+            // закрытого множества (`step`/`turn`/`compaction`/`other`); суммы,
+            // цены и произвольные строки провода в журнал не попадают.
+            if (seq is int) 'seq': seq,
+            'trigger': ?loggedTrigger,
+          },
+        );
+    if (!_usageController.isClosed) {
+      _usageController.add(
+        UsageNotification(
+          sessionId: SessionId(sessionId),
+          params: Map<String, Object?>.from(params),
+          generation: _generation,
+        ),
+      );
+    }
+  }
+
   void _storeSession(AcpSession session) {
     _sessions[session.id] = session;
     if (!_sessionController.isClosed) {
@@ -2653,7 +3148,7 @@ final class AcpClientApplication {
 }
 
 final class _PendingAcpRequest {
-  _PendingAcpRequest(this.method) {
+  _PendingAcpRequest(this.method, {this.raw = false}) {
     // Ответ может прийти, пока кадр запроса ещё отправляется: синхронный
     // транспорт доставляет его до того, как `_sendRequest` начнёт ждать
     // [future]. Без слушателя ошибка ответа стала бы необработанной; `ignore`
@@ -2662,6 +3157,9 @@ final class _PendingAcpRequest {
   }
 
   final String method;
+
+  /// Расширение вне реестра ACP: результат не декодируется кодеком.
+  final bool raw;
   final _completer = Completer<Object>();
 
   Future<Object> get future => _completer.future;

@@ -66,7 +66,43 @@ enum CodelabCompatibleStdioAgentMode {
   /// `execute` (с вложенным `rawInput.env`) со статусом `completed`, затем
   /// `edit` с запросом одобрения; после ответа — `completed` или `failed`
   /// правки и ответ агента (design D10 change `add-codelab-cli`).
-  withToolCalls('with_tool_calls');
+  withToolCalls('with_tool_calls'),
+
+  /// Агент с расширением `_codelab/session/usage` (change `add-usage-extension`,
+  /// D2, D3, D7, D9; сверка D23 Т3).
+  ///
+  /// Почему: клиентские слои (CLI, desktop) проверяют строку статуса на
+  /// настоящем процессе агента, а числа должны быть детерминированы.
+  /// Для чего: в `initialize` объявляет `_meta.codelab.usage` версии 1; клиенту,
+  /// объявившему `usage` с целым `version == 1`, на каждом ходу шлёт два
+  /// снимка (`step`, затем `turn`) после чанка ответа и до ответа на
+  /// `session/prompt`; остальным клиентам не шлёт ничего. Ход 1: контекст
+  /// 18000 из 200000 (9 %), стоимость сессии `0.04`; ход 2 и далее: контекст
+  /// 170000 (85 %), пять счётчиков токенов, стоимость хода `0.05`.
+  /// `session/load` (change `add-usage-ledger`, D8, задача 2.8): агент
+  /// объявляет `loadSession` и отвечает пустым результатом без истории; если
+  /// сессия неизвестна, считает её журналом из двух прежних ходов (как
+  /// после ходов 1 и 2 выше), а клиенту, объявившему `usage`, после ответа
+  /// шлёт снимок `trigger: "load"` с полной суммой этих ходов (без `turnId`,
+  /// `step`, `turn` и `context`); следующий ход — третий.
+  /// Как использовать: тест `usage_agent_test.dart`, PTY-e2e CLI и
+  /// интеграционные тесты app запускают режим и читают числа выше.
+  withUsage('with_usage'),
+
+  /// Как [withUsage] плюс поле `budget` в снимках `step` и `turn` (change
+  /// `add-desktop-usage-pane`, D7, D13 `add-usage-extension`; задача 2.4).
+  ///
+  /// Почему отдельный режим: поле `budget` — надстройка v1, а числа
+  /// [withUsage] опираются на готовые тесты CLI и app, поэтому их нельзя
+  /// менять. Для чего: приёмка панели Usage видит блок «Turn budget» на
+  /// настоящем процессе агента с детерминированными числами. Как
+  /// использовать: так же, как [withUsage]. Лимиты агента: `max_tokens`
+  /// 200000, `max_cost` `0.5`, `max_duration` 600000 мс, `max_steps` 50.
+  /// Израсходовано (снимки `step` и `turn` хода совпадают): шаг 1;
+  /// токены — `input + output` хода без кэша (ход 1 — 12800, ход 2 —
+  /// 21500); стоимость — стоимость хода (`0.04`, `0.05`); время — 1500 мс.
+  /// Остальное — как у [withUsage]; `session/load` бюджета не несёт.
+  withUsageBudget('with_usage_budget');
 
   const CodelabCompatibleStdioAgentMode(this.wireName);
 
@@ -97,6 +133,8 @@ import 'dart:convert';
 import 'dart:io';
 
 const _mode = '__CODELAB_TEST_AGENT_MODE__';
+// `with_usage_budget` отличается от `with_usage` только полем `budget`.
+final _usageMode = _mode == 'with_usage' || _mode == 'with_usage_budget';
 const _permissionRequestId = 'perm-1';
 const _fsReadRequestId = 'fs-read-1';
 const _fsWriteRequestId = 'fs-write-1';
@@ -105,6 +143,15 @@ const _terminalWaitRequestId = 'terminal-wait-1';
 const _terminalOutputRequestId = 'terminal-output-1';
 const _terminalKillRequestId = 'terminal-kill-1';
 var _currentModel = 'gpt-5';
+// Режимы `with_usage` и `with_usage_budget` (D3): согласие клиента из
+// `initialize` и состояние счётчиков на сессию (D4, D7: `seq` общий на
+// сессию, с 1).
+var _usageConsent = false;
+final _usageSeq = <String, int>{};
+final _usageTurns = <String, int>{};
+final _usageSessionMicros = <String, int>{};
+// Токены сессии — сумма ходов (D4 п. 4); ключи — счётчики `Usage`.
+final _usageSessionTokens = <String, Map<String, int>>{};
 var _planPromptCount = 0;
 var _queuedPromptDrainRequestCount = 0;
 var _sessionCounter = 0;
@@ -224,10 +271,28 @@ Future<void> main(List<String> args) async {
 
     switch (method) {
       case 'initialize':
+        final clientMeta =
+            ((message['params'] as Map?)?['clientCapabilities'] as Map?)?['_meta'];
+        final clientCodelab = clientMeta is Map ? clientMeta['codelab'] : null;
+        final clientUsage =
+            clientCodelab is Map ? clientCodelab['usage'] : null;
+        // D3: согласие — объект с `version`, равным целому числу 1
+        // (не 1.0, не "1"); JSON-число 1.0 в Dart разбирается как double.
+        _usageConsent = _usageMode &&
+            clientUsage is Map &&
+            clientUsage['version'] is int &&
+            clientUsage['version'] == 1;
         _writeResponse(id, {
           'protocolVersion': 1,
           'agentCapabilities': {
-            'loadSession': _mode == 'with_session_list',
+            'loadSession': _mode == 'with_session_list' || _usageMode,
+            // D3: объявление только тому, кто прислал блок `_meta.codelab`.
+            if (_usageMode && clientCodelab is Map)
+              '_meta': {
+                'codelab': {
+                  'usage': {'version': 1},
+                },
+              },
             'mcpCapabilities': {'http': false, 'sse': false},
             'promptCapabilities': {
               'audio': false,
@@ -329,6 +394,10 @@ Future<void> main(List<String> args) async {
             },
           });
           _writeResponse(id, {'stopReason': 'end_turn'});
+          break;
+        }
+        if (_usageMode) {
+          _handleUsagePrompt(id, sessionId);
           break;
         }
         if (_mode == 'with_markdown_reply') {
@@ -439,6 +508,12 @@ Future<void> main(List<String> args) async {
           // completed, so the same test can also confirm the section
           // disappears entirely once there is nothing left to show (see
           // add-plan-progress-checklist/design.md, Decisions).
+          //
+          // Сценарий имитирует план стороннего агента: entries без
+          // `_meta.codelab.task` — намеренно. Клиент обязан показывать такой
+          // план обычным чек-листом без id, владельца и блокеров
+          // (change `add-subagents-and-tasks`, acp-golden-fixtures «Клиент
+          // показывает план стороннего агента»).
           _planPromptCount += 1;
           final allCompleted = _planPromptCount >= 3;
           _writeNotification('session/update', {
@@ -747,6 +822,11 @@ Future<void> main(List<String> args) async {
           }
         }
         _writeResponse(id, <String, Object?>{});
+      case 'session/load' when _usageMode:
+        _handleUsageLoad(
+          id,
+          (message['params'] as Map<String, Object?>)['sessionId'] as String,
+        );
       case 'session/cancel':
         // Уведомление: ответа нет (`07-Prompt Turn.md`, «Cancellation»).
         // Ход, который ждёт отмены, завершается `cancelled`.
@@ -1006,6 +1086,137 @@ void _writeRequest(Object? id, String method, Map<String, Object?> params) {
 
 void _writeResponse(Object? id, Map<String, Object?> result) {
   stdout.writeln(jsonEncode({'jsonrpc': '2.0', 'id': id, 'result': result}));
+}
+
+/// `session/load` режима `with_usage` (design.md change `add-usage-ledger`,
+/// D8): ответ, затем снимок `load` с полной суммой журнала. Истории нет, а
+/// сессия, которой агент ещё не видел, считается журналом из двух ходов —
+/// сумма равна ходам 1 и 2 [_handleUsagePrompt]. Снимок уходит после ответа
+/// и только клиенту, объявившему `usage`.
+void _handleUsageLoad(Object? id, String sessionId) {
+  if (!_usageTurns.containsKey(sessionId)) {
+    _usageTurns[sessionId] = 2;
+    _usageSessionMicros[sessionId] = 90000;
+    _usageSessionTokens[sessionId] = {
+      'input': 32000,
+      'output': 2300,
+      'cacheRead': 145000,
+      'cacheWrite': 8200,
+      'reasoning': 300,
+    };
+  }
+  _writeResponse(id, <String, Object?>{});
+  final turns = _usageTurns[sessionId]!;
+  if (_usageConsent && turns > 0) {
+    final seq = (_usageSeq[sessionId] ?? 0) + 1;
+    _usageSeq[sessionId] = seq;
+    _writeNotification('_codelab/session/usage', {
+      'sessionId': sessionId,
+      'seq': seq,
+      'trigger': 'load',
+      'session': {
+        'turns': turns,
+        'steps': turns,
+        'tokens': Map<String, int>.of(_usageSessionTokens[sessionId]!),
+        'cost': _micros(_usageSessionMicros[sessionId]!),
+      },
+      'currency': 'USD',
+    });
+  }
+}
+
+/// Ход режимов `with_usage` и `with_usage_budget`: чанк, снимок `step`,
+/// снимок `turn`, ответ (D7); в `with_usage_budget` снимки несут `budget`.
+void _handleUsagePrompt(Object? id, String sessionId) {
+  final turnNumber = (_usageTurns[sessionId] ?? 0) + 1;
+  _usageTurns[sessionId] = turnNumber;
+  final first = turnNumber == 1;
+  final turnMicros = first ? 40000 : 50000;
+  final sessionMicros = (_usageSessionMicros[sessionId] ?? 0) + turnMicros;
+  _usageSessionMicros[sessionId] = sessionMicros;
+  final tokens = first
+      ? {'input': 12000, 'output': 800, 'cacheRead': 5000, 'cacheWrite': 200}
+      : {
+          'input': 20000,
+          'output': 1500,
+          'cacheRead': 140000,
+          'cacheWrite': 8000,
+          'reasoning': 300,
+        };
+  // D4 п. 4: агрегат сессии — сумма ходов, как у настоящего агента; клиент
+  // сумм не считает (D8). `reasoning` попадает в сумму, только если его
+  // сообщил хотя бы один ход.
+  final sessionTokens = _usageSessionTokens.putIfAbsent(sessionId, () => {});
+  tokens.forEach((key, value) {
+    sessionTokens[key] = (sessionTokens[key] ?? 0) + value;
+  });
+
+  _writeNotification('session/update', {
+    'sessionId': sessionId,
+    'update': {
+      'sessionUpdate': 'agent_message_chunk',
+      'content': {'type': 'text', 'text': 'usage reply $turnNumber'},
+    },
+  });
+  if (_usageConsent) {
+    final turnId = 'usage-turn-$turnNumber';
+    for (final trigger in ['step', 'turn']) {
+      final seq = (_usageSeq[sessionId] ?? 0) + 1;
+      _usageSeq[sessionId] = seq;
+      _writeNotification('_codelab/session/usage', {
+        'sessionId': sessionId,
+        'seq': seq,
+        'trigger': trigger,
+        'turnId': turnId,
+        if (trigger == 'step')
+          'step': {
+            'index': 0,
+            'model': 'test/model',
+            'tokens': tokens,
+            'cost': _micros(turnMicros),
+          },
+        'turn': {
+          'steps': 1,
+          'tokens': tokens,
+          'cost': _micros(turnMicros),
+        },
+        'session': {
+          'turns': turnNumber,
+          'steps': turnNumber,
+          'tokens': Map<String, int>.of(sessionTokens),
+          'cost': _micros(sessionMicros),
+        },
+        'currency': 'USD',
+        'context': {
+          'used': first ? 18000 : 170000,
+          'size': 200000,
+          'compactAt': 160000,
+        },
+        // D7 change `add-desktop-usage-pane`: у снимков `step` и `turn`
+        // хода данные бюджета совпадают, как у настоящего агента на
+        // границе единственного шага.
+        if (_mode == 'with_usage_budget')
+          'budget': {
+            'steps': {'used': 1, 'limit': 50},
+            'tokens': {
+              'used': tokens['input']! + tokens['output']!,
+              'limit': 200000,
+            },
+            'cost': {'used': _micros(turnMicros), 'limit': '0.5'},
+            'duration': {'usedMs': 1500, 'limitMs': 600000},
+          },
+      });
+    }
+  }
+  _writeResponse(id, {'stopReason': 'end_turn'});
+}
+
+/// Микродоллары в десятичную строку D9: без хвостовых нулей, ноль — `"0"`.
+String _micros(int micros) {
+  final whole = micros ~/ 1000000;
+  final frac = (micros % 1000000).toString().padLeft(6, '0');
+  final trimmed = frac.replaceFirst(RegExp(r'0+$'), '');
+  return trimmed.isEmpty ? '$whole' : '$whole.$trimmed';
 }
 
 void _writeNotification(String method, Map<String, Object?> params) {

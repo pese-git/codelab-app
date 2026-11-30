@@ -8,12 +8,19 @@ import '../connection/connection_profile.dart';
 import '../connection/connection_view.dart';
 import '../connection/transport_resolver.dart';
 import '../diagnostics/diagnostics.dart';
+import '../protocol/protocol_frame_log.dart';
 import '../queue/prompt_queue.dart';
 import '../restore/workspace_restorer.dart';
 import '../restore/workspace_snapshot.dart';
 import '../session/session_views.dart';
+import '../session/subagent_rows.dart';
 import '../transcript/transcript_item.dart';
 import '../transcript/transcript_projector.dart';
+import '../usage/usage_decoder.dart';
+import '../usage/usage_fold.dart';
+import '../usage/usage_ledger_decoder.dart';
+import '../usage/usage_ledger_models.dart';
+import '../usage/usage_models.dart';
 import 'client_workspace_exception.dart';
 import 'workspace_state.dart';
 
@@ -40,6 +47,16 @@ abstract interface class ClientWorkspace {
     required AgentBackend backend,
     required List<TransportResolver> resolvers,
     WorkspaceSnapshotStore? snapshots,
+
+    /// Часы kit для времени работающих строк панели Agents (D49 Т3); по
+    /// умолчанию `DateTime.now`, тесты передают поддельные.
+    DateTime Function()? clock,
+
+    /// Журнал kit (D14, D21 Т5): `usage.stale`, `usage.decode_failed` и отброс
+    /// снимка неизвестной сессии. По умолчанию — `StructuredLogLogger`, как у
+    /// `AcpClientApplication`; секретов, сумм и текста уведомлений в записях
+    /// нет.
+    Logger? logger,
   }) = DefaultClientWorkspace;
 
   WorkspaceState get current;
@@ -159,7 +176,9 @@ abstract interface class ClientWorkspace {
 
   /// Шаг 1 восстановления: читает снимок прошлого запуска и возвращает его
   /// проект — хост выбирает его до подключения. Вызывается один раз при
-  /// старте хоста; до вызова снимок не пишется. Без хранилища снимка или
+  /// старте хоста; до завершения чтения снимок не пишется, а изменения,
+  /// пришедшие во время чтения, записываются после него. Повторный вызов
+  /// возвращает результат того же чтения. Без хранилища снимка или
   /// без снимка — `null`; битый снимок — диагностика, снимок удаляется.
   ///
   /// Остальное восстановление идёт само при первом успешном [connect] в
@@ -167,6 +186,18 @@ abstract interface class ClientWorkspace {
   /// агент без `loadSession` или ошибка загрузки — новая сессия с
   /// уведомлением `NoticeKind.reconnected` (design D6).
   Future<String?> restoreProject();
+
+  /// Старт без восстановления (D9 change `add-app-general-page`): альтернатива
+  /// [restoreProject], когда хост не хочет открывать проект прошлого запуска.
+  ///
+  /// Снимок не читается, проект не выбирается, первое подключение не
+  /// добавляет сессии снимка и не шлёт `session/load`. Запись снимка при этом
+  /// разрешена: первая запись заменяет снимок прошлого запуска текущим.
+  ///
+  /// Хост вызывает при старте ровно один из двух методов; повторный вызов,
+  /// вызов после [restoreProject] и [restoreProject] после него — пустая
+  /// операция (последний возвращает `null`). Без хранилища снимка — пусто.
+  void startWithoutRestore();
 
   /// Выбирает папку проекта: `WorkspaceState.projectDirectory` и снимок.
   ///
@@ -177,8 +208,20 @@ abstract interface class ClientWorkspace {
   /// хост через [ensureAgent].
   void selectProject(String path);
 
-  /// Дожидается записи снимка, начатой до вызова; без хранилища — сразу.
+  /// Дожидается записи снимка, начатой до вызова; если снимок ещё читается —
+  /// и записи, которую начнёт конец чтения, но чтение ждёт не дольше 2 с
+  /// (зависшее хранилище не держит закрытие). Без хранилища — сразу.
   Future<void> flushSnapshot();
+
+  /// Запрашивает журнал usage сессии [id] (`_codelab/session/usage/ledger`,
+  /// change `add-usage-ledger`, D10) и ведёт `SessionView.usageLedger`.
+  ///
+  /// Без объявленного `usageLedger` запрос не уходит, состояние остаётся
+  /// `unavailable`. На сессию — не больше одного запроса в полёте; вызовы
+  /// во время полёта сливаются в один следующий, `rebuild` побеждает. Ответ
+  /// применяется, только если не сменились поколение соединения и поколение
+  /// загрузки сессии. Ошибки агента не бросаются: они — состояние `failed`.
+  Future<void> refreshUsageLedger(SessionId id, {bool rebuild = false});
 
   /// Исходы ходов всех сессий — и отправленных хостом, и ушедших из
   /// очереди сами; доставляются синхронно.
@@ -188,6 +231,11 @@ abstract interface class ClientWorkspace {
   /// ответы на одобрения, опции, неожиданная потеря соединения. Уже без
   /// секретов; доставляется синхронно, после публикации состояния.
   Stream<WorkspaceDiagnostic> get diagnostics;
+
+  /// Буфер кадров ACP соединения: создаётся вместе с рабочим пространством и
+  /// закрывается в [dispose]. Кадры не входят в [WorkspaceState] (design.md
+  /// change `redesign-protocol-pane`, D5).
+  ProtocolFrameLog get protocolFrames;
 
   /// Отписывается от бэкенда и закрывает потоки; бэкенд закрывает его
   /// владелец.
@@ -256,8 +304,14 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     required AgentBackend backend,
     required List<TransportResolver> resolvers,
     WorkspaceSnapshotStore? snapshots,
-  }) : _backend = backend,
-       _resolvers = List.unmodifiable(resolvers) {
+    DateTime Function()? clock,
+    Logger? logger,
+  }) : clock = clock ?? DateTime.now,
+       _backend = backend,
+       _resolvers = List.unmodifiable(resolvers),
+       _logger = (logger ?? StructuredLogLogger('codelab_client_core')).bind({
+         logComponentKey: clientComponent,
+       }) {
     if (snapshots != null) {
       _restorer = WorkspaceRestorer(snapshots, _RestoreHostAdapter(this));
     }
@@ -265,8 +319,13 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       _handleConnectionState,
     );
     _sessionSubscription = backend.sessionChanges.listen(_handleSession);
+    _usageSubscription = backend.usageNotifications.listen(_handleUsage);
+    protocolFrames = ProtocolFrameLog(backend: backend, logger: _logger);
   }
 
+  /// Часы kit: момент первого появления вызова `agent` для времени строк
+  /// панели Agents (D49 Т3); в `_SessionHandle` передаются при создании.
+  final DateTime Function() clock;
   final AgentBackend _backend;
   final List<TransportResolver> _resolvers;
 
@@ -321,8 +380,36 @@ final class DefaultClientWorkspace implements ClientWorkspace {
   /// реплей, и проекция транскрипта строится заново (design D4).
   final _reloading = <SessionId>{};
 
+  /// Снимки `_codelab/session/usage`, пришедшие для сессии, которую ещё
+  /// грузят и которой нет в рабочем пространстве (change `add-usage-ledger`,
+  /// D10): порядок потока сессий и потока уведомлений ядра клиента не
+  /// гарантирован (§9), поэтому снимок `trigger: "load"` ждёт регистрации
+  /// сессии. Хранится последний по `seq`; применяется в [_track], при сбое
+  /// загрузки отбрасывается с `usage.unknown_session`.
+  final _pendingUsage = <SessionId, _PendingUsage>{};
+
+  /// Запросы журнала usage в полёте по сессиям: слияние вызовов (D10).
+  final _ledgerFlights = <SessionId, _LedgerFlight>{};
+
+  /// Пары «сессия, поле», по которым `usage.ledger.decode_failed` уже записан
+  /// (не чаще раза на сессию и поле); очищается со сбросом соединения.
+  final _ledgerWarned = <String>{};
+
+  static const _ledgerDecoder = UsageLedgerDecoder();
+
   late final StreamSubscription<ClientConnectionState> _connectionSubscription;
   late final StreamSubscription<AcpSession> _sessionSubscription;
+
+  /// Подписка на `_codelab/session/usage`: владелец — рабочее пространство,
+  /// `dispose` её отменяет (`AGENTS.md` §9).
+  late final StreamSubscription<UsageNotification> _usageSubscription;
+  final Logger _logger;
+  static const _usageDecoder = UsageDecoder();
+
+  /// Пары «сессия, поле», по которым `usage.decode_failed` уже записан:
+  /// предупреждение не чаще раза на сессию и поле (D14), иначе агент с
+  /// постоянным дефектом заливал бы журнал на каждом шаге.
+  final _usageWarned = <String>{};
   var _current = const WorkspaceState();
 
   /// Какой переход ведёт явный вызов: промежуточные состояния ядра
@@ -336,6 +423,28 @@ final class DefaultClientWorkspace implements ClientWorkspace {
   /// (AGENTS.md §9; см. [_isStale]).
   var _attempt = 0;
 
+  /// Номер попытки kit, которая последней передала транспорт бэкенду.
+  ///
+  /// Почему: ядро ведёт попытку на своём поколении и не знает про [_attempt].
+  /// События ядра принадлежат текущей попытке, только если она сама отдала
+  /// транспорт бэкенду (`_backendAttempt == _attempt`); иначе это хвост
+  /// вытесненной попытки, пока новая ещё открывает транспорт или уже упала на
+  /// `open` (`_transition == none`), и [_handleConnectionState] отбрасывает
+  /// любое такое состояние. Начальные значения равны (0): хост, ведущий ядро
+  /// сам без `connect` kit, события не теряет. `dispose` увеличивает
+  /// [_attempt], и события после него отбрасываются.
+  var _backendAttempt = 0;
+
+  /// Последний сбой соединения, объявленный ядром во время явной попытки
+  /// подключения, с поколением ядра на этот момент.
+  ///
+  /// Почему поле: в окне явной попытки [_handleConnectionState] сбой не
+  /// публикует (см. там), а причина (`reason`, `message` ядра) нужна
+  /// [_publishFailure]. Поколение отличает сбой текущей попытки от сбоя
+  /// вытесненной: сбой новой попытки возникает после замены транспорта, то
+  /// есть на поколении выше того, что было при её старте.
+  ({int generation, ConnectionView failure})? _coreFailure;
+
   @override
   WorkspaceState get current => _current;
 
@@ -347,6 +456,9 @@ final class DefaultClientWorkspace implements ClientWorkspace {
 
   @override
   Stream<WorkspaceDiagnostic> get diagnostics => _diagnostics.stream;
+
+  @override
+  late final ProtocolFrameLog protocolFrames;
 
   @override
   Future<void> connect(
@@ -427,6 +539,8 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     );
     _transition = _Transition.connecting;
     final attempt = ++_attempt;
+    final baseGeneration = _backend.generation;
+    _coreFailure = null;
     // Повторный Connect — новый процесс агента, а то и другой агент из
     // диалога подключения: открытые сессии он не знает. Как при Reconnect,
     // они не шлют промпты, пока не перезагружены, а после подключения
@@ -446,12 +560,14 @@ final class DefaultClientWorkspace implements ClientWorkspace {
         await _closeSuperseded(transport);
         return;
       }
+      _backendAttempt = attempt;
       final connectionState = await _backend.connect(transport);
       if (_isStale(attempt)) {
         // Транспорт уже у бэкенда: следующая попытка заменит и закроет его.
         return;
       }
       _capabilities = _capabilitiesOf(connectionState);
+      _resetUsage();
       _publishConnection(_viewFor(connectionState));
     } on Object catch (error) {
       if (_isStale(attempt)) {
@@ -460,7 +576,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       for (final handle in _handles.values) {
         handle.resume();
       }
-      _publishFailure(error);
+      _publishFailure(error, baseGeneration);
       _transition = _Transition.none;
       rethrow;
     }
@@ -524,6 +640,8 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     );
     _transition = _Transition.reconnecting;
     final attempt = ++_attempt;
+    final baseGeneration = _backend.generation;
+    _coreFailure = null;
     // Ход, оборванный заменой транспорта, не должен слить очередь в новое
     // соединение раньше, чем сессия загружена в нём.
     for (final handle in _handles.values) {
@@ -543,6 +661,8 @@ final class DefaultClientWorkspace implements ClientWorkspace {
               await _closeSuperseded(transport);
               throw const _SupersededAttempt();
             }
+            // Транспорт уходит бэкенду: дальше события ядра — этой попытки.
+            _backendAttempt = attempt;
             return transport;
           },
         ),
@@ -551,6 +671,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
         return;
       }
       _capabilities = _capabilitiesOf(connectionState);
+      _resetUsage();
       _publishConnection(_viewFor(connectionState));
     } on Object catch (error) {
       if (_isStale(attempt)) {
@@ -559,7 +680,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       for (final handle in _handles.values) {
         handle.resume();
       }
-      _publishFailure(error);
+      _publishFailure(error, baseGeneration);
       _transition = _Transition.none;
       rethrow;
     }
@@ -608,7 +729,10 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       }
       final handle = _handles[id]!;
       if (!_capabilities.loadSession) {
-        handle.detach('The agent cannot restore sessions after reconnecting.');
+        handle.detach(
+          'The agent cannot restore sessions after reconnecting.',
+          const SessionRestoreReason(SessionRestoreCause.agentCannotRestore),
+        );
         continue;
       }
       try {
@@ -622,6 +746,10 @@ final class DefaultClientWorkspace implements ClientWorkspace {
         }
         handle.detach(
           'Session ${id.value} could not be restored after reconnecting.',
+          SessionRestoreReason(
+            SessionRestoreCause.restoreFailed,
+            sessionId: id,
+          ),
         );
       }
     }
@@ -661,6 +789,190 @@ final class DefaultClientWorkspace implements ClientWorkspace {
 
   @override
   SessionHandle? session(SessionId id) => _handles[id];
+
+  @override
+  Future<void> refreshUsageLedger(SessionId id, {bool rebuild = false}) {
+    final handle = _handles[id];
+    if (handle == null) {
+      return Future.error(
+        ClientWorkspaceException('Unknown session ${id.value}.'),
+      );
+    }
+    // Без объявленного `usageLedger` кадр не уходит, состояние — `unavailable`.
+    if (!_ledgerDeclared || _disposed) {
+      return Future.value();
+    }
+    final flight = _ledgerFlights[id];
+    if (flight != null) {
+      // Вызов во время полёта сливается в один следующий запрос; `rebuild`
+      // побеждает (D10).
+      flight.queuedRebuild = flight.queuedRebuild || rebuild;
+      // Контекст последнего слитого вызова: перед запросом он сверяется с
+      // текущим (соединение и загрузка сессии могли смениться за полёт).
+      flight.queuedEpoch = handle.ledgerEpoch;
+      flight.queuedGeneration = _backend.generation;
+      return (flight.queued ??= Completer<void>()).future;
+    }
+    return _driveLedger(handle, rebuild);
+  }
+
+  /// Цикл запросов журнала сессии: текущий, затем (если во время него были
+  /// вызовы) один слитый следующий.
+  Future<void> _driveLedger(_SessionHandle handle, bool rebuild) async {
+    final flight = _ledgerFlights[handle.id] = _LedgerFlight();
+    var next = rebuild;
+    Completer<void>? waiter;
+    try {
+      while (true) {
+        try {
+          await _requestLedger(handle, next);
+        } finally {
+          waiter?.complete();
+        }
+        waiter = flight.queued;
+        if (waiter == null) {
+          return;
+        }
+        next = flight.queuedRebuild;
+        final epoch = flight.queuedEpoch;
+        final generation = flight.queuedGeneration;
+        flight.queued = null;
+        flight.queuedRebuild = false;
+        // Слитый запрос уходит, только если условия вызова всё ещё верны
+        // (D10, §9): не закрыто рабочее пространство, не сменились эпоха
+        // журнала и поколение соединения. Иначе ожидающие завершаются без
+        // кадра, а состояние — `idle` или `unavailable`, не `failed`.
+        // Проверка `_ledgerDeclared` ЗАЩИТНАЯ и дублирует проверку поколения:
+        // возможности агента меняются только с новым `Ready`, а каждый
+        // `connect`/`reconnect` ядра клиента сначала заменяет транспорт и
+        // увеличивает поколение, поэтому объявление не может пропасть при том
+        // же поколении. Оставлена на случай будущего источника возможностей
+        // без смены поколения; отдельного теста у неё нет (недостижима).
+        if (_disposed ||
+            !_ledgerDeclared ||
+            handle.ledgerEpoch != epoch ||
+            _backend.generation != generation) {
+          if (!_disposed) {
+            _logger
+                .withCorrelation(
+                  sessionId: handle.id.value,
+                  connectionGeneration: _backend.generation,
+                )
+                .debug('usage.ledger.stale');
+            if (handle.ledgerEpoch == epoch) {
+              handle.setLedger(handle.ledgerBase());
+            }
+          }
+          waiter.complete();
+          return;
+        }
+      }
+    } finally {
+      _ledgerFlights.remove(handle.id);
+      flight.queued?.complete();
+    }
+  }
+
+  /// Один запрос журнала: `loading` → `loaded` | `failed` | отброс как
+  /// устаревшего (поколение соединения или загрузка сессии сменились).
+  Future<void> _requestLedger(_SessionHandle handle, bool rebuild) async {
+    final id = handle.id;
+    final epoch = handle.ledgerEpoch;
+    final generation = _backend.generation;
+    final log = _logger.withCorrelation(
+      sessionId: id.value,
+      connectionGeneration: generation,
+    );
+    handle.setLedger(UsageLedgerState.loading(previous: handle.ledgerView));
+    log.debug('usage.ledger.requested', context: {'rebuild': rebuild});
+
+    bool stale() =>
+        handle.ledgerEpoch != epoch || _backend.generation != generation;
+    void drop() {
+      log.debug('usage.ledger.stale');
+      // Сброс уже вернул `idle`; если соединение сменилось, а сброс ещё не
+      // дошёл (ошибка ожидавшего запроса приходит раньше), не оставляем
+      // вечный `loading`.
+      if (handle.ledgerEpoch == epoch) {
+        handle.setLedger(handle.ledgerBase());
+      }
+    }
+
+    final UsageLedgerReply reply;
+    try {
+      reply = await _backend.requestUsageLedger(
+        sessionId: id,
+        rebuild: rebuild,
+      );
+    } on Object catch (error) {
+      if (stale() || _disposed) {
+        if (!_disposed) {
+          drop();
+        }
+        return;
+      }
+      final cause = error is AcpClientApplicationException ? error.cause : null;
+      final code = cause is JsonRpcError ? cause.code : null;
+      // Ответ не объектом ядро клиента отвергает как нарушение формы: для
+      // хоста это сбой разбора, а не сбой запроса.
+      final malformed = cause is JsonRpcProtocolException;
+      handle.setLedger(
+        UsageLedgerState.failed(
+          UsageLedgerFailure(
+            kind: malformed
+                ? UsageLedgerFailureKind.decode
+                : code == null
+                ? UsageLedgerFailureKind.request
+                : UsageLedgerFailureKind.agentError,
+            code: code,
+          ),
+          previous: handle.ledgerView,
+        ),
+      );
+      log.warning(
+        'usage.ledger.failed',
+        context: {
+          'code': ?code,
+          if (code == null) 'reason': malformed ? 'malformed' : 'request',
+        },
+      );
+      return;
+    }
+    if (stale() || reply.generation != _backend.generation || _disposed) {
+      if (!_disposed) {
+        drop();
+      }
+      return;
+    }
+    void warn(String field, String reason) {
+      if (_ledgerWarned.add('${id.value}|$field')) {
+        log.warning(
+          'usage.ledger.decode_failed',
+          context: {'field': field, 'reason': reason},
+        );
+      }
+    }
+
+    final view = _ledgerDecoder.decode(reply.result, onWarning: warn);
+    // Ответ о другой сессии не применяется (значение в запись не попадает).
+    if (view != null && view.sessionId != id) {
+      warn('sessionId', 'mismatch');
+    }
+    if (view == null || view.sessionId != id) {
+      handle.setLedger(
+        UsageLedgerState.failed(
+          const UsageLedgerFailure(kind: UsageLedgerFailureKind.decode),
+          previous: handle.ledgerView,
+        ),
+      );
+      return;
+    }
+    handle.setLedger(UsageLedgerState.loaded(view));
+    log.debug(
+      'usage.ledger.received',
+      context: {'seq': view.seq, 'turns': view.turns.length},
+    );
+  }
 
   @override
   Future<SessionHandle> loadSession(SessionId id, {required String cwd}) {
@@ -704,6 +1016,10 @@ final class DefaultClientWorkspace implements ClientWorkspace {
 
   Future<SessionHandle> _load(SessionId id, String cwd) async {
     _reloading.add(id);
+    // Сброс расхода и журнала — В НАЧАЛЕ загрузки, до отправки запроса (D10):
+    // снимок `load` приходит после ответа, но может быть обработан раньше
+    // обновления сессии по ответу, и сброс по ответу его стёр бы.
+    _handles[id]?.beginLoad();
     try {
       final session = await _backend.loadSession(
         LoadSessionCommand(sessionId: id, cwd: cwd),
@@ -720,12 +1036,23 @@ final class DefaultClientWorkspace implements ClientWorkspace {
           source: 'session',
           message:
               'Failed to load ACP session ${id.value}: '
-              '${describeFailure(error)}',
+              '${_diagnosticFailureText(error)}',
         ),
       );
       rethrow;
     } finally {
       _reloading.remove(id);
+      // Сессия не зарегистрирована (сбой загрузки): ожидавший снимок
+      // отбрасывается, состояние рабочего пространства не меняется (D10).
+      final dropped = _pendingUsage.remove(id);
+      if (dropped != null) {
+        _logger
+            .withCorrelation(
+              sessionId: id.value,
+              connectionGeneration: dropped.generation,
+            )
+            .debug('usage.unknown_session');
+      }
     }
   }
 
@@ -788,7 +1115,8 @@ final class DefaultClientWorkspace implements ClientWorkspace {
         WorkspaceDiagnostic(
           severity: DiagnosticSeverity.error,
           source: 'session',
-          message: 'Failed to list ACP sessions: ${describeFailure(error)}',
+          message:
+              'Failed to list ACP sessions: ${_diagnosticFailureText(error)}',
         ),
       );
     }
@@ -810,6 +1138,9 @@ final class DefaultClientWorkspace implements ClientWorkspace {
 
   @override
   Future<String?> restoreProject() async => await _restorer?.readProject();
+
+  @override
+  void startWithoutRestore() => _restorer?.skip();
 
   @override
   void selectProject(String path) {
@@ -839,13 +1170,18 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     _publish(_current.copyWith(sessions: _summaries()));
   }
 
-  Future<SessionHandle> _newSessionWithNotice(String cwd, String text) async {
+  Future<SessionHandle> _newSessionWithNotice(
+    String cwd,
+    String text, {
+    required SessionRestoreReason reason,
+  }) async {
     final handle = await newSession(cwd: cwd);
     _handles[handle.id]!.notify(
       NoticeItem(
         id: '${handle.id.value}/reconnected',
         kind: NoticeKind.reconnected,
         text: text,
+        reason: reason,
       ),
     );
     return handle;
@@ -862,6 +1198,8 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     await _restorer?.flush();
     await _connectionSubscription.cancel();
     await _sessionSubscription.cancel();
+    await _usageSubscription.cancel();
+    await protocolFrames.dispose();
     for (final handle in _handles.values) {
       await handle.close();
     }
@@ -901,7 +1239,46 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     return error;
   }
 
+  /// Принимает состояния соединения ядра и публикует их как вид соединения.
+  ///
+  /// Состояние ядра не несёт поколения, поэтому принадлежность определяется
+  /// двумя признаками (§9, спецификация `acp-client-kit`, «Явный автомат
+  /// соединения»):
+  ///  * `_backendAttempt != _attempt` — транспорт текущей попытки бэкенду ещё
+  ///    не передан (идёт `resolver.open` или он упал), любое состояние ядра —
+  ///    хвост вытесненной попытки (`disconnect`/`connect`/`initialize` так же
+  ///    затёрли бы сбой новой попытки, как `ready`/`fail`); оно отбрасывается
+  ///    целиком независимо от [_transition];
+  ///  * `_transition != none` — идёт явная попытка kit, которая уже отдала
+  ///    транспорт: её исход публикует вызывающий (`_connect`/`_reconnect`,
+  ///    [_publishFailure]), `ready`/`fail` не публикуются, а сбой ядра
+  ///    запоминается в [_coreFailure]; промежуточные состояния проходят.
+  /// Ветка «хост ведёт ядро сам» и `ConnectionLost` не затронуты:
+  /// `_backendAttempt == _attempt` и `_transition == none`. Вдобавок ядро не
+  /// делает переходов вытесненной попытке после замены транспорта
+  /// (`AcpClientApplication._establishConnection`).
   void _handleConnectionState(ClientConnectionState connectionState) {
+    if (_backendAttempt != _attempt) {
+      return;
+    }
+    if (_transition != _Transition.none) {
+      if (connectionState is ClientConnectionFailed) {
+        _coreFailure = (
+          generation: _backend.generation,
+          failure: _viewFor(connectionState),
+        );
+      }
+      if (connectionState is ClientConnectionReady ||
+          connectionState is ClientConnectionFailed) {
+        return;
+      }
+    }
+    // Возможности агента берутся и из потока состояний: хост может вести
+    // `AcpClientApplication` сам (прогон фикстур), без `connect` kit, а
+    // объявление `usage` и `usageLedger` нужно операциям kit (D10).
+    if (connectionState is ClientConnectionReady) {
+      _capabilities = _capabilitiesOf(connectionState);
+    }
     final wasConnected = _current.connection is Connected;
     final view = _viewFor(connectionState);
     // Сбой явного connect/reconnect сообщает вызывающий; здесь — только
@@ -926,6 +1303,19 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     _publishConnection(view);
   }
 
+  /// Текст сбоя для записи диагностики ([WorkspaceDiagnostic]), а не для
+  /// пользователя (design.md change `redesign-protocol-pane`, D3, «Текст
+  /// ошибки агента»).
+  ///
+  /// Почему: `JsonRpcError.message` и `data` агента — payload (пути,
+  /// фрагменты данных). При базовой `metadataOnly` диагностика несёт только
+  /// метаданные (`describeFailureMetadata`), при `full` — замаскированный
+  /// текст (`describeFailure`). Политику читает порт у ядра клиента — второго
+  /// источника нет. Текст для пользователя (`PromptFailed.error`, заметка
+  /// транскрипта, баннер) по-прежнему строит `describeFailure`.
+  String _diagnosticFailureText(Object error) =>
+      describeFailureForDiagnostic(error, _backend.protocolPayloads);
+
   /// Публикует диагностику после редакции секретов.
   void _report(WorkspaceDiagnostic diagnostic) {
     if (_diagnostics.isClosed) {
@@ -938,6 +1328,86 @@ final class DefaultClientWorkspace implements ClientWorkspace {
         message: _redactor.redactText(diagnostic.message),
       ),
     );
+  }
+
+  /// Объявил ли агент текущего соединения `usage` (D3, D21 Т4).
+  bool get _usageDeclared => CodelabExtensions.parse(_capabilities.meta).usage;
+
+  /// Объявил ли агент текущего соединения `usageLedger` (D7, D10).
+  bool get _ledgerDeclared =>
+      CodelabExtensions.parse(_capabilities.meta).usageLedger;
+
+  /// Новое соединение — новый агент: расход каждой открытой сессии
+  /// сбрасывается, даже если сессию новое соединение не загрузило
+  /// (`detached`). Сброс идёт здесь, по готовому `initialize` нового
+  /// соединения, а не в `suspend()` начала `reconnect`: до замены транспорта
+  /// старый агент ещё может прислать снимок (D21 Т2); дальше поколение
+  /// снимка защищает от него в `UsageFold`.
+  ///
+  /// В окне до сброса (между новым соединением и готовым `initialize`) агент
+  /// CodeLab снимков не шлёт — первый снимок идёт только после первого хода
+  /// (Q7), поэтому там нечего терять. Ключи [_usageWarned] очищаются
+  /// вместе со сбросом: набор не растёт за жизнь рабочего пространства, а
+  /// новый агент снова вправе получить одну запись `usage.decode_failed`.
+  void _resetUsage() {
+    _usageWarned.clear();
+    _ledgerWarned.clear();
+    for (final handle in _handles.values) {
+      handle.resetUsage();
+    }
+  }
+
+  /// Снимок `_codelab/session/usage` (D7, D14, D21 Т4, Т5): разбор, свёртка
+  /// по `seq` и поколению, одна ревизия `SessionView` на применённый снимок.
+  void _handleUsage(UsageNotification notification) {
+    final sessionId = notification.sessionId.value;
+    final handle = _handles[notification.sessionId];
+    // Поколение соединения снимка — в каждую запись kit (D14, §16).
+    final log = _logger.withCorrelation(
+      sessionId: sessionId,
+      connectionGeneration: notification.generation,
+    );
+    final loading =
+        handle == null && _reloading.contains(notification.sessionId);
+    if (handle == null && !loading) {
+      log.debug('usage.unknown_session');
+      return;
+    }
+    final snapshot = _usageDecoder.decode(
+      notification.params,
+      onWarning: (field, reason) {
+        if (_usageWarned.add('$sessionId|$field')) {
+          log.warning(
+            'usage.decode_failed',
+            context: {'field': field, 'reason': reason},
+          );
+        }
+      },
+    );
+    if (snapshot == null) {
+      return;
+    }
+    if (handle == null) {
+      // Загрузка идёт, сессии ещё нет: хранится последний снимок по `seq`.
+      final waiting = _pendingUsage[notification.sessionId];
+      if (waiting == null ||
+          notification.generation > waiting.generation ||
+          (notification.generation == waiting.generation &&
+              snapshot.seq > waiting.snapshot.seq)) {
+        _pendingUsage[notification.sessionId] = _PendingUsage(
+          snapshot,
+          notification.generation,
+        );
+      }
+      return;
+    }
+    final lastSeq = handle.current.usage.lastSeq;
+    if (!handle.applyUsage(snapshot, generation: notification.generation)) {
+      log.debug(
+        'usage.stale',
+        context: {'seq': snapshot.seq, 'last_seq': lastSeq},
+      );
+    }
   }
 
   void _handleSession(AcpSession session) {
@@ -973,10 +1443,19 @@ final class DefaultClientWorkspace implements ClientWorkspace {
         }
       },
       onDiagnostic: _report,
+      failureText: _diagnosticFailureText,
       isConnected: () => _current.connection is Connected,
+      clock: clock,
+      usageDeclared: () => _usageDeclared,
+      ledgerDeclared: () => _ledgerDeclared,
     );
     _handles[session.id] = handle;
     _order.insert(0, session.id);
+    // Снимок `load`, пришедший до регистрации сессии (D10).
+    final waiting = _pendingUsage.remove(session.id);
+    if (waiting != null) {
+      handle.applyUsage(waiting.snapshot, generation: waiting.generation);
+    }
     return handle;
   }
 
@@ -1029,21 +1508,24 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     };
   }
 
-  /// Ошибка явного подключения: если ядро уже опубликовало сбой, он
-  /// остаётся; иначе (резолвер не открыл транспорт) — сбой запуска.
-  void _publishFailure(Object error) {
-    if (_current.connection is ConnectionFailed) {
+  /// Ошибка явного подключения: если ядро объявило сбой этой попытки
+  /// ([_coreFailure] на поколении выше [baseGeneration]), публикуется он, с
+  /// причиной ядра; иначе (резолвер не открыл транспорт) — сбой запуска с
+  /// сообщением [error]. Сбой вытесненной попытки сюда не попадает: поколение
+  /// её сбоя не выше [baseGeneration].
+  void _publishFailure(Object error, int baseGeneration) {
+    final core = _coreFailure;
+    if (core != null && core.generation > baseGeneration) {
+      _publishConnection(core.failure);
       return;
     }
     _publishConnection(
       ConnectionView.failed(
         reason: ConnectionFailureReason.startFailed,
-        message: switch (error) {
-          AcpClientApplicationException(:final message) ||
-          AcpTransportException(:final message) ||
-          ClientWorkspaceException(:final message) => message,
-          _ => '$error',
-        },
+        // Текст для пользователя (баннер): `describeFailure` берёт сообщение
+        // известных исключений и маскирует секреты в любом тексте, в том
+        // числе в `toString()` прочего объекта (D3).
+        message: describeFailure(error),
       ),
     );
   }
@@ -1065,6 +1547,26 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     }
     _restorer?.observe(next);
   }
+}
+
+/// Ожидающий регистрации сессии снимок usage с поколением соединения (D10).
+final class _PendingUsage {
+  const _PendingUsage(this.snapshot, this.generation);
+
+  final UsageSnapshot snapshot;
+  final int generation;
+}
+
+/// Запрос журнала usage в полёте и слитый следующий (D10).
+final class _LedgerFlight {
+  /// Ждущие слитые вызовы; `null` — следующего запроса нет.
+  Completer<void>? queued;
+  bool queuedRebuild = false;
+
+  /// Эпоха журнала сессии и поколение соединения на момент последнего
+  /// слитого вызова.
+  int queuedEpoch = 0;
+  int queuedGeneration = 0;
 }
 
 /// [RestoreHost] поверх закрытых операций рабочего пространства.
@@ -1091,11 +1593,18 @@ final class _RestoreHostAdapter implements RestoreHost {
   void activate(SessionId id) => _workspace.activate(id);
 
   @override
-  Future<SessionHandle> newSessionWithNotice(String cwd, String notice) =>
-      _workspace._newSessionWithNotice(cwd, notice);
+  Future<SessionHandle> newSessionWithNotice(
+    String cwd,
+    String notice, {
+    required SessionRestoreReason reason,
+  }) => _workspace._newSessionWithNotice(cwd, notice, reason: reason);
 
   @override
   void report(WorkspaceDiagnostic diagnostic) => _workspace._report(diagnostic);
+
+  @override
+  String diagnosticFailureText(Object error) =>
+      _workspace._diagnosticFailureText(error);
 }
 
 enum _Transition { none, connecting, reconnecting }
@@ -1128,7 +1637,11 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     required String Function() nextQueuedPromptId,
     required void Function(PromptOutcome outcome) onOutcome,
     required void Function(WorkspaceDiagnostic diagnostic) onDiagnostic,
+    required String Function(Object error) failureText,
     required bool Function() isConnected,
+    required DateTime Function() clock,
+    required bool Function() usageDeclared,
+    required bool Function() ledgerDeclared,
   }) : id = session.id,
        cwd = session.cwd,
        _session = session,
@@ -1136,10 +1649,20 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
        _nextQueuedPromptId = nextQueuedPromptId,
        _onOutcome = onOutcome,
        _onDiagnostic = onDiagnostic,
-       _isConnected = isConnected {
+       _failureText = failureText,
+       _isConnected = isConnected,
+       _clock = clock,
+       _usageDeclared = usageDeclared,
+       _ledgerDeclared = ledgerDeclared,
+       _usage = UsageFold.initial(declared: usageDeclared()) {
     _projector.apply(session);
     _current = _sessionFields(
-      const SessionView(revision: 0, status: SessionStatusView.idle),
+      SessionView(
+        revision: 0,
+        status: SessionStatusView.idle,
+        usage: _usage.view,
+        usageLedger: ledgerBase(),
+      ),
       session,
     );
   }
@@ -1155,6 +1678,10 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
   final void Function(PromptOutcome outcome) _onOutcome;
   final void Function(WorkspaceDiagnostic diagnostic) _onDiagnostic;
 
+  /// Текст сбоя для диагностики по базовой политике payload (D3);
+  /// `ClientWorkspace._diagnosticFailureText`.
+  final String Function(Object error) _failureText;
+
   /// Установлено ли соединение рабочего пространства.
   ///
   /// Почему: ход, прерванный обрывом, завершается сбоем и освобождает
@@ -1165,8 +1692,31 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
   final bool Function() _isConnected;
   final _views = StreamController<SessionView>.broadcast(sync: true);
   final _projector = TranscriptProjector();
+
+  /// Часы и память строк панели Agents (D49 Т3, Т4): первое появление вызова
+  /// и защёлка итога живут столько же, сколько сессия, и переживают
+  /// `reload`, чтобы реплей не сдвигал время.
+  final DateTime Function() _clock;
+  final _rowMemory = SubagentRowMemory();
   late SessionView _current;
   AcpSession _session;
+
+  /// Объявил ли агент текущего соединения `usage`: читается при каждом
+  /// сбросе, потому что соединение меняется быстрее сессии.
+  final bool Function() _usageDeclared;
+
+  /// Объявил ли агент текущего соединения `usageLedger` (D7, D10).
+  final bool Function() _ledgerDeclared;
+
+  /// Номер «эпохи» журнала: растёт при сбросе (смена соединения,
+  /// `session/load`). Ответ запроса, отправленного в прежней эпохе, не
+  /// применяется (D10, §9).
+  int ledgerEpoch = 0;
+
+  /// Свёртка снимков расхода сессии (D8, D21 Т4); в `SessionView` попадает
+  /// её `view`. Не выводится из `AcpSession`, поэтому `_sessionFields` поле
+  /// `usage` не трогает.
+  UsageFold _usage;
 
   @override
   SessionView get current => _current;
@@ -1241,14 +1791,18 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
   }
 
   /// Новое соединение не знает сессию: статус `detached` и уведомление
-  /// [text] в конце транскрипта.
-  void detach(String text) {
+  /// [text] в конце транскрипта; [reason] — типизированная причина, по
+  /// которой хост строит текст на своём языке (D6 change
+  /// `add-desktop-localization`, сценарий «Сессия не восстановлена после
+  /// переподключения»).
+  void detach(String text, SessionRestoreReason reason) {
     _link = _Link.detached;
     notify(
       NoticeItem(
         id: '${id.value}/detached',
         kind: NoticeKind.detached,
         text: text,
+        reason: reason,
       ),
     );
   }
@@ -1273,7 +1827,8 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
         'Session ${id.value} is detached from the agent.',
       );
       final outcome = PromptFailed(id, error);
-      _error('prompt', 'Failed to send prompt: ${describeFailure(error)}');
+      // Оба места `Failed to send prompt` идут через метаданные (D3).
+      _error('prompt', 'Failed to send prompt: ${_failureText(error)}');
       _onOutcome(outcome);
       return outcome;
     }
@@ -1302,10 +1857,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
       _info('prompt', 'Cancelled prompt turn ${turn.id.value}.');
       return turn;
     } on Object catch (error) {
-      _error(
-        'prompt',
-        'Failed to cancel prompt turn: ${describeFailure(error)}',
-      );
+      _error('prompt', 'Failed to cancel prompt turn: ${_failureText(error)}');
       rethrow;
     }
   }
@@ -1331,7 +1883,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     } on Object catch (error) {
       _error(
         'approval',
-        'Failed to respond to approval request: ${describeFailure(error)}',
+        'Failed to respond to approval request: ${_failureText(error)}',
       );
       rethrow;
     }
@@ -1362,7 +1914,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
       _clearConfigOptionInFlight();
       _error(
         'session',
-        'Failed to set config option $configId: ${describeFailure(error)}',
+        'Failed to set config option $configId: ${_failureText(error)}',
       );
       rethrow;
     }
@@ -1443,7 +1995,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
       );
     } on Object catch (error) {
       outcome = PromptFailed(id, error);
-      _error('prompt', 'Failed to send prompt: ${describeFailure(error)}');
+      _error('prompt', 'Failed to send prompt: ${_failureText(error)}');
     }
     _onOutcome(outcome);
     await _drainIfFree();
@@ -1492,12 +2044,80 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     _projector.reset();
     _session = session;
     _projector.apply(session);
+    // Расход и журнал сброшены в начале загрузки ([beginLoad], D10): снимок
+    // `load` мог прийти и быть применён до этого обновления.
     _publish(
       _sessionFields(
         _current.copyWith(revision: _current.revision + 1),
         session,
       ),
     );
+  }
+
+  /// Начало `session/load` этой сессии: расход и журнал usage — в исходное
+  /// состояние (агент считает сумму заново, D8, D10); ревизия растёт, только
+  /// если вид изменился.
+  void beginLoad() => resetUsage();
+
+  /// Сброс расхода и журнала при смене соединения или `session/load`
+  /// (D21 Т2, Т4; change `add-usage-ledger`, D10); ревизия растёт, только если
+  /// вид изменился.
+  void resetUsage() {
+    _usage = UsageFold.initial(declared: _usageDeclared());
+    ledgerEpoch++;
+    final next = _current.copyWith(
+      usage: _usage.view,
+      usageLedger: ledgerBase(),
+    );
+    if (next == _current) {
+      return;
+    }
+    _publish(next.copyWith(revision: _current.revision + 1));
+  }
+
+  /// Состояние журнала без запросов: `idle` или `unavailable` по объявлению
+  /// соединения.
+  UsageLedgerState ledgerBase() => _ledgerDeclared()
+      ? const UsageLedgerState.idle()
+      : const UsageLedgerState.unavailable();
+
+  /// Журнал, показанный последним (`loaded`, а при `loading` и `failed` —
+  /// предыдущий), если был.
+  UsageLedgerView? get ledgerView => switch (_current.usageLedger) {
+    UsageLedgerLoaded(:final view) => view,
+    UsageLedgerLoading(:final previous) => previous,
+    UsageLedgerFailed(:final previous) => previous,
+    _ => null,
+  };
+
+  /// Публикует [state] журнала одной ревизией.
+  void setLedger(UsageLedgerState state) {
+    if (state == _current.usageLedger) {
+      return;
+    }
+    _publish(
+      _current.copyWith(revision: _current.revision + 1, usageLedger: state),
+    );
+  }
+
+  /// Применяет [snapshot] соединения поколения [generation]; `false` —
+  /// дубль или опоздание, ревизия не растёт (D7, VIEW-6).
+  bool applyUsage(UsageSnapshot snapshot, {required int generation}) {
+    // Момент применения — по часам рабочего пространства (D9, «Часы»); у
+    // снимка, отложенного до регистрации сессии, это время применения.
+    final next = _usage.apply(
+      snapshot,
+      generation: generation,
+      receivedAt: _clock(),
+    );
+    if (next == null) {
+      return false;
+    }
+    _usage = next;
+    _publish(
+      _current.copyWith(revision: _current.revision + 1, usage: next.view),
+    );
+    return true;
   }
 
   /// [items] с [notice] на месте [_noticeAt]; проекция могла стать короче
@@ -1515,6 +2135,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     final status = _link == _Link.detached
         ? SessionStatusView.detached
         : SessionStatusView.of(session.status);
+    final plan = planOf(session);
     return view.copyWith(
       status: status,
       canRetry: _canRetry(session, status),
@@ -1522,6 +2143,14 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
         null => _projector.items,
         final notice => _withNotice(_projector.items, notice),
       },
+      // Строки по проекции без уведомления: оно не вызов (D49 Т2).
+      subagents: subagentRowsOf(
+        session: session,
+        transcript: _projector.items,
+        plan: plan,
+        memory: _rowMemory,
+        clock: _clock,
+      ),
       configOptions: [
         for (final option in session.configOptions ?? const [])
           ConfigOptionView.of(option),
@@ -1531,7 +2160,8 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
           AgentCommandView.of(command),
       ],
       pendingApprovals: pendingApprovalViews(session),
-      plan: planOf(session),
+      approvalWaits: approvalWaitViews(session),
+      plan: plan,
     );
   }
 

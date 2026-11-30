@@ -4,18 +4,125 @@
 // Страницы в тестах — тестовый набор `available` с заглушками тел: страница
 // «Connection» появляется только в итерации 2.
 
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:codelab_desktop/app/default_settings_pages.dart';
 import 'package:codelab_desktop/app/navigation/settings_page.dart';
-import 'package:codelab_desktop/features/settings/application/settings_search_index.dart';
+import 'package:codelab_desktop/l10n/app_localizations_en.dart';
+import 'package:codelab_desktop/l10n/app_localizations_ru.dart';
 import 'package:codelab_desktop/features/settings/presentation/settings_shell.dart';
 import 'package:codelab_ui/codelab_ui.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../support/l10n_app.dart';
+import '../../../support/l10n_mix.dart';
+import '../../../support/settings_search.dart';
+
+/// Страницы группы Agent рабочей сборки: без «General», «Keyboard» и «Legal»
+/// (`add-app-legal-page`, D1) заголовка
+/// «App» нет.
+final _agentPages = {...defaultSettingsPages.available}
+  ..remove(SettingsPage.general)
+  ..remove(SettingsPage.appearance)
+  ..remove(SettingsPage.keyboard)
+  ..remove(SettingsPage.legal);
+
 Finder _nav(SettingsPage page) => find.byKey(ValueKey(page.navKey));
 
 void main() {
+  // Задача 1.9 change `add-desktop-localization` (D5 п. 8, spec app-settings
+  // «Навигация настроек»): «General» входит в рабочую сборку, группу «App», а
+  // заголовки групп и страниц пересобираются при смене языка.
+  group('General и язык', () {
+    test('General — в defaultSettingsPages, группе App, с построителем', () {
+      expect(defaultSettingsPages.visible, contains(SettingsPage.general));
+      expect(SettingsPage.general.group, SettingsGroup.app);
+      expect(SettingsPage.general.navKey, 'settings-nav-general');
+      expect(settingsPageBuilders, contains(SettingsPage.general));
+    });
+
+    testWidgets('в ru английский заголовок страницы тоже находится поиском', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        localizedFluentApp(
+          locale: const Locale('ru'),
+          SettingsShell(
+            pages: const SettingsPages(
+              available: {SettingsPage.connection, SettingsPage.general},
+            ),
+            selected: SettingsPage.general,
+            onSelected: (_) {},
+            onBack: () {},
+            builders: {
+              for (final page in SettingsPage.values)
+                page: (_) => Text('body of ${page.slug}'),
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(CodeLabSettingsNavigation.searchKey),
+        'connection',
+      );
+      await tester.pumpAndSettle();
+
+      expect(_nav(SettingsPage.connection), findsOneWidget);
+      expect(_nav(SettingsPage.general), findsNothing);
+    });
+
+    testWidgets('заголовки групп и страниц пересобираются при смене языка', (
+      tester,
+    ) async {
+      final en = AppLocalizationsEn();
+      final ru = AppLocalizationsRu();
+      Widget shell(Locale locale) => localizedFluentApp(
+        locale: locale,
+        SettingsShell(
+          pages: const SettingsPages(
+            available: {SettingsPage.connection, SettingsPage.general},
+          ),
+          selected: SettingsPage.general,
+          onSelected: (_) {},
+          onBack: () {},
+          builders: {
+            for (final page in SettingsPage.values)
+              page: (_) => Text('body of ${page.slug}'),
+          },
+        ),
+      );
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(shell(const Locale('en')));
+      await tester.pumpAndSettle();
+      expect(find.text('Agent'), findsOneWidget);
+      expect(find.text('App'), findsOneWidget);
+      expect(find.text('General'), findsOneWidget);
+
+      await tester.pumpWidget(shell(const Locale('ru')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Agent'), findsNothing);
+      expect(find.text('App'), findsNothing);
+      expect(find.text('General'), findsNothing);
+      expect(find.text('Connection'), findsNothing);
+      expect(find.text(ru.settingsPageGeneralTitle), findsOneWidget);
+      await expectNoStaleLanguage(tester, from: en, to: ru);
+    });
+  });
+
   /// Тела-заглушки для всех страниц: тест выбирает видимые через `available`.
   final bodies = <SettingsPage, WidgetBuilder>{
     for (final page in SettingsPage.values)
@@ -35,8 +142,8 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
-      FluentApp(
-        home: SettingsShell(
+      localizedFluentApp(
+        SettingsShell(
           pages: SettingsPages(available: available),
           selected: selected,
           onSelected: onSelected ?? (_) {},
@@ -98,6 +205,160 @@ void main() {
     expect(agent.dy, lessThan(connection.dy));
     expect(connection.dy, lessThan(app.dy));
     expect(app.dy, lessThan(general.dy));
+  });
+
+  // Задача 4.1 change `add-app-legal-page` (D1; spec app-settings «Навигация
+  // настроек», сценарий «Legal — последний пункт группы «App»»; «Страница
+  // «Legal»: видимость и вкладки», сценарий «Поиск страницы по ключевому
+  // слову»). Реализация — задача 4.2.
+  group('Legal', () {
+    test('Legal — в defaultSettingsPages, группе App, с построителем', () {
+      expect(defaultSettingsPages.visible, contains(SettingsPage.legal));
+      expect(defaultSettingsPages.visible.last, SettingsPage.legal);
+      expect(SettingsPage.legal.group, SettingsGroup.app);
+      expect(SettingsPage.legal.navKey, 'settings-nav-legal');
+      expect(settingsPageBuilders, contains(SettingsPage.legal));
+    });
+
+    testWidgets('settings-nav-legal — последний пункт группы App при любом '
+        'порядке регистрации', (tester) async {
+      await pumpShell(
+        tester,
+        available: {
+          SettingsPage.legal,
+          SettingsPage.general,
+          SettingsPage.keyboard,
+          SettingsPage.appearance,
+        },
+        selected: SettingsPage.general,
+      );
+
+      final ys = [
+        for (final page in [
+          SettingsPage.general,
+          SettingsPage.appearance,
+          SettingsPage.keyboard,
+          SettingsPage.legal,
+        ])
+          tester.getTopLeft(_nav(page)).dy,
+      ];
+      expect(ys, [...ys]..sort());
+      expect(ys.toSet(), hasLength(4));
+      expect(find.text('Legal'), findsOneWidget);
+    });
+
+    Future<Set<SettingsPage>> found(
+      WidgetTester tester,
+      String query,
+      Locale locale,
+    ) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        localizedFluentApp(
+          locale: locale,
+          SettingsShell(
+            pages: const SettingsPages(
+              available: {
+                SettingsPage.connection,
+                SettingsPage.general,
+                SettingsPage.legal,
+              },
+            ),
+            selected: SettingsPage.general,
+            onSelected: (_) {},
+            onBack: () {},
+            builders: bodies,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(CodeLabSettingsNavigation.searchKey),
+        query,
+      );
+      await tester.pumpAndSettle();
+      return {
+        for (final page in SettingsPage.values)
+          if (_nav(page).evaluate().isNotEmpty) page,
+      };
+    }
+
+    testWidgets('поиск «privacy» оставляет Legal на en и на ru', (
+      tester,
+    ) async {
+      expect(await found(tester, 'privacy', const Locale('en')), {
+        SettingsPage.legal,
+      });
+      expect(await found(tester, 'privacy', const Locale('ru')), {
+        SettingsPage.legal,
+      });
+    });
+
+    testWidgets('поиск «конфиденциальность» находит Legal на ru', (
+      tester,
+    ) async {
+      expect(await found(tester, 'конфиденциальность', const Locale('ru')), {
+        SettingsPage.legal,
+      });
+    });
+
+    testWidgets('русское слово при английском интерфейсе Legal не находит', (
+      tester,
+    ) async {
+      expect(
+        await found(tester, 'конфиденциальность', const Locale('en')),
+        isEmpty,
+      );
+    });
+
+    testWidgets('поиск «telemetry» находит Legal', (tester) async {
+      expect(
+        await found(tester, 'telemetry', const Locale('en')),
+        contains(SettingsPage.legal),
+      );
+    });
+
+    // Читается каталог напрямую: сообщение `settingsSearchKeywordsLegal`
+    // (D1); `support/settings_search.dart` получит случай `legal` в задаче 4.2.
+    List<String> keywords(String locale) =>
+        ((jsonDecode(File('lib/l10n/app_$locale.arb').readAsStringSync())
+                        as Map<String, dynamic>)['settingsSearchKeywordsLegal']
+                    as String? ??
+                '')
+            .split(',')
+            .map((w) => w.trim())
+            .toList();
+
+    test('ключевые слова Legal из спецификации есть в каталогах ARB', () {
+      expect(
+        keywords('en'),
+        containsAll([
+          'legal',
+          'privacy',
+          'terms',
+          'license',
+          'notices',
+          'third-party',
+          'telemetry',
+          'packages',
+        ]),
+      );
+      expect(
+        keywords('ru'),
+        containsAll([
+          'правовая',
+          'конфиденциальность',
+          'условия',
+          'лицензия',
+          'уведомления',
+          'телеметрия',
+          'пакеты',
+        ]),
+      );
+    });
   });
 
   testWidgets('shows only available pages and no title for an empty group', (
@@ -243,8 +504,8 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
-      FluentApp(
-        home: Column(
+      localizedFluentApp(
+        Column(
           children: [
             Expanded(
               child: SettingsShell(
@@ -299,12 +560,18 @@ void main() {
     expect(backs, 2);
   });
 
-  test('the production set shows Connection, Providers and MCP servers in '
-      'the Agent group (SETUP-17)', () {
+  test('the production set shows the five pages of the Agent group in '
+      'order (SETUP-17)', () {
     expect(defaultSettingsPages.visible, [
       SettingsPage.connection,
       SettingsPage.providers,
       SettingsPage.mcpServers,
+      SettingsPage.agentsAndModes,
+      SettingsPage.skillsAndExtensions,
+      SettingsPage.general,
+      SettingsPage.appearance,
+      SettingsPage.keyboard,
+      SettingsPage.legal,
     ]);
   });
 
@@ -314,7 +581,7 @@ void main() {
   // `defaultSettingsPages` и `settingsPageBuilders`).
   testWidgets('Three pages of the Agent group: Connection, Providers and '
       'MCP servers in this order, no App title', (tester) async {
-    await pumpShell(tester, available: defaultSettingsPages.available);
+    await pumpShell(tester, available: _agentPages);
 
     expect(_nav(SettingsPage.mcpServers), findsOneWidget);
     expect(SettingsPage.mcpServers.navKey, 'settings-nav-mcp-servers');
@@ -328,8 +595,69 @@ void main() {
     expect(settingsPageBuilders, contains(SettingsPage.mcpServers));
   });
 
+  // Задача 1.1 change `add-settings-agents-modes` (spec app-settings
+  // «Страницы Providers и MCP servers в навигации», сценарии «Четыре
+  // страницы группы Agent» и «Поиск режима bypass»): красные до задачи 1.4
+  // (`SettingsPage.agentsAndModes` в `defaultSettingsPages`,
+  // `settingsPageBuilders` и ключевых словах поиска).
+  testWidgets('Five pages of the Agent group: Connection, Providers, MCP '
+      'servers, Agents & modes and Skills & extensions in this order, no App '
+      'title', (tester) async {
+    await pumpShell(tester, available: _agentPages);
+
+    expect(SettingsPage.agentsAndModes.navKey, 'settings-nav-agents-and-modes');
+    expect(_nav(SettingsPage.agentsAndModes), findsOneWidget);
+    final connection = tester.getTopLeft(_nav(SettingsPage.connection));
+    final providers = tester.getTopLeft(_nav(SettingsPage.providers));
+    final mcp = tester.getTopLeft(_nav(SettingsPage.mcpServers));
+    final agents = tester.getTopLeft(_nav(SettingsPage.agentsAndModes));
+    expect(connection.dy, lessThan(providers.dy));
+    expect(providers.dy, lessThan(mcp.dy));
+    final skills = tester.getTopLeft(_nav(SettingsPage.skillsAndExtensions));
+    expect(mcp.dy, lessThan(agents.dy));
+    expect(agents.dy, lessThan(skills.dy));
+    expect(find.text('Agent'), findsOneWidget);
+    expect(find.text('App'), findsNothing);
+    expect(settingsPageBuilders, contains(SettingsPage.agentsAndModes));
+    expect(defaultSettingsPages.visible, [
+      SettingsPage.connection,
+      SettingsPage.providers,
+      SettingsPage.mcpServers,
+      SettingsPage.agentsAndModes,
+      SettingsPage.skillsAndExtensions,
+      SettingsPage.general,
+      SettingsPage.appearance,
+      SettingsPage.keyboard,
+      SettingsPage.legal,
+    ]);
+  });
+
+  testWidgets('search "bypass" keeps Agents & modes and choosing the result '
+      'selects that page', (tester) async {
+    SettingsPage? tapped;
+    await pumpShell(
+      tester,
+      available: defaultSettingsPages.available,
+      onSelected: (page) => tapped = page,
+    );
+
+    await tester.enterText(
+      find.byKey(CodeLabSettingsNavigation.searchKey),
+      'bypass',
+    );
+    await tester.pumpAndSettle();
+
+    expect(_nav(SettingsPage.agentsAndModes), findsOneWidget);
+    expect(_nav(SettingsPage.connection), findsNothing);
+    expect(_nav(SettingsPage.providers), findsNothing);
+    expect(_nav(SettingsPage.mcpServers), findsNothing);
+    await tester.tap(_nav(SettingsPage.agentsAndModes));
+    await tester.pumpAndSettle();
+    expect(tapped, SettingsPage.agentsAndModes);
+  });
+
   testWidgets('search "headers" keeps MCP servers', (tester) async {
-    await pumpShell(tester, available: defaultSettingsPages.available);
+    await pumpShell(tester, available: _agentPages);
 
     await tester.enterText(
       find.byKey(CodeLabSettingsNavigation.searchKey),
@@ -382,14 +710,12 @@ void main() {
     ];
 
     test('an empty query keeps all visible pages in order', () {
-      expect(SettingsSearchIndex.search(visible, ''), visible);
-      expect(SettingsSearchIndex.search(visible, '  '), visible);
+      expect(searchSettings(visible, ''), visible);
+      expect(searchSettings(visible, '  '), visible);
     });
 
     test('matches a title by substring without regard to case', () {
-      expect(SettingsSearchIndex.search(visible, 'KEYB'), [
-        SettingsPage.keyboard,
-      ]);
+      expect(searchSettings(visible, 'KEYB'), [SettingsPage.keyboard]);
     });
 
     test('matches Connection keywords', () {
@@ -400,7 +726,7 @@ void main() {
         'token',
         'restart',
       ]) {
-        expect(SettingsSearchIndex.search(visible, word), [
+        expect(searchSettings(visible, word), [
           SettingsPage.connection,
         ], reason: word);
       }
@@ -415,7 +741,7 @@ void main() {
         'key storage',
         'base url',
       ]) {
-        expect(SettingsSearchIndex.search(pages, word), [
+        expect(searchSettings(pages, word), [
           SettingsPage.providers,
         ], reason: word);
       }
@@ -428,17 +754,42 @@ void main() {
         SettingsPage.mcpServers,
       ];
       for (final word in const ['mcp', 'server', 'tools', 'headers']) {
-        expect(SettingsSearchIndex.search(pages, word), [
+        expect(searchSettings(pages, word), [
           SettingsPage.mcpServers,
         ], reason: word);
       }
     });
 
+    test('matches Agents & modes keywords (design.md D9, change '
+        'add-settings-agents-modes)', () {
+      const pages = [
+        SettingsPage.connection,
+        SettingsPage.providers,
+        SettingsPage.mcpServers,
+        SettingsPage.agentsAndModes,
+      ];
+      for (final word in const [
+        'mode',
+        'permission',
+        'bypass',
+        'plan',
+        'effort',
+        'reasoning',
+        'agent',
+        'definition',
+        'subagent',
+      ]) {
+        expect(
+          searchSettings(pages, word),
+          contains(SettingsPage.agentsAndModes),
+          reason: word,
+        );
+      }
+      expect(searchSettings(pages, 'bypass'), [SettingsPage.agentsAndModes]);
+    });
+
     test('never returns a page that is not visible', () {
-      expect(
-        SettingsSearchIndex.search(const [SettingsPage.general], 'token'),
-        isEmpty,
-      );
+      expect(searchSettings(const [SettingsPage.general], 'token'), isEmpty);
     });
   });
 }

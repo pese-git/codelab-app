@@ -51,14 +51,10 @@ EmbeddedAgentOpener scriptedEmbeddedAgentOpener({
   final forcedProfile = hostProfile;
   return ({required String cwd, required String hostProfile}) async {
     final profile = forcedProfile ?? hostProfile;
-    final store = CwdTrackingStore(switch (sessionsDir) {
-      final root? => JsonlSessionStore(
-        root: root,
-        clock: clock,
-        logger: logger,
-      ),
-      null => MemorySessionStore(),
-    });
+    final files = sessionsDir == null
+        ? null
+        : JsonlSessionStore(root: sessionsDir, clock: clock, logger: logger);
+    final store = CwdTrackingStore(files ?? MemorySessionStore());
     final script = LlmScript.fromJson(
       llm,
       models: [for (final id in models) ModelId(id)],
@@ -85,6 +81,7 @@ EmbeddedAgentOpener scriptedEmbeddedAgentOpener({
       throw EmbeddedAgentConfigException(loaded.issues, home: codelabHome);
     }
     final env = LocalExecutionEnv(cwd: cwd);
+    final loader = ProjectFilesLoader(home: null, userHome: null, local: env);
     // Сети у сценария нет: запрос к провайдеру — ошибка теста. Тот же клиент
     // стоит под HTTP-транспортом MCP.
     final http = MockClient(
@@ -100,6 +97,9 @@ EmbeddedAgentOpener scriptedEmbeddedAgentOpener({
         baseEnv: env,
         localEnv: (sessionCwd) => LocalExecutionEnv(cwd: sessionCwd),
         sessions: store,
+        // Порт `usage.json` — только при файловом журнале (design.md change
+        // `add-usage-ledger`, D3, D11): иначе `/usage` строит отчёт в памяти.
+        usageLedger: files == null ? null : JsonlUsageLedgerStore(files),
         secrets: openHostSecrets(
           codelabHome: codelabHome,
           environment: environment,
@@ -130,7 +130,12 @@ EmbeddedAgentOpener scriptedEmbeddedAgentOpener({
         platform: Platform.operatingSystem,
         // Как у бинаря со сценарием: контекст проекта читается, а
         // `$CODELAB_HOME` — нет, прогон не зависит от файлов разработчика.
-        projectFiles: ProjectFilesLoader(home: null, local: env),
+        projectFiles: loader,
+        // Навыки подключены как у `--llm-script` (D19): без пользовательского
+        // уровня. Конфигурацию с `extra_roots` и `trusted_projects` этому
+        // открывателю не задать, поэтому навыков он фактически не видит.
+        skillFiles: loader,
+        hostFiles: env,
       ),
       models: FixedModelCatalog(script.models),
       streamFunction: script.function.call,

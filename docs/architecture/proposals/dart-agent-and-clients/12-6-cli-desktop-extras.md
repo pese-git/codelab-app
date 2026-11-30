@@ -33,7 +33,7 @@ ACP меняет только D-17 — и то необязательным ра
 Общие правила для всех строк:
 
 * Клиентские строки не добавляют ключей в `config.yaml` агента: настройки CLI — в `cli.yaml`
-  (§12.2.10), настройки app — в `shared_preferences` (как `codelab.recent_projects`), состояние,
+  (§12.2.10), настройки app — в `shared_preferences` (как `codelab.dock.*`), состояние,
   которое CLI пишет сам, — в отдельных файлах `~/.codelab/` (`update_state.json`,
   `cli_state.json`). Исключение — D-17: ключи `sessions.search.*` агента (agent-core-architecture
   §17.6.12) входят в реестр `SettingsRegistry` (§17.5.8, CFG-19) тем же OpenSpec change, что и
@@ -203,6 +203,8 @@ JSON-файл.
 атрибутами). `dark` и `high-contrast` используют только 16 ANSI, поэтому уважают палитру
 терминала.
 
+**Формат и разбор — общие с app** (change [`add-app-appearance-page`](../../../../openspec/changes/archive/2026-11-20-add-app-appearance-page/design.md), D2; решение пользователя 2026-11-20, Q1 (а)). Формат файла, закрытый набор ролей и правила разбора — spec `client-themes`. Разбор — чистая функция `ThemeFile.parse` в `codelab_client_core` (`lib/src/themes/`): она возвращает тему, проблемы с кодами и позициями и список незаданных ролей; текста проблем ядро не строит. Каталог и чтение файлов — порт `ThemeLibrary` ядра клиента и адаптер `IoThemeLibrary` в `codelab_client_io`. CLI строит поверх них только своё: `CliTheme.sgr`, глубину цвета, `auto` и строгость (любая проблема — ошибка, шаг 3). Контракт ниже описывает эту часть CLI; `ThemeCatalog` CLI берёт записи из `ThemeLibrary`.
+
 **Контракт.**
 
 ```dart
@@ -244,7 +246,7 @@ abstract interface class ThemeCatalog {
    }
    ```
 
-   `extends` — встроенная тема (по умолчанию `dark`); цепочки между пользовательскими темами нет.
+   `extends` — `light`, `dark` или `high-contrast` (по умолчанию `dark`); `auto` и `mono` базой не бывают: `auto` — выбор темы, а не набор цветов, а `mono` в app нечем изобразить. Цепочки между пользовательскими темами нет. В `colors` кроме токенов таблицы допустим вложенный объект `code` — палитра подсветки кода (`background`, `keyword`, `string`, `comment`, `number`, `type`, `function`, `variable`, `operator`, `attribute`; spec `client-themes`). Для строгого разбора CLI `code` — известный ключ: CLI его принимает и пока не применяет, поэтому тема app с палитрой кода в CLI загружается.
    Строгий разбор: неизвестный ключ верхнего уровня или токен, неверное значение, `name` ≠ имени
    файла → тема не загружается; печатается `Theme "<name>" is invalid: <file>:<line>:<col>
    <issue>. Using "<fallback>".`, где `fallback` — `extends` или `dark`. Файл больше 64 КиБ —
@@ -255,10 +257,12 @@ abstract interface class ThemeCatalog {
    `ResizeMsg`). В файл выбор не пишется: CLI только читает `cli.yaml` (§12.2.10); строка
    `To keep it, set display.theme: <name> in ~/.codelab/cli.yaml.` При `none` —
    `Colors are disabled (NO_COLOR or non-TTY output).`
-5. Тема CLI не управляет app. У codelab-app свой каталог тем (D-20): те же роли цветов и тот же
-   формат файла `~/.codelab/themes/<name>.json`, плюс палитра подсветки кода для
-   `AcpCodeTheme` (§12.3). Встроенные `light` и `dark` в app — стандартная тема Fluent своего
-   режима.
+5. Тема CLI не управляет app, выбор у каждого клиента свой (app — `shared_preferences`, CLI —
+   `display.theme`), а каталог `~/.codelab/themes/` и формат файла общие (spec `client-themes`).
+   Палитра подсветки кода `colors.code` идёт в `CodeLabCodeTheme` app (§12.3). Роли `status_bg` и `approval_border` app разбирает, но не применяет: статус-строка TUI есть только у CLI, а акцентной рамки блока одобрения в app нет (change `lighten-approval-block`; решение пользователя Q8 change `add-app-appearance-page`). Встроенные `light` и
+   `dark` в app — стандартная тема Fluent своего режима, `high-contrast` — тёмная тема с явной
+   палитрой (change `add-app-appearance-page`, D6). App помнит тему светлого и тему тёмного режима,
+   «Mode» (`Light`, `Dark`, `Match system`) выбирает действующую (Q2 (а)).
 6. **Расхождение с CLI: разбор темы в app нестрогий.** Это сознательное решение, а не пробел:
 
    | Случай | CLI (U-18, шаг 3) | app (D-20) |
@@ -663,9 +667,10 @@ SIGKILL; поздние события старого поколения отб�
 не ACP `fs/*`: одобрений не требует, но подчиняется границе рабочей папки (AGENTS.md §10), причём
 более строгой, чем лексическая проверка `fs/*` в app: по realpath и до чтения. Поведение и
 итерации задаёт OpenSpec change
-[`add-file-preview-and-tree`](../../../../openspec/changes/add-file-preview-and-tree/)
+[`add-file-preview-and-tree`](../../../../openspec/changes/archive/2026-11-22-add-file-preview-and-tree/)
 (требования — `specs/workspace-file-browser/spec.md`, решения пользователя 2026-11-11 Q1–Q16 и
-D1–D13 — `design.md`).
+D1–D13 — `design.md`). Итерации 3–5 выделены 2026-11-23 в change
+[`add-file-tree-ignore-watch-follow`](../../../../openspec/changes/add-file-tree-ignore-watch-follow/).
 
 **Где панель есть.** Только когда папка сессии на этой машине: встроенный агент и stdio-профиль
 (`sessionFolderIsLocal`, `apps/codelab_desktop/lib/features/workbench/application/`; тот же
@@ -831,14 +836,14 @@ final class ProjectTreeState {
    Переключатель Following (по умолчанию выключен, не сохраняется) ведёт просмотр к каждому
    новому месту хода сессии в фокусе, только пока ход идёт; ручной выбор файла выключает его.
 10. **Упоминание** — после D-12 (решение пользователя 2026-11-11, Q12): действие «Insert as
-    mention» (контекстное меню, `Alt+Enter` — Cmd/Ctrl+Enter занят одобрением, DSK-18 —
+    mention» (контекстное меню, `Alt+Enter` — Cmd/Ctrl+Enter занят отправкой, DSK-18 —
     перетаскивание строки в композер) вызовет `ComposerCubit.insertMention(relativePath)`: в
     позицию курсора вставляется `@<path>` (`@"<path>"` при пробелах, как §12.2.8) и добавляется
     `FileAttachment(path, origin: AttachmentOrigin.mention)` (§12.1.1), если такого пути ещё нет
     среди вложений; дальше — обычный путь D-12 (`PromptContentBuilder.build`, предупреждение
     `maybeSecret`). Папка вставляется только текстом `@<path>/` без вложения.
 
-**Настройки app** (`shared_preferences`, как `codelab.recent_projects`):
+**Настройки app** (`shared_preferences`, как `codelab.dock.*`):
 `codelab.file_browser.show_ignored` (`false`, с итерацией `.gitignore`). Набор открытых панелей
 дока, включая Files, хранит `LayoutCubit` под `codelab.dock.*`; отдельного ключа вкладки
 сайдбара нет — сайдбар остаётся списком сессий.

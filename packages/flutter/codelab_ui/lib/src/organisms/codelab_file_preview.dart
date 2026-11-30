@@ -1,6 +1,7 @@
 import 'package:fluent_ui/fluent_ui.dart';
 
 import '../atomics/atomics.dart';
+import '../l10n/strings.dart';
 
 /// Что показывает просмотр файла (закрытая иерархия).
 ///
@@ -91,6 +92,7 @@ class CodeLabFilePreview extends StatefulWidget {
     required this.content,
     this.maybeSecret = false,
     this.highlightLine,
+    this.warningLines = const {},
     this.onCopyPath,
     super.key,
   });
@@ -105,6 +107,10 @@ class CodeLabFilePreview extends StatefulWidget {
   final CodeLabFilePreviewContent content;
   final bool maybeSecret;
   final int? highlightLine;
+
+  /// Строки (с 1), выделяемые тоном `warning`: предупреждения разбора файла
+  /// темы (`add-app-appearance-page`, D10). Выбор строк делает app.
+  final Set<int> warningLines;
   final ValueChanged<String>? onCopyPath;
 
   @override
@@ -207,17 +213,25 @@ class _CodeLabFilePreviewState extends State<CodeLabFilePreview> {
       case CodeLabFilePreviewLoading():
         return const Center(child: CodeLabProgressIndicator());
       case CodeLabFilePreviewBinary(:final sizeLabel):
-        return _Notice('Binary file ($sizeLabel)', color: muted);
+        return _Notice(
+          codeLabStringsOf(context).codeLabFileBinary(sizeLabel),
+          color: muted,
+        );
       case CodeLabFilePreviewTooLarge(:final sizeLabel):
-        return _Notice('File too large to preview ($sizeLabel)', color: muted);
+        return _Notice(
+          codeLabStringsOf(context).codeLabFileTooLarge(sizeLabel),
+          color: muted,
+        );
       case CodeLabFilePreviewFailed(:final message):
-        return _Notice(message, color: Colors.warningPrimaryColor);
+        return _Notice(message, color: CodeLabPalette.of(theme).warning);
       case CodeLabFilePreviewText():
         break;
     }
     final gutter = '${_lines.length}'.length;
     final mono = CodeLabText.styleOf(context, CodeLabTextRole.mono);
-    final highlight = theme.accentColor.withValues(alpha: 0.18);
+    final palette = CodeLabPalette.of(theme);
+    final highlight = palette.selection;
+    final warningFill = palette.warning.withValues(alpha: 0.18);
     final line = widget.highlightLine;
     return SelectionArea(
       child: ListView.builder(
@@ -259,6 +273,12 @@ class _CodeLabFilePreviewState extends State<CodeLabFilePreview> {
                     decoration: BoxDecoration(color: highlight),
                     child: row,
                   )
+                : widget.warningLines.contains(number)
+                ? DecoratedBox(
+                    key: const ValueKey('file-preview-warning-line'),
+                    decoration: BoxDecoration(color: warningFill),
+                    child: row,
+                  )
                 : row,
           );
         },
@@ -293,7 +313,7 @@ class _PathRow extends StatelessWidget {
           if (onCopyPath != null)
             CodeLabButton(
               key: const ValueKey('file-preview-copy-path'),
-              label: 'Copy path',
+              label: codeLabStringsOf(context).codeLabActionCopyPath,
               icon: FluentIcons.copy,
               emphasis: CodeLabButtonEmphasis.subtle,
               onPressed: () => onCopyPath!(relativePath),
@@ -309,10 +329,10 @@ class _SecretWarning extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const KeyedSubtree(
-      key: ValueKey('file-preview-secret-warning'),
+    return KeyedSubtree(
+      key: const ValueKey('file-preview-secret-warning'),
       child: InfoBar(
-        title: Text('This file may contain secrets.'),
+        title: Text(codeLabStringsOf(context).codeLabFileSecretWarning),
         severity: InfoBarSeverity.warning,
       ),
     );

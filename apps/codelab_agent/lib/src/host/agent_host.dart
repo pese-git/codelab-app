@@ -130,6 +130,9 @@ final class AgentHost {
     final ModelCatalog catalog;
     final StreamFunction streamFunction;
     final SessionStore sessions;
+    // Файл журнала usage сессии: только у журнала на диске; сценарий пишет его
+    // лишь в явном `--sessions-dir` (change `add-usage-ledger`, D3, D13).
+    UsageLedgerStore? usageLedger;
     // Фабрика пары «функция модели + каталог» для перезагрузки; со сценарием
     // источника нет, и она не нужна (D8, «modelsFor и streamFunction»).
     ConfiguredModels Function(CoreConfig config)? reloadModels;
@@ -184,14 +187,14 @@ final class AgentHost {
           },
         );
       }
-      final store = CwdTrackingStore(switch (options.sessionsDir) {
-        final root? => JsonlSessionStore(
-          root: root,
-          clock: clock,
-          logger: logger,
-        ),
-        null => MemorySessionStore(),
-      });
+      final files = options.sessionsDir == null
+          ? null
+          : JsonlSessionStore(
+              root: options.sessionsDir!,
+              clock: clock,
+              logger: logger,
+            );
+      final store = CwdTrackingStore(files ?? MemorySessionStore());
       final LlmScript script;
       try {
         script = LlmScript.load(
@@ -208,6 +211,14 @@ final class AgentHost {
       catalog = FixedModelCatalog(script.models);
       streamFunction = script.function.call;
       sessions = store;
+      // Порт `usage.json` — только при `--sessions-dir`: каталог задан явно и
+      // принадлежит тесту (драйвер `test-scenario` даёт временный), поэтому
+      // фикстуры `usageLedger` видят «rebuilt from journal» (change
+      // `add-usage-ledger`, D3, D11). Без каталога сессии в памяти — отчёт
+      // `/usage` строится «in memory».
+      if (files != null) {
+        usageLedger = JsonlUsageLedgerStore(files);
+      }
       // `buildAgentCore` не видит память под обёрткой, поэтому capability
       // сужает хост (D2).
       if (options.sessionsDir == null) {
@@ -242,12 +253,14 @@ final class AgentHost {
       final initialModels = reloadModels(config);
       catalog = initialModels.catalog;
       streamFunction = initialModels.stream;
-      sessions = openHostSessions(
+      final journals = openHostSessions(
         codelabHome: options.codelabHome,
         settings: settings,
         clock: clock,
         logger: logger,
       );
+      sessions = journals;
+      usageLedger = JsonlUsageLedgerStore(journals);
     }
     logger.log(
       LogLevel.info,
@@ -298,6 +311,15 @@ final class AgentHost {
             clock: clock,
             logger: logger,
           );
+    final ProjectFilesLoader? projectLoader = stdio
+        ? ProjectFilesLoader(
+            home: options.llmScript == null ? options.codelabHome : null,
+            userHome: options.llmScript == null
+                ? userHomeOf(options.environment)
+                : null,
+            local: localEnv,
+          )
+        : null;
     final BuiltAgentCore core;
     try {
       core = buildAgentCore(
@@ -309,6 +331,7 @@ final class AgentHost {
           clock: clock,
           ids: RandomIdGenerator(Random.secure()),
           sessions: sessions,
+          usageLedger: usageLedger,
           platform: Platform.operatingSystem,
           models: catalog,
           secrets: secrets,
@@ -330,6 +353,9 @@ final class AgentHost {
                   cwd: root,
                   environment: options.environment,
                   extraConfig: options.configPath,
+                  // Абсолютные и `~`-элементы `skills.extra_roots` корня
+                  // запуска — пути хоста PERM-11 (D19, `skillExtraRoots`).
+                  skillExtraRoots: config.skills.extraRoots,
                 ),
           // Память последней явно выбранной модели (design.md change
           // `optional-default-model`, D8): файл под `$CODELAB_HOME`. Сценарий
@@ -341,17 +367,22 @@ final class AgentHost {
                   codelabHome: options.codelabHome,
                   logger: logger,
                 ),
-          // Файлы проекта сессии: `AGENTS.md`/`CLAUDE.md` в системный промпт.
+          // Файлы проекта и навыки сессии: один загрузчик на два порта
+          // (agent-project-context «Один загрузчик для двух портов»).
           // Читаются с локальной ФС процесса только по stdio: по WebSocket
-          // загрузчик не передаётся (D2). Сценарий `--llm-script` не трогает `$CODELAB_HOME`
-          // (`home: null`) и читает только контекст проекта: так прогон
-          // детерминирован и не зависит от файлов разработчика (D16).
-          projectFiles: stdio
-              ? ProjectFilesLoader(
-                  home: options.llmScript == null ? options.codelabHome : null,
-                  local: localEnv,
-                )
-              : null,
+          // ни загрузчика, ни `hostFiles` нет (D2; design.md change
+          // `add-agent-skills`, D3, D19 — у хоста по сети нет доступа к своей
+          // ФС в обход `BoundedEnv`). Сценарий `--llm-script` не трогает
+          // `$CODELAB_HOME` и `~/.agents` (`home` и `userHome` — `null`) и
+          // читает контекст и навыки проекта (навыки — только доверенного
+          // проекта, как везде) и абсолютные `skills.extra_roots` из
+          // `--config`: так прогон детерминирован и не зависит от файлов
+          // разработчика (D16).
+          projectFiles: projectLoader,
+          skillFiles: projectLoader,
+          // Корни только для чтения навыков вне рабочей папки читает ФС
+          // процесса агента (D5, D17, D19).
+          hostFiles: stdio ? localEnv : null,
           // MCP-серверы сессии: процессы stdio запускает `codelab_agent_io`,
           // streamable HTTP — `codelab_agent_mcp` на HTTP-клиенте хоста;
           // закрываются они вместе с сессией (design.md change

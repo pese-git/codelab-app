@@ -17,7 +17,7 @@
 | L-24 | мастер пользовательского провайдера: `/provider add` в CLI и тот же мастер в app | 9+ | CLI, app |
 | E-13 | страница «MCP servers» в app: добавить, изменить, удалить, переподключить | 9+ | app (+ команды агента `/mcp`) |
 | U-19 (Could) | экран настроек CLI `/settings` | 9+ | CLI |
-| D-11 (Could) | onboarding app: первые экраны поверх того же мастера | 9+ | app |
+| D-11 (Could) | onboarding app: первые экраны поверх того же мастера (change `add-app-onboarding`; веха M4 — решение пользователя 2026-11-20) | 9+ | app |
 | — | единая навигация настроек app: группы Agent и App, порядок страниц, доступ по профилю (§12.4.9) | 7 (с первой страницей настроек) | app |
 | D-24 (Could) | страница «Redaction»: слои, белый список, исключения, проверка на примере текста (§12.4.9) | 9+ | app |
 
@@ -53,6 +53,16 @@
 подключения `ConnectionSetupDialog` с полями stdio и WebSocket
 (`features/workbench/presentation/widgets/`). Строки UI app — английские литералы, как в
 существующих виджетах: слоя локализации в app нет, и его введение — отдельное решение.
+
+**Слой локализации (D-19)** вводит change
+[`add-desktop-localization`](../../../../openspec/changes/archive/2026-11-20-add-desktop-localization/design.md):
+каталоги ARB `en` и `ru` у app и у `codelab_ui` (`flutter_localizations`, `gen-l10n`;
+`technology-stack.md` §20ж), выбор языка — строка «Language» страницы «Settings › General»
+(`System`, `English`, `Русский`; ключ `codelab.app.language` в `shared_preferences`).
+Язык применяется сразу, без перезапуска; исключения — меню macOS и системные панели (по языку
+системы). Тексты спецификаций этого раздела остаются эталоном языка `en`; правила текста в
+слоях — `layers-and-dependencies.md` §54, термины перевода — `l10n-glossary.md`. Ядро клиента и
+CLI остаются английскими, тексты для модели — тоже (`agent-core-architecture` §12.2).
 
 Мастер и страницы пишут только схему ядра (§15.4): `providers.<id>` с `kind`,
 `agent.default_model`, файл `config.yaml` (YAML). TOML клиенты не пишут никогда. Старый
@@ -804,6 +814,92 @@ stateDiagram-v2
    (change `add-provider-setup-ui`, D11). Предупреждения `ConfigSaved.warnings` показываются в баннере `saved` до этой
    проверки.
 
+## 12.4.6а. Алгоритм: страница навыков и расширений app (экран 24)
+
+Цели — E-01 (цепочка `AGENTS.md`), E-06 (навыки), E-07 (шаблоны команд). Решения и сценарии —
+change [`add-app-skills-page`](../../../../openspec/changes/archive/2026-11-21-add-app-skills-page/design.md) (D1–D16,
+решения пользователя Q1–Q6 от 2026-11-15); правила навыков агента — change
+[`add-agent-skills`](../../../../openspec/changes/archive/2026-11-18-add-agent-skills/design.md) и
+[`agent-core-architecture` §17.2](../agent-core/17-2-skills-and-templates.md). Hooks (E-09),
+Plugins (E-10), переопределение системного промпта (E-08) и context-файлы других агентов (E-17) на
+странице не показываются: в агенте их нет, строки появятся с их changes.
+
+1. **Источник данных — файлы на машине клиента через мост, а не агент** (D1). Страница читает файлы
+   функцией `readAgentExtensions` из `codelab_setup/io.dart` тем же загрузчиком
+   `ProjectFilesLoader` и теми же чистыми функциями ядра (`parseSkills`, `parseCommandTemplates`,
+   `assembleProjectContext`), что сессия агента и `codelab config check`. ACP не меняется: метода
+   «перечислить навыки» в ACP нет, источник команды `available_commands_update` не передаёт, а
+   выключенный навык агент не объявляет вовсе.
+2. **Чьи данные и какая папка** (D2). Профиль и доступ — как у Providers и MCP servers
+   (`resolveSettingsAccess`, §12.4.5): профиль текущего подключения, без подключения — профиль по
+   умолчанию. Папка — папка сессии в фокусе, без неё — выбранный проект; смена подключения или
+   папки перечитывает страницу. Окружение — окружение агента (app плюс `env` stdio-профиля),
+   `CODELAB_HOME` — из `EditableSettings`, домашний каталог — `userHomeOf(environment)`.
+   * `RemoteReadOnly`, `NotManaged` — только InfoBar `skills-read-only` (§12.4.8), локальные файлы
+     не читаются (SETUP-2; решение Q1);
+   * без папки — подсказка открыть проект, файлы не читаются;
+   * битый конфиг — проблемы загрузчика, без чтения файлов и без записи;
+   * проект вне `trusted_projects` (доверие fail-closed, тем же расчётом, что у агента) — InfoBar
+     `skills-untrusted`; навыки и шаблоны проекта не читаются, цепочка `AGENTS.md` показывается
+     (E-01 читает её и для недоверенного проекта).
+3. **Один расчёт с `config check`** (D3). Каноническая папка, доверие и две параллельные фазы
+   загрузки (файлы проекта и навыки, у каждой таймаут 5 с и своя отмена) — публичная функция
+   `loadProjectExtensions` в `codelab_agent_io`. На неё переходит и `ConfigCommands.check` без
+   изменения вывода. Исход фазы (таймаут, исключение — имя типа) — значение, а не исключение.
+4. **Вид страницы строит мост** (D4; основной барель, web-безопасно): `agentExtensionsOf` даёт
+   `AgentExtensionsView`.
+   * **Context files** — цепочка в порядке агента (`$CODELAB_HOME/AGENTS.md`, затем от корня
+     репозитория к папке), размер, итог `<n> files · <size>`. Усечение и пропуск по бюджету
+     `tools.project_context.max_bytes` считает `assembleProjectContext`. `CLAUDE.md` на уровне без
+     `AGENTS.md` — с пометкой `used because this folder has no AGENTS.md`; переключателя E-17 нет
+     (решение Q6).
+   * **Skills** — включённые строки — каталог `parseSkills` сессии; выключенные `skills.disabled` —
+     победители по имени второго вызова без `disabled`. Колонки: имя и описание, «Invoke as»
+     `/skill:<name> <argument-hint>` (без `user-invocable` — `Model only`), источник (корень по
+     номеру `rootIndex` из того же списка корней, что у загрузчика), «Enabled». Теги:
+     `Overrides <уровень> skill` — по диагностикам `shadowed` ядра без разбора текста;
+     `Command only` — вне `modelVisible`; `<n> warning(s)` — диагностики строки. Остальные `error`
+     и `warning` — InfoBar `skills-warnings`, `info` не показываются (как в `config check`).
+     Подпись — порядок поиска по фактическим корням и `The list is fixed when a session opens: new
+     and changed skills apply to new sessions.`
+   * **Prompt templates** — `/<name> <argument-hint>`, описание, файл-источник; только чтение.
+   * Тексты `AGENTS.md`, тела навыков и шаблонов в вид не попадают (SETUP-25). Имена, описания и
+     подсказки из файлов — недоверенный текст: простой текст с видимыми управляющими и
+     bidi-символами, без markdown и ссылок.
+5. **Запись** (D5) — только `skills.disabled` (выключатель «Enabled») и `skills.extra_roots`
+   (согласие на каталоги другого агента) правилом моста `skillsListEdit` и
+   `AgentConfigStore.apply`. Списки при слиянии слоёв заменяются целиком, поэтому пишется слой,
+   чьё значение сейчас действует, если это `user` или `projectLocal`; ключа нет нигде — `user`
+   (решения Q2, Q3). Отказы делают элемент неактивным с причиной: ключ действует из `project`,
+   `--config` или окружения (`Set in <файл>; edit that file.`); имя выключено недоверенным проектом
+   (`Disabled by the project config (<файл>).`, Q43 change `add-agent-skills`); относительный корень
+   в недоверенном проекте (`Trust this project to read .claude/skills.`). `extra_roots` никогда не
+   пишется в слой `project` (SKL-2). Кандидаты согласия — `.claude/skills` в папке проекта и
+   `~/.claude/skills`, только существующие, с числом каталогов навыков; подпись говорит, что
+   согласие на относительный каталог действует во всех доверенных проектах, а `.agents/skills`
+   доверенного проекта читается без согласия (решение Q3). Конфликт — баннер и перечитывание без
+   автоповтора (SETUP-6). `fileOnly` этих ключей в реестре остаётся: страница — действие предметной
+   области, а не общий редактор ключа, и `/settings` CLI не меняется.
+6. **Состояние** (D6) — `SkillsSettingsCubit` (`Loading | ReadOnly | NoFolder | Unreadable |
+   Ready`, запись — флаг `saving`), создаётся на каждое открытие страницы. Данные — метод
+   `extensions` существующего порта `ProviderSettingsSession`; реализация — в `lib/app/`. Номер
+   загрузки отбрасывает поздний результат; одна подписка на `ClientWorkspace.state`. Чтение идёт в
+   изоляте UI асинхронно в пределах и таймаутах загрузчика — тот же объём, что открытие сессии
+   встроенного агента (D7).
+7. **Reload и открытие папок** (D8). «Reload» перечитывает конфиг и файлы; агенту команд не
+   отправляет. Порт `LocalFolderOpener` (`core/platform/`, `url_launcher`) открывает в файловом
+   менеджере ОС только абсолютный путь существующего каталога; файлы не открываются и не
+   запускаются. «Open .codelab folder» — `<проект>/.codelab`, если он есть, иначе `$CODELAB_HOME`
+   (решение Q4); «Open» строки — каталог файла (решение Q5). Отказ — баннер `Could not open
+   <путь>.`
+8. **Применение** (D9). Список навыков сессии — неизменный снимок открытия (SKL-4), перечитывания
+   без перезапуска нет (E-19). Агент сам перечитывает конфиг, а `skills.*` — ключи сессии, поэтому
+   запись действует на новые сессии без «Restart agent»: баннер `Saved. New sessions use it; open
+   sessions keep their skills.`
+9. **Журнал** (D10) — события `skills_settings.*` логгера `codelab_desktop.settings`: виды, числа,
+   имя навыка, слой записи; без путей, описаний, тел, текстов диагностик и `toString()`
+   исключений.
+
 ## 12.4.7. Алгоритм: сторож запуска (D-15)
 
 Запуск сегодня (`lib/main.dart`, `lib/app/app_scope.dart`):
@@ -816,8 +912,9 @@ stateDiagram-v2
    приёмники), транспортов, платформы, presentation, затем `AcpClientApplication`,
    `CodeLabShellCubit` и `CodeLabRootLifecycle`. Исключение здесь даёт серый экран релизной
    сборки.
-5. Конструктор `CodeLabShellCubit` запускает `_loadRecentProjects()` (`shared_preferences`) без
-   ожидания.
+5. Конструктор `CodeLabShellCubit` запускает `_loadRecentProjects()` без ожидания. Тогда список
+   лежал в `shared_preferences`; с change `share-recent-projects-store` — в общем с CLI файле
+   `$CODELAB_HOME/recent_projects.json` (D1, D4).
 6. `FluentApp(home: CodeLabShell)`.
 
 Автоподключения сейчас нет. Оно появляется вместе с `ProfileStore` kit и восстановлением после
@@ -832,7 +929,7 @@ stateDiagram-v2
 |---|---|---|---|---|
 | `window` | первый кадр `BootHost` (`endOfFrame`), `getApplicationSupportDirectory()` | 10 с | critical | — |
 | `services` | `createCodeLabRootScope` без файлового логирования: транспорты, платформа, `ClientWorkspace`, Cubit-ы | 10 с | critical | — |
-| `stores` | `ProfileStore` (`~/.codelab/profiles.json`), недавние проекты (`shared_preferences`), `SettingsAccess` и снимок конфига для профиля по умолчанию, проверка доступности `SecretStore` (`names()`) | 5 с | degradable | профили и проекты в памяти, настройки только для чтения с баннером `storeUnavailable` |
+| `stores` | `ProfileStore` (`~/.codelab/profiles.json`), недавние проекты (`~/.codelab/recent_projects.json`, change `share-recent-projects-store`), `SettingsAccess` и снимок конфига для профиля по умолчанию, проверка доступности `SecretStore` (`names()`) | 5 с | degradable | профили и проекты в памяти, настройки только для чтения с баннером `storeUnavailable` |
 | `logging` | `configureCodeLabLogging`: файловые приёмники в `<support>/logs`, перенос событий `BootLog` в лог | 5 с | degradable | консоль и `LogBuffer` без файлов, баннер «File logging is off» |
 | `routes` | начальный экран: последний проект и профиль из снимка; при `autoConnect` — `WorkspaceRestorer` (§9.10, задача 5.12): `ClientWorkspace.connect` до ответа `initialize` (под таймаутом шага); `session/list` и `session/load` активной сессии продолжаются после `BootReady` | 20 с | degradable | экран workbench без подключения; снимок не удаляется |
 
@@ -940,9 +1037,20 @@ sequenceDiagram
 `enumValues`, число — с `min`/`max`, bool — переключатель). Ключи с `secret: true` редактируются
 только через `codelab secret set`. Для `restartRequired` добавляется пометка
 `(applies after restart)`. Запись — `ConfigWriter`, как у `config set`. Страница «General» в app
-рисует тот же список виджетами. Страница «General» в app дополнительно показывает клиентскую
-настройку `codelab.file_browser.show_ignored` (`shared_preferences`, §12.6.8); `SettingsRegistry`
-её не содержит.
+рисует виджетами подмножество этого списка — ключи `scope: shared` без своей страницы настроек и
+не границу доверия: `budget.*`, `compaction.enabled`, `subagents.*` (все 12), `logging.level`
+(блок «Agent defaults»; таблица классификации ключей по страницам с тестом полноты — change
+[`add-app-general-page`](../../../../openspec/changes/archive/2026-11-20-add-app-general-page/design.md), D2).
+Строки идут группами в порядке разделов реестра Budget, Agent, Subagents, Logging; над каждой
+группой — подзаголовок раздела, иначе одинаковые подписи `budget.*` и `subagents.*` не различить (D2, D17).
+Режим, effort, модель, провайдеры, MCP, `permissions.deny`, `permissions.tools` и
+`trusted_projects` правятся только на своих страницах (или нигде), чтобы строчный редактор не
+обходил подтверждения и мастера. Запись блока — только в слой `user`; перекрытие проектным слоем
+показывает баннер по действующему значению (D4; решение пользователя Q2, 2026-11-19). Страница
+«General» в app дополнительно показывает клиентские настройки `codelab.file_browser.show_ignored`
+(`shared_preferences`, §12.6.8) и `codelab.workspace.reopen_last_project` (D9); `SettingsRegistry`
+их не содержит. Строка `show_ignored` появится вместе с фильтром `.gitignore` панели Files
+(итерация 3; выделена из `add-file-preview-and-tree` в change `add-file-tree-ignore-watch-follow`), до этого она скрыта (D10, SETUP-17).
 
 Решения change `add-provider-setup-ui` (D17; решения пользователя Q6, Q8):
 * **в построчном REPL** `/settings` — `PickerSpec` со строками `key value source`; `/settings <key>` —
@@ -964,14 +1072,15 @@ sequenceDiagram
 | Agent | Connection (20) | U-06, D-04, D-10, R-12, U-26 | профили `ProfileStore` (`~/.codelab/profiles.json`, общий с CLI): встроенный, stdio (команда и аргументы), WebSocket (URL, имя секрета токена); «Add profile» (ниже), «Use», «Restart agent» («Test connection» удалена change `remove-test-connection`) | `ProfileStore`, `SecretStore` |
 | Agent | Providers (05) | D-05, L-17, L-24 | §12.4.5 | `ConfigWriter` |
 | Agent | MCP servers (05b) | E-02…E-05, E-13 | §12.4.6 | `ConfigWriter` |
-| Agent | Agents & modes (21) | P-05, P-06, C-04, R-15, U-31, L-10, L-16, U-27, U-30, E-22 | режим новой сессии `permissions.mode` (без `autopilot`: только флаг); определения агентов из `.codelab/agents/*.md` и `~/.codelab/agents/` с ошибками загрузки; роли моделей, переопределение окна и лимита ответа, удалённые A2A-агенты — по ключам ядра этих целей | `ConfigWriter` |
+| Agent | Agents & modes (21) | P-05, P-06, C-04, R-15, U-31, L-10, L-16, U-27, U-30, E-22 | режим новой сессии `permissions.mode` (без `autopilot`: только флаг) и effort новой сессии `agent.effort`; определения агентов из `.codelab/agents/*.md` и `~/.codelab/agents/` с ошибками загрузки; роли моделей, переопределение окна и лимита ответа, удалённые A2A-агенты — по ключам ядра этих целей | `ConfigWriter` |
 | Agent | Permissions & tools (22) | P-03, P-07, P-08, T-26, T-35 | `permissions.tools` (allow, ask, deny по инструменту, включая `mcp__<server>__<tool>`), `permissions.deny`, `tools.disabled` (agent-core-architecture §6.3.8); критические шаблоны §7.6 — только для чтения; граница рабочей папки — справка; «Always allow» не показывается: решение живёт до закрытия сессии (P-03), в конфиг не пишется; запрет чтения файлов учётных данных (P-18) — строка-ссылка на «Redaction» | `ConfigWriter` |
 | Agent | Redaction (23) | D-24, P-10, P-14, P-18, P-19 | ниже | `ConfigWriter` |
-| Agent | Skills & extensions (24) | E-01, E-06…E-10, E-17…E-19 | откуда загружены файлы контекста, skills, шаблоны, хуки, плагины и переопределение системного промпта; «Open» открывает файл; включение — ключами ядра этих целей | `ConfigWriter` |
+| Agent | Skills & extensions (24) | E-01, E-06, E-07 | §12.4.6а (change [`add-app-skills-page`](../../../../openspec/changes/archive/2026-11-21-add-app-skills-page/proposal.md)): цепочка `AGENTS.md` и шаблоны — только чтение; навыки с выключателями (`skills.disabled`) и согласием на каталоги другого агента (`skills.extra_roots`); «Open» открывает каталог. Будущие: E-08, E-09, E-10, E-17…E-19 — строки появятся с их changes | `ConfigWriter` |
 | Agent | Code & web (25) | T-13, T-14, T-15, T-17, T-31, E-12 | языковые серверы, память, web-инструменты | `ConfigWriter` |
-| App | General (26) | E-15, D-18, D-19 | `SettingsRegistry` `scope: shared` (как `/settings`), `codelab.file_browser.show_ignored`, `codelab.input.enter_while_running` (§12.3, A11); язык — после слоя локализации (D-19); «About»: версия, канал, лицензия, сторонние уведомления, политика конфиденциальности (§12.7.7). App не обновляет себя сам: строка «Updates come from the installer or your package manager» | `ConfigWriter` (shared), `shared_preferences` |
-| App | Appearance (10) | D-20 | §12.6.3 | `shared_preferences`, файлы тем |
-| App | Keyboard (27) | — | сочетания app по группам, только для чтения, с поиском; переназначение в app не вводится | — |
+| App | General (26) | E-15, D-18, D-19 | порядок блоков — по артборду (change [`add-app-general-page`](../../../../openspec/changes/archive/2026-11-20-add-app-general-page/design.md), D17): InfoBar `Shared with the codelab CLI` и «Agent defaults» — подмножество `SettingsRegistry` `scope: shared` по таблице классификации (D2: `budget.*`, `compaction.enabled`, `subagents.*`, `logging.level`; запись только в `user`, D4); «Interface» со строкой «Language» (`System`, `English`, `Русский`; `codelab.app.language`, применяется сразу; change `add-desktop-localization`, D2; D-19); «Startup and files» — «Reopen the last project and its tabs» (`codelab.workspace.reopen_last_project`, D9) и `codelab.file_browser.show_ignored` (D10; строка скрыта до фильтра `.gitignore` панели Files, итерация 3 `add-file-preview-and-tree`); «About» — свёрнутый `Expander`: версия app и встроенного агента, ОС, лицензия, сторонние уведомления, «Release notes» (`CHANGELOG.md` на `master`), «Open log folder», «Copy diagnostics» (§12.7.7; D11–D14). Канал сборки и «Signed by» скрыты до change релизного конвейера. «Privacy policy», «Terms of use», «Third-party notices» и ссылка лицензии `MIT` открывают одноимённые вкладки страницы «Legal»; блок «Privacy» со строкой «No telemetry» стоит перед «About» (change [`add-app-legal-page`](../../../../openspec/changes/archive/2026-11-20-add-app-legal-page/design.md), D9; §12.7.7а). Строка `codelab.input.enter_while_running` (§12.3, A11) появится с change steering (C-03); до него Enter во время хода только ставит сообщение в очередь (D8). App не обновляет себя сам: строка «Updates come from the installer or your package manager» | `ConfigWriter` (shared), `shared_preferences` |
+| App | Appearance (10) | D-20 | §12.6.3; change [`add-app-appearance-page`](../../../../openspec/changes/archive/2026-11-20-add-app-appearance-page/design.md) (D14 — состав): «Mode» (`Light`, `Dark`, `Match system` — по умолчанию; тема светлого и тема тёмного режима), «Accent color» — «Use system accent» (пакет `system_theme`, перекрывает `accent` любой темы; строка скрыта на платформе без акцента), карточки тем `light`, `dark`, `high-contrast` и пользовательских из `$CODELAB_HOME/themes/*.json` (формат — spec `client-themes`) с бейджем предупреждений, «Import JSON…» (копия в каталог тем), панель проблем с текстом файла, «Preview» с проверкой контраста 4,5:1, «Reset», «Use <name>». «Open folder» вместо «Open file»: app файлов не открывает (D11) | `shared_preferences` (`codelab.app.appearance`), `$CODELAB_HOME/themes/` (только импорт) |
+| App | Keyboard (27) | — | сочетания app по группам (Global, Navigation, Transcript, Composer, Approvals), только для чтения, с поиском по действию и клавише; переназначение в app не вводится. Строки — только привязки, которые работают в сборке: их источник — каталог сочетаний кита `CodeLabShortcut`, из которого берут активаторы и сами привязки (change [`add-app-keyboard-page`](../../../../openspec/changes/archive/2026-11-20-add-app-keyboard-page/design.md), D1–D3). Сочетания холста, которых в сборке нет (список сочетаний, панели Protocol и Diff, поиск сессий, split view, выбор проекта, терминал, steering), появляются на странице со своими changes. Ключей конфигурации у страницы нет, она видна всегда (D7) | — (каталог сборки) |
+| App | Legal (32, 33, 34) | D-18, D-29 | вкладки «Privacy policy», «Terms of use» (`TERMS.md`), «License» (краткое содержание MIT и полный текст `LICENSE`) и «Third-party notices»; тексты — из ассетов `assets/legal/`, без сети; политика и условия — на языке интерфейса (`*.ru.md` для русского, иначе английские), `LICENSE` и реестр — как есть; поиск по пакетам на вкладке «Third-party notices»; принять условия не предлагается (§12.7.7, §12.7.7а). Страница появляется вместе с `PRIVACY.md` и `TERMS.md` и видна всегда: содержимое задаёт сборка (SETUP-17; change [`add-app-legal-page`](../../../../openspec/changes/archive/2026-11-20-add-app-legal-page/design.md), D1) | — |
 
 Страницы группы Agent подчиняются `SettingsAccess` (§12.4.8): для `RemoteReadOnly` и
 `NotManaged` каждая показывает баннер только для чтения и не пишет ничего (SETUP-2). Цели с
@@ -995,6 +1104,89 @@ sequenceDiagram
   WebSocket — «Reconnect» (D9); «Connect on start» — `codelab.connection.connect_on_start`, по
   умолчанию выключен (D8);
 * «Join a session started in the CLI» (D-10) — статичная справка без lease (D10).
+
+**Страница «Agents & modes»** — OpenSpec change `add-settings-agents-modes` (решения пользователя
+2026-11-16, итерации 1 и 2; перенос на develop — D20, D21). В навигации стоит между «MCP servers» и
+«Skills & extensions». Первая версия — три блока строки «Agents & modes (21)» таблицы выше;
+остальные блоки холста скрыты до своих changes (SETUP-17). Код — `features/settings/` app
+(`AgentsModesCubit`, `AgentsModesPage`), мост `codelab_setup`; ACP страница не использует:
+`session/set_mode` и опции сессии шлёт только композер.
+* **режим новой сессии** — `permissions.mode` (`plan`, `ask`, `standard`, `accept-edits`, `bypass`;
+  ключ `restartRequired`, поэтому новый режим действует после «Restart agent» на странице
+  «Connection», и подпись блока это говорит). `autopilot` — неактивная строка `Only as a launch flag
+  of the agent (codelab-agent serve --permission-mode autopilot); never saved in config.`: в файле
+  конфига он ошибка схемы (CFG-4). Выбор `bypass` записывается только после диалога
+  `Use bypass for new sessions?` с точным текстом `Only critical commands, changes to the agent's
+  configuration and network tools still ask. Commands run without asking and can reach the network
+  too. Use bypass only in a disposable checkout.` (D5, D15): в `bypass` спрашиваются критические
+  шаблоны, правки конфигурации агента в проекте и в `$CODELAB_HOME` (PERM-11) и инструменты уровня
+  `network`; команда `exec` с выходом в сеть идёт без вопроса. Подтверждение — токен, выданный при
+  открытии диалога (номер загрузки, цель и папка): если за время диалога сменились подключение,
+  папка фокуса, доступ или цель, записи нет, баннер `Settings changed while the dialog was open;
+  bypass was not saved.` (D17);
+* **effort новой сессии** — `agent.effort` (`low`, `medium`, `high`), применяется живой
+  перезагрузкой конфига; одну сессию по-прежнему меняет опция `effort` в композере. Пока агент не
+  перезапущен после глобальной правки `permissions.mode`, новые сессии других папок с проектным
+  конфигом агент отклоняет (D4 change `defer-restart-keys-in-folder-sessions`); страница этого не
+  предсказывает, тексты баннеров не меняются (D20.5);
+* **цель записи** обоих ключей — как у «Default model» (§12.4.5, шаг 3): слой, где ключ определён,
+  если он редактируемый, иначе `user`; один переключатель «All projects» / «This project only»
+  (`projectLocal`) на оба блока. Цели нет в снимке — записи нет (`Cannot save: the target config
+  file is not available.`), подмены на `user` нет (D17). Правило «проект только ужесточает режим»
+  (§15.3) страница не повторяет: итог, источник и признак сужения даёт `sessionDefaultsOf` моста;
+  при сужении — InfoBar `This project is not trusted, so its config can only make the mode
+  stricter. New sessions here use <effective>.`, сочетание `ask` и `plan` показывается как
+  `ask (edits and commands blocked by plan)` (D4, D6);
+* **баннер после записи** строится по действующему значению перечитанного снимка, а не по
+  записанному (D16): совпало — `Saved. New sessions use <value>` и хвост ` after Restart agent.`
+  (агент подключён), ` when the agent starts.` (не подключён) или `.` (effort при живой
+  перезагрузке); перекрыто слоем выше или сужено недоверенным проектом — `warning`
+  `Saved to <target>; <source> overrides it: new sessions use <effective>…`; перечитывание не
+  удалось — `Saved to <target>.`;
+* **определения агентов** — таблица только для чтения (`Name`, `Description`, `Source`,
+  `Available in`, `Tools`, `Model`, `Status`): `default`, встроенные типы субагентов `general`,
+  `explore`, `review`, `plan` (при `subagents.enabled: false` — статус `Subagents off`), затем файлы
+  `$CODELAB_HOME/agents/*.md` и, для доверенного проекта, `.codelab/agents/*.md`. Строки и статусы
+  строит мост (`agentDefinitionRowsAt`) функцией `loadAgentDefinitions` из `codelab_agent_io`: тот же
+  загрузчик файлов проекта, что у `config check` (`loadProjectExtensions`), и общий с ним разбор
+  «каталог моделей + `parseAgentDefinitions`» (D20.2). Статусы: `Available`, `Overridden by <путь>`, `Model not configured`
+  (диагностика `invalid_value` с текстом константы ядра `agentDefinitionModelNotInCatalogMessage`,
+  D18), `Error · line N`, `Not loaded: duplicate name`, `Shadowed by project`, `Subagents off`.
+  У отклонённых файлов «Available in», «Tools» и «Model» — `—`; `session model` — только у `default`,
+  встроенных типов и рабочих определений без `model` (D19). Ключ строки —
+  `agents-definitions-row-<name>`, следующие строки того же имени — `agents-definitions-row-<name>#<n>`
+  с `n` от 2 (D9, D19). Текст из файлов (имя отклонённого файла, описание, путь, инструменты) и тексты
+  InfoBar с путями выводятся экранированными, как на странице навыков (`CodeLabStatusTableCell.untrusted`,
+  D20.4);
+* **InfoBar ошибок** с «Open folder» (каталог, где лежит файл) — у каждого файла с диагностикой уровня `error`: прочая ошибка
+  (фиксированный текст кода), `Model not configured` и дубликат имени (`Not loaded: another
+  definition has the same name.`); перекрытый `shadowed` — без InfoBar. Блок показывает и InfoBar
+  недоверенного проекта, тайм-аута 5 с и непредвиденной ошибки чтения; режим и effort при этом
+  остаются доступными (D7);
+* **доверие проекта** — явный признак `projectTrusted` результата моста (`AgentDefinitionRows`),
+  а не вывод из диагностики `untrusted_project`: без сведений проект недоверенный (fail-closed,
+  D19). Правило одно с `config check` — функция `projectTrustAt` пакета `codelab_agent_io`
+  (канонизация папки и сравнение с `trusted_projects`); её вызывают мост и `loadProjectExtensions`
+  (D20.2);
+* **«Open folder»** — порт app `LocalFolderOpener` (`core/platform/local_folder_opener.dart`), общий
+  со страницей «Skills & extensions», не `ExternalLinkOpener` (D8, D21; решения пользователя Q14 (б),
+  Q15 (а)). App файлы не открывает: кнопка InfoBar ошибки открывает каталог, где лежит файл. Cubit
+  передаёт в порт только каталоги из своего состояния: `$CODELAB_HOME/agents` и
+  `<project>/.codelab/agents` (последний — только при доверенном проекте). Порт раскрывает
+  символическую ссылку, отклоняет каталог-пакет по имени раскрытого каталога (`.app`, `{GUID}`),
+  битая ссылка и не каталог — `missing`, платформе уходит раскрытый путь. Отказ и сбой — InfoBar
+  `Could not open <label>.`. Отсутствующий `$CODELAB_HOME/agents` порт создаёт (`create: true`,
+  только если по пути нет никакой записи, даже битой ссылки); отсутствующий проектный каталог не
+  создаётся — пункт меню неактивен с подсказкой `Create .codelab/agents in the project to add
+  definitions.` Признаки существования каталогов мост считает по раскрытой ссылке: каталог-ссылка
+  существует, битая — нет (Q11, D21);
+* для `RemoteReadOnly` и `NotManaged` — только InfoBar «только чтение» без таблицы (SETUP-2, Q5);
+* журнал — `codelab_desktop.settings`, события `agents_modes.*` без путей, имён файлов и текстов
+  исключений (D12).
+
+Скрыты до своих changes: «Remember model per project folder» (U-27, `add-folder-model-memory`,
+§12.6.9), «Model roles» (L-10), «Model limits override» (U-30, L-34, `add-model-limits`),
+«Remote A2A agents» (E-22); встроенные профили `architect` и `review` в опции `agent` — C-04.
 
 **Страница «Redaction» (D-24, Could).** Читает и пишет `redact.*` (agent-core-architecture
 §12.4.3) только в `ConfigTarget.user()` и `ConfigTarget.projectLocal(cwd)` (SETUP-3).
@@ -1174,14 +1366,50 @@ sequenceDiagram
 только локальный `profiles.json` клиента, поэтому кнопка доступна и при `RemoteReadOnly`
 (SETUP-2 касается конфига агента, а не профилей клиента).
 
-**Onboarding app (D-11, Could)**: при первом запуске (флаг `onboarding_done` в
-`shared_preferences`) экраны «What CodeLab does» → «Permissions» (что агент может делать и где
-спрашивает) → «Choose a model» (тот же `ProviderSetupFlow` в `ProviderWizardDialog`; шаг
-пропускается при `ProviderReady`) → «Privacy» (что пишется в логи, где лежат ключи, ссылка на политику конфиденциальности §12.7.7). Onboarding
-показывается после `BootReady` и не входит в шаги сторожа.
+**Onboarding app (D-11, Could; веха M4 — решение пользователя 2026-11-20)** — OpenSpec change
+[`add-app-onboarding`](../../../../openspec/changes/archive/2026-11-21-add-app-onboarding/design.md), spec `app-onboarding`.
+При первом запуске app показывает экран onboarding (`OnboardingDestination`) вместо рабочего места.
+Первый запуск — нет ключа `codelab.app.onboarding_done` в `shared_preferences`; ключ хранит только
+`true` и пишется в конце последнего шага «Open a project» (change `add-onboarding-project-step`, D2;
+до него — при «Start using CodeLab», D2 `add-app-onboarding`). Ключ читается до `runApp`, как язык и оформление
+(D3). Другое значение или сбой чтения дают рабочее место без onboarding, ключ не перезаписывается.
+Обновившие app видят onboarding один раз (решение Q2). Шаги:
 
-Решение пользователя 2026-11-05 (Q3 change `add-provider-setup-ui`): onboarding app в этот change не входит. Это
-отдельный change после `add-app-navigation-shell`: тому нужен `OnboardingDestination`.
+1. «What CodeLab does» (артборд 07b).
+2. «Permissions» (07): что агент может делать и где спрашивает — таблица режима `standard`; если
+   в конфиге задан другой режим новой сессии, InfoBar называет его (D7, решение Q6).
+3. «Choose a model» (07c): карточки пресетов мастера; «Set up <preset>…» открывает тот же
+   `ProviderSetupFlow` в `ProviderWizardDialog` с выбранным пресетом, целью `user` и неснимаемым
+   «Make default» (`entry: onboarding`); «Set up later» — без записи (отступление от артборда,
+   решение Q3). Шаг пропускается при `ProviderReady` и при профиле по умолчанию, который не
+   настраивается из app (D6, D8).
+4. «Privacy» (07a): что уходит с компьютера и что остаётся на нём. Пути и способ хранения ключей —
+   по сборке (бэкенд секретов `env`, `file` или хранилище ОС), а не по артборду (D9, решение Q5).
+   Шаг не просит принять условия и не пишет запись о согласии: условия информационные (D-29).
+   Строки о сети — по `PRIVACY.md` сборки (провайдер, MCP-серверы, телеметрии нет; web-инструментов в
+   сборке нет). Ссылки «Read the privacy policy» и «Terms of use» открывают документы страницы «Legal»
+   (§12.7.7, §12.7.7а; change `add-app-legal-page`) внутри экрана onboarding, без перехода в
+   настройки: «Back to setup» и Esc возвращают на шаг с прежним состоянием (D10, редакция 2026-11-21).
+5. «Open a project» (рабочее название кадра 07d; change
+   [`add-onboarding-project-step`](../../../../openspec/changes/archive/2026-11-22-add-onboarding-project-step/design.md),
+   решения пользователя 2026-11-22): тело экрана без проекта 11a (`CodeLabOpenProjectBody`) — «Open
+   folder…» с ⌘O/Ctrl+O, перетаскивание папки, до пяти недавних проектов без проверки папки, строка
+   `Last project` с именем и путём восстановленного проекта. Onboarding завершается выбором папки,
+   `Continue in <folder>` (проект восстановлен) или `Skip for now` (проекта нет; рабочее место
+   покажет 11a). Порядок: выбор → флаг → навигация → старт агента (D2). Выбор под onboarding
+   агента не стартует: `SettingsCubit` держит триггер выбора, удержание снимает
+   `CodeLabShellCubit.startOnLaunch` после перехода (D5). На «Privacy» вместо «Start using
+   CodeLab» — «Next».
+
+Пока показан onboarding, рабочее место не строится и агент окна не стартует: восстановленный
+проект и папка, выбранная на шаге «Open a project», становятся триггером старта только после
+перехода в рабочее место (D5 `add-app-onboarding`, D5 `add-onboarding-project-step`; spec
+agent-workbench-ui «Агент стартует сам»). Выход до последнего шага покажет onboarding снова. Onboarding не входит в
+шаги сторожа; когда сторож появится, он показывается после `BootReady`.
+
+Решение пользователя 2026-11-05 (Q3 change `add-provider-setup-ui`): onboarding app в этот change не
+входит. Решение пользователя 2026-11-20 (Q1 change `add-app-onboarding`): ветку `OnboardingDestination`
+вводит сам change onboarding, отдельный `add-app-navigation-shell` перед ним не нужен.
 
 ## 12.4.10. Примеры
 
@@ -1341,6 +1569,11 @@ mcp:
     НЕ ДОЛЖЕН выключаться из UI.
 17. **SETUP-17.** Навигация настроек app ДОЛЖНА быть одна, с фиксированным порядком страниц
     (§12.4.9). Страница без доступного ключа в текущей сборке ДОЛЖНА быть скрыта, а не пуста.
+    Страница, содержимое которой задаёт не конфигурация, а сама сборка, — «Keyboard» (каталог
+    сочетаний app) — не пуста, пока каталог не пуст, и поэтому видна (change
+    [`add-app-keyboard-page`](../../../../openspec/changes/archive/2026-11-20-add-app-keyboard-page/design.md), D7).
+    То же для «Legal» (правовые документы — ассеты сборки; change
+    [`add-app-legal-page`](../../../../openspec/changes/archive/2026-11-20-add-app-legal-page/design.md), D1).
 18. **SETUP-18.** Текст примера на странице «Redaction» НЕ ДОЛЖЕН сохраняться, попадать в логи,
     в состояние после закрытия страницы и в запросы за пределы процесса.
 19. **SETUP-19.** Профиль подключения НЕ ДОЛЖЕН содержать значение токена или другого секрета:
@@ -1362,6 +1595,12 @@ mcp:
     после успешного удаления записи, которая на него ссылается (`ConfigSaved`, удалённый профиль), и
     только если на него не ссылается другая запись. Секрет, выбранный пользователем из хранилища
     («Use stored secret»), клиент НЕ ДОЛЖЕН удалять (change `add-provider-setup-ui`, D10, D11, D13).
+25. **SETUP-25.** Вид расширений агента (`AgentExtensionsView`), состояние страницы «Skills &
+    extensions» и её журнал НЕ ДОЛЖНЫ содержать текстов `AGENTS.md`, тел навыков и шаблонов — ни в
+    полях, ни в `toString()` (кроме описания шаблона из первой строки тела, которое агент и так
+    отдаёт в `available_commands_update`); страница НЕ ДОЛЖНА читать навыки и шаблоны проекта вне
+    `trusted_projects` и локальные файлы для `RemoteReadOnly` и `NotManaged` (change
+    `add-app-skills-page`, D2, D4).
 
 ## 12.4.12. Обоснование
 

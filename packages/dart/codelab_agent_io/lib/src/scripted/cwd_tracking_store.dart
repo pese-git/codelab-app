@@ -28,6 +28,25 @@ final class CwdTrackingStore implements SessionStore {
   }
 
   @override
+  Future<String> createChild(SessionHeader header) {
+    // Ключ кэша запроса ребёнка — его id: скрипт ищет рабочую папку по нему.
+    _cwd[header.id.value] = header.cwd;
+    return _inner.createChild(header);
+  }
+
+  @override
+  Future<SessionSnapshot> openChild(
+    String journal, {
+    required SessionId rootSessionId,
+  }) => _inner.openChild(journal, rootSessionId: rootSessionId);
+
+  @override
+  Future<SessionSnapshot> openChildReadOnly(
+    String journal, {
+    required SessionId rootSessionId,
+  }) => _inner.openChildReadOnly(journal, rootSessionId: rootSessionId);
+
+  @override
   Future<void> append(
     SessionId id,
     SessionRecord record, {

@@ -268,6 +268,15 @@ TuiModel _note(TuiModel model, String text) => model.copyWith(
     // Кадр и так перерисовывается целиком.
     case KeyAction.clearScreen:
       return (model, const []);
+    case KeyAction.toggleTasks:
+      return (model.copyWith(tasksHidden: !model.tasksHidden), const []);
+    // Раскрывает и сворачивает сразу все строки `agent` (D48 п. 2); текст
+    // композера не затрагивается.
+    case KeyAction.toggleDetails:
+      return (
+        model.copyWith(detailsExpanded: !model.detailsExpanded),
+        const [],
+      );
   }
 }
 
@@ -307,6 +316,14 @@ TuiModel _note(TuiModel model, String text) => model.copyWith(
         KeyAction.scrollDown => (_scrollDown(model), const []),
         KeyAction.follow => (
           model.copyWith(scroll: const ScrollState()),
+          const [],
+        ),
+        KeyAction.toggleTasks => (
+          model.copyWith(tasksHidden: !model.tasksHidden),
+          const [],
+        ),
+        KeyAction.toggleDetails => (
+          model.copyWith(detailsExpanded: !model.detailsExpanded),
           const [],
         ),
         _ => (model, const []),

@@ -3,11 +3,12 @@ import '../env/execution_env.dart';
 import '../llm/messages.dart';
 import '../llm/stream_function.dart';
 import '../loop/agent_events.dart';
+import '../subagents/subagent_model.dart';
 import '../util/canonical_json.dart';
 import '../util/clock.dart';
 import '../util/logger.dart';
 import 'misuse.dart';
-import 'plan_service.dart';
+import 'tasks/task_list.dart';
 
 /// Contract of a tool (`agent-core-architecture` §6.2): an object that
 /// describes itself to the model and runs over [ExecutionEnv]. Built-in,
@@ -162,9 +163,9 @@ final class ToolServices {
     required this.clock,
     required this.logger,
     ApprovalWaitMeter? approvalWait,
-    PlanService? plan,
+    TaskList? tasks,
   }) : approvalWait = approvalWait ?? ApprovalWaitMeter(),
-       plan = plan ?? PlanService();
+       tasks = tasks ?? SessionTaskList();
 
   final Clock clock;
   final Logger logger;
@@ -172,20 +173,68 @@ final class ToolServices {
   /// Время ожидания человека: не входит во время хода (§5.2, design.md D6).
   final ApprovalWaitMeter approvalWait;
 
-  /// План сессии для `update_plan` (design.md, D5).
-  final PlanService plan;
+  /// Список задач дерева для `task_*` (`agent-core/17-16-task-list.md`
+  /// §17.16.2; change `add-subagents-and-tasks`, D13). Сессия кладёт сюда
+  /// `SessionTaskList` с публикацией `TaskListChanged`.
+  final TaskList tasks;
 }
 
-/// Sum of the waits for `PermissionGate` in the current turn.
+/// Счётчик времени ожидания человека в текущем ходе корня.
+///
+/// Почему: параллельная группа инструментов запрашивает одобрения одновременно,
+/// а сумма длительностей вычитала из времени хода больше настенного времени;
+/// кроме того, открытое ожидание должно останавливать время хода сразу, а не
+/// после ответа (`agent-loop` «Бюджет хода», `fix-usage-pane-live-cards` D6,
+/// Q3 (а), Q4 (а); `05-agent-loop.md` §5.2).
+///
+/// Для чего: итог — длина объединения интервалов ожидания, поэтому
+/// пересекающиеся ожидания считаются один раз.
+///
+/// Как использовать: `PermissionPolicy` вызывает [begin] перед запросом и
+/// [end] в `finally` (отмена тоже закрывает ожидание); цикл читает
+/// [totalAt] с текущим временем; в начале хода вызывается [reset]. Счётчик
+/// потомка свой, ожидание потомка время корня не останавливает.
+///
+/// Инвариант без дескриптора: у пары [begin]/[end] нет токена, поэтому
+/// «отставший» [end] прошлого хода после [reset] закрыл бы чужое ожидание.
+/// Это недостижимо: ход дожидается всех вызовов инструментов, а `finally`
+/// политики выполняется до `TurnEnded`, то есть до следующего [reset]. Если
+/// бы такое случилось, ошибка уходит в сторону более строгого лимита
+/// (ожидание считается короче, активное время — больше), а не мягкого.
 final class ApprovalWaitMeter {
-  var _total = Duration.zero;
+  var _closed = Duration.zero;
+  var _open = 0;
+  DateTime? _busySince;
 
-  Duration get total => _total;
+  /// Начало ожидания в момент [at]; вложенные и параллельные допустимы.
+  void begin(DateTime at) {
+    if (_open == 0) _busySince = at;
+    _open++;
+  }
 
-  void add(Duration wait) => _total += wait;
+  /// Конец одного ранее начатого ожидания в момент [at]; лишний вызов
+  /// без пары игнорируется.
+  void end(DateTime at) {
+    if (_open == 0) return;
+    _open--;
+    if (_open == 0) {
+      _closed += at.difference(_busySince!);
+      _busySince = null;
+    }
+  }
 
-  /// Called by the loop at the start of a turn.
-  void reset() => _total = Duration.zero;
+  /// Суммарное ожидание на момент [now]: закрытые отрезки плюс открытый.
+  Duration totalAt(DateTime now) {
+    final since = _busySince;
+    return since == null ? _closed : _closed + now.difference(since);
+  }
+
+  /// Вызывается циклом в начале хода.
+  void reset() {
+    _closed = Duration.zero;
+    _open = 0;
+    _busySince = null;
+  }
 }
 
 final class ToolExecutionResult {
@@ -210,7 +259,12 @@ final class ToolPresentation {
     required this.title,
     this.locations = const [],
     this.diffs = const [],
+    this.subagent,
   });
+
+  /// Признак вызова `agent`: id и тип, зарезервированные до
+  /// `ToolCallStarted` (design.md change `add-subagents-and-tasks`, D28).
+  final SubagentCallRef? subagent;
 
   final String title;
   final List<Location> locations;

@@ -7,6 +7,8 @@ environment:
 dev_dependencies:
   lints: ^6.0.0
   melos: ^8.3.0
+  # Скрипт tool/l10n_check.dart (change add-desktop-localization, D3).
+  path: ^1.9.0
 
 workspace:
   - apps/codelab_agent
@@ -99,6 +101,10 @@ melos:
       description: Check that the generated prompt constants of the agent core match prompts/**/*.md.
       run: cd packages/dart/codelab_agent_core && fvm dart run tool/gen_prompts.dart --check
 
+    l10n:check:
+      description: Check that the generated localization code of codelab_desktop and codelab_ui matches their ARB catalogs.
+      run: fvm dart run tool/l10n_check.dart
+
     web-compile:
       description: Compile the web-smoke entry points of the agent core, the embedded agent and the setup bridge to JavaScript and WebAssembly.
       run: >-
@@ -149,13 +155,44 @@ melos:
       description: Run codelab_desktop macOS markdown transcript rendering integration test (headings, list, table, highlighted code with Copy, image placeholder; change add-desktop-markdown; release/* only).
       run: fvm dart run melos exec --scope=codelab_desktop -- "fvm flutter test integration_test/transcript_rendering_flow_test.dart -d macos --dart-define=CODELAB_E2E_DART=../../.fvm/flutter_sdk/bin/dart"
 
+    test:e2e:app:language:
+      description: Run codelab_desktop macOS language switch integration test (General -> Русский -> English on a live session without restart; change add-desktop-localization, D9; release/* only).
+      run: fvm dart run melos exec --scope=codelab_desktop -- "fvm flutter test integration_test/settings_language_flow_test.dart -d macos --dart-define=CODELAB_E2E_DART=../../.fvm/flutter_sdk/bin/dart"
+
+    test:e2e:app:appearance:
+      description: Run codelab_desktop macOS appearance page integration test (import acme-night, preview, Use under Dark, restart keeps the theme; change add-app-appearance-page, D9; release/* only).
+      run: fvm dart run melos exec --scope=codelab_desktop -- "fvm flutter test integration_test/settings_appearance_flow_test.dart -d macos --dart-define=CODELAB_E2E_DART=../../.fvm/flutter_sdk/bin/dart"
+
+    test:e2e:app:onboarding:
+      description: Run codelab_desktop macOS onboarding integration test (first run, the wizard saves the provider, Start using CodeLab opens the workbench, the agent starts without the Add provider banner; change add-app-onboarding, D17; release/* only).
+      run: fvm dart run melos exec --scope=codelab_desktop -- "fvm flutter test integration_test/onboarding_flow_test.dart -d macos --dart-define=CODELAB_E2E_DART=../../.fvm/flutter_sdk/bin/dart"
+
+    test:e2e:app:legal:
+      description: Run codelab_desktop macOS Legal page integration test (General -> About -> Terms of use, License and Third-party notices tabs, package search, Russian TERMS.ru.md; change add-app-legal-page, D2, D9; release/* only).
+      run: fvm dart run melos exec --scope=codelab_desktop -- "fvm flutter test integration_test/settings_legal_flow_test.dart -d macos --dart-define=CODELAB_E2E_DART=../../.fvm/flutter_sdk/bin/dart"
+
+    test:e2e:app:usage:
+      description: Run codelab_desktop macOS session status bar usage integration test (turn and session cost, five counters, context warning; change add-usage-extension) and the Usage pane test (budget block, ledger, CSV; change add-desktop-usage-pane), one file per flutter test run; release/* only.
+      # По одному файлу на запуск (как в test:e2e:app:dart-agent); итог ненулевой
+      # при любом падении, второй файл прогоняется всегда.
+      run: >-
+        cd apps/codelab_desktop && {
+        status=0;
+        for file in integration_test/usage_display_flow_test.dart integration_test/usage_pane_flow_test.dart; do
+        echo "== $file";
+        fvm flutter test "$file" -d macos --dart-define=CODELAB_E2E_DART=../../.fvm/flutter_sdk/bin/dart || status=1;
+        done;
+        exit $status;
+        }
+
     build:agent:
       description: Compile the codelab-agent binary to build/bin/codelab-agent (not part of check).
-      run: mkdir -p build/bin && fvm dart compile exe apps/codelab_agent/bin/codelab_agent.dart -o build/bin/codelab-agent
+      run: fvm dart run scripts/build_bin.dart apps/codelab_agent/bin/codelab_agent.dart codelab-agent
 
     build:cli:
       description: Compile the codelab terminal client to build/bin/codelab (not part of check).
-      run: mkdir -p build/bin && fvm dart compile exe apps/codelab_cli/bin/codelab.dart -o build/bin/codelab
+      run: fvm dart run scripts/build_bin.dart apps/codelab_cli/bin/codelab.dart codelab
+
 
     test:e2e:cli:
       description: Run the codelab_cli end-to-end tests (the CLI process against the scripted stdio agent, Dart VM; also part of test).
@@ -241,6 +278,7 @@ melos:
         - analyze
         - guard
         - prompts:check
+        - l10n:check
         - test
         - test:e2e:cli:dart-agent
         - test:e2e:cli:embedded
@@ -249,3 +287,132 @@ melos:
         - conformance:agent
         - conformance:embedded
         - web-compile
+
+
+    build:ios:appstore:
+      description: Сборка iOS release IPA для App Store
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        fvm flutter build ipa --release --export-options-plist=ios/ExportOptions-AppStore.plist
+
+    build:macos:appstore:
+      description: Сборка и упаковка macOS release PKG для App Store
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        sh -c '
+          fvm flutter build macos --release &&
+          rm -rf build/macos/Runner.xcarchive build/macos/pkg &&
+          xcodebuild -workspace macos/Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -archivePath build/macos/Runner.xcarchive \
+            archive &&
+          xcodebuild -exportArchive \
+            -archivePath build/macos/Runner.xcarchive \
+            -exportPath build/macos/pkg \
+            -exportOptionsPlist macos/ExportOptions-AppStore.plist
+        '
+
+    build:macos:dmg:
+      description: Сборка macOS release DMG для прямого распространения
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        sh -c '
+          fvm flutter build macos --release &&
+          mkdir -p build/macos/dmg &&
+          rm -f build/macos/dmg/codelab_app.dmg &&
+          create-dmg \
+            --volname "Codelab App" \
+            --window-pos 200 120 \
+            --window-size 600 400 \
+            --icon-size 100 \
+            --icon "codelab_app.app" 175 190 \
+            --hide-extension "codelab_app.app" \
+            --app-drop-link 425 190 \
+            "build/macos/dmg/codelab_app.dmg" \
+            "build/macos/Build/Products/Release/codelab_app.app"
+        '
+
+    deploy:ios:appstore:
+      description: Загрузка iOS IPA в App Store Connect
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        xcrun altool --upload-app -f build/ios/ipa/*.ipa -t ios
+        --apiKey "$APPSTORE_KEY_ID" --apiIssuer "$APPSTORE_ISSUER_ID"
+
+    deploy:macos:appstore:
+      description: Загрузка macOS PKG в App Store Connect
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        xcrun altool --upload-app -f build/macos/pkg/*.pkg -t macos
+        --apiKey "$APPSTORE_KEY_ID" --apiIssuer "$APPSTORE_ISSUER_ID"
+
+
+    build:android:playstore:
+      description: Сборка Android release App Bundle (.aab) для Google Play
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        fvm flutter build appbundle --release
+
+    build:android:apk:
+      description: Сборка Android release APK для прямой установки
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        fvm flutter build apk --release
+
+    build:web:
+      description: Сборка Web release с переменными окружения
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        fvm flutter build web --release --base-href=/
+
+    build:web:wasm:
+      description: Сборка Web release с компиляцией в WebAssembly (WasmGC)
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        fvm flutter build web --release --wasm
+        
+    build:windows:
+      description: Сборка Windows release приложения (.exe)
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        fvm flutter build windows --release
+
+    build:windows:msix:
+      description: Сборка Windows MSIX пакета для Microsoft Store или прямой установки
+      run: >
+        fvm dart run melos exec --scope="codelab_desktop" --
+        fvm dart run msix:create
+
+    build:linux:
+      description: Сборка Linux release и упаковка в архив (.tar.gz)
+      exec: |
+        fvm flutter build linux --release
+        tar -czf build/linux/codelab_app-linux-$(uname -m).tar.gz -C build/linux/*/release/bundle .
+      packageFilters:
+        scope: "codelab_desktop"
+
+    build:linux:deb:
+      description: Сборка Linux release и упаковка в .deb пакет
+      exec: |
+        fvm flutter build linux --release
+        ../../scripts/package_linux.sh deb
+      packageFilters:
+        scope: "codelab_desktop"
+
+    build:linux:appimage:
+      description: Сборка Linux release и упаковка в .AppImage
+      exec: |
+        fvm flutter build linux --release
+        ../../scripts/package_linux.sh appimage
+      packageFilters:
+        scope: "codelab_desktop"
+
+    build:linux:all:
+      description: Сборка Linux release во всех форматах (.tar.gz, .deb, .AppImage)
+      exec: |
+        fvm flutter build linux --release
+        tar -czf build/linux/codelab_app-linux-$(uname -m).tar.gz -C build/linux/*/release/bundle .
+        ../../scripts/package_linux.sh all
+      packageFilters:
+        scope: "codelab_desktop"

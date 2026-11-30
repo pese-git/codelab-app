@@ -1,6 +1,8 @@
 # 17.3. Субагенты: инструмент `agent`
 
 > Часть [архитектуры ядра агента CodeLab](../agent-core-architecture.md). Status: Accepted. Общие соглашения, термины и порядок чтения — в оглавлении.
+>
+> **Статус реализации (сверено с кодом 2026-11-26).** Реализовано: инструмент `agent`, типы субагентов, параллельный запуск и вложенность — change `add-subagents-and-tasks` (архив 2026-11-18), спецификация `agent-subagents`. Не реализовано: удалённые A2A-агенты как типы `agent` (§17.15.3); фоновый запуск модели не предлагается (подстановка `background` в описании инструмента пуста, `subagent_tool.dart`) — полноту остальных подразделов построчно не сверял.
 
 ← [17.2. Skills и шаблоны промптов](17-2-skills-and-templates.md) · [Оглавление ядра](../agent-core-architecture.md) · [17.4. Вынос огромного результата инструмента в файл (T-28)](17-4-output-spill.md) →
 
@@ -31,7 +33,7 @@
 точка исполнения (§6.3.1), ни политика разрешений (§7) не получают специальных веток для детей.
 Всё особенное сосредоточено в четырёх местах: `SubagentTool`, `SubagentManager` (по одному на
 сессию-родителя любого уровня), `SubagentTree` (один на корневую сессию: общие лимиты, очередь
-слотов и очередь вопросов всего дерева) и обёртка `PermissionGate` родителя.
+слотов и очередь вопросов всего дерева) и обёртка `PermissionGate` корневой сессии (§17.3.3).
 
 **Термины.** *Корневая сессия* — сессия пользователя, глубина 0. *Ребёнок* — субагент, глубина
 1–3; у ребёнка глубины 1 родитель — корневая сессия, у ребёнка глубины 2 — ребёнок глубины 1 и
@@ -43,11 +45,11 @@
 
 | Этап | Объём | Где описано | OpenSpec |
 |---|---|---|---|
-| 1 — база | `agent` с типами `general`, `explore`, `review`, `plan`; вложенность до `max_depth`; лимиты дерева; состояния хэндла сразу полные (`queued`…`cancelled`); дочерние `CancelToken`; журнал ребёнка и запись `subagent`; события ребёнка внутри ядра с `parentToolCallId` и id субагента (`SubagentActivity`); запрос разрешения ребёнка через gate родителя; список задач §17.16 вместо `update_plan` | §17.3.2–§17.3.7 без доски, §17.3.10–§17.3.14, §17.16 | `add-subagents-and-tasks` |
-| 2 — шаги ребёнка деревом | `tool_call` потомков на проводе с `_meta.codelab.parentToolCallId` для клиентов с `subagentToolCalls`; меняет SUB-12 | §17.3.7, «Шаги потомков деревом» | `add-subagents-and-tasks`, итерация 5 |
+| 1 — база | `agent` с типами `general`, `explore`, `review`, `plan`; вложенность до `max_depth`; лимиты дерева; состояния хэндла сразу полные (`queued`…`cancelled`); дочерние `CancelToken`; журнал ребёнка и запись `subagent`; события ребёнка внутри ядра с `parentToolCallId` и id субагента (`SubagentActivity`); запрос разрешения потомка через gate корневой сессии; список задач §17.16 вместо `update_plan` | §17.3.2–§17.3.7 без доски, §17.3.10–§17.3.14, §17.16 | `add-subagents-and-tasks` — **выполнено** (итерации 1–4) |
+| 2 — шаги ребёнка деревом | `tool_call` потомков на проводе с `_meta.codelab.parentToolCallId` для клиентов с `subagentToolCalls`; меняет SUB-12 | §17.3.7, «Шаги потомков деревом» | `add-subagents-and-tasks`, итерация 5 — **выполнено** |
 | 3 — фон и пробуждение | `run_in_background`, `agent_status`, `agent_cancel`, `wake` | §17.3.8, §17.3.9 | отдельный change, 1.x (первый) |
 | 4 — продолжение ребёнка (C-17) | `agent_send`, `agent_resume`, `agent_observe`; `output_schema` и ремонт отчёта | §17.3.8.1, §17.3.5 | отдельный change, 1.x (третий) |
-| 5a — панель Agents v1 (клиент) | список субагентов сессии в доке app из данных этапов 1 и 2 (`_meta.codelab.subagent`, итог, дерево `parentToolCallId`, запросы потомков); ядро и протокол не меняются | dart-agent-and-clients §12.3, A15 | `add-subagents-and-tasks`, итерация 5b |
+| 5a — панель Agents v1 (клиент) | список субагентов сессии в доке app из данных этапов 1 и 2 (`_meta.codelab.subagent`, итог, дерево `parentToolCallId`, запросы потомков); ядро и протокол не меняются | dart-agent-and-clients §12.3, A15 | `add-subagents-and-tasks`, итерация 5b — **выполнено** |
 | 5 — доска (U-21, D-25) и `/tasks` | `_codelab/subagents/*` в той же панели Agents, вид CLI `tasks` | §17.3.7, §17.3.8 | `add-subagent-board`, 1.x (второй) |
 | 6 — фоновые команды (T-10) | `_codelab/jobs/*` на той же доске | §17.9 | `add-background-jobs`, 1.x (четвёртый) |
 | позже | общий список задач между сессиями; изоляция ребёнка в git worktree | — | — |
@@ -115,7 +117,8 @@ final class SubagentTool extends AgentTool {
   @override ToolKind get kind => ToolKind.think;
   @override ContentTrust outputTrust(Map<String, Object?> args) => ContentTrust.untrusted;
   @override String permissionPattern(Map<String, Object?> args) => args['type'] as String;
-  @override ToolPresentation present(Map<String, Object?> args);   // title: 'Subagent <agent>: <description>'
+  @override ToolPresentation present(Map<String, Object?> args);   // title: 'Subagent <agent>: <description>';
+                                                                   // без непустого description — 'Subagent <agent>' (D41)
   @override Future<ToolExecutionResult> execute(Map<String, Object?> args, ToolContext ctx);
 }
 ```
@@ -145,6 +148,7 @@ Launch a subagent: a separate agent with its own context that does one self-cont
 Use it to explore a large codebase, review changes or draft a plan without filling your own context.
 The subagent does not see this conversation: put everything it needs into `prompt`.
 Several agent calls in one response run in parallel, at most {{maxConcurrent}} at a time.
+Put task list calls before the first agent call of a response: an agent call placed after a task list call waits until every call before it has finished.
 You receive only the final report, not the subagent's intermediate steps.{{background}}
 Subagents cannot ask the user questions. {{nesting}}
 
@@ -152,11 +156,13 @@ Agent types:
 {{agentList}}
 ```
 
+Строка про вызовы списка задач описывает барьер §5.5.1: вызовы `task_*` — `sequential`, и `agent` после такого вызова ждёт все вызовы перед ним (change `add-subagents-and-tasks`, D39, D41 п. 4). Имён инструментов строка не называет: описание `agent` не зависит от набора `task_*`.
+
 `agentList` — строки `- <name>: <description>` в порядке `name`. `nesting` зависит от глубины
 вызывающего: `depth + 1 < max_depth` → `A subagent may start its own subagents, up to <max_depth - depth - 1> more level(s) below it.`;
 иначе → `Subagents you start cannot start other subagents.` `background` — пустая строка в
 базовом этапе; с этапом 3 (§17.3.8) — `\nSet run_in_background to keep working while the subagent runs: its report arrives later as a notice.`
-Текст описания для одной глубины детерминирован, поэтому схема и описание стабильны для prompt
+`nesting` строится от настоящей глубины вызывающего (с итерации 4 change `add-subagents-and-tasks`; D36, Т16; D51, Т4). `agent` скрыт из схем шага (инструмент зарегистрирован в сессии), если эффективное окно контекста её модели меньше 32 768 токенов (D40 того же change; лог `subagent.unavailable`); правило пересчитывается со следующего шага при смене модели и при перезагрузке `compaction.context_window_cap`. Текст описания для одной глубины детерминирован, поэтому схема и описание стабильны для prompt
 cache (§11). Схема `agent` базового этапа — без `output_schema` и `run_in_background`; оба поля
 добавляются своими этапами (таблица этапов выше) без смены остальных полей. Поле `task`
 (необязательное, id пункта списка задач §17.16) есть только в схеме корневой сессии: ребёнок,
@@ -170,7 +176,7 @@ typedef SubagentId = String;                  // 'sub_' + 8 символов [0-
 /// waiting — ребёнок ждёт решения пользователя или своих детей (поле waitingFor снимка).
 enum SubagentState { queued, running, waiting, completed, failed, cancelled }
 enum SubagentWait { approval, subagents }
-enum SubagentFailure { error, budgetExceeded, invalidOutput, interrupted, refused }
+enum SubagentFailure { error, budgetExceeded, invalidOutput, interrupted, refused, maxTokens }   // maxTokens — D41
 
 final class SubagentSpec {
   final SessionId parentSessionId; final String parentToolCallId;
@@ -215,7 +221,8 @@ final class SubagentSnapshot {
 /// Общее состояние дерева: один экземпляр на корневую сессию (§17.3.4).
 abstract interface class SubagentTree {
   int get maxDepth;                            // subagents.max_depth
-  Future<SlotLease> acquire(SubagentId id, {required bool resume});   // resume — родитель, дождавшийся детей
+  Future<bool> acquire({required bool resume, required CancelToken cancel});   // resume — родитель, дождавшийся детей; false — отменён в очереди
+  void release();                              // вернуть слот, передать следующему в очереди
   int get spawnedThisTurn;                     // счётчик max_per_turn за ход корневой сессии
   PermissionGate wrapGate(PermissionGate rootGate);   // общая FIFO вопросов дерева (SUB-3)
 }
@@ -303,10 +310,13 @@ SubagentTool.execute(args, ctx):
  4  handle := manager.spawn(SubagentSpec(...), ctx.cancel)
       SubagentLimitException → `Subagent limit reached: at most <N> subagents per turn. Combine the
       remaining work into fewer tasks or do it yourself.` (outcome failed)
- 5  подписка на handle.snapshot → ctx.onUpdate(progressLine(snapshot)) (§17.3.4)
+ 5  подписка на handle.progress → ctx.onUpdate(progressLine(snapshot)) при каждом событии и раз в
+    heartbeat_interval при тишине (§17.3.4)
  6  report := await handle.report
- 7  вернуть wrapReport(report) (§17.3.5); status cancelled → бросить CancelledException
-    (единая точка даёт outcome cancelled, CAN-5); failed → isError: true
+ 7  settled := await manager.settled(handle) (слот ждущего родителя возвращён, D46 п. 1)
+    вернуть wrapSubagentReport(report) (§17.3.5); status cancelled или settled == false (отмена в
+    очереди возвращающихся) → бросить CancelledException (единая точка даёт outcome cancelled,
+    CAN-5); failed → isError: true
 ```
 
 `SubagentManager.spawn` строит ребёнка из **текущего** состояния родителя:
@@ -318,6 +328,9 @@ SubagentTool.execute(args, ctx):
    входит в набор ребёнка, только если `depth < max_depth` (шаг 3), поэтому запуск глубже
    `max_depth` невозможен по построению, а не проверкой во время исполнения. `max_depth` — 1…3,
    по умолчанию 3 (§17.3.10); `max_depth: 1` даёт прежнее поведение «у ребёнка нет `agent`».
+   `max_depth` — снимок конфига корневой сессии при её создании на всё дерево: описание `agent`
+   корня не расходится с наборами потомков после перезагрузки настроек; остальные лимиты читаются
+   при каждом `spawn` (D46, п. 2 change `add-subagents-and-tasks`).
 3. **Инструменты.** `base` := инструменты схем текущего шага родителя (уже суженные профилем хоста
    и выбранным определением агента родителя, §15.8 шаг 5; `base` уже без выключенных
    инструментов, §6.3.8). `tools` := `type.tools == null ? base :
@@ -327,10 +340,22 @@ SubagentTool.execute(args, ctx):
    создаёт (§17.16.4). Список один на дерево и принадлежит корневой сессии и её UI; ребёнок, ведущий
    свой отдельный план, сбил бы клиента. Инструмент типа, которого нет у родителя, молча не добавляется (CFG-7 сохраняется:
    список только сужает). MCP-инструменты ребёнок использует через **те же** подключения
-   родителя; блокировки путей (§6.3.4) — общие для процесса, поэтому параллельные дети, пишущие
-   один файл, сериализуются. После MVP `memory`, `ask`, `checkpoint`, `discover_tools` в набор
+   родителя; блокировки путей (§6.3.4) — одна очередь путей (`PathLock` корня) на всё дерево корневой
+   сессии: корень и все потомки, поэтому корень и параллельные дети, пишущие один файл,
+   сериализуются. Разные корневые сессии процесса друг друга не блокируют (D36 change
+   `add-subagents-and-tasks`, Т2). После MVP `memory`, `ask`, `checkpoint`, `discover_tools` в набор
    ребёнка не входят (XT-12); видимые схемы родителя в режиме `essential` — текущий
    `ToolLoadPlan` (§17.11.9).
+   **Навыки** (решение пользователя 2026-11-12, Q17, D34 change `add-subagents-and-tasks`): `skill`
+   входит в набор по общему правилу (`general` и типы с `tools: null` или со `skill` в списке; не
+   `explore`, `review`, `plan`), но только если ребёнку передан снимок каталога навыков родителя
+   (`ChildSessionSpec.skills`); без снимка инструмент `skill` убирается. Ребёнок получает **тот же**
+   неизменяемый снимок, без второй загрузки (§17.2.1); `readOnlyRoots` его `BoundedEnv` — каталоги
+   навыков этого снимка вне рабочей папки и его каталог выноса (§17.3.6), `execInReadOnlyRoots` —
+   как у env родителя. Пока выноса вывода (§17.4) нет, ребёнок получает env родителя как есть
+   (D36 change `add-subagents-and-tasks`, Т9). Активные навыки родителя ребёнку не передаются: он получает только задачу и
+   сам загружает нужный навык. Поле `skills` определения типа и исполнение навыка в субагенте —
+   после 1.0, отдельным change.
 4. **Режим разрешений.** Эффективный режим ребёнка вычисляется **при каждом решении**, а не один
    раз при запуске (`PermissionPolicy.modeOf`, §7.2): `effective = narrow(parentMode(), type.mode)`, где `narrow` берёт
    `PermissionMode` с меньшим номером в порядке §7.3.1 `alwaysAsk(0) < write(1) < acceptEdits(2) <
@@ -348,7 +373,10 @@ SubagentTool.execute(args, ctx):
    родителя (пользователь видел запрос в сессии родителя) и действует для родителя и всех его
    детей до закрытия сессии. С вложенностью хранилище решений одно на дерево — хранилище
    корневой сессии: решение, принятое в запросе внука, действует для всего дерева. Grants на ход (`grantForTurn`) ребёнок читает из текущего хода
-   корневой сессии, но не может их менять.
+   корневой сессии, но не может их менять. Защищаемые пути конфигурации агента (PERM-11, §7.6.1) —
+   **тот же набор**, что у корневой сессии (пути хоста и пути сессии, в том числе корни навыков выше
+   `cwd`), а не новый расчёт при `createChildSession`: потомок не может писать в конфигурацию агента
+   и корни навыков легче, чем корень (SUB-1, SKL-9; D34 change `add-subagents-and-tasks`).
 6. **Gate.** `gate := SubagentPermissionGate(rootGate, handle)` (ниже): запрос потомка любой
    глубины идёт в gate **корневой** сессии — только её знает клиент ACP. Если у корневой сессии
    gate нет, у потомков его тоже нет (PERM-5).
@@ -361,7 +389,8 @@ SubagentTool.execute(args, ctx):
    затем секции `prompts/subagent/system.md` (ниже), `## Agent profile: <name>` с телом
    определения (как в §15.8, шаг 2) и, если задана `output_schema`, секция
    `prompts/subagent/output_schema.md` с канонической JSON-записью схемы. Контекст проекта
-   (`AGENTS.md`) входит как у родителя.
+   (`AGENTS.md`) входит как у родителя; секция каталога навыков `skills/catalog` — из того же
+   снимка, что у родителя, если `skill` в наборе ребёнка (шаг 3).
 9. **Бюджет.** `TurnBudget(maxSteps: subagents.max_steps, maxTokens: subagents.max_tokens,
    maxCost: subagents.max_cost, maxDuration: subagents.max_duration)`. Время ожидания одобрения
    не входит в `maxDuration` (как §5.2). После MVP ребёнок получает `SessionDeadline` родителя
@@ -377,8 +406,9 @@ SubagentTool.execute(args, ctx):
    `session/cancel` корневой сессии каскадом отменяет всё дерево синхронно. Steering родителя детям не доставляется.
 11. **Очередь.** Хэндл в состоянии `queued` встаёт в очередь слотов дерева (§17.3.4).
 
-При получении слота: создать дочернюю сессию через `AgentRuntime.createChildSession` (§5.6,
-`ChildSessionSpec`; журнал по §17.3.6), эмитить `SubagentStarted`, вызвать `child.prompt([TextContent(prompt)], cancel:
+При получении слота: создать дочернюю сессию внутренней фабрикой рантайма `createChildSession`
+(§5.6, `ChildSessionSpec`; журнал по §17.3.6 через `SessionStore.createChild`; не метод публичного
+`AgentRuntime` — D36 change `add-subagents-and-tasks`, Т2, Т4), эмитить `SubagentStarted`, вызвать `child.prompt([TextContent(prompt)], cancel:
 childSource.token)`. По `TurnEnded` ребёнка — построить отчёт (§17.3.5), эмитить
 `SubagentFinished`, освободить слот, `childSource.dispose()`, закрыть дочернюю сессию (при
 `subagents.follow_ups` — по истечении `idle_keep`, если за это время не начат новый прогон, §17.3.8.1).
@@ -399,8 +429,21 @@ Your final message must be only a JSON value that matches this JSON Schema. Do n
 {{schema}}
 ```
 
-**Разрешения ребёнка через gate родителя.** `SubagentPermissionGate` оборачивает
-`PermissionRequest` ребёнка и передаёт его в gate **родителя**:
+**Хуки хоста у потомка (итерация 5 change `add-subagents-and-tasks`, D48 п. 1).** Хуки
+`extraBeforeToolCall` корневой сессии (у ACP-хоста — `markInProgress`, §13.7) подключаются к циклу
+потомка любой глубины последними в цепочке `beforeToolCall`, после хука политики потомка, как у
+корня. Хук получает вызов с `id`, равным цепочке `toolCallId` потомка (тот же id, что у запроса
+разрешения и на проводе); префикс цепочки — отдельное значение `SubagentSpec.sessionChain`
+потомка, строки id не разбираются. `SubagentParent.hostBeforeToolCall` и
+`ChildSessionSpec.hostBeforeToolCall` переносят по дереву только сами хуки корня.
+`extraAfterToolCall` к потомкам не подключаются.
+
+**Разрешения потомка через gate корневой сессии.** `SubagentPermissionGate` оборачивает
+`PermissionRequest` потомка любой глубины и передаёт его в gate **корневой сессии** (шаг 6; на
+глубине 1 родитель и есть корень). Сборка (D42 change `add-subagents-and-tasks`, Т3):
+`SubagentTree.wrapGate(rootGate)` один раз на дерево даёт общую FIFO, `SubagentPermissionGate`
+ребёнка оборачивает её, переписывает поля ниже и кладёт сведения о потомке в
+`PermissionRequest.subagent` (§7.2):
 
 | Поле запроса | Значение |
 |---|---|
@@ -419,8 +462,13 @@ Your final message must be only a JSON value that matches this JSON Schema. Do n
 ## 17.3.4. Алгоритм: параллелизм и ожидание
 
 1. **Параллельность задаёт пакет.** `agent` не объявляет `executionMode`, поэтому несколько вызовов
-   `agent` в одном ответе модели исполняются параллельно (§5.5). Если в пакете есть
-   `sequential`-инструмент, весь пакет, включая `agent`, идёт последовательно (LOOP-4).
+   `agent` в одном ответе модели исполняются параллельно (§5.5). `sequential`-вызов в
+   пакете (например, `task_*`) — барьер (LOOP-4, D39 change `add-subagents-and-tasks`): ответ
+   `task_update` + три `agent` исполняет сначала `task_update`, затем три `agent` одновременно;
+   `agent` до и после барьера попадают в разные группы, и барьер ждёт всех детей группы перед ним:
+   `[agent, task_update, agent]` исполняет детей не одновременно. Пакеты ребёнка исполняются тем же
+   алгоритмом, а очередь путей у корня и всех потомков одна (§17.3.3, шаг 3). Алгоритм барьера по
+   шагам, случаи отмены и сбоев — [§5.5.1](05-agent-loop.md#551-алгоритм-барьера-d39-подробно).
 2. **Слоты дерева.** У `SubagentTree` `max_concurrent` слотов (по умолчанию 3) на всё дерево
    корневой сессии; корневая сессия слота не занимает. Слот держит ребёнок, который **сам
    работает**: ждёт модель, исполняет инструмент или ждёт решения пользователя. `spawn` сверх
@@ -431,6 +479,16 @@ Your final message must be only a JSON value that matches this JSON Schema. Do n
    все дети его пакета терминальны, он снова берёт слот — `acquire(resume: true)` — и только потом
    делает следующий запрос к модели. Очередь слотов двухуровневая: сначала возвращающиеся
    родители (FIFO между собой), затем новые дети (FIFO).
+   Реализация: `SubagentSlotLink` (`05-agent-loop.md` §5.6) — менеджер потомка сообщает менеджеру
+   родителя о начале и конце ожидания `agent`; освобождение слота происходит в `spawn` до
+   постановки ребёнка в очередь, а родитель встаёт в очередь возвращающихся в момент терминального
+   состояния ребёнка, до его `release` (D45 Т2, Т4; D46, п. 1).
+
+   **Смешанная группа** (D46, п. 1 change `add-subagents-and-tasks`). Слот возвращается, когда
+   начинает ждать первый блокирующий `agent` сессии потомка, и берётся снова в последнем `agent`
+   до его результата (`ToolCallFinished` — после `subagent.slot.resume`); отмена в очереди за слотом
+   даёт этому вызову `cancelled`. Остальные вызовы группы (`read`, `exec`…) идут без слота и его не
+   ждут. Пока у потомка открыт вопрос, `waitingFor` — `approval`, иначе — `subagents`.
    **Почему нет взаимоблокировки.** Держатель слота никогда не ждёт другого слота: он ждёт только
    модель, инструмент или пользователя, и каждое из ожиданий кончается без участия очереди слотов.
    Значит, держатели всегда освобождают слоты, а очередь движется. Приоритет возвращающихся
@@ -484,7 +542,10 @@ buildReport(child, turnEnded, spec):
      refused   → status failed, failure refused
      completed с budgetExceeded → status failed, failure budgetExceeded; text — последний ответ
        (может быть пустым: тогда text := "")
-     completed или maxTokens → шаг 3
+     maxTokens и text.trim() пуст → status failed, failure maxTokens (D41 change
+       add-subagents-and-tasks: весь лимит ответа ушёл в рассуждение или вызовы)
+     maxTokens и text не пуст → cutByLimit := true (пометка дописывается после шага 4); шаг 3
+     completed → шаг 3
 3  spec.outputSchema == null → status completed
    иначе json := extractJson(text); errors := validate(json, schema) (подмножество §6.3.2)
      ok → status completed, json
@@ -494,6 +555,9 @@ buildReport(child, turnEnded, spec):
 4  усечение: text длиннее report_max_bytes (UTF-8) → оставить начало по границе строки,
    дописать "\n[report truncated: <N> of <M> bytes shown; the full report is in the subagent journal]",
    truncated := true
+5  cutByLimit → text += "\n[report truncated: the subagent hit the output token limit]",
+   truncated := true (пометка лимита идёт после усечения, чтобы шаг 4 её не отрезал; при обеих
+   пометках атрибут один; итог может превысить report_max_bytes на длину пометки — сознательно)
 ```
 
 `extractJson(text)`: (а) `text.trim()` целиком разбирается как JSON → он; (б) иначе последний
@@ -510,7 +574,7 @@ Reply with only a JSON value that matches the schema. Do not add any other text.
 
 `errors` — перечень нарушений в формате ошибок валидации §6.3.2, по строке на нарушение.
 
-**Что видит модель родителя.** `wrapReport` строит один `TextContent`; атрибуты в фиксированном
+**Что видит модель родителя.** `wrapSubagentReport` (`lib/src/subagents/subagent_report.dart`) строит один `TextContent`; атрибуты в фиксированном
 порядке, значения экранируются как атрибуты XML (`&`, `<`, `"`):
 
 ```text
@@ -521,8 +585,9 @@ Reply with only a JSON value that matches the schema. Do not add any other text.
 
 | Исход | Атрибуты сверх базовых | Тело | `isError` |
 |---|---|---|---|
-| `completed` | `truncated="true"`, если усечено | отчёт | `false` |
+| `completed` | `truncated="true"`, если усечено по `report_max_bytes` (шаг 4) или оборвано лимитом ответа (шаг 5) | отчёт | `false` |
 | `failed`, `budgetExceeded` | `reason="budget_exceeded:<steps|tokens|cost|duration>"` | последний текст или `Subagent stopped: its budget was exhausted before it finished.` | `true` |
+| `failed`, `maxTokens` | `reason="max_tokens"` | `Subagent stopped: it hit the output token limit before writing a report.` | `true` |
 | `failed`, `invalidOutput` | `reason="invalid_output"` | `Subagent report does not match output_schema: <errors>` + `\n\nRaw report:\n` + текст | `true` |
 | `failed`, `error` / `refused` | `reason="error"` / `reason="refused"` | `Subagent failed: <сообщение>` | `true` |
 | `cancelled` | — | `Tool call was cancelled` (стандартный текст §6.3.1) | `true` |
@@ -592,7 +657,7 @@ $CODELAB_HOME/sessions/<cwd-slug>/
 | `childSessionId` | string? | `null`, если ребёнок отменён в очереди |
 | `journal` | string? | путь журнала ребёнка относительно `sessions/` |
 | `status` | string | `running`, `completed`, `failed`, `cancelled` |
-| `failure` | string? | `budget_exceeded:<limit>`, `invalid_output`, `error`, `refused`, `interrupted` |
+| `failure` | string? | `budget_exceeded:<limit>`, `invalid_output`, `error`, `refused`, `interrupted`, `max_tokens` (D41 change `add-subagents-and-tasks`) |
 | `report` | string? | у итоговой записи: тело `<subagent-report>` после усечения (без обёртки) |
 | `usage` | object? | у итоговой записи: usage ребёнка вместе с потомками (формат §8.2.3) |
 | `toolCalls`, `durationMs` | int? | у итоговой записи: вызовы ребёнка вместе с потомками и длительность; вместе с `usage` дают `_meta.codelab.subagent.summary` при реплее (D24 change `add-subagents-and-tasks`) |
@@ -606,7 +671,9 @@ $CODELAB_HOME/sessions/<cwd-slug>/
 Записи `subagent` ставятся в дерево родителя после assistant-сообщения с вызовом `agent` и до
 его результата; цепочка `parentId` остаётся линейной (параллельные дети пишут по очереди через
 общую очередь записи, SES-4). Итоговая запись пишется **до** `ToolCallFinished(agent)` и с
-`durable` — это точка восстановления отчёта.
+`durable` — это точка восстановления отчёта. У отчёта, усечённого по `report_max_bytes` или
+оборванного лимитом ответа (§17.3.5, шаги 4 и 5), итоговая запись несёт ещё `"truncated": true`;
+запись без поля читается как не усечённая (D43, п. 5 change `add-subagents-and-tasks`).
 
 **Lease (S-09, §17.6.8).** Lease корневой сессии покрывает журналы всех потомков:
 отдельный lease на ребёнка не берётся, писатель дочерних журналов — только процесс-владелец lease
@@ -635,10 +702,19 @@ $CODELAB_HOME/sessions/<cwd-slug>/
         (то же правило рекурсивно: прерванный agent ребёнка лечит журналы внуков)
 ```
 
+Журнал потомка не открывается или его лечение падает → лог `subagent.heal_failed` (`session_id`,
+`subagent_id`, `error_class`), результат `interrupted` и запись `failed`/`interrupted` у родителя
+пишутся, корневая сессия открывается (D46, п. 5 change `add-subagents-and-tasks`).
+
 Так параллельный пакет из двух `agent`, где первый ребёнок успел закончить, а второй — нет,
 после перезапуска даёт модели отчёт первого и `interrupted` для второго; ни один ребёнок не
 запускается снова. Реплей (§13.5) показывает первый вызов `completed`, второй — `failed` с
 `_meta.codelab.outcome: "interrupted"`.
+
+**Атрибут `truncated` при лечении.** Отчёт, восстановленный из итоговой записи (`_reportOf` в
+`session/projections.dart`), берёт признак из поля `truncated` записи и получает ту же обёртку,
+что вживую. До задачи 3.6 change `add-subagents-and-tasks` (D43, п. 5) поля не было, и атрибут
+терялся; журналы того времени читаются без атрибута, пометка в тексте отчёта в них есть.
 
 ## 17.3.7. Проекция в ACP
 
@@ -649,21 +725,32 @@ $CODELAB_HOME/sessions/<cwd-slug>/
 | `ToolCallStarted(agent)` | `tool_call` | `kind: "think"`, `title: "Subagent explore: Find auth code"`, `status: "pending"`, `rawInput` (все аргументы, включая `prompt`), `_meta.codelab.subagent: {"id": "sub_…", "type": "explore"}` — клиент опознаёт вызов субагента с первого кадра; `id` резервируется в `present` и переносится в `ToolCallStarted.subagent`, при реплее — из записи `subagent` (решение пользователя 2026-11-10, design.md change `add-subagents-and-tasks`, D28) |
 | `markInProgress` | `tool_call_update` | `status: "in_progress"` |
 | `ToolCallProgress(agent)` | `tool_call_update` | `content: [{"type":"content","content":{"type":"text","text":"<строка прогресса>"}}]` — заменяет предыдущую строку (в ACP `content` обновления заменяет коллекцию) |
-| `ToolCallFinished(agent)` | `tool_call_update` | `status: "completed"` или `"failed"` (отмена — `failed` с `_meta.codelab.outcome: "cancelled"`); `content` — один текстовый блок с **телом** отчёта (без обёртки `<subagent-report>` и ограды: клиент показывает человеку текст); всегда — `_meta.codelab.subagent: {"id", "summary": {"toolCalls", "tokens": {"input", "output"}, "durationMs"}}` — итог ребёнка вместе с потомками из `SubagentReport` (`toolCalls`, `usage`, `duration`; решение пользователя 2026-11-10, design.md change `add-subagents-and-tasks`, D24); для `failed` — ещё `failure` |
+| `ToolCallFinished(agent)` | `tool_call_update` | `status: "completed"` или `"failed"` (отмена — `failed` с `_meta.codelab.outcome: "cancelled"`); `content` — один текстовый блок с **телом** отчёта (без обёртки `<subagent-report>` и ограды: клиент показывает человеку текст); у `failed` без отчёта и у отменённого `agent` с итогом ребёнка — `content: []`, который снимает последнюю строку прогресса (`explore · running · …`); частичный отчёт отменённого ребёнка клиенту не уходит; так же — в реплее `session/load` и у вложенного `agent`, закрытого вместе с поддеревом (`failed`, `outcome: cancelled`, D53); у отменённого вызова другого инструмента `content` нет вовсе (D52 п. 1, §13.7); всегда — `_meta.codelab.subagent: {"id", "summary": {"toolCalls", "tokens": {"input", "output"}, "durationMs"}}` — итог ребёнка вместе с потомками из `SubagentReport` (`toolCalls`, `usage`, `duration`; решение пользователя 2026-11-10, design.md change `add-subagents-and-tasks`, D24); для `failed` — ещё `failure` |
 | `SubagentStarted`, `SubagentFinished` | — | лог `subagent.start` / `subagent.end`; доска (ниже) |
 | `SubagentProgress` | — | только доска (ниже); строку прогресса уже несёт `ToolCallProgress` |
 | запрос разрешения потомка | `session/request_permission` | `sessionId` корневой сессии, `toolCall.toolCallId: "call_3/call_1"` (цепочка, §17.3.3), `title` с префиксом, `toolCall._meta: {"codelab": {"subagent": {"id": "sub_…", "type": "review", "description": "Check the diff", "depth": 1, "path": [], "parentToolCallId": "call_3"}}}`; `parentToolCallId` — вызов `agent` **корневой** сессии, который клиент видел (первый сегмент цепочки), `path` — id предков-субагентов от глубины 1 |
 | `SubagentActivity` | — / `tool_call`, `tool_call_update` | клиенту без `subagentToolCalls` — не отправляется (SUB-12); клиенту с ним — вызовы потомков, ниже «Шаги потомков деревом» |
 
-**Вызовы инструментов ребёнка не проецируются** клиенту, не согласовавшему дерево, как `tool_call` верхнего уровня. Причины:
+**Вызовы инструментов ребёнка не проецируются** клиенту, не согласовавшему дерево (`subagentToolCalls`, ниже), ни как `tool_call` верхнего уровня, ни вложенными. Причины:
 (1) в ACP нет вложенности вызовов — три параллельных ребёнка по десять вызовов превратили бы
 ленту сессии в 30 перемешанных строк без связи с задачами; (2) суть субагента — родитель и
 пользователь видят итог, а не шаги; (3) детали доступны отдельно — в журнале ребёнка и на
 доске. Запрос разрешения — единственное, что от ребёнка уходит клиенту напрямую: без него
-пользователь не может одобрить действие. Его `toolCallId` клиенту заранее не объявлен;
+пользователь не может одобрить действие. Клиенту без дерева его `toolCallId` заранее не объявлен;
 клиент ДОЛЖЕН показать такой запрос самостоятельно, используя `title`, `rawInput` и `content`
-запроса (golden `acp/prompt-subagent-permission`). `_meta.codelab.subagent` — расширение через
+запроса (golden `acp/prompt-subagent-permission`); клиент CodeLab ставит его блоком под строку
+вызова `agent` корня (D27 п. 4, D43 п. 2 change `add-subagents-and-tasks`). Клиенту с деревом
+`tool_call` вызова приходит раньше запроса (ниже). `_meta.codelab.subagent` — расширение через
 OpenSpec (change `add-subagents-and-tasks`).
+
+**Смысл `_meta.codelab.subagent` задаёт вид кадра** (D43, п. 1 change `add-subagents-and-tasks`).
+В `tool_call` и `tool_call_update` ключ описывает субагента, которого запускает этот вызов `agent`
+(`{id, type}`, итог `summary`, `failure`). В `toolCall` запроса `session/request_permission` — того
+потомка, который спрашивает (`{id, type, description, depth, path, parentToolCallId}`). У вызова
+`agent` ребёнка (итерация 4) оба значения относятся к одному `toolCallId`, но к разным субагентам,
+поэтому клиент НЕ ДОЛЖЕН сливать их: kit берёт `subagentCall` и `summary` только из кадров вызова,
+а сведения о спрашивающем — только из запроса. Клиент без дерева вызовов показывает запрос потомка
+под строкой вызова `agent` корня, без отдельной строки (D27, п. 4; D43, п. 2).
 
 **Объявление в `initialize` (базовый этап).** Агент перечисляет поддержанные расширения CodeLab в
 `agentCapabilities._meta.codelab` (§13.2), только если клиент объявил
@@ -679,7 +766,7 @@ OpenSpec (change `add-subagents-and-tasks`).
 **Шаги потомков деревом (этап 2; решение пользователя 2026-11-10, design.md change
 `add-subagents-and-tasks`, D21).** Клиент, понимающий вложенность, объявляет
 `clientCapabilities._meta.codelab.subagentToolCalls: {"version": 1}`; агент при `subagents.enabled`
-объявляет тот же ключ. Только такому клиенту адаптер проецирует `SubagentActivity`:
+объявляет тот же ключ — вместе с этой проекцией (итерация 5 change `add-subagents-and-tasks`, D36, Т12). Только такому клиенту адаптер проецирует `SubagentActivity`:
 
 | Событие потомка | Кадр | Поля |
 |---|---|---|
@@ -696,6 +783,18 @@ OpenSpec (change `add-subagents-and-tasks`).
 `agent`. Клиенты (kit, app, CLI) строят дерево по `parentToolCallId`; вызов с неизвестным
 родителем показывается на верхнем уровне. Фикстуры: `acp/prompt-subagent-tool-tree`,
 `acp/session-load-subagent-tool-tree`.
+
+Уточнения сверки перед итерацией 5 (D47 change `add-subagents-and-tasks`): цепочка строится из
+адреса `SubagentActivity` без разбора строк id — префикс ребёнка равен `parentToolCallId`
+события, префикс внука — префиксу ребёнка, `/` и `parentToolCallId` события (Т2); согласие
+читается у соединения, которое сейчас владеет сессией (Т3); финальное обновление вложенного
+`agent` несёт `_meta.codelab.subagent.summary`, как у корня; команда потомка через терминал
+клиента исполняется независимо от согласия (Т4); реплей читает журналы потомков
+`SessionStore.openChildReadOnly` через `AgentSession.replayTree()`, вызов без результата у
+потомка, пережившего `cancel_grace`, проигрывается `failed` с `outcome: cancelled`, а живые
+кадры идущего хода уходят после кадров реплея (Т5, Т6). Статус `in_progress` вызова потомка
+шлёт тот же `markInProgress`, что у корня, через хуки хоста потомка (D48 п. 1): кадры вызова
+потомка — `pending → in_progress → итог`, как у корня.
 
 Пока вызов `agent` идёт, клиент с деревом может показывать в свёрнутой строке «хвост» — три
 последних вызова потомков и строку `+N more tool calls` (без токенов: они только в итоге завершённого,
@@ -823,7 +922,7 @@ FIFO. Бюджет ребёнка — свой `TurnBudget` (§17.3.3, шаг 9)
      <subagent-notice id="<id>" agent="<agent>" status="<status>" description="<description>">
      The background subagent finished. Its report follows. Continue your work with it.
      </subagent-notice>
-     + wrapReport(report) (§17.3.5) внутри ограды untrusted-content source="agent"
+     + wrapSubagentReport(report) (§17.3.5) внутри ограды untrusted-content source="agent"
 4  ход идёт → agent.steer(message, origin: SubagentNoticeOrigin(id)) (§5.6); иначе — ждать следующего prompt()
 5  доставка = запись в журнал message{role: user, origin: "subagent_notice", subagentId} и
    MessageStarted; из pending уведомление удаляется только после этой записи
@@ -982,7 +1081,7 @@ agent_observe: Show the last messages of a subagent (running or finished) withou
      режим, правила, gate, модель, бюджет (свежий TurnBudget на прогон) — заново по §17.3.3, шаги 4–9
      слот семафора max_concurrent — как у agent (§17.3.4)
 6  при получении слота: дочерняя сессия открыта (держится idle_keep после отчёта) или
-   открывается заново из журнала ребёнка (AgentRuntime.openChildSession, §5.6; heal §8.8 уже
+   открывается заново из журнала ребёнка (внутренняя фабрика рантайма openChildSession, §5.6; heal §8.8 уже
    выполнен при open родителя); запись subagent{status: running, run, followUp: send | resume,
    toolCallId} в журнал родителя (durable); SubagentStarted с run
 7  сообщение прогона (user-сообщение ребёнка, durable):
@@ -997,7 +1096,7 @@ agent_observe: Show the last messages of a subagent (running or finished) withou
        6 и 7) → вместо текста продолжения повторяется message из аргументов исходного agent_send
 8  child.prompt([сообщение]); отчёт — buildReport (§17.3.5) по последнему ответу этого прогона,
    ремонт по output_schema исходного agent — ровно один раз на прогон
-9  блокирующий: прогресс и ожидание как §17.3.3, шаги 5–7; результат — wrapReport с атрибутом
+9  блокирующий: прогресс и ожидание как §17.3.3, шаги 5–7; результат — wrapSubagentReport с атрибутом
    run="<run>"; фоновый: сразу `Started run <run> of background subagent <id> (<agent>).`,
    отчёт — уведомлением §17.3.8 с атрибутом run="<run>"
 ```
@@ -1133,7 +1232,7 @@ codelab -p, после ответа на session/prompt (любого stopReason
 | Ключ | Тип | По умолчанию | Смысл |
 |---|---|---|---|
 | `enabled` | bool | `true` | `false` — инструмент `agent` не регистрируется (правило «выключено — невидимо», §10.9) |
-| `max_depth` | int | `3` | наибольшая глубина потомка; 1–3, иначе `ConfigException`; `1` — у детей нет `agent` |
+| `max_depth` | int | `3` | наибольшая глубина потомка; 1–3, иначе `ConfigException`; `1` — у детей нет `agent`; снимок корневой сессии при её создании (D46, п. 2) |
 | `max_concurrent` | int | `3` | слотов на всё дерево корневой сессии (§17.3.4); 1–8, иначе `ConfigException` |
 | `max_per_turn` | int | `10` | запусков `agent` во всём дереве за ход корневой сессии; 1–50 |
 | `max_steps` | int | `30` | `TurnBudget.maxSteps` ребёнка |
@@ -1226,16 +1325,16 @@ sequenceDiagram
     participant TT as "SubagentTool"
     participant SM as "SubagentManager"
     participant CH as "Дочерний AgentSession"
-    participant PG as "PermissionGate родителя"
+    participant PG as "PermissionGate корневой сессии"
     participant CL as "ACP-клиент"
     PL->>TT: execute agent, type review
     TT->>SM: spawn(spec, cancel хода)
-    SM->>SM: слот семафора, журнал ребёнка, запись subagent running
+    SM->>SM: слот дерева, журнал ребёнка, запись subagent running
     SM-->>PL: SubagentStarted
     SM->>CH: prompt(текст задачи)
     CH->>CH: шаг модели, вызов exec git diff
     CH->>PG: request, toolCallId call_4/call_2, title с префиксом [review: Check token tests]
-    PG->>CL: session/request_permission, sessionId родителя
+    PG->>CL: session/request_permission, sessionId корневой сессии
     CL-->>PG: allow_once
     PG-->>CH: allowOnce
     CH->>CH: exec, следующий шаг, финальный ответ
@@ -1313,8 +1412,8 @@ stateDiagram-v2
   (в) оставить глубину 1 — противоречит решению пользователя.
 * **Режим вычисляется при каждом решении.** Снимок режима на старте позволил бы ребёнку
   продолжать править файлы после того, как пользователь переключил родителя в `plan`.
-* **Разрешения через gate родителя, `allowAlways` общий.** У ребёнка нет своего клиента: ACP
-  знает только сессию родителя. Общие множества решений дают пользователю ожидаемое поведение:
+* **Разрешения через gate корневой сессии, `allowAlways` общий.** У потомка нет своего клиента: ACP
+  знает только корневую сессию. Общие множества решений дают пользователю ожидаемое поведение:
   «всегда разрешить `dart test`» действует для всей задачи, а «всегда отклонять» нельзя обойти,
   поручив то же действие ребёнку.
 * **Сериализация запросов детей.** Три одновременных диалога одобрения клиенты показывают плохо,
@@ -1356,7 +1455,7 @@ stateDiagram-v2
   набор `read`, `ls`, `search`; при `max_depth: 3` у ребёнка глубины 1 и 2 есть `agent`, у глубины 3
   нет; при `max_depth: 1` `agent` нет у ребёнка; инструменты списка задач у ребёнка — детский
   вариант (SUB-1, SUB-24).
-* `subagent_nested_slots_test.dart` (`core/subagent-nested-no-deadlock`): `max_concurrent: 1`,
+* `core/subagent-nested-no-deadlock` (`test/scenarios/subagent_nested_no_deadlock_test.dart`) и отдельный тест слотов `subagent_nested_slots_test.dart`: `max_concurrent: 1`,
   `max_depth: 3`, ребёнок запускает внука, внук — правнука → все трое завершаются, ни один не
   ждёт слот дольше работы держателя; родитель, дождавшийся детей, получает слот раньше нового
   ребёнка, поставленного в очередь позже (SUB-23); пакет из трёх `agent` корня, каждый из которых
@@ -1370,19 +1469,20 @@ stateDiagram-v2
   журнал корня их не содержит; журнал внука — в `subagents/` корня (SUB-9, SUB-24).
 * `subagent_mode_narrow_test.dart`: таблица `parentMode × type.mode` из §17.3.3, шаг 4; родитель
   переключён в `plan` посреди работы ребёнка → следующий `write` ребёнка отклонён (SUB-2).
-* `subagent_permission_prefix_test.dart`: запрос ребёнка приходит в fake gate родителя с
+* `subagent_permission_prefix_test.dart`: запрос ребёнка приходит в fake gate корневой сессии с
   `toolCallId` `call_3/call_1`, title с префиксом; два ребёнка просят одновременно → второй
   запрос уходит только после ответа на первый; `allow_always` в ребёнке действует для родителя;
   `reject_always` родителя действует для ребёнка (SUB-3).
-* `core/agent-two-children-parallel` (`agent_parallel_test.dart`, scripted LLM для родителя и
-  детей): два `agent` в одном ответе — оба ребёнка стартуют до завершения любого; `max_concurrent
-  = 1` — второй стартует после первого; порядок результатов в транскрипте — порядок вызовов,
-  `ToolCallFinished` — порядок завершения; четыре `agent` при `max_concurrent = 3` — один в
-  `queued`; одиннадцатый вызов при `max_per_turn = 10` — ошибка лимита (SUB-5, LOOP-3).
+* `core/agent-two-children-parallel` (`test/scenarios/agent_two_children_parallel_test.dart`, scripted LLM для родителя и
+  детей): `task_update` и два `agent` в одном ответе — `task_update` выполняется барьером, оба ребёнка
+  стартуют до завершения любого; результаты в транскрипте — в порядке ответа, `ToolCallFinished` —
+  в порядке завершения; три `agent` при `max_concurrent = 2` — слот держат не больше двух, третий
+  ждёт в очереди и стартует после освобождения слота; третий запуск при `max_per_turn = 2` —
+  ошибка лимита (SUB-5, LOOP-3).
 * `subagent_cancel_test.dart`: отмена хода родителя → оба ребёнка `cancelled`, `TurnEnded`
   родителя после двух `ToolCallFinished(cancelled)`; ребёнок в очереди не вызывает модель и не
   создаёт файл; `manager.cancel` одного ребёнка не трогает второго и родителя (SUB-4, SUB-6).
-* `subagent_report_schema_test.dart`: валидный JSON с первого раза; невалидный → ровно один
+* `subagent_report_schema_test.dart` (этап 4, `output_schema`; ещё не создан): валидный JSON с первого раза; невалидный → ровно один
   ремонт с текстом `schema_fix`, затем `completed`; два невалидных → `failed` с `invalid_output`;
   JSON внутри fenced-блока извлекается; отчёт длиннее `report_max_bytes` усечён с пометкой
   (SUB-8).
@@ -1394,8 +1494,8 @@ stateDiagram-v2
   родителя по `maxTokens` на ближайшей границе шага (SUB-11).
 * `subagent_journal_test.dart`: файл ребёнка в `<родитель>/subagents/`, заголовок с `parent`;
   две записи `subagent` в журнале родителя (`running`, итог с `report`); `session/list` не
-  содержит ребёнка; `session/load` id ребёнка → `-32602` с `reason: subagentSession` (SUB-9).
-* `subagent_resume_test.dart` (`core/subagent-interrupted-not-restarted`): процесс убит, когда
+  содержит ребёнка; `session/load` id ребёнка → `-32002` «сессия не найдена» (§17.3.6; `-32602` с `reason: subagentSession` относится к этапу 5) (SUB-9).
+* `core/subagent-interrupted-not-restarted` (`test/scenarios/subagent_interrupted_not_restarted_test.dart`): процесс убит, когда
   ребёнок A завершён (итоговая запись есть), а B работает → после `open` вызов A получает отчёт
   из записи, B — `interrupted`, в журнал B дописан синтетический результат, ни один ребёнок не
   запущен снова (SUB-10, SES-10).
@@ -1408,19 +1508,33 @@ stateDiagram-v2
 * `acp/prompt-subagent-nested-permission`: внук глубины 2 просит `exec` → `toolCallId`
   `call_1/call_1/call_1`, `_meta.codelab.subagent` с `depth: 2`, `path` из id ребёнка и
   `parentToolCallId: "call_1"` (SUB-3).
+* `acp/prompt-subagent-tool-tree`: клиент с `subagentToolCalls` получает `tool_call` вызовов
+  ребёнка и внука с цепочкой и `parentToolCallId`, у вложенного `agent` — `_meta.codelab.subagent`
+  `{id, type}` и `summary`; клиент без согласия — кадры `acp/prompt-subagent-tool-call` (SUB-12).
+* `acp/session-load-subagent-tool-tree`: живой ход с ребёнком и внуком, затем `session/load` —
+  вызовы потомков сразу после `tool_call` своего `agent` с итоговыми статусами.
+* Терминал потомка (`codelab_agent_acp`, `server_harness`): одобренный `exec` ребёнка через
+  `terminal/*` завершается и с согласием `subagentToolCalls`, и без него (D47 Т4 change).
 * `acp/initialize-codelab-extensions`: клиент объявил `clientCapabilities._meta.codelab: {}` →
   ответ содержит `agentCapabilities._meta.codelab.subagents` с `maxDepth` и `tasks`; клиент без
   этого объявления получает ответ `acp/initialize-capabilities` без изменений.
-* `acp/session-load-subagent-interrupted`: реплей после сбоя показывает завершённый `agent` как
-  `completed`, прерванный — `failed` с `_meta.codelab.outcome: "interrupted"`.
+* Реплей после сбоя (`codelab_agent_acp/test/session_load_subagent_test.dart` и `session_load_subagent_max_tokens_test.dart`; фикстуры `acp/session-load-subagent-interrupted` нет): завершённый `agent` — `completed`, прерванный — `failed` с `_meta.codelab.outcome: "interrupted"`.
 * `cli/headless-drains-background-job`: scripted-агент объявляет расширение списка фоновой
   работы и после ответа на `session/prompt` сообщает один элемент `running`, через 2 с —
   `completed` → CLI печатает строку ожидания в stderr и выходит с кодом 0 после завершения
   элемента; вариант с `--drain-timeout 1s` → `*/cancel` для элемента, строка о прерывании, код 1;
   агент без расширения → выход сразу (§17.3.9); вариант с фоновыми командами — §17.9.16.
-* `cli/headless-subagent-cancel-timeout`: `codelab -p --timeout 2s`, ребёнок работает дольше →
+* `cli/headless-subagent-cancel-timeout` (этап 3, §17.3.9; ещё не реализован): `codelab -p --timeout 2s`, ребёнок работает дольше →
   ответ `cancelled` приходит после остановки ребёнка, код выхода 130, журнал ребёнка
   завершён записью результата `cancelled`.
+* Тесты итераций 2–5 change `add-subagents-and-tasks` (`codelab_agent_core/test/subagents/`): `replay_tree_test.dart`,
+  `subagent_host_hooks_test.dart`, `subagent_window_test.dart`, `subagent_max_tokens_failure_test.dart`,
+  `subagent_cancel_grace_test.dart`, `subagent_question_queue_cancel_test.dart`, `subagent_no_gate_test.dart`,
+  `subagent_path_lock_test.dart`, `subagent_protected_paths_test.dart`, `subagent_skills_test.dart`,
+  `subagent_nested_skills_test.dart`, `subagent_task_assign_test.dart`, `subagent_task_owner_test.dart`,
+  `subagent_logs_test.dart`, `subagent_handle_test.dart`, `subagent_tool_direct_test.dart`; в `codelab_agent_acp/test/` —
+  `subagent_tool_tree_test.dart`, `subagent_tool_tree_bridge_test.dart`, `subagent_chain_test.dart`,
+  `subagent_bridge_hardening_test.dart`, `acp_permission_gate_subagent_test.dart`.
 * `acp_projection_exhaustive_test.dart` (ACP-6): строки таблицы §17.3.7 есть для
   `SubagentStarted`, `SubagentProgress`, `SubagentFinished`.
 * `subagent_background_test.dart` (`core/agent-background-notice-steered`): `agent` с

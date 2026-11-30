@@ -24,7 +24,13 @@ void main() {
     );
     transport = FakeAcpTransport();
     await transport.start();
-    client = AcpClientApplication(transport: transport);
+    // Тесты проверяют сырые `params`/`result` диагностики и трассы: политика
+    // по умолчанию — `metadataOnly` (ревью change `redesign-protocol-pane`,
+    // D3), поэтому `full` передаётся явно.
+    client = AcpClientApplication(
+      transport: transport,
+      protocolPayloads: ProtocolPayloadPolicy.full,
+    );
 
     final future = client.createSession(
       const CreateSessionCommand(cwd: '/workspace'),
@@ -124,7 +130,6 @@ void main() {
 
       expect(client.sessionById(_sessionId), before);
       expect(client.diagnostics, isEmpty);
-      expect(client.sessionById(_sessionId)?.diagnostics, isEmpty);
     },
   );
 

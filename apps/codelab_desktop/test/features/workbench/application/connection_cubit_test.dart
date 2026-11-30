@@ -10,12 +10,14 @@
 
 import 'dart:async';
 
-import 'package:codelab_acp_transports/codelab_acp_transports.dart';
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
+import 'package:codelab_acp_transports/codelab_acp_transports.dart';
 import 'package:codelab_client_acp/codelab_client_acp.dart';
 import 'package:codelab_client_core/codelab_client_core.dart';
 import 'package:codelab_client_io/codelab_client_io.dart' show DirectoryExists;
 import 'package:codelab_desktop/app/embedded_transport_resolver.dart';
+import 'package:codelab_desktop/app/language/app_language_cubit.dart'
+    show AppStrings;
 import 'package:codelab_desktop/app/provider_setup_offer.dart';
 import 'package:codelab_desktop/core/platform/connection_preferences.dart';
 import 'package:codelab_desktop/core/platform/project_folder_picker.dart';
@@ -23,12 +25,16 @@ import 'package:codelab_desktop/features/settings/application/connection_command
 import 'package:codelab_desktop/features/settings/application/default_profile_resolver.dart';
 import 'package:codelab_desktop/features/settings/application/embedded_profile.dart';
 import 'package:codelab_desktop/features/workbench/application/shell_cubit.dart';
+import 'package:codelab_desktop/l10n/app_localizations_en.dart';
+import 'package:codelab_desktop/l10n/app_localizations_ru.dart';
 import 'package:codelab_embedded/codelab_embedded.dart'
     show EmbeddedAgentConfigException;
 import 'package:codelab_ui/codelab_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../support/app_strings.dart';
+import '../../../support/fake_usage_csv_saver.dart';
 import '../../../support/in_memory_profile_store.dart';
 import '../../../support/recording_logger.dart';
 
@@ -123,6 +129,27 @@ final class _Secrets implements ProfileSecrets {
   Future<ProfileSecretDelete> delete(String name) async => const Deleted();
 }
 
+/// Хранилище, чьи чтения ждут [gate], когда тест включил [engaged]: тест
+/// вытесняет попытку, пока Cubit читает источник токена после её сбоя.
+final class _GatedSecrets extends _Secrets {
+  _GatedSecrets(super.values, this.gate);
+
+  final Future<void> gate;
+  bool engaged = false;
+
+  @override
+  Future<bool> isSet(String name) async {
+    if (engaged) await gate;
+    return super.isSet(name);
+  }
+
+  @override
+  Future<String?> read(String name) async {
+    if (engaged) await gate;
+    return super.read(name);
+  }
+}
+
 void main() {
   late CodeLabShellParts parts;
   late _RecordingResolver resolver;
@@ -138,6 +165,7 @@ void main() {
     ProviderSetupOffer? providerSetupOffer,
     bool alsoRecording = false,
     String? project = '/work/app',
+    AppStrings? strings,
   }) {
     resolver = _RecordingResolver();
     shellLog = RecordingLogger();
@@ -153,6 +181,7 @@ void main() {
       application: application,
       workspace: workspace,
       projectFolderPicker: _NoPicker(),
+      usageCsvSaver: FakeUsageCsvSaver(),
       recentProjectsStore: _NoRecentProjects(),
       directoryExists: directoryExists ?? (_) async => true,
       defaultProfiles: DefaultProfileResolver(
@@ -163,6 +192,7 @@ void main() {
       eventLogger: eventLog,
       tokenSecrets: tokenSecrets,
       providerSetupOffer: providerSetupOffer,
+      strings: strings ?? FixedAppStrings(AppLocalizationsEn()),
     );
     addTearDown(parts.close);
     // Неявной папки нет (require-project-folder D1): проект выбран явно.
@@ -909,6 +939,54 @@ void main() {
       expect('$state${logged()}', isNot(contains(marker)));
     });
 
+    test('ru: отказ по токену — перевод в баннере; журнал английский; смена '
+        'языка пересобирает текст, а en возвращает прежний', () async {
+      final strings = TestAppStrings(AppLocalizationsRu());
+      addTearDown(strings.close);
+      build(tokenSecrets: withToken(), strings: strings);
+      resolver.failWith['remote'] = rejection(401);
+
+      await start(remote);
+      await pumpEventQueue();
+
+      expect(
+        parts.connection.state.connectionMessage,
+        'Агент отклонил токен (HTTP 401).',
+      );
+      // В журнал — английский текст независимо от языка интерфейса.
+      expect(logged(), contains('The agent rejected the token (HTTP 401).'));
+      expect(logged(), isNot(contains('Агент отклонил')));
+
+      strings.emit(AppLocalizationsEn());
+      await pumpEventQueue();
+      expect(
+        parts.connection.state.connectionMessage,
+        'The agent rejected the token (HTTP 401).',
+      );
+      strings.emit(AppLocalizationsRu());
+      await pumpEventQueue();
+      expect(
+        parts.connection.state.connectionMessage,
+        'Агент отклонил токен (HTTP 401).',
+      );
+    });
+
+    test('ru: без токена — «требует токен»', () async {
+      build(
+        tokenSecrets: ProfileSecretSource(const {}, stored: _Secrets()),
+        strings: FixedAppStrings(AppLocalizationsRu()),
+      );
+      resolver.failWith['remote'] = rejection(403);
+
+      await start(remote);
+      await pumpEventQueue();
+
+      expect(
+        parts.connection.state.connectionMessage,
+        'Агент требует токен (HTTP 403).',
+      );
+    });
+
     test('without a token the text says the agent requires one', () async {
       build(tokenSecrets: ProfileSecretSource(const {}, stored: _Secrets()));
       resolver.failWith['remote'] = rejection(403);
@@ -1028,6 +1106,40 @@ void main() {
         await next;
       },
     );
+
+    // Сбой вытесненной попытки: запись журнала без текста ошибки при
+    // `metadataOnly` (задача 7.5 change `redesign-protocol-pane`, D3).
+    // Вытеснение происходит, пока Cubit ждёт чтение источника токена после
+    // сбоя попытки A (ветка `on Object`).
+    test('a superseded attempt writes no error text to the journal', () async {
+      final gate = Completer<void>();
+      final secrets = _GatedSecrets({'codelab/ws-remote': marker}, gate.future);
+      build(tokenSecrets: ProfileSecretSource(const {}, stored: secrets));
+      final handshake = Completer<void>();
+      resolver.holds['remote'] = handshake.future;
+      resolver.failWith['remote'] = AcpTransportException(
+        code: AcpTransportErrorCode.startFailed,
+        message: 'AGENT_MSG_MARKER /home/u/secret.txt',
+        cause: AcpWebSocketHandshakeRejected(401),
+      );
+
+      final a = start(remote);
+      await pumpEventQueue();
+      secrets.engaged = true;
+      handshake.complete();
+      await pumpEventQueue();
+      await start(embeddedConnectionProfile);
+      gate.complete();
+      await a;
+      await pumpEventQueue();
+
+      final events = shellLog.entries.map((e) => '${e['event']}').toList();
+      expect(
+        events,
+        contains(startsWith('A superseded connection attempt ended: ')),
+      );
+      expect(events.join('\n'), isNot(contains('AGENT_MSG_MARKER')));
+    });
 
     test('a superseded attempt does not overwrite the current one', () async {
       build(tokenSecrets: withToken());

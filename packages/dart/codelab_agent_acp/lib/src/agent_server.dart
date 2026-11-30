@@ -14,6 +14,7 @@ import 'connection/outbound_queue.dart';
 import 'connection/pending_requests.dart';
 import 'prompt_content.dart';
 import 'session_bridge.dart';
+import 'usage_accounting.dart';
 
 /// Таймауты запросов агента к клиенту (§13.9).
 final class AcpTimeouts {
@@ -273,6 +274,7 @@ final class _Connection {
       // Терпимость: уведомление, присланное запросом, получает ещё и ответ
       // null (§13.7, шаг 6).
       acp.sessionCancelMethod => _cancelRequest(request.params),
+      usageLedgerMethod => _usageLedger(request.params),
       _ => throw AcpRequestError.methodNotFound('Method not found: $method'),
     };
   }
@@ -302,6 +304,13 @@ final class _Connection {
       _logger.log(LogLevel.warning, 'acp.client_capabilities.absent');
     }
     _client = request.clientCapabilities;
+    // D14, D18 Т9, D19 п. 7: что клиент согласовал, видно в журнале (иначе
+    // «нет уведомлений usage» не отличить от ошибки согласования).
+    _logger.log(
+      LogLevel.debug,
+      'acp.extensions.negotiated',
+      fields: {'keys': _negotiatedKeys(request.clientCapabilities.meta)},
+    );
     final persistent = _server._persistent;
     final response = acp.InitializeResponse(
       protocolVersion: const acp.ProtocolVersion(1),
@@ -319,11 +328,76 @@ final class _Connection {
         sessionCapabilities: acp.SessionCapabilities(
           list: persistent ? const acp.SessionListCapabilities() : null,
         ),
+        meta: _codelabExtensions(
+          request.clientCapabilities.meta,
+          _server._runtime.subagents,
+        ),
       ),
       agentInfo: _server.config.agentInfo,
     );
     return Reply(acp.acpInitialize.encodeResult(response));
   }
+
+  /// Блок объявлений расширений CodeLab `agentCapabilities._meta` (design.md
+  /// change `add-subagents-and-tasks`, D9; §13.2).
+  ///
+  /// Почему по объявлению клиента: сторонний клиент (Zed) получает ответ
+  /// «ровно эти поля», поэтому блок уходит, только если клиент прислал объект
+  /// `clientCapabilities._meta.codelab` (пусть пустой). Неизвестные ключи и
+  /// значения клиента игнорируются. `tasks` — всегда; `subagents` с
+  /// `maxDepth` — только если ядро включило субагентов: [subagents] читается
+  /// живым геттером `AgentRuntime.subagents` в момент `initialize` (D37), так
+  /// что перезагрузка конфига меняет блок для следующих соединений.
+  /// `usage` объявляется всегда рядом с `tasks` (change `add-usage-extension`,
+  /// D3, D9).
+  /// `subagentToolCalls` идёт рядом с `subagents` (D47 Т12): вызовы потомков
+  /// проецируются только при включённых субагентах, а состав блока от того,
+  /// что объявил клиент, не зависит; согласие клиента мост читает отдельно
+  /// (D47 Т3).
+  static Map<String, Object?>? _codelabExtensions(
+    Map<String, Object?>? clientMeta,
+    SubagentsInfo? subagents,
+  ) {
+    if (clientMeta?['codelab'] is! Map) {
+      return null;
+    }
+    return {
+      'codelab': {
+        'subagents': ?(subagents == null
+            ? null
+            : {'version': 1, 'maxDepth': subagents.maxDepth}),
+        'subagentToolCalls': ?(subagents == null ? null : {'version': 1}),
+        'tasks': {'version': 1},
+        // Всегда, когда агент отвечает блоком (D3, D9): `usage` не зависит от
+        // субагентов; согласие клиента мост читает через `usageConsent`.
+        'usage': {'version': 1},
+        // Всегда рядом с `usage` (change `add-usage-ledger`, D7): агент
+        // принимает запрос `_codelab/session/usage/ledger`; ключ клиента
+        // `usageLedger` ни на что не влияет.
+        'usageLedger': {'version': 1},
+      },
+    };
+  }
+
+  /// Ключи `_meta.codelab` клиента, признанные согласованными (D14, D19 п. 7).
+  ///
+  /// Признаётся известный агенту ключ, согласованный по [codelabKeyAgreed]
+  /// (объект с целым `version: 1`); неизвестные ключи и другие версии
+  /// пропускаются, как и требует forward compatibility
+  /// (`15-Extensibility.md`).
+  static List<String> _negotiatedKeys(Map<String, Object?>? clientMeta) {
+    return [
+      for (final key in _knownExtensionKeys)
+        if (codelabKeyAgreed(clientMeta, key)) key,
+    ];
+  }
+
+  static const _knownExtensionKeys = [
+    'subagents',
+    'subagentToolCalls',
+    'tasks',
+    'usage',
+  ];
 
   /// `session/new` (§13.4) в объёме этапа 4.
   Future<Reply> _sessionNew(Object? params) async {
@@ -486,6 +560,7 @@ final class _Connection {
       final bridge = SessionBridge(
         owner: this,
         sink: _notify,
+        usageSink: _notifyFrame,
         link: link,
         clock: _server.clock,
         logger: _logger,
@@ -517,6 +592,7 @@ final class _Connection {
     final bridge = SessionBridge(
       owner: this,
       sink: _notify,
+      usageSink: _notifyFrame,
       link: link,
       clock: _server.clock,
       logger: _logger,
@@ -571,6 +647,7 @@ final class _Connection {
         requests: _requests,
         capabilities: _client!,
         sink: _notify,
+        usageSink: _notifyFrame,
       );
       // Открытая сессия: серверы клиента заменяются без пересоздания (D11).
       // Без хода набор применяется до ответа; во время хода метод
@@ -601,18 +678,43 @@ final class _Connection {
         throw _projectConfigInvalid(error, cwd: cwd, sessionId: id);
       }
       bridge = wiring.bridge..attach(session);
+      // Засев суммы сессии журналом (D8): до реплея, пока событий хода нет.
+      await bridge.seedUsage();
       _server._sessions[id] = bridge;
     }
-    for (final update in bridge.replay()) {
-      _update(request.sessionId, update);
-    }
+    // Кадры живого хода, придержанные на время реплея дерева, уходят после
+    // него; мост отпускает их сам, в том числе при ошибке.
+    await bridge.replayInto((update) => _update(request.sessionId, update));
     final response = acp.LoadSessionResponse(
       modes: sessionModes(bridge.session),
       configOptions: bridge.configOptions,
     );
     return Reply(
       acp.acpSessionLoad.encodeResult(response),
-      after: reconnect ? bridge.resume : null,
+      // Снимок `load` идёт сразу после ответа и до возобновления идущего хода
+      // (D8): реплей к этому моменту выпущен, сброс usage клиента v1 при
+      // загрузке стереть его уже не может.
+      after: () {
+        // Сбой снимка не отнимает возобновление хода у нового владельца и
+        // не уходит необработанным из роутера: только warning с классом
+        // исключения, без текста (D8, D15).
+        try {
+          bridge!.sendLoadSnapshot();
+        } on Object catch (error) {
+          _logger.log(
+            LogLevel.warning,
+            'acp.usage.load_snapshot_failed',
+            fields: {
+              'session_id': id,
+              'error_class': error.runtimeType.toString(),
+            },
+          );
+        } finally {
+          if (reconnect) {
+            bridge!.resume();
+          }
+        }
+      },
     );
   }
 
@@ -719,6 +821,64 @@ final class _Connection {
     return Reply(acp.acpSessionPrompt.encodeResult(response));
   }
 
+  /// Запрос клиента `_codelab/session/usage/ledger` (change `add-usage-ledger`,
+  /// D6; `15-Extensibility.md`, «Custom Requests»; правила расширения —
+  /// D17 change `add-usage-extension`): история usage сессии ходами, шагами
+  /// и моделями.
+  ///
+  /// Сессия ищется среди открытых в сервере, как у `session/prompt`; путь к
+  /// файлу из параметров не строится (D13). Запрос только читает: во время
+  /// хода он обслуживается, а `session/cancel` его не отменяет — ответ
+  /// строится из снимка журнала. Исключение свёртки — `-32603` с
+  /// `data.codelab.reason: "usageLedgerFailed"`; сбой записи файла ошибкой не
+  /// является (статус `notSaved`).
+  Future<Reply> _usageLedger(Object? params) async {
+    final map = params is Map ? params : const <Object?, Object?>{};
+    final sessionId = map['sessionId'];
+    final rebuild = map['rebuild'];
+    if (sessionId is! String) {
+      throw const AcpRequestError.invalidParams('sessionId must be a string');
+    }
+    if (rebuild != null && rebuild is! bool) {
+      throw const AcpRequestError.invalidParams('rebuild must be a boolean');
+    }
+    final bridge = _bridge(acp.SessionId(sessionId));
+    final started = _server.clock.now();
+    final UsageLedgerResult built;
+    try {
+      built = await bridge.usageLedgerResult(rebuild: rebuild == true);
+    } on Object catch (error) {
+      _logger.log(
+        LogLevel.warning,
+        'acp.usage.ledger_failed',
+        fields: {
+          'session_id': sessionId,
+          'error': error.runtimeType.toString(),
+        },
+      );
+      throw const AcpRequestError(
+        acp.jsonRpcInternalErrorCode,
+        'usage ledger failed',
+        data: {
+          'codelab': {'reason': 'usageLedgerFailed'},
+        },
+      );
+    }
+    _logger.log(
+      LogLevel.debug,
+      'acp.usage.ledger',
+      fields: {
+        'session_id': sessionId,
+        'rebuild': rebuild == true,
+        'status': (built.result['ledger']! as Map)['status'],
+        'turns': built.turns,
+        'steps': built.steps,
+        'duration_ms': _server.clock.now().difference(started).inMilliseconds,
+      },
+    );
+    return Reply(built.result);
+  }
+
   Future<Reply> _cancelRequest(Object? params) async {
     _cancel(params);
     return const Reply(null);
@@ -791,6 +951,12 @@ final class _Connection {
         ),
       ),
     );
+  }
+
+  /// Кадр вне `session/update` (`_codelab/session/usage`) — в ту же очередь,
+  /// чтобы порядок с `session/update` держала она (D18 Т5, R7).
+  void _notifyFrame(acp.JsonRpcMessage frame) {
+    unawaited(_outbound.enqueue(frame));
   }
 
   static bool _isAbsolute(String path) => path.startsWith('/');

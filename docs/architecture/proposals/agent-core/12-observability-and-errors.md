@@ -76,17 +76,17 @@ final class LogRecord {           // то, что получает sink хост
 |---|---|
 | `llm` | `llm.request.start`, `llm.request.end`, `llm.retry`, `llm.fallback`, `llm.finish_reason.unknown` (§2.7) |
 | `turn` | `turn.start`, `turn.end`, `turn.budget_exceeded` |
-| `tool` | `tool.start`, `tool.end`, `tool.validation_failed`, `tool.validate.error` (`debug`; `tool`, `tool_call_id` — исключение при валидации, §6.3.1 шаг 3), `tool.pairing_repaired`, `tool.misuse.warned`, `tool.misuse.blocked` (§6.3.7) |
+| `tool` | `tool.start`, `tool.end`, `tool.validation_failed`, `tool.validate.error` (`debug`; `tool`, `tool_call_id` — исключение при валидации, §6.3.1 шаг 3), `tool.present.error` (`debug`; `tool`, `tool_call_id`, исключение — в `error` и `stack` записи — сбой `present()` инструмента при объявлении; вызов продолжается с заголовком по имени инструмента, §6.3.1), `tool.pairing_repaired`, `tool.misuse.warned`, `tool.misuse.blocked` (§6.3.7), `tool.lock.wait`, `tool.lock.cancelled` (`debug`; поля `tool` и `tool_call_id`, у `tool.lock.cancelled` ещё `reason` — вид причины отмены; путь не пишется. Подход к захвату пути и прерывание ожидания отменой хода, §6.3.1 шаг 6, TOOL-7), `tool.abandon.error` (`warning`; `session_id`, `tool`, `tool_call_id`, `error_class` (`runtimeType` исключения, change `add-subagents-and-tasks` D41), исключение — в `error` и `stack` записи — по записи на каждый упавший `abandon` при откате объявленных вызовов группы: после упавшего объявления или при отмене хода до исполнения группы; места в очереди пути к этому моменту уже отпущены; ход завершается `failed` — с исходной ошибкой объявления или с первой ошибкой отката при отмене; сбой самого логгера глотается, §5.5 шаги 3a и 3c, §5.5.1, §6.3.1 «Фазы и откат») |
 | `tools` | `tools.switch.no_match` (§6.3.8) |
 | `loop` | `loop.empty_response`, `loop.empty_response.stopped` (§5.4.1) |
 | `prompts` | `prompts.override` (§11.6.1) |
 | `permission` | `permission.request`, `permission.decision`, `permission.denied` |
 | `session` | `session.create`, `session.open`, `session.repair`, `session.leaf.healed`, `session.append.failed`, `session.cycle`, `session.broken_link`, `session.compaction.lost_anchor` (§8.7); после MVP `session.origin.unknown` {`origin`} (§8.2.5) |
-| `compaction` | `compaction.start`, `compaction.end`, `compaction.failed` |
+| `compaction` | `compaction.done` (`info`; `session_id`, `trigger`, `pass`, `tokens_before`, `tokens_after`, `split_turn` — записанный проход), `compaction.skipped` (`info`; `session_id`, `trigger`, `pass`, `reason`: `no cut point` — нет среза, без оценок; `no reduction` — нет выигрыша, CMP-10, плюс `tokens_before`, `tokens_after`; `stale` — между листом начала прохода и текущим записано не состояние сессии, CMP-12, без оценок, уровень `warning` (исход недостижим — сигнал о новом пути записи), плюс `blocking_type` — вид первой мешающей записи, только тип; при `no reduction` и `stale` суммаризатор уже оплачен: обе причины идут через общий `discard()`, поэтому `stale` тоже несёт `tokens_before` и `tokens_after`, а лог дополнительно несёт `usage_record_id` — id записи учёта `custom` `codelab.compaction_discarded` (§8.2.4, §9.8, CMP-13) и `summary_model` (всегда); если запись учёта не удалась или подписчик события бросил исключение, `compaction.skipped` не пишется — остаётся `compaction.failed` или `command.builtin.failed`; токенов и денег нет; текста резюме нет), `compaction.failed` (`warning` из компактора — ошибка суммаризатора, поля `session_id`, `trigger`, `error`; `error` — неожиданное исключение фонового сжатия `afterTurn` в `AgentSession`, поля `session_id`, `trigger`, исключение — в `error` и `stack` записи), `compaction.anchor` (`debug`; `session_id`, `tokens`, `raw`, `source`: `compaction` | `load` — фиксация якоря на последнее сжатие в `AgentSession`; текстов нет) (§9.3, §9.8; changes `fix-compaction-estimate-and-no-gain`, D3, и `anchor-context-estimate-after-compaction`, D9, и `fix-config-change-during-background-compaction`, D3, и `fix-discarded-compaction-usage`, D6) |
 | `mcp` | `mcp.server.skipped`, `mcp.server.era`, `mcp.server.connect`, `mcp.server.failed`, `mcp.server.closed`, `mcp.server.stderr` (`trace`), `mcp.servers.replace_failed`, `mcp.tools.changed`, `mcp.tools.refresh_failed`, `mcp.tool.invalid`, `mcp.tool.description_truncated`, `mcp.call.cancelled`, `mcp.call.timeout`, `mcp.message.ignored` (`debug`) (этап 8, поля ниже) |
 | `acp` | `acp.frame.in`, `acp.frame.out`, `acp.frame.bad`, `acp.cancel.no_turn`, `acp.prompt.rejected`, `acp.detached`, `acp.client_capabilities.absent` (§13.2), `acp.terminal.release_failed` (§13.9) |
 | `host` | `host.plan`, `host.config.loaded`, `serve.config.invalid` (бинарь `serve`, ошибка загрузки конфига) |
-| `config` | `config.env.unknown`, `config.project.untrusted_key` (§15.3), `config.key.not_applied` (§15.5), `config.provider.key_missing`, `config.file.ignored`, `config.legacy_found` (§15.7), `config.session.outside_root` (§10.3); таблица ниже |
+| `config` | `config.env.unknown`, `config.project.untrusted_key` (§15.3), `config.key.not_applied` (§15.5), `config.provider.key_missing`, `config.file.ignored`, `config.legacy_found` (§15.7), `config.session.outside_root`, `config.session.project`, `config.session.project_invalid`, `config.session.process_keys_ignored`, `config.session.restart_pending` (§10.3); таблица ниже |
 
 События `mcp.*` (этап 8; `openspec/changes/archive/2026-10-29-add-agent-mcp-client/design.md`, D13). `session_id` есть
 всегда, `server` — `name` сервера:
@@ -110,7 +110,7 @@ final class LogRecord {           // то, что получает sink хост
 События `config.*` и загрузки конфига (change `add-agent-configuration`, D16; новые отмечены).
 Значения ключей, переменных и секретов в поля не попадают: только пути ключей, имена переменных и
 секретов, источники и пути файлов. Каждое событие предупреждения загрузки (`config.*` ниже, кроме
-`config.session.outside_root`, и `mcp.server.skipped`) несёт также поле `message` — английский текст
+`config.session.*`, и `mcp.server.skipped`) несёт также поле `message` — английский текст
 `ConfigIssue.message` без значений, та же строка, что печатает `config check`:
 
 | Событие | Уровень | Поля |
@@ -125,6 +125,10 @@ final class LogRecord {           // то, что получает sink хост
 | `config.file.ignored` (новое) | warning | `path`, `hint` (`config.yml` рядом с `config.yaml`) |
 | `config.legacy_found` (новое) | warning | `files` (только пути; содержимое файла не читается, §15.7) |
 | `config.session.outside_root` (новое) | info | `session_id`, `cwd`, `config_root`; пишется логгером сессии, один раз на нормализованный `cwd` (§10.3) |
+| `config.session.project` | info | `session_id`, `cwd`, `process_root`, `trusted`; сессия другой папки при хосте с портом `ProjectConfigLoader`, один раз на каноническую папку (§10.3). `process_root` — канонический корень процесса (`CoreConfig.projectRoot` применённого снимка): относительно него папка «другая», а конфигурация сессии читается из слоёв `cwd`. Поле `config_root` переименовано в `process_root` (design.md change `defer-restart-keys-in-folder-sessions`, D6) |
+| `config.session.project_invalid` | error | `cwd`, `issues` (`source`, `line`, `column`, `key`, `kind`; без текстов и значений) — отказ в сессии другой папки, в том числе по отложенной правке `permissions.*` при проектных слоях папки (D4 того же change) |
+| `config.session.process_keys_ignored` | warning | `session_id`, `keys` (ключи показа, без значений); один раз на папку. Ключ процесса приписывается папке, только если `values` её загрузки отличается от `withoutProjectValues` той же загрузки; с применённым снимком не сравнивается, поэтому глобальная правка после старта предупреждения не даёт (D8 того же change) |
+| `config.session.restart_pending` (новое) | warning | `session_id`, `cwd`, `keys` — отсортированные ключи показа частей, подставленных из применённого снимка (`providers.<id>`, `mcp.servers[<name>]`, `agent.default_model`, листья `permissions.*`), как у `config.reload.restart_required`, без значений; на каждое открытие сессии другой папки с непустой подстановкой (§10.3, D6 того же change) |
 | `mcp.server.skipped` | info | `server`, `reason: "disabled in config"` (новая причина для `enabled: false`), `message` |
 
 Прежние `config.legacy_ignored`, `config.legacy_key_dropped` и `config.legacy_active` удалены:
@@ -243,6 +247,7 @@ final class LogRecord {           // то, что получает sink хост
 | `redact` (дополнение) | `redact.block.denied` (info) (§17.12.7) |
 | `agent` | `agent.profile_overridden` (info) (§17.12.2) |
 | `acp` (дополнение) | `acp.mode.legacy_alias` (info) (§17.12.2) |
+| `acp` (usage, change `add-usage-ledger`) | `acp.usage.ledger` (debug: `session_id`, `rebuild`, `status`, `turns`, `steps`, `duration_ms`), `acp.usage.ledger.coalesced` (debug: `session_id`, `rebuild` — запрос присоединился к идущему построению журнала), `acp.usage.seeded` (debug), `acp.usage.seed_failed` (warning), `acp.usage.load_snapshot_failed` (warning: `session_id`, `error_class` — построение снимка `load` в `after` ответа `session/load` бросило; возобновление хода выполняется всё равно); без токенов, денег и подписей ходов (§13.12) |
 | `session` (дополнение, масштаб) | `session.window.open`, `session.index.rebuild`, `session.segment.rotated` (§17.13.2) |
 | `compaction` (дополнение) | `compaction.structured.pass`, `compaction.structured.fallback`, `compaction.structured.unavailable` (§17.13.4) |
 | `context` | `context.expand` (§17.13.4) |
@@ -639,119 +644,173 @@ final class TurnUsage {
 }
 ```
 
-`TurnEnded.usage` — сумма `usage` всех шагов хода, включая неудачные попытки (§2.4) и вызовы
-суммаризатора при аварийном сжатии (отдельной строкой `compactionUsage`). `ModelRequested`
-несёт оценку токенов запроса (§9.3). В ACP usage не передаётся (стандартного поля нет); он
-пишется в лог `turn.end`. Форма передачи клиенту (`_meta` в ответе `session/prompt`, отдельное
-уведомление или иная) решается OpenSpec change `add-usage-extension` после этапа 9 (§16.3,
-dart-agent-and-clients §12.1.5).
+`TurnEnded.usage` — сумма `usage` всех шагов хода, включая неудачные попытки (§2.4), и usage детей
+хода (`subagentUsage`). Вызовы суммаризатора в ход не входят, в том числе при аварийном сжатии
+посреди хода: их usage несёт `ContextCompacted.usage` и запись `compaction` (`details.usage`, §9),
+а у отброшенного прохода — `CompactionDiscarded.usage` и запись учёта `custom`
+`codelab.compaction_discarded` (§8.2.4, §9.8, CMP-13), и он входит в сумму сессии (changes
+`add-usage-ledger`, D4, и `fix-discarded-compaction-usage`). `ModelRequested` несёт оценку токенов
+запроса (§9.3). Стандартного поля для usage в ACP нет, поэтому клиенту его передаёт расширение
+CodeLab — уведомление `_codelab/session/usage` (change `add-usage-extension`, D1–D6; §13.12):
+снимок шага, хода и сессии и заполнения контекста, только соединению, объявившему `usage`.
+Агрегаты считает адаптер ACP на сессию сервера; итог хода — `TurnEnded.usage`; сумма сессии —
+засев из журнала usage при `session/load` (§12.6.1), итоги ходов и суммаризатор (change
+`add-usage-ledger`, D8). Историю по ходам и шагам клиент получает запросом
+`_codelab/session/usage/ledger` (§13.12).
 
 ### 12.6.1. Журнал usage сессии (L-29)
 
-`usage.json` — свёртка usage всех записей журнала сессии: по шагам, моделям, веткам, субагентам и
-вызовам суммаризатора. Это **производный** файл: его можно удалить в любой момент, он
-пересчитывается из журнала и никогда не служит источником истины — ядро не читает его ни для
-бюджета (§5.2), ни для сжатия (§9), ни для опций. Поэтому после сбоя, ремонта хвоста журнала
-(§8.6) или fork (§17.6.7) он не расходится с журналом: устаревшая версия просто пересчитывается.
+Журнал usage — свёртка записей журнала сессии по ходам, шагам, моделям, субагентам и вызовам
+суммаризатора (change `add-usage-ledger`, D1–D3). Это **производные** данные: ядро строит их
+чистой функцией записей (`buildUsageLedger`, `lib/src/usage/`) и не читает ни для бюджета (§5.2),
+ни для сжатия (§9), ни для опций. Файл `usage.json` — кэш свёртки: его можно удалить в любой
+момент, после сбоя, ремонта хвоста журнала (§8.6) или fork (§17.6.7) устаревшая версия просто
+пересчитывается.
 
 **Расположение** — каталог сессии (§8.9): `<файл журнала без .jsonl>/usage.json`, например
 `sessions/work-demo-9c3e51a7/2026-10-21T08-00-00-000Z_01JB8Q2W6R9T3M5K7N1P4X8Z0C/usage.json`.
-Удаление сессии удаляет его вместе с каталогом.
+Пишет и читает файл хост через необязательный порт `UsageLedgerStore` (`read(SessionId) →
+String?`, `write(SessionId, String)`; §10, `AgentCoreServices`); реализация — `codelab_agent_io`,
+путь она строит по своему индексу журналов. Без порта (встроенный агент на web, тесты на памяти,
+сессия только для чтения, §17.6.8) свёртка живёт только в памяти. Удаление сессии удаляет файл
+вместе с каталогом.
 
-**Формат** (`Usage` — форма §8.2.3; ключи в указанном порядке, `null` опускается):
+**Формат v1** (`Usage` — форма §8.2.3; ключи в указанном порядке, `null` и пустые блоки
+опускаются):
 
 ```json
 {
   "version": 1,
   "sessionId": "01JB8Q2W6R9T3M5K7N1P4X8Z0C",
-  "source": {"bytes": 482113, "records": 214, "lastRecordId": "q1w2e3r4"},
+  "source": {"records": 214, "lastRecordId": "q1w2e3r4"},
   "steps": 37,
   "total": {"input": 120800, "output": 8200, "cacheRead": 902000, "cacheWrite": 41000, "reasoning": 1200,
             "cost": {"input": 0.302, "output": 0.082, "cacheRead": 0.2255, "cacheWrite": 0.0}},
-  "inherited": null,
   "byModel": [{"model": "openai/gpt-4o", "steps": 30, "usage": {"…": "…"}}],
-  "byBranch": [{"leafId": "c4d5e6f7", "active": true, "steps": 20, "usage": {"…": "…"}, "exclusive": null},
-               {"leafId": "a1b2c3d4", "active": false, "steps": 17, "usage": {"…": "…"}, "exclusive": {"…": "…"}}],
+  "turns": [{"recordId": "p7d2e8b4", "title": "Fix the failing test in test/a_test.dart",
+             "usage": {"…": "…"},
+             "steps": [{"recordId": "q1w2e3r4", "model": "openai/gpt-4o", "usage": {"…": "…"},
+                        "noUsage": false, "toolCallIds": ["call_1"]}],
+             "subagents": {"runs": 1, "usage": {"…": "…"}}}],
   "subagents": {"runs": 2, "usage": {"…": "…"}},
-  "summaries": {"count": 1, "usage": {"…": "…"}},
-  "stepRecords": [{"recordId": "q1w2e3r4", "model": "openai/gpt-4o", "usage": {"…": "…"}}]
+  "summaries": {"count": 2, "discarded": 1, "usage": {"…": "…"}, "models": ["openai/gpt-4o"]}
 }
 ```
 
-**Алгоритм свёртки** (чистая функция байтов журнала):
+`byBranch` и `inherited` в v1 не пишутся: ядро пока не пишет веток и fork. Они появятся
+необязательными ключами вместе с деревом сессии (§17.6). `source` не содержит `bytes`: ядро
+байтов файла не видит (PKG-1), а ремонт хвоста меняет и число записей, и id последней. Признак
+«цена неизвестна» в файле не хранится (ниже, «Цена»). Свёртка в памяти дополнительно несёт
+`subagentRuns` и `summaryCalls` — usage и модель каждого прогона и вызова суммаризатора для правила
+цены; в файл они не пишутся. Отчёт всегда строится из снимка журнала, а файл читается только для
+проверки свежести и статуса.
+
+`summaries.discarded` — сколько вызовов суммаризатора из `count` отброшено: компактор их оплатил, но
+сжатие не записал (CMP-10, CMP-12; запись учёта §8.2.4). Ключ идёт сразу после `count` и пишется
+только при ненулевом значении; версия файла остаётся 1: отчёт и засев содержимое файла не читают, а
+читатели v1 незнакомый ключ пропускают (change `fix-discarded-compaction-usage`, D3, Q3 (а)).
+
+**Алгоритм свёртки** (чистая функция записей `SessionSnapshot`):
 
 ```text
-rebuild(journalPath):
-1. bytes := файл журнала целиком; записи разбираются тем же читателем, что при открытии (§8.6),
-   но без ремонта на диске: неразбираемая строка пропускается; header := первая запись;
-   после MVP журнал из нескольких сегментов читается сканером §17.13.2 сегмент за сегментом;
-   записи hide и pin usage не несут
+build(snapshot):
+1. записи — в порядке файла, как их отдал читатель при открытии (§8.6); неразбираемые строки
+   уже пропущены; после MVP журнал из нескольких сегментов читается сканером §17.13.2
 2. для каждой записи r в порядке файла:
-   a. message с role assistant и usage → шаг: steps += 1; total += u;
-      byModel["<provider>/<id>"] += u; stepRecords.add(r.id, model, u)
+   a. message роли assistant, кроме origin loop_note (синтетическая заметка цикла, §5.4.1) →
+      шаг: steps += 1; total += u; byModel["<provider>/<id>"] += u;
+      noUsage := stopReason != error и input = output = cacheRead = cacheWrite = 0;
+      toolCallIds := id блоков toolCall ответа по порядку
    b. subagent, последняя запись своего subagentId в файле, status завершён и usage есть →
       subagents.runs += 1; subagents.usage += u; total += u      // журналы детей не читаются
-   c. compaction или branch с details.usage → summaries.count += 1; summaries.usage += u; total += u
-   c'. после MVP: toolResult с auxUsage {model, usage} (вспомогательный запрос инструмента,
-      inspect_image, §17.11.5) → total += usage; byModel[model] += usage; шагом не считается
+   c. compaction с details.usage → summaries.count += 1; summaries.usage += u; total += u;
+      summaries.models += details.summaryModel (различные, по алфавиту); u — сумма всех запросов прохода
+   c''. custom с customType "codelab.compaction_discarded", data и data.usage — объекты (§8.2.4) →
+      то же, что 2c, по data.usage и data.summaryModel, плюс summaries.discarded += 1; при любом
+      data.reason; data неверной формы — запись пропускается без причины неполноты
+      (change fix-discarded-compaction-usage, D3)
+   c'. после MVP: toolResult с auxUsage {model, usage} (inspect_image, §17.11.5) →
+      total += usage; byModel[model] += usage; шагом не считается
    d. прочие записи и поля (spill, diff, toolMeta, outcome) не влияют
-3. ветки: leaves := записи, чей id не является parentId ни одной записи; для каждого листа
-   path := pathToLeaf (§8.4); usage := сумма usage-записей шага 2 на path;
-   active := лист активной ветки по правилу §8.4; exclusive := сумма тех же записей на path,
-   которых нет на пути активной ветки (у активной — null)
-   порядок byBranch: активная первой, затем по позиции листа в файле
-4. fork: header.forkedFrom есть → inherited := сумма usage-записей шага 2, являющихся предками
-   записи forkedFrom.recordId или ею самой (их скопировал fork, §17.6.7); иначе null
-5. byModel — по model лексикографически; суммирование — в порядке файла; каждое значение cost
+3. ходы — по пути до активного листа (pathToLeaf, §8.4): ход начинается с записи user, для
+   которой isUserWords истинно (§8.2.5) и origin не steer (steering — слова посреди хода,
+   §17.7.5); остальные записи до следующего начала принадлежат ходу, в том числе служебные
+   user (уведомления, подсказки цикла). Шаги хода — шаги 2a на его отрезке, номер с 0; субагенты
+   хода — записи 2b на его отрезке. Подпись — первые 64 руны текста первой записи хода по
+   правилу заголовка сессии S-16 (sessionTitleFrom: пробелы и переводы строк схлопываются,
+   края обрезаются, предел 64 руны), у записи с command — исходный текст команды. Ход без шагов
+   в turns не входит
+4. byModel — по model лексикографически; суммирование — в порядке файла; каждое значение cost
    округляется до 10⁻⁶ при записи
-6. source := {bytes: длина файла, records: число разобранных записей, lastRecordId: id последней}
-7. JSON без пробелов вне строк, ключи в порядке формата, перевод строки в конце
+5. source := {records: число разобранных записей, lastRecordId: id последней}
+6. JSON без пробелов вне строк, ключи в порядке формата, перевод строки в конце
 ```
 
-Один и тот же журнал даёт побайтово один и тот же `usage.json`: в файле нет времени построения
-и других значений вне журнала.
+Одни и те же записи дают побайтово один и тот же `usage.json`: в файле нет времени построения
+и других значений вне журнала (OBS-10). Пока веток нет, путь до листа совпадает с файлом, и
+сумма ходов плюс суммаризатор равна `total`. Ход, запущенный уведомлением фонового субагента
+или задачи, сливается с предыдущим ходом (решение Q9 (а) change `add-usage-ledger`, R2).
 
-**Когда пересчитывается.** Файл **свежий**, если он разбирается, `version == 1` и `source.bytes`
-и `source.lastRecordId` совпадают с текущим журналом (журнал только дописывается; ремонт хвоста
-меняет длину). Иначе — устаревший.
+**Цена.** В журнале «бесплатно» и «цена неизвестна» неразличимы: у модели без цен
+`calculateCost` даёт ноль. Отчёт для показа добавляет к свёртке множество моделей без цены по
+каталогу сессии `AgentSession.models` в момент показа: у модели `cost == null` или её нет в
+каталоге (решение Q4 (а)). Модель, убранная из конфигурации, даёт своим старым шагам «цена
+неизвестна». Множество моделей без цены считается по моделям шагов и `summaries.models`. Запись
+суммаризатора — с ценой, если её `summaryModel` есть в каталоге с ценами;
+прогон субагента с токенами и нулевой стоимостью — без цены (модели детей не видны).
 
-1. `/usage` — файл свежий → показать; отсутствует, битый или устаревший → `rebuild`, записать,
-   показать (лениво: ядро не пересчитывает файл после каждого хода).
-2. `/usage rebuild` — `rebuild` всегда, независимо от свежести.
-3. Запись — `usage.json.tmp` → `rename`, без `fsync` (файл производный). Сбой записи →
-   warning `usage.ledger.write_failed {session_id, reason}`, отчёт всё равно показывается. Сессия
-   только для чтения (§17.6.8) → свёртка в памяти, на диск не пишется.
-4. Каждый пересчёт — лог info `usage.ledger.rebuild {session_id, reason: missing|invalid|stale|explicit,
-   records, bytes, duration_ms}`.
+**Когда пересчитывается.** Файл **свежий**, если он разбирается, `version == 1`, а
+`source.records` и `source.lastRecordId` совпадают со снимком журнала. Иначе — устаревший
+(`stale`), битый (`invalid`) или отсутствующий (`missing`).
 
-**Вывод `/usage`** — агентская команда (§13.6), ответ `agent_message_chunk` и
-`stopReason: end_turn`, в журнал не пишется, модели не отправляется. Текст фиксированный,
-английский; числа — целые без разделителей, стоимость — `$` и 4 знака после точки; строка
-`reasoning <n>` — только если значение есть. Шаблон строки usage:
-`input <n>, output <n>, cache read <n>, cache write <n>[, reasoning <n>], cost $<x.xxxx>`.
+1. `/usage` и запрос `_codelab/session/usage/ledger` без `rebuild` — файл свежий → показать;
+   иначе `rebuild`, записать, показать (лениво: ядро не пересчитывает файл после каждого хода).
+2. `/usage rebuild` и запрос с `rebuild: true` — `rebuild` всегда (`explicit`).
+3. Засев адаптера на `session/load` (§13.5) строит свёртку в памяти и файл не читает и не пишет.
+4. Запись — `usage.json.tmp` → `rename`, без `fsync` (файл производный). Сбой записи →
+   warning `usage.ledger.write_failed {session_id, reason}`, отчёт всё равно показывается со
+   статусом `notSaved`. Без порта — статус `inMemory`.
+4a. Containment и пределы (`codelab_agent_io`): каталог сессии, `usage.json` и `.tmp` проверяются
+   на символические ссылки за пределы `sessions/` — такой файл не читается (`invalid`) и не пишется
+   (`notSaved`); файл больше предела реализации — `invalid`; сбой ОС при поиске каталога —
+   `notSaved`. После закрытия сессии новая запись не начинается.
+5. На сессию одновременно идёт не больше одной операции с записью: повторный вызов ждёт идущую,
+   `rebuild` во время обычной — одна операция после неё. Закрытие сессии ждёт начатую запись.
+6. Каждый пересчёт — лог info `usage.ledger.rebuild {session_id, reason: missing|invalid|stale|explicit,
+   records, duration_ms}`.
+
+**Вывод `/usage [rebuild]`** — агентская команда (§13.4, §13.6), ответ `agent_message_chunk` и
+`stopReason: end_turn`, в журнал не пишется, модели не отправляется (ACP-12). Аргумент, отличный
+от `rebuild`, — ответ `Usage: /usage [rebuild]`. Текст фиксированный, английский; числа — целые
+без разделителей. Шаблон строки usage:
+`input <n>, output <n>, cache read <n>, cache write <n>[, reasoning <n>], cost <cost>`;
+`reasoning` — только если значение есть. `<cost>` — `$x.xxxx` (4 знака после точки), если цена
+известна у всех частей строки; `~$x.xxxx` при любой причине неполноты строки (`noUsage` или `noPrice`); `unknown`, если цены нет ни
+у одной части (решение Q7 (а) change `add-usage-ledger`; уточнено ревью итерации 1). Правило одно для строк `Total`, `By model`, `Subagents` и
+`Summaries`; части — шаги, прогоны субагентов и записи суммаризатора с ненулевыми токенами. При `noUsage` у части строки перед числом `input` ставится `~`.
 
 ```text
-Session usage: 37 steps
-Total: input 120800, output 8200, cache read 902000, cache write 41000, reasoning 1200, cost $0.6095
+Session usage: 9 turns, 37 steps
+Total: input 122900, output 8540, cache read 902000, cache write 41000, reasoning 1200, cost $0.6163
 By model:
-  openai/gpt-4o: 30 steps, input 100000, output 7000, cache read 800000, cache write 0, cost $0.4500
   anthropic/claude-sonnet-4: 7 steps, input 20400, output 1200, cache read 102000, cache write 41000, cost $0.1585
-By branch:
-  * c4d5e6f7: 20 steps, input 80400, output 5200, cache read 600000, cache write 41000, cost $0.4085
-    a1b2c3d4: 17 steps, exclusive input 40000, output 3000, cache read 302000, cache write 0, cost $0.2000
+  openai/gpt-4o: 30 steps, input 100000, output 7000, cache read 800000, cache write 0, cost $0.4500
 Subagents: 2 runs, input 400, output 0, cache read 0, cache write 0, cost $0.0010
-Summaries: 1, input 0, output 0, cache read 0, cache write 0, cost $0.0000
+Summaries: 2 (1 discarded), input 2100, output 340, cache read 0, cache write 0, cost $0.0068
 Ledger: rebuilt from journal (214 records)
 ```
 
-Правила строк: `Total` — сумма шагов, субагентов и суммаризатора; `By model` — только шаги.
-`Inherited from fork: <usage>` — сразу после `Total`, только при `inherited`; блок `By branch` —
-только если веток больше одной, активная ветка помечена `*` и показывает usage своего пути,
-остальные — usage, которого нет на активном пути, со словом `exclusive` перед ним; `Subagents` и `Summaries` — только при
-ненулевом счётчике. Последняя строка — одна из: `Ledger: up to date (<n> records)`,
-`Ledger: rebuilt from journal (<n> records)`, `Ledger: rebuilt in memory (read-only session)`,
+Правила строк: `Total` — сумма шагов, субагентов и суммаризатора; `By model` — только шаги, по
+алфавиту; `Subagents` и `Summaries` — только при ненулевом счётчике; в строке `Summaries` после числа вызовов
+` (<n> discarded)` — только при ненулевом `summaries.discarded`, отброшенные вызовы — части строк
+`Summaries` и `Total` по тому же правилу цены (change `fix-discarded-compaction-usage`, D4); вызов суммаризатора со всеми нулевыми счётчиками —
+`noUsage`, как шаг, и даёт «~» строкам `Summaries` и `Total` (`input ~0`, `cost ~$0.0000` у модели
+с ценами); строк по ходам нет (таблица
+ходов — панель Usage). Блоки `By branch` и `Inherited from fork` появятся вместе с деревом сессии
+(§17.6). Последняя строка — одна из: `Ledger: up to date (<n> records)`,
+`Ledger: rebuilt from journal (<n> records)`, `Ledger: rebuilt in memory (<n> records)`,
 `Ledger: rebuilt, not saved (<причина ОС на английском>)`. Пустая сессия — одна строка
-`Session usage: no model requests yet`. Модели без цен дают `cost $0.0000` — цены неизвестны (§2.12).
+`Session usage: no model requests yet`.
 
 ## 12.7. Инварианты
 
@@ -764,7 +823,7 @@ Ledger: rebuilt from journal (214 records)
 7. **OBS-7.** Файловый sink лога (§12.3.1) получает те же записи после той же редакции, что основной sink; ни один sink не пишет в stdout процесса с ACP по stdio.
 8. **OBS-8.** Послойная редакция сохраняет число переводов строк текста; перекрывающиеся совпадения решает слой с более высоким приоритетом; белый список не отменяет слои `exact` и `credential_files`. *После 1.0 (§12.4, R8-1).*
 9. **OBS-9.** Результаты `write`, `edit` и инструментов из `redact.exempt_tools` не редактируются ни перед журналом, ни перед провайдером; все остальные точки таблицы §12.4.2 редактируются всегда, в том числе при `redact.enabled = false` слоем `exact`. *После 1.0 (§12.4, R8-1).*
-10. **OBS-10.** `usage.json` — чистая функция байтов журнала: одинаковый журнал даёт побайтово одинаковый файл; ядро не читает его для решений; файл, не совпадающий с журналом по `source`, пересчитывается до показа.
+10. **OBS-10.** `usage.json` — чистая функция записей журнала (change `add-usage-ledger`, D1): одинаковые записи дают побайтово одинаковый файл; ядро не читает его для решений; файл, не совпадающий с журналом по `source`, пересчитывается до показа.
 
 ## 12.8. Обоснование решения
 
@@ -800,6 +859,8 @@ Ledger: rebuilt from journal (214 records)
 * После 1.0 (§12.4, R8-1): тест с секретом в env, в аргументах команды и в выводе `exec`: лог, JSONL, trace, `AgentError` и запрос к модели (scripted LLM записывает payload) не содержат значения (OBS-2).
 * Табличный тест `redact` на каждый шаблон: позитивные и негативные примеры (`sk-` в слове `task-list` не трогается), идемпотентность (OBS-5).
 * Тест-перехватчик `Logger` в сценариях с инструментами: у каждой записи `tool.*` есть корреляционные поля (OBS-3).
+* `parallel_edit_test.dart`, приёмник событий ломается после `ToolCallStarted` первого вызова параллельной группы: ровно одна запись `tool.abandon.error` с `tool_call_id` этого вызова и `error_class` — типом исключения, исключение — в поле `error` записи, путь свободен для следующего хода (§5.5.1, TOOL-7).
+* `batch_cancel_abandon_failure_test.dart`: при отмене эмит `ToolCallFinished` бросает на обоих вызовах группы — записи `tool.abandon.error` для `c1` и `c2` по порядку; при сбое объявления — запись только для упавшего отката `c1`; логгер, бросающий на `tool.abandon.error`, не меняет исход хода (§5.5.1, LOOP-1, TOOL-7).
 * Тест «сбой записи журнала»: fake `SessionStore` бросает на `append` → запись `session.append.failed` в лог, `AgentError(storage)`, `TurnEnded(failed)` (OBS-4, SES-8).
 * Тест «провайдер отвечает 500 на все 4 попытки» (`transient_retries: 3`): `prompt()` не бросает, `TurnResult.reason == failed` (OBS-1).
 * Тест release-конфигурации trace: `trace_payload = true` в release → payload отсутствует, предупреждение в логе (OBS-6).
@@ -808,7 +869,9 @@ Ledger: rebuilt from journal (214 records)
 * После 1.0 (R8-1): `core/redaction-preserves-line-count` (`redaction_layers_test.dart`): табличный тест на каждый слой и каждую пару перекрывающихся слоёв — победитель по приоритету; многострочный PEM внутри результата `read` с номерами строк — число строк и номера следующих строк не меняются; `redact(redact(x)) == redact(x)` на всём корпусе; git SHA и UUID не трогаются слоями 3–7, но точный секрет вида UUID заменяется; `entropy` выключен по умолчанию (OBS-5, OBS-8).
 * После 1.0 (R8-1): `core/redaction-write-results-exempt` (`redaction_exempt_test.dart`): `write` и `edit` с содержимым `API_KEY=sk-…` — результат, `diff` в журнале и аргументы в payload следующего шага без маркеров; тот же текст в результате `exec` заменён; MCP-инструмент из `redact.exempt_tools` не редактируется, не указанный — редактируется (OBS-9).
 * После 1.0 (R8-1): `redact_command_test.dart`: `/redact stats` и `/redact layers` дают фиксированный текст §12.4.3, без значений; `/redact` без аргумента — `Usage: /redact stats | layers`; ни одной записи в журнале.
-* `core/usage-ledger-rebuild-deterministic` (`usage_ledger_test.dart`): журнал с ветками, fork, субагентом и сжатием — `rebuild` дважды даёт одинаковые байты; удалённый `usage.json` восстанавливается побайтово тем же; дописанная запись делает файл устаревшим, `/usage` пересчитывает; обрезанный ремонтом хвост — тоже; `inherited` у fork равен сумме скопированных шагов; поля `spill` не влияют на результат; вывод `/usage` совпадает с golden-текстом (OBS-10).
+* `core/usage-ledger-rebuild-deterministic` (change `add-usage-ledger`, задачи 1.1, 1.2, 1.5): `usage_ledger_test.dart` — журнал с двумя ходами, steering, заметкой цикла, субагентом и сжатием с `details.usage`: ходы и шаги, `toolCallIds`, `noUsage`, сериализация дважды побайтово равна; `usage_ledger_report_test.dart` — `missing`, `upToDate`, `stale` после дописанной записи и ремонта хвоста, `invalid`, `explicit`, `notSaved`, `inMemory`, одна запись при параллельных вызовах; `codelab_agent_io/test/session/usage_ledger_store_test.dart` — удалённый `usage.json` восстанавливается побайтово тем же. Ветки и `inherited` — с деревом сессии (§17.6) (OBS-10).
+* `usage_command_test.dart` (задача 1.4) и фикстура `acp/slash-usage`: вывод `/usage` совпадает с golden-текстом; `cost unknown` у модели без цен; `Usage: /usage [rebuild]`.
+* `compaction_usage_test.dart` (задача 1.3): `details.usage` и `ContextCompacted.usage`; аварийное сжатие не меняет `TurnEnded.usage`.
 
 ---
 

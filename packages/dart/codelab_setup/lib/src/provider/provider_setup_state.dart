@@ -86,6 +86,63 @@ final class ProviderDraft {
   String toString() => 'ProviderDraft($providerId, $kind)';
 }
 
+/// Код ошибки шага мастера (design.md change `add-desktop-localization`, D5
+/// п. 5, D6 «Тексты моста настроек»; spec `client-agent-setup` «Типизированные
+/// ошибки и пояснения мастера провайдера»).
+///
+/// Почему: app переводит тексты на язык пользователя, а разбирать английскую
+/// строку `error` нельзя: она меняется вместе с формулировкой. Мост без `intl`
+/// и без локали, поэтому отдаёт закрытый набор кодов.
+///
+/// Для чего: `ProviderSetupFlow` заполняет код там же, где задаёт `error`, так
+/// что код и текст не расходятся. У `EnteringBaseUrl`, `ChoosingKey` и
+/// `EnteringModelDetails` `error != null` тогда и только тогда, когда
+/// `errorCode != null`; у `Reviewing` ошибку сопровождает ровно одно из
+/// `errorCode` (ошибка правки) и `refusal` (отказ записи плана).
+///
+/// Как использовать: клиент строит текст по коду, аргументы берёт из полей
+/// состояния (`ChoosingKey.existingSecret`, `backend.id`, `readOnlyHint`,
+/// `backend.unavailableReason`); CLI по-прежнему печатает `error`. Тексты,
+/// полученные от хранилища секретов (`keyNotStored`, подсказка бэкенда),
+/// передаются как есть.
+enum ProviderSetupErrorCode {
+  /// Адрес не `http` и не `https` или без хоста.
+  addressInvalid,
+
+  /// В адресе есть имя и пароль (userinfo).
+  addressHasUserinfo,
+
+  /// Хранилище секретов только для чтения.
+  secretStoreReadOnly,
+
+  /// Пустой ключ.
+  keyEmpty,
+
+  /// Сохранённый ключ уже есть (`existingSecret` задан всегда).
+  keyAlreadyStored,
+
+  /// Нечего оставлять: сохранённого ключа нет.
+  nothingToKeep,
+
+  /// Пустое имя переменной окружения.
+  envVarEmpty,
+
+  /// Хранилище не записало ключ; `error` — его причина как есть.
+  keyNotStored,
+
+  /// Окно контекста не положительное.
+  contextWindowInvalid,
+
+  /// Лимит вывода не положительный.
+  maxOutputInvalid,
+
+  /// Id провайдера занят или не подходит под шаблон.
+  providerIdInvalid,
+
+  /// Цель записи недоступна.
+  targetUnavailable,
+}
+
 /// Состояние мастера.
 sealed class ProviderSetupState {
   const ProviderSetupState();
@@ -105,10 +162,18 @@ final class ChoosingPreset extends ProviderSetupState {
 /// хосту ждёт подтверждения (`InsecureAddressConfirmed`), привязанного к
 /// адресу и сбрасываемого его правкой.
 final class EnteringBaseUrl extends ProviderSetupState {
-  const EnteringBaseUrl(this.draft, {this.error, this.insecureHost});
+  const EnteringBaseUrl(
+    this.draft, {
+    this.error,
+    this.errorCode,
+    this.insecureHost,
+  });
 
   final ProviderDraft draft;
   final String? error;
+
+  /// Код [error] для перевода клиентом; `null` ровно тогда, когда нет [error].
+  final ProviderSetupErrorCode? errorCode;
   final String? insecureHost;
 
   @override
@@ -133,7 +198,9 @@ final class ChoosingKey extends ProviderSetupState {
     this.readOnlyHint,
     this.existingSecret,
     this.error,
+    this.errorCode,
     this.notice,
+    this.literalKeyInConfig = false,
     this.suggestedEnvVar,
   });
 
@@ -145,7 +212,15 @@ final class ChoosingKey extends ProviderSetupState {
   final String? readOnlyHint;
   final String? existingSecret;
   final String? error;
+
+  /// Код [error] для перевода клиентом; `null` ровно тогда, когда нет [error].
+  final ProviderSetupErrorCode? errorCode;
   final String? notice;
+
+  /// Правится провайдер с литеральным ключом в файле конфига: шаг показывает
+  /// пояснение [notice]. Клиент строит свой текст по признаку, а не по [notice]
+  /// (D6; сценарий «Литеральный ключ — признак, а не только текст»).
+  final bool literalKeyInConfig;
   final String? suggestedEnvVar;
 
   @override
@@ -218,12 +293,16 @@ final class EnteringModelDetails extends ProviderSetupState {
     this.modelId,
     this.suggestedContextWindow, {
     this.error,
+    this.errorCode,
   });
 
   final ProviderDraft draft;
   final String modelId;
   final int suggestedContextWindow;
   final String? error;
+
+  /// Код [error] для перевода клиентом; `null` ровно тогда, когда нет [error].
+  final ProviderSetupErrorCode? errorCode;
 
   @override
   String toString() => 'EnteringModelDetails($modelId)';
@@ -264,7 +343,22 @@ enum ProviderWizardEntry {
   firstRun('first_run'),
 
   /// Флаги `codelab provider add`.
-  flags('flags');
+  flags('flags'),
+
+  /// Шаг «Model» onboarding первого запуска app.
+  ///
+  /// Почему: события `provider_wizard.started` группируются по `entry`
+  /// (`observability.md`); без отдельного значения мастер onboarding нельзя
+  /// отличить от страницы (`app`), баннера (`banner`) и первого запуска CLI
+  /// (`firstRun`). Переиспользовать `firstRun` отклонено: журнал не различил
+  /// бы CLI и app (design `add-app-onboarding`, D11).
+  ///
+  /// Для чего: только метка журнала. Поведение автомата от `entry` не зависит
+  /// (SETUP-8).
+  ///
+  /// Как использовать: composition root app передаёт его в `entry:` при
+  /// открытии мастера из `OnboardingScreen`.
+  onboarding('onboarding');
 
   const ProviderWizardEntry(this.wire);
 
@@ -272,15 +366,31 @@ enum ProviderWizardEntry {
   final String wire;
 }
 
-/// Шаг «Review»: [warnings] (`Not verified: <kind>`), [error] — ошибка правки,
+/// Шаг «Review»: [warnings] (`Not verified: <kind>`), [error] — ошибка правки
+/// (её код — [errorCode]),
 /// [refusal] — типизированный отказ записи плана (запись не выполнялась).
 final class Reviewing extends ProviderSetupState {
-  const Reviewing(this.plan, this.warnings, {this.error, this.refusal});
+  const Reviewing(
+    this.plan,
+    this.warnings, {
+    this.error,
+    this.errorCode,
+    this.refusal,
+    this.notVerified,
+  });
 
   final ProviderSetupPlan plan;
   final List<String> warnings;
   final String? error;
+
+  /// Код ошибки правки на обзоре; у отказа записи плана — `null`, там [refusal].
+  final ProviderSetupErrorCode? errorCode;
   final PlanRefusal? refusal;
+
+  /// Вид пропущенной проверки (`unreachable` или `timeout`), если план
+  /// записывается без проверки; иначе `null`. Клиент строит текст по виду, а
+  /// не по [warnings] (D6; сценарий «Пропущенная проверка»).
+  final String? notVerified;
 
   @override
   String toString() => 'Reviewing($plan)';

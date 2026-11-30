@@ -32,6 +32,7 @@ final class $CodeLabProtocolApplicationModuleContract
             currentScope.resolve<TextFileReader>(),
             currentScope.resolve<TextFileWriter>(),
             currentScope.resolve<TerminalProcessRunner>(),
+            currentScope.resolve<ProtocolPayloadPolicy>(),
           ),
         )
         .singleton();
@@ -55,6 +56,9 @@ final class $CodeLabRootLifecycleModuleContract
             currentScope.resolve<SecretMigrationOffer>(),
             currentScope.resolve<NavigationCubit>(),
             currentScope.resolve<TerminalTabsCubit>(),
+            currentScope.resolve<AppLanguageCubit>(),
+            currentScope.resolve<AppAppearanceCubit>(),
+            currentScope.resolve<ProtocolPaneCubit>(),
           ),
         )
         .singleton();

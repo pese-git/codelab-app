@@ -36,6 +36,7 @@ import 'package:codelab_desktop/app/connection_environment.dart';
 import 'package:codelab_desktop/app/embedded_logger.dart';
 import 'package:codelab_desktop/app/reopenable_profile_secrets.dart';
 import '../support/fake_profile_secrets.dart';
+import '../support/fake_recent_projects_store.dart';
 import '../support/test_app_scope.dart';
 import '../support/start_agent.dart';
 
@@ -74,6 +75,11 @@ void main() {
       settingsPages: const SettingsPages(available: {SettingsPage.connection}),
       profileSecrets: profileSecrets,
       profileSecretsOpener: profileSecretsOpener,
+      // `selectProject` ниже асинхронно пишет недавние проекты: настоящий файл
+      // в `home` гонялся бы с удалением каталога в `tearDown` («Directory not
+      // empty»). Тест не про недавние проекты (change
+      // `share-recent-projects-store`, D7).
+      recentProjectsStore: FakeRecentProjectsStore(),
     );
     addTearDown(closeCodeLabRootScopeInTest);
     // Подключение требует проекта (require-project-folder D1): выбор
@@ -135,7 +141,15 @@ void main() {
 
         final state = cubit.state as ConnectionSettingsUnreadable;
         expect([for (final row in state.rows) row.id], ['embedded']);
-        expect(state.reason, isNotEmpty);
+        // Причина composition root — тип с текстом без перевода (D5, D6, D7).
+        expect(
+          state.reason,
+          isA<ProfilesNotAvailable>().having(
+            (r) => r.message,
+            'message',
+            isNotEmpty,
+          ),
+        );
         // У окна всегда есть выбранный профиль, а проект выбран (D18):
         // «Restart agent» доступна и при нечитаемом `profiles.json`.
         expect(state.canRestart, isTrue);

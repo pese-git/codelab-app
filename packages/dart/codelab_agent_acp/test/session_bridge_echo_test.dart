@@ -36,6 +36,7 @@ void main() {
     log = [];
     bridge = SessionBridge(
       owner: Object(),
+      usageSink: (_) {},
       sink: (n) {
         sent.add(n.update);
         log.add(_label(n.update));
@@ -132,6 +133,30 @@ void main() {
       'agent_message_chunk',
     ]);
   });
+
+  // Ожидание объявления вызова не переживает ход: иначе запрос разрешения
+  // потомка в фоне висел бы вечно (ревью безопасности, LOW).
+  test('TurnEnded releases pending announced() waiters', () async {
+    var released = false;
+    unawaited(
+      bridge
+          .announced('call_never')
+          .then((_) {}, onError: (Object _) => released = true),
+    );
+    await pump();
+    expect(released, isFalse);
+
+    session.emit(
+      const TurnEnded(
+        SessionId('s'),
+        reason: TurnEndReason.completed,
+        usage: Usage.zero,
+      ),
+    );
+    await pump();
+
+    expect(released, isTrue);
+  });
 }
 
 String _label(acp.SessionUpdate update) => switch (update) {
@@ -214,6 +239,10 @@ final class _FakeSession implements AgentSession {
 
   @override
   Future<void> cancel() async {}
+
+  // Реплея в этом двойнике нет: сценарии эха его не используют (D47 Т6).
+  @override
+  Future<List<AgentEvent>> replayTree() => throw UnimplementedError();
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>

@@ -39,6 +39,17 @@ final class PackageRule {
   final bool sealExclude;
 }
 
+/// Пакеты языка интерфейса: запрещены в ядре клиента.
+///
+/// Почему: ядро клиента общее с CLI, остаётся английским и без `intl`;
+/// текст по типизированным данным строит desktop. `webUnsafe` `intl` не
+/// ловит (он web-безопасен), поэтому нужен отдельный список.
+///
+/// Как использовать: добавляется к `webUnsafe` в правилах `codelab_client_core`
+/// и `codelab_client_acp` (change `add-desktop-localization`, D6, D10; spec
+/// workspace-architecture «intl в ядре клиента»).
+const uiLanguageForbidden = ['package:intl/', 'package:flutter_localizations/'];
+
 /// Транзитивные пакеты `gpt_markdown`, запрещённые в kit и app
 /// (design.md change `add-desktop-markdown`, D10).
 const _markdownTransitive = [
@@ -70,10 +81,20 @@ const rules = [
     forbidden: webUnsafe,
     exclude: ['lib/io.dart', 'lib/src/io/'],
   ),
-  PackageRule('packages/dart/codelab_client_acp', forbidden: webUnsafe),
+  // Протокольный клиент и ядро клиента не зависят от языка интерфейса: они
+  // общие с CLI и остаются английскими и без intl (design.md change
+  // `add-desktop-localization`, D6, D10; spec workspace-architecture).
+  // `webUnsafe` intl не ловит: он web-безопасен, правило фиксирует решение D6.
+  PackageRule(
+    'packages/dart/codelab_client_acp',
+    forbidden: [...webUnsafe, ...uiLanguageForbidden],
+  ),
   // Общий клиентский слой app и CLI — чистый Dart и web-безопасен; IO-адаптеры
   // клиента — в codelab_client_io (design D11 change `extract-acp-client-kit`).
-  PackageRule('packages/dart/codelab_client_core', forbidden: webUnsafe),
+  PackageRule(
+    'packages/dart/codelab_client_core',
+    forbidden: [...webUnsafe, ...uiLanguageForbidden],
+  ),
   // dart:io-адаптеры клиента для app и CLI: dart:io и IO-транспорты разрешены,
   // Flutter — нет (design D11 change `extract-acp-client-kit`).
   PackageRule(
@@ -119,6 +140,12 @@ const rules = [
   // листинг передаёт хост (PKG-3).
   PackageRule('packages/dart/codelab_agent_acp', forbidden: webUnsafe),
   PackageRule('apps/codelab_desktop', forbidden: ['package:codelab_agent_']),
+  // Onboarding app — только application и presentation: файлы и хранилище он
+  // получает портами (change `add-app-onboarding`, D15; SETUP-9).
+  PackageRule(
+    'apps/codelab_desktop/lib/features/onboarding',
+    forbidden: ['dart:io'],
+  ),
   // Бинарь агента — чистый Dart и composition root: IO-транспорты ему
   // разрешены, Flutter и клиентские пакеты — нет (design.md change
   // `add-codelab-agent-binary`, D11). HOST-6 — host_assembly_guard_test.dart.
@@ -174,11 +201,13 @@ const rules = [
   ),
   // IO-барель моста настроек агента — только `run.dart` (`codelab config
   // check`); остальной CLI не знает о нём (design.md change
-  // `add-agent-configuration`, D14).
+  // `add-agent-configuration`, D14). Правило на весь `lib/`, чтобы барель
+  // `lib/codelab_cli.dart` не мог его импортировать или реэкспортировать
+  // (change `align-cross-cutting-specs`, D6); `bin/` — правилом ниже.
   PackageRule(
-    'apps/codelab_cli/lib/src',
+    'apps/codelab_cli/lib',
     forbidden: ['package:codelab_setup/io.dart'],
-    exclude: ['run.dart'],
+    exclude: ['src/run.dart'],
     sealExclude: false,
   ),
   // IO-барель встроенного агента — только composition root CLI; остальной код
@@ -202,11 +231,13 @@ const rules = [
     exclude: ['src/scenario/'],
     sealExclude: false,
   ),
-  // Точка входа рабочего бинаря не знает ни IO-барель, ни сценарий модели:
-  // сборка агента — в composition root.
+  // Точка входа рабочего бинаря не знает ни IO-барель, ни сценарий модели, ни
+  // IO-барель моста настроек: сборка агента — в composition root, `config
+  // check` — в `run.dart` (change `align-cross-cutting-specs`, D6).
   PackageRule(
     'apps/codelab_cli/bin',
     forbidden: [
+      'package:codelab_setup/io.dart',
       'package:codelab_embedded/io.dart',
       'package:codelab_embedded/testing.dart',
     ],
@@ -345,11 +376,71 @@ const rules = [
     exclude: ['core/platform/user_shell_launcher.dart'],
     sealExclude: false,
   ),
+  // Системные диалоги выбора файла — нативный API и инфраструктура (`AGENTS.md`
+  // §11, `platform-integration.md` §4): `file_selector` импортируют только
+  // адаптеры `lib/core/platform/` (выбор папки проекта, сохранение CSV, выбор
+  // файла темы); Cubit-ы и виджеты видят порты `ProjectFolderPicker`,
+  // `UsageCsvSaver`, `ThemeFilePicker` (design.md change
+  // `add-app-appearance-page`, D1, D9).
+  PackageRule(
+    'apps/codelab_desktop/lib',
+    forbidden: ['package:file_selector/'],
+    exclude: ['core/platform/'],
+    sealExclude: false,
+  ),
+  // Системный акцент — нативный плагин и инфраструктура (`AGENTS.md` §11,
+  // `platform-integration.md` §4, §8): пакет `system_theme` импортирует только
+  // адаптер `SystemThemeAccentSource`; остальной код видит порт
+  // `SystemAccentSource`. API пакета меняется между минорными версиями и имеет
+  // три особенности (молчаливый запасной цвет, неотменяемая подписка, статическое
+  // поле без `await`), которые закрывает один адаптер (design.md change
+  // `add-app-appearance-page`, D1, D7).
+  PackageRule(
+    'apps/codelab_desktop/lib',
+    forbidden: ['package:system_theme/'],
+    exclude: ['core/platform/system_accent_source.dart'],
+    sealExclude: false,
+  ),
+  // Перетаскивание из ОС — нативный плагин и инфраструктура (`AGENTS.md` §11,
+  // `platform-integration.md` §8, §37): пакет `desktop_drop` импортирует только
+  // адаптер `OsDropRegion`; остальной код получает список путей и колбэки
+  // входа и выхода, типы плагина за адаптер не выходят (design.md change
+  // `add-empty-project-screen`, D3, D12).
+  PackageRule(
+    'apps/codelab_desktop/lib',
+    forbidden: ['package:desktop_drop/'],
+    exclude: ['core/platform/os_drop_region.dart'],
+    sealExclude: false,
+  ),
   // Application терминала не знает Flutter (D11, правило 3; задача 2.0): модель
   // эмулятора — чистый Dart из `xterm2_core`, виджеты — только presentation.
   PackageRule(
     'apps/codelab_desktop/lib/features/terminal/application',
     forbidden: ['package:flutter/'],
+  ),
+  // Application панели Usage не знает Flutter и `dart:io` (design.md change
+  // `add-desktop-usage-pane`, D12; задача 1.1): правило обновления журнала и
+  // сборка CSV остаются чистыми, а запись файла — только порт
+  // `lib/core/platform/usage_csv_saver.dart`.
+  PackageRule(
+    'apps/codelab_desktop/lib/features/usage/application',
+    forbidden: ['package:flutter/', 'dart:io'],
+  ),
+  // Application панели Protocol не знает Flutter, `dart:io` и пакеты
+  // отображения журнала (design.md change `redesign-protocol-pane`, D15;
+  // задача 6.1): область, фильтры, маппер и сборка JSON Lines остаются
+  // чистыми; запись файла — только порт `lib/core/platform/
+  // protocol_export_saver.dart`, а `LogBuffer` приходит портом
+  // `LogRecordSource` из `lib/app/`. `package:structured_log/` (уровень
+  // `LogLevel`) разрешён.
+  PackageRule(
+    'apps/codelab_desktop/lib/features/protocol/application',
+    forbidden: [
+      'package:flutter/',
+      'dart:io',
+      'package:structured_log_flutter/',
+      'package:structured_log_fluent/',
+    ],
   ),
   // ZModem выключен (D3, D11 правило 5): `xterm.dart` реэкспортирует
   // `zmodem.dart`, поэтому запрещены пакет и оба пути; presentation берёт
@@ -370,6 +461,15 @@ const rules = [
   PackageRule(
     'apps/codelab_desktop/lib/features/settings/presentation',
     forbidden: ['dart:io', 'package:codelab_setup/io.dart'],
+  ),
+  // Плагин перетаскивания из ОС запрещён в kit целиком (`AGENTS.md` §11;
+  // design.md change `align-cross-cutting-specs`, D6): `codelab_ui` без
+  // нативных плагинов и платформенной логики, `desktop_drop` разрешён только
+  // адаптеру `apps/codelab_desktop/lib/core/platform/os_drop_region.dart`
+  // (правило app выше).
+  PackageRule(
+    'packages/flutter/codelab_ui/lib',
+    forbidden: ['package:desktop_drop/'],
   ),
   // Markdown в ленте desktop (design.md change `add-desktop-markdown`, D2,
   // D10). Парсер `gpt_markdown` и движок подсветки `val_highlight` - только
@@ -395,10 +495,26 @@ const rules = [
   // `core/platform/` app; Cubit-ы и виджеты идут через `ExternalLinkOpener`
   // (D5; `platform-integration.md`). Тот же порт открывает ссылки OSC 8
   // терминала (change `add-integrated-terminal`, D11, Q16) — второго правила нет.
+  // Открытие каталогов — второй порт `core/platform/`, `LocalFolderOpener`
+  // (changes `add-app-skills-page`, D8, и `add-settings-agents-modes`, D20.3,
+  // D21): его используют страницы «Skills & extensions» и «Agents & modes»;
+  // политика `ExternalLinkOpener` к путям из настроек не подходит. Правило то
+  // же, второго порта и второго правила нет.
   PackageRule(
     'apps/codelab_desktop/lib',
     forbidden: ['package:url_launcher/'],
     exclude: ['core/platform/'],
+    sealExclude: false,
+  ),
+  // Архитектуру процесса для раздела «About» даёт `Abi.current()` из
+  // `dart:ffi` (change `add-app-general-page`, D1): платформенный код app
+  // изолирован (AGENTS.md §11), поэтому `dart:ffi` разрешён только файлу
+  // `core/platform/build_info.dart`. Остальные файлы пользуются `BuildInfo`,
+  // поэтому исключение не запечатано.
+  PackageRule(
+    'apps/codelab_desktop/lib',
+    forbidden: ['dart:ffi'],
+    exclude: ['core/platform/build_info.dart'],
     sealExclude: false,
   ),
   // Панель Files: чтение файлов — порт `ProjectFiles` kit и `IoProjectFiles`

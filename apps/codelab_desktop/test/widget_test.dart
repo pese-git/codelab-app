@@ -1,36 +1,40 @@
 import 'dart:async';
 
+import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
+import 'package:codelab_acp_testing/codelab_acp_testing.dart';
+import 'package:codelab_acp_transports/codelab_acp_transports.dart';
+import 'package:codelab_client_acp/codelab_client_acp.dart';
+import 'package:codelab_client_core/codelab_client_core.dart'
+    show ConnectionProfile, ProfileSecretSource;
 import 'package:codelab_desktop/app/app_scope.dart';
 import 'package:codelab_desktop/app/codelab_app_widget.dart';
 import 'package:codelab_desktop/core/platform/project_folder_picker.dart';
-import 'package:codelab_desktop/core/platform/recent_projects_store.dart';
 import 'package:codelab_desktop/features/workbench/application/shell_cubit.dart';
-import 'package:codelab_desktop/features/workbench/presentation/widgets/debug_log_pane.dart';
+import 'package:codelab_desktop/features/protocol/application/protocol_pane_state.dart';
+import 'package:codelab_desktop/features/protocol/application/protocol_pane_cubit.dart';
+import 'package:codelab_desktop/features/protocol/presentation/protocol_pane.dart';
 import 'package:codelab_desktop/features/workbench/presentation/widgets/debug_log_viewer_dialog.dart';
 import 'package:codelab_desktop/features/workbench/presentation/widgets/main_pane.dart';
 import 'package:codelab_desktop/features/workbench/presentation/workbench_shell.dart'
     show selectPaletteCommand;
-import 'package:codelab_client_acp/codelab_client_acp.dart';
-import 'package:codelab_client_core/codelab_client_core.dart'
-    show ConnectionProfile, ProfileSecretSource;
-import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
-import 'package:codelab_acp_testing/codelab_acp_testing.dart';
-import 'package:codelab_acp_transports/codelab_acp_transports.dart';
+import 'package:codelab_desktop/l10n/app_localizations.dart';
+import 'package:codelab_desktop/l10n/app_localizations_en.dart';
 import 'package:codelab_ui/codelab_ui.dart';
-import 'package:fluent_ui/fluent_ui.dart' show ComboBox, FluentApp, FluentIcons;
+import 'package:fluent_ui/fluent_ui.dart' show FluentApp;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:structured_log_flutter/structured_log_flutter.dart'
     show LogBuffer;
-import 'package:structured_log_fluent/structured_log_fluent.dart'
-    show FluentLogViewerPage;
 
-import 'support/test_app_scope.dart';
-import 'support/transcript_rows.dart';
 import 'features/workbench/application/shell_cubit_characterization/harness.dart'
     show ThrowingStartTransport;
+import 'support/app_strings.dart';
+import 'support/fake_recent_projects_store.dart';
+import 'support/l10n_app.dart';
 import 'support/start_agent.dart';
+import 'support/test_app_scope.dart';
+import 'support/transcript_rows.dart';
 
 /// stdio-профиль окна вместо прежней формы подключения (задача 2.4 change
 /// `add-app-settings-shell`, D6). Метка и команда — произвольные литералы теста
@@ -105,7 +109,7 @@ void main() {
     expect(find.text('Projects'), findsOneWidget);
     expect(find.byType(CodeLabSessionPaneHeader), findsOneWidget);
     expect(find.byKey(CodeLabWorkbenchLayout.dockKey), findsNothing);
-    expect(find.byType(WorkbenchDebugLogPane), findsNothing);
+    expect(find.byType(WorkbenchProtocolPane), findsNothing);
     // D10 (switch-default-agent-to-dart): имя описания stdio-агента теперь
     // `codelab-agent (stdio)`; значение проверяется явно, не ослабляется.
     // Профиль виден в состоянии фасада (на экране его показывает только
@@ -313,6 +317,7 @@ void main() {
     final application = AcpClientApplication(transport: initialTransport);
     final logger = _RecordingLogger();
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -324,7 +329,7 @@ void main() {
       stdioTransportFactory: (_) => agentTransport,
       webSocketTransportFactory: (_) => FakeAcpTransport(),
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
       logger: logger,
     );
 
@@ -368,6 +373,7 @@ void main() {
     final agentTransport = FakeAcpTransport();
     final application = AcpClientApplication(transport: initialTransport);
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -379,7 +385,7 @@ void main() {
       stdioTransportFactory: (_) => FakeAcpTransport(),
       webSocketTransportFactory: (_) => agentTransport,
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
     );
 
     // Сначала «Use», потом выбор проекта: он и стартует агента (D20).
@@ -417,6 +423,7 @@ void main() {
     final agentTransport = FakeAcpTransport();
     final application = AcpClientApplication(transport: initialTransport);
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -428,7 +435,7 @@ void main() {
       stdioTransportFactory: (_) => agentTransport,
       webSocketTransportFactory: (_) => FakeAcpTransport(),
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
     );
 
     // Без проекта нет ни подключения, ни `session/new`.
@@ -465,6 +472,7 @@ void main() {
     final configs = <StdioAcpTransportConfig>[];
     final application = AcpClientApplication(transport: FakeAcpTransport());
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -479,7 +487,7 @@ void main() {
       },
       webSocketTransportFactory: (_) => FakeAcpTransport(),
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
     );
 
     // Сначала «Use», потом выбор проекта: он и стартует агента (D20).
@@ -506,6 +514,7 @@ void main() {
     final application = AcpClientApplication(transport: initialTransport);
     final logger = _RecordingLogger();
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -517,7 +526,7 @@ void main() {
       stdioTransportFactory: (_) => agentTransport,
       webSocketTransportFactory: (_) => FakeAcpTransport(),
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
       logger: logger,
     );
 
@@ -591,6 +600,7 @@ void main() {
     final agentTransport = FakeAcpTransport();
     final application = AcpClientApplication(transport: initialTransport);
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -602,7 +612,7 @@ void main() {
       stdioTransportFactory: (_) => agentTransport,
       webSocketTransportFactory: (_) => FakeAcpTransport(),
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
     );
     // Проект выбран явно: неявной папки нет (require-project-folder D1).
     await shellCubit.selectProject('/workspace');
@@ -702,6 +712,7 @@ void main() {
     final agentTransport = FakeAcpTransport();
     final application = AcpClientApplication(transport: initialTransport);
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -713,7 +724,7 @@ void main() {
       stdioTransportFactory: (_) => agentTransport,
       webSocketTransportFactory: (_) => FakeAcpTransport(),
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
     );
     // Проект выбран явно: неявной папки нет (require-project-folder D1).
     await shellCubit.selectProject('/workspace');
@@ -799,6 +810,7 @@ void main() {
       final agentTransport = FakeAcpTransport();
       final application = AcpClientApplication(transport: initialTransport);
       final shellCubit = CodeLabShellCubit(
+        strings: FixedAppStrings(AppLocalizationsEn()),
         profile: codelabAgentStdioProfile,
         application: application,
         createSessionUseCase: CreateSession(application),
@@ -810,7 +822,7 @@ void main() {
         stdioTransportFactory: (_) => agentTransport,
         webSocketTransportFactory: (_) => FakeAcpTransport(),
         projectFolderPicker: _FakeProjectFolderPicker(),
-        recentProjectsStore: _FakeRecentProjectsStore(),
+        recentProjectsStore: FakeRecentProjectsStore(),
       );
       // Проект выбран явно: неявной папки нет (require-project-folder D1).
       await shellCubit.selectProject('/workspace');
@@ -922,6 +934,7 @@ void main() {
     final agentTransport = FakeAcpTransport();
     final application = AcpClientApplication(transport: initialTransport);
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -933,7 +946,7 @@ void main() {
       stdioTransportFactory: (_) => agentTransport,
       webSocketTransportFactory: (_) => FakeAcpTransport(),
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
     );
     // Проект выбран явно: неявной папки нет (require-project-folder D1).
     await shellCubit.selectProject('/workspace');
@@ -1005,6 +1018,7 @@ void main() {
     final application = AcpClientApplication(transport: initialTransport);
     final logger = _RecordingLogger();
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -1016,7 +1030,7 @@ void main() {
       stdioTransportFactory: (_) => agentTransport,
       webSocketTransportFactory: (_) => FakeAcpTransport(),
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
       logger: logger,
     );
 
@@ -1082,6 +1096,7 @@ void main() {
     final application = AcpClientApplication(transport: FakeAcpTransport());
     final logger = _RecordingLogger();
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -1096,7 +1111,7 @@ void main() {
       },
       webSocketTransportFactory: (_) => FakeAcpTransport(),
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
       logger: logger,
     );
     // Проект выбран явно: неявной папки нет (require-project-folder D1).
@@ -1128,6 +1143,7 @@ void main() {
     var reconnectAttempts = 0;
     final logger = _RecordingLogger();
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -1146,7 +1162,7 @@ void main() {
       },
       webSocketTransportFactory: (_) => FakeAcpTransport(),
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
       logger: logger,
     );
 
@@ -1174,142 +1190,6 @@ void main() {
     await shellCubit.close();
     await application.dispose();
   });
-
-  test(
-    'inspector tracks tool calls approvals raw details and protocol',
-    () async {
-      final initialTransport = FakeAcpTransport();
-      final agentTransport = FakeAcpTransport();
-      final binding = CodeLabTestBinding(
-        project: '/workspace',
-        transport: initialTransport,
-        stdioTransportFactory: (_) => agentTransport,
-      );
-      final application = binding.scope.resolve<AcpClientApplication>();
-      final shellCubit = binding.scope.resolve<CodeLabShellCubit>();
-
-      await shellCubit.startWith();
-
-      final createRequestFuture = agentTransport.sent.first;
-      final createFuture = shellCubit.createSession();
-      final createRequest = await createRequestFuture as dynamic;
-      agentTransport.emitInbound(
-        JsonRpcMessage.response(
-          id: createRequest.id as JsonRpcId,
-          result: const {'sessionId': 'session-1'},
-        ),
-      );
-      await createFuture;
-
-      final promptRequestFuture = agentTransport.sent.first;
-      final submitFuture = shellCubit.submitPrompt('inspect tool');
-      final promptRequest = await promptRequestFuture as dynamic;
-
-      agentTransport.emitInbound(
-        JsonRpcMessage.notification(
-          method: sessionUpdateMethod,
-          params: SessionNotification(
-            sessionId: const SessionId('session-1'),
-            update: SessionUpdate.toolCallUpdate(
-              toolCallUpdate: ToolCallUpdate(
-                toolCallId: const ToolCallId('tool-1'),
-                title: 'Patch file',
-                kind: ToolKind.edit,
-                status: ToolCallStatus.inProgress,
-                content: const [
-                  ToolCallContent.diff(
-                    diff: Diff(
-                      path: '/workspace/lib/app.dart',
-                      newText: 'next',
-                    ),
-                  ),
-                ],
-                rawInput: const {'path': '/workspace/lib/app.dart'},
-              ),
-            ),
-          ).toJson(),
-        ),
-      );
-      agentTransport.emitInbound(
-        JsonRpcMessage.request(
-          id: const JsonRpcId.integer(42),
-          method: sessionRequestPermissionMethod,
-          params: RequestPermissionRequest(
-            sessionId: const SessionId('session-1'),
-            toolCall: ToolCallUpdate(
-              toolCallId: const ToolCallId('tool-1'),
-              title: 'Patch file',
-              kind: ToolKind.edit,
-              status: ToolCallStatus.inProgress,
-              rawInput: const {'path': '/workspace/lib/app.dart'},
-            ),
-            options: const [
-              PermissionOption(
-                optionId: PermissionOptionId('allow-once'),
-                name: 'Allow once',
-                kind: PermissionOptionKind.allowOnce,
-              ),
-              PermissionOption(
-                optionId: PermissionOptionId('reject-once'),
-                name: 'Reject',
-                kind: PermissionOptionKind.rejectOnce,
-              ),
-            ],
-          ).toJson(),
-        ),
-      );
-
-      final inspectorEntries = shellCubit.state.inspectorEntries;
-      expect(
-        inspectorEntries.any(
-          (entry) => entry.category == CodeLabInspectorCategory.approval,
-        ),
-        isTrue,
-      );
-      expect(
-        inspectorEntries.any(
-          (entry) =>
-              entry.category == CodeLabInspectorCategory.toolCall &&
-              entry.title == 'Patch file',
-        ),
-        isTrue,
-      );
-      expect(
-        inspectorEntries.any(
-          (entry) =>
-              entry.category == CodeLabInspectorCategory.protocol &&
-              entry.title == 'session/update tool_call_update',
-        ),
-        isTrue,
-      );
-      expect(
-        inspectorEntries
-            .expand((entry) => entry.details)
-            .map((detail) => detail.value),
-        contains('/workspace/lib/app.dart (new)'),
-      );
-      expect(
-        inspectorEntries.map((entry) => entry.rawInput).whereType<String>(),
-        anyElement(contains('/workspace/lib/app.dart')),
-      );
-
-      await application.respondToPermission(
-        const RespondToPermissionCommand.cancelled(
-          sessionId: SessionId('session-1'),
-          approvalId: ApprovalRequestId('permission-42'),
-        ),
-      );
-      agentTransport.emitInbound(
-        JsonRpcMessage.response(
-          id: promptRequest.id as JsonRpcId,
-          result: const {'stopReason': 'end_turn'},
-        ),
-      );
-      await submitFuture.timeout(const Duration(seconds: 2));
-
-      await closeCodeLabRootScopeInTest();
-    },
-  );
 
   test('respondToApproval maps a pending approval and resolves it via the use '
       'case', () async {
@@ -1577,6 +1457,7 @@ void main() {
     final application = AcpClientApplication(transport: initialTransport);
     final logger = _RecordingLogger();
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -1588,7 +1469,7 @@ void main() {
       stdioTransportFactory: (_) => agentTransport,
       webSocketTransportFactory: (_) => FakeAcpTransport(),
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
       logger: logger,
     );
     // Проект выбран явно: неявной папки нет (require-project-folder D1).
@@ -1635,12 +1516,6 @@ void main() {
     expect(shellCubit.state.canCancel, isFalse);
     expect(shellCubit.state.isPromptSubmitting, isTrue);
     expect(logger.entries.last['event'], contains('Cancelled prompt turn'));
-    expect(
-      shellCubit.state.inspectorEntries
-          .firstWhere((entry) => entry.title.startsWith('Prompt turn'))
-          .status,
-      PromptTurnStatus.cancelling.name,
-    );
     expect(
       shellCubit.state.transcriptRows
           .whereType<CodeLabToolCallRow>()
@@ -1697,6 +1572,7 @@ void main() {
     final application = AcpClientApplication(transport: initialTransport);
     final logger = _RecordingLogger();
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -1708,7 +1584,7 @@ void main() {
       stdioTransportFactory: (_) => agentTransport,
       webSocketTransportFactory: (_) => FakeAcpTransport(),
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
       logger: logger,
     );
     // Проект выбран явно: неявной папки нет (require-project-folder D1).
@@ -1751,6 +1627,7 @@ void main() {
     final application = AcpClientApplication(transport: initialTransport);
     final logger = _RecordingLogger();
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -1765,7 +1642,7 @@ void main() {
       },
       webSocketTransportFactory: (_) => FakeAcpTransport(),
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
       logger: logger,
     );
 
@@ -1815,6 +1692,7 @@ void main() {
       final application = AcpClientApplication(transport: initialTransport);
       final logger = _RecordingLogger();
       final shellCubit = CodeLabShellCubit(
+        strings: FixedAppStrings(AppLocalizationsEn()),
         profile: codelabAgentStdioProfile,
         application: application,
         createSessionUseCase: CreateSession(application),
@@ -1829,7 +1707,7 @@ void main() {
         },
         webSocketTransportFactory: (_) => FakeAcpTransport(),
         projectFolderPicker: _FakeProjectFolderPicker(),
-        recentProjectsStore: _FakeRecentProjectsStore(),
+        recentProjectsStore: FakeRecentProjectsStore(),
         logger: logger,
       );
 
@@ -1887,6 +1765,7 @@ void main() {
     final application = AcpClientApplication(transport: FakeAcpTransport());
     final logger = _RecordingLogger();
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -1901,7 +1780,7 @@ void main() {
       },
       webSocketTransportFactory: (_) => FakeAcpTransport(),
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
       logger: logger,
     );
     // Проект выбран явно: неявной папки нет (require-project-folder D1).
@@ -1926,6 +1805,7 @@ void main() {
     final application = AcpClientApplication(transport: FakeAcpTransport());
     final logger = _RecordingLogger();
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -1940,7 +1820,7 @@ void main() {
       },
       webSocketTransportFactory: (_) => FakeAcpTransport(),
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
       logger: logger,
     );
     // Проект выбран явно: неявной папки нет (require-project-folder D1).
@@ -1968,6 +1848,7 @@ void main() {
     final application = AcpClientApplication(transport: initialTransport);
     final logger = _RecordingLogger();
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -1982,7 +1863,7 @@ void main() {
         return agentTransport;
       },
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
       // Токен — значение переменной окружения: профиль хранит ссылку `env:`.
       secrets: const ProfileSecretSource({'AGENT_TOKEN': 'secret-token'}),
       logger: logger,
@@ -2031,6 +1912,7 @@ void main() {
     // окружения в момент открытия транспорта, а не хранится (D13, D15).
     final environment = {'AGENT_TOKEN': 'initial-token'};
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -2045,7 +1927,7 @@ void main() {
         return replacements.removeAt(0);
       },
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
       secrets: ProfileSecretSource(environment),
       logger: logger,
     );
@@ -2098,6 +1980,7 @@ void main() {
     var attempts = 0;
     final logger = _RecordingLogger();
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -2114,7 +1997,7 @@ void main() {
         return attempts == 1 ? FakeAcpTransport() : _FailingStartTransport();
       },
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
       logger: logger,
     );
     // Проект выбран явно: неявной папки нет (require-project-folder D1).
@@ -2141,91 +2024,19 @@ void main() {
     await application.dispose();
   });
 
-  test('inspector raw input redacts sensitive tool call fields', () async {
-    final initialTransport = FakeAcpTransport();
-    final agentTransport = FakeAcpTransport();
-    final application = AcpClientApplication(transport: initialTransport);
-    final shellCubit = CodeLabShellCubit(
-      profile: codelabAgentStdioProfile,
-      application: application,
-      createSessionUseCase: CreateSession(application),
-      sendPromptUseCase: SendPrompt(application),
-      cancelTurnUseCase: CancelTurn(application),
-      reconnectUseCase: Reconnect(application),
-      respondToPermissionUseCase: RespondToPermission(application),
-      setSessionConfigOptionUseCase: SetSessionConfigOption(application),
-      stdioTransportFactory: (_) => agentTransport,
-      webSocketTransportFactory: (_) => FakeAcpTransport(),
-      projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
-    );
-    // Проект выбран явно: неявной папки нет (require-project-folder D1).
-    await shellCubit.selectProject('/workspace');
-
-    await shellCubit.startWith();
-    final createRequestFuture = agentTransport.sent.first;
-    final createFuture = shellCubit.createSession();
-    final createRequest = await createRequestFuture as dynamic;
-    agentTransport.emitInbound(
-      JsonRpcMessage.response(
-        id: createRequest.id as JsonRpcId,
-        result: const {'sessionId': 'session-1'},
-      ),
-    );
-    await createFuture;
-
-    final promptRequestFuture = agentTransport.sent.first;
-    final submitFuture = shellCubit.submitPrompt('call the api');
-    final promptRequest = await promptRequestFuture as dynamic;
-
-    agentTransport.emitInbound(
-      JsonRpcMessage.notification(
-        method: sessionUpdateMethod,
-        params: SessionNotification(
-          sessionId: const SessionId('session-1'),
-          update: SessionUpdate.toolCallUpdate(
-            toolCallUpdate: ToolCallUpdate(
-              toolCallId: const ToolCallId('tool-1'),
-              title: 'Call API',
-              kind: ToolKind.fetch,
-              status: ToolCallStatus.inProgress,
-              rawInput: const {
-                'url': 'https://api.example.test',
-                'apiKey': 'sk-super-secret-value',
-              },
-            ),
-          ),
-        ).toJson(),
-      ),
-    );
-
-    final rawInputs = shellCubit.state.inspectorEntries
-        .map((entry) => entry.rawInput)
-        .whereType<String>();
-    expect(rawInputs, isNotEmpty);
-    for (final rawInput in rawInputs) {
-      expect(rawInput, isNot(contains('sk-super-secret-value')));
-    }
-    expect(rawInputs, anyElement(contains(redactedSecret)));
-
-    agentTransport.emitInbound(
-      JsonRpcMessage.response(
-        id: promptRequest.id as JsonRpcId,
-        result: const {'stopReason': 'end_turn'},
-      ),
-    );
-    await submitFuture.timeout(const Duration(seconds: 2));
-
-    await shellCubit.close();
-    await application.dispose();
-  });
-
   test(
     'connect redacts secrets leaked through transport factory failures',
     () async {
-      final application = AcpClientApplication(transport: FakeAcpTransport());
+      // Текст исключения попадает в журнал только при `full`; при
+      // `metadataOnly` там лишь класс ошибки (D3 change
+      // `redesign-protocol-pane`), маскировать нечего.
+      final application = AcpClientApplication(
+        transport: FakeAcpTransport(),
+        protocolPayloads: ProtocolPayloadPolicy.full,
+      );
       final logger = _RecordingLogger();
       final shellCubit = CodeLabShellCubit(
+        strings: FixedAppStrings(AppLocalizationsEn()),
         profile: codelabAgentStdioProfile,
         application: application,
         createSessionUseCase: CreateSession(application),
@@ -2239,7 +2050,7 @@ void main() {
         },
         webSocketTransportFactory: (_) => FakeAcpTransport(),
         projectFolderPicker: _FakeProjectFolderPicker(),
-        recentProjectsStore: _FakeRecentProjectsStore(),
+        recentProjectsStore: FakeRecentProjectsStore(),
         logger: logger,
       );
       // Проект выбран явно: неявной папки нет (require-project-folder D1).
@@ -2265,6 +2076,7 @@ void main() {
     final application = AcpClientApplication(transport: initialTransport);
     final logger = _RecordingLogger();
     final shellCubit = CodeLabShellCubit(
+      strings: FixedAppStrings(AppLocalizationsEn()),
       profile: codelabAgentStdioProfile,
       application: application,
       createSessionUseCase: CreateSession(application),
@@ -2276,7 +2088,7 @@ void main() {
       stdioTransportFactory: (_) => agentTransport,
       webSocketTransportFactory: (_) => FakeAcpTransport(),
       projectFolderPicker: _FakeProjectFolderPicker(),
-      recentProjectsStore: _FakeRecentProjectsStore(),
+      recentProjectsStore: FakeRecentProjectsStore(),
       logger: logger,
     );
     // Проект выбран явно: неявной папки нет (require-project-folder D1).
@@ -2496,113 +2308,23 @@ void main() {
     await tester.tap(find.text('/logs'));
     await tester.pumpAndSettle();
 
-    // Протокол и debug log — панель Protocol дока (change
-    // `redesign-workbench-shell`, D5); полноэкранный просмотр — Expand.
+    // Протокол и журнал — панель Protocol дока (`redesign-workbench-shell`,
+    // D5); `/logs` открывает вид Log, а полноэкранный просмотр — только
+    // `Expand` (`redesign-protocol-pane`, D8).
     expect(shellCubit.state.openPanes, [ToolPane.protocol]);
     expect(shellCubit.state.activePane, ToolPane.protocol);
     expect(shellCubit.state.isCommandPaletteOpen, isFalse);
     expect(find.byType(DebugLogViewerDialog), findsNothing);
-    expect(find.byType(WorkbenchDebugLogPane), findsOneWidget);
+    expect(find.byType(WorkbenchProtocolPane), findsOneWidget);
+    expect(
+      binding.scope.resolve<ProtocolPaneCubit>().state.view,
+      ProtocolView.log,
+    );
     expect(shellCubit.state.activeSessionId, isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await closeCodeLabRootScopeInTest();
   });
-
-  testWidgets('the docked Debug log panel\'s Expand button opens the same '
-      'full-screen log viewer as /logs', (tester) async {
-    final binding = CodeLabTestBinding(project: '/workspace');
-    await tester.pumpWidget(
-      binding.bootstrap(child: const CodeLabApp(startOnLaunch: false)),
-    );
-    final shellCubit = binding.scope.resolve<CodeLabShellCubit>();
-    shellCubit.togglePane(ToolPane.protocol);
-    await tester.pump();
-
-    expect(find.byType(DebugLogViewerDialog), findsNothing);
-
-    await tester.tap(
-      find.descendant(
-        of: find.byType(WorkbenchDebugLogPane),
-        matching: find.byIcon(FluentIcons.full_screen),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.byType(DebugLogViewerDialog), findsOneWidget);
-    expect(find.byType(FluentLogViewerPage), findsOneWidget);
-
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pumpAndSettle();
-    expect(find.byType(DebugLogViewerDialog), findsNothing);
-    expect(find.byType(WorkbenchDebugLogPane), findsOneWidget);
-    expect(shellCubit.state.activeSessionId, isNull);
-
-    await tester.pumpWidget(const SizedBox.shrink());
-    await closeCodeLabRootScopeInTest();
-  });
-
-  testWidgets(
-    'the docked Debug log panel is structured_log_fluent\'s FluentLogViewer '
-    '— its category selector appears once protocol-trace events start '
-    'arriving alongside application ones, filtering is a view concern, not '
-    'a capture toggle',
-    (tester) async {
-      final initialTransport = FakeAcpTransport();
-      final agentTransport = FakeAcpTransport();
-      final binding = CodeLabTestBinding(
-        project: '/workspace',
-        transport: initialTransport,
-        stdioTransportFactory: (_) => agentTransport,
-      );
-      await tester.pumpWidget(
-        binding.bootstrap(child: const CodeLabApp(startOnLaunch: false)),
-      );
-      final shellCubit = binding.scope.resolve<CodeLabShellCubit>();
-      shellCubit.togglePane(ToolPane.protocol);
-      await tester.pump();
-
-      // LogCategoryComboBox hides itself below 2 distinct categories — the
-      // buffer is empty at this point, so no selector yet.
-      expect(find.text('All types'), findsNothing);
-
-      final logBuffer = binding.scope.resolve<LogBuffer>();
-
-      await tester.runAsync(() => shellCubit.startWith());
-      await tester.pump();
-      final createRequestFuture = agentTransport.sent.first;
-      final createFuture = shellCubit.createSession();
-      final createRequest =
-          await tester.runAsync(() => createRequestFuture) as dynamic;
-      agentTransport.emitInbound(
-        JsonRpcMessage.response(
-          id: createRequest.id as JsonRpcId,
-          result: const {'sessionId': 'session-1'},
-        ),
-      );
-      await tester.runAsync(() => createFuture);
-      await tester.pump();
-
-      // Session creation always traces its protocol request/response — the
-      // in-app viewer captures it unconditionally now (no capture toggle).
-      expect(
-        logBuffer.entries.value.any((e) => e['category'] == 'protocol'),
-        isTrue,
-      );
-      expect(
-        logBuffer.entries.value.any((e) => e['category'] == 'application'),
-        isTrue,
-      );
-
-      // Two distinct categories are now present — the docked panel's
-      // FluentLogViewer shows its category selector.
-      expect(find.text('All types'), findsWidgets);
-      expect(find.byType(ComboBox<String?>), findsWidgets);
-
-      await tester.pumpWidget(const SizedBox.shrink());
-      await closeCodeLabRootScopeInTest();
-    },
-  );
 
   testWidgets(
     'selecting an unavailable command keeps the palette open without a '
@@ -3535,6 +3257,7 @@ void main() {
       final agentTransport = FakeAcpTransport();
       final application = AcpClientApplication(transport: initialTransport);
       final shellCubit = CodeLabShellCubit(
+        strings: FixedAppStrings(AppLocalizationsEn()),
         profile: codelabAgentStdioProfile,
         application: application,
         createSessionUseCase: CreateSession(application),
@@ -3546,7 +3269,7 @@ void main() {
         stdioTransportFactory: (_) => agentTransport,
         webSocketTransportFactory: (_) => FakeAcpTransport(),
         projectFolderPicker: _FakeProjectFolderPicker(),
-        recentProjectsStore: _FakeRecentProjectsStore(),
+        recentProjectsStore: FakeRecentProjectsStore(),
       );
       // Проект выбран явно: неявной папки нет (require-project-folder D1).
       // Выбор проекта стартует агента (D13), поэтому и он идёт в зоне
@@ -3740,6 +3463,8 @@ void main() {
 
         Future<void> pumpMainPane(CodeLabShellState state) => tester.pumpWidget(
           FluentApp(
+            localizationsDelegates: l10nTestDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
             home: WorkbenchMainPane(state: state, cubit: harness.shellCubit),
           ),
         );
@@ -3794,6 +3519,73 @@ void main() {
       },
     );
 
+    // Требование «Чек-лист задач с id, владельцем и блокерами», сценарий
+    // «Сводка скрыта при открытой панели Plan» (agent-workbench-ui, change
+    // `add-subagents-and-tasks`, D27, решение пользователя 2026-11-10):
+    // сводка над композером дублирует открытую панель Plan, поэтому пока
+    // панель в доке, сводки нет; после закрытия — снова по прежним правилам.
+    // Красный тест: сейчас `WorkbenchMainPane` не смотрит на `openPanes`.
+    testWidgets('the docked plan summary is hidden while the Plan pane is '
+        'open and returns once it is closed', (tester) async {
+      final harness = await createSessionCubit(tester: tester);
+      addTearDown(harness.shellCubit.close);
+      addTearDown(harness.application.dispose);
+
+      const plan = [
+        CodeLabPlanEntry(
+          content: 'Reproduce the token refresh race condition',
+          status: CodeLabPlanEntryStatus.inProgress,
+          priority: CodeLabPlanEntryPriority.high,
+        ),
+      ];
+      CodeLabShellState stateWith() => harness.shellCubit.state.copyWith(
+        transcriptRows: const [
+          CodeLabUserRow(id: 'user-1', text: 'Fix the token refresh race.'),
+        ],
+        currentPlan: plan,
+      );
+      Future<void> pumpMainPane() => tester.pumpWidget(
+        FluentApp(
+          localizationsDelegates: l10nTestDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: WorkbenchMainPane(
+            state: stateWith(),
+            cubit: harness.shellCubit,
+          ),
+        ),
+      );
+
+      await pumpMainPane();
+      expect(find.byType(CodeLabActivityBar), findsOneWidget);
+      expect(
+        find.text('Reproduce the token refresh race condition'),
+        findsOneWidget,
+      );
+
+      harness.shellCubit.togglePane(ToolPane.plan);
+      expect(harness.shellCubit.state.openPanes, contains(ToolPane.plan));
+      await pumpMainPane();
+      expect(find.byType(CodeLabActivityBar), findsNothing);
+      expect(
+        find.text('Reproduce the token refresh race condition'),
+        findsNothing,
+      );
+
+      harness.shellCubit.togglePane(ToolPane.plan);
+      expect(
+        harness.shellCubit.state.openPanes,
+        isNot(contains(ToolPane.plan)),
+      );
+      await pumpMainPane();
+      expect(find.byType(CodeLabActivityBar), findsOneWidget);
+      expect(
+        find.text('Reproduce the token refresh race condition'),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('dismissing the plan from the activity bar clears it on the '
         'real cubit', (tester) async {
       final harness = await createSessionCubit(tester: tester);
@@ -3815,6 +3607,8 @@ void main() {
       );
       await tester.pumpWidget(
         FluentApp(
+          localizationsDelegates: l10nTestDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: WorkbenchMainPane(
             state: stateWithTranscript,
             cubit: harness.shellCubit,
@@ -3852,6 +3646,8 @@ void main() {
       );
       await tester.pumpWidget(
         FluentApp(
+          localizationsDelegates: l10nTestDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: WorkbenchMainPane(state: state, cubit: harness.shellCubit),
         ),
       );
@@ -3867,6 +3663,8 @@ void main() {
 
       await tester.pumpWidget(
         FluentApp(
+          localizationsDelegates: l10nTestDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: WorkbenchMainPane(
             state: state.copyWith(
               connectionStatus: CodeLabConnectionStatus.reconnecting,
@@ -3880,6 +3678,8 @@ void main() {
 
       await tester.pumpWidget(
         FluentApp(
+          localizationsDelegates: l10nTestDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: WorkbenchMainPane(
             state: state.copyWith(
               connectionStatus: CodeLabConnectionStatus.failed,
@@ -3895,6 +3695,8 @@ void main() {
 
       await tester.pumpWidget(
         FluentApp(
+          localizationsDelegates: l10nTestDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: WorkbenchMainPane(
             state: state.copyWith(
               connectionStatus: CodeLabConnectionStatus.connected,
@@ -3925,6 +3727,8 @@ void main() {
       );
       await tester.pumpWidget(
         FluentApp(
+          localizationsDelegates: l10nTestDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: WorkbenchMainPane(
             state: failed.copyWith(
               transcriptRows: const [CodeLabUserRow(id: 'u', text: 'hi')],
@@ -3938,6 +3742,8 @@ void main() {
 
       await tester.pumpWidget(
         FluentApp(
+          localizationsDelegates: l10nTestDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: WorkbenchMainPane(state: failed, cubit: harness.shellCubit),
         ),
       );
@@ -3955,6 +3761,8 @@ void main() {
 
       await tester.pumpWidget(
         FluentApp(
+          localizationsDelegates: l10nTestDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: WorkbenchMainPane(
             state: harness.shellCubit.state.copyWith(
               connectionStatus: CodeLabConnectionStatus.lost,
@@ -4023,6 +3831,8 @@ void main() {
       );
       await tester.pumpWidget(
         FluentApp(
+          localizationsDelegates: l10nTestDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
           home: Center(
             child: SizedBox(
               width: 580,
@@ -4080,6 +3890,7 @@ void main() {
       final application = AcpClientApplication(transport: initialTransport);
       final logger = _RecordingLogger();
       final shellCubit = CodeLabShellCubit(
+        strings: FixedAppStrings(AppLocalizationsEn()),
         profile: codelabAgentStdioProfile,
         application: application,
         createSessionUseCase: CreateSession(application),
@@ -4091,7 +3902,7 @@ void main() {
         stdioTransportFactory: (_) => agentTransport,
         webSocketTransportFactory: (_) => FakeAcpTransport(),
         projectFolderPicker: _FakeProjectFolderPicker(),
-        recentProjectsStore: _FakeRecentProjectsStore(),
+        recentProjectsStore: FakeRecentProjectsStore(),
         logger: logger,
       );
       // Проект выбран явно: неявной папки нет (require-project-folder D1).
@@ -4599,6 +4410,8 @@ void main() {
 
         await tester.pumpWidget(
           FluentApp(
+            localizationsDelegates: l10nTestDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
             home: WorkbenchMainPane(state: state, cubit: harness.shellCubit),
           ),
         );
@@ -4632,6 +4445,7 @@ void main() {
       final agentTransport = FakeAcpTransport();
       final application = AcpClientApplication(transport: initialTransport);
       final shellCubit = CodeLabShellCubit(
+        strings: FixedAppStrings(AppLocalizationsEn()),
         profile: codelabAgentStdioProfile,
         application: application,
         createSessionUseCase: CreateSession(application),
@@ -4643,7 +4457,7 @@ void main() {
         stdioTransportFactory: (_) => agentTransport,
         webSocketTransportFactory: (_) => FakeAcpTransport(),
         projectFolderPicker: _FakeProjectFolderPicker(),
-        recentProjectsStore: _FakeRecentProjectsStore(),
+        recentProjectsStore: FakeRecentProjectsStore(),
       );
       // Проект выбран явно: неявной папки нет (require-project-folder D1).
       await shellCubit.selectProject('/workspace');
@@ -5005,22 +4819,6 @@ final class _FakeProjectFolderPicker implements ProjectFolderPicker {
 
   @override
   Future<String?> pickFolder({String? initialDirectory}) async => nextResult;
-}
-
-/// In-memory stand-in for [RecentProjectsStore] — avoids touching the real
-/// `shared_preferences` plugin (unavailable without platform-channel mocking)
-/// in plain `test()`/`testWidgets()` runs.
-final class _FakeRecentProjectsStore implements RecentProjectsStore {
-  final List<RecentProject> _entries = [];
-
-  @override
-  Future<List<RecentProject>> load() async => List.unmodifiable(_entries);
-
-  @override
-  Future<void> record(String path) async {
-    _entries.removeWhere((entry) => entry.path == path);
-    _entries.insert(0, RecentProject(path: path, lastOpenedAt: DateTime.now()));
-  }
 }
 
 /// In-memory [Logger] used by the `plan progress checklist` group's
