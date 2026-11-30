@@ -59,3 +59,19 @@ int? jsonRpcErrorCodeOf(Object error) => switch (error) {
   AcpClientApplicationException(cause: JsonRpcError(:final code)) => code,
   _ => null,
 };
+
+/// Поля контекста записи журнала о сбое без текста агента (D3).
+///
+/// Почему: `_requireCurrentAttempt` и `_completePendingRequest` собирали
+/// `error_class` и `error_code` каждая по-своему, и правило могло разойтись с
+/// [describeFailureMetadata]. Набор полей определяется здесь одним местом.
+///
+/// Для чего: при `metadataOnly` запись несёт класс ошибки и, если причина —
+/// `JsonRpcError`, её код; текста `message` и `data` в результате нет.
+///
+/// Как использовать: класть результат в `context` записи диагностики вместо
+/// текста ошибки; при `full` вызывающий пишет замаскированный текст сам.
+Map<String, Object?> failureMetadataContext(Object error) => {
+  'error_class': error.runtimeType.toString(),
+  'error_code': ?jsonRpcErrorCodeOf(error),
+};
