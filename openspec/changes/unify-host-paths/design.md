@@ -12,7 +12,10 @@
 | `trusted_projects`, корень проекта | `ConfigLoader._withCanonicalTrust`, `_canonical` | остаются в форме хоста (по чтению кода) |
 | пути PERM-11, корни навыков, `cwd` MCP | `agent_config_paths.dart`, `skill_roots.dart`, `stdio_process_transport.dart` | переводят `toCorePath`/`toHostPath` — правильно, но каждый сам |
 | исходящие пути ACP | `event_projection.dart`, `acp_client_env.dart` | уходят в форме ядра `/c/…` |
-| `CODELAB_CONFIG` | `isAbsoluteConfigPath` (своя регулярка, без UNC) | третье определение «абсолютного» |
+| `CODELAB_CONFIG`, `--config`, `codelabHome` писателя, цель ссылки конфига | `isAbsoluteConfigPath` (своя регулярка, без UNC; принимает `C:\…` на любой ОС) | третье определение «абсолютного» |
+| доверие и корень проекта внутри ядра | `codelab_agent_core/lib/src/config/key_path.dart`: `isAbsolutePath` (`/…`, `\…` и любое `X:` — в том числе `C:demo`), `pathComponents` (режет по `/` и `\`), `samePath`; вызовы — `resolve.dart` (`_trustedProjectsPaths`, сравнение с `projectRoot`), `core_config.dart` (`forSessionCwd`), `agent_runtime.dart` (выбор снимка папки, доверие, ключи логов) | четвёртое определение «абсолютного», и оно — в ядре: строка хоста `\work` или `C:work` проходит как абсолютная, а на POSIX `/x/a\b` совпадает с `/x/a/b` |
+| корень дисков при подъёме к репозиторию | `skill_roots.dart` `projectLevels`: `topWindows = RegExp(r'^/[A-Za-z]$')` | знание формы ядра для Windows вне `HostPaths` |
+| ссылки проектных слоёв конфига | `config_link_containment.dart`: `_separators`, `_isAbsolute`, `replaceAll(r'\', '/')`, разбор UNC в `resolveConfigLinks` | работает только с путями хоста (сравнение «цель внутри `<cwd>/.codelab`»), в форму ядра не переводит; решение — D6, «Пути хоста, которые остаются вне `HostPaths`» |
 
 Что проверено в `path-1.9.1` (кэш pub; `pubspec.lock` — 1.9.1, ограничение в workspace — `^1.9.0`):
 - в `lib/` нет `dart:io`; текущий каталог берётся через `Uri.base`;
@@ -91,19 +94,27 @@ final class HostPaths {
 
 ### D2. `package:path`: где и как
 
-- **`codelab_agent_core`** — прямая зависимость `path: ^1.9.0`. PKG-2 становится `{http, meta, collection, async, crypto, path}`; правятся `coreAllowlist` в `pubspec_allowlist_test.dart`, PKG-2 в `codelab_agent_core/AGENTS.md`, §1.2 в `01-layers-and-packages.md` и spec workspace-architecture. `path` уже в транзитивном замыкании ядра (`http` → `http_parser` → `source_span` → `path`). Нового кода в сборку это не добавляет, а web-компиляцию не ломает: `path` web-безопасен.
+- **`codelab_agent_core`** — прямая зависимость `path: ^1.9.0`. PKG-2 становится `{http, meta, collection, async, crypto, path}`; правятся `coreAllowlist` в `pubspec_allowlist_test.dart`, PKG-2 в `codelab_agent_core/AGENTS.md`, §1.2 (allowlist в `pubspec.yaml`) и §1.5 (инвариант PKG-2) в `docs/architecture/proposals/agent-core/01-layers-and-packages.md` и spec workspace-architecture. Тест `reports a dependency outside the allowlist` в `pubspec_allowlist_test.dart` сейчас берёт `path` примером лишней зависимости ядра; после правки allowlist он стал бы красным по ложной причине, поэтому пример меняется на пакет вне allowlist (`yaml`, его ядру запрещает и CFG-5). `path` уже в транзитивном замыкании ядра (`http` → `http_parser` → `source_span` → `path`). Нового кода в сборку это не добавляет, а web-компиляцию не ломает: `path` web-безопасен.
 - **Только явные контексты.** Ядру разрешены `p.posix` и `p.windows`. Верхнеуровневые функции (`p.join`, `p.normalize`, `p.current`, `p.context`, `p.style`) берут стиль из `Uri.base`, то есть ОС процесса. На Windows VM они дали бы `\` в путях ядра и скрыто прочитали бы платформу. Новое правило сторожа в `rules.dart`:
 
   ```dart
   PackageRule(
     'packages/dart/codelab_agent_core',
     forbidden: ['package:path/'],
-    exclude: ['src/env/host_paths.dart'],
+    exclude: ['lib/src/env/host_paths.dart'],
     sealExclude: false,
   ),
   ```
 
-  Импорт `path` разрешён одному файлу. Что внутри файла нет верхнеуровневых функций, проверяют ревью и тест таблицы: на Linux неявный контекст — POSIX, и кейсы Windows упали бы.
+  Путь в `exclude` — от каталога правила (`rule.dir`). Для правила на корень пакета сканер (`codelab_architecture_tests/test/support/import_scanner.dart`, `_rel` и `_excluded`) считает его от корня пакета, вместе с `lib/`, — как у существующего правила `codelab_acp_transports` (`exclude: ['lib/io.dart', 'lib/src/io/']`). Запись `src/env/host_paths.dart` не совпала бы ни с одним файлом, и сторож запретил бы импорт и самому модулю.
+
+  Импорт `path` разрешён одному файлу, и только в виде
+
+  ```dart
+  import 'package:path/path.dart' as p show posix, windows, Context;
+  ```
+
+  `show` закрывает верхнеуровневые функции компилятором: `p.join`, `p.normalize`, `p.current` и `p.context` в файле не разрешатся. Тест таблицы ловит ошибку второй раз: на Linux неявный контекст — POSIX, и кейсы Windows упали бы. Отдельного правила сторожа для формы импорта нет: файл один, форму закрепляет ревью и doc-комментарий модуля.
 - **`codelab_agent_acp`** — без `path` и без изменения allowlist. Он вызывает `HostPaths` ядра.
 - **`codelab_agent_io`** — `path` уже в его allowlist (`ioAllowlist`), но в `pubspec.yaml` его нет. Добавляется только если задача этапа 2 работает с путями **хоста** (`p.join` над `dart:io`). Перевод форм всегда идёт через `HostPaths`.
 - **`codelab_client_core` (kit)** — в этом change не меняется. Зависимость `path`, `kitAllowlist` и правило импорта для kit — в change `unify-client-host-paths` (решение Q5, D8).
@@ -202,13 +213,15 @@ POSIX-вход не нормализуется: на POSIX `..` после symli
 |---|---|---|
 | `cwd` `session/new`, `session/load` | `_Connection._checkCwd` | `-32602`: `cwd must be an absolute path`; для `unc`/`device` — `cwd is not supported: UNC and device paths`; для `invalidSegment` — `cwd is not supported: invalid Windows path segment`; каталог существует, а `realpath` не удался, — `cwd is not supported: cannot resolve real path` («Ошибка `realpath`» ниже) |
 | `cwd` `session/list` | `_sessionList` | так же |
-| `Directory.current.path` хоста, `$CODELAB_HOME`, `HOME`/`USERPROFILE`, `trusted_projects`, корень проекта, `skills.extra_roots`, пути PERM-11 | адаптеры `codelab_agent_io`, хост | как у входа сейчас: `ConfigUsageException`, диагностика `unresolved_root`, проблема конфига. Исключение: UNC или `\\?\` в `trusted_projects` — абсолютный путь, который агент не поддерживает. Он отбрасывается с предупреждением `config.trusted_projects.unsupported_path` и не делает конфиг невалидным, чтобы запись, которая и раньше ни с чем не совпадала, не ломала запуск агента; так же — элемент с недопустимым сегментом (`invalidSegment`). Пути PERM-11 — наоборот, fail-closed без пропуска («Ошибка `realpath`» ниже) |
+| `Directory.current.path` хоста | хост (`apps/codelab_agent`, `localEmbeddedAgentOpener`) до загрузки конфига и до `LocalExecutionEnv` | ошибка хоста — «Рабочий каталог хоста» ниже |
+| `$CODELAB_HOME`, `HOME`/`USERPROFILE`, `trusted_projects`, корень проекта, `skills.extra_roots`, пути PERM-11 | адаптеры `codelab_agent_io`, хост | как у входа сейчас: `ConfigUsageException`, диагностика `unresolved_root`, проблема конфига. Исключение: UNC или `\\?\` в `trusted_projects` — абсолютный путь, который агент не поддерживает. Он отбрасывается с предупреждением `config.trusted_projects.unsupported_path` и не делает конфиг невалидным, чтобы запись, которая и раньше ни с чем не совпадала, не ломала запуск агента; так же — элемент с недопустимым сегментом (`invalidSegment`). Порядок шагов для `trusted_projects` — «Доверие: порядок перевода» ниже. Пути PERM-11 — наоборот, fail-closed без пропуска («Ошибка `realpath`» ниже) |
 
 Дальше ядро получает только путь ядра:
 - `SessionSpec.cwd`, `loadSession(cwd:)`, `listSessions(cwd:)`;
 - `SessionHeader.cwd` и, значит, `cwdSlug` — ответ на половину вопроса §16.3;
 - `localEnv(cwd)`/`localListing(cwd)`;
-- аргументы `stat`/`realpath` в `_checkCwd`.
+- аргументы `stat`/`realpath` в `_checkCwd`;
+- `CoreConfig.trustedProjects` и `projectRoot` (этап 2); обратно в адаптер — `ProjectConfigLoader.loadForProject(canonicalCwd)`, где адаптер переводит путь `toHost` («Форма `cwd` загрузчика конфигурации» ниже).
 
 **Ошибка `realpath` — отказ, а не лексическая проверка.** Сегодня ошибка `realpath` в трёх местах молча заменяется лексическим путём:
 - `_Guard._resolve` (`codelab_agent_core/lib/src/env/bounded_env.dart`): если `stat(prefix)` прошёл, а `realpath(prefix)` вернул `Err`, возвращается `abs`, и `isInside` проверяет лексический путь;
@@ -222,14 +235,74 @@ POSIX-вход не нормализуется: на POSIX `..` после symli
 - PERM-11 (`agentConfigPathsFor`, `sessionSkillRootsFor` в `codelab_agent_io/lib/src/config/agent_config_paths.dart`): если `toCore` канонической формы (`canonicalPath`) отказал, в список кладётся лексическая форма `toCore(File(p).absolute.path)`; элемент не отбрасывается. Если отказала и она (`$CODELAB_HOME`, `HOME`/`USERPROFILE` или абсолютный корень навыков — UNC), сборка хоста завершается `ConfigUsageException` с ключом источника: агент без защиты своей конфигурации не запускается. Пропуск с диагностикой здесь недопустим, в отличие от `trusted_projects`: там отказ лишает доверия (fail-closed), а здесь лишил бы защиты (fail-open);
 - `AgentConfigScope.canonicalForm` (`codelab_agent_core/lib/src/permissions/agent_config_paths.dart`) уже держит лексическую форму рядом с канонической (`resolve` кладёт обе), а при `Err` от `realpath` поднимается к предку. Код не меняется; поведение закрепляется характеризационным тестом с фейковым `PathResolver`, где `realpath` даёт `Err(unsupported)`.
 
+**Доверие: порядок перевода.** Сегодня `ConfigLoader._withCanonicalTrust`/`_canonicalEntry` (`codelab_agent_io/lib/src/config/config_loader.dart`) раскрывают элемент `Directory(entry).resolveSymbolicLinksSync()` до любой проверки, а ядро (`_trustedProjectsPaths`, `resolve.dart`) проверяет «абсолютность» уже результата. Поэтому существующий каталог по строке, которая абсолютным путём не является, раскрывается от состояния процесса и становится доверенным:
+- на Windows `C:work` — от текущего каталога диска `C:`, `\work` — от корня текущего диска;
+- на Windows `\\?\C:\proj` даёт `C:\proj` и доверяет проекту, хотя spec требует отбросить элемент;
+- на POSIX относительный `proj` — от текущего каталога процесса. Это было и до change: комментарий `_trustedProjectsPaths` считает, что относительный путь отсекает ядро, но к ядру он приходит уже абсолютным.
+
+Решение — один порядок шагов для каждого строкового элемента `trusted_projects` глобального слоя. Шаги — чистая функция адаптера `canonicalTrustedEntry(entry, home:, hostPaths:, resolve:)`, где `resolve` — шов «раскрыть ссылки пути хоста» (в рабочем коде — `Directory(p).resolveSymbolicLinksSync()`, `FileSystemException` — «не существует»):
+1. раскрыть `~` и `~/…` (`HOME`, затем `USERPROFILE`), как сейчас;
+2. `hostPaths.toCore` по строке шага 1 — **до** обращения к диску. Отказ `unc`, `device` или `invalidSegment` — элемент отбрасывается с предупреждением `config.trusted_projects.unsupported_path`; любой другой отказ (`empty`, `nul`, `notAbsolute`, `rootRelative`, `driveRelative`) — проблема загрузки `expected an absolute path` с ключом `trusted_projects[i]` и позицией элемента, тем же текстом и видом (`ConfigIssueKind.value`), что у ядра. `resolve` в обоих случаях не вызывается;
+3. только после `Ok` — `resolve` исходной строки шага 1. Не существует — элемент остаётся путём ядра шага 2 (лексическим);
+4. результат `resolve` — через `hostPaths.toCoreResolved`. `Ok` — канонический путь ядра. Отказ (junction на UNC, том без буквы) — элемент отбрасывается с тем же предупреждением `config.trusted_projects.unsupported_path` (fail-closed: доверия нет).
+
+Порядок важен для безопасности: проверка формы до диска не даёт состоянию процесса (текущий каталог, текущий диск) решать, какому каталогу агент доверяет. Функция чистая, поэтому порядок проверяется таблицей на Linux с `HostPaths.windows` и фейковым `resolve`, который записывает вызовы: для `C:work`, `\work`, `\\?\C:\proj` и POSIX-относительного `proj` он не вызывается ни разу. На Windows то же подтверждает `config_loader_windows_test.dart` на настоящих каталогах.
+
+Проблему `expected an absolute path` для элемента, отклонённого `toCore`, выдаёт адаптер, а не ядро: только адаптер знает стиль хоста. Отклонённый элемент в дерево слоя не попадает. Ядро сохраняет свою проверку `_trustedProjectsPaths` второй линией для слоёв, которые придут не через `ConfigLoader` (сейчас таких хостов нет), но уже в узком смысле — «Абсолютный путь внутри ядра» ниже.
+
+**Абсолютный путь внутри ядра (`key_path.dart`).** `isAbsolutePath` ядра сегодня принимает `/…`, `\…` и любую строку с `X:` в начале (`C:demo`), а `pathComponents` режет по `/` и `\`. Ядро так «понимает» строки хоста — ещё одно определение абсолютного пути вне `HostPaths`. Решение:
+- `isAbsolutePath` сужается до путей ядра: строка начинается с `/`. После шага 2 «Доверия» строки хоста в ядро не приходят, а если придут (новый хост без адаптера), то `\work`, `C:work` и `C:\proj` получат `expected an absolute path` от ядра — fail-closed;
+- `pathComponents` режет только по `/`, как `normalizePath` и `isInside` (`posix_path.dart`). Сегмент `a\b` — одно имя, как в D3;
+- `samePath` не меняется по коду и сравнивает пути ядра по сегментам `/`. Влияние:
+  - `C:\proj` против `/c/proj`: и до, и после — «разные» (до: сегменты `C:` и `c` различаются; после: первая строка не абсолютна). Доверие по-прежнему не совпадает, пока адаптер не перевёл обе стороны; совпадение даёт только перевод этапа 2;
+  - на POSIX `/x/a\b` против `/x/a/b`: до — «один путь» (разрезы по `\` совпали), после — разные. До change доверие к `/x/a/b` распространялось на соседний каталог с именем `a\b`; после — нет. Это сужение, fail-closed;
+  - на Windows путь ядра с `\` в сегменте непредставим (`toHost` → `null`, D3), поэтому для него разница не наблюдаема;
+  - ключи логов `config.session.outside_root` и `config.session.project` (`pathComponents(cwd).join('/')`) для путей ядра не меняются.
+
+Красный тест первым: `key_path_test.dart` ядра — `isAbsolutePath(r'\work')`, `isAbsolutePath('C:work')`, `isAbsolutePath(r'C:\proj')` — `false`; `samePath('/x/a\\b', '/x/a/b')` — `false`; `samePath('/c/proj', '/c/proj/')` — `true`; и `CoreConfig.fromLayers` с `trusted_projects: ['C:work']` в слое `user` — проблема `expected an absolute path`.
+
+**Форма `cwd` загрузчика конфигурации.** `ConfigLoader` — адаптер `dart:io`, поэтому `ConfigLoader.load(cwd:)` и `loadWithLayers(cwd:)` принимают **путь хоста**. Кто что передаёт:
+- `FileConfigSource.load()` — `cwd` конструктора: хост передаёт `Directory.current.path` (`apps/codelab_agent`) или папку запуска открывателя (`codelab_embedded`). Это путь хоста, перевода нет;
+- `FileConfigSource.loadForProject(canonicalCwd)` — порт ядра `ProjectConfigLoader`: рантайм (`_projectScope`, `agent_runtime.dart`) передаёт канонический `cwd` сессии в **форме ядра** (`/c/work/proj`). Сегодня он уходит в `ConfigLoader.load` как есть, а `_canonical` отдаёт его `dart:io`: на Windows `/c/work/proj` — это `\c\work\proj` от корня текущего диска. Проектный `.codelab/config.yaml` читается не оттуда или не читается вовсе, и сессия теряет проектный `permissions.deny` (приоритет 1).
+
+Решение: `FileConfigSource` получает `hostPaths` (по умолчанию `localHostPaths`) и в `loadForProject` переводит `canonicalCwd` через `hostPaths.toHost` до вызова загрузчика. `null` — путь непредставим на хосте: загрузчик не вызывается, результат — `ConfigLoadResult` с проблемой `ConfigIssue(kind: semantic, key: '', source: 'project config', message: 'the project folder is not representable on this host')`, без пути. Рантайм на любую проблему отказывает сессии `ProjectConfigException` (fail closed, как сейчас): проектный слой не подменяется пустым, потому что пустой слой означал бы сессию без проектных запретов. Внутри загрузчика корень проекта `_canonical(cwd)` — путь хоста для `dart:io`; в `CoreConfig.fromLayers(projectRoot:)` он уходит через `toCoreResolved` (результат `resolveSymbolicLinks`) или `toCore` (лексический откат для несуществующего каталога). Отказ — проблема загрузки `the project root is not supported: <причина>` (тексты причин — как у `-32602` для `cwd`), а не корень в форме хоста.
+
+**`isAbsoluteConfigPath`.** Сегодня — регулярка `^/` или `^[A-Za-z]:[\\/]` на любой ОС. Она становится `isAbsoluteConfigPath(path, {HostPaths hostPaths = localHostPaths})` = «`hostPaths.toCore(path)` — `Ok`». Вызывающие (весь `lib/`, функция внутренняя, в барель не экспортируется):
+
+| Вызов | Что проверяет | Изменение поведения |
+|---|---|---|
+| `config_loader.dart` `checkConfigEnvPath` (вызывают `ConfigLoader.loadWithLayers`, `SecretCommands`, `secret_migrator.dart`) | `CODELAB_CONFIG` абсолютный | POSIX: `CODELAB_CONFIG=C:\x.yaml` — теперь `ConfigUsageException` `CODELAB_CONFIG must be an absolute path`, код `64` (раньше читался файл с именем `C:\x.yaml` в текущем каталоге процесса). Windows: путь с недопустимым сегментом (`C:\cfg\nul.yaml`) — тоже `64`; UNC и `\foo` отклонялись и раньше |
+| `config_loader.dart` `_isAbsolute` | `--config` абсолютный, иначе от корня | POSIX: `--config C:\x.yaml` склеивается с корнем (`<root>/C:\x.yaml`); раньше читался относительно текущего каталога процесса — на POSIX это тот же каталог, кроме запуска по symlink |
+| `file_config_source.dart` конструктор | относительный `--config` фиксируется от корня запуска | то же, что строкой выше |
+| `agent_config_paths.dart` `watchedConfigFiles` | путь явного файла в списке наблюдения и PERM-11 | то же, что строкой выше: наблюдаемый и защищаемый путь совпадает с читаемым |
+| `config_writer.dart` конструктор | `codelabHome` абсолютный, иначе `Directory(…).absolute` | POSIX: `C:\x` теперь привязывается к каталогу процесса, как любая относительная строка |
+| `config_link_containment.dart` `_isAbsolute` (только Windows) | цель ссылки абсолютная | «Пути хоста, которые остаются вне `HostPaths`» ниже |
+
+На Windows для `C:\…` и `C:/…` поведение прежнее. Сценарий — spec agent-configuration «Абсолютный путь файла конфигурации по стилю хоста».
+
+**Пути хоста, которые остаются вне `HostPaths`.** Требование «ядро и адаптеры не переводят пути в обход `HostPaths`» (spec agent-execution-env) говорит о переводе **между формой хоста и формой ядра**. Чтобы оно выполнялось в момент архивации, места из таблицы Context решены так:
+- `skill_roots.dart` `projectLevels` — переводится. `topWindows` удаляется: подъём останавливается, когда родитель текущего каталога непредставим на хосте (`hostPaths.toHost(parent) == null`). На Windows родитель `/c` — `/`, он непредставим; на POSIX подъём, как и сейчас, кончается на `/`. Параметр `windows:` заменяется на `hostPaths:`. Знание «корень диска — один сегмент» остаётся только в `HostPaths`;
+- `config_link_containment.dart` — **остаётся** на путях хоста, с одной правкой. Модуль сравнивает два пути хоста (`realpath` слоя и `<cwd>/.codelab`), в форму ядра их не переводит и ядру не отдаёт. `_separators`, `replaceAll(r'\', '/')` и разбор UNC в `resolveConfigLinks` — приведение разделителей **хоста** для сравнения строк хоста, это не перевод. Перевод модуля на `p.windows` или `HostPaths` поменял бы проверку containment проектных слоёв (8.5 change `add-config-writer-and-reload`) без выигрыша в этом change; это отдельная работа вместе с поддержкой UNC (Q1). Правка: `_isAbsolute(target)` для цели ссылки идёт через `HostPaths` хоста: `Ok` — абсолютная, отказ `unc`, `device` или `invalidSegment` — `ConfigLinkException` («unsupported symbolic link target»), прочие отказы — относительная цель, как сейчас. Сегодня цель `\\server\share\x` на Windows считается относительной и приклеивается к пройденному пути; после правки такая ссылка отклоняется (fail-closed). Комментарий модуля называет это исключение и ссылается на D6.
+
+**Рабочий каталог хоста.** Конструктор `LocalExecutionEnv` на отказе `toCore` бросает `ArgumentError`, а хост вызывает его с `Directory.current.path` (`apps/codelab_agent/lib/src/host/agent_host.dart`). Запуск из UNC-каталога (`\\server\share\proj`) или каталога с недопустимым сегментом уронил бы процесс без диагностики. Решение — хост проверяет каталог сам, до загрузки конфига:
+- `apps/codelab_agent` (`serve`): `localHostPaths.toCore(Directory.current.path)` в `runCodelabAgent` перед `loadServeConfig`. Отказ — stderr `codelab-agent: the working directory is not supported: <причина>` и код `64` (`usageExit`, как у ошибок конфигурации и `CODELAB_HOME`). Причины — те же тексты, что у `-32602`: `UNC and device paths`, `invalid Windows path segment`, иначе `not an absolute path`. Путь не печатается: пользователь знает свой каталог, а stderr может уйти в журнал службы (D10). Отдельного события лога нет: проверка идёт до создания логгера (его уровень и файл берутся из конфига), а строки stderr для диагностики достаточно;
+- `localEmbeddedAgentOpener` (`codelab_embedded/io.dart`): та же проверка `cwd` открывателя до `ConfigLoader().load`. Отказ — `EmbeddedAgentConfigException` с проблемой `source: 'cwd'`, текст `the working directory is not supported: <причина>`; app и CLI показывают её, как другие ошибки открытия;
+- `ArgumentError` конструктора `LocalExecutionEnv` остаётся защитой от ошибки программиста (хост забыл проверку), а не путём для пользователя.
+
+Сценарии — spec agent-binary «Рабочий каталог бинаря вне модели путей», spec embedded-agent «Папка запуска встроенного агента вне модели путей».
+
 Исходящие пути (ядро → хост, `toHost`):
 
 | Поле | Где | `toHost == null` |
 |---|---|---|
 | `SessionInfo.cwd` (`session/list`) | `_sessionList` | значение как есть (журнал сборки этой ветки, D6 «Данные») и лог `acp.path.unrepresentable` |
-| `ToolCallLocation.path`, `Diff.path` | `event_projection.dart` | значение как есть и лог `acp.path.unrepresentable`. Пути под корнем сессии всегда представимы; такое возможно только для пути вне корней, а его `BoundedEnv` не пропускает |
-| `fs/read_text_file`, `fs/write_text_file` `path`; `terminal/create` `cwd` | `AcpClientExecutionEnv` | `Err(FileError(unsupported, path))` / `Err(ExecError(spawnFailed))` **без запроса клиенту** |
+| `ToolCallLocation.path`, `Diff.path` в `session/update` | `event_projection.dart` (`acpLocations`, `acpDiff`) | значение как есть и лог `acp.path.unrepresentable`. Пути под корнем сессии всегда представимы; такое возможно только для пути вне корней, а его `BoundedEnv` не пропускает |
+| `Diff.path` и `locations` в `session/request_permission` | `acp_permission_gate.dart` (те же `acpDiff`, `acpLocations`) | как строкой выше |
+| `ToolCallLocation.path`, `Diff.path` при повторе истории `session/load` | `replay.dart` | как строкой выше |
+| `fs/read_text_file`, `fs/write_text_file` `path`; `terminal/create` `cwd` | `AcpClientExecutionEnv` | `Err(FileError(unsupported, path))` / `Err(ExecError(spawnFailed))` **без запроса клиенту**, лог `acp.path.unrepresentable` |
 | пути в расширениях `_codelab/*` (`cwd` в результатах поиска сессий, пути spill, `cwd` фоновых команд — инвентаризация задачей 2.3) | проекция расширений | как у `SessionInfo.cwd` |
+
+Форма буквы диска исходящего пути под корнем сессии — D14.
 
 `AcpServerConfig.hostPaths` по умолчанию — `HostPaths.posix`. Хост, который забыл задать стиль на Windows, получает поведение до `f24481a9`: `C:\…` → `-32602`. Это fail-closed, а не молчаливая порча путей.
 
@@ -242,6 +315,7 @@ POSIX-вход не нормализуется: на POSIX `..` после symli
 - Путь, для которого `toHost == null`, даёт `FileError(unsupported)` / `ExecError(spawnFailed, 'path is not representable on this host')` до обращения к диску. Это последний рубеж для сегментов с `\`, `:`, завершающей точкой и зарезервированными именами (D3): `BoundedEnv` и PERM-11 сравнивают такой путь как одно имя внутри корня, а до диска он не доходит.
 - `realpath` переводит результат `resolveSymbolicLinks` через `hostPaths.toCoreResolved`; отказ — `Err(FileError(unsupported, path))`, а для `BoundedEnv` и `_checkCwd` это отказ цели или сессии («Ошибка `realpath`» выше).
 - Новый параметр `hostPaths` (по умолчанию `localHostPaths`) — шов теста вместо скрытого `io.Platform.isWindows`.
+- Отказ `toCore` в конструкторе — `ArgumentError`: это ошибка программиста, пользовательский путь сюда приходит только после проверки хоста («Рабочий каталог хоста» выше).
 
 **Данные.** Журналы, созданные сборками этой ветки после `f24481a9` на Windows, имеют `SessionHeader.cwd` в форме хоста и слаг от неё. Новые сессии той же папки ложатся в другой каталог. При `session/load` такой сессии с `cwd` запроса один раз запишется `codelab.cwd_changed`. Миграции нет: до `f24481a9` создать сессию на Windows было нельзя, выпущенных журналов такого вида нет.
 
@@ -259,6 +333,8 @@ POSIX-вход не нормализуется: на POSIX `..` после symli
 
 `localHostPaths` — верхнеуровневая константа-геттер в `codelab_agent_io` (`io.Platform.isWindows ? HostPaths.windows : HostPaths.posix`). Отдельный класс не нужен.
 
+**Один стиль на хост.** Стиль задаётся в нескольких местах: `AcpServerConfig.hostPaths` (сервер), `LocalExecutionEnv(hostPaths:)` (базовое окружение и фабрики `localEnv`/`localListing`), `FileConfigSource(hostPaths:)`, `ConfigLoader`, `ProjectFilesLoader`. Если они разойдутся (сервер — `windows`, окружение — `posix`), сервер передаст ядру `/c/proj`, а окружение отдаст его `dart:io` как `\c\proj`. Поэтому хост берёт значение один раз (`final hostPaths = localHostPaths;` в `AgentHost.build`, в `localEmbeddedAgentOpener` и `scriptedEmbeddedAgentOpener`) и передаёт этот экземпляр во все места явно, а не полагается на умолчания параметров. Тест хоста (бинаря и открывателей) проверяет, что `AcpServerConfig.hostPaths` и `hostPaths` базового окружения и окружения сессии из фабрики — один и тот же вариант (`identical`).
+
 Агент и клиент на разных ОС (`serve --ws`) этим не решаются и не ломаются: `cwd` проверяется по ОС агента.
 
 ### D8. Клиент — отдельный change `unify-client-host-paths`
@@ -272,12 +348,25 @@ POSIX-вход не нормализуется: на POSIX `..` после symli
 - **Таблица.** `packages/dart/codelab_agent_core/test/env/host_paths_cases.dart` — одна таблица `(стиль, метод, вход, ожидание)` по D3: оба стиля, регистр диска, `/` и `\`, UNC, префиксы устройств (`\\?\`, `\\.\`, `//?/`, `\\?` без хвоста), `\??\C:\x`, `Ä:\x`, `..`, `C:demo`, `/foo` и `/c/proj` на Windows, `C:\proj` на POSIX; недопустимые сегменты для `toCore` и `toHost` (`\` внутри сегмента, `:`, завершающие точка и пробел, зарезервированные имена с расширением и без); разбор результата ОС `toCoreResolved`. Таблица гоняется в `host_paths_test.dart` вместе со свойством круга. Это чистые функции, поэтому тест одинаков на Linux (CI) и на Windows.
 - **Сервер.** Тесты с `hostPaths: HostPaths.windows`, fake runtime и `MemoryExecutionEnv` в путях ядра (`/c/proj`) идут на Linux: перевод на границе не зависит от ОС процесса.
 - **Сквозной тест.** `codelab_embedded/test/host_paths_session_test.dart` создаёт сессию сценарного открывателя во `Directory.systemTemp.createTempSync()` с `cwd` в форме ОС. Сценарий: `read` и `write` относительного пути, ответ `session/list`, путь в `ToolCallLocation`. На Linux тест проверяет, что POSIX не сломан, на Windows — всю цепочку. Тестов с `@TestOn('windows')` минимум: только там, где нужен настоящий `dart:io` Windows (`realpath` диска, `trusted_projects` в `ConfigLoader`).
-- **Связь с существующими падениями.** По отчёту пользователя на Windows падают 75 тестов `codelab_agent_io/test/project` и 79 conformance `codelab_agent_acp` (`cwd does not exist: …`). Часть из них — этот класс багов: `cwd` в форме хоста в ядре, `home` вне корня. Они должны уйти после этапов 1–2. Другая часть — собственные допущения тестов (`'$dir/x'`, `/tmp`, `sh -c`, `chmod`). Change снимает базовую линию на Windows до этапа 1, после этапа 1 и после этапа 2 (задачи 0.2, 3.5, 4.5) и называет оставшиеся категории с числами. Чинить их в этом change не нужно, если они не про пути на границе. Джоб Windows в CI и починка тестов с допущениями POSIX — отдельный будущий change (решение Q4).
+- **Что проверяется на Linux, а что — только на хосте Windows.** Джоба Windows в CI нет (Q4), поэтому каждое защитное решение этого change вынесено в чистую функцию и проверяется таблицей на Linux:
+  - `toCore`, `toHost`, `toCoreResolved` и свойство круга (D3) — `host_paths_test.dart`;
+  - отказ при ошибке `realpath` — `bounded_env_test.dart` и `host_paths_server_test.dart` с фейковым `PathResolver` (D6);
+  - выбор формы пути PERM-11 «каноническая → лексическая → `ConfigUsageException`» — `agent_config_paths_test.dart` с `HostPaths.windows`;
+  - порядок шагов доверия (`toCore` до диска) — `canonicalTrustedEntry` с фейковым `resolve`, который записывает вызовы («Доверие: порядок перевода»);
+  - `isAbsolutePath` и `samePath` ядра — `key_path_test.dart`;
+  - перевод `cwd` в `loadForProject` — `FileConfigSource` с `HostPaths.windows` и фейковым `ConfigLoader`, который записывает `cwd`;
+  - буква диска исходящих путей (D14) и отказ непредставимого пути до запроса клиенту — тесты сервера с `HostPaths.windows`;
+  - отказ `LocalExecutionEnv` до обращения к диску — `local_execution_env_test.dart` с `HostPaths.windows` и `IOOverrides`;
+  - остановка подъёма к репозиторию на корне диска — `projectLevels` с `HostPaths.windows` и фейковым `typeOf`.
+
+  Только на хосте Windows проверяется то, что зависит от настоящего `dart:io` и Win32: какую форму возвращает `resolveSymbolicLinks` (`\\?\`, UNC для подключённого диска, раскрытие junction и коротких имён 8.3), что `cmd.exe` и `File` делают с путём на самом деле (`nul.txt`, завершающая точка), `Directory.current.path` в UNC-каталоге и чтение `trusted_projects` по существующим каталогам (`config_loader_windows_test.dart`, `@TestOn('windows')`). Эти проверки — **подтверждение** допущений о Win32 (Risks), а не единственная защита: если `resolveSymbolicLinks` вернёт непредусмотренную форму, `toCoreResolved` её отклонит, и сработает отказ D6 «Ошибка `realpath`». Их проводят сквозной тест 3.3 на Windows, `@TestOn('windows')`-тесты и ручная приёмка 4.12.
+- **Связь с существующими падениями.** По отчёту пользователя на Windows падают 75 тестов `codelab_agent_io/test/project` и 79 conformance `codelab_agent_acp` (`cwd does not exist: …`). Часть из них — этот класс багов: `cwd` в форме хоста в ядре, `home` вне корня. Они должны уйти после этапов 1–2. Другая часть — собственные допущения тестов (`'$dir/x'`, `/tmp`, `sh -c`, `chmod`). Change снимает базовую линию на Windows до этапа 1, после этапа 1 и после этапа 2 (задачи 0.2, 3.7, 4.11) и называет оставшиеся категории с числами. Чинить их в этом change не нужно, если они не про пути на границе. Джоб Windows в CI и починка тестов с допущениями POSIX — отдельный будущий change (решение Q4).
 
 ### D10. Наблюдаемость
 
-- Отказ `cwd` — лог `acp.cwd.rejected` уровня `info` с `reason` (имя `HostPathRejection` или `realpath`, если не удался `realpath` существующего `cwd`) и методом. Сам путь в лог не пишется: в нём имя пользователя (`C:\Users\<имя>`), а для диагностики хватает причины.
-- Непредставимый исходящий путь — `acp.path.unrepresentable` уровня `warning` с полем и `session_id`, без пути.
+- Отказ `cwd` — лог `acp.cwd.rejected` уровня `info` с `method`, `request_id` (id JSON-RPC запроса; `_onRequest` передаёт его в `_checkCwd` и `_sessionList`) и `reason` (имя `HostPathRejection` или `realpath`, если не удался `realpath` существующего `cwd`). Сам путь в лог не пишется: это непроверенная строка клиента, которую агент отверг (имя сервера UNC, имя пользователя `C:\Users\<имя>`, управляющие символы), а для диагностики хватает причины и `request_id`.
+- Непредставимый исходящий путь — `acp.path.unrepresentable` уровня `warning` с `field` (`SessionInfo.cwd`, `ToolCallLocation.path`, `Diff.path`, `fs/read_text_file.path`, `fs/write_text_file.path`, `terminal/create.cwd`, поле расширения) и `session_id`, без пути. Это же событие пишет `AcpClientExecutionEnv`, когда отказывает до запроса клиенту: у него есть `session_id` своей сессии.
+- **Исключение для уже существующих событий.** `acp.session.project_config_invalid` (`agent_server.dart`), `config.session.project`, `config.session.restart_pending` и `config.session.outside_root` (`agent_runtime.dart`) пишут `cwd` сессии целиком; change их не меняет (`AGENTS.md` §19). Разница с новыми событиями — в происхождении строки: там `cwd` уже принят и переведён, он — идентификатор корреляции сессии (§16), а в `acp.cwd.rejected` — отвергнутый ввод. После change `cwd` событий рантайма на Windows — в форме ядра (`/c/Users/x/proj`), а `acp.session.project_config_invalid` — по-прежнему `cwd` запроса (форма хоста). Маскирование имени пользователя в путях логов — общий вопрос наблюдаемости, а не путей хоста; он остаётся за пределами change.
 
 ### D11. Пакеты, направление зависимостей, сторож, граф
 
@@ -334,23 +423,53 @@ POSIX-вход не нормализуется: на POSIX `..` после symli
 
 Расхождения сознательные: единая граница вместо ветвления по ОС и отказ от UNC. Не проверено: что `write` и `edit` OpenCode делают с путями (субагент их детально не читал).
 
+### D14. Буква диска исходящих путей под корнем сессии
+
+Проблема. `toHost` всегда выдаёт заглавную букву диска (`/c/a/b` → `C:\a\b`). Клиентская проверка containment `fs/*` (`codelab_client_acp/lib/src/domain/fs_access.dart`, `resolveWithinWorkingDirectory`) нормализует разделители `package:path`, но сравнивает строки с учётом регистра (`startsWith`). Клиент, открывший сессию с `cwd` `c:\proj`, получил бы `fs/write_text_file` с `C:\proj\a.dart` и отказал бы как пути вне рабочей папки. То же со строкой инструмента и переходом к месту вызова: клиент сравнивает пути со своим `cwd`.
+
+Решение. Сервер запоминает для каждой сессии **корень сессии в форме хоста** — `toHost(cwd ядра)`, в котором буква диска взята в том регистре, в каком её прислал клиент в `cwd` запроса, открывшего сессию (`session/new` или `session/load`). Остальные части корня — как у `toHost`: разделители `\`, `.` и `..` вычислены, завершающий разделитель снят, регистр сегментов сохранён `toCore` (D4). Исходящий путь ядра `c`:
+- `toHost(c) == null` — непредставим, правило D6 (отказ или «как есть» с логом). Проверка сегментов не обходится;
+- `c` внутри корня сессии по сегментам (`isInside`) — `toHost(c)`, у которого буква диска заменена буквой корня сессии. Это то же, что «корень сессии + `\` + остаток», без отдельной склейки строк;
+- иначе — `toHost(c)` без изменений (заглавная буква).
+
+На POSIX-хосте `toHost` тождественен, правило ничего не меняет.
+
+Где действует:
+- `ToolCallLocation.path`, `Diff.path` (`session/update`, `session/request_permission`, повтор истории `session/load`) — корень сессии, к которой относится событие;
+- `AcpClientExecutionEnv` (`fs/*` `path`, `terminal/create` `cwd`) — корень его сессии. Пути вне корня сессии клиент отклонит и так, но буква у них заглавная;
+- `SessionInfo.cwd` в `session/list` — если в запросе есть `cwd` и путь ядра сессии совпадает с переведённым `cwd` запроса, отдаётся корень в форме запроса (буква запроса); иначе — `toHost`. Так «Две записи одной папки» (`C:\proj` и `c:/proj/`) обе возвращаются как `C:\proj` при запросе `C:\proj`;
+- расширения `_codelab/*` — по корню сессии, если поле относится к сессии; иначе `toHost`.
+
+Круг сохраняется: `toCore` приводит букву к нижнему регистру, поэтому `toCore(исходящий путь) == c` для любой буквы. Клиентский change `unify-client-host-paths` сравнивает пути `p.windows` без учёта регистра и от регистра буквы не зависит; правило D14 нужно для проверки containment `fs/*` в `codelab_client_acp`, которую тот change не меняет.
+
+Владелец значения — мост сессии (`_wire`/`SessionBridge` в `codelab_agent_acp`): корень вычисляется один раз при `session/new` или `session/load`, а исходящие пути сессии переводит одна функция пакета, которую вызывают проекция, шлюз разрешений, повтор истории и `AcpClientExecutionEnv`. Нового публичного API нет. Для этого не нужен «запомненный исходный текст» `cwd`: хранится только буква, остальное восстанавливает `toHost`. Поэтому `C:\a\.\b` от клиента даёт корень `C:\a\b`, а не неприведённую строку с `.`.
+
+Альтернативы:
+- **Сравнивать без учёта регистра на клиенте.** Требует правки `codelab_client_acp` (зона клиента) и не помогает сторонним ACP-клиентам, которые сравнивают строки как есть. Отклонено.
+- **`toHost` с нижним регистром буквы.** Ломает клиентов, приславших `C:\…` (самый частый случай: desktop, `Directory.current.path`). Отклонено.
+- **Хранить исходную строку `cwd` и склеивать «исходный cwd + остаток».** Сохраняет неприведённые `.`, `..` и смешанные разделители клиента в каждом исходящем пути и требует второй проверки сегментов для склейки. Хранение одной буквы даёт тот же результат для проверки клиента. Отклонено.
+
 ## Risks / Trade-offs
 
 - **[Ослабление containment]** → Вход отклоняется, если перевод неоднозначен (UNC, `\\?\`, `/foo`, `C:demo`, недопустимый сегмент). Регистр сегментов сохраняется, поэтому `BoundedEnv` сравнивает строже, а не мягче (D4). Таблица `BoundedEnv` с путями `/c/…` уже есть в spec agent-execution-env («Пути Windows после приведения») и остаётся.
 - **[Сегмент пути ядра, который Win32 читает иначе]** → `a\..\..\x`, `x.`, `f:s`, `nul.txt`: ядро сравнивает их как одно имя внутри корня, а Win32 — как подъём за корень, другой файл, поток или устройство. Без правила D3 запись нового файла вышла бы за корень сессии, а запись `.codelab\config.local.yaml` или `config.local.yaml.` обошла бы PERM-11. `toHost` отказывает, `LocalExecutionEnv` возвращает `unsupported` до диска (D3, D6). Модель может получить отказ вместо запроса разрешения на такой путь; это ошибка инструмента, а не обход.
-- **[`resolveSymbolicLinks` на Windows вернёт `\\?\…` или UNC]** → `toCoreResolved` снимает только `\\?\` перед буквой диска, UNC и тома без буквы отклоняет (D3). `LocalExecutionEnv.realpath` тогда — `Err(unsupported)`. Сегодня `_Guard._resolve` и `_checkCwd` при ошибке `realpath` существующего пути откатываются к лексическому пути, и это стало бы fail-open: junction внутри корня на UNC прошёл бы как путь внутри корня. Поэтому change меняет `_Guard._resolve` (ошибка `realpath` после успешного `stat` → `outsideWorkspace`) и `_checkCwd` (ошибка `realpath` существующего `cwd` → `-32602`), а PERM-11 при отказе канонической формы держит лексическую (D6, «Ошибка `realpath`»). Цена: проект на подключённом сетевом диске (`Z:\proj` → UNC) на Windows не открывается, пока нет поддержки UNC (Q1). Гонка «файл удалён между `stat` и `realpath`» тоже даёт отказ — безопасная сторона. Поведение Dart на junction, подключённых дисках и томах без буквы проверяет ручная приёмка (задача 4.6).
+- **[`resolveSymbolicLinks` на Windows вернёт `\\?\…` или UNC]** → `toCoreResolved` снимает только `\\?\` перед буквой диска, UNC и тома без буквы отклоняет (D3). `LocalExecutionEnv.realpath` тогда — `Err(unsupported)`. Сегодня `_Guard._resolve` и `_checkCwd` при ошибке `realpath` существующего пути откатываются к лексическому пути, и это стало бы fail-open: junction внутри корня на UNC прошёл бы как путь внутри корня. Поэтому change меняет `_Guard._resolve` (ошибка `realpath` после успешного `stat` → `outsideWorkspace`) и `_checkCwd` (ошибка `realpath` существующего `cwd` → `-32602`), а PERM-11 при отказе канонической формы держит лексическую (D6, «Ошибка `realpath`»). Цена: проект на подключённом сетевом диске (`Z:\proj` → UNC) на Windows не открывается, пока нет поддержки UNC (Q1). Гонка «файл удалён между `stat` и `realpath`» тоже даёт отказ — безопасная сторона. Поведение Dart на junction, подключённых дисках и томах без буквы проверяет ручная приёмка (задача 4.12).
 - **[Доверие начнёт работать]** → После этапа 2 `trusted_projects` на Windows станут совпадать: из «никогда не доверен» (fail-closed) проект перейдёт в «доверен, если записан». Это задуманное поведение §15.3, но оно расширяет права проектной конфигурации. Сценарий spec проверяет совпадение по каноническим путям ядра и несовпадение соседнего каталога `C:\proj_evil`.
-- **[Хост забыл `hostPaths`]** → Умолчание `posix` даёт `-32602` на Windows (D6), ошибка видна сразу.
+- **[Доверие по строке, которая не абсолютна]** → Сегодня `C:work`, `\work`, `\\?\C:\proj` на Windows и относительный `proj` на POSIX становятся доверенными, если такой каталог существует: загрузчик раскрывает их от состояния процесса до проверки. Порядок «`toCore` до диска» (D6, «Доверие: порядок перевода») это закрывает, а сужение `isAbsolutePath` ядра — вторая линия. Наблюдаемое изменение на POSIX: относительный элемент `trusted_projects` существующего каталога теперь — проблема `expected an absolute path`, как и обещает spec.
+- **[Проектный слой папки читается не оттуда]** → `loadForProject` получал путь ядра и отдавал его `dart:io`; на Windows проектный `permissions.deny` терялся. После change путь переводится `toHost`, а непредставимый — отказ сессии, а не пустой слой (D6, «Форма `cwd` загрузчика конфигурации»).
+- **[Регистр буквы диска]** → Клиент сравнивает пути `fs/*` с учётом регистра; исходящий путь под корнем сессии берёт букву из `cwd` клиента (D14). Пути вне корня — заглавная буква; клиент их отклонит и так.
+- **[Хост забыл `hostPaths`]** → Умолчание `posix` даёт `-32602` на Windows (D6), ошибка видна сразу. Расхождение стилей между сервером и окружением исключает один экземпляр на хост и тест хоста (D7, «Один стиль на хост»).
+- **[Запуск из UNC-каталога]** → Хост проверяет свой каталог до сборки и завершается кодом `64` с причиной (D6, «Рабочий каталог хоста»), а не `ArgumentError` без диагностики.
 - **[Модель видит `/c/proj`, а оболочка — `cmd.exe`]** → Команды `exec` с путями ядра на Windows могут не работать. Это не регресс этапа: сейчас файловые инструменты, по-видимому, не работают вовсе (Why). Временно принято (решение Q3), решение — отдельный будущий change.
 - **[Race, отмена, поздние события]** → Перевод — синхронная чистая функция на входе запроса и при проекции. Новых подписок, таймеров и состояний нет. Отказ `cwd` происходит до `createSession`, сессия не создаётся, поэтому поздних событий нет. `AcpClientExecutionEnv` с непредставимым путём не отправляет запрос, и ждать ответа или отменять нечего.
-- **[Forward compatibility ACP]** → Методы, поля и коды не добавляются. `-32602` уже используется для `cwd`, добавляются только тексты сообщений: UNC и устройства, недопустимый сегмент, неразрешимый `realpath` (D6).
-- **[Пересечение дельт с `align-cross-cutting-specs`]** → Тот change тоже меняет (MODIFIED) требование «Автоматический сторож границ пакетов» и переписывает его структуру. Тот change, что архивируется вторым, переносит свои правки поверх текста первого (задача 7.3). Смысловых противоречий нет: этот change добавляет `path` в allowlist ядра и одно правило импорта. Третий change, который меняет то же требование, — `unify-client-host-paths` (allowlist и правило kit).
+- **[Forward compatibility ACP]** → Методы, поля и коды не добавляются. `-32602` уже используется для `cwd`, добавляются только тексты сообщений: UNC и устройства, недопустимый сегмент, неразрешимый `realpath` (D6). Регистр буквы диска (D14) — выбор представления абсолютного пути, который ACP не регламентирует (`01-Overview.md` требует только абсолютность).
+- **[Пересечение дельт с `align-cross-cutting-specs`]** → Тот change тоже меняет (MODIFIED) требование «Автоматический сторож границ пакетов» и переписывает его структуру. Тот change, что архивируется вторым, переносит свои правки поверх текста первого (задача 7.4). Смысловых противоречий нет: этот change добавляет `path` в allowlist ядра и одно правило импорта. Третий change, который меняет то же требование, — `unify-client-host-paths` (allowlist и правило kit).
 - **[Разница с `codelab_acp_protocol`]** → Протокол считает UNC абсолютным, агент на Windows его отклоняет. Это ограничение агента: оно записывается строкой §13.15, а протокольная проверка не меняется.
 
 ## Migration Plan
 
 1. Этап 1 (ядро, сервер, `LocalExecutionEnv`, хосты) — одним PR: пока сервер не переводит `cwd`, удалять ветку `_hostAbsolute` нельзя.
-2. Этап 2 — отдельным PR после этапа 1.
+2. Этап 2 — отдельным PR после этапа 1. Сужение `isAbsolutePath` ядра (D6, «Абсолютный путь внутри ядра») идёт в нём после перевода `trusted_projects` в `ConfigLoader`: раньше оно сделало бы `C:\proj` в `trusted_projects` на Windows проблемой конфига и не дало бы агенту стартовать.
 3. Клиент — change `unify-client-host-paths`, после этапа 1, независимо от этапа 2.
 
 Откат каждого этапа — revert PR. Формат данных не меняется, кроме слага журналов на Windows (D6).
@@ -359,9 +478,9 @@ POSIX-вход не нормализуется: на POSIX `..` после symli
 
 Решения пользователя, 2026-12-01:
 
-- **Q1. UNC и `\\?\` как `cwd` на Windows** — отклоняются в этом change: `-32602` с сообщением `cwd is not supported: UNC and device paths`, строка §13.15 (D3, D6; задачи 0.1, 7.3). Поддержка UNC — отдельный будущий change.
+- **Q1. UNC и `\\?\` как `cwd` на Windows** — отклоняются в этом change: `-32602` с сообщением `cwd is not supported: UNC and device paths`, строка §13.15 (D3, D6; задачи 0.1, 7.4). Поддержка UNC — отдельный будущий change.
 - **Q2. `/c/proj` как `cwd` на Windows-хосте** — отклоняется как `rootRelative` (D3; сценарий «Отказы cwd на Windows-хосте»).
 - **Q3. Пути, которые видит модель** — временно принято: модель видит `/c/proj`, оболочка — `cmd.exe` (proposal, «Не входит»; Risks). Пути хоста для модели и вопрос оболочки — отдельный будущий change.
-- **Q4. Windows в CI и тесты с допущениями POSIX** — в этом change не делаются. Остаются таблица кейсов путей на Linux (чистые функции, задача 1.3) и базовая линия на Windows (задачи 0.2, 3.5, 4.5). Джоб Windows и починка тестов — отдельный будущий change.
-- **Q5. Клиент** — выделен в change `unify-client-host-paths`, который идёт после этапа 1 (D8). Туда ушли дельта `acp-client-kit`, `path` и `kitAllowlist` для kit, правило сторожа для kit, задачи клиента и приёмка отображения путей. Здесь остались ручная приёмка работы агента на Windows (задача 4.6) и базовая линия.
-- **Q6. R5 change `add-agent-remote-exec`** — здесь не правится, его обновит исполнитель того change. При архивации пересечение проверяет задача 7.4.
+- **Q4. Windows в CI и тесты с допущениями POSIX** — в этом change не делаются. Остаются таблица кейсов путей на Linux (чистые функции, задача 1.3) и базовая линия на Windows (задачи 0.2, 3.7, 4.11). Джоб Windows и починка тестов — отдельный будущий change.
+- **Q5. Клиент** — выделен в change `unify-client-host-paths`, который идёт после этапа 1 (D8). Туда ушли дельта `acp-client-kit`, `path` и `kitAllowlist` для kit, правило сторожа для kit, задачи клиента и приёмка отображения путей. Здесь остались ручная приёмка работы агента на Windows (задача 4.12) и базовая линия.
+- **Q6. R5 change `add-agent-remote-exec`** — здесь не правится, его обновит исполнитель того change. При архивации пересечение проверяет задача 7.5.

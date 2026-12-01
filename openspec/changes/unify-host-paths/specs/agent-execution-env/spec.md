@@ -1,13 +1,17 @@
 ## ADDED Requirements
 
 ### Requirement: Перевод путей хоста и ядра
-`codelab_agent_core` SHALL содержать единственный модуль перевода путей хоста в пути ядра и обратно — `HostPaths` (`lib/src/env/host_paths.dart`, экспорт из бареля) с вариантами `HostPaths.posix` и `HostPaths.windows`, который хост выбирает явно (design.md change `unify-host-paths`, D1, D2). Ядро и адаптеры НЕ SHALL переводить пути в обход `HostPaths`, а модуль SHALL использовать только явные контексты `package:path` (`p.posix`, `p.windows`), без стиля ОС процесса.
+`codelab_agent_core` SHALL содержать единственный модуль перевода путей хоста в пути ядра и обратно — `HostPaths` (`lib/src/env/host_paths.dart`, экспорт из бареля) с вариантами `HostPaths.posix` и `HostPaths.windows`, который хост выбирает явно (design.md change `unify-host-paths`, D1, D2). Ядро и адаптеры НЕ SHALL переводить пути между формой хоста и формой ядра и НЕ SHALL определять абсолютность пути хоста в обход `HostPaths`; ядро SHALL считать абсолютным только путь ядра, начинающийся с `/`, и резать пути только по `/` (`isAbsolutePath`, `pathComponents`). Приведение разделителей пути хоста для сравнения двух путей хоста между собой (`config_link_containment.dart` в `codelab_agent_io`) переводом не считается (design.md change `unify-host-paths`, D6 «Пути хоста, которые остаются вне `HostPaths`»). Модуль SHALL импортировать `package:path` только как `import 'package:path/path.dart' as p show posix, windows, Context;` и использовать только явные контексты (`p.posix`, `p.windows`), без стиля ОС процесса.
 
 Обозначения в требованиях и сценариях этой дельты: в code span `\` записан как есть, без экранирования (`\\?\C:\x` начинается с двух `\`); `<NUL>` — символ U+0000.
 
 #### Scenario: Таблица не зависит от ОС процесса
 - **WHEN** `host_paths_test.dart` с таблицей `host_paths_cases.dart` запускается на Linux и на Windows
 - **THEN** все строки таблицы обоих вариантов дают одинаковый результат: стиль задаёт вариант `HostPaths`, а не ОС процесса
+
+#### Scenario: Абсолютный путь внутри ядра
+- **WHEN** `isAbsolutePath` ядра получает `\work`, `C:work`, `C:\proj` и `/c/proj`, а `samePath` — пары (`/x/a\b`, `/x/a/b`) и (`/c/proj`, `/c/proj/`)
+- **THEN** абсолютен только `/c/proj`; первая пара — разные пути, вторая — один (`key_path_test.dart`; design.md change `unify-host-paths`, D6 «Абсолютный путь внутри ядра»)
 
 #### Scenario: Дифференциальная проверка нормализации ядра
 - **WHEN** `posix_path_differential_test.dart` сравнивает `normalizePath('/r', x)` с `p.posix.normalize(p.posix.join('/r', x))` на таблице и сгенерированных путях из сегментов `a`, `.`, `..` и пустых
@@ -122,7 +126,9 @@
 
 Конструктор SHALL принимать `cwd`:
 - пути ядра (начинается с `/`) — как есть;
-- пути хоста — через `HostPaths.toCore`; отказ — `ArgumentError` с причиной.
+- пути хоста — через `HostPaths.toCore`; отказ — `ArgumentError` с причиной. Это защита от ошибки программиста: хост проверяет свой рабочий каталог до создания окружения и сообщает пользователю ошибку сам (capability agent-binary «Рабочий каталог бинаря вне модели путей», embedded-agent «Папка запуска встроенного агента вне модели путей»).
+
+Вариант стиля SHALL быть доступен полем `hostPaths` только для чтения: хост передаёт один экземпляр серверу, окружению и адаптерам, и тест хоста сверяет их (design.md change `unify-host-paths`, D7 «Один стиль на хост»).
 
 Конструктор НЕ SHALL обращаться к файловой системе. Если путь ядра непредставим на хосте (`toHost` → `null`, в том числе из-за недопустимого сегмента), файловая операция SHALL возвращать `Err(FileError(unsupported, path))`, а `exec` — `Err(ExecError(spawnFailed, message: 'path is not representable on this host'))`, до обращения к диску. Пути, которые `LocalExecutionEnv` возвращает (`FileStat.path`, `realpath`), SHALL быть путями ядра. `realpath` SHALL переводить результат ОС через `HostPaths.toCoreResolved`; отказ (например UNC от `resolveSymbolicLinks` для подключённого сетевого диска) SHALL давать `Err(FileError(unsupported, path))`, а не путь в форме хоста.
 

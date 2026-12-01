@@ -29,11 +29,11 @@
 
 Если окружение для проверки каталога (`localEnv` или `localListing`) реализует `PathResolver`, а `realpath` переведённого `cwd` вернул `Err`, тогда как `stat` того же `cwd` — каталог, сервер SHALL отвечать `-32602` `cwd is not supported: cannot resolve real path` и НЕ SHALL открывать сессию с лексическим корнем (design.md change `unify-host-paths`, D6 «Ошибка `realpath`»); если `stat` тоже не прошёл — прежнее `cwd does not exist`.
 
-Каждый отказ SHALL писать лог `acp.cwd.rejected` с `method` и `reason` (имя `HostPathRejection` или `realpath`), без самого пути.
+Каждый отказ SHALL писать лог `acp.cwd.rejected` с `method`, `request_id` (id JSON-RPC запроса) и `reason` (имя `HostPathRejection` или `realpath`), без самого пути.
 
 #### Scenario: Отказы cwd на Windows-хосте
 - **WHEN** сервер с `hostPaths: HostPaths.windows` получает `session/new` с `cwd` `/c/proj`, `C:proj`, `demo`, `\\server\share\proj`, `\\?\C:\proj` или `C:\proj\nul`
-- **THEN** первые три дают `-32602` `cwd must be an absolute path`, следующие два — `-32602` `cwd is not supported: UNC and device paths`, последний — `-32602` `cwd is not supported: invalid Windows path segment`; сессия не создаётся, фабрика `localEnv` не вызывается, в логе `acp.cwd.rejected` с причинами `rootRelative`, `driveRelative`, `notAbsolute`, `unc`, `device`, `invalidSegment` и без пути
+- **THEN** первые три дают `-32602` `cwd must be an absolute path`, следующие два — `-32602` `cwd is not supported: UNC and device paths`, последний — `-32602` `cwd is not supported: invalid Windows path segment`; сессия не создаётся, фабрика `localEnv` не вызывается, в логе `acp.cwd.rejected` с причинами `rootRelative`, `driveRelative`, `notAbsolute`, `unc`, `device`, `invalidSegment`, с `request_id` каждого запроса и без пути
 
 #### Scenario: realpath существующего cwd не удался
 - **WHEN** сервер с `hostPaths: HostPaths.windows` и `localEnv`, который возвращает фейк с `PathResolver`: `stat('/c/proj')` — каталог, а `realpath('/c/proj')` — `Err(FileError(unsupported))` (так `LocalExecutionEnv` отвечает на junction или подключённый диск, ведущий на UNC); клиент вызывает `session/new` с `cwd` `C:\proj`
@@ -41,25 +41,39 @@
 
 #### Scenario: Отказ cwd в session/list
 - **WHEN** сервер с `hostPaths: HostPaths.windows` получает `session/list` с `cwd` `C:proj`
-- **THEN** ответ — `-32602` `cwd must be an absolute path`, `AgentRuntime.listSessions` не вызывается, в логе `acp.cwd.rejected` с `method` `session/list`
+- **THEN** ответ — `-32602` `cwd must be an absolute path`, `AgentRuntime.listSessions` не вызывается, в логе `acp.cwd.rejected` с `method` `session/list` и `request_id` запроса
 
 ### Requirement: Исходящие пути в форме хоста
-Пути, которые сервер отправляет клиенту, SHALL переводиться `hostPaths.toHost`: `SessionInfo.cwd`, `ToolCallLocation.path`, `Diff.path`, пути в расширениях `_codelab/*` и пути запросов `AcpClientExecutionEnv` (`path` в `fs/read_text_file` и `fs/write_text_file`, `cwd` в `terminal/create`).
+Пути, которые сервер отправляет клиенту, SHALL переводиться `hostPaths.toHost`: `SessionInfo.cwd`, `ToolCallLocation.path` и `Diff.path` (в `session/update`, в `session/request_permission` и при повторе истории `session/load`), пути в расширениях `_codelab/*` и пути запросов `AcpClientExecutionEnv` (`path` в `fs/read_text_file` и `fs/write_text_file`, `cwd` в `terminal/create`).
+
+Сервер SHALL запоминать для каждой сессии корень в форме хоста — `toHost` пути ядра её `cwd` с буквой диска в том регистре, в каком её прислал клиент в `cwd` запроса `session/new` или `session/load`, открывшего сессию (design.md change `unify-host-paths`, D14). Путь ядра внутри корня сессии (по сегментам) SHALL уходить как `toHost` с буквой диска корня сессии, путь вне корня — как `toHost` без изменений. `SessionInfo.cwd` в ответе `session/list` с `cwd` запроса SHALL брать букву диска из `cwd` запроса, если путь ядра сессии совпадает с переведённым `cwd` запроса. Для любого исходящего пути `o` SHALL выполняться `toCore(o) == Ok(c)`, где `c` — исходный путь ядра. На POSIX-хосте пути SHALL уходить без изменений.
 
 #### Scenario: Исходящие пути в форме хоста
 - **WHEN** у сессии сервера с `hostPaths: HostPaths.windows` и `cwd` `C:\proj` инструмент `edit` правит `src/a.dart`
 - **THEN** `tool_call` несёт `locations[0].path` `C:\proj\src\a.dart`, а содержимое `diff` — `path` `C:\proj\src\a.dart`
+
+#### Scenario: Регистр буквы диска cwd клиента
+- **WHEN** сервер с `hostPaths: HostPaths.windows` создаёт сессию с `cwd` `c:\proj` (без `localEnv`, клиент объявил `fs` и `terminal`); инструмент `edit` правит `src/a.dart`, затем агент выполняет команду
+- **THEN** `locations[0].path` и `path` в `diff` — `c:\proj\src\a.dart`, `fs/write_text_file` уходит с `path` `c:\proj\src\a.dart`, `terminal/create` — с `cwd` `c:\proj`; запрос `session/request_permission` для той же правки несёт те же `c:\proj\…` (`host_paths_server_test.dart`, идёт на любой ОС)
+
+#### Scenario: Путь вне корня сессии
+- **WHEN** проекция сессии сервера с `hostPaths: HostPaths.windows` и корнем `c:\proj` получает событие инструмента с `Location` `/d/x.txt` и `/c/other/y.txt`
+- **THEN** `locations` — `D:\x.txt` и `C:\other\y.txt`: вне корня сессии буква диска — как у `toHost`
+
+#### Scenario: Повтор истории с буквой диска запроса
+- **WHEN** у сервера с `hostPaths: HostPaths.windows` сессию, созданную с `cwd` `C:\proj`, в которой `edit` правил `src/a.dart`, загружают `session/load` с `cwd` `c:\proj`
+- **THEN** `ToolCallLocation.path` и `Diff.path` в повторе истории — `c:\proj\src\a.dart`
 
 #### Scenario: Файлы и команды через клиента в форме хоста
 - **WHEN** сессия сервера с `hostPaths: HostPaths.windows` и `cwd` `C:\proj` без `localEnv` читает и пишет `src/a.dart` и выполняет команду, а клиент объявил `fs` и `terminal`
 - **THEN** агент отправляет `fs/read_text_file` и `fs/write_text_file` с `path` `C:\proj\src\a.dart` и `terminal/create` с `cwd` `C:\proj`
 
 ### Requirement: Непредставимый исходящий путь
-Если `hostPaths.toHost` возвращает `null`, запрос `AcpClientExecutionEnv` НЕ SHALL отправляться, а результат SHALL быть `Err(FileError(unsupported, path))` для `fs/*` или `Err(ExecError(spawnFailed))` для `exec`. Прочие поля SHALL отправляться как есть, с логом `acp.path.unrepresentable` уровня `warning` (поле и `session_id`, без пути).
+Если `hostPaths.toHost` возвращает `null`, запрос `AcpClientExecutionEnv` НЕ SHALL отправляться, а результат SHALL быть `Err(FileError(unsupported, path))` для `fs/*` или `Err(ExecError(spawnFailed))` для `exec`. Прочие поля SHALL отправляться как есть. В обоих случаях SHALL писаться лог `acp.path.unrepresentable` уровня `warning` с `field` (имя поля или метода, например `fs/write_text_file.path`) и `session_id`, без пути.
 
 #### Scenario: Непредставимый путь не уходит клиенту
 - **WHEN** `AcpClientExecutionEnv` с `HostPaths.windows` получает `readText('/server/share/a.txt')`, `writeText` по пути `/c/proj/a\..\..\x` (сегмент с `\`, design.md, D3) или `exec` с `ExecOptions.cwd: '/'`
-- **THEN** результат — `Err(FileError(unsupported))` или `Err(ExecError(spawnFailed))`, запросы `fs/read_text_file`, `fs/write_text_file` и `terminal/create` не отправлены
+- **THEN** результат — `Err(FileError(unsupported))` или `Err(ExecError(spawnFailed))`, запросы `fs/read_text_file`, `fs/write_text_file` и `terminal/create` не отправлены, а в логе `acp.path.unrepresentable` с `field` метода и `session_id` сессии, без пути
 
 #### Scenario: Непредставимый путь в проекции
 - **WHEN** проекция сервера с `hostPaths: HostPaths.windows` получает событие инструмента с `Location` `/server/share/a.txt`
