@@ -62,8 +62,8 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
     required String? home,
     String? userHome,
     required LocalExecutionEnv local,
-  }) : home = _absentIfEmpty(home),
-       userHome = _absentIfEmpty(userHome),
+  }) : home = _corePathOrNull(home),
+       userHome = _corePathOrNull(userHome),
        _local = local,
        _beforeOpen = null;
 
@@ -95,6 +95,20 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
   /// под `--llm-script` отдаёт `codelabHome == ''` (D16, D19).
   static String? _absentIfEmpty(String? value) =>
       value == null || value.isEmpty ? null : value;
+
+  /// [_absentIfEmpty] и перевод пути хоста в путь ядра (`C:\Users\x/.codelab`
+  /// → `/c/Users/x/.codelab`).
+  ///
+  /// Почему: хост отдаёт `home` и `userHome` в своём формате (`codelabHomeOf`),
+  /// а `BoundedEnv` и проверки границы работают только с путями ядра
+  /// (design.md `add-agent-core-loop-and-tools`, D3). Без перевода путь
+  /// `C:\…` считался «вне корня» и файлы `~/.codelab` не читались.
+  static String? _corePathOrNull(String? value) {
+    final present = _absentIfEmpty(value);
+    return present == null
+        ? null
+        : toCorePath(present, windows: io.Platform.isWindows);
+  }
 
   /// `$CODELAB_HOME`; `null` или пустая строка — пользовательская область не
   /// читается.
