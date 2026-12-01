@@ -92,6 +92,11 @@ final class SessionPaths {
     return host;
   }
 
+  /// «Внутри корня» для путей ядра. Повторяет `isInside` ядра
+  /// (`util/posix_path.dart`) намеренно: он не экспортирован из барреля
+  /// `codelab_agent_core`, а расширять публичный API ядра ради одной строки не
+  /// стоит (`public_api`-тест ядра). Семантика та же: совпадение или префикс
+  /// по границе сегмента, корень `/` содержит всё. Менять оба места вместе.
   static bool _inside(String root, String path) =>
       path == root || path.startsWith(root == '/' ? '/' : '$root/');
 }

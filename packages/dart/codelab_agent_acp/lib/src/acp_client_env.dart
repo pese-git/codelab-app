@@ -32,23 +32,13 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
     required AcpTimeouts timeouts,
     required Clock clock,
     required Logger logger,
-    HostPaths hostPaths = HostPaths.posix,
-    String? driveLetter,
-    SessionPaths? paths,
+    required SessionPaths paths,
   }) : _link = link,
        _cwd = cwd,
        _timeouts = timeouts,
        _clock = clock,
        _logger = logger,
-       _paths =
-           paths ??
-           SessionPaths(
-             hostPaths: hostPaths,
-             root: cwd,
-             logger: logger,
-             sessionId: () => link.sessionId,
-             driveLetter: driveLetter,
-           );
+       _paths = paths;
 
   final ClientLink _link;
   final String _cwd;
@@ -60,8 +50,8 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
   /// форме хоста (design.md change `unify-host-paths`, D6, D14). Путь, который
   /// на хосте непредставим, до клиента не доходит: `FileError(unsupported)` или
   /// `ExecError(spawnFailed)` и лог `acp.path.unrepresentable`. Соединение
-  /// передаёт [paths] сессии, чтобы буква диска обновлялась в одном месте;
-  /// без него env строит своё из [hostPaths] и [driveLetter].
+  /// передаёт [paths] сессии (единственный способ задать стиль путей и букву
+  /// диска), чтобы буква диска обновлялась в одном месте (D14).
   final SessionPaths _paths;
 
   /// Завершается, когда терминал уже встроен в вызов на стороне клиента

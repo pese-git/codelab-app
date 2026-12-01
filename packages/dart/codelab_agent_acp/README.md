@@ -28,7 +28,7 @@ flowchart LR
 | Тип | Для чего |
 |---|---|
 | `AcpAgentServer` | Принимает соединения: `serve(transport)` обслуживает один транспорт до его закрытия, `shutdown({grace})` отменяет ходы, закрывает сессии и транспорты |
-| `AcpServerConfig` | Настройки хоста: `agentInfo` для `initialize`, `detachGrace` (сколько отсоединённая сессия ждёт переподключения, по умолчанию 30 с), `timeouts`, `localListing`, `localEnv` |
+| `AcpServerConfig` | Настройки хоста: `agentInfo` для `initialize`, `detachGrace` (сколько отсоединённая сессия ждёт переподключения, по умолчанию 30 с), `timeouts`, `localListing`, `localEnv`, `hostPaths` (стиль путей хоста: `HostPaths.windows` или `HostPaths.posix`, по умолчанию POSIX; хост передаёт тот же экземпляр, что окружению сессии) |
 | `AcpTimeouts` | Таймауты запросов агента к клиенту: `fs`, `terminalCreate`, `terminalOutput`, `terminalKill`, `terminalRelease` |
 
 Остальное — внутренности (`lib/src/`), в барель не выходит:

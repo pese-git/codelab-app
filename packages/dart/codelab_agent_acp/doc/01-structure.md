@@ -9,7 +9,7 @@
 | Тип | Что делает |
 |---|---|
 | `AcpAgentServer` | Принимает соединения. `serve(transport)` обслуживает один транспорт, пока он не закроется; `shutdown({grace})` отменяет ходы, закрывает сессии и транспорты |
-| `AcpServerConfig` | Настройки хоста: `agentInfo`, `detachGrace`, `timeouts`, `localListing`, `localEnv` |
+| `AcpServerConfig` | Настройки хоста: `agentInfo`, `detachGrace`, `timeouts`, `localListing`, `localEnv`, `hostPaths` (стиль путей хоста: `HostPaths.windows` или `HostPaths.posix`, по умолчанию POSIX; хост передаёт тот же экземпляр, что окружению сессии) |
 | `AcpTimeouts` | Таймауты запросов агента к клиенту |
 
 Как хост создаёт сервер — [в README пакета](../README.md#как-использовать) и [в главе ядра о хостах](../../codelab_agent_core/doc/02-assembly-and-hosts.md). Конструктор проверяет согласованность: если профиль включил `fileListing`, нужен `localListing` или `localEnv`, который сам реализует `DirectoryListing`; иначе — `HostWiringException` с текстом `capability fileListing requires AcpServerConfig.localListing: ls and search have nowhere to go without it` (или `… requires the env from AcpServerConfig.localEnv to implement DirectoryListing: …`).
@@ -18,12 +18,13 @@
 
 | Файл | Ответственность | Строк |
 |---|---|---|
-| `agent_server.dart` | `AcpAgentServer`, `AcpServerConfig`, `AcpTimeouts`, закрытый `_Connection`: все обработчики методов | 978 |
-| `session_bridge.dart` | `SessionBridge`: состояние одной ACP-сессии над `AgentSession` | 1108 |
-| `event_projection.dart` | `projectEvent`, `projectionTable`, `turnResponse`: чистые функции без состояния | 525 |
-| `replay.dart` | `replayUpdates`: история сессии для `session/load` | 155 |
-| `acp_permission_gate.dart` | `AcpPermissionGate`: `PermissionGate` ядра поверх `session/request_permission` | 225 |
-| `acp_client_env.dart` | `AcpClientExecutionEnv`: `ExecutionEnv` ядра поверх `fs/*` и `terminal/*` | 402 |
+| `agent_server.dart` | `AcpAgentServer`, `AcpServerConfig`, `AcpTimeouts`, закрытый `_Connection`: все обработчики методов | 1101 |
+| `session_bridge.dart` | `SessionBridge`: состояние одной ACP-сессии над `AgentSession` | 1118 |
+| `event_projection.dart` | `projectEvent`, `projectionTable`, `turnResponse`: чистые функции без состояния | 555 |
+| `replay.dart` | `replayUpdates`: история сессии для `session/load` | 163 |
+| `acp_permission_gate.dart` | `AcpPermissionGate`: `PermissionGate` ядра поверх `session/request_permission` | 232 |
+| `acp_client_env.dart` | `AcpClientExecutionEnv`: `ExecutionEnv` ядра поверх `fs/*` и `terminal/*` | 443 |
+| `session_paths.dart` | `SessionPaths`: исходящий путь сессии (путь ядра → путь хоста для клиента), буква диска `cwd` запроса | 97 |
 | `config_options.dart` | режимы и `configOptions` сессии | 163 |
 | `prompt_content.dart` | блоки `prompt` ACP в блоки ядра | 56 |
 | `subagent_chain.dart` | цепочки `toolCallId` вызовов потомков, согласие клиента | 65 |
@@ -104,7 +105,7 @@ flowchart TD
 
 ### `session/new` по шагам
 
-1. `_checkCwd`: путь абсолютный (`startsWith('/')`, только POSIX), а при локальном листинге (`localEnv`, иначе `localListing`) — существующий каталог. Если окружение умеет `realpath` (`PathResolver`), проверяется разрешённый путь: рабочая папка может быть ссылкой (`/tmp` на macOS). Без листинга (WebSocket) проверить каталог нечем: в ACP нет `stat`.
+1. `_checkCwd`: `cwd` запроса переводится в путь ядра через `AcpServerConfig.hostPaths` (`HostPaths.toCore`) до любого обращения к диску. На POSIX-хосте путь абсолютный, если начинается с `/`; на Windows-хосте принимается `C:\proj` и отклоняются UNC, `\?\…`, `C:proj`, `\proj` и сегменты, которые Win32 читает иначе. Дальше пакет работает с путём ядра: в рантайм, в `localEnv`/`localListing` и в проверку каталога уходит он, а не строка клиента. При локальном листинге (`localEnv`, иначе `localListing`) каталог должен существовать. Если окружение умеет `realpath` (`PathResolver`), проверяется разрешённый путь: рабочая папка может быть ссылкой (`/tmp` на macOS). Если `realpath` не удался, а `stat` каталога прошёл (junction на UNC), сессия не открывается: `-32602 cwd is not supported: cannot resolve real path`. Без листинга (WebSocket) проверить каталог нечем: в ACP нет `stat`. Шаг запоминает и букву диска `cwd` запроса (`SessionPaths.letterOf`): исходящие пути сессии идут с этой буквой в её регистре ([глава 3](03-projection-and-client-requests.md#пути-для-клиента)).
 2. `_mapMcpServers`: серверы запроса в `McpServerConfig`. Транспорт `sse` и неизвестный `type` пропускаются, `http` с неразбираемым адресом — тоже; в лог идёт `mcp.server.skipped {session_id, server, transport, reason}` (имена обрезаны до 64 рун). Остальные правила (возможность `mcp`, дубликаты имён) применяет ядро.
 3. `_wire(cwd)` создаёт `ClientLink`, `SessionBridge`, окружение и шлюз сессии ([глава 3](03-projection-and-client-requests.md#что-получает-ядро-при-создании-сессии)).
 4. `createSession`. Ошибка конфигурации папки (`ProjectConfigException`) — `-32603` с `data.codelab.reason: "projectConfigInvalid"`, в лог `acp.session.project_config_invalid {cwd, issues}` (только число проблем: тексты могут содержать секреты).
@@ -172,6 +173,8 @@ flowchart TD
 | `-32602` | ход уже идёт | `a turn is already running`, `data.codelab.reason: "turnActive"` |
 | `-32602` | сессия занята другим соединением | `the session is busy in another connection`, `reason: "sessionBusy"` |
 | `-32602` | `cwd` не существует (при локальном листинге) | `cwd does not exist: <путь>` |
+| `-32602` | `cwd` не переводится в путь ядра на этом хосте | `cwd is not supported: UNC and device paths` или `cwd is not supported: invalid Windows path segment`; не абсолютный путь — `cwd must be an absolute path`; событие `acp.cwd.rejected` |
+| `-32602` | `cwd` существует, но `realpath` не удался | `cwd is not supported: cannot resolve real path`, событие `acp.cwd.rejected` с `reason: realpath` |
 | `-32002` | неизвестный `sessionId` | `Session not found: <id>` |
 | `-32603` | сервер останавливается | `shutting down` |
 | `-32603` | ход завершился причиной `failed` | `Turn failed: <сообщение>`, `data.codelab: {errorClass, message, retryable}` |

@@ -228,6 +228,34 @@ void main() {
       },
     );
 
+    // Junction или symlink на UNC: `stat` видит ссылку, `realpath` не может
+    // её раскрыть (spec agent-acp-server «realpath ссылки-cwd не удался»; D6).
+    test('cwd is a link: the same -32602, not "cwd does not exist"', () async {
+      final h = await HostPathsHarness.start(
+        hostPaths: HostPaths.windows,
+        localEnv: (_) => _DirEnv(
+          '/c/other',
+          linkAt: '/c/proj',
+          resolved: const Err(FileError(FileErrorCode.unsupported, '/c/proj')),
+        ),
+      );
+      addTearDown(h.dispose);
+      await h.initialize();
+
+      final response = await h.sessionNew(winRoot);
+
+      expect(response.errorCode, -32602);
+      expect(
+        response.error?.message,
+        'cwd is not supported: cannot resolve real path',
+      );
+      expect(h.runtime.specs, isEmpty);
+      final record = h.logs('acp.cwd.rejected').single;
+      expect(record.fields['reason'], 'realpath');
+      expect(record.fields['method'], 'session/new');
+      expect('${record.fields['request_id']}', '${response.id.toJsonValue()}');
+    });
+
     test('stat fails too: the previous "cwd does not exist"', () async {
       final h = await HostPathsHarness.start(
         hostPaths: HostPaths.windows,
@@ -699,7 +727,12 @@ void main() {
         timeouts: const AcpTimeouts(),
         clock: ch.clock,
         logger: ch.logger,
-        hostPaths: HostPaths.windows,
+        paths: SessionPaths(
+          hostPaths: HostPaths.windows,
+          root: '/c/proj',
+          logger: ch.logger,
+          sessionId: () => ch.link.sessionId,
+        ),
       );
     });
 
@@ -831,10 +864,13 @@ void _serveTerminals(TestClient client) {
 /// `DirectoryListing`, а сценарию «realpath не удался» нужен `PathResolver`
 /// с заданным ответом (D6, «Ошибка `realpath`»).
 final class _DirEnv implements ExecutionEnv, DirectoryListing, PathResolver {
-  _DirEnv(this.dir, {this.resolved})
+  _DirEnv(this.dir, {this.resolved, this.linkAt})
     : _files = _seeded(dir, {'$dir/.keep': ''});
 
   final String dir;
+
+  /// Путь, у которого `stat` отвечает `FileType.link` (junction на UNC).
+  final String? linkAt;
 
   /// Ответ `realpath`; `null` — путь возвращается как есть.
   final Result<String, FileError>? resolved;
@@ -855,7 +891,9 @@ final class _DirEnv implements ExecutionEnv, DirectoryListing, PathResolver {
       _files.writeText(path, content);
 
   @override
-  Future<Result<FileStat, FileError>> stat(String path) => _files.stat(path);
+  Future<Result<FileStat, FileError>> stat(String path) async => path == linkAt
+      ? Ok(FileStat(path: path, type: FileType.link))
+      : _files.stat(path);
 
   @override
   Future<Result<ExecResult, ExecError>> exec(

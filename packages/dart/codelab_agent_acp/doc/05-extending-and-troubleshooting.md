@@ -197,6 +197,8 @@ final response = acp.acpXxx.decodeResult(raw);
 | `acp.client_capabilities.absent` | warning | в `initialize` нет `clientCapabilities` | — |
 | `acp.extensions.negotiated` | debug | сразу после `initialize` | `keys` |
 | `acp.session.project_config_invalid` | warning | ошибка конфигурации папки | `cwd`, `session_id`, `issues` |
+| `acp.cwd.rejected` | info | `cwd` запроса `session/new`, `session/load` или `session/list` отклонён | `method`, `request_id`, `reason` (имя причины `HostPathRejection` или `realpath`); путь в лог не пишется |
+| `acp.path.unrepresentable` | warning | исходящий путь не представим в форме хоста | `field`, `session_id`; путь в лог не пишется |
 | `mcp.server.skipped` | info | сервер из запроса пропущен | `session_id`, `server`, `transport`, `reason` |
 | `mcp.servers.replace_failed` | warning | сбой замены серверов при `session/load` | `session_id`, `error` |
 | `acp.prompt.rejected` | info | `session/prompt` во время хода | `session_id`, `reason` |
@@ -232,11 +234,19 @@ final response = acp.acpXxx.decodeResult(raw);
 **Причина.** `initialize` повторён на том же соединении: состояние `_client` уже задано.
 **Что сделать.** Не повторять `initialize`; для новой договорённости о возможностях открыть новое соединение.
 
-### `cwd must be an absolute path` или `cwd does not exist`
+### `cwd must be an absolute path`, `cwd is not supported` или `cwd does not exist`
 
-**Симптом.** `session/new` или `session/load` отвечает `-32602`.
-**Причина.** Первая ошибка: путь не начинается с `/` (проверка `startsWith('/')`, поэтому путь Windows вида `C:\…` не проходит: пакет принимает только POSIX-пути). Вторая: хост дал локальный листинг (`localListing` или `localEnv`) и каталога нет на машине агента. Без листинга (WebSocket) существование не проверяется.
-**Что сделать.** Передать абсолютный путь на машине агента. Если клиент и агент на разных машинах, каталога на стороне агента нет и stdio-сценарий неприменим.
+**Симптом.** `session/new`, `session/load` или `session/list` с `cwd` отвечает `-32602`. Тексты:
+
+- `cwd must be an absolute path` — путь не абсолютный для стиля хоста;
+- `cwd is not supported: UNC and device paths` — на Windows-хосте `cwd` в форме UNC (`\server\share\proj`) или пространства имён устройств (`\?\C:\proj`, `\.\…`);
+- `cwd is not supported: invalid Windows path segment` — сегмент, который Win32 читает иначе, чем агент (`a\..\x`, завершающая точка, `nul.txt`);
+- `cwd is not supported: cannot resolve real path` — каталог существует, но ОС не раскрыла его настоящий путь (например, junction или сетевой диск, ведущий на UNC);
+- `cwd does not exist: <путь>` — хост дал локальный листинг (`localListing` или `localEnv`), и каталога нет на машине агента. Без листинга (WebSocket) существование не проверяется.
+
+**Причина.** `cwd` переводится в путь ядра через `AcpServerConfig.hostPaths` до обращения к диску. Стиль задаёт хост, а не сервер: по умолчанию `HostPaths.posix`, и тогда `C:\proj` отвергается как не абсолютный (`cwd must be an absolute path`). Хост на Windows должен передать `localHostPaths` (пакет `codelab_agent_io`) тем же экземпляром, что окружению сессии. Первые три отказа записываются в лог событием `acp.cwd.rejected`, `cannot resolve real path` — тем же событием с `reason: realpath`.
+
+**Что сделать.** Передать абсолютный путь на машине агента в форме `C:\proj`; UNC и `\\?\…` как `cwd` на Windows-хосте не поддерживаются. Если клиент и агент на разных машинах, каталога на стороне агента нет и stdio-сценарий неприменим. Хосту на Windows проверить, что `hostPaths` передан: без него `C:\…` не проходит.
 
 ### `a turn is already running`
 

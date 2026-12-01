@@ -268,7 +268,7 @@ Future<AgentUnderTest> startAgent(
       ),
       localListing: (cwd) => LocalExecutionEnv(cwd: cwd),
       // Рабочая папка прогона — настоящий каталог ОС (C:\... на Windows).
-      hostPaths: Platform.isWindows ? HostPaths.windows : HostPaths.posix,
+      hostPaths: localHostPaths,
     ),
     logger: logger,
     clock: clock,

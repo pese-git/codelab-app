@@ -73,6 +73,22 @@ a2c {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-i
 
 `SubagentActivity` даёт кадры, только если мост передал `subagentPrefix` — а он передаёт его лишь клиенту с согласием `subagentToolCalls`. Проекция вложенного события идёт теми же правилами, что у вызова корня; меняются только `toolCallId` (цепочка `<префикс>/<id>`) и `_meta.codelab.parentToolCallId`. Текст и рассуждения потомка клиенту не уходят: проекция даёт для них пустой список. Итог вызова `agent` (`SubagentFinished`) приходит в ядре до `ToolCallFinished` вызова; мост запоминает его и передаёт параметром `subagentResult`, а в финальном кадре появляется `_meta.codelab.subagent {id, summary {toolCalls, tokens, durationMs}}` и, при `failed`, `failure`. Клиенту показывается тело отчёта без обёртки `<subagent-report>` и ограды `untrusted-content`, которые нужны только модели.
 
+### Пути для клиента
+
+Ядро держит пути в форме `/c/proj`, а клиент на Windows сравнивает их со своим `cwd` в форме `C:\proj`. Поэтому каждый путь, который уходит клиенту, проходит одну функцию пакета: `SessionPaths` (`session_paths.dart`). Она переводит путь ядра в путь хоста по `AcpServerConfig.hostPaths` (`HostPaths.toHost`). Соединение создаёт `SessionPaths` один раз на сессию (`session/new`, `session/load`) и отдаёт один экземпляр мосту, шлюзу разрешений и окружению.
+
+| Куда уходит путь | Поле | Что делает `SessionPaths` с непредставимым путём |
+|---|---|---|
+| `session/update`, повтор истории `session/load` | `locations[].path` вызова, `Diff.path` | путь уходит как есть, в лог — `acp.path.unrepresentable` |
+| `session/request_permission` | `locations`, `Diff.path` в `toolCall` (те же функции проекции) | так же |
+| `session/list` | `SessionInfo.cwd` | так же |
+| `fs/read_text_file`, `fs/write_text_file` | `path` | запрос клиенту не отправляется: `FileError(unsupported)` |
+| `terminal/create` | `cwd` | запрос не отправляется: `ExecError(spawnFailed, message: 'path is not representable on this host')` |
+
+Буква диска берётся у клиента. Клиентская проверка рабочей папки сравнивает строки с учётом регистра, а `toHost` всегда отдаёт заглавную букву. Клиент с `cwd` `c:\proj` отверг бы `C:\proj\a.dart` как лежащий вне папки. Поэтому путь внутри корня сессии получает букву `cwd` из запроса `session/new` или `session/load` в её регистре, а путь на другом диске (`/d/x.txt`) — заглавную (`D:\x.txt`). В `session/list` записи той же папки, что `cwd` запроса, получают букву запроса. На POSIX-хосте перевод тождественен, буква не применяется.
+
+`acp.path.unrepresentable` — предупреждение с полями `field` (например, `fs/read_text_file.path`, `Diff.path`) и `session_id`. Сам путь в лог не пишется.
+
 ## Итог хода
 
 `turnResponse(ended, failure:, cancelRequested:)` строит ответ на `session/prompt`. Таблица «`TurnEnded` → `stopReason`» уже есть [в главе ядра](../../codelab_agent_core/doc/03-request-flow.md#sessionprompt). Детали из кода:
@@ -165,7 +181,7 @@ a2c {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-i
 
 | Метод `ExecutionEnv` | Запрос ACP | Особенности |
 |---|---|---|
-| `readText(path, line:, limit:)` | `fs/read_text_file` | путь делается абсолютным и нормализуется от `cwd` сессии |
+| `readText(path, line:, limit:)` | `fs/read_text_file` | путь делается абсолютным и нормализуется от `cwd` сессии, затем переводится в форму хоста ([пути для клиента](#пути-для-клиента)) |
 | `writeText(path, content)` | `fs/write_text_file` | таймаут не значит, что записи не было: к сообщению добавляется `; the write may have completed` |
 | `stat(path)` | `fs/read_text_file` с `limit: 1` | в ACP нет `stat`; успешное чтение — файл без размера, каталоги через клиента не видны |
 | `listDir`, `readBytes`, `realpath` | — | не реализованы: таких методов в ACP нет |
@@ -207,7 +223,7 @@ sequenceDiagram
 
 Подробности из кода (`acp_client_env.dart`):
 
-- **Команда.** Всегда `/bin/sh -c <команда>`; `env`, `cwd` и `outputByteLimit` — из `ExecOptions` (в трассе — `1048576`).
+- **Команда.** Всегда `/bin/sh -c <команда>`; `env`, `cwd` и `outputByteLimit` — из `ExecOptions` (в трассе — `1048576`). `cwd` уходит клиенту в форме хоста; если он непредставим, `terminal/create` не отправляется ([пути для клиента](#пути-для-клиента)).
 - **Без `terminal` у клиента.** `ExecError(shellUnavailable, message: 'the client does not support terminals')` без кадра.
 - **Ошибки.** Сбой `terminal/create` — `ExecError(spawnFailed)`; отмена до создания — `aborted`. Сбой `terminal/wait_for_exit` (не отмена) — `ExecError(unknown, message: 'terminal/wait_for_exit failed: …', outputTail: <вывод>)`.
 - **Таймаут и отмена.** `ExecOptions.timeout` и токен отмены останавливают ожидание через общий источник `stop`. Дальше окружение шлёт `terminal/kill` (таймаут `terminalKill`), забирает `terminal/output` и возвращает `ExecError(timeout)` при таймауте команды или `aborted` при отмене; вывод — в `outputTail`.

@@ -625,7 +625,6 @@ final class _Connection {
       timeouts: _server.config.timeouts,
       clock: _server.clock,
       logger: _logger,
-      hostPaths: _server.config.hostPaths,
       paths: paths,
     );
     final listing = _server.config.localListing;
@@ -991,11 +990,13 @@ final class _Connection {
         return value;
       case Err(:final error):
         _logCwdRejected(method, requestId, error.reason.name);
+        // Текст причины — общая функция ядра (D6 «Тексты причин отказа»);
+        // префикс зависит от класса отказа и принадлежит вызывающему.
         throw AcpRequestError.invalidParams(switch (error.reason) {
-          HostPathRejection.unc || HostPathRejection.device =>
-            'cwd is not supported: UNC and device paths',
+          HostPathRejection.unc ||
+          HostPathRejection.device ||
           HostPathRejection.invalidSegment =>
-            'cwd is not supported: invalid Windows path segment',
+            'cwd is not supported: ${hostPathRejectionText(error.reason)}',
           _ => 'cwd must be an absolute path',
         });
     }
@@ -1021,6 +1022,11 @@ final class _Connection {
   /// `cannot resolve real path`, а не открытие сессии с лексическим корнем:
   /// иначе junction на UNC прошёл бы как путь внутри корня (D6, «Ошибка
   /// `realpath`»).
+  ///
+  /// Отказ по `realpath` — когда `stat` даёт `directory` или `link`: junction
+  /// или symlink на UNC `stat` показывает ссылкой, а раскрыть её нельзя, и
+  /// ответ «cwd does not exist» скрыл бы настоящую причину (D6). Файл и ошибка
+  /// `stat` оставляют прежнее `cwd does not exist`.
   Future<({String core, String? driveLetter})> _checkCwd(
     String hostCwd, {
     required String method,
@@ -1047,7 +1053,9 @@ final class _Connection {
           target = value;
         case Err():
           final stat = await env.stat(cwd);
-          if (stat case Ok(value: FileStat(type: FileType.directory))) {
+          if (stat case Ok(
+            value: FileStat(type: FileType.directory || FileType.link),
+          )) {
             _logCwdRejected(method, requestId, 'realpath');
             throw const AcpRequestError.invalidParams(
               'cwd is not supported: cannot resolve real path',

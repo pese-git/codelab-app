@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:codelab_agent_core/codelab_agent_core.dart' show HostPaths;
 import 'package:codelab_agent_io/codelab_agent_io.dart';
 import 'package:test/test.dart';
 
@@ -48,7 +47,7 @@ void main() {
     h = await ServerHarness.start(
       // Как у бинаря: база — машинный env, иначе E1–E3 не действуют.
       baseEnv: LocalExecutionEnv(cwd: cwd),
-      hostPaths: Platform.isWindows ? HostPaths.windows : HostPaths.posix,
+      hostPaths: localHostPaths,
       projectFiles: loader,
       skillFiles: loader,
       trustedProjects: [cwd],
