@@ -14,7 +14,7 @@
 
 | Пакет | Ответственность | Зависит от | Запрещено |
 |---|---|---|---|
-| `packages/dart/codelab_agent_core` | типы сообщений, LLM-контракт и адаптеры провайдеров (HTTP через внедрённый клиент), цикл, инструменты, разрешения, сессии (формат и проекции), сжатие, промпты, `MemoryExecutionEnv`, `AgentRuntime`, порты MCP (`McpConnector`, `McpTransport`, `McpTransportFactory`, `McpServerConfig`, правило имён `mcpToolName`; без протокола MCP, §6.4) | чистый Dart, `package:http` (только интерфейс `Client`) | `dart:io`, `dart:isolate`, `dart:ffi`, `dart:html`, `dart:js_interop`, `package:web`, `package:flutter`, `codelab_acp_protocol`, `codelab_acp_transports` |
+| `packages/dart/codelab_agent_core` | типы сообщений, LLM-контракт и адаптеры провайдеров (HTTP через внедрённый клиент), цикл, инструменты, разрешения, сессии (формат и проекции), сжатие, промпты, `MemoryExecutionEnv`, `AgentRuntime`, порты MCP (`McpConnector`, `McpTransport`, `McpTransportFactory`, `McpServerConfig`, правило имён `mcpToolName`; без протокола MCP, §6.4) | чистый Dart, `package:http` (только интерфейс `Client`) | `dart:io`, `dart:isolate`, `dart:ffi`, `dart:html`, `dart:js_interop`, `package:web`, `package:flutter`, `codelab_acp_protocol`, `codelab_acp_transports`; `package:path` — вне `lib/src/env/host_paths.dart` (ниже) |
 | `packages/dart/codelab_agent_io` | `LocalExecutionEnv` (файлы, процессы), файловый `JsonlSessionStore`, загрузка конфигурации `ConfigLoader` (YAML в строгом профиле, §15) и общие подкоманды `config` (`ConfigCommands`, §17.5.5), секреты из env и keychain, `StdioMcpTransportFactory` — реализация порта `McpTransportFactory` ядра для MCP stdio (процесс, окружение по allowlist, завершение дерева); после MVP — `LocalProcessLauncher` (§17.8.2), `FileSessionLeaseStore` и `ProcessProbe` (§17.6.8) | ядро, `dart:io` | Flutter, ACP |
 | `packages/dart/codelab_agent_mcp` | MCP-клиент dual-era (modern `2026-07-28` и legacy `initialize`): кодек JSON-RPC, `McpClient`, streamable HTTP на внедрённом `http.Client`, проекция MCP-инструментов в `AgentTool` (`McpTool`), `McpClientConnector` — реализация порта `McpConnector` ядра, `FakeMcpServer` (`lib/testing.dart`) | ядро | `dart:io` (stdio-процесс приходит портом `McpTransportFactory` ядра, реализация — в `_io`), Flutter, ACP, клиентские пакеты |
 | `packages/dart/codelab_agent_lsp` | после MVP (§17.8): кадрирование `Content-Length`, JSON-RPC, `LspClient`, `LspPool`, кодеки позиций, планировщик `WorkspaceEdit`, инструмент `lsp`, `LspToolFactory` | ядро | `dart:io` (процесс приходит портом `ByteProcessLauncher`), Flutter, ACP |
@@ -55,7 +55,7 @@ flowchart TB
 
 | Пакет | Разрешённые `dependencies` |
 |---|---|
-| `codelab_agent_core` | `http`, `meta`, `collection`, `async`, `crypto` (SHA-256: суффикс имени MCP-инструмента §6.4, ключ картинки C-16 §17.11.2.2, PKCE §17.10.6, снимок запроса §17.10.10; официальный пакет dart-lang на чистом Dart, работает в web) |
+| `codelab_agent_core` | `http`, `meta`, `collection`, `async`, `crypto` (SHA-256: суффикс имени MCP-инструмента §6.4, ключ картинки C-16 §17.11.2.2, PKCE §17.10.6, снимок запроса §17.10.10; официальный пакет dart-lang на чистом Dart, работает в web), `path` (только модуль перевода путей хоста `HostPaths`, §4.4.1; design.md change `unify-host-paths`, D2: пакет dart-lang без своих зависимостей и без `dart:io`, web-безопасен, уже в транзитивном замыкании ядра через `http` → `http_parser` → `source_span`) |
 | `codelab_agent_io` | `codelab_agent_core`, `path`, `meta`, `async`, `yaml` (разбор конфига и frontmatter определений агентов и skills с позициями ошибок, §15, §15.8), `yaml_edit` (запись конфига с сохранением форматирования, §17.5.5; в `pubspec.yaml` появляется вместе с первой записью, change 8.10). `toml` в allowlist нет: `codelab.toml` не читается (§15.7, решение пользователя 2026-10-29) |
 | `codelab_agent_mcp` | `codelab_agent_core`, `http`, `meta`, `async` |
 | `codelab_agent_lsp` (после MVP, §17.8.2) | `codelab_agent_core`, `meta`, `async` |
@@ -83,10 +83,28 @@ dependencies:             # allowlist PKG-2; точные версии фикс�
   crypto: ^3.0.6
   http: ^1.2.0
   meta: ^1.16.0
+  path: ^1.9.0            # только lib/src/env/host_paths.dart (PKG-2, change unify-host-paths, D2)
 dev_dependencies:
   lints: ^6.0.0
   test: ^1.26.3
 ```
+
+**`package:path` в ядре — только в модуле путей хоста** (design.md change `unify-host-paths`, D2).
+`package:path/` импортирует один файл ядра — `lib/src/env/host_paths.dart`, и только в форме
+
+```dart
+import 'package:path/path.dart' as p show posix, windows, Context;
+```
+
+Верхнеуровневые функции `package:path` (`p.join`, `p.normalize`, `p.current`, `p.context`,
+`p.style`) берут стиль из `Uri.base`, то есть из ОС процесса: на Windows VM они дали бы `\` в путях
+ядра и скрыто прочитали бы платформу. `show` закрывает их компилятором, остаются явные контексты
+`p.posix` и `p.windows`. Остальному ядру `package:path/` запрещён: правило сторожа в
+`codelab_architecture_tests/test/support/rules.dart` — `forbidden: ['package:path/']` с
+`exclude: ['lib/src/env/host_paths.dart']` (путь от корня пакета, вместе с `lib/`). Форму импорта
+закрепляют ревью и doc-комментарий модуля: файл один, отдельного правила для неё нет. Нормализация
+путей ядра (`normalizePath`, `isInside` в `posix_path.dart`) на `p.posix` не переводится
+(design.md change `unify-host-paths`, D5).
 
 ## 1.3. Контракт: раскладка исходников
 
@@ -253,7 +271,7 @@ String? _violates(String uri) {
 ## 1.5. Инварианты
 
 1. **PKG-1.** Ни один файл `codelab_agent_core/lib/**` не импортирует библиотеки из столбца «Запрещено», в том числе транзитивно через `export`.
-2. **PKG-2.** `pubspec.yaml` ядра содержит только зависимости из allowlist (`http`, `meta`, `collection`, `async`, `crypto`; расширение allowlist — через OpenSpec).
+2. **PKG-2.** `pubspec.yaml` ядра содержит только зависимости из allowlist (`http`, `meta`, `collection`, `async`, `crypto`, `path`; `path` импортируется только из `lib/src/env/host_paths.dart`, §1.2; расширение allowlist — через OpenSpec).
 3. **PKG-3.** `codelab_agent_acp` и `codelab_agent_mcp` (после MVP — и `codelab_agent_a2a`) не импортируют `dart:io`.
 4. **PKG-4.** Клиенты (`apps/codelab_desktop`, `apps/codelab_cli`) импортируют агентские пакеты только через `codelab_embedded` и `codelab_setup` (типы конфига и секретов для настроек, dart-agent-and-clients §4.1).
 5. **PKG-5.** Публичный экспорт ядра не раскрывает `lib/src/llm/providers/*` и внутренние классы цикла: хосты получают адаптеры провайдеров через фабрику `createStreamFunction(ProviderConfig config, CoreLlmServices services)` (§2.10).

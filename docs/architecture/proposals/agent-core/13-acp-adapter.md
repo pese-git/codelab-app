@@ -135,8 +135,31 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
 
 Алгоритм:
 
-1. `cwd` не абсолютный → `-32602` «cwd must be an absolute path». Каталог не существует
-   (проверка через env) → `-32602`.
+1. **`cwd` — путь хоста → путь ядра** (`_checkCwd`; design.md change `unify-host-paths`, D6,
+   D10). Стиль путей хоста — `AcpServerConfig.hostPaths` (по умолчанию `HostPaths.posix`: поведение
+   прежнее, `C:\…` → `-32602`); сервер не угадывает стиль по виду строки (D7) и не импортирует
+   `dart:io` и `package:path` (PKG-3). Шаги — до любого обращения к окружению и до создания
+   сессии:
+   1. `hostPaths.toCore(cwd)` (§4.4.1). Отказ → `-32602`: причины `unc` и `device` — «cwd is not
+      supported: UNC and device paths», `invalidSegment` — «cwd is not supported: invalid Windows
+      path segment», остальные (`empty`, `nul`, `notAbsolute`, `rootRelative`, `driveRelative`) —
+      «cwd must be an absolute path». На Windows-хосте `C:\proj` принимается как `/c/proj`, а форма
+      ядра `/c/proj` от клиента — `rootRelative` (решение Q2);
+   2. дальше сервер передаёт только путь ядра: `SessionSpec.cwd`, фабрики `localEnv`/`localListing`,
+      `stat`/`realpath` проверки каталога; поэтому `SessionHeader.cwd` и `cwdSlug` строятся от пути
+      ядра;
+   3. каталог не существует (`stat` через env) → `-32602` «cwd does not exist»;
+   4. env проверки реализует `PathResolver`, `stat(cwd)` — каталог, а `realpath(cwd)` вернул `Err`
+      (на Windows так `LocalExecutionEnv` отвечает на junction или подключённый диск, ведущий на
+      UNC) → `-32602` «cwd is not supported: cannot resolve real path». Сессия не открывается с
+      лексическим корнем: лексический откат был бы fail-open (D6 «Ошибка `realpath`», §4.4, шаг 2);
+   5. каждый отказ шагов 1, 3, 4 пишет лог `acp.cwd.rejected` (`info`) с `method`, `request_id`
+      (id JSON-RPC запроса: `_onRequest` передаёт его в `_checkCwd`) и `reason` (имя
+      `HostPathRejection` или `realpath`), **без пути**: это отвергнутая непроверенная строка клиента
+      (имя сервера UNC, имя пользователя в `C:\Users\<имя>`, управляющие символы).
+
+   При успехе мост сессии запоминает букву диска `cwd` запроса в регистре клиента — для исходящих
+   путей сессии (§13.7; D14).
 2. `mcpServers`: каждый декодируется моделью `McpServer` (`McpServerStdio`, `McpServerHttp`,
    `McpServerSse`, а для неизвестного `type` — `McpServer.unknown` с сохранением `raw`:
    совместимость вперёд, иначе весь запрос получил бы `-32602`; D11 change
@@ -225,12 +248,19 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
 {"jsonrpc":"2.0","id":3,"method":"session/load","params":{"sessionId":"01JB8Q2W6R9T3M5K7N1P4X8Z0C","cwd":"/work/demo","mcpServers":[]}}
 ```
 
+До шагов алгоритма `cwd` запроса проверяется и переводится в путь ядра теми же шагами, что в
+`session/new` (§13.4, шаг 1): `hostPaths.toCore`, отказ при ошибке `realpath` существующего `cwd`,
+тексты `-32602`, лог `acp.cwd.rejected` с `request_id`. `runtime.loadSession(cwd:)` получает путь
+ядра; мост сессии запоминает букву диска `cwd` этого запроса — повтор истории и дальнейшие
+исходящие пути сессии берут её (§13.7; design.md change `unify-host-paths`, D14).
+
 Алгоритм `session/load`:
 
 1. Файла сессии нет → `-32002` «session not found».
 2. `cwd` запроса не совпадает с `cwd` заголовка → используется `cwd` запроса (так требует
    спецификация: рабочая папка задаётся клиентом), в журнал пишется `custom` с
-   `customType: "codelab.cwd_changed"`; граница `BoundedEnv` — по новому `cwd`.
+   `customType: "codelab.cwd_changed"`; граница `BoundedEnv` — по новому `cwd`. Сравниваются пути
+   ядра: `C:\proj` и `c:/proj/` на Windows-хосте — один `cwd` `/c/proj`.
 3. Сессия уже открыта в этом процессе:
    a. ход не идёт → открыть заново не нужно, перейти к шагу 5 с текущим снимком; набор
       `mcpServers` запроса применяется до ответа: `AgentSession.setMcpServers(servers)`;
@@ -347,8 +377,14 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
 {"jsonrpc":"2.0","id":4,"result":{"sessions":[{"sessionId":"01JB8Q2W6R9T3M5K7N1P4X8Z0C","cwd":"/work/demo","title":"Fix a_test","updatedAt":"2026-10-21T08:00:04.000Z"}],"nextCursor":"eyJ2IjoxLCJhZnRlciI6Ii4uLiJ9"}}
 ```
 
-Сводки — `SessionStore.list` (§8.10), страница 50. `cwd` не абсолютный или неразбираемый
-`cursor` → `-32602`. Нет совпадений — пустой `sessions`, без `nextCursor`. После MVP элементы
+Сводки — `SessionStore.list` (§8.10), страница 50. `cwd` запроса (`_sessionList`) проверяется и
+переводится, как в `session/new` (§13.4, шаг 1): отказ `toCore` → `-32602` с теми же текстами и лог
+`acp.cwd.rejected` с `method: session/list` и `request_id`, `runtime.listSessions` не вызывается;
+`listSessions(cwd:)` получает путь ядра. Неразбираемый `cursor` → `-32602`. `SessionInfo.cwd`
+уходит в форме хоста (`toHost`, §13.7): если путь ядра сессии совпадает с переведённым `cwd`
+запроса, буква диска берётся из `cwd` запроса (D14) — сессии `C:\proj` и `c:/proj/` обе
+возвращаются как `C:\proj` на запрос `C:\proj`, их журналы лежат в одном каталоге
+`cwdSlug('/c/proj')`. Нет совпадений — пустой `sessions`, без `nextCursor`. После MVP элементы
 получают `_meta.codelab.lease: {profile, pid, since}` (сессия открыта на запись другим
 процессом), `_meta.codelab.forkedFrom: {sessionId, recordId}` (§17.6.10) и
 `_meta.codelab.titleSource`: `"user"` \| `"auto"` \| `"derived"` (§8.10.2).
@@ -633,6 +669,35 @@ change `switch-default-agent-to-dart`); до него `/<server>:<prompt>` — �
 снимается строка прогресса. Пустые `locations` не отправляются (ключа нет). События сессии приходят
 подписчику асинхронно, поэтому запрос разрешения ждёт, пока `tool_call` его вызова встанет в
 очередь, а `terminal/wait_for_exit` — пока в очередь встанет `tool_call_update` с терминалом.
+
+**Исходящие пути — в форме хоста** (design.md change `unify-host-paths`, D6, D10, D14). Ядро
+отдаёт пути ядра (`/c/proj/a.dart`), а ACP требует абсолютные пути (`01-Overview.md`), и на
+Windows `/c/proj` абсолютным не является. Поэтому каждый путь, который сервер отправляет клиенту,
+переводит `hostPaths.toHost` (§4.4.1): `SessionInfo.cwd` (§13.5), `ToolCallLocation.path` и
+`Diff.path` — в `session/update`, в `session/request_permission` (§13.9) и при повторе истории
+`session/load`, пути в расширениях `_codelab/*` (`cwd` поиска сессий, пути выноса, `cwd` фоновых
+команд), а также `path` запросов `fs/read_text_file`/`fs/write_text_file` и `cwd` `terminal/create`
+у `AcpClientExecutionEnv`. Перевод выполняет одна функция пакета «исходящий путь сессии», её
+вызывают проекция, шлюз разрешений, повтор истории, `SessionInfo.cwd` и `AcpClientExecutionEnv`.
+
+* **Буква диска корня сессии.** Мост сессии (`_wire`/`SessionBridge`) запоминает букву диска `cwd`
+  запроса `session/new` или `session/load`, открывшего сессию, в регистре клиента. Путь ядра
+  внутри корня сессии (по сегментам, `isInside`) уходит как `toHost` с этой буквой, путь вне
+  корня — как `toHost` (заглавная буква). Причина: клиентская проверка containment `fs/*`
+  (`codelab_client_acp`, `resolveWithinWorkingDirectory`) сравнивает строки с учётом регистра, и
+  клиент с `cwd` `c:\proj` отклонил бы `C:\proj\a.dart`. Пример: при `cwd` `c:\proj` правка
+  `src/a.dart` даёт `locations[0].path`, `diff.path` и `fs/write_text_file.path`
+  `c:\proj\src\a.dart`, `terminal/create.cwd` — `c:\proj`; `/d/x.txt` → `D:\x.txt`. Для любого
+  исходящего пути `o` верно `toCore(o) == Ok(c)`. Публичного API это не добавляет; хранится только
+  буква, остальное восстанавливает `toHost`.
+* **Непредставимый путь** (`toHost` → `null`). `AcpClientExecutionEnv` запрос **не отправляет**:
+  `fs/*` → `Err(FileError(unsupported, path))`, `exec` → `Err(ExecError(spawnFailed))`. Прочие
+  поля уходят как есть (пути под корнем сессии всегда представимы: непредставимый путь возможен
+  только вне корней, а его `BoundedEnv` не пропускает). В обоих случаях — лог
+  `acp.path.unrepresentable` (`warning`) с `field` (`SessionInfo.cwd`, `ToolCallLocation.path`,
+  `Diff.path`, `fs/read_text_file.path`, `fs/write_text_file.path`, `terminal/create.cwd`, поле
+  расширения) и `session_id`, без пути.
+* На POSIX-хосте (`HostPaths.posix`) `toHost` тождественен: пути уходят без изменений.
 
 **Статусы вызова.** `ToolCallStarted` эмитится при входе вызова в единую точку исполнения, **до**
 проверки разрешений (§6.3.1), поэтому `tool_call` уходит со `status: "pending"`; запрос
@@ -1059,7 +1124,7 @@ sequenceDiagram
 | Требование ACP | Отклонение | Почему и до каких пор |
 |---|---|---|
 | `03-Session Setup.md`: агент MUST подключать MCP-серверы по stdio | профиль без транспорта `stdio` в capability `mcp` (`mobile`) и WS-профиль бинаря (`codelab-agent serve --ws`, capability `mcp` выключена) пропускают серверы с логом `mcp.server.skipped` и причиной профиля | `mobile`: запуск процессов недоступен. `--ws`: безопасность выше протокола (`AGENTS.md` §2) — держатель токена WebSocket иначе запускал бы произвольные команды на машине агента, а клиент может быть на другой машине (решение пользователя, D3 change `add-agent-mcp-client`); включение явным флагом хоста — отдельный change. В `serve --stdio` stdio- и HTTP-серверы подключаются (R-24, E-02, E-03; `mcpCapabilities.http: true`), профиль `embedded-cli` их тоже разрешает (хост встроенного режима — этап 7); пропускаются только `sse` и неизвестный `type` (§13.4, шаг 2) |
-| `03-Session Setup.md`: `cwd` MUST быть абсолютным путём — на Windows это `C:\…` | абсолютным считается только путь с `/`; `C:\…` — `-32602` | ядро в MVP работает только с POSIX-путями (§4.4, §4.7); перевод путей Windows на границе ACP — открытый вопрос §16.3, до поддержки Windows-хоста |
+| `03-Session Setup.md`: `cwd` MUST быть абсолютным путём; UNC `\\server\share\…` и `\\?\…` на Windows — тоже абсолютные пути | UNC и `\\?\` (`\\.\`) как `cwd` на Windows-хосте — `-32602` «cwd is not supported: UNC and device paths» | у UNC нет формы пути ядра, а `\\?\` и `\\.\` — пространства имён устройств и путей без нормализации Win32, вне модели путей (§4.4.1). Решение Q1 change `unify-host-paths`; поддержка UNC — отдельный будущий change (§16.3). `codelab_acp_protocol` по-прежнему считает UNC абсолютным: это ограничение агента, а не протокольной проверки |
 
 ## 13.16. Как проверить
 
