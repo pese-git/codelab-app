@@ -6,7 +6,7 @@
 
 Сторона `agent`, слой `core` (ADR-0002). Чистый Dart, без Flutter и без `dart:io`: основной барель безопасен для web. Правило PKG-1 запрещает `dart:io`, `dart:isolate`, `dart:ffi`, `dart:html`, Flutter и протокольные пакеты ACP; его проверяет `melos run guard`, а `melos run web-compile` компилирует `test/web_smoke/main.dart` в JavaScript и WebAssembly.
 
-Зависимости ограничены allowlist PKG-2 из `pubspec.yaml`: `async`, `collection`, `crypto`, `http`, `meta`. Схема показывает, кто зависит от ядра (по `pubspec.yaml` каждого пакета; везде это обычная зависимость).
+Зависимости ограничены allowlist PKG-2 из `pubspec.yaml`: `async`, `collection`, `crypto`, `http`, `meta`, `path`. Схема показывает, кто зависит от ядра (по `pubspec.yaml` каждого пакета; везде это обычная зависимость).
 
 ```mermaid
 flowchart LR
@@ -43,6 +43,7 @@ flowchart LR
 | `AgentEvent` (sealed), `TurnResult` | события хода (`TurnStarted`, `MessageDelta`, `ToolCallStarted`, `TurnEnded` и др.), по которым строятся клиенты |
 | `StreamFunction`, `createStreamFunction`, `createRoutedStreamFunction`, `ModelRef`, `ModelCatalog` | контракт вызова модели и фабрики адаптеров провайдеров; сами адаптеры наружу не экспортируются (PKG-5) |
 | `ExecutionEnv`, `BoundedEnv`, `MemoryExecutionEnv` | порт файлов и процессов, ограничение рабочей папкой и реализация в памяти |
+| `HostPaths` | перевод путей между формой хоста (`C:\proj`) и формой ядра (`/c/proj`); чистые функции, без IO |
 | `PermissionGate`, `PermissionRequest`, `PermissionDecision`, `ModeId`, `PermissionMode` | порт одобрения и режимы разрешений |
 | `SessionStore`, `MemorySessionStore`, записи журнала | порт хранилища журнала сессий |
 | `CoreConfig`, `ConfigSource`, `ConfigTree`, `ConfigIssue` | модель конфигурации и проверка без файлов и разборщиков (CFG-5) |

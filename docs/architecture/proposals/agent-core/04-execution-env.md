@@ -142,6 +142,7 @@ abstract interface class ByteProcess {
 * методы `ExecutionEnv`, `DirectoryListing`, `BinaryFiles`, `PathResolver` и `ExecOptions.cwd` принимают только пути ядра; путь хоста в методе (`stat('C:\proj')`) считается относительным от `cwd` и даёт непредставимый сегмент;
 * перед обращением к диску путь ядра переводится `hostPaths.toHost`; `null` — `Err(FileError(unsupported, path))` или `Err(ExecError(spawnFailed, message: 'path is not representable on this host'))` до любого вызова `dart:io`. Это последний рубеж для сегментов, которые Win32 прочитал бы иначе, чем ядро (§4.4.1);
 * `realpath` переводит результат `resolveSymbolicLinks` через `hostPaths.toCoreResolved`; отказ — `Err(FileError(unsupported, path))`, а для `BoundedEnv` — отказ цели (§4.4, шаг 2);
+* `listDir` переводит путь каждой записи `hostPaths.toCore` и **пропускает** запись, которую путь ядра не выражает (имя с завершающей точкой, `:`, зарезервированное имя — такие создают программы через `\\?\`). Записи нет в результате, ошибки и диагностики нет: одна такая запись не ломает `ls`/`search` всего каталога, а модель всё равно не смогла бы её адресовать — `toHost` отклоняет тот же сегмент (§4.4.1, круг). Запись невидима и недостижима ни одним методом окружения;
 * конструктор принимает `cwd` в двух формах — путь ядра (начинается с `/`, так приходит из фабрики `localEnv(cwd)`) или путь хоста (`Directory.current.path`, временный каталог теста) через `hostPaths.toCore` — и к диску не обращается. Отказ `toCore` — `ArgumentError`: это защита от ошибки программиста, а не путь для пользователя. Рабочий каталог хост проверяет сам до сборки и сообщает ошибку пользователю (код `64` бинаря, `EmbeddedAgentConfigException` встроенного агента; §4.4.1);
 * параметр `hostPaths` — шов теста вместо скрытого `io.Platform.isWindows`; хост передаёт один экземпляр стиля серверу, окружению и адаптерам, поле `hostPaths` позволяет тесту хоста это сверить (D7 «Один стиль на хост»).
 
@@ -332,9 +333,11 @@ Windows и macOS сравнивает без учёта регистра (зап
 | Вход или выход | Кто переводит | Отказ |
 |---|---|---|
 | `cwd` `session/new`, `session/load`, `session/list` | ACP-сервер, `toCore` (§13.4, §13.5) | `-32602` до создания сессии, лог `acp.cwd.rejected` |
-| рабочий каталог хоста (`Directory.current.path`) | `apps/codelab_agent` до `loadServeConfig`, `localEmbeddedAgentOpener` до загрузки конфигурации | код `64` и stderr `codelab-agent: the working directory is not supported: <причина>`; `EmbeddedAgentConfigException` с источником `cwd` |
+| рабочий каталог хоста (`Directory.current.path`) | `apps/codelab_agent` до `loadServeConfig`, `localEmbeddedAgentOpener` до загрузки конфигурации | код `64` и stderr `codelab-agent: the working directory is not supported: <причина>`; `EmbeddedAgentConfigException` с источником `cwd`. Текст причины везде — `hostPathRejectionText` ядра (рядом с `HostPathRejection`), в том числе у `-32602` сервера |
 | `$CODELAB_HOME`, `HOME`/`USERPROFILE`, корни навыков, `cwd` stdio-сервера MCP, пути расширений `codelab_setup` | адаптеры `codelab_agent_io`, `codelab_setup` | как у входа сейчас: `ConfigUsageException`, диагностика `unresolved_root`, проблема конфигурации |
-| пути PERM-11 (`agentConfigPathsFor`, `sessionSkillRootsFor`) | `codelab_agent_io` | fail-closed без пропуска: отказ канонической формы — лексическая форма, отказ обеих — `ConfigUsageException` с ключом источника |
+| пути PERM-11 (`agentConfigPathsFor`, `sessionSkillRootsFor`) | `codelab_agent_io`: каноническая форма (результат `resolveSymbolicLinks`) — `toCoreResolved`, лексическая — `toCore` | fail-closed без пропуска: отказ канонической формы — лексическая форма, отказ обеих при сборке хоста — `ConfigUsageException` с ключом источника (у бинаря — код `64`, у открывателя — `EmbeddedAgentConfigException`); у корней навыков сессии — элемент как есть и диагностика `unresolved_root`, остальные корни сохраняются |
+| папка проекта пользователя (`projectTrustAt`, `loadProjectExtensions`, `agentDefinitionRowsAt`) | `codelab_agent_io`, `codelab_setup`: проверка до `LocalExecutionEnv`, `realpath` — по пути ядра | проект недоверенный, без канонизации, текст причины без пути |
+| вид элемента `skills.extra_roots` | `skill_root_entry.dart` ядра со стилем `HostPaths` вызывающего | абсолютный непредставимый — правило PERM-11 |
 | `trusted_projects`, корень проекта | `ConfigLoader`: `toCore` **до** диска, затем `toCoreResolved` (§15.3) | UNC, устройство, недопустимый сегмент — предупреждение `config.trusted_projects.unsupported_path`; прочие — проблема `expected an absolute path`; корень проекта — проблема загрузки |
 | `ProjectConfigLoader.loadForProject(canonicalCwd)` (ядро → адаптер) | `FileConfigSource`, `toHost` до вызова загрузчика | проблема `the project folder is not representable on this host`, сессия отклоняется `ProjectConfigException` |
 | пути методов `ExecutionEnv` (ядро → `dart:io`) | `LocalExecutionEnv`, `toHost`; `realpath` — `toCoreResolved` (§4.3) | `FileError(unsupported)` / `ExecError(spawnFailed)` до диска |
@@ -453,6 +456,17 @@ Env выбирается, если клиент объявил в `initialize` `
 * **`realpath` существующего префикса.** Проверка только нормализованной строки пропускает
   символическую ссылку наружу; проверка `realpath` целого пути не работает для нового файла.
   Разрешение самого длинного существующего префикса закрывает оба случая.
+* **Ошибка `realpath` существующего префикса — отказ.** Если префикс существует (`stat` прошёл), а
+  `realpath` вернул `Err`, цель отклоняется, а не проверяется лексически. Лексический откат
+  безопасен, только пока всё, что `realpath` не разрешает, и лексически лежит вне корня. Это
+  перестало быть так, когда `realpath` начал отказывать на результатах ОС, непредставимых в ядре
+  (§4.4.1, `toCoreResolved`): junction или подключённый сетевой диск **внутри** корня, ведущий на
+  UNC, лексически выглядит путём внутри корня, а на деле выводит за него — откат был бы fail-open
+  (design.md change `unify-host-paths`, D6 «Ошибка `realpath`»). Отказ дешевле: путь, который
+  ядро не может проверить, ему и не нужен. Цена — проект на сетевом диске на Windows не
+  открывается, пока нет поддержки UNC (§16.3); гонка «префикс удалён между `stat` и `realpath`» тоже
+  даёт отказ — безопасная сторона. То же правило действует для `cwd` сессии в ACP-сервере (§13.4) и
+  для корня `BoundedEnv`.
 * **Ненулевой код возврата — `Ok`.** Упавший тест — нормальный результат команды, который модель
   должна увидеть с выводом; `Err` зарезервирован для случаев, когда команда не выполнилась.
 * **Дерево процессов через снимок таблицы.** Dart не даёт создать новую process group при

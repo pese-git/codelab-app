@@ -143,7 +143,7 @@ codelab-agent serve --ws --host 127.0.0.1 --port 8765
 | Где | Что |
 |---|---|
 | `$CODELAB_HOME/config.yaml` | глобальная конфигурация |
-| `<папка запуска>/.codelab/config.yaml`, `<папка запуска>/.codelab/config.local.yaml` | слои проекта; папка запуска — текущая папка процесса |
+| `<папка запуска>/.codelab/config.yaml`, `<папка запуска>/.codelab/config.local.yaml` | слои проекта; папка запуска — текущая папка процесса. Она должна быть путём с буквой диска (`C:\proj`) или POSIX-путём: UNC-каталог на Windows не поддерживается (см. ниже) |
 | файл из `--config` или `CODELAB_CONFIG` | дополнительный слой; названный, но отсутствующий файл — код `64` |
 | `$CODELAB_HOME/secrets.yaml` | секреты открытым текстом, права `0600`; только при `secrets.backend: file` |
 | `$CODELAB_HOME/sessions/` | журналы сессий; другой каталог задаёт `sessions.dir` |
@@ -181,6 +181,7 @@ codelab-agent: defaults: agent.default_model: no model is configured; add a prov
 - Флаги `--model`, `--max-steps`, `--permission-mode`, `--log-level`, `--log-file`, `--config`, `--debug-secrets`, `--debug-llm-errors` и `--provider-*` имеют одноимённые переменные (таблица флагов выше). Флаг главнее переменной.
 - `CODELAB_API_KEY` нужен только при запуске с `--provider`; пустое значение равно отсутствию.
 - Ошибка в `CODELAB_HOME` (`~user/…`, `~\…`) — код выхода `64` до чтения файлов.
+- Запуск `serve` из UNC-каталога на Windows (`pushd \\server\share\proj`, затем `codelab-agent serve --stdio`) — код выхода `64` и строка в stderr `codelab-agent: the working directory is not supported: UNC and device paths`, до загрузки конфигурации. Недопустимый сегмент в пути каталога даёт `…: invalid Windows path segment`. Путь в строку не попадает. Запускайте агента из каталога на диске с буквой (`C:\…`).
 
 Агент берёт окружение своего процесса. Если его запускает клиент (Zed, `codelab`), ключи должны быть в окружении клиента или в `env` его настроек запуска.
 
@@ -268,7 +269,7 @@ codelab-agent: defaults: agent.default_model: no model is configured; add a prov
 |---|---|---|
 | `0` | `--stdio`: клиент закрыл stdin, агент завершился штатно; подкоманда выполнена | — |
 | `1` | неожиданный сбой `serve` (`serve.failed`, `serve.stdio.failed`); не удалось открыть порт (`serve.ws.bind_failed`); `config check` нашёл ошибки; ошибка хранилища в `secret` | смотреть stderr и файл лога |
-| `64` | ошибка использования: неверный или несовместимый флаг, нет транспорта или токена `--ws`, невалидная конфигурация, неоткрываемый файл лога, ошибка в `CODELAB_HOME` | исправить команду или конфигурацию; сообщение — в stderr |
+| `64` | ошибка использования: неверный или несовместимый флаг, нет транспорта или токена `--ws`, невалидная конфигурация, неоткрываемый файл лога, ошибка в `CODELAB_HOME`, рабочий каталог не поддерживается (UNC) | исправить команду или конфигурацию; сообщение — в stderr |
 | `130` | остановка по `SIGINT` (Ctrl+C) | — |
 | `143` | остановка по `SIGTERM` (на Windows не обрабатывается) | — |
 

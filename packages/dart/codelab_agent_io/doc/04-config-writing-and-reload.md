@@ -218,6 +218,8 @@ FileConfigSource(
 
 `expansions` — `HOME` и `CODELAB_HOME` в лексической форме: так их видит оболочка при раскрытии `$HOME` в командах `exec`. `caseInsensitive` по умолчанию истинно на macOS и Windows.
 
+Пути идут в политику в форме ядра (`/c/Users/user/.codelab/config.yaml`), и ни один защищаемый элемент не пропадает из списка молча. Если каноническую форму пути нельзя перевести (ссылка ведёт на UNC или том без буквы), берётся лексическая форма. Если не переводится и она (`$CODELAB_HOME`, домашний каталог, абсолютный корень навыков на UNC или с недопустимым сегментом Windows), `agentConfigPathsFor` и `sessionSkillRootsFor` бросают `ConfigUsageException` с ключом источника (`CODELAB_HOME`, `HOME`, `--config`, `CODELAB_CONFIG`, `cwd`, `skills.extra_roots`), и хост не собирается: пропуск файла лишил бы его защиты (PERM-11). Функция выбора формы — `protectedCorePath` в `agent_config_paths.dart`; параметр `hostPaths` у обеих функций по умолчанию `localHostPaths`.
+
 Корни навыков, зависящие от `cwd` сессии, в хостовое поле положить нельзя. Их даёт `sessionSkillRootsFor(cwd, extraRoots)`: `.codelab/skills` и `.agents/skills` на каждом уровне от `cwd` до корня git (не выше 64 уровней), затем относительные элементы `extra_roots`. Рантайм добавляет их к политике сессии.
 
 Новый файл или каталог, который агент не должен править, добавляется в список файлов `agentConfigPathsFor` (скелет — [глава 11](11-extending.md#рецепт-защитить-новый-файл-состояния-perm-11)).

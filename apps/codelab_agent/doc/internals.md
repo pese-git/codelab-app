@@ -117,6 +117,8 @@ Usage: codelab-agent secret set|delete|list|migrate
 
 `AgentHost.build(options, logger:, loaded:)` собирает ядро. Он не выбирает каталог проекта сам: `loaded` — результат `loadServeConfig`, а `cwd` — тот же корень (по умолчанию каталог процесса). Хост владеет ядром, источником конфигурации и общим `http.Client`; все три закрывает `shutdown`.
 
+**Один стиль путей на хост.** `AgentHost.build` берёт стиль путей один раз (`hostPaths`, по умолчанию `localHostPaths`) и передаёт тот же экземпляр в `AcpServerConfig.hostPaths`, базовое окружение (`LocalExecutionEnv`), фабрику `localListing`, `StdioMcpTransportFactory` и `agentConfigPathsFor`. Если сервер и окружение получат разные стили, сервер отдаст ядру `/c/proj`, а окружение прочтёт его как `\c\proj`. Тест сверяет, что `hostPaths` сервера, базового окружения и окружения из фабрики — один и тот же объект (`AgentHost.baseEnv` для этого открыт `@visibleForTesting`). Рабочий каталог проверяется раньше, в `runCodelabAgent` (`workingDirectoryProblem` из `codelab_agent_io`): UNC-каталог — код `64` до `loadServeConfig`; параметры `workingDirectory` и `hostPaths` у `runCodelabAgent` — швы тестов ветки Windows. Путь защиты PERM-11, который стиль не переводит (абсолютный `skills.extra_roots` — UNC или с недопустимым сегментом), `AgentHost.build` сообщает как `UsageError`: код `64` и лог `serve.usage`, а не `serve.failed`.
+
 Порядок сборки, `AcpServerConfig` и порядок `shutdown` описаны в [главе 2 руководства по ядру](../../../packages/dart/codelab_agent_core/doc/02-assembly-and-hosts.md#хост-1-бинарь-codelab-agent). Чем режимы отличаются друг от друга (все различия — в `agent_host.dart`):
 
 | | `--stdio` | `--ws` | `--llm-script` |

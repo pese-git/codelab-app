@@ -9,23 +9,32 @@
 | Файл | Что делает |
 |---|---|
 | `local_execution_env.dart` | класс `LocalExecutionEnv`: файловые операции и `exec` |
-| `host_path.dart` | `toCorePath` и `toHostPath`: перевод путей хоста в POSIX-вид ядра и обратно |
+| `local_host_paths.dart` | `localHostPaths`: стиль путей этого процесса (`HostPaths.windows` или `HostPaths.posix`) |
+| `working_directory.dart` | `workingDirectoryProblem`: проверка рабочего каталога хоста, текст причины отказа |
 | `host_variables.dart` | `hostEnvironmentAllowlist`: какие переменные видят дочерние процессы |
 | `output_buffer.dart` | кольцевой буфер вывода команды |
 | `process_tree.dart` | завершение дерева процессов; снимок потомков для MCP |
 
 ## Пути ядра и пути хоста
 
-Ядро работает только с путями через `/`. На Windows путь `C:\proj` становится `/c/proj`, и наоборот:
+Ядро работает только с путями через `/`. На Windows путь `C:\proj` в ядре выглядит как `/c/proj`. Перевод между двумя формами делает `HostPaths` из ядра ([`host_paths.dart`](../../codelab_agent_core/lib/src/env/host_paths.dart): `toCore`, `toCoreResolved`, `toHost`), а не само окружение. Окружение держит стиль в параметре и поле `hostPaths` (по умолчанию `localHostPaths`, один экземпляр на хост — `lib/src/env/local_host_paths.dart`).
 
 ```dart
-toCorePath(r'C:\proj\src', windows: true);   // /c/proj/src
-toHostPath('/c/proj/src', windows: true);    // C:\proj\src
+HostPaths.windows.toCore(r'C:\proj\src');       // Ok('/c/proj/src')
+HostPaths.windows.toHost('/c/proj/src');        // r'C:\proj\src'
+HostPaths.windows.toHost(r'/c/proj/a\..\x');    // null: непредставим
 ```
 
-На POSIX обе функции возвращают путь без изменений. Каждая публичная операция `LocalExecutionEnv` принимает путь ядра, внутри переводит его (`_host`) и результат возвращает снова в виде ядра (`_core`). Относительный путь считается от `cwd` окружения. Конструктор тоже переводит `cwd`.
+Правила окружения:
 
-Перевод работает по признаку `Platform.isWindows`, который окружение читает один раз. Остальной код проверок платформы не распространяет (корневой `AGENTS.md`, §11).
+- Каждая публичная операция принимает **только путь ядра**: `/c/proj/x` или относительный путь от `cwd`. Путь хоста (`C:\proj\x`) метод не принимает: сервер ACP и хосты переводят его на своей границе. Ветки «это путь хоста» в окружении больше нет.
+- Внутри путь ядра превращается в путь ОС через `hostPaths.toHost`. Если путь на этом хосте непредставим (сегмент с `\`, `:`, завершающей точкой, имя устройства вроде `nul.txt`, путь без буквы диска), операция возвращает `Err(FileError(unsupported))` и до диска не доходит. Так сегмент `a\..\..\x` не выходит за корень, а запись в `.codelab\config.local.yaml` не обходит защиту PERM-11.
+- `realpath` переводит ответ ОС через `hostPaths.toCoreResolved`: префикс `\?\C:\` снимается, а UNC и том без буквы дают `Err(FileError(unsupported))`. `BoundedEnv` из ядра считает такой отказ нарушением границы (`outsideWorkspace`), а не откатывается к лексической проверке.
+- `listDir` не показывает запись, чьё имя путём ядра не выражается.
+- `exec` с `cwd`, который непредставим на хосте, не запускает процесс: `Err(ExecError(spawnFailed, message: 'working directory is not supported'))`.
+- Конструктор принимает `cwd` в двух формах: путь ОС (`C:\proj`) и путь ядра (`/c/proj`, так его отдаёт сервер ACP). Каталог, который не переводится (UNC, `C:proj`, относительный), конструктор отвергает `ArgumentError`: это ошибка программиста, а не ожидаемый отказ. Хост проверяет каталог заранее функцией `workingDirectoryProblem(dir, hostPaths)` (`lib/src/env/working_directory.dart`) и сообщает пользователю одной строкой; тексты причин живут в одном месте, чтобы бинарь, встроенный агент и ответ сервера ACP не разошлись. Путь в текст не попадает.
+
+Стиль выбирает хост, а не окружение: бинарь и открыватели `codelab_embedded` читают `localHostPaths` один раз и передают тот же экземпляр серверу ACP, базовому окружению, фабрике окружений сессий и `FileConfigSource`. Остальной код проверок платформы не распространяет (корневой `AGENTS.md`, §11); тесты ветки Windows передают `hostPaths: HostPaths.windows` и идут на любой ОС.
 
 ## Файловые операции
 
@@ -38,7 +47,7 @@ toHostPath('/c/proj/src', windows: true);    // C:\proj\src
 | `writeText` | создаёт недостающие родительские каталоги, пишет байты UTF-8 с `flush: true`; каталог вместо файла — `isDirectory`. Замены через временный файл нет: запись не атомарна |
 | `stat` | без перехода по ссылкам: ссылка видна как `FileType.link` |
 | `listDir` | без перехода по ссылкам, записи отсортированы по пути; ссылка — `link`. Не каталог — `notDirectory` |
-| `realpath` | `File(path).resolveSymbolicLinks()`; ошибка — `FileError` |
+| `realpath` | `File(path).resolveSymbolicLinks()`, результат — через `toCoreResolved`; ошибка ОС — `FileError`, непредставимый результат (UNC, том без буквы) — `unsupported` |
 
 Поле `size` у `FileStat` заполняется только для обычных файлов; у ссылки нет ни размера, ни времени изменения.
 
@@ -104,6 +113,7 @@ sequenceDiagram
 | истёк `timeout` | `Err(ExecError(timeout, outputTail: …, duration: …))` |
 | отмена | `Err(ExecError(aborted, outputTail: …))` |
 | нет оболочки | `Err(ExecError(shellUnavailable))` — только на POSIX, если файла оболочки нет |
+| `cwd` непредставим на хосте | `Err(ExecError(spawnFailed, message: 'working directory is not supported'))`, процесс не запускается |
 | другая ошибка запуска | `Err(ExecError(spawnFailed, message: …))` |
 
 Норма ENV-5: после таймаута или отмены `exec` возвращается не позднее чем через 5 секунд. Её обеспечивают сумма «2 с на SIGTERM» в `terminateTree` и «1 с на каналы»; тесты задают пределы с запасом.

@@ -27,7 +27,9 @@
 ### Requirement: Отказ во входящем cwd
 Отказ `hostPaths.toCore` для `cwd` SHALL давать `-32602` до создания сессии: причины `unc` и `device` — с сообщением `cwd is not supported: UNC and device paths`, `invalidSegment` — `cwd is not supported: invalid Windows path segment`, остальные — `cwd must be an absolute path`.
 
-Если окружение для проверки каталога (`localEnv` или `localListing`) реализует `PathResolver`, а `realpath` переведённого `cwd` вернул `Err`, тогда как `stat` того же `cwd` — каталог, сервер SHALL отвечать `-32602` `cwd is not supported: cannot resolve real path` и НЕ SHALL открывать сессию с лексическим корнем (design.md change `unify-host-paths`, D6 «Ошибка `realpath`»); если `stat` тоже не прошёл — прежнее `cwd does not exist`.
+Если окружение для проверки каталога (`localEnv` или `localListing`) реализует `PathResolver`, а `realpath` переведённого `cwd` вернул `Err`, тогда как `stat` того же `cwd` — существующая запись типа каталог или ссылка (`FileType.directory` или `FileType.link`: так выглядит junction на UNC), сервер SHALL отвечать `-32602` `cwd is not supported: cannot resolve real path` и НЕ SHALL открывать сессию с лексическим корнем (design.md change `unify-host-paths`, D6 «Ошибка `realpath`»); если `stat` не прошёл или вернул файл — прежнее `cwd does not exist`.
+
+Тексты причин `cwd is not supported: …` SHALL браться из той же функции ядра, что и тексты отказа рабочего каталога бинаря и встроенного агента (`hostPathRejectionText`; design.md change `unify-host-paths`, D6 «Тексты причин отказа»).
 
 Каждый отказ SHALL писать лог `acp.cwd.rejected` с `method`, `request_id` (id JSON-RPC запроса) и `reason` (имя `HostPathRejection` или `realpath`), без самого пути.
 
@@ -38,6 +40,10 @@
 #### Scenario: realpath существующего cwd не удался
 - **WHEN** сервер с `hostPaths: HostPaths.windows` и `localEnv`, который возвращает фейк с `PathResolver`: `stat('/c/proj')` — каталог, а `realpath('/c/proj')` — `Err(FileError(unsupported))` (так `LocalExecutionEnv` отвечает на junction или подключённый диск, ведущий на UNC); клиент вызывает `session/new` с `cwd` `C:\proj`
 - **THEN** ответ — `-32602` `cwd is not supported: cannot resolve real path`, сессия не создаётся, `AgentRuntime.createSession` не вызывается, в логе `acp.cwd.rejected` с `reason` `realpath` и без пути (`host_paths_server_test.dart`, идёт на любой ОС)
+
+#### Scenario: realpath ссылки-cwd не удался
+- **WHEN** тот же фейк, но `stat('/c/proj')` возвращает `FileType.link` (junction на UNC), а `realpath('/c/proj')` — `Err(FileError(unsupported))`; клиент вызывает `session/new` с `cwd` `C:\proj`
+- **THEN** ответ — `-32602` `cwd is not supported: cannot resolve real path`, а не `cwd does not exist`; сессия не создаётся, в логе `acp.cwd.rejected` с `reason` `realpath` (`host_paths_server_test.dart`, идёт на любой ОС)
 
 #### Scenario: Отказ cwd в session/list
 - **WHEN** сервер с `hostPaths: HostPaths.windows` получает `session/list` с `cwd` `C:proj`

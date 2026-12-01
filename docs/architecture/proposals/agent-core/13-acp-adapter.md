@@ -149,7 +149,8 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
       `stat`/`realpath` проверки каталога; поэтому `SessionHeader.cwd` и `cwdSlug` строятся от пути
       ядра;
    3. каталог не существует (`stat` через env) → `-32602` «cwd does not exist»;
-   4. env проверки реализует `PathResolver`, `stat(cwd)` — каталог, а `realpath(cwd)` вернул `Err`
+   4. env проверки реализует `PathResolver`, `stat(cwd)` — каталог или ссылка (`FileType.link`:
+      так выглядит junction на UNC), а `realpath(cwd)` вернул `Err`
       (на Windows так `LocalExecutionEnv` отвечает на junction или подключённый диск, ведущий на
       UNC) → `-32602` «cwd is not supported: cannot resolve real path». Сессия не открывается с
       лексическим корнем: лексический откат был бы fail-open (D6 «Ошибка `realpath`», §4.4, шаг 2);

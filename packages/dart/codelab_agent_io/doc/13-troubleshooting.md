@@ -260,6 +260,8 @@ warning: ~/demo/home/config.yaml:5:5: providers.gw.api_key_secret: secret codela
 
 **Что сделать.** Проверить `cwd` сессии и наличие оболочки. Команда не видит переменных вне allowlist: `PATH` и `HOME` берутся из окружения хоста.
 
+**Если `message` — `working directory is not supported`**, `cwd` не переводится в путь ОС (сегмент Windows, который Win32 читает иначе, или путь без буквы диска): процесс не запущен. Метод `LocalExecutionEnv` с таким путём возвращает `FileError(unsupported)`. Это отказ по построению (`HostPaths.toHost` дал `null`), а не сбой диска.
+
 ## MCP-сервер не запустился или закрылся
 
 **Симптом.** Инструменты сервера не появились; в логе `mcp.server.closed` с `exit_code` или ошибка `spawn failed: …`.

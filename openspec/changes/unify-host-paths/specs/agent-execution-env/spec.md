@@ -24,6 +24,12 @@
 
 `HostPaths.windows.toCoreResolved(osPath)` SHALL переводить результат `resolveSymbolicLinks` ОС: префикс `\\?\` перед корнем диска снимается, остальное — как `toCore`. Ввод клиента и конфигурации SHALL переводиться только `toCore`.
 
+Текст причины отказа для пользователя SHALL давать одна функция ядра `hostPathRejectionText(HostPathRejection)` рядом с `HostPathRejection`: `unc` и `device` — `UNC and device paths`, `invalidSegment` — `invalid Windows path segment`, остальные — `not an absolute path`. Сервер ACP и адаптеры НЕ SHALL держать свои копии этих текстов (design.md change `unify-host-paths`, D6 «Тексты причин отказа»).
+
+#### Scenario: Тексты причин отказа
+- **WHEN** `hostPathRejectionText` получает каждое значение `HostPathRejection`
+- **THEN** `unc` и `device` дают `UNC and device paths`, `invalidSegment` — `invalid Windows path segment`, `empty`, `nul`, `notAbsolute`, `rootRelative` и `driveRelative` — `not an absolute path`; текст не содержит пути (`host_paths_test.dart`)
+
 #### Scenario: Путь с корнем диска
 - **WHEN** `HostPaths.windows.toCore` получает `C:\proj`, `c:/proj`, `C:\proj\`, `C:/a\b`, `C:\`, `C:\Proj\Src`, `C:\a\.\b\..\c`, `C:\..\x` и `C:\a.\..\b`
 - **THEN** результаты — `Ok('/c/proj')`, `Ok('/c/proj')`, `Ok('/c/proj')`, `Ok('/c/a/b')`, `Ok('/c')`, `Ok('/c/Proj/Src')`, `Ok('/c/a/c')`, `Ok('/c/x')` и `Ok('/c/b')`: буква диска в нижнем регистре, разделители `/` и `\` равнозначны, `.` и `..` вычисляются лексически (`..` у корня диска остаётся корнем), завершающий разделитель снимается, регистр остальных сегментов сохраняется, сегменты проверяются после нормализации (`host_paths_test.dart` по таблице `host_paths_cases.dart`)
@@ -132,6 +138,8 @@
 
 Конструктор НЕ SHALL обращаться к файловой системе. Если путь ядра непредставим на хосте (`toHost` → `null`, в том числе из-за недопустимого сегмента), файловая операция SHALL возвращать `Err(FileError(unsupported, path))`, а `exec` — `Err(ExecError(spawnFailed, message: 'path is not representable on this host'))`, до обращения к диску. Пути, которые `LocalExecutionEnv` возвращает (`FileStat.path`, `realpath`), SHALL быть путями ядра. `realpath` SHALL переводить результат ОС через `HostPaths.toCoreResolved`; отказ (например UNC от `resolveSymbolicLinks` для подключённого сетевого диска) SHALL давать `Err(FileError(unsupported, path))`, а не путь в форме хоста.
 
+`listDir` SHALL переводить путь каждой записи каталога `HostPaths.toCore` и SHALL пропускать запись, которую путь ядра не выражает (отказ `toCore`, например имя с завершающей точкой или зарезервированное имя устройства): такая запись НЕ SHALL попадать в результат, а листинг остальных записей SHALL оставаться `Ok` без ошибки и без диагностики. Запись невидима модели и недостижима ни одним методом окружения, потому что `toHost` отклоняет тот же сегмент (design.md change `unify-host-paths`, D6 «`LocalExecutionEnv`»).
+
 #### Scenario: Процесс игнорирует SIGTERM
 - **WHEN** команда `sh -c 'trap "" TERM; sleep 60'` запущена с таймаутом 1 с
 - **THEN** `exec` возвращает `Err(ExecError(timeout))` с хвостом вывода не позже чем через 6 с после запуска (`local_exec_test.dart`)
@@ -171,3 +179,7 @@
 #### Scenario: Конструктор принимает обе формы cwd
 - **WHEN** `LocalExecutionEnv` с `hostPaths: HostPaths.windows` создаётся с `cwd` `C:\proj`, `/c/proj` и `/`
 - **THEN** `cwd` — `/c/proj`, `/c/proj` и `/`, обращений к файловой системе нет; `cwd: 'C:proj'` даёт `ArgumentError` с причиной `driveRelative`
+
+#### Scenario: Запись каталога вне модели путей
+- **WHEN** `LocalExecutionEnv(cwd: '/c/proj', hostPaths: HostPaths.windows)` получает `listDir('/c/proj')`, а каталог ОС `C:\proj` (подменён через `IOOverrides`) содержит записи `a.txt`, `x.`, `nul.txt` и `b`
+- **THEN** результат — `Ok` с записями `/c/proj/a.txt` и `/c/proj/b`; записей `x.` и `nul.txt` в нём нет, ошибки и диагностики нет (`local_execution_env_test.dart`, идёт на любой ОС)
