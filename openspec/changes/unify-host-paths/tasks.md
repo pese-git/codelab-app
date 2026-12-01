@@ -18,7 +18,7 @@ TDD (`packages/dart/codelab_agent_core/AGENTS.md` §2): задачи идут п
 
 ## 0. Документы и базовая линия
 
-- [ ] 0.1 `[architect]` Документ ядра до кода (после одобрения change; «сначала документ», `codelab_agent_core/AGENTS.md`):
+- [x] 0.1 `[architect]` Документ ядра до кода (после одобрения change; «сначала документ», `codelab_agent_core/AGENTS.md`):
   - `docs/architecture/proposals/agent-core/04-execution-env.md`:
     - §4.3 — `LocalExecutionEnv` принимает только пути ядра, параметр и поле `hostPaths`, `ArgumentError` конструктора — защита от ошибки программиста;
     - §4.4 — шаг 2 алгоритма: ошибка `realpath` существующего префикса — `outsideWorkspace`, а не лексическая проверка (D6 «Ошибка `realpath`»);
@@ -38,7 +38,7 @@ TDD (`packages/dart/codelab_agent_core/AGENTS.md` §2): задачи идут п
     - §11 — `HostPaths` вместо `toHostPath`/`toCorePath`, «только явные контексты `package:path`», один экземпляр стиля на хост (D7);
     - §45 — список веток Windows;
   - `packages/dart/codelab_agent_core/AGENTS.md` — PKG-2.
-- [ ] 0.2 `[agent]` Базовая линия на Windows до этапа 1. Запустить `fvm dart test` в `packages/dart/codelab_agent_io`, `codelab_agent_acp` (включая `conformance_test.dart`), `codelab_agent_core` и `codelab_embedded` на Windows. Записать в этот файл (раздел «Базовая линия» ниже) число падений по пакетам и категории:
+- [x] 0.2 `[agent]` Базовая линия на Windows до этапа 1. Запустить `fvm dart test` в `packages/dart/codelab_agent_io`, `codelab_agent_acp` (включая `conformance_test.dart`), `codelab_agent_core` и `codelab_embedded` на Windows. Записать в этот файл (раздел «Базовая линия» ниже) число падений по пакетам и категории:
   - путь хоста в ядре;
   - `home` вне корня;
   - допущения POSIX самого теста (`'$dir/x'`, `/tmp`, `sh -c`, `chmod`);
@@ -48,14 +48,14 @@ TDD (`packages/dart/codelab_agent_core/AGENTS.md` §2): задачи идут п
 
 ## 1. Ядро: модуль `HostPaths` и отказ при ошибке `realpath` (spec agent-execution-env «Перевод путей хоста и ядра», «Путь хоста Windows в путь ядра», «Путь хоста POSIX в путь ядра», «Путь ядра в путь хоста», MODIFIED «Граница рабочей папки BoundedEnv»; spec agent-configuration «Пути PERM-11 без пропуска»; design.md, D1–D3, D6 «Ошибка `realpath`»)
 
-- [ ] 1.1 `[agent]` Красный тест сторожа, `packages/dart/codelab_architecture_tests` (spec workspace-architecture, сценарии «package:path в ядре вне модуля путей хоста» и «path в зависимостях ядра»; kit — change `unify-client-host-paths`):
+- [x] 1.1 `[agent]` Красный тест сторожа, `packages/dart/codelab_architecture_tests` (spec workspace-architecture, сценарии «package:path в ядре вне модуля путей хоста» и «path в зависимостях ядра»; kit — change `unify-client-host-paths`):
   - сканер на временном пакете с правилом `PackageRule('…/codelab_agent_core', forbidden: ['package:path/'], exclude: ['lib/src/env/host_paths.dart'], sealExclude: false)`: импорт из `lib/src/tools/x.dart` — нарушение, из `lib/src/env/host_paths.dart` — нет. Путь `exclude` — от корня пакета вместе с `lib/` (`import_scanner.dart`: `_rel` от `rule.dir`; образец — `exclude: ['lib/io.dart', 'lib/src/io/']` у `codelab_acp_transports`);
   - `coreAllowlist` содержит `path`;
   - тест `reports a dependency outside the allowlist` в `pubspec_allowlist_test.dart` берёт `path` примером лишней зависимости ядра: заменить пример на пакет вне allowlist (`yaml`) и ожидание — на `{'yaml'}`, чтобы тест не стал красным по ложной причине после 1.2 (design.md, D2).
 - [ ] 1.2 `[agent]` Реализация 1.1:
   - правило в `test/support/rules.dart` с `exclude: ['lib/src/env/host_paths.dart']` и комментарием-ссылкой на D2;
   - `coreAllowlist` += `path` в `pubspec_allowlist_test.dart`.
-- [ ] 1.3 `[agent]` Красные тесты, `packages/dart/codelab_agent_core/test/env/`:
+- [x] 1.3 `[agent]` Красные тесты, `packages/dart/codelab_agent_core/test/env/`:
   - `host_paths_cases.dart` — одна таблица `(стиль, метод, вход, ожидание)` из сценариев «Путь с корнем диска», «Отказы с причиной в порядке проверок» (в том числе `\\.\C:\x`, `//?/C:/x`, `\\?` без хвоста → `device`; `\??\C:\x` → `rootRelative`; `Ä:\x` → `notAbsolute`), «Недопустимый сегмент пути хоста», «Результат realpath ОС» (`toCoreResolved`: `\\?\C:\x`, `\\?\UNC\s\sh\x`, `\\?\Volume{…}\x`), «Путь Windows на POSIX-хосте»; символ U+0000 в таблице — через `'\u0000'`, а пути с `\` — raw-строками `r'…'`, чтобы запись совпадала с буквальной формой сценариев;
   - строки `toHost` из сценариев «Обратный перевод Windows и круг», «Сегмент, который Win32 читает иначе» (`/c/proj/a\..\..\x`, `/c/proj/x.`, `/c/proj/x `, `/c/proj/f:s`, `/c/proj/CON`, `/c/proj/nul.txt`, `/c/proj/a<NUL>b`, `/c/proj//x`, `/c/proj/../x`, `/C/proj` → `null`), «Обратный перевод POSIX»; зарезервированные имена — каждое из списка D3 в двух регистрах, с расширением и с пробелом перед расширением;
   - `host_paths_test.dart` гоняет таблицу и проверяет свойство круга на всех `Ok`-строках `toCore`. Чистые функции — тест идёт на Linux.
@@ -66,10 +66,10 @@ TDD (`packages/dart/codelab_agent_core/AGENTS.md` §2): задачи идут п
   - doc-комментарии по-русски «почему / для чего / как» со ссылками на D1–D4 и §4.4.1; doc-комментарий модуля называет форму импорта `package:path` и почему она такая.
 
   Затем `fvm dart run melos run guard` и `fvm dart run melos run web-compile`.
-- [ ] 1.5 `[agent]` Характеризационный тест `test/util/posix_path_differential_test.dart` (сценарий «Дифференциальная проверка нормализации ядра»; D5): `normalizePath` против `p.posix.normalize(p.posix.join(...))`. Код `posix_path.dart` не меняется. Тест зелёный сразу; если он красный, нашлось расхождение — остановиться и сообщить, а не править `normalizePath` молча.
-- [ ] 1.6 `[agent]` Красные тесты `packages/dart/codelab_agent_core/test/env/bounded_env_test.dart` (spec agent-execution-env, MODIFIED «Граница рабочей папки BoundedEnv», сценарии «Ошибка realpath существующего пути» и «Ошибка realpath корня»; D6 «Ошибка `realpath`»). Фейк с `PathResolver` (по образцу `test/env/resolving_env.dart`), где `stat` пути `Ok`, а `realpath` — `Err(FileError(unsupported))`: чтение существующего файла и запись нового файла под таким каталогом — `outsideWorkspace`, внутренний env операцию не получает; то же при ошибке `realpath` корня; цель с рабочим `realpath` принимается. Идёт на любой ОС.
+- [x] 1.5 `[agent]` Характеризационный тест `test/util/posix_path_differential_test.dart` (сценарий «Дифференциальная проверка нормализации ядра»; D5): `normalizePath` против `p.posix.normalize(p.posix.join(...))`. Код `posix_path.dart` не меняется. Тест зелёный сразу; если он красный, нашлось расхождение — остановиться и сообщить, а не править `normalizePath` молча.
+- [x] 1.6 `[agent]` Красные тесты `packages/dart/codelab_agent_core/test/env/bounded_env_test.dart` (spec agent-execution-env, MODIFIED «Граница рабочей папки BoundedEnv», сценарии «Ошибка realpath существующего пути» и «Ошибка realpath корня»; D6 «Ошибка `realpath`»). Фейк с `PathResolver` (по образцу `test/env/resolving_env.dart`), где `stat` пути `Ok`, а `realpath` — `Err(FileError(unsupported))`: чтение существующего файла и запись нового файла под таким каталогом — `outsideWorkspace`, внутренний env операцию не получает; то же при ошибке `realpath` корня; цель с рабочим `realpath` принимается. Идёт на любой ОС.
 - [ ] 1.7 `[agent]` Реализация 1.6: `_Guard._resolve` в `lib/src/env/bounded_env.dart` возвращает `String?` — `null`, если `stat(prefix)` прошёл, а `realpath(prefix)` вернул `Err`; `check` и `target` (корни только для чтения) считают `null` отказом. Подъём к предку при `Err` от `stat` не меняется. Doc-комментарий `_resolve` — почему откат к лексическому пути стал fail-open (D6). Затем весь набор тестов ядра: если фейк в существующих тестах отдаёт `Err` от `realpath` для существующего пути и опирался на лексический откат, исправляется фейк, а не правило; каждый такой случай перечислить в отчёте задачи.
-- [ ] 1.8 `[agent]` Характеризационный тест `test/permissions/agent_config_paths_test.dart` (spec agent-configuration, сценарий «Лексическая форма PERM-11 при ошибке realpath»): `AgentConfigScope.resolve` с фейковым `PathResolver`, у которого `realpath` всегда `Err(unsupported)`, защищает лексическую форму пути и её предков. Код `canonicalForm` не меняется; тест зелёный сразу, красный — остановиться и сообщить.
+- [x] 1.8 `[agent]` Характеризационный тест `test/permissions/agent_config_paths_test.dart` (spec agent-configuration, сценарий «Лексическая форма PERM-11 при ошибке realpath»): `AgentConfigScope.resolve` с фейковым `PathResolver`, у которого `realpath` всегда `Err(unsupported)`, защищает лексическую форму пути и её предков. Код `canonicalForm` не меняется; тест зелёный сразу, красный — остановиться и сообщить.
 
 ## 2. ACP-сервер (spec agent-acp-server «Стиль путей хоста ACP-сервера», «Входящий cwd — путь ядра», «Отказ во входящем cwd», «Исходящие пути в форме хоста», «Непредставимый исходящий путь»; design.md, D6, D7, D10, D14)
 
@@ -225,7 +225,7 @@ TDD (`packages/dart/codelab_agent_core/AGENTS.md` §2): задачи идут п
 
 | Пакет | До этапа 1 | После этапа 1 | После этапа 2 | Остаток (категория) |
 |---|---|---|---|---|
-| `codelab_agent_io` | | | | |
-| `codelab_agent_acp` (включая conformance) | | | | |
-| `codelab_agent_core` | | | | |
-| `codelab_embedded` | | | | |
+| `codelab_agent_io` | 543 (737 прошли, 33 пропущены) | | | До этапа 1 по категориям (оценка по первой строке ошибки): допущения POSIX самого теста ≈ 260 (`/bin/chmod` в 254 падениях, spawn `sh`/`dart`, файловый бэкенд секретов «not supported on Windows»); путь хоста в ядре и `home` вне корня ≈ 280 (`test/project/*`, `config_commands_test`: `untrusted_project`, `outside_root` не срабатывает, в сообщениях смесь `C:\…/proj` и `/c/…`); прочее — единицы |
+| `codelab_agent_acp` (включая conformance) | 35 (523 прошли, 5 пропущены): 34 в `conformance_test.dart` + 1 `skill_script_exec_test` | | | До этапа 1: путь хоста в ядре — путь `/C:/…` в `fs/read_text_file`, фикстуры `${cwd}` (кадры `tool-*`, `permission-allow-always-scoped`); `skill_script_exec_test` (нет `allow_always`) — `home` вне корня; часть conformance (`available-commands-no-tools`: 7 вместо 8 команд, `permission-critical-pattern-in-bypass`: лишняя причина «write to agent configuration») — вероятно тот же путь/home, уточнить в 3.7 |
+| `codelab_agent_core` | 31 (3561 прошли) | | | До этапа 1: прочее ≈ 26 — CRLF в `prompts/**` и сгенерированных константах после checkout (`compose_test`, `prompt_*`, `builtin_tools_golden`, `prompts_sync`, `public_api`); путь хоста в ядре ≈ 3 (`exec_working_dir_test` ×2, `folder_session_config`); `home` вне корня ≈ 1 (`inline_secrets`); тайминг — 2 (`< 1 с`, `< 2 с`) |
+| `codelab_embedded` | 52 (35 прошли) | | | До этапа 1: допущения POSIX самого теста ≈ 50 (`/bin/chmod 700` в `local_opener_test`, `secrets_in_config_test`, `local_opener_skills_test`, `embedded_config_reload_test`, `last_model_memory_test`, `test_secret_store_process_test`); путь хоста в ядре — 2 (`embedded_agent_test`: «read and exec run on the host», `allow_once` не создал файл) |

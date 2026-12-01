@@ -363,14 +363,23 @@ dependencies: # allowlist
 name: codelab_agent_core
 dependencies: # allowlist
   http: ^1.2.0
-  path: ^1.9.0
+  yaml: ^3.1.3
   meta:
     sdk: flutter
 dev_dependencies:
   test: ^1.26.3
 ''';
 
-    expect(dependencyKeys(pubspec).difference(coreAllowlist), {'path'});
+    // Пример лишней зависимости — `yaml`, а не `path`: `path` входит в
+    // allowlist ядра (change `unify-host-paths`, D2), и тест не должен стать
+    // красным по ложной причине. `yaml` ядру запрещает и CFG-5.
+    expect(dependencyKeys(pubspec).difference(coreAllowlist), {'yaml'});
+  });
+
+  test('the core allowlist contains path (PKG-2, unify-host-paths D2)', () {
+    // Сценарий workspace-architecture «path в зависимостях ядра»: `path` нужен
+    // модулю `HostPaths` (`lib/src/env/host_paths.dart`).
+    expect(coreAllowlist, contains('path'));
   });
 
   test('codelab_embedded depends only on its allowlist', () {
