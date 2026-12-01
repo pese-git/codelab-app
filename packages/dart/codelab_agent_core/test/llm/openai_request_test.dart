@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/src/llm/providers/openai_compatible.dart';
 import 'package:test/test.dart';
@@ -339,6 +341,124 @@ void main() {
         (await _send(_context(messages: messages))).json['messages']! as List;
 
     expect(sent.map((m) => (m as Map)['role']), ['system', 'user', 'user']);
+  });
+
+  // Регрессия: OpenRouter → Alibaba отвечает 400 «The content field is a
+  // required field», если ассистентское сообщение уходит как
+  // {"role":"assistant","content":null} без tool_calls. Так выглядел ход
+  // модели, где был только thinking (stopReason stop/length).
+  test(
+    'a thinking-only assistant message is not sent with null content',
+    () async {
+      final messages = [
+        UserMessage(const [TextContent('hi')], timestamp: _time),
+        AssistantMessage(
+          content: const [
+            ThinkingContent('only thoughts', api: ProviderApi.openaiChat),
+          ],
+          model: _model(),
+          usage: Usage.zero,
+          stopReason: StopReason.length,
+          timestamp: _time,
+        ),
+        UserMessage(const [TextContent('continue')], timestamp: _time),
+      ];
+
+      final sent =
+          (await _send(_context(messages: messages))).json['messages']! as List;
+
+      // Точная форма: пустой ответ из одних рассуждений пропущен целиком
+      // (spec agent-llm «Адаптер», D1).
+      expect(sent.map((m) => (m as Map)['role']), ['system', 'user', 'user']);
+    },
+  );
+
+  // Пропуск не зависит от stopReason (D1): прямой вызов адаптера мимо
+  // buildPayload тоже не должен отправлять пустое сообщение ассистента.
+  for (final reason in [
+    StopReason.stop,
+    StopReason.length,
+    StopReason.error,
+    StopReason.aborted,
+  ]) {
+    for (final withThinking in [false, true]) {
+      test('empty assistant message is skipped: $reason, '
+          'thinking=$withThinking', () async {
+        final messages = [
+          UserMessage(const [TextContent('hi')], timestamp: _time),
+          AssistantMessage(
+            content: [
+              if (withThinking)
+                const ThinkingContent('t', api: ProviderApi.openaiChat),
+            ],
+            model: _model(),
+            usage: Usage.zero,
+            stopReason: reason,
+            timestamp: _time,
+          ),
+          UserMessage(const [TextContent('next')], timestamp: _time),
+        ];
+
+        final sent =
+            (await _send(_context(messages: messages))).json['messages']!
+                as List;
+
+        expect(
+          sent.where((m) => (m as Map)['role'] == 'assistant'),
+          isEmpty,
+          reason: 'sent: $sent',
+        );
+      });
+    }
+  }
+
+  // D3: вызов без текста отправляется как content:null + tool_calls,
+  // следом идёт tool с тем же id.
+  test('a tool call without text is still sent with null content', () async {
+    final sent = (await _send(_context())).json['messages']! as List;
+
+    expect(sent[2], {
+      'role': 'assistant',
+      'content': null,
+      'tool_calls': [
+        {
+          'id': 'call_1',
+          'type': 'function',
+          'function': {
+            'name': 'read',
+            'arguments': jsonEncode({'path': 'test/a_test.dart'}),
+          },
+        },
+      ],
+    });
+    expect((sent[3] as Map)['role'], 'tool');
+    expect((sent[3] as Map)['tool_call_id'], 'call_1');
+  });
+
+  // D2: пропуск только в теле запроса, транскрипт не меняется.
+  test('the transcript is not mutated by skipping', () async {
+    final messages = [
+      UserMessage(const [TextContent('hi')], timestamp: _time),
+      AssistantMessage(
+        content: const [
+          ThinkingContent('only thoughts', api: ProviderApi.openaiChat),
+        ],
+        model: _model(),
+        usage: Usage.zero,
+        stopReason: StopReason.length,
+        timestamp: _time,
+      ),
+    ];
+    final original = List<Message>.of(messages);
+    final context = _context(messages: messages);
+
+    await _send(context);
+
+    expect(context.messages, original);
+    expect(
+      (context.messages[1] as AssistantMessage).content.single,
+      isA<ThinkingContent>(),
+    );
   });
 
   group('prompt cache key (LLM-12)', () {

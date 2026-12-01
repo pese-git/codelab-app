@@ -381,12 +381,17 @@ List<Map<String, Object?>> _messages(
     switch (message) {
       case UserMessage(:final content):
         out.add({'role': 'user', 'content': _userContent(content, model)});
-      case AssistantMessage(:final content, :final stopReason):
+      case AssistantMessage(:final content):
         final text = content.whereType<TextContent>().map((b) => b.text).join();
         final calls = content.whereType<ToolCall>().toList();
-        final failed =
-            stopReason == StopReason.error || stopReason == StopReason.aborted;
-        if (failed && text.isEmpty && calls.isEmpty) {
+        // Нечего отправлять — не отправляем, при любом stopReason. Рассуждения
+        // в Chat Completions не уходят обратно, поэтому сообщение из одних
+        // `ThinkingContent` пусто, а строгие серверы отвергают
+        // `content: null` без `tool_calls` (400). Только тело запроса:
+        // транскрипт не меняется; вызовы не пропускаются, пары
+        // вызов/результат целы (`agent-core/02-llm-contract` §2.7, шаг 3;
+        // D1–D3 change `skip-empty-assistant-message`).
+        if (text.isEmpty && calls.isEmpty) {
           continue;
         }
         out.add({
