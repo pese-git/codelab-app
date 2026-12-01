@@ -25,14 +25,16 @@
 **Этап 1. Граница хоста — один модуль перевода.**
 - Новый модуль `HostPaths` в `codelab_agent_core` (`lib/src/env/host_paths.dart`), чистый Dart на `package:path`. Варианты `HostPaths.posix` и `HostPaths.windows` (spec agent-execution-env, ADDED «Перевод путей хоста и ядра»):
   - `toCore(hostPath)` → `Result<String, HostPathError>`: строгая проверка и перевод в путь ядра;
-  - `toHost(corePath)` → `String?`: `null`, если путь ядра на этом хосте непредставим.
-- Правила Windows таблицей. Принимаются `C:\…` и `C:/…` в любом регистре буквы и со смешанными разделителями. Отклоняются с причиной: `C:demo`, `\foo` и `/foo` (в том числе `/c/proj` из ACP — решение Q2), UNC `\\server\share`, `\\?\…`, `\\.\…` (решение Q1), пустая строка, `\0`.
+  - `toHost(corePath)` → `String?`: `null`, если путь ядра на этом хосте непредставим, в том числе если его сегмент Win32 прочитал бы иначе, чем ядро (`/c/proj/a\..\..\x`, `/c/proj/x.`, `/c/proj/nul.txt`). Это fail-closed: ядро режет путь только по `/`, а Win32 считает `\` разделителем, поэтому без отказа запись нового файла вышла бы за корень сессии и обошла бы PERM-11;
+  - `toCoreResolved(osPath)` — разбор результата `resolveSymbolicLinks` (префикс `\\?\` перед буквой диска снимается, UNC и тома без буквы отклоняются).
+- Правила Windows таблицей. Принимаются `C:\…` и `C:/…` в любом регистре буквы и со смешанными разделителями. Отклоняются с причиной: `C:demo`, `\foo` и `/foo` (в том числе `/c/proj` из ACP — решение Q2), UNC `\\server\share`, `\\?\…`, `\\.\…` (решение Q1), пустая строка, символ `<NUL>` (U+0000), сегменты, которые Win32 понял бы иначе, чем ядро (`\` внутри сегмента, `:`, завершающие точка и пробел, зарезервированные имена устройств — `invalidSegment`).
 - `HostPaths` — единственное место, где путь хоста становится путём ядра и обратно. Регулярки и ветки из правок 1–3 удаляются, `toCorePath`/`toHostPath` из `host_path.dart` тоже: их заменяет `HostPaths`.
 - `codelab_agent_core` получает прямую зависимость `path` (PKG-2: `{http, meta, collection, async, crypto, path}`). `path` уже входит в транзитивное замыкание ядра (`http` → `http_parser` → `source_span` → `path`), своих зависимостей у него нет, `dart:io` он не импортирует. Сторож разрешает `package:path/` в ядре только файлу `host_paths.dart` (spec workspace-architecture, MODIFIED).
 - ACP-сервер (`codelab_agent_acp`) получает стиль путей хоста полем `AcpServerConfig.hostPaths` (по умолчанию `HostPaths.posix`). Его allowlist не меняется, `dart:io` в пакете не появляется. Сервер переводит (spec agent-acp-server, ADDED «Стиль путей хоста ACP-сервера», «Входящий cwd — путь ядра», «Отказ во входящем cwd», «Исходящие пути в форме хоста», «Непредставимый исходящий путь»):
   - входящий `cwd` `session/new`, `session/load`, `session/list` → путь ядра; отказ → `-32602`;
   - исходящие пути `SessionInfo.cwd`, `ToolCallLocation.path`, `Diff.path`, пути `fs/*` и `cwd` `terminal/create` → путь хоста.
 - Ядро, журналы, слаг, фабрики `localEnv`/`localListing` и методы `ExecutionEnv` получают только пути ядра. `LocalExecutionEnv` больше не принимает путь хоста в методах. Конструктор принимает `cwd` хоста или ядра, а непредставимый путь даёт `FileError(unsupported)` до обращения к диску (spec agent-execution-env, MODIFIED «LocalExecutionEnv пакета codelab_agent_io»).
+- Ошибка `realpath` существующего пути больше не заменяется лексическим путём: `BoundedEnv` отклоняет такую цель `outsideWorkspace`, ACP-сервер — такой `cwd` (`-32602`), а пути PERM-11 при отказе канонической формы остаются в лексической (spec agent-execution-env, MODIFIED «Граница рабочей папки BoundedEnv»; spec agent-acp-server «Отказ во входящем cwd»; spec agent-configuration «Пути PERM-11 без пропуска»; design.md, D6 «Ошибка `realpath`»). Иначе после перевода UNC в `unsupported` junction на UNC внутри корня прошёл бы проверку лексически.
 - Хосты задают стиль явно: `apps/codelab_agent` и `codelab_embedded` (`io.dart` и `testing.dart`) берут `localHostPaths` из `codelab_agent_io` (`io.Platform.isWindows`).
 
 **Этап 2. Входы адаптеров `codelab_agent_io` и `codelab_setup`.** `$CODELAB_HOME` и `HOME` в `ProjectFilesLoader`, корни навыков, `trusted_projects` и корень проекта `ConfigLoader`, пути PERM-11 (`agentConfigPathsFor`), `cwd` stdio-сервера MCP, пути расширений `codelab_setup` — только через `HostPaths` (spec agent-configuration, ADDED «Пути хоста в доверии и корне проекта»).
@@ -47,9 +49,10 @@
 
 - **Пути, которые видит модель.** Промпт и результаты инструментов показывают путь ядра (`/c/proj`), инструменты принимают пути ядра, а оболочка на Windows остаётся `cmd.exe`. Это временно принято (решение Q3). Пути хоста для модели, перевод аргументов инструментов `C:\…` и вопрос оболочки — отдельный будущий change.
 - **Оболочка и процессы Windows**: `cmd.exe` против `/bin/sh`, `taskkill`, `terminal/create` с `/bin/sh` для клиента на Windows. К путям это не относится.
-- **Поддержка UNC и `\\?\`** — в change они отклоняются (решение Q1), поддержка — отдельный будущий change.
+- **Поддержка UNC и `\\?\`** — в change они отклоняются (решение Q1), поддержка — отдельный будущий change. Это касается и проекта на подключённом сетевом диске (`Z:\proj`): `realpath` разрешает его в UNC, и сессия получает `-32602` (design.md, Risks).
 - **Клиент** (`codelab_client_core`, allowlist kit, отображение путей в desktop и CLI) — change `unify-client-host-paths` (решение Q5).
-- **Сравнение без учёта регистра** сегментов кроме буквы диска, короткие имена 8.3, зарезервированные имена (`CON`, `NUL`), альтернативные потоки NTFS.
+- **Сравнение без учёта регистра** сегментов кроме буквы диска и **короткие имена 8.3** (`PROGRA~1`): `HostPaths` их не распознаёт; существующий путь раскрывает `realpath` (`BoundedEnv`, PERM-11), как и сейчас.
+- **Поддержка** зарезервированных имён устройств (`CON`, `nul.txt`) и альтернативных потоков NTFS (`f:s`): такие сегменты не поддерживаются, а отклоняются в обе стороны — `toCore` даёт `invalidSegment`, `toHost` — `null` (design.md, D3).
 - **Агент и клиент на разных ОС** (`serve --ws` на Linux, клиент на Windows): `cwd` проверяется по ОС агента, путь `C:\…` на POSIX-хосте — `-32602`, как до `f24481a9`.
 - **`codelab_acp_protocol`**: `_isAbsolutePath` в `fs.dart` и `terminal.dart` проверяет запросы агента к клиенту на уровне протокола, не зная ОС. Это другая граница, и она не меняется.
 - **Джоб Windows в CI** (spec testing-quality, «Непрерывная интеграция») — отдельный будущий change (решение Q4).
@@ -64,17 +67,17 @@
 
 ### Modified Capabilities
 
-- `agent-execution-env` — ADDED «Перевод путей хоста и ядра», «Путь хоста Windows в путь ядра», «Путь хоста POSIX в путь ядра», «Путь ядра в путь хоста»; MODIFIED «LocalExecutionEnv пакета codelab_agent_io»: методы принимают только пути ядра, непредставимый путь даёт `unsupported`, `toCorePath`/`toHostPath` заменены `HostPaths`.
+- `agent-execution-env` — ADDED «Перевод путей хоста и ядра», «Путь хоста Windows в путь ядра», «Путь хоста POSIX в путь ядра», «Путь ядра в путь хоста»; MODIFIED «Граница рабочей папки BoundedEnv»: ошибка `realpath` существующего префикса — `outsideWorkspace`, а не лексическая проверка; MODIFIED «LocalExecutionEnv пакета codelab_agent_io»: методы принимают только пути ядра, непредставимый путь (в том числе с недопустимым сегментом) даёт `unsupported`, `realpath` — через `toCoreResolved`, `toCorePath`/`toHostPath` заменены `HostPaths`.
 - `agent-acp-server` — ADDED «Стиль путей хоста ACP-сервера», «Входящий cwd — путь ядра», «Отказ во входящем cwd», «Исходящие пути в форме хоста», «Непредставимый исходящий путь». Purpose правится при архивации (задача 7.3): известное отклонение «`cwd` принимается только POSIX-путём» заменяется отклонением «UNC-`cwd` на Windows — `-32602`».
-- `agent-configuration` — ADDED «Пути хоста в доверии и корне проекта», «Неподдерживаемый элемент trusted_projects».
+- `agent-configuration` — ADDED «Пути хоста в доверии и корне проекта», «Пути PERM-11 без пропуска», «Неподдерживаемый элемент trusted_projects».
 - `workspace-architecture` — MODIFIED «Автоматический сторож границ пакетов»: `path` в PKG-2, `package:path/` в ядре — только в `host_paths.dart`. Allowlist kit меняет change `unify-client-host-paths`.
 
 ## Impact
 
 - **Пакеты:**
-  - `codelab_agent_core` — новый модуль, зависимость `path`, экспорт `HostPaths`;
-  - `codelab_agent_acp` — `AcpServerConfig.hostPaths`, перевод на границе, `AcpClientExecutionEnv`;
-  - `codelab_agent_io` — `LocalExecutionEnv`, `localHostPaths`, адаптеры этапа 2; `host_path.dart` и экспорт `toCorePath`/`toHostPath` удаляются;
+  - `codelab_agent_core` — новый модуль, зависимость `path`, экспорт `HostPaths`; `BoundedEnv` (`_Guard._resolve`: ошибка `realpath` — отказ);
+  - `codelab_agent_acp` — `AcpServerConfig.hostPaths`, перевод на границе, `_checkCwd` (ошибка `realpath` существующего `cwd` — `-32602`), `AcpClientExecutionEnv`;
+  - `codelab_agent_io` — `LocalExecutionEnv`, `localHostPaths`, пути PERM-11 без пропуска (`agent_config_paths.dart`), адаптеры этапа 2; `host_path.dart` и экспорт `toCorePath`/`toHostPath` удаляются;
   - `codelab_setup` — пути расширений;
   - `codelab_embedded` — `EmbeddedAgentConfig.hostPaths` и открыватели;
   - `apps/codelab_agent` — хост;
@@ -83,7 +86,8 @@
 - **Публичный API.** Удаляются `toCorePath`/`toHostPath` из бареля `codelab_agent_io`: потребители — только `codelab_agent_io` и `codelab_setup`, оба в change. Добавляются `HostPaths`, `HostPathError`, `HostPathRejection` (ядро), `AcpServerConfig.hostPaths`, `EmbeddedAgentConfig.hostPaths`, `localHostPaths`.
 - **Поведение и протокол.** ACP-методы, поля и состояния не меняются. Меняются:
   - какие `cwd` принимает агент на Windows-хосте: `C:\…` — да, `/c/…` — нет;
-  - сообщение `-32602` для UNC;
+  - сообщения `-32602` для UNC и устройств, недопустимого сегмента и неразрешимого `realpath` существующего `cwd`;
+  - ошибка `realpath` существующего пути — отказ (`outsideWorkspace`, `-32602`), а не лексическая проверка;
   - форма исходящих путей на Windows-хосте.
   На POSIX-хосте поведение прежнее.
 - **Данные.** Журналы, созданные сборками этой ветки на Windows, лежат в слаге от формы хоста и с заголовком `cwd` в форме хоста. До `f24481a9` сессию на Windows создать было нельзя, выпущенных журналов такого вида нет, поэтому миграции нет (design.md, D6).
