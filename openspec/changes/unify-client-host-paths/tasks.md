@@ -1,49 +1,62 @@
-Зависимость: начинать после этапа 1 change `unify-host-paths` (его задачи 1–3). Задачи 1.x от него в коде не зависят, но приёмка 2.x без этапа 1 смысла не имеет.
+Зависимость: начинать после этапа 1 change `unify-host-paths` (его задачи 1–3). Задачи 1.x и 2.x от него в коде не зависят, но приёмка 3.x без этапа 1 смысла не имеет. Влить СЛЕДУЕТ до итерации 5 change `add-file-tree-ignore-watch-follow` (его задачи 5.3–5.6, proposal.md, «Зависимость и порядок»).
 
-Порядок: 1 → 2 → 3. TDD (`packages/dart/codelab_agent_core/AGENTS.md` §2, применяется и к клиентским пакетам по `CLAUDE.md`): пары «красный тест → реализация». Красный тест коммитится отдельно до кода, но только по явной просьбе пользователя. Ручная приёмка на Windows (2.x) — приёмочные ворота, а не цикл разработки.
+Порядок: 1 → 2 → 3 → 4. TDD (`packages/dart/codelab_agent_core/AGENTS.md` §2, применяется и к клиентским пакетам по `CLAUDE.md`): пары «красный тест → реализация». Красный тест коммитится отдельно до кода, но только по явной просьбе пользователя. Ручная приёмка на Windows (3.x) — приёмочные ворота, а не цикл разработки.
 
-Исполнители:
-- `[client]` — `client-engineer`;
-- `[desktop]` — `desktop-engineer`, у него только ручная приёмка;
-- правило сторожа kit правит `client-engineer`: он меняет границу kit (`CLAUDE.md`).
+Исполнители по меткам (таблица зон `CLAUDE.md`):
+- `[client]` — `client-engineer`: `packages/dart/codelab_client_core`, `apps/codelab_cli`; правило сторожа kit (`codelab_architecture_tests`) тоже его: он меняет границу kit;
+- `[desktop]` — `desktop-engineer`: `apps/codelab_desktop`, здесь только тесты и ручная приёмка;
+- документация пакета — `docs-writer` (шаг 2а `/implement`), `docs/architecture/` — `codelab-architect`; задачи помечены меткой зоны пакета.
 
 Все команды — через `fvm`.
 
-## 1. Kit (spec acp-client-kit «Стиль путей места вызова по cwd сессии», «Результат relativeToRoot»; spec workspace-architecture; design.md, D1, D2)
+## 1. Kit (spec acp-client-kit «Чтение папки проекта в границах рабочей папки», «Путь в детали строки инструмента по стилю cwd сессии»; spec workspace-architecture; design.md, D1–D4)
 
-- [ ] 1.1 `[client]` Красные тесты, `packages/dart/codelab_client_core/test/files/project_files_rules_test.dart` и `test/transcript/tool_row_test.dart`. Сценарии:
+- [ ] 1.1 `[client]` Красные тесты `packages/dart/codelab_client_core/test/files/project_files_rules_test.dart`, сценарии требования «Чтение папки проекта в границах рабочей папки»:
   - «Место вызова Windows внутри проекта»;
   - «Регистр и разделители Windows»;
   - «cwd сессии UNC»;
-  - «Деталь строки инструмента на Windows»;
-  - «POSIX без изменений»;
   - «Соседний каталог Windows»;
-  - «Разделитель результата на Windows».
-- [ ] 1.2 `[client]` Красный тест сторожа, `packages/dart/codelab_architecture_tests`. Сценарии «package:path в kit вне файлов путей» и «path в зависимостях kit»:
-  - сканер на временном пакете с правилом D2: импорт из третьего файла — нарушение, из двух разрешённых — нет;
+  - «Путь не внутри cwd Windows».
+
+  Существующая группа `relativeToRoot` (в том числе «Место вызова через другой путь к той же папке», `..`, сам корень, пустая база, относительный путь) не меняется и должна остаться зелёной.
+- [ ] 1.2 `[client]` Красные тесты `packages/dart/codelab_client_core/test/transcript/tool_row_test.dart`, сценарии требования «Путь в детали строки инструмента по стилю cwd сессии»:
+  - «Место вызова Windows в детали строки»;
+  - «Путь из rawInput на Windows»;
+  - «Путь ядра из rawInput показывается как есть»;
+  - «Сырой путь вне cwd без исключения»;
+  - «Относительный сырой путь при cwd POSIX».
+
+  Существующие сценарии требования «Строка инструмента без сырого JSON» (например «Чтение диапазона внутри проекта») не меняются.
+- [ ] 1.3 `[client]` Красный тест сторожа, `packages/dart/codelab_architecture_tests`. Сценарии «package:path в kit вне файлов путей» и «path в зависимостях kit»:
+  - сканер на временном пакете с правилом D4 (`exclude` с `lib/`): импорт из третьего файла — нарушение, из `lib/src/files/project_files_rules.dart` и `lib/src/transcript/tool_row.dart` — нет;
   - `kitAllowlist` содержит `path`.
-- [ ] 1.3 `[client]` Реализация 1.1 и 1.2:
-  - `path: ^1.9.0` в `dependencies` kit (комментарий — change `unify-client-host-paths`, D2);
-  - `kitAllowlist` += `path`, правило в `rules.dart` с комментарием-ссылкой на D2;
-  - `relativeToRoot` и `ToolRowFormatter._relative` выбирают `p.windows`/`p.posix` по `cwd` сессии;
-  - doc-комментарий `relativeToRoot` — без «Windows-пути kit не разбирает», «почему / для чего / как» по-русски со ссылкой на D1.
-- [ ] 1.4 `[client]` Проверки (`AGENTS.md` §21):
+- [ ] 1.4 `[client]` Реализация 1.1–1.3:
+  - `path: ^1.9.0` в `dependencies` kit (комментарий — change `unify-client-host-paths`, D4);
+  - `kitAllowlist` += `path`; в `rules.dart` — `PackageRule('packages/dart/codelab_client_core', forbidden: ['package:path/'], exclude: ['lib/src/files/project_files_rules.dart', 'lib/src/transcript/tool_row.dart'], sealExclude: false)` с комментарием-ссылкой на D4;
+  - в обоих файлах — `import 'package:path/path.dart' as p show posix, windows, Context;`;
+  - `relativeToRoot` и `ToolRowFormatter._relative` выбирают `p.windows`/`p.posix` по `cwd` сессии (D1) и вызывают `relative` только после `isWithin` (D2);
+  - doc-комментарии `relativeToRoot` и `_relative` — без «Windows-пути kit не разбирает», «почему / для чего / как» по-русски со ссылками на D1–D3.
+
+## 2. Потребители kit (`AGENTS.md` §21, п. 3: тесты пакетов, которые используют изменённые элементы)
+
+- [ ] 2.1 `[desktop]` Красные до 1.4, зелёные после неё: `apps/codelab_desktop/test/features/workbench/application/ui_mappers_test.dart` — строка ленты вызова `read` с местом `C:\proj\src\a.dart` при `cwd` `C:\proj` показывает деталь `src\a.dart`; `test/features/usage/application/usage_step_label_test.dart` — подпись шага расхода для того же вызова строится из `src\a.dart` (сценарий «Место вызова Windows в детали строки»). Код desktop не меняется: если тест не зеленеет после 1.4, это дефект маппера — отдельная задача `[desktop]` с тестом.
+- [ ] 2.2 `[client]` Проверки (`AGENTS.md` §21):
   - `fvm dart format --set-exit-if-changed` изменённых файлов;
   - `fvm dart analyze` и тесты в `codelab_client_core`, `codelab_client_io`, `apps/codelab_cli`;
   - `melos run` `guard`, `web-compile`, `conformance:client`.
+- [ ] 2.3 `[desktop]` Проверки `apps/codelab_desktop`: `fvm flutter analyze` и `fvm flutter test` для файлов 2.1.
 
-## 2. Ручная приёмка на Windows (пользователь; не `test:e2e:app:*`, они только в `release/*`)
+## 3. Ручная приёмка на Windows (пользователь; не `test:e2e:app:*`, они только в `release/*`)
 
-- [ ] 2.1 `[desktop]` Desktop со встроенным агентом, после этапа 1 `unify-host-paths`:
-  - строка инструмента `read`/`edit` показывает путь относительно проекта (`src\a.dart`);
-  - переход к месту вызова открывает файл в дереве проекта;
-  - diff правки открывается с тем же путём.
+- [ ] 3.1 `[desktop]` Desktop со встроенным агентом, после этапа 1 `unify-host-paths`: строка инструмента `read`/`edit` показывает путь относительно проекта (`src\a.dart`). Код desktop не меняется. Если найден дефект путей desktop, это отдельная задача `[desktop]` с тестом. «Open file» и Following на Windows здесь не принимаются: их приёмка — итерация 5 `add-file-tree-ignore-watch-follow`, после этого change.
+- [ ] 3.2 `[client]` CLI (`codelab` в каталоге проекта, встроенный агент): строка инструмента в ходе с `read` и `edit` показывает относительный путь.
 
-  Код desktop не меняется. Если найден дефект путей desktop, это отдельная задача `[desktop]` с тестом Cubit.
-- [ ] 2.2 `[client]` CLI (`codelab` в каталоге проекта, встроенный агент): строка инструмента в ходе с `read` и `edit` показывает относительный путь.
+## 4. Документация и архивация
 
-## 3. Документация и архивация
-
-- [ ] 3.1 `[client]` `packages/dart/codelab_client_core` `README.md`/`doc/` — место вызова на Windows, если там описан `relativeToRoot` (исполнитель — `docs-writer` по `.claude/skills/codelab-docs/SKILL.md`, проверка фактов — `architecture-reviewer`). `docs/architecture/platform-integration.md` §11 — одна строка о явных контекстах `package:path` в kit (архитектор).
-- [ ] 3.2 `[client]` `openspec validate unify-client-host-paths --strict`. Ревью: `architecture-reviewer` и `acp-safety-reviewer`.
-- [ ] 3.3 `[client]` При архивации (только по просьбе пользователя): дельту `specs/workspace-architecture/spec.md` перенести поверх текста требования «Автоматический сторож границ пакетов», если `unify-host-paths` или `align-cross-cutting-specs` архивированы раньше. Сохранить только правки этого change: строку kit с `path` и правилом импорта и два сценария. Иначе архивация откатит строку PKG-2 ядра из `unify-host-paths`.
+- [ ] 4.1 `[client]` Документация:
+  - `packages/dart/codelab_client_core` `README.md`/`doc/` — место вызова и строка инструмента на Windows, если там описаны `relativeToRoot` или `ToolRowFormatter` (исполнитель — `docs-writer` по `.claude/skills/codelab-docs/SKILL.md`, проверка фактов — `architecture-reviewer`);
+  - `docs/architecture/platform-integration.md` §11 — одна строка о явных контекстах `package:path` в kit (`codelab-architect`).
+- [ ] 4.2 `[client]` `openspec validate unify-client-host-paths --strict`. Ревью: `architecture-reviewer` и `acp-safety-reviewer`.
+- [ ] 4.3 `[client]` При архивации (только по просьбе пользователя):
+  - `specs/workspace-architecture/spec.md` — если `unify-host-paths` или `align-cross-cutting-specs` архивированы раньше, перенести дельту поверх их текста требования «Автоматический сторож границ пакетов». Сохранить только правки этого change: строку kit с `path` и правилом импорта и два сценария. Иначе архивация откатит строку PKG-2 ядра из `unify-host-paths`;
+  - `specs/acp-client-kit/spec.md` — если `add-file-tree-ignore-watch-follow` архивирован раньше и изменил (MODIFIED) требование «Чтение папки проекта в границах рабочей папки» (его открытый вопрос о членах порта `list(…, IgnoreStack)` и `watch`), перенести дельту поверх его текста. Сохранить только правки этого change: оговорку о `path`, правила `relativeToRoot` и пять сценариев Windows. Иначе архивация откатит члены порта.
