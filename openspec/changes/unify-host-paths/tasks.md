@@ -81,7 +81,7 @@ TDD (`packages/dart/codelab_agent_core/AGENTS.md` §2): задачи идут п
   - «Умолчание POSIX».
 
   `absolute_cwd_test.dart` (из `f24481a9`) переписать: `C:\…` принимается только с `hostPaths: HostPaths.windows`, без него — `-32602`.
-- [ ] 2.2 `[protocol]` Реализация 2.1:
+- [x] 2.2 `[protocol]` Реализация 2.1:
   - `AcpServerConfig.hostPaths` (по умолчанию `HostPaths.posix`);
   - `_checkCwd` и `_sessionList` переводят `cwd` через `toCore` и дальше передают путь ядра в runtime, `localEnv`/`localListing`, `stat`/`realpath`;
   - `_isAbsolute` удалить;
@@ -95,17 +95,17 @@ TDD (`packages/dart/codelab_agent_core/AGENTS.md` §2): задачи идут п
   - `replay.dart` — `locations` и `Diff` при повторе истории `session/load`;
   - `session_bridge.dart`, `agent_server.dart` (`SessionInfo.cwd`), `acp_client_env.dart`;
   - проекция расширений `_codelab/*` (`cwd` поиска сессий, пути spill, `cwd` фоновых команд).
-- [ ] 2.4 `[protocol]` Реализация 2.3:
+- [x] 2.4 `[protocol]` Реализация 2.3:
   - одна функция пакета «исходящий путь сессии» (D14) вызывается из проекции, шлюза разрешений, повтора истории, `SessionInfo.cwd` и `AcpClientExecutionEnv` (`_absolute` от `cwd` ядра, затем перевод; `null` → `FileError(unsupported)`/`ExecError(spawnFailed)` без запроса);
   - лог `acp.path.unrepresentable` с `field` и `session_id`, в том числе из `AcpClientExecutionEnv`.
 
   Затем `fvm dart run melos run conformance:agent` и `protocol-conformance`.
 - [x] 2.5 `[protocol]` Красные тесты буквы диска (D14) в `host_paths_server_test.dart`, идут на любой ОС. Сценарии «Регистр буквы диска cwd клиента» (`cwd` `c:\proj`: `locations[0].path`, `diff`, `fs/write_text_file`, `terminal/create`, `session/request_permission` — `c:\proj\…`), «Путь вне корня сессии» (`/d/x.txt` → `D:\x.txt`, `/c/other/y.txt` → `C:\other\y.txt`), «Повтор истории с буквой диска запроса», «Две записи одной папки» (`SessionInfo.cwd` с буквой `cwd` запроса). Для каждой строки проверить круг: `HostPaths.windows.toCore(исходящий) == Ok(путь ядра)`.
-- [ ] 2.6 `[protocol]` Реализация 2.5: мост сессии (`_wire`/`SessionBridge`) запоминает букву диска `cwd` запроса `session/new` или `session/load` и передаёт её функции из 2.4; `_sessionList` берёт букву из `cwd` запроса, если путь ядра сессии совпадает. Публичного API не добавляется. Doc-комментарий функции — почему буква клиента (`fs_access.dart` сравнивает с учётом регистра) и ссылка на D14.
+- [x] 2.6 `[protocol]` Реализация 2.5: мост сессии (`_wire`/`SessionBridge`) запоминает букву диска `cwd` запроса `session/new` или `session/load` и передаёт её функции из 2.4; `_sessionList` берёт букву из `cwd` запроса, если путь ядра сессии совпадает. Публичного API не добавляется. Doc-комментарий функции — почему буква клиента (`fs_access.dart` сравнивает с учётом регистра) и ссылка на D14.
 
 ## 3. `LocalExecutionEnv`, перевод в адаптерах, хосты (spec agent-execution-env, MODIFIED «LocalExecutionEnv пакета codelab_agent_io»; spec agent-configuration «Пути PERM-11 без пропуска»; spec agent-binary «Рабочий каталог бинаря вне модели путей»; spec embedded-agent «Папка запуска встроенного агента вне модели путей»; design.md, D3, D6, D7)
 
-- [ ] 3.1 `[agent]` Красные тесты, `packages/dart/codelab_agent_io/test/local_execution_env_test.dart` с параметром `hostPaths: HostPaths.windows` (идут на любой ОС: до диска дело не доходит или путь заведомо не существует). Сценарии:
+- [x] 3.1 `[agent]` Красные тесты, `packages/dart/codelab_agent_io/test/local_execution_env_test.dart` с параметром `hostPaths: HostPaths.windows` (идут на любой ОС: до диска дело не доходит или путь заведомо не существует). Сценарии:
   - «Путь хоста в методе окружения не принимается» — однозначно `Err(FileError(unsupported))`;
   - «Сегмент с обратной косой чертой не выходит за корень» — `writeText('/c/proj/a\..\..\x', …)`, `/c/proj/x.`, `/c/proj/f:s`, `/c/proj/nul.txt`;
   - «Обход PERM-11 через сегмент Windows не создаёт файл» — `/c/proj/.codelab\config.local.yaml` и `/c/proj/.codelab/config.local.yaml.`;
@@ -128,7 +128,7 @@ TDD (`packages/dart/codelab_agent_core/AGENTS.md` §2): задачи идут п
   - `codelab_setup`: `extensions_host_paths.dart`, `agent_extensions_reader.dart`.
 
   Затем удалить `lib/src/env/host_path.dart`, его экспорт и `test/host_path_test.dart`: его кейсы уже есть в таблице 1.3. Существующие тесты пакетов зелёные на Linux.
-- [ ] 3.3 `[agent]` Красный сквозной тест `packages/dart/codelab_embedded/test/host_paths_session_test.dart`, сценарным открывателем:
+- [x] 3.3 `[agent]` Красный сквозной тест `packages/dart/codelab_embedded/test/host_paths_session_test.dart`, сценарным открывателем:
   - `cwd` — `Directory.systemTemp.createTempSync().path` как есть, в форме ОС;
   - сценарий модели — `read` и `write` относительного пути;
   - проверки: файл записан на диск, `ToolCallLocation.path` и `SessionInfo.cwd` в форме ОС (на Windows — с буквой диска, как у `cwd`), слаг журнала от пути ядра.
@@ -138,7 +138,7 @@ TDD (`packages/dart/codelab_agent_core/AGENTS.md` §2): задачи идут п
   - `EmbeddedAgentConfig.hostPaths` (по умолчанию `HostPaths.posix`, web-безопасный барель);
   - `localEmbeddedAgentOpener` и `scriptedEmbeddedAgentOpener` берут `localHostPaths` один раз и передают этот экземпляр в `EmbeddedAgentConfig.hostPaths`, базовое окружение, фабрику `localEnv` и `FileConfigSource` (D7 «Один стиль на хост»);
   - `apps/codelab_agent` `agent_host.dart` — `final hostPaths = localHostPaths;` и тот же экземпляр в `AcpServerConfig(hostPaths:)`, `LocalExecutionEnv(hostPaths:)` базового окружения, фабрики `localListing`/`localEnv`, `FileConfigSource`.
-- [ ] 3.5 `[agent]` Красные тесты хостов (spec agent-binary «Рабочий каталог бинаря вне модели путей», spec embedded-agent «Папка запуска встроенного агента вне модели путей»; design.md, D6 «Рабочий каталог хоста», D7 «Один стиль на хост»), идут на Linux:
+- [x] 3.5 `[agent]` Красные тесты хостов (spec agent-binary «Рабочий каталог бинаря вне модели путей», spec embedded-agent «Папка запуска встроенного агента вне модели путей»; design.md, D6 «Рабочий каталог хоста», D7 «Один стиль на хост»), идут на Linux:
   - `apps/codelab_agent`: проверка рабочего каталога — функция над строкой каталога и `HostPaths` (шов: каталог и стиль передаются в `runCodelabAgent` или в функцию проверки); с `HostPaths.windows` для `\\server\share\proj` — код `64` и stderr `codelab-agent: the working directory is not supported: UNC and device paths`, `ConfigLoader` не вызван; для `C:\work\proj` — проверка пройдена; stderr не содержит пути;
   - `codelab_embedded`: открыватель с `cwd` `\\server\share\proj` и `HostPaths.windows` — `EmbeddedAgentConfigException` с источником `cwd` и текстом причины, `ConfigLoader` не вызван;
   - тест хоста бинаря и открывателей: `hostPaths` сервера, базового окружения и окружения сессии из фабрики — `identical` (сценарий «Один стиль путей у сервера и окружения»).
