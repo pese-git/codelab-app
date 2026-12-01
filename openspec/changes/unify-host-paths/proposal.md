@@ -1,0 +1,92 @@
+## Why
+
+На Windows desktop со встроенным агентом не создавал сессию. В ветке `feature/acp-agent-windows-absolute-cwd` исправлены три бага одного класса «путь хоста Windows доходит до кода, который ждёт путь ядра»:
+
+1. `codelab_agent_acp/lib/src/agent_server.dart` — `_isAbsolute` принимал только `/…`, `C:\…` получал `-32602 cwd must be an absolute path` (`f24481a9`);
+2. `codelab_agent_io/lib/src/env/local_execution_env.dart` — `_host` склеивал `C:\…` с `cwd` окружения как относительный путь, `cwd does not exist` (`ebe11690`);
+3. `codelab_agent_io/lib/src/project/project_files_loader.dart` — `home`/`userHome` вида `C:\Users\x/.codelab` считались вне корня, `outside_root` (`f7630a3f`).
+
+Каждая правка — латка по месту. Правило «что такое абсолютный путь Windows» теперь записано пятью регулярками и ветками: `_isAbsolute` сервера, `_hostAbsolute` `LocalExecutionEnv`, `_drive` в `host_path.dart`, `isAbsoluteConfigPath` загрузчика конфигурации, два `_isAbsolutePath` в `codelab_acp_protocol` (`fs.dart`, `terminal.dart`). Они уже расходятся: `isAbsoluteConfigPath` не знает UNC, `_isAbsolute` сервера знает.
+
+При чтении кода (запуском не проверено) нашлись и другие места того же класса:
+
+- ACP-сервер передаёт `cwd` в ядро как пришёл: `SessionSpec.cwd = 'C:\proj'`. Корень `BoundedEnv` тогда — `normalizePath('/', 'C:\proj')` = `/C:\proj` (один сегмент). `LocalExecutionEnv._host` переводит его в `\C:\proj`, а относительный путь инструмента — в `\C:\proj\lib\a.dart`. Похоже, файловые инструменты на Windows не работают и после трёх правок. Заголовок журнала и слаг каталога сессий тоже строятся от формы хоста: `C:\proj` и `c:/proj` попадают в разные каталоги журналов.
+- Исходящие пути ACP (`ToolCallLocation.path`, `Diff.path`, пути `fs/*` и `cwd` в `terminal/create` у `AcpClientExecutionEnv`) уходят в форме ядра `/c/proj/a.dart`. Клиент на Windows не находит их внутри `cwd` сессии `C:\proj`. ACP требует абсолютные пути (`docs/protocols/acp/protocol/01-Overview.md`: «All file paths in the protocol MUST be absolute»), а `/c/proj` на Windows — путь от корня текущего диска, а не абсолютный.
+- `ConfigLoader` канонизирует `trusted_projects` и корень проекта через `dart:io` и оставляет их в форме хоста. Ядро сравнивает их лексически с каноническим `cwd` сессии в форме ядра, поэтому на Windows проект, по-видимому, никогда не доверенный. Это fail-closed, но конфигурация проекта не работает.
+
+Правка `f24481a9` изменила наблюдаемое поведение без спецификации. Purpose `agent-acp-server` и таблица отклонений §13.15 документа ядра всё ещё говорят, что `cwd` принимается только POSIX-путём. Молча менять спецификацию под код ЗАПРЕЩЕНО (`AGENTS.md` §17), поэтому change это поведение узаконивает и уточняет.
+
+Открытый вопрос §16.3 документа ядра («достаточно ли `toCorePath` для `cwd` из ACP и слага каталога сессий — до поддержки Windows-хоста») ждал как раз этого момента. Change его закрывает.
+
+## What Changes
+
+Изменение поэтапное: сначала граница, потом входы адаптеров. Массового рефакторинга нет (`AGENTS.md` §19). Точечные правки клиента (бывший этап 3) вынесены в отдельный change `unify-client-host-paths` (решение Q5); он идёт после этапа 1 этого change.
+
+**Этап 1. Граница хоста — один модуль перевода.**
+- Новый модуль `HostPaths` в `codelab_agent_core` (`lib/src/env/host_paths.dart`), чистый Dart на `package:path`. Варианты `HostPaths.posix` и `HostPaths.windows` (spec agent-execution-env, ADDED «Перевод путей хоста и ядра»):
+  - `toCore(hostPath)` → `Result<String, HostPathError>`: строгая проверка и перевод в путь ядра;
+  - `toHost(corePath)` → `String?`: `null`, если путь ядра на этом хосте непредставим.
+- Правила Windows таблицей. Принимаются `C:\…` и `C:/…` в любом регистре буквы и со смешанными разделителями. Отклоняются с причиной: `C:demo`, `\foo` и `/foo` (в том числе `/c/proj` из ACP — решение Q2), UNC `\\server\share`, `\\?\…`, `\\.\…` (решение Q1), пустая строка, `\0`.
+- `HostPaths` — единственное место, где путь хоста становится путём ядра и обратно. Регулярки и ветки из правок 1–3 удаляются, `toCorePath`/`toHostPath` из `host_path.dart` тоже: их заменяет `HostPaths`.
+- `codelab_agent_core` получает прямую зависимость `path` (PKG-2: `{http, meta, collection, async, crypto, path}`). `path` уже входит в транзитивное замыкание ядра (`http` → `http_parser` → `source_span` → `path`), своих зависимостей у него нет, `dart:io` он не импортирует. Сторож разрешает `package:path/` в ядре только файлу `host_paths.dart` (spec workspace-architecture, MODIFIED).
+- ACP-сервер (`codelab_agent_acp`) получает стиль путей хоста полем `AcpServerConfig.hostPaths` (по умолчанию `HostPaths.posix`). Его allowlist не меняется, `dart:io` в пакете не появляется. Сервер переводит (spec agent-acp-server, ADDED «Стиль путей хоста ACP-сервера», «Входящий cwd — путь ядра», «Отказ во входящем cwd», «Исходящие пути в форме хоста», «Непредставимый исходящий путь»):
+  - входящий `cwd` `session/new`, `session/load`, `session/list` → путь ядра; отказ → `-32602`;
+  - исходящие пути `SessionInfo.cwd`, `ToolCallLocation.path`, `Diff.path`, пути `fs/*` и `cwd` `terminal/create` → путь хоста.
+- Ядро, журналы, слаг, фабрики `localEnv`/`localListing` и методы `ExecutionEnv` получают только пути ядра. `LocalExecutionEnv` больше не принимает путь хоста в методах. Конструктор принимает `cwd` хоста или ядра, а непредставимый путь даёт `FileError(unsupported)` до обращения к диску (spec agent-execution-env, MODIFIED «LocalExecutionEnv пакета codelab_agent_io»).
+- Хосты задают стиль явно: `apps/codelab_agent` и `codelab_embedded` (`io.dart` и `testing.dart`) берут `localHostPaths` из `codelab_agent_io` (`io.Platform.isWindows`).
+
+**Этап 2. Входы адаптеров `codelab_agent_io` и `codelab_setup`.** `$CODELAB_HOME` и `HOME` в `ProjectFilesLoader`, корни навыков, `trusted_projects` и корень проекта `ConfigLoader`, пути PERM-11 (`agentConfigPathsFor`), `cwd` stdio-сервера MCP, пути расширений `codelab_setup` — только через `HostPaths` (spec agent-configuration, ADDED «Пути хоста в доверии и корне проекта»).
+
+**Клиент — в change `unify-client-host-paths`.** `relativeToRoot` и деталь строки инструмента в `codelab_client_core`, зависимость `path` и allowlist kit, а также ручная приёмка отображения путей в desktop и CLI. Этот change клиента не меняет. Ручная приёмка того, что встроенный агент на Windows работает (сессия, `read`, `edit`, список сессий), остаётся здесь (задача 4.6).
+
+**Ядро остаётся POSIX-only.** `normalizePath`/`isInside`/`relativeTo` на `p.posix` не переводятся: выгода мала, а риск в примитиве containment есть (design.md, D5). Вместо этого добавляется дифференциальный тест против `p.posix.normalize`.
+
+**Тесты.** Одна таблица кейсов `host_paths_cases.dart` — чистые функции, идёт на Linux и на Windows. Тесты сервера с `HostPaths.windows` тоже идут на Linux (fake runtime и `MemoryExecutionEnv` в путях ядра). Сквозной тест сессии во временном каталоге (`codelab_embedded`, сценарный открыватель) на Linux проверяет POSIX, на Windows — всю цепочку.
+
+## Не входит
+
+- **Пути, которые видит модель.** Промпт и результаты инструментов показывают путь ядра (`/c/proj`), инструменты принимают пути ядра, а оболочка на Windows остаётся `cmd.exe`. Это временно принято (решение Q3). Пути хоста для модели, перевод аргументов инструментов `C:\…` и вопрос оболочки — отдельный будущий change.
+- **Оболочка и процессы Windows**: `cmd.exe` против `/bin/sh`, `taskkill`, `terminal/create` с `/bin/sh` для клиента на Windows. К путям это не относится.
+- **Поддержка UNC и `\\?\`** — в change они отклоняются (решение Q1), поддержка — отдельный будущий change.
+- **Клиент** (`codelab_client_core`, allowlist kit, отображение путей в desktop и CLI) — change `unify-client-host-paths` (решение Q5).
+- **Сравнение без учёта регистра** сегментов кроме буквы диска, короткие имена 8.3, зарезервированные имена (`CON`, `NUL`), альтернативные потоки NTFS.
+- **Агент и клиент на разных ОС** (`serve --ws` на Linux, клиент на Windows): `cwd` проверяется по ОС агента, путь `C:\…` на POSIX-хосте — `-32602`, как до `f24481a9`.
+- **`codelab_acp_protocol`**: `_isAbsolutePath` в `fs.dart` и `terminal.dart` проверяет запросы агента к клиенту на уровне протокола, не зная ОС. Это другая граница, и она не меняется.
+- **Джоб Windows в CI** (spec testing-quality, «Непрерывная интеграция») — отдельный будущий change (решение Q4).
+- **Починка тестов, которые падают на Windows из-за собственных допущений POSIX** (`'$dir/x'`, `/tmp`, `sh -c`) — отдельный будущий change (решение Q4). Этот change только снимает базовую линию до и после и называет оставшиеся категории (design.md, D9).
+- **Массовая замена** `split('/')`, `startsWith('/')`, `lastIndexOf('/')`. Многие из них — не пути ФС (slash-команды, id моделей) или пути kit, которые по контракту POSIX и относительны (`normalizeRelativePath`).
+
+## Capabilities
+
+### New Capabilities
+
+Нет.
+
+### Modified Capabilities
+
+- `agent-execution-env` — ADDED «Перевод путей хоста и ядра», «Путь хоста Windows в путь ядра», «Путь хоста POSIX в путь ядра», «Путь ядра в путь хоста»; MODIFIED «LocalExecutionEnv пакета codelab_agent_io»: методы принимают только пути ядра, непредставимый путь даёт `unsupported`, `toCorePath`/`toHostPath` заменены `HostPaths`.
+- `agent-acp-server` — ADDED «Стиль путей хоста ACP-сервера», «Входящий cwd — путь ядра», «Отказ во входящем cwd», «Исходящие пути в форме хоста», «Непредставимый исходящий путь». Purpose правится при архивации (задача 7.3): известное отклонение «`cwd` принимается только POSIX-путём» заменяется отклонением «UNC-`cwd` на Windows — `-32602`».
+- `agent-configuration` — ADDED «Пути хоста в доверии и корне проекта», «Неподдерживаемый элемент trusted_projects».
+- `workspace-architecture` — MODIFIED «Автоматический сторож границ пакетов»: `path` в PKG-2, `package:path/` в ядре — только в `host_paths.dart`. Allowlist kit меняет change `unify-client-host-paths`.
+
+## Impact
+
+- **Пакеты:**
+  - `codelab_agent_core` — новый модуль, зависимость `path`, экспорт `HostPaths`;
+  - `codelab_agent_acp` — `AcpServerConfig.hostPaths`, перевод на границе, `AcpClientExecutionEnv`;
+  - `codelab_agent_io` — `LocalExecutionEnv`, `localHostPaths`, адаптеры этапа 2; `host_path.dart` и экспорт `toCorePath`/`toHostPath` удаляются;
+  - `codelab_setup` — пути расширений;
+  - `codelab_embedded` — `EmbeddedAgentConfig.hostPaths` и открыватели;
+  - `apps/codelab_agent` — хост;
+  - `codelab_architecture_tests` — allowlist ядра и правило импорта `package:path/` в ядре.
+- **Направление зависимостей не меняется.** Новых пакетов нет. `codelab_agent_acp` по-прежнему без `dart:io` и без новых зависимостей. Граф в `README.md` не меняется: `path` — внешний пакет, на графе пакетов монорепо его нет.
+- **Публичный API.** Удаляются `toCorePath`/`toHostPath` из бареля `codelab_agent_io`: потребители — только `codelab_agent_io` и `codelab_setup`, оба в change. Добавляются `HostPaths`, `HostPathError`, `HostPathRejection` (ядро), `AcpServerConfig.hostPaths`, `EmbeddedAgentConfig.hostPaths`, `localHostPaths`.
+- **Поведение и протокол.** ACP-методы, поля и состояния не меняются. Меняются:
+  - какие `cwd` принимает агент на Windows-хосте: `C:\…` — да, `/c/…` — нет;
+  - сообщение `-32602` для UNC;
+  - форма исходящих путей на Windows-хосте.
+  На POSIX-хосте поведение прежнее.
+- **Данные.** Журналы, созданные сборками этой ветки на Windows, лежат в слаге от формы хоста и с заголовком `cwd` в форме хоста. До `f24481a9` сессию на Windows создать было нельзя, выпущенных журналов такого вида нет, поэтому миграции нет (design.md, D6).
+- **Активный change `add-agent-remote-exec`.** Его R5 опирается на «сервер на Windows принимает `cwd` только формой ядра `/c/proj`». После этого change форма хоста `C:\proj` принимается, а `/c/proj` отклоняется. Корни `--workspace-root` там уже приводятся `toCorePath`, после переименования — `HostPaths.toCore`. Текст R5 здесь не правится, его обновит исполнитель того change (решение Q6). При архивации пересечение проверяется задачей 7.4.
+- **Активный change `align-cross-cutting-specs`** тоже меняет требование «Автоматический сторож границ пакетов» (spec workspace-architecture). Тот change, что архивируется вторым, переносит дельту поверх текста первого (задачи 7.3, 7.4). То же требование меняет и `unify-client-host-paths`.
+- **Документы** (задачи 0.x): `docs/architecture/proposals/agent-core/04-execution-env.md` §4.3–§4.4, `13-acp-adapter.md` §13.4, §13.5, §13.15, `16-non-mvp-and-open-questions.md` §16.2–§16.3, `01-layers-and-packages.md` (PKG-2), `docs/architecture/platform-integration.md` §11, §45, `packages/dart/codelab_agent_core/AGENTS.md` (PKG-2), `packages/dart/codelab_agent_io/AGENTS.md`, README и `doc/` затронутых пакетов (`docs-writer`).
