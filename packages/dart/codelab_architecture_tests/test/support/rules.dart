@@ -76,6 +76,18 @@ const rules = [
       'package:toml/',
     ],
   ),
+  // PKG-2, D2 change `unify-host-paths`: `package:path` разрешён ядру только в
+  // `lib/src/env/host_paths.dart` и только явными контекстами
+  // (`show posix, windows, Context`): верхнеуровневые `p.join`/`p.normalize`
+  // берут стиль из ОС процесса. `exclude` считается от корня пакета вместе с
+  // `lib/` (как у `codelab_acp_transports`); `sealExclude: false` — остальные
+  // файлы могут ссылаться на сам модуль, запрещён только импорт `path`.
+  PackageRule(
+    'packages/dart/codelab_agent_core',
+    forbidden: ['package:path/'],
+    exclude: ['lib/src/env/host_paths.dart'],
+    sealExclude: false,
+  ),
   PackageRule(
     'packages/dart/codelab_acp_transports',
     forbidden: webUnsafe,

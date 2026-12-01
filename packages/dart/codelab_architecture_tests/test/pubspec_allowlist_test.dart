@@ -8,7 +8,7 @@ import 'support/repo_root.dart';
 /// Dependencies the agent core may declare (PKG-2,
 /// agent-core-architecture §1.2); extending the set requires an OpenSpec
 /// change.
-const coreAllowlist = {'http', 'meta', 'collection', 'async', 'crypto'};
+const coreAllowlist = {'http', 'meta', 'collection', 'async', 'crypto', 'path'};
 
 /// Dependencies of the IO package of the agent (agent-core-architecture
 /// §1.2).
