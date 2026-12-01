@@ -5,7 +5,10 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart'
     show JsonRpcError, JsonRpcRequest, JsonRpcResponse;
 import 'package:codelab_agent_acp/codelab_agent_acp.dart';
 import 'package:codelab_agent_acp/src/acp_client_env.dart';
+import 'package:codelab_agent_acp/src/event_projection.dart' show acpDiff;
+import 'package:codelab_agent_acp/src/session_paths.dart';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
+import 'package:codelab_agent_core/testing.dart' show RecordingLogger;
 import 'package:test/test.dart';
 
 import 'support/client_channel.dart';
@@ -491,15 +494,56 @@ void main() {
         for (final record in h.logs('acp.path.unrepresentable'))
           record.fields['field'],
       ];
-      expect(fields, isNotEmpty);
+      // Тот же непредставимый путь есть и в `locations` вызова: проекция
+      // пишет своё событие (D6), поэтому поля проекции тоже допустимы.
+      expect(fields, contains('fs/read_text_file.path'));
       expect(
         fields,
         everyElement(
-          anyOf('fs/read_text_file.path', 'fs/write_text_file.path'),
+          anyOf(
+            'fs/read_text_file.path',
+            'fs/write_text_file.path',
+            'ToolCallLocation.path',
+            'Diff.path',
+          ),
         ),
       );
       expect(await files.readText('/c/x'), isA<Err<String, FileError>>());
     });
+
+    test(
+      'session/load into a live session takes the new drive letter',
+      () async {
+        await open(steps: editAndExec);
+        final sessionId = await h.newSession(winRoot);
+
+        final load = await h.client.request('session/load', {
+          'sessionId': sessionId,
+          'cwd': r'c:\proj',
+          'mcpServers': <Object?>[],
+        });
+        await h.prompt(sessionId, 'Edit and run');
+
+        expect(load.errorCode, isNull);
+        const expected = r'c:\proj\src\a.dart';
+        expect(updatePaths('call_1').toSet(), {expected});
+        expect(permissionPaths().toSet(), {expected});
+        expect(
+          [
+            for (final r in h.agentRequests('fs/write_text_file'))
+              _param(r, 'path'),
+          ],
+          [expected],
+        );
+        expect(
+          [
+            for (final r in h.agentRequests('terminal/create'))
+              _param(r, 'cwd'),
+          ],
+          [r'c:\proj'],
+        );
+      },
+    );
 
     test(
       'history replay: session/load with the request drive letter',
@@ -576,6 +620,70 @@ void main() {
           const Ok<String, HostPathError>('/c/proj'),
         );
       }
+    });
+  });
+
+  // Сквозной сценарий недостижим: `Diff` строится по старому тексту, а чтение
+  // файла с непредставимым путём через клиента отказывает до запроса. Поэтому
+  // правило D6 для `Diff.path` проверяется на функции проекции.
+  group('Diff.path, непредставимый на хосте', () {
+    test('goes as is, with a warning without the path', () {
+      final logger = RecordingLogger();
+      final paths = SessionPaths(
+        hostPaths: HostPaths.windows,
+        root: '/c/proj',
+        logger: logger,
+        sessionId: () => 'sess_1',
+        driveLetter: 'c',
+      );
+
+      final inside = acpDiff(
+        const FileDiff(path: '/c/proj/a.dart', oldText: null, newText: 'x'),
+        paths,
+      );
+      final odd = acpDiff(
+        const FileDiff(path: r'/c/proj/a\b.txt', oldText: null, newText: 'x'),
+        paths,
+      );
+
+      expect((inside.toJson() as Map)['path'], r'c:\proj\a.dart');
+      expect((odd.toJson() as Map)['path'], r'/c/proj/a\b.txt');
+      final record = logger.eventsOf('acp.path.unrepresentable').single;
+      expect(record.level, LogLevel.warning);
+      expect(record.fields, {'field': 'Diff.path', 'session_id': 'sess_1'});
+    });
+  });
+
+  group('SessionInfo.cwd, непредставимый на хосте', () {
+    test('goes as is, with a warning without the path', () async {
+      // Журнал создан POSIX-хостом: `cwd` `/work/demo` на Windows-хосте
+      // непредставим (у ядра нет диска).
+      final first = await HostPathsHarness.start();
+      await first.initialize();
+      final sessionId = await first.newSession('/work/demo');
+      await first.client.drain();
+      final h = await HostPathsHarness.start(
+        hostPaths: HostPaths.windows,
+        sessions: first.store,
+      );
+      addTearDown(h.dispose);
+      addTearDown(first.dispose);
+      await h.initialize();
+
+      final all = await h.client.request('session/list', {});
+
+      final sessions = all.resultMap['sessions']! as List;
+      expect(sessions, hasLength(1));
+      expect((sessions.single! as Map)['sessionId'], sessionId);
+      expect((sessions.single! as Map)['cwd'], '/work/demo');
+      final record = h.logs('acp.path.unrepresentable').single;
+      expect(record.level, LogLevel.warning);
+      expect(record.fields['field'], 'SessionInfo.cwd');
+      expect(record.fields['session_id'], sessionId);
+      expect(
+        [for (final v in record.fields.values) '$v'].join('|'),
+        isNot(contains('demo')),
+      );
     });
   });
 

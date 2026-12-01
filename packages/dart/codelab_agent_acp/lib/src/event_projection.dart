@@ -2,6 +2,7 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart' as acp;
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 
 import 'connection/acp_error.dart';
+import 'session_paths.dart';
 import 'subagent_chain.dart';
 
 /// Проекция событий ядра в `session/update` и итог хода в ответ
@@ -88,12 +89,17 @@ const projectionTable = <Type, String>{
 /// неизвестен: `SubagentActivity` кадров не даёт (SUB-12). Префикс
 /// вычисляет мост помощником `SubagentChains`, общим с реплеем. Для
 /// вложенного `agent` [subagentResult] — итог его потомка (D47 Т3).
+///
+/// [paths] — исходящие пути сессии: `ToolCallLocation.path` и `Diff.path`
+/// переводятся в форму хоста (design.md change `unify-host-paths`, D6, D14).
+/// `null` — пути уходят как есть (POSIX-хост и тесты чистой проекции).
 List<acp.SessionUpdate> projectEvent(
   AgentEvent event, {
   required List<acp.SessionConfigOption> Function() configOptions,
   bool replay = false,
   SubagentFinished? subagentResult,
   String? subagentPrefix,
+  SessionPaths? paths,
 }) => switch (event) {
   TurnStarted() ||
   StepStarted() ||
@@ -119,6 +125,7 @@ List<acp.SessionUpdate> projectEvent(
             subagentPrefix,
             configOptions: configOptions,
             subagentResult: subagentResult,
+            paths: paths,
           ),
   MessageDelta(:final delta) => [
     acp.SessionUpdate.agentMessageChunk(content: _text(delta)),
@@ -134,7 +141,7 @@ List<acp.SessionUpdate> projectEvent(
         kind: acp.ToolKind.values.byName(event.kind.name),
         status: acp.ToolCallStatus.pending,
         rawInput: event.input,
-        locations: acpLocations(event.locations),
+        locations: acpLocations(event.locations, paths),
         meta: subagentCallMeta(event.subagent),
       ),
     ),
@@ -146,11 +153,11 @@ List<acp.SessionUpdate> projectEvent(
       toolCallUpdate: acp.ToolCallUpdate(
         toolCallId: acp.ToolCallId(toolCallId),
         status: acp.ToolCallStatus.inProgress,
-        content: [for (final item in content) _toolContent(item)],
+        content: [for (final item in content) _toolContent(item, paths)],
       ),
     ),
   ],
-  ToolCallFinished() => [_finished(event, subagentResult)],
+  ToolCallFinished() => [_finished(event, subagentResult, paths)],
   TaskListChanged(:final items, :final change) => [
     acp.SessionUpdate.plan(
       // Привязка операции к вызову `task_*` без эвристики порядка кадров
@@ -229,6 +236,7 @@ List<acp.SessionUpdate> _chained(
   String prefix, {
   required List<acp.SessionConfigOption> Function() configOptions,
   SubagentFinished? subagentResult,
+  SessionPaths? paths,
 }) {
   if (inner is! ToolCallStarted &&
       inner is! ToolCallProgress &&
@@ -240,6 +248,7 @@ List<acp.SessionUpdate> _chained(
       inner,
       configOptions: configOptions,
       subagentResult: subagentResult,
+      paths: paths,
     ))
       switch (update) {
         acp.ToolCallSessionUpdate(:final toolCall) =>
@@ -381,6 +390,7 @@ const _retryable = {
 acp.SessionUpdate _finished(
   ToolCallFinished event,
   SubagentFinished? subagentResult,
+  SessionPaths? paths,
 ) => acp.SessionUpdate.toolCallUpdate(
   toolCallUpdate: acp.ToolCallUpdate(
     toolCallId: acp.ToolCallId(event.toolCallId),
@@ -394,7 +404,7 @@ acp.SessionUpdate _finished(
     // у отменённого вызова другого инструмента ключа по-прежнему нет.
     content: event.outcome == ToolOutcome.cancelled
         ? (subagentResult != null ? const [] : null)
-        : finishedContent(event, subagentResult: subagentResult),
+        : finishedContent(event, subagentResult: subagentResult, paths: paths),
     meta: finishedMeta(event, subagentResult: subagentResult),
   ),
 );
@@ -419,9 +429,12 @@ acp.ToolCallStatus finishedStatus(ToolCallFinished event) =>
 /// для отменённого `agent` с итогом сами подставляют `[]` и эту функцию не
 /// вызывают — частичный текст ребёнка клиенту не уходит. У отменённого
 /// не-`agent` живая проекция ключа `content` не шлёт вовсе.
+///
+/// [paths] — исходящие пути сессии для `Diff.path` (D6, D14).
 List<acp.ToolCallContent> finishedContent(
   ToolCallFinished event, {
   SubagentFinished? subagentResult,
+  SessionPaths? paths,
 }) => [
   // Вызов `agent` с итогом: тело отчёта, а при пустом отчёте — ничего.
   if (subagentResult != null && subagentResult.report.isNotEmpty)
@@ -432,7 +445,7 @@ List<acp.ToolCallContent> finishedContent(
   if (subagentResult == null)
     for (final block in event.content)
       acp.ToolCallContent.content(content: acpContent(block)),
-  for (final diff in event.diffs) acpDiff(diff),
+  for (final diff in event.diffs) acpDiff(diff, paths),
 ];
 
 /// `_meta.codelab.outcome` — исход, которого нет в статусах ACP (D10);
@@ -487,15 +500,16 @@ Map<String, Object?> subagentSummaryMeta(SubagentFinished done) => {
     'failure': ?failureWire(done.failure, done.budgetExceeded),
 };
 
-acp.ToolCallContent _toolContent(ToolCallContent item) => switch (item) {
-  ToolCallBlock(:final block) => acp.ToolCallContent.content(
-    content: acpContent(block),
-  ),
-  ToolCallDiff(:final diff) => acpDiff(diff),
-  ToolCallTerminal(:final terminalId) => acp.ToolCallContent.terminal(
-    terminalId: terminalId,
-  ),
-};
+acp.ToolCallContent _toolContent(ToolCallContent item, SessionPaths? paths) =>
+    switch (item) {
+      ToolCallBlock(:final block) => acp.ToolCallContent.content(
+        content: acpContent(block),
+      ),
+      ToolCallDiff(:final diff) => acpDiff(diff, paths),
+      ToolCallTerminal(:final terminalId) => acp.ToolCallContent.terminal(
+        terminalId: terminalId,
+      ),
+    };
 
 acp.ContentBlock _text(String text) => acp.ContentBlock.text(text: text);
 
@@ -512,14 +526,30 @@ acp.ContentBlock acpContent(ContentBlock block) => switch (block) {
 };
 
 /// Правка одного файла: `{"type":"diff","path","oldText","newText"}`.
-acp.ToolCallContent acpDiff(FileDiff diff) => acp.ToolCallContent.diff(
-  diff: acp.Diff(path: diff.path, oldText: diff.oldText, newText: diff.newText),
-);
+///
+/// Путь — в форме хоста по [paths] (D6, D14); непредставимый уходит как есть
+/// с предупреждением `acp.path.unrepresentable`.
+acp.ToolCallContent acpDiff(FileDiff diff, [SessionPaths? paths]) =>
+    acp.ToolCallContent.diff(
+      diff: acp.Diff(
+        path: paths?.path(diff.path, 'Diff.path') ?? diff.path,
+        oldText: diff.oldText,
+        newText: diff.newText,
+      ),
+    );
 
 /// Места вызова; пустой список — ключа нет: фикстуры и клиенты не ждут
-/// `locations: []` (§14.8).
-List<acp.ToolCallLocation>? acpLocations(List<Location> locations) =>
-    locations.isEmpty ? null : [for (final l in locations) acpLocation(l)];
+/// `locations: []` (§14.8). Пути — в форме хоста по [paths] (D6, D14).
+List<acp.ToolCallLocation>? acpLocations(
+  List<Location> locations, [
+  SessionPaths? paths,
+]) => locations.isEmpty
+    ? null
+    : [for (final l in locations) acpLocation(l, paths)];
 
-acp.ToolCallLocation acpLocation(Location location) =>
-    acp.ToolCallLocation(path: location.path, line: location.line);
+acp.ToolCallLocation acpLocation(Location location, [SessionPaths? paths]) =>
+    acp.ToolCallLocation(
+      path:
+          paths?.path(location.path, 'ToolCallLocation.path') ?? location.path,
+      line: location.line,
+    );

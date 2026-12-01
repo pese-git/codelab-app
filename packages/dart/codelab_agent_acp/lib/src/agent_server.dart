@@ -14,6 +14,7 @@ import 'connection/outbound_queue.dart';
 import 'connection/pending_requests.dart';
 import 'prompt_content.dart';
 import 'session_bridge.dart';
+import 'session_paths.dart';
 import 'usage_accounting.dart';
 
 /// Таймауты запросов агента к клиенту (§13.9).
@@ -50,6 +51,7 @@ final class AcpServerConfig {
     this.timeouts = const AcpTimeouts(),
     this.localListing,
     this.localEnv,
+    this.hostPaths = HostPaths.posix,
   });
 
   /// `agentInfo` ответа `initialize`.
@@ -84,6 +86,24 @@ final class AcpServerConfig {
   /// Такой env заменяет [localListing]: листинг обязан дать сам `localEnv`,
   /// иначе `HostWiringException`. Без поля поведение прежнее (§13.9).
   final ExecutionEnv Function(String cwd)? localEnv;
+
+  /// Стиль путей хоста агента: правило перевода `cwd` запросов и исходящих
+  /// путей (design.md change `unify-host-paths`, D6, D7).
+  ///
+  /// Почему: ядро работает с путями вида `/c/proj`, а клиент присылает `cwd` и
+  /// ждёт пути в форме ОС агента (`C:\proj`). Сервер не угадывает стиль по виду
+  /// строки: на POSIX-агенте `C:\proj` превратился бы в чужой каталог `/c/proj`
+  /// (D7).
+  ///
+  /// Для чего: входящий `cwd` `session/new`, `session/load`, `session/list`
+  /// переводится в путь ядра до любого IO, а пути для клиента (`locations`,
+  /// `diff`, `fs/*`, `terminal/create`, `SessionInfo.cwd`) — обратно.
+  ///
+  /// Как использовать: хост задаёт один и тот же экземпляр, что и окружению
+  /// сессии (`localHostPaths` в `codelab_agent_io`, D7). По умолчанию
+  /// [HostPaths.posix]: хост, забывший стиль на Windows, получает `-32602` на
+  /// `C:\…` (fail-closed), а не молчаливую порчу путей.
+  final HostPaths hostPaths;
 }
 
 /// ACP-сервер Dart-агента: проекция `AgentRuntime` в ACP
@@ -265,9 +285,9 @@ final class _Connection {
       throw const AcpRequestError.invalidRequest('initialize required');
     }
     return switch (method) {
-      acp.sessionNewMethod => _sessionNew(request.params),
-      acp.sessionListMethod => _sessionList(request.params),
-      acp.sessionLoadMethod => _sessionLoad(request.params),
+      acp.sessionNewMethod => _sessionNew(request.params, request.id),
+      acp.sessionListMethod => _sessionList(request.params, request.id),
+      acp.sessionLoadMethod => _sessionLoad(request.params, request.id),
       acp.sessionPromptMethod => _sessionPrompt(request.params),
       acp.sessionSetConfigOptionMethod => _setConfigOption(request.params),
       acp.sessionSetModeMethod => _setMode(request.params),
@@ -400,19 +420,23 @@ final class _Connection {
   ];
 
   /// `session/new` (§13.4) в объёме этапа 4.
-  Future<Reply> _sessionNew(Object? params) async {
+  Future<Reply> _sessionNew(Object? params, acp.JsonRpcId requestId) async {
     final request = acp.acpSessionNew.decodeParams(params);
-    final cwd = request.cwd;
-    await _checkCwd(cwd);
+    final checked = await _checkCwd(
+      request.cwd,
+      method: acp.sessionNewMethod,
+      requestId: requestId,
+    );
+    final cwd = checked.core;
     final mapped = _mapMcpServers(request.mcpServers);
-    final wiring = _wire(cwd);
+    final wiring = _wire(cwd, checked.driveLetter);
     final AgentSession session;
     try {
       session = await _server._runtime.createSession(
         SessionSpec(cwd: cwd, ports: wiring.ports, mcpServers: mapped.servers),
       );
     } on ProjectConfigException catch (error) {
-      throw _projectConfigInvalid(error, cwd: cwd);
+      throw _projectConfigInvalid(error, cwd: request.cwd);
     }
     // Пропуски пишутся после создания: id сессии известен только теперь.
     _logMcpSkips(session.id.value, mapped.skips);
@@ -551,10 +575,22 @@ final class _Connection {
   /// не отправляются, даже если клиент их объявил. `ClientLink` остаётся
   /// для `AcpPermissionGate`, а `clientEnv` не создаётся: отменять
   /// незавершённые запросы к клиенту нечему.
+  ///
+  /// [cwd] — путь ядра (`/c/proj`), [driveLetter] — буква диска `cwd` запроса
+  /// в её регистре (D14). Исходящие пути сессии — один [SessionPaths] на мост,
+  /// шлюз и env: буква диска обновляется в одном месте.
   ({ClientLink link, SessionBridge bridge, SessionHostPorts ports}) _wire(
     String cwd,
+    String? driveLetter,
   ) {
     final link = ClientLink(requests: _requests, capabilities: _client!);
+    final paths = SessionPaths(
+      hostPaths: _server.config.hostPaths,
+      root: cwd,
+      logger: _logger,
+      sessionId: () => link.sessionId,
+      driveLetter: driveLetter,
+    );
     final localEnv = _server.config.localEnv;
     if (localEnv != null) {
       final bridge = SessionBridge(
@@ -564,6 +600,7 @@ final class _Connection {
         link: link,
         clock: _server.clock,
         logger: _logger,
+        paths: paths,
       );
       final ports = SessionHostPorts(
         env: localEnv(cwd),
@@ -572,6 +609,7 @@ final class _Connection {
           logger: _logger,
           waitForReconnect: bridge.waitForReconnect,
           announced: bridge.announced,
+          paths: paths,
         ),
         extraBeforeToolCall: [bridge.markInProgress],
         // Команды `localEnv` идут на машине агента, а не у клиента через
@@ -587,6 +625,8 @@ final class _Connection {
       timeouts: _server.config.timeouts,
       clock: _server.clock,
       logger: _logger,
+      hostPaths: _server.config.hostPaths,
+      paths: paths,
     );
     final listing = _server.config.localListing;
     final bridge = SessionBridge(
@@ -597,6 +637,7 @@ final class _Connection {
       clock: _server.clock,
       logger: _logger,
       clientEnv: clientEnv,
+      paths: paths,
     );
     final ports = SessionHostPorts(
       env: listing == null
@@ -607,6 +648,7 @@ final class _Connection {
         logger: _logger,
         waitForReconnect: bridge.waitForReconnect,
         announced: bridge.announced,
+        paths: paths,
       ),
       extraBeforeToolCall: [bridge.markInProgress],
       // `execOnHost` остаётся `false`: `terminal/*` исполняет клиент и не
@@ -618,10 +660,14 @@ final class _Connection {
 
   /// `session/load` (§13.5) в объёме MVP: реплей, хвост, затем ответ;
   /// переподключение идущего хода (шаги 3b, 8, 9).
-  Future<Reply> _sessionLoad(Object? params) async {
+  Future<Reply> _sessionLoad(Object? params, acp.JsonRpcId requestId) async {
     final request = acp.acpSessionLoad.decodeParams(params);
-    final cwd = request.cwd;
-    await _checkCwd(cwd);
+    final checked = await _checkCwd(
+      request.cwd,
+      method: acp.sessionLoadMethod,
+      requestId: requestId,
+    );
+    final cwd = checked.core;
     final id = request.sessionId.value;
     final mapped = _mapMcpServers(request.mcpServers);
     _logMcpSkips(id, mapped.skips);
@@ -649,6 +695,10 @@ final class _Connection {
         sink: _notify,
         usageSink: _notifyFrame,
       );
+      // Клиент мог открыть ту же папку в другом регистре буквы диска: пути
+      // сессии идут в регистре последнего `cwd` (D14). Для другого диска
+      // буква не применяется: `SessionPaths` сверяет её с диском пути.
+      bridge.paths?.driveLetter = checked.driveLetter;
       // Открытая сессия: серверы клиента заменяются без пересоздания (D11).
       // Без хода набор применяется до ответа; во время хода метод
       // возвращается сразу, набор применит ядро после `TurnEnded`.
@@ -663,7 +713,7 @@ final class _Connection {
         );
       }
     } else {
-      final wiring = _wire(cwd)..link.sessionId = id;
+      final wiring = _wire(cwd, checked.driveLetter)..link.sessionId = id;
       final AgentSession session;
       try {
         session = await _server._runtime.loadSession(
@@ -675,7 +725,7 @@ final class _Connection {
       } on SessionNotFound {
         throw AcpRequestError.notFound('Session not found: $id');
       } on ProjectConfigException catch (error) {
-        throw _projectConfigInvalid(error, cwd: cwd, sessionId: id);
+        throw _projectConfigInvalid(error, cwd: request.cwd, sessionId: id);
       }
       bridge = wiring.bridge..attach(session);
       // Засев суммы сессии журналом (D8): до реплея, пока событий хода нет.
@@ -769,12 +819,23 @@ final class _Connection {
       (throw AcpRequestError.invalidParams('unknown mode: $value'));
 
   /// `session/list` (§13.5): страница хранилища.
-  Future<Reply> _sessionList(Object? params) async {
+  ///
+  /// `cwd` запроса переводится в путь ядра (D6); `SessionInfo.cwd` уходит в
+  /// форме хоста, а для записей той же папки, что `cwd` запроса, — с буквой
+  /// диска запроса (D14): «две записи одной папки» не расходятся по регистру.
+  Future<Reply> _sessionList(Object? params, acp.JsonRpcId requestId) async {
     final request = acp.acpSessionList.decodeParams(params);
-    final cwd = request.cwd;
-    if (cwd != null && !_isAbsolute(cwd)) {
-      throw const AcpRequestError.invalidParams('cwd must be an absolute path');
-    }
+    final hostCwd = request.cwd;
+    final cwd = hostCwd == null
+        ? null
+        : _translateCwd(
+            hostCwd,
+            method: acp.sessionListMethod,
+            requestId: requestId,
+          );
+    final letter = hostCwd == null
+        ? null
+        : SessionPaths.letterOf(_server.config.hostPaths, hostCwd);
     final SessionPage page;
     try {
       page = await _server._runtime.listSessions(
@@ -789,7 +850,13 @@ final class _Connection {
         for (final summary in page.items)
           acp.SessionInfo(
             sessionId: acp.SessionId(summary.id.value),
-            cwd: summary.cwd,
+            cwd: SessionPaths(
+              hostPaths: _server.config.hostPaths,
+              root: summary.cwd,
+              logger: _logger,
+              sessionId: () => summary.id.value,
+              driveLetter: summary.cwd == cwd ? letter : null,
+            ).path(summary.cwd, 'SessionInfo.cwd'),
             title: summary.title,
             updatedAt: formatJournalTime(summary.updatedAt),
           ),
@@ -907,34 +974,92 @@ final class _Connection {
       _server._sessions[id.value] ??
       (throw AcpRequestError.notFound('Session not found: ${id.value}'));
 
-  /// Абсолютный путь; при локальном листинге или `localEnv` — существующий
-  /// каталог.
-  /// Без листинга проверить каталог нечем: в ACP нет stat каталога
-  /// (design.md, D5).
-  Future<void> _checkCwd(String cwd) async {
-    if (!_isAbsolute(cwd)) {
-      throw const AcpRequestError.invalidParams('cwd must be an absolute path');
+  /// Переводит `cwd` запроса в путь ядра по `AcpServerConfig.hostPaths` до
+  /// любого IO (design.md change `unify-host-paths`, D6).
+  ///
+  /// Почему здесь, а не в ядре: только сервер знает, что строка пришла от
+  /// клиента и в каком стиле её читать (D7). Отказ — `-32602` с текстом D6 и
+  /// событие `acp.cwd.rejected` (`method`, `request_id`, `reason`). Путь в лог
+  /// не пишется: это непроверенная строка клиента (D10).
+  String _translateCwd(
+    String cwd, {
+    required String method,
+    required acp.JsonRpcId requestId,
+  }) {
+    switch (_server.config.hostPaths.toCore(cwd)) {
+      case Ok(:final value):
+        return value;
+      case Err(:final error):
+        _logCwdRejected(method, requestId, error.reason.name);
+        throw AcpRequestError.invalidParams(switch (error.reason) {
+          HostPathRejection.unc || HostPathRejection.device =>
+            'cwd is not supported: UNC and device paths',
+          HostPathRejection.invalidSegment =>
+            'cwd is not supported: invalid Windows path segment',
+          _ => 'cwd must be an absolute path',
+        });
     }
+  }
+
+  void _logCwdRejected(String method, acp.JsonRpcId requestId, String reason) =>
+      _logger.log(
+        LogLevel.info,
+        'acp.cwd.rejected',
+        fields: {
+          'method': method,
+          'request_id': requestId.toJsonValue(),
+          'reason': reason,
+        },
+      );
+
+  /// Переводит `cwd` в путь ядра; при локальном листинге или `localEnv`
+  /// проверяет, что это существующий каталог. Возвращает путь ядра и букву
+  /// диска запроса (D14).
+  ///
+  /// Без листинга проверить каталог нечем: в ACP нет stat каталога
+  /// (design.md, D5). `realpath` существующего каталога не удался — отказ
+  /// `cannot resolve real path`, а не открытие сессии с лексическим корнем:
+  /// иначе junction на UNC прошёл бы как путь внутри корня (D6, «Ошибка
+  /// `realpath`»).
+  Future<({String core, String? driveLetter})> _checkCwd(
+    String hostCwd, {
+    required String method,
+    required acp.JsonRpcId requestId,
+  }) async {
+    final cwd = _translateCwd(hostCwd, method: method, requestId: requestId);
+    final result = (
+      core: cwd,
+      driveLetter: SessionPaths.letterOf(_server.config.hostPaths, hostCwd),
+    );
     // Env от хоста (`localEnv`) приоритетнее `localListing`: в базовой
     // спецификации несуществующий каталог при локальном листинге — -32602.
     final listing = _server.config.localEnv ?? _server.config.localListing;
     if (listing == null) {
-      return;
+      return result;
     }
     final env = listing(cwd);
     // Рабочая папка может быть ссылкой на каталог (/tmp на macOS): stat —
     // по разрешённому пути.
     var target = cwd;
     if (env case final PathResolver resolver) {
-      if (await resolver.realpath(cwd) case Ok(:final value)) {
-        target = value;
+      switch (await resolver.realpath(cwd)) {
+        case Ok(:final value):
+          target = value;
+        case Err():
+          final stat = await env.stat(cwd);
+          if (stat case Ok(value: FileStat(type: FileType.directory))) {
+            _logCwdRejected(method, requestId, 'realpath');
+            throw const AcpRequestError.invalidParams(
+              'cwd is not supported: cannot resolve real path',
+            );
+          }
       }
     }
     final stat = await env.stat(target);
     if (stat case Ok(value: FileStat(type: FileType.directory))) {
-      return;
+      return result;
     }
-    throw AcpRequestError.invalidParams('cwd does not exist: $cwd');
+    throw AcpRequestError.invalidParams('cwd does not exist: $hostCwd');
   }
 
   void _update(acp.SessionId sessionId, acp.SessionUpdate update) =>
@@ -958,18 +1083,6 @@ final class _Connection {
   void _notifyFrame(acp.JsonRpcMessage frame) {
     unawaited(_outbound.enqueue(frame));
   }
-
-  /// Абсолютный ли `cwd`: POSIX (`/…`), диск Windows (`C:\…`, `C:/…`) или
-  /// UNC (`\\server\share`).
-  ///
-  /// Почему не только `/`: ACP требует абсолютный путь, но не привязывает его
-  /// к POSIX, а desktop на Windows присылает `C:\…`. Пакет без `dart:io`
-  /// (PKG-3), поэтому `package:path` и `Platform` недоступны. `C:demo` —
-  /// относительный путь на диске, его не принимаем.
-  static bool _isAbsolute(String path) =>
-      path.startsWith('/') ||
-      path.startsWith(r'\\') ||
-      RegExp(r'^[A-Za-z]:[\\/]').hasMatch(path);
 }
 
 /// Пропущенный MCP-сервер до записи в лог: `session_id` на `session/new`

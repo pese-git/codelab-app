@@ -2,6 +2,7 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart' as acp;
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 
 import 'event_projection.dart';
+import 'session_paths.dart';
 import 'subagent_chain.dart';
 
 /// История сессии для `session/load` (`agent-core-architecture` §13.5,
@@ -25,7 +26,14 @@ import 'subagent_chain.dart';
 /// `replay()` уже пропустил служебные user-записи (§8.2.5); `compaction`,
 /// план, режим и заголовок посреди истории не отправляются — последние
 /// значения идут хвостом (§13.5, шаг 6).
-List<acp.SessionUpdate> replayUpdates(Iterable<AgentEvent> events) {
+///
+/// [paths] — исходящие пути сессии: `locations` и `Diff.path` в форме хоста с
+/// буквой диска `cwd` запроса `session/load` (design.md change
+/// `unify-host-paths`, D6, D14). `null` — пути как есть.
+List<acp.SessionUpdate> replayUpdates(
+  Iterable<AgentEvent> events, {
+  SessionPaths? paths,
+}) {
   final started = <String, ToolCallStarted>{};
   // Итог ребёнка приходит до `ToolCallFinished(agent)` (SUB-10, D24).
   final subagentDone = <String, SubagentFinished>{};
@@ -107,12 +115,12 @@ List<acp.SessionUpdate> replayUpdates(Iterable<AgentEvent> events) {
               ),
               status: finishedStatus(event),
               rawInput: call?.input,
-              locations: acpLocations(call?.locations ?? const []),
+              locations: acpLocations(call?.locations ?? const [], paths),
               // D52 п. 1, как в живой проекции: у отменённого `agent` с итогом
               // ребёнка — `[]`, частичный текст ребёнка клиенту не уходит.
               content: event.outcome == ToolOutcome.cancelled && done != null
                   ? const []
-                  : finishedContent(event, subagentResult: done),
+                  : finishedContent(event, subagentResult: done, paths: paths),
               meta: switch (_mergeMeta(callMeta, finishMeta)) {
                 final merged when prefix != null => withParentToolCallId(
                   merged,

@@ -5,6 +5,7 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 
 import 'agent_server.dart' show AcpTimeouts;
 import 'connection/client_requests.dart';
+import 'session_paths.dart';
 
 /// Env сессии, в котором файлы и команды исполняет ACP-клиент
 /// (`agent-core-architecture` §4.7, §13.9).
@@ -31,17 +32,37 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
     required AcpTimeouts timeouts,
     required Clock clock,
     required Logger logger,
+    HostPaths hostPaths = HostPaths.posix,
+    String? driveLetter,
+    SessionPaths? paths,
   }) : _link = link,
        _cwd = cwd,
        _timeouts = timeouts,
        _clock = clock,
-       _logger = logger;
+       _logger = logger,
+       _paths =
+           paths ??
+           SessionPaths(
+             hostPaths: hostPaths,
+             root: cwd,
+             logger: logger,
+             sessionId: () => link.sessionId,
+             driveLetter: driveLetter,
+           );
 
   final ClientLink _link;
   final String _cwd;
   final AcpTimeouts _timeouts;
   final Clock _clock;
   final Logger _logger;
+
+  /// Исходящие пути: `fs/*` `path` и `terminal/create` `cwd` уходят клиенту в
+  /// форме хоста (design.md change `unify-host-paths`, D6, D14). Путь, который
+  /// на хосте непредставим, до клиента не доходит: `FileError(unsupported)` или
+  /// `ExecError(spawnFailed)` и лог `acp.path.unrepresentable`. Соединение
+  /// передаёт [paths] сессии, чтобы буква диска обновлялась в одном месте;
+  /// без него env строит своё из [hostPaths] и [driveLetter].
+  final SessionPaths _paths;
 
   /// Завершается, когда терминал уже встроен в вызов на стороне клиента
   /// (`tool_call_update` с `{"type":"terminal"}` в очереди): `wait_for_exit`
@@ -74,12 +95,16 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
     if (!_fs.readTextFile) {
       return Err(FileError(FileErrorCode.unsupported, abs));
     }
+    final hostPath = _paths.tryPath(abs, 'fs/read_text_file.path');
+    if (hostPath == null) {
+      return Err(FileError(FileErrorCode.unsupported, abs));
+    }
     final result = await _fsRequest(
       abs,
       acp.acpFsReadTextFile,
       acp.ReadTextFileRequest(
         sessionId: acp.SessionId(_link.sessionId),
-        path: abs,
+        path: hostPath,
         line: line,
         limit: limit,
       ),
@@ -96,12 +121,16 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
     if (!_fs.writeTextFile) {
       return Err(FileError(FileErrorCode.unsupported, abs));
     }
+    final hostPath = _paths.tryPath(abs, 'fs/write_text_file.path');
+    if (hostPath == null) {
+      return Err(FileError(FileErrorCode.unsupported, abs));
+    }
     final result = await _fsRequest(
       abs,
       acp.acpFsWriteTextFile,
       acp.WriteTextFileRequest(
         sessionId: acp.SessionId(_link.sessionId),
-        path: abs,
+        path: hostPath,
         content: content,
       ),
     );
@@ -146,6 +175,18 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
         ),
       );
     }
+    final cwdHost = _paths.tryPath(
+      _absolute(options.cwd),
+      'terminal/create.cwd',
+    );
+    if (cwdHost == null) {
+      return const Err(
+        ExecError(
+          ExecErrorCode.spawnFailed,
+          message: 'path is not representable on this host',
+        ),
+      );
+    }
     final started = _clock.now();
     final sessionId = acp.SessionId(_link.sessionId);
     final acp.TerminalId terminal;
@@ -160,7 +201,7 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
             for (final MapEntry(:key, :value) in options.env.entries)
               acp.EnvVariable(name: key, value: value),
           ],
-          cwd: _absolute(options.cwd),
+          cwd: cwdHost,
           outputByteLimit: options.outputByteLimit,
         ),
         prefix: 'term',
