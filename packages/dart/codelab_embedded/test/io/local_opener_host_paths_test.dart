@@ -42,7 +42,7 @@ void main() {
   web.Client noNetwork() =>
       MockClient((_) async => throw StateError('no network'));
 
-  test(r'cwd \server\share\proj: EmbeddedAgentConfigException with the cwd '
+  test(r'cwd \\server\share\proj: EmbeddedAgentConfigException with the cwd '
       'source and the reason, ConfigLoader is not called', () async {
     // Битый конфиг: вызови открыватель `ConfigLoader`, в проблемах был бы его
     // источник, а не только `cwd`.
@@ -57,7 +57,7 @@ void main() {
     Object? thrown;
     try {
       agent = await opener(
-        cwd: r'\server\share\proj',
+        cwd: r'\\server\share\proj',
         hostProfile: 'embedded-cli',
       );
     } on Object catch (error) {
@@ -99,6 +99,55 @@ void main() {
     expect(thrown, isA<EmbeddedAgentConfigException>());
     final issues = (thrown! as EmbeddedAgentConfigException).issues;
     expect(issues.map((i) => i.source), isNot(contains('cwd')));
+  });
+
+  // Задача 3.6з; spec agent-configuration «Непредставимый путь PERM-11 у
+  // встроенного агента»; design.md change `unify-host-paths`, D6 «Ошибка пути
+  // PERM-11 у хоста».
+  test(r'skills.extra_roots C:\skills\nul: EmbeddedAgentConfigException with '
+      'the source, nothing is assembled and no resource is opened', () async {
+    File('$home/config.yaml').writeAsStringSync(r'''
+providers:
+  p:
+    kind: openai-compatible
+    base_url: https://p.test/v1
+    api_key_secret: codelab/p
+    models:
+      m: {}
+agent:
+  default_model: p/m
+skills:
+  extra_roots:
+    - 'C:\skills\nul'
+''');
+    var assembled = 0;
+    final opener = localEmbeddedAgentOpener(
+      environment: {'CODELAB_HOME': home},
+      logger: logger,
+      httpClient: noNetwork(),
+      hostPaths: HostPaths.windows,
+      onAssembled: (_, _) => assembled++,
+    );
+
+    Object? thrown;
+    try {
+      agent = await opener(cwd: temp.path, hostProfile: 'embedded-cli');
+    } on Object catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown, isA<EmbeddedAgentConfigException>());
+    final issues = (thrown! as EmbeddedAgentConfigException).issues;
+    expect(issues, hasLength(1));
+    // На Linux `$CODELAB_HOME` (путь POSIX) не переводится в стиле Windows и
+    // отказывает раньше корня навыков; на Windows виден сам корень.
+    expect(
+      issues.single.source,
+      Platform.isWindows ? 'skills.extra_roots' : 'CODELAB_HOME',
+    );
+    expect(assembled, 0);
+    // Хранилище секретов и журналы не открывались (ресурсов ещё нет).
+    expect(logger.eventsOf('secrets.backend.selected'), isEmpty);
   });
 
   group('one HostPaths instance for the server, the base env and the '

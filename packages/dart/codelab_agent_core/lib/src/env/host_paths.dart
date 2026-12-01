@@ -57,6 +57,23 @@ enum HostPathRejection {
   invalidSegment,
 }
 
+/// Причина отказа словами для сообщения пользователю, без пути (D6 «Тексты
+/// причин отказа», D10).
+///
+/// Почему в ядре: сообщение нужно и серверу ACP (`-32602` для `cwd`), и
+/// адаптерам `codelab_agent_io` (stderr бинаря, проблема открывателя, папка
+/// пользователя); `codelab_agent_acp` от `codelab_agent_io` не зависит, и две
+/// копии `switch` разошлись бы при первой правке.
+///
+/// Как использовать: вызывающий добавляет свой префикс
+/// (`the working directory is not supported: <текст>`); путь в строку не
+/// попадает — она уходит в stderr, логи и баннер.
+String hostPathRejectionText(HostPathRejection reason) => switch (reason) {
+  HostPathRejection.unc || HostPathRejection.device => 'UNC and device paths',
+  HostPathRejection.invalidSegment => 'invalid Windows path segment',
+  _ => 'not an absolute path',
+};
+
 /// Отказ перевода: причина и исходная строка (для диагностики; в логи путь не
 /// пишется, D10).
 final class HostPathError {
@@ -198,7 +215,9 @@ final class HostPaths {
       return null; // корень `/`: у ядра нет диска
     }
     final drive = segments.first;
-    if (drive.length != 1 || !RegExp('^[a-z]\$').hasMatch(drive)) {
+    if (drive.length != 1 ||
+        drive.codeUnitAt(0) < 0x61 ||
+        drive.codeUnitAt(0) > 0x7A) {
       return null;
     }
     final rest = segments.skip(1).toList();

@@ -101,4 +101,68 @@ void main() {
     expect(extensions.trusted, trust.trusted);
     expect(extensions.trusted, isTrue);
   });
+
+  // Папка пользователя вне модели путей (spec agent-configuration «Папка
+  // проекта пользователя вне модели путей»; design.md change
+  // `unify-host-paths`, D6 «Папка пользователя в адаптерах»; задача 3.6е).
+  // Идёт на любой ОС: стиль задаёт `HostPaths`, а не платформа процесса.
+  group('a folder outside the path model (D6)', () {
+    test(r'UNC folder: no exception, untrusted, no cwd, the reason as '
+        'problem', () async {
+      final trust = await projectTrustAt(
+        config: config([r'\\server\share\proj']),
+        folder: r'\\server\share\proj',
+        environment: const {},
+        hostPaths: HostPaths.windows,
+      );
+
+      expect(trust.trusted, isFalse);
+      expect(trust.cwd, isNull);
+      expect(
+        trust.problem,
+        'the working directory is not supported: UNC and device paths',
+      );
+    });
+
+    test(r'C:\work\proj: realpath is asked with the core path and the '
+        'canonical cwd is a core path (scenario "Канонизация папки по пути '
+        'ядра")', () async {
+      final asked = <String>[];
+
+      final trust = await IOOverrides.runZoned(
+        () => projectTrustAt(
+          config: config(const []),
+          folder: r'C:\work\proj',
+          environment: const {},
+          hostPaths: HostPaths.windows,
+        ),
+        createFile: (path) {
+          asked.add(path);
+          return _ResolvingFile(path, r'C:\work\proj');
+        },
+      );
+
+      // Метод окружения принял путь ядра `/c/work/proj`, а к диску пошёл его
+      // перевод в форму хоста.
+      expect(asked, [r'C:\work\proj']);
+      expect(trust.cwd, '/c/work/proj');
+      expect(trust.problem, isNull);
+    });
+  });
+}
+
+/// Файл-подмена: `resolveSymbolicLinks` отдаёт заданный путь без диска.
+final class _ResolvingFile implements File {
+  _ResolvingFile(this.path, this._resolved);
+
+  @override
+  final String path;
+
+  final String _resolved;
+
+  @override
+  Future<String> resolveSymbolicLinks() async => _resolved;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

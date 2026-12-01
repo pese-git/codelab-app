@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:codelab_agent/codelab_agent.dart';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
+import 'package:codelab_agent_io/codelab_agent_io.dart' show localHostPaths;
 import 'package:test/test.dart';
 
 import 'support/skills_rig.dart';
@@ -25,7 +26,18 @@ import 'support/skills_rig.dart';
 /// читает `extra_roots`. Стражи (зелёные сразу, защищают 5.2 от
 /// переусердствования): `--ws` без навыков, `--llm-script` без
 /// пользовательского уровня и без навыков недоверенного проекта.
+///
+/// Путь, который модель передаёт инструменту `read`, — путь ядра (`/c/Users/x/…`
+/// на Windows): модель видит пути ядра (решение Q3, design.md change
+/// `unify-host-paths`, D6), а host-форма `C:\…` для методов окружения —
+/// относительный сегмент. [corePath] переводит путь диска теста в ту форму, в
+/// которой его назвала бы модель.
 void main() {
+  String corePath(String hostPath) => switch (localHostPaths.toCore(hostPath)) {
+    Ok(:final value) => value,
+    Err() => throw StateError('not a host path: $hostPath'),
+  };
+
   Future<void> turn(AgentSession session) =>
       session.prompt([const TextContent('hi')]);
 
@@ -80,7 +92,7 @@ void main() {
         final host = await rig.startHost(
           ['--stdio'],
           [
-            callJson('c1', 'read', {'path': '$dir/template.md'}),
+            callJson('c1', 'read', {'path': '${corePath(dir)}/template.md'}),
             textJson('ok'),
           ],
         );
@@ -134,7 +146,7 @@ void main() {
         final host = await rig.startHost(
           ['--ws', '--port', '0'],
           [
-            callJson('c1', 'read', {'path': '$dir/template.md'}),
+            callJson('c1', 'read', {'path': '${corePath(dir)}/template.md'}),
             textJson('ok'),
           ],
         );
@@ -153,7 +165,10 @@ void main() {
         expect(rig.logger.eventsOf('skills.loaded'), isEmpty);
         final result = toolResultsOf(rig.contexts.last).single;
         expect(result.isError, isTrue);
-        expect(result.text, 'Path is outside the workspace: $dir/template.md');
+        expect(
+          result.text,
+          'Path is outside the workspace: ${corePath(dir)}/template.md',
+        );
       },
     );
   });

@@ -7,7 +7,12 @@ library;
 import 'dart:io';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart'
-    show CancelToken, ExtensionDiagnostic, builtinSubagentTypes;
+    show
+        CancelToken,
+        DiagnosticLevel,
+        ExtensionDiagnostic,
+        HostPaths,
+        builtinSubagentTypes;
 import 'package:codelab_agent_io/codelab_agent_io.dart'
     show
         AgentDefinitionsReport,
@@ -71,12 +76,18 @@ final class AgentDefinitionRows {
 /// разрешился, недоверенный. Без `loaded.config` в снимке читать нечего:
 /// возвращаются только встроенные строки. Исключение источника не скрывается —
 /// клиент переводит его в состояние (D11).
+///
+/// Папка вне модели путей хоста (UNC, недопустимый сегмент): проект не
+/// читается, `projectTrusted: false`, в диагностике — причина без пути, исключения
+/// нет (D6 «Папка пользователя в адаптерах», change `unify-host-paths`).
+/// [hostPaths] — стиль путей хоста, по умолчанию `localHostPaths`; шов тестов.
 Future<AgentDefinitionRows> agentDefinitionRowsAt({
   required AgentConfigSnapshot snapshot,
   required EditableSettings access,
   required Map<String, String> env,
   Duration timeout = const Duration(seconds: 5),
   CancelToken? cancel,
+  HostPaths? hostPaths,
 }) async {
   final environment = {...env, 'CODELAB_HOME': access.paths.codelabHome};
   final home = codelabHomeOf(environment);
@@ -89,6 +100,7 @@ Future<AgentDefinitionRows> agentDefinitionRowsAt({
   // Каталог проекта — от канонического `cwd`: пути файлов определений
   // приходят от него же, и клиент сопоставляет с ними `dirname` (D21).
   var projectRoot = folder;
+  String? folderProblem;
   if (config != null) {
     String? cwd;
     if (folder != null) {
@@ -96,11 +108,15 @@ Future<AgentDefinitionRows> agentDefinitionRowsAt({
         config: config,
         folder: folder,
         environment: environment,
+        hostPaths: hostPaths,
       );
       cwd = trust.cwd;
       projectRoot = trust.cwd;
       trusted = trust.trusted;
+      folderProblem = trust.problem;
     }
+    // Папка вне модели путей (`problem`): проект не читается, окружение
+    // создаётся от `home` (D6 «Папка пользователя в адаптерах»).
     report = await loadAgentDefinitions(
       config: config,
       cwd: cwd,
@@ -111,12 +127,28 @@ Future<AgentDefinitionRows> agentDefinitionRowsAt({
         local: LocalExecutionEnv(
           cwd: cwd ?? home,
           hostEnvironment: environment,
+          hostPaths: hostPaths,
         ),
       ),
       timeout: timeout,
       cancel: cancel,
       contextMaxBytes: 0,
     );
+    if (folderProblem != null) {
+      report = AgentDefinitionsReport(
+        definitions: report.definitions,
+        diagnostics: [
+          ExtensionDiagnostic(
+            path: folder!,
+            level: DiagnosticLevel.warning,
+            code: 'unsupported_project_root',
+            message: folderProblem,
+          ),
+          ...report.diagnostics,
+        ],
+        timedOut: report.timedOut,
+      );
+    }
   }
 
   final projectDirectory = projectRoot == null

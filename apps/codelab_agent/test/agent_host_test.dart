@@ -6,6 +6,7 @@ import 'package:codelab_acp_transports/codelab_acp_transports.dart';
 import 'package:codelab_agent/codelab_agent.dart';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/testing.dart';
+import 'package:codelab_agent_io/codelab_agent_io.dart' show localHostPaths;
 import 'package:test/test.dart';
 
 import 'support/acp_peer.dart';
@@ -16,7 +17,18 @@ import 'support/build_host.dart';
 /// `add-codelab-agent-binary`, D3): хост поднимается в процессе теста, а
 /// клиент говорит с ним через `InProcessAcpLink`. Журнал сценария на диске —
 /// D1, D2 change `add-llm-script-session-store`.
+///
+/// Путь `${cwd}` в тексте сценария — путь ядра (`/c/Users/x/work` на Windows):
+/// модель видит пути ядра (решение Q3, design.md change `unify-host-paths`,
+/// D6), а клиент ACP присылает и получает путь хоста. [corePath] переводит
+/// ожидание в ту форму, в которой его видит модель; это не маскировка
+/// расхождения, а само требование change.
 void main() {
+  String corePath(String hostPath) => switch (localHostPaths.toCore(hostPath)) {
+    Ok(:final value) => value,
+    Err() => throw StateError('not a host path: $hostPath'),
+  };
+
   late Directory temp;
 
   setUp(() async {
@@ -110,8 +122,8 @@ void main() {
         expect(await peer.prompt(b, 'hi'), 'end_turn');
         expect(await peer.prompt(a, 'hi'), 'end_turn');
 
-        expect(peer.agentText(a), 'cwd was: ${first.path} in $a');
-        expect(peer.agentText(b), 'cwd was: ${second.path} in $b');
+        expect(peer.agentText(a), 'cwd was: ${corePath(first.path)} in $a');
+        expect(peer.agentText(b), 'cwd was: ${corePath(second.path)} in $b');
       },
     );
 
@@ -266,14 +278,14 @@ void main() {
         'cwd': work.path,
         'mcpServers': <Object?>[],
       });
-      expect(peer.agentText(sessionId), 'cwd was: ${work.path}');
+      expect(peer.agentText(sessionId), 'cwd was: ${corePath(work.path)}');
 
       // Шаги сценария нового процесса начинаются с первого (D3), а `${cwd}`
       // берётся из журнала загруженной сессии (D2).
       expect(await peer.prompt(sessionId, 'second question'), 'end_turn');
       expect(
         peer.agentText(sessionId),
-        'cwd was: ${work.path}cwd was: ${work.path}',
+        'cwd was: ${corePath(work.path)}cwd was: ${corePath(work.path)}',
       );
       expect(Directory('${temp.path}/home').existsSync(), isFalse);
     });

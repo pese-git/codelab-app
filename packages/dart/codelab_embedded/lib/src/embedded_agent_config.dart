@@ -11,12 +11,16 @@ import 'package:http/http.dart' as web;
 ///
 /// Как использовать: открыватель хоста берёт [core] и [host] из
 /// `ConfigLoadResult` и передаёт вместе с [hostProfile] в
-/// `createEmbeddedAgent`.
+/// `createEmbeddedAgent`. [hostPaths] — стиль путей хоста для сервера ACP
+/// (`AcpServerConfig.hostPaths`): настольные открыватели кладут сюда тот же
+/// экземпляр `localHostPaths`, что и в базовое окружение и фабрику `localEnv`
+/// (design.md change `unify-host-paths`, D7 «Один стиль на хост»).
 final class EmbeddedAgentConfig {
   const EmbeddedAgentConfig({
     required this.hostProfile,
     required this.core,
     required this.host,
+    this.hostPaths = HostPaths.posix,
   });
 
   /// `embedded-app-desktop` или `embedded-cli` (`mobile` и `web` — этап 10).
@@ -27,6 +31,11 @@ final class EmbeddedAgentConfig {
 
   /// `secretsBackend`, `sessionsDir`, `fsync` и сужение профилей.
   final HostSettings host;
+
+  /// Правила перевода путей хоста и ядра для сервера ACP. По умолчанию POSIX:
+  /// основной барель web-безопасен и ОС не угадывает (PKG-6); Windows задаёт
+  /// только настольный открыватель.
+  final HostPaths hostPaths;
 }
 
 /// Ресурсы хоста встроенного агента; создаёт `io.dart` (настольные хосты) или

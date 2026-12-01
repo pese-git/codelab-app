@@ -5,9 +5,10 @@ import 'package:test/test.dart';
 
 import 'support/repo_root.dart';
 
-/// Dependencies the agent core may declare (PKG-2,
-/// agent-core-architecture §1.2); extending the set requires an OpenSpec
-/// change.
+/// Зависимости, которые вправе объявлять ядро агента (PKG-2,
+/// `agent-core-architecture` §1.2). `path` добавлен change `unify-host-paths`
+/// (D2) и допустим только файлу `host_paths.dart`; расширение набора требует
+/// OpenSpec change.
 const coreAllowlist = {'http', 'meta', 'collection', 'async', 'crypto', 'path'};
 
 /// Dependencies of the IO package of the agent (agent-core-architecture

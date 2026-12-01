@@ -93,6 +93,34 @@ void main() {
     );
   });
 
+  // Тексты причин (spec agent-execution-env «Тексты причин отказа»; D6).
+  group('hostPathRejectionText', () {
+    const expected = {
+      HostPathRejection.unc: 'UNC and device paths',
+      HostPathRejection.device: 'UNC and device paths',
+      HostPathRejection.invalidSegment: 'invalid Windows path segment',
+      HostPathRejection.empty: 'not an absolute path',
+      HostPathRejection.nul: 'not an absolute path',
+      HostPathRejection.notAbsolute: 'not an absolute path',
+      HostPathRejection.driveRelative: 'not an absolute path',
+      HostPathRejection.rootRelative: 'not an absolute path',
+    };
+
+    test('the table covers every rejection', () {
+      expect(expected.keys.toSet(), HostPathRejection.values.toSet());
+    });
+
+    for (final entry in expected.entries) {
+      test(entry.key.name, () {
+        final text = hostPathRejectionText(entry.key);
+
+        expect(text, entry.value);
+        expect(text, isNot(contains(r'\')));
+        expect(text, isNot(contains('/')));
+      });
+    }
+  });
+
   test('isWindows tells the variants apart', () {
     expect(HostPaths.windows.isWindows, isTrue);
     expect(HostPaths.posix.isWindows, isFalse);

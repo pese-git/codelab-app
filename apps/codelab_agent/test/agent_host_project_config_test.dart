@@ -6,6 +6,7 @@ import 'package:codelab_acp_transports/codelab_acp_transports.dart';
 import 'package:codelab_agent/codelab_agent.dart';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/testing.dart';
+import 'package:codelab_agent_io/codelab_agent_io.dart' show localHostPaths;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:test/test.dart';
@@ -170,7 +171,9 @@ budget:
     );
     expect(logger.eventsOf('config.session.project'), isEmpty);
     final outside = logger.eventsOf('config.session.outside_root').single;
-    expect(outside.fields['cwd'], other);
+    // Событие рантайма пишет `cwd` сессии в форме ядра (design.md change
+    // `unify-host-paths`, D10, исключение для существующих событий).
+    expect(outside.fields['cwd'], _corePath(other));
   });
 
   test('--llm-script: no port', () async {
@@ -388,3 +391,10 @@ final class AgentPeerSetup {
   final AcpPeer peer;
   final List<CoreConfig> built;
 }
+
+/// Путь хоста в форме ядра: так его пишут события рантайма (`/c/Users/x/b` на
+/// Windows; на POSIX без изменений).
+String _corePath(String hostPath) => switch (localHostPaths.toCore(hostPath)) {
+  Ok(:final value) => value,
+  Err() => throw StateError('not a host path: $hostPath'),
+};

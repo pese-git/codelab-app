@@ -138,6 +138,9 @@ Future<EmbeddedAgent> _assemble(
       ),
       // Переподключаться к прежнему агенту некому: kit открывает нового (D4).
       detachGrace: Duration.zero,
+      // Тот же стиль, что у окружений `services` (D7): иначе сервер передал бы
+      // ядру `/c/proj`, а окружение отдало бы его ОС как `\c\proj`.
+      hostPaths: config.hostPaths,
       localEnv: embedded ? services.localEnv : null,
       localListing: embedded ? null : services.localEnv,
     ),

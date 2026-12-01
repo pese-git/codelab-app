@@ -5,7 +5,7 @@ import 'dart:typed_data';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 
-import 'host_path.dart';
+import 'local_host_paths.dart';
 import 'host_variables.dart';
 import 'output_buffer.dart';
 import 'process_tree.dart';
@@ -21,43 +21,85 @@ const _fixedVariables = {
   'GIT_TERMINAL_PROMPT': '0',
 };
 
-/// Files and processes of the local machine (`agent-core-architecture`
-/// §4.3, §4.6). Paths of the core are POSIX; on Windows they are converted
-/// to host paths and back (design.md, D3). Expected failures are values
-/// (ENV-1); `exec` returns within 5 s after a timeout or a cancel (ENV-5),
-/// and the environment of a command is the allowlist of §4.5 plus explicit
-/// variables (ENV-6).
+/// Файлы и процессы локальной машины (`agent-core-architecture` §4.3, §4.6).
+///
+/// Почему: инструменты ядра работают только с POSIX-путями (`/c/proj`), а
+/// `dart:io` на Windows принимает пути ОС (`C:\proj`). Окружение — единственное
+/// место, где путь ядра становится путём ОС: перевод выполняет [hostPaths]
+/// (`toHost`, `toCoreResolved`), а непредставимый путь — значение
+/// `Err(FileError(unsupported))` до обращения к диску (ENV-1, fail-closed;
+/// design.md change `unify-host-paths`, D3, D6). Путь хоста (`C:\proj`) методы
+/// не принимают: сервер ACP и хосты переводят его на своей границе, а сегмент
+/// вроде `a\..\..\x` Win32 прочёл бы иначе, чем ядро (PERM-11).
+///
+/// Для чего: `exec` возвращается не позже чем через 5 с после таймаута или
+/// отмены (ENV-5); окружение команды — allowlist §4.5 плюс явные переменные
+/// (ENV-6).
+///
+/// Как использовать: хост создаёт окружение с тем же экземпляром
+/// `localHostPaths`, что передал серверу ACP (D7 «Один стиль на хост»):
+/// `LocalExecutionEnv(cwd: dir, hostPaths: hostPaths)`. [cwd] принимается в
+/// двух формах: путь ОС (`C:\proj`) и путь ядра (`/c/proj`, так его даёт
+/// сервер ACP). Каталог, который не переводится (UNC, `C:proj`, относительный),
+/// — ошибка программиста: хост проверяет его заранее функцией
+/// `workingDirectoryProblem` и сообщает пользователю, поэтому конструктор
+/// бросает `ArgumentError` (причина в тексте, путь — нет), а не возвращает
+/// значение.
 final class LocalExecutionEnv
     implements ExecutionEnv, DirectoryListing, BinaryFiles, PathResolver {
   LocalExecutionEnv({
     required String cwd,
+    HostPaths? hostPaths,
     String? shell,
     Map<String, String>? hostEnvironment,
-  }) : _windows = io.Platform.isWindows,
-       _shell = shell ?? (io.Platform.isWindows ? 'cmd.exe' : '/bin/sh'),
-       _hostEnvironment = hostEnvironment ?? io.Platform.environment,
-       cwd = toCorePath(cwd, windows: io.Platform.isWindows);
+  }) : this._(cwd, hostPaths ?? localHostPaths, shell, hostEnvironment);
+
+  LocalExecutionEnv._(
+    String cwd,
+    this.hostPaths,
+    String? shell,
+    Map<String, String>? hostEnvironment,
+  ) : _shell = shell ?? (hostPaths.isWindows ? 'cmd.exe' : '/bin/sh'),
+      _hostEnvironment = hostEnvironment ?? io.Platform.environment,
+      cwd = _coreCwd(cwd, hostPaths);
 
   @override
   final String cwd;
-  final bool _windows;
+
+  /// Правила перевода путей этого окружения; только для чтения: хост и тесты
+  /// сверяют, что сервер и окружение работают с одним стилем (D7).
+  final HostPaths hostPaths;
   final String _shell;
   final Map<String, String> _hostEnvironment;
 
-  /// Путь хоста в Windows: диск (`C:\…`, `C:/…`) или UNC (`\\server\…`).
-  static final _hostAbsolute = RegExp(r'^(?:[A-Za-z]:[\\/]|\\\\)');
-
-  String _host(String path) {
-    // Почему и путь хоста: сервер ACP проверяет `cwd` сессии как пришёл от
-    // клиента (`C:\…`); без этой ветки он склеился бы с `cwd` окружения как
-    // относительный и каталог «не существует».
-    final isAbsolute =
-        path.startsWith('/') || (_windows && _hostAbsolute.hasMatch(path));
-    final abs = isAbsolute ? path : '$cwd/$path';
-    return toHostPath(abs, windows: _windows);
+  static String _coreCwd(String cwd, HostPaths hostPaths) {
+    // Форма ядра (`/c/proj`) на Windows приходит от сервера ACP; `//…` — UNC в
+    // записи со `/`, его отвергает `toCore` ниже.
+    if (hostPaths.isWindows && cwd.startsWith('/') && !cwd.startsWith('//')) {
+      return cwd;
+    }
+    return switch (hostPaths.toCore(cwd)) {
+      Ok(:final value) => value,
+      Err(:final error) => throw ArgumentError(
+        'cwd is not a supported host path: ${error.reason.name}',
+      ),
+    };
   }
 
-  String _core(String hostPath) => toCorePath(hostPath, windows: _windows);
+  /// Абсолютный путь ядра: относительный путь склеивается с [cwd].
+  String _abs(String path) {
+    if (path.startsWith('/')) {
+      return path;
+    }
+    return cwd == '/' ? '/$path' : '$cwd/$path';
+  }
+
+  /// Путь ОС для пути ядра [path] или `null`, если на этом хосте он
+  /// непредставим (`HostPaths.toHost`, D3).
+  String? _host(String path) => hostPaths.toHost(_abs(path));
+
+  static Err<T, FileError> _unsupported<T>(String path) =>
+      Err(FileError(FileErrorCode.unsupported, path));
 
   @override
   Future<Result<String, FileError>> readText(
@@ -78,6 +120,9 @@ final class LocalExecutionEnv
   @override
   Future<Result<Uint8List, FileError>> readBytes(String path) async {
     final host = _host(path);
+    if (host == null) {
+      return _unsupported(path);
+    }
     final type = await io.FileSystemEntity.type(host);
     if (type == io.FileSystemEntityType.notFound) {
       return Err(FileError(FileErrorCode.notFound, path));
@@ -95,6 +140,9 @@ final class LocalExecutionEnv
   @override
   Future<Result<void, FileError>> writeText(String path, String content) async {
     final host = _host(path);
+    if (host == null) {
+      return _unsupported(path);
+    }
     if (await io.FileSystemEntity.isDirectory(host)) {
       return Err(FileError(FileErrorCode.isDirectory, path));
     }
@@ -110,16 +158,29 @@ final class LocalExecutionEnv
   @override
   Future<Result<FileStat, FileError>> stat(String path) async {
     final host = _host(path);
+    if (host == null) {
+      return _unsupported(path);
+    }
     final type = await io.FileSystemEntity.type(host, followLinks: false);
     if (type == io.FileSystemEntityType.notFound) {
       return Err(FileError(FileErrorCode.notFound, path));
     }
-    return Ok(await _stat(host, type));
+    return Ok(await _stat(_abs(path), host, type));
   }
 
+  /// Список каталога; записи, которые путь ядра не выражает, пропускаются.
+  ///
+  /// Почему пропуск, а не ошибка: Win32 в обычном API может отдать имя вроде
+  /// `x.` или `nul.txt`; один такой файл не должен ломать листинг всего
+  /// каталога, а адресовать запись моделью всё равно нечем (D6
+  /// «`LocalExecutionEnv`», spec agent-execution-env «Запись каталога вне
+  /// модели путей»). Ошибка самого каталога — по-прежнему значение `Err`.
   @override
   Future<Result<List<FileStat>, FileError>> listDir(String path) async {
     final host = _host(path);
+    if (host == null) {
+      return _unsupported(path);
+    }
     final type = await io.FileSystemEntity.type(host);
     if (type == io.FileSystemEntityType.notFound) {
       return Err(FileError(FileErrorCode.notFound, path));
@@ -130,11 +191,20 @@ final class LocalExecutionEnv
     try {
       final entries = <FileStat>[];
       await for (final entity in io.Directory(host).list(followLinks: false)) {
+        // Запись, которую путь ядра не выражает (имя, невозможное для Win32 в
+        // обычном API), модели не показывается: адресовать её всё равно нечем.
+        final core = switch (hostPaths.toCore(entity.path)) {
+          Ok(:final value) => value,
+          Err() => null,
+        };
+        if (core == null) {
+          continue;
+        }
         final entityType = await io.FileSystemEntity.type(
           entity.path,
           followLinks: false,
         );
-        entries.add(await _stat(entity.path, entityType));
+        entries.add(await _stat(core, entity.path, entityType));
       }
       entries.sort((a, b) => a.path.compareTo(b.path));
       return Ok(entries);
@@ -145,15 +215,30 @@ final class LocalExecutionEnv
 
   @override
   Future<Result<String, FileError>> realpath(String path) async {
+    final host = _host(path);
+    if (host == null) {
+      return _unsupported(path);
+    }
     try {
-      return Ok(_core(await io.File(_host(path)).resolveSymbolicLinks()));
+      final resolved = await io.File(host).resolveSymbolicLinks();
+      // `resolveSymbolicLinks` на Windows может вернуть `\?\C:\…`;
+      // `toCoreResolved` снимает префикс, а UNC и тома без буквы отклоняет:
+      // отказ — значение, а не путь, который ядро не сможет проверить (D3,
+      // D6 «Ошибка realpath»).
+      return switch (hostPaths.toCoreResolved(resolved)) {
+        Ok(:final value) => Ok(value),
+        Err() => _unsupported(path),
+      };
     } on io.FileSystemException catch (e) {
       return Err(_error(e, path));
     }
   }
 
-  Future<FileStat> _stat(String host, io.FileSystemEntityType type) async {
-    final path = _core(host);
+  Future<FileStat> _stat(
+    String path,
+    String host,
+    io.FileSystemEntityType type,
+  ) async {
     final kind = switch (type) {
       io.FileSystemEntityType.file => FileType.file,
       io.FileSystemEntityType.directory => FileType.directory,
@@ -188,6 +273,16 @@ final class LocalExecutionEnv
   ) async {
     final watch = Stopwatch()..start();
     final dir = _host(options.cwd);
+    if (dir == null) {
+      // Каталог непредставим на хосте (`/` без диска, сегмент Win32): процесс
+      // не запускается, диска не касаемся (D3, fail-closed).
+      return const Err(
+        ExecError(
+          ExecErrorCode.spawnFailed,
+          message: 'working directory is not supported',
+        ),
+      );
+    }
     if (!await io.Directory(dir).exists()) {
       return const Err(
         ExecError(
@@ -200,13 +295,13 @@ final class LocalExecutionEnv
     try {
       process = await io.Process.start(
         _shell,
-        _windows ? ['/d', '/s', '/c', command] : ['-c', command],
+        hostPaths.isWindows ? ['/d', '/s', '/c', command] : ['-c', command],
         workingDirectory: dir,
         environment: _environment(options.env),
         includeParentEnvironment: false,
       );
     } on io.ProcessException catch (e) {
-      final missing = !_windows && !await io.File(_shell).exists();
+      final missing = !hostPaths.isWindows && !await io.File(_shell).exists();
       return Err(
         ExecError(
           missing ? ExecErrorCode.shellUnavailable : ExecErrorCode.spawnFailed,

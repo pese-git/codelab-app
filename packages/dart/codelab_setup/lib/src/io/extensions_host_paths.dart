@@ -3,8 +3,7 @@
 library;
 
 import 'package:codelab_agent_core/codelab_agent_core.dart'
-    show ExtensionDiagnostic;
-import 'package:codelab_agent_io/codelab_agent_io.dart' show toHostPath;
+    show ExtensionDiagnostic, HostPaths;
 
 import '../extensions/agent_extensions_view.dart';
 
@@ -17,8 +16,8 @@ import '../extensions/agent_extensions_view.dart';
 /// проходом, чтобы ни одно поле не забыть.
 ///
 /// Как использовать: `readAgentExtensions` вызывает с
-/// `windows: Platform.isWindows`; на POSIX перевод тождественен. Тест
-/// передаёт `windows: true`. Переводятся только абсолютные пути (начинаются с
+/// `hostPaths: localHostPaths`; на POSIX перевод тождественен. Тест
+/// передаёт `HostPaths.windows`. Переводятся только абсолютные пути (начинаются с
 /// `/`): `ContextFileView.path` — путь для промпта (`$CODELAB_HOME/…` или
 /// от корня репозитория), не путь диска, и остаётся как есть; тексты
 /// диагностик и подписи (`label`) не трогаются.
@@ -30,10 +29,12 @@ import '../extensions/agent_extensions_view.dart';
 /// этот тест его проверку.
 AgentExtensionsView extensionsInHostForm(
   AgentExtensionsView view, {
-  required bool windows,
+  required HostPaths hostPaths,
 }) {
-  String host(String p) =>
-      p.startsWith('/') ? toHostPath(p, windows: windows) : p;
+  // Перевод — `HostPaths.toHost` (design.md change `unify-host-paths`, D3).
+  // Путь, который хост не выражает, остаётся формой ядра: вид только
+  // показывает его, диска это не касается.
+  String host(String p) => p.startsWith('/') ? (hostPaths.toHost(p) ?? p) : p;
   String? hostOrNull(String? p) => p == null ? null : host(p);
 
   ExtensionDiagnostic diag(ExtensionDiagnostic d) => ExtensionDiagnostic(
