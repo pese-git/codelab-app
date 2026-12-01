@@ -44,8 +44,16 @@ final class LocalExecutionEnv
   final String _shell;
   final Map<String, String> _hostEnvironment;
 
+  /// Путь хоста в Windows: диск (`C:\…`, `C:/…`) или UNC (`\\server\…`).
+  static final _hostAbsolute = RegExp(r'^(?:[A-Za-z]:[\\/]|\\\\)');
+
   String _host(String path) {
-    final abs = path.startsWith('/') ? path : '$cwd/$path';
+    // Почему и путь хоста: сервер ACP проверяет `cwd` сессии как пришёл от
+    // клиента (`C:\…`); без этой ветки он склеился бы с `cwd` окружения как
+    // относительный и каталог «не существует».
+    final isAbsolute =
+        path.startsWith('/') || (_windows && _hostAbsolute.hasMatch(path));
+    final abs = isAbsolute ? path : '$cwd/$path';
     return toHostPath(abs, windows: _windows);
   }
 

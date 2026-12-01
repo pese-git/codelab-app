@@ -37,6 +37,25 @@ void main() {
     expect(env, isA<PathResolver>());
   });
 
+  // Сервер ACP проверяет `cwd` сессии, пришедший от клиента как путь хоста
+  // (`C:\…`), прямо через `stat` и `realpath`: путь с диском не должен
+  // склеиваться с cwd окружения как относительный.
+  test(
+    'stat and realpath take a Windows host path with a drive as absolute',
+    () async {
+      final root = tmp.resolveSymbolicLinksSync();
+      final env = LocalExecutionEnv(cwd: Directory.systemTemp.path);
+
+      final real = await env.realpath(root);
+      final stat = await env.stat(root);
+
+      expect(real, isA<Ok<String, FileError>>());
+      expect(stat, isA<Ok<FileStat, FileError>>());
+      expect((stat as Ok<FileStat, FileError>).value.type, FileType.directory);
+    },
+    skip: Platform.isWindows ? null : 'путь с диском есть только на Windows',
+  );
+
   test('a BOM at the start of a file is kept by readText', () async {
     final root = tmp.resolveSymbolicLinksSync();
     File('$root/b.txt').writeAsBytesSync([0xEF, 0xBB, 0xBF, 0x61]);

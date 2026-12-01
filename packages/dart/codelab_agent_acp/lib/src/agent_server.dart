@@ -959,7 +959,17 @@ final class _Connection {
     unawaited(_outbound.enqueue(frame));
   }
 
-  static bool _isAbsolute(String path) => path.startsWith('/');
+  /// Абсолютный ли `cwd`: POSIX (`/…`), диск Windows (`C:\…`, `C:/…`) или
+  /// UNC (`\\server\share`).
+  ///
+  /// Почему не только `/`: ACP требует абсолютный путь, но не привязывает его
+  /// к POSIX, а desktop на Windows присылает `C:\…`. Пакет без `dart:io`
+  /// (PKG-3), поэтому `package:path` и `Platform` недоступны. `C:demo` —
+  /// относительный путь на диске, его не принимаем.
+  static bool _isAbsolute(String path) =>
+      path.startsWith('/') ||
+      path.startsWith(r'\\') ||
+      RegExp(r'^[A-Za-z]:[\\/]').hasMatch(path);
 }
 
 /// Пропущенный MCP-сервер до записи в лог: `session_id` на `session/new`
