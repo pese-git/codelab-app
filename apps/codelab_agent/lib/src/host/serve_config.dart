@@ -78,6 +78,7 @@ FileConfigSource serveConfigSource(
   required String cwd,
   required Clock clock,
   required Logger logger,
+  HostPaths? hostPaths,
 }) {
   assert(options.llmScript == null, 'the script run has no config source');
   return FileConfigSource(
@@ -90,6 +91,8 @@ FileConfigSource serveConfigSource(
     knownVariables: {options.tokenEnv},
     clock: clock,
     logger: logger,
+    // Стиль хоста, общий с остальным хостом (D6, задача 3.4).
+    hostPaths: hostPaths,
   );
 }
 

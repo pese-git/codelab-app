@@ -69,8 +69,6 @@ final class FileConfigSource implements ConfigSource, ProjectConfigLoader {
     ConfigFileProbe? probe,
     HostPaths? hostPaths,
   }) : _cwd = cwd,
-       // ЗАГЛУШКА задачи 4.3 (красные тесты): стиль принимается, но не
-       // используется; перевод `toHost` в `loadForProject` — задача 4.4.
        _hostPaths = hostPaths ?? localHostPaths,
        _environment = Map.unmodifiable(environment),
        _flags = flags,
@@ -126,7 +124,6 @@ final class FileConfigSource implements ConfigSource, ProjectConfigLoader {
   final ConfigLoadResult initial;
 
   final String _cwd;
-  // ignore: unused_field, заглушка 4.3: поле начнёт использоваться в 4.4
   final HostPaths _hostPaths;
   final Logger _logger;
   late final Set<String> _projectFiles = projectLayerFiles(_cwd).toSet();
@@ -170,8 +167,23 @@ final class FileConfigSource implements ConfigSource, ProjectConfigLoader {
 
   @override
   Future<ConfigLoadResult> loadForProject(String canonicalCwd) async {
+    // Порт получает путь ядра, загрузчику нужна форма хоста (D6 «Форма cwd
+    // загрузчика»); непредставимая папка — проблема без пути, не исключение.
+    final hostCwd = _hostPaths.toHost(canonicalCwd);
+    if (hostCwd == null) {
+      return const ConfigLoadResult(
+        issues: [
+          ConfigIssue(
+            kind: ConfigIssueKind.value,
+            key: '',
+            source: 'project folder',
+            message: 'the project folder is not representable on this host',
+          ),
+        ],
+      );
+    }
     final result = _loader.load(
-      cwd: canonicalCwd,
+      cwd: hostCwd,
       environment: _environment,
       flags: _flags,
       preconfigFlags: _preconfigFlags,

@@ -2,7 +2,14 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart'
-    show ConfigLoadResult, ConfigTree, HostPaths, SecretKeyRef, ToolPolicy;
+    show
+        ConfigLoadResult,
+        ConfigTree,
+        HostPathError,
+        HostPaths,
+        Ok,
+        SecretKeyRef,
+        ToolPolicy;
 import 'package:codelab_agent_core/testing.dart';
 import 'package:codelab_agent_io/codelab_agent_io.dart';
 import 'package:test/test.dart';
@@ -13,6 +20,11 @@ import 'package:test/test.dart';
 ///
 /// События каталога — вручную через шов-фабрику, время — `FakeClock`. Файлы —
 /// во временных `CODELAB_HOME` и `cwd`; окружение передаётся явно.
+/// Путь хоста в путь ядра: `loadForProject` — порт ядра (D6), а `root`/`other`
+/// тесты строят от настоящего временного каталога хоста.
+String coreOf(String hostPath) =>
+    (localHostPaths.toCore(hostPath) as Ok<String, HostPathError>).value;
+
 void main() {
   late Directory root;
   late String home;
@@ -345,7 +357,7 @@ mcp:
       write('$other/extra.yaml', 'budget:\n  max_steps: 44\n');
       final source = openTrusting(trusted: [other], extraConfig: 'extra.yaml');
 
-      final loaded = await source.loadForProject(other);
+      final loaded = await source.loadForProject(coreOf(other));
 
       expect(loaded.issues, isEmpty, reason: loaded.issues.join('\n'));
       expect(loaded.config!.budget.maxSteps, 33);
@@ -370,7 +382,9 @@ mcp:
     test('a folder that does not exist: no project layers', () async {
       final source = openTrusting(trusted: [other]);
 
-      final loaded = await source.loadForProject('${root.path}/missing');
+      final loaded = await source.loadForProject(
+        coreOf('${root.path}/missing'),
+      );
 
       expect(loaded.issues, isEmpty, reason: loaded.issues.join('\n'));
       expect(loaded.config, isNotNull);

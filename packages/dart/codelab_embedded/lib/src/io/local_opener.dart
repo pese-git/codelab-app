@@ -185,6 +185,9 @@ EmbeddedAgentOpener localEmbeddedAgentOpener({
       environment: environment,
       clock: clock,
       logger: logger,
+      // Тот же стиль, что у остального хоста: `loadForProject` переводит путь
+      // ядра в форму хоста (D6, задача 3.4).
+      hostPaths: style,
     );
     final watching = source;
     final agentConfig = EmbeddedAgentConfig(

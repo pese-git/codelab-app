@@ -236,7 +236,8 @@ String codelabHomeOf(Map<String, String> environment) {
 /// (`config.file.ignored`) идут в `warnings` результата перед предупреждениями
 /// ядра.
 // Не `final`: тест `FileConfigSource` подставляет наследника, который
-// записывает `cwd` (change `unify-host-paths`, задача 4.3).
+// записывает `cwd` (change `unify-host-paths`, задача 4.3); шов
+// `resolveDirectory` не заменяет наследника: тесту нужен сам вызов `load`.
 class ConfigLoader {
   /// [hostPaths] — стиль путей хоста для `trusted_projects` (D6 «Доверие:
   /// порядок перевода»); по умолчанию `localHostPaths`, тест подставляет
@@ -564,6 +565,12 @@ class ConfigLoader {
       layers.add(flags);
     }
 
+    // `projectRoot` — путь ядра (D6 «Форма cwd загрузчика»): корень хоста
+    // переводится после раскрытия ссылок; отказ — проблема загрузки.
+    final coreRoot = _coreRoot(cwd, root);
+    if (coreRoot.problem case final problem?) {
+      issues.add(problem);
+    }
     if (issues.isNotEmpty) {
       return (
         result: ConfigLoadResult(
@@ -577,7 +584,7 @@ class ConfigLoader {
     final result = CoreConfig.fromLayers(
       layers,
       environment: environment,
-      projectRoot: root,
+      projectRoot: coreRoot.path!,
       collectAll: collectAll,
       pinnedTrustedProjects: pinnedTrustedProjects,
     );
@@ -794,6 +801,30 @@ class ConfigLoader {
     } on FileSystemException {
       return null;
     }
+  }
+
+  /// Путь ядра корня запуска (D6): `toCoreResolved` результата ОС, а если
+  /// каталога нет или он недоступен — `toCore` лексического пути [root].
+  /// Отказ перевода (UNC, устройство) — проблема загрузки без пути.
+  ({String? path, ConfigIssue? problem}) _coreRoot(String cwd, String root) {
+    final resolved = _resolveDirectory(cwd);
+    final result = resolved == null
+        ? _hostPaths.toCore(root)
+        : _hostPaths.toCoreResolved(resolved);
+    return switch (result) {
+      Ok(:final value) => (path: value, problem: null),
+      Err(:final error) => (
+        path: null,
+        problem: ConfigIssue(
+          kind: ConfigIssueKind.value,
+          key: '',
+          source: 'project root',
+          message:
+              'the project root is not supported: '
+              '${hostPathRejectionText(error.reason)}',
+        ),
+      ),
+    };
   }
 
   /// Канонический корень запуска: symlink раскрыт, как у

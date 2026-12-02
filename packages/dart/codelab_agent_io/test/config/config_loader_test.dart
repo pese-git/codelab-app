@@ -805,7 +805,11 @@ mcp:
         environment: {'CODELAB_HOME': home},
       );
 
-      expect(result.config!.projectRoot, realCwd());
+      // `projectRoot` — путь ядра (D6): на Windows `/c/…`, на POSIX без изменений.
+      expect(
+        result.config!.projectRoot,
+        (localHostPaths.toCore(realCwd()) as Ok<String, HostPathError>).value,
+      );
       expect(result.config!.budget.maxSteps, 20);
     });
 
