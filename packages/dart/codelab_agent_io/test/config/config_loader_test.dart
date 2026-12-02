@@ -504,6 +504,35 @@ mcp:
     );
   });
 
+  // Сценарий «Относительный путь существующего каталога на POSIX» (spec
+  // agent-configuration «Неподдерживаемый элемент trusted_projects»; design.md
+  // change `unify-host-paths`, D6 «Доверие: порядок перевода», задача 4.1).
+  // Сегодня загрузчик раскрывает `proj` от текущего каталога процесса до любой
+  // проверки формы и доверяет проекту; после 4.2 форма проверяется до диска.
+  test('a relative entry of an existing directory is not trusted', () {
+    final previous = Directory.current;
+    addTearDown(() => Directory.current = previous);
+    // `proj` (= `cwd` теста) лежит в корне временного каталога: делаем его
+    // текущим каталогом процесса, чтобы относительная строка существовала.
+    Directory.current = root;
+    write('$home/config.yaml', '${provider}trusted_projects: [proj]\n');
+    write('$cwd/.codelab/config.yaml', '''
+mcp:
+  servers:
+    - name: files
+      type: stdio
+      command: files-server
+''');
+
+    final result = load();
+
+    expect(result.config, isNull);
+    final issue = result.issues.single;
+    expect(issue.key, 'trusted_projects[0]');
+    expect(issue.message, 'expected an absolute path');
+    expect(issue.kind, ConfigIssueKind.value);
+  });
+
   group('with a script', () {
     test('layers 2-4 are not read and the home is not touched', () {
       write('$home/config.yaml', 'this: is: not yaml\n');
