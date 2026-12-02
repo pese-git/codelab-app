@@ -39,7 +39,11 @@ final class ConfigUsageException implements Exception {
 /// Почему отдельно: одну проверку используют загрузчик и подкоманды `secret`
 /// (design.md change `add-agent-secret-store`, D8), и она не должна
 /// расходиться.
-bool isAbsoluteConfigPath(String path) =>
+///
+/// ЗАГЛУШКА задачи 4.7 (change `unify-host-paths`): [hostPaths] принят для
+/// компиляции красных тестов и пока не используется; правило «`toCore` даёт
+/// `Ok`» — в 4.8 (D6 «`isAbsoluteConfigPath`»).
+bool isAbsoluteConfigPath(String path, {HostPaths? hostPaths}) =>
     path.startsWith('/') || RegExp(r'^[A-Za-z]:[\\/]').hasMatch(path);
 
 /// Проверяет значение `CODELAB_CONFIG`: имя файла и абсолютный путь.

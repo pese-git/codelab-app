@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_io/codelab_agent_io.dart';
+import 'package:codelab_agent_io/src/config/config_loader.dart'
+    show isAbsoluteConfigPath;
 import 'package:test/test.dart';
 
 /// Загрузчик слоёв (agent-configuration «Слои конфигурации и их порядок»;
@@ -855,6 +857,75 @@ mcp:
           'the project root is not supported: UNC and device paths',
         );
       });
+    });
+  });
+
+  // change `unify-host-paths`, задача 4.7; spec agent-configuration «Абсолютный
+  // путь файла конфигурации по стилю хоста»; D6 «`isAbsoluteConfigPath`».
+  // Стиль хоста задан швом `hostPaths`, поэтому сценарии идут на любой ОС.
+  group('absolute config path by the host style (D6)', () {
+    test('Путь Windows в CODELAB_CONFIG на POSIX: usage error, not a file '
+        r'named C:\x.yaml', () {
+      // Бинарь переводит `ConfigUsageException` в код `64` (`usageExit`).
+      expect(
+        () => ConfigLoader(hostPaths: HostPaths.posix).load(
+          cwd: cwd,
+          environment: {'CODELAB_HOME': home, 'CODELAB_CONFIG': r'C:\x.yaml'},
+        ),
+        throwsA(
+          isA<ConfigUsageException>()
+              .having(
+                (e) => e.message,
+                'message',
+                'CODELAB_CONFIG must be an absolute path',
+              )
+              .having((e) => e.source, 'source', 'CODELAB_CONFIG'),
+        ),
+      );
+    });
+
+    test('Путь Windows в CODELAB_CONFIG на Windows: the table of '
+        'isAbsoluteConfigPath', () {
+      const windows = HostPaths.windows;
+
+      expect(
+        isAbsoluteConfigPath(r'C:\cfg\a.yaml', hostPaths: windows),
+        isTrue,
+      );
+      expect(isAbsoluteConfigPath('C:/cfg/a.yaml', hostPaths: windows), isTrue);
+      expect(
+        isAbsoluteConfigPath(r'\server\share\a.yaml', hostPaths: windows),
+        isFalse,
+      );
+      expect(
+        isAbsoluteConfigPath(r'C:\cfg\nul.yaml', hostPaths: windows),
+        isFalse,
+      );
+    });
+
+    test('POSIX: only /… is absolute', () {
+      const posix = HostPaths.posix;
+
+      expect(isAbsoluteConfigPath('/cfg/a.yaml', hostPaths: posix), isTrue);
+      expect(isAbsoluteConfigPath(r'C:\x.yaml', hostPaths: posix), isFalse);
+      expect(isAbsoluteConfigPath('C:/x.yaml', hostPaths: posix), isFalse);
+      expect(isAbsoluteConfigPath('rel.yaml', hostPaths: posix), isFalse);
+    });
+
+    test(r'--config C:\x.yaml on POSIX is joined with the root, not read '
+        'from the process directory', () {
+      final result = ConfigLoader(hostPaths: HostPaths.posix).load(
+        cwd: cwd,
+        environment: {'CODELAB_HOME': home},
+        extraConfig: r'C:\x.yaml',
+      );
+
+      final issue = result.issues.single;
+      expect(issue.source, '--config');
+      expect(issue.message, contains('cannot read the file'));
+      // Читался файл `<корень>/C:\x.yaml`: путь называет корень проекта, а не
+      // голый `C:\x.yaml` (каталог процесса).
+      expect(issue.message, contains('${realCwd()}/${r'C:\x.yaml'}'));
     });
   });
 }

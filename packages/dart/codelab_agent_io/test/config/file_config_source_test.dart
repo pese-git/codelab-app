@@ -562,6 +562,50 @@ providers:
         expect(recording.cwds, [cwd]);
       },
     );
+
+    // Задача 4.7, D6 «`isAbsoluteConfigPath`»: относительный `--config`
+    // фиксируется от корня запуска тем же правилом, что у загрузчика и
+    // `watchedConfigFiles`; стиль задан швом `hostPaths`.
+    FileConfigSource openWith(HostPaths hostPaths, String extraConfig) {
+      final initial = ConfigLoader().load(cwd: cwd, environment: environment());
+      final source = FileConfigSource(
+        initial: initial,
+        cwd: cwd,
+        environment: environment(),
+        clock: clock,
+        logger: logger,
+        loader: recording,
+        extraConfig: extraConfig,
+        hostPaths: hostPaths,
+        directoryEvents: (_) => const Stream<DirectoryChange>.empty(),
+      );
+      sources.add(source);
+      return source;
+    }
+
+    test('a relative --config is fixed from the launch root', () async {
+      final source = openWith(HostPaths.posix, 'rel.yaml');
+
+      await source.load();
+
+      expect(recording.extraConfigs, ['$cwd/rel.yaml']);
+    });
+
+    test(r'POSIX: --config C:\x.yaml is fixed from the launch root', () async {
+      final source = openWith(HostPaths.posix, r'C:\x.yaml');
+
+      await source.load();
+
+      expect(recording.extraConfigs, ['$cwd/${r'C:\x.yaml'}']);
+    });
+
+    test('Windows: --config C:/cfg/a.yaml stays as it is', () async {
+      final source = openWith(HostPaths.windows, 'C:/cfg/a.yaml');
+
+      await source.load();
+
+      expect(recording.extraConfigs, ['C:/cfg/a.yaml']);
+    });
   });
 
   group('secrets.yaml', () {
@@ -647,10 +691,12 @@ providers:
   });
 }
 
-/// Загрузчик-запись: хранит `cwd` каждого вызова и не читает диск
-/// (задача 4.3: проверяется форма `cwd`, а не слои).
+/// Загрузчик-запись: хранит `cwd` и `extraConfig` каждого вызова и не читает
+/// диск (задача 4.3: проверяется форма `cwd`, а не слои; задача 4.7 — путь
+/// явного файла).
 final class _RecordingLoader extends ConfigLoader {
   final cwds = <String>[];
+  final extraConfigs = <String?>[];
 
   @override
   ConfigLoadResult load({
@@ -665,6 +711,7 @@ final class _RecordingLoader extends ConfigLoader {
     List<String>? pinnedTrustedProjects,
   }) {
     cwds.add(cwd);
+    extraConfigs.add(extraConfig);
     return const ConfigLoadResult();
   }
 }

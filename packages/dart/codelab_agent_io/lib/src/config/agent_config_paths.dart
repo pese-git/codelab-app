@@ -38,11 +38,16 @@ import 'config_paths.dart' show canonicalDirectory;
 /// канонизируется, как у загрузчика. Пути лексические, без разбора ссылок
 /// (наблюдателю нужен путь, который пишет писатель). Неверный
 /// `CODELAB_HOME` бросает `ConfigUsageException`, как загрузчик.
+///
+/// ЗАГЛУШКА задачи 4.7 (change `unify-host-paths`): [hostPaths] — стиль хоста
+/// для абсолютности явного файла; принят для компиляции красных тестов и пока
+/// не используется (4.8).
 List<String> watchedConfigFiles({
   required String cwd,
   required Map<String, String> environment,
   String? extraConfig,
   bool secretsFile = false,
+  HostPaths? hostPaths,
 }) => [
   for (final (path, _) in _watchedWithSources(
     cwd: cwd,

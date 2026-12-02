@@ -127,6 +127,9 @@ final class ConfigWriter {
     required Random random,
     String? cwd,
     String? platform,
+    // ЗАГЛУШКА задачи 4.7 (change `unify-host-paths`): стиль хоста для
+    // абсолютности `codelabHome`; пока не используется (4.8).
+    HostPaths? hostPaths,
     @visibleForTesting Future<void> Function(ConfigWriteSeam point)? seam,
     @visibleForTesting ConfigCandidateCheck? candidateCheck,
   }) : // Относительный `codelabHome` привязывается к каталогу процесса сразу:

@@ -1623,4 +1623,35 @@ ${baseConfig}mcp:
       expect(calls, greaterThan(0));
     });
   });
+
+  // change `unify-host-paths`, задача 4.7, D6 «`isAbsoluteConfigPath`»: на
+  // POSIX `C:\x` — обычное относительное имя, и `codelabHome` привязывается к
+  // каталогу процесса, как любая относительная строка. Каталог процесса есть
+  // только у настоящего POSIX (на Windows `Directory('C:\x').absolute` и так
+  // `C:\x`), поэтому тест идёт на Linux/macOS.
+  test(
+    r'codelabHome C:\x on POSIX is bound to the process directory',
+    () async {
+      final writer = ConfigWriter(
+        codelabHome: r'C:\x',
+        environment: {'CODELAB_HOME': h.home},
+        loader: ConfigLoader(hostPaths: HostPaths.posix),
+        logger: h.logger,
+        processRunner: h.runner,
+        clock: h.clock,
+        random: Random(7),
+        cwd: h.cwd,
+        hostPaths: HostPaths.posix,
+      );
+
+      final snapshot = await writer.read(user);
+
+      final process = Directory.current.resolveSymbolicLinksSync();
+      expect(snapshot.path, startsWith('$process/'));
+      expect(snapshot.path, contains(r'C:\x'));
+    },
+    skip: Platform.isWindows
+        ? r'нужен настоящий POSIX: на Windows `C:\x` абсолютен'
+        : false,
+  );
 }
