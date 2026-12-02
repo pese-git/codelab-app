@@ -186,6 +186,55 @@ void main() {
     });
   });
 
+  // Висячая ссылка внутри корня: `stat` видит ссылку, `realpath` даёт
+  // `notFound`. Лексическая проверка пропустила бы запись через такую ссылку, а
+  // ОС создала бы файл по её цели вне корня; поэтому любая операция —
+  // `outsideWorkspace` (design.md change `unify-host-paths`, D6 «Ошибка
+  // realpath», следствие для висячей ссылки).
+  group('a dangling symlink inside the root', () {
+    test(
+      'writing through it is outsideWorkspace, nothing is written',
+      () async {
+        final fake = FailingRealpathEnv(memory, danglingLinks: {'/proj/link'});
+        final env = await BoundedEnv.wrap(fake, '/proj');
+
+        final result = await env.writeText('link', 'x');
+
+        expect(fileErrorOf(result), FileErrorCode.outsideWorkspace);
+        expect(fake.operations, isEmpty);
+      },
+    );
+
+    test('reading it is outsideWorkspace, not notFound', () async {
+      final fake = FailingRealpathEnv(memory, danglingLinks: {'/proj/link'});
+      final env = await BoundedEnv.wrap(fake, '/proj');
+
+      final result = await env.readText('link');
+
+      expect(fileErrorOf(result), FileErrorCode.outsideWorkspace);
+      expect(fake.operations, isEmpty);
+    });
+
+    test('a new file under it is outsideWorkspace', () async {
+      final fake = FailingRealpathEnv(memory, danglingLinks: {'/proj/link'});
+      final env = await BoundedEnv.wrap(fake, '/proj');
+
+      final result = await env.writeText('link/new.txt', 'x');
+
+      expect(fileErrorOf(result), FileErrorCode.outsideWorkspace);
+      expect(fake.operations, isEmpty);
+    });
+
+    test('a sibling file is not affected', () async {
+      final fake = FailingRealpathEnv(memory, danglingLinks: {'/proj/link'});
+      final env = await BoundedEnv.wrap(fake, '/proj');
+
+      final result = await env.readText('src/a.dart');
+
+      expect(result, isA<Ok<String, FileError>>());
+    });
+  });
+
   group('realpath failure of the root', () {
     test('a new file under an existing root is outsideWorkspace', () async {
       final fake = FailingRealpathEnv(memory, failRealpathUnder: {'/proj'});

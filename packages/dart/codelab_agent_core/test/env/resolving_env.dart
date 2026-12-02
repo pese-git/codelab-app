@@ -145,17 +145,30 @@ FileErrorCode? fileErrorOf(Result<Object?, FileError> result) =>
 /// операции не получил (ENV-3).
 final class FailingRealpathEnv
     implements ExecutionEnv, DirectoryListing, PathResolver {
-  FailingRealpathEnv(this.inner, {required this.failRealpathUnder});
+  FailingRealpathEnv(
+    this.inner, {
+    this.failRealpathUnder = const {},
+    this.danglingLinks = const {},
+  });
 
   final MemoryExecutionEnv inner;
   final Set<String> failRealpathUnder;
+
+  /// Висячие ссылки: `stat` видит запись типа `link`, а `realpath` отвечает
+  /// `notFound` (как `LocalExecutionEnv` на POSIX для ссылки в никуда). Путь —
+  /// сама ссылка и всё под ней.
+  final Set<String> danglingLinks;
   final operations = <String>[];
+
+  bool _isDangling(String path) =>
+      danglingLinks.any((link) => path == link || path.startsWith('$link/'));
 
   @override
   String get cwd => inner.cwd;
 
   @override
   Future<Result<String, FileError>> realpath(String path) async {
+    if (_isDangling(path)) return Err(FileError(FileErrorCode.notFound, path));
     for (final bad in failRealpathUnder) {
       if (path == bad || path.startsWith('$bad/')) {
         return Err(FileError(FileErrorCode.unsupported, path));
@@ -168,7 +181,14 @@ final class FailingRealpathEnv
   }
 
   @override
-  Future<Result<FileStat, FileError>> stat(String path) => inner.stat(path);
+  Future<Result<FileStat, FileError>> stat(String path) async {
+    // Сама ссылка видна как `link`; под ней `stat` отвечает как обычно: путь
+    // уже отклонён по `realpath` ссылки-префикса.
+    if (danglingLinks.contains(path)) {
+      return Ok(FileStat(path: path, type: FileType.link));
+    }
+    return inner.stat(path);
+  }
 
   @override
   Future<Result<String, FileError>> readText(
