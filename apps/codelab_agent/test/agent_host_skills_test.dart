@@ -56,7 +56,7 @@ void main() {
       final host = await rig.startHost(['--stdio'], [textJson('ok')]);
 
       final session = await host.core.runtime.createSession(
-        SessionSpec(cwd: rig.project),
+        SessionSpec(cwd: corePath(rig.project)),
       );
       await turn(session);
 
@@ -98,7 +98,7 @@ void main() {
         );
 
         final session = await host.core.runtime.createSession(
-          SessionSpec(cwd: rig.project),
+          SessionSpec(cwd: corePath(rig.project)),
         );
         await turn(session);
 
@@ -116,7 +116,7 @@ void main() {
       final host = await rig.startHost(['--stdio'], [textJson('ok')]);
 
       final session = await host.core.runtime.createSession(
-        SessionSpec(cwd: rig.project),
+        SessionSpec(cwd: corePath(rig.project)),
       );
 
       expect(skillCommands(session), ['skill:pdf']);
@@ -152,7 +152,7 @@ void main() {
         );
 
         final session = await host.core.runtime.createSession(
-          SessionSpec(cwd: rig.project),
+          SessionSpec(cwd: corePath(rig.project)),
         );
         await turn(session);
 
@@ -202,7 +202,7 @@ void main() {
       ], const []);
 
       final session = await host.core.runtime.createSession(
-        SessionSpec(cwd: rig.project),
+        SessionSpec(cwd: corePath(rig.project)),
       );
 
       expect(skillCommands(session), isEmpty);
@@ -238,7 +238,7 @@ void main() {
       final host = await rig.startHostWith(options);
 
       final session = await host.core.runtime.createSession(
-        SessionSpec(cwd: rig.project),
+        SessionSpec(cwd: corePath(rig.project)),
       );
 
       expect(skillCommands(session), ['skill:extra-skill']);
