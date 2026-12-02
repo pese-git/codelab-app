@@ -5,8 +5,8 @@ import 'dart:typed_data';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 
-import '../env/host_path.dart';
 import '../env/host_variables.dart';
+import '../env/local_host_paths.dart';
 import '../env/process_tree.dart';
 
 /// Входящая строка длиннее этого предела закрывает транспорт (D9).
@@ -45,11 +45,19 @@ const _pipeGrace = Duration(seconds: 1);
 /// умолчанию настоящее; тесты передают своё). Логгер приходит в `open`
 /// вместе с `session_id` (`BoundLogger`): транспорт пишет через него
 /// `mcp.server.stderr` (trace) и `mcp.server.closed` (info) с полем `server`.
+///
+/// [hostPaths] — стиль путей хоста, которым путь ядра `cwd` переводится в путь
+/// ОС; хост передаёт тот же экземпляр, что серверу ACP и окружению (design.md
+/// change `unify-host-paths`, D7), по умолчанию — `localHostPaths`.
 final class StdioMcpTransportFactory implements McpTransportFactory {
-  StdioMcpTransportFactory({Map<String, String>? hostEnvironment})
-    : _hostEnvironment = hostEnvironment ?? io.Platform.environment;
+  StdioMcpTransportFactory({
+    Map<String, String>? hostEnvironment,
+    HostPaths? hostPaths,
+  }) : _hostEnvironment = hostEnvironment ?? io.Platform.environment,
+       _hostPaths = hostPaths ?? localHostPaths;
 
   final Map<String, String> _hostEnvironment;
+  final HostPaths _hostPaths;
 
   @override
   Set<String> get transports => const {'stdio'};
@@ -75,6 +83,7 @@ final class StdioMcpTransportFactory implements McpTransportFactory {
       cwd: cwd,
       hostEnvironment: _hostEnvironment,
       logger: logger,
+      hostPaths: _hostPaths,
     );
   }
 }
@@ -133,20 +142,29 @@ final class StdioProcessTransport implements McpTransport {
     _process.exitCode.then(_complete);
   }
 
-  /// Запускает [server] в [cwd] (путь ядра; на Windows переводится в путь
-  /// хоста). [hostEnvironment] — источник значений allowlist.
+  /// Запускает [server] в [cwd] (путь ядра; переводится в путь хоста по
+  /// [hostPaths], по умолчанию `localHostPaths`). [hostEnvironment] — источник
+  /// значений allowlist. Каталог, непредставимый на хосте, — отказ запуска
+  /// (`spawn failed`), а не запуск в другом каталоге.
   static Future<StdioProcessTransport> start(
     McpStdioServerConfig server, {
     required String cwd,
     required Map<String, String> hostEnvironment,
     required Logger logger,
+    HostPaths? hostPaths,
   }) async {
+    final workingDirectory = (hostPaths ?? localHostPaths).toHost(cwd);
+    if (workingDirectory == null) {
+      throw const McpTransportException(
+        'spawn failed: working directory is not supported',
+      );
+    }
     final io.Process process;
     try {
       process = await io.Process.start(
         server.command,
         server.args,
-        workingDirectory: toHostPath(cwd, windows: io.Platform.isWindows),
+        workingDirectory: workingDirectory,
         environment: {
           for (final name in hostEnvironmentAllowlist)
             name: ?hostEnvironment[name],

@@ -31,7 +31,7 @@
 * Пакет НЕ ДОЛЖЕН импортировать `package:flutter/`, `package:codelab_acp_*` и `package:codelab_client_*`: правило `packages/dart/codelab_architecture_tests/test/support/rules.dart`, проверка — `melos run guard`.
 * `dependencies` — только подмножество allowlist §1.2 документа ядра: `codelab_agent_core`, `path`, `meta`, `async`, `yaml`, `yaml_edit` (`toml` убран: `codelab.toml` не читается, design.md change `add-agent-configuration`, D12). Расширение — только через OpenSpec change. Проверка — `pubspec_allowlist_test.dart`.
 * Из ядра используется только публичный барель `package:codelab_agent_core/codelab_agent_core.dart`. Тест может импортировать `src/` ядра только с `// ignore: implementation_imports` и причиной в комментарии.
-* Пути ядра — POSIX. Пути Windows приводятся к виду ядра и обратно функциями `toCorePath` / `toHostPath` (design.md change `add-agent-core-loop-and-tools`, D3).
+* Пути ядра — POSIX. Пути Windows приводятся к виду ядра и обратно правилами `HostPaths` ядра (`toCore`, `toCoreResolved`, `toHost`; design.md change `unify-host-paths`, D1–D3), а не самодельными функциями. Стиль хоста выбирает `localHostPaths` (`lib/src/env/local_host_paths.dart`): хост читает его один раз и передаёт один экземпляр серверу ACP, `LocalExecutionEnv(hostPaths:)`, фабрикам окружений и `StdioMcpTransportFactory` (D7). `LocalExecutionEnv` принимает только пути ядра; непредставимый путь — `Err(FileError(unsupported))` до обращения к диску. Каталог запуска хост проверяет `workingDirectoryProblem(dir, hostPaths)` — единственный источник текстов причин для бинаря и встроенного агента (D6).
 
 ## 3. Тесты
 

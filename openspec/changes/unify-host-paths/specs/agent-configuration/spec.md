@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Пути хоста в доверии и корне проекта
-Адаптеры `codelab_agent_io` и моста `codelab_setup` SHALL переводить пути хоста в пути ядра только через `HostPaths` (capability agent-execution-env, «Перевод путей хоста и ядра»; design.md change `unify-host-paths`, D6), а обратно для `dart:io` — через `HostPaths.toHost`. Это касается канонических `trusted_projects`, канонического корня проекта, `home` и `userHome` загрузчика файлов проекта, корней навыков и путей PERM-11; ядро SHALL сравнивать их с каноническим `cwd` сессии в путях ядра.
+Адаптеры `codelab_agent_io` и моста `codelab_setup` SHALL переводить пути хоста в пути ядра только через `HostPaths` (capability agent-execution-env, «Перевод путей хоста и ядра»; design.md change `unify-host-paths`, D6), а обратно для `dart:io` — через `HostPaths.toHost`. Это касается канонических `trusted_projects`, канонического корня проекта, `home` и `userHome` загрузчика файлов проекта, вида и пути корней навыков (`skill_root_entry.dart` ядра получает вариант `HostPaths` от вызывающего) и путей PERM-11; ядро SHALL сравнивать их с каноническим `cwd` сессии в путях ядра.
 
 #### Scenario: Доверенный проект на Windows
 - **WHEN** на Windows `config.yaml` содержит `trusted_projects: ['C:\work\proj']`, каталог существует, а сессия открывается с `cwd` `C:\work\proj`
@@ -20,7 +20,9 @@
 - **THEN** корни навыков — `/c/Users/x/.codelab/skills` и `/c/skills`, а `agentConfigPathsFor` даёт пути `/c/Users/x/.codelab/…`
 
 ### Requirement: Пути PERM-11 без пропуска
-Пути конфигурации агента для политики разрешений (`agentConfigPathsFor`, `sessionSkillRootsFor`) SHALL переводиться в пути ядра fail-closed (design.md change `unify-host-paths`, D6 «Ошибка `realpath`»): если `HostPaths.toCore` отклоняет каноническую форму пути (`realpath` по самому глубокому существующему предку дал, например, UNC), в список SHALL попадать лексическая форма — `toCore` от абсолютного пути без разбора ссылок; элемент НЕ SHALL отбрасываться. Если `toCore` отклоняет и лексическую форму (`$CODELAB_HOME`, `HOME`/`USERPROFILE` или абсолютный корень навыков — UNC или путь с недопустимым сегментом), сборка хоста SHALL завершаться `ConfigUsageException` с ключом источника, а НЕ SHALL продолжаться без защиты этого пути. `AgentConfigScope.canonicalForm` в ядре SHALL сохранять лексическую форму защищаемого пути рядом с канонической и при `Err` от `realpath` (поведение закрепляется, код не меняется).
+Пути конфигурации агента для политики разрешений (`agentConfigPathsFor`, `sessionSkillRootsFor`) SHALL переводиться в пути ядра fail-closed (design.md change `unify-host-paths`, D6 «Ошибка `realpath`»). Каноническая форма (результат `resolveSymbolicLinks` по самому глубокому существующему предку, на Windows возможно с префиксом `\\?\`) SHALL переводиться `HostPaths.toCoreResolved`, лексическая (абсолютный путь без разбора ссылок) — `HostPaths.toCore`. Если отклонена каноническая форма (например, `realpath` дал UNC), в список SHALL попадать лексическая; элемент НЕ SHALL отбрасываться. Если отклонена и лексическая форма (`$CODELAB_HOME`, `HOME`/`USERPROFILE` или абсолютный корень навыков — UNC или путь с недопустимым сегментом), сборка хоста SHALL завершаться `ConfigUsageException` с ключом источника, а НЕ SHALL продолжаться без защиты этого пути. Бинарь `codelab-agent` SHALL сообщать это исключение как ошибку использования (код `64`, лог `serve.usage`), а открыватель встроенного агента — как `EmbeddedAgentConfigException` с проблемой источника, до создания ресурсов агента; текст НЕ SHALL содержать путь (design.md, D6 «Ошибка пути PERM-11 у хоста»).
+
+Корни навыков сессии, которые загрузчик файлов проекта считает при открытии сессии (`sessionRoots`), НЕ SHALL терять защиту из-за одного непредставимого элемента: элемент, у которого отклонены обе формы, SHALL попадать в список как есть с диагностикой `unresolved_root` уровня `warning`, а остальные корни сессии SHALL сохраняться; загрузчик НЕ SHALL бросать исключение, из-за которого рантайм открыл бы сессию без корней навыков сессии (design.md, D6 «Ошибка `realpath`»). `AgentConfigScope.canonicalForm` в ядре SHALL сохранять лексическую форму защищаемого пути рядом с канонической и при `Err` от `realpath` (поведение закрепляется, код не меняется).
 
 #### Scenario: Каноническая форма непредставима
 - **WHEN** на Windows `$CODELAB_HOME` — `C:\Users\x\.codelab`, а каталог `C:\Users\x\.codelab\skills` — junction, `resolveSymbolicLinks` которого даёт `\\server\share\skills`
@@ -29,6 +31,44 @@
 #### Scenario: Домашний каталог агента непредставим
 - **WHEN** выбор формы пути PERM-11 с `HostPaths.windows` получает для `CODELAB_HOME` каноническую и лексическую формы `\\server\share\.codelab`
 - **THEN** результат — `ConfigUsageException` с ключом `CODELAB_HOME`, и `agentConfigPathsFor` её пробрасывает: хост не собирается, защита конфигурации не пропускается молча
+
+#### Scenario: Каноническая форма с префиксом устройства
+- **WHEN** выбор формы пути PERM-11 с `HostPaths.windows` получает каноническую форму `\\?\C:\Users\x\.codelab\config.yaml` и лексическую `C:\Users\x\.codelab\config.yaml`
+- **THEN** результат — `/c/Users/x/.codelab/config.yaml` из канонической формы (`toCoreResolved` снимает `\\?\`), а не откат к лексической из-за отказа `device` (`agent_config_paths_test.dart`, идёт на любой ОС)
+
+#### Scenario: Непредставимый путь PERM-11 у бинаря
+- **WHEN** `AgentHost.build` с `HostPaths.windows` получает конфигурацию, у которой `agentConfigPathsFor` бросает `ConfigUsageException` (например, `skills.extra_roots` содержит `C:\skills\nul`)
+- **THEN** сборка завершается `UsageError` с текстом исключения, `codelab-agent serve` выходит с кодом `64` и логом `serve.usage`, а не `serve.failed`; путь в тексте не повторяется
+
+#### Scenario: Непредставимый путь PERM-11 у встроенного агента
+- **WHEN** `localEmbeddedAgentOpener` с `HostPaths.windows` открывает агента с той же конфигурацией
+- **THEN** открытие завершается `EmbeddedAgentConfigException` с проблемой источника `skills.extra_roots`, а не сырым `ConfigUsageException`; HTTP-клиент, журналы и источник конфигурации к этому моменту не созданы
+
+#### Scenario: Непредставимый корень навыков сессии
+- **WHEN** загрузчик файлов проекта с `HostPaths.windows` считает корни навыков сессии `/c/proj`, а `skills.extra_roots` папки содержит `C:\skills\nul` (абсолютный элемент с недопустимым сегментом; после «Вида элемента skills.extra_roots по стилю хоста» — так же `\\server\share\skills`)
+- **THEN** `SkillFiles.sessionRoots` содержит `/c/proj/.codelab/skills`, `/c/proj/.agents/skills` и элемент `C:\skills\nul` как есть, есть диагностика `unresolved_root` уровня `warning`, исключения нет, и политика сессии защищает корни проекта (`project_files_loader_test.dart` или тест `sessionRoots`, идёт на любой ОС)
+
+### Requirement: Вид элемента skills.extra_roots по стилю хоста
+Вид элемента `skills.extra_roots` (абсолютный, `~`/`~/…`, относительный) SHALL определяться по `HostPaths` хоста, а не регулярным выражением (design.md change `unify-host-paths`, D6 «Вид корня навыков»): элемент абсолютный, если `HostPaths.toCore` даёт `Ok` или отказ с причиной, отличной от `notAbsolute` и `empty`; относительный — если отказ `notAbsolute` и элемент не начинается с `~` и не содержит `://`. Функции `isAbsoluteSkillRoot` и `isRelativeSkillRoot` ядра SHALL получать вариант `HostPaths` от вызывающего; ядро НЕ SHALL выбирать стиль само. Абсолютный элемент, который `toCore` отклоняет, SHALL обрабатываться правилом «Пути PERM-11 без пропуска», а НЕ SHALL приклеиваться к `cwd` сессии.
+
+#### Scenario: UNC в extra_roots на Windows
+- **WHEN** на Windows глобальный конфиг задаёт `skills.extra_roots: ['\\server\share\skills']` (в YAML — с экранированием), и хост собирает агента
+- **THEN** элемент абсолютный, `agentConfigPathsFor` бросает `ConfigUsageException` с ключом `skills.extra_roots`, бинарь выходит с кодом `64`, встроенный агент — `EmbeddedAgentConfigException`; элемент не приклеивается к `cwd` сессии (`isAbsoluteSkillRoot` с `HostPaths.windows`, тест идёт на Linux)
+
+#### Scenario: Виды элемента по стилю
+- **WHEN** `isAbsoluteSkillRoot` и `isRelativeSkillRoot` получают `C:\skills`, `\\server\share\s`, `\work`, `.claude/skills`, `~/s` с `HostPaths.windows` и `C:\skills`, `/opt/s`, `.claude/skills` с `HostPaths.posix`
+- **THEN** с `HostPaths.windows` абсолютны `C:\skills`, `\\server\share\s` и `\work`, относителен `.claude/skills`, `~/s` — ни то ни другое; с `HostPaths.posix` абсолютен `/opt/s`, а `C:\skills` и `.claude/skills` — относительны (`skill_root_entry_test.dart`)
+
+### Requirement: Папка проекта пользователя вне модели путей
+Функции, которые канонизируют папку проекта, заданную пользователем или клиентом (`projectTrustAt`, `loadProjectExtensions` в `codelab_agent_io`, `agentDefinitionRowsAt` в `codelab_setup`), SHALL проверять папку `HostPaths.toCore` до создания `LocalExecutionEnv` (design.md change `unify-host-paths`, D6 «Папка пользователя в адаптерах»). Отказ SHALL давать результат «проект недоверенный, без канонизации»: файлы проекта не читаются, текст причины — `the working directory is not supported: <причина>` без пути; исключение `ArgumentError` НЕ SHALL доходить до вызывающего. `realpath` папки SHALL вызываться с путём ядра.
+
+#### Scenario: Папка UNC в config check и настройках
+- **WHEN** `projectTrustAt` и `loadProjectExtensions` с `HostPaths.windows` получают папку `\\server\share\proj`
+- **THEN** исключения нет, проект недоверенный, файлы проекта не читаются, причина — `the working directory is not supported: UNC and device paths`, а не имя типа `ArgumentError` (тест идёт на Linux)
+
+#### Scenario: Канонизация папки по пути ядра
+- **WHEN** `projectTrustAt` с `HostPaths.windows` получает папку `C:\work\proj`, а раскрытие ссылок ОС (подменено `IOOverrides`) возвращает `C:\work\proj`
+- **THEN** канонический `cwd` — `/c/work/proj`: `realpath` вызван с путём ядра, а не с путём хоста (тест идёт на Linux)
 
 #### Scenario: Лексическая форма PERM-11 при ошибке realpath
 - **WHEN** `AgentConfigScope.resolve` получает защищаемый путь `/c/proj/.codelab/config.local.yaml` и фейковый `PathResolver`, у которого `realpath` любого пути даёт `Err(FileError(unsupported))`

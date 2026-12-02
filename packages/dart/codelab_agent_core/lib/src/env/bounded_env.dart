@@ -135,7 +135,7 @@ final class _Guard {
       return null;
     }
     final real = await _resolve(abs, inner, resolver);
-    return isInside(realRoot, real) ? abs : null;
+    return real != null && isInside(realRoot, real) ? abs : null;
   }
 
   /// Классификация пути (D17): рабочая папка, затем корень только для
@@ -156,8 +156,10 @@ final class _Guard {
             fs,
             fs is PathResolver ? fs as PathResolver : null,
           );
-          // Реальный путь обязан остаться в том же корне: ссылка наружу — нет.
-          return isInside(ro.real, real) || isInside(ro.lexical, real)
+          // Реальный путь обязан остаться в том же корне: ссылка наружу — нет;
+          // ошибка `realpath` (`null`) — тоже отказ.
+          return real != null &&
+                  (isInside(ro.real, real) || isInside(ro.lexical, real))
               ? _Target(abs, readOnly: true)
               : null;
         }
@@ -182,7 +184,21 @@ final class _Guard {
   /// Env, которому уходит операция над [target].
   ExecutionEnv envOf(_Target target) => target.readOnly ? fs! : inner;
 
-  Future<String> _resolve(
+  /// Реальный путь [abs]: самый длинный существующий префикс раскрывается
+  /// `realpath`, несуществующий остаток приклеивается как есть.
+  ///
+  /// Почему `null`: если `stat` префикса прошёл, а `realpath` вернул `Err`
+  /// (любой код, в том числе `unsupported` от `HostPaths.toCoreResolved` для
+  /// UNC или тома без буквы), лексическая проверка стала бы fail-open: junction
+  /// внутри корня, ведущий наружу, прошёл бы как путь внутри корня. Поэтому
+  /// цель отклоняется как `outsideWorkspace` до операции над ней (ENV-3;
+  /// design.md change `unify-host-paths`, D6 «Ошибка realpath»). Если
+  /// `realpath` корня не удался, а корень существует, подъём любой цели
+  /// доходит до того же префикса — цель отклоняется, отдельного правила в
+  /// `wrap` не нужно. Не меняется: подъём к предку при `Err` от `stat` и
+  /// лексический результат при недоступном `/` — несуществующий путь
+  /// разрешать нечем.
+  Future<String?> _resolve(
     String abs,
     ExecutionEnv env,
     PathResolver? resolver,
@@ -200,7 +216,7 @@ final class _Guard {
               ? resolved
               : normalizePath(resolved, rest.reversed.join('/'))!;
         }
-        return abs;
+        return null;
       }
       if (prefix == '/') {
         return abs;

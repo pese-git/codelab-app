@@ -31,6 +31,7 @@ flowchart LR
 | `EmbeddedAgent` | запущенный агент: `clientTransport` для клиента, `closed`, `dispose()`, `mcpStatus(sessionId)`, `secretsInConfig` |
 | `EmbeddedAgentOpener` | функция `({cwd, hostProfile}) → Future<EmbeddedAgent>`; клиент хранит её и вызывает при каждом подключении |
 | `createEmbeddedAgent` | собирает агента из `EmbeddedAgentConfig` и `EmbeddedHostServices`; принимает профили `embedded-app-desktop` и `embedded-cli` |
+| `EmbeddedAgentConfig` | профиль хоста, ядро, настройки хоста и `hostPaths` — стиль путей хоста для ACP-сервера (`HostPaths.posix` по умолчанию; основной барель web-безопасен и ОС не угадывает). Настольный открыватель кладёт сюда `localHostPaths` — тот же экземпляр, что в базовое окружение и фабрику `localEnv` |
 | `EmbeddedHostServices` | порты хоста: окружение исполнения, сессии, секреты, `http.Client`, часы, `Random`, MCP и другие |
 | `EmbeddedAgentConfigException` | невалидная конфигурация; текст указывает на `config.yaml` и `codelab config check` |
 | `embeddedAgentVersion` | версия встроенного агента (`agentInfo` в ответе `initialize`); app показывает её в «About» и в «Copy diagnostics» |
@@ -71,6 +72,7 @@ await agent.dispose();
 Что важно знать:
 
 - Невалидный или отсутствующий конфиг даёт `EmbeddedAgentConfigException` до создания HTTP-клиента.
+- Папка запуска, которую хост не переводит в путь ядра (UNC `\\server\share\proj`, недопустимый сегмент Windows), даёт `EmbeddedAgentConfigException` с источником `cwd` до загрузки конфигурации: `cwd: the working directory is not supported: UNC and device paths`. Путь в текст не попадает.
 - `dispose()` идемпотентен; клиент вызывает его при смене проекта и выходе. Разрешения идут клиенту через ACP (`session/request_permission`), мост передаёт ядру заглушку `PermissionGate`, которая только включает `interactiveApproval`; вопросы задаёт `AcpPermissionGate` сервера.
 - Профили `embedded-*` исполняют файлы и команды сами в процессе клиента, поэтому `fs/*` и `terminal/*` клиенту не уходят. Подробности — в `openspec/specs/embedded-agent/spec.md`.
 - Переменная `CODELAB_TEST_SECRET_STORE` читается только в сборке с `-DCODELAB_ALLOW_TEST_SECRETS=true`.

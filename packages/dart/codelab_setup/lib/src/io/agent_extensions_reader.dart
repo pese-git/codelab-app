@@ -6,7 +6,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:codelab_agent_io/codelab_agent_io.dart'
-    show loadProjectExtensions, toHostPath, userHomeOf;
+    show loadProjectExtensions, localHostPaths, userHomeOf;
 import 'package:meta/meta.dart';
 
 import '../config/agent_config_store.dart';
@@ -88,7 +88,7 @@ Future<AgentExtensionsView> readAgentExtensions(
   );
   // Один проход перевода путей вида в форму хоста (D8): построитель отдаёт
   // форму ядра, клиент открывает каталоги платформой.
-  return extensionsInHostForm(view, windows: Platform.isWindows);
+  return extensionsInHostForm(view, hostPaths: localHostPaths);
 }
 
 /// Каталоги навыков других агентов, на чтение которых можно согласиться
@@ -167,7 +167,12 @@ Future<_ScanResult> _scanLimited(
 /// раскрываются (`followLinks: false`: подкаталог-ссылка не считается и не
 /// открывается), не больше [entryLimit] записей.
 Future<int?> _scanDir(String path, int entryLimit) async {
-  final dir = Directory(toHostPath(path, windows: Platform.isWindows));
+  // Путь, непредставимый на хосте, — «каталога нет»: кандидата не показываем.
+  final host = localHostPaths.toHost(path);
+  if (host == null) {
+    return null;
+  }
+  final dir = Directory(host);
   if (!await dir.exists()) {
     return null;
   }

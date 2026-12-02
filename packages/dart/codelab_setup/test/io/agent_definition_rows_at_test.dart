@@ -7,6 +7,7 @@ import 'package:codelab_agent_core/codelab_agent_core.dart'
         ConfigLayer,
         ConfigTarget,
         CoreConfig,
+        HostPaths,
         ModelRef,
         ProviderApi,
         SecretBackendInfo;
@@ -184,6 +185,41 @@ void main() {
 
     expect(result.projectDirectoryExists, isFalse);
   });
+
+  // Задача 3.6е; design.md change `unify-host-paths`, D6 «Папка пользователя
+  // в адаптерах»: папка вне модели путей не роняет мост исключением.
+  test(
+    r'UNC-папка проекта: строки без проектного уровня, '
+    'projectTrusted: false, диагностика с причиной, без исключения',
+    () async {
+      write('$home/agents/user-one.md', agent('user-one'));
+
+      final result = await agentDefinitionRowsAt(
+        snapshot: snapshot(),
+        access: EditableSettings(
+          ConfigPaths(codelabHome: home, projectDir: r'\\server\share\proj'),
+        ),
+        env: {'CODELAB_HOME': home},
+        hostPaths: HostPaths.windows,
+      );
+
+      expect(result.projectTrusted, isFalse);
+      // `home` во временном каталоге — путь POSIX, стиль Windows его не
+      // переводит (`ProjectFilesLoader` отбрасывает такой `home`), поэтому
+      // пользовательский агент читается только на настоящем Windows
+      // (`C:\\…`); на Linux ожидание неприменимо (задача 4.12 — ручная).
+      if (Platform.isWindows) {
+        expect(result.rows.map((r) => r.name), contains('user-one'));
+      }
+      expect(result.rows.map((r) => r.name), isNot(contains('proj-one')));
+      expect(
+        [for (final d in result.diagnostics) d.message],
+        contains(
+          'the working directory is not supported: UNC and device paths',
+        ),
+      );
+    },
+  );
 
   test('папка за ссылкой: projectDirectory совпадает с путями строк', () async {
     write('$repo/.codelab/agents/proj-one.md', agent('proj-one'));

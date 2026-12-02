@@ -43,6 +43,7 @@
 - **Время и случайность — швами.** `FakeClock` из `package:codelab_agent_core/testing.dart` вместо часов, `Random` фиксируется там, где важен порядок. Тесты времени (таймауты, завершение дерева процессов) задают пределы «не позже N секунд» с запасом, а не точное время.
 - **Секреты — тестовые.** Хранилища секретов работают только во временном `CODELAB_HOME` с тестовыми значениями.
 - **Платформа — подменой.** Ветки Windows проверяются параметром `platform: 'windows'` у `ConfigLoader.load`, `openSecretStore`, `SecretCommands`; CI работает на Linux, `taskkill` и права NTFS проверяются вручную.
+- **Пути Windows — швом `hostPaths`.** `LocalExecutionEnv(cwd: …, hostPaths: HostPaths.windows)` проверяет отказ `unsupported` на любой ОС: до диска дело не доходит или путь заведомо не существует. Что диск не тронут, тест проверяет перехватом `dart:io` (`IOOverrides`). Выбор формы пути PERM-11 (`protectedCorePath`: каноническая, лексическая, `ConfigUsageException`) — чистая функция, её таблица с `HostPaths.windows` тоже идёт на любой ОС. Настоящий Windows нужен только там, где важен `dart:io` ОС.
 
 ## Швы и фейки
 

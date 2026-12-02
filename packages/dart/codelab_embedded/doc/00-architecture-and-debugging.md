@@ -78,6 +78,7 @@ sequenceDiagram
 
   client->>opener: cwd и hostProfile
   opener->>opener: checkEmbeddedProfile
+  opener->>opener: workingDirectoryProblem(cwd)
   opener->>loader: load(cwd, environment)
   loader-->>opener: конфигурация, предупреждения, проблемы
   opener->>opener: проблемы есть - EmbeddedAgentConfigException
@@ -91,6 +92,7 @@ sequenceDiagram
 
 1. `checkEmbeddedProfile` — до всего. Чужой профиль даёт `HostWiringException` и не открывает ни файла, ни сокета.
 2. `CODELAB_HOME`: `_homeOf` раскрывает `~` через `codelabHomeOf` ещё до загрузки; `~user/...` даёт `EmbeddedAgentConfigException`.
+   Затем открыватель берёт `localHostPaths` (или `hostPaths`, переданный тестом) один раз и проверяет `cwd` функцией `workingDirectoryProblem` из `codelab_agent_io`. Папка, которая не переводится в путь ядра (UNC, `C:proj`, недопустимый сегмент Windows), даёт `EmbeddedAgentConfigException` с источником `cwd` до `ConfigLoader`.
 3. `ConfigLoader().load`. Ошибка использования (`~user` в `CODELAB_HOME`, чужое имя файла в `CODELAB_CONFIG`) и проблемы конфигурации превращаются в `EmbeddedAgentConfigException`. Предупреждения (`logConfigWarnings`) пишутся и при невалидной конфигурации, до исключения.
 4. Секреты. Недоступное хранилище — тоже `EmbeddedAgentConfigException` (ключ `secrets.backend`).
 5. Журнал сессий.

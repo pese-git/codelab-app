@@ -15,11 +15,13 @@ import 'dart:io';
 import 'package:codelab_agent_core/codelab_agent_core.dart'
     show
         ExtensionScope,
+        HostPaths,
+        Ok,
         isAbsoluteSkillRoot,
         isHomeSkillRoot,
         isRelativeSkillRoot;
 
-import '../env/host_path.dart';
+import '../env/local_host_paths.dart';
 
 // Признаки элемента `extra_roots` живут в ядре (один предикат для загрузчика и
 // моста настроек); реэкспорт сохраняет прежний импорт этого файла.
@@ -42,7 +44,9 @@ FileSystemEntityType _typeOf(String hostPath) =>
 /// `add-agent-project-files`, D6; `add-agent-skills`, D3).
 ///
 /// Пути — в форме ядра (`/c/proj` на Windows, `/`-разделители): подъём идёт
-/// по сегментам `/`, а в `dart:io` каждый путь уходит через `toHostPath`.
+/// по сегментам `/`, а в `dart:io` каждый путь уходит через `HostPaths.toHost`
+/// (путь, непредставимый на хосте, считается отсутствующим: репозиторием он
+/// быть не может).
 /// [levels] — каталоги от корня репозитория к `cwd`, если он найден, иначе
 /// единственный уровень `cwd`. [found] — найден `.git` (каталог или файл:
 /// worktree, submodule). [limitHit] — репозитория нет в пределах
@@ -55,13 +59,25 @@ FileSystemEntityType _typeOf(String hostPath) =>
   bool? windows,
   EntryTypeOf typeOf = _typeOf,
 }) {
-  final isWindows = windows ?? Platform.isWindows;
-  var start = cwd.startsWith('/')
-      ? cwd
-      : toCorePath(
-          Directory(toHostPath(cwd, windows: isWindows)).absolute.path,
-          windows: isWindows,
-        );
+  final hostPaths = switch (windows) {
+    true => HostPaths.windows,
+    false => HostPaths.posix,
+    null => localHostPaths,
+  };
+  final isWindows = hostPaths.isWindows;
+  String? absolute;
+  if (cwd.startsWith('/')) {
+    absolute = cwd;
+  } else if (hostPaths.toCore(Directory(cwd).absolute.path) case Ok(
+    :final value,
+  )) {
+    absolute = value;
+  }
+  if (absolute == null) {
+    // Относительный `cwd`, который не переводится: поиска нет, уровень один.
+    return (levels: [cwd], found: false, limitHit: false);
+  }
+  var start = absolute;
   if (start.length > 1 && start.endsWith('/')) {
     start = start.substring(0, start.length - 1);
   }
@@ -71,9 +87,10 @@ FileSystemEntityType _typeOf(String hostPath) =>
   var dir = start;
   while (up.length < maxProjectLevels) {
     up.add(dir);
-    final type = typeOf(
-      toHostPath('${dir == '/' ? '' : dir}/.git', windows: isWindows),
-    );
+    final hostGit = hostPaths.toHost('${dir == '/' ? '' : dir}/.git');
+    final type = hostGit == null
+        ? FileSystemEntityType.notFound
+        : typeOf(hostGit);
     if (type == FileSystemEntityType.directory ||
         type == FileSystemEntityType.file) {
       return (levels: up.reversed.toList(), found: true, limitHit: false);
@@ -87,6 +104,20 @@ FileSystemEntityType _typeOf(String hostPath) =>
   }
   return (levels: [start], found: false, limitHit: true);
 }
+
+/// Лексическая форма пути хоста: абсолютный путь без разбора ссылок (D6
+/// «Ошибка `realpath`», change `unify-host-paths`).
+///
+/// Почему не просто `File(path).absolute.path`: стиль [style] может отличаться
+/// от стиля процесса (тест `HostPaths.windows` на Linux), и `.absolute`
+/// приклеил бы к `C:\proj` текущий каталог POSIX. Строка, которую стиль уже
+/// читает как абсолютную, берётся как есть; иначе путь достраивается средствами
+/// ОС. На нативном хосте результат совпадает с `File(path).absolute.path`.
+String lexicalHostPath(String path, HostPaths style) =>
+    switch (style.toCore(path)) {
+      Ok() => path,
+      _ => File(path).absolute.path,
+    };
 
 /// Путь с раскрытыми ссылками по самому глубокому существующему предку;
 /// остаток (ещё не созданные звенья) добавляется как есть.

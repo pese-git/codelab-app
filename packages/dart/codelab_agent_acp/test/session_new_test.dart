@@ -425,6 +425,7 @@ void main() {
     final link = Link('${tmp.path}/link')..createSync(real.path);
     h = await ServerHarness.start(
       localListing: (cwd) => LocalExecutionEnv(cwd: cwd),
+      hostPaths: localHostPaths,
     );
     await h.initialize();
 

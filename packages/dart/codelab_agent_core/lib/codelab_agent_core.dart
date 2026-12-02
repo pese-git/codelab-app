@@ -63,6 +63,7 @@ export 'src/config/secret_name_rule.dart';
 export 'src/config/settings_registry.dart' hide coveringDescriptors;
 export 'src/env/bounded_env.dart' show BoundedEnv;
 export 'src/env/execution_env.dart';
+export 'src/env/host_paths.dart';
 export 'src/env/listing_overlay_env.dart';
 export 'src/env/memory_env.dart'
     show MemoryExecutionEnv, decodeUtf8Strict, sliceLines;

@@ -2,7 +2,8 @@ import 'dart:io';
 
 import 'package:args/args.dart';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
-import 'package:codelab_agent_io/codelab_agent_io.dart' show logConfigWarnings;
+import 'package:codelab_agent_io/codelab_agent_io.dart'
+    show localHostPaths, logConfigWarnings, workingDirectoryProblem;
 
 import 'cli/config_cli.dart';
 import 'cli/mcp_cli.dart';
@@ -28,9 +29,20 @@ import 'serve/serve_ws.dart';
 /// Как использовать: `exit(await runCodelabAgent(args, environment:
 /// Platform.environment))`. Ошибка использования — текст в stderr и [usageExit]
 /// (`64`); stdout не трогается.
+///
+/// Рабочий каталог `serve` (design.md change `unify-host-paths`, D6, D7):
+/// [workingDirectory] — каталог процесса (по умолчанию `Directory.current`),
+/// [hostPaths] — стиль путей хоста (по умолчанию `localHostPaths`); хост берёт
+/// стиль один раз и передаёт тот же экземпляр серверу, окружениям и загрузке
+/// конфигурации. Каталог, который не переводится в путь ядра (UNC, недопустимый
+/// сегмент), завершает `serve` кодом [usageExit] и одной строкой в stderr без
+/// пути, до загрузки конфигурации. Оба параметра — швы тестов: на Linux
+/// `HostPaths.windows` и строка `\\server\share\proj` проверяют ветку Windows.
 Future<int> runCodelabAgent(
   List<String> args, {
   required Map<String, String> environment,
+  String? workingDirectory,
+  HostPaths? hostPaths,
 }) async {
   // Командная строка разбирается один раз. `config`, `provider`, `mcp` и
   // `secret` — отдельные команды рядом с `serve` (D13 change
@@ -146,12 +158,23 @@ Future<int> runCodelabAgent(
     return usageExit;
   }
 
+  final directory = workingDirectory ?? Directory.current.path;
+  final style = hostPaths ?? localHostPaths;
+  // Каталог проверяется до `loadServeConfig`: загрузчик и `LocalExecutionEnv`
+  // принимают только путь, который переводится в путь ядра, а `ArgumentError`
+  // конструктора уронил бы процесс без диагностики. Тексты причин — функция
+  // адаптера, общая со встроенным агентом; путь в строку не попадает (D6, D10).
+  if (workingDirectoryProblem(directory, style) case final problem?) {
+    stderr.writeln('codelab-agent: $problem');
+    return usageExit;
+  }
+
   // Конфиг грузится до логов и транспорта: по нему выбираются уровень и файл
   // лога, а невалидный конфиг завершает процесс кодом `64` до первого хода
   // (agent-binary «Конфиг бинаря из файлов, окружения и флагов»).
   final ConfigLoadResult loaded;
   try {
-    loaded = loadServeConfig(options, cwd: Directory.current.path);
+    loaded = loadServeConfig(options, cwd: directory);
   } on UsageError catch (error) {
     stderr.writeln('codelab-agent: ${error.message}');
     return usageExit;
@@ -174,7 +197,13 @@ Future<int> runCodelabAgent(
     }
     final AgentHost host;
     try {
-      host = await AgentHost.build(options, logger: logger, loaded: loaded);
+      host = await AgentHost.build(
+        options,
+        logger: logger,
+        loaded: loaded,
+        cwd: directory,
+        hostPaths: style,
+      );
     } on UsageError catch (error) {
       logger.log(
         LogLevel.error,

@@ -78,6 +78,32 @@ void main() {
     timeout: timeout,
   );
 
+  // Задача 3.6е; design.md change `unify-host-paths`, D6 «Папка пользователя в
+  // адаптерах»: папка вне модели путей — причина в `preparationError`, а не
+  // `ArgumentError`; фазы не вызываются.
+  test(r'a UNC folder: preparationError is the reason text, the phases '
+      'are not called', () async {
+    final project = _FakeProject();
+    final skills = _FakeSkills();
+
+    final result = await loadProjectExtensions(
+      cwd: r'\\server\share\proj',
+      config: config(),
+      environment: env(),
+      projectFiles: project,
+      skillFiles: skills,
+      hostPaths: HostPaths.windows,
+    );
+
+    expect(
+      result.preparationError,
+      'the working directory is not supported: UNC and device paths',
+    );
+    expect(result.trusted, isFalse);
+    expect(project.query, isNull);
+    expect(skills.query, isNull);
+  });
+
   group('canonical cwd and trust (D3, fail-closed)', () {
     test('a symlinked cwd is resolved and compared with trusted_projects by '
         'the canonical path', () async {

@@ -27,6 +27,8 @@ final loader = ProjectFilesLoader(
 );
 ```
 
+`home` и `userHome` приходят в форме ОС (`C:\Users\user\.codelab`); загрузчик переводит их в пути ядра через `hostPaths` окружения `local`. Каталог, который не переводится (UNC, недопустимый сегмент), считается «области нет»: он не читается. Защиту этого же каталога PERM-11 при том же отказе даёт `agentConfigPathsFor` ([глава 4](04-config-writing-and-reload.md#что-защищает-политика-разрешений-agentconfigpathsfor)). Путь ядра, который не выражается на хосте, при чтении файла считается подменённым и отклоняется.
+
 - Тип `local` сужен до `LocalExecutionEnv` намеренно: граница чтения опирается на его `realpath` (`PathResolver`). Окружение без него оставило бы границу лексической, и ссылка наружу прошла бы незамеченной (приоритет 1).
 - Пустая строка вместо `home` и `userHome` считается отсутствием: `'$home/skills'` при пустом `home` указывал бы на `/skills`. `parseServeArgs` под `--llm-script` отдаёт `codelabHome == ''`; хост при этом передаёт загрузчику `home: null, userHome: null`.
 - Тестовый конструктор `ProjectFilesLoader.testing(...)` (`@visibleForTesting`) принимает любое окружение и хук `beforeOpen` — для веток fail-closed, недостижимых иначе: окружение без `PathResolver` и подмена файла между проверкой и открытием.

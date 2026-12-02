@@ -9,6 +9,7 @@ import 'connection/acp_error.dart';
 import 'connection/client_requests.dart';
 import 'event_projection.dart';
 import 'replay.dart';
+import 'session_paths.dart';
 import 'subagent_chain.dart';
 import 'usage_accounting.dart';
 
@@ -46,11 +47,18 @@ final class SessionBridge {
     required Clock clock,
     required Logger logger,
     AcpClientExecutionEnv? clientEnv,
+    this.paths,
     required this.usageSink,
   }) : _link = link,
        _clock = clock,
        _logger = logger,
        _clientEnv = clientEnv;
+
+  /// Исходящие пути сессии (design.md change `unify-host-paths`, D6, D14):
+  /// проекция и повтор истории переводят `locations` и `Diff.path` в форму
+  /// хоста. Мост владеет значением на время жизни сессии: буква диска в нём
+  /// обновляется `session/load` в живую сессию. `null` — пути как есть.
+  final SessionPaths? paths;
 
   /// Соединение-владелец: его запросы и его очередь получают кадры сессии.
   Object owner;
@@ -587,7 +595,7 @@ final class SessionBridge {
       final plan = events.whereType<TaskListChanged>().lastOrNull;
       final title = events.whereType<SessionTitleChanged>().lastOrNull;
       final frames = [
-        ...replayUpdates(events),
+        ...replayUpdates(events, paths: paths),
         if (plan != null)
           ...projectEvent(
             plan,
@@ -770,6 +778,7 @@ final class SessionBridge {
     for (final update in projectEvent(
       event,
       configOptions: () => configOptions,
+      paths: paths,
       subagentResult: event is ToolCallFinished
           ? _subagentDone.remove(event.toolCallId)
           : null,
@@ -939,6 +948,7 @@ final class SessionBridge {
         activity,
         configOptions: () => configOptions,
         subagentPrefix: prefix,
+        paths: paths,
         subagentResult: result,
       )) {
         _send(update);

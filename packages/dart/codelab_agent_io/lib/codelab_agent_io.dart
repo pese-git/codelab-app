@@ -71,8 +71,9 @@ export 'src/config/config_warnings.dart' show logConfigWarnings;
 export 'src/config/file_config_source.dart' show FileConfigSource;
 export 'src/config/environment_layer.dart' show testSecretStorePath;
 export 'src/config/provider_preconfig.dart' show ProviderPreconfigFlags;
-export 'src/env/host_path.dart';
 export 'src/env/local_execution_env.dart';
+export 'src/env/local_host_paths.dart';
+export 'src/env/working_directory.dart';
 export 'src/mcp/stdio_process_transport.dart'
     show StdioMcpTransportFactory, StdioProcessTransport;
 // Типы результата `loadProjectExtensions` живут в ядре (чистые данные, чтобы
@@ -90,7 +91,7 @@ export 'src/project/project_extensions.dart'
     show ProjectExtensionsLoader, loadProjectExtensions;
 export 'src/project/load_agent_definitions.dart';
 export 'src/project/project_files_loader.dart';
-export 'src/project/project_trust.dart';
+export 'src/project/project_trust.dart' show ProjectTrust, projectTrustAt;
 export 'src/secrets/client_secret_access.dart';
 export 'src/secrets/env_secret_store.dart';
 export 'src/secrets/file_secret_store.dart';

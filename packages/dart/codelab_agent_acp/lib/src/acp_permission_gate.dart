@@ -3,6 +3,7 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 
 import 'connection/client_requests.dart';
 import 'event_projection.dart' show acpContent, acpDiff, acpLocations;
+import 'session_paths.dart';
 import 'subagent_chain.dart';
 
 /// Порт разрешений через `session/request_permission`
@@ -30,9 +31,15 @@ final class AcpPermissionGate implements PermissionGate {
     required Logger logger,
     Future<bool> Function(CancelToken cancel)? waitForReconnect,
     Future<void> Function(String toolCallId)? announced,
+    SessionPaths? paths,
   }) : _logger = logger,
        _waitForReconnect = waitForReconnect,
-       _announced = announced;
+       _announced = announced,
+       _paths = paths;
+
+  /// Исходящие пути сессии: `locations` и `Diff.path` запроса в форме хоста
+  /// (design.md change `unify-host-paths`, D6, D14); `null` — как есть.
+  final SessionPaths? _paths;
 
   final ClientLink _link;
   final Logger _logger;
@@ -120,7 +127,7 @@ final class AcpPermissionGate implements PermissionGate {
     final content = [
       if (req.reason case final reason?)
         acp.ToolCallContent.content(content: acpContent(TextContent(reason))),
-      for (final diff in req.diffs) acpDiff(diff),
+      for (final diff in req.diffs) acpDiff(diff, _paths),
     ];
     return acp.RequestPermissionRequest(
       sessionId: acp.SessionId(_link.sessionId),
@@ -130,7 +137,7 @@ final class AcpPermissionGate implements PermissionGate {
         kind: acp.ToolKind.values.byName(req.kind.name),
         status: acp.ToolCallStatus.pending,
         rawInput: req.rawInput,
-        locations: acpLocations(req.locations),
+        locations: acpLocations(req.locations, _paths),
         content: content.isEmpty ? null : content,
         meta: _meta(req),
       ),

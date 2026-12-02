@@ -8,6 +8,7 @@ import 'package:codelab_agent_acp/src/connection/client_requests.dart';
 import 'package:codelab_agent_acp/src/connection/inbound_router.dart';
 import 'package:codelab_agent_acp/src/connection/outbound_queue.dart';
 import 'package:codelab_agent_acp/src/connection/pending_requests.dart';
+import 'package:codelab_agent_acp/src/session_paths.dart';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/testing.dart';
 
@@ -77,6 +78,12 @@ final class ClientChannel {
             timeouts: timeouts,
             clock: clock,
             logger: logger,
+            paths: SessionPaths(
+              hostPaths: HostPaths.posix,
+              root: cwd,
+              logger: logger,
+              sessionId: () => link.sessionId,
+            ),
           );
 }
 

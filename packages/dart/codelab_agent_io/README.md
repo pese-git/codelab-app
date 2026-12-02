@@ -31,10 +31,11 @@ flowchart LR
 
 | Реализация | Порт ядра | Для чего |
 |---|---|---|
-| `LocalExecutionEnv` | `ExecutionEnv` (а также `DirectoryListing`, `BinaryFiles`, `PathResolver`) | файлы и процессы локальной машины; пути ядра — POSIX, на Windows их переводят `toCorePath`/`toHostPath` |
+| `LocalExecutionEnv` | `ExecutionEnv` (а также `DirectoryListing`, `BinaryFiles`, `PathResolver`) | файлы и процессы локальной машины; методы принимают только пути ядра (`/c/proj`), а перевод в путь ОС делает `HostPaths` (параметр и поле `hostPaths`, по умолчанию `localHostPaths`); непредставимый путь — `Err(FileError(unsupported))` |
 | `JsonlSessionStore` | `SessionStore` | журнал сессий в JSONL; `openHostSessions` открывает его по настройкам конфигурации |
 | `JsonlUsageLedgerStore` | `UsageLedgerStore` | журнал расхода токенов |
 | `FileConfigSource` | `ConfigSource` | загрузка конфигурации и наблюдение за файлами для перезагрузки |
+| `localHostPaths`, `workingDirectoryProblem` | — (функция и значение хоста) | `localHostPaths` — стиль путей этого процесса (`HostPaths.windows` на Windows, иначе `HostPaths.posix`); хост читает его один раз и передаёт одним экземпляром серверу ACP, окружению и источнику конфигурации. `workingDirectoryProblem(dir, hostPaths)` — `null` или строка причины, если рабочий каталог (UNC, `C:proj`, недопустимый сегмент) не переводится в путь ядра |
 | `ProjectFilesLoader` | `ProjectFilesSource`, `SkillFilesSource` | `AGENTS.md`/`CLAUDE.md`, шаблоны команд, определения агентов, навыки |
 | `EnvSecretStore`, `FileSecretStore` | `DescribedSecretStore` | хранилища секретов `env` и `file`; `openSecretStore` выбирает по `secrets.backend` |
 | `FileLastModelStore` | `LastModelStore` | память последней выбранной модели |
@@ -84,7 +85,7 @@ Future<void> main() async {
 
   // Сам по себе env рабочей папкой не ограничен: границу ставит ядро,
   // оборачивая env сессии в BoundedEnv.wrap.
-  final env = LocalExecutionEnv(cwd: cwd);
+  final env = LocalExecutionEnv(cwd: cwd, hostPaths: localHostPaths);
   print(env.cwd);
 
   // Та же проверка, что даёт `codelab config check`.

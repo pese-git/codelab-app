@@ -57,22 +57,33 @@ final class AgentHost {
   AgentHost._({
     required this.core,
     required this.serverConfig,
+    required ExecutionEnv baseEnv,
     required Logger logger,
     required Clock clock,
     required http.Client httpClient,
     required FileConfigSource? source,
-  }) : _logger = logger,
+  }) : _baseEnv = baseEnv,
+       _logger = logger,
        _clock = clock,
        _httpClient = httpClient,
        _source = source;
 
   final BuiltAgentCore core;
   final AcpServerConfig serverConfig;
+  final ExecutionEnv _baseEnv;
   final Logger _logger;
   final Clock _clock;
   final http.Client _httpClient;
   final FileConfigSource? _source;
   final _servers = <AcpAgentServer>[];
+
+  /// Базовое окружение, переданное ядру.
+  ///
+  /// Для чего: тест «один стиль путей на хост» проверяет, что `hostPaths`
+  /// окружения, фабрики `serverConfig.localListing` и сервера — один экземпляр
+  /// (design.md change `unify-host-paths`, D7).
+  @visibleForTesting
+  ExecutionEnv get baseEnv => _baseEnv;
 
   /// Источник конфига, переданный ядру; `null` со сценарием `--llm-script`.
   ///
@@ -86,7 +97,10 @@ final class AgentHost {
   /// умолчанию каталог процесса. [modelsFor] — шов тестов: заменяет фабрику
   /// «функция модели и каталог по снимку»; по умолчанию — провайдеры
   /// конфигурации (`createConfiguredStreamFunction` + `StaticModelCatalog`).
-  /// Со сценарием не используется.
+  /// Со сценарием не используется. [hostPaths] — стиль путей хоста (по
+  /// умолчанию `localHostPaths`, D7): хост берёт его один раз и передаёт тот же
+  /// экземпляр серверу ACP, базовому окружению, фабрике `localListing`, MCP и
+  /// PERM-11; шов тестов ветки Windows.
   static Future<AgentHost> build(
     ServeOptions options, {
     required Logger logger,
@@ -94,9 +108,11 @@ final class AgentHost {
     Clock clock = const SystemClock(),
     http.Client? httpClient,
     String? cwd,
+    HostPaths? hostPaths,
     @visibleForTesting ConfiguredModels Function(CoreConfig config)? modelsFor,
   }) async {
     final root = cwd ?? Directory.current.path;
+    final style = hostPaths ?? localHostPaths;
     // Невалидный конфиг — `ConfigException` со всеми проблемами; значения
     // секретов в них нет (CFG-2).
     final loadedConfig = loaded;
@@ -288,7 +304,30 @@ final class AgentHost {
     // нельзя (HOST-2).
     // Один локальный env хоста: и базовое окружение инструментов, и чтение
     // файлов проекта идут через один и тот же экземпляр.
-    final localEnv = LocalExecutionEnv(cwd: Directory.current.path);
+    final localEnv = LocalExecutionEnv(cwd: root, hostPaths: style);
+    // Пути PERM-11 (D8): те же входы, что у загрузки конфига. Сценарий
+    // `--llm-script` `$CODELAB_HOME` не читает, поэтому защищает только
+    // список §7.6.1. Непредставимый путь защиты (UNC, недопустимый сегмент у
+    // `$CODELAB_HOME` или абсолютного корня навыков) — ошибка использования
+    // (код `64`, `serve.usage`), а не сбой: хост без защиты пути не
+    // собирается, текст исключения пути не содержит (D6 «Ошибка пути PERM-11
+    // у хоста»).
+    final AgentConfigPaths? agentConfigPaths;
+    try {
+      agentConfigPaths = options.llmScript != null
+          ? null
+          : agentConfigPathsFor(
+              cwd: root,
+              environment: options.environment,
+              extraConfig: options.configPath,
+              // Абсолютные и `~`-элементы `skills.extra_roots` корня запуска —
+              // пути хоста PERM-11 (D19, `skillExtraRoots`).
+              skillExtraRoots: config.skills.extraRoots,
+              hostPaths: style,
+            );
+    } on ConfigUsageException catch (error) {
+      throw UsageError(error.message);
+    }
     // По WebSocket клиент сам выбирает `cwd`, а читать пришлось бы с ФС
     // машины агента: чужой каталог попал бы в промпт (change
     // `add-agent-project-files`, D2). Файлы проекта и `$CODELAB_HOME/AGENTS.md`
@@ -356,16 +395,7 @@ final class AgentHost {
           // Пути PERM-11 (D8): те же входы, что у загрузки конфига. Сценарий
           // `--llm-script` `$CODELAB_HOME` не читает, поэтому защищает только
           // список §7.6.1.
-          agentConfigPaths: options.llmScript != null
-              ? null
-              : agentConfigPathsFor(
-                  cwd: root,
-                  environment: options.environment,
-                  extraConfig: options.configPath,
-                  // Абсолютные и `~`-элементы `skills.extra_roots` корня
-                  // запуска — пути хоста PERM-11 (D19, `skillExtraRoots`).
-                  skillExtraRoots: config.skills.extraRoots,
-                ),
+          agentConfigPaths: agentConfigPaths,
           // Память последней явно выбранной модели (design.md change
           // `optional-default-model`, D8): файл под `$CODELAB_HOME`. Сценарий
           // `--llm-script` детерминирован и от файла пользователя не зависит,
@@ -398,7 +428,7 @@ final class AgentHost {
           // `add-agent-mcp-client`, D3, D6, D9, D10).
           mcp: McpClientConnector(
             transports: McpTransports(
-              stdio: StdioMcpTransportFactory(),
+              stdio: StdioMcpTransportFactory(hostPaths: style),
               http: StreamableHttpTransportFactory(
                 client: client,
                 clock: clock,
@@ -422,6 +452,7 @@ final class AgentHost {
     }
     return AgentHost._(
       core: core,
+      baseEnv: localEnv,
       serverConfig: AcpServerConfig(
         agentInfo: const Implementation(
           name: 'codelab-agent',
@@ -433,7 +464,11 @@ final class AgentHost {
         // и `terminal/*`. Возобновление хода после переподключения — после
         // MVP (change `cancel-turn-on-ws-disconnect`, D1; §13.10).
         detachGrace: Duration.zero,
-        localListing: stdio ? (cwd) => LocalExecutionEnv(cwd: cwd) : null,
+        // Тот же экземпляр стиля, что у базового окружения и фабрики ниже (D7).
+        hostPaths: style,
+        localListing: stdio
+            ? (cwd) => LocalExecutionEnv(cwd: cwd, hostPaths: style)
+            : null,
       ),
       logger: logger,
       clock: clock,

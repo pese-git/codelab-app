@@ -7,12 +7,11 @@
 /// правило живёт в одном месте, а не в двух копиях (`AGENTS.md` §14).
 library;
 
-import 'dart:io';
-
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 
 import '../config/config_loader.dart' show codelabHomeOf, userHomeOf;
 import '../env/local_execution_env.dart';
+import '../env/local_host_paths.dart';
 import 'project_files_loader.dart';
 import 'project_trust.dart';
 import 'skill_roots.dart';
@@ -59,17 +58,43 @@ Future<ProjectExtensions> loadProjectExtensions({
   SkillFilesSource? skillFiles,
   Duration timeout = _defaultPhaseTimeout,
   Duration? skillsTimeout,
+  HostPaths? hostPaths,
 }) async {
-  final shown = Directory(cwd).absolute.path;
+  final style = hostPaths ?? localHostPaths;
+  final (:shown, :problem) = projectFolderOf(cwd, style);
   try {
-    final local = LocalExecutionEnv(cwd: shown, hostEnvironment: environment);
+    if (problem != null) {
+      // Папка вне модели путей (UNC, недопустимый сегмент): пути ядра для неё
+      // нет, `LocalExecutionEnv` не создаётся, фазы не читаются. Причина —
+      // текстом, а не именем `ArgumentError` (D6 «Папка пользователя в
+      // адаптерах»).
+      final failed = PhaseFailed(problem);
+      return ProjectExtensions(
+        cwd: shown,
+        trusted: false,
+        contextRoot: shown,
+        codelabHome: null,
+        projectFiles: failed,
+        skills: config.skills.enabled ? failed : null,
+        skillRoots: const [],
+        preparationError: problem,
+      );
+    }
+    final local = LocalExecutionEnv(
+      cwd: shown,
+      hostEnvironment: environment,
+      hostPaths: style,
+    );
     // Канонизацию и доверие считает одна функция, общая с мостом страницы
     // настроек (SETUP-8, D20.2 change `add-settings-agents-modes`).
-    final (cwd: canonical, :trusted) = await projectTrustAt(
+    final trust = await projectTrustAt(
       config: config,
       folder: shown,
       environment: environment,
+      hostPaths: style,
     );
+    final canonical = trust.cwd!; // `problem` проверен выше
+    final trusted = trust.trusted;
     final codelabHome = codelabHomeOf(environment);
     final userHome = userHomeOf(environment);
     final loader = ProjectFilesLoader(
