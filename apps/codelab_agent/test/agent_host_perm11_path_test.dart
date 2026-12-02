@@ -66,8 +66,16 @@ skills:
     );
   });
 
+  // Процессный кейс идёт только на Windows: на POSIX временная папка
+  // (`/tmp/…`) при стиле `HostPaths.windows` — не абсолютный путь Windows,
+  // и проверка рабочего каталога отвечает кодом 64 раньше, чем дело доходит
+  // до PERM-11 и журнала. Преобразование в `UsageError` проверяет тест выше
+  // на любой ОС.
   test(
     r'runCodelabAgent: code 64 and the serve.usage log, not serve.failed',
+    skip: Platform.isWindows
+        ? false
+        : 'рабочий каталог POSIX не абсолютен для стиля Windows',
     () async {
       final logFile = '${temp.path}/agent.log';
 
