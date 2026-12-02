@@ -49,7 +49,7 @@ export 'src/config/inline_secrets.dart'
         hasInlineSecret,
         literalSecretTag;
 export 'src/config/key_path.dart'
-    show KeyPath, KeyPathSegment, nearestKey, splitKeyPath;
+    show KeyPath, KeyPathSegment, nearestKey, samePath, splitKeyPath;
 export 'src/config/mask_url.dart'
     show
         displaySafeConfigValue,

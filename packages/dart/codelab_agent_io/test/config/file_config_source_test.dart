@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart'
-    show SecretKeyRef, ToolPolicy;
+    show ConfigLoadResult, ConfigTree, HostPaths, SecretKeyRef, ToolPolicy;
 import 'package:codelab_agent_core/testing.dart';
 import 'package:codelab_agent_io/codelab_agent_io.dart';
 import 'package:test/test.dart';
@@ -482,6 +482,74 @@ providers:
     });
   });
 
+  // change `unify-host-paths`, задача 4.3, D6 «Форма cwd загрузчика
+  // конфигурации»; spec agent-configuration «Корень загрузки конфигурации в
+  // форме хоста». Стиль Windows задан швом `hostPaths`, поэтому тесты идут на
+  // Linux; загрузчик — наследник, записывающий `cwd`.
+  group('the form of the loader cwd (D6)', () {
+    late _RecordingLoader recording;
+
+    FileConfigSource openWindows() {
+      final initial = ConfigLoader().load(cwd: cwd, environment: environment());
+      final source = FileConfigSource(
+        initial: initial,
+        cwd: cwd,
+        environment: environment(),
+        clock: clock,
+        logger: logger,
+        loader: recording,
+        hostPaths: HostPaths.windows,
+        directoryEvents: (_) => const Stream<DirectoryChange>.empty(),
+      );
+      sources.add(source);
+      return source;
+    }
+
+    setUp(() => recording = _RecordingLoader());
+
+    test(
+      r'loadForProject(/c/work/proj): the loader gets C:\work\proj',
+      () async {
+        final source = openWindows();
+
+        await source.loadForProject('/c/work/proj');
+
+        expect(recording.cwds, [r'C:\work\proj']);
+      },
+    );
+
+    test('loadForProject(/server/share/proj): no loader call, no config, a '
+        'problem without the path', () async {
+      final source = openWindows();
+
+      final result = await source.loadForProject('/server/share/proj');
+
+      expect(recording.cwds, isEmpty);
+      expect(result.config, isNull);
+      expect(
+        result.issues.single.message,
+        'the project folder is not representable on this host',
+      );
+      expect(
+        '${result.issues.single.source} ${result.issues.single.key} '
+        '${result.issues.single.message}',
+        isNot(contains('server')),
+        reason: 'the path is not repeated in the problem',
+      );
+    });
+
+    test(
+      'load() passes the cwd of the constructor without translation',
+      () async {
+        final source = openWindows();
+
+        await source.load();
+
+        expect(recording.cwds, [cwd]);
+      },
+    );
+  });
+
   group('secrets.yaml', () {
     test('is watched with secrets.backend: file', () async {
       write('$home/config.yaml', '${provider}secrets:\n  backend: file\n');
@@ -563,4 +631,26 @@ providers:
       );
     });
   });
+}
+
+/// Загрузчик-запись: хранит `cwd` каждого вызова и не читает диск
+/// (задача 4.3: проверяется форма `cwd`, а не слои).
+final class _RecordingLoader extends ConfigLoader {
+  final cwds = <String>[];
+
+  @override
+  ConfigLoadResult load({
+    required String cwd,
+    required Map<String, String> environment,
+    ConfigTree? flags,
+    ProviderPreconfigFlags? preconfigFlags,
+    String? extraConfig,
+    bool scripted = false,
+    Set<String> knownVariables = const {},
+    String? platform,
+    List<String>? pinnedTrustedProjects,
+  }) {
+    cwds.add(cwd);
+    return const ConfigLoadResult();
+  }
 }

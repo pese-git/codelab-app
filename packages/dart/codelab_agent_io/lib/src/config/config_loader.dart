@@ -4,7 +4,9 @@ import 'dart:io';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:meta/meta.dart';
 
+import '../env/local_host_paths.dart';
 import '../secrets/secrets_backend_problem.dart';
+import 'canonical_trusted_entry.dart';
 import 'config_link_containment.dart';
 import 'environment_layer.dart';
 import 'legacy_notice.dart';
@@ -233,8 +235,24 @@ String codelabHomeOf(Map<String, String> environment) {
 /// `$CODELAB_HOME` не трогается; `--config` читается. Предупреждения файлов
 /// (`config.file.ignored`) идут в `warnings` результата перед предупреждениями
 /// ядра.
-final class ConfigLoader {
-  ConfigLoader();
+// Не `final`: тест `FileConfigSource` подставляет наследника, который
+// записывает `cwd` (change `unify-host-paths`, задача 4.3).
+class ConfigLoader {
+  /// [hostPaths] — стиль путей хоста для `trusted_projects` (D6 «Доверие:
+  /// порядок перевода»); по умолчанию `localHostPaths`, тест подставляет
+  /// другой стиль.
+  ///
+  /// [resolveDirectory] — шов «раскрыть ссылки каталога хоста» (`null` —
+  /// каталога нет); по умолчанию `resolveSymbolicLinksSync`. Тест подставляет
+  /// результат ОС вида `\\?\C:\…` на Linux (задача 4.3).
+  ConfigLoader({
+    HostPaths? hostPaths,
+    String? Function(String hostPath)? resolveDirectory,
+  }) : _hostPaths = hostPaths ?? localHostPaths,
+       _resolveDirectoryOverride = resolveDirectory;
+
+  final HostPaths _hostPaths;
+  final String? Function(String hostPath)? _resolveDirectoryOverride;
 
   /// Корни, для которых `config.legacy_found` уже выдавалось: одно
   /// предупреждение на процесс и `cwd` (D12), а не на каждую загрузку.
@@ -486,7 +504,7 @@ final class ConfigLoader {
       if (result.tree case final tree?) {
         layers.add(
           kind == ConfigLayerKind.user
-              ? _withCanonicalTrust(tree, environment)
+              ? _withCanonicalTrust(tree, environment, issues, warnings)
               : tree,
         );
       } else {
@@ -690,26 +708,73 @@ final class ConfigLoader {
     return null;
   }
 
-  /// Заменяет существующие элементы `trusted_projects` глобального слоя их
-  /// каноническими путями (`~` раскрыт).
+  /// Заменяет элементы `trusted_projects` глобального слоя каноническими
+  /// путями ядра (`~` раскрыт, ссылки раскрыты).
   ///
   /// Почему здесь: корень запуска канонический (symlink раскрыт), а ядро
   /// сравнивает пути лексически; запись на symlink иначе не доверяла бы
   /// проекту, а подменённая symlink-ом на чужой каталог доверяла бы чужому
-  /// (приоритет 1). Несуществующий элемент остаётся как записан.
+  /// (приоритет 1). Несуществующий элемент остаётся лексическим путём ядра.
+  /// Первая линия обороны от относительного пути — здесь, а не в ядре: до
+  /// диска доходит только то, что `toCore` признал абсолютным (D6 «Доверие:
+  /// порядок перевода»). Относительный элемент — проблема загрузки с ключом
+  /// `trusted_projects[i]` и позицией элемента, неподдерживаемый (UNC,
+  /// устройство) — предупреждение `config.trusted_projects.unsupported_path`;
+  /// отклонённые элементы в дерево слоя не попадают.
   ConfigTree _withCanonicalTrust(
     ConfigTree tree,
     Map<String, String> environment,
+    List<ConfigIssue> issues,
+    List<ConfigIssue> warnings,
   ) {
     final roots = tree.values['trusted_projects'];
     if (roots is! List<Object?>) {
       return tree;
     }
     final home = userHomeOf(environment);
-    final canonical = <Object?>[
-      for (final root in roots)
-        if (root is String) _canonicalEntry(root, home) else root,
-    ];
+    final canonical = <Object?>[];
+    for (var i = 0; i < roots.length; i++) {
+      final root = roots[i];
+      if (root is! String) {
+        canonical.add(root);
+        continue;
+      }
+      final key = KeyPath('trusted_projects').at(i).value;
+      final position = tree.positions[key];
+      switch (canonicalTrustedEntry(
+        root,
+        home: home,
+        hostPaths: _hostPaths,
+        resolve: _resolveDirectory,
+      )) {
+        case TrustedEntryPath(:final path):
+          canonical.add(path);
+        case TrustedEntryProblem(:final message):
+          issues.add(
+            ConfigIssue(
+              kind: ConfigIssueKind.value,
+              key: key,
+              source: tree.source,
+              line: position?.line,
+              column: position?.column,
+              message: message,
+            ),
+          );
+        case TrustedEntryUnsupported(:final message):
+          warnings.add(
+            ConfigIssue(
+              kind: ConfigIssueKind.value,
+              key: key,
+              source: tree.source,
+              line: position?.line,
+              column: position?.column,
+              message: message,
+              event: 'config.trusted_projects.unsupported_path',
+              fields: {'key': key},
+            ),
+          );
+      }
+    }
     return ConfigTree(
       kind: tree.kind,
       source: tree.source,
@@ -718,12 +783,16 @@ final class ConfigLoader {
     );
   }
 
-  String _canonicalEntry(String entry, String? home) {
-    final expanded = _expandHomeTilde(entry, home);
+  /// Шов `resolve` канонизации: раскрытые ссылки каталога или `null`, если
+  /// каталога нет или он недоступен.
+  String? _resolveDirectory(String hostPath) {
+    if (_resolveDirectoryOverride case final override?) {
+      return override(hostPath);
+    }
     try {
-      return Directory(expanded).resolveSymbolicLinksSync();
+      return Directory(hostPath).resolveSymbolicLinksSync();
     } on FileSystemException {
-      return entry;
+      return null;
     }
   }
 

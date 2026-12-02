@@ -86,9 +86,9 @@ Future<ProjectTrust> projectTrustAt({
     case Ok(:final value):
       return (
         cwd: value,
-        trusted: config.trustedProjects.any(
-          (r) => r.replaceAll('\\', '/') == value,
-        ),
+        // Элементы `trusted_projects` — пути ядра (D6 «Папка пользователя в
+        // адаптерах»), как и `value`: сравнение по компонентам, не по строке.
+        trusted: config.trustedProjects.any((r) => samePath(r, value)),
         problem: null,
       );
     case Err():

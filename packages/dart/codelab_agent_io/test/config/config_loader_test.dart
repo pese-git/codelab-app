@@ -808,6 +808,50 @@ mcp:
       expect(result.config!.projectRoot, realCwd());
       expect(result.config!.budget.maxSteps, 20);
     });
+
+    // change `unify-host-paths`, задача 4.3, D6: `projectRoot` — путь ядра.
+    // На POSIX он совпадает с путём хоста (тест выше); форму Windows
+    // проверяет шов `hostPaths: HostPaths.windows` и фейковый `resolve` корня.
+    group('is a core path (Windows style through the seam, D6)', () {
+      // Валидная пользовательская конфигурация: иначе проблемой станет
+      // отсутствие модели, а не форма корня.
+      setUp(() => write('$home/config.yaml', provider));
+
+      ConfigLoadResult loadRoot(
+        String hostCwd,
+        String? Function(String hostPath) resolve,
+      ) => ConfigLoader(
+        hostPaths: HostPaths.windows,
+        resolveDirectory: resolve,
+      ).load(cwd: hostCwd, environment: {'CODELAB_HOME': home});
+
+      test(r'the resolved \\?\C:\… becomes /c/…', () {
+        final result = loadRoot(r'C:\work\proj', (_) => r'\\?\C:\work\proj');
+
+        expect(result.issues, isEmpty, reason: result.issues.join('\n'));
+        expect(result.config!.projectRoot, '/c/work/proj');
+      });
+
+      test('a root that does not exist: the lexical core path', () {
+        final result = loadRoot(r'C:\work\proj', (_) => null);
+
+        expect(result.issues, isEmpty, reason: result.issues.join('\n'));
+        expect(result.config!.projectRoot, '/c/work/proj');
+      });
+
+      test('a root resolved to UNC: a problem of the load, no config', () {
+        final result = loadRoot(
+          r'C:\work\proj',
+          (_) => r'\\?\UNC\server\share\proj',
+        );
+
+        expect(result.config, isNull);
+        expect(
+          result.issues.single.message,
+          'the project root is not supported: UNC and device paths',
+        );
+      });
+    });
   });
 }
 

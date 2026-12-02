@@ -7,6 +7,7 @@ import 'dart:async';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 
+import '../env/local_host_paths.dart';
 import 'agent_config_paths.dart';
 import 'config_link_containment.dart';
 import 'config_loader.dart';
@@ -66,7 +67,11 @@ final class FileConfigSource implements ConfigSource, ProjectConfigLoader {
     ConfigLoader? loader,
     DirectoryEventsFactory? directoryEvents,
     ConfigFileProbe? probe,
+    HostPaths? hostPaths,
   }) : _cwd = cwd,
+       // ЗАГЛУШКА задачи 4.3 (красные тесты): стиль принимается, но не
+       // используется; перевод `toHost` в `loadForProject` — задача 4.4.
+       _hostPaths = hostPaths ?? localHostPaths,
        _environment = Map.unmodifiable(environment),
        _flags = flags,
        _preconfigFlags = preconfigFlags,
@@ -121,6 +126,8 @@ final class FileConfigSource implements ConfigSource, ProjectConfigLoader {
   final ConfigLoadResult initial;
 
   final String _cwd;
+  // ignore: unused_field, заглушка 4.3: поле начнёт использоваться в 4.4
+  final HostPaths _hostPaths;
   final Logger _logger;
   late final Set<String> _projectFiles = projectLayerFiles(_cwd).toSet();
   final Map<String, String> _environment;

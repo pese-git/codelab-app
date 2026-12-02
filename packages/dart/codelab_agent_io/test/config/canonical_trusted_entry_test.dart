@@ -48,8 +48,8 @@ void main() {
     }
 
     for (final (entry, text) in [
-      (r'\server\share\proj', uncText),
-      (r'\?\C:\proj', uncText),
+      (r'\\server\share\proj', uncText),
+      (r'\\?\C:\proj', uncText),
       (r'C:\proj\nul', segmentText),
     ]) {
       test(
@@ -80,7 +80,7 @@ void main() {
       final out = run(
         r'C:\proj',
         hostPaths: HostPaths.windows,
-        answers: {r'C:\proj': r'\server\share\proj'},
+        answers: {r'C:\proj': r'\\server\share\proj'},
       );
 
       expect(out.calls, [r'C:\proj']);
