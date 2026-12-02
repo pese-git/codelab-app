@@ -124,6 +124,49 @@ void main() {
     });
   });
 
+  // Change `unify-host-paths`, задача 4.10а; spec agent-configuration, сценарий
+  // «Виды элемента по стилю»; D6 «Вид корня навыков»: вид корня определяет стиль
+  // хоста вызывающего. Стиль задан явно, тест идёт на любой ОС.
+  group('вид корня по стилю хоста (D6)', () {
+    AgentConfigSnapshot untrusted() => snapshot(
+      layers: {
+        ConfigLayer.user: layer(
+          const ConfigTarget.user(),
+          '/h/config.yaml',
+          const {},
+        ),
+      },
+    );
+
+    test(r'posix: выдача согласия на C:\skills у недоверенного проекта '
+        'отклонена как на относительный корень', () {
+      final result = skillsListEdit(
+        untrusted(),
+        rootsKey,
+        r'C:\skills',
+        present: true,
+        hostPaths: HostPaths.posix,
+      );
+
+      expect(
+        (result as SkillsListRefused).refusal,
+        isA<SkillsListUntrustedProject>(),
+      );
+    });
+
+    test(r'windows: C:\skills — абсолютный корень, отказа нет', () {
+      final result = skillsListEdit(
+        untrusted(),
+        rootsKey,
+        r'C:\skills',
+        present: true,
+        hostPaths: HostPaths.windows,
+      );
+
+      expect(result, isA<SkillsListPlan>());
+    });
+  });
+
   group('порядок причин отказа (D5)', () {
     // Недоверенный проект: ядро заполнило `withoutProjectValues` (пусто),
     // слоя user в снимке нет (файл не прочитан), проект выключает `p`.

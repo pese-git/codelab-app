@@ -59,17 +59,21 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
   /// `realpath` (`PathResolver`), а окружение без резолвера оставило бы
   /// границу лексической, и symlink наружу прошёл бы незамеченным
   /// (приоритет 1). Поэтому тип сужен до реализации, которая резолвер имеет.
+  ///
+  /// [hostPaths] — стиль путей хоста: им переводятся `home`/`userHome` и корни
+  /// `skills.extra_roots` (D6 «Папка пользователя в адаптерах», change
+  /// `unify-host-paths`). По умолчанию `localHostPaths`; параметр не зависит от
+  /// `local.hostPaths` — композиция передаёт один и тот же стиль обоим, а тест
+  /// может задать стиль загрузчика отдельно.
   ProjectFilesLoader({
     required String? home,
     String? userHome,
     required LocalExecutionEnv local,
-    // ЗАГЛУШКА задачи 4.9 (change `unify-host-paths`): стиль хоста для
-    // перевода `home`/`userHome`; пока не используется (4.10).
     HostPaths? hostPaths,
-  }) : home = _corePathOrNull(home, local.hostPaths),
-       userHome = _corePathOrNull(userHome, local.hostPaths),
+  }) : _hostPaths = hostPaths ?? localHostPaths,
+       home = _corePathOrNull(home, hostPaths ?? localHostPaths),
+       userHome = _corePathOrNull(userHome, hostPaths ?? localHostPaths),
        _local = local,
-       _hostPaths = local.hostPaths,
        _beforeOpen = null;
 
   /// Точка внедрения для тестов fail-closed веток, недостижимых через
@@ -139,8 +143,8 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
   final String? userHome;
   final ExecutionEnv _local;
 
-  /// Стиль путей окружения [_local]: тем же экземпляром переводятся корни
-  /// навыков и пути проверки чтения (D7 «Один стиль на хост»).
+  /// Стиль путей хоста загрузчика (параметр конструктора): им переводятся
+  /// корни навыков и пути проверки чтения (D7 «Один стиль на хост»).
   final HostPaths _hostPaths;
 
   /// Тестовый хук между проверкой и открытием файла; `null` в продакшене.
@@ -906,7 +910,7 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
     List<ExtensionDiagnostic> diagnostics,
   ) async {
     // Подъём общий с PERM-11 (`projectLevels`): списки корней не расходятся.
-    final result = projectLevels(cwd, windows: _hostPaths.isWindows);
+    final result = projectLevels(cwd, hostPaths: _hostPaths);
     if (result.limitHit) {
       diagnostics.add(
         ExtensionDiagnostic(

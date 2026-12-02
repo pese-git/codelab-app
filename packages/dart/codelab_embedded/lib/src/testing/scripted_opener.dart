@@ -90,7 +90,12 @@ EmbeddedAgentOpener scriptedEmbeddedAgentOpener({
     }
     final hostPaths = localHostPaths;
     final env = LocalExecutionEnv(cwd: cwd, hostPaths: hostPaths);
-    final loader = ProjectFilesLoader(home: null, userHome: null, local: env);
+    final loader = ProjectFilesLoader(
+      home: null,
+      userHome: null,
+      local: env,
+      hostPaths: hostPaths,
+    );
     // Сети у сценария нет: запрос к провайдеру — ошибка теста. Тот же клиент
     // стоит под HTTP-транспортом MCP.
     final http = MockClient(

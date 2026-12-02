@@ -277,10 +277,7 @@ Future<List<String>> sessionSkillRootsFor({
 }) async {
   final style = hostPaths ?? localHostPaths;
   // Подъём — тот же, что у загрузчика (`projectLevels`): списки не расходятся.
-  final (:levels, found: _, limitHit: _) = projectLevels(
-    cwd,
-    windows: style.isWindows,
-  );
+  final (:levels, found: _, limitHit: _) = projectLevels(cwd, hostPaths: style);
   final start = levels.last;
   final roots = <String>[
     // Порядок приоритета: от `cwd` вверх.

@@ -172,6 +172,7 @@ EmbeddedAgentOpener localEmbeddedAgentOpener({
     home: home,
     userHome: userHomeOf(environment),
     local: env,
+    hostPaths: style,
   );
   // Источник перезагрузки (D7, D13): параметры загрузки те же, что у
   // `ConfigLoader().load` выше, а наблюдатель стартует в конструкторе, поэтому

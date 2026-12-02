@@ -8,6 +8,7 @@ import 'package:codelab_agent_core/codelab_agent_core.dart'
         ConfigEdit,
         ConfigLayer,
         ConfigSnapshot,
+        HostPaths,
         SetValue,
         UnsetValue,
         isRelativeSkillRoot;
@@ -193,6 +194,10 @@ SkillsListEditResult skillsListEdit(
   String key,
   String element, {
   required bool present,
+  // ЗАГЛУШКА задачи 4.10а (change `unify-host-paths`, D6 «Вид корня навыков»):
+  // параметр принят ради компиляции красных тестов и пока не используется;
+  // 4.10б сделает его обязательным и передаст в `isRelativeSkillRoot`.
+  HostPaths? hostPaths,
 }) {
   if (key != _disabledKey && key != _rootsKey) {
     throw ArgumentError.value(key, 'key', 'is not a skills list key');
