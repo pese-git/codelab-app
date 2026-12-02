@@ -72,10 +72,27 @@ UNC здесь распознаётся, хотя агент UNC-`cwd` откл�
 
 Схема пакетов ADR-0002, направление зависимостей и граф `README.md` не меняются. Новое правило сторожа нужно: без него `package:path/` верхнего уровня можно было бы импортировать из любого файла kit. После реализации запускается `melos run web-compile`.
 
+### D5. Стиль хоста в `skillsListEdit` из desktop (передано из этапа 2 `unify-host-paths`)
+
+Проблема. Этап 2 `unify-host-paths` определил вид элемента `skills.extra_roots` по `HostPaths` хоста (его D6 «Вид корня навыков»). У `skillsListEdit` моста `codelab_setup` параметр `hostPaths` остался необязательным с умолчанием `HostPaths.posix` — осознанное временное решение (его D6 «`skillsListEdit`: необязательный стиль»). Desktop (`apps/codelab_desktop/lib/features/settings/application/skills_settings_cubit.dart`) вызывает функцию без стиля: мост не экспортирует ни `HostPaths`, ни `localHostPaths`, а импорт `package:codelab_agent_*` в desktop запрещён (`AGENTS.md` §5). Итог на Windows: выдача согласия на `skills.extra_roots` вида `C:\skills` у недоверенного проекта отклоняется как для относительного корня. Это fail-closed, но функциональный пробел.
+
+Предлагаемое решение (утверждается вместе с задачами раздела 5):
+- основной барель `codelab_setup` реэкспортирует тип `HostPaths` ядра (`show HostPaths`): тип чистый и web-безопасный;
+- `package:codelab_setup/io.dart` реэкспортирует `localHostPaths` из `codelab_agent_io`;
+- composition root desktop (`apps/codelab_desktop/lib/app/`) берёт `localHostPaths` один раз и передаёт его в `SkillsSettingsCubit` конструктором; кубит передаёт его в `skillsListEdit(…, hostPaths:)`. Кубит (application) сам `io.dart` не импортирует, ОС не читает (`platform-integration.md`: платформа — шов, а не скрытое чтение);
+- после этого умолчание `HostPaths.posix` у `skillsListEdit` СЛЕДУЕТ сделать обязательным параметром или оставить с doc-комментарием «только для web-части»; выбор — в задаче 5.2 по числу затронутых вызовов.
+
+Альтернативы:
+- **Обёртка в `io.dart`** (`skillsListEditOnHost` со стилем `localHostPaths`). Меньше правок кубита, но кубит тогда импортирует `io.dart` моста в слое application или получает функцию-замыкание; два входа в одно правило. Не предпочтительно;
+- **Угадывать стиль по `cwd` страницы настроек** (как D1 для места вызова). D1 оправдан тем, что kit только отображает путь; здесь стиль решает выдачу согласия (безопасность), а угадывание по строке отвергнуто D7 `unify-host-paths`. Отклонено.
+
+Пакеты: `codelab_setup` (мост, зона `agent-core-engineer`) и `apps/codelab_desktop`. Новых рёбер нет: desktop уже зависит от `codelab_setup`, а `codelab_setup` — от `codelab_agent_core` и `codelab_agent_io`. Правило сторожа не нужно: allowlist desktop не меняется. Web-безопасность основного бареля `codelab_setup` сохраняется (`HostPaths` без `dart:io`); после правки — `web-compile`.
+
 ## Risks / Trade-offs
 
 - **[Регистр]** → Сравнение без учёта регистра может показать относительным путь в каталоге, который отличается только регистром, на регистрозависимом каталоге Windows. Это только отображение. Открытие файла проверяет `IoProjectFiles` по каноническому корню, `fs/*` — `fs_access.dart` с учётом регистра (D1).
 - **[Сырое значение модели]** → Относительный путь, путь с другого диска и путь ядра в `rawInput` показываются как есть (D2, D3). Исключения нет, но и относительного пути нет до change о путях для модели (Q3 `unify-host-paths`).
+- **[Согласие на корень навыков из desktop на Windows]** → До задач раздела 5 desktop отказывает в согласии на абсолютный `skills.extra_roots` (`C:\skills`) как на относительный (D5). Это fail-closed; обойти можно правкой файла конфигурации. После раздела 5 стиль приходит из composition root, лишнего согласия не возникает: правило остаётся в ядре (`isRelativeSkillRoot`).
 - **[Без этапа 1 `unify-host-paths`]** → Агент шлёт `/c/proj/…`. Kit при `cwd` `C:\proj` показывает путь как есть и даёт `null` у `relativeToRoot`, как и сейчас, то есть регресса нет.
 - **[Порядок с `add-file-tree-ignore-watch-follow`]** → Если его итерация 5 придёт раньше этого change, «Open file» и Following на Windows не дают действия. Это не регресс, но приёмку Windows того change надо делать после этого.
 - **[Пересечение дельт]** → Требование сторожа меняют `unify-host-paths` и `align-cross-cutting-specs`. Требование «Чтение папки проекта в границах рабочей папки» может изменить `add-file-tree-ignore-watch-follow` (его открытый вопрос о членах порта). При архивации дельта переносится поверх текста уже архивированных (задача 4.3).

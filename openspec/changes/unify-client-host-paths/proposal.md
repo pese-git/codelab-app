@@ -11,7 +11,8 @@ Change `unify-host-paths` переводит пути на границе ACP а
 - `relativeToRoot` и `ToolRowFormatter` выбирают контекст `package:path` по стилю `cwd` сессии: корень диска или UNC → `p.windows`, иначе `p.posix`. `relative` вызывается только после `isWithin`; путь, который не внутри базы (относительный, с другого диска, путь ядра `/c/proj/…` при `cwd` `C:\proj`), строка инструмента показывает как есть, а `relativeToRoot` возвращает `null`, без исключения. Результат `relativeToRoot` остаётся POSIX-путём от корня с `/`.
 - spec acp-client-kit: MODIFIED «Чтение папки проекта в границах рабочей папки» — правила `relativeToRoot` по стилю `cwd`, оговорка «без новых зависимостей, кроме `path`»; ADDED «Путь в детали строки инструмента по стилю cwd сессии».
 - Kit получает прямую зависимость `path: ^1.9.0`. `path` web-безопасен и уже транзитивен через `codelab_client_acp`. Импорт `package:path/` разрешён только двум файлам, используются только явные контексты (spec workspace-architecture, MODIFIED «Автоматический сторож границ пакетов»: `kitAllowlist` += `path`, правило импорта).
-- Desktop и CLI кода не меняют. Desktop получает тесты маппера строки ленты и подписи шага расхода с `cwd` Windows; для обоих — ручная приёмка отображения путей на Windows.
+- Desktop и CLI кода путей kit не меняют. Desktop получает тесты маппера строки ленты и подписи шага расхода с `cwd` Windows; для обоих — ручная приёмка отображения путей на Windows.
+- Передано из этапа 2 `unify-host-paths` (его D6 «`skillsListEdit`: необязательный стиль»): desktop передаёт стиль хоста в `skillsListEdit`; мост `codelab_setup` экспортирует стиль хоста (тип `HostPaths` в основном бареле, `localHostPaths` в `io.dart`) или обёртку. Сейчас desktop вызывает функцию без стиля, и на Windows выдача согласия на `skills.extra_roots` вида `C:\skills` отклоняется как для относительного корня (fail-closed, функциональный пробел). Решение — D5, задачи — раздел 5.
 
 ## Не входит
 
@@ -44,9 +45,10 @@ Change `unify-host-paths` переводит пути на границе ACP а
 - **Пакеты:**
   - `codelab_client_core` — зависимость `path`, `relativeToRoot`, `ToolRowFormatter`;
   - `codelab_architecture_tests` — `kitAllowlist`, правило в `rules.dart`;
-  - `apps/codelab_desktop` — только тесты (маппер строки ленты, подпись шага расхода).
+  - `apps/codelab_desktop` — тесты (маппер строки ленты, подпись шага расхода) и передача стиля хоста в `skillsListEdit` (`SkillsSettingsCubit`, composition root; D5);
+  - `codelab_setup` — реэкспорт `HostPaths` (основной барель) и `localHostPaths` (`io.dart`) (D5).
 - **Направление зависимостей не меняется**, новых пакетов и рёбер между пакетами монорепо нет. Граф в `README.md` не меняется. Kit остаётся web-безопасным.
-- **Публичный API** не меняется: сигнатуры `relativeToRoot` и `ToolRowFormatter.format` прежние.
+- **Публичный API:** сигнатуры `relativeToRoot` и `ToolRowFormatter.format` прежние. Мост `codelab_setup` расширяется реэкспортами `HostPaths` и `localHostPaths`; сигнатура `skillsListEdit` может стать строже (обязательный `hostPaths`, D5).
 - **Пересечение дельт.**
   - Требование «Автоматический сторож границ пакетов» меняют и `unify-host-paths` (PKG-2 ядра), и `align-cross-cutting-specs`. Тот change, что архивируется позже, переносит свою дельту поверх текста уже архивированных (задача 4.3).
   - Требование acp-client-kit «Чтение папки проекта в границах рабочей папки» может изменить и `add-file-tree-ignore-watch-follow`: его открытый вопрос (design.md, Risks, Open Questions) — MODIFIED того же требования с членами порта `list(…, IgnoreStack)` и `watch`, решение до его задачи 3.3. Если он это сделает, тот change, что архивируется позже, переносит свою дельту поверх текста первого (задача 4.3). Иначе архивация второго откатит правку первого: члены порта или правила `relativeToRoot` и оговорку о `path`.

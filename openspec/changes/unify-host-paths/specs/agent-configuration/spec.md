@@ -49,7 +49,7 @@
 - **THEN** `SkillFiles.sessionRoots` содержит `/c/proj/.codelab/skills`, `/c/proj/.agents/skills` и элемент `C:\skills\nul` как есть, есть диагностика `unresolved_root` уровня `warning`, исключения нет, и политика сессии защищает корни проекта (`project_files_loader_test.dart` или тест `sessionRoots`, идёт на любой ОС)
 
 ### Requirement: Вид элемента skills.extra_roots по стилю хоста
-Вид элемента `skills.extra_roots` (абсолютный, `~`/`~/…`, относительный) SHALL определяться по `HostPaths` хоста, а не регулярным выражением (design.md change `unify-host-paths`, D6 «Вид корня навыков»): элемент абсолютный, если `HostPaths.toCore` даёт `Ok` или отказ с причиной, отличной от `notAbsolute` и `empty`; относительный — если отказ `notAbsolute` и элемент не начинается с `~` и не содержит `://`. Функции `isAbsoluteSkillRoot` и `isRelativeSkillRoot` ядра SHALL получать вариант `HostPaths` от вызывающего; ядро НЕ SHALL выбирать стиль само. Абсолютный элемент, который `toCore` отклоняет, SHALL обрабатываться правилом «Пути PERM-11 без пропуска», а НЕ SHALL приклеиваться к `cwd` сессии.
+Вид элемента `skills.extra_roots` (абсолютный, `~`/`~/…`, относительный) SHALL определяться по `HostPaths` хоста, а не регулярным выражением (design.md change `unify-host-paths`, D6 «Вид корня навыков»): элемент абсолютный, если `HostPaths.toCore` даёт `Ok` или отказ с причиной, отличной от `notAbsolute` и `empty`; относительный — если отказ `notAbsolute` и элемент не начинается с `~` и не содержит `://`. Функции `isAbsoluteSkillRoot` и `isRelativeSkillRoot` ядра SHALL получать вариант `HostPaths` от вызывающего обязательным параметром; ядро НЕ SHALL выбирать стиль само. `skillsListEdit` моста `codelab_setup` SHALL принимать стиль от вызывающего; без него SHALL действовать `HostPaths.posix`, при котором путь Windows считается относительным (лишний отказ, а не лишнее согласие). Абсолютный элемент, который `toCore` отклоняет, SHALL обрабатываться правилом «Пути PERM-11 без пропуска», а НЕ SHALL приклеиваться к `cwd` сессии.
 
 #### Scenario: UNC в extra_roots на Windows
 - **WHEN** на Windows глобальный конфиг задаёт `skills.extra_roots: ['\\server\share\skills']` (в YAML — с экранированием), и хост собирает агента
@@ -58,6 +58,10 @@
 #### Scenario: Виды элемента по стилю
 - **WHEN** `isAbsoluteSkillRoot` и `isRelativeSkillRoot` получают `C:\skills`, `\\server\share\s`, `\work`, `.claude/skills`, `~/s` с `HostPaths.windows` и `C:\skills`, `/opt/s`, `.claude/skills` с `HostPaths.posix`
 - **THEN** с `HostPaths.windows` абсолютны `C:\skills`, `\\server\share\s` и `\work`, относителен `.claude/skills`, `~/s` — ни то ни другое; с `HostPaths.posix` абсолютен `/opt/s`, а `C:\skills` и `.claude/skills` — относительны (`skill_root_entry_test.dart`)
+
+#### Scenario: Стиль skillsListEdit по умолчанию
+- **WHEN** `skillsListEdit` моста `codelab_setup` вызывают без `hostPaths` для выдачи согласия на элемент `skills.extra_roots` `C:\skills` у недоверенного проекта
+- **THEN** стиль — `HostPaths.posix`, элемент считается относительным, и выдача отклоняется `SkillsListUntrustedProject` (fail-closed), а не разрешается; io-часть моста передаёт `localHostPaths` явно. Умолчание — временное решение этапа 2: вызов desktop без стиля исправляет change `unify-client-host-paths` (design.md change `unify-host-paths`, D6 «`skillsListEdit`: необязательный стиль»)
 
 ### Requirement: Папка проекта пользователя вне модели путей
 Функции, которые канонизируют папку проекта, заданную пользователем или клиентом (`projectTrustAt`, `loadProjectExtensions` в `codelab_agent_io`, `agentDefinitionRowsAt` в `codelab_setup`), SHALL проверять папку `HostPaths.toCore` до создания `LocalExecutionEnv` (design.md change `unify-host-paths`, D6 «Папка пользователя в адаптерах»). Отказ SHALL давать результат «проект недоверенный, без канонизации»: файлы проекта не читаются, текст причины — `the working directory is not supported: <причина>` без пути; исключение `ArgumentError` НЕ SHALL доходить до вызывающего. `realpath` папки SHALL вызываться с путём ядра.
@@ -119,7 +123,7 @@
 - **THEN** загрузчик не вызывается, результат без `config` и с проблемой `the project folder is not representable on this host`, а рантайм отказывает сессии `ProjectConfigException`, а не открывает её без проектного `permissions.deny`
 
 ### Requirement: Абсолютный путь файла конфигурации по стилю хоста
-Абсолютность путей `CODELAB_CONFIG`, `--config`, `codelabHome` писателя конфигурации и списка наблюдаемых файлов SHALL определяться одной функцией `isAbsoluteConfigPath` по `HostPaths` хоста: путь абсолютный, если `toCore` даёт `Ok` (design.md change `unify-host-paths`, D6 «`isAbsoluteConfigPath`»). На Windows `C:\…` и `C:/…` SHALL оставаться абсолютными, на POSIX — только `/…`. Цель символической ссылки проектного слоя, которую `toCore` отклоняет как UNC, устройство или путь с недопустимым сегментом, SHALL отклонять слой (`ConfigLinkException`, проблема загрузки или ошибка записи), а НЕ SHALL приклеиваться к пройденному пути как относительная (design.md change `unify-host-paths`, D6 «Пути хоста, которые остаются вне `HostPaths`»).
+Абсолютность путей `CODELAB_CONFIG`, `--config`, `codelabHome` писателя конфигурации и списка наблюдаемых файлов SHALL определяться одной функцией `isAbsoluteConfigPath` по `HostPaths` хоста: путь абсолютный, если `toCore` даёт `Ok` (design.md change `unify-host-paths`, D6 «`isAbsoluteConfigPath`»). На Windows `C:\…` и `C:/…` SHALL оставаться абсолютными, на POSIX — только `/…`. Цель символической ссылки проектного слоя, которую `toCore` отклоняет как UNC, устройство или путь с недопустимым сегментом, SHALL отклонять слой (`ConfigLinkException`, проблема загрузки или ошибка записи), а НЕ SHALL приклеиваться к пройденному пути как относительная (design.md change `unify-host-paths`, D6 «Пути хоста, которые остаются вне `HostPaths`»). На Windows цель ссылки, первый сегмент которой — `UNC` без учёта регистра (форма, в которой `Link.targetSync` отдаёт UNC-цель `\\server\share\x`: `UNC\server\share\x`), SHALL тоже отклонять слой `ConfigLinkException`, хотя `toCore` считает такую строку относительной; ложный отказ относительной ссылки в каталог с именем `UNC` допустим (fail-closed; D6 «Цель ссылки `UNC\…`»).
 
 #### Scenario: Путь Windows в CODELAB_CONFIG на POSIX
 - **WHEN** на POSIX `CODELAB_CONFIG` равен `C:\x.yaml`, и запускается `codelab-agent serve`
@@ -131,4 +135,8 @@
 
 #### Scenario: Ссылка проектного слоя на UNC
 - **WHEN** на Windows `C:\proj\.codelab\config.yaml` — символическая ссылка с целью `\\server\share\config.yaml`, и загрузчик или писатель разрешает этот слой
-- **THEN** слой отклонён `ConfigLinkException` (у загрузчика — проблема с путём слоя, без цели ссылки), а цель не читается и не пишется (`config_link_containment_test.dart`, `@TestOn('windows')`: символические ссылки нужны настоящие)
+- **THEN** слой отклонён `ConfigLinkException` (у загрузчика — проблема с путём слоя, без цели ссылки), а цель не читается и не пишется, хотя `Link.targetSync` отдаёт цель как `UNC\server\share\config.yaml` (`config_link_containment_test.dart`, `@TestOn('windows')`: символические ссылки нужны настоящие)
+
+#### Scenario: Относительная ссылка в каталог UNC на Windows
+- **WHEN** на Windows `C:\proj\.codelab\config.yaml` — символическая ссылка с относительной целью `UNC\config.yaml` (каталог с именем `UNC` рядом со слоем)
+- **THEN** слой отклонён `ConfigLinkException('unsupported symbolic link target')`, как ссылка на UNC: по строке цели эти случаи неразличимы, отказ — безопасная сторона; на POSIX цель `UNC/config.yaml` по-прежнему относительная
