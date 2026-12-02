@@ -39,9 +39,9 @@ import 'config_paths.dart' show canonicalDirectory;
 /// (наблюдателю нужен путь, который пишет писатель). Неверный
 /// `CODELAB_HOME` бросает `ConfigUsageException`, как загрузчик.
 ///
-/// ЗАГЛУШКА задачи 4.7 (change `unify-host-paths`): [hostPaths] — стиль хоста
-/// для абсолютности явного файла; принят для компиляции красных тестов и пока
-/// не используется (4.8).
+/// [hostPaths] — стиль хоста для абсолютности явного файла (`--config`,
+/// `CODELAB_CONFIG`; D6 «`isAbsoluteConfigPath`»): относительный путь
+/// клеится к корню так же, как у загрузчика. `null` — `localHostPaths`.
 List<String> watchedConfigFiles({
   required String cwd,
   required Map<String, String> environment,
@@ -54,6 +54,7 @@ List<String> watchedConfigFiles({
     environment: environment,
     extraConfig: extraConfig,
     secretsFile: secretsFile,
+    hostPaths: hostPaths,
   ))
     path,
 ];
@@ -66,6 +67,7 @@ List<(String path, String source)> _watchedWithSources({
   required Map<String, String> environment,
   String? extraConfig,
   bool secretsFile = false,
+  HostPaths? hostPaths,
 }) {
   final home = codelabHomeOf(environment);
   final root = canonicalDirectory(cwd);
@@ -75,7 +77,9 @@ List<(String path, String source)> _watchedWithSources({
     ('$home/config.yaml', 'CODELAB_HOME'),
     if (explicit != null)
       (
-        isAbsoluteConfigPath(explicit) ? explicit : '$root/$explicit',
+        isAbsoluteConfigPath(explicit, hostPaths: hostPaths)
+            ? explicit
+            : '$root/$explicit',
         fromFlag != null ? '--config' : 'CODELAB_CONFIG',
       ),
     // Пути проектных слоёв строит `projectLayerFiles` (8.5): источник файлов
@@ -185,6 +189,7 @@ AgentConfigPaths agentConfigPathsFor({
       // тогда, когда бэкенд позже переключат на `file` (решение пользователя
       // 2026-11-03); наблюдение (`watchedConfigFiles`) зависит от бэкенда.
       secretsFile: true,
+      hostPaths: style,
     ),
     // PERM-11 (design.md change `optional-default-model`, D7): память
     // последней модели влияет на выбор модели следующих сессий, поэтому

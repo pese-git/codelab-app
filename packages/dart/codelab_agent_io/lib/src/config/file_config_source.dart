@@ -76,7 +76,9 @@ final class FileConfigSource implements ConfigSource, ProjectConfigLoader {
        // Относительный `--config` загрузчик разрешает от `cwd`, а у сессии
        // другой папки `cwd` иной: путь фиксируется от корня запуска один раз,
        // иначе сессия `/B` читала бы другой файл (D21).
-       _extraConfig = extraConfig == null || isAbsoluteConfigPath(extraConfig)
+       _extraConfig =
+           extraConfig == null ||
+               isAbsoluteConfigPath(extraConfig, hostPaths: hostPaths)
            ? extraConfig
            : '$cwd/$extraConfig',
        _logger = logger,
@@ -91,6 +93,7 @@ final class FileConfigSource implements ConfigSource, ProjectConfigLoader {
           environment: environment,
           extraConfig: extraConfig,
           secretsFile: host?.secretsBackend == 'file',
+          hostPaths: hostPaths,
         ),
         clock: clock,
         logger: logger,

@@ -34,17 +34,19 @@ final class ConfigUsageException implements Exception {
   String toString() => 'ConfigUsageException: $message';
 }
 
-/// Абсолютный ли путь: POSIX `/…` или Windows `C:\\…` / `C:/…`.
+/// Абсолютный ли путь файла конфигурации по стилю хоста: `hostPaths.toCore`
+/// даёт `Ok` (change `unify-host-paths`, D6 «`isAbsoluteConfigPath`»).
 ///
-/// Почему отдельно: одну проверку используют загрузчик и подкоманды `secret`
-/// (design.md change `add-agent-secret-store`, D8), и она не должна
-/// расходиться.
+/// Почему через `HostPaths`: прежняя проверка принимала `C:\x.yaml` и на
+/// POSIX, где это относительное имя файла, и пропускала UNC и `nul` на
+/// Windows. Теперь «абсолютный» значит «хост его поймёт и ядро переведёт».
 ///
-/// ЗАГЛУШКА задачи 4.7 (change `unify-host-paths`): [hostPaths] принят для
-/// компиляции красных тестов и пока не используется; правило «`toCore` даёт
-/// `Ok`» — в 4.8 (D6 «`isAbsoluteConfigPath`»).
+/// Как использовать: одну проверку вызывают загрузчик, подкоманды `secret`,
+/// писатель и список наблюдаемых файлов (D8 `add-agent-secret-store`: она не
+/// должна расходиться). [hostPaths] — стиль хоста там, где он есть (шов
+/// теста); `null` — `localHostPaths`.
 bool isAbsoluteConfigPath(String path, {HostPaths? hostPaths}) =>
-    path.startsWith('/') || RegExp(r'^[A-Za-z]:[\\/]').hasMatch(path);
+    (hostPaths ?? localHostPaths).toCore(path) is Ok;
 
 /// Проверяет значение `CODELAB_CONFIG`: имя файла и абсолютный путь.
 ///
@@ -52,10 +54,11 @@ bool isAbsoluteConfigPath(String path, {HostPaths? hostPaths}) =>
 /// клиент запустил процесс, — один и тот же `CODELAB_CONFIG` читал бы разные
 /// файлы. Флаг `--config` вводит пользователь в этом каталоге, поэтому для
 /// него требование не действует. Нарушение — [ConfigUsageException]; одну
-/// функцию вызывают `ConfigLoader` и `SecretCommands`.
-void checkConfigEnvPath(String path) {
+/// функцию вызывают `ConfigLoader` и `SecretCommands`. [hostPaths] — стиль
+/// хоста (`null` — `localHostPaths`).
+void checkConfigEnvPath(String path, {HostPaths? hostPaths}) {
   checkConfigFileName(path, origin: 'CODELAB_CONFIG');
-  if (!isAbsoluteConfigPath(path)) {
+  if (!isAbsoluteConfigPath(path, hostPaths: hostPaths)) {
     throw const ConfigUsageException(
       'CODELAB_CONFIG must be an absolute path',
       source: 'CODELAB_CONFIG',
@@ -413,7 +416,7 @@ class ConfigLoader {
         : 'CODELAB_CONFIG';
     if (extraPath != null) {
       if (extraOrigin == 'CODELAB_CONFIG') {
-        checkConfigEnvPath(extraPath);
+        checkConfigEnvPath(extraPath, hostPaths: _hostPaths);
       } else {
         checkConfigFileName(extraPath, origin: extraOrigin);
       }
@@ -842,7 +845,8 @@ class ConfigLoader {
     }
   }
 
-  bool _isAbsolute(String path) => isAbsoluteConfigPath(path);
+  bool _isAbsolute(String path) =>
+      isAbsoluteConfigPath(path, hostPaths: _hostPaths);
 
   String? _nonEmpty(String? value) =>
       value == null || value.isEmpty ? null : value;

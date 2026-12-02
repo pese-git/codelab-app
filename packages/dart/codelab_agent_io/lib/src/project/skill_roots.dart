@@ -57,9 +57,13 @@ FileSystemEntityType _typeOf(String hostPath) =>
 ({List<String> levels, bool found, bool limitHit}) projectLevels(
   String cwd, {
   bool? windows,
+  // ЗАГЛУШКА задачи 4.9 (change `unify-host-paths`): шов стиля хоста вместо
+  // `windows`; пока приоритетнее `windows`, который 4.10 удалит вместе с
+  // `topWindows`.
+  HostPaths? hostPaths,
   EntryTypeOf typeOf = _typeOf,
 }) {
-  final hostPaths = switch (windows) {
+  hostPaths ??= switch (windows) {
     true => HostPaths.windows,
     false => HostPaths.posix,
     null => localHostPaths,

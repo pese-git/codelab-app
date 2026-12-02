@@ -63,6 +63,9 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
     required String? home,
     String? userHome,
     required LocalExecutionEnv local,
+    // ЗАГЛУШКА задачи 4.9 (change `unify-host-paths`): стиль хоста для
+    // перевода `home`/`userHome`; пока не используется (4.10).
+    HostPaths? hostPaths,
   }) : home = _corePathOrNull(home, local.hostPaths),
        userHome = _corePathOrNull(userHome, local.hostPaths),
        _local = local,

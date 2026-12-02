@@ -18,7 +18,9 @@ library;
 
 import 'dart:io';
 
-import 'config_loader.dart' show isAbsoluteConfigPath;
+import 'package:codelab_agent_core/codelab_agent_core.dart';
+
+import '../env/local_host_paths.dart';
 import 'config_paths.dart' show canonicalDirectory;
 
 /// Путь нельзя безопасно раскрыть: цикл ссылок или `..` в ещё не созданном
@@ -37,10 +39,44 @@ final class ConfigLinkException implements Exception {
 /// Разделители пути платформы (одна точка решения, §11): на POSIX `\` —
 /// обычный символ имени, и резать по нему нельзя — проверка увидела бы `a/b`
 /// там, где ссылка `a\b` ведёт наружу (ревью безопасности 8.5).
+///
+/// Здесь и ниже (`replaceAll(r'\', '/')`, разбор UNC) — приведение разделителей
+/// хоста к `/` для лексического сравнения путей, а не перевод пути хоста в путь
+/// ядра: цель ссылки остаётся строкой хоста, `HostPaths` её не переписывает
+/// (design.md change `unify-host-paths`, D6 «Пути хоста, которые остаются вне
+/// `HostPaths`»).
 final _separators = Platform.isWindows ? RegExp(r'[/\\]') : RegExp('/');
 
-bool _isAbsolute(String path) =>
-    Platform.isWindows ? isAbsoluteConfigPath(path) : path.startsWith('/');
+/// Абсолютна ли цель ссылки по стилю хоста (D6): `toCore` даёт `Ok`. Отказ
+/// `unc`, `device` и `invalidSegment` — цель, которую CodeLab не поддерживает,
+/// а не относительная: её нельзя раскрыть и проверить на вхождение, а склейка
+/// с пройденным путём вывела бы проверку из строя. Прочие отказы (`C:x`,
+/// `rel`) — относительная цель, как и раньше.
+///
+/// Дополнение к D6: `Link.targetSync` на Windows снимает с UNC-цели
+/// `\\server\share\x` префикс `\??\` и отдаёт `UNC\server\share\x` (проверено
+/// пробой на настоящей ссылке), и `toCore` читает её как относительную.
+/// Поэтому первый сегмент `UNC` на Windows тоже `unsupported`: ложное
+/// срабатывание на относительной ссылке в каталог `UNC` — отказ (fail-closed),
+/// а не обход containment.
+bool _isAbsolute(String target) {
+  if (localHostPaths.isWindows &&
+      RegExp(r'^UNC[/\\]', caseSensitive: false).hasMatch(target)) {
+    throw const ConfigLinkException('unsupported symbolic link target');
+  }
+  final result = localHostPaths.toCore(target);
+  if (result is Err<String, HostPathError>) {
+    switch (result.error.reason) {
+      case HostPathRejection.unc:
+      case HostPathRejection.device:
+      case HostPathRejection.invalidSegment:
+        throw const ConfigLinkException('unsupported symbolic link target');
+      default:
+        return false;
+    }
+  }
+  return true;
+}
 
 /// Канонический `<cwd>/.codelab` проектных слоёв. На Windows
 /// `resolveSymbolicLinks` даёт `\`, и путь приводится к `/`; на POSIX
