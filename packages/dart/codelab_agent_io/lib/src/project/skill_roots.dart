@@ -159,15 +159,17 @@ String canonicalPath(String path) {
 /// тоже `null`.
 ///
 /// Почему одна функция: загрузчик навыков и PERM-11 читают один и тот же
-/// элемент конфигурации, разбор вида корня не должен разойтись.
-String? hostSkillRoot(String raw, String? userHome) {
+/// элемент конфигурации, разбор вида корня не должен разойтись. [hostPaths] —
+/// стиль хоста, по нему решается, абсолютен ли элемент (D6 «Вид корня
+/// навыков», change `unify-host-paths`).
+String? hostSkillRoot(String raw, String? userHome, HostPaths hostPaths) {
   if (raw == '~' || raw.startsWith('~/')) {
     return userHome == null ? null : '$userHome${raw.substring(1)}';
   }
   if (raw.startsWith('~') || raw.contains('://')) {
     return null;
   }
-  return isAbsoluteSkillRoot(raw) ? raw : null;
+  return isAbsoluteSkillRoot(raw, hostPaths) ? raw : null;
 }
 
 /// Корень навыков плана: порядок в [SkillRootPlan.roots] — номер
@@ -247,6 +249,7 @@ SkillRootPlan skillRootPlan({
   required String? home,
   required String? userHome,
   required List<String> extraRoots,
+  required HostPaths hostPaths,
 }) {
   final homeDir = home == null || home.isEmpty ? null : home;
   final userDir = userHome == null || userHome.isEmpty ? null : userHome;
@@ -290,7 +293,7 @@ SkillRootPlan skillRootPlan({
   for (final raw in extraRoots) {
     if (isHomeSkillRoot(raw) && userDir == null) {
       skipped.add(SkippedSkillRoot(raw, SkippedSkillRootReason.unresolvedHome));
-    } else if (hostSkillRoot(raw, userDir) case final path?) {
+    } else if (hostSkillRoot(raw, userDir, hostPaths) case final path?) {
       roots.add(
         PlannedSkillRoot(
           path: path,
@@ -298,7 +301,7 @@ SkillRootPlan skillRootPlan({
           extraRoot: raw,
         ),
       );
-    } else if (isRelativeSkillRoot(raw)) {
+    } else if (isRelativeSkillRoot(raw, hostPaths)) {
       final path = '${cwd == '/' ? '' : cwd}/$raw';
       if (trusted) {
         roots.add(

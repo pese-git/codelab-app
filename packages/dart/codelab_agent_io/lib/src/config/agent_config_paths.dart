@@ -207,7 +207,7 @@ AgentConfigPaths agentConfigPathsFor({
     ('$home/skills', 'CODELAB_HOME'),
     if (userHome != null) ('$userHome/.agents/skills', 'HOME'),
     for (final raw in skillExtraRoots)
-      if (hostSkillRoot(raw, userHome) case final root?)
+      if (hostSkillRoot(raw, userHome, style) case final root?)
         (root, 'skills.extra_roots'),
   ]);
   // Для файлов состояния кладутся и лексический, и канонический путь:
@@ -285,7 +285,7 @@ Future<List<String>> sessionSkillRootsFor({
       for (final sub in projectSkillSubdirs)
         '${level == '/' ? '' : level}/$sub',
     for (final raw in extraRoots)
-      if (isRelativeSkillRoot(raw)) '${start == '/' ? '' : start}/$raw',
+      if (isRelativeSkillRoot(raw, style)) '${start == '/' ? '' : start}/$raw',
   ];
   return [
     // Корни в форме ядра: в `dart:io` — через форму хоста и обратно. Корень,

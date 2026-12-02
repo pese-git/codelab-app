@@ -189,15 +189,19 @@ final class SkillToggle {
 /// `AgentConfigStore.apply`; пустой `edits` — запись не нужна. Ключ вне двух
 /// поддерживаемых — `ArgumentError` (ошибка программиста). Без
 /// `loaded.config` проект считается недоверенным (fail-closed).
+///
+/// [hostPaths] — стиль путей хоста вызывающего: по нему решается, относителен
+/// ли элемент `extra_roots` (D6 «Вид корня навыков», change
+/// `unify-host-paths`; функция в web-безопасном мосте не видит ОС, ядро её не
+/// угадывает — PKG-6). io-часть передаёт `localHostPaths`. По умолчанию
+/// `HostPaths.posix`: чужой стиль даёт «относительный» и лишний отказ, а не
+/// выдачу согласия (fail-closed); для `skills.disabled` стиль не влияет.
 SkillsListEditResult skillsListEdit(
   AgentConfigSnapshot snapshot,
   String key,
   String element, {
   required bool present,
-  // ЗАГЛУШКА задачи 4.10а (change `unify-host-paths`, D6 «Вид корня навыков»):
-  // параметр принят ради компиляции красных тестов и пока не используется;
-  // 4.10б сделает его обязательным и передаст в `isRelativeSkillRoot`.
-  HostPaths? hostPaths,
+  HostPaths hostPaths = HostPaths.posix,
 }) {
   if (key != _disabledKey && key != _rootsKey) {
     throw ArgumentError.value(key, 'key', 'is not a skills list key');
@@ -246,7 +250,10 @@ SkillsListEditResult skillsListEdit(
   }
   // Выдача согласия на относительный каталог: загрузчик не читает его у
   // недоверенного проекта. Отзыв (`present: false`) разрешён.
-  if (key == _rootsKey && present && !trusted && isRelativeSkillRoot(element)) {
+  if (key == _rootsKey &&
+      present &&
+      !trusted &&
+      isRelativeSkillRoot(element, hostPaths)) {
     return const SkillsListRefused(SkillsListUntrustedProject());
   }
 

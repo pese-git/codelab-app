@@ -207,6 +207,7 @@ List<SkillRootInfo> _skillRoots({
     home: codelabHome,
     userHome: userHome,
     extraRoots: extraRoots,
+    hostPaths: hostPaths,
   ).roots)
     SkillRootInfo(scope: r.scope, path: r.path, extraRoot: r.extraRoot),
 ];

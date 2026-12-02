@@ -26,6 +26,7 @@ void main() {
         home: '/h',
         userHome: '/u',
         extraRoots: const ['.claude/skills', '~/s', '/abs'],
+        hostPaths: HostPaths.posix,
       );
 
       expect(
@@ -69,6 +70,7 @@ void main() {
         home: '/h',
         userHome: '/u',
         extraRoots: const ['.claude/skills', '~/s'],
+        hostPaths: HostPaths.posix,
       );
 
       expect(
@@ -100,6 +102,7 @@ void main() {
         home: '',
         userHome: '',
         extraRoots: const ['~/s'],
+        hostPaths: HostPaths.posix,
       );
 
       expect(
@@ -120,6 +123,7 @@ void main() {
         home: null,
         userHome: '/u',
         extraRoots: const ['~bob/s', 'https://x/s'],
+        hostPaths: HostPaths.posix,
       );
 
       expect(
@@ -176,6 +180,7 @@ void main() {
         home: home,
         userHome: userHome,
         extraRoots: extraRoots,
+        hostPaths: HostPaths.posix,
       );
 
       expect(files.skills.map((s) => s.dir.split('/').last), expectedNames);

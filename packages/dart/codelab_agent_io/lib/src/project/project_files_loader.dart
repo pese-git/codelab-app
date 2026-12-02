@@ -443,7 +443,7 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
       ),
     };
     for (final raw in query.extraRoots) {
-      if (hostSkillRoot(raw, userHome) case final path?) {
+      if (hostSkillRoot(raw, userHome, _hostPaths) case final path?) {
         final core = protectedCorePathOrNull(
           canonicalPath(path),
           lexicalHostPath(path, _hostPaths),
@@ -501,6 +501,7 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
       home: home,
       userHome: userHome,
       extraRoots: query.extraRoots,
+      hostPaths: _hostPaths,
     );
     for (final skipped in plan.skipped) {
       switch (skipped.reason) {
