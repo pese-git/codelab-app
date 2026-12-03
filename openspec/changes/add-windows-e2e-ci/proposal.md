@@ -1,6 +1,6 @@
 ## Why
 
-Интеграционные тесты приложения `apps/codelab_desktop/integration_test/` (26 файлов `*_flow_test.dart`) сейчас идут только на macOS и только локально: скрипты `test:e2e:app:*` вызывают `flutter test … -d macos`, а прогон — ручная приёмка в `release/<version>` (`AGENTS.md` §21). Все джобы `.github/workflows/ci.yml` идут на `ubuntu-latest`, и это закреплено спекой `testing-quality` («Непрерывная интеграция», сценарий «Джобов на macOS нет») и тестом сторожа `ci_scope_test.dart`.
+Интеграционные тесты приложения `apps/codelab_desktop/integration_test/` (24 файла `*_test.dart`) сейчас идут только на macOS и только локально: скрипты `test:e2e:app:*` вызывают `flutter test … -d macos`, а прогон — ручная приёмка в `release/<version>` (`AGENTS.md` §21). Все джобы `.github/workflows/ci.yml` идут на `ubuntu-latest`, и это закреплено спекой `testing-quality` («Непрерывная интеграция», сценарий «Джобов на macOS нет») и тестом сторожа `ci_scope_test.dart`.
 
 Из-за этого:
 - настоящее приложение на Windows не проверяется ничем, хотя Windows — целевая платформа desktop (раннер `windows/runner/`, недавний канал `codelab/e2e_window` в `flutter_window.cpp` для e2e-размера окна);
@@ -14,7 +14,7 @@
 
 ## What Changes
 
-- **Отдельный workflow `.github/workflows/app-e2e-windows.yml`** на `windows-latest` (D1, D2). Запускается вручную (`workflow_dispatch`) и — после зелёной базовой линии (D6) — на pull request в `master` (выпуск из `release/*` и hotfix). На pull request в `develop`, на push и ночью он НЕ запускается (ночь — открытый вопрос Q1). В итоговый джоб `ci` из `ci.yml` он не входит, обязательный статус защиты `develop` не меняется.
+- **Отдельный workflow `.github/workflows/app-e2e-windows.yml`** на `windows-latest` (D1, D2). Запускается вручную (`workflow_dispatch`) и — после зелёной базовой линии (D6) — на pull request в `master` (выпуск из `release/*` и hotfix). На pull request в `develop`, на push и ночью он НЕ запускается (ночь — не в этом change, решение Q1). В итоговый джоб `ci` из `ci.yml` он не входит, обязательный статус защиты `develop` не меняется.
 - **Кроссплатформенный раннер `tool/e2e/run_app_e2e.dart`** (D3): прогон файлов `integration_test/` по одному на вызов `fvm flutter test <файл> -d <устройство>`, код 79 — пропуск файла, итог ненулевой, если упал хоть один файл, все файлы прогоняются всегда; на Windows путь к `dart.exe` FVM-закреплённого SDK. Логика выбора и итога — чистые функции в `tool/e2e/app_e2e_plan.dart`, тест — в `codelab_architecture_tests` (как `tool/ci/ci_scope.dart`). Нужен потому, что Melos на Windows выполняет `run:` через `cmd.exe` (`melos-8.3.0/lib/src/common/utils.dart`), и bash-циклы существующих скриптов там не работают.
 - **Melos-скрипт `test:e2e:app:windows`** — все файлы против scripted-агента (D4). Один файл — тот же раннер с аргументом-файлом. Скрипт вне `check` и вне `fullJobs`.
 - **Шаг `prepare` работает на Windows** (D5): кэш и `PATH` FVM по `runner.os` (на Windows pub cache — `%LOCALAPPDATA%\Pub\Cache`).

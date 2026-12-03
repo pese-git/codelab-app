@@ -1,0 +1,50 @@
+name: app-e2e-windows
+
+# Приёмка приложения codelab_desktop на Windows: интеграционные тесты
+# integration_test/ настоящим приложением и scripted-агентом, по одному файлу
+# (change add-windows-e2e-ci, D3).
+#
+# Почему отдельный workflow, а не джоб ci.yml (D1): все джобы ci.yml на
+# ubuntu-latest, Windows-приёмка не сужается по затронутому и не входит в
+# итоговый статус `ci`; сторож (ci_scope_test.dart) проверяет оба файла.
+#
+# Почему не на pull request в develop (D2, AGENTS.md §21): около часа
+# Windows-минут и UI-тесты на хостах не должны блокировать merge в develop.
+# Первый шаг D6: только workflow_dispatch — прогон feature/windows-e2e-ci
+# даёт базовую линию. pull_request в master добавляется после двух зелёных
+# прогонов подряд (задача 5.1). push и schedule не используются.
+on:
+  workflow_dispatch:
+
+# Секретов джоб не получает, токен только на чтение.
+permissions:
+  contents: read
+
+# Группа по ref; cancel-in-progress только для pull_request (появится на шаге
+# 2 D6): новый push в ветку выпуска делает старый прогон бессмысленным, а
+# workflow_dispatch не отменяется — как в ci.yml.
+concurrency:
+  group: app-e2e-windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  app-e2e-windows:
+    runs-on: windows-latest
+    # 24 файла x (~70 с сборки + прогон) ~ 50-60 минут, запас на холодный кэш.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare
+      # Раннер tool/e2e ждёт ссылку .fvm/flutter_sdk (путь к dart.exe).
+      # `fvm use` правит .fvmrc и .gitignore — возвращаем их (08-testing.md).
+      - name: Link .fvm/flutter_sdk
+        shell: bash
+        run: |
+          fvm use --skip-pub-get --force
+          git checkout -- .fvmrc .gitignore
+      - name: Flutter doctor
+        shell: bash
+        run: fvm flutter doctor -v
+      - name: Run app e2e tests
+        shell: bash
+        run: fvm dart run melos run test:e2e:app:windows

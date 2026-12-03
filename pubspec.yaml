@@ -185,6 +185,13 @@ melos:
         exit $status;
         }
 
+    test:e2e:app:windows:
+      description: Run every codelab_desktop Windows integration test against the scripted agent, one file per flutter test run (release acceptance in CI; not part of check; change add-windows-e2e-ci, D4).
+      # Раннер на Dart, а не цикл в `run:`: Melos на Windows исполняет скрипт
+      # через cmd.exe, bash-синтаксис там не работает. Один файл:
+      # `fvm dart run tool/e2e/run_app_e2e.dart --device windows integration_test/fs_flow_test.dart`.
+      run: fvm dart run tool/e2e/run_app_e2e.dart --device windows
+
     build:agent:
       description: Compile the codelab-agent binary to build/bin/codelab-agent (not part of check).
       run: fvm dart run scripts/build_bin.dart apps/codelab_agent/bin/codelab_agent.dart codelab-agent

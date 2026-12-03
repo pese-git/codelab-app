@@ -12,14 +12,21 @@ runs:
       with:
         path: |
           ~/fvm
-          ~/.pub-cache
+          ${{ runner.os == 'Windows' && '~/AppData/Local/Pub/Cache' || '~/.pub-cache' }}
         key: fvm-${{ runner.os }}-${{ hashFiles('.fvmrc', 'pubspec.lock') }}
         restore-keys: fvm-${{ runner.os }}-
     - name: Activate FVM
       shell: bash
       run: |
         dart pub global activate fvm
-        echo "$HOME/.pub-cache/bin" >> "$GITHUB_PATH"
+        # На Windows `pub global activate` кладёт исполняемые в
+        # %LOCALAPPDATA%\Pub\Cache\bin, а не в ~/.pub-cache/bin
+        # (add-windows-e2e-ci, D5). Linux остаётся как был.
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          echo "$LOCALAPPDATA\\Pub\\Cache\\bin" >> "$GITHUB_PATH"
+        else
+          echo "$HOME/.pub-cache/bin" >> "$GITHUB_PATH"
+        fi
     - name: Install Flutter SDK and resolve workspace
       shell: bash
       run: |

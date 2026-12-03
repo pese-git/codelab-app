@@ -14,7 +14,7 @@
 | Виджет-тест страницы или панели | что показывает виджет из состояния и что вызывает по жесту | `test/features/<фича>/presentation/` | то же |
 | Тест в настоящем дереве app | страница или поток через `CodeLabApp`, настоящий граф Cherrypick и двойники портов | те же каталоги; обвязка `test/support/test_app_scope.dart` | то же |
 | Тест-сторож внутри app | расхождение копий файлов, каталогов ARB, версии сборки, литералов клавиш | `test/app/`, `test/l10n/`, `test/tool/` | то же |
-| Интеграционный тест | настоящее приложение macOS против scripted-агента, Dart-агента или встроенного агента со сценарием модели | `integration_test/` | `test:e2e:app:*`, только в `release/<version>` |
+| Интеграционный тест | настоящее приложение (macOS или Windows) против scripted-агента, Dart-агента или встроенного агента со сценарием модели | `integration_test/` | macOS: `test:e2e:app:*`, только в `release/<version>`; Windows: `test:e2e:app:windows`, в CI по `workflow_dispatch` ([раздел ниже](#windows-приёмка-в-ci)) |
 
 Сторож всего репозитория (`melos run guard`) — отдельный пакет `codelab_architecture_tests`; его правила для app перечислены ниже.
 
@@ -289,7 +289,7 @@ Future<CodeLabTestBinding> openGeneral(
 
 ## Интеграционные тесты: как устроены
 
-Интеграционные тесты проверяют настоящее приложение macOS целиком. **Их запускают только в ветке `release/<version>`** как приёмку выпуска (корневой [`AGENTS.md`](../../../AGENTS.md), §21). В ветках `feature/*` и `hotfix/*` для `integration_test/` достаточно `fvm flutter analyze`; эта глава описывает устройство и не предлагает запускать их.
+Интеграционные тесты проверяют настоящее приложение целиком, на macOS и на Windows. **macOS-прогон запускают локально только в ветке `release/<version>`** как приёмку выпуска (корневой [`AGENTS.md`](../../../AGENTS.md), §21). Windows-приёмка идёт в GitHub CI: workflow запускают вручную (`workflow_dispatch`, в том числе из feature-веток по просьбе), а на pull request в `master` его добавят после двух зелёных прогонов подряд ([Windows-приёмка в CI](#windows-приёмка-в-ci)). В ветках `feature/*` и `hotfix/*` для `integration_test/` достаточно `fvm flutter analyze`; эта глава описывает устройство и не предлагает запускать их.
 
 ### Каталог
 
@@ -343,6 +343,34 @@ Future<CodeLabTestBinding> openGeneral(
 На macOS `flutter test integration_test -d macos` не поднимает приложение после первого файла, поэтому скрипты `test:e2e:app:dart-agent` и `test:e2e:app:embedded` запускают файлы по одному и возвращают ненулевой итог, если упал хотя бы один. Код 79 («No tests ran») — файл целиком из `scripted-only`: это пропуск, а не падение. Скрипты `test:e2e:app:stdio`, `permission`, `fs`, `open-project`, `terminal`, `plan-checklist`, `prompt-queue`, `multi-session`, `command-palette`, `transcript-rendering`, `language` (смена языка на живой сессии, `integration_test/settings_language_flow_test.dart`), `onboarding` (`integration_test/onboarding_flow_test.dart`: приветственные шаги до открытия проекта), `legal` (`integration_test/settings_legal_flow_test.dart`: страница «Legal»), `usage` (два файла: строка статуса и панель «Usage») и `appearance` (`integration_test/settings_appearance_flow_test.dart`: импорт темы `acme-night`, превью, «Use» в режиме «Dark», перезапуск сохраняет тему) запускают по одному сценарию против scripted-агента. Сценарии `test:e2e:app:dart-agent` и `test:e2e:app:embedded` — все, кроме помеченных `scripted-only`, против Dart-агента или встроенного агента; агента выбирает `--dart-define=CODELAB_E2E_AGENT=scripted|dart|embedded`.
 
 Сценарии scripted-агента (`test:e2e:app:stdio`, `permission`, `fs` и другие) запускают его скрипт через `--dart-define=CODELAB_E2E_DART=../../.fvm/flutter_sdk/bin/dart` (`integration_test/support/e2e_agent.dart`), то есть ждут ссылку `.fvm/flutter_sdk` в корне репозитория. `test:e2e:app:dart-agent` эту ссылку не использует: он собирает `build/bin/codelab-agent` (`build:agent`) и передаёт его через `CODELAB_E2E_AGENT_BIN`. `fvm install` её не создаёт, а в новом git worktree её нет: каталог `.fvm/` кроме `fvm_config.json` не хранится в git. Создайте ссылку командой `fvm use --skip-pub-get --force` из корня и проверьте `ls .fvm/flutter_sdk/bin/dart`. FVM при этом переписывает `.fvmrc` и `.gitignore` — верните их через `git checkout -- .fvmrc .gitignore`.
+
+### Windows-приёмка в CI
+
+На Windows те же файлы `integration_test/` идут против scripted-агента одной командой:
+
+```bash
+fvm dart run melos run test:e2e:app:windows
+```
+
+Скрипт запускает раннер `tool/e2e/run_app_e2e.dart --device windows`. Раннер нужен потому, что Melos на Windows исполняет `run:` через `cmd.exe`, где bash-цикл macOS-скриптов не работает, а `flutter test integration_test` на весь каталог запускает только первый файл. Что делает раннер:
+
+- берёт все `integration_test/*_test.dart` по алфавиту, кроме `flutter_test_config.dart` и `support/`; неизвестное имя файла в аргументах — ошибка до первого запуска (код выхода 64);
+- гоняет каждый файл отдельным `flutter test <файл> -d windows --dart-define=CODELAB_E2E_DART=<путь к dart.exe>` и ждёт завершения, прежде чем начать следующий: приложения делят рабочий стол и порт VM service;
+- код 79 («No tests ran») считает пропуском файла, любой другой ненулевой код — падением; упавший файл прогон не останавливает;
+- печатает итоговую таблицу `PASSED|SKIPPED|FAILED <файл>` и, если задан `GITHUB_STEP_SUMMARY`, дописывает её в Markdown-сводку шага;
+- завершается кодом 1, если упал хотя бы один файл.
+
+Один файл:
+
+```bash
+fvm dart run tool/e2e/run_app_e2e.dart --device windows integration_test/fs_flow_test.dart
+```
+
+Путь к `dart` на Windows — `.fvm/flutter_sdk/bin/cache/dart-sdk/bin/dart.exe`: `bin/dart` там bat-обёртка. Нужна ссылка `.fvm/flutter_sdk` (`fvm use --skip-pub-get --force`, затем `git checkout -- .fvmrc .gitignore`, как в разделе выше); без неё раннер печатает подсказку и выходит с кодом 64. Путь передаётся с `/`: разбор строки аргументов агента съедает `\`.
+
+На Windows часть тестов пропускается: `connection_profiles`, `embedded_provider_settings`, `mcp_settings` и `onboarding` требуют бэкенд секретов `file`, которого на Windows нет (`E2eAgent.current.skipFileSecrets`); тест `terminal/kill` в `terminal_flow_test.dart` ждёт POSIX-команды и сигналы; проверка прав через `chmod` выполняется только вне Windows.
+
+В CI приёмку выполняет workflow `.github/workflows/app-e2e-windows.yml`: один джоб на `windows-latest`, отдельно от `ci.yml` и вне итогового статуса `ci`. Сейчас он запускается только вручную (`workflow_dispatch`). Запуск на pull request в `master` добавят после двух зелёных прогонов подряд. На pull request в `develop`, `push` и `schedule` он не подписан; это проверяет тест `ci_scope_test.dart` сторожа.
 
 ## `test_driver/`
 
@@ -401,11 +429,12 @@ fvm flutter test -r expanded \
 | виджеты `codelab_ui` | то же в `packages/flutter/codelab_ui`; тесты app, которые используют изменённые виджеты |
 | `pubspec.yaml`, импорты между пакетами, правила сторожа | `fvm dart run melos run guard` |
 | `.arb`, `l10n.yaml`, сгенерированный код локализации | `fvm flutter gen-l10n` в `apps/codelab_desktop`, затем `fvm dart run melos run l10n:check` |
-| `integration_test/` | `fvm flutter analyze`; прогон `test:e2e:app:*` только в `release/<version>` |
+| `integration_test/` | `fvm flutter analyze`; прогон `test:e2e:app:*` на macOS только в `release/<version>`; Windows-приёмку выполняет CI (пока по `workflow_dispatch`), локально `test:e2e:app:windows` — только на Windows и по просьбе пользователя; это исключение из правила `release/*` не распространяется на macOS |
+| `tool/e2e/` (раннер Windows-приёмки), `.github/workflows/` | `fvm dart analyze tool/e2e`, `fvm dart run melos run guard` (тесты `app_e2e_plan_test.dart` и `ci_scope_test.dart`) |
 | клиентский слой (`codelab_client_core`, `codelab_client_io`), через который работает и CLI | кроме тестов app — скрипты CLI из [AGENTS.md](../../../AGENTS.md) §21 (`test:e2e:cli:dart-agent`, `test:e2e:cli:embedded`) |
 | документация app | `cd site && npm ci && npm run verify`, если установлен Node |
 
-Полный `melos run check` перед pull request запускают только по просьбе пользователя; в `release/*` — обязательно вместе с `test:e2e:app:*`.
+Полный `melos run check` перед pull request запускают только по просьбе пользователя; в `release/*` — обязательно вместе с `test:e2e:app:*` на macOS; Windows-приёмку выполняет CI.
 
 ## Частые проблемы
 

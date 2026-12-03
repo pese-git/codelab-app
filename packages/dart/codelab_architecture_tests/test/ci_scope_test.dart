@@ -671,5 +671,81 @@ flutter:
     }
     expect(jobs, containsAll(['scope', 'checks', 'site', 'parity', 'ci']));
     expect(runsOn.length, greaterThanOrEqualTo(5));
+
+    // Любой workflow репозитория: macOS-джобов нет нигде (change
+    // add-windows-e2e-ci, D7, задача 1.1). Windows-приёмка живёт в отдельном
+    // файле, а не в ci.yml, поэтому правило шире ubuntu-latest у ci.yml.
+    final workflows = Directory(p.join(repoRoot(), '.github', 'workflows'))
+        .listSync()
+        .whereType<File>()
+        .where((f) => f.path.endsWith('.yml') || f.path.endsWith('.yaml'));
+    expect(workflows, isNotEmpty);
+    for (final file in workflows) {
+      for (final line in file.readAsLinesSync()) {
+        final match = RegExp(r'^\s*runs-on:\s*(.*)$').firstMatch(line);
+        if (match == null) continue;
+        final value = match.group(1)!.split('#').first.trim();
+        expect(
+          value.toLowerCase(),
+          isNot(contains('macos')),
+          reason: '${p.basename(file.path)}: runs-on: $value',
+        );
+      }
+    }
+  });
+
+  // Требование «Приёмка приложения на Windows в CI», сценарий «Pull request в
+  // develop не запускает Windows-приёмку» (add-windows-e2e-ci, D7, задача 1.2).
+  test('Windows-приёмка не идёт на pull request в develop', () {
+    final file = File(
+      p.join(repoRoot(), '.github', 'workflows', 'app-e2e-windows.yml'),
+    );
+    expect(file.existsSync(), isTrue, reason: 'workflow не найден: $file');
+    final lines = file.readAsLinesSync();
+
+    // Строковый разбор блока `on:` — до следующего ключа верхнего уровня.
+    final onAt = lines.indexOf('on:');
+    expect(onAt, isNonNegative, reason: 'блок on: не найден');
+    final onBlock = <String>[];
+    for (var i = onAt + 1; i < lines.length; i++) {
+      final line = lines[i];
+      if (line.isNotEmpty && !line.startsWith(' ') && !line.startsWith('#')) {
+        break;
+      }
+      onBlock.add(line);
+    }
+    final events = <String>{
+      for (final line in onBlock)
+        if (RegExp(r'^  ([a-z_]+):').firstMatch(line) case final m?)
+          m.group(1)!,
+    };
+    expect(events, contains('workflow_dispatch'));
+    expect(events, isNot(contains('push')));
+    expect(events, isNot(contains('schedule')));
+    expect(events.difference({'workflow_dispatch', 'pull_request'}), isEmpty);
+    if (events.contains('pull_request')) {
+      final branches = onBlock
+          .map((l) => l.split('#').first.trim())
+          .where((l) => l.startsWith('branches:'))
+          .toList();
+      expect(branches, ['branches: [master]']);
+    }
+
+    final runsOn = <String>[
+      for (final line in lines)
+        if (RegExp(r'^\s*runs-on:\s*(.*)$').firstMatch(line) case final m?)
+          m.group(1)!.split('#').first.trim(),
+    ];
+    expect(runsOn, isNotEmpty);
+    expect(
+      runsOn.every((v) => v == 'windows-latest'),
+      isTrue,
+      reason: '$runsOn',
+    );
+    expect(
+      lines.any((l) => l.contains('test:e2e:app:windows')),
+      isTrue,
+      reason: 'шаг test:e2e:app:windows не найден',
+    );
   });
 }
