@@ -22,7 +22,7 @@ fvm flutter analyze
 fvm flutter test
 ```
 
-Какие ещё проверки (`guard`, `l10n:check`, тесты `codelab_ui`, скрипты `test:e2e:app:*` только в `release/<version>`) нужны при том или ином изменении — таблица в [главе 08](08-testing.md#какие-проверки-затрагивает-изменение). Уровни тестов — [testing.md](../../../docs/architecture/testing.md).
+Какие ещё проверки (`guard`, `l10n:check`, тесты `codelab_ui`, скрипты `test:e2e:app:*` на macOS только в `release/<version>`) нужны при том или ином изменении — таблица в [главе 08](08-testing.md#какие-проверки-затрагивает-изменение). Приёмка на Windows идёт в GitHub CI отдельным workflow, пока только по `workflow_dispatch`; раннер и путь к `dart.exe` — в [главе 08](08-testing.md#windows-приёмка-в-ci). Уровни тестов — [testing.md](../../../docs/architecture/testing.md).
 
 ## Куда смотреть
 

@@ -34,7 +34,7 @@ fvm dart run melos run check
 fvm dart run melos exec -c 1 --depends-on=build_runner -- "fvm dart run build_runner build --delete-conflicting-outputs"
 ```
 
-НЕ запускай `test:e2e:app:*` вне `release/*` (AGENTS.md §21); в `release/*` — только по указанию оркестратора и не используй глобальный `flutter`/`dart` без `fvm`.
+НЕ запускай `test:e2e:app:*` вне `release/*` (AGENTS.md §21); в `release/*` — только по указанию оркестратора и не используй глобальный `flutter`/`dart` без `fvm`. `test:e2e:app:windows` запускается локально только на Windows и только по указанию оркестратора.
 
 ## Отчёт
 Таблица: шаг → OK / FAIL / НЕ ЗАПУСКАЛСЯ (с причиной). При проверке затронутого — отдельной строкой: «полный `melos run check` не запускался; CI проверяет pull request по затронутому, полностью — после merge в `develop`».
