@@ -238,6 +238,16 @@ TDD (`packages/dart/codelab_agent_core/AGENTS.md` §2): задачи идут п
 
   Код desktop и CLI здесь не меняется. Отображение путей в строке инструмента и переход к месту вызова принимаются в change `unify-client-host-paths`. До него строка инструмента может показывать абсолютный путь `C:\…` (design.md, D8), это не дефект этого change.
 
+  **Автоматическая часть (2026-12-03, Windows 11, встроенный агент `codelab_embedded` на настоящем `LocalExecutionEnv`; роль клиента играл тест, модель — сценарная или фейковый OpenAI-провайдер; временные тесты не коммитились).** Расхождений с ожиданиями нет:
+  - `read` и `edit` в `C:\…` и в `c:\…` — `completed`, файл на диске изменён;
+  - junction наружу: запись и чтение `out/…` — `Path is outside the workspace`, файла в целевой папке нет; junction внутрь: запись `docs/new.md` прошла;
+  - короткие имена 8.3 (`…\ACC412~1\LONGDI~1`): сессия создаётся, `read` и `edit` срабатывают, `resolveSymbolicLinks` вернул длинное имя; каталог журнала назван по короткому пути (`ACC412-1-LONGDI-1-…`), поэтому сессия, открытая по короткому и по длинному пути, лежит в разных журналах — тот же класс, что «регистр букв» в D6, для сведения архитектора;
+  - `a\..\..\x.txt`, `nul.txt`, `nul` — ошибка `unsupported`, файлов вне проекта нет, `a/../../y.txt` — `outside the workspace`;
+  - `cwd` `\server\share\proj`, `\?\C:\proj`, `\.\C:\proj`, `\?\UNC\…` отклонены (`the project root is not supported: UNC and device paths`), `C:work` и `\proj` — `driveRelative` и `rootRelative`;
+  - проектный `permissions.deny` (`read:secret.txt`) действует в сессии `C:\proj`, в сессии подкаталога — собственное правило его `.codelab/` (`read:other.txt`); правило действует и у проекта вне `trusted_projects`, как в «слое 3 всегда» (`docs/user/configuration.md`).
+
+  **Остаётся пользователю (пункт не закрыт):** desktop со встроенным агентом и CLI (`codelab`, `codelab -p`) как пользовательский сценарий; проект на сетевом диске `Z:\proj` с записью, что вернул `resolveSymbolicLinks`; запуск из UNC-каталога (`pushd`, `codelab-agent serve --stdio` — код `64`; нужен настоящий SMB-ресурс, у автоматического прогона его не было); клиентская часть D14 (desktop не отклоняет `fs/write_text_file` при `c:\proj`).
+
 Исправления этапа 2 по ревью (design.md, D6 «Цель ссылки проектного слоя», «Чтение абсолютного корня, который `toCore` отверг», «Лексический путь при ошибке `resolve` — осознанно терпимо»; D7 «`ConfigLoader` и `FileConfigSource`»). Пары «красный тест → реализация», идут на Linux; после них — повторные проверки 4.13ж.
 
 - [x] 4.13а `[agent]` Красный тест стиля загрузчика (D7): `file_config_source_test.dart` — `FileConfigSource(hostPaths: HostPaths.windows)` без внешнего `loader` создаёт загрузчик с тем же экземпляром стиля (`identical`); элемент `trusted_projects` `C:\work\proj` глобального слоя не даёт проблемы `expected an absolute path`, а `C:work` — даёт.
