@@ -2,7 +2,14 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart'
-    show SecretKeyRef, ToolPolicy;
+    show
+        ConfigLoadResult,
+        ConfigTree,
+        HostPathError,
+        HostPaths,
+        Ok,
+        SecretKeyRef,
+        ToolPolicy;
 import 'package:codelab_agent_core/testing.dart';
 import 'package:codelab_agent_io/codelab_agent_io.dart';
 import 'package:test/test.dart';
@@ -13,6 +20,11 @@ import 'package:test/test.dart';
 ///
 /// События каталога — вручную через шов-фабрику, время — `FakeClock`. Файлы —
 /// во временных `CODELAB_HOME` и `cwd`; окружение передаётся явно.
+/// Путь хоста в путь ядра: `loadForProject` — порт ядра (D6), а `root`/`other`
+/// тесты строят от настоящего временного каталога хоста.
+String coreOf(String hostPath) =>
+    (localHostPaths.toCore(hostPath) as Ok<String, HostPathError>).value;
+
 void main() {
   late Directory root;
   late String home;
@@ -311,7 +323,7 @@ mcp:
         );
         final trusting = openTrusting(trusted: [other]);
 
-        final trusted = await trusting.loadForProject(other);
+        final trusted = await trusting.loadForProject(coreOf(other));
 
         expect(trusted.issues, isEmpty, reason: trusted.issues.join('\n'));
         expect(
@@ -326,7 +338,7 @@ mcp:
           '$home/config.yaml',
           '${provider}trusted_projects:\n  - $other\n',
         );
-        final untrusted = await pinned.loadForProject(other);
+        final untrusted = await pinned.loadForProject(coreOf(other));
 
         expect(
           untrusted.config!.permissions.rules.toolPolicies,
@@ -345,7 +357,7 @@ mcp:
       write('$other/extra.yaml', 'budget:\n  max_steps: 44\n');
       final source = openTrusting(trusted: [other], extraConfig: 'extra.yaml');
 
-      final loaded = await source.loadForProject(other);
+      final loaded = await source.loadForProject(coreOf(other));
 
       expect(loaded.issues, isEmpty, reason: loaded.issues.join('\n'));
       expect(loaded.config!.budget.maxSteps, 33);
@@ -360,7 +372,7 @@ mcp:
         '$home/config.yaml',
         '${provider}trusted_projects:\n  - $other\nbudget:\n  max_steps: 40\n',
       );
-      await source.loadForProject(other);
+      await source.loadForProject(coreOf(other));
       emit(home, 'config.yaml');
       await clock.elapse(const Duration(milliseconds: 300));
 
@@ -370,7 +382,9 @@ mcp:
     test('a folder that does not exist: no project layers', () async {
       final source = openTrusting(trusted: [other]);
 
-      final loaded = await source.loadForProject('${root.path}/missing');
+      final loaded = await source.loadForProject(
+        coreOf('${root.path}/missing'),
+      );
 
       expect(loaded.issues, isEmpty, reason: loaded.issues.join('\n'));
       expect(loaded.config, isNotNull);
@@ -386,7 +400,7 @@ mcp:
         ).createSync('${root.path}/elsewhere.yaml');
         final source = openTrusting(trusted: [other]);
 
-        final loaded = await source.loadForProject(other);
+        final loaded = await source.loadForProject(coreOf(other));
 
         expect(loaded.issues, hasLength(1), reason: loaded.issues.join('\n'));
         expect(loaded.issues.single.source, '$other/.codelab/config.yaml');
@@ -409,7 +423,7 @@ providers:
       write('$other/.codelab/config.local.yaml', team);
       final source = openTrusting(trusted: [other]);
 
-      final viaLocal = await source.loadForProject(other);
+      final viaLocal = await source.loadForProject(coreOf(other));
 
       expect(viaLocal.issues, isEmpty, reason: viaLocal.issues.join('\n'));
       final teamProvider = viaLocal.config!.providers.singleWhere(
@@ -420,7 +434,7 @@ providers:
 
       File('$other/.codelab/config.local.yaml').deleteSync();
       write('$other/.codelab/config.yaml', team);
-      final viaProject = await source.loadForProject(other);
+      final viaProject = await source.loadForProject(coreOf(other));
 
       expect(viaProject.config!.providerProblems, contains('team'));
       expect(
@@ -445,7 +459,7 @@ mcp:
 ''');
       final source = openTrusting(trusted: [other]);
 
-      final loaded = await source.loadForProject(other);
+      final loaded = await source.loadForProject(coreOf(other));
 
       expect(loaded.issues, isEmpty, reason: loaded.issues.join('\n'));
       expect(
@@ -470,15 +484,127 @@ providers:
 ''';
       write('$other/.codelab/config.yaml', team);
       final trusting = openTrusting(trusted: [other]);
-      await trusting.loadForProject(other);
+      await trusting.loadForProject(coreOf(other));
       expect(logger.eventsOf('config.provider.key_unbound'), hasLength(1));
 
       logger = RecordingLogger();
       final pinned = openTrusting(silent: true);
       write('$other/.codelab/config.local.yaml', 'sessions:\n  dir: /x\n');
-      await pinned.loadForProject(other);
+      await pinned.loadForProject(coreOf(other));
 
       expect(logger.eventsOf('config.project.untrusted_key'), isNotEmpty);
+    });
+  });
+
+  // change `unify-host-paths`, задача 4.3, D6 «Форма cwd загрузчика
+  // конфигурации»; spec agent-configuration «Корень загрузки конфигурации в
+  // форме хоста». Стиль Windows задан швом `hostPaths`, поэтому тесты идут на
+  // Linux; загрузчик — наследник, записывающий `cwd`.
+  group('the form of the loader cwd (D6)', () {
+    late _RecordingLoader recording;
+
+    FileConfigSource openWindows() {
+      final initial = ConfigLoader().load(cwd: cwd, environment: environment());
+      final source = FileConfigSource(
+        initial: initial,
+        cwd: cwd,
+        environment: environment(),
+        clock: clock,
+        logger: logger,
+        loader: recording,
+        hostPaths: HostPaths.windows,
+        directoryEvents: (_) => const Stream<DirectoryChange>.empty(),
+      );
+      sources.add(source);
+      return source;
+    }
+
+    setUp(() => recording = _RecordingLoader());
+
+    test(
+      r'loadForProject(/c/work/proj): the loader gets C:\work\proj',
+      () async {
+        final source = openWindows();
+
+        await source.loadForProject('/c/work/proj');
+
+        expect(recording.cwds, [r'C:\work\proj']);
+      },
+    );
+
+    test('loadForProject(/server/share/proj): no loader call, no config, a '
+        'problem without the path', () async {
+      final source = openWindows();
+
+      final result = await source.loadForProject('/server/share/proj');
+
+      expect(recording.cwds, isEmpty);
+      expect(result.config, isNull);
+      expect(
+        result.issues.single.message,
+        'the project folder is not representable on this host',
+      );
+      expect(
+        '${result.issues.single.source} ${result.issues.single.key} '
+        '${result.issues.single.message}',
+        isNot(contains('server')),
+        reason: 'the path is not repeated in the problem',
+      );
+    });
+
+    test(
+      'load() passes the cwd of the constructor without translation',
+      () async {
+        final source = openWindows();
+
+        await source.load();
+
+        expect(recording.cwds, [cwd]);
+      },
+    );
+
+    // Задача 4.7, D6 «`isAbsoluteConfigPath`»: относительный `--config`
+    // фиксируется от корня запуска тем же правилом, что у загрузчика и
+    // `watchedConfigFiles`; стиль задан швом `hostPaths`.
+    FileConfigSource openWith(HostPaths hostPaths, String extraConfig) {
+      final initial = ConfigLoader().load(cwd: cwd, environment: environment());
+      final source = FileConfigSource(
+        initial: initial,
+        cwd: cwd,
+        environment: environment(),
+        clock: clock,
+        logger: logger,
+        loader: recording,
+        extraConfig: extraConfig,
+        hostPaths: hostPaths,
+        directoryEvents: (_) => const Stream<DirectoryChange>.empty(),
+      );
+      sources.add(source);
+      return source;
+    }
+
+    test('a relative --config is fixed from the launch root', () async {
+      final source = openWith(HostPaths.posix, 'rel.yaml');
+
+      await source.load();
+
+      expect(recording.extraConfigs, ['$cwd/rel.yaml']);
+    });
+
+    test(r'POSIX: --config C:\x.yaml is fixed from the launch root', () async {
+      final source = openWith(HostPaths.posix, r'C:\x.yaml');
+
+      await source.load();
+
+      expect(recording.extraConfigs, ['$cwd/${r'C:\x.yaml'}']);
+    });
+
+    test('Windows: --config C:/cfg/a.yaml stays as it is', () async {
+      final source = openWith(HostPaths.windows, 'C:/cfg/a.yaml');
+
+      await source.load();
+
+      expect(recording.extraConfigs, ['C:/cfg/a.yaml']);
     });
   });
 
@@ -563,4 +689,29 @@ providers:
       );
     });
   });
+}
+
+/// Загрузчик-запись: хранит `cwd` и `extraConfig` каждого вызова и не читает
+/// диск (задача 4.3: проверяется форма `cwd`, а не слои; задача 4.7 — путь
+/// явного файла).
+final class _RecordingLoader extends ConfigLoader {
+  final cwds = <String>[];
+  final extraConfigs = <String?>[];
+
+  @override
+  ConfigLoadResult load({
+    required String cwd,
+    required Map<String, String> environment,
+    ConfigTree? flags,
+    ProviderPreconfigFlags? preconfigFlags,
+    String? extraConfig,
+    bool scripted = false,
+    Set<String> knownVariables = const {},
+    String? platform,
+    List<String>? pinnedTrustedProjects,
+  }) {
+    cwds.add(cwd);
+    extraConfigs.add(extraConfig);
+    return const ConfigLoadResult();
+  }
 }

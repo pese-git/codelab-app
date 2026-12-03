@@ -376,6 +376,39 @@ void main() {
         expect(rig.mcp.requests, isEmpty);
       });
 
+      // change `unify-host-paths`, задача 4.3, spec agent-configuration
+      // «Непредставимая папка сессии»: загрузчик хоста вернул проблему без
+      // `config` (папка на этом хосте непредставима). Характеризационный:
+      // `_projectScope` и так отказывает (fail closed), а не открывает сессию
+      // без проектного `permissions.deny` (приоритет 1).
+      test('a folder not representable on the host: ProjectConfigException, '
+          'not a session without the project layer', () async {
+        final rig = ProjectConfigRig.create();
+        rig.loader.results['/server/share/proj'] = () => const ConfigLoadResult(
+          issues: [
+            ConfigIssue(
+              kind: ConfigIssueKind.value,
+              key: '',
+              source: 'cwd',
+              message: 'the project folder is not representable on this host',
+            ),
+          ],
+        );
+
+        await expectLater(
+          rig.session('/server/share/proj'),
+          throwsA(
+            isA<ProjectConfigException>().having(
+              (e) => e.issues.single.message,
+              'message',
+              'the project folder is not representable on this host',
+            ),
+          ),
+        );
+        expectRefused(rig, '/server/share/proj');
+        expect((await rig.runtime.listSessions()).items, isEmpty);
+      });
+
       test('a snapshot that does not pass validateSnapshot', () async {
         final rig = ProjectConfigRig.create();
         rig.loader.results['/B'] = () =>

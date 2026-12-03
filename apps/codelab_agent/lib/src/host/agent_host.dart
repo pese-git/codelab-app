@@ -358,6 +358,7 @@ final class AgentHost {
             cwd: root,
             clock: clock,
             logger: logger,
+            hostPaths: style,
           );
     final ProjectFilesLoader? projectLoader = stdio
         ? ProjectFilesLoader(
@@ -366,6 +367,7 @@ final class AgentHost {
                 ? userHomeOf(options.environment)
                 : null,
             local: localEnv,
+            hostPaths: style,
           )
         : null;
     final BuiltAgentCore core;

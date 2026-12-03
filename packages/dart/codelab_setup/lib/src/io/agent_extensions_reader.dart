@@ -136,6 +136,7 @@ Future<List<SkillConsentView>> _consentCandidates({
             'skills.extra_roots',
             entry,
             present: !(granted.contains(entry) && readable),
+            hostPaths: localHostPaths,
           ),
         ),
       ),

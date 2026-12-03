@@ -101,6 +101,7 @@ Future<ProjectExtensions> loadProjectExtensions({
       home: codelabHome,
       userHome: userHome,
       local: local,
+      hostPaths: style,
     );
     final projectSource = projectFiles ?? loader;
     final skillsSource = skillFiles ?? loader;
@@ -133,7 +134,7 @@ Future<ProjectExtensions> loadProjectExtensions({
     return ProjectExtensions(
       cwd: canonical,
       trusted: trusted,
-      contextRoot: projectLevels(canonical).levels.first,
+      contextRoot: projectLevels(canonical, hostPaths: style).levels.first,
       codelabHome: codelabHome,
       projectFiles: project,
       skills: skills,
@@ -143,6 +144,7 @@ Future<ProjectExtensions> loadProjectExtensions({
         codelabHome: codelabHome,
         userHome: userHome,
         extraRoots: config.skills.extraRoots,
+        hostPaths: style,
       ),
     );
   } on Object catch (error) {
@@ -196,14 +198,16 @@ List<SkillRootInfo> _skillRoots({
   required String? codelabHome,
   required String? userHome,
   required List<String> extraRoots,
+  required HostPaths hostPaths,
 }) => [
   for (final r in skillRootPlan(
-    levels: projectLevels(cwd).levels,
+    levels: projectLevels(cwd, hostPaths: hostPaths).levels,
     cwd: cwd,
     trusted: trusted,
     home: codelabHome,
     userHome: userHome,
     extraRoots: extraRoots,
+    hostPaths: hostPaths,
   ).roots)
     SkillRootInfo(scope: r.scope, path: r.path, extraRoot: r.extraRoot),
 ];

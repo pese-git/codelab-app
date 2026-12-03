@@ -124,6 +124,7 @@ Future<AgentDefinitionRows> agentDefinitionRowsAt({
       source: ProjectFilesLoader(
         home: home,
         userHome: userHomeOf(environment),
+        hostPaths: hostPaths,
         local: LocalExecutionEnv(
           cwd: cwd ?? home,
           hostEnvironment: environment,

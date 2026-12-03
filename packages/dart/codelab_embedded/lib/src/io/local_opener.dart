@@ -89,7 +89,9 @@ EmbeddedAgentOpener localEmbeddedAgentOpener({
   }
   final ConfigLoadResult loaded;
   try {
-    loaded = ConfigLoader().load(cwd: cwd, environment: environment);
+    loaded = ConfigLoader(
+      hostPaths: style,
+    ).load(cwd: cwd, environment: environment);
   } on ConfigUsageException catch (error) {
     throw EmbeddedAgentConfigException([
       _usageIssue(error.source, error.message),
@@ -172,6 +174,7 @@ EmbeddedAgentOpener localEmbeddedAgentOpener({
     home: home,
     userHome: userHomeOf(environment),
     local: env,
+    hostPaths: style,
   );
   // Источник перезагрузки (D7, D13): параметры загрузки те же, что у
   // `ConfigLoader().load` выше, а наблюдатель стартует в конструкторе, поэтому
@@ -185,6 +188,9 @@ EmbeddedAgentOpener localEmbeddedAgentOpener({
       environment: environment,
       clock: clock,
       logger: logger,
+      // Тот же стиль, что у остального хоста: `loadForProject` переводит путь
+      // ядра в форму хоста (D6, задача 3.4).
+      hostPaths: style,
     );
     final watching = source;
     final agentConfig = EmbeddedAgentConfig(

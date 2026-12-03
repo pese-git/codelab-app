@@ -127,11 +127,14 @@ final class ConfigWriter {
     required Random random,
     String? cwd,
     String? platform,
+    // Стиль хоста для абсолютности `codelabHome` (D6 «`isAbsoluteConfigPath`»);
+    // `null` — `localHostPaths`.
+    HostPaths? hostPaths,
     @visibleForTesting Future<void> Function(ConfigWriteSeam point)? seam,
     @visibleForTesting ConfigCandidateCheck? candidateCheck,
   }) : // Относительный `codelabHome` привязывается к каталогу процесса сразу:
        // резолвер ссылок идёт от корня и иначе прочёл бы его как абсолютный.
-       _codelabHome = isAbsoluteConfigPath(codelabHome)
+       _codelabHome = isAbsoluteConfigPath(codelabHome, hostPaths: hostPaths)
            ? codelabHome
            : Directory(codelabHome).absolute.path,
        _environment = Map.unmodifiable(environment),

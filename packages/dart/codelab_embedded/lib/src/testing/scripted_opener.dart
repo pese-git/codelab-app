@@ -70,7 +70,9 @@ EmbeddedAgentOpener scriptedEmbeddedAgentOpener({
       cwdOf: store.cwdOf,
     );
     final environment = {'CODELAB_HOME': codelabHome};
-    final loaded = ConfigLoader().load(
+    // Один стиль хоста на открыватель, в том числе для загрузчика (D7).
+    final hostPaths = localHostPaths;
+    final loaded = ConfigLoader(hostPaths: hostPaths).load(
       cwd: cwd,
       environment: environment,
       flags: withScriptedProviders(
@@ -88,9 +90,13 @@ EmbeddedAgentOpener scriptedEmbeddedAgentOpener({
     if (loaded.issues.isNotEmpty) {
       throw EmbeddedAgentConfigException(loaded.issues, home: codelabHome);
     }
-    final hostPaths = localHostPaths;
     final env = LocalExecutionEnv(cwd: cwd, hostPaths: hostPaths);
-    final loader = ProjectFilesLoader(home: null, userHome: null, local: env);
+    final loader = ProjectFilesLoader(
+      home: null,
+      userHome: null,
+      local: env,
+      hostPaths: hostPaths,
+    );
     // Сети у сценария нет: запрос к провайдеру — ошибка теста. Тот же клиент
     // стоит под HTTP-транспортом MCP.
     final http = MockClient(

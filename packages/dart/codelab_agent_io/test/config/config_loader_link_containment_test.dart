@@ -115,6 +115,27 @@ agent:
       expect(result.config!.budget.maxSteps, 7);
     });
 
+    // Задача 4.7 (change `unify-host-paths`, D6 «Пути хоста, которые остаются
+    // вне HostPaths»): поведение POSIX не меняется — цель `/…` абсолютная
+    // (тесты выше: ссылка наружу отклоняется, внутрь `.codelab` допускается),
+    // относительная — относительная, а `\` в цели — обычный символ имени, а не
+    // UNC.
+    test(
+      r'POSIX: a target \\server\share\x.yaml is a plain relative name, not '
+      'UNC: the layer is silently missing',
+      () {
+        Directory('$cwd/.codelab').createSync();
+        Link('$cwd/.codelab/config.yaml').createSync(r'\\server\share\x.yaml');
+
+        final result = load();
+
+        expect(result.issues, isEmpty, reason: result.issues.join('\n'));
+      },
+      skip: Platform.isWindows
+          ? r'на Windows `\\server\share` — UNC (config_link_containment_test)'
+          : false,
+    );
+
     test('a dangling link outside is a silently missing layer', () {
       Directory('$cwd/.codelab').createSync();
       Link('$cwd/.codelab/config.yaml').createSync('../../nowhere/x.yaml');

@@ -52,19 +52,17 @@ FileSystemEntityType _typeOf(String hostPath) =>
 /// worktree, submodule). [limitHit] — репозитория нет в пределах
 /// [maxProjectLevels] уровней. Ссылка маркером не считается: `.git` -> куда
 /// угодно мог бы подложить чужой репозиторий и сдвинуть корень поиска. Сам `/`
-/// (на Windows — корень диска) тоже проверяется. [windows] по умолчанию
-/// определяется платформой; [typeOf] — только для тестов.
+/// на POSIX тоже проверяется. [hostPaths] — стиль хоста (по умолчанию
+/// `localHostPaths`): подъём останавливается, когда у родителя нет формы хоста
+/// (`hostPaths.toHost(parent) == null`: на Windows выше `/c` ничего нет) либо
+/// каталог — `/` (D6 «Пути хоста, которые остаются вне `HostPaths`», change
+/// `unify-host-paths`). [typeOf] — только для тестов.
 ({List<String> levels, bool found, bool limitHit}) projectLevels(
   String cwd, {
-  bool? windows,
+  HostPaths? hostPaths,
   EntryTypeOf typeOf = _typeOf,
 }) {
-  final hostPaths = switch (windows) {
-    true => HostPaths.windows,
-    false => HostPaths.posix,
-    null => localHostPaths,
-  };
-  final isWindows = hostPaths.isWindows;
+  hostPaths ??= localHostPaths;
   String? absolute;
   if (cwd.startsWith('/')) {
     absolute = cwd;
@@ -81,8 +79,6 @@ FileSystemEntityType _typeOf(String hostPath) =>
   if (start.length > 1 && start.endsWith('/')) {
     start = start.substring(0, start.length - 1);
   }
-  // Корень дисков Windows (`/c`): выше подниматься некуда.
-  final topWindows = RegExp(r'^/[A-Za-z]$');
   final up = <String>[];
   var dir = start;
   while (up.length < maxProjectLevels) {
@@ -95,12 +91,14 @@ FileSystemEntityType _typeOf(String hostPath) =>
         type == FileSystemEntityType.file) {
       return (levels: up.reversed.toList(), found: true, limitHit: false);
     }
-    if (dir == '/' || (isWindows && topWindows.hasMatch(dir))) {
-      // Дошли до корня файловой системы без репозитория.
+    final slash = dir.lastIndexOf('/');
+    final parent = slash <= 0 ? '/' : dir.substring(0, slash);
+    if (dir == '/' || hostPaths.toHost(parent) == null) {
+      // Дошли до корня файловой системы (на Windows — корня диска) без
+      // репозитория.
       return (levels: [start], found: false, limitHit: false);
     }
-    final slash = dir.lastIndexOf('/');
-    dir = slash <= 0 ? '/' : dir.substring(0, slash);
+    dir = parent;
   }
   return (levels: [start], found: false, limitHit: true);
 }
@@ -161,15 +159,17 @@ String canonicalPath(String path) {
 /// тоже `null`.
 ///
 /// Почему одна функция: загрузчик навыков и PERM-11 читают один и тот же
-/// элемент конфигурации, разбор вида корня не должен разойтись.
-String? hostSkillRoot(String raw, String? userHome) {
+/// элемент конфигурации, разбор вида корня не должен разойтись. [hostPaths] —
+/// стиль хоста, по нему решается, абсолютен ли элемент (D6 «Вид корня
+/// навыков», change `unify-host-paths`).
+String? hostSkillRoot(String raw, String? userHome, HostPaths hostPaths) {
   if (raw == '~' || raw.startsWith('~/')) {
     return userHome == null ? null : '$userHome${raw.substring(1)}';
   }
   if (raw.startsWith('~') || raw.contains('://')) {
     return null;
   }
-  return isAbsoluteSkillRoot(raw) ? raw : null;
+  return isAbsoluteSkillRoot(raw, hostPaths) ? raw : null;
 }
 
 /// Корень навыков плана: порядок в [SkillRootPlan.roots] — номер
@@ -249,6 +249,7 @@ SkillRootPlan skillRootPlan({
   required String? home,
   required String? userHome,
   required List<String> extraRoots,
+  required HostPaths hostPaths,
 }) {
   final homeDir = home == null || home.isEmpty ? null : home;
   final userDir = userHome == null || userHome.isEmpty ? null : userHome;
@@ -292,7 +293,7 @@ SkillRootPlan skillRootPlan({
   for (final raw in extraRoots) {
     if (isHomeSkillRoot(raw) && userDir == null) {
       skipped.add(SkippedSkillRoot(raw, SkippedSkillRootReason.unresolvedHome));
-    } else if (hostSkillRoot(raw, userDir) case final path?) {
+    } else if (hostSkillRoot(raw, userDir, hostPaths) case final path?) {
       roots.add(
         PlannedSkillRoot(
           path: path,
@@ -300,7 +301,7 @@ SkillRootPlan skillRootPlan({
           extraRoot: raw,
         ),
       );
-    } else if (isRelativeSkillRoot(raw)) {
+    } else if (isRelativeSkillRoot(raw, hostPaths)) {
       final path = '${cwd == '/' ? '' : cwd}/$raw';
       if (trusted) {
         roots.add(

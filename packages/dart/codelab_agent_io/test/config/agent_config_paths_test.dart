@@ -539,4 +539,94 @@ void main() {
       );
     });
   });
+
+  // change `unify-host-paths`, задача 4.7, D6 «`isAbsoluteConfigPath`»:
+  // наблюдаемый и защищаемый путь явного файла совпадает с тем, что читает
+  // загрузчик. Стиль задан швом `hostPaths`, тесты идут на любой ОС.
+  group('the explicit config file by the host style (D6)', () {
+    // Корень запуска в той канонической форме, в какой его даёт загрузчик.
+    String canonicalRoot() =>
+        Directory('$base/root').resolveSymbolicLinksSync();
+
+    List<String> watched({
+      required HostPaths hostPaths,
+      required String extraConfig,
+    }) {
+      Directory('$base/root').createSync();
+      return watchedConfigFiles(
+        cwd: '$base/root',
+        environment: env(codelabHome: '$base/state'),
+        extraConfig: extraConfig,
+        hostPaths: hostPaths,
+      );
+    }
+
+    test('a relative --config is joined with the launch root', () {
+      final files = watched(
+        hostPaths: HostPaths.posix,
+        extraConfig: 'rel.yaml',
+      );
+
+      expect(files, contains('${canonicalRoot()}/rel.yaml'));
+    });
+
+    test(r'POSIX: --config C:\x.yaml is joined with the root, as the loader '
+        'reads it', () {
+      final files = watched(
+        hostPaths: HostPaths.posix,
+        extraConfig: r'C:\x.yaml',
+      );
+
+      expect(files, contains('${canonicalRoot()}/${r'C:\x.yaml'}'));
+      expect(files, isNot(contains(r'C:\x.yaml')));
+    });
+
+    test('Windows: C:/cfg/a.yaml stays as it is', () {
+      final files = watched(
+        hostPaths: HostPaths.windows,
+        extraConfig: 'C:/cfg/a.yaml',
+      );
+
+      expect(files, contains('C:/cfg/a.yaml'));
+    });
+  });
+
+  // change `unify-host-paths`, задача 4.10а; spec agent-configuration,
+  // сценарий «UNC в extra_roots на Windows»; D6 «Вид корня навыков»: вид
+  // элемента определяет стиль хоста, а не регулярка. Тесты идут на любой ОС.
+  group(r'a UNC element of skills.extra_roots on Windows (D6)', () {
+    const unc = r'\\server\share\skills';
+
+    test('agentConfigPathsFor: the element is absolute, an unrepresentable '
+        'root is ConfigUsageException with the key skills.extra_roots', () {
+      expect(
+        () => agentConfigPathsFor(
+          cwd: '/c/proj',
+          environment: {
+            'CODELAB_HOME': r'C:\Users\x\.codelab',
+            'HOME': r'C:\Users\x',
+          },
+          skillExtraRoots: const [unc],
+          hostPaths: HostPaths.windows,
+        ),
+        throwsA(
+          isA<ConfigUsageException>()
+              .having((e) => e.source, 'source', 'skills.extra_roots')
+              // Путь в сообщение не попадает: оно уходит в stderr и журнал.
+              .having((e) => e.message, 'message', isNot(contains('server'))),
+        ),
+      );
+    });
+
+    test('sessionSkillRootsFor: the element is not joined with cwd', () async {
+      final roots = await sessionSkillRootsFor(
+        cwd: '/c/proj',
+        extraRoots: const [unc],
+        hostPaths: HostPaths.windows,
+      );
+
+      expect(roots, contains('/c/proj/.codelab/skills'));
+      expect(roots.where((r) => r.contains('server')), isEmpty);
+    });
+  });
 }

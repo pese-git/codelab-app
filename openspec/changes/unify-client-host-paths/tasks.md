@@ -1,10 +1,11 @@
 Зависимость: начинать после этапа 1 change `unify-host-paths` (его задачи 1–3). Задачи 1.x и 2.x от него в коде не зависят, но приёмка 3.x без этапа 1 смысла не имеет. Влить СЛЕДУЕТ до итерации 5 change `add-file-tree-ignore-watch-follow` (его задачи 5.3–5.6, proposal.md, «Зависимость и порядок»).
 
-Порядок: 1 → 2 → 3 → 4. TDD (`packages/dart/codelab_agent_core/AGENTS.md` §2, применяется и к клиентским пакетам по `CLAUDE.md`): пары «красный тест → реализация». Красный тест коммитится отдельно до кода, но только по явной просьбе пользователя. Ручная приёмка на Windows (3.x) — приёмочные ворота, а не цикл разработки.
+Порядок: 1 → 2 → 3 → 4; раздел 5 (передан из этапа 2 `unify-host-paths`) — независимо от 1–3, до архивации (4.3). TDD (`packages/dart/codelab_agent_core/AGENTS.md` §2, применяется и к клиентским пакетам по `CLAUDE.md`): пары «красный тест → реализация». Красный тест коммитится отдельно до кода, но только по явной просьбе пользователя. Ручная приёмка на Windows (3.x) — приёмочные ворота, а не цикл разработки.
 
 Исполнители по меткам (таблица зон `CLAUDE.md`):
 - `[client]` — `client-engineer`: `packages/dart/codelab_client_core`, `apps/codelab_cli`; правило сторожа kit (`codelab_architecture_tests`) тоже его: он меняет границу kit;
-- `[desktop]` — `desktop-engineer`: `apps/codelab_desktop`, здесь только тесты и ручная приёмка;
+- `[desktop]` — `desktop-engineer`: `apps/codelab_desktop`; в разделах 1–3 только тесты и ручная приёмка, в разделе 5 — передача стиля хоста в `SkillsSettingsCubit`;
+- `[agent]` — `agent-core-engineer`: мост `codelab_setup` (раздел 5);
 - документация пакета — `docs-writer` (шаг 2а `/implement`), `docs/architecture/` — `codelab-architect`; задачи помечены меткой зоны пакета.
 
 Все команды — через `fvm`.
@@ -60,3 +61,12 @@
 - [ ] 4.3 `[client]` При архивации (только по просьбе пользователя):
   - `specs/workspace-architecture/spec.md` — если `unify-host-paths` или `align-cross-cutting-specs` архивированы раньше, перенести дельту поверх их текста требования «Автоматический сторож границ пакетов». Сохранить только правки этого change: строку kit с `path` и правилом импорта и два сценария. Иначе архивация откатит строку PKG-2 ядра из `unify-host-paths`;
   - `specs/acp-client-kit/spec.md` — если `add-file-tree-ignore-watch-follow` архивирован раньше и изменил (MODIFIED) требование «Чтение папки проекта в границах рабочей папки» (его открытый вопрос о членах порта `list(…, IgnoreStack)` и `watch`), перенести дельту поверх его текста. Сохранить только правки этого change: оговорку о `path`, правила `relativeToRoot` и пять сценариев Windows. Иначе архивация откатит члены порта.
+
+## 5. Стиль хоста в `skillsListEdit` из desktop (design.md, D5; передано из этапа 2 `unify-host-paths`, его D6 «`skillsListEdit`: необязательный стиль», сценарий spec agent-configuration «Стиль skillsListEdit по умолчанию»)
+
+Порядок внутри раздела: 5.1 → 5.2 → 5.3 → 5.4; связи по коду с разделами 1–3 нет. Проверки, документация и ревью раздела 4 (4.1, 4.2) охватывают и его; архивация 4.3 — после него.
+
+- [ ] 5.1 `[agent]` Красный тест моста `packages/dart/codelab_setup/test/`: тип `HostPaths` доступен из `package:codelab_setup/codelab_setup.dart`, `localHostPaths` — из `package:codelab_setup/io.dart`; `skillsListEdit(…, hostPaths: HostPaths.windows)` выдаёт согласие на `C:\skills` у недоверенного проекта как на абсолютный корень (с `HostPaths.posix` — по-прежнему отказ `SkillsListUntrustedProject`).
+- [ ] 5.2 `[agent]` Реализация 5.1: реэкспорт `HostPaths` (`show`) в основном бареле `codelab_setup` и `localHostPaths` в `io.dart`, doc-комментарий у реэкспорта — почему мост отдаёт стиль (D5). Решить судьбу умолчания `HostPaths.posix` у `skillsListEdit` (обязательный параметр или умолчание с пометкой «только web»; D5) и записать решение в design.md D5. Затем `fvm dart run melos run web-compile` и `guard`.
+- [ ] 5.3 `[desktop]` Красный тест `apps/codelab_desktop/test/features/settings/application/skills_settings_cubit_test.dart`: кубит, созданный с `hostPaths: HostPaths.windows`, при выдаче согласия на `skills.extra_roots` `C:\skills` у недоверенного проекта не показывает баннер отказа «относительный корень» и пишет правку (через фейковый `AgentConfigStore`); стиль передаётся в `skillsListEdit`. Идёт на любой ОС.
+- [ ] 5.4 `[desktop]` Реализация 5.3: `SkillsSettingsCubit` получает `HostPaths` конструктором; значение берётся один раз в composition root (`apps/codelab_desktop/lib/app/`, `localHostPaths` из `package:codelab_setup/io.dart`) и доходит до места создания кубита (`app_scope.dart`, `skills_page.dart`) без чтения ОС в application и presentation. Затем `fvm flutter analyze` и `fvm flutter test` для затронутых файлов; ручная приёмка на Windows — пункт в 3.1: выдача согласия на `C:\skills` из страницы навыков проходит.

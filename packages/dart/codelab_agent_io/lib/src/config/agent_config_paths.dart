@@ -38,17 +38,23 @@ import 'config_paths.dart' show canonicalDirectory;
 /// канонизируется, как у загрузчика. Пути лексические, без разбора ссылок
 /// (наблюдателю нужен путь, который пишет писатель). Неверный
 /// `CODELAB_HOME` бросает `ConfigUsageException`, как загрузчик.
+///
+/// [hostPaths] — стиль хоста для абсолютности явного файла (`--config`,
+/// `CODELAB_CONFIG`; D6 «`isAbsoluteConfigPath`»): относительный путь
+/// клеится к корню так же, как у загрузчика. `null` — `localHostPaths`.
 List<String> watchedConfigFiles({
   required String cwd,
   required Map<String, String> environment,
   String? extraConfig,
   bool secretsFile = false,
+  HostPaths? hostPaths,
 }) => [
   for (final (path, _) in _watchedWithSources(
     cwd: cwd,
     environment: environment,
     extraConfig: extraConfig,
     secretsFile: secretsFile,
+    hostPaths: hostPaths,
   ))
     path,
 ];
@@ -61,6 +67,7 @@ List<(String path, String source)> _watchedWithSources({
   required Map<String, String> environment,
   String? extraConfig,
   bool secretsFile = false,
+  HostPaths? hostPaths,
 }) {
   final home = codelabHomeOf(environment);
   final root = canonicalDirectory(cwd);
@@ -70,7 +77,9 @@ List<(String path, String source)> _watchedWithSources({
     ('$home/config.yaml', 'CODELAB_HOME'),
     if (explicit != null)
       (
-        isAbsoluteConfigPath(explicit) ? explicit : '$root/$explicit',
+        isAbsoluteConfigPath(explicit, hostPaths: hostPaths)
+            ? explicit
+            : '$root/$explicit',
         fromFlag != null ? '--config' : 'CODELAB_CONFIG',
       ),
     // Пути проектных слоёв строит `projectLayerFiles` (8.5): источник файлов
@@ -180,6 +189,7 @@ AgentConfigPaths agentConfigPathsFor({
       // тогда, когда бэкенд позже переключат на `file` (решение пользователя
       // 2026-11-03); наблюдение (`watchedConfigFiles`) зависит от бэкенда.
       secretsFile: true,
+      hostPaths: style,
     ),
     // PERM-11 (design.md change `optional-default-model`, D7): память
     // последней модели влияет на выбор модели следующих сессий, поэтому
@@ -197,8 +207,14 @@ AgentConfigPaths agentConfigPathsFor({
     ('$home/skills', 'CODELAB_HOME'),
     if (userHome != null) ('$userHome/.agents/skills', 'HOME'),
     for (final raw in skillExtraRoots)
-      if (hostSkillRoot(raw, userHome) case final root?)
-        (root, 'skills.extra_roots'),
+      if (hostSkillRoot(raw, userHome, style) case final root?)
+        // `toCore` строки ДО обращения к диску: `/c/skills` (от корня диска)
+        // на Windows `canonicalPath` раскрыл бы от текущего диска, и PERM-11
+        // защитил бы не тот путь (D6, `rootRelative`).
+        (
+          _requireCoreForm(root, style, 'skills.extra_roots'),
+          'skills.extra_roots',
+        ),
   ]);
   // Для файлов состояния кладутся и лексический, и канонический путь:
   // `FileLastModelStore.write` заменяет ссылку обычным файлом (`rename`), и
@@ -232,6 +248,14 @@ AgentConfigPaths agentConfigPathsFor({
     caseInsensitive: caseInsensitive ?? (Platform.isMacOS || style.isWindows),
   );
 }
+
+/// Строка хоста [hostPath] переводится стилем в путь ядра, иначе
+/// `ConfigUsageException` (fail-closed, D6): `rootRelative`, `driveRelative`,
+/// UNC, устройство и недопустимый сегмент не раскрываются средствами ОС.
+String _requireCoreForm(String hostPath, HostPaths hostPaths, String source) =>
+    hostPaths.toCore(hostPath) is Ok
+    ? hostPath
+    : throw _unsupportedHostPath(source);
 
 /// Значение для раскрытия `$HOME`/`$CODELAB_HOME` в командах `exec`: путь
 /// ядра, как его видит политика; непредставимый — `ConfigUsageException` с
@@ -267,10 +291,7 @@ Future<List<String>> sessionSkillRootsFor({
 }) async {
   final style = hostPaths ?? localHostPaths;
   // Подъём — тот же, что у загрузчика (`projectLevels`): списки не расходятся.
-  final (:levels, found: _, limitHit: _) = projectLevels(
-    cwd,
-    windows: style.isWindows,
-  );
+  final (:levels, found: _, limitHit: _) = projectLevels(cwd, hostPaths: style);
   final start = levels.last;
   final roots = <String>[
     // Порядок приоритета: от `cwd` вверх.
@@ -278,7 +299,7 @@ Future<List<String>> sessionSkillRootsFor({
       for (final sub in projectSkillSubdirs)
         '${level == '/' ? '' : level}/$sub',
     for (final raw in extraRoots)
-      if (isRelativeSkillRoot(raw)) '${start == '/' ? '' : start}/$raw',
+      if (isRelativeSkillRoot(raw, style)) '${start == '/' ? '' : start}/$raw',
   ];
   return [
     // Корни в форме ядра: в `dart:io` — через форму хоста и обратно. Корень,

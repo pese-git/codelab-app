@@ -122,7 +122,7 @@ flowchart TB
 | `tools/` | контракт `AgentTool`, `ToolRegistry`, единая точка исполнения `ToolCallExecutor`, проверка аргументов, блокировки путей, усечение вывода, ограда недоверенного текста; `builtin/` — `read`, `write`, `edit`, `ls`, `search`, `exec`, `skill`; `tasks/` — список задач и инструменты `task_*` |
 | `permissions/` | `PermissionPolicy` (первый хук `beforeToolCall`), режимы и уровни инструментов, `PermissionGate`, шаблоны путей и команд, защита файлов конфигурации агента |
 | `subagents/` | инструмент `agent`: потомок — обычная сессия со своим журналом и лимитами; `SubagentPermissionGate` ведёт его вопросы в шлюз корня |
-| `skills/` | каталог навыков (`SKILL.md`), активные навыки сессии, команды `skill:*` |
+| `skills/` | каталог навыков (`SKILL.md`), активные навыки сессии, команды `skill:*`. `isAbsoluteSkillRoot` и `isRelativeSkillRoot` (`skill_root_entry.dart`) решают, абсолютный ли элемент `skills.extra_roots`, по `HostPaths`, который передаёт вызывающий (адаптер `codelab_agent_io` или мост `codelab_setup`): параметр обязателен, ядро ОС не угадывает и сами функции не вызывает |
 | `mcp/` | только порты и данные MCP: `McpConnector`, `McpServerConfig`, правило имён инструментов, `McpStatusPort`; протокол MCP — в `codelab_agent_mcp` |
 | `commands/` | слэш-команды: встроенные (`/compact`, `/mode`, `/model`, `/status`, `/usage`, `/config`, `/mcp`, `/help`), шаблоны проекта, разбор аргументов |
 
@@ -141,7 +141,7 @@ flowchart TB
 | `prompts/` | шаблоны и сборка системного промпта по секциям; `prompts.g.dart` генерируется из `prompts/**/*.md` скриптом `tool/gen_prompts.dart` |
 | `project/` | порт файлов проекта (`ProjectFilesSource`): `AGENTS.md`, шаблоны команд, определения агентов; сборка контекста проекта для промпта |
 | `agents/` | определение агента (`AgentDefinition`): разбор файла с frontmatter |
-| `config/` | модель конфигурации как данные: `CoreConfig`, схема ключей, слияние слоёв, проверка, доверие проектам, перезагрузка; без файлов и разборщиков YAML (CFG-5) |
+| `config/` | модель конфигурации как данные: `CoreConfig`, схема ключей, слияние слоёв, проверка, доверие проектам, перезагрузка; без файлов и разборщиков YAML (CFG-5). Пути в слое — только пути ядра: `isAbsolutePath` считает абсолютным путь, который начинается с `/`, а `pathComponents` и `samePath` режут строку только по `/` (`\` — обычный символ имени, `C:\proj` и `\work` — относительные строки). Путь хоста в эту форму переводит адаптер через `HostPaths`; `samePath` экспортирует основной барель, `isAbsolutePath` и `pathComponents` — внутренние |
 | `secrets/` | порт `SecretStore` и `SecretResolver` — единственный путь к значению секрета; `${secret:…}` в конфигурации |
 
 ### Сборка

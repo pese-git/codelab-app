@@ -1,5 +1,4 @@
 import 'package:codelab_agent_core/codelab_agent_core.dart';
-import 'package:codelab_agent_core/src/config/key_path.dart' show samePath;
 import 'package:test/test.dart';
 
 import 'config_support.dart';
