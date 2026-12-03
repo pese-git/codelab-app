@@ -75,7 +75,9 @@ void main() {
   test(r'agentConfigPathsFor: CODELAB_HOME C:\Users\x\.codelab gives core '
       'paths /c/Users/x/.codelab/…', () {
     final paths = agentConfigPathsFor(
-      cwd: '/c/proj',
+      // `cwd` — строка хоста в стиле `windows`, а не путь ядра: на Windows
+      // `/c/proj` дополнилась бы диском и тест прошёл бы случайно.
+      cwd: r'C:proj',
       environment: {
         'CODELAB_HOME': r'C:\Users\x\.codelab',
         'HOME': r'C:\Users\x',

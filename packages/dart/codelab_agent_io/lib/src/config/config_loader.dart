@@ -5,6 +5,7 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:meta/meta.dart';
 
 import '../env/local_host_paths.dart';
+import '../project/skill_roots.dart' show lexicalHostPath;
 import '../secrets/secrets_backend_problem.dart';
 import 'canonical_trusted_entry.dart';
 import 'config_link_containment.dart';
@@ -425,7 +426,10 @@ class ConfigLoader {
     // Корень раскрывается один раз: слои и `projectRoot` считаются от одного
     // результата (шов `resolveDirectory` вызывается единожды).
     final resolvedCwd = _resolveDirectory(cwd);
-    final root = resolvedCwd ?? Directory(cwd).absolute.path;
+    // Лексическая форма по стилю: `Directory(cwd).absolute` приклеила бы к
+    // `C:proj` каталог POSIX, если стиль отличается от платформы (шов
+    // `HostPaths.windows` на Linux, D6 «Форма cwd загрузчика»).
+    final root = resolvedCwd ?? lexicalHostPath(cwd, _hostPaths);
     // Под сценарием `--llm-script` `$CODELAB_HOME` не читается и не проверяется
     // (D16, D17): неверная тильда не должна давать код 64. Пустой [home]
     // используется только в ветках `!scripted`.
