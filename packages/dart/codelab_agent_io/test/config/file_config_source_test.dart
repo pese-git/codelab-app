@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart'
     show
+        ConfigIssue,
         ConfigLoadResult,
         ConfigTree,
         HostPathError,
@@ -606,6 +607,78 @@ providers:
 
       expect(recording.extraConfigs, ['C:/cfg/a.yaml']);
     });
+  });
+
+  // change `unify-host-paths`, задача 4.13а, D7 «Один стиль на хост»: без
+  // внешнего `loader` источник строит свой `ConfigLoader` и обязан передать ему
+  // тот же стиль, что получил сам.
+  //
+  // Почему поведением, а не `identical`: у `ConfigLoader` нет геттера стиля, а
+  // тестовый шов ради проверки не вводится (§13). Стиль виден по
+  // `trusted_projects` глобального слоя: каждый элемент загрузчик проверяет
+  // правилом своего стиля (`expected an absolute path` для неабсолютного).
+  //
+  // Как читать: на Windows локальный стиль совпадает с `HostPaths.windows`, и
+  // потеря стиля там не видна, поэтому проверяются оба стиля: пара «абсолютный
+  // путь одного стиля — не абсолютный другого» красна при `ConfigLoader()` на
+  // любой ОС. Каталоги не нужны — пути из `trusted_projects` не обязаны
+  // существовать, стиль задан швом, тест идёт на любой ОС.
+  group('the default loader takes the host style (D7, 4.13a)', () {
+    const notAbsolute = 'expected an absolute path';
+
+    Future<List<ConfigIssue>> trustedIssues(
+      HostPaths hostPaths,
+      String entry,
+    ) async {
+      write(
+        '$home/config.yaml',
+        '$provider'
+            "trusted_projects: ['$entry']\n",
+      );
+      final initial = ConfigLoader().load(cwd: cwd, environment: environment());
+      final source = FileConfigSource(
+        initial: initial,
+        cwd: cwd,
+        environment: environment(),
+        clock: clock,
+        logger: logger,
+        hostPaths: hostPaths,
+        directoryEvents: (_) => const Stream<DirectoryChange>.empty(),
+      );
+      sources.add(source);
+
+      final loaded = await source.load();
+
+      return [
+        for (final issue in loaded.issues)
+          if (issue.key == 'trusted_projects[0]') issue,
+      ];
+    }
+
+    test(
+      r'HostPaths.windows: C:\work\proj is absolute, C:work is not',
+      () async {
+        expect(
+          await trustedIssues(HostPaths.windows, r'C:\work\proj'),
+          isEmpty,
+        );
+
+        final issues = await trustedIssues(HostPaths.windows, 'C:work');
+
+        expect(issues.map((i) => i.message), [notAbsolute]);
+      },
+    );
+
+    test(
+      'HostPaths.posix: /work/proj is absolute, C:\\work\\proj is not',
+      () async {
+        expect(await trustedIssues(HostPaths.posix, '/work/proj'), isEmpty);
+
+        final issues = await trustedIssues(HostPaths.posix, r'C:\work\proj');
+
+        expect(issues.map((i) => i.message), [notAbsolute]);
+      },
+    );
   });
 
   group('secrets.yaml', () {
