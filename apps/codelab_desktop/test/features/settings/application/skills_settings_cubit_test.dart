@@ -111,8 +111,13 @@ void main() {
   late List<({EditableSettings access, Map<String, String> env})> opened;
   String? projectDir = '/work/app';
 
-  SkillsSettingsCubit make({String? home = _home, ClientWorkspace? ws}) {
+  SkillsSettingsCubit make({
+    String? home = _home,
+    ClientWorkspace? ws,
+    HostPaths hostPaths = HostPaths.posix,
+  }) {
     final cubit = SkillsSettingsCubit(
+      hostPaths: hostPaths,
       workspace: ws ?? workspace,
       defaultProfile: () async => embeddedConnectionProfile,
       open: (access, env) async {
@@ -239,6 +244,7 @@ void main() {
 
     test('no profile connected: the default profile decides', () async {
       final cubit = SkillsSettingsCubit(
+        hostPaths: HostPaths.posix,
         workspace: workspace,
         defaultProfile: () async => _remote,
         open: (access, env) async => session,
@@ -742,6 +748,7 @@ void main() {
       'a failure of defaultProfile is Unreadable with the type only',
       () async {
         final cubit = SkillsSettingsCubit(
+          hostPaths: HostPaths.posix,
           workspace: workspace,
           defaultProfile: () async =>
               throw FormatException('profiles.json: $leakMarker /home/u/x'),
@@ -1110,12 +1117,42 @@ void main() {
     });
   });
 
+  // Стиль хоста из composition root (change `unify-client-host-paths`, D5,
+  // задача 5.3): не зависит от ОС теста, поэтому идёт на любой платформе.
+  group('host path style in consent (unify-client-host-paths, D5)', () {
+    test('windows style: an absolute C:\\skills root of an untrusted project '
+        'is not refused as relative and is written', () async {
+      final cubit = make(hostPaths: HostPaths.windows);
+      await cubit.reload();
+
+      await cubit.setRootConsent(r'C:\skills', granted: true);
+
+      expect(store.applied, hasLength(1));
+      expect(store.user.toString(), contains(r'C:\skills'));
+      expect(ready(cubit).banner!.kind, SkillsBannerKind.saved);
+    });
+
+    test('posix style (default, fail-closed): the same root is refused as '
+        'relative and nothing is written', () async {
+      final cubit = make();
+      await cubit.reload();
+
+      await cubit.setRootConsent(r'C:\skills', granted: true);
+
+      expect(store.applied, isEmpty);
+      expect(ready(cubit).banner!.kind, SkillsBannerKind.error);
+      final refused = ready(cubit).banner!.message as SkillsRefusedMessage;
+      expect(refused.refusal, isA<SkillsListUntrustedProject>());
+    });
+  });
+
   group('consent and real files (D5, Q3; real store on temp dirs)', () {
     late Directory root;
     late RealSkillsSession real;
 
     SkillsSettingsCubit makeReal() {
       final cubit = SkillsSettingsCubit(
+        hostPaths: HostPaths.posix,
         workspace: workspace,
         defaultProfile: () async => embeddedConnectionProfile,
         open: (access, env) async => real,

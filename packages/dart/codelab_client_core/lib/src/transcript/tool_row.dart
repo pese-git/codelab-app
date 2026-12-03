@@ -1,5 +1,6 @@
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_client_acp/codelab_client_acp.dart' show SecretRedactor;
+import 'package:path/path.dart' as p show posix, windows, Context;
 
 import 'subagent_views.dart';
 import 'transcript_item.dart';
@@ -283,11 +284,24 @@ abstract final class ToolRowFormatter {
       value is String && value.trim().isNotEmpty ? value : null;
 
   /// Путь внутри [cwd] — относительно него; остальные — как есть.
+  ///
+  /// Почему: путь места вызова приходит в форме ОС хоста агента (на Windows —
+  /// `C:\proj\src\a.dart`), поэтому стиль берётся из `cwd` сессии — пути,
+  /// который клиент сам отправил агенту (D1 change `unify-client-host-paths`):
+  /// корень диска или UNC — `p.windows`, иначе `p.posix`. Явные контексты, а
+  /// не функции `path` верхнего уровня: те берут стиль из ОС процесса (D4).
+  ///
+  /// Как использовать: деталь на Windows получает разделитель ОС (`src\a.dart`).
+  /// `relative` вызывается только после `isWithin` (D2): значение `rawInput`
+  /// заполняет модель, и относительный путь, путь с другого диска или путь ядра
+  /// (`/c/proj/a`, D3) не должны ни ронять ленту исключением, ни искажаться.
+  /// Пустой [cwd] — путь как есть.
   static String _relative(String path, String cwd) {
-    final root = cwd.endsWith('/') ? cwd : '$cwd/';
-    return cwd.isNotEmpty && path.startsWith(root)
-        ? path.substring(root.length)
-        : path;
+    if (cwd.isEmpty) return path;
+    final drive = RegExp(r'^[A-Za-z]:[\\/]').hasMatch(cwd);
+    final unc = cwd.startsWith(r'\\') || cwd.startsWith('//');
+    final p.Context ctx = drive || unc ? p.windows : p.posix;
+    return ctx.isWithin(cwd, path) ? ctx.relative(path, from: cwd) : path;
   }
 
   /// Хост и путь адреса `fetch` — без схемы, userinfo, query и фрагмента.

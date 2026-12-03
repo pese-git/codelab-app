@@ -260,6 +260,31 @@ void main() {
       expect(tool.status, CodeLabToolCallStatus.running);
     });
 
+    // unify-client-host-paths, задача 2.1: «Место вызова Windows в детали
+    // строки» — деталь относительна cwd в стиле Windows.
+    test('read with Windows path shows detail relative to cwd', () {
+      final rows = transcriptRowsOf(
+        const [
+          TranscriptItem.toolCall(
+            id: 't1/tool-call-1',
+            toolCallId: ToolCallId('call-1'),
+            title: 'Read',
+            details: ToolCallView(
+              kind: ToolKind.read,
+              status: ToolCallStatusView.succeeded,
+              rawInput: {'path': r'C:\proj\src\a.dart'},
+            ),
+          ),
+        ],
+        cwd: r'C:\proj',
+        approvalsEnabled: true,
+        onApprovalSelected: (_, _) {},
+        l10n: AppLocalizationsEn(),
+      );
+
+      expect((rows.single as CodeLabToolCallRow).detail, r'src\a.dart');
+    });
+
     test('only the last thought of a running turn is streaming', () {
       List<CodeLabTranscriptRow> rows({
         required bool isRunning,

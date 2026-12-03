@@ -63,6 +63,8 @@ const kitAllowlist = {
   'meta',
   'collection',
   'async',
+  // change `unify-client-host-paths`, D4: явные контексты путей в kit.
+  'path',
 };
 
 /// Dependencies of the client IO adapters (design D2 change

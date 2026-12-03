@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:path/path.dart' as p show posix, windows, Context;
+
 import 'project_files.dart';
 
 /// Сколько первых байт файла проверяется на NUL при классификации.
@@ -90,30 +92,40 @@ bool isMaybeSecretFileName(String name) {
 ///
 /// Почему: ACP `ToolCallLocation.path` абсолютный и может идти через другой
 /// путь к той же папке (macOS: `/tmp` и `/private/tmp`), поэтому снимается
-/// префикс либо [sessionCwd], либо канонического [root] (D8).
+/// префикс либо [sessionCwd], либо канонического [root] (D8 change
+/// `add-file-preview-and-tree`).
+///
+/// Путь приходит в форме ОС хоста агента (на Windows — `C:\proj\src\a.dart`),
+/// поэтому стиль выбирается один раз на вызов: по [sessionCwd], а при пустом
+/// [sessionCwd] — по [root] (D1 change `unify-client-host-paths`). Угадывание
+/// по виду строки здесь допустимо: клиент сравнивает путь с тем, что сам
+/// отправил агенту, а результат идёт в выбор файла в дереве, не в containment.
+/// Явные контексты, а не верхнеуровневые функции `path`: те берут стиль из ОС
+/// процесса (D4).
 ///
 /// Для чего: «Open file» и Following открывают в Files только то, что внутри
 /// корня; окончательную проверку делает реализация порта (D3).
 ///
 /// Как использовать: [sessionCwd] и [root] — абсолютные пути; пустая база
-/// пропускается. Возвращает POSIX-путь от корня или `null`, если путь
-/// относительный, вне обоих префиксов, выходит за корень через `..` или
-/// указывает на сам корень (место вызова — файл). Путь POSIX; Windows-пути
-/// kit не разбирает.
+/// пропускается. Возвращает POSIX-путь от корня (с `/` и для Windows —
+/// контракт [normalizeRelativePath] и порта) или `null`, если путь
+/// относительный, вне обеих баз, выходит за корень через `..` или указывает на
+/// сам корень (место вызова — файл). `relative` вызывается только после
+/// `isWithin` (D2): для относительного пути он бросает, для пути с другого
+/// диска или формы ядра (`/c/proj/a`) искажает результат.
 String? relativeToRoot(
   String absolutePath, {
   required String sessionCwd,
   required String root,
 }) {
-  if (!absolutePath.startsWith('/')) return null;
+  final ctx = _contextOf(sessionCwd.isNotEmpty ? sessionCwd : root);
   for (final base in [sessionCwd, root]) {
-    // Пустая база дала бы префикс «/» и приняла бы любой абсолютный путь.
+    // Пустая база принимала бы любой абсолютный путь.
     if (base.isEmpty) continue;
-    final prefix = base.endsWith('/') ? base : '$base/';
-    if (!absolutePath.startsWith(prefix)) continue;
+    if (!ctx.isWithin(base, absolutePath)) continue;
     try {
       final relative = normalizeRelativePath(
-        absolutePath.substring(prefix.length),
+        ctx.split(ctx.relative(absolutePath, from: base)).join('/'),
       );
       return relative.isEmpty ? null : relative;
     } on ProjectFilesFailure {
@@ -121,6 +133,15 @@ String? relativeToRoot(
     }
   }
   return null;
+}
+
+/// Стиль путей по базе (D1): корень диска `X:\` / `X:/` или UNC — Windows,
+/// иначе POSIX. Те же правила у `ToolRowFormatter`; файлы не делят функцию,
+/// чтобы не расширять публичный барель kit.
+p.Context _contextOf(String base) {
+  final drive = RegExp(r'^[A-Za-z]:[\\/]').hasMatch(base);
+  final unc = base.startsWith(r'\\') || base.startsWith('//');
+  return drive || unc ? p.windows : p.posix;
 }
 
 /// Упорядочивает записи перечисления: папки, затем остальное, по имени без

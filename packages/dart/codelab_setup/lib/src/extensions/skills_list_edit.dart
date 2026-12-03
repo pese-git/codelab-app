@@ -196,6 +196,9 @@ final class SkillToggle {
 /// угадывает — PKG-6). io-часть передаёт `localHostPaths`. По умолчанию
 /// `HostPaths.posix`: чужой стиль даёт «относительный» и лишний отказ, а не
 /// выдачу согласия (fail-closed); для `skills.disabled` стиль не влияет.
+/// Умолчание — только для web и вызовов без знания стиля: клиент на Windows
+/// ОБЯЗАН передавать стиль (`localHostPaths` из composition root), иначе
+/// `C:\skills` будет сочтён относительным (`unify-client-host-paths`, D5).
 SkillsListEditResult skillsListEdit(
   AgentConfigSnapshot snapshot,
   String key,

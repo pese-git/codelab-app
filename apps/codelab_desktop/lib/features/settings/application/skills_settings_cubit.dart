@@ -53,8 +53,10 @@ class SkillsSettingsCubit extends Cubit<SkillsSettingsState> {
     required String? codelabHome,
     required String? Function() projectDirectory,
     required LocalFolderOpener folderOpener,
+    required HostPaths hostPaths,
     Logger? logger,
   }) : _workspace = workspace,
+       _hostPaths = hostPaths,
        _defaultProfile = defaultProfile,
        _open = open,
        _environment = environment,
@@ -77,6 +79,15 @@ class SkillsSettingsCubit extends Cubit<SkillsSettingsState> {
   /// Папка страницы: папка сессии в фокусе, без неё — выбранный проект (D2).
   final String? Function() _projectDirectory;
   final LocalFolderOpener _folderOpener;
+
+  /// Стиль путей хоста, на котором лежат файлы конфигурации.
+  ///
+  /// Почему: без него `skillsListEdit` берёт `HostPaths.posix` и на Windows
+  /// отказывает в согласии на абсолютный корень `C:\skills` как на
+  /// относительный (fail-closed, но функциональный пробел). Значение берёт
+  /// composition root один раз (`localHostPaths`), Cubit ОС не читает
+  /// (`unify-client-host-paths`, D5; `AGENTS.md` §11).
+  final HostPaths _hostPaths;
   final Logger? _logger;
 
   late final StreamSubscription<WorkspaceState> _workspaceSubscription;
@@ -489,7 +500,13 @@ class SkillsSettingsCubit extends Cubit<SkillsSettingsState> {
         _finishSaving();
         return;
       }
-      switch (skillsListEdit(snapshot, key, element, present: present)) {
+      switch (skillsListEdit(
+        snapshot,
+        key,
+        element,
+        present: present,
+        hostPaths: _hostPaths,
+      )) {
         case SkillsListRefused(:final refusal):
           banner = SkillsBanner(
             SkillsBannerKind.error,
