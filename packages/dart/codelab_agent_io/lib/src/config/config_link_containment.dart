@@ -47,36 +47,71 @@ final class ConfigLinkException implements Exception {
 /// `HostPaths`»).
 final _separators = Platform.isWindows ? RegExp(r'[/\\]') : RegExp('/');
 
-/// Абсолютна ли цель ссылки по стилю хоста (D6): `toCore` даёт `Ok`. Отказ
-/// `unc`, `device` и `invalidSegment` — цель, которую CodeLab не поддерживает,
-/// а не относительная: её нельзя раскрыть и проверить на вхождение, а склейка
-/// с пройденным путём вывела бы проверку из строя. Прочие отказы (`C:x`,
-/// `rel`) — относительная цель, как и раньше.
+/// Вид цели символической ссылки для раскрытия ([resolveConfigLinks]).
+enum LinkTargetKind {
+  /// Абсолютный путь по стилю хоста: раскрытие продолжается от его корня.
+  absolute,
+
+  /// Относительная цель: приклеивается к каталогу ссылки.
+  relative,
+
+  /// Цель, которую CodeLab не поддерживает и не может проверить на вхождение
+  /// (UNC, устройства, `Volume{…}`, путь от корня диска, `C:x`): отказ
+  /// `ConfigLinkException`.
+  unsupported,
+}
+
+/// Вид цели ссылки по стилю хоста (D6): чистая функция без IO.
+///
+/// Почему: относительной цель считать нельзя, пока она не доказана
+/// относительной. Отказ `unc`, `device` и `invalidSegment`, а также
+/// `rootRelative` (`\foo`, `/foo`) и `driveRelative` (`C:foo`) — цели, которые
+/// нельзя раскрыть и проверить на вхождение; склейка с `.codelab` направила бы
+/// запись писателя не в тот файл. Остальные отказы `toCore` (`rel`, `a\b`) —
+/// относительная цель, как и раньше.
 ///
 /// Дополнение к D6: `Link.targetSync` на Windows снимает с UNC-цели
-/// `\\server\share\x` префикс `\??\` и отдаёт `UNC\server\share\x` (проверено
-/// пробой на настоящей ссылке), и `toCore` читает её как относительную.
-/// Поэтому первый сегмент `UNC` на Windows тоже `unsupported`: ложное
-/// срабатывание на относительной ссылке в каталог `UNC` — отказ (fail-closed),
-/// а не обход containment.
-bool _isAbsolute(String target) {
-  if (localHostPaths.isWindows &&
-      RegExp(r'^UNC[/\\]', caseSensitive: false).hasMatch(target)) {
-    throw const ConfigLinkException('unsupported symbolic link target');
+/// `\server\share\x` префикс `\??\` и отдаёт `UNC\server\share\x`, а с цели на
+/// том без буквы — `Volume{guid}\x` (проверено пробой на настоящей ссылке);
+/// `toCore` читает обе как относительные. Поэтому первый сегмент `UNC` или
+/// `Volume{` на Windows тоже `unsupported`: ложное срабатывание на настоящем
+/// каталоге с таким именем — отказ (fail-closed), а не обход containment.
+///
+/// Как использовать: [hostPaths] — стиль хоста (в `lib/` — `localHostPaths`);
+/// тесты передают `HostPaths.windows` на любой ОС.
+LinkTargetKind linkTargetKind(String target, HostPaths hostPaths) {
+  if (hostPaths.isWindows &&
+      RegExp(r'^(UNC[/\\]|Volume\{)', caseSensitive: false).hasMatch(target)) {
+    return LinkTargetKind.unsupported;
   }
-  final result = localHostPaths.toCore(target);
+  final result = hostPaths.toCore(target);
   if (result is Err<String, HostPathError>) {
     switch (result.error.reason) {
       case HostPathRejection.unc:
       case HostPathRejection.device:
       case HostPathRejection.invalidSegment:
-        throw const ConfigLinkException('unsupported symbolic link target');
-      default:
-        return false;
+      case HostPathRejection.rootRelative:
+      case HostPathRejection.driveRelative:
+        return LinkTargetKind.unsupported;
+      case HostPathRejection.empty:
+      case HostPathRejection.nul:
+      case HostPathRejection.notAbsolute:
+        return LinkTargetKind.relative;
     }
   }
-  return true;
+  return LinkTargetKind.absolute;
 }
+
+/// Абсолютна ли цель ссылки по стилю хоста; [linkTargetKind] с
+/// `unsupported` — `ConfigLinkException`.
+bool _isAbsolute(String target) =>
+    switch (linkTargetKind(target, localHostPaths)) {
+      LinkTargetKind.absolute => true,
+      LinkTargetKind.relative => false,
+      LinkTargetKind.unsupported => throw const ConfigLinkException(
+        'unsupported symbolic link target',
+      ),
+    };
 
 /// Канонический `<cwd>/.codelab` проектных слоёв. На Windows
 /// `resolveSymbolicLinks` даёт `\`, и путь приводится к `/`; на POSIX

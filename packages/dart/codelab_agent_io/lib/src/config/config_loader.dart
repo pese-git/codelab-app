@@ -422,7 +422,10 @@ class ConfigLoader {
       }
     }
 
-    final root = _canonical(cwd);
+    // Корень раскрывается один раз: слои и `projectRoot` считаются от одного
+    // результата (шов `resolveDirectory` вызывается единожды).
+    final resolvedCwd = _resolveDirectory(cwd);
+    final root = resolvedCwd ?? Directory(cwd).absolute.path;
     // Под сценарием `--llm-script` `$CODELAB_HOME` не читается и не проверяется
     // (D16, D17): неверная тильда не должна давать код 64. Пустой [home]
     // используется только в ветках `!scripted`.
@@ -574,7 +577,7 @@ class ConfigLoader {
 
     // `projectRoot` — путь ядра (D6 «Форма cwd загрузчика»): корень хоста
     // переводится после раскрытия ссылок; отказ — проблема загрузки.
-    final coreRoot = _coreRoot(cwd, root);
+    final coreRoot = _coreRoot(root, resolvedCwd);
     if (coreRoot.problem case final problem?) {
       issues.add(problem);
     }
@@ -810,11 +813,14 @@ class ConfigLoader {
     }
   }
 
-  /// Путь ядра корня запуска (D6): `toCoreResolved` результата ОС, а если
-  /// каталога нет или он недоступен — `toCore` лексического пути [root].
-  /// Отказ перевода (UNC, устройство) — проблема загрузки без пути.
-  ({String? path, ConfigIssue? problem}) _coreRoot(String cwd, String root) {
-    final resolved = _resolveDirectory(cwd);
+  /// Путь ядра корня запуска (D6): `toCoreResolved` результата ОС [resolved]
+  /// (его уже раскрыл `load`), а если каталога нет или он недоступен
+  /// (`resolved == null`) — `toCore` лексического пути [root]. Отказ перевода
+  /// (UNC, устройство) — проблема загрузки без пути.
+  ({String? path, ConfigIssue? problem}) _coreRoot(
+    String root,
+    String? resolved,
+  ) {
     final result = resolved == null
         ? _hostPaths.toCore(root)
         : _hostPaths.toCoreResolved(resolved);
@@ -832,17 +838,6 @@ class ConfigLoader {
         ),
       ),
     };
-  }
-
-  /// Канонический корень запуска: symlink раскрыт, как у
-  /// `LocalExecutionEnv`, чтобы `trusted_projects` и выбор снимка D9
-  /// сравнивали одинаковые пути.
-  String _canonical(String cwd) {
-    try {
-      return Directory(cwd).resolveSymbolicLinksSync();
-    } on FileSystemException {
-      return Directory(cwd).absolute.path;
-    }
   }
 
   bool _isAbsolute(String path) =>

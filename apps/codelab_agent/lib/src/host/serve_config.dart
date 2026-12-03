@@ -22,10 +22,15 @@ import '../cli/serve_args.dart';
 /// сценарий описывается провайдером в слое флагов: модели берутся из файла,
 /// и конфигу не нужны ни ключ, ни сеть (`kind: openai-compatible` с адресом
 /// `scripted.invalid`, как у моделей сценария).
+///
+/// [hostPaths] — стиль путей хоста для `trusted_projects` загрузчика (D7:
+/// один стиль на хост); `run.dart` передаёт тот же экземпляр, что остальному
+/// хосту, `null` — `localHostPaths`. Заданный [loader] стиль не меняет.
 ConfigLoadResult loadServeConfig(
   ServeOptions options, {
   required String cwd,
   ConfigLoader? loader,
+  HostPaths? hostPaths,
 }) {
   var flags = options.flags;
   if (options.llmScript case final path?) {
@@ -41,16 +46,17 @@ ConfigLoadResult loadServeConfig(
     }
   }
   try {
-    return (loader ?? ConfigLoader()).load(
-      cwd: cwd,
-      environment: options.environment,
-      flags: flags,
-      preconfigFlags: options.preconfig,
-      extraConfig: options.configPath,
-      scripted: options.llmScript != null,
-      // Переменная токена WebSocket названа флагом — не опечатка (D13).
-      knownVariables: {options.tokenEnv},
-    );
+    return (loader ?? ConfigLoader(hostPaths: hostPaths ?? localHostPaths))
+        .load(
+          cwd: cwd,
+          environment: options.environment,
+          flags: flags,
+          preconfigFlags: options.preconfig,
+          extraConfig: options.configPath,
+          scripted: options.llmScript != null,
+          // Переменная токена WebSocket названа флагом — не опечатка (D13).
+          knownVariables: {options.tokenEnv},
+        );
   } on ConfigUsageException catch (error) {
     throw UsageError(error.message);
   }

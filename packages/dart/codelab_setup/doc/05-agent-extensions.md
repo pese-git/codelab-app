@@ -111,9 +111,12 @@ SkillsListEditResult skillsListEdit(
   AgentConfigSnapshot snapshot,
   String key,       // 'skills.disabled' или 'skills.extra_roots'
   String element,
-  {required bool present}   // true: элемент должен оказаться в списке
+  {required bool present,   // true: элемент должен оказаться в списке
+   HostPaths hostPaths = HostPaths.posix}
 );
 ```
+
+Необязательный `hostPaths` — стиль путей хоста вызывающего. По нему решается, относителен ли элемент `skills.extra_roots`: согласие на относительный корень у недоверенного проекта выдать нельзя (`SkillsListUntrustedProject`), на абсолютный — можно. Мост web-безопасен и ОС не видит, а ядро стиль не угадывает, поэтому его передаёт вызывающий. Умолчание — `HostPaths.posix`, и оно временное. Настольное приложение на Windows пока вызывает `skillsListEdit` без стиля, поэтому согласие на корень вида `C:\skills` читается как относительный элемент и отклоняется (`SkillsListUntrustedProject`). Это лишний отказ, а не лишнее согласие; включить абсолютный корень навыков из приложения на Windows пока нельзя, только правкой файла конфигурации. Исправление — в change `unify-client-host-paths`. Для `skills.disabled` стиль не влияет.
 
 Результат — запечатанный `SkillsListEditResult`:
 

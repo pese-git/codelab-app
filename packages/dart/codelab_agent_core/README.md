@@ -44,6 +44,7 @@ flowchart LR
 | `StreamFunction`, `createStreamFunction`, `createRoutedStreamFunction`, `ModelRef`, `ModelCatalog` | контракт вызова модели и фабрики адаптеров провайдеров; сами адаптеры наружу не экспортируются (PKG-5) |
 | `ExecutionEnv`, `BoundedEnv`, `MemoryExecutionEnv` | порт файлов и процессов, ограничение рабочей папкой и реализация в памяти |
 | `HostPaths` | перевод путей между формой хоста (`C:\proj`) и формой ядра (`/c/proj`); чистые функции, без IO |
+| `samePath`, `isAbsoluteSkillRoot`, `isRelativeSkillRoot` | `samePath` сравнивает два пути ядра по сегментам `/` (после нормализации). Вид элемента `skills.extra_roots` определяют по `HostPaths` хоста: функции требуют его обязательным параметром, ядро стиль не выбирает |
 | `PermissionGate`, `PermissionRequest`, `PermissionDecision`, `ModeId`, `PermissionMode` | порт одобрения и режимы разрешений |
 | `SessionStore`, `MemorySessionStore`, записи журнала | порт хранилища журнала сессий |
 | `CoreConfig`, `ConfigSource`, `ConfigTree`, `ConfigIssue` | модель конфигурации и проверка без файлов и разборщиков (CFG-5) |

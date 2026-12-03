@@ -89,7 +89,9 @@ EmbeddedAgentOpener localEmbeddedAgentOpener({
   }
   final ConfigLoadResult loaded;
   try {
-    loaded = ConfigLoader().load(cwd: cwd, environment: environment);
+    loaded = ConfigLoader(
+      hostPaths: style,
+    ).load(cwd: cwd, environment: environment);
   } on ConfigUsageException catch (error) {
     throw EmbeddedAgentConfigException([
       _usageIssue(error.source, error.message),

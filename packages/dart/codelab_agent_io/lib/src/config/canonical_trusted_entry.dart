@@ -12,7 +12,7 @@
 library;
 
 import 'package:codelab_agent_core/codelab_agent_core.dart'
-    show Err, HostPathRejection, HostPaths, Ok;
+    show Err, HostPathRejection, HostPaths, Ok, hostPathRejectionText;
 
 /// Итог обработки элемента `trusted_projects`.
 sealed class CanonicalTrustedEntry {
@@ -96,7 +96,8 @@ CanonicalTrustedEntry _rejected(
   _ =>
     notAbsoluteIsProblem
         ? const TrustedEntryProblem('expected an absolute path')
-        : const TrustedEntryUnsupported(
-            'ignored: the resolved path is not an absolute path',
+        // Формулировка причины — единая, из ядра (`hostPathRejectionText`).
+        : TrustedEntryUnsupported(
+            'ignored: the resolved path is ${hostPathRejectionText(reason)}',
           ),
 };

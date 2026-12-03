@@ -174,7 +174,7 @@ Future<int> runCodelabAgent(
   // (agent-binary «Конфиг бинаря из файлов, окружения и флагов»).
   final ConfigLoadResult loaded;
   try {
-    loaded = loadServeConfig(options, cwd: directory);
+    loaded = loadServeConfig(options, cwd: directory, hostPaths: style);
   } on UsageError catch (error) {
     stderr.writeln('codelab-agent: ${error.message}');
     return usageExit;

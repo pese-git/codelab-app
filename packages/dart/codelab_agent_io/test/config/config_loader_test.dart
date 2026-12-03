@@ -512,11 +512,18 @@ mcp:
   // Сегодня загрузчик раскрывает `proj` от текущего каталога процесса до любой
   // проверки формы и доверяет проекту; после 4.2 форма проверяется до диска.
   test('a relative entry of an existing directory is not trusted', () {
-    final previous = Directory.current;
-    addTearDown(() => Directory.current = previous);
-    // `proj` (= `cwd` теста) лежит в корне временного каталога: делаем его
-    // текущим каталогом процесса, чтобы относительная строка существовала.
-    Directory.current = root;
+    // Шов `resolveDirectory` вместо смены `Directory.current` (он общий для
+    // изолятов): «каталог процесса» — корень теста, так `proj` существовал бы,
+    // но форма проверяется до диска, и шов с `proj` не вызывается.
+    final resolved = <String>[];
+    loader = ConfigLoader(
+      resolveDirectory: (path) {
+        resolved.add(path);
+        return path == 'proj'
+            ? cwd
+            : Directory(path).resolveSymbolicLinksSync();
+      },
+    );
     write('$home/config.yaml', '${provider}trusted_projects: [proj]\n');
     write('$cwd/.codelab/config.yaml', '''
 mcp:
@@ -533,6 +540,7 @@ mcp:
     expect(issue.key, 'trusted_projects[0]');
     expect(issue.message, 'expected an absolute path');
     expect(issue.kind, ConfigIssueKind.value);
+    expect(resolved, isNot(contains('proj')));
   });
 
   group('with a script', () {

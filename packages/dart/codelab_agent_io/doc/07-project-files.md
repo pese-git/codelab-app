@@ -27,7 +27,9 @@ final loader = ProjectFilesLoader(
 );
 ```
 
-`home` и `userHome` приходят в форме ОС (`C:\Users\user\.codelab`); загрузчик переводит их в пути ядра через `hostPaths` окружения `local`. Каталог, который не переводится (UNC, недопустимый сегмент), считается «области нет»: он не читается. Защиту этого же каталога PERM-11 при том же отказе даёт `agentConfigPathsFor` ([глава 4](04-config-writing-and-reload.md#что-защищает-политика-разрешений-agentconfigpathsfor)). Путь ядра, который не выражается на хосте, при чтении файла считается подменённым и отклоняется.
+Необязательный параметр `hostPaths` задаёт стиль путей хоста; по умолчанию берётся `hostPaths ?? local.hostPaths` — стиль окружения, поэтому забытый параметр с ним не разойдётся. Явное значение приоритетнее.
+
+`home` и `userHome` приходят в форме ОС (`C:\Users\user\.codelab`); загрузчик переводит их в пути ядра через `hostPaths`. Каталог, который не переводится (UNC, недопустимый сегмент), считается «области нет»: он не читается. Защиту этого же каталога PERM-11 при том же отказе даёт `agentConfigPathsFor` ([глава 4](04-config-writing-and-reload.md#что-защищает-политика-разрешений-agentconfigpathsfor)). Путь ядра, который не выражается на хосте, при чтении файла считается подменённым и отклоняется.
 
 - Тип `local` сужен до `LocalExecutionEnv` намеренно: граница чтения опирается на его `realpath` (`PathResolver`). Окружение без него оставило бы границу лексической, и ссылка наружу прошла бы незамеченной (приоритет 1).
 - Пустая строка вместо `home` и `userHome` считается отсутствием: `'$home/skills'` при пустом `home` указывал бы на `/skills`. `parseServeArgs` под `--llm-script` отдаёт `codelabHome == ''`; хост при этом передаёт загрузчику `home: null, userHome: null`.
@@ -48,7 +50,7 @@ final loader = ProjectFilesLoader(
 
 ### Подъём к корню репозитория
 
-`projectLevels(cwd)` поднимается по сегментам пути, пока не найдёт `.git` (каталог **или файл**: worktree и submodule). Ссылка маркером не считается: `.git -> куда угодно` мог бы подложить чужой репозиторий и сдвинуть корень поиска. Сам `/` (на Windows — корень диска) тоже проверяется. Предел — 64 уровня (`maxProjectLevels`); репозитория нет — единственный уровень `cwd`, а в пределе ещё диагностика `limit_exceeded` (`info`): `no git repository within 64 levels above the working directory; only the working directory is searched`. Тот же подъём использует `sessionSkillRootsFor` (защита PERM-11): списки уровней не расходятся.
+`projectLevels(cwd)` поднимается по сегментам пути, пока не найдёт `.git` (каталог **или файл**: worktree и submodule). Ссылка маркером не считается: `.git -> куда угодно` мог бы подложить чужой репозиторий и сдвинуть корень поиска. Пути — в форме ядра (`/c/proj`), подъём идёт по сегментам `/`. Необязательный параметр `hostPaths` (по умолчанию `localHostPaths`) решает, где остановиться: подъём кончается на `/` либо тогда, когда родитель непредставим на хосте (`hostPaths.toHost(parent) == null`); на Windows родитель `/c` — это `/`, он непредставим, поэтому корень диска проверяется, а выше подъёма нет. Сам `/` на POSIX тоже проверяется. Предел — 64 уровня (`maxProjectLevels`); репозитория нет — единственный уровень `cwd`, а в пределе ещё диагностика `limit_exceeded` (`info`): `no git repository within 64 levels above the working directory; only the working directory is searched`. Тот же подъём использует `sessionSkillRootsFor` (защита PERM-11): списки уровней не расходятся.
 
 ## Граница: `BoundedEnv`
 
@@ -101,7 +103,7 @@ warning: ~/demo/proj/.codelab/prompts/linked.md: the file resolves outside its r
 | `not_utf8` | `warning` | файл не UTF-8, пропущен |
 | `limit_exceeded` | `warning` / `info` | превышен предел числа файлов или уровней |
 | `shadowed` | `info` | `CLAUDE.md` при наличии `AGENTS.md` |
-| `unresolved_root` | `warning` | корень навыков с `~`, а домашний каталог неизвестен |
+| `unresolved_root` | `warning` | корень навыков с `~`, а домашний каталог неизвестен; либо корень, который `toCore` отверг (например `/c/skills` на Windows): он не читается (`the skills root cannot be represented on this host; it is not read`) |
 | `syntax`, `profile` | `error` | ошибки frontmatter с позицией |
 
 Что печатает `config check`: `warning:` для `error` и `warning`, `note:` для `untrusted_project` уровня `info`; прочие `info` не печатаются. Диагностика не влияет на код выхода: файлы проекта не мешают запуску.
@@ -128,6 +130,8 @@ warning: ~/demo/proj/.codelab/prompts/linked.md: the file resolves outside its r
 2. `$CODELAB_HOME/skills`.
 3. `<userHome>/.agents/skills`.
 4. Элементы `skills.extra_roots`: абсолютные и `~`/`~/…` (раскрываются в `userHome`; без него — `unresolved_root`); относительные считаются от `cwd` и только для доверенного проекта; `~user/…` и `<scheme>://…` — не корни, без диагностики.
+
+Вид элемента определяет стиль хоста (`isAbsoluteSkillRoot(raw, hostPaths)` ядра; `skillRootPlan` и `hostSkillRoot` получают `hostPaths` обязательным параметром). Абсолютный — элемент, который `hostPaths.toCore` принял, либо отклонил по любой причине, кроме «не абсолютный» и «пустая строка»: UNC, `\work`, `C:demo` на Windows остаются абсолютными, но непредставимыми, а не приклеиваются к `cwd`. На POSIX `C:\skills` — относительный элемент: он читается от `cwd` и только у доверенного проекта. Непредставимый абсолютный корень при сборке хоста даёт `ConfigUsageException` с ключом `skills.extra_roots` (PERM-11), а в сессии — диагностику `unresolved_root` (`the skills root cannot be represented on this host; it is protected as written`), остальные корни сессии остаются. При чтении такой корень (например `/c/skills` на Windows) тоже не читается: строку нельзя отдавать окружению как путь ядра, оно прочло бы её как `C:\skills`; корень получает `unresolved_root` (`the skills root cannot be represented on this host; it is not read`). Корень `~/…` собран из `userHome` в форме ядра; для защиты PERM-11 загрузчик переводит его `toHost`.
 
 Раскрытие корней проекта и `$CODELAB_HOME/skills` идёт через `BoundedEnv` своего уровня: ссылка корня наружу — `outside_root`. Корень `~/.agents/skills` и элементы `extra_roots` назвал пользователь явно, и граница к ним не применяется.
 

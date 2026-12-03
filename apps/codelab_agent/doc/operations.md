@@ -127,7 +127,7 @@ codelab-agent serve --ws --host 127.0.0.1 --port 8765
 | `--permission-mode` | `plan`, `ask`, `standard`, `accept-edits`, `bypass`, `autopilot` | `CODELAB_PERMISSION_MODE` (без `autopilot`) |
 | `--log-level` | `trace`, `debug`, `info`, `warning`, `error`; регистр не важен; по умолчанию `info` | `CODELAB_LOG_LEVEL` |
 | `--log-file` | файл лога в формате JSON Lines | `CODELAB_LOG_FILE` |
-| `--config` | дополнительный файл конфигурации, выше `config.local.yaml`; только `.yaml` или `.yml` | `CODELAB_CONFIG` (только абсолютный путь) |
+| `--config` | дополнительный файл конфигурации, выше `config.local.yaml`; только `.yaml` или `.yml` | `CODELAB_CONFIG` (только абсолютный путь в форме ОС процесса; иначе код `64`) |
 | `--debug-secrets` | писать в лог `secrets.lookup` (имя, назначение, источник, найден ли); значение не пишется | `CODELAB_DEBUG_SECRETS=1` |
 | `--debug-llm-errors` | писать в лог тело ответа провайдера при ошибке (`llm.provider_error.body`, после маскирования); тело может содержать фрагменты запроса — [ниже](#ошибки-провайдера-модели) | `CODELAB_DEBUG_LLM_ERRORS=1` |
 | `--max-steps` | число шагов модели за ход, целое `≥ 1` | `CODELAB_MAX_STEPS` |
@@ -181,6 +181,7 @@ codelab-agent: defaults: agent.default_model: no model is configured; add a prov
 - Флаги `--model`, `--max-steps`, `--permission-mode`, `--log-level`, `--log-file`, `--config`, `--debug-secrets`, `--debug-llm-errors` и `--provider-*` имеют одноимённые переменные (таблица флагов выше). Флаг главнее переменной.
 - `CODELAB_API_KEY` нужен только при запуске с `--provider`; пустое значение равно отсутствию.
 - Ошибка в `CODELAB_HOME` (`~user/…`, `~\…`) — код выхода `64` до чтения файлов.
+- `CODELAB_CONFIG` не абсолютный по правилам ОС процесса — код выхода `64` и строка в stderr `codelab-agent: CODELAB_CONFIG must be an absolute path`. Так бывает и при пути Windows на POSIX (`CODELAB_CONFIG=C:\cfg\agent.yaml`): раньше такое значение читалось как имя файла в текущем каталоге. Файл не читается.
 - Запуск `serve` из UNC-каталога на Windows (`pushd \\server\share\proj`, затем `codelab-agent serve --stdio`) — код выхода `64` и строка в stderr `codelab-agent: the working directory is not supported: UNC and device paths`, до загрузки конфигурации. Недопустимый сегмент в пути каталога даёт `…: invalid Windows path segment`. Путь в строку не попадает. Запускайте агента из каталога на диске с буквой (`C:\…`).
 
 Агент берёт окружение своего процесса. Если его запускает клиент (Zed, `codelab`), ключи должны быть в окружении клиента или в `env` его настроек запуска.

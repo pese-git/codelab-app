@@ -84,7 +84,8 @@ final class FileConfigSource implements ConfigSource, ProjectConfigLoader {
        _logger = logger,
        _knownVariables = knownVariables,
        _platform = platform,
-       _loader = loader ?? ConfigLoader() {
+       _loader =
+           loader ?? ConfigLoader(hostPaths: hostPaths ?? localHostPaths) {
     final host = initial.host;
     if (host?.configWatch ?? true) {
       _watcher = ConfigWatcher(

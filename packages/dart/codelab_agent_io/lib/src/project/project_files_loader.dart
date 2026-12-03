@@ -62,17 +62,17 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
   ///
   /// [hostPaths] — стиль путей хоста: им переводятся `home`/`userHome` и корни
   /// `skills.extra_roots` (D6 «Папка пользователя в адаптерах», change
-  /// `unify-host-paths`). По умолчанию `localHostPaths`; параметр не зависит от
-  /// `local.hostPaths` — композиция передаёт один и тот же стиль обоим, а тест
+  /// `unify-host-paths`). По умолчанию `local.hostPaths` (стиль окружения: забытый
+  /// параметр не разойдётся с ним, D7); явное значение приоритетнее — тест
   /// может задать стиль загрузчика отдельно.
   ProjectFilesLoader({
     required String? home,
     String? userHome,
     required LocalExecutionEnv local,
     HostPaths? hostPaths,
-  }) : _hostPaths = hostPaths ?? localHostPaths,
-       home = _corePathOrNull(home, hostPaths ?? localHostPaths),
-       userHome = _corePathOrNull(userHome, hostPaths ?? localHostPaths),
+  }) : _hostPaths = hostPaths ?? local.hostPaths,
+       home = _corePathOrNull(home, hostPaths ?? local.hostPaths),
+       userHome = _corePathOrNull(userHome, hostPaths ?? local.hostPaths),
        _local = local,
        _beforeOpen = null;
 
@@ -444,11 +444,19 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
     };
     for (final raw in query.extraRoots) {
       if (hostSkillRoot(raw, userHome, _hostPaths) case final path?) {
-        final core = protectedCorePathOrNull(
-          canonicalPath(path),
-          lexicalHostPath(path, _hostPaths),
-          hostPaths: _hostPaths,
-        );
+        // `toCore` строки ДО обращения к диску: `/c/skills` (от корня диска)
+        // `canonicalPath` раскрыл бы от текущего диска, и защитилась бы не та
+        // папка (D6, `rootRelative`); такой корень непредставим.
+        // Корень `~/…` собран из `userHome` в форме ядра: в `dart:io` он идёт
+        // формой хоста, иначе `canonicalPath` дописал бы к `/c/Users/x` диск ОС.
+        final hostPath = isHomeSkillRoot(raw) ? _hostPaths.toHost(path) : path;
+        final core = hostPath != null && _hostPaths.toCore(hostPath) is Ok
+            ? protectedCorePathOrNull(
+                canonicalPath(hostPath),
+                lexicalHostPath(hostPath, _hostPaths),
+                hostPaths: _hostPaths,
+              )
+            : null;
         if (core == null) {
           diagnostics.add(
             ExtensionDiagnostic(
@@ -542,29 +550,49 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
           );
       }
     }
-    final roots = [
-      for (final r in plan.roots)
-        _SkillRoot(_readablePath(r), r.scope, area: r.area),
-    ];
+    final roots = <_SkillRoot>[];
+    for (final r in plan.roots) {
+      final path = _readablePath(r);
+      if (path == null) {
+        // Корень непредставим на хосте: строку нельзя отдавать окружению как
+        // путь ядра (`/c/skills` окружение прочло бы как `C:\skills`), и он не
+        // читается. PERM-11 такого корня решает `_sessionRoots`.
+        diagnostics.add(
+          ExtensionDiagnostic(
+            path: r.path,
+            level: DiagnosticLevel.warning,
+            code: 'unresolved_root',
+            message:
+                'the skills root cannot be represented on this host; it is '
+                'not read',
+          ),
+        );
+        continue;
+      }
+      roots.add(_SkillRoot(path, r.scope, area: r.area));
+    }
     return roots;
   }
 
-  /// Путь корня плана в форме ядра, как его принимают методы окружения.
+  /// Путь корня плана в форме ядра, как его принимают методы окружения;
+  /// `null` — корень на этом хосте непредставим.
   ///
   /// Почему: абсолютный элемент `skills.extra_roots` записан в форме хоста
   /// (`C:\skills`), а `LocalExecutionEnv` принимает только пути ядра
   /// (`/c/skills`, D6 «`LocalExecutionEnv`», change `unify-host-paths`);
   /// без перевода корень на Windows перестал бы читаться. Остальные корни
-  /// плана уже в форме ядра. Элемент, который стиль не переводит, остаётся как
-  /// есть: окружение откажет ему как `unsupported`, корень не читается, а его
-  /// защиту PERM-11 решает `_sessionRoots` (`unresolved_root`).
-  String _readablePath(PlannedSkillRoot root) {
-    if (root.extraRoot == null) {
+  /// плана уже в форме ядра. Элемент, который `isAbsoluteSkillRoot` назвал
+  /// абсолютным, а `toCore` отклонил (UNC, `\foo`, `C:x`, `/c/skills` на
+  /// Windows), не отдаётся окружению строкой: `/c/skills` оно приняло бы за
+  /// путь ядра другого диска.
+  String? _readablePath(PlannedSkillRoot root) {
+    // Корень `~/…` строится из `userHome` в форме ядра: перевод не нужен.
+    if (root.extraRoot == null || isHomeSkillRoot(root.extraRoot!)) {
       return root.path;
     }
     return switch (_hostPaths.toCore(root.path)) {
       Ok(:final value) => value,
-      Err() => root.path,
+      Err() => null,
     };
   }
 

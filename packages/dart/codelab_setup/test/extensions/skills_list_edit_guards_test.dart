@@ -81,22 +81,28 @@ void main() {
       );
     });
 
-    test(r'разделители Windows: `C:\p` и `C:/p` — один и тот же корень', () {
+    test(r'сравнение по правилу ядра (`samePath`): `\` — часть имени', () {
+      // В ядре `a\b` — одно имя, а не два сегмента.
       expect(
-        projectTrustedIn(config(projectRoot: r'C:\p', trusted: [r'C:\p'])),
-        isTrue,
-      );
-      expect(
-        projectTrustedIn(config(projectRoot: r'C:\p', trusted: ['C:/p'])),
-        isTrue,
-      );
-      expect(
-        projectTrustedIn(config(projectRoot: 'C:/p', trusted: [r'C:\p'])),
-        isTrue,
-      );
-      expect(
-        projectTrustedIn(config(projectRoot: r'C:\p', trusted: ['C:/q'])),
+        projectTrustedIn(config(projectRoot: r'/x/a\b', trusted: ['/x/a/b'])),
         isFalse,
+      );
+      expect(
+        projectTrustedIn(config(projectRoot: '/x/a/b', trusted: [r'/x/a\b'])),
+        isFalse,
+      );
+      // Завершающий `/` корень не отличает.
+      expect(
+        projectTrustedIn(
+          config(projectRoot: '/work/proj/', trusted: ['/work/proj']),
+        ),
+        isTrue,
+      );
+      expect(
+        projectTrustedIn(
+          config(projectRoot: '/work/proj', trusted: ['/work/proj/']),
+        ),
+        isTrue,
       );
     });
 

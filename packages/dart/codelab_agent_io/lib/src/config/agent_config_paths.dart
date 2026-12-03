@@ -208,7 +208,13 @@ AgentConfigPaths agentConfigPathsFor({
     if (userHome != null) ('$userHome/.agents/skills', 'HOME'),
     for (final raw in skillExtraRoots)
       if (hostSkillRoot(raw, userHome, style) case final root?)
-        (root, 'skills.extra_roots'),
+        // `toCore` строки ДО обращения к диску: `/c/skills` (от корня диска)
+        // на Windows `canonicalPath` раскрыл бы от текущего диска, и PERM-11
+        // защитил бы не тот путь (D6, `rootRelative`).
+        (
+          _requireCoreForm(root, style, 'skills.extra_roots'),
+          'skills.extra_roots',
+        ),
   ]);
   // Для файлов состояния кладутся и лексический, и канонический путь:
   // `FileLastModelStore.write` заменяет ссылку обычным файлом (`rename`), и
@@ -242,6 +248,14 @@ AgentConfigPaths agentConfigPathsFor({
     caseInsensitive: caseInsensitive ?? (Platform.isMacOS || style.isWindows),
   );
 }
+
+/// Строка хоста [hostPath] переводится стилем в путь ядра, иначе
+/// `ConfigUsageException` (fail-closed, D6): `rootRelative`, `driveRelative`,
+/// UNC, устройство и недопустимый сегмент не раскрываются средствами ОС.
+String _requireCoreForm(String hostPath, HostPaths hostPaths, String source) =>
+    hostPaths.toCore(hostPath) is Ok
+    ? hostPath
+    : throw _unsupportedHostPath(source);
 
 /// Значение для раскрытия `$HOME`/`$CODELAB_HOME` в командах `exec`: путь
 /// ядра, как его видит политика; непредставимый — `ConfigUsageException` с
