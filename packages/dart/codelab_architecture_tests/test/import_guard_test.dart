@@ -2036,4 +2036,52 @@ void main() {
       }
     }
   });
+
+  // `package:path` в kit (design.md change `unify-client-host-paths`, D4;
+  // workspace-architecture «package:path в kit вне файлов путей»): разрешён
+  // только двум файлам — выбор стиля пути по `cwd` сессии. Правило берётся из
+  // rules.dart и переносится на временный пакет; нет правила — тест красный.
+  test('reports package:path in the kit outside the two path files (D4)', () {
+    final matching = rules.where(
+      (r) =>
+          r.dir == 'packages/dart/codelab_client_core' &&
+          r.forbidden.contains('package:path/'),
+    );
+    expect(
+      matching,
+      hasLength(1),
+      reason: 'в rules.dart нет ровно одного правила kit для package:path/',
+    );
+    final rule = matching.single;
+
+    final tmp = Directory.systemTemp.createTempSync('guard_kit_path_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    for (final file in [
+      'lib/src/workspace/client_workspace.dart',
+      'lib/src/files/project_files_rules.dart',
+      'lib/src/transcript/tool_row.dart',
+    ]) {
+      File(p.join(tmp.path, file))
+        ..createSync(recursive: true)
+        ..writeAsStringSync("import 'package:path/path.dart' as p;\n");
+    }
+
+    final violations = scan(
+      tmp.path,
+      PackageRule(
+        '.',
+        forbidden: rule.forbidden,
+        exclude: rule.exclude,
+        sealExclude: rule.sealExclude,
+      ),
+    );
+
+    expect(violations, hasLength(1), reason: violations.join('\n'));
+    expect(
+      violations.single,
+      endsWith(
+        'lib/src/workspace/client_workspace.dart:1 -> package:path/path.dart',
+      ),
+    );
+  });
 }

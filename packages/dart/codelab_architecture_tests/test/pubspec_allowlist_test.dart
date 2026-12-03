@@ -284,6 +284,24 @@ dependencies: # allowlist
     expect(extra, isEmpty, reason: 'not in allowlist: ${extra.join(', ')}');
   });
 
+  // `path` в kit (design.md change `unify-client-host-paths`, D4; spec
+  // workspace-architecture «path в зависимостях kit»): разрешён, а соседний
+  // чужой пакет остаётся нарушением. Красный, пока `path` нет в kitAllowlist.
+  test('the kit allowlist admits path but not codelab_client_io', () {
+    const pubspec = '''
+name: codelab_client_core
+dependencies: # allowlist
+  path: ^1.9.0
+  codelab_client_io:
+    path: ../codelab_client_io
+''';
+
+    final extra = dependencyKeys(pubspec).difference(kitAllowlist);
+
+    expect(kitAllowlist, contains('path'));
+    expect(extra, {'codelab_client_io'});
+  });
+
   test('codelab_client_io depends only on its allowlist', () {
     final pubspec = File(
       p.join(root, 'packages/dart/codelab_client_io/pubspec.yaml'),
