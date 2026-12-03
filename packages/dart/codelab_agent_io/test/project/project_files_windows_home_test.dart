@@ -72,24 +72,31 @@ void main() {
     );
   });
 
-  test(r'agentConfigPathsFor: CODELAB_HOME C:\Users\x\.codelab gives core '
-      'paths /c/Users/x/.codelab/…', () {
-    final paths = agentConfigPathsFor(
-      // `cwd` — строка хоста в стиле `windows`, а не путь ядра: на Windows
-      // `/c/proj` дополнилась бы диском и тест прошёл бы случайно.
-      cwd: r'C:proj',
-      environment: {
-        'CODELAB_HOME': r'C:\Users\x\.codelab',
-        'HOME': r'C:\Users\x',
-      },
-      skillExtraRoots: const [r'C:\skills'],
-      hostPaths: HostPaths.windows,
-    ).paths;
+  test(
+    r'agentConfigPathsFor: CODELAB_HOME C:\Users\x\.codelab gives core '
+    'paths /c/Users/x/.codelab/…',
+    // Файлы слоёв проекта строятся от каталога платформы
+    // (`canonicalDirectory`), поэтому `C:\proj` как cwd на Linux не даёт
+    // абсолютного пути стиля `windows`: кейс возможен только на Windows.
+    skip: Platform.isWindows ? null : 'путь с диском есть только на Windows',
+    () {
+      final paths = agentConfigPathsFor(
+        // `cwd` — строка хоста в стиле `windows`, а не путь ядра: на Windows
+        // `/c/proj` дополнилась бы диском и тест прошёл бы случайно.
+        cwd: r'C:\proj',
+        environment: {
+          'CODELAB_HOME': r'C:\Users\x\.codelab',
+          'HOME': r'C:\Users\x',
+        },
+        skillExtraRoots: const [r'C:\skills'],
+        hostPaths: HostPaths.windows,
+      ).paths;
 
-    expect(paths, contains('/c/Users/x/.codelab/config.yaml'));
-    expect(paths, contains('/c/Users/x/.codelab/skills'));
-    expect(paths, contains('/c/skills'));
-  });
+      expect(paths, contains('/c/Users/x/.codelab/config.yaml'));
+      expect(paths, contains('/c/Users/x/.codelab/skills'));
+      expect(paths, contains('/c/skills'));
+    },
+  );
 
   test(
     'a user prompt in a Windows-style home is read and not outside_root',
