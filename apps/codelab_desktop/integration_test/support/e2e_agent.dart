@@ -154,6 +154,14 @@ void main() {
       ? ' [skipped: the embedded agent starts no stdio child process]'
       : '';
 
+  /// Пропустить тесты, которым нужно хранилище секретов `file`
+  /// ([openFileSecrets]): на Windows бэкенд `file` недоступен по
+  /// спецификации `agent-secrets` («Бэкенд file», D7, D14) — права NTFS
+  /// `dart:io` не проверяет, там работает только `env`. Это не дефект
+  /// приложения, поэтому тест не чинится, а пропускается; пропуск снимет
+  /// отдельный change с Windows-бэкендом секретов.
+  bool get skipFileSecrets => Platform.isWindows;
+
   /// Пропустить тесты, которым нужен процесс `codelab-agent serve --ws`:
   /// есть только в режиме `dart`; у scripted-агента сервера WebSocket нет, у
   /// встроенного — тоже.
@@ -261,8 +269,12 @@ void main() {
   /// чтение того же хранилища — так тест проверяет, что записал app.
   Future<ProfileSecrets> openFileSecrets() async {
     final home = _homeDirectory.path;
-    // Бэкенд `file` требует закрытый от группы `$CODELAB_HOME`.
-    await Process.run('/bin/chmod', ['700', home]);
+    // Бэкенд `file` требует закрытый от группы `$CODELAB_HOME`. На Windows
+    // нет ни `/bin/chmod`, ни режимов POSIX: права каталога задаёт ACL
+    // родительского временного каталога пользователя, поэтому шаг пропускается.
+    if (!Platform.isWindows) {
+      await Process.run('/bin/chmod', ['700', home]);
+    }
     final config = File('$home/config.yaml');
     if (!config.existsSync()) {
       config.writeAsStringSync('secrets:\n  backend: file\n');
@@ -579,11 +591,17 @@ void main() {
       command.contains('/') ? File(command).absolute.path : command;
 
   /// Поле `Args` делится по пробелам, путь с пробелом развалится на части.
+  ///
+  /// Обратная косая заменяется на прямую: `parseShellWords` разбирает строку
+  /// как POSIX shell, где `\` экранирует следующий символ, и путь Windows
+  /// `C:\Users\…` превращается в `C:Users…` (агент выходит с кодом 254,
+  /// «No such file or directory»). Windows принимает `/` в путях; сам
+  /// разбор остаётся как есть (`add-codelab-cli`, D14).
   static String _noSpaces(String path) {
     if (path.contains(' ')) {
       throw StateError('e2e paths must not contain spaces: $path');
     }
-    return path;
+    return path.replaceAll(r'\', '/');
   }
 }
 
@@ -854,6 +872,35 @@ Future<void> ensureProject(
     () => Directory.systemTemp.createTemp('codelab_e2e_project_'),
   );
   final created = dir!;
-  addTearDown(() => created.delete(recursive: true));
+  addTearDown(() => deleteTempDirectory(created));
   await shellCubit.selectProject(created.path);
+}
+
+/// Удаляет временную папку теста, переживая занятый файл на Windows.
+///
+/// Почему: на Windows нельзя удалить каталог, который служит рабочей папкой
+/// живого процесса (`errno = 32`), а дочерний агент app останавливается
+/// позже, когда закрывается корневой scope (`closeCodeLabRootScope`), то
+/// есть после teardown. На macOS и Linux это не мешает, поэтому ветка там не
+/// нужна.
+///
+/// Для чего: тест не должен краснеть на уборке мусора после успешной
+/// проверки. Повторы дают процессу время выйти; если папка всё ещё занята,
+/// остаток во временном каталоге системы не ошибка теста.
+///
+/// Как использовать: `addTearDown(() => deleteTempDirectory(dir))`.
+Future<void> deleteTempDirectory(Directory directory) async {
+  for (var attempt = 0; attempt < 10; attempt++) {
+    try {
+      if (await directory.exists()) {
+        await directory.delete(recursive: true);
+      }
+      return;
+    } on FileSystemException {
+      if (!Platform.isWindows) {
+        rethrow;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+  }
 }

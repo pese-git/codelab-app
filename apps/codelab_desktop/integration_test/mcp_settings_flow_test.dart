@@ -267,7 +267,9 @@ void main() {
 
       await _shutdown(tester);
     },
-    skip: E2eAgent.current.kind == E2eAgentKind.embedded,
+    skip:
+        E2eAgent.current.kind == E2eAgentKind.embedded ||
+        E2eAgent.current.skipFileSecrets,
   );
 
   testWidgets(
@@ -328,7 +330,9 @@ mcp:
 
       await _shutdown(tester);
     },
-    skip: E2eAgent.current.kind == E2eAgentKind.embedded,
+    skip:
+        E2eAgent.current.kind == E2eAgentKind.embedded ||
+        E2eAgent.current.skipFileSecrets,
   );
 
   testWidgets(

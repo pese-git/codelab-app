@@ -94,7 +94,7 @@ void main() {
     final dir = await Directory.systemTemp.createTemp(prefix);
     addTearDown(() async {
       if (await dir.exists()) {
-        await dir.delete(recursive: true);
+        await deleteTempDirectory(dir);
       }
     });
     return dir;

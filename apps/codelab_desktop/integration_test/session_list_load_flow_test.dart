@@ -104,7 +104,7 @@ void main() {
       );
       addTearDown(() async {
         if (await project.exists()) {
-          await project.delete(recursive: true);
+          await deleteTempDirectory(project);
         }
       });
       final launch = await E2eAgent.current.launch(
@@ -193,7 +193,7 @@ void main() {
       );
       addTearDown(() async {
         if (await project.exists()) {
-          await project.delete(recursive: true);
+          await deleteTempDirectory(project);
         }
       });
       final agent = await E2eAgent.current.startWebSocketAgent(
