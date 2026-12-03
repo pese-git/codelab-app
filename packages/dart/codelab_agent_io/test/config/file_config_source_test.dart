@@ -323,7 +323,7 @@ mcp:
         );
         final trusting = openTrusting(trusted: [other]);
 
-        final trusted = await trusting.loadForProject(other);
+        final trusted = await trusting.loadForProject(coreOf(other));
 
         expect(trusted.issues, isEmpty, reason: trusted.issues.join('\n'));
         expect(
@@ -338,7 +338,7 @@ mcp:
           '$home/config.yaml',
           '${provider}trusted_projects:\n  - $other\n',
         );
-        final untrusted = await pinned.loadForProject(other);
+        final untrusted = await pinned.loadForProject(coreOf(other));
 
         expect(
           untrusted.config!.permissions.rules.toolPolicies,
@@ -372,7 +372,7 @@ mcp:
         '$home/config.yaml',
         '${provider}trusted_projects:\n  - $other\nbudget:\n  max_steps: 40\n',
       );
-      await source.loadForProject(other);
+      await source.loadForProject(coreOf(other));
       emit(home, 'config.yaml');
       await clock.elapse(const Duration(milliseconds: 300));
 
@@ -400,7 +400,7 @@ mcp:
         ).createSync('${root.path}/elsewhere.yaml');
         final source = openTrusting(trusted: [other]);
 
-        final loaded = await source.loadForProject(other);
+        final loaded = await source.loadForProject(coreOf(other));
 
         expect(loaded.issues, hasLength(1), reason: loaded.issues.join('\n'));
         expect(loaded.issues.single.source, '$other/.codelab/config.yaml');
@@ -423,7 +423,7 @@ providers:
       write('$other/.codelab/config.local.yaml', team);
       final source = openTrusting(trusted: [other]);
 
-      final viaLocal = await source.loadForProject(other);
+      final viaLocal = await source.loadForProject(coreOf(other));
 
       expect(viaLocal.issues, isEmpty, reason: viaLocal.issues.join('\n'));
       final teamProvider = viaLocal.config!.providers.singleWhere(
@@ -434,7 +434,7 @@ providers:
 
       File('$other/.codelab/config.local.yaml').deleteSync();
       write('$other/.codelab/config.yaml', team);
-      final viaProject = await source.loadForProject(other);
+      final viaProject = await source.loadForProject(coreOf(other));
 
       expect(viaProject.config!.providerProblems, contains('team'));
       expect(
@@ -459,7 +459,7 @@ mcp:
 ''');
       final source = openTrusting(trusted: [other]);
 
-      final loaded = await source.loadForProject(other);
+      final loaded = await source.loadForProject(coreOf(other));
 
       expect(loaded.issues, isEmpty, reason: loaded.issues.join('\n'));
       expect(
@@ -484,13 +484,13 @@ providers:
 ''';
       write('$other/.codelab/config.yaml', team);
       final trusting = openTrusting(trusted: [other]);
-      await trusting.loadForProject(other);
+      await trusting.loadForProject(coreOf(other));
       expect(logger.eventsOf('config.provider.key_unbound'), hasLength(1));
 
       logger = RecordingLogger();
       final pinned = openTrusting(silent: true);
       write('$other/.codelab/config.local.yaml', 'sessions:\n  dir: /x\n');
-      await pinned.loadForProject(other);
+      await pinned.loadForProject(coreOf(other));
 
       expect(logger.eventsOf('config.project.untrusted_key'), isNotEmpty);
     });

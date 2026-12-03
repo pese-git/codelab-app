@@ -920,21 +920,27 @@ mcp:
       expect(isAbsoluteConfigPath('rel.yaml', hostPaths: posix), isFalse);
     });
 
-    test(r'--config C:\x.yaml on POSIX is joined with the root, not read '
-        'from the process directory', () {
-      final result = ConfigLoader(hostPaths: HostPaths.posix).load(
-        cwd: cwd,
-        environment: {'CODELAB_HOME': home},
-        extraConfig: r'C:\x.yaml',
-      );
+    test(
+      r'--config C:\x.yaml on POSIX is joined with the root, not read '
+      'from the process directory',
+      // Нужна настоящая POSIX-файловая система: на Windows `C:\x.yaml` для
+      // самой ОС — абсолютный путь, и стиль `posix` её не подменяет.
+      skip: Platform.isWindows,
+      () {
+        final result = ConfigLoader(hostPaths: HostPaths.posix).load(
+          cwd: cwd,
+          environment: {'CODELAB_HOME': home},
+          extraConfig: r'C:\x.yaml',
+        );
 
-      final issue = result.issues.single;
-      expect(issue.source, '--config');
-      expect(issue.message, contains('cannot read the file'));
-      // Читался файл `<корень>/C:\x.yaml`: путь называет корень проекта, а не
-      // голый `C:\x.yaml` (каталог процесса).
-      expect(issue.message, contains('${realCwd()}/${r'C:\x.yaml'}'));
-    });
+        final issue = result.issues.single;
+        expect(issue.source, '--config');
+        expect(issue.message, contains('cannot read the file'));
+        // Читался файл `<корень>/C:\x.yaml`: путь называет корень проекта, а не
+        // голый `C:\x.yaml` (каталог процесса).
+        expect(issue.message, contains('${realCwd()}/${r'C:\x.yaml'}'));
+      },
+    );
   });
 }
 
