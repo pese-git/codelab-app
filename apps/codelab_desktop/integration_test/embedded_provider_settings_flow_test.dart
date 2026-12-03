@@ -202,6 +202,7 @@ providers:
       await tester.pumpAndSettle();
       await closeCodeLabRootScope();
     },
+    skip: E2eAgent.current.skipFileSecrets,
   );
 
   testWidgets(
@@ -317,7 +318,9 @@ providers:
       await tester.pumpAndSettle();
       await closeCodeLabRootScope();
     },
-    skip: E2eAgent.current.kind == E2eAgentKind.embedded,
+    skip:
+        E2eAgent.current.kind == E2eAgentKind.embedded ||
+        E2eAgent.current.skipFileSecrets,
   );
 
   testWidgets(
@@ -384,6 +387,7 @@ providers:
       await tester.pumpAndSettle();
       await closeCodeLabRootScope();
     },
+    skip: E2eAgent.current.skipFileSecrets,
   );
 
   testWidgets(

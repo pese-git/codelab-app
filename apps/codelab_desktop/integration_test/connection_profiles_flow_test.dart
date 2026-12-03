@@ -229,7 +229,8 @@ void main() {
       await tester.pumpAndSettle();
       await closeCodeLabRootScope();
     },
-    skip: E2eAgent.current.skipWebSocketAgent,
+    skip:
+        E2eAgent.current.skipWebSocketAgent || E2eAgent.current.skipFileSecrets,
   );
 
   testWidgets('stdio with a missing command: Save, Use and start give the '

@@ -70,7 +70,7 @@ void main() {
       );
       addTearDown(() async {
         if (await dir.exists()) {
-          await dir.delete(recursive: true);
+          await deleteTempDirectory(dir);
         }
       });
       final launch = await e2e.launch(
@@ -110,7 +110,7 @@ void main() {
       );
       addTearDown(() async {
         if (await dir.exists()) {
-          await dir.delete(recursive: true);
+          await deleteTempDirectory(dir);
         }
       });
       final launch = await e2e.launch(
