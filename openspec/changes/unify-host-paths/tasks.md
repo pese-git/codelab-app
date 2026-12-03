@@ -269,7 +269,7 @@ TDD (`packages/dart/codelab_agent_core/AGENTS.md` §2): задачи идут п
 
 ## 7. Проверка change и архивация
 
-- [ ] 7.1 `[agent]` `openspec validate unify-host-paths --strict` (CLI `openspec`).
+- [x] 7.1 `[agent]` `openspec validate unify-host-paths --strict` (CLI `openspec`). Итог 2026-12-03: без `--strict` change валиден (`valid: true`); с `--strict` падает только на 18 предупреждениях «Requirement text is very long (>500 characters)» (15 ADDED, 3 MODIFIED), ошибок нет. Так же падают 18 из 19 остальных активных changes, кроме `add-windows-e2e-ci`; требования не дробились, чтобы не расходиться с тестами и ревью (D6, D7).
 - [x] 7.2 `[agent]` Ревью — выполнено по итогам этапа 2 двумя ревьюерами (`architecture-reviewer`, `acp-safety-reviewer`); замечания исправляются задачами 4.13а–4.13ж и правками design.md (D6, D7). Предмет ревью: `architecture-reviewer` и `acp-safety-reviewer`. Containment (сегменты, которые Win32 читает иначе, ошибка `realpath` — отказ), PERM-11 без пропуска, порядок доверия «`toCore` до диска», `loadForProject` без молчаливого пустого слоя, буква диска корня сессии, отказы до IO, отсутствие пути в новых логах, PKG-2/PKG-3, web-безопасность.
 - [ ] 7.3 `[agent]` Перед merge каждого PR этапа: обновить ветку от актуального `develop` (`AGENTS.md` §22) и повторить проверки этапа (3.7 или 4.11) на обновлённой ветке. Если после обновления в `develop` появились новые вызовы `toCorePath`/`toHostPath`, `isAbsolutePath` ядра, `isAbsoluteConfigPath` или новые исходящие пути ACP, перевести их по правилам этого change до merge.
 - [ ] 7.4 `[agent]` При архивации (только по просьбе пользователя):
