@@ -75,11 +75,11 @@ jobs:
           '@
           $dm = New-Object DEVMODE
           $dm.dmSize = [Runtime.InteropServices.Marshal]::SizeOf($dm)
-          [Display]::EnumDisplaySettings($null, -1, [ref]$dm) | Out-Null
+          [Display]::EnumDisplaySettings([NullString]::Value, -1, [ref]$dm) | Out-Null
           "Current: $($dm.dmPelsWidth)x$($dm.dmPelsHeight)"
           # Выбираем наименьший режим не меньше 1440x900.
           $modes = @(); $i = 0
-          while ([Display]::EnumDisplaySettings($null, $i, [ref]$dm)) {
+          while ([Display]::EnumDisplaySettings([NullString]::Value, $i, [ref]$dm)) {
             $modes += [pscustomobject]@{ W = $dm.dmPelsWidth; H = $dm.dmPelsHeight }
             $i++
           }
@@ -87,12 +87,13 @@ jobs:
           $pick = $modes | Where-Object { $_.W -ge 1440 -and $_.H -ge 900 } |
             Sort-Object W, H | Select-Object -First 1
           if (-not $pick) { throw 'No display mode >= 1440x900 on this runner' }
-          [Display]::EnumDisplaySettings($null, -1, [ref]$dm) | Out-Null
+          [Display]::EnumDisplaySettings([NullString]::Value, -1, [ref]$dm) | Out-Null
           $dm.dmPelsWidth = $pick.W; $dm.dmPelsHeight = $pick.H
+          # $null PowerShell превращает в "" и вызов даёт false: нужен NullString.
           $dm.dmFields = 0x80000 -bor 0x100000
           $r = [Display]::ChangeDisplaySettings([ref]$dm, 0)
           if ($r -ne 0) { throw "ChangeDisplaySettings failed: $r" }
-          [Display]::EnumDisplaySettings($null, -1, [ref]$dm) | Out-Null
+          [Display]::EnumDisplaySettings([NullString]::Value, -1, [ref]$dm) | Out-Null
           "Now: $($dm.dmPelsWidth)x$($dm.dmPelsHeight)"
       - name: Flutter doctor
         shell: bash
