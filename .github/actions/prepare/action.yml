@@ -25,6 +25,12 @@ runs:
         # (add-windows-e2e-ci, D5).
         if [ -n "$PUB_CACHE" ]; then
           echo "$PUB_CACHE/bin" >> "$GITHUB_PATH"
+          # pub создаёт на Windows только fvm.bat, а bash запускает команду
+          # без расширения: кладём рядом shell-обёртку.
+          if [ "$RUNNER_OS" = "Windows" ] && [ -f "$PUB_CACHE/bin/fvm.bat" ]; then
+            printf '#!/bin/sh\nexec cmd //c "$(cygpath -w "$(dirname "$0")/fvm.bat")" "$@"\n' > "$PUB_CACHE/bin/fvm"
+            chmod +x "$PUB_CACHE/bin/fvm"
+          fi
         elif [ "$RUNNER_OS" = "Windows" ]; then
           echo "$LOCALAPPDATA\\Pub\\Cache\\bin" >> "$GITHUB_PATH"
         else
