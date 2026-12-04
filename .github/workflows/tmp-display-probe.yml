@@ -1,0 +1,40 @@
+name: tmp-display-probe
+on:
+  push:
+    paths: ['.github/workflows/tmp-display-probe.yml']
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::AllScreens | ForEach-Object { "Screen $($_.DeviceName) $($_.Bounds) primary=$($_.Primary)" }
+          Get-CimInstance Win32_VideoController | Format-List Name, CurrentHorizontalResolution, CurrentVerticalResolution, VideoModeDescription
+          Add-Type -TypeDefinition @'
+          using System; using System.Runtime.InteropServices;
+          [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+          public struct DEVMODE {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+            public short dmSpecVersion; public short dmDriverVersion; public short dmSize;
+            public short dmDriverExtra; public int dmFields;
+            public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation;
+            public int dmDisplayFixedOutput; public short dmColor; public short dmDuplex;
+            public short dmYResolution; public short dmTTOption; public short dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+            public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth;
+            public int dmPelsHeight; public int dmDisplayFlags; public int dmDisplayFrequency;
+            public int dmICMMethod; public int dmICMIntent; public int dmMediaType;
+            public int dmDitherType; public int dmReserved1; public int dmReserved2;
+            public int dmPanningWidth; public int dmPanningHeight;
+          }
+          public static class Display {
+            [DllImport("user32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
+            public static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
+          }
+          '@
+          $dm = New-Object DEVMODE
+          $dm.dmSize = [Runtime.InteropServices.Marshal]::SizeOf($dm)
+          "SizeOf DEVMODE = $($dm.dmSize)"
+          $ok = [Display]::EnumDisplaySettings($null, -1, [ref]$dm)
+          "enum current ok=$ok err=$([Runtime.InteropServices.Marshal]::GetLastWin32Error()) $($dm.dmPelsWidth)x$($dm.dmPelsHeight)"
