@@ -100,4 +100,12 @@ jobs:
         run: fvm flutter doctor -v
       - name: Run app e2e tests
         shell: bash
-        run: fvm dart run melos run test:e2e:app:windows
+        run: |
+          fvm dart run melos run test:e2e:app:windows 2>&1 | tee "$RUNNER_TEMP/app-e2e.log"
+          # Код выхода раннера до шага не доходил: прогон с 22 упавшими файлами
+          # был зелёным. Итоговая сводка раннера (`FAILED <файл>`) — второй
+          # рубеж, независимый от кода выхода melos.
+          if grep -q '^FAILED integration_test/' "$RUNNER_TEMP/app-e2e.log"; then
+            echo '::error::есть упавшие файлы app e2e (см. сводку выше)'
+            exit 1
+          fi
