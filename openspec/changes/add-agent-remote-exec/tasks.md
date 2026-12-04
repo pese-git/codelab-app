@@ -108,7 +108,7 @@
 
 ## 6. Бинарь: флаги и сеть (D1, D3)
 
-- [ ] 6.1 `[agent]` `ServeOptions.localExec`, `ServeOptions.workspaceRoots`; разбор и проверки в `serve_args.dart`: коды `64`, loopback до привязки, раскрытие корней и `toCorePath` до сборки ядра. 5.1 зелёные.
+- [ ] 6.1 `[agent]` `ServeOptions.localExec`, `ServeOptions.workspaceRoots`; разбор и проверки в `serve_args.dart`: коды `64`, loopback до привязки, раскрытие корней и перевод в путь ядра через `HostPaths.toCore` / `toCoreResolved` (корень, отклонённый `HostPaths`, — код `64`) до сборки ядра. 5.1 зелёные.
 - [ ] 6.2 `[agent]` `serve_ws.dart`: длина токена под `--local-exec` и проверка `HttpServer.address.isLoopback` после привязки. 5.2 зелёные.
 
 ## 7. Бинарь: сборка хоста (D5)
