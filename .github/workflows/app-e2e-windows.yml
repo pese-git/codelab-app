@@ -42,7 +42,7 @@ jobs:
         run: |
           fvm use --skip-pub-get --force
           git checkout -- .fvmrc .gitignore
-      # Тесты задают окну 1440x900 (flutter_test_config.dart, e2eWindowSize), а
+      # Тесты задают окну 1440x900 (клиентская область) (flutter_test_config.dart, e2eWindowSize), а
       # виртуальный дисплей раннера меньше (окно получалось 1028x749), и
       # 22 из 25 файлов падали на «the screen may be too small».
       - name: Set display resolution
@@ -77,16 +77,16 @@ jobs:
           $dm.dmSize = [Runtime.InteropServices.Marshal]::SizeOf($dm)
           [Display]::EnumDisplaySettings([NullString]::Value, -1, [ref]$dm) | Out-Null
           "Current: $($dm.dmPelsWidth)x$($dm.dmPelsHeight)"
-          # Выбираем наименьший режим не меньше 1440x900.
+          # Наименьший режим не меньше 1600x1000: клиентская область 1440x900 плюс рамка, заголовок и панель задач на экране 1440x900 не помещаются (окно ужималось до 1440x881).
           $modes = @(); $i = 0
           while ([Display]::EnumDisplaySettings([NullString]::Value, $i, [ref]$dm)) {
             $modes += [pscustomobject]@{ W = $dm.dmPelsWidth; H = $dm.dmPelsHeight }
             $i++
           }
           $modes | Sort-Object W, H -Unique | ForEach-Object { "mode $($_.W)x$($_.H)" }
-          $pick = $modes | Where-Object { $_.W -ge 1440 -and $_.H -ge 900 } |
+          $pick = $modes | Where-Object { $_.W -ge 1600 -and $_.H -ge 1000 } |
             Sort-Object W, H | Select-Object -First 1
-          if (-not $pick) { throw 'No display mode >= 1440x900 on this runner' }
+          if (-not $pick) { throw 'No display mode >= 1600x1000 on this runner' }
           [Display]::EnumDisplaySettings([NullString]::Value, -1, [ref]$dm) | Out-Null
           $dm.dmPelsWidth = $pick.W; $dm.dmPelsHeight = $pick.H
           # $null PowerShell превращает в "" и вызов даёт false: нужен NullString.
