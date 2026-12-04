@@ -98,7 +98,7 @@ CodeLab SHALL проверять границы пакетов тестом `pac
 - сообщать каждое нарушение в виде `файл:строка -> URI`.
 
 Правила пакетов:
-- **`codelab_agent_core`** НЕ SHALL импортировать `dart:io`, `dart:isolate`, `dart:ffi`, `dart:html`, `dart:js_interop`, `package:web/`, `package:flutter/`, `package:codelab_acp_protocol/`, `package:codelab_acp_transports/`, `package:yaml/`, `package:yaml_edit/` и `package:toml/` (CFG-5: разборщики конфигурации — только в `codelab_agent_io`). Его `dependencies` SHALL быть подмножеством `{http, meta, collection, async, crypto}`.
+- **`codelab_agent_core`** НЕ SHALL импортировать `dart:io`, `dart:isolate`, `dart:ffi`, `dart:html`, `dart:js_interop`, `package:web/`, `package:flutter/`, `package:codelab_acp_protocol/`, `package:codelab_acp_transports/`, `package:yaml/`, `package:yaml_edit/` и `package:toml/` (CFG-5: разборщики конфигурации — только в `codelab_agent_io`). `package:path/` SHALL импортироваться только из `lib/src/env/host_paths.dart` — модуля перевода путей хоста (design.md change `unify-host-paths`, D2). Его `dependencies` SHALL быть подмножеством `{http, meta, collection, async, crypto, path}`.
 - **`codelab_agent_io`** НЕ SHALL импортировать `package:flutter/`, `package:codelab_acp_` и `package:codelab_client_`. Его `dependencies` SHALL быть подмножеством `{codelab_agent_core, path, meta, async, yaml, yaml_edit}`: `toml` из allowlist убран, `codelab.toml` агент не читает (design.md change `add-agent-configuration`, D2, D12).
 - **`codelab_agent_acp`** НЕ SHALL импортировать `dart:io`, `dart:isolate`, `dart:ffi`, `dart:html`, `dart:js_interop`, `package:web/`, `package:flutter/` и `package:codelab_acp_transports/io.dart` (PKG-3). Его `dependencies` SHALL быть подмножеством `{codelab_agent_core, codelab_acp_protocol, codelab_acp_transports, meta, async}`.
 - **`codelab_agent_mcp`** НЕ SHALL импортировать `dart:io`, `dart:isolate`, `dart:ffi`, `dart:html`, `dart:js_interop`, `package:web/`, `package:flutter/`, `package:codelab_acp_transports/io.dart`, `package:codelab_acp_`, `package:codelab_client_` и `package:codelab_agent_io/` (PKG-3; design.md change `add-agent-mcp-client`, D14). Его `dependencies` SHALL быть подмножеством `{codelab_agent_core, http, meta, async}`.
@@ -210,6 +210,14 @@ CodeLab SHALL проверять границы пакетов тестом `pac
 #### Scenario: Зависимость моста встроенного агента вне allowlist
 - **WHEN** в `dependencies` файла `packages/dart/codelab_embedded/pubspec.yaml` появляется `codelab_client_core`
 - **THEN** `pubspec_allowlist_test.dart` падает и называет `codelab_client_core`
+
+#### Scenario: package:path в ядре вне модуля путей хоста
+- **WHEN** файл `packages/dart/codelab_agent_core/lib/src/tools/read_tool.dart` импортирует `package:path/path.dart`, а `lib/src/env/host_paths.dart` — тоже
+- **THEN** сторож сообщает ровно одно нарушение — для `read_tool.dart`
+
+#### Scenario: path в зависимостях ядра
+- **WHEN** в `dependencies` файла `packages/dart/codelab_agent_core/pubspec.yaml` есть `path`, а в `packages/dart/codelab_agent_acp/pubspec.yaml` — тоже
+- **THEN** `pubspec_allowlist_test.dart` сообщает нарушение только для `codelab_agent_acp`
 
 #### Scenario: package:path в kit вне файлов путей
 - **WHEN** файл `packages/dart/codelab_client_core/lib/src/workspace/client_workspace.dart` импортирует `package:path/path.dart`, а `lib/src/files/project_files_rules.dart` и `lib/src/transcript/tool_row.dart` — тоже
