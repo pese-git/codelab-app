@@ -63,6 +63,8 @@ const kitAllowlist = {
   'meta',
   'collection',
   'async',
+  // change `unify-client-host-paths`, D4: явные контексты путей в kit.
+  'path',
 };
 
 /// Dependencies of the client IO adapters (design D2 change
@@ -282,6 +284,24 @@ dependencies: # allowlist
     final extra = dependencyKeys(pubspec).difference(kitAllowlist);
 
     expect(extra, isEmpty, reason: 'not in allowlist: ${extra.join(', ')}');
+  });
+
+  // `path` в kit (design.md change `unify-client-host-paths`, D4; spec
+  // workspace-architecture «path в зависимостях kit»): разрешён, а соседний
+  // чужой пакет остаётся нарушением. Красный, пока `path` нет в kitAllowlist.
+  test('the kit allowlist admits path but not codelab_client_io', () {
+    const pubspec = '''
+name: codelab_client_core
+dependencies: # allowlist
+  path: ^1.9.0
+  codelab_client_io:
+    path: ../codelab_client_io
+''';
+
+    final extra = dependencyKeys(pubspec).difference(kitAllowlist);
+
+    expect(kitAllowlist, contains('path'));
+    expect(extra, {'codelab_client_io'});
   });
 
   test('codelab_client_io depends only on its allowlist', () {

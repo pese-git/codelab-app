@@ -104,6 +104,38 @@ void main() {
       );
     });
 
+    // unify-client-host-paths, задача 2.1: «Место вызова Windows в детали
+    // строки» — подпись строится из пути относительно cwd в стиле Windows.
+    test('вызов с путём Windows: деталь src\\a.dart', () {
+      final call = _read('call_1', r'C:\proj\src\a.dart');
+      final labeler = UsageStepLabeler([call], cwd: r'C:\proj');
+
+      expect(
+        labeler.labelOf(_step(['call_1'])).englishText,
+        r'Read src\a.dart',
+      );
+    });
+
+    // Путь только в `ToolCallView.paths`, без `rawInput`.
+    test('вызов с путём Windows только в paths: деталь src\\a.dart', () {
+      const call = ToolCallItem(
+        id: 'tool-call_1',
+        toolCallId: ToolCallId('call_1'),
+        title: 'Read',
+        details: ToolCallView(
+          kind: ToolKind.read,
+          status: ToolCallStatusView.succeeded,
+          paths: [r'C:\proj\src\a.dart'],
+        ),
+      );
+      final labeler = UsageStepLabeler(const [call], cwd: r'C:\proj');
+
+      expect(
+        labeler.labelOf(_step(['call_1'])).englishText,
+        r'Read src\a.dart',
+      );
+    });
+
     test('пустой транскрипт даёт N tool calls, а не ошибку', () {
       final labeler = UsageStepLabeler(const [], cwd: _cwd);
 

@@ -77,3 +77,18 @@
 #### Scenario: Относительный сырой путь при cwd POSIX
 - **WHEN** `ToolRowFormatter.format` получает вызов `search` с `rawInput` `{"pattern": "x", "path": "lib"}` при `cwd` `/work/app`
 - **THEN** деталь строки — `"x" in lib`, исключение не бросается
+
+### Requirement: Буква диска в результате relative
+Результат `relative` с буквой диска НЕ SHALL считаться относительным путём: `relativeToRoot` SHALL переходить к следующей базе (в конце — `null`), деталь строки инструмента — показывать исходный путь. Стиль `p.windows`: отказ при `rootPrefix` или `:` в сегменте. Стиль `p.posix`: отказ только при сегменте-букве диска (`C:`), прочие `:` и `\` — символы имени (design.md, D2).
+
+#### Scenario: Другой диск внутри cwd Windows
+- **WHEN** `relativeToRoot` и `ToolRowFormatter.format` (вызов `read` с местом вызова) получают `C:\proj\D:\evil\x`, `C:\proj\C:evil` или `C:\proj\D:` при `cwd` сессии и каноническом корне `C:\proj`
+- **THEN** `relativeToRoot` для каждого даёт `null`, деталь строки — исходный путь, а не `D:\evil\x`, `C:evil` или `D:`
+
+#### Scenario: Двоеточие в имени файла POSIX
+- **WHEN** `relativeToRoot` и `ToolRowFormatter.format` (вызов `read` с местом вызова) получают `/work/app/lib/a:b.dart` при `cwd` сессии и каноническом корне `/work/app`
+- **THEN** результат `relativeToRoot` и деталь строки — `lib/a:b.dart`
+
+#### Scenario: Сегмент-буква диска POSIX
+- **WHEN** `relativeToRoot` и `ToolRowFormatter.format` (вызов `read` с местом вызова) получают `/proj/C:/Windows` при `cwd` сессии и каноническом корне `/proj`
+- **THEN** `relativeToRoot` даёт `null`, деталь строки — `/proj/C:/Windows`

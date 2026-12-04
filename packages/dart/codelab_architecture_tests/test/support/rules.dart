@@ -107,6 +107,23 @@ const rules = [
     'packages/dart/codelab_client_core',
     forbidden: [...webUnsafe, ...uiLanguageForbidden],
   ),
+  // D4 change `unify-client-host-paths`: `package:path` разрешён kit только в
+  // двух файлах путей и только явными контекстами (`show posix, windows,
+  // Context`): верхнеуровневые функции берут стиль из `Uri.base`, то есть из
+  // ОС процесса. Саму форму `show posix, windows, Context` правило не выразит —
+  // её держит тест в `import_guard_test.dart` (D4). `exclude` считается от корня пакета вместе с `lib/`;
+  // `sealExclude: false` — остальные файлы kit по-прежнему импортируют оба.
+  // Правило стоит ПОСЛЕ основного правила kit: тесты берут правило пакета через
+  // `firstWhere`, и основное должно находиться первым.
+  PackageRule(
+    'packages/dart/codelab_client_core',
+    forbidden: ['package:path/'],
+    exclude: [
+      'lib/src/files/project_files_rules.dart',
+      'lib/src/transcript/tool_row.dart',
+    ],
+    sealExclude: false,
+  ),
   // dart:io-адаптеры клиента для app и CLI: dart:io и IO-транспорты разрешены,
   // Flutter — нет (design D11 change `extract-acp-client-kit`).
   PackageRule(

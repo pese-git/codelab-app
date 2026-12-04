@@ -53,6 +53,11 @@ export 'src/io/io_provider_check.dart' show ioProviderCheck;
 export 'src/io/provider_keys.dart' show providerKeysOf;
 export 'src/io/secret_deleter.dart' show secretDeleterOf;
 
+// Стиль путей этого процесса (change `unify-client-host-paths`, D5; тип
+// `HostPaths` — в основном бареле). Почему: ОС читает только composition root
+// клиента, затем передаёт значение в `skillsListEdit(..., hostPaths:)`.
+export 'package:codelab_agent_io/codelab_agent_io.dart' show localHostPaths;
+
 export 'package:codelab_agent_io/codelab_agent_io.dart'
     show
         CheckOptions,

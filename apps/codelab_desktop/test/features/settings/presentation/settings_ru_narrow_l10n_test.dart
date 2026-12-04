@@ -480,6 +480,7 @@ void main() {
         templates: [templateEntry('/review', description: 'Review a diff')],
       );
       final cubit = SkillsSettingsCubit(
+        hostPaths: HostPaths.posix,
         workspace: FakeWorkspace(),
         defaultProfile: () async => embeddedConnectionProfile,
         open: (access, env) async => session,

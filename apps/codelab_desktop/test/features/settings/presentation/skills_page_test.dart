@@ -99,6 +99,7 @@ void main() {
       );
     }
     final cubit = SkillsSettingsCubit(
+      hostPaths: HostPaths.posix,
       workspace: workspace,
       defaultProfile: () async => embeddedConnectionProfile,
       open: (access, env) async => session,

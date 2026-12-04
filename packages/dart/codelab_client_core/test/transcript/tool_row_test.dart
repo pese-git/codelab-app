@@ -325,6 +325,139 @@ void main() {
     });
   });
 
+  // Стиль пути в детали по `cwd` сессии (change `unify-client-host-paths`,
+  // задача 1.2; D1, D2; spec `acp-client-kit` «Путь в детали строки инструмента
+  // по стилю cwd сессии»).
+  group('path style by session cwd', () {
+    const winCwd = r'C:\proj';
+
+    test('Путь с другим диском после cwd показывается как есть', () {
+      // `C:\proj\D:\Windows\x` лексически «внутри» cwd, но `relative` дал бы
+      // `D:\Windows\x` — путь с буквой диска вместо исходного.
+      for (final path in [
+        r'C:\proj\D:\Windows\System32\x',
+        r'C:\proj\C:evil',
+        r'C:\proj\D:',
+      ]) {
+        expect(
+          _format(ToolKind.read, paths: [path], cwd: winCwd).detail,
+          path,
+          reason: path,
+        );
+      }
+    });
+
+    test('Потоки, UNC-диск, смешанные разделители и \\\\?\\ как есть', () {
+      for (final (path, cwd) in [
+        (r'C:\proj\a.txt:stream', r'C:\proj'),
+        (r'\\srv\sh\proj\D:\x', r'\\srv\sh\proj'),
+        (r'C:\proj/D:/x', r'C:\proj'),
+        (r'\\?\C:\proj\a', r'C:\proj'),
+      ]) {
+        expect(
+          _format(ToolKind.read, paths: [path], cwd: cwd).detail,
+          path,
+          reason: path,
+        );
+      }
+    });
+
+    test('Регистр в пути и cwd Windows', () {
+      expect(
+        _format(
+          ToolKind.read,
+          paths: [r'c:\PROJ\src\a.dart'],
+          cwd: winCwd,
+        ).detail,
+        r'src\a.dart',
+      );
+    });
+
+    test('POSIX: двоеточие в имени допустимо, буква диска — как есть', () {
+      expect(
+        _format(
+          ToolKind.read,
+          paths: ['/work/app/lib/a:b.dart'],
+          cwd: '/work/app',
+        ).detail,
+        'lib/a:b.dart',
+      );
+      expect(
+        _format(
+          ToolKind.read,
+          paths: ['/proj/C:/Windows'],
+          cwd: '/proj',
+        ).detail,
+        '/proj/C:/Windows',
+      );
+    });
+
+    test('Место вызова Windows в детали строки', () {
+      expect(
+        _format(
+          ToolKind.read,
+          paths: [r'C:\proj\src\a.dart'],
+          cwd: winCwd,
+        ).detail,
+        r'src\a.dart',
+      );
+    });
+
+    test('Путь из rawInput на Windows', () {
+      expect(
+        _format(
+          ToolKind.read,
+          rawInput: {'path': r'C:\proj\src\a.dart', 'offset': 10, 'limit': 20},
+          cwd: winCwd,
+        ).detail,
+        r'src\a.dart:10-29',
+      );
+    });
+
+    test('Путь ядра из rawInput показывается как есть', () {
+      // Путь со `/` при `cwd` Windows не должен стать `\c\proj\...` и не
+      // должен сокращаться.
+      expect(
+        _format(
+          ToolKind.read,
+          rawInput: {'path': '/c/proj/src/a.dart'},
+          cwd: winCwd,
+        ).detail,
+        '/c/proj/src/a.dart',
+      );
+    });
+
+    test('Сырой путь вне cwd без исключения', () {
+      expect(
+        _format(
+          ToolKind.search,
+          rawInput: {'pattern': 'x', 'path': 'src'},
+          cwd: winCwd,
+        ).detail,
+        '"x" in src',
+      );
+      expect(
+        _format(
+          ToolKind.move,
+          rawInput: {'source': r'D:\x', 'destination': r'C:\proj\b'},
+          cwd: winCwd,
+        ).detail,
+        r'D:\x → b',
+      );
+    });
+
+    test('Относительный сырой путь при cwd POSIX', () {
+      expect(
+        _format(
+          ToolKind.search,
+          rawInput: {'pattern': 'x', 'path': 'lib'},
+          cwd: '/work/app',
+        ).detail,
+        '"x" in lib',
+      );
+    });
+  });
+
   // Смена режима и вызов незнакомого вида (change `tolerate-unknown-tool-kind`,
   // D7; acp-client-kit «Строка инструмента без сырого JSON»).
   group('mode switch and unknown kind', () {

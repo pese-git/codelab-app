@@ -41,7 +41,9 @@ import 'package:codelab_embedded/codelab_embedded.dart'
 import 'package:codelab_embedded/io.dart' show localEmbeddedAgentOpener;
 // IO-барель моста настроек разрешён сторожем только в `lib/app/` (design.md
 // change `add-provider-setup-ui`, D20): проверка `/models` страницы Providers.
-import 'package:codelab_setup/io.dart' as setup_io show ioProviderCheck;
+import 'package:codelab_setup/io.dart'
+    as setup_io
+    show ioProviderCheck, localHostPaths;
 import 'package:codelab_setup/codelab_setup.dart'
     show
         AgentLaunchKind,
@@ -1531,6 +1533,11 @@ final class CodeLabPresentationModule extends Module {
         codelabHome: environment.codelabHome,
         projectDirectory: () => _focusFolder(currentScope),
         folderOpener: currentScope.resolve<LocalFolderOpener>(),
+        // Стиль путей хоста читается здесь, в composition root, а не в
+        // Cubit: на Windows согласие на `skills.extra_roots` вида `C:\skills`
+        // иначе отклонялось бы как относительное (`unify-client-host-paths`,
+        // D5; `AGENTS.md` §11).
+        hostPaths: setup_io.localHostPaths,
         logger: _settingsLogger(),
       );
     });
