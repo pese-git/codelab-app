@@ -36,5 +36,8 @@ jobs:
           $dm = New-Object DEVMODE
           $dm.dmSize = [Runtime.InteropServices.Marshal]::SizeOf($dm)
           "SizeOf DEVMODE = $($dm.dmSize)"
-          $ok = [Display]::EnumDisplaySettings($null, -1, [ref]$dm)
+          $ok = [Display]::EnumDisplaySettings([NullString]::Value, -1, [ref]$dm)
           "enum current ok=$ok err=$([Runtime.InteropServices.Marshal]::GetLastWin32Error()) $($dm.dmPelsWidth)x$($dm.dmPelsHeight)"
+          $i = 0; $m = @()
+          while ([Display]::EnumDisplaySettings([NullString]::Value, $i, [ref]$dm)) { $m += "$($dm.dmPelsWidth)x$($dm.dmPelsHeight)"; $i++ }
+          "modes: " + (($m | Sort-Object -Unique) -join ' ')
