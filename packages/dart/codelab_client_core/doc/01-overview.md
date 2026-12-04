@@ -36,7 +36,8 @@ flowchart LR
 Пакет чистый Dart, сторона `client`, слой `core` (ADR-0002). Его границы держит сторож `melos run guard` (`packages/dart/codelab_architecture_tests`):
 
 - в `lib/**` запрещены `dart:io`, `dart:isolate`, `dart:ffi`, `dart:html`, `dart:js_interop`, `package:web`, `package:flutter`, `package:codelab_acp_transports/io.dart`, а также `package:intl` и `package:flutter_localizations` (список `webUnsafe` и `uiLanguageForbidden` в `test/support/rules.dart`);
-- `dependencies` — только подмножество `codelab_client_acp`, `codelab_acp_protocol`, `codelab_acp_transports`, `freezed_annotation`, `meta`, `collection`, `async` (`kitAllowlist` в `test/pubspec_allowlist_test.dart`). Сейчас `pubspec.yaml` объявляет первые пять; расширение набора требует OpenSpec change.
+- `dependencies` — только подмножество `codelab_client_acp`, `codelab_acp_protocol`, `codelab_acp_transports`, `freezed_annotation`, `meta`, `collection`, `async`, `path` (`kitAllowlist` в `test/pubspec_allowlist_test.dart`). Сейчас `pubspec.yaml` объявляет первые пять (до `meta`) и `path`, а `collection` и `async` не использует; расширение набора требует OpenSpec change;
+- импорт `package:path/` разрешён только в `lib/src/files/project_files_rules.dart` и `lib/src/transcript/tool_row.dart` и только через явные контексты: `show posix, windows, Context`. Верхнеуровневые функции `path` берут стиль из ОС процесса, а слой её не знает. Запрет URI вне этих двух файлов задаёт `test/support/rules.dart`, а форму импорта `show posix, windows, Context` проверяет `test/import_guard_test.dart`.
 
 Слой ведёт к хосту так:
 

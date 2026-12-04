@@ -285,6 +285,31 @@ void main() {
       expect((rows.single as CodeLabToolCallRow).detail, r'src\a.dart');
     });
 
+    // unify-client-host-paths: путь приходит только в `ToolCallView.paths`
+    // (локации вызова), без `rawInput` — деталь всё равно относительна cwd.
+    test('Windows path from ToolCallView.paths gives relative detail', () {
+      final rows = transcriptRowsOf(
+        const [
+          TranscriptItem.toolCall(
+            id: 't1/tool-call-1',
+            toolCallId: ToolCallId('call-1'),
+            title: 'Read',
+            details: ToolCallView(
+              kind: ToolKind.read,
+              status: ToolCallStatusView.succeeded,
+              paths: [r'C:\proj\src\a.dart'],
+            ),
+          ),
+        ],
+        cwd: r'C:\proj',
+        approvalsEnabled: true,
+        onApprovalSelected: (_, _) {},
+        l10n: AppLocalizationsEn(),
+      );
+
+      expect((rows.single as CodeLabToolCallRow).detail, r'src\a.dart');
+    });
+
     test('only the last thought of a running turn is streaming', () {
       List<CodeLabTranscriptRow> rows({
         required bool isRunning,

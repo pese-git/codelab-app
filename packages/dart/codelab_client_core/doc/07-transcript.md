@@ -78,7 +78,7 @@ after the turn ended with max_tokens:
 
 `ToolCallView` несёт и готовые для строки поля: `kind`, `command` (из `rawInput.command`), `rawInput`, `paths`, `textOutput` (тексты `content`).
 
-Короткую строку «Read lib/a.dart» строит `ToolRowFormatter.format(item, cwd:)` (`lib/src/transcript/tool_row.dart`): метка по виду (`Read`, `Edit`, `Delete`, `Move`, `Search`, `Run`, `Fetch`, `Think`, `Mode`; у `other` — сам `title`, а при пустом `title` — `Tool`), деталь (путь относительно `cwd`, команда, шаблон поиска, адрес без схемы и query) и `secondary` — первая строка ошибки у `failed`. Деталь очищается от управляющих символов, секреты маскируются `SecretRedactor`, длина ограничена `maxDetailLength` = 160. Хост рисует `ToolRowView` своими средствами; сырой `rawInput` он не показывает.
+Короткую строку «Read lib/a.dart» строит `ToolRowFormatter.format(item, cwd:)` (`lib/src/transcript/tool_row.dart`): метка по виду (`Read`, `Edit`, `Delete`, `Move`, `Search`, `Run`, `Fetch`, `Think`, `Mode`; у `other` — сам `title`, а при пустом `title` — `Tool`), деталь (путь относительно `cwd`, команда, шаблон поиска, адрес без схемы и query) и `secondary` — первая строка ошибки у `failed`. Деталь очищается от управляющих символов, секреты маскируются `SecretRedactor`, длина ограничена `maxDetailLength` = 160. Стиль пути выбирается по `cwd` сессии: путь Windows с буквой диска (`C:\proj`, `C:/proj`) или UNC — Windows, иначе POSIX. Путь внутри `cwd` показывается относительным, с разделителем ОС пути: на Windows `src\a.dart`. Путь вне `cwd`, относительный или другой формы (например, `/c/proj/a` из аргументов модели) показывается как есть. Хост рисует `ToolRowView` своими средствами; сырой `rawInput` он не показывает.
 
 ## Заметки `NoticeItem`
 

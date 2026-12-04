@@ -62,7 +62,7 @@
 | `normalizeRelativePath(path)` | приводит путь к виду «POSIX от корня без `.` и `//`»; `..` выше корня, `\0` и абсолютный путь — `invalidPath` |
 | `classifyPreview(head, size:, maxBytes:)` | NUL в первых 8 КиБ — `BinaryPreview`; иначе `size > maxBytes` — `TooLargePreview`; иначе `TextPreview` (UTF-8, неверные байты заменяются). Расширение файла не учитывается |
 | `isMaybeSecretFileName(name)` | `.env*`, `*.pem`, `*.key`, `id_*`, без учёта регистра: такой файл показывается с предупреждением |
-| `relativeToRoot(abs, sessionCwd:, root:)` | абсолютный путь места вызова → путь от корня браузера или `null` |
+| `relativeToRoot(abs, sessionCwd:, root:)` | абсолютный путь места вызова → путь от корня браузера или `null`. Стиль один на вызов: по `sessionCwd`, при пустом — по `root`; путь Windows с буквой диска или UNC — Windows, иначе POSIX. Результат всегда POSIX-путь с `/` |
 | `sortProjectEntries(entries)` | папки, затем остальное, по имени без учёта регистра; детерминированно |
 
 Реальный прогон:
@@ -73,6 +73,9 @@ normalizeRelativePath('../etc')                     -> ProjectFilesFailure(inval
 relativeToRoot('/work/app/lib/a.dart', sessionCwd: '/work/app', root: '/private/work/app')
                                                     -> lib/a.dart
 isMaybeSecretFileName('.env.local')                 -> true
+// cwd сессии — путь Windows, поэтому путь места вызова разбирается как Windows
+relativeToRoot(r'C:\proj\lib\a.dart', sessionCwd: r'C:\proj', root: r'C:\proj')
+                                                    -> lib/a.dart
 ```
 
 Две линии границы: лексическая (`normalizeRelativePath`, до обращения к диску) и realpath в реализации порта. Содержимое файла НЕ ДОЛЖНО попадать в логи, диагностику и снимок. Тест — `test/files/project_files_rules_test.dart`; спецификация — [`workspace-file-browser`](../../../../openspec/specs/workspace-file-browser/spec.md).

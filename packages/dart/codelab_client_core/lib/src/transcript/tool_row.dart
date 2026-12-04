@@ -5,6 +5,12 @@ import 'package:path/path.dart' as p show posix, windows, Context;
 import 'subagent_views.dart';
 import 'transcript_item.dart';
 
+/// Корень диска Windows (`X:\` или `X:/`) — признак стиля `p.windows` для
+/// `cwd` (D1 change `unify-client-host-paths`); вынесен из `_relative`, чтобы не
+/// пересобирать выражение на каждый вызов. Правило дублирует
+/// `project_files_rules.dart` намеренно: файлы не делят функцию (D4).
+final _driveRoot = RegExp(r'^[A-Za-z]:[\\/]');
+
 /// Строка вызова инструмента для отображения: метка, деталь, вторая строка.
 ///
 /// Почему: клиентам нужна одна и та же короткая строка вызова — «Read
@@ -295,13 +301,27 @@ abstract final class ToolRowFormatter {
   /// `relative` вызывается только после `isWithin` (D2): значение `rawInput`
   /// заполняет модель, и относительный путь, путь с другого диска или путь ядра
   /// (`/c/proj/a`, D3) не должны ни ронять ленту исключением, ни искажаться.
-  /// Пустой [cwd] — путь как есть.
+  /// Пустой [cwd] — путь как есть. Путь, у которого после `cwd` встречается
+  /// буква диска или `:` (Windows: любой `:` в сегменте; POSIX: сегмент
+  /// `C:`), показывается как есть: `relative` исказил бы его.
   static String _relative(String path, String cwd) {
     if (cwd.isEmpty) return path;
-    final drive = RegExp(r'^[A-Za-z]:[\\/]').hasMatch(cwd);
+    final drive = _driveRoot.hasMatch(cwd);
     final unc = cwd.startsWith(r'\\') || cwd.startsWith('//');
     final p.Context ctx = drive || unc ? p.windows : p.posix;
-    return ctx.isWithin(cwd, path) ? ctx.relative(path, from: cwd) : path;
+    if (!ctx.isWithin(cwd, path)) return path;
+    final relative = ctx.relative(path, from: cwd);
+    // `C:\proj\D:\x` лексически внутри cwd, но `relative` дал бы путь с буквой
+    // диска (`D:\x`) — показываем исходный путь, а не искажённый. Windows:
+    // корень диска или `:` в сегменте (как `resolveLexicallyInsideRoot`
+    // codelab_client_io); POSIX: только сегмент-буква диска, а `a:b.dart` и
+    // `a\b` — законные имена.
+    final segments = ctx.split(relative);
+    final rejected = ctx == p.windows
+        ? ctx.rootPrefix(relative).isNotEmpty ||
+              segments.any((s) => s.contains(':'))
+        : segments.any((s) => RegExp(r'^[A-Za-z]:$').hasMatch(s));
+    return rejected ? path : relative;
   }
 
   /// Хост и путь адреса `fetch` — без схемы, userinfo, query и фрагмента.

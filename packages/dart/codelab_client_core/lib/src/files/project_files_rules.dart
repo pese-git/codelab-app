@@ -17,8 +17,9 @@ const _binarySniffBytes = 8 * 1024;
 /// Почему: путь приходит из UI и от вызовов агента; выход за корень через `..`
 /// должен отклоняться до обращения к диску (D3, шаг 1; требование
 /// `workspace-file-browser` «Граница рабочей папки браузера»). Правило —
-/// в kit без `package:path`, чтобы быть web-безопасным и общим для всех
-/// реализаций [ProjectFiles] (D1).
+/// сама функция не использует `package:path` (стиль пути здесь не нужен: вход
+/// уже относительный и POSIX-подобный), поэтому она web-безопасна и общая для
+/// всех реализаций [ProjectFiles] (D1, D4).
 ///
 /// Для чего: первая, лексическая линия границы; вторую (realpath) держит
 /// реализация порта.
@@ -110,7 +111,10 @@ bool isMaybeSecretFileName(String name) {
 /// пропускается. Возвращает POSIX-путь от корня (с `/` и для Windows —
 /// контракт [normalizeRelativePath] и порта) или `null`, если путь
 /// относительный, вне обеих баз, выходит за корень через `..` или указывает на
-/// сам корень (место вызова — файл). `relative` вызывается только после
+/// сам корень (место вызова — файл), либо результат не относительный: при
+/// стиле Windows — корень диска или `:` в сегменте (`C:\proj\D:\x`,
+/// `a.txt:stream`), при POSIX — сегмент-буква диска (`/proj/C:/Windows`);
+/// прочие `:` и `\` в именах POSIX допустимы. `relative` вызывается только после
 /// `isWithin` (D2): для относительного пути он бросает, для пути с другого
 /// диска или формы ядра (`/c/proj/a`) искажает результат.
 String? relativeToRoot(
@@ -124,9 +128,20 @@ String? relativeToRoot(
     if (base.isEmpty) continue;
     if (!ctx.isWithin(base, absolutePath)) continue;
     try {
-      final relative = normalizeRelativePath(
-        ctx.split(ctx.relative(absolutePath, from: base)).join('/'),
-      );
+      final raw = ctx.relative(absolutePath, from: base);
+      final segments = ctx.split(raw);
+      // `C:\proj\D:\x` лексически внутри корня, но `relative` отдаёт путь с
+      // буквой диска. Windows: корень диска или `:` в сегменте (в том числе
+      // `a.txt:stream`) — как `resolveLexicallyInsideRoot` codelab_client_io.
+      // POSIX: `:` и `\` в именах законны (`a:b.dart`), отклоняется только
+      // сегмент-буква диска (`/proj/C:/Windows`: агент на POSIX, клиент на
+      // Windows).
+      final rejected = ctx == p.windows
+          ? ctx.rootPrefix(raw).isNotEmpty ||
+                segments.any((s) => s.contains(':'))
+          : segments.any(_isDriveLetterSegment);
+      if (rejected) continue;
+      final relative = normalizeRelativePath(segments.join('/'));
       return relative.isEmpty ? null : relative;
     } on ProjectFilesFailure {
       continue;
@@ -135,11 +150,19 @@ String? relativeToRoot(
   return null;
 }
 
+/// Сегмент пути POSIX, равный букве диска (`C:`).
+bool _isDriveLetterSegment(String segment) =>
+    RegExp(r'^[A-Za-z]:$').hasMatch(segment);
+
+/// Корень диска Windows (`X:\` или `X:/`); вынесен, чтобы не пересобирать
+/// выражение на каждый вызов.
+final _driveRoot = RegExp(r'^[A-Za-z]:[\\/]');
+
 /// Стиль путей по базе (D1): корень диска `X:\` / `X:/` или UNC — Windows,
 /// иначе POSIX. Те же правила у `ToolRowFormatter`; файлы не делят функцию,
 /// чтобы не расширять публичный барель kit.
 p.Context _contextOf(String base) {
-  final drive = RegExp(r'^[A-Za-z]:[\\/]').hasMatch(base);
+  final drive = _driveRoot.hasMatch(base);
   final unc = base.startsWith(r'\\') || base.startsWith('//');
   return drive || unc ? p.windows : p.posix;
 }

@@ -8,7 +8,9 @@
 // Ожидаемый публичный API (имена выбраны здесь и фиксируют контракт):
 //
 // * `SkillsSettingsCubit({workspace, defaultProfile, open, environment,
-//   codelabHome, projectDirectory, folderOpener, logger?})` — как у
+//   codelabHome, projectDirectory, folderOpener, hostPaths, logger?})` —
+//   `hostPaths` обязателен (unify-client-host-paths, D5: стиль путей хоста
+//   для `skillsListEdit`, приходит из composition root), остальное как у
 //   `McpSettingsCubit` плюс порт `LocalFolderOpener`; методы `reload()`,
 //   `openCodelabFolder()`, `openFolder(String directory)`;
 // * состояния `SkillsSettingsLoading | SkillsSettingsReadOnly(notice, hint?)
