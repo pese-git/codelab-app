@@ -475,6 +475,44 @@ void main() {
     });
   });
 
+  // Имена устройств Windows (`CON`, `NUL`, `COM1`) в старых версиях ОС
+  // открываются как устройство даже внутри каталога. Требование: такое имя
+  // никогда не читается как файл — ни содержимое, ни зависание; допустим
+  // отказ любого вида границы (`notFound`, `unreadable`, `outsideRoot`,
+  // `invalidPath`). На Windows 11 (сборка 26300) ОС даёт `notFound`.
+  group(
+    'имена устройств Windows',
+    () {
+      for (final name in ['CON', 'NUL', 'AUX', 'COM1', 'LPT1', 'nul.txt']) {
+        test('read $name не читается как файл и не виснет', () async {
+          await expectLater(
+            files.read(root, name).timeout(const Duration(seconds: 5)),
+            throwsA(
+              isA<ProjectFilesFailure>().having(
+                (e) => e.kind,
+                'kind',
+                isIn([
+                  ProjectFilesFailureKind.notFound,
+                  ProjectFilesFailureKind.unreadable,
+                  ProjectFilesFailureKind.outsideRoot,
+                  ProjectFilesFailureKind.invalidPath,
+                ]),
+              ),
+            ),
+          );
+        });
+      }
+
+      test('list не показывает несуществующее устройство', () async {
+        final top = await files
+            .list(root, '')
+            .timeout(const Duration(seconds: 5));
+        expect(top.entries, isEmpty);
+      });
+    },
+    skip: Platform.isWindows ? false : 'имена устройств — особенность Windows',
+  );
+
   group('FIFO', () {
     late String fifo;
     setUp(() async {
