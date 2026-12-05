@@ -248,6 +248,11 @@ void main() {
 
     await tester.tap(_key('add-profile-save'));
     await tester.pumpAndSettle();
+    // Экран «Saved» с кнопкой «Done» появляется после записи профиля в файл
+    // (`AddProfileCubit`): `pumpAndSettle` ждёт кадры, а не ввод-вывод, и на
+    // медленном раннере (Windows CI) запись заканчивается позже. Ждём явно,
+    // как в `_pumpUntil` ниже, а не гадаем по кадрам.
+    await _pumpUntil(tester, _key('add-profile-done'));
     await tester.tap(_key('add-profile-done'));
     await tester.pumpAndSettle();
 

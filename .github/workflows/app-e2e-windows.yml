@@ -42,9 +42,70 @@ jobs:
         run: |
           fvm use --skip-pub-get --force
           git checkout -- .fvmrc .gitignore
+      # Тесты задают окну 1440x900 (клиентская область) (flutter_test_config.dart, e2eWindowSize), а
+      # виртуальный дисплей раннера меньше (окно получалось 1028x749), и
+      # 22 из 25 файлов падали на «the screen may be too small».
+      - name: Set display resolution
+        shell: pwsh
+        run: |
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+          public struct DEVMODE {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+            public short dmSpecVersion; public short dmDriverVersion; public short dmSize;
+            public short dmDriverExtra; public int dmFields;
+            public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation;
+            public int dmDisplayFixedOutput; public short dmColor; public short dmDuplex;
+            public short dmYResolution; public short dmTTOption; public short dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+            public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth;
+            public int dmPelsHeight; public int dmDisplayFlags; public int dmDisplayFrequency;
+            public int dmICMMethod; public int dmICMIntent; public int dmMediaType;
+            public int dmDitherType; public int dmReserved1; public int dmReserved2;
+            public int dmPanningWidth; public int dmPanningHeight;
+          }
+          public static class Display {
+            [DllImport("user32.dll", CharSet = CharSet.Ansi)]
+            public static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
+            [DllImport("user32.dll", CharSet = CharSet.Ansi)]
+            public static extern int ChangeDisplaySettings(ref DEVMODE dm, int flags);
+          }
+          '@
+          $dm = New-Object DEVMODE
+          $dm.dmSize = [Runtime.InteropServices.Marshal]::SizeOf($dm)
+          [Display]::EnumDisplaySettings([NullString]::Value, -1, [ref]$dm) | Out-Null
+          "Current: $($dm.dmPelsWidth)x$($dm.dmPelsHeight)"
+          # Наименьший режим не меньше 1600x1000: клиентская область 1440x900 плюс рамка, заголовок и панель задач на экране 1440x900 не помещаются (окно ужималось до 1440x881).
+          $modes = @(); $i = 0
+          while ([Display]::EnumDisplaySettings([NullString]::Value, $i, [ref]$dm)) {
+            $modes += [pscustomobject]@{ W = $dm.dmPelsWidth; H = $dm.dmPelsHeight }
+            $i++
+          }
+          $modes | Sort-Object W, H -Unique | ForEach-Object { "mode $($_.W)x$($_.H)" }
+          $pick = $modes | Where-Object { $_.W -ge 1600 -and $_.H -ge 1000 } |
+            Sort-Object W, H | Select-Object -First 1
+          if (-not $pick) { throw 'No display mode >= 1600x1000 on this runner' }
+          [Display]::EnumDisplaySettings([NullString]::Value, -1, [ref]$dm) | Out-Null
+          $dm.dmPelsWidth = $pick.W; $dm.dmPelsHeight = $pick.H
+          # $null PowerShell превращает в "" и вызов даёт false: нужен NullString.
+          $dm.dmFields = 0x80000 -bor 0x100000
+          $r = [Display]::ChangeDisplaySettings([ref]$dm, 0)
+          if ($r -ne 0) { throw "ChangeDisplaySettings failed: $r" }
+          [Display]::EnumDisplaySettings([NullString]::Value, -1, [ref]$dm) | Out-Null
+          "Now: $($dm.dmPelsWidth)x$($dm.dmPelsHeight)"
       - name: Flutter doctor
         shell: bash
         run: fvm flutter doctor -v
       - name: Run app e2e tests
         shell: bash
-        run: fvm dart run melos run test:e2e:app:windows
+        run: |
+          fvm dart run melos run test:e2e:app:windows 2>&1 | tee "$RUNNER_TEMP/app-e2e.log"
+          # Код выхода раннера до шага не доходил: прогон с 22 упавшими файлами
+          # был зелёным. Итоговая сводка раннера (`FAILED <файл>`) — второй
+          # рубеж, независимый от кода выхода melos.
+          if grep -q '^FAILED integration_test/' "$RUNNER_TEMP/app-e2e.log"; then
+            echo '::error::есть упавшие файлы app e2e (см. сводку выше)'
+            exit 1
+          fi

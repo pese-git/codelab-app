@@ -19,10 +19,19 @@ runs:
       shell: bash
       run: |
         dart pub global activate fvm
-        # На Windows `pub global activate` кладёт исполняемые в
-        # %LOCALAPPDATA%\Pub\Cache\bin, а не в ~/.pub-cache/bin
-        # (add-windows-e2e-ci, D5). Linux остаётся как был.
-        if [ "$RUNNER_OS" = "Windows" ]; then
+        # setup-dart выставляет PUB_CACHE (на Windows — ~/.pub-cache), и
+        # `pub global activate` кладёт исполняемые в $PUB_CACHE/bin; без
+        # PUB_CACHE на Windows используется %LOCALAPPDATA%\Pub\Cache\bin
+        # (add-windows-e2e-ci, D5).
+        if [ -n "$PUB_CACHE" ]; then
+          echo "$PUB_CACHE/bin" >> "$GITHUB_PATH"
+          # pub создаёт на Windows только fvm.bat, а bash запускает команду
+          # без расширения: кладём рядом shell-обёртку.
+          if [ "$RUNNER_OS" = "Windows" ] && [ -f "$PUB_CACHE/bin/fvm.bat" ]; then
+            printf '#!/bin/sh\nexec cmd //c "$(cygpath -w "$(dirname "$0")/fvm.bat")" "$@"\n' > "$PUB_CACHE/bin/fvm"
+            chmod +x "$PUB_CACHE/bin/fvm"
+          fi
+        elif [ "$RUNNER_OS" = "Windows" ]; then
           echo "$LOCALAPPDATA\\Pub\\Cache\\bin" >> "$GITHUB_PATH"
         else
           echo "$HOME/.pub-cache/bin" >> "$GITHUB_PATH"
