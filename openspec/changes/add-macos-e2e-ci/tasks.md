@@ -40,7 +40,7 @@
 
 ## 5. Включение на выпуске (`[ci]`, D6 шаг 2)
 
-- [ ] 5.1 `[ci]` Условие: два прогона `workflow_dispatch` подряд без `FAILED`. Добавить `pull_request: branches: [master]` в `app-e2e-macos.yml`; тест 1.4 зелёный (сценарий «Pull request в develop не запускает macOS-приёмку» в конечной форме).
+- [x] 5.1 `[ci]` (выполнен 2026-12-05: прогоны https://github.com/pese-git/codelab-app/actions/runs/47545941895 и https://github.com/pese-git/codelab-app/actions/runs/47556314161 зелёные; сторож дополнен проверками `permissions: contents: read` и отсутствия `secrets.`) Условие: два прогона `workflow_dispatch` подряд без `FAILED`. Добавить `pull_request: branches: [master]` в `app-e2e-macos.yml`; тест 1.4 зелёный (сценарий «Pull request в develop не запускает macOS-приёмку» в конечной форме).
 - [ ] 5.2 `[ci]` Проверка сценария «Выпуск запускает macOS-приёмку» — на первом pull request из `release/*` в `master` после merge (ссылка на прогон при закрытии). Обязательный статус в защите `master` — настройка пользователя (Q2), исполнитель её не меняет.
 
 ## 6. Документы (D9)

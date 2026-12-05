@@ -767,6 +767,18 @@ flutter:
       isTrue,
       reason: 'проверка журнала на ^FAILED integration_test/ не найдена',
     );
+    // D2, D4: токен только на чтение и ни одного секрета; условие включения
+    // на pull request в master (задача 5.1) — workflow не получает прав записи.
+    expect(
+      code.any((l) => l.trim() == 'contents: read'),
+      isTrue,
+      reason: 'permissions: contents: read не найдено',
+    );
+    expect(
+      code.any((l) => l.contains('secrets.')),
+      isFalse,
+      reason: 'macOS-приёмка не получает секретов (D2, D4)',
+    );
   });
 }
 

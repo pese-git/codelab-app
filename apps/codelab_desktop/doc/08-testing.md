@@ -400,7 +400,7 @@ Ad-hoc подписи без команды и профиля достаточн
 
 Экран. Тесты задают окну 1440×900 точек, а виртуальный дисплей `macos-latest` — 1024×768 (видимая область 1024×674): без смены окно ужимается, и тесты падают с «the screen may be too small». Поэтому перед прогоном workflow ставит `displayplacer` через Homebrew и переключает дисплей на 1920×1080; размер экрана до и после печатается через `NSScreen` (`system_profiler SPDisplaysDataType` на этом образе пуст). Перед прогоном печатаются также `sw_vers`, `xcodebuild -version` и `fvm flutter doctor -v`.
 
-В CI приёмку выполняет workflow `.github/workflows/app-e2e-macos.yml`: один джоб на образе `macos-latest`, отдельно от `ci.yml` и вне итогового статуса `ci`. Сначала он запускается только вручную (`workflow_dispatch`). Запуск на pull request в `master` добавят после двух зелёных прогонов подряд. На pull request в `develop`, `push` и `schedule` он не подписан; это проверяет тест `ci_scope_test.dart` сторожа. Шаг прогона красный, если в журнале есть строка `FAILED integration_test/`, даже когда `melos` вернул 0.
+В CI приёмку выполняет workflow `.github/workflows/app-e2e-macos.yml`: один джоб на образе `macos-latest`, отдельно от `ci.yml` и вне итогового статуса `ci`. Он запускается на pull request в `master` (приёмка выпуска) и вручную (`workflow_dispatch`); два зелёных ручных прогона подряд предшествовали включению. На pull request в `develop`, `push` и `schedule` он не подписан; это проверяет тест `ci_scope_test.dart` сторожа. Шаг прогона красный, если в журнале есть строка `FAILED integration_test/`, даже когда `melos` вернул 0.
 
 Первый прогон на хосте GitHub ещё не выполнялся: сборка с этой подписью и поведение окна на дисплее хоста не проверены.
 
@@ -461,12 +461,12 @@ fvm flutter test -r expanded \
 | виджеты `codelab_ui` | то же в `packages/flutter/codelab_ui`; тесты app, которые используют изменённые виджеты |
 | `pubspec.yaml`, импорты между пакетами, правила сторожа | `fvm dart run melos run guard` |
 | `.arb`, `l10n.yaml`, сгенерированный код локализации | `fvm flutter gen-l10n` в `apps/codelab_desktop`, затем `fvm dart run melos run l10n:check` |
-| `integration_test/` | `fvm flutter analyze`; прогон `test:e2e:app:*` на macOS локально только в `release/<version>`; macOS-приёмку против scripted-агента (`test:e2e:app:macos`) выполняет CI (пока по `workflow_dispatch`; автозапуск на pull request в `master` появится после подписки workflow, задача 5.1), локально — только по указанию в `release/<version>`; Windows-приёмку выполняет CI (пока по `workflow_dispatch`), локально `test:e2e:app:windows` — только на Windows и по просьбе пользователя; это исключение из правила `release/*` не распространяется на macOS |
+| `integration_test/` | `fvm flutter analyze`; прогон `test:e2e:app:*` на macOS локально только в `release/<version>`; macOS-приёмку против scripted-агента (`test:e2e:app:macos`) выполняет CI (на pull request в `master` и по `workflow_dispatch`), локально — только по указанию в `release/<version>`; Windows-приёмку выполняет CI (пока по `workflow_dispatch`), локально `test:e2e:app:windows` — только на Windows и по просьбе пользователя; это исключение из правила `release/*` не распространяется на macOS |
 | `tool/e2e/` (раннер Windows- и macOS-приёмки), `.github/workflows/` | `fvm dart analyze tool/e2e`, `fvm dart run melos run guard` (тесты `app_e2e_plan_test.dart` и `ci_scope_test.dart`) |
 | клиентский слой (`codelab_client_core`, `codelab_client_io`), через который работает и CLI | кроме тестов app — скрипты CLI из [AGENTS.md](../../../AGENTS.md) §21 (`test:e2e:cli:dart-agent`, `test:e2e:cli:embedded`) |
 | документация app | `cd site && npm ci && npm run verify`, если установлен Node |
 
-Полный `melos run check` перед pull request запускают только по просьбе пользователя; в `release/*` — обязательно вместе с `test:e2e:app:*` на macOS; Windows-приёмку и macOS-приёмку против scripted-агента выполняет CI (macOS пока по `workflow_dispatch`; автозапуск на pull request в `master` появится после подписки workflow, задача 5.1).
+Полный `melos run check` перед pull request запускают только по просьбе пользователя; в `release/*` — обязательно вместе с `test:e2e:app:*` на macOS; Windows-приёмку и macOS-приёмку против scripted-агента выполняет CI (macOS — на pull request в `master` и по `workflow_dispatch`).
 
 ## Частые проблемы
 
