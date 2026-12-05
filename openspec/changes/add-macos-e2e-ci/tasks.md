@@ -48,5 +48,5 @@
 - [x] 6.1 `[docs]` `docs/architecture/testing.md`: термины, «Где в коде» (`test:e2e:app:macos`, `app-e2e-macos.yml`), §5, §32, §74 (новое имя теста сторожа, новое требование, абзац об отдельных workflow приёмки), «TDD и итерации». Норму не пересказывать — ссылка на «Приёмка приложения на macOS в CI».
 - [x] 6.2 `[docs]` `docs-writer`: `apps/codelab_desktop/doc/08-testing.md` (таблица уровней, раздел про прогон на устройстве, новый раздел «macOS-приёмка в CI»: скрипт, один файл раннером, подпись `FLUTTER_XCODE_*`, экран; таблица проверок), `apps/codelab_desktop/doc/development.md`, `packages/dart/codelab_architecture_tests/README.md` (новое имя теста, новый тест, случай macOS в `app_e2e_plan_test.dart`).
 - [x] 6.3 `[desktop]` `apps/codelab_desktop/AGENTS.md` (стр. 85, 132, 266) — macOS-приёмка в CI рядом с Windows ссылкой на §21; `.claude/agents/check-runner.md` — `test:e2e:app:macos` локально только в `release/*` и только по указанию оркестратора.
-- [ ] 6.4 `[docs]` `AGENTS.md` §21 по тексту D9 — только после явного одобрения пользователя.
+- [x] 6.4 `[docs]` (выполнен 2026-12-06 по одобрению пользователя) `AGENTS.md` §21 по тексту D9 — только после явного одобрения пользователя.
 - [ ] 6.5 `[docs]` `openspec validate add-macos-e2e-ci --strict` зелёный; перед архивацией — сверка 0.2.

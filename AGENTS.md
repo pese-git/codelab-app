@@ -776,15 +776,15 @@ melos run check
 
 GitHub CI на pull request из `feature/*` и `hotfix/*` в `develop` тоже проверяет только затронутое; полностью он проверяет push в `develop` и `master`, pull request из `release/*` и в `master`, ночной запуск и ручной `workflow_dispatch` (`docs/architecture/testing.md` §74).
 
-Ветка `release/<version>` — исключение: перед pull request в `master` агент ОБЯЗАН локально прогнать полный `melos run check` и приёмку на macOS `test:e2e:app:*` (см. ниже), без отдельной просьбы; Windows-приёмку выполняет CI.
+Ветка `release/<version>` — исключение: перед pull request в `master` агент ОБЯЗАН локально прогнать полный `melos run check` и приёмку на macOS `test:e2e:app:*` (см. ниже), без отдельной просьбы; Windows-приёмку и macOS-приёмку против scripted-агента выполняет CI.
 
 ### Интеграционные тесты по типу ветки
 
 * В ветках `feature/*` и `hotfix/*` интеграционные тесты ДОЛЖНЫ выполняться только на Dart VM — локально и в GitHub CI (затронутые, «Проверка перед pull request»; все — после merge в `develop` и ночью): тесты пакетов с реальными процессами и сокетами, protocol conformance, корпус ACP-фикстур (всё это входит в `melos run check`).
 * В этих ветках НЕ СЛЕДУЕТ запускать прогоны на реальном устройстве или симуляторе (`melos run test:e2e:app:*`), и они НЕ ДОЛЖНЫ быть условием merge в `develop`.
-* Прогон на реальном устройстве или симуляторе добавляется только в ветке `release/<version>` как приёмка выпуска: локально на macOS (`test:e2e:app:*`) и в CI на Windows (`app-e2e-windows.yml` на pull request в `master`).
-* GitHub CI НЕ ДОЛЖЕН содержать device-, simulator- или macOS-джобов тестов для pull request в `develop`. Приёмка приложения на Windows идёт отдельным workflow `app-e2e-windows.yml` на `windows-latest` — на pull request в `master` и по `workflow_dispatch`; в итоговый статус `ci` она не входит.
-* В `feature/*` и `hotfix/*` Windows-прогон по `workflow_dispatch` МОЖЕТ запускаться по явной просьбе пользователя для разбора; условием merge в `develop` он НЕ ДОЛЖЕН быть.
+* Прогон на реальном устройстве или симуляторе добавляется только в ветке `release/<version>` как приёмка выпуска: локально на macOS (`test:e2e:app:*`) и в CI на Windows и macOS (`app-e2e-windows.yml`, `app-e2e-macos.yml` на pull request в `master`).
+* GitHub CI НЕ ДОЛЖЕН содержать device-, simulator- или macOS-джобов тестов для pull request в `develop`. Приёмка приложения на Windows и macOS идёт отдельными workflow `app-e2e-windows.yml` (`windows-latest`) и `app-e2e-macos.yml` (`macos-*`) — на pull request в `master` и по `workflow_dispatch`; в итоговый статус `ci` они не входят.
+* В `feature/*` и `hotfix/*` Windows- и macOS-прогон по `workflow_dispatch` МОЖЕТ запускаться по явной просьбе пользователя для разбора; условием merge в `develop` он НЕ ДОЛЖЕН быть.
 
 Агент НЕ ДОЛЖЕН утверждать, что проверка прошла, если команда фактически не запускалась.
 
