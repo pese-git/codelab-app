@@ -44,15 +44,33 @@ jobs:
         run: |
           fvm use --skip-pub-get --force
           git checkout -- .fvmrc .gitignore
-      # Диагностика (D5): тесты задают окну 1440x900 точек, размер экрана хоста
-      # в документации GitHub не закреплён. Разрешение и версии нужны задаче 3.3;
-      # шаг смены разрешения заранее не вводится.
+      # Диагностика и экран (D5): тесты задают окну 1440x900 точек, а виртуальный
+      # дисплей macos-latest — 1024x768 (первый прогон, видимая область 1024x674,
+      # окно ужималось до 1440x645). Режимы дисплея доходят до 1920x1080, штатного
+      # CLI для смены нет, поэтому displayplacer из Homebrew (Q7, вариант а).
+      # `system_profiler SPDisplaysDataType` на этом образе пуст: размер экрана
+      # печатается через NSScreen до и после смены.
       - name: Host diagnostics
         shell: bash
         run: |
           sw_vers
           xcodebuild -version
-          system_profiler SPDisplaysDataType
+      - name: Set display resolution
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/screen.swift" <<'SW'
+          import AppKit
+          for s in NSScreen.screens {
+            print("screen", s.frame.size, "visible", s.visibleFrame.size, "scale", s.backingScaleFactor)
+          }
+          SW
+          swiftc "$RUNNER_TEMP/screen.swift" -o "$RUNNER_TEMP/screen"
+          "$RUNNER_TEMP/screen"
+          brew install displayplacer
+          id=$(displayplacer list | awk '/^Persistent screen id:/ {print $4; exit}')
+          displayplacer "id:$id res:1920x1080 hz:60 color_depth:8 scaling:off"
+          sleep 5
+          "$RUNNER_TEMP/screen"
       - name: Flutter doctor
         shell: bash
         run: fvm flutter doctor -v

@@ -398,7 +398,7 @@ fvm dart run tool/e2e/run_app_e2e.dart --device macos integration_test/fs_flow_t
 
 Ad-hoc подписи без команды и профиля достаточно, чтобы запустить debug-сборку на том же хосте. Проект Xcode и релизная подпись (`build:macos:*`) не меняются, секретов джоб не получает.
 
-Экран. Тесты задают окну 1440×900 точек. Размер экрана хоста `macos-*` заранее не известен, поэтому перед прогоном workflow печатает диагностику: `sw_vers`, `xcodebuild -version`, `fvm flutter doctor -v` и `system_profiler SPDisplaysDataType`. Шаг смены разрешения не вводили: на macOS нет штатной команды для этого, а нужен ли он, покажет журнал первого прогона. Если окно ужмётся, тесты упадут с «the screen may be too small» или «overflowed».
+Экран. Тесты задают окну 1440×900 точек, а виртуальный дисплей `macos-latest` — 1024×768 (видимая область 1024×674): без смены окно ужимается, и тесты падают с «the screen may be too small». Поэтому перед прогоном workflow ставит `displayplacer` через Homebrew и переключает дисплей на 1920×1080; размер экрана до и после печатается через `NSScreen` (`system_profiler SPDisplaysDataType` на этом образе пуст). Перед прогоном печатаются также `sw_vers`, `xcodebuild -version` и `fvm flutter doctor -v`.
 
 В CI приёмку выполняет workflow `.github/workflows/app-e2e-macos.yml`: один джоб на образе `macos-latest`, отдельно от `ci.yml` и вне итогового статуса `ci`. Сначала он запускается только вручную (`workflow_dispatch`). Запуск на pull request в `master` добавят после двух зелёных прогонов подряд. На pull request в `develop`, `push` и `schedule` он не подписан; это проверяет тест `ci_scope_test.dart` сторожа. Шаг прогона красный, если в журнале есть строка `FAILED integration_test/`, даже когда `melos` вернул 0.
 
