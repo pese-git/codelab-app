@@ -23,13 +23,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// проверяет, что данные переживают `Scope`.
 ///
 /// Ещё перед каждым тестом задаёт окну логический размер [e2eWindowSize].
-/// Почему: окно app по умолчанию — 800×600 (`MainMenu.xib`), это класс
-/// `narrow`, где сайдбар уходит в выдвижное меню (`CodeLabLayoutClass`,
-/// порог `mediumMinWidth`), и тесты, которые нажимают кнопки сайдбара и
-/// дока, зависели бы от размера окна на машине разработчика. Размер меняется
-/// у настоящего окна через канал `codelab/e2e_window` (`MainFlutterWindow`,
-/// только debug), а не подменой `physicalSize` вида: подмена расходилась с
-/// поверхностью окна, и на macOS окно было чёрным весь тест.
+/// Почему: размер окна по умолчанию свой у каждого раннера (macOS — 800×600,
+/// `MainMenu.xib`; Linux — 1280×720, `gtk_window_set_default_size`), и он
+/// меньше нужного: класс `narrow` уводит сайдбар в выдвижное меню
+/// (`CodeLabLayoutClass`, порог `mediumMinWidth`), и тесты, которые нажимают
+/// кнопки сайдбара и дока, зависели бы от размера окна на машине
+/// разработчика. Размер меняется у настоящего окна через канал
+/// `codelab/e2e_window` (`MainFlutterWindow`, `flutter_window.cpp`,
+/// `my_application.cc`; во всех трёх только debug), а не подменой
+/// `physicalSize` вида: подмена расходилась с поверхностью окна, и на macOS
+/// окно было чёрным весь тест.
 Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   setUp(() async {
     // Язык `en` задан явно: приёмка не зависит от языка машины
@@ -57,8 +60,9 @@ const e2eWindowSize = Size(1440, 900);
 const _windowChannel = MethodChannel('codelab/e2e_window');
 
 /// Просит платформу поменять размер окна и ждёт, пока Flutter получит новые
-/// метрики вида (не дольше 5 с). Если экран меньше [size], macOS ужмёт окно,
-/// и тест упадёт на ожидании с понятной причиной, а не на поиске кнопки.
+/// метрики вида (не дольше 5 с). Если экран меньше [size], платформа (на любой
+/// из трёх ОС) ужмёт окно, и тест упадёт на ожидании с понятной причиной, а не
+/// на поиске кнопки.
 Future<void> _resizeWindow(Size size) async {
   await _windowChannel.invokeMethod<void>('setContentSize', {
     'width': size.width,

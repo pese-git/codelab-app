@@ -780,6 +780,152 @@ flutter:
       reason: 'macOS-приёмка не получает секретов (D2, D4)',
     );
   });
+
+  // Требование «Непрерывная интеграция», сценарий «Приёмка app только в своих
+  // workflow» (add-linux-e2e-ci, D8, задача 1.1). Тест-ограничитель: зелёный
+  // сразу; красный путь — временные строки в ci.yml и в actions/prepare.
+  //
+  // Почему признак по содержимому, а не по `runs-on`: Linux-приёмка и ci.yml
+  // идут на одном `ubuntu-latest`, поэтому ОС в `runs-on` её не отличает, а
+  // «Полный прогон CI совпадает с check» видит только скрипты `fullJobs`, но
+  // не прямой шаг `flutter test … -d linux` в ci.yml. Composite actions
+  // читаются без исключений: `uses: ./.github/actions/<имя>` исполняет их
+  // строки как свои, и вынесенный в action прогон обошёл бы тест.
+  test('Приёмка app только в своих workflow', () {
+    const ownWorkflows = {
+      'app-e2e-windows.yml',
+      'app-e2e-macos.yml',
+      'app-e2e-linux.yml',
+    };
+    final github = Directory(p.join(repoRoot(), '.github'));
+    final files = <File>[
+      for (final f in Directory(
+        p.join(github.path, 'workflows'),
+      ).listSync().whereType<File>())
+        if ((f.path.endsWith('.yml') || f.path.endsWith('.yaml')) &&
+            !ownWorkflows.contains(p.basename(f.path)))
+          f,
+      for (final f in Directory(
+        p.join(github.path, 'actions'),
+      ).listSync(recursive: true).whereType<File>())
+        if (p.basename(f.path) == 'action.yml' ||
+            p.basename(f.path) == 'action.yaml')
+          f,
+    ];
+    expect(
+      files.map((f) => p.basename(f.path)),
+      containsAll(['ci.yml', 'action.yml']),
+    );
+
+    final forbidden = <RegExp>[
+      RegExp(r'test:e2e:app:', caseSensitive: false),
+      RegExp(r'run_app_e2e\.dart', caseSensitive: false),
+      // `xvfb-run` перекрыт шаблоном `xvfb`; строка оставлена ради
+      // читаемости перечня задачи 1.1, а не для охвата.
+      RegExp('xvfb-run', caseSensitive: false),
+      RegExp('xvfb', caseSensitive: false),
+      RegExp(
+        r'integration_test/.*-d\s+(linux|macos|windows)',
+        caseSensitive: false,
+      ),
+      RegExp(
+        r'-d\s+(linux|macos|windows).*integration_test/',
+        caseSensitive: false,
+      ),
+      RegExp(r'flutter test .* -d ', caseSensitive: false),
+    ];
+    final violations = <String>[];
+    for (final file in files) {
+      final lines = file.readAsLinesSync();
+      for (var i = 0; i < lines.length; i++) {
+        if (lines[i].trimLeft().startsWith('#')) continue;
+        for (final pattern in forbidden) {
+          if (pattern.hasMatch(lines[i])) {
+            violations.add(
+              '${p.relative(file.path, from: repoRoot())}:${i + 1}: '
+              '${lines[i].trim()}',
+            );
+            break;
+          }
+        }
+      }
+    }
+    expect(
+      violations,
+      isEmpty,
+      reason: 'приёмка app вне app-e2e-*.yml (AGENTS.md §21): $violations',
+    );
+  });
+
+  // Требование «Приёмка приложения на Linux в CI», сценарий «Pull request в
+  // develop не запускает Linux-приёмку» (add-linux-e2e-ci, D8, задача 1.3).
+  // Красный, пока нет app-e2e-linux.yml (задачи 2.1, 4.1).
+  //
+  // До этапа 3 D7 `pull_request` необязателен (переходное состояние); задача
+  // 6.1 делает `pull_request: branches: [master]` обязательным. Что `xdpyinfo`
+  // печатает размер до прогона и сверяет его с заданным, проверяет ревью
+  // workflow, а не сторож (D8).
+  test('Linux-приёмка не идёт на pull request в develop', () {
+    final file = File(
+      p.join(repoRoot(), '.github', 'workflows', 'app-e2e-linux.yml'),
+    );
+    expect(file.existsSync(), isTrue, reason: 'workflow не найден: $file');
+    final workflow = _readWorkflow(file);
+    // Строки-комментарии YAML не считаются шагами и проверками.
+    final code = workflow.lines
+        .where((l) => !l.trimLeft().startsWith('#'))
+        .toList();
+    final events = workflow.events;
+    expect(events, contains('workflow_dispatch'));
+    expect(events, isNot(contains('push')));
+    expect(events, isNot(contains('schedule')));
+    expect(events.difference({'workflow_dispatch', 'pull_request'}), isEmpty);
+    if (events.contains('pull_request')) {
+      expect(workflow.onBranches, ['branches: [master]']);
+    }
+
+    final runsOn = workflow.runsOn;
+    expect(runsOn, isNotEmpty);
+    expect(
+      runsOn.every((v) => v.startsWith('ubuntu-')),
+      isTrue,
+      reason: '$runsOn',
+    );
+
+    // Критерий полной приёмки D2 и явный экран D3 стерегутся целиком.
+    for (final needle in [
+      'test:e2e:app:linux',
+      '-screen 0 ',
+      'xdpyinfo',
+      '== Summary',
+      '^FAILED integration_test/',
+      '^SKIPPED integration_test/',
+      '^PASSED integration_test/',
+    ]) {
+      expect(
+        code.any((l) => l.contains(needle)),
+        isTrue,
+        reason: 'в workflow нет `$needle`',
+      );
+    }
+
+    // Права только на чтение, секретов джоб не получает.
+    final permissionsAt = code.indexWhere((l) => l.trim() == 'permissions:');
+    expect(permissionsAt, isNonNegative, reason: 'нет permissions:');
+    expect(
+      code
+          .skip(permissionsAt + 1)
+          .take(3)
+          .any((l) => l.trim() == 'contents: read'),
+      isTrue,
+      reason: 'permissions: не содержит contents: read',
+    );
+    expect(
+      code.where((l) => l.contains(r'${{ secrets.')),
+      isEmpty,
+      reason: 'секретов джоб не получает',
+    );
+  });
 }
 
 /// Разобранный workflow приёмки app: все строки, события и ветки блока `on:`,

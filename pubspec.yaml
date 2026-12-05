@@ -201,6 +201,15 @@ melos:
       # `fvm dart run tool/e2e/run_app_e2e.dart --device macos integration_test/fs_flow_test.dart`.
       run: fvm dart run tool/e2e/run_app_e2e.dart --device macos
 
+    test:e2e:app:linux:
+      description: Run every codelab_desktop Linux integration test against the scripted agent, one file per flutter test run (release acceptance in CI; not part of check; change add-linux-e2e-ci, D6).
+      # Раннер на Dart, а не bash-цикл в `run:`: правило «по файлу на запуск,
+      # код 79 — пропуск, итог 1 при падении» живёт в tool/e2e/app_e2e_plan.dart
+      # и покрыто тестом; цикл был бы его копией. Нужен Linux с X-сервером
+      # (в CI — Xvfb, app-e2e-linux.yml), локально не запускается. Один файл:
+      # `fvm dart run tool/e2e/run_app_e2e.dart --device linux integration_test/fs_flow_test.dart`.
+      run: fvm dart run tool/e2e/run_app_e2e.dart --device linux
+
     build:agent:
       description: Compile the codelab-agent binary to build/bin/codelab-agent (not part of check).
       run: fvm dart run scripts/build_bin.dart apps/codelab_agent/bin/codelab_agent.dart codelab-agent
