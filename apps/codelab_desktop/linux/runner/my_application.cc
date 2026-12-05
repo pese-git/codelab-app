@@ -1,5 +1,10 @@
 #include "my_application.h"
 
+#ifndef NDEBUG
+#include <algorithm>
+#include <cmath>
+#endif
+
 #include <flutter_linux/flutter_linux.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
@@ -10,6 +15,13 @@
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+#ifndef NDEBUG
+  // Канал e2e-тестов; только debug, см. e2e_window_method_call_cb.
+  FlMethodChannel* e2e_window_channel;
+  // Вид окна без ссылки: weak pointer обнуляет поле, когда вид уничтожен
+  // раньше канала (канал живёт в `self` и может пережить окно).
+  FlView* e2e_view;
+#endif
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -18,6 +30,153 @@ G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
+
+#ifndef NDEBUG
+// Верхняя граница размера из канала: запас над любым экраном и ниже предела
+// X11 (32767), чтобы мусорное значение не дошло до gtk_window_resize.
+static const double kE2eMaxContentSize = 16384.0;
+
+// Читает из аргументов канала положительное конечное число `key`. Возвращает
+// nullptr при успехе, иначе сообщение для ответа `bad-args` (его освобождает
+// вызывающий). Тип строго FL_VALUE_TYPE_FLOAT: Dart `double` кодируется так,
+// а целое означало бы ошибку обвязки теста.
+static gchar* e2e_read_dimension(FlValue* args, const gchar* key,
+                                 double* out) {
+  if (args == nullptr || fl_value_get_type(args) != FL_VALUE_TYPE_MAP) {
+    return g_strdup("arguments must be a map");
+  }
+  FlValue* value = fl_value_lookup_string(args, key);
+  if (value == nullptr) {
+    return g_strdup_printf("missing key '%s'", key);
+  }
+  if (fl_value_get_type(value) != FL_VALUE_TYPE_FLOAT) {
+    return g_strdup_printf("'%s' must be a double", key);
+  }
+  const double number = fl_value_get_float(value);
+  if (!std::isfinite(number) || number <= 0.0 ||
+      number > kE2eMaxContentSize) {
+    return g_strdup_printf("'%s' must be in (0, %.0f]", key,
+                           kE2eMaxContentSize);
+  }
+  *out = number;
+  return nullptr;
+}
+
+// Канал, которым e2e-тесты задают настоящий размер окна.
+//
+// Почему: тестам нужна широкая раскладка (сайдбар и док колонками), а окно
+// по умолчанию (1280x720, gtk_window_set_default_size) ниже нужных 900, и
+// подмена `physicalSize` вида в Dart расходится с поверхностью окна. Без
+// канала каждый тест падает в `setUp` с `MissingPluginException`
+// (change `add-linux-e2e-ci`, D4).
+//
+// Для чего: `integration_test/flutter_test_config.dart` перед каждым тестом
+// вызывает `setContentSize`; окно меняет размер, а Flutter получает новые
+// метрики обычным путём. Это Linux-пара реализаций
+// `macos/Runner/MainFlutterWindow.swift` и `windows/runner/flutter_window.cpp`.
+//
+// Как использовать: только debug-сборка (`#ifndef NDEBUG`: CMake задаёт
+// NDEBUG во всех конфигурациях, кроме Debug); в release канала нет. Этот
+// обработчик и регистрация канала держатся под одним условием, иначе в
+// release останется неиспользуемая static-функция, а `-Wunused-function`
+// под `-Werror` сломает сборку. Аргументы — `{"width": double, "height":
+// double}` в логических пикселях области вида (не окна). Другой метод —
+// `not implemented`. Неверные аргументы (не карта, нет ключа, не double, не
+// конечное, не больше нуля, больше 16384) — ошибка `bad-args` без изменения
+// окна: в отличие от двух других раннеров, где это `not implemented`,
+// «not implemented» в журнале читается как «канала нет», а `bad-args`
+// называет обвязку теста. Ответ — `success` сразу; ожидание метрик остаётся
+// в тесте (5 с).
+//
+// Поправка к размеру окна: окно показано — разница выделений окна и вида
+// (заголовок GtkHeaderBar под GNOME входит в окно); не показано (раннер
+// показывает его по первому кадру, а setUp первого теста может прийти
+// раньше, выделения ещё нет) — `dw = 0`, `dh` — естественная высота
+// заголовка-виджета или 0 без него. Под Xvfb без оконного менеджера
+// заголовка-виджета нет, поправка нулевая.
+static void e2e_window_method_call_cb(FlMethodChannel* channel,
+                                      FlMethodCall* method_call,
+                                      gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  FlView* view = self->e2e_view;
+  g_autoptr(FlMethodResponse) response = nullptr;
+
+  if (view == nullptr) {
+    // Вид уже уничтожен: к окну не обращаемся (нет, что менять).
+    response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  } else if (g_strcmp0(fl_method_call_get_name(method_call), "setContentSize") != 0) {
+    response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  } else {
+    FlValue* args = fl_method_call_get_args(method_call);
+    double width = 0.0;
+    double height = 0.0;
+    g_autofree gchar* problem = e2e_read_dimension(args, "width", &width);
+    if (problem == nullptr) {
+      problem = e2e_read_dimension(args, "height", &height);
+    }
+    GtkWidget* toplevel = gtk_widget_get_toplevel(GTK_WIDGET(view));
+    if (problem == nullptr && !GTK_IS_WINDOW(toplevel)) {
+      problem = g_strdup("view is not inside a window");
+    }
+    if (problem != nullptr) {
+      response = FL_METHOD_RESPONSE(
+          fl_method_error_response_new("bad-args", problem, nullptr));
+    } else {
+      GtkWindow* window = GTK_WINDOW(toplevel);
+      gint dw = 0;
+      gint dh = 0;
+      if (gtk_widget_get_mapped(toplevel)) {
+        GtkAllocation window_area;
+        GtkAllocation view_area;
+        gtk_widget_get_allocation(toplevel, &window_area);
+        gtk_widget_get_allocation(GTK_WIDGET(view), &view_area);
+        dw = window_area.width - view_area.width;
+        dh = window_area.height - view_area.height;
+      } else {
+        GtkWidget* titlebar = gtk_window_get_titlebar(window);
+        if (titlebar != nullptr) {
+          gtk_widget_get_preferred_height(titlebar, nullptr, &dh);
+        }
+      }
+      // lround после проверки диапазона: приведение double к gint без неё —
+      // неопределённое поведение, а усечение 1439.999 дало бы 1439 и
+      // падение «too small».
+      const gint content_width = static_cast<gint>(std::lround(width));
+      const gint content_height = static_cast<gint>(std::lround(height));
+      gtk_window_resize(window, std::max(1, content_width + dw),
+                        std::max(1, content_height + dh));
+      response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+    }
+  }
+
+  g_autoptr(GError) error = nullptr;
+  if (!fl_method_call_respond(method_call, response, &error)) {
+    g_warning("Failed to send e2e window channel response: %s",
+              error->message);
+  }
+}
+
+// Создаёт канал `codelab/e2e_window` на движке вида. Канал живёт в `self` и
+// освобождается в dispose; он может пережить окно (не переживает только
+// движок), поэтому `view` не удерживается, а отслеживается weak pointer'ом:
+// после уничтожения вида обработчик отвечает `not implemented`.
+static void register_e2e_window_channel(MyApplication* self, FlView* view) {
+  g_clear_object(&self->e2e_window_channel);
+  if (self->e2e_view != nullptr) {
+    g_object_remove_weak_pointer(G_OBJECT(self->e2e_view),
+                                 reinterpret_cast<gpointer*>(&self->e2e_view));
+  }
+  self->e2e_view = view;
+  g_object_add_weak_pointer(G_OBJECT(view),
+                            reinterpret_cast<gpointer*>(&self->e2e_view));
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  self->e2e_window_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "codelab/e2e_window", FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(
+      self->e2e_window_channel, e2e_window_method_call_cb, self, nullptr);
+}
+#endif
 
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
@@ -86,6 +245,9 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+#ifndef NDEBUG
+  register_e2e_window_channel(self, view);
+#endif
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -133,6 +295,14 @@ static void my_application_shutdown(GApplication* application) {
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
+#ifndef NDEBUG
+  g_clear_object(&self->e2e_window_channel);
+  if (self->e2e_view != nullptr) {
+    g_object_remove_weak_pointer(G_OBJECT(self->e2e_view),
+                                 reinterpret_cast<gpointer*>(&self->e2e_view));
+    self->e2e_view = nullptr;
+  }
+#endif
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
 

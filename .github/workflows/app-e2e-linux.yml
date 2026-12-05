@@ -1,0 +1,147 @@
+name: app-e2e-linux
+
+# Приёмка приложения codelab_desktop на Linux: интеграционные тесты
+# integration_test/ настоящим приложением и scripted-агентом, по одному файлу
+# (change add-linux-e2e-ci, D1, D2, D3). Образцы — app-e2e-windows.yml и
+# app-e2e-macos.yml.
+#
+# Почему отдельный workflow при том же ubuntu-latest, что у ci.yml (D1):
+# шаги свои (apt-пакеты и Xvfb), приёмка не сужается по затронутому и не
+# входит в итоговый статус `ci`, а включение на выпуске и обязательный статус
+# у каждой ОС свои. Приёмка в ci.yml нарушила бы §21; сторож отличает её по
+# содержимому, а не по runs-on (ci_scope_test.dart, D8).
+#
+# Почему не на pull request в develop и пока не на master (D2, D7, AGENTS.md
+# §21): UI-тесты на хосте не должны блокировать merge в develop. Этапы 1–2
+# D7: только workflow_dispatch — он доступен лишь для файла из develop,
+# поэтому первый прогон возможен после merge этапа 1. pull_request в master
+# добавляется этапом 3 (задача 6.1) после двух зелёных прогонов. push и
+# schedule не используются.
+on:
+  workflow_dispatch:
+
+# Секретов джоб не получает (D2), токен только на чтение.
+permissions:
+  contents: read
+
+# Группа по ref; cancel-in-progress только для pull_request (появится на этапе
+# 3 D7): workflow_dispatch не отменяется — как в ci.yml.
+concurrency:
+  group: app-e2e-linux-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  app-e2e-linux:
+    # Образ не закрепляется (Q1): сдвиг ubuntu-latest виден по диагностике.
+    runs-on: ubuntu-latest
+    # Как у Windows и macOS (Q4); после двух зелёных прогонов сузить (5.5).
+    timeout-minutes: 120
+    steps:
+      # persist-credentials: false — токен не нужен ни сборке, ни тестам (D2).
+      # Actions по тегу, как в остальных workflow (Q9).
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # prepare не меняется (D9): на Linux он работает каждый день в ci.yml.
+      - uses: ./.github/actions/prepare
+      # Пакеты сборки — список apps/codelab_desktop/linux/README.md (D5) плюс
+      # xvfb (сервер), x11-utils (xdpyinfo), mesa-utils (glxinfo). Без кэша
+      # apt и сторонних actions (Q5).
+      - name: Install system packages
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev \
+            xvfb x11-utils mesa-utils
+      # Раннер tool/e2e ждёт ссылку .fvm/flutter_sdk (путь к dart).
+      # `fvm use` правит .fvmrc и .gitignore — возвращаем их (08-testing.md).
+      - name: Link .fvm/flutter_sdk
+        shell: bash
+        run: |
+          fvm use --skip-pub-get --force
+          git checkout -- .fvmrc .gitignore
+      # Виртуальный дисплей (D3, Q2): один явный сервер на весь прогон, чтобы
+      # диагностика, flutter doctor и тесты видели один экран. Размер задан
+      # явно и сверяется: тесты просят вид 1440x900, а умолчание хоста
+      # (на Windows — окно 1028x749, 22 из 25 файлов «too small») надёжным не
+      # было. Оконного менеджера нет (Q3): геометрия канала окна применяется
+      # как есть; openbox — только по журналу первого прогона (Q8).
+      - name: Start virtual display
+        shell: bash
+        run: |
+          # Отдельная сессия и nohup: сервер не должен умереть вместе с
+          # оболочкой шага. $! — PID самого Xvfb только в неинтерактивном bash
+          # без управления заданиями; сверяется на первом прогоне (4.3).
+          setsid nohup Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp >"$RUNNER_TEMP/xvfb.log" 2>&1 &
+          echo "XVFB_PID=$!" >> "$GITHUB_ENV"
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+          # Ждать готовности сервера, не дольше 30 с.
+          for i in $(seq 1 30); do DISPLAY=:99 xdpyinfo >/dev/null 2>&1 && break; sleep 1; done
+          # Явная проверка до dims=$(…): под -eo pipefail упавший xdpyinfo в
+          # подстановке оборвал бы шаг без ::error:: и журнала сервера.
+          DISPLAY=:99 xdpyinfo >/dev/null 2>&1 || { echo '::error::Xvfb не поднялся за 30 с'; cat "$RUNNER_TEMP/xvfb.log"; exit 1; }
+          dims=$(DISPLAY=:99 xdpyinfo | awk '/dimensions:/ {print $2}')
+          echo "screen: $dims"
+          if [ "$dims" != "1920x1080" ]; then
+            echo "::error::экран Xvfb $dims, ожидался 1920x1080"; cat "$RUNNER_TEMP/xvfb.log"; exit 1
+          fi
+      # Диагностика (D5): версии образа и инструментов, экран и рендерер GL.
+      - name: Host diagnostics
+        shell: bash
+        run: |
+          cat /etc/os-release
+          clang --version
+          cmake --version
+          ninja --version
+          pkg-config --modversion gtk+-3.0
+          echo "DISPLAY=$DISPLAY"
+          xdpyinfo | grep dimensions
+          glxinfo -B
+      - name: Flutter doctor
+        shell: bash
+        run: fvm flutter doctor -v
+      # Сервер должен пережить границу шагов (D3): иначе красный шаг здесь, с
+      # журналом xvfb.log, а не 24 падения тестов.
+      - name: Check virtual display before tests
+        shell: bash
+        run: xdpyinfo >/dev/null || { echo '::error::Xvfb не отвечает'; cat "$RUNNER_TEMP/xvfb.log"; exit 1; }
+      - name: Run app e2e tests
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/app-e2e.log"
+          # Без `|| rc=$?` pipefail оборвал бы шаг на строке прогона до
+          # проверок сводки; код melos сохраняется и проверяется последним.
+          rc=0
+          fvm dart run melos run test:e2e:app:linux 2>&1 | tee "$log" || rc=$?
+          # Критерий полной приёмки D2 — только по хвосту после маркера:
+          # строки PASSED/FAILED/SKIPPED в выводе самих тестов не влияют.
+          # Таблицу итогов в Step Summary пишет сам раннер (GITHUB_STEP_SUMMARY).
+          summary=$(sed -n '/^== Summary$/,$p' "$log")
+          if [ -z "$summary" ]; then
+            echo '::error::нет сводки раннера (== Summary): прогон не дошёл до конца'; exit 1
+          fi
+          if grep -q '^FAILED integration_test/' <<<"$summary"; then
+            echo '::error::есть упавшие файлы app e2e (см. сводку выше)'; exit 1
+          fi
+          skipped=$(grep -c '^SKIPPED integration_test/' <<<"$summary" || true)
+          if [ "$skipped" -gt 0 ]; then
+            echo "::error::$skipped файл(ов) не запустили ни одного теста (код 79, SKIPPED)"; exit 1
+          fi
+          if ! grep -q '^PASSED integration_test/' <<<"$summary"; then
+            echo '::error::ни один файл не прошёл (нулевой прогон)'; exit 1
+          fi
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::melos вернул $rc при чистой сводке"; exit "$rc"
+          fi
+      # Журнал и состояние сервера: падение Xvfb посреди прогона отличимо от
+      # падения теста. При пустом XVFB_PID джоб упал до запуска сервера —
+      # исходную причину не подменяем.
+      - name: Virtual display log
+        if: always()
+        shell: bash
+        run: |
+          [ -n "${XVFB_PID:-}" ] || { echo 'Xvfb не запускался'; exit 0; }
+          cat "$RUNNER_TEMP/xvfb.log" || true
+          pgrep -a Xvfb || echo 'pgrep: процессов Xvfb нет'
+          if kill -0 "$XVFB_PID" 2>/dev/null; then echo "Xvfb alive (pid $XVFB_PID)"; else echo "::warning::Xvfb (pid $XVFB_PID) не жив к концу джоба"; fi

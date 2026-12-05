@@ -14,7 +14,7 @@
 | Виджет-тест страницы или панели | что показывает виджет из состояния и что вызывает по жесту | `test/features/<фича>/presentation/` | то же |
 | Тест в настоящем дереве app | страница или поток через `CodeLabApp`, настоящий граф Cherrypick и двойники портов | те же каталоги; обвязка `test/support/test_app_scope.dart` | то же |
 | Тест-сторож внутри app | расхождение копий файлов, каталогов ARB, версии сборки, литералов клавиш | `test/app/`, `test/l10n/`, `test/tool/` | то же |
-| Интеграционный тест | настоящее приложение (macOS или Windows) против scripted-агента, Dart-агента или встроенного агента со сценарием модели | `integration_test/` | macOS: `test:e2e:app:*` локально, только в `release/<version>`, и `test:e2e:app:macos` в CI ([раздел ниже](#macos-приёмка-в-ci)); Windows: `test:e2e:app:windows`, в CI ([раздел ниже](#windows-приёмка-в-ci)) |
+| Интеграционный тест | настоящее приложение (macOS, Windows или Linux) против scripted-агента, Dart-агента или встроенного агента со сценарием модели | `integration_test/` | macOS: `test:e2e:app:*` локально, только в `release/<version>`, и `test:e2e:app:macos` в CI ([раздел ниже](#macos-приёмка-в-ci)); Windows: `test:e2e:app:windows`, в CI ([раздел ниже](#windows-приёмка-в-ci)); Linux: `test:e2e:app:linux`, в CI по `workflow_dispatch` ([раздел ниже](#linux-приёмка-в-ci)) |
 
 Сторож всего репозитория (`melos run guard`) — отдельный пакет `codelab_architecture_tests`; его правила для app перечислены ниже.
 
@@ -289,7 +289,7 @@ Future<CodeLabTestBinding> openGeneral(
 
 ## Интеграционные тесты: как устроены
 
-Интеграционные тесты проверяют настоящее приложение целиком, на macOS и на Windows. **macOS-прогон запускают локально только в ветке `release/<version>`** как приёмку выпуска (корневой [`AGENTS.md`](../../../AGENTS.md), §21). Windows-приёмка идёт в GitHub CI: workflow запускают вручную (`workflow_dispatch`, в том числе из feature-веток по просьбе), а на pull request в `master` его добавят после двух зелёных прогонов подряд ([Windows-приёмка в CI](#windows-приёмка-в-ci)). macOS-приёмка против scripted-агента тоже идёт отдельным workflow с тем же порядком включения; локальный прогон в `release/<version>` она не заменяет ([macOS-приёмка в CI](#macos-приёмка-в-ci)). В ветках `feature/*` и `hotfix/*` для `integration_test/` достаточно `fvm flutter analyze`; эта глава описывает устройство и не предлагает запускать их.
+Интеграционные тесты проверяют настоящее приложение целиком, на macOS, Windows и Linux. **macOS-прогон запускают локально только в ветке `release/<version>`** как приёмку выпуска (корневой [`AGENTS.md`](../../../AGENTS.md), §21). Windows-приёмка идёт в GitHub CI: workflow запускают вручную (`workflow_dispatch`, в том числе из feature-веток по просьбе), а на pull request в `master` его добавят после двух зелёных прогонов подряд ([Windows-приёмка в CI](#windows-приёмка-в-ci)). macOS-приёмка против scripted-агента тоже идёт отдельным workflow с тем же порядком включения; локальный прогон в `release/<version>` она не заменяет ([macOS-приёмка в CI](#macos-приёмка-в-ci)). Linux-приёмка идёт отдельным workflow и пока запускается только вручную, без правила для pull request в `master` ([Linux-приёмка в CI](#linux-приёмка-в-ci)). В ветках `feature/*` и `hotfix/*` для `integration_test/` достаточно `fvm flutter analyze`; эта глава описывает устройство и не предлагает запускать их.
 
 ### Каталог
 
@@ -335,7 +335,7 @@ Future<CodeLabTestBinding> openGeneral(
 ### Что настраивает `integration_test/flutter_test_config.dart`
 
 - перед каждым тестом (`setUp`) подменяет `SharedPreferences` хранилищем в памяти с `codelab.app.language = en`: приёмка не зависит от языка машины;
-- меняет размер настоящего окна на 1440×900 через канал `codelab/e2e_window` (только debug-сборка): окно по умолчанию 800×600 попадало бы в узкий класс, где сайдбар и док выдвигаются поверх ленты;
+- меняет размер настоящего окна на 1440×900 через канал `codelab/e2e_window`: окно по умолчанию (macOS — 800×600, Linux — 1280×720) попадало бы в узкий класс, где сайдбар и док выдвигаются поверх ленты. Канал есть в трёх раннерах — `macos/Runner/MainFlutterWindow.swift`, `windows/runner/flutter_window.cpp` и `linux/runner/my_application.cc` — и только в debug-сборке; в release его нет. Метод один, `setContentSize` с `width` и `height` в логических пикселях. Если экран меньше 1440×900, платформа ужмёт окно, и `setUp` упадёт с «the screen may be too small»;
 - после каждого теста закрывает root scope (`closeCodeLabRootScope()`): иначе тест, упавший до собственного закрытия, оставил бы статический корень Cherrypick, и следующий тест файла падал бы вторичной ошибкой «Can't resolve dependency `CodeLabRootLifecycle`».
 
 ### Один файл на запуск
@@ -404,6 +404,40 @@ Ad-hoc подписи без команды и профиля достаточн
 
 Первый прогон на хосте GitHub ещё не выполнялся: сборка с этой подписью и поведение окна на дисплее хоста не проверены.
 
+### Linux-приёмка в CI
+
+На Linux те же файлы `integration_test/` идут против scripted-агента одной командой:
+
+```bash
+fvm dart run melos run test:e2e:app:linux
+```
+
+Скрипт запускает тот же раннер: `tool/e2e/run_app_e2e.dart --device linux`. Правила не меняются: файлы по алфавиту, каждый отдельным `flutter test <файл> -d linux`, код 79 — пропуск, упавший файл прогон не останавливает, итоговая таблица `PASSED|SKIPPED|FAILED <файл>`, код выхода 1 при падении. Один файл:
+
+```bash
+fvm dart run tool/e2e/run_app_e2e.dart --device linux integration_test/fs_flow_test.dart
+```
+
+Путь к `dart` для scripted-агента — `.fvm/flutter_sdk/bin/dart`; нужна ссылка `.fvm/flutter_sdk` (раздел «Один файл на запуск»). Скрипту нужен X-сервер, поэтому локально его не запускают: приёмку выполняет CI.
+
+Дисплей. Приложение открывает настоящее окно, а на хосте GitHub экрана нет, поэтому workflow сам запускает виртуальный дисплей Xvfb: `Xvfb :99 -screen 0 1920x1080x24`, `DISPLAY=:99` на весь прогон. Оконного менеджера нет, размер окна задаёт канал `codelab/e2e_window` как есть. Размер экрана workflow сверяет по `xdpyinfo`: если он не 1920×1080, шаг красный до тестов. Ещё один шаг перед тестами проверяет, что сервер всё ещё отвечает. Журнал сервера и его состояние workflow печатает в конце джоба, даже если прогон упал.
+
+Пакеты. Для сборки workflow ставит `clang`, `cmake`, `ninja-build`, `pkg-config`, `libgtk-3-dev`, `liblzma-dev` и `libstdc++-12-dev` — список из [`linux/README.md`](../linux/README.md) (без `git`, он есть на образе). Для дисплея и диагностики добавлены `xvfb`, `x11-utils` (`xdpyinfo`) и `mesa-utils` (`glxinfo`). Перед прогоном workflow печатает версии образа и инструментов, размер экрана, рендерер GL и `fvm flutter doctor -v`.
+
+В CI приёмку выполняет workflow `.github/workflows/app-e2e-linux.yml`: один джоб на `ubuntu-latest`, отдельно от `ci.yml` и вне итогового статуса `ci`. Это отдельный файл, хотя хост тот же, что у `ci.yml`: приёмка не сужается по затронутому и не входит в `check`. Сейчас он запускается только вручную (`workflow_dispatch`). Запуск на pull request в `master` включится после этапа 3 change `add-linux-e2e-ci` (D7); на pull request в `develop`, `push` и `schedule` он не подписан. Прогон Linux-приёмки для разбора в `feature/*` допустим только по условию задачи 0.3 change `add-linux-e2e-ci`. Сторож проверяет это тестом «Linux-приёмка не идёт на pull request в develop» в `ci_scope_test.dart`, а тест «Приёмка app только в своих workflow» не даёт вынести такую приёмку в `ci.yml` или в общий action.
+
+Шаг прогона разбирает хвост журнала после строки `== Summary` и красный, если:
+
+| Условие | Причина |
+|---|---|
+| нет строки `== Summary` | прогон не дошёл до конца |
+| есть строка `FAILED integration_test/…` | упал хотя бы один файл |
+| есть строка `SKIPPED integration_test/…` | файл не запустил ни одного теста (код 79) |
+| нет ни одной строки `PASSED integration_test/…` | нулевой прогон |
+| `melos` вернул ненулевой код при чистой сводке | сбой вне тестов |
+
+Первый прогон на хосте GitHub ещё не выполнялся: поведение окна под Xvfb без оконного менеджера и время прогона не проверены.
+
 ## `test_driver/`
 
 `test_driver/app.dart` — не набор тестов, а точка входа для управления запущенным приложением: включает расширение `flutter_driver` и вызывает обычный `main`.
@@ -461,12 +495,12 @@ fvm flutter test -r expanded \
 | виджеты `codelab_ui` | то же в `packages/flutter/codelab_ui`; тесты app, которые используют изменённые виджеты |
 | `pubspec.yaml`, импорты между пакетами, правила сторожа | `fvm dart run melos run guard` |
 | `.arb`, `l10n.yaml`, сгенерированный код локализации | `fvm flutter gen-l10n` в `apps/codelab_desktop`, затем `fvm dart run melos run l10n:check` |
-| `integration_test/` | `fvm flutter analyze`; прогон `test:e2e:app:*` на macOS локально только в `release/<version>`; macOS-приёмку против scripted-агента (`test:e2e:app:macos`) выполняет CI (на pull request в `master` и по `workflow_dispatch`), локально — только по указанию в `release/<version>`; Windows-приёмку выполняет CI (пока по `workflow_dispatch`), локально `test:e2e:app:windows` — только на Windows и по просьбе пользователя; это исключение из правила `release/*` не распространяется на macOS |
-| `tool/e2e/` (раннер Windows- и macOS-приёмки), `.github/workflows/` | `fvm dart analyze tool/e2e`, `fvm dart run melos run guard` (тесты `app_e2e_plan_test.dart` и `ci_scope_test.dart`) |
+| `integration_test/` | `fvm flutter analyze`; прогон `test:e2e:app:*` на macOS локально только в `release/<version>`; macOS-приёмку против scripted-агента (`test:e2e:app:macos`) выполняет CI (на pull request в `master` и по `workflow_dispatch`), локально — только по указанию в `release/<version>`; Windows-приёмку выполняет CI (пока по `workflow_dispatch`), локально `test:e2e:app:windows` — только на Windows и по просьбе пользователя; Linux-приёмку (`test:e2e:app:linux`) выполняет только CI по `workflow_dispatch`, локально её не запускают; это исключение из правила `release/*` не распространяется на macOS |
+| `tool/e2e/` (раннер Windows-, macOS- и Linux-приёмки), `.github/workflows/` | `fvm dart analyze tool/e2e`, `fvm dart run melos run guard` (тесты `app_e2e_plan_test.dart` и `ci_scope_test.dart`) |
 | клиентский слой (`codelab_client_core`, `codelab_client_io`), через который работает и CLI | кроме тестов app — скрипты CLI из [AGENTS.md](../../../AGENTS.md) §21 (`test:e2e:cli:dart-agent`, `test:e2e:cli:embedded`) |
 | документация app | `cd site && npm ci && npm run verify`, если установлен Node |
 
-Полный `melos run check` перед pull request запускают только по просьбе пользователя; в `release/*` — обязательно вместе с `test:e2e:app:*` на macOS; Windows-приёмку и macOS-приёмку против scripted-агента выполняет CI (macOS — на pull request в `master` и по `workflow_dispatch`).
+Полный `melos run check` перед pull request запускают только по просьбе пользователя; в `release/*` — обязательно вместе с `test:e2e:app:*` на macOS; Windows-приёмку и macOS-приёмку против scripted-агента выполняет CI (macOS — на pull request в `master` и по `workflow_dispatch`); Linux-приёмку — CI только по `workflow_dispatch`, pull request в `master` — после этапа 3 `add-linux-e2e-ci`.
 
 ## Частые проблемы
 

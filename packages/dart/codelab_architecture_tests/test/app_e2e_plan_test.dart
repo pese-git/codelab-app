@@ -92,6 +92,23 @@ void main() {
       },
     );
 
+    test(
+      'на Linux - -d linux и CODELAB_E2E_DART на .fvm/flutter_sdk/bin/dart',
+      () {
+        // Характеризационный (change add-linux-e2e-ci, 1.2, D8): раннер не
+        // зависит от ОС, для Linux код не меняется.
+        final dart = e2eDartExecutable('/repo', windows: false);
+        final args = flutterTestArgs(
+          'integration_test/fs_flow_test.dart',
+          'linux',
+          dart,
+        );
+        expect(args, containsAllInOrder(['-d', 'linux']));
+        expect(args, contains('--dart-define=CODELAB_E2E_DART=$dart'));
+        expect(dart, endsWith('.fvm/flutter_sdk/bin/dart'));
+      },
+    );
+
     test('extra добавляется в конец', () {
       final args = flutterTestArgs(
         'integration_test/a_test.dart',
