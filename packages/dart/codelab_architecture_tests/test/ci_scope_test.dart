@@ -738,6 +738,8 @@ flutter:
     );
     expect(file.existsSync(), isTrue, reason: 'workflow не найден: $file');
     final workflow = _readWorkflow(file);
+    // Строки-комментарии YAML не считаются шагами и проверками.
+    final code = workflow.lines.where((l) => !l.trimLeft().startsWith('#'));
     final events = workflow.events;
     expect(events, contains('workflow_dispatch'));
     expect(events, isNot(contains('push')));
@@ -755,20 +757,21 @@ flutter:
       reason: '$runsOn',
     );
     expect(
-      workflow.lines.any((l) => l.contains('test:e2e:app:macos')),
+      code.any((l) => l.contains('test:e2e:app:macos')),
       isTrue,
       reason: 'шаг test:e2e:app:macos не найден',
     );
     // Второй рубеж D2: зелёный шаг при упавших файлах невозможен.
     expect(
-      workflow.lines.any((l) => l.contains('^FAILED integration_test/')),
+      code.any((l) => l.contains('^FAILED integration_test/')),
       isTrue,
       reason: 'проверка журнала на ^FAILED integration_test/ не найдена',
     );
   });
 }
 
-/// Разобранный workflow приёмки app: события блока `on:` и значения `runs-on`.
+/// Разобранный workflow приёмки app: все строки, события и ветки блока `on:`,
+/// значения `runs-on`.
 ///
 /// Почему: Windows- и macOS-приёмка проверяются одним и тем же разбором
 /// (`add-macos-e2e-ci` D7, задача 1.2); строковый разбор без пакета yaml.
@@ -795,6 +798,9 @@ class _WorkflowFacts {
 
 /// Читает [file] в [_WorkflowFacts]; блок `on:` идёт до следующего ключа
 /// верхнего уровня. Вызывающий сам проверяет существование файла.
+///
+/// Как использовать: функция вызывает `expect` внутри и падает (проваливает
+/// тест), если блока `on:` в файле нет; возвращает разобранные факты.
 _WorkflowFacts _readWorkflow(File file) {
   final lines = file.readAsLinesSync();
   final onAt = lines.indexOf('on:');

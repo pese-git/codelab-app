@@ -235,10 +235,12 @@ flowchart TD
 
 Новый пакет попадает в охват без правки `ci_scope.dart`: список членов берётся из секции `workspace:`, зависимости — из `pubspec.yaml`. Править файл нужно, когда появляется новый джоб или новая граница («изменён пакет X — запусти скрипт Y»).
 
-Две проверки в `ci_scope_test.dart` стерегут согласованность:
+Четыре проверки в `ci_scope_test.dart` стерегут согласованность:
 
 - «Полный прогон CI совпадает с check»: шаги `check` из корневого `pubspec.yaml` равны скриптам всех `fullJobs`; среди них нет `test:e2e:app:*` и `test:e2e:cli:python-agent`;
-- «Джобов на macOS нет»: все `runs-on` в `.github/workflows/ci.yml` — `ubuntu-latest`, а джобы `scope`, `checks`, `site`, `parity`, `ci` на месте.
+- «macOS-джобы только в app-e2e-macos.yml»: `runs-on` каждого джоба `.github/workflows/ci.yml` — `ubuntu-latest`, в `runs-on` остальных workflow, кроме `app-e2e-macos.yml`, нет `macos`; джобы `scope`, `checks`, `site`, `parity`, `ci` на месте;
+- «Windows-приёмка не идёт на pull request в develop»: `.github/workflows/app-e2e-windows.yml` подписан на `workflow_dispatch` и, возможно, на `pull_request` только с `branches: [master]`; `push` и `schedule` нет, все `runs-on` — `windows-latest`, есть шаг `test:e2e:app:windows`;
+- «macOS-приёмка не идёт на pull request в develop»: то же для `.github/workflows/app-e2e-macos.yml`: все `runs-on` начинаются с `macos-`, есть шаг `test:e2e:app:macos` и проверка журнала на строку `^FAILED integration_test/` (строки-комментарии YAML не считаются).
 
 Добавили шаг в `check` — добавьте его и в `fullJobs`, иначе полный прогон CI разойдётся с локальным.
 
