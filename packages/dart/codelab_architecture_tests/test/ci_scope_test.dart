@@ -642,9 +642,10 @@ flutter:
     );
   });
 
-  // Требование «Непрерывная интеграция», сценарий «Джобов на macOS нет»
-  // (задача 3.3).
-  test('Джобов на macOS нет', () {
+  // Требование «Непрерывная интеграция», сценарий «macOS-джобы только в
+  // приёмке app» (add-macos-e2e-ci, D7, задача 1.1; ранее «Джобов на macOS
+  // нет», задача 3.3).
+  test('macOS-джобы только в app-e2e-macos.yml', () {
     final lines = File(
       p.join(repoRoot(), '.github', 'workflows', 'ci.yml'),
     ).readAsLinesSync();
@@ -672,15 +673,17 @@ flutter:
     expect(jobs, containsAll(['scope', 'checks', 'site', 'parity', 'ci']));
     expect(runsOn.length, greaterThanOrEqualTo(5));
 
-    // Любой workflow репозитория: macOS-джобов нет нигде (change
-    // add-windows-e2e-ci, D7, задача 1.1). Windows-приёмка живёт в отдельном
-    // файле, а не в ci.yml, поэтому правило шире ubuntu-latest у ci.yml.
+    // Любой другой workflow репозитория: macOS-джобов нет (change
+    // add-windows-e2e-ci, D7; add-macos-e2e-ci, D7). Приёмки app живут в
+    // отдельных файлах, а не в ci.yml; macOS допустим только в
+    // app-e2e-macos.yml.
     final workflows = Directory(p.join(repoRoot(), '.github', 'workflows'))
         .listSync()
         .whereType<File>()
         .where((f) => f.path.endsWith('.yml') || f.path.endsWith('.yaml'));
     expect(workflows, isNotEmpty);
     for (final file in workflows) {
+      if (p.basename(file.path) == 'app-e2e-macos.yml') continue;
       for (final line in file.readAsLinesSync()) {
         final match = RegExp(r'^\s*runs-on:\s*(.*)$').firstMatch(line);
         if (match == null) continue;
@@ -701,41 +704,18 @@ flutter:
       p.join(repoRoot(), '.github', 'workflows', 'app-e2e-windows.yml'),
     );
     expect(file.existsSync(), isTrue, reason: 'workflow не найден: $file');
-    final lines = file.readAsLinesSync();
-
-    // Строковый разбор блока `on:` — до следующего ключа верхнего уровня.
-    final onAt = lines.indexOf('on:');
-    expect(onAt, isNonNegative, reason: 'блок on: не найден');
-    final onBlock = <String>[];
-    for (var i = onAt + 1; i < lines.length; i++) {
-      final line = lines[i];
-      if (line.isNotEmpty && !line.startsWith(' ') && !line.startsWith('#')) {
-        break;
-      }
-      onBlock.add(line);
-    }
-    final events = <String>{
-      for (final line in onBlock)
-        if (RegExp(r'^  ([a-z_]+):').firstMatch(line) case final m?)
-          m.group(1)!,
-    };
+    final workflow = _readWorkflow(file);
+    final lines = workflow.lines;
+    final events = workflow.events;
     expect(events, contains('workflow_dispatch'));
     expect(events, isNot(contains('push')));
     expect(events, isNot(contains('schedule')));
     expect(events.difference({'workflow_dispatch', 'pull_request'}), isEmpty);
     if (events.contains('pull_request')) {
-      final branches = onBlock
-          .map((l) => l.split('#').first.trim())
-          .where((l) => l.startsWith('branches:'))
-          .toList();
-      expect(branches, ['branches: [master]']);
+      expect(workflow.onBranches, ['branches: [master]']);
     }
 
-    final runsOn = <String>[
-      for (final line in lines)
-        if (RegExp(r'^\s*runs-on:\s*(.*)$').firstMatch(line) case final m?)
-          m.group(1)!.split('#').first.trim(),
-    ];
+    final runsOn = workflow.runsOn;
     expect(runsOn, isNotEmpty);
     expect(
       runsOn.every((v) => v == 'windows-latest'),
@@ -748,4 +728,106 @@ flutter:
       reason: 'шаг test:e2e:app:windows не найден',
     );
   });
+
+  // Требование «Приёмка приложения на macOS в CI», сценарий «Pull request в
+  // develop не запускает macOS-приёмку» (add-macos-e2e-ci, D7, задача 1.4).
+  // Красный, пока нет app-e2e-macos.yml (задача 3.1).
+  test('macOS-приёмка не идёт на pull request в develop', () {
+    final file = File(
+      p.join(repoRoot(), '.github', 'workflows', 'app-e2e-macos.yml'),
+    );
+    expect(file.existsSync(), isTrue, reason: 'workflow не найден: $file');
+    final workflow = _readWorkflow(file);
+    // Строки-комментарии YAML не считаются шагами и проверками.
+    final code = workflow.lines.where((l) => !l.trimLeft().startsWith('#'));
+    final events = workflow.events;
+    expect(events, contains('workflow_dispatch'));
+    expect(events, isNot(contains('push')));
+    expect(events, isNot(contains('schedule')));
+    expect(events.difference({'workflow_dispatch', 'pull_request'}), isEmpty);
+    if (events.contains('pull_request')) {
+      expect(workflow.onBranches, ['branches: [master]']);
+    }
+
+    final runsOn = workflow.runsOn;
+    expect(runsOn, isNotEmpty);
+    expect(
+      runsOn.every((v) => v.startsWith('macos-')),
+      isTrue,
+      reason: '$runsOn',
+    );
+    expect(
+      code.any((l) => l.contains('test:e2e:app:macos')),
+      isTrue,
+      reason: 'шаг test:e2e:app:macos не найден',
+    );
+    // Второй рубеж D2: зелёный шаг при упавших файлах невозможен.
+    expect(
+      code.any((l) => l.contains('^FAILED integration_test/')),
+      isTrue,
+      reason: 'проверка журнала на ^FAILED integration_test/ не найдена',
+    );
+  });
+}
+
+/// Разобранный workflow приёмки app: все строки, события и ветки блока `on:`,
+/// значения `runs-on`.
+///
+/// Почему: Windows- и macOS-приёмка проверяются одним и тем же разбором
+/// (`add-macos-e2e-ci` D7, задача 1.2); строковый разбор без пакета yaml.
+class _WorkflowFacts {
+  _WorkflowFacts({
+    required this.lines,
+    required this.events,
+    required this.onBranches,
+    required this.runsOn,
+  });
+
+  /// Все строки файла workflow.
+  final List<String> lines;
+
+  /// Ключи событий блока `on:` (отступ в два пробела).
+  final Set<String> events;
+
+  /// Строки `branches:` блока `on:` без комментариев и отступов.
+  final List<String> onBranches;
+
+  /// Значения `runs-on` всех джобов без комментариев.
+  final List<String> runsOn;
+}
+
+/// Читает [file] в [_WorkflowFacts]; блок `on:` идёт до следующего ключа
+/// верхнего уровня. Вызывающий сам проверяет существование файла.
+///
+/// Как использовать: функция вызывает `expect` внутри и падает (проваливает
+/// тест), если блока `on:` в файле нет; возвращает разобранные факты.
+_WorkflowFacts _readWorkflow(File file) {
+  final lines = file.readAsLinesSync();
+  final onAt = lines.indexOf('on:');
+  expect(onAt, isNonNegative, reason: 'блок on: не найден');
+  final onBlock = <String>[];
+  for (var i = onAt + 1; i < lines.length; i++) {
+    final line = lines[i];
+    if (line.isNotEmpty && !line.startsWith(' ') && !line.startsWith('#')) {
+      break;
+    }
+    onBlock.add(line);
+  }
+  return _WorkflowFacts(
+    lines: lines,
+    events: {
+      for (final line in onBlock)
+        if (RegExp(r'^  ([a-z_]+):').firstMatch(line) case final m?)
+          m.group(1)!,
+    },
+    onBranches: onBlock
+        .map((l) => l.split('#').first.trim())
+        .where((l) => l.startsWith('branches:'))
+        .toList(),
+    runsOn: [
+      for (final line in lines)
+        if (RegExp(r'^\s*runs-on:\s*(.*)$').firstMatch(line) case final m?)
+          m.group(1)!.split('#').first.trim(),
+    ],
+  );
 }

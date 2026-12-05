@@ -75,6 +75,23 @@ void main() {
       expect(args.any((a) => a.endsWith('dart.exe')), isTrue);
     });
 
+    test(
+      'на macOS - -d macos и CODELAB_E2E_DART на .fvm/flutter_sdk/bin/dart',
+      () {
+        // Характеризационный (change add-macos-e2e-ci, 1.3, D7): раннер
+        // не зависит от ОС, для macOS код не меняется.
+        final dart = e2eDartExecutable('/repo', windows: false);
+        final args = flutterTestArgs(
+          'integration_test/fs_flow_test.dart',
+          'macos',
+          dart,
+        );
+        expect(args, containsAllInOrder(['-d', 'macos']));
+        expect(args, contains('--dart-define=CODELAB_E2E_DART=$dart'));
+        expect(dart, endsWith('.fvm/flutter_sdk/bin/dart'));
+      },
+    );
+
     test('extra добавляется в конец', () {
       final args = flutterTestArgs(
         'integration_test/a_test.dart',

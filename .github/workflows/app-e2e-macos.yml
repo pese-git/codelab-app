@@ -1,0 +1,79 @@
+name: app-e2e-macos
+
+# Приёмка приложения codelab_desktop на macOS: интеграционные тесты
+# integration_test/ настоящим приложением и scripted-агентом, по одному файлу
+# (change add-macos-e2e-ci, D1, D3).
+#
+# Почему отдельный workflow, а не джоб ci.yml (D1): все джобы ci.yml на
+# ubuntu-latest, macOS-приёмка не сужается по затронутому и не входит в
+# итоговый статус `ci`; сторож (ci_scope_test.dart) проверяет все файлы
+# workflows. Образец — app-e2e-windows.yml.
+#
+# Почему не на pull request в develop (D2, AGENTS.md §21): UI-тесты на хосте
+# macOS не должны блокировать merge в develop. Шаг 1 D6: только
+# workflow_dispatch — прогон ветки даёт базовую линию. pull_request в master
+# добавляется после двух зелёных прогонов подряд (задача 5.1). push и schedule
+# не используются.
+on:
+  workflow_dispatch:
+
+# Секретов джоб не получает (D2, D4), токен только на чтение.
+permissions:
+  contents: read
+
+# Группа по ref; cancel-in-progress только для pull_request (появится на шаге
+# 2 D6): workflow_dispatch не отменяется — как в ci.yml (D2).
+concurrency:
+  group: app-e2e-macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  app-e2e-macos:
+    # Образ не закрепляется (D2, Q3): сдвиг macos-latest виден по диагностике.
+    runs-on: macos-latest
+    # Как у Windows (D2); после двух зелёных прогонов сузить (задача 4.5, Q6).
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      # prepare не меняется (D8): на macOS работает та же ветка, что на Linux.
+      - uses: ./.github/actions/prepare
+      # Раннер tool/e2e ждёт ссылку .fvm/flutter_sdk (путь к dart).
+      # `fvm use` правит .fvmrc и .gitignore — возвращаем их (08-testing.md).
+      - name: Link .fvm/flutter_sdk
+        shell: bash
+        run: |
+          fvm use --skip-pub-get --force
+          git checkout -- .fvmrc .gitignore
+      # Диагностика (D5): тесты задают окну 1440x900 точек, размер экрана хоста
+      # в документации GitHub не закреплён. Разрешение и версии нужны задаче 3.3;
+      # шаг смены разрешения заранее не вводится.
+      - name: Host diagnostics
+        shell: bash
+        run: |
+          sw_vers
+          xcodebuild -version
+          system_profiler SPDisplaysDataType
+      - name: Flutter doctor
+        shell: bash
+        run: fvm flutter doctor -v
+      - name: Run app e2e tests
+        shell: bash
+        # Ad-hoc подпись debug-сборки (D4): на хосте нет профиля
+        # `CodeLab Mac AppStore` и сертификата команды, а секретов джоб не
+        # получает (D2). flutter_tools передаёт переменные в xcodebuild как
+        # CODE_SIGN_IDENTITY=- и т. д.; project.pbxproj и релизная подпись
+        # не затронуты.
+        env:
+          FLUTTER_XCODE_CODE_SIGN_IDENTITY: '-'
+          FLUTTER_XCODE_DEVELOPMENT_TEAM: ''
+          FLUTTER_XCODE_PROVISIONING_PROFILE_SPECIFIER: ''
+        run: |
+          fvm dart run melos run test:e2e:app:macos 2>&1 | tee "$RUNNER_TEMP/app-e2e.log"
+          # Код выхода раннера через `melos run` до шага не доходил (D2):
+          # итоговая сводка раннера (`FAILED <файл>`) — второй рубеж,
+          # независимый от кода выхода melos. Таблицу итогов в Step Summary
+          # пишет сам раннер (GITHUB_STEP_SUMMARY).
+          if grep -q '^FAILED integration_test/' "$RUNNER_TEMP/app-e2e.log"; then
+            echo '::error::есть упавшие файлы app e2e (см. сводку выше)'
+            exit 1
+          fi

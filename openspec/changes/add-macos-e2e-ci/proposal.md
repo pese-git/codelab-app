@@ -30,7 +30,7 @@
 
 - Прогон macOS-приёмки на pull request в `develop`, на push и ночью: норма §21 «GitHub CI НЕ ДОЛЖЕН содержать device-, simulator- или macOS-джобов тестов для pull request в `develop`» сохраняется.
 - Режимы `dart` и `embedded` в CI (`test:e2e:app:dart-agent`, `test:e2e:app:embedded`), машинные отчёты `CODELAB_TEST_REPORT_DIR` и джоб `parity` по CI-прогону macOS: матрица целей по-прежнему читает локальные отчёты app (`testing.md` §74.1) — Q4.
-- Замена локальной приёмки на macOS в `release/*` прогоном CI (Q5): до решения пользователя локальный прогон остаётся обязательным.
+- Замена локальной приёмки на macOS в `release/*` прогоном CI (Q5): по решению пользователя локальный прогон остаётся обязательным до двух выпусков с зелёной macOS-приёмкой в CI.
 - Перевод именованных macOS-скриптов и bash-циклов на раннер (Q4 `add-windows-e2e-ci` остаётся в силе).
 - Правка подписи в `macos/Runner.xcodeproj`, сертификаты и секреты в CI, нотаризация, App Sandbox (отложены до 1.0).
 - Объединение Windows- и macOS-приёмки в один workflow с матрицей (D1, альтернатива).
