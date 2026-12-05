@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: Приёмка приложения на Linux в CI
-CodeLab SHALL запускать тесты `apps/codelab_desktop/integration_test/` на Linux против scripted-агента отдельным workflow `.github/workflows/app-e2e-linux.yml` на хосте `ubuntu-*` скриптом `test:e2e:app:linux` — раннером `tool/e2e/run_app_e2e.dart --device linux` («Раннер интеграционных тестов app по файлам»). Workflow SHALL запускаться по `workflow_dispatch` и на pull request в `master`; на push, по расписанию и на pull request в `develop` — НЕ SHALL. Его джобы НЕ SHALL входить в `ci.yml`, итоговый джоб `ci`, `check` и `fullJobs`. Приложение SHALL идти под виртуальным X-дисплеем Xvfb с размером экрана, заданным в workflow явно (`-screen 0 <ширина>x<высота>x<глубина>`), а шаг диагностики до прогона SHALL печатать размер этого экрана. Шаг прогона SHALL быть красным, если сводка раннера содержит строку `FAILED integration_test/`, независимо от кода выхода `melos`. Debug-сборка Linux-раннера SHALL отвечать на `setContentSize` канала `codelab/e2e_window`, задавая области вида запрошенный логический размер; release-сборка этого канала НЕ SHALL содержать. Секретов джоб НЕ SHALL получать.
+CodeLab SHALL запускать тесты `apps/codelab_desktop/integration_test/` на Linux против scripted-агента отдельным workflow `.github/workflows/app-e2e-linux.yml` на хосте `ubuntu-*` скриптом `test:e2e:app:linux` — раннером `tool/e2e/run_app_e2e.dart --device linux` («Раннер интеграционных тестов app по файлам»). Workflow SHALL запускаться по `workflow_dispatch` и на pull request в `master`; на push, по расписанию и на pull request в `develop` — НЕ SHALL. Его джобы НЕ SHALL входить в `ci.yml`, итоговый джоб `ci`, `check` и `fullJobs`. Приложение SHALL идти под виртуальным X-дисплеем Xvfb с размером экрана, заданным в workflow явно (`-screen 0 <ширина>x<высота>x<глубина>`), а шаг диагностики до прогона SHALL печатать размер этого экрана. Шаг прогона SHALL быть зелёным только при полной приёмке: в журнале шага есть строка `== Summary`, а сводка после неё содержит хотя бы одну строку `PASSED integration_test/` и ни одной строки `FAILED integration_test/` или `SKIPPED integration_test/`; иначе шаг SHALL быть красным с аннотацией `::error::`, даже если `melos` вернул `0`. Ненулевой код выхода `melos` SHALL делать шаг красным после этих проверок. Согласованный пропуск на Linux допустим только у отдельных тестов (`skip:` с причиной), файл без единого исполненного теста шаг не принимает. Debug-сборка Linux-раннера SHALL отвечать на `setContentSize` канала `codelab/e2e_window`, задавая области вида запрошенный логический размер. Секретов джоб НЕ SHALL получать.
 
 #### Scenario: Pull request в develop не запускает Linux-приёмку
 - **WHEN** тест сторожа читает `.github/workflows/app-e2e-linux.yml`
-- **THEN** в блоке `on:` есть `workflow_dispatch`, нет `push` и `schedule`, `pull_request` — только с `branches: [master]`, все `runs-on` начинаются с `ubuntu-`, а джоб вызывает `test:e2e:app:linux`, задаёт экран `-screen 0` и проверяет журнал на `^FAILED integration_test/` (`ci_scope_test.dart`, «Linux-приёмка не идёт на pull request в develop»)
+- **THEN** в блоке `on:` есть `workflow_dispatch` и `pull_request` только с `branches: [master]`, нет `push` и `schedule`, все `runs-on` начинаются с `ubuntu-`, а джоб вызывает `test:e2e:app:linux`, задаёт экран `-screen 0` печатает экран `xdpyinfo`, проверяет сводку журнала после `== Summary` на `^FAILED integration_test/`, `^SKIPPED integration_test/` и `^PASSED integration_test/`, задаёт `permissions:` с `contents: read` и не ссылается на `${{ secrets.` (`ci_scope_test.dart`, «Linux-приёмка не идёт на pull request в develop»)
 
 #### Scenario: Выпуск запускает Linux-приёмку
 - **WHEN** открыт pull request из `release/<version>` в `master`
@@ -26,6 +26,18 @@ CodeLab SHALL запускать тесты `apps/codelab_desktop/integration_te
 #### Scenario: Упавший файл делает шаг красным
 - **WHEN** сводка раннера в журнале шага содержит `FAILED integration_test/fs_flow_test.dart`, а `melos run` вернул `0`
 - **THEN** шаг прогона завершается с ошибкой и аннотацией `::error::`
+
+#### Scenario: Нулевой прогон делает шаг красным
+- **WHEN** в журнале шага нет строки `== Summary` (раннер не дошёл до сводки) или сводка после неё не содержит ни одной строки `PASSED integration_test/`, а `melos run` вернул `0`
+- **THEN** шаг прогона завершается с ошибкой и аннотацией `::error::`
+
+#### Scenario: Пропущенный файл делает шаг красным
+- **WHEN** сводка после `== Summary` содержит 23 строки `SKIPPED integration_test/` (файлы вернули `79`) и одну `PASSED integration_test/`, а `melos run` вернул `0`
+- **THEN** шаг прогона завершается с ошибкой и аннотацией `::error::` с числом пропущенных файлов
+
+#### Scenario: Строки до сводки не влияют на итог
+- **WHEN** вывод тестов до строки `== Summary` содержит строку, начинающуюся с `PASSED integration_test/`, а после маркера сводки нет
+- **THEN** шаг прогона красный: проверяется только хвост журнала после `== Summary`
 
 ## MODIFIED Requirements
 
@@ -49,7 +61,7 @@ CodeLab SHALL тестировать stdio-интеграцию с `codelab-agen
 - **THEN** тест `agent dying mid-turn` не запускается
 
 ### Requirement: Непрерывная интеграция
-CodeLab SHALL запускать CI (`.github/workflows/ci.yml`) на каждый pull request и на push в `master` и `develop`. Обязательные джобы `format`, `analyze`, `test`, `conformance`, `guard`, `web-compile` и `e2e-cli-dart` SHALL запускать соответствующие Melos-скрипты на FVM-закреплённом SDK; `e2e-cli-dart` — `test:e2e:cli:dart-agent`. Обязательный джоб `site` SHALL проверять сайт `site/` на Node из `site/.nvmrc` (project-site «Проверка сайта в CI»; design.md change `add-astro-site`, D13); итоговый джоб `ci` SHALL ждать его наравне с джобами матрицы. Python-агента в CI нет, и прогон против него в CI НЕ SHALL запускаться. Ночной запуск по расписанию SHALL прогонять те же джобы. Джобы `ci.yml` SHALL идти на `ubuntu-latest`, интеграционные тесты в нём — на Dart VM; macOS-джобы допустимы только в `app-e2e-macos.yml`; тесты app на Windows, macOS и Linux — вне `ci.yml`: прогон `test:e2e:app:*`, раннер `run_app_e2e.dart` и виртуальный дисплей Xvfb допустимы только в `app-e2e-windows.yml`, `app-e2e-macos.yml` и `app-e2e-linux.yml` («Приёмка приложения на Windows в CI», «Приёмка приложения на macOS в CI», «Приёмка приложения на Linux в CI»). Шаблон pull request SHALL содержать чек-лист: OpenSpec change, тесты, сторонний код.
+CodeLab SHALL запускать CI (`.github/workflows/ci.yml`) на каждый pull request и на push в `master` и `develop`. Обязательные джобы `format`, `analyze`, `test`, `conformance`, `guard`, `web-compile` и `e2e-cli-dart` SHALL запускать соответствующие Melos-скрипты на FVM-закреплённом SDK; `e2e-cli-dart` — `test:e2e:cli:dart-agent`. Обязательный джоб `site` SHALL проверять сайт `site/` на Node из `site/.nvmrc` (project-site «Проверка сайта в CI»; design.md change `add-astro-site`, D13); итоговый джоб `ci` SHALL ждать его наравне с джобами матрицы. Python-агента в CI нет, и прогон против него в CI НЕ SHALL запускаться. Ночной запуск по расписанию SHALL прогонять те же джобы. Джобы `ci.yml` SHALL идти на `ubuntu-latest`, интеграционные тесты в нём — на Dart VM; macOS-джобы допустимы только в `app-e2e-macos.yml`; тесты app на Windows, macOS и Linux — вне `ci.yml`: прогон `test:e2e:app:*`, раннер `run_app_e2e.dart`, прямой `flutter test` интеграционных тестов app на устройстве (`-d linux`, `-d macos`, `-d windows`) и виртуальный дисплей Xvfb допустимы только в `app-e2e-windows.yml`, `app-e2e-macos.yml` и `app-e2e-linux.yml` («Приёмка приложения на Windows в CI», «Приёмка приложения на macOS в CI», «Приёмка приложения на Linux в CI»). Шаблон pull request SHALL содержать чек-лист: OpenSpec change, тесты, сторонний код.
 
 #### Scenario: Pull request с нарушением
 - **WHEN** открыт pull request, в котором нарушен формат, анализ, тест, сторож или web-компиляция
@@ -65,7 +77,7 @@ CodeLab SHALL запускать CI (`.github/workflows/ci.yml`) на кажды
 
 #### Scenario: Приёмка app только в своих workflow
 - **WHEN** тест сторожа читает строки-не-комментарии всех `.github/workflows/*.yml`, кроме `app-e2e-windows.yml`, `app-e2e-macos.yml` и `app-e2e-linux.yml`
-- **THEN** ни в одной нет `test:e2e:app:`, `run_app_e2e.dart`, `Xvfb` и `xvfb-run` (`ci_scope_test.dart`, «Приёмка app только в своих workflow»)
+- **THEN** ни в одной нет `test:e2e:app:`, `run_app_e2e.dart`, `Xvfb`, `xvfb-run`, строки с `integration_test/` вместе с `-d linux`, `-d macos` или `-d windows` и строки по шаблону `flutter test .* -d ` (`ci_scope_test.dart`, «Приёмка app только в своих workflow»)
 
 #### Scenario: Шаблон pull request
 - **WHEN** автор открывает pull request на GitHub
