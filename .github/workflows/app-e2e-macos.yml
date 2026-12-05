@@ -10,19 +10,22 @@ name: app-e2e-macos
 # workflows. Образец — app-e2e-windows.yml.
 #
 # Почему не на pull request в develop (D2, AGENTS.md §21): UI-тесты на хосте
-# macOS не должны блокировать merge в develop. Шаг 1 D6: только
-# workflow_dispatch — прогон ветки даёт базовую линию. pull_request в master
-# добавляется после двух зелёных прогонов подряд (задача 5.1). push и schedule
-# не используются.
+# macOS не должны блокировать merge в develop. Шаг 1 D6 (workflow_dispatch)
+# дал базовую линию: два зелёных прогона подряд (ветка и develop, 2026-12-05).
+# Шаг 2 D6 (задача 5.1): добавлен pull_request в master — приёмка выпуска.
+# push и schedule не используются.
 on:
+  pull_request:
+    branches: [master]
   workflow_dispatch:
 
 # Секретов джоб не получает (D2, D4), токен только на чтение.
 permissions:
   contents: read
 
-# Группа по ref; cancel-in-progress только для pull_request (появится на шаге
-# 2 D6): workflow_dispatch не отменяется — как в ci.yml (D2).
+# Группа по ref; cancel-in-progress только для pull_request: новый push в
+# ветку выпуска делает старый прогон бессмысленным, а workflow_dispatch не
+# отменяется — как в ci.yml (D2).
 concurrency:
   group: app-e2e-macos-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
