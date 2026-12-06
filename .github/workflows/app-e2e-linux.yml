@@ -11,21 +11,23 @@ name: app-e2e-linux
 # у каждой ОС свои. Приёмка в ci.yml нарушила бы §21; сторож отличает её по
 # содержимому, а не по runs-on (ci_scope_test.dart, D8).
 #
-# Почему не на pull request в develop и пока не на master (D2, D7, AGENTS.md
-# §21): UI-тесты на хосте не должны блокировать merge в develop. Этапы 1–2
-# D7: только workflow_dispatch — он доступен лишь для файла из develop,
-# поэтому первый прогон возможен после merge этапа 1. pull_request в master
-# добавляется этапом 3 (задача 6.1) после двух зелёных прогонов. push и
-# schedule не используются.
+# Почему не на pull request в develop (D2, AGENTS.md §21): UI-тесты на хосте
+# не должны блокировать merge в develop. Этапы 1–2 D7 (workflow_dispatch) дали
+# базовую линию: три зелёных прогона подряд (2026-12-06). Этап 3 D7 (задача
+# 6.1): добавлен pull_request в master — приёмка выпуска. push и schedule не
+# используются.
 on:
+  pull_request:
+    branches: [master]
   workflow_dispatch:
 
 # Секретов джоб не получает (D2), токен только на чтение.
 permissions:
   contents: read
 
-# Группа по ref; cancel-in-progress только для pull_request (появится на этапе
-# 3 D7): workflow_dispatch не отменяется — как в ci.yml.
+# Группа по ref; cancel-in-progress только для pull_request: новый push в
+# ветку выпуска делает старый прогон бессмысленным, а workflow_dispatch не
+# отменяется — как в ci.yml.
 concurrency:
   group: app-e2e-linux-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

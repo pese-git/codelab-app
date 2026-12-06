@@ -859,12 +859,11 @@ flutter:
 
   // Требование «Приёмка приложения на Linux в CI», сценарий «Pull request в
   // develop не запускает Linux-приёмку» (add-linux-e2e-ci, D8, задача 1.3).
-  // Красный, пока нет app-e2e-linux.yml (задачи 2.1, 4.1).
   //
-  // До этапа 3 D7 `pull_request` необязателен (переходное состояние); задача
-  // 6.1 делает `pull_request: branches: [master]` обязательным. Что `xdpyinfo`
-  // печатает размер до прогона и сверяет его с заданным, проверяет ревью
-  // workflow, а не сторож (D8).
+  // Этап 3 D7 (задача 6.1): `pull_request: branches: [master]` обязателен —
+  // переходное состояние (только `workflow_dispatch`) закончено после двух
+  // зелёных прогонов. Что `xdpyinfo` печатает размер до прогона и сверяет его
+  // с заданным, проверяет ревью workflow, а не сторож (D8).
   test('Linux-приёмка не идёт на pull request в develop', () {
     final file = File(
       p.join(repoRoot(), '.github', 'workflows', 'app-e2e-linux.yml'),
@@ -880,9 +879,12 @@ flutter:
     expect(events, isNot(contains('push')));
     expect(events, isNot(contains('schedule')));
     expect(events.difference({'workflow_dispatch', 'pull_request'}), isEmpty);
-    if (events.contains('pull_request')) {
-      expect(workflow.onBranches, ['branches: [master]']);
-    }
+    expect(
+      events,
+      contains('pull_request'),
+      reason: 'приёмка выпуска: pull_request в master обязателен (D7, 6.1)',
+    );
+    expect(workflow.onBranches, ['branches: [master]']);
 
     final runsOn = workflow.runsOn;
     expect(runsOn, isNotEmpty);

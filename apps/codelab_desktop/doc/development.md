@@ -22,7 +22,7 @@ fvm flutter analyze
 fvm flutter test
 ```
 
-Какие ещё проверки (`guard`, `l10n:check`, тесты `codelab_ui`, скрипты `test:e2e:app:*` на macOS только в `release/<version>`) нужны при том или ином изменении — таблица в [главе 08](08-testing.md#какие-проверки-затрагивает-изменение). Приёмка на Windows, macOS и Linux идёт в GitHub CI отдельными workflow, сначала только по `workflow_dispatch`; раннер и путь к `dart.exe` — в [главе 08](08-testing.md#windows-приёмка-в-ci), подпись `FLUTTER_XCODE_*` и экран хоста — в [macOS-приёмке](08-testing.md#macos-приёмка-в-ci), виртуальный дисплей Xvfb и системные пакеты — в [Linux-приёмке](08-testing.md#linux-приёмка-в-ci); локально `test:e2e:app:linux` не запускают. Уровни тестов — [testing.md](../../../docs/architecture/testing.md).
+Какие ещё проверки (`guard`, `l10n:check`, тесты `codelab_ui`, скрипты `test:e2e:app:*` на macOS только в `release/<version>`) нужны при том или ином изменении — таблица в [главе 08](08-testing.md#какие-проверки-затрагивает-изменение). Приёмка на Windows, macOS и Linux идёт в GitHub CI отдельными workflow: Windows пока только по `workflow_dispatch`, macOS и Linux — ещё и на pull request в `master`; раннер и путь к `dart.exe` — в [главе 08](08-testing.md#windows-приёмка-в-ci), подпись `FLUTTER_XCODE_*` и экран хоста — в [macOS-приёмке](08-testing.md#macos-приёмка-в-ci), виртуальный дисплей Xvfb и системные пакеты — в [Linux-приёмке](08-testing.md#linux-приёмка-в-ci); локально `test:e2e:app:linux` не запускают. Уровни тестов — [testing.md](../../../docs/architecture/testing.md).
 
 ## Куда смотреть
 
