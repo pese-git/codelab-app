@@ -1,5 +1,16 @@
 name: prepare
 description: Install the FVM-pinned Flutter SDK, resolve the pub workspace and generate code.
+inputs:
+  # Общие шаги приёмки app живут здесь, а не в трёх app-e2e-*.yml
+  # (harden-ci-and-add-release-pipeline, D7): reusable workflow прятал бы
+  # `on:`/`runs-on` от сторожа и менял имена обязательных статусов (D27).
+  link-sdk:
+    description: >-
+      'true' — после подготовки связать .fvm/flutter_sdk и напечатать
+      `flutter doctor -v` (нужно раннеру tool/e2e в приёмке app). Строка, а не
+      boolean: входы composite action всегда строки.
+    required: false
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -61,3 +72,18 @@ runs:
       run: >-
         fvm dart run melos exec -c 1 --depends-on=build_runner --
         "fvm dart run build_runner build --delete-conflicting-outputs"
+    # Раннер tool/e2e ждёт ссылку .fvm/flutter_sdk (путь к dart). `fvm use`
+    # правит .fvmrc и .gitignore — возвращаем их, чтобы рабочее дерево не
+    # менялось (D7). Включается входом link-sdk.
+    - name: Link .fvm/flutter_sdk
+      if: inputs.link-sdk == 'true'
+      shell: bash
+      run: |
+        fvm use --skip-pub-get --force
+        git checkout -- .fvmrc .gitignore
+    # Диагностика SDK и тулчейна хоста (D7). Идёт последней: doctor проверяет
+    # окружение, которое workflow должен подготовить ДО вызова prepare.
+    - name: Flutter doctor
+      if: inputs.link-sdk == 'true'
+      shell: bash
+      run: fvm flutter doctor -v
