@@ -7,73 +7,20 @@
 // подмены тега. Тест падает сообщением «файл:строка: правило».
 //
 // Как расширять: новое правило гигиены — функция-проверка над
-// `WorkflowLines`, тест на временных файлах (негатив и позитив) и вызов в
-// тесте «настоящие файлы».
+// `WorkflowLines` в `support/workflow_hygiene.dart`, тест на временных файлах
+// (негатив и позитив) и вызов в тесте «настоящие файлы».
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
 import 'support/repo_root.dart';
-import 'support/workflow_lines.dart';
+import 'support/workflow_hygiene.dart';
 
-/// Название правила закрепления по SHA в сообщениях (D2).
-const _pinRule = 'закрепление action по SHA (D2)';
-
-/// Полный SHA коммита: ровно 40 шестнадцатеричных символов.
-final _sha = RegExp(r'^[0-9a-f]{40}$');
-
-/// Комментарий с тегом версии: `v4.2.2`, допускается `v4` и суффикс.
-final _versionComment = RegExp(r'^v\d+(\.\d+){0,2}\S*(\s|$)');
-
-/// Файлы, к которым применяются правила: `.github/workflows/*.yml` и
-/// composite actions `.github/actions/**/action.yml` под [root].
-List<File> workflowFiles(String root) {
-  final github = Directory(p.join(root, '.github'));
-  if (!github.existsSync()) return const [];
-  final files = <File>[];
-  final workflows = Directory(p.join(github.path, 'workflows'));
-  if (workflows.existsSync()) {
-    files.addAll(
-      workflows.listSync().whereType<File>().where(
-        (f) => f.path.endsWith('.yml') || f.path.endsWith('.yaml'),
-      ),
-    );
-  }
-  final actions = Directory(p.join(github.path, 'actions'));
-  if (actions.existsSync()) {
-    files.addAll(
-      actions
-          .listSync(recursive: true)
-          .whereType<File>()
-          .where((f) => p.basename(f.path) == 'action.yml'),
-    );
-  }
-  files.sort((a, b) => a.path.compareTo(b.path));
-  return files;
-}
-
-/// Нарушения закрепления по SHA в [files]: строки `путь:номер: правило: …`.
-///
-/// Внешний `uses:` обязан иметь `@<40 hex>` и комментарий `# vX.Y.Z` в той же
-/// строке; локальный `./…` исключён.
-List<String> pinViolations(Iterable<File> files, {required String root}) {
-  final result = <String>[];
-  for (final file in files) {
-    final rel = p.relative(file.path, from: root);
-    for (final u in WorkflowLines.read(file).uses) {
-      if (u.isLocal) continue;
-      final where = '$rel:${u.line}: $_pinRule';
-      final ref = u.ref;
-      if (ref == null || !_sha.hasMatch(ref)) {
-        result.add('$where: `${u.target}` — нужен полный SHA из 40 hex');
-      } else if (u.comment == null || !_versionComment.hasMatch(u.comment!)) {
-        result.add('$where: `${u.target}` — нужен комментарий `# vX.Y.Z`');
-      }
-    }
-  }
-  return result;
-}
+/// Корректный шаг checkout для образцов.
+final _safeCheckout =
+    '      - uses: actions/checkout@${'a' * 40} # v4.4.0\n'
+    '        with:\n          persist-credentials: false\n';
 
 void main() {
   group('закрепление action по SHA (на временных файлах)', () {
@@ -112,12 +59,14 @@ void main() {
     test('полный SHA с комментарием версии допускается', () {
       final sha = 'a' * 40;
       expect(check('- uses: actions/checkout@$sha # v4.2.2'), isEmpty);
-      expect(check('uses: actions/cache@$sha # v4'), isEmpty);
+      expect(check('uses: actions/cache@$sha # v4.3.0'), isEmpty);
     });
 
     test('полный SHA без комментария версии — нарушение', () {
       final sha = 'b' * 40;
       expect(check('- uses: actions/checkout@$sha'), hasLength(1));
+      expect(check('- uses: actions/checkout@$sha # v4'), hasLength(1));
+      expect(check('- uses: actions/checkout@$sha # v4.2'), hasLength(1));
       expect(check('- uses: actions/checkout@$sha # pinned'), hasLength(1));
     });
 
@@ -141,12 +90,166 @@ void main() {
     });
   });
 
-  // Красный до задачи 1.3: все внешние `uses:` закрепляются по SHA.
-  test('настоящие workflow и actions закреплены по SHA', () {
+  group('права, лимит времени и checkout (на временных файлах)', () {
+    late Directory tmp;
+
+    setUp(() {
+      tmp = Directory.systemTemp.createTempSync('workflow_hygiene_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+    });
+
+    File write(String name, String text) =>
+        File(p.join(tmp.path, '.github', 'workflows', name))
+          ..createSync(recursive: true)
+          ..writeAsStringSync(text);
+
+    /// Рабочий workflow-образец; части подменяются в тестах.
+    String workflow({
+      String top = 'permissions:\n  contents: read\n',
+      String job = '    timeout-minutes: 5\n',
+      String? step,
+    }) =>
+        'name: x\non:\n  push:\n$top\njobs:\n  build:\n'
+        '    runs-on: ubuntu-latest\n$job    steps:\n${step ?? _safeCheckout}';
+
+    // Сценарий «Право записи в проверке кода».
+    test('contents: write на верхнем уровне — нарушение', () {
+      final f = write(
+        'ci.yml',
+        workflow(top: 'permissions:\n  contents: write\n'),
+      );
+      final v = permissionsViolations([f], root: tmp.path);
+      expect(v, hasLength(2));
+      expect(v.join('\n'), contains('.github/workflows/ci.yml'));
+      expect(v.join('\n'), contains('право записи'));
+    });
+
+    test('нет permissions верхнего уровня — нарушение', () {
+      final f = write('ci.yml', workflow(top: ''));
+      expect(permissionsViolations([f], root: tmp.path), hasLength(1));
+    });
+
+    test('write в джобе вне release.yml — нарушение с именем джоба', () {
+      final f = write(
+        'ci.yml',
+        workflow(
+          job:
+              '    timeout-minutes: 5\n    permissions:\n'
+              '      id-token: write\n',
+        ),
+      );
+      final v = permissionsViolations([f], root: tmp.path);
+      expect(v.single, contains('`build`'));
+    });
+
+    test('write в названных джобах release.yml допускается', () {
+      final f = write(
+        'release.yml',
+        workflow().replaceFirst(
+          '  build:\n',
+          '  publish:\n    timeout-minutes: 5\n    permissions:\n'
+              '      contents: write\n  build:\n',
+        ),
+      );
+      expect(permissionsViolations([f], root: tmp.path), isEmpty);
+    });
+
+    test('write в другом джобе release.yml — нарушение', () {
+      final f = write(
+        'release.yml',
+        workflow(
+          job:
+              '    timeout-minutes: 5\n    permissions:\n'
+              '      contents: write\n',
+        ),
+      );
+      expect(permissionsViolations([f], root: tmp.path), hasLength(1));
+    });
+
+    test('contents: read и комментарий про write — допустимо', () {
+      final f = write(
+        'ci.yml',
+        workflow(top: 'permissions:\n  contents: read # не write\n'),
+      );
+      expect(permissionsViolations([f], root: tmp.path), isEmpty);
+    });
+
+    // Сценарий «Джоб без лимита времени».
+    test('джоб без timeout-minutes — нарушение с файлом и джобом', () {
+      final f = write('ci.yml', workflow(job: ''));
+      final v = timeoutViolations([f], root: tmp.path);
+      expect(v.single, contains('.github/workflows/ci.yml'));
+      expect(v.single, contains('`build`'));
+    });
+
+    test('джоб с timeout-minutes допускается', () {
+      final f = write('ci.yml', workflow());
+      expect(timeoutViolations([f], root: tmp.path), isEmpty);
+    });
+
+    // Сценарий «Checkout с токеном в .git/config».
+    test('checkout без persist-credentials — нарушение со строкой', () {
+      final f = write(
+        'app-e2e-macos.yml',
+        workflow(step: '      - uses: actions/checkout@${'a' * 40} # v4.4.0\n'),
+      );
+      final v = persistCredentialsViolations([f], root: tmp.path);
+      expect(v.single, contains('.github/workflows/app-e2e-macos.yml:12'));
+    });
+
+    test('persist-credentials: true — нарушение', () {
+      final f = write(
+        'ci.yml',
+        workflow(
+          step:
+              '      - uses: actions/checkout@${'a' * 40} # v4.4.0\n'
+              '        with:\n          persist-credentials: true\n',
+        ),
+      );
+      expect(persistCredentialsViolations([f], root: tmp.path), hasLength(1));
+    });
+
+    test('checkout с persist-credentials: false допускается', () {
+      final f = write('ci.yml', workflow());
+      expect(persistCredentialsViolations([f], root: tmp.path), isEmpty);
+    });
+
+    test('не checkout-шаги не проверяются', () {
+      final f = write(
+        'ci.yml',
+        workflow(step: '      - uses: actions/cache@${'a' * 40} # v4.3.0\n'),
+      );
+      expect(persistCredentialsViolations([f], root: tmp.path), isEmpty);
+    });
+  });
+
+  group('настоящие workflow и actions', () {
     final root = repoRoot();
     final files = workflowFiles(root);
-    expect(files, isNotEmpty, reason: 'нет файлов в $root/.github');
-    final violations = pinViolations(files, root: root);
-    expect(violations, isEmpty, reason: '\n${violations.join('\n')}');
+
+    test('есть файлы для проверки', () {
+      expect(files, isNotEmpty, reason: 'нет файлов в $root/.github');
+    });
+
+    void expectClean(List<String> violations) =>
+        expect(violations, isEmpty, reason: '\n${violations.join('\n')}');
+
+    test('закреплены по SHA', () {
+      expectClean(pinViolations(files, root: root));
+    });
+
+    test('права токена минимальны', () {
+      expectClean(permissionsViolations(files, root: root));
+    });
+
+    test('у каждого джоба есть timeout-minutes', () {
+      expectClean(timeoutViolations(files, root: root));
+    });
+
+    // Красный до задачи 1.5: ci.yml, app-e2e-macos.yml и
+    // app-e2e-windows.yml не задают persist-credentials: false.
+    test('checkout не сохраняет токен', () {
+      expectClean(persistCredentialsViolations(files, root: root));
+    });
   });
 }

@@ -1,0 +1,180 @@
+// Правила гигиены workflow CI как функции над `WorkflowLines`.
+//
+// Почему отдельный файл: тесты сторожа (`workflow_hygiene_test.dart`) и
+// следующие правила change `harden-ci-and-add-release-pipeline` берут одни и
+// те же перечень файлов и сообщения о нарушениях; дублировать их нельзя.
+//
+// Для чего: каждая функция возвращает строки `путь:номер: правило: …` —
+// пустой список означает «правило выполнено» (`testing-quality`, требование
+// «Гигиена workflow CI»; `docs/architecture/testing.md` §74).
+//
+// Как использовать: `workflowFiles(root)` даёт файлы, затем нужная проверка.
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+
+import 'workflow_lines.dart';
+
+/// Название правила закрепления по SHA в сообщениях (D2).
+const pinRule = 'закрепление action по SHA (D2)';
+
+/// Название правила прав токена в сообщениях (D4).
+const permissionsRule = 'минимальные права токена (D4)';
+
+/// Название правила лимита времени джоба в сообщениях (D4).
+const timeoutRule = 'timeout-minutes у джоба (D4)';
+
+/// Название правила токена checkout в сообщениях (D4).
+const persistRule = 'persist-credentials: false у checkout (D4)';
+
+/// Джобы с правом записи по файлам: единственное исключение D4 — `release.yml`
+/// (требование `release-pipeline` «Workflow выпуска»).
+const writeAllowedJobs = <String, Set<String>>{
+  'release.yml': {'publish', 'attest', 'site-deploy'},
+};
+
+/// Полный SHA коммита: ровно 40 шестнадцатеричных символов.
+final _sha = RegExp(r'^[0-9a-f]{40}$');
+
+/// Комментарий с тегом версии `vX.Y.Z`: три числа, допускается суффикс
+/// предварительной версии (`-rc.1`).
+final _versionComment = RegExp(r'^v\d+\.\d+\.\d+([-+]\S*)?(\s|$)');
+
+/// Файлы, к которым применяются правила: `.github/workflows/*.yml` и
+/// composite actions `.github/actions/**/action.yml` под [root].
+List<File> workflowFiles(String root) {
+  final github = Directory(p.join(root, '.github'));
+  if (!github.existsSync()) return const [];
+  final files = <File>[];
+  final workflows = Directory(p.join(github.path, 'workflows'));
+  if (workflows.existsSync()) {
+    files.addAll(
+      workflows.listSync().whereType<File>().where(
+        (f) => f.path.endsWith('.yml') || f.path.endsWith('.yaml'),
+      ),
+    );
+  }
+  final actions = Directory(p.join(github.path, 'actions'));
+  if (actions.existsSync()) {
+    files.addAll(
+      actions
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((f) => p.basename(f.path) == 'action.yml'),
+    );
+  }
+  files.sort((a, b) => a.path.compareTo(b.path));
+  return files;
+}
+
+/// Нарушения закрепления по SHA в [files]: строки `путь:номер: правило: …`.
+///
+/// Внешний `uses:` обязан иметь `@<40 hex>` и комментарий `# vX.Y.Z` в той же
+/// строке; локальный `./…` исключён.
+List<String> pinViolations(Iterable<File> files, {required String root}) {
+  final result = <String>[];
+  for (final file in files) {
+    final rel = p.relative(file.path, from: root);
+    for (final u in WorkflowLines.read(file).uses) {
+      if (u.isLocal) continue;
+      final where = '$rel:${u.line}: $pinRule';
+      final ref = u.ref;
+      if (ref == null || !_sha.hasMatch(ref)) {
+        result.add('$where: `${u.target}` — нужен полный SHA из 40 hex');
+      } else if (u.comment == null || !_versionComment.hasMatch(u.comment!)) {
+        result.add('$where: `${u.target}` — нужен комментарий `# vX.Y.Z`');
+      }
+    }
+  }
+  return result;
+}
+
+/// Нарушения прав токена в workflow из [files] (composite actions без джобов
+/// пропускаются).
+///
+/// Требует `contents: read` в `permissions:` верхнего уровня и запрещает
+/// право `write` (и `write-all`) на верхнем уровне и в джобах, кроме
+/// [allowed] (по умолчанию [writeAllowedJobs]: джобы `release.yml`).
+List<String> permissionsViolations(
+  Iterable<File> files, {
+  required String root,
+  Map<String, Set<String>> allowed = writeAllowedJobs,
+}) {
+  final result = <String>[];
+  final writes = RegExp(r'(:\s*write\b|write-all)');
+  for (final file in files) {
+    if (!_isWorkflow(file)) continue;
+    final rel = p.relative(file.path, from: root);
+    final wf = WorkflowLines.read(file);
+    final top = _data(wf.topLevelBlock('permissions'));
+    if (!top.any((l) => RegExp(r'^contents:\s*read$').hasMatch(l))) {
+      result.add(
+        '$rel:1: $permissionsRule: нет `contents: read` в `permissions:` '
+        'верхнего уровня',
+      );
+    }
+    if (top.any(writes.hasMatch)) {
+      result.add('$rel:1: $permissionsRule: право записи на верхнем уровне');
+    }
+    final okJobs = allowed[p.basename(file.path)] ?? const <String>{};
+    for (final job in wf.jobs) {
+      if (okJobs.contains(job.id)) continue;
+      if (_data(job.permissions).any(writes.hasMatch)) {
+        result.add(
+          '$rel:${job.line}: $permissionsRule: право записи в джобе '
+          '`${job.id}`',
+        );
+      }
+    }
+  }
+  return result;
+}
+
+/// Нарушения лимита времени: джоб workflow из [files] без `timeout-minutes`.
+List<String> timeoutViolations(Iterable<File> files, {required String root}) {
+  final result = <String>[];
+  for (final file in files) {
+    if (!_isWorkflow(file)) continue;
+    final rel = p.relative(file.path, from: root);
+    for (final job in WorkflowLines.read(file).jobs) {
+      if (!job.hasTimeout) {
+        result.add(
+          '$rel:${job.line}: $timeoutRule: у джоба `${job.id}` нет '
+          '`timeout-minutes`',
+        );
+      }
+    }
+  }
+  return result;
+}
+
+/// Нарушения токена checkout: шаг `actions/checkout` без
+/// `persist-credentials: false` (в workflow и в composite actions).
+List<String> persistCredentialsViolations(
+  Iterable<File> files, {
+  required String root,
+}) {
+  final result = <String>[];
+  for (final file in files) {
+    final rel = p.relative(file.path, from: root);
+    for (final step in WorkflowLines.read(file).steps) {
+      final u = step.uses;
+      if (u == null || !u.target.startsWith('actions/checkout@')) continue;
+      if (step.withValue('persist-credentials') != 'false') {
+        result.add(
+          '$rel:${step.line}: $persistRule: checkout без '
+          '`persist-credentials: false`',
+        );
+      }
+    }
+  }
+  return result;
+}
+
+bool _isWorkflow(File f) => p.basename(p.dirname(f.path)) == 'workflows';
+
+/// Строки данных блока: без комментариев и пустых, с обрезанными краями.
+List<String> _data(List<String> block) => [
+  for (final l in block)
+    if (l.split('#').first.trim().isNotEmpty) l.split('#').first.trim(),
+];
