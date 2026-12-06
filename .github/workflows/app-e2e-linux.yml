@@ -45,8 +45,7 @@ jobs:
       # prepare не меняется (D9): на Linux он работает каждый день в ci.yml.
       - uses: ./.github/actions/prepare
       # Пакеты сборки — список apps/codelab_desktop/linux/README.md (D5) плюс
-      # xvfb (сервер), x11-utils (xdpyinfo), mesa-utils (glxinfo), openbox
-      # (оконный менеджер, Q3/Q8). Без кэша
+      # xvfb (сервер), x11-utils (xdpyinfo), mesa-utils (glxinfo). Без кэша
       # apt и сторонних actions (Q5).
       - name: Install system packages
         shell: bash
@@ -54,7 +53,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev \
-            xvfb x11-utils mesa-utils openbox
+            xvfb x11-utils mesa-utils
       # Раннер tool/e2e ждёт ссылку .fvm/flutter_sdk (путь к dart).
       # `fvm use` правит .fvmrc и .gitignore — возвращаем их (08-testing.md).
       - name: Link .fvm/flutter_sdk
@@ -67,10 +66,10 @@ jobs:
       # явно и сверяется: тесты просят вид 1440x900, а умолчание хоста
       # (на Windows — окно 1028x749, 22 из 25 файлов «too small») надёжным не
       # было. Оконного менеджера нет (Q3): геометрия канала окна применяется
-      # как есть; первый прогон (run 47575485634) показал, что без оконного
-      # менеджера окно осталось 1280x720 вместо 1440x900 («too small»), поэтому
-      # поверх Xvfb запускается openbox — первый кандидат Q3, выбор по журналу
-      # (Q8, задача 4.3 в).
+      # как есть. Окно «не получало» размер из-за раннера (показ только по первому
+      # кадру, my_application.cc), а не из-за отсутствия оконного менеджера:
+      # прогон с openbox (47665469209) дал те же 23 падения, прогон 47668159886
+      # после правки канала прошёл все 24 файла (Q8, задача 4.3 в).
       - name: Start virtual display
         shell: bash
         run: |
@@ -90,14 +89,6 @@ jobs:
           if [ "$dims" != "1920x1080" ]; then
             echo "::error::экран Xvfb $dims, ожидался 1920x1080"; cat "$RUNNER_TEMP/xvfb.log"; exit 1
           fi
-          # Оконный менеджер на том же экране; его журнал печатается в конце
-          # джоба. Без него gtk_window_resize канала окна не меняет размер.
-          # DISPLAY в $GITHUB_ENV виден только следующим шагам, здесь его надо
-          # задать явно (прогон 47622286652: «Failed to open the display»).
-          DISPLAY=:99 setsid nohup openbox >"$RUNNER_TEMP/openbox.log" 2>&1 &
-          echo "OPENBOX_PID=$!" >> "$GITHUB_ENV"
-          sleep 2
-          kill -0 "$!" 2>/dev/null || { echo '::error::openbox не запустился'; cat "$RUNNER_TEMP/openbox.log"; exit 1; }
       # Диагностика (D5): версии образа и инструментов, экран и рендерер GL.
       - name: Host diagnostics
         shell: bash
@@ -155,7 +146,5 @@ jobs:
         run: |
           [ -n "${XVFB_PID:-}" ] || { echo 'Xvfb не запускался'; exit 0; }
           cat "$RUNNER_TEMP/xvfb.log" || true
-          cat "$RUNNER_TEMP/openbox.log" 2>/dev/null || true
-          pgrep -a openbox || echo 'pgrep: процессов openbox нет'
           pgrep -a Xvfb || echo 'pgrep: процессов Xvfb нет'
           if kill -0 "$XVFB_PID" 2>/dev/null; then echo "Xvfb alive (pid $XVFB_PID)"; else echo "::warning::Xvfb (pid $XVFB_PID) не жив к концу джоба"; fi

@@ -76,19 +76,8 @@ Future<void> _resizeWindow(Size size) async {
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }
   if (logical() != size) {
-    // Диагностика прогона 47622904979 (Linux: окно остаётся 1280x720): состояние
-    // окна из раннера. На Windows и macOS метода нет — тогда пусто. Временно,
-    // убрать после разбора (add-linux-e2e-ci, 5.1).
-    var details = '';
-    try {
-      details =
-          ' [${await _windowChannel.invokeMethod<String>('describeWindow')}]';
-    } on MissingPluginException {
-      details = '';
-    }
     throw StateError(
-      'e2e window is ${logical()}, expected $size: the screen may be too small'
-      '$details',
+      'e2e window is ${logical()}, expected $size: the screen may be too small',
     );
   }
 }

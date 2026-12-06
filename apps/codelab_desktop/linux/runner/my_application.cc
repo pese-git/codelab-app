@@ -94,30 +94,6 @@ static gchar* e2e_read_dimension(FlValue* args, const gchar* key,
 // раньше, выделения ещё нет) — `dw = 0`, `dh` — естественная высота
 // заголовка-виджета или 0 без него. Под Xvfb без оконного менеджера
 // заголовка-виджета нет, поправка нулевая.
-// Диагностика прогона 47622904979 (окно остаётся 1280x720): строка с
-// размерами окна и вида, чтобы причину было видно в журнале CI. Временная,
-// убрать после разбора (add-linux-e2e-ci, 5.1).
-static gchar* e2e_describe_window(FlView* view) {
-  GtkWidget* toplevel = gtk_widget_get_toplevel(GTK_WIDGET(view));
-  GtkAllocation window_area = {0, 0, 0, 0};
-  GtkAllocation view_area = {0, 0, 0, 0};
-  gtk_widget_get_allocation(toplevel, &window_area);
-  gtk_widget_get_allocation(GTK_WIDGET(view), &view_area);
-  gint cur_w = 0;
-  gint cur_h = 0;
-  gboolean resizable = FALSE;
-  if (GTK_IS_WINDOW(toplevel)) {
-    gtk_window_get_size(GTK_WINDOW(toplevel), &cur_w, &cur_h);
-    resizable = gtk_window_get_resizable(GTK_WINDOW(toplevel));
-  }
-  return g_strdup_printf(
-      "mapped=%d realized=%d resizable=%d window_alloc=%dx%d "
-      "gtk_window_size=%dx%d view_alloc=%dx%d",
-      gtk_widget_get_mapped(toplevel), gtk_widget_get_realized(toplevel),
-      resizable, window_area.width, window_area.height, cur_w, cur_h,
-      view_area.width, view_area.height);
-}
-
 static void e2e_window_method_call_cb(FlMethodChannel* channel,
                                       FlMethodCall* method_call,
                                       gpointer user_data) {
@@ -128,11 +104,6 @@ static void e2e_window_method_call_cb(FlMethodChannel* channel,
   if (view == nullptr) {
     // Вид уже уничтожен: к окну не обращаемся (нет, что менять).
     response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
-  } else if (g_strcmp0(fl_method_call_get_name(method_call),
-                       "describeWindow") == 0) {
-    g_autofree gchar* text = e2e_describe_window(view);
-    g_autoptr(FlValue) result = fl_value_new_string(text);
-    response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
   } else if (g_strcmp0(fl_method_call_get_name(method_call), "setContentSize") != 0) {
     response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
   } else {
@@ -172,17 +143,15 @@ static void e2e_window_method_call_cb(FlMethodChannel* channel,
       // падение «too small».
       const gint content_width = static_cast<gint>(std::lround(width));
       const gint content_height = static_cast<gint>(std::lround(height));
-      g_autofree gchar* before = e2e_describe_window(view);
       gtk_window_resize(window, std::max(1, content_width + dw),
                         std::max(1, content_height + dh));
-      g_message("e2e setContentSize %dx%d dw=%d dh=%d before: %s",
-                content_width, content_height, dw, dh, before);
-      // Прогон 47665469209: до первого кадра окно не показано
-      // (mapped=0), gtk_window_size уже верный, но размеры окна и вида не
-      // выделены (1280x720), и Flutter не получает новых метрик. Раннер
-      // показывает окно только по первому кадру, а тест просит размер до
-      // него, поэтому здесь окно показывается принудительно: размер
-      // распределяется, метрики вида обновляются. Только debug.
+      // Почему показ здесь: раннер показывает окно только по первому кадру
+      // (first_frame_cb), а setUp теста просит размер раньше. Пока окно не
+      // mapped, gtk_window_resize меняет лишь запрошенный размер, а окно и
+      // вид не получают выделения: Flutter не видит новых метрик, и тест
+      // падает на «the screen may be too small» (прогон 47665469209:
+      // mapped=0, gtk_window_size=1440x900, view_alloc=1280x720). Принудительный
+      // показ распределяет размер и обновляет метрики вида; только debug.
       if (!gtk_widget_get_mapped(toplevel)) {
         gtk_widget_show(toplevel);
       }
