@@ -35,7 +35,7 @@ jobs:
     # 24 файла x (~70 с сборки + прогон) ~ 50-60 минут, запас на холодный кэш.
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/prepare
       # Раннер tool/e2e ждёт ссылку .fvm/flutter_sdk (путь к dart.exe).
       # `fvm use` правит .fvmrc и .gitignore — возвращаем их (08-testing.md).

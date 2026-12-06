@@ -5,10 +5,10 @@ runs:
   steps:
     # The analyzer problem matcher is resolved relative to the composite
     # action and fails here; analysis output is read from the job log.
-    - uses: dart-lang/setup-dart@v1
+    - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
       with:
         problem-matcher: false
-    - uses: actions/cache@v4
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: |
           ~/fvm

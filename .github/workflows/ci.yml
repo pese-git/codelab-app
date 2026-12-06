@@ -46,10 +46,10 @@ jobs:
       matrix: ${{ steps.scope.outputs.matrix }}
       site: ${{ steps.scope.outputs.site }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: dart-lang/setup-dart@v1
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
       - id: scope
         env:
           BASE: origin/${{ github.base_ref || 'develop' }}
@@ -76,7 +76,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.scope.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/prepare
       # MELOS_PACKAGES narrows melos exec to the affected packages; it is set
       # only when non-empty, because an empty value selects no packages at all.
@@ -106,7 +106,7 @@ jobs:
           CODELAB_REPORT_LEAKS_DIR: ${{ github.workspace }}/parity-results
         run: fvm dart test packages/dart/codelab_architecture_tests/test/report_leaks_test.dart
       - if: always() && steps.leaks.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: parity-results-${{ matrix.job }}
           path: parity-results
@@ -134,8 +134,8 @@ jobs:
       ASTRO_TELEMETRY_DISABLED: "1"
       SITE_BASE: /codelab-app/
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: site/.nvmrc
           cache: npm
@@ -155,9 +155,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/prepare
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: parity-results-*
           merge-multiple: true
@@ -208,7 +208,7 @@ jobs:
           CODELAB_REPORT_LEAKS_DIR: ${{ github.workspace }}/parity-results
         run: fvm dart test packages/dart/codelab_architecture_tests/test/report_leaks_test.dart
       - if: always() && steps.leaks.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: parity-results
           path: parity-results
