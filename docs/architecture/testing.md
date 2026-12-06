@@ -156,7 +156,7 @@ stdio-транспорт
 
 Интеграционный тест НЕ ДОЛЖЕН заменять модульное покрытие.
 
-В коде пакет `integration_test` подключён только в `apps/codelab_desktop`; эти тесты — приёмка выпуска в ветке `release/<version>`: локально на macOS (корневой `AGENTS.md` §21) и на Windows, macOS и Linux в CI (требования «Приёмка приложения на Windows в CI», «Приёмка приложения на macOS в CI» и «Приёмка приложения на Linux в CI» spec `testing-quality`; Linux-workflow пока запускается только по `workflow_dispatch`, §74). Интеграционные тесты на Dart VM — с реальными процессами, сокетами и временными каталогами — лежат в обычных `test/` пакетов (`codelab_acp_transports`, `apps/codelab_agent`, `codelab_embedded` и др.) и входят в `melos run test`.
+В коде пакет `integration_test` подключён только в `apps/codelab_desktop`; эти тесты — приёмка выпуска в ветке `release/<version>`: локально на macOS (корневой `AGENTS.md` §21) и на Windows, macOS и Linux в CI (требования «Приёмка приложения на Windows в CI», «Приёмка приложения на macOS в CI» и «Приёмка приложения на Linux в CI» spec `testing-quality`; Linux-workflow идёт на pull request в `master` и по `workflow_dispatch`, §74). Интеграционные тесты на Dart VM — с реальными процессами, сокетами и временными каталогами — лежат в обычных `test/` пакетов (`codelab_acp_transports`, `apps/codelab_agent`, `codelab_embedded` и др.) и входят в `melos run test`.
 
 ---
 
@@ -670,7 +670,7 @@ Golden-тесты изображений СЛЕДУЕТ использовать
 завершение
 ```
 
-В коде такие пути покрывают `apps/codelab_desktop/integration_test/` (например, `stdio_connect_flow_test.dart`, `prompt_queue_flow_test.dart`, `session_list_load_flow_test.dart`); на устройстве они идут в `release/<version>` — локально на macOS (корневой `AGENTS.md` §21) и на Windows, macOS и Linux в CI («Приёмка приложения на Windows в CI», «Приёмка приложения на macOS в CI», «Приёмка приложения на Linux в CI»; Linux — пока только по `workflow_dispatch`, §74), в feature-ветке они только проходят статический анализ `fvm dart analyze` (`melos run analyze`). На Dart VM тот же путь проходят PTY-e2e CLI (§36) и контрактный тест `packages/dart/codelab_agent_acp/test/contract/client_application_contract_test.dart` (настоящий `AcpClientApplication` против `AcpAgentServer` через `InProcessAcpLink`).
+В коде такие пути покрывают `apps/codelab_desktop/integration_test/` (например, `stdio_connect_flow_test.dart`, `prompt_queue_flow_test.dart`, `session_list_load_flow_test.dart`); на устройстве они идут в `release/<version>` — локально на macOS (корневой `AGENTS.md` §21) и на Windows, macOS и Linux в CI («Приёмка приложения на Windows в CI», «Приёмка приложения на macOS в CI», «Приёмка приложения на Linux в CI»; Linux — на pull request в `master` и по `workflow_dispatch`, §74), в feature-ветке они только проходят статический анализ `fvm dart analyze` (`melos run analyze`). На Dart VM тот же путь проходят PTY-e2e CLI (§36) и контрактный тест `packages/dart/codelab_agent_acp/test/contract/client_application_contract_test.dart` (настоящий `AcpClientApplication` против `AcpAgentServer` через `InProcessAcpLink`).
 
 ---
 
@@ -1311,8 +1311,8 @@ D1): `ci.yml` идёт на pull request в `develop` и на push, и приё�
 workflow» ищет прогон `test:e2e:app:*`, раннер, Xvfb и `flutter test … -d <ОС>` во всех workflow,
 кроме трёх `app-e2e-*.yml`, и во всех composite actions — шаг `uses: ./.github/actions/<имя>`
 исполняет их строки как свои. Следствие: логика приёмки остаётся в файлах workflow и в общий action не
-выносится. Сейчас `app-e2e-linux.yml` запускается только по `workflow_dispatch`; pull request в
-`master` включается после базовой линии (`add-linux-e2e-ci`, D7). Нормы — требование «Приёмка
+выносится. `app-e2e-linux.yml` запускается на pull request в `master` и по `workflow_dispatch`; pull request в
+`master` включён после базовой линии (`add-linux-e2e-ci`, D7, задача 6.1). Нормы — требование «Приёмка
 приложения на Linux в CI».
 
 В ночном запуске и в `workflow_dispatch` к полному прогону добавляются машинные отчёты тестов
