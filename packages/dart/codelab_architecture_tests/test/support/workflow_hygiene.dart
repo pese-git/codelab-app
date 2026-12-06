@@ -33,6 +33,9 @@ const fvmRule = 'версия FVM — одна переменная (D3)';
 /// Название правила архитектуры в ключе кэша в сообщениях (D6).
 const cacheArchRule = 'runner.arch в ключе кэша (D6)';
 
+/// Название правила concurrency приёмки в сообщениях (D5).
+const concurrencyRule = 'concurrency приёмки как в ci.yml (D5)';
+
 /// Имя единственной переменной версии FVM в `prepare` (D3).
 const fvmVersionVar = 'FVM_VERSION';
 
@@ -242,6 +245,64 @@ List<String> cacheArchViolations(Iterable<File> files, {required String root}) {
           );
         }
       }
+    }
+  }
+  return result;
+}
+
+/// Нарушения concurrency приёмки: в `app-e2e-*.yml` из [files] группа должна
+/// содержать `github.run_id` для `workflow_dispatch` (ручные запуски не
+/// вытесняют друг друга), а `cancel-in-progress` — быть истинным только для
+/// `pull_request` (литерал `true` или выражение без `pull_request` — нарушение).
+List<String> concurrencyViolations(
+  Iterable<File> files, {
+  required String root,
+}) {
+  final result = <String>[];
+  for (final file in files) {
+    final name = p.basename(file.path);
+    if (!_isWorkflow(file) ||
+        !name.startsWith('app-e2e-') ||
+        !name.endsWith('.yml')) {
+      continue;
+    }
+    final rel = p.relative(file.path, from: root);
+    final block = WorkflowLines.read(file).topLevelBlock('concurrency');
+    String? value(String key) {
+      final at = block.indexWhere(
+        (l) => RegExp('^\\s*${RegExp.escape(key)}:').hasMatch(l),
+      );
+      if (at < 0) return null;
+      final head = block[at];
+      final buf = StringBuffer(
+        head.substring(head.indexOf(':') + 1).split('#').first,
+      );
+      int indent(String l) => l.length - l.trimLeft().length;
+      for (final l in block.skip(at + 1)) {
+        if (l.trim().isEmpty) continue;
+        if (indent(l) <= indent(head)) break;
+        buf.write(' ${l.split('#').first.trim()}');
+      }
+      return buf.toString().trim();
+    }
+
+    final group = value('group');
+    if (group == null ||
+        !group.contains('github.run_id') ||
+        !group.contains('workflow_dispatch')) {
+      result.add(
+        '$rel:1: $concurrencyRule: группа без `github.run_id` для '
+        '`workflow_dispatch`',
+      );
+    }
+    final cancel = value('cancel-in-progress');
+    if (cancel == null ||
+        cancel == 'true' ||
+        !cancel.contains('pull_request')) {
+      result.add(
+        '$rel:1: $concurrencyRule: `cancel-in-progress` должен быть истинным '
+        'только для `pull_request`',
+      );
     }
   }
   return result;

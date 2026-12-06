@@ -328,6 +328,90 @@ void main() {
     });
   });
 
+  group('concurrency приёмки (на временных файлах)', () {
+    late Directory tmp;
+
+    setUp(() {
+      tmp = Directory.systemTemp.createTempSync('workflow_hygiene_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+    });
+
+    File write(String name, String concurrency) =>
+        File(p.join(tmp.path, '.github', 'workflows', name))
+          ..createSync(recursive: true)
+          ..writeAsStringSync(
+            'name: x\non:\n  push:\n$concurrency\njobs:\n  a:\n'
+            '    runs-on: ubuntu-latest\n',
+          );
+
+    const good =
+        'concurrency:\n'
+        '  group: app-e2e-x-\${{ github.ref }}-\${{ github.event_name == '
+        "'workflow_dispatch' && github.run_id || 'pr' }}\n"
+        "  cancel-in-progress: \${{ github.event_name == 'pull_request' }}\n";
+
+    // Сценарий «Ручные запуски приёмки не вытесняют друг друга».
+    test('группа без run_id для workflow_dispatch — нарушение', () {
+      final f = write(
+        'app-e2e-linux.yml',
+        'concurrency:\n  group: app-e2e-linux-\${{ github.ref }}\n'
+            "  cancel-in-progress: \${{ github.event_name == 'pull_request' }}\n",
+      );
+      final v = concurrencyViolations([f], root: tmp.path);
+      expect(v.single, contains('.github/workflows/app-e2e-linux.yml'));
+      expect(v.single, contains('github.run_id'));
+    });
+
+    test('cancel-in-progress: true — нарушение', () {
+      final f = write(
+        'app-e2e-linux.yml',
+        good.replaceFirst(
+          RegExp(r'cancel-in-progress:.*'),
+          'cancel-in-progress: true',
+        ),
+      );
+      expect(concurrencyViolations([f], root: tmp.path), hasLength(1));
+    });
+
+    test('cancel-in-progress без pull_request или без ключа — нарушение', () {
+      final f = write(
+        'app-e2e-linux.yml',
+        good.replaceFirst(
+          RegExp(r'cancel-in-progress:.*'),
+          "cancel-in-progress: \${{ github.event_name == 'push' }}",
+        ),
+      );
+      expect(concurrencyViolations([f], root: tmp.path), hasLength(1));
+      final g = write('app-e2e-macos.yml', 'concurrency:\n  group: x\n');
+      expect(concurrencyViolations([g], root: tmp.path), hasLength(2));
+    });
+
+    test('нет блока concurrency — нарушение', () {
+      final f = write('app-e2e-windows.yml', '');
+      expect(concurrencyViolations([f], root: tmp.path), hasLength(2));
+    });
+
+    test('группа с run_id и cancel только для pull_request допускается', () {
+      final f = write('app-e2e-linux.yml', good);
+      expect(concurrencyViolations([f], root: tmp.path), isEmpty);
+    });
+
+    test('блочная форма group допускается', () {
+      final f = write(
+        'app-e2e-linux.yml',
+        'concurrency:\n  group: >-\n    app-e2e-linux-\${{ github.ref }}-'
+            "\${{ github.event_name == 'workflow_dispatch' && github.run_id }}\n"
+            "  cancel-in-progress: \${{ github.event_name == 'pull_request' }}\n",
+      );
+      expect(concurrencyViolations([f], root: tmp.path), isEmpty);
+    });
+
+    test('остальные workflow не проверяются', () {
+      final f = write('ci.yml', '');
+      expect(concurrencyViolations([f], root: tmp.path), isEmpty);
+    });
+  });
+
   group('настоящие workflow и actions', () {
     final root = repoRoot();
     final files = workflowFiles(root);
@@ -365,6 +449,11 @@ void main() {
     // Красный до задачи 1.7: в ключе кэша `prepare` нет runner.arch.
     test('ключ кэша содержит runner.arch', () {
       expectClean(cacheArchViolations(files, root: root));
+    });
+
+    // Красный до задачи 1.9: группы `app-e2e-*.yml` без `github.run_id`.
+    test('ручные запуски приёмки не вытесняют друг друга', () {
+      expectClean(concurrencyViolations(files, root: root));
     });
   });
 }
