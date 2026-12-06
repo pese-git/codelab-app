@@ -3,90 +3,99 @@
 Проверка кода в CI уже работает: `ci.yml` проверяет затронутое на pull request и всё — на push, ночью и по запросу. Приёмка app на Windows, macOS и Linux идёт на pull request в `master` (`app-e2e-*.yml`). Но до промышленного уровня pipeline «код → релиз» недотягивает в двух местах.
 
 **1. Цепочка поставки CI не закреплена.** Проверено по файлам на 2026-12-07:
-- actions подключаются по плавающему тегу (`actions/checkout@v4`, `dart-lang/setup-dart@v1`, `actions/cache@v4`, `actions/setup-node@v4`, `actions/upload-artifact@v4`, `actions/download-artifact@v4`), а не по SHA коммита. Перенос тега меняет код, который исполняется с токеном репозитория. Закрепление по SHA отложено решением Q9 change `add-linux-e2e-ci` как «отдельная задача для всех файлов `.github/`»; эта задача — здесь;
+- actions подключаются по плавающему тегу (`actions/checkout@v4`, `dart-lang/setup-dart@v1`, `actions/cache@v4`, `actions/setup-node@v4`, `actions/upload-artifact@v4`, `actions/download-artifact@v4`), а не по SHA коммита. Закрепление по SHA отложено решением Q9 change `add-linux-e2e-ci` как «отдельная задача для всех файлов `.github/`» — эта задача здесь;
 - `prepare` ставит FVM командой `dart pub global activate fvm` без версии;
-- `.github/dependabot.yml` нет: закреплённые версии некому обновлять;
+- `.github/dependabot.yml` нет;
 - `persist-credentials: false` у `actions/checkout` есть только в `app-e2e-linux.yml`;
-- concurrency у `app-e2e-*.yml` — группа по `github.ref` без `run_id`. Отмены нет, но два `workflow_dispatch` одной ветки ждут друг друга в одной группе, а новый запуск вытесняет ожидающий. В `ci.yml` это уже решено;
-- шаги хоста повторяются в трёх `app-e2e-*.yml`: ссылка `.fvm/flutter_sdk` и `flutter doctor`. Критерий сводки раннера выносит в `tool/e2e/ci_run_app_e2e.sh` открытый PR #592 (ветка `feature/e2e-ci-shared-gate`); в `develop` он ещё не влит.
+- группа concurrency `app-e2e-*.yml` — по `github.ref` без `run_id`: два `workflow_dispatch` одной ветки ждут друг друга, и новый запуск вытесняет ожидающий. В `ci.yml` это уже решено;
+- шаги хоста (ссылка `.fvm/flutter_sdk` и `flutter doctor`) повторяются в трёх `app-e2e-*.yml`. Критерий сводки раннера выносит в `tool/e2e/ci_run_app_e2e.sh` PR #592 (ещё не влит).
 
-**2. Релизного pipeline нет.** Выпуск 0.1.0 собран вручную: тег `v0.1.0` поставлен вручную на `master`, установщика и артефактов нет («Установка — пока только из исходников», `site/src/content/news/0.1.0.md`). Версия записана в семи местах, и их согласованность никто не проверяет:
+**2. Релизного pipeline нет.** Выпуск 0.1.0 собран вручную: тег `v0.1.0` на `master`, артефактов и установщика нет. Версия записана в семи местах, и их согласованность никто не проверяет:
 - `version` в `pubspec.yaml` трёх приложений;
 - `msix_version`;
 - константы `cliVersion`, `agentVersion`, `embeddedAgentVersion`;
 - раздел `CHANGELOG.md`;
 - новость сайта.
 
-Есть и противоречие в настройках: защита веток (ruleset «git-flow: master и develop») требует только статус `ci`, хотя приёмка app по спеке — условие выпуска.
+Защита веток (один ruleset «git-flow: master и develop») требует только статус `ci`, хотя приёмка app — условие выпуска.
 
 ## What Changes
 
-**Фаза 1 — укрепление существующего CI.** Поставляется независимо от фазы 2.
-- Все внешние actions в `.github/workflows/*.yml` и `.github/actions/**/action.yml` закрепляются по полному SHA с комментарием-тегом. Обновления приходят от Dependabot (`.github/dependabot.yml`, экосистема `github-actions`; D2).
-- Версия FVM закрепляется в `prepare` в одном месте. Системные пакеты (apt, Homebrew) по версии не закрепляются: их версии печатаются в диагностике (D3).
-- Права минимальные: у каждого workflow `permissions:` верхнего уровня, права записи — только у названных джобов `release.yml`. У каждого `actions/checkout` — `persist-credentials: false`, у каждого джоба — `timeout-minutes` (D4).
-- В группу concurrency `app-e2e-*.yml` для `workflow_dispatch` добавляется `run_id`, как в `ci.yml` (D5).
-- В ключ кэша `prepare` добавляется архитектура раннера (D6).
-- Общие шаги хоста приёмки (ссылка SDK и `flutter doctor`) уходят во вход `link-sdk` у `prepare`. Логика приёмки остаётся в файлах workflow (D7).
-- Сторож — новый тест `workflow_hygiene_test.dart` с правилами выше (D15).
+Решения владельца от 2026-12-07 (design.md, D17, D19–D27) включают в охват подпись Developer ID и нотаризацию macOS (ключ API App Store Connect), Authenticode для Windows (способ — Q11), подписанный MSIX, образ сайта в Harbor и аттестации происхождения. Учётные данные заводит владелец по runbook `docs/ops/ci-and-release.md` (D25); агенты их не создают.
 
-**Фаза 2 — выпуск по git flow `AGENTS.md` §22.**
-- Новый `.github/workflows/release.yml`. Запуски: `push` тега `v*` и `workflow_dispatch` (пробный прогон без публикации). Джобы: `verify` → `build-cli` (матрица целей) и `build-desktop` (Windows, macOS, Linux) → `checksums` → `publish` (D8–D14).
-- `verify` до сборки проверяет:
+**Фаза 1 — укрепление существующего CI.** Поставляется независимо от фазы 2.
+- Все внешние actions закрепляются по полному SHA с комментарием-тегом (D2). Dependabot обновляет `github-actions` и `npm` в `site/`.
+- Версия FVM закрепляется в `prepare`. Версии системных пакетов печатаются в диагностике (D3).
+- Права минимальные: у каждого workflow `permissions:` верхнего уровня, права записи — только у названных джобов `release.yml`. У каждого checkout — `persist-credentials: false`, у каждого джоба — `timeout-minutes` (D4).
+- В группу concurrency приёмки для `workflow_dispatch` добавляется `run_id` (D5).
+- В ключ кэша `prepare` добавляется архитектура раннера (D6).
+- Ссылка SDK и `flutter doctor` уходят во вход `link-sdk` у `prepare` (D7).
+- Сторож — новый тест `workflow_hygiene_test.dart` (D15).
+
+**Фаза 2 — выпуск по git flow `AGENTS.md` §22.** Новый `.github/workflows/release.yml`:
+- **Запуски:** `push` тега `v*` и `workflow_dispatch` — пробный прогон без публикации (D9).
+- **Джобы:** `verify` → `build-cli` и `build-desktop` → `sign-macos` и `sign-windows` → `checksums` → `publish` (D8).
+- **`verify`** до сборки проверяет (D10):
   - тег аннотированный;
   - коммит тега есть в `master`;
   - итоговый `ci` на этом коммите зелёный;
   - версия тега совпадает с версией продуктов.
-- Артефакты:
-  - `codelab` и `codelab-agent` на нативном раннере каждой цели, с дымовой проверкой версии;
-  - app для трёх ОС;
-  - `SHA256SUMS`;
-  - GitHub Release с телом из раздела `CHANGELOG.md`.
+- **Подпись и упаковка** (D19–D22). Подписывающие джобы работают в защищённом окружении `release`: только теги `v*`, обязательный ревьюер-владелец. Секреты есть только там.
+  - macOS: Developer ID с hardened runtime, нотаризация и сшивание тикета (`.app`, `.dmg`, бинари CLI и агента).
+  - Windows: Authenticode для `.exe` и пакета `.msix`. `Publisher` манифеста MSIX совпадает с Subject сертификата.
+  - Без секретов пробный прогон собирает неподписанные артефакты с предупреждением. Выпуск по тегу без секретов падает до публикации.
+- **Артефакты** (D12, D20):
+  - `codelab` и `codelab-agent` для `linux-x64`, `linux-arm64`, `macos-arm64` и `windows-x64`;
+  - Windows: CLI и агент — zip с подписанными `.exe`;
+  - app: macOS `.dmg`; Windows — `.msix` (существующий пакет `msix`, релизные параметры аргументами `msix:create`, без тестового сертификата) и `.zip` подписанного каталога `Release` для неупакованного запуска (D20а); Linux `.tar.gz` и `.deb`;
+  - `SHA256SUMS`.
+- **GitHub Release** (D14): черновик с признаком pre-release до 1.0 и телом из `CHANGELOG.md`. Публикует владелец вручную. Канал распространения один — GitHub Releases.
+- **Согласованность версии** проверяет `tool/release/release_version.dart` в каждом прогоне `guard` (D11). Правка `CHANGELOG.md` и новостей запускает `guard`.
+- Сторож проверяет форму `release.yml`. Правило «macOS только в `app-e2e-macos.yml`» расширяется на `release.yml` (D15).
 
-  Версии до 1.0 выходят как pre-release, macOS-сборка подписана только ad-hoc (решение владельца).
-- Согласованность версии проверяет `tool/release/release_version.dart` (D11):
-  - `pubspec.yaml` приложений, `msix_version`, константы версий;
-  - раздел `CHANGELOG.md`;
-  - новость `site/src/content/news/<версия>.md`.
+**Фаза 3** (D17, D26):
+- публикация сайта джобом `site-deploy` после `publish` (`[site]`): образ OCI со статикой `site/` пушится в Harbor владельца под robot-учётной записью, тег — версия выпуска. Доставка образа на хост — вне репозитория (Q4b);
+- аттестации происхождения `actions/attest-build-provenance`.
 
-  Сторож проверяет согласованность в каждом прогоне `guard`, а `ci_scope.dart` запускает `guard` при правке `CHANGELOG.md` и новостей.
-- Сторож проверяет форму `release.yml`. Правило «macOS только в `app-e2e-macos.yml`» расширяется на `release.yml`: там сборка, тестов app нет (D15).
-
-**Фаза 3 — после решений владельца** (Q4, Q6):
-- публикация сайта джобом `site-deploy` (`[site]`);
-- аттестации происхождения.
+**Настройки GitHub** выполняет владелец по `docs/ops/ci-and-release.md` (D27):
+- раздельные rulesets: `develop` — `ci`; `master` — `ci` и три `app-e2e-*`, только merge commit;
+- ruleset тегов `v*`;
+- окружение `release`.
 
 **Документы.**
-- `docs/ops/ci-and-release.md` (`docs-writer`): процесс выпуска, требуемая конфигурация rulesets, окружений и защиты тегов, обращение с PR Dependabot.
-- `docs/architecture/testing.md` §74: гигиена workflow и уровень «выпуск».
-- `docs/architecture/proposals/dart-agent-and-clients/12-7-release-and-distribution.md` §12.7.8: переходный этап до 1.0 и расхождения, D16.
+- Новый `docs/ops/ci-and-release.md`.
+- `docs/architecture/testing.md` §74.
+- `12-7-release-and-distribution.md` §12.7.8: переходный этап до 1.0, MSIX вместо Inno Setup, решения 2026-12-07.
 - `AGENTS.md` §22 — после одобрения пользователя.
 
 ## Не входит
 
-- Подпись Developer ID, нотаризация, App Store и App Sandbox для macOS — отложены до 1.0 (решение владельца). Authenticode для Windows, подпись `SHA256SUMS` ключом P-256, каналы `stable`/`beta`/`pinned`, `<base>`, `install.sh`/`install.ps1` и самообновление — задача 9.4 по §12.7, отдельный change.
-- Версии пакетов через `melos version` по пакетам — отдельный change после 0.1.0 (решение владельца). Этот change не вводит общий файл версии и не проверяет версии библиотечных пакетов.
-- Автоматическая постановка тега и автоматический обратный merge в `develop`. Тег и обратный pull request остаются ручными шагами мейнтейнера (D9).
-- Изменение состава `ci.yml`, `check`, `fullJobs`, событий запуска `app-e2e-*.yml`, критерия сводки раннера (PR #592) и прогонов app на устройстве. Device- и simulator-джобов на pull request в `develop` по-прежнему нет (§21).
-- Настройка rulesets, окружений и Pages в GitHub. Это действия владельца; change описывает требуемую конфигурацию в `docs/ops/`.
-- SBOM (Q6), AppImage, MSIX и установщик Windows (Q5).
+- Подпись `SHA256SUMS` ключом P-256, каналы `stable`/`beta`/`pinned`, `<base>`, `install.sh`/`install.ps1`, самообновление, App Store и App Sandbox — задача 9.4 по §12.7, отдельный change.
+- Версии пакетов через `melos version` по пакетам — отдельный change (решение владельца). Общего файла версии и проверки версий библиотек здесь нет.
+- Автоматическая постановка тега и автоматический обратный merge в `develop` (D9).
+- Изменение состава `ci.yml`, `check`, `fullJobs`, событий `app-e2e-*.yml`, критерия сводки раннера (PR #592) и ad-hoc подписи debug-сборок приёмки. Device- и simulator-джобов на pull request в `develop` по-прежнему нет (§21).
+- SBOM (решение владельца), AppImage, `.msi`, Inno Setup.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `release-pipeline` — workflow выпуска по тегу, проверка тега, артефакты, контрольные суммы, GitHub Release, согласованность версии выпуска.
+- `release-pipeline` — workflow выпуска по тегу, проверка тега, артефакты, подпись и нотаризация, контрольные суммы, аттестации, GitHub Release, согласованность версии выпуска.
 
 ### Modified Capabilities
 
 - `testing-quality` — ADDED «Гигиена workflow CI»; MODIFIED «Непрерывная интеграция» (macOS-хосты допустимы и в `release.yml`).
-- `project-site` — ADDED «Публикация сайта при выпуске» (фаза 3; текст уточняется после Q4).
+- `project-site` — ADDED «Публикация сайта при выпуске».
 
 ## Impact
 
-- **CI:** `.github/workflows/ci.yml` и `app-e2e-{linux,macos,windows}.yml` — закрепление, права, concurrency, общий вход `prepare`. `.github/actions/prepare/action.yml` — версия FVM, вход `link-sdk`, ключ кэша. Новые `.github/workflows/release.yml` и `.github/dependabot.yml`. Любой файл вне пакетов даёт полный прогон `ci.yml` (`ci_scope.dart`) — ожидаемо.
-- **Инструменты:** новый каталог `tool/release/` (`release_version.dart` — логика, `release_check.dart` — CLI). Только `dart:io`, как `tool/ci/`. В `tool/ci/ci_scope.dart` — правило «`CHANGELOG.md` и `site/src/content/news/**` добавляют `guard`».
-- **Тесты:** в `packages/dart/codelab_architecture_tests/test/` — новые `workflow_hygiene_test.dart`, `release_version_test.dart`, `release_workflow_test.dart`; правки `ci_scope_test.dart`. `rules.dart` и `pubspec_allowlist_test.dart` не меняются: новых пакетов и импортов нет.
-- **Пакеты и приложения:** код `lib/` не меняется. Граф пакетов в `README.md` не меняется.
-- **Документы:** `docs/ops/ci-and-release.md` (новый), `docs/ops/README.md`, `docs/architecture/testing.md` §74, §12.7.8, `packages/dart/codelab_architecture_tests/README.md`, `apps/codelab_desktop/{macos,windows,linux}/README.md`, `AGENTS.md` §22 (после одобрения).
-- **Зависимость от других changes:** фаза 1 начинается после merge PR #592. MODIFIED «Непрерывная интеграция» опирается на текст дельты `add-linux-e2e-ci`. Поэтому этот change архивируется после `add-linux-e2e-ci` и после `align-cross-cutting-specs`, если тот архивируется раньше; тексты сверяются при архивации (задача 0.3).
+- **CI:**
+  - меняются `.github/workflows/ci.yml`, `app-e2e-{linux,macos,windows}.yml` и `.github/actions/prepare/action.yml`;
+  - новые `.github/workflows/release.yml` и `.github/dependabot.yml`;
+  - файлы вне пакетов дают полный прогон `ci.yml` — ожидаемо.
+- **Инструменты:** новый каталог `tool/release/` (`release_version.dart`, `release_check.dart`; только `dart:io`). Правило `guard` в `tool/ci/ci_scope.dart`.
+- **Упаковка:** релизные параметры MSIX передаются аргументами `msix:create` (D20). `msix_config` для разработки не меняется, кроме возможного ключа `publisher` по задаче 2.9. Новый `site/Dockerfile` — образ сайта (D17). `project.pbxproj`, entitlements и `lib/` не меняются.
+- **Тесты:** в `packages/dart/codelab_architecture_tests/test/` — новые `workflow_hygiene_test.dart`, `release_version_test.dart`, `release_workflow_test.dart`, правки `ci_scope_test.dart`. `rules.dart` и `pubspec_allowlist_test.dart` не меняются.
+- **Граф пакетов** в `README.md` не меняется.
+- **Документы:** `docs/ops/ci-and-release.md` (новый), `docs/ops/README.md`, `docs/architecture/testing.md` §74, §12.7.2 и §12.7.8, README сторожа и `apps/codelab_desktop/{macos,windows,linux}/README.md`, `AGENTS.md` §22 (после одобрения).
+- **Зависимость от других changes:** фаза 1 начинается после merge PR #592. Этот change архивируется после `add-linux-e2e-ci` (задача 0.3).

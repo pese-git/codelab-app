@@ -3,14 +3,19 @@
 ### Requirement: Гигиена workflow CI
 Файлы `.github/workflows/*.yml` и composite actions `.github/actions/**/action.yml` SHALL соблюдать правила цепочки поставки и минимальных прав (design.md change `harden-ci-and-add-release-pipeline`, D2–D7):
 - каждая ссылка `uses:` на внешний action SHALL указывать полный SHA коммита из 40 шестнадцатеричных символов, за которым в той же строке идёт комментарий с тегом версии (`# vX.Y.Z`); локальные ссылки `./…` из правила исключены;
-- `.github/dependabot.yml` SHALL объявлять экосистему `github-actions` с каталогами `/` и каждым каталогом `.github/actions/<имя>`;
+- `.github/dependabot.yml` SHALL объявлять:
+  - экосистему `github-actions` с каталогами `/` и каждым каталогом `.github/actions/<имя>`;
+  - экосистему `npm` с каталогом `/site`.
+
+  Обе экосистемы — с `target-branch: develop`. Экосистему `pub` файл НЕ SHALL объявлять;
 - активация FVM SHALL указывать явную версию, заданную в одном месте — `prepare`;
-- каждый workflow SHALL задавать `permissions:` на верхнем уровне без прав записи; права записи (`write`) SHALL встречаться только на уровне джоба и только в джобах `release.yml`, названных требованием `release-pipeline` «Workflow выпуска»;
+- каждый workflow SHALL задавать `permissions:` на верхнем уровне без прав записи; права записи (`write`) SHALL встречаться только на уровне джоба и только в джобах `release.yml`, названных требованием `release-pipeline` «Workflow выпуска»: `publish`, `attest` и `site-deploy` — `contents`/`attestations`/`id-token` по этому требованию, `sign-windows` — только `id-token: write` (Authenticode через OIDC, design.md, Q11 (а));
 - каждый шаг `actions/checkout` SHALL задавать `persist-credentials: false`;
 - каждый джоб SHALL задавать `timeout-minutes`;
-- в workflow с событием `workflow_dispatch` группа `concurrency` SHALL включать `github.run_id` для этого события: два ручных запуска одной ветки не вытесняют и не отменяют друг друга.
+- в workflow с событием `workflow_dispatch` группа `concurrency` SHALL включать `github.run_id` для этого события: два ручных запуска одной ветки не вытесняют и не отменяют друг друга;
+- workflow приёмки app (`app-e2e-*.yml`) SHALL брать общие шаги из composite action `./.github/actions/prepare` с входом `link-sdk: 'true'` (design.md, D7) и НЕ SHALL содержать собственных шагов `fvm use` и `flutter doctor`.
 
-Нарушение SHALL ронять сторож (`workflow_hygiene_test.dart`) сообщением с путём файла, номером строки и названием правила.
+Нарушение SHALL ронять сторож (`workflow_hygiene_test.dart`; правило `.github/dependabot.yml` — `dependabot_test.dart`) сообщением с путём файла, номером строки и названием правила.
 
 #### Scenario: Action по тегу
 - **WHEN** в `.github/workflows/ci.yml` есть строка `- uses: actions/checkout@v4`
@@ -27,6 +32,10 @@
 #### Scenario: Composite action без каталога в Dependabot
 - **WHEN** есть `.github/actions/prepare/action.yml`, а `.github/dependabot.yml` объявляет `github-actions` только для каталога `/`
 - **THEN** сторож падает и называет каталог `/.github/actions/prepare`
+
+#### Scenario: Dependabot для сайта
+- **WHEN** `.github/dependabot.yml` не объявляет экосистему `npm` для каталога `/site` или объявляет экосистему `pub`
+- **THEN** сторож падает и называет экосистему
 
 #### Scenario: FVM без версии
 - **WHEN** `prepare` активирует FVM командой `dart pub global activate fvm` без версии
@@ -47,6 +56,14 @@
 #### Scenario: Ручные запуски приёмки не вытесняют друг друга
 - **WHEN** сторож читает блок `concurrency:` в `app-e2e-windows.yml`, `app-e2e-macos.yml` и `app-e2e-linux.yml`
 - **THEN** выражение группы содержит `github.run_id` для события `workflow_dispatch`, а `cancel-in-progress` истинно только для `pull_request`
+
+#### Scenario: Приёмка берёт общие шаги из prepare
+- **WHEN** `app-e2e-linux.yml` вызывает `./.github/actions/prepare` без `link-sdk: 'true'` или содержит свой шаг `fvm use --force` либо `fvm flutter doctor -v`
+- **THEN** сторож падает (`workflow_hygiene_test.dart`) с путём файла, номером строки и правилом общих шагов приёмки
+
+#### Scenario: Подпись Windows получает только OIDC-токен
+- **WHEN** джоб `sign-windows` в `release.yml` объявляет `contents: write` или `attestations: write`
+- **THEN** сторож падает: у `sign-windows` допустимо только `id-token: write` (`release_workflow_test.dart`)
 
 ## MODIFIED Requirements
 

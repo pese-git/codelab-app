@@ -1,74 +1,172 @@
 Задачи с кодом идут парами «тест → реализация» (TDD, `packages/dart/codelab_agent_core/AGENTS.md` §2). Красный тест — отдельный коммит до кода; коммит — только по просьбе пользователя. В скобках — требование и сценарий дельты или решение design.md.
 
 **Пути и исполнители.** Меток `[protocol]`, `[agent]`, `[client]`, `[desktop]` в этом change нет. Метка `[site]` — только у публикации сайта (фаза 3). Исполнитель остальных задач указан в тексте:
-- **CI** — `.github/workflows/*.yml`, `.github/actions/prepare/action.yml`, `.github/dependabot.yml`, `tool/release/**`, тесты `packages/dart/codelab_architecture_tests/test/{workflow_hygiene,release_version,release_workflow,ci_scope}_test.dart` и `test/support/workflow_lines.dart`. Зоны в таблице `CLAUDE.md` нет: **оркестратор спрашивает пользователя** и показывает разбиение до старта. Прецедент `add-windows-e2e-ci`, `add-macos-e2e-ci` и `add-linux-e2e-ci` — `acp-protocol-engineer`.
-- **site-engineer** — правило `tool/ci/ci_scope.dart` для `site/src/content/news/**` (ветка сайта в `ci_scope.dart`, зона по `CLAUDE.md`) и задачи `[site]`.
-- **desktop-engineer** — шаги сборки и упаковки app в `release.yml`, если владелец CI-зоны их передаёт: знание `apps/codelab_desktop/{macos,windows,linux}/`.
-- **codelab-architect** — `docs/architecture/**` и `openspec/**`; `AGENTS.md` — только после одобрения пользователя.
+- **CI** — `.github/workflows/*.yml`, `.github/actions/prepare/action.yml`, `.github/dependabot.yml`, `tool/release/**`, тесты `packages/dart/codelab_architecture_tests/test/{workflow_hygiene,dependabot,release_version,release_workflow,ci_scope}_test.dart` и `test/support/{workflow_lines,workflow_hygiene,dependabot}.dart`. Исполнитель — `ci-engineer` (зона CI в таблице `CLAUDE.md`); джоб `site` и ветка сайта в `tool/ci/ci_scope.dart` остаются у `site-engineer`.
+- **desktop-engineer** — параметры релизной сборки MSIX (`apps/codelab_desktop/pubspec.yaml`, `apps/codelab_desktop/windows/README.md`) и шаги сборки, подписи и упаковки app в `release.yml`, если владелец CI-зоны их передаёт: знание `apps/codelab_desktop/{macos,windows,linux}/`.
+- **site-engineer** — правило `tool/ci/ci_scope.dart` для `site/src/content/news/**` (ветка сайта, зона по `CLAUDE.md`) и задачи `[site]`, включая `site/Dockerfile`.
+- **codelab-architect** — `docs/architecture/**`, `openspec/**`; `AGENTS.md` — только после одобрения пользователя.
 - **docs-writer** — `docs/ops/**`, README и `doc/` приложений и пакетов.
-- **Пользователь** — настройки GitHub (rulesets, environments, Pages, переменные репозитория) и запуск `gh workflow run`.
+- **Владелец** — настройки GitHub (rulesets, окружение `release`, секреты, переменные репозитория), запуск `gh workflow run`, одобрение развёртываний, ручная публикация черновика выпуска.
 
-Что проверяется только на хосте GitHub (1.16, 2.12, 2.13, 3.3): результат — ссылка на запуск Actions в отчёте исполнителя. Утверждать «прошло» без запуска нельзя (`AGENTS.md` §21). `workflow_dispatch` доступен только для workflow из ветки по умолчанию (`develop`), поэтому прогоны — после merge соответствующей фазы.
+Что проверяется только на хосте GitHub (1.16, 2.13, 2.14, 3.3, 3.5): результат — ссылка на запуск Actions в отчёте исполнителя. Утверждать «прошло» без запуска нельзя (§21). `workflow_dispatch` доступен только для workflow из `develop`, поэтому прогоны — после merge фазы.
 
 ## 0. Условия старта
 
-- [ ] 0.1 (codelab-architect) Решения пользователя по Q1–Q10 записаны в design.md с датой. Если решение меняет объём, правятся дельта и задачи: Q4 — текст project-site «Публикация сайта при выпуске» или его удаление; Q5 — имена артефактов в D12; Q8 — перечень целей. Фаза 1 зависит только от Q10. Фаза 2 зависит от Q1, Q3, Q5, Q8, Q9; без Q1 задачи 2.11 и далее не начинаются.
-- [ ] 0.2 (CI) До задач 1.12–1.13 и до любых правок `app-e2e-*.yml`: PR #592 (`feature/e2e-ci-shared-gate`) влит в `develop` — `git log origin/develop -- tool/e2e/ci_run_app_e2e.sh` не пуст. Если PR закрыт без merge — остановиться и вернуть вопрос архитектору: D7 опирается на `ci_run_app_e2e.sh`.
-- [ ] 0.3 (codelab-architect) Перед архивацией: `add-linux-e2e-ci` архивирован раньше этого change. MODIFIED «Непрерывная интеграция» этой дельты собран 2026-12-07 из текста главной спеки после архивации `align-cross-cutting-specs` (в рабочем дереве на момент подготовки она ещё не закоммичена). Изменено только:
+- [x] 0.1 (codelab-architect) Решения владельца по Q1–Q10 первой редакции внесены в design.md (2026-12-07; D2, D12, D14, D17, D19–D22, D26, D27), дельты и задачи обновлены.
+- [x] 0.1а (codelab-architect) Ответы на Q4a (Harbor → D17), Q5a (→ D23), Q12 (→ D24) внесены в design.md (2026-12-07); runbook для владельца — D25 и задача 2.16а.
+- [ ] 0.1б (codelab-architect) Ответ на Q11 внесён в design.md с датой: выбран вариант Authenticode, имена секретов и переменных в D21 уточнены. При (а) `id-token: write` у `sign-windows` уже допущен дельтой, сторож 2.6 его разрешает. Без Q11 не начинается Windows-часть 2.10. Фазу 1 и runbook это не блокирует.
+- [x] 0.1г (codelab-architect) Ответ на Q13 — включить `.zip` каталога `Release` — внесён в design.md (D20а, 2026-12-07), дельта и задачи обновлены.
+- [ ] 0.1в (codelab-architect) Ответ на Q4b записан в design.md. Задачи репозитория он не блокирует: охват заканчивается push в Harbor; ответ попадает в `docs/ops/` задачей 3.3.
+- [x] 0.2 (CI) До задач 1.12–1.13 и любых правок `app-e2e-*.yml`: PR #592 влит в `develop` — `git log origin/develop -- tool/e2e/ci_run_app_e2e.sh` не пуст. Если PR закрыт без merge — остановиться и вернуть вопрос архитектору (D7).
+- [ ] 0.3 (codelab-architect) Перед архивацией: `add-linux-e2e-ci` архивирован раньше этого change. MODIFIED «Непрерывная интеграция» собран 2026-12-07 из главной спеки после архивации `align-cross-cutting-specs` (в рабочем дереве на момент подготовки не закоммичена). Изменены только:
   - норма о macOS-хостах и сценарий «macOS-хосты только в приёмке app и в выпуске»;
   - упоминание Linux-приёмки;
-  - «единственный обязательный статус из `ci.yml`» вместо «единственный обязательный статус».
+  - «единственный обязательный статус из `ci.yml`».
 
-  При архивации — сверить с главной спекой после `add-linux-e2e-ci` и перенести её правки, проверив, что остальные нормы сохранились. Реализацию это не блокирует.
+  При архивации сверить с главной спекой после `add-linux-e2e-ci`. Реализацию это не блокирует.
 
 ## 1. Фаза 1 — укрепление CI (отдельный pull request, независим от фазы 2; D1–D7, D15)
 
-- [ ] 1.1 (CI) Общий помощник `test/support/workflow_lines.dart`: разбор `runs-on`, блока `on:`, джобов, `permissions:`, `concurrency:` и шагов `uses:` построчно. В него переносится повторяющийся разбор из `ci_scope_test.dart` без изменения проверок; `ci_scope_test.dart` до и после зелёный (D15, рефакторинг под защитой существующих тестов).
-- [ ] 1.2 (CI) Тест — `workflow_hygiene_test.dart`, правило закрепления SHA: сценарии «Action по тегу», «Action по SHA с тегом», «Локальный action» (гигиена workflow). Негативные случаи — на временных файлах. Проверка настоящего `.github/` красная.
-- [ ] 1.3 (CI) Реализация: все внешние `uses:` в `ci.yml`, `app-e2e-{windows,macos,linux}.yml` и `prepare` закреплены по SHA с комментарием `# vX.Y.Z` (D2). SHA берётся из тега той же мажорной версии, которая используется сейчас; обновление версий — не здесь. 1.2 зелёный.
-- [ ] 1.4 (CI) Тест — правила прав, лимитов и токена: сценарии «Право записи в проверке кода», «Джоб без лимита времени», «Checkout с токеном в .git/config». Права записи разрешены только в `release.yml` (`publish`, `site-deploy`; пока файла нет — правило ничего не исключает). Ожидаемо красный только по `persist-credentials` (`ci.yml`, `app-e2e-macos.yml`, `app-e2e-windows.yml`); права и лимиты уже соблюдены — эта часть характеризационная, её проверяют негативные случаи на временных файлах.
-- [ ] 1.5 (CI) Реализация: `persist-credentials: false` у каждого `actions/checkout` (D4). Джоб `scope` в `ci.yml` проверить по журналу pull request: `git diff origin/develop` работает без токена в `.git/config`. 1.4 зелёный.
-- [ ] 1.6 (CI) Тест — сценарий «FVM без версии».
-- [ ] 1.7 (CI) Реализация: версия FVM в `prepare` — одна переменная (`env` шага), равная проверенной версии на момент реализации; ключ кэша `fvm-${{ runner.os }}-${{ runner.arch }}-…` и `restore-keys` с архитектурой (D3, D6). Тест 1.6 зелёный; наличие `runner.arch` в ключе — проверка того же теста.
-- [ ] 1.8 (CI) Тест — сценарий «Ручные запуски приёмки не вытесняют друг друга».
-- [ ] 1.9 (CI) Реализация: группа concurrency трёх `app-e2e-*.yml` по D5. Тест 1.8 зелёный; три теста «…-приёмка не идёт на pull request в develop» зелёные.
-- [ ] 1.10 (CI) Тест — сценарий «Composite action без каталога в Dependabot»: каталоги из `.github/actions/*/` сверяются с `directories` экосистемы `github-actions`; при Q10 (б) — ещё запись `npm` для `/site`.
-- [ ] 1.11 (CI) Реализация: `.github/dependabot.yml` по D2 и решению Q10 — `weekly` для `github-actions`, `monthly` для `npm` при (б), группировка, `target-branch: develop`. Тест 1.10 зелёный.
-- [ ] 1.12 (CI) Тест (после 0.2) — в `workflow_hygiene_test.dart`: каждый `app-e2e-*.yml` вызывает `./.github/actions/prepare` с `link-sdk: 'true'` и не содержит собственных строк `fvm use` и `flutter doctor`. Тест «Приёмка app только в своих workflow» по-прежнему проверяет `prepare` (D7).
-- [ ] 1.13 (CI) Реализация: вход `link-sdk` у `prepare` (ссылка SDK, восстановление `.fvmrc`/`.gitignore`, `fvm flutter doctor -v`) и удаление этих шагов из трёх workflow (D7). Тесты 1.12, «Приёмка app только в своих workflow» и три теста приёмки зелёные.
-- [ ] 1.14 (CI) Диагностика по D3 (без теста сторожа, проверяется ревью и прогоном 1.16): в `app-e2e-linux.yml` — `dpkg-query -W` для перечня пакетов в шаге «Host diagnostics»; в `app-e2e-macos.yml` — `HOMEBREW_NO_AUTO_UPDATE=1` у `brew install displayplacer` и печать версии формулы.
-- [ ] 1.15 (CI) Локальные проверки §21: `fvm dart format --set-exit-if-changed` изменённых файлов, `fvm dart analyze` в `codelab_architecture_tests`, `fvm dart run melos run guard`. В описании pull request — перечень и пометка, что полный `check` не запускался.
-- [ ] 1.16 (Пользователь, отчёт — CI) После merge фазы 1 по просьбе пользователя: `gh workflow run ci --ref develop`, `gh workflow run app-e2e-linux --ref develop`, `gh workflow run app-e2e-macos --ref develop`, `gh workflow run app-e2e-windows --ref develop`. В отчёте — ссылки, зелёные итоги и строки диагностики 1.14. Красный прогон из-за закрепления или `prepare` — исправление отдельной веткой до фазы 2.
-- [ ] 1.17 (codelab-architect) `docs/architecture/testing.md` §74 — абзац о гигиене workflow: нормы — ссылкой на требование «Гигиена workflow CI», обоснование D2–D7 (D16).
-- [ ] 1.18 (docs-writer) `packages/dart/codelab_architecture_tests/README.md` — строка `workflow_hygiene_test.dart`. `docs/ops/ci-and-release.md` (новый) — разделы «Workflow», «Требуемая конфигурация GitHub» (ruleset `develop` и `master` по Q7, ruleset тегов, текущее фактическое состояние из design.md «Context») и «Pull request Dependabot»; строка в `docs/ops/README.md`.
+- [x] 1.1 (CI) Общий помощник `test/support/workflow_lines.dart`: разбор `runs-on`, `on:`, джобов, `permissions:`, `concurrency:`, `environment:`, `env:` шагов и `uses:` построчно. Повторяющийся разбор из `ci_scope_test.dart` переносится без изменения проверок; `ci_scope_test.dart` зелёный до и после. Геттеры `WorkflowJob.environment` и `WorkflowStep.envNames` фазе 1 не нужны: их использует `release_workflow_test.dart` в фазе 2 (2.6 — окружение `release` и секреты через `env:`), `ci-engineer` не дублирует этот разбор.
+- [x] 1.2 (CI) Тест — `workflow_hygiene_test.dart`, закрепление SHA: сценарии «Action по тегу», «Action по SHA с тегом», «Локальный action». Негативные случаи — на временных файлах. Проверка настоящего `.github/` красная.
+- [x] 1.3 (CI) Реализация: все внешние `uses:` в `ci.yml`, `app-e2e-*.yml` и `prepare` закреплены по SHA с `# vX.Y.Z`. SHA — для тега той же мажорной версии, что сейчас (D2). 1.2 зелёный.
+- [x] 1.4 (CI) Тест — сценарии «Право записи в проверке кода», «Джоб без лимита времени», «Checkout с токеном в .git/config». Красный по `persist-credentials` (`ci.yml`, `app-e2e-macos.yml`, `app-e2e-windows.yml`). Права и лимиты уже соблюдены — эта часть характеризационная, её проверяют негативные случаи.
+- [x] 1.5 (CI) Реализация: `persist-credentials: false` у каждого checkout (D4). По журналу pull request проверить, что `git diff origin/develop` в `scope` работает. 1.4 зелёный.
+- [x] 1.6 (CI) Тест — сценарий «FVM без версии».
+- [x] 1.7 (CI) Реализация: версия FVM — одна переменная в `prepare`; ключ кэша и `restore-keys` с `runner.arch` (D3, D6). 1.6 зелёный, `runner.arch` проверяет тот же тест.
+- [x] 1.8 (CI) Тест — сценарий «Ручные запуски приёмки не вытесняют друг друга».
+- [x] 1.9 (CI) Реализация: concurrency трёх `app-e2e-*.yml` по D5. 1.8 и три теста приёмки зелёные.
+- [x] 1.10 (CI) Тест — сценарии «Composite action без каталога в Dependabot» и «Dependabot для сайта».
+- [x] 1.11 (CI) Реализация: `.github/dependabot.yml` — `github-actions` (`/`, `/.github/actions/prepare`, `weekly`) и `npm` (`/site`, `monthly`), группировка, `target-branch: develop` (D2). 1.10 зелёный.
+- [x] 1.12 (CI) Тест (после 0.2): каждый `app-e2e-*.yml` вызывает `prepare` с `link-sdk: 'true'` и не содержит своих `fvm use` и `flutter doctor` (D7).
+- [x] 1.13 (CI) Реализация: вход `link-sdk` у `prepare`, удаление шагов из трёх workflow. 1.12, «Приёмка app только в своих workflow» и три теста приёмки зелёные.
+- [x] 1.14 (CI) Диагностика D3, проверяется ревью и прогоном 1.16: `dpkg-query -W` в Linux-приёмке; `HOMEBREW_NO_AUTO_UPDATE=1` и версия `displayplacer` в macOS-приёмке.
+- [x] 1.15 (CI) Локальные проверки §21: формат изменённых файлов, `fvm dart analyze` в `codelab_architecture_tests`, `fvm dart run melos run guard`. В описании pull request — перечень и пометка, что полный `check` не запускался.
+- [ ] 1.16 (Владелец, отчёт — CI) После merge фазы 1: `gh workflow run ci --ref develop` и три `gh workflow run app-e2e-<ос> --ref develop`. Ссылки, зелёные итоги, строки диагностики 1.14.
+- [x] 1.17 (codelab-architect) `docs/architecture/testing.md` §74 — гигиена workflow: нормы ссылкой на требование, обоснование D2–D7.
+- [x] 1.18 (docs-writer) `packages/dart/codelab_architecture_tests/README.md` — `workflow_hygiene_test.dart`. Новый `docs/ops/ci-and-release.md` — разделы «Workflow», «Требуемая конфигурация GitHub» (D27 и текущее состояние из design.md «Context»), «Pull request Dependabot». Строка в `docs/ops/README.md`.
+- [ ] 1.19 (Владелец) Настройки D27 для веток: раздельные rulesets `develop` (`ci`) и `master` (`ci` и три `app-e2e-*`, только merge commit), ruleset тегов `v*`. Можно сразу после фазы 1: от `release.yml` не зависят. Исполнитель их не меняет.
 
-## 2. Фаза 2 — выпуск по тегу (D8–D14, D15)
+## 2. Фаза 2 — выпуск по тегу (D8–D14, D19–D22, D15)
 
-- [ ] 2.1 (CI) Тест — `release_version_test.dart`, модульные тесты на временном дереве: сценарии «Расходится константа», «Нет раздела CHANGELOG», «Нет новости или другая дата», «Номер сборки desktop не учитывается», «Пре-релиз» (согласованность версии выпуска), «Тег не совпадает с версией», «Имя тега не semver» (проверка тега до сборки). Красный: `tool/release/` нет.
-- [ ] 2.2 (CI) Реализация: `tool/release/release_version.dart` (логика, только `dart:io`, doc-комментарии по §15) и `tool/release/release_check.dart` (CLI `--tag`, коды `0`/`1`/`64`) (D11). Тест 2.1 зелёный.
-- [ ] 2.3 (CI) Тест на настоящем дереве — сценарий «Согласованное дерево». Зелёный с первого запуска: дерево согласовано на `0.1.0`. Это характеризационный инвариант, его поведение при расхождении проверяют негативные тесты 2.1.
+- [ ] 2.1 (CI) Тест — `release_version_test.dart` на временном дереве: сценарии «Расходится константа», «Нет раздела CHANGELOG», «Нет новости или другая дата», «Номер сборки desktop не учитывается», «Пре-релиз», «Версия MSIX не соответствует», «Тег не совпадает с версией», «Имя тега не semver». Красный.
+- [ ] 2.2 (CI) Реализация: `tool/release/release_version.dart` и `tool/release/release_check.dart` (`--tag`, коды `0`/`1`/`64`, doc-комментарии §15) (D11). 2.1 зелёный.
+- [ ] 2.3 (CI) Тест на настоящем дереве — «Согласованное дерево». Зелёный сразу: характеризационный инвариант, поведение при расхождении проверяет 2.1.
 - [ ] 2.4 (site-engineer) Тест — `ci_scope_test.dart`, сценарий «Правка CHANGELOG или новости запускает сторож». Красный.
-- [ ] 2.5 (site-engineer) Реализация: правило в `tool/ci/ci_scope.dart` — `CHANGELOG.md` в корне и `site/src/content/news/**` добавляют `guard`; признак `site` для новостей прежний (D11). Тесты 2.4 и группа `site` зелёные.
-- [ ] 2.6 (CI) Тест — `release_workflow_test.dart`: сценарии «Форма workflow выпуска», «Выпуск не идёт на pull request», «Ad-hoc подпись macOS без секретов». В `ci_scope_test.dart` тест «macOS-джобы только в app-e2e-macos.yml» → «…и release.yml» (сценарий «macOS-хосты только в приёмке app и в выпуске»). Красный: `release.yml` нет.
-- [ ] 2.7 (CI) Реализация: `release.yml` — события, права, concurrency, джоб `verify` по D10 (аннотированный тег, `release_check.dart --tag`, достижимость из `origin/master`, опрос `ci` до 60 минут; для `workflow_dispatch` — только версия) и `build-cli` — матрица целей D12/Q8, `prepare`, `build:cli`, `build:agent`, дымовые проверки `--version` и `initialize`, переименование, `upload-artifact` с `retention-days: 7`. Все `uses:` закреплены по SHA (гигиена). Тесты 2.6 (кроме части про macOS-сборку app), 1.2, 1.4 зелёные.
-- [ ] 2.8 (CI или desktop-engineer по решению оркестратора) Реализация `build-desktop` по D12 и Q5. macOS: `macos-15`, `flutter build macos --release` с `FLUTTER_XCODE_*` ad-hoc, `lipo -archs`, `hdiutil create -format UDZO`. Windows: `windows-2022`, `build:windows`, zip каталога `Release`. Linux: `ubuntu-22.04`, пакеты из `linux/README.md`, `build:linux:deb` с `DEBFULLNAME`/`DEBEMAIL` из `vars.` по Q5, `.tar.gz` бандла. Переименование по схеме D12. Тест 2.6 полностью зелёный.
-- [ ] 2.9 (CI) Тест — `release_version_test.dart`, сценарий «Тело выпуска из CHANGELOG» и случай «нет раздела для `--notes`» (ненулевой код). Красный.
-- [ ] 2.10 (CI) Реализация `--notes <версия>` в `release_check.dart`. Тест 2.9 зелёный.
-- [ ] 2.11 (CI; после Q1, Q3, Q9) Реализация: джоб `checksums` (D13: `LC_ALL=C`, `sha256sum`, сортировка, проверка `sha256sum -c`) и `publish` (D14: окружение по Q3, `gh release create` с `--notes-file`, `--prerelease` для `<1.0.0` и суффикса, `--draft` по Q9, ошибка при существующем выпуске, напоминание об обратном merge в Step Summary; условие `github.event_name == 'push'`). Тесты 2.6, 1.2, 1.4 зелёные.
-- [ ] 2.12 (Пользователь, отчёт — CI) После merge фазы 2 по просьбе пользователя: `gh workflow run release --ref develop` — пробный прогон (сценарий «Пробный прогон ничего не публикует»). В отчёте — ссылка, перечень артефактов и `SHA256SUMS`, дымовые проверки, `lipo -archs`, длительность джобов, `publish` — `skipped`. Каждый артефакт app вручную запущен на своей ОС (риск «release-сборка не проходила приёмку»). Красный прогон — исправление отдельной веткой.
-- [ ] 2.13 (Пользователь, отчёт — CI) Первый настоящий выпуск после 2.12 — следующий тег по §22. Ссылка на запуск `release.yml` и на GitHub Release; проверка сценариев «Версия до 1.0 — pre-release», «Каждый файл в SHA256SUMS» и тела выпуска. Сценарии «Лёгкий тег», «Коммит вне master», «Красный ci на коммите тега» и «Выпуск уже существует» проверяются на временном теге вида `v0.0.0-ci.N` на ветке `develop` только при согласии пользователя; иначе — ревью кода `verify`/`publish`, отмеченное в отчёте как непроверенное прогоном.
-- [ ] 2.14 (codelab-architect) `docs/architecture/testing.md` §74.2 «Выпуск» (D10, D16). `12-7-release-and-distribution.md` §12.7.8 — «Переходный этап до 1.0»: итог Q1, исправление `main` → `master`, формат заголовка `CHANGELOG.md`, `macos-13`, идентификатор (design.md «Context», расхождения 2–5).
-- [ ] 2.15 (docs-writer) `docs/ops/ci-and-release.md` — разделы «Процесс выпуска» (§22 шаг за шагом, ручной запуск артефактов, перезапуск `verify`, удаление частичного выпуска) и «Пробный прогон». `apps/codelab_desktop/{macos,windows,linux}/README.md` — сборка выпуска в CI и имена артефактов. `packages/dart/codelab_architecture_tests/README.md` — `release_version_test.dart`, `release_workflow_test.dart`, переименованный тест macOS.
-- [ ] 2.16 (codelab-architect, после одобрения пользователя) `AGENTS.md` §22: тег на merge commit в `master` запускает `release.yml`, `verify` проверяет тег, обратный merge — ручной pull request; ссылка на `docs/ops/ci-and-release.md`.
+- [ ] 2.5 (site-engineer) Реализация правила в `tool/ci/ci_scope.dart` (D11). 2.4 и группа `site` зелёные.
+- [ ] 2.6 (CI) Тест — `release_workflow_test.dart`: сценарии «Форма workflow выпуска», «Секрет вне подписывающего джоба», «Выпуск не идёт на pull request», «MSIX без тестового сертификата», «Секрет не печатается». Переименование теста macOS в `ci_scope_test.dart` — сценарий «macOS-хосты только в приёмке app и в выпуске». Красный.
+- [ ] 2.7 (CI) Реализация `release.yml`, часть 1:
+  - события, права, concurrency;
+  - `verify` по D10;
+  - `build-cli` — четыре цели D12, дымовые проверки `--version` и `initialize`, `upload-artifact` с `retention-days: 7`.
 
-## 3. Фаза 3 — после решений владельца (Q4, Q6, Q7)
+  Гигиена 1.2, 1.4 и сценарии формы 2.6 зелёные.
+- [ ] 2.8 (CI или desktop-engineer) Реализация `build-desktop` по D12:
+  - macOS: `macos-15`, ad-hoc `FLUTTER_XCODE_*`, `lipo -archs`, `.app` в артефакт;
+  - Windows: `windows-2022`, `build:windows`, каталог `Release` в артефакт; упаковка zip и MSIX — в `sign-windows` после подписи (D20а);
+  - Linux: `ubuntu-22.04`, пакеты из `linux/README.md`, `build:linux:deb` с `vars.DEBFULLNAME`/`DEBEMAIL` (D23: пробный прогон — заглушка и `::warning::`, тег без переменных — `::error::`), `.tar.gz`.
+- [ ] 2.9 (desktop-engineer) Параметры релизной сборки MSIX (D20). Тест → реализация:
+  - **тест** — `release_workflow_test.dart`, сценарий «MSIX без тестового сертификата»: релизный вызов `msix:create` содержит `--build-windows false`, `--sign-msix false` и `--publisher` из `vars.MSIX_PUBLISHER`; `release_version_test.dart` — сценарий «Версия MSIX не соответствует» (уже в 2.1). Красный;
+  - **реализация** — шаг упаковки в `sign-windows` через `melos exec --scope=codelab_desktop -- fvm dart run msix:create …` с `--output-name`/`--output-path` по схеме D12;
+  - `msix_config` для разработки остаётся (`sign_msix: true`, тестовый сертификат). Если локальной сборке без подписи нужен ключ `publisher`, он добавляется с комментарием;
+  - проверить по журналу пробного прогона, что `--sign-msix false` действительно не вызывает `signtool` пакета `msix`, и что минимальная версия Windows в манифесте — 10.0.17763 (1809);
+  - `apps/codelab_desktop/windows/README.md` (совместно с docs-writer в 2.16) — публикатор и сертификат, релизная сборка в CI. Inno Setup в выпуск не входит.
+- [ ] 2.10 (CI или desktop-engineer; Windows-часть — после Q11) Реализация `sign-macos` и `sign-windows` по D19, D21, D22:
+  - проверка секретов первым шагом: `push` — ошибка с именами, `workflow_dispatch` — предупреждение и неподписанный режим;
+  - временная связка ключей, подпись по порядку, `notarytool`, `stapler`, `hdiutil`;
+  - нотаризация через ключ API App Store Connect (D24);
+  - Windows по порядку D20: подпись `codelab_desktop.exe`, DLL плагинов (кроме `flutter_windows.dll`), `codelab.exe`, `codelab-agent.exe`; проверка; `Compress-Archive` подписанного каталога `Release` → `codelab-app-<v>-windows-x64.zip` и zip CLI (сценарий «Zip app собран из подписанного каталога»); упаковка MSIX по 2.9 из того же каталога; подпись `.msix` по выбранному варианту Q11 (Trusted Signing через OIDC и actions по SHA, KSP или утилита УЦ, либо `.pfx`); проверка `signtool verify /pa /tsp /v` и совпадения `Publisher` манифеста с Subject подписи;
+  - проверки D22, очистка `if: always()`.
 
-- [ ] 3.1 `[site]` (site-engineer; только при Q4 ≠ (г)) Тест — `release_workflow_test.dart`: джоб `site-deploy` зависит от `publish`, идёт только для `push`, права только у него, `SITE_URL`/`SITE_BASE` из `vars.`, шаги `npm ci --ignore-scripts` и `npm run verify` (project-site «Публикация сайта при выпуске»; сценарии «Пробный прогон не публикует сайт», «Красный publish не публикует сайт»). Красный.
-- [ ] 3.2 `[site]` (site-engineer) Реализация `site-deploy` по Q4 (при (а) — `actions/upload-pages-artifact` и `actions/deploy-pages` по SHA, окружение `github-pages`). Тест 3.1, гигиена 1.2/1.4 зелёные.
-- [ ] 3.3 `[site]` (Пользователь, отчёт — site-engineer) Включить Pages (источник — GitHub Actions) и задать переменные `SITE_URL`/`SITE_BASE`. На следующем выпуске — ссылка на опубликованный сайт и проверка сценария «Выпуск публикует сайт» (плашка версии).
-- [ ] 3.4 (CI; только при Q6 (а)) Тест — `release_workflow_test.dart`: джоб `attest` с `id-token: write` и `attestations: write` только у него, после `checksums`, до `publish`; правило прав гигиены расширяется на `attest`. Красный. Затем реализация `actions/attest-build-provenance` по SHA для файлов `SHA256SUMS`. Дельта `release-pipeline` дополняется требованием аттестаций (codelab-architect) до реализации.
-- [ ] 3.5 (Пользователь) Настройки GitHub по `docs/ops/ci-and-release.md` и решению Q7: раздельные rulesets `develop`/`master`, обязательные `app-e2e-*` на `master`, метод merge commit, ruleset тегов `v*`, окружение `release` (Q3). Исполнитель их не меняет.
+  Выбор привязки окружения к `push` (выражение или два джоба) записать в D21. Тесты 2.6 зелёные.
+- [ ] 2.11 (CI) Тест — сценарий «Тело выпуска из CHANGELOG» и случай «нет раздела для `--notes`». Красный → реализация `--notes` в `release_check.dart`. Зелёный.
+- [ ] 2.12 (CI) Реализация:
+  - `checksums` (D13) — включает оба архива Windows;
+  - `publish` (D14): окружение `release`, `--draft`, `--prerelease` для `<1.0.0` и суффикса, ошибка при существующем выпуске, напоминание об обратном merge, условие `push`.
+
+  Тесты 2.6, 1.2, 1.4 зелёные.
+- [ ] 2.13 (Владелец, отчёт — CI) После merge фазы 2: `gh workflow run release --ref develop` — сценарии «Пробный прогон ничего не публикует» и «Пробный прогон без секретов». В отчёте:
+  - ссылка, артефакты, `SHA256SUMS`, дымовые проверки, `lipo -archs`, длительности;
+  - `publish` — `skipped`;
+  - ручная проверка неподписанных артефактов: запуск app на macOS и Linux; установка `.deb`; на Windows — распаковка `codelab-app-<v>-windows-x64.zip` и запуск неупакованного app (встроенный агент, внешний агент, терминал); проверка, что `.msix` собран (неподписанный не устанавливается, D20).
+- [ ] 2.14 (Владелец, отчёт — CI) До первого тега владелец заводит окружение `release` (D27: теги `v*`, ревьюер) и секреты D21. Затем первый выпуск по §22. Отчёт:
+  - ссылки на запуск и черновик выпуска;
+  - сценарии «Подпись macOS проверена», «Подпись Windows проверена», «Каждый файл в SHA256SUMS», «Черновик pre-release до 1.0»;
+  - решение по entitlements CLI (D19) записано архитектором;
+  - чек-лист обоих форматов Windows:
+    - **zip:** распаковка, запуск подписанного `codelab_desktop.exe` (свойства подписи, SmartScreen), встроенный и внешний агент, терминал, данные в обычном AppData и `~/.codelab`, обновление распаковкой новой версии;
+    - **MSIX:** установка подписанного `.msix` без прав администратора, запуск, встроенный и внешний агент, терминал, расположение `~/.codelab` и данных app (виртуализированный AppData), обновление поверх (рост номера сборки), удаление;
+    - несовместимость MSIX — отдельный change (риск «MSIX и поведение app в пакете»); zip при этом остаётся рабочим путём.
+
+  Сценарии «Выпуск без секрета подписи», «Лёгкий тег», «Коммит вне master», «Красный ci на коммите тега», «Выпуск уже существует» — на временном теге `v0.0.0-ci.N` только при согласии владельца; иначе — ревью кода с пометкой «не проверено прогоном».
+- [ ] 2.15 (codelab-architect) `testing.md` §74.2 «Выпуск». `12-7-release-and-distribution.md`:
+  - §12.7.8 «Переходный этап до 1.0» — решение владельца 2026-12-07: подпись в 0.x, REL-4 соблюдается, черновик pre-release, только GitHub Releases;
+  - расхождения 1–4 design.md «Context»;
+  - §12.7.2 — MSIX вместо Inno Setup: снятие отклонения MSIX решением владельца, риски и проверка (D20); архив CLI Windows.
+- [ ] 2.16 (docs-writer) `docs/ops/ci-and-release.md`:
+  - процесс выпуска;
+  - пробный прогон;
+  - секреты окружения `release` — только имена и кто создаёт;
+  - перезапуск `verify`, удаление частичного черновика.
+
+  `apps/codelab_desktop/{macos,windows,linux}/README.md` — сборка и подпись в CI, имена артефактов. В Windows README:
+  - релизная сборка MSIX аргументами `msix:create` без тестового сертификата;
+  - `Publisher` = Subject сертификата через `vars.MSIX_PUBLISHER`;
+  - правило `msix_version` (`N` = номер сборки);
+  - минимум Windows 10 1809, ошибка `0x800B010A` при недоверенном издателе;
+  - Inno Setup в выпуск не входит;
+  - **два формата — `.msix` и `.zip`** и их отличия (D20а): где хранятся данные (виртуализированный AppData у MSIX, обычный у zip), обновление (поверх у MSIX, распаковкой у zip), удаление, требования к Windows. Ручная команда `Compress-Archive` в README согласуется с релизным архивом;
+  - те же отличия коротко — в фиксированном примечании выпуска (D14) и, если затрагивает пользователей, в `docs/user/run-from-source.md` или отдельном документе установки. README сторожа — новые тесты.
+- [ ] 2.16а (docs-writer; проверка фактов — architecture-reviewer) `docs/ops/ci-and-release.md`, раздел «Подпись: настройка учётных данных» (D25). Это runbook для владельца, не код. Без реальных значений, личных данных и путей; пометки «выполняет владелец: нужны личные учётные записи и платёжные данные» и «условия провайдеров проверить на дату настройки». Шаги:
+  - **macOS — Developer ID:**
+    - участие в Apple Developer Program;
+    - CSR из «Связки ключей» (Keychain Access → Certificate Assistant);
+    - выпуск сертификата Developer ID Application в портале разработчика и установка;
+    - экспорт `.p12` с паролем;
+    - `base64` → секрет `MACOS_CERTIFICATE_P12_BASE64`, пароль → `MACOS_CERTIFICATE_PASSWORD`;
+    - Team ID → `vars.APPLE_TEAM_ID`;
+    - проверка: `security find-identity -v -p codesigning` показывает `Developer ID Application: … (<TEAM_ID>)`.
+  - **macOS — ключ API App Store Connect:**
+    - Users and Access → Integrations → Team Keys, роль не выше нужной для `notarytool`;
+    - `.p8` скачивается один раз и хранится офлайн;
+    - `base64` → `APPSTORE_API_KEY_P8_BASE64`, Key ID → `APPSTORE_KEY_ID`, Issuer ID → `APPSTORE_ISSUER_ID`;
+    - проверка: `xcrun notarytool history --key <путь к .p8> --key-id <KEY_ID> --issuer <ISSUER_ID>` отвечает без ошибки авторизации.
+  - **Windows — сравнение вариантов Q11 с рекомендацией design.md:**
+    - (а) Azure Trusted Signing (Artifact Signing): учётная запись и профиль сертификата, проверка личности или организации, приложение Entra ID с федеративным удостоверением для репозитория и окружения `release`, роль подписывающего; `vars.` — идентификаторы tenant, client, subscription, endpoint, имя учётной записи и профиля; секретов нет;
+    - (б) облачная подпись УЦ (SSL.com eSigner, DigiCert KeyLocker и т. п.): заказ OV/EV, проверка, включение облачной подписи; секреты по документации провайдера;
+    - (в) `.pfx` — только если УЦ его выдаёт: `WINDOWS_CERTIFICATE_PFX_BASE64`, `WINDOWS_CERTIFICATE_PASSWORD`;
+    - для каждого варианта — какие секреты и переменные завести и какой шаг их использует (`sign-windows`, 2.10); локальная проверка подписанного файла `signtool verify /pa /v <файл>`;
+    - **публикатор MSIX:** как получить точный Subject (DN) выбранного сертификата — портал Trusted Signing (профиль сертификата), `certutil -dump`, `Get-PfxCertificate <файл> | Select-Object Subject` — и записать его без изменений (порядок и пробелы) в `vars.MSIX_PUBLISHER`; проверка после выпуска — `Get-AppxPackageManifest` или `Get-AuthenticodeSignature` установленного пакета; почему недоверенный издатель даёт `0x800B010A`.
+  - **Заведение секретов:**
+    - в окружение `release` (Settings → Environments → release → Secrets), не в секреты репозитория;
+    - переменные — в `vars.`;
+    - проверка — пробный прогон не подписывает, первый тег без секрета падает с именем секрета (D21).
+  - **Ротация и отзыв:** что делать при истечении или компрометации; отметка времени сохраняет прежние подписи.
+- [ ] 2.17 (codelab-architect, после одобрения пользователя) `AGENTS.md` §22: тег на merge commit в `master` запускает `release.yml`; одобрение окружения `release`; ручная публикация черновика; обратный merge — ручной pull request.
+
+## 3. Фаза 3 — аттестации и сайт (D26, D17)
+
+- [ ] 3.1 `[site]` (site-engineer) Тест — `release_workflow_test.dart`: сценарии project-site «Только latest не допускается», «Базовый образ закреплён», «Пробный прогон не публикует сайт», «Красный publish не публикует сайт», «Нет учётных данных Harbor», плюс правило «секреты только в названных джобах». Проверяется:
+  - `site-deploy` после `publish`, только для `push`, окружение `release`;
+  - `vars.SITE_URL`/`SITE_BASE`/`HARBOR_URL`/`HARBOR_PROJECT`/`SITE_IMAGE_NAME`;
+  - секреты `HARBOR_ROBOT_*` через `env:`;
+  - action входа в реестр закреплён по SHA;
+  - `npm ci --ignore-scripts`, `npm run verify`, `docker build`, `docker push` тега версии.
+
+  Красный.
+- [ ] 3.2 `[site]` (site-engineer) Реализация (D17):
+  - `site/Dockerfile`: базовый образ статического сервера по digest, `USER` не root, копия `site/dist`, конфигурация сервера с учётом `SITE_BASE`;
+  - джоб `site-deploy`: проверка секретов и переменных первым шагом, `docker/login-action` по SHA, `docker build`, `docker push` тега `<версия>` (и `latest` только дополнительно, если владелец захочет), digest в Step Summary;
+  - опционально `actions/attest-build-provenance` по digest с `push-to-registry`, если Harbor принимает referrers.
+
+  Тест 3.1 и гигиена зелёные. Локально — `docker build site/` и запуск образа с проверкой, что `/` и `<SITE_BASE>` отдают страницы (если Docker есть у исполнителя; иначе — в отчёте).
+- [ ] 3.3 `[site]` (Владелец, отчёт — site-engineer)
+  - Владелец настраивает: robot-учётная запись Harbor с правом push/pull только в проект сайта, правило неизменяемости тегов версии, секреты `HARBOR_ROBOT_NAME`/`HARBOR_ROBOT_SECRET` в окружении `release`, `vars.HARBOR_URL`/`HARBOR_PROJECT`/`SITE_IMAGE_NAME`/`SITE_URL`/`SITE_BASE`.
+  - На следующем выпуске — ссылка на запуск и digest; сценарий «Выпуск публикует образ сайта».
+  - docs-writer дополняет `docs/ops/ci-and-release.md` разделом «Образ сайта в Harbor» — и выбранной схемой доставки на хост по Q4b, когда она будет решена.
+- [ ] 3.4 (CI) Тест — `release_workflow_test.dart`: сценарий «Права аттестации только у attest», `attest` после `checksums` и до `publish`, только `push`. Красный.
+- [ ] 3.5 (CI) Реализация `attest` (`actions/attest-build-provenance` по SHA, D26). На следующем выпуске — сценарий «Аттестация каждого файла» (`gh attestation verify`), ссылка в отчёте.
 
 ## 4. Завершение
 
-- [ ] 4.1 (codelab-architect) `openspec validate harden-ci-and-add-release-pipeline --strict` зелёный. Перед архивацией — 0.3 и ссылки на прогоны 1.16, 2.12, 2.13 (и 3.3 при Q4 (а)) в отчётах.
+- [ ] 4.1 (codelab-architect) `openspec validate harden-ci-and-add-release-pipeline --strict` зелёный. Перед архивацией — 0.3 и ссылки на прогоны 1.16, 2.13, 2.14, 3.3, 3.5.
