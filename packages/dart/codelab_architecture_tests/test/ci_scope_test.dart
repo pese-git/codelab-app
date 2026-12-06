@@ -711,9 +711,14 @@ flutter:
     expect(events, isNot(contains('push')));
     expect(events, isNot(contains('schedule')));
     expect(events.difference({'workflow_dispatch', 'pull_request'}), isEmpty);
-    if (events.contains('pull_request')) {
-      expect(workflow.onBranches, ['branches: [master]']);
-    }
+    // Шаг 2 D6 (задача 5.1): pull_request в master обязателен — приёмка
+    // выпуска; переходное состояние (только workflow_dispatch) закончено.
+    expect(
+      events,
+      contains('pull_request'),
+      reason: 'приёмка выпуска: pull_request в master обязателен (D6, 5.1)',
+    );
+    expect(workflow.onBranches, ['branches: [master]']);
 
     final runsOn = workflow.runsOn;
     expect(runsOn, isNotEmpty);

@@ -40,7 +40,7 @@
 
 ## 5. Включение на выпуске (`[protocol]`, D6 шаг 2)
 
-- [ ] 5.1 `[protocol]` Условие: два прогона `workflow_dispatch` подряд без `FAILED`. Добавить `pull_request: branches: [master]` в `app-e2e-windows.yml`; тест 1.2 зелёный (сценарий «Pull request в develop не запускает Windows-приёмку» в конечной форме).
+- [x] 5.1 `[protocol]` Условие: два прогона `workflow_dispatch` подряд без `FAILED`. Добавить `pull_request: branches: [master]` в `app-e2e-windows.yml`; тест 1.2 зелёный (сценарий «Pull request в develop не запускает Windows-приёмку» в конечной форме).
 - [ ] 5.2 `[protocol]` Проверка сценария «Выпуск запускает Windows-приёмку» — на первом pull request из `release/*` в `master` после merge (ссылка на прогон в этом пункте при закрытии). Обязательный статус в защите `master` — настройка пользователя (Q2), исполнитель её не меняет.
 
 ## 6. Документы (D8)
