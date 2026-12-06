@@ -1537,9 +1537,12 @@ Composition root SHALL делать видимой страницу «Keyboard»
 | Global | `leave-settings` | Back to the workbench | Esc | Esc | Settings |
 | Navigation | `toggle-sidebar` | Show or hide the sidebar | ⌘ B | Ctrl B | Workbench |
 | Navigation | `toggle-files` | Show or hide the Files pane | ⇧ ⌘ E | Ctrl Shift E | Workbench, when the Files pane is available |
+| Navigation | `toggle-protocol` | Show or hide the Protocol pane | ⇧ ⌘ I | Ctrl Shift I | Workbench |
 | Navigation | `file-tree-move` | Move through files | ↑ / ↓ | ↑ / ↓ | Files tree |
 | Navigation | `file-tree-fold` | Expand or collapse a folder | → / ← | → / ← | Files tree, on a folder |
 | Navigation | `file-tree-open` | Open a file or expand a folder | ⏎ | Enter | Files tree |
+| Navigation | `protocol-frame-move` | Previous or next frame | ⌥ ← / ⌥ → | Alt ← / Alt → | Protocol pane, Frames view |
+| Navigation | `protocol-record-move` | Previous or next log record | ⌥ ↑ / ⌥ ↓ | Alt ↑ / Alt ↓ | Protocol pane, Log view |
 | Transcript | `cancel-turn` | Cancel the running turn | Esc | Esc | Workbench or composer, while a turn runs |
 | Composer | `send` | Send the message; it is queued while the session is busy | ⌘ ⏎ | Ctrl Enter | Composer |
 | Composer | `command-menu-move` | Move through commands | ↑ / ↓ | ↑ / ↓ | Command menu after / |
@@ -1551,15 +1554,15 @@ Composition root SHALL делать видимой страницу «Keyboard»
 | Approvals | `reject-once` | Reject once | ⌥ ⌘ Z | Alt Shift X | Workbench, earliest pending approval, if it offers this option |
 | Approvals | `reject-always` | Reject always | ⌥ ⇧ ⌘ Z | Alt Shift W | Workbench, earliest pending approval, if it offers this option |
 
-Сочетаний, которых нет среди привязок сборки, на странице НЕ SHALL быть. В этой сборке это Cmd/Ctrl+/, Cmd/Ctrl+Shift+I, Cmd/Ctrl+Shift+F, Cmd/Ctrl+\\, Cmd/Ctrl+Shift+D, Cmd/Ctrl+Shift+Enter, Alt+Enter, Ctrl+\` и Ctrl+Shift+\`; Alt+←/→ тоже не привязаны. Alt+←/→ зарезервированы за навигацией инспектора (DSK-18) и строкой НЕ SHALL быть, пока не привязаны (решение пользователя Q2, 2026-11-19). Навигация дерева Files и меню команд после `/` — привязки app и показываются строками (решение пользователя Q3). Строка `go-to-approval` — привязка рабочего места, которая ставит клавиатурный фокус на полосу решения активного одобрения (spec agent-workbench-ui «Переход к ожидающему одобрению с клавиатуры»). Строки `allow-once`, `allow-always`, `reject-once`, `reject-always` — сочетания ответа, которые действуют с любого места рабочего места и отвечают самому раннему ожидающему одобрению активной сессии (spec agent-workbench-ui «Ответ на одобрение сочетанием с любого места рабочего места»); их клавиши различаются по платформам не только обозначениями. Стандартное поведение элементов управления строками НЕ SHALL показываться: Tab, Space и Enter на кнопке, правка и копирование текста в полях.
+Сочетаний, которых нет среди привязок сборки, на странице НЕ SHALL быть. В этой сборке это Cmd/Ctrl+/, Cmd/Ctrl+Shift+F, Cmd/Ctrl+\\, Cmd/Ctrl+Shift+D, Cmd/Ctrl+Shift+Enter, Alt+Enter, Ctrl+\` и Ctrl+Shift+\`. Alt+←/→, зарезервированные за навигацией инспектора (DSK-18; решение пользователя Q2, 2026-11-19), привязаны навигацией кадров панели Protocol и показываются строкой `protocol-frame-move`; Alt+↑/↓ — навигация записей вида Log, строка `protocol-record-move`. Строка `toggle-protocol` — переключатель панели Protocol, как `toggle-files` для Files (spec agent-workbench-ui «Клавиатура панели Protocol»; design.md change `redesign-protocol-pane`, D11). Навигация дерева Files и меню команд после `/` — привязки app и показываются строками (решение пользователя Q3). Строка `go-to-approval` — привязка рабочего места, которая ставит клавиатурный фокус на полосу решения активного одобрения (spec agent-workbench-ui «Переход к ожидающему одобрению с клавиатуры»). Строки `allow-once`, `allow-always`, `reject-once`, `reject-always` — сочетания ответа, которые действуют с любого места рабочего места и отвечают самому раннему ожидающему одобрению активной сессии (spec agent-workbench-ui «Ответ на одобрение сочетанием с любого места рабочего места»); их клавиши различаются по платформам не только обозначениями. Стандартное поведение элементов управления строками НЕ SHALL показываться: Tab, Space и Enter на кнопке, правка и копирование текста в полях.
 
 #### Scenario: Полный список на Linux
 - **WHEN** платформа — Linux, и пользователь открывает «Keyboard» без запроса поиска
-- **THEN** таблица показывает пять групп и 21 строку таблицы выше в том же порядке, с клавишами из колонки «Windows, Linux»
+- **THEN** таблица показывает пять групп и 24 строки таблицы выше в том же порядке, с клавишами из колонки «Windows, Linux»
 
 #### Scenario: Сочетаний без поведения нет
 - **WHEN** пользователь открывает «Keyboard»
-- **THEN** на странице нет строк с клавишами `/`, `I`, `F`, `\`, `D`, `` ` `` и строки steering, а также строки Alt+← и Alt+→
+- **THEN** на странице нет строк с клавишами `/`, `F`, `\`, `D`, `` ` `` и строки steering
 
 #### Scenario: Строка «Agent commands»
 - **WHEN** пользователь открывает «Keyboard»
@@ -1584,6 +1587,14 @@ Composition root SHALL делать видимой страницу «Keyboard»
 #### Scenario: Поиск строки «Open folder»
 - **WHEN** пользователь вводит `ctrl o`
 - **THEN** видна только группа `Global` со строкой `open-folder`
+
+#### Scenario: Строки панели Protocol
+- **WHEN** платформа — macOS, и пользователь открывает «Keyboard»
+- **THEN** в группе `Navigation` сразу после `toggle-files` стоит `toggle-protocol` с кейкапами `⇧`, `⌘`, `I` и местом `Workbench`, а после `file-tree-open` — `protocol-frame-move` с кейкапами `⌥`, `←` или `⌥`, `→` и местом `Protocol pane, Frames view` и `protocol-record-move` с кейкапами `⌥`, `↑` или `⌥`, `↓` и местом `Protocol pane, Log view`
+
+#### Scenario: Поиск строки панели Protocol
+- **WHEN** пользователь вводит `ctrl shift i`
+- **THEN** видна только группа `Navigation` со строкой `toggle-protocol`
 
 ### Requirement: Страница «Keyboard»: обозначения клавиш
 Клавиши SHALL показываться кейкапами: каждая клавиша — отдельная плашка с рамкой, текст моноширинным шрифтом (`CodeLabTextRole.mono`). Обозначения выбираются по платформе app:
@@ -2311,4 +2322,3 @@ Change, который вводит, меняет или убирает соче
 #### Scenario: События без содержимого
 - **WHEN** пользователь открывает страницу, выключает навык `code-review`, а тело навыка и `AGENTS.md` содержат маркер `sk-test-leak-0123456789`
 - **THEN** журнал содержит `skills_settings.loaded` с числами и `skills_settings.skill_toggled` с `name: code-review` и `layer: user`, и не содержит маркера и путей файлов
-
