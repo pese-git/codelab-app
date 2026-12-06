@@ -400,7 +400,7 @@ Ad-hoc подписи без команды и профиля достаточн
 
 Экран. Тесты задают окну 1440×900 точек, а виртуальный дисплей `macos-latest` — 1024×768 (видимая область 1024×674): без смены окно ужимается, и тесты падают с «the screen may be too small». Поэтому перед прогоном workflow ставит `displayplacer` через Homebrew и переключает дисплей на 1920×1080; размер экрана до и после печатается через `NSScreen` (`system_profiler SPDisplaysDataType` на этом образе пуст). Перед прогоном печатаются также `sw_vers`, `xcodebuild -version` и `fvm flutter doctor -v`.
 
-В CI приёмку выполняет workflow `.github/workflows/app-e2e-macos.yml`: один джоб на образе `macos-latest`, отдельно от `ci.yml` и вне итогового статуса `ci`. Он запускается на pull request в `master` (приёмка выпуска) и вручную (`workflow_dispatch`); два зелёных ручных прогона подряд предшествовали включению. На pull request в `develop`, `push` и `schedule` он не подписан; это проверяет тест `ci_scope_test.dart` сторожа. Шаг прогона красный, если в журнале есть строка `FAILED integration_test/`, даже когда `melos` вернул 0.
+В CI приёмку выполняет workflow `.github/workflows/app-e2e-macos.yml`: один джоб на образе `macos-latest`, отдельно от `ci.yml` и вне итогового статуса `ci`. Он запускается на pull request в `master` (приёмка выпуска) и вручную (`workflow_dispatch`); два зелёных ручных прогона подряд предшествовали включению. На pull request в `develop`, `push` и `schedule` он не подписан; это проверяет тест `ci_scope_test.dart` сторожа. Шаг прогона запускает `tool/e2e/ci_run_app_e2e.sh test:e2e:app:macos` — общий для трёх ОС скрипт (раздел «Проверка итогов в CI»); критерий красного прогона — в нём.
 
 Первый прогон на хосте GitHub ещё не выполнялся: сборка с этой подписью и поведение окна на дисплее хоста не проверены.
 
@@ -426,7 +426,7 @@ fvm dart run tool/e2e/run_app_e2e.dart --device linux integration_test/fs_flow_t
 
 В CI приёмку выполняет workflow `.github/workflows/app-e2e-linux.yml`: один джоб на `ubuntu-latest`, отдельно от `ci.yml` и вне итогового статуса `ci`. Это отдельный файл, хотя хост тот же, что у `ci.yml`: приёмка не сужается по затронутому и не входит в `check`. Он запускается на pull request в `master` (приёмка выпуска) и вручную (`workflow_dispatch`); на pull request в `develop`, `push` и `schedule` он не подписан. Включение прошло по этапу 3 change `add-linux-e2e-ci` (D7) после трёх зелёных прогонов подряд. Прогон Linux-приёмки для разбора в `feature/*` допустим только по условию задачи 0.3 change `add-linux-e2e-ci`. Сторож проверяет это тестом «Linux-приёмка не идёт на pull request в develop» в `ci_scope_test.dart`, а тест «Приёмка app только в своих workflow» не даёт вынести такую приёмку в `ci.yml` или в общий action.
 
-Шаг прогона разбирает хвост журнала после строки `== Summary` и красный, если:
+Шаг прогона запускает `tool/e2e/ci_run_app_e2e.sh test:e2e:app:linux`; скрипт разбирает хвост журнала после строки `== Summary` и красный, если:
 
 | Условие | Причина |
 |---|---|
@@ -437,6 +437,12 @@ fvm dart run tool/e2e/run_app_e2e.dart --device linux integration_test/fs_flow_t
 | `melos` вернул ненулевой код при чистой сводке | сбой вне тестов |
 
 Первый прогон на хосте GitHub (run 47575485634) упал по причине выше; после правки канала прогон 47668159886 прошёл все 24 файла. Второй зелёный прогон подряд (условие этапа 3) ещё не получен.
+
+### Проверка итогов в CI
+
+Все три workflow приёмки (`app-e2e-windows.yml`, `app-e2e-macos.yml`, `app-e2e-linux.yml`) запускают прогон одним скриптом — `tool/e2e/ci_run_app_e2e.sh <скрипт Melos>`, например `tool/e2e/ci_run_app_e2e.sh test:e2e:app:windows`. Он нужен потому, что код выхода `melos run` через `tee` и оболочки Windows до шага не всегда доходил (прогон с 22 упавшими файлами был зелёным), а проверка одних строк `FAILED` пропускала прогон, оборванный до сводки: раньше полный критерий был только у Linux.
+
+Скрипт сохраняет вывод в `$RUNNER_TEMP/app-e2e.log`, берёт хвост после `== Summary` (строки `PASSED|FAILED|SKIPPED` из вывода самих тестов не учитываются) и красный по условиям таблицы из раздела «Linux-приёмка в CI»; код `melos` проверяется последним. Скрипт запускают из корня репозитория в шаге с `shell: bash`; локально приёмку по-прежнему запускают через `melos run test:e2e:app:*` (раздел «Один файл на запуск»). Критерий не менялся от ОС к ОС; сторож проверяет скрипт и его вызов в каждом workflow (`ci_scope_test.dart`, тест «Общий скрипт приёмки app проверяет сводку раннера»).
 
 ## `test_driver/`
 
@@ -496,7 +502,7 @@ fvm flutter test -r expanded \
 | `pubspec.yaml`, импорты между пакетами, правила сторожа | `fvm dart run melos run guard` |
 | `.arb`, `l10n.yaml`, сгенерированный код локализации | `fvm flutter gen-l10n` в `apps/codelab_desktop`, затем `fvm dart run melos run l10n:check` |
 | `integration_test/` | `fvm flutter analyze`; прогон `test:e2e:app:*` на macOS локально только в `release/<version>`; macOS-приёмку против scripted-агента (`test:e2e:app:macos`) выполняет CI (на pull request в `master` и по `workflow_dispatch`), локально — только по указанию в `release/<version>`; Windows-приёмку выполняет CI (на pull request в `master` и по `workflow_dispatch`), локально `test:e2e:app:windows` — только на Windows и по просьбе пользователя; Linux-приёмку (`test:e2e:app:linux`) выполняет только CI (на pull request в `master` и по `workflow_dispatch`), локально её не запускают; это исключение из правила `release/*` не распространяется на macOS |
-| `tool/e2e/` (раннер Windows-, macOS- и Linux-приёмки), `.github/workflows/` | `fvm dart analyze tool/e2e`, `fvm dart run melos run guard` (тесты `app_e2e_plan_test.dart` и `ci_scope_test.dart`) |
+| `tool/e2e/` (раннер Windows-, macOS- и Linux-приёмки, скрипт CI `ci_run_app_e2e.sh`), `.github/workflows/` | `fvm dart analyze tool/e2e`, `fvm dart run melos run guard` (тесты `app_e2e_plan_test.dart` и `ci_scope_test.dart`) |
 | клиентский слой (`codelab_client_core`, `codelab_client_io`), через который работает и CLI | кроме тестов app — скрипты CLI из [AGENTS.md](../../../AGENTS.md) §21 (`test:e2e:cli:dart-agent`, `test:e2e:cli:embedded`) |
 | документация app | `cd site && npm ci && npm run verify`, если установлен Node |
 

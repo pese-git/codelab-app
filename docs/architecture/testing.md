@@ -1241,7 +1241,7 @@ CI разделён на два уровня: полный прогон и пр�
 * «Непрерывная интеграция» — события запуска, все джобы `ci.yml` на `ubuntu-latest` (джобов на macOS и `test:e2e:app:*` в нём нет; тесты app на устройстве — только в workflow приёмки app), когда прогон полный, что запускает «только документация», какие джобы и для каких пакетов идут в затронутом, итоговый джоб `ci`;
 * «Приёмка приложения на Windows в CI» — отдельный workflow `app-e2e-windows.yml`: события запуска и то, что его джобы вне `ci.yml`, `ci`, `check` и `fullJobs`;
 * «Приёмка приложения на macOS в CI» — отдельный workflow `app-e2e-macos.yml`: события запуска, проверка журнала на упавшие файлы, ad-hoc подпись debug-сборки и то, что его джобы вне `ci.yml`, `ci`, `check` и `fullJobs`;
-* «Приёмка приложения на Linux в CI» — отдельный workflow `app-e2e-linux.yml`: события запуска, критерий полной приёмки по сводке раннера, явный экран Xvfb, канал окна и то, что его джобы вне `ci.yml`, `ci`, `check` и `fullJobs`;
+* «Приёмка приложения на Linux в CI» — отдельный workflow `app-e2e-linux.yml`: события запуска, критерий полной приёмки по сводке раннера (общий скрипт `tool/e2e/ci_run_app_e2e.sh`), явный экран Xvfb, канал окна и то, что его джобы вне `ci.yml`, `ci`, `check` и `fullJobs`;
 * «Проверки workspace» — полный прогон CI выполняет те же скрипты, что `melos run check`.
 
 Их проверяет `codelab_architecture_tests/test/ci_scope_test.dart`, в том числе тесты «Полный прогон CI совпадает с check», «macOS-джобы только в app-e2e-macos.yml» (читает все `.github/workflows/*.yml`, а не только `ci.yml`), «Windows-приёмка не идёт на pull request в develop», «macOS-приёмка не идёт на pull request в develop», «Linux-приёмка не идёт на pull request в develop» и «Приёмка app только в своих workflow» (читает все `.github/workflows/*.yml` и composite actions `.github/actions/**/action.yml`). Этот раздел состав джобов не пересказывает: ниже — устройство, обоснования и то, чего спека не задаёт. Что запускать локально перед pull request — `AGENTS.md` §21.
@@ -1311,7 +1311,8 @@ D1): `ci.yml` идёт на pull request в `develop` и на push, и приё�
 workflow» ищет прогон `test:e2e:app:*`, раннер, Xvfb и `flutter test … -d <ОС>` во всех workflow,
 кроме трёх `app-e2e-*.yml`, и во всех composite actions — шаг `uses: ./.github/actions/<имя>`
 исполняет их строки как свои. Следствие: логика приёмки остаётся в файлах workflow и в общий action не
-выносится. `app-e2e-linux.yml` запускается на pull request в `master` и по `workflow_dispatch`; pull request в
+выносится; критерий итогов прогона (сводка раннера, `FAILED`, `SKIPPED`, `PASSED`, код `melos`) один на три ОС
+и лежит в скрипте `tool/e2e/ci_run_app_e2e.sh`, который вызывает каждый workflow приёмки. `app-e2e-linux.yml` запускается на pull request в `master` и по `workflow_dispatch`; pull request в
 `master` включён после базовой линии (`add-linux-e2e-ci`, D7, задача 6.1). Нормы — требование «Приёмка
 приложения на Linux в CI».
 
