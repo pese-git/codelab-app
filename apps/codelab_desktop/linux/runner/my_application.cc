@@ -177,6 +177,15 @@ static void e2e_window_method_call_cb(FlMethodChannel* channel,
                         std::max(1, content_height + dh));
       g_message("e2e setContentSize %dx%d dw=%d dh=%d before: %s",
                 content_width, content_height, dw, dh, before);
+      // Прогон 47665469209: до первого кадра окно не показано
+      // (mapped=0), gtk_window_size уже верный, но размеры окна и вида не
+      // выделены (1280x720), и Flutter не получает новых метрик. Раннер
+      // показывает окно только по первому кадру, а тест просит размер до
+      // него, поэтому здесь окно показывается принудительно: размер
+      // распределяется, метрики вида обновляются. Только debug.
+      if (!gtk_widget_get_mapped(toplevel)) {
+        gtk_widget_show(toplevel);
+      }
       response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
     }
   }
