@@ -728,10 +728,45 @@ flutter:
       reason: '$runsOn',
     );
     expect(
-      lines.any((l) => l.contains('test:e2e:app:windows')),
+      lines.any(
+        (l) => l.contains('tool/e2e/ci_run_app_e2e.sh test:e2e:app:windows'),
+      ),
       isTrue,
-      reason: 'шаг test:e2e:app:windows не найден',
+      reason: 'шаг приёмки должен идти через ci_run_app_e2e.sh',
     );
+  });
+
+  // Критерий полной приёмки D2 (add-linux-e2e-ci) один на три ОС: macOS и
+  // Windows проверяли только `^FAILED`, и прогон, оборванный до сводки, был
+  // зелёным. Скрипт вызывают все три workflow приёмки.
+  test('Общий скрипт приёмки app проверяет сводку раннера', () {
+    final script = File(p.join(repoRoot(), 'tool', 'e2e', 'ci_run_app_e2e.sh'));
+    expect(script.existsSync(), isTrue, reason: 'нет $script');
+    final code = script
+        .readAsLinesSync()
+        .where((l) => !l.trimLeft().startsWith('#'))
+        .join('\n');
+    for (final needle in [
+      '== Summary',
+      '^FAILED integration_test/',
+      '^SKIPPED integration_test/',
+      '^PASSED integration_test/',
+      'exit "\$rc"',
+    ]) {
+      expect(code, contains(needle), reason: 'в скрипте нет `$needle`');
+    }
+    for (final name in [
+      'app-e2e-windows.yml',
+      'app-e2e-macos.yml',
+      'app-e2e-linux.yml',
+    ]) {
+      final workflow = File(p.join(repoRoot(), '.github', 'workflows', name));
+      expect(
+        workflow.readAsStringSync(),
+        contains('tool/e2e/ci_run_app_e2e.sh'),
+        reason: '$name не использует общий скрипт',
+      );
+    }
   });
 
   // Требование «Приёмка приложения на macOS в CI», сценарий «Pull request в
@@ -766,11 +801,14 @@ flutter:
       isTrue,
       reason: 'шаг test:e2e:app:macos не найден',
     );
-    // Второй рубеж D2: зелёный шаг при упавших файлах невозможен.
+    // Второй рубеж D2: критерий сводки проверяет общий скрипт (см. тест
+    // «Общий скрипт приёмки app проверяет сводку раннера»).
     expect(
-      code.any((l) => l.contains('^FAILED integration_test/')),
+      code.any(
+        (l) => l.contains('tool/e2e/ci_run_app_e2e.sh test:e2e:app:macos'),
+      ),
       isTrue,
-      reason: 'проверка журнала на ^FAILED integration_test/ не найдена',
+      reason: 'шаг приёмки должен идти через ci_run_app_e2e.sh',
     );
     // D2, D4: токен только на чтение и ни одного секрета; условие включения
     // на pull request в master (задача 5.1) — workflow не получает прав записи.
@@ -904,10 +942,7 @@ flutter:
       'test:e2e:app:linux',
       '-screen 0 ',
       'xdpyinfo',
-      '== Summary',
-      '^FAILED integration_test/',
-      '^SKIPPED integration_test/',
-      '^PASSED integration_test/',
+      'tool/e2e/ci_run_app_e2e.sh test:e2e:app:linux',
     ]) {
       expect(
         code.any((l) => l.contains(needle)),
