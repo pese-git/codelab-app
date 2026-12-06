@@ -38,6 +38,8 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # prepare не меняется (D8): на macOS работает та же ветка, что на Linux.
       - uses: ./.github/actions/prepare
       # Раннер tool/e2e ждёт ссылку .fvm/flutter_sdk (путь к dart).

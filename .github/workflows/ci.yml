@@ -48,7 +48,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          # Вся история нужна для `git diff origin/<base>...HEAD`; объекты
+          # скачаны на checkout, а `persist-credentials: false` убирает только
+          # токен из .git/config — diff читает локальные объекты, сеть не нужна
+          # (D4 harden-ci-and-add-release-pipeline).
           fetch-depth: 0
+          persist-credentials: false
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
       - id: scope
         env:
@@ -77,6 +82,8 @@ jobs:
         include: ${{ fromJSON(needs.scope.outputs.matrix) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/prepare
       # MELOS_PACKAGES narrows melos exec to the affected packages; it is set
       # only when non-empty, because an empty value selects no packages at all.
@@ -135,6 +142,8 @@ jobs:
       SITE_BASE: /codelab-app/
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: site/.nvmrc
@@ -156,6 +165,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/prepare
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
