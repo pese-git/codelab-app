@@ -223,6 +223,111 @@ void main() {
     });
   });
 
+  group('версия FVM и кэш prepare (на временных файлах)', () {
+    late Directory tmp;
+
+    setUp(() {
+      tmp = Directory.systemTemp.createTempSync('workflow_hygiene_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+    });
+
+    File action(String text) =>
+        File(p.join(tmp.path, '.github', 'actions', 'prepare', 'action.yml'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('runs:\n  using: composite\n  steps:\n$text');
+
+    String activate(
+      String run, {
+      String env = '          FVM_VERSION: 3.1.0\n',
+    }) =>
+        '    - name: Activate FVM\n      shell: bash\n'
+        '${env.isEmpty ? '' : '      env:\n$env'}'
+        '      run: |\n        $run\n';
+
+    // Сценарий «FVM без версии».
+    test('активация без версии — нарушение со строкой', () {
+      final f = action(activate('dart pub global activate fvm', env: ''));
+      final v = fvmVersionViolations([f], root: tmp.path);
+      expect(v.single, contains('.github/actions/prepare/action.yml:'));
+      expect(v.single, contains('версия FVM'));
+    });
+
+    test('литерал версии в команде — нарушение', () {
+      final f = action(activate('dart pub global activate fvm 3.1.0'));
+      expect(fvmVersionViolations([f], root: tmp.path), hasLength(1));
+    });
+
+    test('FVM_VERSION читается, но не задана в env — нарушение', () {
+      final f = action(
+        activate('dart pub global activate fvm "\$FVM_VERSION"', env: ''),
+      );
+      expect(fvmVersionViolations([f], root: tmp.path), hasLength(1));
+    });
+
+    test('пустая FVM_VERSION — нарушение', () {
+      final f = action(
+        activate(
+          'dart pub global activate fvm "\$FVM_VERSION"',
+          env: '          FVM_VERSION:\n',
+        ),
+      );
+      expect(fvmVersionViolations([f], root: tmp.path), hasLength(1));
+    });
+
+    test('версия из FVM_VERSION допускается во всех написаниях', () {
+      for (final arg in [
+        '"\$FVM_VERSION"',
+        '\$FVM_VERSION',
+        '"\${FVM_VERSION}"',
+      ]) {
+        final f = action(activate('dart pub global activate fvm $arg'));
+        expect(fvmVersionViolations([f], root: tmp.path), isEmpty, reason: arg);
+      }
+    });
+
+    test('комментарий с командой не считается', () {
+      final f = action(
+        activate('# dart pub global activate fvm\n        true'),
+      );
+      expect(fvmVersionViolations([f], root: tmp.path), isEmpty);
+    });
+
+    String cache(String keys) =>
+        '    - uses: actions/cache@${'a' * 40} # v4.3.0\n      with:\n$keys';
+
+    test('ключ кэша без runner.arch — нарушение', () {
+      final f = action(
+        cache(
+          '        key: fvm-\${{ runner.os }}-x\n'
+          '        restore-keys: fvm-\${{ runner.os }}-\n',
+        ),
+      );
+      expect(cacheArchViolations([f], root: tmp.path), hasLength(2));
+    });
+
+    test('runner.arch только в key, не в restore-keys — нарушение', () {
+      final f = action(
+        cache(
+          '        key: fvm-\${{ runner.os }}-\${{ runner.arch }}-x\n'
+          '        restore-keys: fvm-\${{ runner.os }}-\n',
+        ),
+      );
+      final v = cacheArchViolations([f], root: tmp.path);
+      expect(v.single, contains('restore-keys'));
+    });
+
+    test('runner.arch в key и блочных restore-keys допускается', () {
+      final f = action(
+        cache(
+          '        key: fvm-\${{ runner.os }}-\${{ runner.arch }}-x\n'
+          '        restore-keys: |\n'
+          '          fvm-\${{ runner.os }}-\${{ runner.arch }}-\n',
+        ),
+      );
+      expect(cacheArchViolations([f], root: tmp.path), isEmpty);
+    });
+  });
+
   group('настоящие workflow и actions', () {
     final root = repoRoot();
     final files = workflowFiles(root);
@@ -250,6 +355,16 @@ void main() {
     // app-e2e-windows.yml не задают persist-credentials: false.
     test('checkout не сохраняет токен', () {
       expectClean(persistCredentialsViolations(files, root: root));
+    });
+
+    // Красный до задачи 1.7: `prepare` активирует FVM без версии.
+    test('версия FVM задана одной переменной', () {
+      expectClean(fvmVersionViolations(files, root: root));
+    });
+
+    // Красный до задачи 1.7: в ключе кэша `prepare` нет runner.arch.
+    test('ключ кэша содержит runner.arch', () {
+      expectClean(cacheArchViolations(files, root: root));
     });
   });
 }

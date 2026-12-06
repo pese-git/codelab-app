@@ -27,6 +27,15 @@ const timeoutRule = 'timeout-minutes у джоба (D4)';
 /// Название правила токена checkout в сообщениях (D4).
 const persistRule = 'persist-credentials: false у checkout (D4)';
 
+/// Название правила версии FVM в сообщениях (D3).
+const fvmRule = 'версия FVM — одна переменная (D3)';
+
+/// Название правила архитектуры в ключе кэша в сообщениях (D6).
+const cacheArchRule = 'runner.arch в ключе кэша (D6)';
+
+/// Имя единственной переменной версии FVM в `prepare` (D3).
+const fvmVersionVar = 'FVM_VERSION';
+
 /// Джобы с правом записи по файлам: единственное исключение D4 — `release.yml`
 /// (требование `release-pipeline` «Workflow выпуска»).
 const writeAllowedJobs = <String, Set<String>>{
@@ -169,6 +178,94 @@ List<String> persistCredentialsViolations(
     }
   }
   return result;
+}
+
+/// Нарушения версии FVM: `dart pub global activate fvm` без версии, заданной
+/// переменной `FVM_VERSION`.
+///
+/// Форма (D3): у шага с активацией есть `env:` с непустым `FVM_VERSION`, а
+/// команда читает её — `activate fvm "$FVM_VERSION"` (допустимы `$FVM_VERSION`
+/// и `${FVM_VERSION}`). Литерал версии в команде — нарушение: версия должна
+/// жить в одном месте.
+List<String> fvmVersionViolations(
+  Iterable<File> files, {
+  required String root,
+}) {
+  final result = <String>[];
+  final activate = RegExp(r'pub\s+global\s+activate\s+fvm\b(.*)$');
+  final reads = RegExp(
+    r'^["\x27]?\$(\{' +
+        fvmVersionVar +
+        r'\}|' +
+        fvmVersionVar +
+        r')["\x27]?(\s|$)',
+  );
+  for (final file in files) {
+    final rel = p.relative(file.path, from: root);
+    for (final step in WorkflowLines.read(file).steps) {
+      for (var i = 0; i < step.body.length; i++) {
+        final m = activate.firstMatch(step.body[i].split('#').first);
+        if (m == null) continue;
+        final at = '$rel:${step.line + i}: $fvmRule';
+        if (!reads.hasMatch(m.group(1)!.trim())) {
+          result.add('$at: активация без версии `\$$fvmVersionVar`');
+        } else if ((step.envValue(fvmVersionVar) ?? '').isEmpty) {
+          result.add('$at: у шага нет `env: $fvmVersionVar` с версией');
+        }
+      }
+    }
+  }
+  return result;
+}
+
+/// Нарушения ключа кэша: у шага `actions/cache` в `key:` или `restore-keys:`
+/// нет `runner.arch` (цели `linux-arm64` и `macos-arm64`, D6).
+///
+/// Значение ключа читается и в блочной форме (`|`, `>-`): учитываются все
+/// строки с отступом глубже ключа.
+List<String> cacheArchViolations(Iterable<File> files, {required String root}) {
+  final result = <String>[];
+  for (final file in files) {
+    final rel = p.relative(file.path, from: root);
+    for (final step in WorkflowLines.read(file).steps) {
+      final u = step.uses;
+      if (u == null || !u.target.startsWith('actions/cache@')) continue;
+      for (final key in const ['key', 'restore-keys']) {
+        final text = _withText(step, key);
+        if (text == null) {
+          if (key == 'key') {
+            result.add('$rel:${step.line}: $cacheArchRule: нет `key:`');
+          }
+        } else if (!text.contains('runner.arch')) {
+          result.add(
+            '$rel:${step.line}: $cacheArchRule: в `$key:` нет `runner.arch`',
+          );
+        }
+      }
+    }
+  }
+  return result;
+}
+
+/// Текст ключа [key] блока `with:` шага: значение в строке и вложенные
+/// строки глубже ключа; `null`, если ключа нет.
+String? _withText(WorkflowStep step, String key) {
+  final body = step.body;
+  final at = body.indexWhere(
+    (l) => RegExp('^\\s*${RegExp.escape(key)}:').hasMatch(l),
+  );
+  if (at < 0) return null;
+  int indent(String l) => l.length - l.trimLeft().length;
+  final head = body[at];
+  final buf = StringBuffer(
+    head.substring(head.indexOf(':') + 1).split('#').first,
+  );
+  for (final l in body.skip(at + 1)) {
+    if (l.trim().isEmpty) continue;
+    if (indent(l) <= indent(head)) break;
+    buf.write('\n${l.split('#').first}');
+  }
+  return buf.toString();
 }
 
 bool _isWorkflow(File f) => p.basename(p.dirname(f.path)) == 'workflows';
