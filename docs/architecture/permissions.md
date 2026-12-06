@@ -610,7 +610,7 @@ Duplicate/replayed tool call не должен показывать второй
 
 Нужна deduplication по stable identity.
 
-В коде повторный `session/request_permission` с тем же id JSON-RPC не создаёт второго ожидающего одобрения. Требование — spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Поток разрешений ACP». Ответ `cancelled` на запрос, пришедший во время отмены хода, задаёт spec [`acp-protocol-client`](../../openspec/specs/acp-protocol-client/spec.md) «Отмена prompt turn» (сценарий «Запрос разрешения во время отмены»). Запрос без активного хода `_handlePermissionRequest` тоже отвечает `cancelled`, но ни требования, ни теста на этот случай нет — кандидат (design.md change [`align-cross-cutting-specs`](../../openspec/changes/align-cross-cutting-specs/design.md), D14).
+В коде повторный `session/request_permission` с тем же id JSON-RPC не создаёт второго ожидающего одобрения. Требование — spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Поток разрешений ACP». Ответ `cancelled` на запрос, пришедший во время отмены хода, задаёт spec [`acp-protocol-client`](../../openspec/specs/acp-protocol-client/spec.md) «Отмена prompt turn» (сценарий «Запрос разрешения во время отмены»). Запрос без активного хода `_handlePermissionRequest` тоже отвечает `cancelled`, но ни требования, ни теста на этот случай нет — кандидат (design.md change [`align-cross-cutting-specs`](../../openspec/changes/archive/2026-12-07-align-cross-cutting-specs/design.md), D14).
 
 ---
 
@@ -800,7 +800,7 @@ deny
 allow because policy failed
 ```
 
-В коде клиента внутренняя ошибка обработки `session/request_permission` (`_handlePermissionRequest`, `acp_client_application.dart`) даёт ответ `cancelled` и диагностику `Failed to handle ACP permission request.`. Требование — spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Поток разрешений ACP», сценарий «Внутренняя ошибка обработки запроса разрешения» (тест «answers cancelled when handling a permission request fails internally», `application_use_cases_test.dart`; change [`align-cross-cutting-specs`](../../openspec/changes/align-cross-cutting-specs/design.md), D10).
+В коде клиента внутренняя ошибка обработки `session/request_permission` (`_handlePermissionRequest`, `acp_client_application.dart`) даёт ответ `cancelled` и диагностику `Failed to handle ACP permission request.`. Требование — spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Поток разрешений ACP», сценарий «Внутренняя ошибка обработки запроса разрешения» (тест «answers cancelled when handling a permission request fails internally», `application_use_cases_test.dart`; change [`align-cross-cutting-specs`](../../openspec/changes/archive/2026-12-07-align-cross-cutting-specs/design.md), D10).
 
 ---
 

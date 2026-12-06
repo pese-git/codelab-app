@@ -1,31 +1,23 @@
 ## Purpose
 
-Граница безопасности CodeLab вокруг действий, инициируемых агентом: классификация риска, режимы разрешений MVP, порядок ответа на поток запросов разрешений ACP, редактирование секретов и review-first представление всего, что агент хочет сделать, до того как это произойдёт.
+Граница безопасности CodeLab вокруг действий, инициируемых агентом: классификация риска, порядок ответа на поток запросов разрешений ACP, редактирование секретов и review-first представление всего, что агент хочет сделать, до того как это произойдёт.
 ## Requirements
 ### Requirement: Уровни риска
-CodeLab SHALL классифицировать действия агента по уровням риска `readOnly`, `localWrite`, `network`, `shell` и `destructive`.
+CodeLab SHALL классифицировать действия агента по клиентским уровням риска `ApprovalRiskLevel` (`codelab_client_acp`) в порядке возрастания: `readOnly`, `unknown`, `localWrite`, `network`, `shell`, `destructive`. Уровень вызова SHALL считать `ApprovalPolicy` по виду (`ToolKind` ACP) и содержимому вызова. Последующие обновления и запросы разрешения уровень вызова SHALL NOT понижать (требование «Риск вызова неизвестного вида и смены режима»).
 
-#### Scenario: Отображается tool call
-- **WHEN** получен tool call или запрос разрешения
-- **THEN** CodeLab показывает уровень риска до любого действия approval
+Уровень риска — подсказка для показа пользователю. Нужно ли одобрение, решает агент: он присылает или не присылает `session/request_permission` (`docs/architecture/permissions.md` §58). Автоматически, без вопроса пользователю, клиент отвечает только по политике headless CLI `--approve` (cli-headless «Политика одобрений headless»).
 
-#### Scenario: Запрошено деструктивное действие
-- **WHEN** действие может удалить, сбросить, force push, выполнить миграцию или иначе вызвать необратимое изменение
-- **THEN** CodeLab требует явного approval с точной командой или diff, если они доступны
+#### Scenario: Отображается запрос разрешения
+- **WHEN** агент запрашивает разрешение на вызов с уровнем риска `unknown`
+- **THEN** блок одобрения CLI называет риск `unknown risk` (`approval_prompt_test.dart`, «an unknown risk is shown as "unknown risk"»), а строка вызова app показывает тег `Unknown risk` (agent-workbench-ui «Тег неизвестного риска одобрения»)
 
-### Requirement: Режимы разрешений
-CodeLab SHALL предоставлять режимы разрешений MVP `readOnly`, `ask`, `plan` и `autoEdits`, и SHALL NOT предоставлять режим `bypass`/полного доступа в MVP.
+#### Scenario: Деструктивная команда
+- **WHEN** агент присылает вызов вида `execute` с заголовком `Run git reset --hard`
+- **THEN** `ApprovalPolicy.classifyToolCall` даёт уровень `destructive`, а вызов `execute` без такой команды — `shell` (`codelab_client_acp_test.dart`, «classifies approval risk levels for tool calls»)
 
-#### Scenario: Активен режим plan
-- **WHEN** режим разрешений — `plan`
-- **THEN** агент может исследовать и предлагать план, но правки исходного кода не разрешены
-
-#### Scenario: Активен режим ask
-- **WHEN** режим разрешений — `ask`
-- **THEN** операции записи, terminal, сети и деструктивные операции требуют явного approval
 
 ### Requirement: Поток разрешений ACP
-CodeLab SHALL отвечать на `session/request_permission`, выбирая предложенный агентом `PermissionOption` либо возвращая outcome `cancelled`.
+CodeLab SHALL отвечать на `session/request_permission`, выбирая предложенный агентом `PermissionOption` либо возвращая outcome `cancelled`. Запрос SHALL связываться с сессией, ходом и вызовом по id JSON-RPC запроса: решение для одного запроса SHALL NOT применяться к другому. Повторная доставка запроса с тем же id SHALL NOT создавать второе ожидающее одобрение. Если обработка запроса внутри клиента завершилась ошибкой (например, параметры не разбираются), CodeLab SHALL ответить на запрос outcome `cancelled` (fail closed): запрос SHALL NOT оставаться без ответа и SHALL NOT считаться одобренным. Ответ `cancelled` на запрос, пришедший во время отмены хода, — требование acp-protocol-client «Отмена prompt turn» (сценарий «Запрос разрешения во время отмены»).
 
 #### Scenario: Пользователь одобряет опцию
 - **WHEN** пользователь выбирает опцию approval
@@ -33,10 +25,26 @@ CodeLab SHALL отвечать на `session/request_permission`, выбирая
 
 #### Scenario: Turn отменяется во время approval
 - **WHEN** prompt turn отменяется при наличии ожидающих запросов разрешения
-- **THEN** CodeLab отвечает на каждый ожидающий запрос с outcome `cancelled`
+- **THEN** CodeLab отвечает на каждый ожидающий запрос с outcome `cancelled` (`application_use_cases_test.dart`, «CancelTurn sends session/cancel and cancels pending approval»)
+
+#### Scenario: Повторный запрос с тем же id
+- **WHEN** агент дважды присылает `session/request_permission` с id `42`
+- **THEN** у хода одно ожидающее одобрение `permission-42`, а сессия один раз переходит в `awaitingApproval` (`application_use_cases_test.dart`, «ignores duplicate permission request ids»)
+
+#### Scenario: Внутренняя ошибка обработки запроса разрешения
+- **WHEN** агент присылает `session/request_permission` с id `77`, параметры которого клиент не может разобрать
+- **THEN** CodeLab отвечает на запрос `77` outcome `cancelled`, пишет диагностику уровня error с источником `application.permission` и не создаёт ход и ожидающее одобрение (`application_use_cases_test.dart`, «answers cancelled when handling a permission request fails internally»)
 
 ### Requirement: Редактирование секретов
-CodeLab SHALL редактировать секреты в логах, диагностике, деталях инспектора и персистентном/debug-состоянии.
+CodeLab SHALL редактировать секреты в данных клиента до того, как они попадут в:
+- записи журнала — во всех sinks (structured-logging «Маскирование секретов в structured-выводе»);
+- диагностику (`DiagnosticEntry` протокольного клиента, `WorkspaceDiagnostic` ядра клиента);
+- строки вызовов инструментов транскрипта;
+- payload и текст ошибки кадров протокола клиента (`protocol_frame_recorder.dart`) — до показа в панели Protocol, копирования и экспорта. Состав кадра и политику его payload задаёт acp-protocol-client «Кадры ACP клиента»; распознавание секретов в кадре — по правилам этого требования.
+
+Какие данные протокола попадают в журнал вообще (payload сообщения, текст промпта), определяет политика payload (structured-logging «Protocol tracing выключен по умолчанию в release»). Маскирование действует при любой политике.
+
+Не маскируются до 1.0: журналы сессий агента на диске, промпты и вывод инструментов, которые уходят провайдеру модели (codelab-cli: предупреждение `Note: before 1.0, tool output, prompts and session logs are not redacted…`).
 
 Правило секретных имён SHALL быть одним: оно действует везде, где редактор сверяет имя с правилом секретных имён (ключ map и любое другое место, где редактор проверяет имя), отдельного списка имён для других мест SHALL NOT быть. Имя секретное, если выполняется хотя бы одно (design.md change `extend-secret-name-redaction`, D1):
 - имя содержит, без учёта регистра, одно из слов `api_key`, `auth`, `authorization`, `bearer`, `cookie`, `credential`, `jwt`, `pass`, `password`, `private_key`, `secret`, `session_token`, `session_cookie`, `session_secret`, `session_key`, `token`; в составных словах вместо `_` допустимы `-` и пустая строка (`api-key`, `apiKey`);
@@ -62,12 +70,12 @@ CodeLab SHALL редактировать секреты в логах, диаг�
 Каждое правило маскирования текста SHALL работать за время, линейное по длине входа, в том числе на строках без разделителей и на повторах секретного слова (D5).
 
 #### Scenario: Отображаются переменные окружения
-- **WHEN** launch environment показан в диагностике
-- **THEN** значения, похожие на токены, пароли, API-ключи или приватные ключи, скрыты
+- **WHEN** launch environment `{PATH, API_KEY, GITHUB_TOKEN, DB_PASSWORD}` форматируется для диагностики ядра клиента (`formatRedactedJson`)
+- **THEN** значения `API_KEY`, `GITHUB_TOKEN` и `DB_PASSWORD` скрыты, а `PATH` показан как есть (`packages/dart/codelab_client_core/test/diagnostics/diagnostics_test.dart`, «launch environment in diagnostics masks secret-like values»)
 
-#### Scenario: Открыт debug-лог
-- **WHEN** пользователь открывает debug/протокольный лог
-- **THEN** чувствительные prompt'ы и секреты скрыты, если явная настройка debug не разрешает их показ
+#### Scenario: Полный payload в журнале маскируется
+- **WHEN** ядро клиента с базовой политикой payload `full` отправляет `session/new` с заголовком MCP-сервера `{"name": "Authorization", "value": "ghp_abc123"}`
+- **THEN** запись `protocol_message` несёт payload, в котором вместо `ghp_abc123` стоит `<redacted>` (`structured_logging_test.dart`, «full: запись с замаскированным payload»; правило пары — approval-safety «Секрет в паре name/value» change `redesign-protocol-pane`)
 
 #### Scenario: Счётчик токенов виден
 - **WHEN** запись лога встроенного агента несёт поля `tokens: 1200`, `tokens_in: 900`, `tokens_out: 300`, `input_tokens: 800`, `tokens_before: 4000`, `max_output_tokens: 4096`, `Tokens-In: 7`, `monkey_tokens: 5`
@@ -122,42 +130,54 @@ CodeLab SHALL редактировать секреты в логах, диаг�
 - **THEN** каждая строка маскируется за время в пределах бюджета теста, а результат на коротких строках с секретами прежний (`secret_redaction_test.dart`)
 
 ### Requirement: Review-first изменения
-CodeLab SHALL показывать пригодные для проверки детали до применения или одобрения правок файлов и деструктивных действий.
+Когда агент запрашивает одобрение (`session/request_permission`) правки файла или команды терминала, CodeLab SHALL показывать пригодные для проверки детали вызова до ответа на запрос: заголовок вызова, путь файла и команду, если агент их прислал, и варианты решения агента.
+
+Исключение (`AGENTS.md` §10): методы agent → client `fs/write_text_file` и `terminal/*` клиент выполняет без собственного шага одобрения; разрешение на них — ответственность агента (`docs/protocols/acp/protocol/08-Tool Calls.md#requesting-permission`, `09-File System.md`, `10-Terminal.md`). Для них CodeLab SHALL NOT вводить показ деталей с ожиданием решения пользователя. Компенсирующий контроль — ограничение путей и `cwd` рабочей папкой сессии (acp-fs-client, acp-terminal-client).
 
 #### Scenario: Запрошена правка файла
-- **WHEN** действие правки включает старое и новое содержимое
-- **THEN** CodeLab показывает diff до approval
+- **WHEN** агент запрашивает одобрение вызова записи файла с заголовком `Write .codelab/config.yaml`
+- **THEN** до ответа на запрос блок одобрения app показывает заголовок вызова с путём файла без раскрытия сырого ввода (`subagent_approval_block_test.dart`, «the file path is visible without opening the raw input»), а для вызова с командой — команду и панель решения, и выбранный вариант отвечает именно на этот запрос (`subagent_approval_block_test.dart`, «shows path, command and the panel; Allow answers this request»)
 
 #### Scenario: Запрошена команда terminal
-- **WHEN** запрошено действие execute
-- **THEN** CodeLab показывает команду, аргументы, cwd, риск и причину до approval
+- **WHEN** запрос одобрения относится к вызову вида `execute`
+- **THEN** CodeLab показывает команду, аргументы, рабочую папку и риск до ответа на запрос (`approval_prompt_test.dart`, «the block has the title, risk, command, folder and only the…»)
+
+#### Scenario: Запись файла без одобрения клиента
+- **WHEN** агент вызывает `fs/write_text_file` с путём внутри рабочей папки сессии без предшествующего `session/request_permission`
+- **THEN** CodeLab выполняет запись без собственного шага одобрения и без вопроса пользователю, а путь вне рабочей папки отклоняет до записи (acp-fs-client)
 
 ### Requirement: Риск вызова неизвестного вида и смены режима
-CodeLab SHALL классифицировать вызов вида `switch_mode` (`docs/protocols/acp/protocol/17-Schema.md`, ToolKind) и вызов, чей строковый `kind` CodeLab не знает и разбирает как `other` (требование «Неизвестный вид вызова инструмента» acp-protocol-client), клиентским уровнем риска `unknown` (требование «Неизвестный уровень риска вызова» acp-client-kit, change `add-provider-setup-ui`). Такой вызов SHALL NOT получать уровень `readOnly`: одобрение смены режима может включить автоодобрение последующих действий (`12-Session Model.md`, «Exiting plan modes»). Режимы разрешений клиента SHALL требовать для него явного одобрения. Для обновления вызова или запроса разрешения с незнакомым видом CodeLab SHALL сохранять вид записи для отображения, а уровень риска SHALL быть `max(риск записи, unknown)`, без записи — `unknown`; такой вызов SHALL требовать явного одобрения, даже если вид записи — `read`, `search` или `think`. Обновление вызова или запрос разрешения с незнакомым видом или `switch_mode` SHALL NOT понижать уже известный уровень риска вызова (design.md change `tolerate-unknown-tool-kind`, D5, D9).
+CodeLab SHALL классифицировать вызов вида `switch_mode` (`docs/protocols/acp/protocol/17-Schema.md`, ToolKind) и вызов, чей строковый `kind` CodeLab не знает и разбирает как `other` (требование «Неизвестный вид вызова инструмента» acp-protocol-client), клиентским уровнем риска `unknown` (требование «Неизвестный уровень риска вызова» acp-client-kit). Такой вызов SHALL NOT получать уровень `readOnly`: одобрение смены режима может включить автоодобрение последующих действий (`12-Session Model.md`, «Exiting plan modes»). Автоматическая политика клиента SHALL NOT одобрять его: headless-политика `--approve read-only` отвечает `reject_once` (cli-headless «Политика одобрений headless»); в интерактивных клиентах решение принимает пользователь.
+
+Для обновления вызова или запроса разрешения с незнакомым видом CodeLab SHALL сохранять вид записи для отображения, а уровень риска SHALL быть `max(риск записи, unknown)`, без записи — `unknown`. Обновление вызова или запрос разрешения с незнакомым видом или `switch_mode` SHALL NOT понижать уже известный уровень риска вызова (design.md change `tolerate-unknown-tool-kind`, D5, D9).
 
 #### Scenario: Запрос на смену режима
 - **WHEN** агент запрашивает разрешение на вызов с `kind: "switch_mode"` и вариантами `allow_always`, `allow_once`, `reject_once`
-- **THEN** уровень риска одобрения — `unknown`, решение режима разрешений клиента — явное одобрение, варианты агента показаны пользователю без изменений
+- **THEN** уровень риска одобрения — `unknown`, варианты агента показаны пользователю без изменений (`unknown_tool_kind_test.dart`)
 
 #### Scenario: Незнакомый вид в tool_call
 - **WHEN** агент присылает `tool_call` с `kind: "future_kind"` без diff и терминала, затем запрашивает на него разрешение
-- **THEN** уровень риска записи вызова и одобрения — `unknown`, требуется явное одобрение
+- **THEN** уровень риска записи вызова и одобрения — `unknown` (`unknown_tool_kind_test.dart`)
 
 #### Scenario: Незнакомый вид в обновлении вызова чтения
 - **WHEN** вызов пришёл с `kind: "read"` (риск `readOnly`), затем `tool_call_update` того же вызова с `kind: "future_kind"` без diff, терминала и опасного содержимого
-- **THEN** вид вызова — `read`, уровень риска — `unknown`, решение режима разрешений клиента — явное одобрение, и последующие обновления с `kind: "read"` риск не понижают
+- **THEN** вид вызова — `read`, уровень риска — `unknown`, и последующие обновления с `kind: "read"` риск не понижают (`unknown_tool_kind_test.dart`, «a read call lifted to unknown stays unknown…»)
 
 #### Scenario: Запрос разрешения с незнакомым видом на вызов чтения
 - **WHEN** вызов пришёл с `kind: "read"`, затем агент присылает `session/request_permission` для него с `toolCall.kind: "future_kind"`
-- **THEN** вид вызова в ждущем одобрении — `read`, уровень риска одобрения — `unknown`, тег — `Unknown risk`, а не `Read-only`, и решение режима разрешений в каждом режиме — не `allowWithoutApproval`
+- **THEN** вид вызова в ждущем одобрении — `read`, уровень риска одобрения — `unknown`, а не `readOnly` (`unknown_tool_kind_test.dart`, «a permission request with future_kind on a known read call keeps…»); тег в ленте app — agent-workbench-ui «Тег неизвестного риска одобрения»
+
+#### Scenario: Headless read-only не одобряет незнакомый вид
+- **WHEN** headless-запуск с `--approve read-only` получает запрос разрешения на вызов вида `read` с уровнем риска `unknown`
+- **THEN** агент получает вариант `reject_once` с причиной `policy` (`approval_policy_test.dart` CLI, «read-only rejects a read whose risk is above readOnly»)
 
 #### Scenario: Запрос разрешения на незнакомый вызов без записи
 - **WHEN** агент запрашивает разрешение на вызов, которого нет в ходе, с `toolCall.kind: "future_kind"`
-- **THEN** вид вызова — `other`, уровень риска — `unknown`, требуется явное одобрение
+- **THEN** вид вызова — `other`, уровень риска — `unknown` (`unknown_tool_kind_test.dart`, «a permission request with future_kind on an unknown call is…»)
 
 #### Scenario: Риск не понижается незнакомым видом
 - **WHEN** вызов пришёл с `kind: "execute"` (риск `shell`), затем `tool_call_update` или `session/request_permission` того же вызова с `kind: "future_kind"` или `kind: "switch_mode"`
-- **THEN** уровень риска вызова и одобрения остаётся `shell`
+- **THEN** уровень риска вызова и одобрения остаётся `shell` (`unknown_tool_kind_test.dart`, «an execute call stays execute/shell…»)
 
 ### Requirement: Секрет в паре name/value
 Правило редактирования секретов (требование «Редактирование секретов») SHALL распространяться на объекты вида `{name, value}`: если у объекта есть строковое поле `name`, которое подпадает под правило секретных имён (с тем же исключением для счётчиков токенов), значение поля `value` SHALL заменяться на `<redacted>`. Остальные поля объекта SHALL обрабатываться прежними правилами. Так маскируются заголовки HTTP и переменные окружения MCP-серверов ACP (`docs/protocols/acp/protocol/17-Schema.md`, `HttpHeader`, `EnvVariable`) в кадрах протокола, журнале и диагностике (design.md change `redesign-protocol-pane`, D4). Отдельного набора правил SHALL NOT быть: это расширение того же редактора секретов.

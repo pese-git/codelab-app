@@ -1,17 +1,28 @@
 ## Purpose
 
-Планка тестирования и качества workspace, которой CodeLab придерживается сам: Melos-скрипты, по которым проверяется каждое изменение, и многоуровневое тестовое покрытие (протокол, core state, stdio-интеграция, Flutter UI), на котором держится Definition of Done для задач реализации.
+Планка тестирования и качества workspace, которой CodeLab придерживается сам: Melos-скрипты, по которым проверяется каждое изменение, и многоуровневое тестовое покрытие (протокол, core state, stdio-интеграция, Flutter UI).
 ## Requirements
 ### Requirement: Проверки workspace
-CodeLab SHALL предоставлять Melos-скрипты для format, analyze, test, protocol conformance, сторожа архитектуры (`guard`), компиляции ядра агента для web (`web-compile`) и полной проверки. Конфигурация Melos SHALL храниться в одном месте — секции `melos:` корневого `pubspec.yaml`. Полная проверка `check` SHALL включать `check-format`, `analyze`, `guard`, `test`, `protocol-conformance`, `web-compile` и `test:e2e:cli:dart-agent` — e2e терминального клиента против Dart-агента (Dart VM). Прогон против Python-агента (`test:e2e:cli:python-agent`) SHALL быть отдельным скриптом вне `check`.
+CodeLab SHALL предоставлять Melos-скрипты проверок. Конфигурация Melos SHALL храниться в одном месте — секции `melos:` корневого `pubspec.yaml`.
+
+Полная проверка `check` SHALL состоять из шагов `check-format`, `analyze`, `guard`, `prompts:check`, `l10n:check`, `test`, `test:e2e:cli:dart-agent`, `test:e2e:cli:embedded`, `protocol-conformance`, `conformance:client`, `conformance:agent`, `conformance:embedded` и `web-compile`. Полный прогон CI SHALL выполнять те же скрипты, что и `check` (требование «Непрерывная интеграция»).
+
+`web-compile` SHALL компилировать в JavaScript и WebAssembly три точки web-smoke: ядра агента, моста встроенного агента и моста настроек (workspace-architecture «Границы пакетов monorepo»).
+
+Вне `check` SHALL оставаться:
+- прогоны на устройстве или симуляторе `test:e2e:app:*`;
+- прогон против Python-агента `test:e2e:cli:python-agent`;
+- сборки `build:agent` и `build:cli`.
+
+Когда какие скрипты запускать перед pull request — `AGENTS.md` §21.
 
 #### Scenario: Запускается полная проверка
 - **WHEN** в развёрнутом workspace выполняется `fvm dart run melos run check`
-- **THEN** форматирование, анализ, сторож, тесты, protocol conformance и web-компиляция ядра проходят либо сообщают конкретные, действенные ошибки
+- **THEN** выполняются все 13 шагов в указанном порядке, и каждый проходит либо сообщает конкретные, действенные ошибки
 
-#### Scenario: Протокол изменился
-- **WHEN** меняются модели, кодеки или потоки протокола ACP
-- **THEN** запускается `fvm dart run melos run protocol-conformance`
+#### Scenario: Полный прогон CI совпадает с check
+- **WHEN** тест сторожа сравнивает шаги `check` из `pubspec.yaml` со скриптами джобов полного прогона `fullJobs` (`tool/ci/ci_scope.dart`)
+- **THEN** множества скриптов совпадают, а ни одного скрипта `test:e2e:app:*` и `test:e2e:cli:python-agent` в них нет (`ci_scope_test.dart`, «Полный прогон CI совпадает с check»)
 
 #### Scenario: Один источник конфигурации Melos
 - **WHEN** выполняется `fvm dart run melos list` или любой скрипт из прежнего `melos.yaml`
@@ -68,7 +79,9 @@ CodeLab SHALL тестировать переходы состояния сес�
 - **THEN** тесты подтверждают, что каждый запрос получает outcome cancelled
 
 ### Requirement: Интеграционные тесты stdio
-CodeLab SHALL тестировать stdio-интеграцию с `codelab-agent` либо совместимым тестовым двойником, использующим ту же семантику запуска/профиля. E2E-тесты `apps/codelab_desktop/integration_test/` SHALL параметризоваться агентом через `--dart-define=CODELAB_E2E_AGENT=scripted|dart` (по умолчанию `scripted`) и помощник `integration_test/support/e2e_agent.dart`; в режиме `dart` агент — бинарь `CODELAB_E2E_AGENT_BIN` со сценарием `integration_test/llm_scripts/<режим>.json`. Тесты поведения именно scripted-агента SHALL иметь тег `scripted-only` и исключаться в режиме `dart`. Код `apps/codelab_desktop/lib` для этого НЕ SHALL меняться. Прогон `test:e2e:app:*` SHALL быть приёмкой выпуска: локально на macOS, в CI на macOS и Windows («Приёмка приложения на macOS в CI», «Приёмка приложения на Windows в CI»); в feature-ветке — статический анализ.
+CodeLab SHALL тестировать stdio-интеграцию с `codelab-agent` либо совместимым тестовым двойником, использующим ту же семантику запуска/профиля. E2E-тесты `apps/codelab_desktop/integration_test/` SHALL параметризоваться агентом через `--dart-define=CODELAB_E2E_AGENT=scripted|dart` (по умолчанию `scripted`) и помощник `integration_test/support/e2e_agent.dart`; в режиме `dart` агент — бинарь `CODELAB_E2E_AGENT_BIN` со сценарием `integration_test/llm_scripts/<режим>.json`. Тесты поведения именно scripted-агента SHALL иметь тег `scripted-only` и исключаться в режиме `dart`. Код `apps/codelab_desktop/lib` для этого НЕ SHALL меняться.
+
+Скрипты прогона на устройстве `melos run test:e2e:app:*` НЕ SHALL входить в `check` и в `ci.yml` (требования «Проверки workspace», «Непрерывная интеграция»); сами тесты SHALL проходить `fvm dart analyze` в составе `analyze`. Приёмкой выпуска прогон SHALL быть локально на macOS и в CI на macOS и Windows отдельными workflow («Приёмка приложения на macOS в CI», «Приёмка приложения на Windows в CI»). В каких ветках запускать прогон на устройстве — `AGENTS.md` §21.
 
 #### Scenario: Референсный агент инициализируется
 - **WHEN** тест stdio-интеграции запускает настроенную команду
@@ -86,6 +99,10 @@ CodeLab SHALL тестировать stdio-интеграцию с `codelab-agen
 - **WHEN** e2e-прогон идёт с `--exclude-tags scripted-only`
 - **THEN** тест `agent dying mid-turn` не запускается
 
+#### Scenario: Интеграционные тесты app анализируются в каждом прогоне
+- **WHEN** выполняется `fvm dart run melos run analyze`
+- **THEN** файлы `apps/codelab_desktop/integration_test/` проходят статический анализ без запуска на устройстве
+
 ### Requirement: Тесты Flutter UI
 CodeLab SHALL тестировать состояния соединения, поведение prompt composer, рендеринг потокового transcript, approvals, видимость отмены, состояния ошибок и layout workbench.
 
@@ -101,35 +118,53 @@ CodeLab SHALL тестировать состояния соединения, п
 - **WHEN** в буфере кадров есть запросы, уведомления и ошибка, а сборка теста задаёт политику payload `full` или `metadataOnly`
 - **THEN** виджет-тест видит таблицу кадров с подписями и тоном ошибки, панель выбранного кадра с InfoBar своей политики и замаскированными значениями — без реального агента и без Flutter-плагинов
 
-### Requirement: Соблюдение Definition of Done
-CodeLab SHALL рассматривать тесты, архитектурные границы, политику безопасности и требования UI/UX как критерии приёмки для задач реализации.
-
-#### Scenario: Задача реализации завершена
-- **WHEN** задача помечена выполненной
-- **THEN** релевантные тесты проходят, и задача удовлетворяет Definition of Done из спеки
 
 ### Requirement: Непрерывная интеграция
-CodeLab SHALL запускать CI (`.github/workflows/ci.yml`) на каждый pull request и на push в `master` и `develop`. Обязательные джобы `format`, `analyze`, `test`, `conformance`, `guard`, `web-compile` и `e2e-cli-dart` SHALL запускать соответствующие Melos-скрипты на FVM-закреплённом SDK; `e2e-cli-dart` — `test:e2e:cli:dart-agent`. Обязательный джоб `site` SHALL проверять сайт `site/` на Node из `site/.nvmrc` (project-site «Проверка сайта в CI»; design.md change `add-astro-site`, D13); итоговый джоб `ci` SHALL ждать его наравне с джобами матрицы. Python-агента в CI нет, и прогон против него в CI НЕ SHALL запускаться. Ночной запуск по расписанию SHALL прогонять те же джобы. Джобы `ci.yml` SHALL идти на `ubuntu-latest`, интеграционные тесты в нём — на Dart VM; macOS-джобы допустимы только в `app-e2e-macos.yml`; тесты app на Windows и macOS — вне `ci.yml` («Приёмка приложения на Windows в CI», «Приёмка приложения на macOS в CI»). Шаблон pull request SHALL содержать чек-лист: OpenSpec change, тесты, сторонний код.
+CodeLab SHALL запускать CI (`.github/workflows/ci.yml`) на push в `master` и `develop`, на каждый pull request, ночью по расписанию (`schedule`) и вручную (`workflow_dispatch`). Все джобы `ci.yml` SHALL выполняться на `ubuntu-latest`: прогонов `test:e2e:app:*` в нём нет, macOS-джобы допустимы только в `app-e2e-macos.yml`, а тесты app на Windows и macOS идут вне `ci.yml` («Приёмка приложения на Windows в CI», «Приёмка приложения на macOS в CI»). Python-агента в CI нет.
+
+Охват прогона SHALL считать `ciScope` (`tool/ci/ci_scope.dart`, вызов — `tool/ci/affected.dart` в джобе `scope`):
+- **Полный прогон** — джобы `fullJobs` со всеми шагами `check` (требование «Проверки workspace») и джоб `site`. Он выполняется, если `ci.yml` передал причину полного прогона (любое событие, кроме `pull_request`; pull request в `master`; pull request из `release/*`) или изменён файл вне пакетов workspace, вне документации и вне `site/`.
+- **Только документация** (`docs/`, `openspec/`, `.claude/`, `*.md` в корне; `AGENTS.md`, `README.md`, `CHANGELOG.md` в любом каталоге) — без Dart-джобов. Исключение — матрица целей `docs/architecture/proposals/agent-parity-goals.md`: её правка добавляет `guard` (требование «Ночная проверка доказательств в CI»).
+- **Затронутое** — остальные pull request:
+  - `format` — по всему репозиторию;
+  - `analyze` и `test` — для изменённых пакетов и всех, кто от них зависит транзитивно по `dependencies` и `dev_dependencies`;
+  - `guard` — всегда, с `prompts:check`, если изменено ядро агента;
+  - `conformance` — корпуса затронутых ACP-слоёв, а `conformance:embedded` — если затронуты `codelab_cli` или `codelab_embedded`;
+  - `l10n` — при изменении файлов локализации `codelab_desktop` или `codelab_ui`;
+  - `web-compile` — при изменении пакета с web-smoke точкой входа (ядро агента, мост встроенного агента, мост настроек) или пакета, который попадает в сборку этой точки: зависимости и dev-зависимости самого пакета, дальше — транзитивно только `dependencies`;
+  - `e2e-cli-dart` — если затронуты `codelab_cli` или `codelab_agent`;
+  - `e2e-cli-embedded` — если затронуты `codelab_cli` или `codelab_embedded`.
+- Признак джоба `site` SHALL считаться независимо от Dart-матрицы (project-site «Проверка сайта в CI»).
+
+Итоговый джоб `ci` SHALL быть единственным обязательным статусом: он красный, если `scope` не `success` или если `checks`, `site` или `parity` не `success` и не `skipped`. Пропущенные джобы матрицы merge не блокируют. Процессные правила проверки перед pull request и чек-лист pull request — `AGENTS.md` §21 и `.github/pull_request_template.md`.
 
 #### Scenario: Pull request с нарушением
-- **WHEN** открыт pull request, в котором нарушен формат, анализ, тест, сторож или web-компиляция
-- **THEN** соответствующий джоб CI красный
+- **WHEN** открыт pull request, в котором нарушен формат, анализ, тест, сторож или web-компиляция затронутого
+- **THEN** соответствующий джоб матрицы красный, и итоговый джоб `ci` красный
 
-#### Scenario: Интеграционные тесты на Dart VM
-- **WHEN** `ci.yml` запускается на pull request, push или по расписанию
-- **THEN** интеграционные тесты чистых Dart-пакетов (реальные процессы и сокеты `codelab_acp_transports`) выполняются в джобе `test` на `ubuntu-latest`, а джобов на macOS в `ci.yml` нет
+#### Scenario: Изменение пакета сужает проверки
+- **WHEN** pull request в `develop` меняет только `packages/flutter/codelab_ui/lib/`
+- **THEN** `ciScope` возвращает джобы `format`, `analyze`, `test` и `guard`, а `analyze` и `test` идут для `codelab_desktop` и `codelab_ui` (`ci_scope_test.dart`, «a package change scopes analyze and test to it and its dependents»)
+
+#### Scenario: Только документация
+- **WHEN** pull request меняет только `docs/architecture/testing.md`, `openspec/changes/x/tasks.md`, `.claude/commands/check.md`, `apps/codelab_cli/AGENTS.md` и `README.md`
+- **THEN** `ciScope` не возвращает ни одного Dart-джоба (`ci_scope_test.dart`, «documentation only needs no code jobs»)
+
+#### Scenario: Файл вне пакетов даёт полный прогон
+- **WHEN** pull request меняет `pubspec.lock`, `analysis_options.yaml`, `.github/workflows/ci.yml` или `tool/ci/ci_scope.dart`
+- **THEN** `ciScope` возвращает все джобы `fullJobs` без сужения по пакетам и называет файл в причине (`ci_scope_test.dart`, «a file outside the packages runs everything unscoped»)
+
+#### Scenario: Причина полного прогона
+- **WHEN** `ciScope` получает причину полного прогона `push to develop`, а изменён только `docs/x.md`
+- **THEN** прогон полный, причина — `push to develop`, джобов столько же, сколько в `fullJobs` (`ci_scope_test.dart`, «an explicit full reason runs everything»)
+
+#### Scenario: e2e CLI по затронутому
+- **WHEN** pull request в `develop` меняет `packages/dart/codelab_client_acp/lib/` или `packages/dart/codelab_agent_core/lib/`, от которых транзитивно зависят `codelab_cli` или `codelab_agent`
+- **THEN** матрица содержит `e2e-cli-dart`, а pull request, затрагивающий только `packages/flutter/codelab_ui/lib/`, его не содержит (`ci_scope_test.dart`, «the CLI e2e runs when the CLI or the agent binary is affected»)
 
 #### Scenario: macOS-джобы только в приёмке app
 - **WHEN** тест сторожа читает `.github/workflows/ci.yml` и остальные файлы `.github/workflows/*.yml`
-- **THEN** у каждого джоба `ci.yml` `runs-on` — `ubuntu-latest`, и ни в одном workflow, кроме `app-e2e-macos.yml`, нет `runs-on` с `macos` (`ci_scope_test.dart`, «macOS-джобы только в app-e2e-macos.yml»)
-
-#### Scenario: Шаблон pull request
-- **WHEN** автор открывает pull request на GitHub
-- **THEN** описание заполнено чек-листом из `.github/pull_request_template.md` с пунктами об OpenSpec change, тестах и стороннем коде
-
-#### Scenario: e2e CLI против Dart-агента в CI
-- **WHEN** CI запускается на pull request
-- **THEN** джоб `e2e-cli-dart` на `ubuntu-latest` прогоняет e2e терминального клиента против Dart-агента, и его падение делает pull request красным
+- **THEN** у каждого джоба `ci.yml` `runs-on` — `ubuntu-latest`, и ни в одном workflow, кроме `app-e2e-macos.yml`, нет `runs-on` с `macos` (`ci_scope_test.dart`, «macOS-джобы только в app-e2e-macos.yml»), а скрипты джобов `checks` — только скрипты `fullJobs` без `test:e2e:app:*` (сценарий «Полный прогон CI совпадает с check»)
 
 #### Scenario: Сайт в CI
 - **WHEN** CI запускается на pull request, который меняет `site/**` или опубликованную документацию
@@ -203,16 +238,6 @@ CodeLab SHALL проигрывать каждую golden-фикстуру с р�
 - **WHEN** выполняется `fvm dart run melos run check` или джоб CI `conformance`
 - **THEN** запускается и `protocol-conformance`, и `conformance:client`
 
-### Requirement: Характеризационные тесты фасада приложения
-Перенос логики клиента из `CodeLabShellCubit` в `codelab_client_core` SHALL быть защищён характеризационными тестами публичной поверхности Cubit в `apps/codelab_desktop/test/features/workbench/application/shell_cubit_characterization/`: подключение, сессии, промпты и очередь, отмена, опции конфигурации, одобрения, переподключение. Тесты SHALL создавать Cubit через граф cherrypick app (`CodeLabTestBinding`) с `FakeAcpTransport`, проверять только публичные методы и поля `CodeLabShellState` и конечные состояния, а не число промежуточных `emit`. Тесты SHALL быть зелёными до первого переноса и после каждой итерации change без изменения их текста; тексты 8 интеграционных тестов `apps/codelab_desktop/integration_test/` на время переноса НЕ SHALL меняться.
-
-#### Scenario: Тесты пишутся до переноса
-- **WHEN** открывается первый PR change `extract-acp-client-kit`
-- **THEN** он содержит только характеризационные тесты, код `apps/codelab_desktop/lib` не изменён, и тесты зелёные
-
-#### Scenario: Перенос не меняет тесты
-- **WHEN** итерация переносит часть логики Cubit в kit
-- **THEN** характеризационные тесты и `test/widget_test.dart` зелёные без правок, а `fvm dart analyze` собирает интеграционные тесты
 
 ### Requirement: Интеграционный тест Reconnect посреди хода
 CodeLab SHALL проверять Reconnect посреди хода интеграционным тестом в `apps/codelab_desktop/integration_test/session_list_load_flow_test.dart` в режиме `CODELAB_E2E_AGENT=dart`. Тест SHALL сам запускать `codelab-agent serve --ws` со сценарием `--llm-script` долгого хода и `--sessions-dir` во временной папке и подключать app по WebSocket. Процесс агента переживает Reconnect, поэтому тест проверяет отмену хода самим агентом. В режиме `scripted` тест SHALL пропускаться.
@@ -278,12 +303,12 @@ E2E-тесты `apps/codelab_cli/test/e2e/` SHALL запускать CLI как 
 Встроенный агент SHALL проверяться на трёх уровнях (design.md change `add-embedded-agent-mode`, D10):
 - **Пакет.** Тесты `packages/dart/codelab_embedded/test/` на Dart VM работают на `InProcessAcpLink`, временном `CODELAB_HOME` и `MockClient` провайдера и входят в `melos run test`.
 - **CLI.**
-  - E2E `apps/codelab_cli/test/e2e/` с `CODELAB_E2E_AGENT=embedded` запускают CLI из kernel тестовой точки входа `test/e2e/support/embedded_cli_main.dart`. Эта точка передаёт `runCodelab(…, embeddedOpener:)` открыватель `scriptedEmbeddedAgentOpener` со сценарием `test/e2e/llm_scripts/<сценарий>.json`, путь к которому задаёт переменная теста. Тесты с тегом `scripted-only` исключаются. Скрипт `melos run test:e2e:cli:embedded` входит в `melos run check` (Dart VM, `AGENTS.md` §21).
+  - E2E `apps/codelab_cli/test/e2e/` с `CODELAB_E2E_AGENT=embedded` запускают CLI из kernel тестовой точки входа `test/e2e/support/embedded_cli_main.dart`. Эта точка передаёт `runCodelab(…, embeddedOpener:)` открыватель `scriptedEmbeddedAgentOpener` со сценарием `test/e2e/llm_scripts/<сценарий>.json`, путь к которому задаёт переменная теста. Тесты с тегом `scripted-only` исключаются. Скрипт `melos run test:e2e:cli:embedded` входит в `melos run check`.
   - Скрипт `melos run conformance:embedded` — `codelab test-scenario packages/dart/codelab_acp_testing/fixtures/acp --agent embedded` — тоже входит в `check`.
 - **App.**
   - Интеграционные тесты `apps/codelab_desktop/integration_test/` с `--dart-define=CODELAB_E2E_AGENT=embedded` подключаются типом `Embedded agent`. Поддержка `integration_test/support/e2e_agent.dart` передаёт `CodeLabBootstrap` scope с открывателем `scriptedEmbeddedAgentOpener`.
   - `fs_flow_test` и `terminal_flow_test` в этом режиме пропускаются с причиной: встроенный агент не шлёт `fs/*` и `terminal/*`.
-  - Скрипт `melos run test:e2e:app:embedded` НЕ SHALL входить в `check` и в CI pull request. Его прогон на устройстве выполняется только в ветке `release/<version>` (`AGENTS.md` §21). В feature-ветке эти тесты SHALL проходить `fvm flutter analyze`.
+  - Скрипт `melos run test:e2e:app:embedded` НЕ SHALL входить в `check` и в CI. Эти тесты SHALL проходить `fvm dart analyze` в составе `analyze`. В каких ветках их запускать на устройстве — `AGENTS.md` §21.
 
 Рабочий код клиентов (`lib/`) НЕ SHALL импортировать `package:codelab_embedded/testing.dart`. Исключение — драйвер фикстур CLI `lib/src/scenario/`.
 
@@ -317,14 +342,13 @@ E2E-тесты `apps/codelab_cli/test/e2e/` SHALL запускать CLI как 
 
 **Существование** проверяется в каждом запуске, без отчётов.
 - Правила:
-  - `acp/<id>` — есть `packages/dart/codelab_acp_testing/fixtures/acp/<id>.json`;
+  - `acp/<id>` — есть `packages/dart/codelab_acp_testing/fixtures/acp/<id>.json`, и среди ролей фикстуры есть `agent`: строка матрицы — цель агента, а фикстуру без роли `agent` агентский корпус пропускает;
   - `cli/<id>` — в `apps/codelab_cli/test/e2e/` есть вызов `test(` или `group(`, не вложенный в тело другого `group(`, первый строковый литерал которого начинается с `cli/<id>`, а за id идёт конец литерала, `:` или пробел (id — начало полного имени теста в отчёте; design.md, D3, уточнение 2026-11-10);
   - `core/<id>` — то же в тестах `codelab_agent_core`, `codelab_agent_io`, `codelab_agent_acp`, `codelab_agent_mcp`, `codelab_embedded` и `apps/codelab_agent`;
   - `app:<файл>` — есть `apps/codelab_desktop/integration_test/<файл>`;
   - путь файла теста — файл есть.
 - Упоминание id в комментарии НЕ SHALL считаться тестом.
-- Нарушение SHALL ронять тест строкой `<строка> <доказательство> missing`. Исключение — записи временного списка известных пробелов `knownGaps` с номером задачи: они печатаются строкой `known gap: …`.
-- Запись `knownGaps`, доказательство которой существует, SHALL ронять тест строкой `stale known gap: …`.
+- Исключений нет: каждое нарушение SHALL ронять тест строкой `<строка> <доказательство> missing`, строка без доказательств — `<строка> (no evidence) missing`, фикстура без роли `agent` — `<строка> acp/<id> has roles [<роли>] without "agent"`. Временного списка известных пробелов нет: храповик `knownGaps` удалён, когда закрылись его последние записи K-02 и R-08 (change `add-agent-builtin-slash-commands`, задача 4.1).
 
 **Статус** проверяется только при заданной переменной `CODELAB_PARITY_RESULTS` — каталоге отчётов (требование «Машинные отчёты прогонов»).
 - Без переменной группа статуса SHALL пропускаться с причиной `CODELAB_PARITY_RESULTS is not set: status is checked by the nightly parity job`.
@@ -334,7 +358,7 @@ E2E-тесты `apps/codelab_cli/test/e2e/` SHALL запускать CLI как 
   - `failed` — тест id упал в любом источнике или упал набор, в котором он лежит;
   - `skipped` — тест id пропущен в обязательном источнике либо в дополнительном с причиной вне перечня `allowedSkips`; для доказательства-пути файла теста — пропущен тест файла с причиной вне перечня `allowedSkips` (пропуск по перечню строку не открывает, решение Q8);
   - `not-run` — в обязательном источнике нет ни одного теста id, в том числе исключённого тегом `scripted-only`;
-  - `missing` — доказательство не существует; `knownGaps` на статус не действует.
+  - `missing` — доказательство не существует.
 - Тест принадлежит id, если его полное имя в отчёте начинается с id, а за id идёт конец, `:` или пробел.
 - Без переменной `CODELAB_PARITY_APP_RESULTS` доказательства `app:` SHALL получать статус `deferred`: он печатается, но тест не роняет. С переменной они проверяются по отчётам app.
 - Тест SHALL падать, если хотя бы одно доказательство строки Must не `pass` и не `deferred`. Сообщение — строки `<строка> <доказательство> <статус> [<источник>] [<причина>]`, отсортированные по id строки, а первой строкой — содержимое `meta.json`.
@@ -342,8 +366,12 @@ E2E-тесты `apps/codelab_cli/test/e2e/` SHALL запускать CLI как 
 Логика разбора и свёртки SHALL проверяться модульными тестами на временном дереве: своя матрица, фикстуры и отчёты. Настоящая матрица для них не нужна.
 
 #### Scenario: Нет файла фикстуры
-- **WHEN** строка Must временной матрицы ссылается на `acp/slash-help`, файла фикстуры нет, а `knownGaps` пуст
-- **THEN** проверка существования падает со строкой `R-08 acp/slash-help missing`
+- **WHEN** строка Must временной матрицы ссылается на `acp/slash-help`, а файла фикстуры нет
+- **THEN** проверка существования падает со строкой `R-08 acp/slash-help missing` (`evidence_test.dart`, «Нет файла фикстуры: R-08 acp/slash-help missing»)
+
+#### Scenario: Фикстура без роли agent
+- **WHEN** строка Must ссылается на `acp/x`, а у фикстуры `acp/x.json` только роль `client`
+- **THEN** проверка существования падает строкой с `acp/x`, ролями фикстуры и `without "agent"` (`evidence_test.dart`, «фикстура без роли agent — не доказательство строки»)
 
 #### Scenario: Id только в комментарии
 - **WHEN** id `core/x` встречается в тестах только в комментарии `// core/x`
@@ -356,14 +384,6 @@ E2E-тесты `apps/codelab_cli/test/e2e/` SHALL запускать CLI как 
 #### Scenario: Id во внешней группе
 - **WHEN** `group('core/x', …)` стоит на верхнем уровне `main`, а внутри него тесты с другими именами
 - **THEN** доказательство `core/x` существует
-
-#### Scenario: Известный пробел
-- **WHEN** `acp/slash-help` нет, а пара (`R-08`, `acp/slash-help`) есть в `knownGaps`
-- **THEN** проверка существования проходит и печатает `known gap: R-08 acp/slash-help`
-
-#### Scenario: Устаревшая запись knownGaps
-- **WHEN** пара из `knownGaps` указывает на существующую фикстуру
-- **THEN** проверка существования падает со строкой `stale known gap: …`
 
 #### Scenario: Сломанная строка таблицы
 - **WHEN** строка таблицы §3 содержит неэкранированный `|` внутри обратных кавычек, и число ячеек больше, чем в заголовке
