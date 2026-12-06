@@ -16,6 +16,7 @@ import 'package:test/test.dart';
 
 import 'support/repo_root.dart';
 import 'support/workflow_hygiene.dart';
+import 'support/workflow_lines.dart';
 
 /// Корректный шаг checkout для образцов.
 final _safeCheckout =
@@ -83,6 +84,13 @@ void main() {
         'runs:\n  using: composite\n  steps:\n    - uses: dart-lang/setup-dart@v1\n',
       );
       expect(workflowFiles(tmp.path).map((f) => f.path), [file.path]);
+      final yaml = File(
+        p.join(tmp.path, '.github', 'actions', 'other', 'action.yaml'),
+      )..createSync(recursive: true);
+      expect(
+        workflowFiles(tmp.path).map((f) => f.path),
+        containsAll([file.path, yaml.path]),
+      );
       expect(
         pinViolations(workflowFiles(tmp.path), root: tmp.path).single,
         contains('.github/actions/prepare/action.yml:4'),
@@ -129,6 +137,17 @@ void main() {
       expect(permissionsViolations([f], root: tmp.path), hasLength(1));
     });
 
+    test('сообщение называет строку блока permissions, а не 1', () {
+      final f = write(
+        'ci.yml',
+        workflow(top: 'permissions:\n  contents: write\n'),
+      );
+      expect(
+        permissionsViolations([f], root: tmp.path).first,
+        contains('.github/workflows/ci.yml:4:'),
+      );
+    });
+
     test('write в джобе вне release.yml — нарушение с именем джоба', () {
       final f = write(
         'ci.yml',
@@ -152,6 +171,37 @@ void main() {
         ),
       );
       expect(permissionsViolations([f], root: tmp.path), isEmpty);
+    });
+
+    // D4: sign-windows получает только OIDC-токен (`id-token: write`).
+    String signWindows(String permissions) => workflow().replaceFirst(
+      '  build:\n',
+      '  sign-windows:\n    timeout-minutes: 5\n    permissions:\n'
+          '$permissions  build:\n',
+    );
+
+    test('sign-windows с contents: write — нарушение', () {
+      final f = write('release.yml', signWindows('      contents: write\n'));
+      final v = permissionsViolations([f], root: tmp.path);
+      expect(v.single, contains('`sign-windows`'));
+    });
+
+    test('sign-windows с id-token: write допускается', () {
+      final f = write('release.yml', signWindows('      id-token: write\n'));
+      expect(permissionsViolations([f], root: tmp.path), isEmpty);
+    });
+
+    test('sign-windows с id-token и attestations: write — нарушение', () {
+      final f = write(
+        'release.yml',
+        signWindows('      id-token: write\n      attestations: write\n'),
+      );
+      expect(permissionsViolations([f], root: tmp.path), hasLength(1));
+    });
+
+    test('sign-windows вне release.yml — нарушение', () {
+      final f = write('ci.yml', signWindows('      id-token: write\n'));
+      expect(permissionsViolations([f], root: tmp.path), hasLength(1));
     });
 
     test('write в другом джобе release.yml — нарушение', () {
@@ -358,7 +408,7 @@ void main() {
             "  cancel-in-progress: \${{ github.event_name == 'pull_request' }}\n",
       );
       final v = concurrencyViolations([f], root: tmp.path);
-      expect(v.single, contains('.github/workflows/app-e2e-linux.yml'));
+      expect(v.single, contains('.github/workflows/app-e2e-linux.yml:4:'));
       expect(v.single, contains('github.run_id'));
     });
 
@@ -406,9 +456,90 @@ void main() {
       expect(concurrencyViolations([f], root: tmp.path), isEmpty);
     });
 
-    test('остальные workflow не проверяются', () {
+    test('workflow без workflow_dispatch, кроме приёмки, не проверяется', () {
       final f = write('ci.yml', '');
       expect(concurrencyViolations([f], root: tmp.path), isEmpty);
+    });
+
+    /// Образец с `workflow_dispatch` в `on:` (ci.yml, release.yml).
+    File dispatch(String name, String concurrency) =>
+        File(p.join(tmp.path, '.github', 'workflows', name))
+          ..createSync(recursive: true)
+          ..writeAsStringSync(
+            'name: x\non:\n  push:\n  workflow_dispatch:\n$concurrency\n'
+            'jobs:\n  a:\n    runs-on: ubuntu-latest\n',
+          );
+
+    // Сценарий «Ручные запуски не вытесняют друг друга» для всех workflow.
+    for (final name in ['ci.yml', 'release.yml']) {
+      test('$name с workflow_dispatch: группа без run_id — нарушение', () {
+        final f = dispatch(
+          name,
+          'concurrency:\n  group: x-\${{ github.ref }}\n',
+        );
+        final v = concurrencyViolations([f], root: tmp.path);
+        expect(v.single, contains('.github/workflows/$name:'));
+        expect(v.single, contains('github.run_id'));
+      });
+
+      test('$name с workflow_dispatch: нет concurrency — нарушение', () {
+        final f = dispatch(name, '');
+        expect(concurrencyViolations([f], root: tmp.path), hasLength(1));
+      });
+
+      test('$name с workflow_dispatch: группа с run_id допускается', () {
+        final f = dispatch(
+          name,
+          'concurrency:\n  group: >-\n    x-\${{ github.ref }}-\${{ '
+          "github.event_name == 'workflow_dispatch' && github.run_id }}\n",
+        );
+        expect(concurrencyViolations([f], root: tmp.path), isEmpty);
+      });
+    }
+  });
+
+  group('выражения в run (на временных файлах)', () {
+    late Directory tmp;
+
+    setUp(() {
+      tmp = Directory.systemTemp.createTempSync('workflow_hygiene_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+    });
+
+    List<String> check(String steps) {
+      final f = File(p.join(tmp.path, '.github', 'workflows', 'x.yml'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          'name: x\non:\n  push:\njobs:\n  a:\n    runs-on: ubuntu-latest\n'
+          '    steps:\n$steps',
+        );
+      return runExpressionViolations([f], root: tmp.path);
+    }
+
+    // LOW security-ревью: `\${{ }}` в `run:` подставляется до shell.
+    test('выражение в однострочном run — нарушение со строкой', () {
+      final v = check('      - run: echo \${{ github.head_ref }}\n');
+      expect(v.single, contains('.github/workflows/x.yml:8'));
+      expect(v.single, contains('`\${{`'));
+    });
+
+    test('выражение в блочном run — нарушение', () {
+      expect(
+        check(
+          '      - run: |\n          echo ok\n          echo \${{ matrix.x }}\n',
+        ),
+        hasLength(1),
+      );
+    });
+
+    test('выражение в env шага и в комментарии допускается', () {
+      expect(
+        check(
+          '      - env:\n          X: \${{ matrix.x }}\n'
+          '        run: |\n          # \${{ matrix.x }}\n          echo "\$X"\n',
+        ),
+        isEmpty,
+      );
     });
   });
 
@@ -500,29 +631,53 @@ void main() {
       expectClean(timeoutViolations(files, root: root));
     });
 
-    // Красный до задачи 1.5: ci.yml, app-e2e-macos.yml и
-    // app-e2e-windows.yml не задают persist-credentials: false.
+    // Сценарий «Checkout с токеном в .git/config».
     test('checkout не сохраняет токен', () {
       expectClean(persistCredentialsViolations(files, root: root));
     });
 
-    // Красный до задачи 1.7: `prepare` активирует FVM без версии.
+    // Сценарий «FVM без версии».
     test('версия FVM задана одной переменной', () {
       expectClean(fvmVersionViolations(files, root: root));
     });
 
-    // Красный до задачи 1.7: в ключе кэша `prepare` нет runner.arch.
+    // D3: версия FVM живёт в одном месте — единственной активации `prepare`.
+    // Пустой список нарушений мог бы получиться и без активации вовсе.
+    test('в prepare ровно одна активация FVM с непустой FVM_VERSION', () {
+      final prepare = files.singleWhere(
+        (f) =>
+            p.relative(f.path, from: root) ==
+            '.github/actions/prepare/action.yml',
+      );
+      final activations = [
+        for (final s in WorkflowLines.read(prepare).steps)
+          if (s.body.any(
+            (l) => RegExp(
+              r'pub\s+global\s+activate\s+fvm\b',
+            ).hasMatch(l.split('#').first),
+          ))
+            s,
+      ];
+      expect(activations, hasLength(1));
+      expect(activations.single.envValue(fvmVersionVar), isNotEmpty);
+    });
+
+    test('в run нет выражений \${{ }}', () {
+      expectClean(runExpressionViolations(files, root: root));
+    });
+
+    // Сценарий «Кэш другой архитектуры».
     test('ключ кэша содержит runner.arch', () {
       expectClean(cacheArchViolations(files, root: root));
     });
 
-    // Красный до задачи 1.9: группы `app-e2e-*.yml` без `github.run_id`.
+    // Сценарий «Ручные запуски не вытесняют друг друга»: все workflow с
+    // `workflow_dispatch`.
     test('ручные запуски приёмки не вытесняют друг друга', () {
       expectClean(concurrencyViolations(files, root: root));
     });
 
-    // Красный до задачи 1.13: у `prepare` нет входа `link-sdk`, а в трёх
-    // `app-e2e-*.yml` свои шаги `fvm use` и `flutter doctor`.
+    // D7: общие шаги приёмки живут в `prepare` с входом `link-sdk`.
     test('приёмка берёт общие шаги из prepare', () {
       expectClean(e2ePrepareViolations(files, root: root));
     });

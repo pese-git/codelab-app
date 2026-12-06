@@ -25,9 +25,18 @@ const dependabotRule = 'Dependabot покрывает actions и сайт (D2)';
 const dependabotTargetBranch = 'develop';
 
 /// Запись `updates` одной экосистемы.
+///
+/// Почему: сторожу нужны только три ключа записи, а не весь YAML; запись
+/// хранит их и строку начала, чтобы нарушение указывало на запись, а не на
+/// начало файла. Создаётся `parseDependabot`, читается
+/// `dependabotViolations`.
 class DependabotEntry {
-  /// Создаёт запись.
-  DependabotEntry(this.ecosystem);
+  /// Создаёт запись экосистемы [ecosystem], начавшуюся на строке [line]
+  /// (с единицы).
+  DependabotEntry(this.ecosystem, this.line);
+
+  /// Номер строки `package-ecosystem` записи (с единицы).
+  final int line;
 
   /// Значение `package-ecosystem`.
   final String ecosystem;
@@ -54,7 +63,9 @@ List<DependabotEntry> parseDependabot(String text) {
   final entries = <DependabotEntry>[];
   DependabotEntry? current;
   var inDirectories = false;
-  for (final raw in text.split('\n')) {
+  final rawLines = text.split('\n');
+  for (var n = 0; n < rawLines.length; n++) {
+    final raw = rawLines[n];
     final line = raw.trimRight();
     final trimmed = line.trim();
     if (trimmed.isEmpty || trimmed.startsWith('#')) continue;
@@ -63,7 +74,7 @@ List<DependabotEntry> parseDependabot(String text) {
         : trimmed;
     final eco = RegExp(r'^package-ecosystem:\s*(.+)$').firstMatch(body);
     if (eco != null) {
-      current = DependabotEntry(_unquote(eco.group(1)!));
+      current = DependabotEntry(_unquote(eco.group(1)!), n + 1);
       entries.add(current);
       inDirectories = false;
       continue;
@@ -102,13 +113,15 @@ List<DependabotEntry> parseDependabot(String text) {
 }
 
 /// Каталоги composite actions под [root] в форме Dependabot:
-/// `/.github/actions/<имя>` для каждого `.github/actions/<имя>/action.yml`.
+/// `/.github/actions/<имя>` для каждого `.github/actions/<имя>/action.yml` или
+/// `action.yaml`.
 List<String> compositeActionDirectories(String root) {
   final actions = Directory(p.join(root, '.github', 'actions'));
   if (!actions.existsSync()) return const [];
   final result = <String>[
     for (final d in actions.listSync().whereType<Directory>())
-      if (File(p.join(d.path, 'action.yml')).existsSync())
+      if (File(p.join(d.path, 'action.yml')).existsSync() ||
+          File(p.join(d.path, 'action.yaml')).existsSync())
         '/.github/actions/${p.basename(d.path)}',
   ]..sort();
   return result;
@@ -129,26 +142,32 @@ List<String> dependabotViolations(String root) {
     for (final e in entries)
       if (e.ecosystem == eco) ...e.directories,
   };
+  int lineOf(String eco) =>
+      entries.where((e) => e.ecosystem == eco).firstOrNull?.line ?? 1;
   final actionDirs = dirsOf('github-actions');
   for (final dir in ['/', ...compositeActionDirectories(root)]) {
     if (!actionDirs.contains(dir)) {
       result.add(
-        '$rel:1: $dependabotRule: `github-actions` без каталога `$dir`',
+        '$rel:${lineOf('github-actions')}: $dependabotRule: '
+        '`github-actions` без каталога `$dir`',
       );
     }
   }
   if (!dirsOf('npm').contains('/site')) {
-    result.add('$rel:1: $dependabotRule: `npm` без каталога `/site`');
+    result.add(
+      '$rel:${lineOf('npm')}: $dependabotRule: `npm` без каталога `/site`',
+    );
   }
   if (entries.any((e) => e.ecosystem == 'pub')) {
     result.add(
-      '$rel:1: $dependabotRule: экосистема `pub` не объявляется (§4, §19)',
+      '$rel:${lineOf('pub')}: $dependabotRule: экосистема `pub` не '
+      'объявляется (§4, §19)',
     );
   }
   for (final e in entries) {
     if (e.targetBranch != dependabotTargetBranch) {
       result.add(
-        '$rel:1: $dependabotRule: у `${e.ecosystem}` нет '
+        '$rel:${e.line}: $dependabotRule: у `${e.ecosystem}` нет '
         '`target-branch: $dependabotTargetBranch`',
       );
     }

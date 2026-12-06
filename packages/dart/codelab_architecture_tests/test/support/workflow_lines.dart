@@ -67,6 +67,20 @@ class WorkflowLines {
     return _indented(at + 1);
   }
 
+  /// Номер строки (с единицы) блока верхнего уровня [key] или `null`, если
+  /// блока нет. Нужен сообщениям о нарушениях: `файл:строка` вместо `:1`.
+  int? topLevelLine(String key) {
+    final at = lines.indexWhere((l) => l.startsWith('$key:'));
+    return at < 0 ? null : at + 1;
+  }
+
+  /// Текст ключа [key] внутри блока верхнего уровня [block] (например,
+  /// `group` в `concurrency`): значение в строке и вложенные строки глубже
+  /// ключа, без комментариев; `null`, если ключа нет. Читает и блочную форму
+  /// (`>-`, `|`).
+  String? topLevelValue(String block, String key) =>
+      _keyText(topLevelBlock(block), key);
+
   /// Джобы блока `jobs:` в порядке объявления.
   List<WorkflowJob> get jobs {
     final at = lines.indexWhere((l) => l.startsWith('jobs:'));
@@ -234,7 +248,8 @@ class WorkflowJob {
   /// Есть ли у джоба `timeout-minutes`.
   bool get hasTimeout => scalar('timeout-minutes') != null;
 
-  /// Окружение джоба (`environment:`): имя или `null`. Форма с `name:` в
+  /// Окружение джоба (`environment:`): имя или `null`. Читается правилами
+  /// защищённого окружения выпуска (задача 2.6). Форма с `name:` в
   /// подблоке тоже поддерживается.
   String? get environment {
     final inline = scalar('environment');
@@ -271,6 +286,13 @@ class WorkflowJob {
 }
 
 /// Шаг джоба или composite action: границы и ключи шага.
+///
+/// Почему: правила гигиены смотрят внутрь шага (`with:`, `env:`, `run:`), а
+/// границы шага в построчном разборе надо искать один раз, а не в каждой
+/// проверке.
+///
+/// Как использовать: берётся из `WorkflowJob.steps` или `WorkflowLines.steps`;
+/// `withValue`/`envValue`/`text` дают значения ключей, `uses` — ссылку.
 class WorkflowStep {
   WorkflowStep._(this._file, this._start, this._end);
 
@@ -292,14 +314,16 @@ class WorkflowStep {
     return null;
   }
 
-  /// Значение ключа шага `with:` (`persist-credentials`, `fetch-depth`) без
-  /// комментария; `null`, если ключа в `with:` нет.
+  /// Значение ключа шага `with:` (`persist-credentials`, `key`) без
+  /// комментариев; блочная форма (`|`, `>-`) даёт текст вместе с вложенными
+  /// строками. `null`, если ключа в `with:` нет.
   String? withValue(String key) => _nested('with', key);
 
   /// Значение переменной блока `env:` шага; `null`, если её нет.
   String? envValue(String name) => _nested('env', name);
 
-  /// Имена переменных блока `env:` шага (значения секретов не читаются).
+  /// Имена переменных блока `env:` шага (значения секретов не читаются);
+  /// используется правилами секретов выпуска (задача 2.6).
   List<String> get envNames {
     final at = body.indexWhere(
       (l) => RegExp(r'^\s*(?:-\s+)?env:\s*(#.*)?$').hasMatch(l),
@@ -318,25 +342,35 @@ class WorkflowStep {
     return names;
   }
 
+  /// Текст ключа [key] внутри блока шага [block] (`with`, `env`); общий с
+  /// остальными разборами `_keyText`.
   String? _nested(String block, String key) {
     final at = body.indexWhere(
       (l) => RegExp('^\\s*(?:-\\s+)?$block:\\s*(#.*)?\$').hasMatch(l),
     );
     if (at < 0) return null;
     final keyIndent = _indentOf(body[at].replaceFirst('- ', '  '));
+    final inner = <String>[];
     for (final l in body.skip(at + 1)) {
       if (l.trim().isEmpty || l.trimLeft().startsWith('#')) continue;
       if (_indentOf(l) <= keyIndent) break;
-      if (RegExp('^\\s*${RegExp.escape(key)}:\\s*(.*)\$').firstMatch(l)
-          case final m?) {
-        return m.group(1)!.split('#').first.trim();
-      }
+      inner.add(l);
     }
-    return null;
+    return _keyText(inner, key);
   }
+
+  /// Текст ключа верхнего уровня шага ([key], например `run`): значение и
+  /// вложенные строки; `null`, если ключа нет.
+  String? text(String key) => _keyText(body, key);
 }
 
 /// Ссылка `uses:` с местом в файле.
+///
+/// Почему: закрепление по SHA проверяется по тексту ссылки и комментарию
+/// версии в той же строке, а сообщение о нарушении называет файл и строку.
+///
+/// Как использовать: из `WorkflowLines.uses` или `WorkflowStep.uses`;
+/// `isLocal` отделяет `./…`, `ref` — часть после `@`.
 class WorkflowUses {
   WorkflowUses({
     required this.path,
@@ -365,6 +399,30 @@ class WorkflowUses {
     final at = target.lastIndexOf('@');
     return at < 0 ? null : target.substring(at + 1);
   }
+}
+
+/// Текст ключа [key] в [block]: значение в строке ключа и все следующие
+/// строки глубже него, без `#`-хвостов, через пробел; `null`, если ключа нет.
+///
+/// Почему общий: цельная форма и блочные скаляры (`>-`, `|`) нужны и для
+/// `concurrency`, и для `with:` шага, и для `run:`; один разбор вместо трёх.
+String? _keyText(List<String> block, String key) {
+  final at = block.indexWhere(
+    (l) => RegExp('^\\s*(?:-\\s+)?${RegExp.escape(key)}:').hasMatch(l),
+  );
+  if (at < 0) return null;
+  final head = block[at];
+  final headIndent = _indentOf(head.replaceFirst('- ', '  '));
+  final buf = StringBuffer(
+    head.substring(head.indexOf(':') + 1).split('#').first.trim(),
+  );
+  for (final l in block.skip(at + 1)) {
+    if (l.trim().isEmpty) continue;
+    if (_indentOf(l) <= headIndent) break;
+    final code = l.split('#').first.trim();
+    if (code.isNotEmpty) buf.write(' $code');
+  }
+  return buf.toString().trim();
 }
 
 int _indentOf(String line) => line.length - line.trimLeft().length;

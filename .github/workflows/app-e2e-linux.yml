@@ -43,7 +43,7 @@ jobs:
     timeout-minutes: 120
     steps:
       # persist-credentials: false — токен не нужен ни сборке, ни тестам (D2).
-      # Actions по тегу, как в остальных workflow (Q9).
+      # Actions по полному SHA с комментарием версии, как в остальных workflow (D2).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false

@@ -43,10 +43,22 @@ const e2ePrepareRule = 'общие шаги приёмки в prepare (D7)';
 const fvmVersionVar = 'FVM_VERSION';
 
 /// Джобы с правом записи по файлам: единственное исключение D4 — `release.yml`
-/// (требование `release-pipeline` «Workflow выпуска»).
+/// (требование `release-pipeline` «Workflow выпуска»). Для них разрешён любой
+/// `write`; подписывающий джоб — в [idTokenOnlyJobs].
 const writeAllowedJobs = <String, Set<String>>{
   'release.yml': {'publish', 'attest', 'site-deploy'},
 };
+
+/// Джобы, которым разрешено только право `id-token: write` (OIDC-токен для
+/// облачной подписи), без `contents`, `attestations` и прочих `write`: D4,
+/// дельта `release-pipeline`. Подписывающий джоб не публикует и не
+/// аттестует, поэтому широкие права ему не нужны.
+const idTokenOnlyJobs = <String, Set<String>>{
+  'release.yml': {'sign-windows'},
+};
+
+/// Название правила «без выражений в run» в сообщениях (D4, безопасность).
+const runExpressionRule = 'нет `\${{` внутри run (D4)';
 
 /// Полный SHA коммита: ровно 40 шестнадцатеричных символов.
 final _sha = RegExp(r'^[0-9a-f]{40}$');
@@ -56,7 +68,8 @@ final _sha = RegExp(r'^[0-9a-f]{40}$');
 final _versionComment = RegExp(r'^v\d+\.\d+\.\d+([-+]\S*)?(\s|$)');
 
 /// Файлы, к которым применяются правила: `.github/workflows/*.yml` и
-/// composite actions `.github/actions/**/action.yml` под [root].
+/// composite actions `.github/actions/**/action.yml` (и `action.yaml`) под
+/// [root].
 List<File> workflowFiles(String root) {
   final github = Directory(p.join(root, '.github'));
   if (!github.existsSync()) return const [];
@@ -75,7 +88,12 @@ List<File> workflowFiles(String root) {
       actions
           .listSync(recursive: true)
           .whereType<File>()
-          .where((f) => p.basename(f.path) == 'action.yml'),
+          .where(
+            (f) => const {
+              'action.yml',
+              'action.yaml',
+            }.contains(p.basename(f.path)),
+          ),
     );
   }
   files.sort((a, b) => a.path.compareTo(b.path));
@@ -109,11 +127,13 @@ List<String> pinViolations(Iterable<File> files, {required String root}) {
 ///
 /// Требует `contents: read` в `permissions:` верхнего уровня и запрещает
 /// право `write` (и `write-all`) на верхнем уровне и в джобах, кроме
-/// [allowed] (по умолчанию [writeAllowedJobs]: джобы `release.yml`).
+/// [allowed] (по умолчанию [writeAllowedJobs]: джобы `release.yml`) и
+/// [idTokenOnly] (по умолчанию [idTokenOnlyJobs]: только `id-token: write`).
 List<String> permissionsViolations(
   Iterable<File> files, {
   required String root,
   Map<String, Set<String>> allowed = writeAllowedJobs,
+  Map<String, Set<String>> idTokenOnly = idTokenOnlyJobs,
 }) {
   final result = <String>[];
   final writes = RegExp(r'(:\s*write\b|write-all)');
@@ -122,19 +142,31 @@ List<String> permissionsViolations(
     final rel = p.relative(file.path, from: root);
     final wf = WorkflowLines.read(file);
     final top = _data(wf.topLevelBlock('permissions'));
+    final topLine = wf.topLevelLine('permissions') ?? 1;
     if (!top.any((l) => RegExp(r'^contents:\s*read$').hasMatch(l))) {
       result.add(
-        '$rel:1: $permissionsRule: нет `contents: read` в `permissions:` '
-        'верхнего уровня',
+        '$rel:$topLine: $permissionsRule: нет `contents: read` в '
+        '`permissions:` верхнего уровня',
       );
     }
     if (top.any(writes.hasMatch)) {
-      result.add('$rel:1: $permissionsRule: право записи на верхнем уровне');
+      result.add(
+        '$rel:$topLine: $permissionsRule: право записи на верхнем уровне',
+      );
     }
     final okJobs = allowed[p.basename(file.path)] ?? const <String>{};
+    final idJobs = idTokenOnly[p.basename(file.path)] ?? const <String>{};
     for (final job in wf.jobs) {
       if (okJobs.contains(job.id)) continue;
-      if (_data(job.permissions).any(writes.hasMatch)) {
+      final perms = _data(job.permissions);
+      final hasForbidden = idJobs.contains(job.id)
+          ? perms.any(
+              (l) =>
+                  writes.hasMatch(l) &&
+                  !RegExp(r'^id-token:\s*write$').hasMatch(l),
+            )
+          : perms.any(writes.hasMatch);
+      if (hasForbidden) {
         result.add(
           '$rel:${job.line}: $permissionsRule: право записи в джобе '
           '`${job.id}`',
@@ -237,7 +269,7 @@ List<String> cacheArchViolations(Iterable<File> files, {required String root}) {
       final u = step.uses;
       if (u == null || !u.target.startsWith('actions/cache@')) continue;
       for (final key in const ['key', 'restore-keys']) {
-        final text = _withText(step, key);
+        final text = step.withValue(key);
         if (text == null) {
           if (key == 'key') {
             result.add('$rel:${step.line}: $cacheArchRule: нет `key:`');
@@ -253,58 +285,69 @@ List<String> cacheArchViolations(Iterable<File> files, {required String root}) {
   return result;
 }
 
-/// Нарушения concurrency приёмки: в `app-e2e-*.yml` из [files] группа должна
-/// содержать `github.run_id` для `workflow_dispatch` (ручные запуски не
-/// вытесняют друг друга), а `cancel-in-progress` — быть истинным только для
-/// `pull_request` (литерал `true` или выражение без `pull_request` — нарушение).
+/// Нарушения concurrency: группа должна содержать `github.run_id` для
+/// `workflow_dispatch` (ручные запуски не вытесняют друг друга).
+///
+/// Проверяются все workflow из [files] с `workflow_dispatch` в `on:` и все
+/// `app-e2e-*.yml`. У приёмки дополнительно `cancel-in-progress` истинно
+/// только для `pull_request` (литерал `true` или выражение без
+/// `pull_request` — нарушение): прогон на устройстве дорог и вытесняется
+/// только новым коммитом того же pull request (D5).
 List<String> concurrencyViolations(
   Iterable<File> files, {
   required String root,
 }) {
   final result = <String>[];
   for (final file in files) {
+    if (!_isWorkflow(file)) continue;
     final name = p.basename(file.path);
-    if (!_isWorkflow(file) ||
-        !name.startsWith('app-e2e-') ||
-        !name.endsWith('.yml')) {
-      continue;
-    }
+    final isE2e = name.startsWith('app-e2e-') && name.endsWith('.yml');
+    final wf = WorkflowLines.read(file);
+    if (!isE2e && !wf.events.contains('workflow_dispatch')) continue;
     final rel = p.relative(file.path, from: root);
-    final block = WorkflowLines.read(file).topLevelBlock('concurrency');
-    String? value(String key) {
-      final at = block.indexWhere(
-        (l) => RegExp('^\\s*${RegExp.escape(key)}:').hasMatch(l),
-      );
-      if (at < 0) return null;
-      final head = block[at];
-      final buf = StringBuffer(
-        head.substring(head.indexOf(':') + 1).split('#').first,
-      );
-      int indent(String l) => l.length - l.trimLeft().length;
-      for (final l in block.skip(at + 1)) {
-        if (l.trim().isEmpty) continue;
-        if (indent(l) <= indent(head)) break;
-        buf.write(' ${l.split('#').first.trim()}');
-      }
-      return buf.toString().trim();
-    }
-
-    final group = value('group');
+    final at = wf.topLevelLine('concurrency') ?? 1;
+    final group = wf.topLevelValue('concurrency', 'group');
     if (group == null ||
         !group.contains('github.run_id') ||
         !group.contains('workflow_dispatch')) {
       result.add(
-        '$rel:1: $concurrencyRule: группа без `github.run_id` для '
+        '$rel:$at: $concurrencyRule: группа без `github.run_id` для '
         '`workflow_dispatch`',
       );
     }
-    final cancel = value('cancel-in-progress');
+    if (!isE2e) continue;
+    final cancel = wf.topLevelValue('concurrency', 'cancel-in-progress');
     if (cancel == null ||
         cancel == 'true' ||
         !cancel.contains('pull_request')) {
       result.add(
-        '$rel:1: $concurrencyRule: `cancel-in-progress` должен быть истинным '
-        'только для `pull_request`',
+        '$rel:$at: $concurrencyRule: `cancel-in-progress` должен быть '
+        'истинным только для `pull_request`',
+      );
+    }
+  }
+  return result;
+}
+
+/// Нарушения: выражение `${{ … }}` внутри `run:` шага.
+///
+/// Почему: выражение подставляется в текст скрипта до запуска shell, поэтому
+/// недоверенное значение (имя ветки, заголовок PR, вход матрицы) становится
+/// кодом. Значение передаётся через `env:` шага и читается как переменная
+/// shell (D4). `#`-комментарии внутри `run:` не считаются.
+List<String> runExpressionViolations(
+  Iterable<File> files, {
+  required String root,
+}) {
+  final result = <String>[];
+  for (final file in files) {
+    final rel = p.relative(file.path, from: root);
+    for (final step in WorkflowLines.read(file).steps) {
+      final run = step.text('run');
+      if (run == null || !run.contains('\${{')) continue;
+      result.add(
+        '$rel:${step.line}: $runExpressionRule: значение передаётся через '
+        '`env:` шага',
       );
     }
   }
@@ -362,27 +405,6 @@ List<String> e2ePrepareViolations(
     }
   }
   return result;
-}
-
-/// Текст ключа [key] блока `with:` шага: значение в строке и вложенные
-/// строки глубже ключа; `null`, если ключа нет.
-String? _withText(WorkflowStep step, String key) {
-  final body = step.body;
-  final at = body.indexWhere(
-    (l) => RegExp('^\\s*${RegExp.escape(key)}:').hasMatch(l),
-  );
-  if (at < 0) return null;
-  int indent(String l) => l.length - l.trimLeft().length;
-  final head = body[at];
-  final buf = StringBuffer(
-    head.substring(head.indexOf(':') + 1).split('#').first,
-  );
-  for (final l in body.skip(at + 1)) {
-    if (l.trim().isEmpty) continue;
-    if (indent(l) <= indent(head)) break;
-    buf.write('\n${l.split('#').first}');
-  }
-  return buf.toString();
 }
 
 bool _isWorkflow(File f) => p.basename(p.dirname(f.path)) == 'workflows';

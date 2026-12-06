@@ -14,8 +14,8 @@ inputs:
 runs:
   using: composite
   steps:
-    # The analyzer problem matcher is resolved relative to the composite
-    # action and fails here; analysis output is read from the job log.
+    # Problem matcher анализатора ищется относительно composite action и
+    # здесь падает; вывод анализа читается из журнала джоба.
     - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
       with:
         problem-matcher: false
@@ -34,9 +34,10 @@ runs:
       # Версия FVM закреплена здесь и только здесь: без неё каждый прогон
       # ставил бы свежий fvm, и выход нового релиза мог бы сломать CI без
       # единого коммита (harden-ci-and-add-release-pipeline, D3). Менять —
-      # одной правкой FVM_VERSION. Версия — последний стабильный релиз на
-      # 2026-10-15; у разработчиков локально может стоять другая, `fvm --version`
-      # совпадать с ней не обязана.
+      # одной правкой FVM_VERSION. Версия выбрана владельцем
+      # 2026-12-07 (актуальность офлайн сторож проверить не может); у
+      # разработчиков локально может стоять другая, `fvm --version` совпадать с
+      # ней не обязана.
       env:
         FVM_VERSION: 4.3.2
       run: |

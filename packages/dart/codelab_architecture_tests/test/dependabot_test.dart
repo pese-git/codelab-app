@@ -82,6 +82,25 @@ void main() {
       expect(v.single, contains('/.github/actions/other'));
     });
 
+    test('composite action с action.yaml тоже требует запись', () {
+      File(p.join(tmp.path, '.github', 'actions', 'yaml', 'action.yaml'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('name: yaml\n');
+      final v = check(_good);
+      expect(v.single, contains('/.github/actions/yaml'));
+    });
+
+    test('сообщение называет строку записи, а не первую', () {
+      final v = check(
+        _good.replaceFirst(
+          '    directory: "/site"\n    target-branch: develop\n',
+          '    directory: "/site"\n',
+        ),
+      );
+      // Запись npm начинается на строке 10 образца `_good`.
+      expect(v.single, contains('dependabot.yml:10:'));
+    });
+
     // Сценарий «Dependabot для сайта».
     test('нет npm для /site — нарушение', () {
       final v = check(_good.replaceFirst('"/site"', '"/other"'));
@@ -110,7 +129,7 @@ void main() {
   });
 
   group('настоящий репозиторий', () {
-    // Красный до задачи 1.11: `.github/dependabot.yml` ещё нет.
+    // D2: Dependabot покрывает actions (включая composite) и сайт.
     test('dependabot.yml покрывает actions и сайт', () {
       final v = dependabotViolations(repoRoot());
       expect(v, isEmpty, reason: '\n${v.join('\n')}');
