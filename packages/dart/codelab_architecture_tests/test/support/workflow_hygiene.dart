@@ -36,6 +36,9 @@ const cacheArchRule = 'runner.arch в ключе кэша (D6)';
 /// Название правила concurrency приёмки в сообщениях (D5).
 const concurrencyRule = 'concurrency приёмки как в ci.yml (D5)';
 
+/// Название правила общих шагов приёмки в сообщениях (D7).
+const e2ePrepareRule = 'общие шаги приёмки в prepare (D7)';
+
 /// Имя единственной переменной версии FVM в `prepare` (D3).
 const fvmVersionVar = 'FVM_VERSION';
 
@@ -303,6 +306,59 @@ List<String> concurrencyViolations(
         '$rel:1: $concurrencyRule: `cancel-in-progress` должен быть истинным '
         'только для `pull_request`',
       );
+    }
+  }
+  return result;
+}
+
+/// Нарушения D7: каждый `app-e2e-*.yml` из [files] вызывает
+/// `./.github/actions/prepare` с `with: link-sdk: 'true'` и не содержит своих
+/// шагов `fvm use` и `flutter doctor` (они живут в `prepare` один раз).
+/// Комментарии не считаются: проверяются только строки `run:` и тела шагов
+/// без `#`-хвоста.
+List<String> e2ePrepareViolations(
+  Iterable<File> files, {
+  required String root,
+}) {
+  final result = <String>[];
+  for (final file in files) {
+    final name = p.basename(file.path);
+    if (!_isWorkflow(file) ||
+        !name.startsWith('app-e2e-') ||
+        !name.endsWith('.yml')) {
+      continue;
+    }
+    final rel = p.relative(file.path, from: root);
+    final lines = WorkflowLines.read(file);
+    final prepares = [
+      for (final s in lines.steps)
+        if (s.uses?.target == './.github/actions/prepare') s,
+    ];
+    if (prepares.isEmpty) {
+      result.add(
+        '$rel:1: $e2ePrepareRule: нет шага `./.github/actions/prepare`',
+      );
+    }
+    for (final s in prepares) {
+      final v = s.withValue('link-sdk')?.replaceAll(RegExp('[\'"]'), '');
+      if (v != 'true') {
+        result.add(
+          "$rel:${s.line}: $e2ePrepareRule: у prepare нет `link-sdk: 'true'`",
+        );
+      }
+    }
+    for (final s in lines.steps) {
+      for (final (i, l) in s.body.indexed) {
+        final code = l.split('#').first;
+        for (final bad in const ['fvm use', 'flutter doctor']) {
+          if (code.contains(bad)) {
+            result.add(
+              '$rel:${s.line + i}: $e2ePrepareRule: свой шаг `$bad` '
+              '(должен быть в prepare)',
+            );
+          }
+        }
+      }
     }
   }
   return result;

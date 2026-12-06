@@ -412,6 +412,71 @@ void main() {
     });
   });
 
+  group('общие шаги приёмки в prepare (на временных файлах)', () {
+    late Directory tmp;
+
+    setUp(() {
+      tmp = Directory.systemTemp.createTempSync('workflow_hygiene_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+    });
+
+    List<String> check(String steps, {String name = 'app-e2e-linux.yml'}) {
+      final f = File(p.join(tmp.path, '.github', 'workflows', name))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          'name: x\non:\n  push:\njobs:\n  a:\n    runs-on: ubuntu-latest\n'
+          '    steps:\n$steps',
+        );
+      return e2ePrepareViolations([f], root: tmp.path);
+    }
+
+    const good =
+        '      - uses: ./.github/actions/prepare\n'
+        '        with:\n          link-sdk: \'true\'\n'
+        '      - run: bash tool/e2e/ci_run_app_e2e.sh\n';
+
+    // Сценарий D7: общие шаги приёмки живут в prepare.
+    test('prepare с link-sdk и без своих шагов допускается', () {
+      expect(check(good), isEmpty);
+    });
+
+    test('prepare без link-sdk — нарушение', () {
+      final v = check('      - uses: ./.github/actions/prepare\n');
+      expect(v.single, contains('link-sdk'));
+    });
+
+    test('link-sdk: false — нарушение', () {
+      final v = check(good.replaceFirst("'true'", "'false'"));
+      expect(v.single, contains('link-sdk'));
+    });
+
+    test('нет шага prepare — нарушение', () {
+      final v = check('      - run: echo\n');
+      expect(v.single, contains('prepare'));
+    });
+
+    test('свой fvm use — нарушение', () {
+      final v = check('$good      - run: fvm use --force\n');
+      expect(v.single, contains('fvm use'));
+    });
+
+    test('свой flutter doctor — нарушение', () {
+      final v = check('$good      - run: fvm flutter doctor -v\n');
+      expect(v.single, contains('flutter doctor'));
+    });
+
+    test('упоминание в комментарии не считается', () {
+      expect(
+        check('$good      # fvm use и flutter doctor — в prepare (D7)\n'),
+        isEmpty,
+      );
+    });
+
+    test('остальные workflow не проверяются', () {
+      expect(check('      - run: fvm use\n', name: 'ci.yml'), isEmpty);
+    });
+  });
+
   group('настоящие workflow и actions', () {
     final root = repoRoot();
     final files = workflowFiles(root);
@@ -454,6 +519,12 @@ void main() {
     // Красный до задачи 1.9: группы `app-e2e-*.yml` без `github.run_id`.
     test('ручные запуски приёмки не вытесняют друг друга', () {
       expectClean(concurrencyViolations(files, root: root));
+    });
+
+    // Красный до задачи 1.13: у `prepare` нет входа `link-sdk`, а в трёх
+    // `app-e2e-*.yml` свои шаги `fvm use` и `flutter doctor`.
+    test('приёмка берёт общие шаги из prepare', () {
+      expectClean(e2ePrepareViolations(files, root: root));
     });
   });
 }
