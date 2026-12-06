@@ -22,11 +22,14 @@ on:
 permissions:
   contents: read
 
-# Группа по ref; cancel-in-progress только для pull_request: новый push в
-# ветку выпуска делает старый прогон бессмысленным, а workflow_dispatch не
-# отменяется — как в ci.yml.
+# Группа: ref + (run_id для workflow_dispatch | 'pr' для остального) (D5).
+# Ручные запуски приёмки не вытесняют друг друга (как `dispatch-{run_id}` в
+# ci.yml); cancel-in-progress только для pull_request: новый push в ветку
+# выпуска делает старый прогон бессмысленным.
 concurrency:
-  group: app-e2e-windows-${{ github.ref }}
+  group: >-
+    app-e2e-windows-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch'
+    && github.run_id || 'pr' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
