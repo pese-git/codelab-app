@@ -145,6 +145,16 @@ static void e2e_window_method_call_cb(FlMethodChannel* channel,
       const gint content_height = static_cast<gint>(std::lround(height));
       gtk_window_resize(window, std::max(1, content_width + dw),
                         std::max(1, content_height + dh));
+      // Почему показ здесь: раннер показывает окно только по первому кадру
+      // (first_frame_cb), а setUp теста просит размер раньше. Пока окно не
+      // mapped, gtk_window_resize меняет лишь запрошенный размер, а окно и
+      // вид не получают выделения: Flutter не видит новых метрик, и тест
+      // падает на «the screen may be too small» (прогон 47665469209:
+      // mapped=0, gtk_window_size=1440x900, view_alloc=1280x720). Принудительный
+      // показ распределяет размер и обновляет метрики вида; только debug.
+      if (!gtk_widget_get_mapped(toplevel)) {
+        gtk_widget_show(toplevel);
+      }
       response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
     }
   }
