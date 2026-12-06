@@ -805,7 +805,7 @@ workbench) и сочетания шага 3 вместе с их экранам�
    | 15 | вопрос агента и одобрения `web_fetch` и критических шаблонов | T-22, T-13, P-07 | запрос агента |
    | 16 | панель Agents: субагенты (v1 — 1.0) и фоновые задачи | D-25, T-10, E-22 | переключатель Agents, палитра; чип в статус-баре — с доской (A15) |
    | 17 | панель Usage: usage и стоимость | D-09, L-29, C-13, C-15 | клик по статус-бару, переключатель Usage |
-   | 18 | панель Protocol: виды Frames (кадры ACP) и Log (журнал app) для сессии в фокусе (change [`redesign-protocol-pane`](../../../../openspec/changes/redesign-protocol-pane/design.md), D1, D6) | R-23, E-16 | Cmd/Ctrl+Shift+I, палитра, `/logs` (вид Log) |
+   | 18 | панель Protocol: виды Frames (кадры ACP) и Log (журнал app) для сессии в фокусе (change [`redesign-protocol-pane`](../../../../openspec/changes/archive/2026-12-07-redesign-protocol-pane/design.md), D1, D6) | R-23, E-16 | Cmd/Ctrl+Shift+I, палитра, `/logs` (вид Log) |
    | 19 | состояния соединения и ошибок хода | L-04, L-32, L-08, K-04, S-09 | значок соединения в app bar, уведомления ленты |
    | 28 | панель Terminal: терминал пользователя (A16) | D-28 | переключатель Terminal, Ctrl+`, палитра |
    | 29 | split view: две сессии рядом | R-21 | «Open to the side» в шапке сессии, Cmd/Ctrl+\\, перетаскивание сессии из сайдбара к краю |
@@ -1222,7 +1222,7 @@ R8-3, R8-4; design.md change `add-config-literal-secrets-and-migrate`, D8).** Л
     следующий кадр вида Frames, а Alt+↑/↓ — предыдущую и следующую запись вида Log. Обе пары
     действуют, только пока фокус в панели и не в текстовом поле: в поле поиска Alt+←/→ на macOS
     двигают курсор по словам, и это не перехватывается (change
-    [`redesign-protocol-pane`](../../../../openspec/changes/redesign-protocol-pane/design.md), D11).
+    [`redesign-protocol-pane`](../../../../openspec/changes/archive/2026-12-07-redesign-protocol-pane/design.md), D11).
     Одобрение на Cmd/Ctrl+Enter и Cmd/Ctrl+Backspace снято
     решением пользователя 2026-11-20: ответ получил свои клавиши, отличные от отправки (change
     `fix-approval-focus`, D14).

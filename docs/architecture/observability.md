@@ -384,7 +384,7 @@ token=sk-***redacted***
 
 ### 14а. Секрет в паре `name`/`value`
 
-Источник — change [`redesign-protocol-pane`](../../openspec/changes/redesign-protocol-pane/design.md), D4.
+Источник — change [`redesign-protocol-pane`](../../openspec/changes/archive/2026-12-07-redesign-protocol-pane/design.md), D4.
 
 * Централизованное маскирование клиента — `SecretRedactor` (`codelab_client_acp`). Оно скрывает значение по имени **ключа**. В ACP заголовки HTTP и переменные окружения MCP-серверов — объекты `{name, value}` (`HttpHeader`, `EnvVariable`, `docs/protocols/acp/protocol/17-Schema.md`): имя секрета лежит в значении поля `name`, а сам секрет — под нейтральным ключом `value`. Правило по ключу такой секрет не видит.
 * Поэтому правило имён применяется и к паре: если у объекта есть строковое `name`, подпадающее под правило секретных имён (с тем же исключением для счётчиков токенов), и есть ключ `value`, значение `value` заменяется на `<redacted>`. Остальные поля объекта маскируются как раньше. Пример: `{"name": "Authorization", "value": "<redacted>"}`, `{"name": "GITHUB_TOKEN", "value": "<redacted>"}`, а `{"name": "PATH", "value": "/usr/bin"}` остаётся открытым.
@@ -602,7 +602,7 @@ reconnect_started
 
 ### 27а. Панель Protocol desktop-клиента: решение продукта
 
-Источник — change [`redesign-protocol-pane`](../../openspec/changes/redesign-protocol-pane/design.md), D3, D5, D17; решение пользователя 2026-11-22 (Q7).
+Источник — change [`redesign-protocol-pane`](../../openspec/changes/archive/2026-12-07-redesign-protocol-pane/design.md), D3, D5, D17; решение пользователя 2026-11-22 (Q7).
 
 Панель Protocol (кадры ACP соединения и вид Log над журналом app) **есть в release-сборке**. Это и есть решение продукта, которого требует абзац выше. Его условия:
 
@@ -947,7 +947,7 @@ request_id=r-42
 
 ### 48а. Политика payload протокола у хоста клиента
 
-Источник — change [`redesign-protocol-pane`](../../openspec/changes/redesign-protocol-pane/design.md), D3.
+Источник — change [`redesign-protocol-pane`](../../openspec/changes/archive/2026-12-07-redesign-protocol-pane/design.md), D3.
 
 * Разницу debug и release для протокола задаёт **базовая политика payload** `ProtocolPayloadPolicy` (`full` или `metadataOnly`) — параметр конструктора `AcpClientApplication(protocolPayloads: …)`. Значение по умолчанию — `metadataOnly`: хост, забывший параметр, не открывает полный payload в release.
 * Пакет — чистый Dart и не знает режима сборки, поэтому политику выбирает composition root, как и выходы `configureCodeLabLogging`:
@@ -983,7 +983,7 @@ request_id=r-42
 
 ### 49а. Режим Trace панели Protocol
 
-Источник — change [`redesign-protocol-pane`](../../openspec/changes/redesign-protocol-pane/design.md), D17; решение пользователя 2026-11-22 (Q7, Q8).
+Источник — change [`redesign-protocol-pane`](../../openspec/changes/archive/2026-12-07-redesign-protocol-pane/design.md), D17; решение пользователя 2026-11-22 (Q7, Q8).
 
 Trace — единственный способ включить полные payload кадров в release-сборке desktop. Он удовлетворяет требованиям этого раздела так:
 
