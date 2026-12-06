@@ -1,0 +1,373 @@
+import 'dart:io';
+
+/// Построчный разбор workflow и composite action GitHub Actions.
+///
+/// Почему: сторож проверяет `.github/workflows/*.yml` и
+/// `.github/actions/**/action.yml` (требования `testing-quality`
+/// «Непрерывная интеграция» и «Гигиена workflow CI», `docs/architecture/
+/// testing.md` §74). Пакета yaml в зависимостях сторожа нет, а правила
+/// касаются формы файла (отступы, комментарий рядом с `uses:`), поэтому
+/// разбор строковый и общий: каждый тест не повторяет свои регулярные
+/// выражения (change `harden-ci-and-add-release-pipeline`, задача 1.1).
+///
+/// Для чего: даёт доступ к строкам, событиям `on:`, значениям `runs-on`,
+/// джобам (`permissions:`, `environment:`, `timeout-minutes`, шаги с `env:` и
+/// `uses:`) и блокам верхнего уровня (`permissions:`, `concurrency:`).
+///
+/// Как использовать: `WorkflowLines.read(File(...))` для файла или
+/// `WorkflowLines.parse(path, text)` для текста. Разбор не проверяет
+/// синтаксис YAML и рассчитан на стиль репозитория: отступ в два пробела,
+/// блочные списки шагов. Строки-комментарии (`#`) не считаются данными.
+class WorkflowLines {
+  WorkflowLines._(this.path, this.lines);
+
+  /// Разбирает [text] как содержимое файла [path] (путь нужен сообщениям).
+  factory WorkflowLines.parse(String path, String text) =>
+      WorkflowLines._(path, text.split('\n').map(_stripCr).toList());
+
+  /// Читает [file]; вызывающий сам проверяет существование.
+  factory WorkflowLines.read(File file) =>
+      WorkflowLines.parse(file.path, file.readAsStringSync());
+
+  /// Путь файла для сообщений о нарушениях.
+  final String path;
+
+  /// Все строки файла, включая комментарии.
+  final List<String> lines;
+
+  /// Ключи событий блока `on:` (отступ в два пробела).
+  ///
+  /// Падает `StateError`, если блока `on:` нет: это не workflow.
+  Set<String> get events => {
+    for (final line in _onBlock)
+      if (RegExp(r'^  ([a-z_]+):').firstMatch(line) case final m?) m.group(1)!,
+  };
+
+  /// Строки `branches:` блока `on:` без комментариев и отступов.
+  List<String> get onBranches => _onBlock
+      .map((l) => l.split('#').first.trim())
+      .where((l) => l.startsWith('branches:'))
+      .toList();
+
+  /// Значения `runs-on` всех джобов без комментариев.
+  List<String> get runsOn => [
+    for (final line in lines)
+      if (RegExp(r'^\s*runs-on:\s*(.*)$').firstMatch(line) case final m?)
+        m.group(1)!.split('#').first.trim(),
+  ];
+
+  /// Строки блока верхнего уровня [key] (`permissions`, `concurrency`, `env`)
+  /// без заголовка; пусто, если блока нет. Однострочная форма
+  /// `permissions: read-all` даёт одну строку со значением после двоеточия.
+  List<String> topLevelBlock(String key) {
+    final at = lines.indexWhere((l) => l.startsWith('$key:'));
+    if (at < 0) return const [];
+    final inline = lines[at].substring(key.length + 1).split('#').first.trim();
+    if (inline.isNotEmpty) return [inline];
+    return _indented(at + 1);
+  }
+
+  /// Джобы блока `jobs:` в порядке объявления.
+  List<WorkflowJob> get jobs {
+    final at = lines.indexWhere((l) => l.startsWith('jobs:'));
+    if (at < 0) return const [];
+    final result = <WorkflowJob>[];
+    final end = at + 1 + _indented(at + 1).length;
+    for (var i = at + 1; i < end; i++) {
+      if (RegExp(r'^  ([A-Za-z0-9_-]+):\s*(#.*)?$').firstMatch(lines[i])
+          case final m?) {
+        var next = i + 1;
+        while (next < end && !_isKeyAt(next, 2)) {
+          next++;
+        }
+        result.add(
+          WorkflowJob._(
+            this,
+            id: m.group(1)!,
+            line: i + 1,
+            bodyStart: i + 1,
+            bodyEnd: next,
+          ),
+        );
+      }
+    }
+    return result;
+  }
+
+  /// Все шаги файла: шаги джобов workflow или шаги `runs:` composite action.
+  List<WorkflowStep> get steps => [
+    if (jobs.isNotEmpty)
+      for (final job in jobs) ...job.steps
+    else
+      ..._stepsIn(0, lines.length),
+  ];
+
+  /// Все ссылки `uses:` файла в порядке строк, локальные и внешние.
+  List<WorkflowUses> get uses => [
+    for (var i = 0; i < lines.length; i++) ?_usesAt(i),
+  ];
+
+  List<String> get _onBlock {
+    final onAt = lines.indexOf('on:');
+    if (onAt < 0) throw StateError('$path: блок on: не найден');
+    final block = <String>[];
+    for (var i = onAt + 1; i < lines.length; i++) {
+      final line = lines[i];
+      if (line.isNotEmpty && !line.startsWith(' ') && !line.startsWith('#')) {
+        break;
+      }
+      block.add(line);
+    }
+    return block;
+  }
+
+  /// Строки с отступом (или пустые/комментарии) начиная с [from] до
+  /// следующего ключа верхнего уровня.
+  List<String> _indented(int from) {
+    final block = <String>[];
+    for (var i = from; i < lines.length; i++) {
+      final line = lines[i];
+      if (line.isNotEmpty && !line.startsWith(' ') && !line.startsWith('#')) {
+        break;
+      }
+      block.add(line);
+    }
+    return block;
+  }
+
+  bool _isKeyAt(int i, int indent) {
+    final line = lines[i];
+    if (line.trim().isEmpty || line.trimLeft().startsWith('#')) return false;
+    return _indentOf(line) <= indent;
+  }
+
+  WorkflowUses? _usesAt(int i) {
+    final m = RegExp(
+      r'^\s*(?:-\s+)?uses:\s*([^\s#]+)\s*(?:#\s*(.*?))?\s*$',
+    ).firstMatch(lines[i]);
+    if (m == null) return null;
+    return WorkflowUses(
+      path: path,
+      line: i + 1,
+      target: m.group(1)!.replaceAll(RegExp(r'''^["']|["']$'''), ''),
+      comment: m.group(2),
+    );
+  }
+
+  List<WorkflowStep> _stepsIn(int from, int to) {
+    final stepsAt = [
+      for (var i = from; i < to; i++)
+        if (RegExp(r'^\s*steps:\s*(#.*)?$').hasMatch(lines[i])) i,
+    ];
+    final result = <WorkflowStep>[];
+    for (final s in stepsAt) {
+      final keyIndent = _indentOf(lines[s]);
+      var end = s + 1;
+      while (end < to &&
+          (lines[end].trim().isEmpty ||
+              lines[end].trimLeft().startsWith('#') ||
+              _indentOf(lines[end]) > keyIndent ||
+              (_indentOf(lines[end]) == keyIndent &&
+                  lines[end].trimLeft().startsWith('- ')))) {
+        end++;
+      }
+      int? dashIndent;
+      final starts = <int>[];
+      for (var i = s + 1; i < end; i++) {
+        final l = lines[i];
+        if (l.trimLeft().startsWith('- ')) {
+          dashIndent ??= _indentOf(l);
+          if (_indentOf(l) == dashIndent) starts.add(i);
+        }
+      }
+      for (var k = 0; k < starts.length; k++) {
+        final stop = k + 1 < starts.length ? starts[k + 1] : end;
+        result.add(WorkflowStep._(this, starts[k], stop));
+      }
+    }
+    return result;
+  }
+}
+
+/// Джоб блока `jobs:`: идентификатор, номер строки и тело.
+///
+/// Для чего: проверки по джобу (`timeout-minutes`, `permissions:`,
+/// `environment:`, шаги) без повторного поиска границ.
+class WorkflowJob {
+  WorkflowJob._(
+    this._file, {
+    required this.id,
+    required this.line,
+    required int bodyStart,
+    required int bodyEnd,
+  }) : _start = bodyStart,
+       _end = bodyEnd;
+
+  final WorkflowLines _file;
+  final int _start;
+  final int _end;
+
+  /// Идентификатор джоба (ключ под `jobs:`).
+  final String id;
+
+  /// Номер строки (с единицы) заголовка джоба.
+  final int line;
+
+  /// Строки тела джоба без заголовка.
+  List<String> get body => _file.lines.sublist(_start, _end);
+
+  /// Значение ключа джоба с отступом в четыре пробела (`runs-on`,
+  /// `timeout-minutes`, `environment`, `if`) без комментария; `null`, если
+  /// ключа нет.
+  String? scalar(String key) {
+    for (final l in body) {
+      if (RegExp('^    ${RegExp.escape(key)}:').hasMatch(l)) {
+        return l.substring(l.indexOf(':') + 1).split('#').first.trim();
+      }
+    }
+    return null;
+  }
+
+  /// Значение `runs-on` или `null`.
+  String? get runsOn => scalar('runs-on');
+
+  /// Есть ли у джоба `timeout-minutes`.
+  bool get hasTimeout => scalar('timeout-minutes') != null;
+
+  /// Окружение джоба (`environment:`): имя или `null`. Форма с `name:` в
+  /// подблоке тоже поддерживается.
+  String? get environment {
+    final inline = scalar('environment');
+    if (inline != null && inline.isNotEmpty) return inline;
+    final at = body.indexWhere((l) => RegExp(r'^    environment:').hasMatch(l));
+    if (at < 0) return null;
+    for (final l in body.skip(at + 1)) {
+      if (_indentOf(l) <= 4 && l.trim().isNotEmpty) break;
+      if (RegExp(r'^\s+name:\s*(.*)$').firstMatch(l) case final m?) {
+        return m.group(1)!.split('#').first.trim();
+      }
+    }
+    return null;
+  }
+
+  /// Строки блока `permissions:` джоба без заголовка; пусто, если блока нет.
+  List<String> get permissions {
+    final at = body.indexWhere((l) => RegExp(r'^    permissions:').hasMatch(l));
+    if (at < 0) return const [];
+    final inline = body[at].substring(body[at].indexOf(':') + 1).trim();
+    if (inline.isNotEmpty && !inline.startsWith('#')) {
+      return [inline.split('#').first.trim()];
+    }
+    final block = <String>[];
+    for (final l in body.skip(at + 1)) {
+      if (l.trim().isNotEmpty && _indentOf(l) <= 4) break;
+      block.add(l);
+    }
+    return block;
+  }
+
+  /// Шаги джоба.
+  List<WorkflowStep> get steps => _file._stepsIn(_start, _end);
+}
+
+/// Шаг джоба или composite action: границы и ключи шага.
+class WorkflowStep {
+  WorkflowStep._(this._file, this._start, this._end);
+
+  final WorkflowLines _file;
+  final int _start;
+  final int _end;
+
+  /// Номер строки (с единицы) первой строки шага (`- ...`).
+  int get line => _start + 1;
+
+  /// Строки шага.
+  List<String> get body => _file.lines.sublist(_start, _end);
+
+  /// Ссылка `uses:` шага или `null`.
+  WorkflowUses? get uses {
+    for (var i = _start; i < _end; i++) {
+      if (_file._usesAt(i) case final u?) return u;
+    }
+    return null;
+  }
+
+  /// Значение ключа шага `with:` (`persist-credentials`, `fetch-depth`) без
+  /// комментария; `null`, если ключа в `with:` нет.
+  String? withValue(String key) => _nested('with', key);
+
+  /// Значение переменной блока `env:` шага; `null`, если её нет.
+  String? envValue(String name) => _nested('env', name);
+
+  /// Имена переменных блока `env:` шага (значения секретов не читаются).
+  List<String> get envNames {
+    final at = body.indexWhere(
+      (l) => RegExp(r'^\s*(?:-\s+)?env:\s*(#.*)?$').hasMatch(l),
+    );
+    if (at < 0) return const [];
+    final keyIndent = _indentOf(body[at].replaceFirst('- ', '  '));
+    final names = <String>[];
+    for (final l in body.skip(at + 1)) {
+      if (l.trim().isEmpty || l.trimLeft().startsWith('#')) continue;
+      if (_indentOf(l) <= keyIndent) break;
+      if (RegExp(r'^\s*([A-Za-z_][A-Za-z0-9_]*):').firstMatch(l)
+          case final m?) {
+        names.add(m.group(1)!);
+      }
+    }
+    return names;
+  }
+
+  String? _nested(String block, String key) {
+    final at = body.indexWhere(
+      (l) => RegExp('^\\s*(?:-\\s+)?$block:\\s*(#.*)?\$').hasMatch(l),
+    );
+    if (at < 0) return null;
+    final keyIndent = _indentOf(body[at].replaceFirst('- ', '  '));
+    for (final l in body.skip(at + 1)) {
+      if (l.trim().isEmpty || l.trimLeft().startsWith('#')) continue;
+      if (_indentOf(l) <= keyIndent) break;
+      if (RegExp('^\\s*${RegExp.escape(key)}:\\s*(.*)\$').firstMatch(l)
+          case final m?) {
+        return m.group(1)!.split('#').first.trim();
+      }
+    }
+    return null;
+  }
+}
+
+/// Ссылка `uses:` с местом в файле.
+class WorkflowUses {
+  WorkflowUses({
+    required this.path,
+    required this.line,
+    required this.target,
+    required this.comment,
+  });
+
+  /// Путь файла.
+  final String path;
+
+  /// Номер строки с единицы.
+  final int line;
+
+  /// Значение `uses:` без кавычек: `owner/repo@ref` или `./локальный/путь`.
+  final String target;
+
+  /// Комментарий после значения без `#`; `null`, если комментария нет.
+  final String? comment;
+
+  /// Локальный action (`./…`).
+  bool get isLocal => target.startsWith('./');
+
+  /// Ссылка после `@` или `null`.
+  String? get ref {
+    final at = target.lastIndexOf('@');
+    return at < 0 ? null : target.substring(at + 1);
+  }
+}
+
+int _indentOf(String line) => line.length - line.trimLeft().length;
+
+String _stripCr(String l) =>
+    l.endsWith('\r') ? l.substring(0, l.length - 1) : l;

@@ -11,6 +11,7 @@ import 'package:test/test.dart';
 
 import '../../../../tool/ci/ci_scope.dart';
 import 'support/repo_root.dart';
+import 'support/workflow_lines.dart';
 
 /// Граф для тестов: имена как у настоящих пакетов, зависимости — упрощённые.
 final _graph = [
@@ -646,16 +647,10 @@ flutter:
   // приёмке app» (add-macos-e2e-ci, D7, задача 1.1; ранее «Джобов на macOS
   // нет», задача 3.3).
   test('macOS-джобы только в app-e2e-macos.yml', () {
-    final lines = File(
-      p.join(repoRoot(), '.github', 'workflows', 'ci.yml'),
-    ).readAsLinesSync();
-    final runsOn = <String>[];
-    for (final line in lines) {
-      final match = RegExp(r'^\s*runs-on:\s*(.*)$').firstMatch(line);
-      if (match == null) continue;
-      final value = match.group(1)!.split('#').first.trim();
-      if (value.isNotEmpty) runsOn.add(value);
-    }
+    final ci = WorkflowLines.read(
+      File(p.join(repoRoot(), '.github', 'workflows', 'ci.yml')),
+    );
+    final runsOn = ci.runsOn.where((v) => v.isNotEmpty).toList();
     expect(
       runsOn.every((v) => v == 'ubuntu-latest'),
       isTrue,
@@ -663,13 +658,7 @@ flutter:
     );
 
     // Джобы — ключи с отступом в два пробела внутри секции `jobs:`.
-    final jobsAt = lines.indexOf('jobs:');
-    expect(jobsAt, isNonNegative);
-    final jobs = <String>{};
-    for (var i = jobsAt + 1; i < lines.length; i++) {
-      final match = RegExp(r'^  ([a-z][\w-]*):\s*$').firstMatch(lines[i]);
-      if (match != null) jobs.add(match.group(1)!);
-    }
+    final jobs = ci.jobs.map((j) => j.id).toSet();
     expect(jobs, containsAll(['scope', 'checks', 'site', 'parity', 'ci']));
     expect(runsOn.length, greaterThanOrEqualTo(5));
 
@@ -684,10 +673,7 @@ flutter:
     expect(workflows, isNotEmpty);
     for (final file in workflows) {
       if (p.basename(file.path) == 'app-e2e-macos.yml') continue;
-      for (final line in file.readAsLinesSync()) {
-        final match = RegExp(r'^\s*runs-on:\s*(.*)$').firstMatch(line);
-        if (match == null) continue;
-        final value = match.group(1)!.split('#').first.trim();
+      for (final value in WorkflowLines.read(file).runsOn) {
         expect(
           value.toLowerCase(),
           isNot(contains('macos')),
@@ -704,7 +690,7 @@ flutter:
       p.join(repoRoot(), '.github', 'workflows', 'app-e2e-windows.yml'),
     );
     expect(file.existsSync(), isTrue, reason: 'workflow не найден: $file');
-    final workflow = _readWorkflow(file);
+    final workflow = WorkflowLines.read(file);
     final lines = workflow.lines;
     final events = workflow.events;
     expect(events, contains('workflow_dispatch'));
@@ -777,7 +763,7 @@ flutter:
       p.join(repoRoot(), '.github', 'workflows', 'app-e2e-macos.yml'),
     );
     expect(file.existsSync(), isTrue, reason: 'workflow не найден: $file');
-    final workflow = _readWorkflow(file);
+    final workflow = WorkflowLines.read(file);
     // Строки-комментарии YAML не считаются шагами и проверками.
     final code = workflow.lines.where((l) => !l.trimLeft().startsWith('#'));
     final events = workflow.events;
@@ -912,7 +898,7 @@ flutter:
       p.join(repoRoot(), '.github', 'workflows', 'app-e2e-linux.yml'),
     );
     expect(file.existsSync(), isTrue, reason: 'workflow не найден: $file');
-    final workflow = _readWorkflow(file);
+    final workflow = WorkflowLines.read(file);
     // Строки-комментарии YAML не считаются шагами и проверками.
     final code = workflow.lines
         .where((l) => !l.trimLeft().startsWith('#'))
@@ -968,66 +954,4 @@ flutter:
       reason: 'секретов джоб не получает',
     );
   });
-}
-
-/// Разобранный workflow приёмки app: все строки, события и ветки блока `on:`,
-/// значения `runs-on`.
-///
-/// Почему: Windows- и macOS-приёмка проверяются одним и тем же разбором
-/// (`add-macos-e2e-ci` D7, задача 1.2); строковый разбор без пакета yaml.
-class _WorkflowFacts {
-  _WorkflowFacts({
-    required this.lines,
-    required this.events,
-    required this.onBranches,
-    required this.runsOn,
-  });
-
-  /// Все строки файла workflow.
-  final List<String> lines;
-
-  /// Ключи событий блока `on:` (отступ в два пробела).
-  final Set<String> events;
-
-  /// Строки `branches:` блока `on:` без комментариев и отступов.
-  final List<String> onBranches;
-
-  /// Значения `runs-on` всех джобов без комментариев.
-  final List<String> runsOn;
-}
-
-/// Читает [file] в [_WorkflowFacts]; блок `on:` идёт до следующего ключа
-/// верхнего уровня. Вызывающий сам проверяет существование файла.
-///
-/// Как использовать: функция вызывает `expect` внутри и падает (проваливает
-/// тест), если блока `on:` в файле нет; возвращает разобранные факты.
-_WorkflowFacts _readWorkflow(File file) {
-  final lines = file.readAsLinesSync();
-  final onAt = lines.indexOf('on:');
-  expect(onAt, isNonNegative, reason: 'блок on: не найден');
-  final onBlock = <String>[];
-  for (var i = onAt + 1; i < lines.length; i++) {
-    final line = lines[i];
-    if (line.isNotEmpty && !line.startsWith(' ') && !line.startsWith('#')) {
-      break;
-    }
-    onBlock.add(line);
-  }
-  return _WorkflowFacts(
-    lines: lines,
-    events: {
-      for (final line in onBlock)
-        if (RegExp(r'^  ([a-z_]+):').firstMatch(line) case final m?)
-          m.group(1)!,
-    },
-    onBranches: onBlock
-        .map((l) => l.split('#').first.trim())
-        .where((l) => l.startsWith('branches:'))
-        .toList(),
-    runsOn: [
-      for (final line in lines)
-        if (RegExp(r'^\s*runs-on:\s*(.*)$').firstMatch(line) case final m?)
-          m.group(1)!.split('#').first.trim(),
-    ],
-  );
 }
