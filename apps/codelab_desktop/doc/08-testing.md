@@ -289,7 +289,7 @@ Future<CodeLabTestBinding> openGeneral(
 
 ## Интеграционные тесты: как устроены
 
-Интеграционные тесты проверяют настоящее приложение целиком, на macOS, Windows и Linux. **macOS-прогон запускают локально только в ветке `release/<version>`** как приёмку выпуска (корневой [`AGENTS.md`](../../../AGENTS.md), §21). Windows-приёмка идёт в GitHub CI: workflow запускают вручную (`workflow_dispatch`, в том числе из feature-веток по просьбе), а на pull request в `master` его добавят после двух зелёных прогонов подряд ([Windows-приёмка в CI](#windows-приёмка-в-ci)). macOS-приёмка против scripted-агента тоже идёт отдельным workflow с тем же порядком включения; локальный прогон в `release/<version>` она не заменяет ([macOS-приёмка в CI](#macos-приёмка-в-ci)). Linux-приёмка идёт отдельным workflow, как и macOS: на pull request в `master` и вручную ([Linux-приёмка в CI](#linux-приёмка-в-ci)). В ветках `feature/*` и `hotfix/*` для `integration_test/` достаточно `fvm flutter analyze`; эта глава описывает устройство и не предлагает запускать их.
+Интеграционные тесты проверяют настоящее приложение целиком, на macOS, Windows и Linux. **macOS-прогон запускают локально только в ветке `release/<version>`** как приёмку выпуска (корневой [`AGENTS.md`](../../../AGENTS.md), §21). Windows-приёмка идёт в GitHub CI: workflow идёт на pull request в `master` и запускается вручную (`workflow_dispatch`, в том числе из feature-веток по просьбе) ([Windows-приёмка в CI](#windows-приёмка-в-ci)). macOS-приёмка против scripted-агента тоже идёт отдельным workflow с тем же порядком включения; локальный прогон в `release/<version>` она не заменяет ([macOS-приёмка в CI](#macos-приёмка-в-ci)). Linux-приёмка идёт отдельным workflow, как и macOS: на pull request в `master` и вручную ([Linux-приёмка в CI](#linux-приёмка-в-ci)). В ветках `feature/*` и `hotfix/*` для `integration_test/` достаточно `fvm flutter analyze`; эта глава описывает устройство и не предлагает запускать их.
 
 ### Каталог
 
@@ -370,7 +370,7 @@ fvm dart run tool/e2e/run_app_e2e.dart --device windows integration_test/fs_flow
 
 На Windows часть тестов пропускается: `connection_profiles`, `embedded_provider_settings`, `mcp_settings` и `onboarding` требуют бэкенд секретов `file`, которого на Windows нет (`E2eAgent.current.skipFileSecrets`); тест `terminal/kill` в `terminal_flow_test.dart` ждёт POSIX-команды и сигналы; проверка прав через `chmod` выполняется только вне Windows.
 
-В CI приёмку выполняет workflow `.github/workflows/app-e2e-windows.yml`: один джоб на `windows-latest`, отдельно от `ci.yml` и вне итогового статуса `ci`. Сейчас он запускается только вручную (`workflow_dispatch`). Запуск на pull request в `master` добавят после двух зелёных прогонов подряд. На pull request в `develop`, `push` и `schedule` он не подписан; это проверяет тест `ci_scope_test.dart` сторожа.
+В CI приёмку выполняет workflow `.github/workflows/app-e2e-windows.yml`: один джоб на `windows-latest`, отдельно от `ci.yml` и вне итогового статуса `ci`. Он запускается на pull request в `master` (приёмка выпуска) и вручную (`workflow_dispatch`); включение прошло после двух зелёных прогонов подряд (`add-windows-e2e-ci`, D6, шаг 2). На pull request в `develop`, `push` и `schedule` он не подписан; это проверяет тест `ci_scope_test.dart` сторожа.
 
 ### macOS-приёмка в CI
 
@@ -495,12 +495,12 @@ fvm flutter test -r expanded \
 | виджеты `codelab_ui` | то же в `packages/flutter/codelab_ui`; тесты app, которые используют изменённые виджеты |
 | `pubspec.yaml`, импорты между пакетами, правила сторожа | `fvm dart run melos run guard` |
 | `.arb`, `l10n.yaml`, сгенерированный код локализации | `fvm flutter gen-l10n` в `apps/codelab_desktop`, затем `fvm dart run melos run l10n:check` |
-| `integration_test/` | `fvm flutter analyze`; прогон `test:e2e:app:*` на macOS локально только в `release/<version>`; macOS-приёмку против scripted-агента (`test:e2e:app:macos`) выполняет CI (на pull request в `master` и по `workflow_dispatch`), локально — только по указанию в `release/<version>`; Windows-приёмку выполняет CI (пока по `workflow_dispatch`), локально `test:e2e:app:windows` — только на Windows и по просьбе пользователя; Linux-приёмку (`test:e2e:app:linux`) выполняет только CI (на pull request в `master` и по `workflow_dispatch`), локально её не запускают; это исключение из правила `release/*` не распространяется на macOS |
+| `integration_test/` | `fvm flutter analyze`; прогон `test:e2e:app:*` на macOS локально только в `release/<version>`; macOS-приёмку против scripted-агента (`test:e2e:app:macos`) выполняет CI (на pull request в `master` и по `workflow_dispatch`), локально — только по указанию в `release/<version>`; Windows-приёмку выполняет CI (на pull request в `master` и по `workflow_dispatch`), локально `test:e2e:app:windows` — только на Windows и по просьбе пользователя; Linux-приёмку (`test:e2e:app:linux`) выполняет только CI (на pull request в `master` и по `workflow_dispatch`), локально её не запускают; это исключение из правила `release/*` не распространяется на macOS |
 | `tool/e2e/` (раннер Windows-, macOS- и Linux-приёмки), `.github/workflows/` | `fvm dart analyze tool/e2e`, `fvm dart run melos run guard` (тесты `app_e2e_plan_test.dart` и `ci_scope_test.dart`) |
 | клиентский слой (`codelab_client_core`, `codelab_client_io`), через который работает и CLI | кроме тестов app — скрипты CLI из [AGENTS.md](../../../AGENTS.md) §21 (`test:e2e:cli:dart-agent`, `test:e2e:cli:embedded`) |
 | документация app | `cd site && npm ci && npm run verify`, если установлен Node |
 
-Полный `melos run check` перед pull request запускают только по просьбе пользователя; в `release/*` — обязательно вместе с `test:e2e:app:*` на macOS; Windows-приёмку и macOS-приёмку против scripted-агента выполняет CI (macOS — на pull request в `master` и по `workflow_dispatch`); Linux-приёмку — CI (на pull request в `master` и по `workflow_dispatch`).
+Полный `melos run check` перед pull request запускают только по просьбе пользователя; в `release/*` — обязательно вместе с `test:e2e:app:*` на macOS; Windows-приёмку и macOS-приёмку против scripted-агента выполняет CI (на pull request в `master` и по `workflow_dispatch`); Linux-приёмку — CI (на pull request в `master` и по `workflow_dispatch`).
 
 ## Частые проблемы
 

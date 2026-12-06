@@ -10,19 +10,21 @@ name: app-e2e-windows
 #
 # Почему не на pull request в develop (D2, AGENTS.md §21): около часа
 # Windows-минут и UI-тесты на хостах не должны блокировать merge в develop.
-# Первый шаг D6: только workflow_dispatch — прогон feature/windows-e2e-ci
-# даёт базовую линию. pull_request в master добавляется после двух зелёных
-# прогонов подряд (задача 5.1). push и schedule не используются.
+# Шаг 1 D6 (workflow_dispatch) дал базовую линию: два зелёных прогона подряд
+# (2026-12-05). Шаг 2 D6 (задача 5.1): добавлен pull_request в master —
+# приёмка выпуска. push и schedule не используются.
 on:
+  pull_request:
+    branches: [master]
   workflow_dispatch:
 
 # Секретов джоб не получает, токен только на чтение.
 permissions:
   contents: read
 
-# Группа по ref; cancel-in-progress только для pull_request (появится на шаге
-# 2 D6): новый push в ветку выпуска делает старый прогон бессмысленным, а
-# workflow_dispatch не отменяется — как в ci.yml.
+# Группа по ref; cancel-in-progress только для pull_request: новый push в
+# ветку выпуска делает старый прогон бессмысленным, а workflow_dispatch не
+# отменяется — как в ci.yml.
 concurrency:
   group: app-e2e-windows-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
