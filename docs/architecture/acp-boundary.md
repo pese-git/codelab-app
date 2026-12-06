@@ -931,7 +931,7 @@ UI МОЖЕТ:
 
 ### 35а. Кадры протокола клиента (`ProtocolFrame`)
 
-Источник — change [`redesign-protocol-pane`](../../openspec/changes/redesign-protocol-pane/design.md), D2, D3, D5.
+Источник — change [`redesign-protocol-pane`](../../openspec/changes/archive/2026-12-07-redesign-protocol-pane/design.md), D2, D3, D5.
 
 Панель Protocol desktop показывает кадры ACP соединения. Граница для них та же, что для остального протокола (§10):
 
