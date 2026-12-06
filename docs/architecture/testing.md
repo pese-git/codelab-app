@@ -30,7 +30,7 @@
 * **Полный прогон** — все шаги `melos run check`; в CI — все джобы (§74, §76).
 * **Доказательство строки Must** — фикстура или тест, которые закрывают строку Must матрицы целей агента (§74.1).
 
-Где в коде. Скрипты проверок — секция `melos:` корневого `pubspec.yaml`. `check` выполняет шаги `check-format`, `analyze`, `guard`, `prompts:check`, `l10n:check`, `test`, `test:e2e:cli:dart-agent`, `test:e2e:cli:embedded`, `protocol-conformance`, `conformance:client`, `conformance:agent`, `conformance:embedded`, `web-compile`. Вне `check`: `format`, `analyze:packages` (анализ по пакетам для суженного CI), `test:dart` (Dart-пакеты через `fvm dart test`), `test:e2e:cli` (CLI против scripted stdio-агента; эти тесты входят и в `test`), `test:e2e:cli:python-agent` (только локально), `build:agent`, `build:cli` и `test:e2e:app:*` — приёмка app в `release/*`. На macOS — по одному файлу (`stdio`, `permission`, `fs`, `open-project`, `terminal`, `plan-checklist`, `prompt-queue`, `multi-session`, `command-palette`, `transcript-rendering`, `language`, `appearance`, `onboarding`, `legal`, `usage` — два файла) и все файлы — `test:e2e:app:dart-agent` и `test:e2e:app:embedded`; на Windows — `test:e2e:app:windows`: все файлы против scripted-агента раннером `tool/e2e/run_app_e2e.dart` (по одному файлу на вызов `flutter test`; чистые функции плана — `tool/e2e/app_e2e_plan.dart`, их тест — `codelab_architecture_tests/test/app_e2e_plan_test.dart`), один файл — `fvm dart run tool/e2e/run_app_e2e.dart --device windows integration_test/<файл>`; на macOS в CI — `test:e2e:app:macos`: тот же раннер с `--device macos` (один файл — `--device macos integration_test/<файл>`); на Linux в CI — `test:e2e:app:linux`: тот же раннер с `--device linux` под виртуальным дисплеем Xvfb (один файл — `--device linux integration_test/<файл>`). Тесты каждого пакета и приложения — в его `test/`; двойники и обвязка — в `test/support/` (например, `FakeClientWorkspace`, `FakeSessionHandle` и `CodeLabTestBinding` в `apps/codelab_desktop/test/support/`). Интеграционные тесты desktop — `apps/codelab_desktop/integration_test/` (`*_flow_test.dart`, общая настройка `flutter_test_config.dart`, обвязка `support/`, сценарии модели `llm_scripts/`); `apps/codelab_desktop/test_driver/app.dart` — точка входа с расширением `flutter_driver` для управления запущенным app, тестов в ней нет. PTY-e2e CLI — `apps/codelab_cli/test/e2e/` (псевдотерминал `support/pty_process.dart`, выбор агента `support/e2e_agent.dart`, теги `scripted-only` и `python-agent` в `apps/codelab_cli/dart_test.yaml`). Общая ACP-инфраструктура — `packages/dart/codelab_acp_testing`: `FakeAcpTransport`, `FakeTerminalProcessRunner`, скриптовый stdio-агент (`writeCodelabCompatibleStdioAgent`), корпус golden-фикстур `fixtures/acp/` со схемой `_schema.json`, драйверы `runClientFixture`, `runAgentFixture`, `runAgentFixtureOver` и агент-повторитель `FixtureReplayAgent`. Тестовые барели агентской стороны: `package:codelab_agent_core/testing.dart` (`FakeClock`, `ScriptedStreamFunction`, `RecordingLogger`, `SequentialIdGenerator`), `package:codelab_agent_io/testing.dart` (сценарий модели), `package:codelab_agent_mcp/testing.dart` (поддельный MCP-сервер `FakeMcpServer`) и `package:codelab_embedded/testing.dart` (сценарный открыватель встроенного агента). Библиотек моков (`mockito`, `mocktail`) и `bloc_test` в репозитории нет: двойники пишутся вручную, часть — на базе `Fake` из `package:test`. Сторож — `packages/dart/codelab_architecture_tests` (`melos run guard`; правила импорта `test/support/rules.dart`, allowlist-ы `test/pubspec_allowlist_test.dart`). CI — `.github/workflows/ci.yml`: джобы `scope`, `checks` (матрица по джобам `format`, `analyze`, `test`, `conformance`, `guard`, `l10n`, `web-compile`, `e2e-cli-dart`, `e2e-cli-embedded`), `site`, `parity` и итоговый `ci`; матрицу считает `tool/ci/affected.dart`, логика выбора затронутого — `tool/ci/ci_scope.dart`; Windows-, macOS- и Linux-приёмка app — отдельные workflow `.github/workflows/app-e2e-windows.yml`, `.github/workflows/app-e2e-macos.yml` и `.github/workflows/app-e2e-linux.yml` (§74).
+Где в коде. Скрипты проверок — секция `melos:` корневого `pubspec.yaml`. `check` выполняет шаги `check-format`, `analyze`, `guard`, `prompts:check`, `l10n:check`, `test`, `test:e2e:cli:dart-agent`, `test:e2e:cli:embedded`, `protocol-conformance`, `conformance:client`, `conformance:agent`, `conformance:embedded`, `web-compile`. Вне `check`: `format`, `analyze:packages` (анализ по пакетам для суженного CI), `test:dart` (Dart-пакеты через `fvm dart test`), `test:e2e:cli` (CLI против scripted stdio-агента; эти тесты входят и в `test`), `test:e2e:cli:python-agent` (только локально), `build:agent`, `build:cli` и `test:e2e:app:*` — приёмка app в `release/*`. На macOS — по одному файлу (`stdio`, `permission`, `fs`, `open-project`, `terminal`, `plan-checklist`, `prompt-queue`, `multi-session`, `command-palette`, `transcript-rendering`, `language`, `appearance`, `onboarding`, `legal`, `usage` — два файла) и все файлы — `test:e2e:app:dart-agent` и `test:e2e:app:embedded`; на Windows — `test:e2e:app:windows`: все файлы против scripted-агента раннером `tool/e2e/run_app_e2e.dart` (по одному файлу на вызов `flutter test`; чистые функции плана — `tool/e2e/app_e2e_plan.dart`, их тест — `codelab_architecture_tests/test/app_e2e_plan_test.dart`), один файл — `fvm dart run tool/e2e/run_app_e2e.dart --device windows integration_test/<файл>`; на macOS в CI — `test:e2e:app:macos`: тот же раннер с `--device macos` (один файл — `--device macos integration_test/<файл>`); на Linux в CI — `test:e2e:app:linux`: тот же раннер с `--device linux` под виртуальным дисплеем Xvfb (один файл — `--device linux integration_test/<файл>`). Тесты каждого пакета и приложения — в его `test/`; двойники и обвязка — в `test/support/` (например, `FakeClientWorkspace`, `FakeSessionHandle` и `CodeLabTestBinding` в `apps/codelab_desktop/test/support/`). Интеграционные тесты desktop — `apps/codelab_desktop/integration_test/` (`*_flow_test.dart`, общая настройка `flutter_test_config.dart`, обвязка `support/`, сценарии модели `llm_scripts/`); `apps/codelab_desktop/test_driver/app.dart` — точка входа с расширением `flutter_driver` для управления запущенным app, тестов в ней нет. PTY-e2e CLI — `apps/codelab_cli/test/e2e/` (псевдотерминал `support/pty_process.dart`, выбор агента `support/e2e_agent.dart`, теги `scripted-only` и `python-agent` в `apps/codelab_cli/dart_test.yaml`). Общая ACP-инфраструктура — `packages/dart/codelab_acp_testing`: `FakeAcpTransport`, `FakeTerminalProcessRunner`, скриптовый stdio-агент (`writeCodelabCompatibleStdioAgent`), корпус golden-фикстур `fixtures/acp/` со схемой `_schema.json`, драйверы `runClientFixture`, `runAgentFixture`, `runAgentFixtureOver` и агент-повторитель `FixtureReplayAgent`. Тестовые барели агентской стороны: `package:codelab_agent_core/testing.dart` (`FakeClock`, `ScriptedStreamFunction`, `RecordingLogger`, `SequentialIdGenerator`), `package:codelab_agent_io/testing.dart` (сценарий модели), `package:codelab_agent_mcp/testing.dart` (поддельный MCP-сервер `FakeMcpServer`) и `package:codelab_embedded/testing.dart` (сценарный открыватель встроенного агента). Библиотек моков (`mockito`, `mocktail`) и `bloc_test` в репозитории нет: двойники пишутся вручную, часть — на базе `Fake` из `package:test`. Сторож — `packages/dart/codelab_architecture_tests` (`melos run guard`; правила импорта `test/support/rules.dart`, allowlist-ы `test/pubspec_allowlist_test.dart`). CI — `.github/workflows/ci.yml`: джобы `scope`, `checks` (матрица по джобам `format`, `analyze`, `test`, `conformance`, `guard`, `l10n`, `web-compile`, `e2e-cli-dart`, `e2e-cli-embedded`), `site`, `parity` и итоговый `ci`; матрицу считает `tool/ci/affected.dart`, логика выбора затронутого — `tool/ci/ci_scope.dart`; Windows-, macOS- и Linux-приёмка app — отдельные workflow `.github/workflows/app-e2e-windows.yml`, `.github/workflows/app-e2e-macos.yml` и `.github/workflows/app-e2e-linux.yml`; общая подготовка SDK — composite action `.github/actions/prepare` (вход `link-sdk` — ссылка `.fvm/flutter_sdk` и `flutter doctor -v` для приёмки app); обновления закреплённых actions и зависимостей сайта — `.github/dependabot.yml`. Гигиену workflow проверяют `codelab_architecture_tests/test/workflow_hygiene_test.dart` (правила — `test/support/workflow_hygiene.dart`) и `test/dependabot_test.dart` (`test/support/dependabot.dart`); построчный разбор workflow и composite actions для них и для `ci_scope_test.dart` — `test/support/workflow_lines.dart` (§74).
 
 ---
 
@@ -1242,9 +1242,10 @@ CI разделён на два уровня: полный прогон и пр�
 * «Приёмка приложения на Windows в CI» — отдельный workflow `app-e2e-windows.yml`: события запуска и то, что его джобы вне `ci.yml`, `ci`, `check` и `fullJobs`;
 * «Приёмка приложения на macOS в CI» — отдельный workflow `app-e2e-macos.yml`: события запуска, проверка журнала на упавшие файлы, ad-hoc подпись debug-сборки и то, что его джобы вне `ci.yml`, `ci`, `check` и `fullJobs`;
 * «Приёмка приложения на Linux в CI» — отдельный workflow `app-e2e-linux.yml`: события запуска, критерий полной приёмки по сводке раннера (общий скрипт `tool/e2e/ci_run_app_e2e.sh`), явный экран Xvfb, канал окна и то, что его джобы вне `ci.yml`, `ci`, `check` и `fullJobs`;
-* «Проверки workspace» — полный прогон CI выполняет те же скрипты, что `melos run check`.
+* «Проверки workspace» — полный прогон CI выполняет те же скрипты, что `melos run check`;
+* «Гигиена workflow CI» — правила цепочки поставки и минимальных прав для всех `.github/workflows/*.yml` и `.github/actions/**/action.yml`: закрепление внешних actions по SHA, состав `.github/dependabot.yml`, версия FVM, `permissions:`, `persist-credentials: false`, `timeout-minutes`, группа `concurrency` с `github.run_id` для `workflow_dispatch` (требование добавляет change `harden-ci-and-add-release-pipeline`; до его архивации — дельта `openspec/changes/harden-ci-and-add-release-pipeline/specs/testing-quality/spec.md`). Устройство и обоснование — «Гигиена workflow» ниже.
 
-Их проверяет `codelab_architecture_tests/test/ci_scope_test.dart`, в том числе тесты «Полный прогон CI совпадает с check», «macOS-джобы только в app-e2e-macos.yml» (читает все `.github/workflows/*.yml`, а не только `ci.yml`), «Windows-приёмка не идёт на pull request в develop», «macOS-приёмка не идёт на pull request в develop», «Linux-приёмка не идёт на pull request в develop» и «Приёмка app только в своих workflow» (читает все `.github/workflows/*.yml` и composite actions `.github/actions/**/action.yml`). Этот раздел состав джобов не пересказывает: ниже — устройство, обоснования и то, чего спека не задаёт. Что запускать локально перед pull request — `AGENTS.md` §21.
+Первые пять требований проверяет `codelab_architecture_tests/test/ci_scope_test.dart`, в том числе тесты «Полный прогон CI совпадает с check», «macOS-джобы только в app-e2e-macos.yml» (читает все `.github/workflows/*.yml`, а не только `ci.yml`), «Windows-приёмка не идёт на pull request в develop», «macOS-приёмка не идёт на pull request в develop», «Linux-приёмка не идёт на pull request в develop» и «Приёмка app только в своих workflow» (читает все `.github/workflows/*.yml` и composite actions `.github/actions/**/action.yml`). «Гигиену workflow CI» проверяют `workflow_hygiene_test.dart` (workflow и composite actions) и `dependabot_test.dart` (`.github/dependabot.yml`). Этот раздел состав джобов не пересказывает: ниже — устройство, обоснования и то, чего спека не задаёт. Что запускать локально перед pull request — `AGENTS.md` §21.
 
 Сужение по затронутому действует для любого pull request, кроме pull request в `master` и из `release/*`: причину полного прогона (`FULL_REASON`) `ci.yml` передаёт для любого события, кроме `pull_request`, и для этих двух видов pull request. По git flow (`AGENTS.md` §22) в `develop` идут pull request из `feature/*` и `hotfix/*`, поэтому на практике суженный прогон — это они (change `align-cross-cutting-specs`, D7).
 
@@ -1310,8 +1311,9 @@ D1): `ci.yml` идёт на pull request в `develop` и на push, и приё�
 признак приёмки в стороже — содержимое, а не ОС в `runs-on` (D8): тест «Приёмка app только в своих
 workflow» ищет прогон `test:e2e:app:*`, раннер, Xvfb и `flutter test … -d <ОС>` во всех workflow,
 кроме трёх `app-e2e-*.yml`, и во всех composite actions — шаг `uses: ./.github/actions/<имя>`
-исполняет их строки как свои. Следствие: логика приёмки остаётся в файлах workflow и в общий action не
-выносится; критерий итогов прогона (сводка раннера, `FAILED`, `SKIPPED`, `PASSED`, код `melos`) один на три ОС
+исполняет их строки как свои. Следствие: логика приёмки (события, `runs-on`, экран, ad-hoc подпись,
+вызов раннера) остаётся в файлах workflow и в общий action не выносится; в `prepare` живут только общие
+шаги без признаков приёмки — вход `link-sdk` (см. «Гигиена workflow» ниже); критерий итогов прогона (сводка раннера, `FAILED`, `SKIPPED`, `PASSED`, код `melos`) один на три ОС
 и лежит в скрипте `tool/e2e/ci_run_app_e2e.sh`, который вызывает каждый workflow приёмки. `app-e2e-linux.yml` запускается на pull request в `master` и по `workflow_dispatch`; pull request в
 `master` включён после базовой линии (`add-linux-e2e-ci`, D7, задача 6.1). Нормы — требование «Приёмка
 приложения на Linux в CI».
@@ -1333,6 +1335,70 @@ dev-зависимости `codelab_embedded`), а дальше обход ид�
 у `codelab_agent_acp`, в web-сборку не входят и `web-compile` не запускают. Набор
 `webSmokePackages` сверяет `ci_scope_test.dart` с каталогами `test/web_smoke/` и с самим скриптом:
 новая точка входа без строки в наборе или в скрипте роняет сторож.
+
+**Гигиена workflow.** Почему: каждый джоб исполняет чужой код (actions, FVM, Homebrew, apt) с
+`GITHUB_TOKEN` репозитория, а выпуск будет собирать из того же `.github/` подписанные артефакты. Поэтому
+всё, что исполняется с токеном, закреплено, у закреплённого есть механизм обновления, а права и время
+джобов ограничены сторожем, а не ревью (change `harden-ci-and-add-release-pipeline`, фаза 1, D1–D7).
+Нормы — требование «Гигиена workflow CI»; ниже — обоснование и то, чего требование не задаёт.
+
+* **Закрепление по SHA (D2).** Внешний action подключается как `owner/repo@<40 hex> # vX.Y.Z`, в том
+  числе внутри `prepare`; локальные `./…` из правила исключены. Тег отклонён: его можно перенести на
+  другой коммит, а action исполняется с токеном. Комментарий версии нужен человеку и Dependabot.
+  Обновляет закрепления Dependabot (`.github/dependabot.yml`): `github-actions` для `/` и
+  `/.github/actions/prepare` — composite actions по `/` он не находит, поэтому каталог каждого нового
+  action добавляется в `directories` (сторож называет пропущенный каталог); `npm` для `/site`. Обе
+  экосистемы идут в `develop` с группировкой: actions — раз в неделю, npm — раз в месяц. Экосистемы
+  `pub` нет: обновление зависимостей Dart — решение по `AGENTS.md` §4 и §19, Flutter закреплён `.fvmrc`.
+  Renovate и сторонние «харденеры» отклонены: второй инструмент там, где хватает Dependabot, и ещё
+  одна внешняя зависимость.
+* **Что закрепляется, а что печатается (D3).** Закреплены SHA actions, версия FVM (одна переменная
+  `FVM_VERSION` в шаге «Activate FVM» `prepare`), Flutter (`.fvmrc`), Node (`site/.nvmrc`) и npm (lock).
+  Без версии FVM каждый прогон ставил бы свежий `fvm`, и его релиз мог бы сломать CI без единого коммита.
+  Системные пакеты apt и формулы Homebrew по версии не закрепляются: версии apt пропадают из архива с
+  обновлением образа, у Homebrew нет простого закрепления. Вместо этого сдвиг виден в журнале:
+  Linux-приёмка печатает версии установленных пакетов `dpkg-query -W`, macOS-приёмка ставит
+  `displayplacer` с `HOMEBREW_NO_AUTO_UPDATE=1` и печатает его версию `brew list --versions`. Образы
+  приёмки остаются `-latest` (решения Q1 `add-linux-e2e-ci` и Q3 `add-macos-e2e-ci`).
+* **Права и токен (D4).** У каждого workflow `permissions:` верхнего уровня без `write` (сейчас —
+  `contents: read`); `write` допустим только на уровне джоба в джобах `release.yml`, названных
+  требованием «Workflow выпуска» (change, фаза 2): `publish` — `contents: write`; `attest` и
+  `site-deploy` (последний — только при аттестации образа сайта) — `id-token: write` и
+  `attestations: write`; `sign-windows` — только `id-token: write`, и только если Authenticode идёт
+  через OIDC (Q11 (а)): токен нужен для входа в службу подписи, а писать в репозиторий и в аттестации
+  этому джобу незачем. Каждый `actions/checkout` задаёт `persist-credentials: false`: ни один джоб не
+  пушит, а токен в `.git/config` доступен любому следующему шагу. `scope` это не мешает: `fetch-depth: 0`
+  скачивает историю на checkout, и `git diff origin/<base>...HEAD` читает локальные объекты без сети.
+  `timeout-minutes` у каждого джоба — правило сторожа, а не соглашение: зависший прогон иначе держит
+  раннер до лимита GitHub.
+* **Concurrency приёмки (D5).** Группа `app-e2e-<ос>-${{ github.ref }}-…` добавляет `github.run_id`
+  для `workflow_dispatch` и `pr` для остальных событий, `cancel-in-progress` — только для
+  `pull_request`, как группа `dispatch-{run_id}` в `ci.yml`. Без `run_id` второй ручной запуск той же
+  ветки вытеснял ожидающий: прогоны базовой линии и разбора терялись. Новый push в ветку выпуска
+  по-прежнему отменяет устаревший прогон pull request.
+* **Кэш (D6).** Ключ кэша `prepare` и `restore-keys` содержат `runner.arch`
+  (`fvm-<os>-<arch>-hash(.fvmrc, pubspec.lock)`): в кэше лежат исполняемые файлы Dart и Flutter под
+  архитектуру, и цели `arm64` не должны подхватывать кэш x64. Других кэшей не добавляется.
+* **Общие шаги приёмки — вход `link-sdk` у `prepare` (D7).** `link-sdk: 'true'` (строка: входы
+  composite action всегда строки; по умолчанию `'false'`) после подготовки делает
+  `fvm use --skip-pub-get --force`, возвращает `.fvmrc` и `.gitignore` через `git checkout --` — рабочее
+  дерево не меняется — и печатает `fvm flutter doctor -v`. Это нужно раннеру `tool/e2e` всех трёх ОС;
+  своих `fvm use` и `flutter doctor` в `app-e2e-*.yml` нет, это проверяет сторож. Признаков приёмки,
+  которые тест «Приёмка app только в своих workflow» ищет в composite actions, в этих строках нет,
+  поэтому вынос не противоречит правилу выше. Linux-приёмка вызывает `prepare` после установки
+  apt-пакетов и запуска Xvfb: `doctor` проверяет окружение, которое workflow готовит до вызова.
+  Reusable workflow отклонён: он прячет `on:` и `runs-on` от сторожа и меняет имена статусов, а статусы
+  `app-e2e-*` обязательны в защите `master` (D27); матрица по ОС отклонена раньше (D1
+  `add-macos-e2e-ci`).
+
+Сторож разбирает workflow построчно (`test/support/workflow_lines.dart`): пакета `yaml` в зависимостях
+сторожа нет, а правила касаются формы файла — комментария рядом с `uses:`, отступов шага. Разбор
+рассчитан на стиль репозитория (отступ в два пробела, блочные списки шагов) и не проверяет синтаксис
+YAML; его ловит сам GitHub при запуске. Каждое правило — функция в `test/support/workflow_hygiene.dart`
+или `test/support/dependabot.dart`, которая возвращает строки `путь:номер: правило: …`; негативные
+случаи проверяются на временных файлах, а группа «настоящие workflow и actions» (для Dependabot —
+«настоящий репозиторий») — на `.github/` репозитория. Правка `.github/**` — файл вне пакетов, поэтому
+pull request с ней идёт полным прогоном, и `guard` в нём всегда есть.
 
 ### 74.1. Доказательства строк Must: `parity_evidence_test`
 
