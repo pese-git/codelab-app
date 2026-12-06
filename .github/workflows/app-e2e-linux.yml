@@ -92,7 +92,9 @@ jobs:
           fi
           # Оконный менеджер на том же экране; его журнал печатается в конце
           # джоба. Без него gtk_window_resize канала окна не меняет размер.
-          setsid nohup openbox >"$RUNNER_TEMP/openbox.log" 2>&1 &
+          # DISPLAY в $GITHUB_ENV виден только следующим шагам, здесь его надо
+          # задать явно (прогон 47622286652: «Failed to open the display»).
+          DISPLAY=:99 setsid nohup openbox >"$RUNNER_TEMP/openbox.log" 2>&1 &
           echo "OPENBOX_PID=$!" >> "$GITHUB_ENV"
           sleep 2
           kill -0 "$!" 2>/dev/null || { echo '::error::openbox не запустился'; cat "$RUNNER_TEMP/openbox.log"; exit 1; }
