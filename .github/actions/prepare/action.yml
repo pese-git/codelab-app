@@ -13,12 +13,23 @@ runs:
         path: |
           ~/fvm
           ${{ runner.os == 'Windows' && '~/AppData/Local/Pub/Cache' || '~/.pub-cache' }}
-        key: fvm-${{ runner.os }}-${{ hashFiles('.fvmrc', 'pubspec.lock') }}
-        restore-keys: fvm-${{ runner.os }}-
+        # runner.arch в ключе и в restore-keys: кэш Dart/FVM содержит
+        # исполняемые файлы под архитектуру, а цели linux-arm64 и macos-arm64
+        # не должны подхватывать кэш x64 (harden-ci-and-add-release-pipeline, D6).
+        key: fvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.fvmrc', 'pubspec.lock') }}
+        restore-keys: fvm-${{ runner.os }}-${{ runner.arch }}-
     - name: Activate FVM
       shell: bash
+      # Версия FVM закреплена здесь и только здесь: без неё каждый прогон
+      # ставил бы свежий fvm, и выход нового релиза мог бы сломать CI без
+      # единого коммита (harden-ci-and-add-release-pipeline, D3). Менять —
+      # одной правкой FVM_VERSION. Версия — последний стабильный релиз на
+      # 2026-10-15; у разработчиков локально может стоять другая, `fvm --version`
+      # совпадать с ней не обязана.
+      env:
+        FVM_VERSION: 4.3.2
       run: |
-        dart pub global activate fvm
+        dart pub global activate fvm "$FVM_VERSION"
         # setup-dart выставляет PUB_CACHE (на Windows — ~/.pub-cache), и
         # `pub global activate` кладёт исполняемые в $PUB_CACHE/bin; без
         # PUB_CACHE на Windows используется %LOCALAPPDATA%\Pub\Cache\bin
