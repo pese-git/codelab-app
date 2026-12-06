@@ -94,13 +94,7 @@ jobs:
           FLUTTER_XCODE_CODE_SIGN_IDENTITY: '-'
           FLUTTER_XCODE_DEVELOPMENT_TEAM: ''
           FLUTTER_XCODE_PROVISIONING_PROFILE_SPECIFIER: ''
-        run: |
-          fvm dart run melos run test:e2e:app:macos 2>&1 | tee "$RUNNER_TEMP/app-e2e.log"
-          # Код выхода раннера через `melos run` до шага не доходил (D2):
-          # итоговая сводка раннера (`FAILED <файл>`) — второй рубеж,
-          # независимый от кода выхода melos. Таблицу итогов в Step Summary
-          # пишет сам раннер (GITHUB_STEP_SUMMARY).
-          if grep -q '^FAILED integration_test/' "$RUNNER_TEMP/app-e2e.log"; then
-            echo '::error::есть упавшие файлы app e2e (см. сводку выше)'
-            exit 1
-          fi
+        # Критерий полной приёмки (сводка, FAILED, SKIPPED, нулевой прогон,
+        # код melos) — в общем скрипте всех трёх ОС: код выхода раннера через
+        # `melos run` до шага не доходил (D2), сводка — рубеж независимый.
+        run: tool/e2e/ci_run_app_e2e.sh test:e2e:app:macos
