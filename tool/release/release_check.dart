@@ -9,8 +9,8 @@
 /// `--tag` дополнительно сверяет имя тега, `--notes` печатает тело раздела
 /// `CHANGELOG.md` версии выпуска в stdout (для описания выпуска).
 /// `--root <путь>` задаёт корень (нужен тестам). Коды выхода: `0` — всё
-/// согласовано; `1` — нарушения (по строке в stderr) или нет раздела для
-/// `--notes`; `64` — неверное использование.
+/// согласовано; `1` — нарушения (по строке в stderr; нет раздела `CHANGELOG.md`
+/// версии — тоже нарушение, тело при нарушении не печатается); `64` — неверное использование.
 library;
 
 import 'dart:io';
@@ -79,12 +79,9 @@ Future<int> releaseCheck(
   if (violations.isNotEmpty) return 1;
 
   if (notes) {
-    final body = changelogNotes(root, version);
-    if (body == null) {
-      err.writeln('CHANGELOG.md: нет раздела для версии $version');
-      return 1;
-    }
-    out.writeln(body);
+    // Раздел точно есть: его отсутствие — нарушение `releaseVersionViolations`
+    // выше, и мы вернули бы 1 до этой строки.
+    out.writeln(changelogNotes(root, version)!);
   }
   return 0;
 }

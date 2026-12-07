@@ -7,12 +7,11 @@
 // Почему сторож: выпуск подписывает и публикует артефакты, а секрет не в
 // том джобе или событие `pull_request` ломают цепочку поставки молча.
 //
-// Красный до задачи 2.7: настоящего `.github/workflows/release.yml` ещё нет,
-// тесты группы «настоящий release.yml» падают на его отсутствии. Негативные
-// пути идут на временных файлах, а не на настоящем workflow. Правила
-// `msix:create` и обращения с секретами условные («если есть такой джоб или
-// шаг»): их джобы появятся в 2.9–2.10, и до тех пор правила выполняются
-// пустым множеством шагов.
+// Негативные пути идут на временных файлах, а не на настоящем workflow.
+// Правила `msix:create` и обращения с секретами условные («если есть такой
+// джоб или шаг»): их джобы появятся в 2.9–2.10, и до тех пор правила
+// выполняются пустым множеством шагов. Свойства безопасности (ревью 2б):
+// `prepare` без кэша, артефакты по явным именам, проверка тега и сумм.
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -21,11 +20,45 @@ import 'package:test/test.dart';
 import 'support/release_workflow.dart';
 import 'support/repo_root.dart';
 
-/// Минимально верный образец workflow выпуска (фаза 2а: `verify`,
-/// `build-cli`) плюс опциональные добавки джобов.
+const _sha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+/// Образец `publish` (фаза 2б): окружение release, запись `contents`, сверка
+/// тега и сумм.
+const _publish =
+    '  publish:\n'
+    '    needs: [checksums]\n'
+    "    if: github.event_name == 'push'\n"
+    '    runs-on: ubuntu-24.04\n'
+    '    environment: release\n'
+    '    permissions:\n      contents: write\n'
+    '    steps:\n'
+    '      - name: Тег\n'
+    '        env:\n          SHA: \${{ github.sha }}\n'
+    '        run: gh api "repos/\$REPO/git/ref/tags/\$TAG"\n'
+    '      - name: Суммы\n'
+    '        run: sha256sum -c SHA256SUMS\n';
+
+/// Образец `checksums`: явные имена артефактов и перечень полноты D12.
+const _checksums =
+    '  checksums:\n'
+    '    needs: [build-cli, build-desktop]\n'
+    '    runs-on: ubuntu-24.04\n'
+    '    steps:\n'
+    '      - uses: actions/download-artifact@$_sha # v4.3.0\n'
+    '        with:\n          name: build-cli-linux-x64\n          path: artifacts/x\n'
+    '      - run: |\n'
+    '          for n in codelab-app-\$VERSION-windows-x64.msix \\\n'
+    '            CodeLab-\$VERSION-macos-universal.dmg codelab-app-\$VERSION-windows-x64.zip \\\n'
+    '            codelab-cli-\$VERSION-windows-x64.zip codelab-app_\${VERSION}_amd64.deb \\\n'
+    '            codelab-app-\$VERSION-linux-x64.tar.gz; do echo \$n; done\n';
+
+/// Минимально верный образец workflow выпуска (фаза 2б: `verify`,
+/// `build-cli`, `build-desktop`, `checksums`, `publish`) плюс добавки джобов.
 String _release({
   String on = "  push:\n    tags: ['v*']\n  workflow_dispatch:\n",
   String extraJobs = '',
+  String publish = _publish,
+  String checksums = _checksums,
 }) =>
     'name: release\n'
     'on:\n$on'
@@ -41,13 +74,21 @@ String _release({
     '  build-cli:\n'
     '    needs: verify\n'
     '    runs-on: ubuntu-22.04\n'
-    '    steps:\n      - run: echo build\n'
+    '    steps:\n'
+    '      - uses: ./.github/actions/prepare\n        with:\n          cache: \'false\'\n'
+    '      - run: echo build\n'
+    '  build-desktop:\n'
+    '    needs: verify\n'
+    '    runs-on: macos-15\n'
+    '    steps:\n      - run: echo desktop\n'
+    '$checksums'
+    '$publish'
     '$extraJobs';
 
 /// Образец подписывающего джоба с очисткой.
 const _signMac =
     '  sign-macos:\n'
-    '    needs: [build-cli]\n'
+    '    needs: [build-cli, build-desktop]\n'
     '    runs-on: macos-15\n'
     "    environment: \${{ github.event_name == 'push' && 'release' || '' }}\n"
     '    steps:\n'
@@ -76,13 +117,22 @@ void main() {
 
   group('образец (временные файлы)', () {
     test('минимально верный образец проходит все правила', () {
-      final f = write(_release(extraJobs: _signMac));
+      final f = write(
+        _release(
+          extraJobs: _signMac,
+          checksums: _checksums.replaceFirst(
+            '[build-cli, build-desktop]',
+            '[build-cli, build-desktop, sign-macos]',
+          ),
+        ),
+      );
       expect(releaseEventsViolations(f, root: root), isEmpty);
       expect(releaseJobsViolations(f, root: root), isEmpty);
       expect(releasePermissionsViolations(f, root: root), isEmpty);
       expect(releaseSecretScopeViolations(f, root: root), isEmpty);
       expect(releaseMsixViolations(f, root: root), isEmpty);
       expect(releaseSecretHandlingViolations(f, root: root), isEmpty);
+      expect(releaseSafetyViolations(f, root: root), isEmpty);
     });
   });
 
@@ -150,6 +200,9 @@ void main() {
       final v = releaseJobsViolations(f, root: root);
       expect(v, contains(contains('`verify`')));
       expect(v, contains(contains('`build-cli`')));
+      expect(v, contains(contains('`build-desktop`')));
+      expect(v, contains(contains('`checksums`')));
+      expect(v, contains(contains('`publish`')));
     });
 
     test('runs-on с -latest и тест app на устройстве', () {
@@ -189,14 +242,30 @@ void main() {
     test('сборка не зависит от verify; publish без условия push', () {
       final f = write(
         _release(
-          extraJobs:
-              '  publish:\n    needs: [checksums]\n    runs-on: ubuntu-24.04\n    environment: release\n    permissions:\n      contents: write\n    steps:\n      - run: x\n',
+          publish: _publish.replaceFirst(
+            "    if: github.event_name == 'push'\n",
+            '',
+          ),
         ).replaceFirst('    needs: verify\n', ''),
       );
       final v = releaseJobsViolations(f, root: root);
       expect(v, contains(contains('`build-cli` не зависит от `verify`')));
       expect(v, contains(contains("github.event_name == 'push'")));
-      expect(v, contains(contains('`publish` не зависит от `attest`')));
+      // attest в файле нет (фаза 3): зависимость от него не требуется.
+      expect(v, isNot(contains(contains('от `attest`'))));
+    });
+
+    test('publish без needs: attest, когда attest есть, — нарушение', () {
+      final f = write(
+        _release(
+          extraJobs:
+              '  attest:\n    needs: [checksums]\n    if: github.event_name == \'push\'\n    runs-on: ubuntu-24.04\n    permissions:\n      id-token: write\n      attestations: write\n    steps:\n      - run: x\n',
+        ),
+      );
+      expect(
+        releaseJobsViolations(f, root: root),
+        contains(contains('`publish` не зависит от `attest`')),
+      );
     });
 
     test('у verify нет actions: read', () {
@@ -212,8 +281,10 @@ void main() {
     test('write у build-cli и attestations у publish — нарушения', () {
       final f = write(
         _release(
-          extraJobs:
-              '  publish:\n    needs: [build-cli]\n    if: github.event_name == \'push\'\n    runs-on: ubuntu-24.04\n    environment: release\n    permissions:\n      contents: write\n      attestations: write\n    steps:\n      - run: x\n',
+          publish: _publish.replaceFirst(
+            '      contents: write\n',
+            '      contents: write\n      attestations: write\n',
+          ),
         ).replaceFirst(
           '    runs-on: ubuntu-22.04\n',
           '    runs-on: ubuntu-22.04\n    permissions:\n      contents: write\n',
@@ -261,9 +332,9 @@ void main() {
     // Сценарий «Секрет вне подписывающего джоба».
     test('secrets.* в build-desktop называет джоб и секрет', () {
       final f = write(
-        _release(
-          extraJobs:
-              '  build-desktop:\n    needs: verify\n    runs-on: macos-15\n    steps:\n      - run: x\n        env:\n          K: \${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}\n',
+        _release().replaceFirst(
+          '      - run: echo desktop\n',
+          '      - run: x\n        env:\n          K: \${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}\n',
         ),
       );
       final v = releaseSecretScopeViolations(f, root: root);
@@ -297,8 +368,7 @@ void main() {
     test('publish без окружения release — нарушение', () {
       final f = write(
         _release(
-          extraJobs:
-              "  publish:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: x\n",
+          publish: _publish.replaceFirst('    environment: release\n', ''),
         ),
       );
       expect(
@@ -395,7 +465,80 @@ void main() {
     });
   });
 
-  // Позитивные проверки на настоящем файле: красные до задачи 2.7.
+  group('свойства безопасности выпуска (временные файлы)', () {
+    test('prepare без cache: false — нарушение', () {
+      final f = write(
+        _release().replaceFirst(
+          "        with:\n          cache: 'false'\n",
+          '',
+        ),
+      );
+      expect(
+        releaseSafetyViolations(f, root: root),
+        contains(contains("без `cache: 'false'`")),
+      );
+    });
+
+    test('download-artifact по маске pattern: — нарушение', () {
+      final f = write(
+        _release().replaceFirst(
+          'name: build-cli-linux-x64',
+          'pattern: build-*',
+        ),
+      );
+      expect(
+        releaseSafetyViolations(f, root: root),
+        contains(contains('по маске')),
+      );
+    });
+
+    test('checksums берёт промежуточный артефакт — нарушение', () {
+      final f = write(
+        _release().replaceFirst(
+          'name: build-cli-linux-x64',
+          'name: build-cli-macos-arm64',
+        ),
+      );
+      expect(
+        releaseSafetyViolations(f, root: root),
+        contains(contains('`build-cli-macos-arm64`')),
+      );
+    });
+
+    test('нет перечня полноты D12 в checksums — нарушение', () {
+      final f = write(
+        _release(checksums: _checksums.split('      - run: |').first),
+      );
+      expect(
+        releaseSafetyViolations(f, root: root),
+        contains(contains('проверке полноты')),
+      );
+    });
+
+    test('publish без сверки тега и сумм — нарушения', () {
+      final f = write(
+        _release(
+          publish:
+              '${_publish.substring(0, _publish.indexOf('    steps:\n'))}'
+              '    steps:\n      - run: gh release create\n',
+        ),
+      );
+      final v = releaseSafetyViolations(f, root: root);
+      expect(v, contains(contains('не сверяет тег')));
+      expect(v, contains(contains('sha256sum -c SHA256SUMS')));
+    });
+
+    test('примечание gh attestation verify без джоба attest — нарушение', () {
+      final f = write(
+        _release().replaceFirst('echo build', 'echo "gh attestation verify x"'),
+      );
+      expect(
+        releaseSafetyViolations(f, root: root),
+        contains(contains('без джоба `attest`')),
+      );
+    });
+  });
+
   group('настоящий release.yml', () {
     late File file;
 
@@ -414,6 +557,12 @@ void main() {
       expect(releaseJobsViolations(file, root: repoRoot()), isEmpty);
       expect(releasePermissionsViolations(file, root: repoRoot()), isEmpty);
       expect(releaseSecretScopeViolations(file, root: repoRoot()), isEmpty);
+    });
+
+    // Ревью 2б: промежуточные артефакты не копируются, prepare без кэша,
+    // publish сверяет тег и суммы.
+    test('свойства безопасности выпуска', () {
+      expect(releaseSafetyViolations(file, root: repoRoot()), isEmpty);
     });
 
     test('MSIX без тестового сертификата (если есть шаг msix:create)', () {

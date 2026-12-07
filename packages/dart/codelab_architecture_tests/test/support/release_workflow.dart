@@ -12,9 +12,9 @@
 //
 // Для чего: каждая функция возвращает строки `путь:номер: правило: …`;
 // пустой список — правило выполнено. Правила, относящиеся к ещё не
-// реализованным джобам (подпись, `checksums`, `publish`), проверяются только
-// у джобов, которые есть в файле: фаза 2а создаёт `verify` и `build-cli`,
-// остальные добавляют 2.8–2.12.
+// реализованным джобам (подпись `sign-*`, `attest`), проверяются только у
+// джобов, которые есть в файле; обязательны `verify`, `build-cli`,
+// `build-desktop`, `checksums`, `publish` (фазы 2а–2б).
 //
 // Как использовать: `releaseXxxViolations(File, root: …)` для одного файла.
 import 'dart:io';
@@ -63,8 +63,38 @@ const releaseWriteGrants = <String, Set<String>>{
   'sign-windows': {'id-token'},
 };
 
-/// Джобы, обязательные уже в фазе 2а (D8): остальные проверяются, если есть.
-const requiredReleaseJobs = ['verify', 'build-cli'];
+/// Правило свойств безопасности выпуска (D8, D14, D21).
+const releaseSafetyRule = 'свойства безопасности выпуска (D8, D14, D21)';
+
+/// Джобы, обязательные в фазе 2б (D8): `sign-*` и `attest` проверяются, если
+/// есть (фазы 2в и 3).
+const requiredReleaseJobs = [
+  'verify',
+  'build-cli',
+  'build-desktop',
+  'checksums',
+  'publish',
+];
+
+/// Артефакты сборки, которые `checksums` НЕ ДОЛЖЕН брать в выпуск: итоговыми
+/// их делают `sign-*` (D8), а сборка отдаёт неподписанное или ad-hoc.
+const intermediateArtifacts = {
+  'build-cli-macos-arm64',
+  'build-cli-windows-x64',
+  'build-desktop-windows-x64',
+  'build-desktop-macos-universal',
+};
+
+/// Фрагменты имён D12, которые `checksums` обязан сверять по перечню
+/// ожидаемых файлов выпуска (проверка полноты).
+const expectedReleaseNameParts = [
+  'macos-universal.dmg',
+  'windows-x64.msix',
+  'codelab-app-\$VERSION-windows-x64.zip',
+  'codelab-cli-\$VERSION-windows-x64.zip',
+  'amd64.deb',
+  'linux-x64.tar.gz',
+];
 
 /// Джобы, которые идут только для события `push` тега (D9).
 const pushOnlyJobs = ['publish', 'attest', 'site-deploy'];
@@ -172,7 +202,10 @@ List<String> releaseJobsViolations(File file, {required String root}) {
     for (final s in signs) s: builds,
     if (jobs.containsKey('checksums')) 'checksums': [...builds, ...signs],
     if (jobs.containsKey('attest')) 'attest': ['checksums'],
-    if (jobs.containsKey('publish')) 'publish': ['checksums', 'attest'],
+    // `attest` — фаза 3 (D26): пока его нет, publish зависит только от
+    // checksums; когда он появится, правило потребует и его.
+    if (jobs.containsKey('publish'))
+      'publish': ['checksums', if (jobs.containsKey('attest')) 'attest'],
   };
   requiredNeeds.forEach((id, deps) {
     final job = jobs[id]!;
@@ -261,6 +294,85 @@ List<String> releaseSecretScopeViolations(File file, {required String root}) {
         '$rel:${job.line}: $releaseSecretScopeRule: окружение `${job.id}` не `release`',
       );
     }
+  }
+  return result;
+}
+
+/// Нарушения свойств безопасности выпуска (ревью фазы 2б):
+/// - каждый вызов `prepare` в `release.yml` — с `cache: 'false'` (кэш,
+///   записанный другим workflow, не должен попасть в подписываемую сборку);
+/// - `download-artifact` без маски `pattern:`, а в `checksums` — без
+///   промежуточных артефактов ([intermediateArtifacts]);
+/// - `checksums` сверяет полноту выпуска по перечню D12
+///   ([expectedReleaseNameParts]);
+/// - `publish` сверяет тег с `github.sha` и проверяет `SHA256SUMS`;
+/// - абзац `gh attestation verify` только вместе с джобом `attest`.
+List<String> releaseSafetyViolations(File file, {required String root}) {
+  final rel = p.relative(file.path, from: root);
+  final wf = WorkflowLines.read(file);
+  final jobs = {for (final j in wf.jobs) j.id: j};
+  final result = <String>[];
+  String unquote(String? v) => (v ?? '').replaceAll(RegExp('''["']'''), '');
+  for (final job in wf.jobs) {
+    for (final step in job.steps) {
+      final u = step.uses;
+      if (u == null) continue;
+      final at = '$rel:${step.line}: $releaseSafetyRule';
+      if (u.target == './.github/actions/prepare' &&
+          unquote(step.withValue('cache')) != 'false') {
+        result.add("$at: `prepare` в `${job.id}` без `cache: 'false'`");
+      }
+      if (u.target.startsWith('actions/download-artifact@')) {
+        if (step.withValue('pattern') != null) {
+          result.add(
+            '$at: `download-artifact` по маске `pattern:` (`${job.id}`)',
+          );
+        }
+        final name = unquote(step.withValue('name'));
+        if (job.id == 'checksums' && intermediateArtifacts.contains(name)) {
+          result.add('$at: `checksums` берёт промежуточный артефакт `$name`');
+        }
+      }
+    }
+  }
+  final checksums = jobs['checksums'];
+  if (checksums != null) {
+    final run = checksums.steps.map((s) => s.text('run') ?? '').join('\n');
+    for (final part in expectedReleaseNameParts) {
+      if (!run.contains(part)) {
+        result.add(
+          '$rel:${checksums.line}: $releaseSafetyRule: в проверке полноты `checksums` нет имени `$part`',
+        );
+      }
+    }
+    if (RegExp(r'artifacts/((build|sign)-)?\*').hasMatch(run)) {
+      result.add(
+        '$rel:${checksums.line}: $releaseSafetyRule: `checksums` копирует артефакты по маске',
+      );
+    }
+  }
+  final publish = jobs['publish'];
+  if (publish != null) {
+    final run = publish.steps.map((s) => s.text('run') ?? '').join('\n');
+    final shaEnv = publish.steps.any(
+      (s) => (s.body.join('\n')).contains('github.sha'),
+    );
+    if (!run.contains('git/ref/tags') || !shaEnv) {
+      result.add(
+        '$rel:${publish.line}: $releaseSafetyRule: `publish` не сверяет тег с `github.sha`',
+      );
+    }
+    if (!run.contains('sha256sum -c SHA256SUMS')) {
+      result.add(
+        '$rel:${publish.line}: $releaseSafetyRule: `publish` не проверяет `sha256sum -c SHA256SUMS`',
+      );
+    }
+  }
+  final code = [for (final l in wf.lines) l.split('#').first].join('\n');
+  if (code.contains('gh attestation verify') && !jobs.containsKey('attest')) {
+    result.add(
+      '$rel:1: $releaseSafetyRule: примечание про `gh attestation verify` без джоба `attest`',
+    );
   }
   return result;
 }

@@ -325,6 +325,38 @@ void main() {
       expect(r.out, contains('Пункт выпуска.'));
     });
 
+    // Сценарий спеки release-pipeline «Тело выпуска из CHANGELOG» (D14):
+    // в описание выпуска идёт только текст раздела выпускаемой версии.
+    test(
+      '--notes: тело раздела 0.2.0 без заголовка и без раздела 0.1.0',
+      () async {
+        _writeTree(root, version: '0.2.0');
+        final r = await run(['--notes']);
+        expect(r.code, 0);
+        expect(r.out, contains('Пункт выпуска.'));
+        expect(r.out, isNot(contains('## 0.2.0 — 2026-12-20')));
+        expect(r.out, isNot(contains('## 0.1.0')));
+        expect(r.out, isNot(contains('Первый релиз.')));
+        expect(r.err, isEmpty);
+      },
+    );
+
+    // Отсутствие раздела CHANGELOG версии — нарушение версии выпуска, а не
+    // особый случай --notes: код 1 до печати, сообщение в err, out пуст (иначе
+    // в notes.md попал бы пустой текст выпуска).
+    test('--notes не печатает тело при нарушении версии', () async {
+      _writeTree(
+        root,
+        version: '0.2.0',
+        changelog: '# История\n\n## 0.1.0 — 2026-11-29\n\n- Первый.\n',
+      );
+      final r = await run(['--notes']);
+      expect(r.code, 1);
+      expect(r.err, contains('CHANGELOG.md'));
+      expect(r.err, contains('0.2.0'));
+      expect(r.out, isEmpty);
+    });
+
     test('неизвестный флаг — 64', () async {
       _writeTree(root, version: '0.2.0');
       expect((await run(['--bogus'])).code, 64);
