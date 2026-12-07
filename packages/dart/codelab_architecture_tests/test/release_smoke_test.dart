@@ -13,6 +13,18 @@ import 'package:test/test.dart';
 
 import '../../../../tool/release/smoke_agent.dart';
 
+/// Исполняемый `dart` для фальшивого агента.
+///
+/// Почему не всегда `Platform.resolvedExecutable`: `melos run test` гоняет
+/// и чистые Dart-пакеты через `flutter test`, и тогда это `flutter_tester`,
+/// а не `dart`: он не умеет запускать скрипт, и агент «молчит» (падение в CI
+/// PR #598). В этом случае берём `dart` из PATH (в CI его ставит setup-dart).
+String dartExecutable() {
+  final exe = Platform.resolvedExecutable;
+  final name = p.basenameWithoutExtension(exe);
+  return name == 'dart' ? exe : 'dart';
+}
+
 void main() {
   late Directory tmp;
 
@@ -36,7 +48,7 @@ Future<void> main() async {
   }
 }
 ''');
-    return [Platform.resolvedExecutable, script.path];
+    return [dartExecutable(), script.path];
   }
 
   const ok =
