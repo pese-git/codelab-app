@@ -58,7 +58,7 @@ Compress-Archive -Path apps\codelab_desktop\build\windows\x64\runner\Release\* -
 
 Отдельного скрипта Melos для `.zip` нет.
 
-В CI (`release.yml`, джоб `build-desktop` на `windows-2022`) выполняется тот же `melos run build:windows`, проверяется наличие `codelab_desktop.exe`, и каталог `Release` целиком уходит в промежуточный артефакт `build-desktop-windows-x64`. Подписи, `.msix` и `.zip` для выпуска этот джоб не создаёт: они появятся вместе с джобом `sign-windows` (задачи 2.9–2.10).
+В CI (`release.yml`, джоб `build-desktop` на `windows-2022`) выполняется тот же `melos run build:windows`, проверяется наличие `codelab_desktop.exe`, и каталог `Release` целиком уходит в промежуточный артефакт `build-desktop-windows-x64`. Подписи и `.zip` для выпуска этот джоб не создаёт: они появятся вместе с джобом `sign-windows` (задача 2.10).
 
 Если после обновления SDK сборка падает с ошибками `C1083` о файлах в `windows\flutter\ephemeral\`, очистите сборку:
 
@@ -105,6 +105,14 @@ fvm dart run melos run build:windows:msix
 Результат: `apps\codelab_desktop\build\windows\x64\runner\Release\codelab_desktop.msix`.
 
 Параметров для публикации в Microsoft Store (например, `store: true`) в `msix_config` нет: текущая конфигурация подписывает пакет тестовым сертификатом. Для магазина настройте их по документации пакета `msix`.
+
+### Сборка MSIX в CI
+
+В `release.yml` шаг «Упаковка MSIX без подписи» (джоб `build-desktop`, `windows-2022`) берёт уже собранный каталог `Release` и вызывает `msix:create` с параметрами `--build-windows false`, `--sign-msix false`, `--publisher`, `--output-name codelab-app-<версия>-windows-x64` и `--output-path` в `dist`. Результат — `codelab-app-<версия>-windows-x64.msix` в отдельном артефакте `build-desktop-windows-x64-msix`.
+
+`Publisher` берётся из переменной репозитория `MSIX_PUBLISHER`: в ней записан Subject сертификата подписи без изменений ([CI и выпуск](../../../docs/ops/ci-and-release.md#публикатор-msix-varsmsix_publisher)). Если она не задана, пробный прогон (`workflow_dispatch`) упаковывает с заглушкой `CN=CodeLab Dry Run` и печатает предупреждение, а запуск по тегу падает с ошибкой.
+
+Пакет из CI не подписан и не устанавливается: шаг проверяет только упаковку. Минимальная версия Windows (1809) в его манифесте прогоном CI ещё не проверена.
 
 ### Локальная установка пакета
 
