@@ -43,6 +43,7 @@ import 'package:test/test.dart';
 
 import '../../../../tool/release/release_check.dart';
 import '../../../../tool/release/release_version.dart';
+import 'support/repo_root.dart';
 
 const _cliConst = 'apps/codelab_cli/lib/src/cli_args.dart';
 const _agentConst = 'apps/codelab_agent/lib/src/host/agent_host.dart';
@@ -332,6 +333,18 @@ void main() {
     test('--tag без значения — 64', () async {
       _writeTree(root, version: '0.2.0');
       expect((await run(['--tag'])).code, 64);
+    });
+  });
+
+  // Характеризационный инвариант каждого коммита (D11, задача 2.3):
+  // настоящее дерево согласовано. Поведение при расхождении проверяют тесты
+  // на временном дереве выше.
+  group('Согласованное дерево (настоящее)', () {
+    test('версия выпуска, константы, CHANGELOG и новость согласованы', () {
+      final real = repoRoot();
+      expect(releaseVersionViolations(real), isEmpty);
+      expect(releaseTagViolations(real, 'v${releaseVersion(real)}'), isEmpty);
+      expect(changelogNotes(real, releaseVersion(real)), isNotNull);
     });
   });
 }
