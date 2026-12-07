@@ -678,7 +678,10 @@ flutter:
   // Требование «Непрерывная интеграция», сценарий «macOS-джобы только в
   // приёмке app» (add-macos-e2e-ci, D7, задача 1.1; ранее «Джобов на macOS
   // нет», задача 3.3).
-  test('macOS-джобы только в app-e2e-macos.yml', () {
+  // Расширено changes harden-ci-and-add-release-pipeline (D15, задача 2.6):
+  // macOS-раннеры допустимы и в release.yml (подпись и нотаризация идут на
+  // macos-15, D8/D12); ci.yml и остальные workflow по-прежнему без macOS.
+  test('macOS-хосты только в приёмке app и в выпуске', () {
     final ci = WorkflowLines.read(
       File(p.join(repoRoot(), '.github', 'workflows', 'ci.yml')),
     );
@@ -697,14 +700,19 @@ flutter:
     // Любой другой workflow репозитория: macOS-джобов нет (change
     // add-windows-e2e-ci, D7; add-macos-e2e-ci, D7). Приёмки app живут в
     // отдельных файлах, а не в ci.yml; macOS допустим только в
-    // app-e2e-macos.yml.
+    // app-e2e-macos.yml и release.yml.
     final workflows = Directory(p.join(repoRoot(), '.github', 'workflows'))
         .listSync()
         .whereType<File>()
         .where((f) => f.path.endsWith('.yml') || f.path.endsWith('.yaml'));
     expect(workflows, isNotEmpty);
     for (final file in workflows) {
-      if (p.basename(file.path) == 'app-e2e-macos.yml') continue;
+      if (const {
+        'app-e2e-macos.yml',
+        'release.yml',
+      }.contains(p.basename(file.path))) {
+        continue;
+      }
       for (final value in WorkflowLines.read(file).runsOn) {
         expect(
           value.toLowerCase(),
