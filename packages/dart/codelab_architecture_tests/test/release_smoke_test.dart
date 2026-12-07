@@ -124,10 +124,17 @@ Future<void> main() async {
   test(
     'конфигурация собирается заново и каталог удаляется после запуска',
     () async {
+      // Считаем только каталоги смоука: в общем temp параллельные тесты
+      // создают свои каталоги, и сравнение общего числа записей флакало
+      // (падение CI на develop после #601).
+      int smokeDirs() => Directory.systemTemp
+          .listSync()
+          .where((e) => p.basename(e.path).startsWith('codelab_smoke_'))
+          .length;
       final seen = File(p.join(tmp.path, 'seen.yaml'));
-      final before = Directory.systemTemp.listSync().length;
+      final before = smokeDirs();
       await smokeAgent(configRequiringAgent(ok, seen), '0.2.0');
-      expect(Directory.systemTemp.listSync().length, lessThanOrEqualTo(before));
+      expect(smokeDirs(), lessThanOrEqualTo(before));
     },
   );
 }
