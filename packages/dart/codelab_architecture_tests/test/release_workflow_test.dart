@@ -435,6 +435,119 @@ void main() {
     });
   });
 
+  // Задача 2.9: временная упаковка MSIX в build-desktop без подписи.
+  group('MSIX в build-desktop (временные файлы)', () {
+    const goodRun =
+        '          if [ -z "\$MSIX_PUBLISHER" ]; then\n'
+        '            if [ "\$EVENT" = "push" ]; then\n'
+        '              echo "::error::Не задана переменная репозитория MSIX_PUBLISHER"\n'
+        '              exit 1\n'
+        '            fi\n'
+        '            MSIX_PUBLISHER="CN=CodeLab Dry Run"\n'
+        '          fi\n'
+        '          fvm dart run msix:create '
+        '--build-windows false --sign-msix false --publisher "\$MSIX_PUBLISHER" '
+        '--output-name "codelab-app-\$VERSION-windows-x64" --output-path "\$GITHUB_WORKSPACE/dist"\n';
+
+    String release({
+      String run = goodRun,
+      String cond =
+          "        if: runner.os == 'Windows'\n"
+          '        working-directory: apps/codelab_desktop\n',
+      String env =
+          '        env:\n          MSIX_PUBLISHER: \${{ vars.MSIX_PUBLISHER }}\n'
+          '          EVENT: \${{ github.event_name }}\n',
+    }) => _release().replaceFirst(
+      '    steps:\n      - run: echo desktop\n',
+      '    steps:\n      - name: MSIX\n$cond$env        run: |\n$run',
+    );
+
+    test('верный шаг проходит, build-desktop допустим старому правилу', () {
+      final f = write(release());
+      expect(releaseMsixDryRunViolations(f, root: root), isEmpty);
+      expect(releaseMsixViolations(f, root: root), isEmpty);
+    });
+
+    test('нет шага msix:create — нарушение называет build-desktop', () {
+      expect(
+        releaseMsixDryRunViolations(write(_release()), root: root),
+        contains(contains('нет шага `msix:create`')),
+      );
+    });
+
+    test('нет флагов, имени, вывода и условия Windows', () {
+      final f = write(
+        release(
+          cond: '',
+          run: '          fvm dart run msix:create --publisher "CN=X"\n',
+        ),
+      );
+      final v = releaseMsixDryRunViolations(f, root: root).join('\n');
+      for (final part in [
+        'условия Windows',
+        'не из `apps/codelab_desktop`',
+        '--build-windows false',
+        '--sign-msix false',
+        '--output-name',
+        '--output-path',
+        '`--publisher` не из переменной',
+        'заглушки',
+        '::error::',
+      ]) {
+        expect(v, contains(part));
+      }
+    });
+
+    // Прогон 47836322530: melos exec режет «CN=CodeLab Dry Run» по пробелам.
+    test('melos exec с --publisher запрещён, публикатор без кавычек — нет', () {
+      final f = write(
+        release(
+          run: goodRun
+              .replaceFirst(
+                'fvm dart run msix:create',
+                'fvm dart run melos exec --scope=codelab_desktop -- fvm dart run msix:create',
+              )
+              .replaceFirst(
+                '--publisher "\$MSIX_PUBLISHER"',
+                '--publisher \$MSIX_PUBLISHER',
+              ),
+        ),
+      );
+      final v = releaseMsixDryRunViolations(f, root: root).join('\n');
+      expect(v, contains('`melos exec` режет аргументы по пробелам'));
+      expect(v, contains('`--publisher` не из переменной'));
+    });
+
+    test('cd в apps/codelab_desktop вместо working-directory допустим', () {
+      final f = write(
+        release(
+          cond: "        if: runner.os == 'Windows'\n",
+          run: goodRun.replaceFirst(
+            '          fvm dart run msix:create',
+            '          cd apps/codelab_desktop\n          fvm dart run msix:create',
+          ),
+        ),
+      );
+      expect(releaseMsixDryRunViolations(f, root: root), isEmpty);
+    });
+
+    test('публикатор прямой подстановкой, env не из vars — нарушения', () {
+      final f = write(
+        release(
+          env: '        env:\n          MSIX_PUBLISHER: CN=X\n',
+          run: goodRun.replaceFirst(
+            '--publisher "\$MSIX_PUBLISHER"',
+            '--publisher "\${{ vars.MSIX_PUBLISHER }}"',
+          ),
+        ),
+      );
+      final v = releaseMsixDryRunViolations(f, root: root).join('\n');
+      expect(v, contains('не из `vars.MSIX_PUBLISHER`'));
+      expect(v, contains('в `run:`'));
+      expect(v, contains('EVENT'));
+    });
+  });
+
   group('секрет не печатается (временные файлы)', () {
     // Сценарий «Секрет не печатается».
     test('secrets. в тексте run: — нарушение', () {
@@ -567,6 +680,11 @@ void main() {
 
     test('MSIX без тестового сертификата (если есть шаг msix:create)', () {
       expect(releaseMsixViolations(file, root: repoRoot()), isEmpty);
+    });
+
+    // Задача 2.9: шаг упаковки MSIX обязателен в build-desktop.
+    test('MSIX в build-desktop без подписи и сертификата', () {
+      expect(releaseMsixDryRunViolations(file, root: repoRoot()), isEmpty);
     });
 
     test('секрет не печатается (если есть подписывающие джобы)', () {

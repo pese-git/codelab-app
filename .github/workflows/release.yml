@@ -326,6 +326,47 @@ jobs:
           tar -czf "dist/codelab-app-$VERSION-linux-x64.tar.gz" \
             -C apps/codelab_desktop/build/linux/x64/release/bundle .
           cp "apps/codelab_desktop/build/linux/packages/codelab-app_${VERSION}_amd64.deb" dist/
+      # Временная упаковка MSIX (задача 2.9, D20): до `sign-windows` (2.10)
+      # проверяем, что пакет собирается. Подписи нет: `--sign-msix false`,
+      # `--build-windows false` берёт уже собранный каталог Release.
+      # `--output-name` — без расширения (msix добавляет `.msix`), имя по D12.
+      # Публикатор — `vars.MSIX_PUBLISHER` через `env:` (D20): на
+      # workflow_dispatch пустая переменная даёт заглушку, и неподписанный
+      # пакет проверяет только упаковку; по тегу пустая переменная — ошибка.
+      # Запуск из `apps/codelab_desktop` напрямую, не через `melos exec`: он
+      # склеивает команду в строку и режет по пробелам, и DN с пробелом
+      # (`CN=CodeLab Dry Run`, реальный `CN=…, O=…`) обрезается (прогон
+      # 47836322530). `--output-path` абсолютный, т.к. каталог шага другой.
+      # В 2.10 шаг переезжает в `sign-windows`.
+      - name: Упаковка MSIX без подписи
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: apps/codelab_desktop
+        env:
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ -z "$MSIX_PUBLISHER" ]; then
+            if [ "$EVENT" = "push" ]; then
+              echo "::error::Не задана переменная репозитория MSIX_PUBLISHER (Subject сертификата, D20)"
+              exit 1
+            fi
+            echo "::warning::MSIX_PUBLISHER не задана; пробный прогон упаковывает MSIX с заглушкой публикатора"
+            MSIX_PUBLISHER="CN=CodeLab Dry Run"
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          fvm dart run msix:create --build-windows false --sign-msix false --publisher "$MSIX_PUBLISHER" --output-name "codelab-app-$VERSION-windows-x64" --output-path "$GITHUB_WORKSPACE/dist"
+          ls -l "$GITHUB_WORKSPACE/dist"
+      # Отдельный артефакт: `build-desktop-windows-x64` — вход `sign-windows`
+      # (каталог Release), `.msix` туда не кладём. `checksums` его не скачивает
+      # (явные имена), поэтому пробный `.msix` в выпуск не попадает (D13).
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: runner.os == 'Windows'
+        with:
+          name: build-desktop-windows-x64-msix
+          path: dist/*.msix
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: runner.os != 'Windows'
         with:
