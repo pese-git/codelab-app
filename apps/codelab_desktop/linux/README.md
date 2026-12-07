@@ -108,6 +108,10 @@ sudo apt install ./apps/codelab_desktop/build/linux/packages/codelab-app_<вер
 
 `.AppImage` содержит бандл в `usr/bin`, ярлык и иконку и запускается без установки (`chmod +x`, затем запуск файла).
 
+## Сборка в CI
+
+Джоб `build-desktop` workflow `release.yml` собирает на `ubuntu-22.04` два файла: `codelab-app-<версия>-linux-x64.tar.gz` и `codelab-app_<версия>_amd64.deb`. Имя архива отличается от локального `build/linux/codelab_app-linux-<uname -m>.tar.gz`. Подписи на Linux нет. Что делает CI, откуда берётся `Maintainer` (переменные `DEBFULLNAME` и `DEBEMAIL`) и как проверить суммы — в [CI и выпуск: Linux, сборка и целостность](../../../docs/ops/ci-and-release.md#linux-сборка-и-целостность) и [переменные репозитория для `.deb`](../../../docs/ops/ci-and-release.md#переменные-репозитория-для-deb).
+
 ## Совместимость со старыми дистрибутивами
 
 Бинарник привязывается к версии `glibc` системы, на которой его собрали. Обратная совместимость `glibc` работает только от старых версий к новым, поэтому релиз стоит собирать на самой старой поддерживаемой системе, например на Ubuntu 22.04 LTS, а не на самой свежей.

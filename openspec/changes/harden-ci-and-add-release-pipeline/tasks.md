@@ -96,7 +96,7 @@
   - §12.7.8 «Переходный этап до 1.0» — решение владельца 2026-12-07: подпись в 0.x, REL-4 соблюдается, черновик pre-release, только GitHub Releases;
   - расхождения 1–4 design.md «Context»;
   - §12.7.2 — MSIX вместо Inno Setup: снятие отклонения MSIX решением владельца, риски и проверка (D20); архив CLI Windows.
-- [ ] 2.16 (docs-writer) `docs/ops/ci-and-release.md`:
+- [ ] 2.16 (docs-writer) **Частично выполнено 2026-12-07** (что реализовано в `release.yml` сейчас): раздел «Порядок выпуска и разбор сбоев» в `docs/ops/ci-and-release.md` (процесс, пробный прогон, секреты окружения `release`, перезапуск `verify`, удаление частичного черновика), «Сборка в CI» в `apps/codelab_desktop/{linux,macos,windows}/README.md`, исправление кода ошибки в `windows/README.md` (`0x800B010A` или `0x800B0109`); проверка фактов architecture-reviewer, правки внесены. **Остаётся после 2.9/2.10:** все пункты Windows README ниже (MSIX, `Publisher`/`vars.MSIX_PUBLISHER`, `msix_version`, минимум 1809, Inno Setup, два формата `.msix`/`.zip`, согласование `Compress-Archive` с релизным именем), подпись и нотаризация в macOS README, примечание выпуска (D14). Исходная формулировка: `docs/ops/ci-and-release.md`:
   - процесс выпуска;
   - пробный прогон;
   - секреты окружения `release` — только имена и кто создаёт;
