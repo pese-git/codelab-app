@@ -193,7 +193,7 @@
   - `codesign -dvv` содержит `Authority=Developer ID Application` и флаг `runtime`;
   - `spctl -a -vv -t exec` для `.app` — `accepted`;
   - `xcrun stapler validate` для `.app` и `.dmg`;
-- Windows — `signtool verify /pa /tsp` для каждого подписанного файла и `.msix`, плюс сравнение `Publisher` манифеста с Subject подписи.
+- Windows — `signtool verify /pa` для каждого подписанного файла и `.msix`, проверка наличия отметки времени RFC 3161 у каждой подписи, плюс сравнение `Publisher` манифеста с Subject подписи.
 
 **Секреты и окружение.**
 - Для события `push` тега подписывающие джобы SHALL работать в окружении `release` и получать секреты только оттуда.
@@ -217,7 +217,7 @@
 
 #### Scenario: Подпись Windows проверена
 - **WHEN** `sign-windows` выполнен для события `push` с секретами
-- **THEN** `signtool verify /pa /tsp` проходит для `codelab_desktop.exe` и DLL плагинов в каталоге `Release`, для `codelab.exe`, `codelab-agent.exe` и `.msix`, а `Publisher` манифеста совпадает с Subject подписи; иначе джоб красный
+- **THEN** `signtool verify /pa` проходит для `codelab_desktop.exe` и DLL плагинов в каталоге `Release`, для `codelab.exe`, `codelab-agent.exe` и `.msix`, каждая подпись имеет отметку времени RFC 3161, а `Publisher` манифеста совпадает с Subject подписи; иначе джоб красный
 
 #### Scenario: Секрет не печатается
 - **WHEN** тест сторожа читает шаги `sign-macos` и `sign-windows`
