@@ -8,6 +8,12 @@
 /// `agentInfo.version` уже есть в ACP и в `agent_host.dart`, новых методов нет.
 /// Только `dart:io`: запускается без `pub get`.
 ///
+/// Конфигурация: агент не стартует без модели (`agent.default_model` и
+/// провайдер с моделью), а `initialize` её не использует. Поэтому проверка
+/// кладёт во временный `CODELAB_HOME` минимальный `config.yaml` (провайдер с
+/// одной моделью, без ключа и сети) и передаёт каталог агенту через окружение:
+/// пользовательский `~/.codelab` не читается и не меняется, секреты не нужны.
+///
 /// Как использовать: `dart tool/release/smoke_agent.dart <бинарь> <версия>`.
 /// Коды выхода: `0` — версия совпала; `1` — проверка не пройдена (причина в
 /// stderr); `64` — неверное использование.
@@ -34,6 +40,9 @@ Future<void> main(List<String> args) async {
 /// Запускает [command] с аргументами `serve --stdio`, отправляет `initialize`
 /// и сверяет `result.agentInfo.version` с [expectedVersion].
 ///
+/// Агенту выставляется `CODELAB_HOME` во временный каталог с [smokeConfig];
+/// каталог удаляется после запуска.
+///
 /// Возвращает `null`, если всё верно, иначе текст ошибки. Любая неудача
 /// (бинарь не стартует, молчит дольше [timeout], ответ без `agentInfo`,
 /// другая версия) — это текст, а не исключение: вызывающий печатает его в
@@ -44,13 +53,53 @@ Future<String?> smokeAgent(
   String expectedVersion, {
   Duration timeout = const Duration(seconds: 30),
 }) async {
+  final home = Directory.systemTemp.createTempSync('codelab_smoke_');
+  File(
+    '${home.path}${Platform.pathSeparator}config.yaml',
+  ).writeAsStringSync(smokeConfig);
+  try {
+    return await _runSmoke(command, expectedVersion, timeout, home.path);
+  } finally {
+    try {
+      home.deleteSync(recursive: true);
+    } on FileSystemException {
+      // На Windows только что убитый процесс может ещё держать каталог;
+      // временный каталог раннера не стоит провала проверки.
+    }
+  }
+}
+
+/// Минимальный `config.yaml` для запуска агента: один провайдер с одной
+/// моделью, без `api_key*` — `initialize` к модели не обращается.
+///
+/// Формат — `docs/user/configuration.md`; `agent.default_model` указывает
+/// на модель провайдера как `<провайдер>/<модель>`.
+const smokeConfig = '''
+agent:
+  default_model: smoke/smoke-model
+providers:
+  smoke:
+    kind: openai-compatible
+    base_url: http://127.0.0.1:9/v1
+    models:
+      smoke-model:
+        context_window: 8192
+        max_output_tokens: 1024
+''';
+
+Future<String?> _runSmoke(
+  List<String> command,
+  String expectedVersion,
+  Duration timeout,
+  String home,
+) async {
   final Process process;
   try {
-    process = await Process.start(command.first, [
-      ...command.skip(1),
-      'serve',
-      '--stdio',
-    ]);
+    process = await Process.start(
+      command.first,
+      [...command.skip(1), 'serve', '--stdio'],
+      environment: {'CODELAB_HOME': home},
+    );
   } on ProcessException catch (e) {
     return 'агент не запустился: ${e.message}';
   }

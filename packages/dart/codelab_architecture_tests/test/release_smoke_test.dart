@@ -51,6 +51,31 @@ Future<void> main() async {
     return [dartExecutable(), script.path];
   }
 
+  /// Фальшивый агент, как настоящий, не стартует без модели в конфиге:
+  /// читает `CODELAB_HOME/config.yaml` и без секции `models:` пишет ошибку
+  /// в stderr и выходит, не ответив на `initialize`. Файл при ответе
+  /// сохраняется в [seen], потому что смоук удаляет каталог после запуска.
+  List<String> configRequiringAgent(String reply, File seen) {
+    final script = File(p.join(tmp.path, 'config_agent.dart'))
+      ..writeAsStringSync('''
+import 'dart:io';
+
+Future<void> main() async {
+  final home = Platform.environment['CODELAB_HOME'];
+  final file = home == null ? null : File('\$home/config.yaml');
+  final text = file != null && file.existsSync() ? file.readAsStringSync() : '';
+  if (!text.contains('models:')) {
+    stderr.writeln('no model is configured');
+    exit(1);
+  }
+  File(r'${seen.path}').writeAsStringSync(text);
+  stdout.writeln(r'$reply');
+  await stdin.drain<void>();
+}
+''');
+    return [dartExecutable(), script.path];
+  }
+
   const ok =
       '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,'
       '"agentInfo":{"name":"codelab-agent","version":"0.2.0"}}}';
@@ -85,4 +110,24 @@ Future<void> main() async {
     final error = await smokeAgent([p.join(tmp.path, 'нет-такого')], '0.2.0');
     expect(error, isNotNull);
   });
+
+  test('агенту передаётся минимальная конфигурация во временном CODELAB_HOME '
+      '(провайдер с одной моделью, без ключа)', () async {
+    final seen = File(p.join(tmp.path, 'seen.yaml'));
+    expect(await smokeAgent(configRequiringAgent(ok, seen), '0.2.0'), isNull);
+    final text = seen.readAsStringSync();
+    expect(text, contains('default_model'));
+    expect(text, contains('providers:'));
+    expect(text, isNot(contains('api_key')));
+  });
+
+  test(
+    'конфигурация собирается заново и каталог удаляется после запуска',
+    () async {
+      final seen = File(p.join(tmp.path, 'seen.yaml'));
+      final before = Directory.systemTemp.listSync().length;
+      await smokeAgent(configRequiringAgent(ok, seen), '0.2.0');
+      expect(Directory.systemTemp.listSync().length, lessThanOrEqualTo(before));
+    },
+  );
 }
