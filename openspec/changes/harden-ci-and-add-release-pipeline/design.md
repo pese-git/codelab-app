@@ -408,7 +408,7 @@ gh release create "$TAG" --draft --title "CodeLab $V" --notes-file notes.md [--p
 - `--build-windows false` — упаковывает уже собранный и подписанный каталог `Release`;
 - `--output-name` и `--output-path` — имя и каталог по схеме D12.
 
-`--version` не передаётся: источник — `msix_version` в pubspec, его сверяет D11. Вызов идёт из `apps/codelab_desktop` через `melos exec --scope=codelab_desktop`. Локальный `build:windows:msix` остаётся прежним и по-прежнему подписывает тестовым сертификатом.
+`--version` не передаётся: источник — `msix_version` в pubspec, его сверяет D11. Вызов идёт из `apps/codelab_desktop` напрямую (`working-directory`), **не** через `melos exec`: он режет аргументы по пробелам, и публикатор `CN=CodeLab Dry Run` обрезался до `CN=CodeLab` (найдено пробным прогоном 47836322530); `--publisher` передаётся в двойных кавычках. Локальный `build:windows:msix` остаётся прежним и по-прежнему подписывает тестовым сертификатом.
 
 **Публикатор = Subject сертификата.** Атрибут `Publisher` манифеста MSIX ДОЛЖЕН побайтно совпадать с полем Subject (DN) сертификата Authenticode, иначе `signtool sign` отклоняет пакет. Поэтому:
 - DN хранится в переменной репозитория `vars.MSIX_PUBLISHER` — не секрет, это публичная часть сертификата;

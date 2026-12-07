@@ -429,14 +429,19 @@ List<String> releaseMsixViolations(File file, {required String root}) {
 ///
 /// Почему: решение владельца — до `sign-windows` (2.10) проверять упаковку
 /// пробным прогоном без подписи и сертификата (D20, D21). Шаг ОБЯЗАН быть:
-/// только для Windows; `melos exec --scope=codelab_desktop -- fvm dart run
-/// msix:create` с `--build-windows false`, `--sign-msix false`,
+/// только для Windows; `fvm dart run msix:create`, запущенный из
+/// `apps/codelab_desktop` (`working-directory:` шага или `cd` в `run:`), с
+/// `--build-windows false`, `--sign-msix false`,
 /// `--output-name codelab-app-$VERSION-windows-x64` (имя D12) и
 /// `--output-path`; `--publisher "$MSIX_PUBLISHER"`, где переменная шага из
 /// `vars.MSIX_PUBLISHER` (в `run:` выражений нет, D4). Заглушка
 /// `CN=CodeLab Dry Run` допустима для не-`push`; для `push` пустая
 /// переменная — `::error::` с именем. Условие «есть `build-desktop`»: без
 /// джоба нарушений нет (его требует `releaseJobsViolations`).
+///
+/// `melos exec` запрещён: он склеивает команду в строку и режет по пробелам,
+/// поэтому DN вроде `CN=CodeLab Dry Run` обрезается до `CN=CodeLab`
+/// (прогон 47836322530); в 2.10 подпись упала бы на несовпадении Subject.
 List<String> releaseMsixDryRunViolations(File file, {required String root}) {
   final rel = p.relative(file.path, from: root);
   final jobs = WorkflowLines.read(
@@ -461,12 +466,25 @@ List<String> releaseMsixDryRunViolations(File file, {required String root}) {
         '$at: шаг без условия Windows (`if: runner.os == \'Windows\'`)',
       );
     }
-    if (!RegExp(
-      r'melos\s+exec\s+--scope=codelab_desktop\s+--\s+fvm\s+dart\s+run\s+msix:create',
-    ).hasMatch(run)) {
+    if (RegExp(r'melos\s+exec').hasMatch(run)) {
       result.add(
-        '$at: нет `melos exec --scope=codelab_desktop -- fvm dart run msix:create`',
+        '$at: `melos exec` режет аргументы по пробелам (публикатор с пробелом '
+        'обрезается); запускайте `fvm dart run msix:create` из '
+        '`apps/codelab_desktop`',
       );
+    }
+    final wd = (step.text('working-directory') ?? '').trim();
+    final inDesktop =
+        RegExp(r'^["\x27]?\.?/?apps/codelab_desktop/?["\x27]?$').hasMatch(wd) ||
+        RegExp(r'cd\s+["\x27]?\.?/?apps/codelab_desktop\b').hasMatch(run);
+    if (!inDesktop) {
+      result.add(
+        '$at: `msix:create` не из `apps/codelab_desktop` '
+        '(`working-directory:` или `cd`)',
+      );
+    }
+    if (!RegExp(r'fvm\s+dart\s+run\s+msix:create').hasMatch(run)) {
+      result.add('$at: нет `fvm dart run msix:create`');
     }
     if (!RegExp(r'--build-windows\s+false\b').hasMatch(run)) {
       result.add('$at: нет `--build-windows false`');
@@ -482,9 +500,7 @@ List<String> releaseMsixDryRunViolations(File file, {required String root}) {
     if (!RegExp(r'--output-path\s+\S+').hasMatch(run)) {
       result.add('$at: нет `--output-path`');
     }
-    if (!RegExp(
-      r'--publisher\s+["\x27]?\$\{?MSIX_PUBLISHER\}?',
-    ).hasMatch(run)) {
+    if (!RegExp(r'--publisher\s+"\$\{?MSIX_PUBLISHER\}?"').hasMatch(run)) {
       result.add('$at: `--publisher` не из переменной `MSIX_PUBLISHER`');
     }
     if (!(step.envValue('MSIX_PUBLISHER') ?? '').contains(

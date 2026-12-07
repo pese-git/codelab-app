@@ -445,13 +445,15 @@ void main() {
         '            fi\n'
         '            MSIX_PUBLISHER="CN=CodeLab Dry Run"\n'
         '          fi\n'
-        '          fvm dart run melos exec --scope=codelab_desktop -- fvm dart run msix:create '
+        '          fvm dart run msix:create '
         '--build-windows false --sign-msix false --publisher "\$MSIX_PUBLISHER" '
         '--output-name "codelab-app-\$VERSION-windows-x64" --output-path "\$GITHUB_WORKSPACE/dist"\n';
 
     String release({
       String run = goodRun,
-      String cond = "        if: runner.os == 'Windows'\n",
+      String cond =
+          "        if: runner.os == 'Windows'\n"
+          '        working-directory: apps/codelab_desktop\n',
       String env =
           '        env:\n          MSIX_PUBLISHER: \${{ vars.MSIX_PUBLISHER }}\n'
           '          EVENT: \${{ github.event_name }}\n',
@@ -483,7 +485,7 @@ void main() {
       final v = releaseMsixDryRunViolations(f, root: root).join('\n');
       for (final part in [
         'условия Windows',
-        'melos exec --scope=codelab_desktop',
+        'не из `apps/codelab_desktop`',
         '--build-windows false',
         '--sign-msix false',
         '--output-name',
@@ -494,6 +496,39 @@ void main() {
       ]) {
         expect(v, contains(part));
       }
+    });
+
+    // Прогон 47836322530: melos exec режет «CN=CodeLab Dry Run» по пробелам.
+    test('melos exec с --publisher запрещён, публикатор без кавычек — нет', () {
+      final f = write(
+        release(
+          run: goodRun
+              .replaceFirst(
+                'fvm dart run msix:create',
+                'fvm dart run melos exec --scope=codelab_desktop -- fvm dart run msix:create',
+              )
+              .replaceFirst(
+                '--publisher "\$MSIX_PUBLISHER"',
+                '--publisher \$MSIX_PUBLISHER',
+              ),
+        ),
+      );
+      final v = releaseMsixDryRunViolations(f, root: root).join('\n');
+      expect(v, contains('`melos exec` режет аргументы по пробелам'));
+      expect(v, contains('`--publisher` не из переменной'));
+    });
+
+    test('cd в apps/codelab_desktop вместо working-directory допустим', () {
+      final f = write(
+        release(
+          cond: "        if: runner.os == 'Windows'\n",
+          run: goodRun.replaceFirst(
+            '          fvm dart run msix:create',
+            '          cd apps/codelab_desktop\n          fvm dart run msix:create',
+          ),
+        ),
+      );
+      expect(releaseMsixDryRunViolations(f, root: root), isEmpty);
     });
 
     test('публикатор прямой подстановкой, env не из vars — нарушения', () {

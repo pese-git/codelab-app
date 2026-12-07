@@ -67,7 +67,7 @@
   - Linux: `ubuntu-22.04`, пакеты из `linux/README.md`, `build:linux:deb` с `vars.DEBFULLNAME`/`DEBEMAIL` (D23: пробный прогон — заглушка и `::warning::`, тег без переменных — `::error::`), `.tar.gz`.
 - [ ] 2.9 (desktop-engineer) Параметры релизной сборки MSIX (D20). Тест → реализация:
   - **тест** — `release_workflow_test.dart`, сценарий «MSIX без тестового сертификата»: релизный вызов `msix:create` содержит `--build-windows false`, `--sign-msix false` и `--publisher` из `vars.MSIX_PUBLISHER`; `release_version_test.dart` — сценарий «Версия MSIX не соответствует» (уже в 2.1). Красный;
-  - **реализация** — шаг упаковки в `sign-windows` через `melos exec --scope=codelab_desktop -- fvm dart run msix:create …` с `--output-name`/`--output-path` по схеме D12;
+  - **реализация** — шаг упаковки в `sign-windows` (сейчас временно в `build-desktop`): `fvm dart run msix:create …` из `apps/codelab_desktop` без `melos exec` (он режет аргументы с пробелами: публикатор обрезался, прогон 47836322530) с `--output-name`/`--output-path` по схеме D12;
   - `msix_config` для разработки остаётся (`sign_msix: true`, тестовый сертификат). Если локальной сборке без подписи нужен ключ `publisher`, он добавляется с комментарием;
   - проверить по журналу пробного прогона, что `--sign-msix false` действительно не вызывает `signtool` пакета `msix`, и что минимальная версия Windows в манифесте — 10.0.17763 (1809);
   - `apps/codelab_desktop/windows/README.md` (совместно с docs-writer в 2.16) — публикатор и сертификат, релизная сборка в CI. Inno Setup в выпуск не входит.
