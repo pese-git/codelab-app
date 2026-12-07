@@ -101,6 +101,38 @@ void main() {
     expect(scope.jobs.map((j) => j.job), ['guard']);
   });
 
+  // Версия выпуска (change harden-ci-and-add-release-pipeline, D11;
+  // release-pipeline «Правка CHANGELOG или новости запускает сторож»).
+  // `release_version_test.dart` читает `CHANGELOG.md` и новость выпуска как
+  // инвариант каждого коммита, поэтому pull request, который меняет только их,
+  // обязан прогнать `guard`, а не ждать полного прогона после merge.
+  test('Правка CHANGELOG.md даёт джоб guard без остальных Dart-джобов', () {
+    final scope = _scope(['CHANGELOG.md']);
+
+    expect(scope.full, isFalse);
+    expect(scope.jobs.map((j) => j.job), ['guard']);
+    expect(_byName(scope)['guard']!.scripts, 'guard');
+    expect(scope.site, isFalse);
+  });
+
+  test('Правка новости выпуска даёт джоб guard и site=true', () {
+    final scope = _scope(['site/src/content/news/0.2.0.md']);
+
+    expect(scope.full, isFalse);
+    expect(scope.jobs.map((j) => j.job), ['guard']);
+    expect(_byName(scope)['guard']!.scripts, 'guard');
+    expect(scope.site, isTrue);
+  });
+
+  test('CHANGELOG.md пакета, как прежде, не даёт джобов', () {
+    // Правило D11 относится к корневому журналу выпусков; журналы пакетов
+    // остаются документацией (testing-quality «Только документация»).
+    final scope = _scope(['packages/dart/codelab_util/CHANGELOG.md']);
+
+    expect(scope.full, isFalse);
+    expect(scope.jobs, isEmpty);
+  });
+
   test('другой документ из docs/proposals по-прежнему не даёт джобов', () {
     final scope = _scope(['docs/architecture/proposals/delivery-roadmap.md']);
 
@@ -480,9 +512,9 @@ void main() {
       }
     });
 
-    test('.claude/ и корневой CHANGELOG.md не запускают ни сайт, ни '
-        'Dart-джобы', () {
-      for (final file in ['.claude/agents/x.md', 'CHANGELOG.md']) {
+    test('.claude/ не запускает ни сайт, ни Dart-джобы (CHANGELOG.md — '
+        'отдельно: он запускает guard, см. release-pipeline)', () {
+      for (final file in ['.claude/agents/x.md']) {
         final scope = _scope([file]);
 
         expect(scope.site, isFalse, reason: file);
