@@ -190,6 +190,22 @@ gh workflow run release.yml --ref develop
 - пробный прогон собирает `.deb` с заглушкой `CodeLab CI <noreply@invalid>` и печатает `::warning::`;
 - тег падает в `build-desktop` для Linux с `::error::`, которая называет отсутствующие переменные.
 
+Задавать `export DEBFULLNAME=…` и `export DEBEMAIL=…` в CI самим не нужно: шаг «Сборка Linux и упаковка» читает переменные репозитория и сам экспортирует их перед `melos run build:linux:deb`. `export` нужен только при ручной сборке `.deb` на своей машине (см. [README Linux](../../apps/codelab_desktop/linux/README.md)).
+
+Как завести переменные (это переменные, а не секреты: значения попадают в метаданные пакета и видны всем):
+
+1. GitHub → репозиторий → Settings → Secrets and variables → Actions → вкладка Variables → New repository variable.
+2. Добавьте `DEBFULLNAME` (например, `Имя Фамилия`) и `DEBEMAIL` (например, `you@example.com`) под точными именами.
+
+Или через GitHub CLI, из любого каталога репозитория:
+
+```bash
+gh variable set DEBFULLNAME --body "Имя Фамилия"
+gh variable set DEBEMAIL --body "you@example.com"
+```
+
+Проверить, что переменные заведены: `gh variable list`. Затем запустите пробный прогон (`gh workflow run release.yml --ref develop`): в журнале шага «Сборка Linux и упаковка» не должно быть `::warning::Не заданы переменные репозитория`.
+
 ### Сборка без кэша
 
 Каждый вызов `prepare` в `release.yml` идёт с `cache: 'false'` (D6). Кэш `actions/cache` общий для workflow ветки, и его мог записать джоб `ci.yml` или pull request с чужим кодом; восстановленный в подписываемую сборку кэш был бы путём отравления артефактов. Цена — минуты на скачивание Flutter и пакетов на каждой цели. Правило проверяет сторож (`releaseSafetyViolations`).
@@ -378,6 +394,30 @@ gh variable set APPLE_TEAM_ID --body "<TEAM_ID>"
 
   После отзыва удалите секреты из окружения `release` и проверьте журнал запусков workflow на неожиданные запуски.
 - **Утечка в журнале.** Секреты GitHub маскируются в журналах, но производные значения (например, перекодированные) — нет. Если значение попало в журнал, считайте его скомпрометированным и ротируйте.
+
+## Linux: сборка и целостность
+
+Linux в выпуске **не подписывается**: подписи уровня ОС для бинарей и пакетов нет (design.md, §12.7.2). Целостность дают `SHA256SUMS` и аттестации происхождения сборки (джоб `attest`, фаза 3). Секретов и переменных для подписи Linux заводить не нужно; нужны только `DEBFULLNAME` и `DEBEMAIL` (см. «Переменные репозитория для `.deb`»).
+
+Что собирает `release.yml` для Linux:
+
+| Файл | Джоб | Как |
+|---|---|---|
+| `codelab-<версия>-linux-x64`, `codelab-agent-<версия>-linux-x64` | `build-cli` (`ubuntu-22.04`) | `build:cli`, `build:agent`, дымовая проверка |
+| `codelab-<версия>-linux-arm64`, `codelab-agent-<версия>-linux-arm64` | `build-cli` (`ubuntu-22.04-arm`) | то же на нативном ARM-раннере |
+| `codelab-app-<версия>-linux-x64.tar.gz` | `build-desktop` (`ubuntu-22.04`) | `tar -czf` каталога `bundle` сборки приложения |
+| `codelab-app_<версия>_amd64.deb` | `build-desktop` (`ubuntu-22.04`) | `melos run build:linux:deb` (`dpkg-deb`) |
+
+Образ `ubuntu-22.04` (glibc 2.35) — нижняя граница поддерживаемых дистрибутивов. Подробности сборки пакетов вручную — [README Linux](../../apps/codelab_desktop/linux/README.md).
+
+Как проверить скачанный выпуск (после первого выпуска по тегу, задача 2.14):
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify <файл> --repo pese-git/codelab-app
+```
+
+Вторая команда заработает, когда появится джоб `attest`. Пока Linux-файлы проверяются только суммами; для пробного прогона артефакты можно скачать из прогона и сверить вручную (`.deb` — `dpkg-deb --info`, `dpkg-deb --contents`).
 
 ## Смотрите также
 
