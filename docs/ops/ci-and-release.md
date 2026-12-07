@@ -1,6 +1,6 @@
 # CI и выпуск
 
-Как устроены workflow GitHub Actions репозитория, чем закреплены их версии и какие настройки GitHub нужны, чтобы проверки действительно защищали ветки. Документ для тех, кто сопровождает CI. Выпуск по тегу — change `harden-ci-and-add-release-pipeline`, фаза 2; здесь он не описан, потому что ещё не реализован.
+Как устроены workflow GitHub Actions репозитория, чем закреплены их версии и какие настройки GitHub нужны, чтобы проверки действительно защищали ветки. Документ для тех, кто сопровождает CI. Выпуск по тегу (`release.yml`) — change `harden-ci-and-add-release-pipeline`; его промежуточное состояние описано в разделе «Выпуск по тегу». Подпись, секреты и полный порядок выпуска появятся вместе с реализацией фазы 3.
 
 ## Workflow
 
@@ -10,6 +10,7 @@
 |---|---|---|
 | `ci.yml` | pull request, push в `master` и `develop`, ночью (03:00 UTC), `workflow_dispatch` | Проверка кода и сайта; итоговый статус `ci` |
 | `app-e2e-linux.yml`, `app-e2e-macos.yml`, `app-e2e-windows.yml` | pull request в `master`, `workflow_dispatch` | Приёмка настольного приложения на реальном устройстве своей ОС. Статусы — `app-e2e-linux`, `app-e2e-macos`, `app-e2e-windows` |
+| `release.yml` | push тега `v*`, `workflow_dispatch` | Сборка выпуска: джобы `verify`, `build-cli`, `build-desktop`, `checksums`, `publish`. **Тег `v*` ставить нельзя** — см. «Выпуск по тегу». На pull request не запускается |
 
 Приёмка не запускается на pull request в `develop` и не входит в итоговый статус `ci`. Приёмку приложения можно описывать только в трёх файлах `app-e2e-*.yml`: сторож `codelab_architecture_tests` падает, если её признаки найдены в другом workflow или composite action.
 
@@ -93,12 +94,12 @@ gh workflow run app-e2e-windows.yml --ref <ветка>
 - **Actions закреплены полным SHA.** Каждая внешняя ссылка выглядит как `owner/repo@<40 hex> # vX.Y.Z`, включая actions внутри `prepare`. Тег можно переставить на другой коммит, а action исполняется с токеном workflow. Новую ссылку записывайте так же: SHA коммита тега и комментарий с версией в той же строке. Локальные `./…` закрепления не требуют.
 - **Версия FVM — в одном месте.** Она задана переменной `FVM_VERSION` в шаге «Activate FVM» файла `.github/actions/prepare/action.yml`. Чтобы обновить FVM, меняют только это значение. Версия на машине разработчика может отличаться. Flutter закреплён `.fvmrc`, Node сайта — `site/.nvmrc`, пакеты сайта — `site/package-lock.json`.
 - **Кэш зависит от архитектуры.** Ключ кэша `prepare` содержит ОС, `runner.arch` и хэш `.fvmrc` и `pubspec.lock`, чтобы ARM-раннеры не подхватывали кэш x64.
-- **Права токена.** У каждого workflow на верхнем уровне `permissions: contents: read`, у каждого джоба есть `timeout-minutes`, каждый `actions/checkout` идёт с `persist-credentials: false`. Право записи (`contents: write`, `attestations: write`) допустимо только в джобах `publish`, `attest` и `site-deploy` будущего `release.yml`. Единственное исключение — `sign-windows`: ему разрешён только `id-token: write` для OIDC-подписи (Trusted Signing), без других прав записи.
+- **Права токена.** У каждого workflow на верхнем уровне `permissions: contents: read`, у каждого джоба есть `timeout-minutes`, каждый `actions/checkout` идёт с `persist-credentials: false`. Право записи (`contents: write`, `attestations: write`) допустимо только в джобах `publish`, `attest` и `site-deploy` `release.yml` (сейчас из них есть `publish`). Единственное исключение — `sign-windows`: ему разрешён только `id-token: write` для OIDC-подписи (Trusted Signing), без других прав записи.
 - **Системные пакеты** (apt, Homebrew) по версии не закрепляются, образы приёмки остаются `-latest`.
 
 Принятые незакреплённые зависимости: пакеты brew и apt на раннерах и контрольная сумма (хеш) установщика FVM. Риск принят осознанно; версия FVM при этом закреплена в одном месте (`FVM_VERSION`). Если появится требование воспроизводимости выше, начинайте с этих двух пунктов.
 
-Всё перечисленное проверяет сторож — [`codelab_architecture_tests`](../../packages/dart/codelab_architecture_tests/README.md): `workflow_hygiene_test.dart` и `dependabot_test.dart`. Нарушение печатается как `файл:строка: правило: …`. Запуск:
+Всё перечисленное проверяет сторож — [`codelab_architecture_tests`](../../packages/dart/codelab_architecture_tests/README.md): `workflow_hygiene_test.dart` и `dependabot_test.dart`; форму `release.yml` — `release_workflow_test.dart`. Нарушение печатается как `файл:строка: правило: …`. Запуск:
 
 ```bash
 fvm dart test packages/dart/codelab_architecture_tests/test/workflow_hygiene_test.dart
@@ -140,7 +141,62 @@ fvm dart test packages/dart/codelab_architecture_tests/test/dependabot_test.dart
 
 ## Выпуск по тегу
 
-Выпуск по тегу `v*` — change `harden-ci-and-add-release-pipeline`, фаза 2.
+Workflow `.github/workflows/release.yml` реализует выпуск по change `harden-ci-and-add-release-pipeline` (решения D8–D14). Сейчас он собран частично: подписи и аттестации ещё нет.
+
+> **Тег `v*` ставить нельзя до фазы 3.** В `release.yml` нет джобов подписи `sign-*` и аттестации `attest`, поэтому джоб `checksums` по тегу намеренно падает на проверке полноты файлов (D12): подписанных `.dmg`, `.msix`, zip app и zip CLI Windows и бинарей CLI `macos-arm64` нет. Джоб `publish` после этого не запускается, GitHub Release не создаётся. Так задумано: неподписанный выпуск не создаётся. Решение владельца от 2026-12-07 (design.md, D8): первый выпуск по тегу — только после фазы 3.
+
+### Джобы
+
+```mermaid
+flowchart LR
+    verify --> build-cli
+    verify --> build-desktop
+    build-cli --> checksums
+    build-desktop --> checksums
+    checksums --> publish
+```
+
+| Джоб | Что делает |
+|---|---|
+| `verify` | Версия во всех источниках согласована (`tool/release/release_check.dart`). Для тега дополнительно: тег аннотированный, его имя совпадает с версией, коммит достижим из `origin/master`, полный `ci` на этом коммите зелёный (ожидание до 60 минут) |
+| `build-cli` | `codelab` и `codelab-agent` на нативном раннере каждой цели (`linux-x64`, `linux-arm64`, `macos-arm64`, `windows-x64`), дымовая проверка (`codelab --version`, `initialize` агенту по stdio), загрузка артефакта |
+| `build-desktop` | Приложение на `macos-15` (универсальный бинарь, архитектуры проверяются `lipo -archs`), `windows-2022` и `ubuntu-22.04`. Для Linux — `.tar.gz` и `.deb`. Это сборка, а не тест на устройстве |
+| `checksums` | Собирает файлы выпуска, сверяет их с полным перечнем имён и считает `SHA256SUMS`. Скачивает артефакты по явным именам |
+| `publish` | Только для тега, в окружении `release`: сверяет тег с коммитом запуска и суммы файлов, затем создаёт черновик GitHub Release |
+
+Образы раннеров закреплены (`ubuntu-22.04`, `macos-15`, `windows-2022`), а не `-latest`. Выпуск не отменяется новым запуском (`cancel-in-progress: false`).
+
+### Пробный прогон
+
+Проверить сборку можно с любой ветки, не ставя тег:
+
+```bash
+gh workflow run release.yml --ref develop
+```
+
+Что делает пробный прогон (`workflow_dispatch`):
+
+- `verify` проверяет только согласованность версии в дереве; проверок тега нет;
+- `build-cli` и `build-desktop` собирают все цели;
+- `checksums` собирает только файлы Linux (подписанных пока нет) и считает `SHA256SUMS`;
+- `publish` пропускается (`skipped`): он идёт только для тега.
+
+Ожидаемо, что в журнале `checksums` есть `::warning::Пробный прогон: в выпуске нет файлов: …` со списком недостающих файлов: по тегу то же условие было бы ошибкой. Артефакты прогона хранятся 7 дней (`retention-days: 7`): они нужны только следующим джобам и для разбора.
+
+### Переменные репозитория для `.deb`
+
+Поле `Maintainer` пакета `.deb` берётся из переменных репозитория (не секретов) `DEBFULLNAME` и `DEBEMAIL`; значения задаёт владелец (D23). Без них:
+
+- пробный прогон собирает `.deb` с заглушкой `CodeLab CI <noreply@invalid>` и печатает `::warning::`;
+- тег падает в `build-desktop` для Linux с `::error::`, которая называет отсутствующие переменные.
+
+### Сборка без кэша
+
+Каждый вызов `prepare` в `release.yml` идёт с `cache: 'false'` (D6). Кэш `actions/cache` общий для workflow ветки, и его мог записать джоб `ci.yml` или pull request с чужим кодом; восстановленный в подписываемую сборку кэш был бы путём отравления артефактов. Цена — минуты на скачивание Flutter и пакетов на каждой цели. Правило проверяет сторож (`releaseSafetyViolations`).
+
+### Что здесь пока не описано
+
+Секреты и сертификаты подписи, джобы `sign-macos`, `sign-windows`, `attest`, публикация сайта, порядок первого выпуска и работа с черновиком Release после фазы 3 в документ не вошли: они не реализованы. Раздел дополнят вместе с ними.
 
 ## Смотрите также
 
