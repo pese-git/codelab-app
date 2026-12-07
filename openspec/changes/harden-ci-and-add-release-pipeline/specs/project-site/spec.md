@@ -1,26 +1,57 @@
 ## ADDED Requirements
 
 ### Requirement: Публикация сайта при выпуске
-Сайт SHALL публиковаться только джобом `site-deploy` workflow выпуска `.github/workflows/release.yml` (design.md change `harden-ci-and-add-release-pipeline`, D17, Q4):
-- джоб идёт только для события `push` тега `v*` и только после успешного джоба `publish`;
-- сборка — `npm ci --ignore-scripts` и `npm run verify` в `site/` на Node из `site/.nvmrc`;
-- `SITE_URL` и `SITE_BASE` берутся из переменных репозитория GitHub (`vars.`), а не из секретов, и не записываются в код;
-- права публикации есть только у этого джоба.
+Сайт SHALL выпускаться только джобом `site-deploy` workflow `.github/workflows/release.yml` — образом OCI в реестр Harbor владельца (design.md change `harden-ci-and-add-release-pipeline`, D17).
 
-Джоб `site` в `ci.yml` по-прежнему НЕ SHALL публиковать сайт («Проверка сайта в CI»). Пробный прогон `workflow_dispatch` НЕ SHALL публиковать сайт. Хостинг и его права уточняются по решению Q4; до решения джоба `site-deploy` нет.
+**Когда запускается.** Только для события `push` тега `v*` и только после успешного джоба `publish`. Пробный прогон `workflow_dispatch` НЕ SHALL публиковать сайт. Джоб `site` в `ci.yml` по-прежнему НЕ SHALL публиковать сайт («Проверка сайта в CI»).
 
-#### Scenario: Выпуск публикует сайт
+**Сборка сайта.** `npm ci --ignore-scripts` и `npm run verify` в `site/` на Node из `site/.nvmrc`. `SITE_URL` и `SITE_BASE` берутся из переменных репозитория (`vars.`).
+
+**Образ** собирается `docker build` по `site/Dockerfile`:
+- базовый образ закреплён по digest (`@sha256:`);
+- сервер работает не от root;
+- внутри — только содержимое `site/dist` и конфигурация сервера.
+
+**Теги:**
+- тег версии выпуска `<версия>` обязателен;
+- `latest` допустим только дополнительно к нему.
+
+**Доступ к реестру:**
+- вход — action входа в реестр, закреплённый по SHA, под robot-учётной записью;
+- секреты `HARBOR_ROBOT_NAME` и `HARBOR_ROBOT_SECRET` — из окружения `release`;
+- адрес, проект и имя образа — `vars.HARBOR_URL`, `vars.HARBOR_PROJECT`, `vars.SITE_IMAGE_NAME`;
+- если секрет или переменная пусты, джоб SHALL падать до сборки образа с аннотацией `::error::`, которая называет отсутствующие имена, но не значения.
+
+**Результат.** После push джоб SHALL записать в Step Summary ссылку на образ по digest.
+
+**Аттестация образа** — опциональна; если включена, права `id-token: write` и `attestations: write` есть только у `site-deploy`.
+
+Доставка образа на хост — вне репозитория (design.md, Q4b).
+
+#### Scenario: Выпуск публикует образ сайта
 - **WHEN** `release.yml` запущен push тега `v0.2.0`, и `publish` завершился `success`
-- **THEN** `site-deploy` собирает сайт с `SITE_URL` и `SITE_BASE` из переменных репозитория и публикует его, а плашка версии на главной показывает `0.2.0`
+- **THEN** `site-deploy` собирает сайт и образ, пушит в `<HARBOR_URL>/<HARBOR_PROJECT>/<SITE_IMAGE_NAME>` тег `0.2.0`, а Step Summary содержит ссылку на образ вида `…@sha256:<digest>`
+
+#### Scenario: Только latest не допускается
+- **WHEN** тест сторожа читает шаги `site-deploy` в `release.yml`
+- **THEN** push включает тег версии выпуска; тег `latest`, если есть, идёт вместе с ним (`release_workflow_test.dart`)
+
+#### Scenario: Базовый образ закреплён
+- **WHEN** тест сторожа читает `site/Dockerfile`
+- **THEN** каждая строка `FROM` содержит `@sha256:` и есть инструкция `USER` с непривилегированным пользователем (`release_workflow_test.dart`)
 
 #### Scenario: Красный publish не публикует сайт
 - **WHEN** `publish` завершился ошибкой
-- **THEN** `site-deploy` не запускается, и опубликованный сайт остаётся прежним
+- **THEN** `site-deploy` не запускается, и в Harbor не появляется нового тега
 
 #### Scenario: Пробный прогон не публикует сайт
 - **WHEN** `release.yml` запущен через `workflow_dispatch`
 - **THEN** `site-deploy` пропущен (`skipped`)
 
+#### Scenario: Нет учётных данных Harbor
+- **WHEN** выпуск идёт по тегу, а `HARBOR_ROBOT_SECRET` в окружении `release` пуст или не задана `vars.HARBOR_URL`
+- **THEN** `site-deploy` красный до сборки образа, аннотация называет отсутствующие имена, значений в журнале нет
+
 #### Scenario: Проверка кода не публикует сайт
 - **WHEN** тест сторожа читает `.github/workflows/ci.yml`
-- **THEN** у джоба `site` нет прав записи и шагов публикации (`workflow_hygiene_test.dart`, правило прав записи)
+- **THEN** у джоба `site` нет прав записи и ссылок на секреты (`workflow_hygiene_test.dart`, правило прав записи)

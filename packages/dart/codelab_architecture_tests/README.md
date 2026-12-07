@@ -15,6 +15,8 @@
 | `test/host_assembly_guard_test.dart` | HOST-6: `apps/codelab_agent` и `codelab_embedded` собирают ядро агента только через `buildAgentCore`, без ручных `ToolRegistry(`, `Agent(`, `AgentRuntime(` |
 | `test/parity_evidence_test.dart` | Каждая строка Must матрицы `docs/architecture/proposals/agent-parity-goals.md` ссылается на существующее доказательство. Проверку статуса по отчётам ночного прогона включает переменная `CODELAB_PARITY_RESULTS` |
 | `test/ci_scope_test.dart` | Логика `tool/ci/ci_scope.dart`: какие джобы CI запускать по списку изменённых файлов. Шесть проверок workflow: «Полный прогон CI совпадает с check» (шаги `check` из `pubspec.yaml` равны скриптам полного прогона CI, среди них нет `test:e2e:app:*` и `test:e2e:cli:python-agent`); «macOS-джобы только в app-e2e-macos.yml» (`runs-on` каждого джоба `ci.yml` — `ubuntu-latest`, а `runs-on` с `macos` нет ни в одном файле `.github/workflows/`, кроме `app-e2e-macos.yml`); «Windows-приёмка не идёт на pull request в develop» (разбирает `.github/workflows/app-e2e-windows.yml`: в `on:` нет `push` и `schedule`, `pull_request` допустим только с `branches: [master]`, все `runs-on` — `windows-latest`, есть шаг `test:e2e:app:windows`); «macOS-приёмка не идёт на pull request в develop» (то же для `.github/workflows/app-e2e-macos.yml`: все `runs-on` начинаются с `macos-`, есть шаг `test:e2e:app:macos` и проверка журнала на `^FAILED integration_test/`); «Linux-приёмка не идёт на pull request в develop» (разбирает `.github/workflows/app-e2e-linux.yml`: события `workflow_dispatch` и `pull_request` с `branches: [master]` (оба обязательны), все `runs-on` начинаются с `ubuntu-`, в коде есть `test:e2e:app:linux`, явный размер экрана Xvfb (`-screen 0 `) с проверкой `xdpyinfo`, разбор сводки раннера (`== Summary`, `^FAILED integration_test/`, `^SKIPPED integration_test/`, `^PASSED integration_test/`), права `contents: read` и ни одного `secrets.`); «Приёмка app только в своих workflow» (ищет приёмку app во всех файлах `.github/workflows/`, кроме трёх `app-e2e-*.yml`, и в composite actions `.github/actions/**/action.yml`; признаки: `test:e2e:app:`, `run_app_e2e.dart`, `xvfb`, `flutter test … -d <устройство>` — любое устройство, а также `integration_test/` вместе с `-d (linux|macos|windows)`). |
+| `test/workflow_hygiene_test.dart` | Гигиена workflow CI: правила над всеми `.github/workflows/*.yml` и composite actions `.github/actions/**/action.yml`. Каждое правило — функция из `test/support/workflow_hygiene.dart`; нарушение печатается как `файл:строка: правило: …`. Правила: внешний `uses:` закреплён полным SHA (40 hex) с комментарием `# vX.Y.Z` в той же строке, локальные `./…` не проверяются (D2); у каждого workflow есть `permissions: contents: read` на верхнем уровне, права записи (`contents`, `attestations`) и `write-all` запрещены везде, кроме джобов `publish`, `attest` и `site-deploy` файла `release.yml`; джобу `sign-windows` разрешён только `id-token: write` (D4, Q11а); у каждого джоба есть `timeout-minutes` (D4); у каждого `actions/checkout` есть `persist-credentials: false` (D4); `prepare` активирует FVM командой с `"$FVM_VERSION"`, а непустая `FVM_VERSION` задана в `env:` шага, литерал версии в команде запрещён (D3); в `key:` и `restore-keys:` шага `actions/cache` есть `runner.arch` (D6); в каждом workflow с `workflow_dispatch` группа `concurrency` содержит `github.run_id` для `workflow_dispatch`, а `cancel-in-progress` истинно только для `pull_request` (D5); каждый `app-e2e-*.yml` вызывает `./.github/actions/prepare` с `link-sdk: 'true'` и не содержит своих шагов `fvm use` и `flutter doctor` (D7). Для каждого правила есть негативные и позитивные тесты на временных файлах, последняя группа проверяет настоящие файлы репозитория |
+| `test/dependabot_test.dart` | `.github/dependabot.yml` (D2): файл существует; запись `github-actions` есть для `/` и для каждого каталога composite action (`/.github/actions/<имя>`, список берётся из `.github/actions/*/action.yml`, а не из константы); есть запись `npm` для `/site`; экосистемы `pub` нет; у каждой записи `target-branch: develop`. Тесты на временных файлах и проверка настоящего репозитория |
 | `test/app_e2e_plan_test.dart` | Правила раннера Windows-, macOS- и Linux-приёмки из `tool/e2e/app_e2e_plan.dart`: `fileOutcome` (коды 0, 79 и остальные), `runExitCode` (упавший файл не прерывает прогон, итог 1), `e2eDartExecutable` (`dart.exe` в кэше SDK на Windows, `bin/dart` на других ОС), `flutterTestArgs` (файл, `-d`, `--dart-define=CODELAB_E2E_DART=…`; случаи macOS и Linux: `-d macos` или `-d linux` и путь, оканчивающийся на `.fvm/flutter_sdk/bin/dart`), `appE2eFiles` (сортировка, без `flutter_test_config.dart` и `support/`, неизвестный файл — ошибка с его именем) |
 | `test/legal_documents_test.dart` | Форма корневых `PRIVACY.md`, `PRIVACY.ru.md`, `TERMS.md`, `TERMS.ru.md`: первая строка с датой редакции, порядок заголовков, одна дата у пары, нет слов согласия; корневой `README.md` ссылается на документы |
 | `test/ui_literals_test.dart` | В `apps/codelab_desktop/lib/app` целиком, в `presentation/` фич desktop и в `codelab_ui` нет английских литералов интерфейса мимо каталога ARB, кроме записей `test/support/ui_literals_allowlist.txt` с причиной |
@@ -30,6 +32,16 @@
 | `forbidden` | запрещённые префиксы URI |
 | `exclude` | файлы и каталоги (с `/` на конце), на которые запрет не действует: IO-барель и его реализация, сценарный слой |
 | `sealExclude` | `true` (по умолчанию) — остальной код пакета не может ссылаться на файлы из `exclude`; `false` — `exclude` только снимает запрет |
+
+Помощники тестов workflow лежат в `test/support/`:
+
+| Файл | Назначение |
+|---|---|
+| `workflow_lines.dart` | `WorkflowLines`: построчный разбор workflow и composite action без пакета `yaml` (его нет в зависимостях сторожа): события `on:`, `runs-on`, джобы, шаги с `env:` и `uses:`, блоки верхнего уровня. Рассчитан на стиль репозитория (отступ в два пробела, блочные списки шагов); синтаксис YAML не проверяет, строки-комментарии не считает данными |
+| `workflow_hygiene.dart` | `workflowFiles(root)` — перечень проверяемых файлов — и функции правил гигиены (`pinViolations`, `permissionsViolations`, `timeoutViolations`, `persistCredentialsViolations`, `fvmVersionViolations`, `cacheArchViolations`, `concurrencyViolations`, `e2ePrepareViolations`); пустой список — правило выполнено |
+| `dependabot.dart` | `dependabotViolations(root)` и построчный разбор записей `updates` (`package-ecosystem`, `directory`/`directories`, `target-branch`) |
+
+Новое правило гигиены добавляется функцией в `workflow_hygiene.dart`, тестами на временных файлах (негатив и позитив) и вызовом в группе «настоящие workflow и actions». Что эти правила означают для CI — [CI и выпуск](../../../docs/ops/ci-and-release.md).
 
 Списки допустимых зависимостей лежат не в `rules.dart`, а в константах `*Allowlist` в начале `test/pubspec_allowlist_test.dart`.
 
@@ -51,6 +63,7 @@ fvm dart test
 Один файл или один тест:
 
 ```bash
+fvm dart test test/workflow_hygiene_test.dart
 fvm dart test test/import_guard_test.dart
 fvm dart test test/import_guard_test.dart --name "codelab_client_core"
 ```
@@ -99,4 +112,5 @@ pkg/lib/a.dart:2 -> package:flutter/widgets.dart
 
 - [`AGENTS.md`](../../../AGENTS.md) §5 — границы пакетов и список запретов, которые проверяет сторож.
 - [`docs/architecture/layers-and-dependencies.md`](../../../docs/architecture/layers-and-dependencies.md) — слои и направление зависимостей.
+- [CI и выпуск](../../../docs/ops/ci-and-release.md) — как устроены workflow, которые проверяют тесты гигиены.
 - README защищаемых пакетов: [`codelab_agent_core`](../codelab_agent_core/README.md), [`codelab_embedded`](../codelab_embedded/README.md), [`codelab_setup`](../codelab_setup/README.md), [`codelab_client_core`](../codelab_client_core/README.md), [`codelab_client_io`](../codelab_client_io/README.md), [`codelab_agent_mcp`](../codelab_agent_mcp/README.md).

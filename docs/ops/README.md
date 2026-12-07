@@ -9,5 +9,6 @@
 3. [`codelab-agent` — агент как процесс](../../apps/codelab_agent/doc/operations.md) — сборка, `serve --stdio` и `serve --ws`, флаги, токен и сеть, логи, коды выхода.
 4. [Каталог `CODELAB_HOME`](codelab-home.md) — где лежит каталог и какие файлы в нём общие для `codelab`, app и `codelab-agent`.
 5. [Переменные окружения `CODELAB_*`](environment.md) — единая таблица переменных для всех трёх программ.
+6. [CI и выпуск](ci-and-release.md) — workflow GitHub Actions, закрепление версий, Dependabot, настройки веток GitHub.
 
 Сборка из исходников общая для всех приложений — [запуск из исходников](../user/run-from-source.md). Файлы конфигурации агента и секреты — [настройка агента](../user/configuration.md).

@@ -25,11 +25,14 @@ on:
 permissions:
   contents: read
 
-# Группа по ref; cancel-in-progress только для pull_request: новый push в
-# ветку выпуска делает старый прогон бессмысленным, а workflow_dispatch не
-# отменяется — как в ci.yml.
+# Группа: ref + (run_id для workflow_dispatch | 'pr' для остального) (D5).
+# Ручные запуски приёмки не вытесняют друг друга (как `dispatch-{run_id}` в
+# ci.yml); cancel-in-progress только для pull_request: новый push в ветку
+# выпуска делает старый прогон бессмысленным.
 concurrency:
-  group: app-e2e-linux-${{ github.ref }}
+  group: >-
+    app-e2e-linux-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch'
+    && github.run_id || 'pr' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -40,12 +43,10 @@ jobs:
     timeout-minutes: 120
     steps:
       # persist-credentials: false — токен не нужен ни сборке, ни тестам (D2).
-      # Actions по тегу, как в остальных workflow (Q9).
-      - uses: actions/checkout@v4
+      # Actions по полному SHA с комментарием версии, как в остальных workflow (D2).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      # prepare не меняется (D9): на Linux он работает каждый день в ci.yml.
-      - uses: ./.github/actions/prepare
       # Пакеты сборки — список apps/codelab_desktop/linux/README.md (D5) плюс
       # xvfb (сервер), x11-utils (xdpyinfo), mesa-utils (glxinfo). Без кэша
       # apt и сторонних actions (Q5).
@@ -56,13 +57,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev \
             xvfb x11-utils mesa-utils
-      # Раннер tool/e2e ждёт ссылку .fvm/flutter_sdk (путь к dart).
-      # `fvm use` правит .fvmrc и .gitignore — возвращаем их (08-testing.md).
-      - name: Link .fvm/flutter_sdk
-        shell: bash
-        run: |
-          fvm use --skip-pub-get --force
-          git checkout -- .fvmrc .gitignore
       # Виртуальный дисплей (D3, Q2): один явный сервер на весь прогон, чтобы
       # диагностика, flutter doctor и тесты видели один экран. Размер задан
       # явно и сверяется: тесты просят вид 1440x900, а умолчание хоста
@@ -91,6 +85,13 @@ jobs:
           if [ "$dims" != "1920x1080" ]; then
             echo "::error::экран Xvfb $dims, ожидался 1920x1080"; cat "$RUNNER_TEMP/xvfb.log"; exit 1
           fi
+      # link-sdk (D7): ссылка .fvm/flutter_sdk для раннера tool/e2e и
+      # `flutter doctor -v` — общие шаги всех трёх ОС живут в prepare. Вызов
+      # стоит ПОСЛЕ установки apt-пакетов и запуска Xvfb: doctor идёт внутри
+      # prepare последним шагом и должен видеть тулчейн и дисплей, как раньше.
+      - uses: ./.github/actions/prepare
+        with:
+          link-sdk: 'true'
       # Диагностика (D5): версии образа и инструментов, экран и рендерер GL.
       - name: Host diagnostics
         shell: bash
@@ -103,9 +104,11 @@ jobs:
           echo "DISPLAY=$DISPLAY"
           xdpyinfo | grep dimensions
           glxinfo -B
-      - name: Flutter doctor
-        shell: bash
-        run: fvm flutter doctor -v
+          # Версии установленных apt-пакетов шага «Install system packages»
+          # (D3): сдвиг образа ubuntu-latest виден по журналу. Список — тот же.
+          dpkg-query -W -f='${Package} ${Version}\n' \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev \
+            xvfb x11-utils mesa-utils
       # Сервер должен пережить границу шагов (D3): иначе красный шаг здесь, с
       # журналом xvfb.log, а не 24 падения тестов.
       - name: Check virtual display before tests

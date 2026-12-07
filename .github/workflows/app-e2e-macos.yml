@@ -23,11 +23,14 @@ on:
 permissions:
   contents: read
 
-# Группа по ref; cancel-in-progress только для pull_request: новый push в
-# ветку выпуска делает старый прогон бессмысленным, а workflow_dispatch не
-# отменяется — как в ci.yml (D2).
+# Группа: ref + (run_id для workflow_dispatch | 'pr' для остального) (D5).
+# Ручные запуски приёмки не вытесняют друг друга (как `dispatch-{run_id}` в
+# ci.yml); cancel-in-progress только для pull_request: новый push в ветку
+# выпуска делает старый прогон бессмысленным.
 concurrency:
-  group: app-e2e-macos-${{ github.ref }}
+  group: >-
+    app-e2e-macos-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch'
+    && github.run_id || 'pr' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -37,16 +40,14 @@ jobs:
     # Как у Windows (D2); после двух зелёных прогонов сузить (задача 4.5, Q6).
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
-      # prepare не меняется (D8): на macOS работает та же ветка, что на Linux.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # link-sdk (D7): ссылка .fvm/flutter_sdk для раннера tool/e2e и
+      # `flutter doctor -v` — общие шаги всех трёх ОС живут в prepare.
       - uses: ./.github/actions/prepare
-      # Раннер tool/e2e ждёт ссылку .fvm/flutter_sdk (путь к dart).
-      # `fvm use` правит .fvmrc и .gitignore — возвращаем их (08-testing.md).
-      - name: Link .fvm/flutter_sdk
-        shell: bash
-        run: |
-          fvm use --skip-pub-get --force
-          git checkout -- .fvmrc .gitignore
+        with:
+          link-sdk: 'true'
       # Диагностика и экран (D5): тесты задают окну 1440x900 точек, а виртуальный
       # дисплей macos-latest — 1024x768 (первый прогон, видимая область 1024x674,
       # окно ужималось до 1440x645). Режимы дисплея доходят до 1920x1080, штатного
@@ -69,7 +70,10 @@ jobs:
           SW
           swiftc "$RUNNER_TEMP/screen.swift" -o "$RUNNER_TEMP/screen"
           "$RUNNER_TEMP/screen"
-          brew install displayplacer
+          # Без авто-обновления Homebrew (D3): версия displayplacer не должна
+          # зависеть от того, успел ли brew обновить индекс; версию печатаем.
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install displayplacer
+          brew list --versions displayplacer
           id=$(displayplacer list | awk '/^Persistent screen id:/ {print $4; exit}')
           # Список режимов в журнале: displayplacer требует точного совпадения
           # параметров режима, подходящая строка видна здесь.
@@ -80,9 +84,6 @@ jobs:
           [ -n "$ok" ] || { echo '::error::displayplacer не нашёл режим 1920x1080'; exit 1; }
           sleep 5
           "$RUNNER_TEMP/screen"
-      - name: Flutter doctor
-        shell: bash
-        run: fvm flutter doctor -v
       - name: Run app e2e tests
         shell: bash
         # Ad-hoc подпись debug-сборки (D4): на хосте нет профиля

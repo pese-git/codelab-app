@@ -46,10 +46,15 @@ jobs:
       matrix: ${{ steps.scope.outputs.matrix }}
       site: ${{ steps.scope.outputs.site }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          # Вся история нужна для `git diff origin/<base>...HEAD`; объекты
+          # скачаны на checkout, а `persist-credentials: false` убирает только
+          # токен из .git/config — diff читает локальные объекты, сеть не нужна
+          # (D4 harden-ci-and-add-release-pipeline).
           fetch-depth: 0
-      - uses: dart-lang/setup-dart@v1
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
       - id: scope
         env:
           BASE: origin/${{ github.base_ref || 'develop' }}
@@ -58,8 +63,8 @@ jobs:
             || github.base_ref == 'master' && 'pull request into master'
             || startsWith(github.head_ref, 'release/') && 'pull request from release/*'
             || '' }}
-        # An empty package config: `dart run` would resolve the whole pub
-        # workspace, which needs the FVM Flutter SDK; the script uses dart:io only.
+        # Пустой package config: `dart run` разрешал бы весь pub workspace, а
+        # ему нужен Flutter SDK из FVM; скрипты используют только dart:io.
         run: |
           echo '{"configVersion":2,"packages":[]}' > "$RUNNER_TEMP/package_config.json"
           dart --packages="$RUNNER_TEMP/package_config.json" tool/ci/affected.dart --base "$BASE" --full-reason "$FULL_REASON"
@@ -69,30 +74,39 @@ jobs:
     needs: scope
     if: needs.scope.outputs.matrix != '[]'
     runs-on: ubuntu-latest
-    # A hung PTY e2e or test must not hold the runner for the 6-hour default.
+    # Зависший PTY e2e или тест не должен держать раннер 6 часов по умолчанию.
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.scope.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/prepare
-      # MELOS_PACKAGES narrows melos exec to the affected packages; it is set
-      # only when non-empty, because an empty value selects no packages at all.
+      # MELOS_PACKAGES сужает melos exec до затронутых пакетов; задаётся
+      # только непустым, потому что пустое значение не выбирает ни одного
+      # пакета.
       #
-      # CODELAB_TEST_REPORT_DIR (machine reports of the Melos scripts) is set
-      # only for the nightly run and workflow_dispatch: pull requests and
-      # pushes keep their output and timing (design.md change
-      # switch-default-agent-to-dart, D7). An empty value means "no reports".
+      # CODELAB_TEST_REPORT_DIR (машинные отчёты скриптов Melos) задаётся
+      # только для ночного запуска и workflow_dispatch: pull request и push
+      # сохраняют прежние вывод и время (design.md change
+      # switch-default-agent-to-dart, D7). Пустое значение — «без отчётов».
+      #
+      # Входы матрицы (packages, scripts) идут через env: `${{ }}` внутри run
+      # подставлялся бы в текст скрипта до запуска shell (D4,
+      # harden-ci-and-add-release-pipeline; правило сторожа «нет `${{` в run»).
       - env:
           PACKAGES: ${{ matrix.packages }}
+          SCRIPTS: ${{ matrix.scripts }}
           CODELAB_TEST_REPORT_DIR: >-
             ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
             && format('{0}/parity-results', github.workspace) || '' }}
         run: |
           if [ -n "$PACKAGES" ]; then export MELOS_PACKAGES="$PACKAGES"; fi
-          for s in ${{ matrix.scripts }}; do fvm dart run melos run "$s" || exit 1; done
+          # SCRIPTS без кавычек: список скриптов делится по пробелам.
+          for s in $SCRIPTS; do fvm dart run melos run "$s" || exit 1; done
       # Reports are published even when the job failed: the parity job names
       # the Must rows that went red (D7). But never with a leaked secret: the
       # check runs in the environment of this very job, before the upload
@@ -106,7 +120,7 @@ jobs:
           CODELAB_REPORT_LEAKS_DIR: ${{ github.workspace }}/parity-results
         run: fvm dart test packages/dart/codelab_architecture_tests/test/report_leaks_test.dart
       - if: always() && steps.leaks.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: parity-results-${{ matrix.job }}
           path: parity-results
@@ -134,8 +148,10 @@ jobs:
       ASTRO_TELEMETRY_DISABLED: "1"
       SITE_BASE: /codelab-app/
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: site/.nvmrc
           cache: npm
@@ -155,9 +171,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/prepare
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: parity-results-*
           merge-multiple: true
@@ -208,7 +226,7 @@ jobs:
           CODELAB_REPORT_LEAKS_DIR: ${{ github.workspace }}/parity-results
         run: fvm dart test packages/dart/codelab_architecture_tests/test/report_leaks_test.dart
       - if: always() && steps.leaks.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: parity-results
           path: parity-results
@@ -226,9 +244,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: |
-          echo "scope=${{ needs.scope.result }} checks=${{ needs.checks.result }} site=${{ needs.site.result }} parity=${{ needs.parity.result }}"
-          [ "${{ needs.scope.result }}" = success ] || exit 1
-          case "${{ needs.checks.result }}" in success|skipped) ;; *) exit 1;; esac
-          case "${{ needs.site.result }}" in success|skipped) ;; *) exit 1;; esac
-          case "${{ needs.parity.result }}" in success|skipped) ;; *) exit 1;; esac
+      # Результаты джобов — через env: выражения не подставляются в скрипт
+      # (D4, правило сторожа «нет `${{` в run»).
+      - env:
+          SCOPE: ${{ needs.scope.result }}
+          CHECKS: ${{ needs.checks.result }}
+          SITE: ${{ needs.site.result }}
+          PARITY: ${{ needs.parity.result }}
+        run: |
+          echo "scope=$SCOPE checks=$CHECKS site=$SITE parity=$PARITY"
+          [ "$SCOPE" = success ] || exit 1
+          case "$CHECKS" in success|skipped) ;; *) exit 1;; esac
+          case "$SITE" in success|skipped) ;; *) exit 1;; esac
+          case "$PARITY" in success|skipped) ;; *) exit 1;; esac

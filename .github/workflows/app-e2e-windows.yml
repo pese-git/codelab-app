@@ -22,11 +22,14 @@ on:
 permissions:
   contents: read
 
-# Группа по ref; cancel-in-progress только для pull_request: новый push в
-# ветку выпуска делает старый прогон бессмысленным, а workflow_dispatch не
-# отменяется — как в ci.yml.
+# Группа: ref + (run_id для workflow_dispatch | 'pr' для остального) (D5).
+# Ручные запуски приёмки не вытесняют друг друга (как `dispatch-{run_id}` в
+# ci.yml); cancel-in-progress только для pull_request: новый push в ветку
+# выпуска делает старый прогон бессмысленным.
 concurrency:
-  group: app-e2e-windows-${{ github.ref }}
+  group: >-
+    app-e2e-windows-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch'
+    && github.run_id || 'pr' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -35,15 +38,14 @@ jobs:
     # 24 файла x (~70 с сборки + прогон) ~ 50-60 минут, запас на холодный кэш.
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # link-sdk (D7): ссылка .fvm/flutter_sdk для раннера tool/e2e и
+      # `flutter doctor -v` — общие шаги всех трёх ОС живут в prepare.
       - uses: ./.github/actions/prepare
-      # Раннер tool/e2e ждёт ссылку .fvm/flutter_sdk (путь к dart.exe).
-      # `fvm use` правит .fvmrc и .gitignore — возвращаем их (08-testing.md).
-      - name: Link .fvm/flutter_sdk
-        shell: bash
-        run: |
-          fvm use --skip-pub-get --force
-          git checkout -- .fvmrc .gitignore
+        with:
+          link-sdk: 'true'
       # Тесты задают окну 1440x900 (клиентская область) (flutter_test_config.dart, e2eWindowSize), а
       # виртуальный дисплей раннера меньше (окно получалось 1028x749), и
       # 22 из 25 файлов падали на «the screen may be too small».
@@ -97,9 +99,6 @@ jobs:
           if ($r -ne 0) { throw "ChangeDisplaySettings failed: $r" }
           [Display]::EnumDisplaySettings([NullString]::Value, -1, [ref]$dm) | Out-Null
           "Now: $($dm.dmPelsWidth)x$($dm.dmPelsHeight)"
-      - name: Flutter doctor
-        shell: bash
-        run: fvm flutter doctor -v
       - name: Run app e2e tests
         shell: bash
         # Критерий полной приёмки (сводка, FAILED, SKIPPED, нулевой прогон,

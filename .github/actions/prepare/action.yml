@@ -1,24 +1,47 @@
 name: prepare
 description: Install the FVM-pinned Flutter SDK, resolve the pub workspace and generate code.
+inputs:
+  # Общие шаги приёмки app живут здесь, а не в трёх app-e2e-*.yml
+  # (harden-ci-and-add-release-pipeline, D7): reusable workflow прятал бы
+  # `on:`/`runs-on` от сторожа и менял имена обязательных статусов (D27).
+  link-sdk:
+    description: >-
+      'true' — после подготовки связать .fvm/flutter_sdk и напечатать
+      `flutter doctor -v` (нужно раннеру tool/e2e в приёмке app). Строка, а не
+      boolean: входы composite action всегда строки.
+    required: false
+    default: 'false'
 runs:
   using: composite
   steps:
-    # The analyzer problem matcher is resolved relative to the composite
-    # action and fails here; analysis output is read from the job log.
-    - uses: dart-lang/setup-dart@v1
+    # Problem matcher анализатора ищется относительно composite action и
+    # здесь падает; вывод анализа читается из журнала джоба.
+    - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
       with:
         problem-matcher: false
-    - uses: actions/cache@v4
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: |
           ~/fvm
           ${{ runner.os == 'Windows' && '~/AppData/Local/Pub/Cache' || '~/.pub-cache' }}
-        key: fvm-${{ runner.os }}-${{ hashFiles('.fvmrc', 'pubspec.lock') }}
-        restore-keys: fvm-${{ runner.os }}-
+        # runner.arch в ключе и в restore-keys: кэш Dart/FVM содержит
+        # исполняемые файлы под архитектуру, а цели linux-arm64 и macos-arm64
+        # не должны подхватывать кэш x64 (harden-ci-and-add-release-pipeline, D6).
+        key: fvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.fvmrc', 'pubspec.lock') }}
+        restore-keys: fvm-${{ runner.os }}-${{ runner.arch }}-
     - name: Activate FVM
       shell: bash
+      # Версия FVM закреплена здесь и только здесь: без неё каждый прогон
+      # ставил бы свежий fvm, и выход нового релиза мог бы сломать CI без
+      # единого коммита (harden-ci-and-add-release-pipeline, D3). Менять —
+      # одной правкой FVM_VERSION. Версия выбрана владельцем
+      # 2026-12-07 (актуальность офлайн сторож проверить не может); у
+      # разработчиков локально может стоять другая, `fvm --version` совпадать с
+      # ней не обязана.
+      env:
+        FVM_VERSION: 4.3.2
       run: |
-        dart pub global activate fvm
+        dart pub global activate fvm "$FVM_VERSION"
         # setup-dart выставляет PUB_CACHE (на Windows — ~/.pub-cache), и
         # `pub global activate` кладёт исполняемые в $PUB_CACHE/bin; без
         # PUB_CACHE на Windows используется %LOCALAPPDATA%\Pub\Cache\bin
@@ -50,3 +73,18 @@ runs:
       run: >-
         fvm dart run melos exec -c 1 --depends-on=build_runner --
         "fvm dart run build_runner build --delete-conflicting-outputs"
+    # Раннер tool/e2e ждёт ссылку .fvm/flutter_sdk (путь к dart). `fvm use`
+    # правит .fvmrc и .gitignore — возвращаем их, чтобы рабочее дерево не
+    # менялось (D7). Включается входом link-sdk.
+    - name: Link .fvm/flutter_sdk
+      if: inputs.link-sdk == 'true'
+      shell: bash
+      run: |
+        fvm use --skip-pub-get --force
+        git checkout -- .fvmrc .gitignore
+    # Диагностика SDK и тулчейна хоста (D7). Идёт последней: doctor проверяет
+    # окружение, которое workflow должен подготовить ДО вызова prepare.
+    - name: Flutter doctor
+      if: inputs.link-sdk == 'true'
+      shell: bash
+      run: fvm flutter doctor -v
