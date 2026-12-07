@@ -58,6 +58,8 @@ Compress-Archive -Path apps\codelab_desktop\build\windows\x64\runner\Release\* -
 
 Отдельного скрипта Melos для `.zip` нет.
 
+В CI (`release.yml`, джоб `build-desktop` на `windows-2022`) выполняется тот же `melos run build:windows`, проверяется наличие `codelab_desktop.exe`, и каталог `Release` целиком уходит в промежуточный артефакт `build-desktop-windows-x64`. Подписи, `.msix` и `.zip` для выпуска этот джоб не создаёт: они появятся вместе с джобом `sign-windows` (задачи 2.9–2.10).
+
 Если после обновления SDK сборка падает с ошибками `C1083` о файлах в `windows\flutter\ephemeral\`, очистите сборку:
 
 ```powershell
@@ -112,7 +114,7 @@ fvm dart run melos run build:windows:msix
 Add-AppxPackage .\apps\codelab_desktop\build\windows\x64\runner\Release\codelab_desktop.msix
 ```
 
-Если установка падает с ошибкой `0x800B010A` (сертификат не проверен) или `0x800B0100` (пакет не подписан), один раз настройте доверие к сертификату. Выполните в PowerShell от имени администратора:
+Если установка падает с ошибкой доверия к сертификату (обычно `0x800B010A` или `0x800B0109`) или с `0x800B0100` (пакет не подписан), один раз настройте доверие к сертификату. Выполните в PowerShell от имени администратора:
 
 ```powershell
 $msix = Resolve-Path ".\apps\codelab_desktop\build\windows\x64\runner\Release\codelab_desktop.msix"

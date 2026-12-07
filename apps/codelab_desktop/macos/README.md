@@ -32,6 +32,10 @@ fvm dart run melos run build:macos:dmg
 
 Для `build:macos:dmg` нужна утилита `create-dmg` в `PATH`. Скрипт кладёт в образ `codelab_app.app` из `build/macos/Build/Products/Release/` и ссылку на `Applications`. Подписи и нотаризации в нём нет — подпись берётся из настроек проекта Xcode, нотаризацию (`notarytool`) выполняйте отдельно.
 
+### Сборка в CI
+
+Джоб `build-desktop` workflow `release.yml` собирает приложение на раннере `macos-15` (`fvm flutter build macos --release`) с ad-hoc подписью без секретов, проверяет `lipo -archs` (в бинаре должны быть `arm64` и `x86_64`, то есть бинарь универсальный) и кладёт `.app` в промежуточный артефакт `build-desktop-macos-universal` (файл `codelab-app-macos-universal.app.zip`). Подпись Developer ID, нотаризация и `.dmg` выпуска появятся в задаче 2.10; сейчас их в CI нет. Подробности — [CI и выпуск](../../../docs/ops/ci-and-release.md#выпуск-по-тегу).
+
 Обычная сборка без упаковки, из `apps/codelab_desktop`:
 
 ```bash
