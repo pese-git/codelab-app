@@ -236,6 +236,16 @@ const webSmokePackages = {
 /// поломка вскрылась бы лишь ночью (D7).
 const _parityMatrix = 'docs/architecture/proposals/agent-parity-goals.md';
 
+/// Файлы выпуска: корневой журнал изменений и новости сайта.
+///
+/// Почему: `release_version_test` сторожа читает `CHANGELOG.md` и новость
+/// выпуска как инвариант каждого коммита, а правка только этих файлов обычно
+/// не запускает ни одного Dart-джоба — рассинхрон версии вскрылся бы после
+/// merge (change `harden-ci-and-add-release-pipeline`, D11).
+/// Журналы пакетов сюда не входят: они остаются документацией.
+bool _isReleaseFile(String file) =>
+    file == 'CHANGELOG.md' || file.startsWith('site/src/content/news/');
+
 /// Считает джобы CI для [changedFiles] (пути от корня репозитория).
 ///
 /// Правила (`AGENTS.md` §21):
@@ -244,7 +254,8 @@ const _parityMatrix = 'docs/architecture/proposals/agent-parity-goals.md';
 ///   [fullJobs] и джоб сайта;
 /// * только документация (`docs/`, `openspec/`, `.claude/`, `*.md` в корне,
 ///   `AGENTS.md`, `README.md` и `CHANGELOG.md` пакетов) — без джобов, кроме
-///   матрицы целей [_parityMatrix]: её правка добавляет `guard` (D7);
+///   матрицы целей [_parityMatrix] и файлов выпуска ([_isReleaseFile]): их
+///   правка добавляет `guard` (D7, D11);
 /// * иначе `format` по всему репозиторию (он быстрый), `analyze` и `test`
 ///   для затронутых пакетов, `guard` всегда, остальное — по границе.
 ///
@@ -266,7 +277,7 @@ CiScope ciScope({
   final outside = <String>[];
   var matrixChanged = false;
   for (final file in changedFiles) {
-    if (file == _parityMatrix) matrixChanged = true;
+    if (file == _parityMatrix || _isReleaseFile(file)) matrixChanged = true;
     // Файлы сайта не принадлежат pub workspace (ADR-0003), но и не «вне
     // пакетов»: иначе правка `site/` давала бы полный Dart-прогон (D13).
     if (_isDocumentation(file) || file.startsWith(_siteDir)) continue;

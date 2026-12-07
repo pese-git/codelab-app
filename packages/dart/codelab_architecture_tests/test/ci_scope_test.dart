@@ -101,6 +101,38 @@ void main() {
     expect(scope.jobs.map((j) => j.job), ['guard']);
   });
 
+  // Версия выпуска (change harden-ci-and-add-release-pipeline, D11;
+  // release-pipeline «Правка CHANGELOG или новости запускает сторож»).
+  // `release_version_test.dart` читает `CHANGELOG.md` и новость выпуска как
+  // инвариант каждого коммита, поэтому pull request, который меняет только их,
+  // обязан прогнать `guard`, а не ждать полного прогона после merge.
+  test('Правка CHANGELOG.md даёт джоб guard без остальных Dart-джобов', () {
+    final scope = _scope(['CHANGELOG.md']);
+
+    expect(scope.full, isFalse);
+    expect(scope.jobs.map((j) => j.job), ['guard']);
+    expect(_byName(scope)['guard']!.scripts, 'guard');
+    expect(scope.site, isFalse);
+  });
+
+  test('Правка новости выпуска даёт джоб guard и site=true', () {
+    final scope = _scope(['site/src/content/news/0.2.0.md']);
+
+    expect(scope.full, isFalse);
+    expect(scope.jobs.map((j) => j.job), ['guard']);
+    expect(_byName(scope)['guard']!.scripts, 'guard');
+    expect(scope.site, isTrue);
+  });
+
+  test('CHANGELOG.md пакета, как прежде, не даёт джобов', () {
+    // Правило D11 относится к корневому журналу выпусков; журналы пакетов
+    // остаются документацией (testing-quality «Только документация»).
+    final scope = _scope(['packages/dart/codelab_util/CHANGELOG.md']);
+
+    expect(scope.full, isFalse);
+    expect(scope.jobs, isEmpty);
+  });
+
   test('другой документ из docs/proposals по-прежнему не даёт джобов', () {
     final scope = _scope(['docs/architecture/proposals/delivery-roadmap.md']);
 
@@ -480,9 +512,9 @@ void main() {
       }
     });
 
-    test('.claude/ и корневой CHANGELOG.md не запускают ни сайт, ни '
-        'Dart-джобы', () {
-      for (final file in ['.claude/agents/x.md', 'CHANGELOG.md']) {
+    test('.claude/ не запускает ни сайт, ни Dart-джобы (CHANGELOG.md — '
+        'отдельно: он запускает guard, см. release-pipeline)', () {
+      for (final file in ['.claude/agents/x.md']) {
         final scope = _scope([file]);
 
         expect(scope.site, isFalse, reason: file);
@@ -646,7 +678,10 @@ flutter:
   // Требование «Непрерывная интеграция», сценарий «macOS-джобы только в
   // приёмке app» (add-macos-e2e-ci, D7, задача 1.1; ранее «Джобов на macOS
   // нет», задача 3.3).
-  test('macOS-джобы только в app-e2e-macos.yml', () {
+  // Расширено changes harden-ci-and-add-release-pipeline (D15, задача 2.6):
+  // macOS-раннеры допустимы и в release.yml (подпись и нотаризация идут на
+  // macos-15, D8/D12); ci.yml и остальные workflow по-прежнему без macOS.
+  test('macOS-хосты только в приёмке app и в выпуске', () {
     final ci = WorkflowLines.read(
       File(p.join(repoRoot(), '.github', 'workflows', 'ci.yml')),
     );
@@ -665,14 +700,19 @@ flutter:
     // Любой другой workflow репозитория: macOS-джобов нет (change
     // add-windows-e2e-ci, D7; add-macos-e2e-ci, D7). Приёмки app живут в
     // отдельных файлах, а не в ci.yml; macOS допустим только в
-    // app-e2e-macos.yml.
+    // app-e2e-macos.yml и release.yml.
     final workflows = Directory(p.join(repoRoot(), '.github', 'workflows'))
         .listSync()
         .whereType<File>()
         .where((f) => f.path.endsWith('.yml') || f.path.endsWith('.yaml'));
     expect(workflows, isNotEmpty);
     for (final file in workflows) {
-      if (p.basename(file.path) == 'app-e2e-macos.yml') continue;
+      if (const {
+        'app-e2e-macos.yml',
+        'release.yml',
+      }.contains(p.basename(file.path))) {
+        continue;
+      }
       for (final value in WorkflowLines.read(file).runsOn) {
         expect(
           value.toLowerCase(),

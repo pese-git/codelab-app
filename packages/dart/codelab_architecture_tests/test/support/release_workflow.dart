@@ -1,0 +1,386 @@
+// Правила workflow выпуска `.github/workflows/release.yml` как функции над
+// `WorkflowLines`.
+//
+// Почему отдельный файл: тест `release_workflow_test.dart` проверяет и
+// временные образцы (негативные пути), и настоящий `release.yml`; правила
+// общие, как в `workflow_hygiene.dart`. Выпуск подписывает и публикует
+// артефакты, поэтому ошибка формы (секрет не в том джобе, событие
+// `pull_request`, право записи не у того джоба) — риск цепочки поставки
+// (change `harden-ci-and-add-release-pipeline`, D4, D8, D9, D15, D21;
+// требования `release-pipeline` «Workflow выпуска», «Артефакты выпуска»,
+// «Подпись и нотаризация артефактов», «Аттестации происхождения»).
+//
+// Для чего: каждая функция возвращает строки `путь:номер: правило: …`;
+// пустой список — правило выполнено. Правила, относящиеся к ещё не
+// реализованным джобам (подпись, `checksums`, `publish`), проверяются только
+// у джобов, которые есть в файле: фаза 2а создаёт `verify` и `build-cli`,
+// остальные добавляют 2.8–2.12.
+//
+// Как использовать: `releaseXxxViolations(File, root: …)` для одного файла.
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+
+import 'workflow_lines.dart';
+
+/// Правило событий выпуска (D9).
+const releaseEventsRule =
+    'события выпуска: только теги v* и ручной запуск (D9)';
+
+/// Правило формы джобов выпуска (D8).
+const releaseJobsRule = 'форма джобов выпуска (D8)';
+
+/// Правило прав токена выпуска (D4).
+const releasePermissionsRule = 'права записи только у своих джобов (D4)';
+
+/// Правило области секретов и окружения (D21).
+const releaseSecretScopeRule =
+    'секреты и окружение release только у своих джобов (D21)';
+
+/// Правило параметров `msix:create` (D20).
+const releaseMsixRule = 'msix:create без тестового сертификата (D20)';
+
+/// Правило обращения с секретами в подписывающих джобах (D21).
+const releaseSecretHandlingRule = 'секрет через env: и очистка always() (D21)';
+
+/// Джобы, которым D21 разрешает ссылки `secrets.*` (кроме `GITHUB_TOKEN`).
+const secretJobs = {'sign-macos', 'sign-windows', 'site-deploy'};
+
+/// Джобы, которым разрешено объявлять окружение `release` (D21, D14).
+const environmentJobs = {
+  'sign-macos',
+  'sign-windows',
+  'site-deploy',
+  'publish',
+};
+
+/// Права записи по джобам (D4): ключ — джоб, значение — допустимые права
+/// `<ключ>: write`. Всё остальное с `write` — нарушение.
+const releaseWriteGrants = <String, Set<String>>{
+  'publish': {'contents'},
+  'attest': {'id-token', 'attestations'},
+  'site-deploy': {'id-token', 'attestations'},
+  'sign-windows': {'id-token'},
+};
+
+/// Джобы, обязательные уже в фазе 2а (D8): остальные проверяются, если есть.
+const requiredReleaseJobs = ['verify', 'build-cli'];
+
+/// Джобы, которые идут только для события `push` тега (D9).
+const pushOnlyJobs = ['publish', 'attest', 'site-deploy'];
+
+/// Нарушения событий: допустимы только `push` с `tags: [v*]` без `branches`
+/// и `workflow_dispatch`; `pull_request`, `schedule` и прочее — нарушение,
+/// сообщение называет событие (сценарий «Выпуск не идёт на pull request»).
+List<String> releaseEventsViolations(File file, {required String root}) {
+  final rel = p.relative(file.path, from: root);
+  final wf = WorkflowLines.read(file);
+  final result = <String>[];
+  const allowed = {'push', 'workflow_dispatch'};
+  final at = wf.topLevelLine('on') ?? 1;
+  for (final e in wf.events) {
+    if (!allowed.contains(e)) {
+      result.add('$rel:$at: $releaseEventsRule: недопустимое событие `$e`');
+    }
+  }
+  if (!wf.events.contains('push')) {
+    result.add('$rel:$at: $releaseEventsRule: нет события `push`');
+  }
+  if (!wf.events.contains('workflow_dispatch')) {
+    result.add('$rel:$at: $releaseEventsRule: нет `workflow_dispatch`');
+  }
+  if (wf.onBranches.isNotEmpty) {
+    result.add('$rel:$at: $releaseEventsRule: `push` веток (branches)');
+  }
+  final onCode = _onLines(wf);
+  final tagsAt = onCode.indexWhere((l) => l.startsWith('tags:'));
+  final tagsText = tagsAt < 0 ? '' : onCode.skip(tagsAt).join(' ');
+  if (!RegExp(r'''['"]?v\*['"]?''').hasMatch(tagsText)) {
+    result.add('$rel:$at: $releaseEventsRule: нет `tags: [v*]` у `push`');
+  }
+  return result;
+}
+
+/// Нарушения формы джобов: обязательные джобы, `runs-on` без `-latest`,
+/// concurrency без `cancel-in-progress`, нет тестов app на устройстве,
+/// порядок `needs`, условие `push` у публикующих джобов, `actions: read`
+/// у `verify`.
+List<String> releaseJobsViolations(File file, {required String root}) {
+  final rel = p.relative(file.path, from: root);
+  final wf = WorkflowLines.read(file);
+  final jobs = {for (final j in wf.jobs) j.id: j};
+  final result = <String>[];
+  for (final id in requiredReleaseJobs) {
+    if (!jobs.containsKey(id)) {
+      result.add('$rel:1: $releaseJobsRule: нет джоба `$id`');
+    }
+  }
+  for (final (i, l) in wf.lines.indexed) {
+    final code = l.split('#').first;
+    if (RegExp(r'(ubuntu|macos|windows)-latest').hasMatch(code)) {
+      result.add('$rel:${i + 1}: $releaseJobsRule: образ `-latest` без версии');
+    }
+    if (code.contains('test:e2e:app')) {
+      result.add('$rel:${i + 1}: $releaseJobsRule: тест app на устройстве');
+    }
+  }
+  final concurrencyAt = wf.topLevelLine('concurrency') ?? 1;
+  final group = wf.topLevelValue('concurrency', 'group');
+  if (group == null || !group.contains('github.ref')) {
+    result.add(
+      '$rel:$concurrencyAt: $releaseJobsRule: у concurrency нет группы по ref',
+    );
+  } else if (!group.contains('github.run_id')) {
+    result.add(
+      '$rel:$concurrencyAt: $releaseJobsRule: группа без `github.run_id` для ручного запуска',
+    );
+  }
+  final cancel = wf.topLevelValue('concurrency', 'cancel-in-progress');
+  if (cancel != null && cancel != 'false') {
+    result.add(
+      '$rel:$concurrencyAt: $releaseJobsRule: `cancel-in-progress` у выпуска',
+    );
+  }
+  final verify = jobs['verify'];
+  if (verify != null && !_data(verify.permissions).contains('actions: read')) {
+    result.add(
+      '$rel:${verify.line}: $releaseJobsRule: у `verify` нет `actions: read`',
+    );
+  }
+  for (final id in pushOnlyJobs) {
+    final job = jobs[id];
+    if (job == null) continue;
+    final cond = _jobKey(job, 'if') ?? '';
+    if (!RegExp(r'''github\.event_name\s*==\s*['"]push['"]''').hasMatch(cond)) {
+      result.add(
+        '$rel:${job.line}: $releaseJobsRule: у `$id` нет условия `github.event_name == \'push\'`',
+      );
+    }
+  }
+  // Порядок: сборка после verify, подпись после сборки, checksums после всех,
+  // publish после checksums и attest (D8).
+  final builds = [
+    for (final id in jobs.keys)
+      if (id.startsWith('build-')) id,
+  ];
+  final signs = [
+    for (final id in jobs.keys)
+      if (id.startsWith('sign-')) id,
+  ];
+  final requiredNeeds = <String, List<String>>{
+    for (final b in builds) b: ['verify'],
+    for (final s in signs) s: builds,
+    if (jobs.containsKey('checksums')) 'checksums': [...builds, ...signs],
+    if (jobs.containsKey('attest')) 'attest': ['checksums'],
+    if (jobs.containsKey('publish')) 'publish': ['checksums', 'attest'],
+  };
+  requiredNeeds.forEach((id, deps) {
+    final job = jobs[id]!;
+    final needs = _needs(job);
+    for (final d in deps) {
+      if (!needs.contains(d)) {
+        result.add(
+          '$rel:${job.line}: $releaseJobsRule: `$id` не зависит от `$d` (needs)',
+        );
+      }
+    }
+  });
+  return result;
+}
+
+/// Нарушения прав записи: `permissions:` верхнего уровня — только
+/// `contents: read`; `write` — по таблице [releaseWriteGrants]; `write-all`
+/// запрещён везде (сценарий «Права аттестации только у attest»).
+List<String> releasePermissionsViolations(File file, {required String root}) {
+  final rel = p.relative(file.path, from: root);
+  final wf = WorkflowLines.read(file);
+  final result = <String>[];
+  final topAt = wf.topLevelLine('permissions') ?? 1;
+  if (_data(wf.topLevelBlock('permissions')).join('|') != 'contents: read') {
+    result.add(
+      '$rel:$topAt: $releasePermissionsRule: верхний уровень — только `contents: read`',
+    );
+  }
+  for (final job in wf.jobs) {
+    final grants = releaseWriteGrants[job.id] ?? const <String>{};
+    for (final l in _data(job.permissions)) {
+      if (l.contains('write-all')) {
+        result.add(
+          '$rel:${job.line}: $releasePermissionsRule: `write-all` в `${job.id}`',
+        );
+      } else if (RegExp(r'^([a-z-]+):\s*write$').firstMatch(l) case final m?) {
+        if (!grants.contains(m.group(1))) {
+          result.add(
+            '$rel:${job.line}: $releasePermissionsRule: `${m.group(1)}: write` в `${job.id}`',
+          );
+        }
+      }
+    }
+  }
+  return result;
+}
+
+/// Нарушения области секретов: `secrets.*` (кроме `GITHUB_TOKEN`) только в
+/// [secretJobs]; окружение — только у [environmentJobs] и содержит `release`
+/// (сценарий «Секрет вне подписывающего джоба»; сообщение называет джоб и
+/// секрет).
+List<String> releaseSecretScopeViolations(File file, {required String root}) {
+  final rel = p.relative(file.path, from: root);
+  final wf = WorkflowLines.read(file);
+  final jobs = wf.jobs;
+  final result = <String>[];
+  for (final (i, l) in wf.lines.indexed) {
+    final owner = jobs
+        .where((j) => i + 1 >= j.line && i + 1 <= j.line + j.body.length)
+        .map((j) => j.id)
+        .firstOrNull;
+    for (final m in RegExp(
+      r'secrets\.([A-Za-z0-9_]+)',
+    ).allMatches(l.split('#').first)) {
+      final name = m.group(1)!;
+      if (name == 'GITHUB_TOKEN' || secretJobs.contains(owner)) continue;
+      result.add(
+        '$rel:${i + 1}: $releaseSecretScopeRule: секрет `$name` в ${owner == null ? 'верхнем уровне файла' : 'джобе `$owner`'}',
+      );
+    }
+  }
+  for (final job in jobs) {
+    final env = job.environment;
+    if (env == null) {
+      if (environmentJobs.contains(job.id) && job.id != 'site-deploy') {
+        result.add(
+          '$rel:${job.line}: $releaseSecretScopeRule: у `${job.id}` нет окружения `release`',
+        );
+      }
+    } else if (!environmentJobs.contains(job.id)) {
+      result.add(
+        '$rel:${job.line}: $releaseSecretScopeRule: окружение `$env` у `${job.id}`',
+      );
+    } else if (!env.contains('release')) {
+      result.add(
+        '$rel:${job.line}: $releaseSecretScopeRule: окружение `${job.id}` не `release`',
+      );
+    }
+  }
+  return result;
+}
+
+/// Нарушения параметров `msix:create`: условие «если есть такой шаг».
+///
+/// Вызов допустим только в `sign-windows` и содержит `--build-windows false`,
+/// `--sign-msix false` и `--publisher` со значением из `vars.MSIX_PUBLISHER`:
+/// прямо `${{ vars.MSIX_PUBLISHER }}` или переменная `env:` шага, значение
+/// которой — это выражение (в `run:` выражения запрещены правилом D4).
+/// Без шага `msix:create` (до фазы 2б) нарушений нет.
+List<String> releaseMsixViolations(File file, {required String root}) {
+  final rel = p.relative(file.path, from: root);
+  final result = <String>[];
+  for (final job in WorkflowLines.read(file).jobs) {
+    for (final step in job.steps) {
+      final run = step.text('run');
+      if (run == null || !run.contains('msix:create')) continue;
+      final at = '$rel:${step.line}: $releaseMsixRule';
+      if (job.id != 'sign-windows') {
+        result.add('$at: `msix:create` в `${job.id}`, а не в `sign-windows`');
+      }
+      if (!RegExp(r'--build-windows\s+false\b').hasMatch(run)) {
+        result.add('$at: нет `--build-windows false`');
+      }
+      if (!RegExp(r'--sign-msix\s+false\b').hasMatch(run)) {
+        result.add('$at: нет `--sign-msix false`');
+      }
+      final m = RegExp(
+        r'''--publisher\s+["']?(?:(\$\{\{\s*vars\.MSIX_PUBLISHER\s*\}\})|\$\{?(\w+)\}?|\$env:(\w+))''',
+      ).firstMatch(run);
+      final viaEnv = m?.group(2) ?? m?.group(3);
+      final fromVars =
+          m?.group(1) != null ||
+          (viaEnv != null &&
+              (step.envValue(viaEnv) ?? '').contains('vars.MSIX_PUBLISHER'));
+      if (!fromVars) {
+        result.add('$at: `--publisher` не из `vars.MSIX_PUBLISHER`');
+      }
+    }
+  }
+  return result;
+}
+
+/// Нарушения обращения с секретами в `sign-macos` и `sign-windows`: в `run:`
+/// нет `secrets.` (секрет — через `env:` шага) и есть шаг очистки с
+/// `if: always()` (сценарий «Секрет не печатается»). Отсутствующий джоб
+/// пропускается: его добавляет задача 2.10.
+List<String> releaseSecretHandlingViolations(
+  File file, {
+  required String root,
+}) {
+  final rel = p.relative(file.path, from: root);
+  final result = <String>[];
+  for (final job in WorkflowLines.read(file).jobs) {
+    if (job.id != 'sign-macos' && job.id != 'sign-windows') continue;
+    var cleanup = false;
+    for (final step in job.steps) {
+      if (step.text('run')?.contains('secrets.') ?? false) {
+        result.add(
+          '$rel:${step.line}: $releaseSecretHandlingRule: секрет в тексте `run:` джоба `${job.id}`',
+        );
+      }
+      final cond = step.text('if') ?? '';
+      if (RegExp(r'^(\$\{\{\s*)?always\(\)(\s*\}\})?$').hasMatch(cond)) {
+        cleanup = true;
+      }
+    }
+    if (!cleanup) {
+      result.add(
+        '$rel:${job.line}: $releaseSecretHandlingRule: в `${job.id}` нет шага очистки с `if: always()`',
+      );
+    }
+  }
+  return result;
+}
+
+/// Строки блока `on:` без комментариев и отступов.
+List<String> _onLines(WorkflowLines wf) {
+  final at = wf.lines.indexOf('on:');
+  if (at < 0) throw StateError('${wf.path}: блок on: не найден');
+  final block = <String>[];
+  for (var i = at + 1; i < wf.lines.length; i++) {
+    final l = wf.lines[i];
+    if (l.isNotEmpty && !l.startsWith(' ') && !l.startsWith('#')) break;
+    block.add(l);
+  }
+  return _data(block);
+}
+
+/// Значение ключа джоба (отступ четыре пробела), включая вложенные строки
+/// (`if: >-`, блочный `needs`); `null`, если ключа нет.
+String? _jobKey(WorkflowJob job, String key) {
+  final at = job.body.indexWhere(
+    (l) => RegExp('^    ${RegExp.escape(key)}:').hasMatch(l),
+  );
+  if (at < 0) return null;
+  final head = job.body[at];
+  final buf = StringBuffer(
+    head.substring(head.indexOf(':') + 1).split('#').first.trim(),
+  );
+  for (final l in job.body.skip(at + 1)) {
+    if (l.trim().isEmpty) continue;
+    if (l.length - l.trimLeft().length <= 4) break;
+    final code = l.split('#').first.trim();
+    if (code.isNotEmpty) buf.write(' $code');
+  }
+  return buf.toString().trim();
+}
+
+/// Идентификаторы `needs:` джоба (строка, список в скобках или блочный).
+Set<String> _needs(WorkflowJob job) => {
+  for (final m in RegExp(
+    r'[A-Za-z0-9_][A-Za-z0-9_-]*',
+  ).allMatches(_jobKey(job, 'needs') ?? ''))
+    m.group(0)!,
+};
+
+/// Строки блока без комментариев и пустых, с обрезанными краями.
+List<String> _data(List<String> block) => [
+  for (final l in block)
+    if (l.split('#').first.trim().isNotEmpty) l.split('#').first.trim(),
+];

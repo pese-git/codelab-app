@@ -1,0 +1,199 @@
+name: release
+
+# Выпуск CodeLab по тегу (change harden-ci-and-add-release-pipeline, D8–D12;
+# требования release-pipeline «Workflow выпуска», «Проверка тега до сборки»,
+# «Артефакты выпуска»). Часть 1 (задача 2.7): `verify` и `build-cli`.
+# Сборка app (2.8), подпись (2.10), `checksums`/`attest`/`publish` (2.12)
+# добавляются отдельными джобами, не меняя эти.
+#
+# События (D9): тег `v*`, который мейнтейнер ставит вручную на merge commit в
+# `master` (тег от GITHUB_TOKEN не запускает workflow), и `workflow_dispatch` —
+# пробный прогон с любой ветки: `verify` проверяет только версию, публикующие
+# джобы пропущены. На pull request выпуск не идёт (сторож
+# release_workflow_test.dart).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+# Токен только на чтение; запись получают отдельные джобы (D4).
+permissions:
+  contents: read
+
+# Выпуск не отменяется новым запуском: прерванная публикация хуже ожидания.
+# Ручные запуски получают собственную группу по run_id и не вытесняют друг
+# друга (testing-quality «Гигиена workflow CI»).
+concurrency:
+  group: release-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || '' }}
+  cancel-in-progress: false
+
+jobs:
+  # Проверка до сборки (D10). Без секретов и без prepare: нужен только Dart
+  # SDK, как у джоба scope в ci.yml. `actions: read` нужен чтобы читать запуски
+  # ci через `gh api`.
+  verify:
+    runs-on: ubuntu-24.04
+    # Ожидание ci до 60 минут (D10) плюс запас на остальные шаги.
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Вся история и ветки нужны для `git merge-base` с origin/master.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        with:
+          problem-matcher: false
+      # D10 п.1. Тип ссылки читаем через API, а не `git cat-file`: checkout
+      # тега подтягивает его по SHA коммита, и локальная ссылка может оказаться
+      # лёгкой даже для аннотированного тега, тогда проверка ошибалась бы.
+      - name: Тег аннотированный
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          type=$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq .object.type)
+          if [ "$type" != "tag" ]; then
+            echo "::error::Тег $TAG не аннотированный (тип ссылки: $type); создайте его командой git tag -a"
+            exit 1
+          fi
+      # D10 п.2 и D11: версия согласована во всех источниках; для тега ещё и
+      # имя тега. Пустой package config: `dart run` разрешал бы весь pub
+      # workspace, а ему нужен Flutter SDK; скрипт использует только dart:io.
+      # Для workflow_dispatch проверяется только дерево (без --tag).
+      - name: Версия выпуска согласована
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          echo '{"configVersion":2,"packages":[]}' > "$RUNNER_TEMP/package_config.json"
+          args=()
+          if [ "$EVENT" = "push" ]; then args=(--tag "$TAG"); fi
+          if ! dart --packages="$RUNNER_TEMP/package_config.json" tool/release/release_check.dart "${args[@]}"; then
+            echo "::error::Версия выпуска не согласована с деревом или тегом, подробности — в журнале шага"
+            exit 1
+          fi
+      # D10 п.3: выпускается только то, что уже в master.
+      - name: Коммит тега в master
+        if: github.event_name == 'push'
+        env:
+          SHA: ${{ github.sha }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! git merge-base --is-ancestor "$SHA" origin/master; then
+            echo "::error::Коммит тега $TAG недостижим из origin/master: сначала влейте release/* в master"
+            exit 1
+          fi
+      # D10 п.4: полный ci на этом коммите по push в master зелёный. Пока он
+      # идёт или ещё не создан, опрашиваем раз в 60 с не дольше 60 минут.
+      - name: ci зелёный на коммите
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          for attempt in $(seq 1 60); do
+            row=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=push&branch=master&head_sha=$SHA" \
+              --jq '.workflow_runs | sort_by(.created_at) | last | select(. != null) | [.html_url, .status, .conclusion // ""] | @tsv')
+            if [ -n "$row" ]; then
+              IFS=$'\t' read -r url status conclusion <<< "$row"
+              if [ "$status" = "completed" ]; then
+                if [ "$conclusion" = "success" ]; then
+                  echo "ci зелёный: $url"
+                  exit 0
+                fi
+                echo "::error::Запуск ci на коммите тега завершился $conclusion: $url"
+                exit 1
+              fi
+              echo "ci ещё идёт ($status): $url"
+            else
+              echo "Запуска ci на коммите тега пока нет"
+            fi
+            sleep 60
+          done
+          echo "::error::ci на коммите тега не завершился за 60 минут"
+          exit 1
+
+  # Терминальный клиент и агент: нативный раннер на цель, без
+  # кросс-компиляции (D12). Образы закреплены: нижняя граница glibc — свойство
+  # артефакта. Подпись macOS и Windows добавляют sign-* (2.10) поверх этих
+  # артефактов, поэтому здесь они без подписи и без архива Windows (D8).
+  build-cli:
+    name: build-cli (${{ matrix.target }})
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            os: ubuntu-22.04
+          - target: linux-arm64
+            os: ubuntu-22.04-arm
+          - target: macos-arm64
+            os: macos-15
+          - target: windows-x64
+            os: windows-2022
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      # Версию берём из pubspec CLI: verify уже проверил, что она одна у всех
+      # источников. VERSION попадает в среду следующих шагов.
+      - name: Версия выпуска
+        shell: bash
+        run: |
+          echo "VERSION=$(sed -n 's/^version: *//p' apps/codelab_cli/pubspec.yaml | head -n 1)" >> "$GITHUB_ENV"
+      - name: Сборка codelab и codelab-agent
+        shell: bash
+        run: |
+          fvm dart run melos run build:cli
+          fvm dart run melos run build:agent
+      # Дымовые проверки до загрузки (D12): `codelab --version` и
+      # `initialize` агенту по stdio (tool/release/smoke_agent.dart).
+      - name: Дымовая проверка
+        shell: bash
+        run: |
+          ext=""
+          if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
+          out=$("build/bin/codelab$ext" --version)
+          echo "$out"
+          if [ "$out" != "codelab $VERSION" ]; then
+            echo "::error::codelab --version печатает '$out', ожидалось 'codelab $VERSION'"
+            exit 1
+          fi
+          if ! fvm dart tool/release/smoke_agent.dart "build/bin/codelab-agent$ext" "$VERSION"; then
+            echo "::error::codelab-agent не прошёл initialize, подробности — в журнале шага"
+            exit 1
+          fi
+      # Имена по D12: linux-* и macos-arm64 — итоговые, без архива; Windows
+      # кладётся как есть, архив с подписанными .exe собирает sign-windows.
+      - name: Имена артефактов
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p dist
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp build/bin/codelab.exe build/bin/codelab-agent.exe dist/
+          else
+            cp build/bin/codelab "dist/codelab-$VERSION-$TARGET"
+            cp build/bin/codelab-agent "dist/codelab-agent-$VERSION-$TARGET"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-cli-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          # Промежуточные артефакты нужны только следующим джобам запуска.
+          retention-days: 7
