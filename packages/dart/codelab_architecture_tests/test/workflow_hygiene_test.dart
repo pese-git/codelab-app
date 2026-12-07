@@ -662,6 +662,22 @@ void main() {
       expect(activations.single.envValue(fvmVersionVar), isNotEmpty);
     });
 
+    // Ревью 2б: вход `cache` отключает кэш для сборок выпуска (release.yml
+    // передаёт 'false'; это проверяет release_workflow_test.dart).
+    test("prepare: вход cache по умолчанию 'true' управляет шагом кэша", () {
+      final prepare = files.singleWhere(
+        (f) =>
+            p.relative(f.path, from: root) ==
+            '.github/actions/prepare/action.yml',
+      );
+      final wf = WorkflowLines.read(prepare);
+      expect(wf.lines, containsAllInOrder(['  cache:', "    default: 'true'"]));
+      final cacheStep = wf.steps.singleWhere(
+        (s) => s.uses?.target.startsWith('actions/cache@') ?? false,
+      );
+      expect(cacheStep.text('if'), "inputs.cache == 'true'");
+    });
+
     test('в run нет выражений \${{ }}', () {
       expectClean(runExpressionViolations(files, root: root));
     });

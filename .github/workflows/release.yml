@@ -2,9 +2,13 @@ name: release
 
 # Выпуск CodeLab по тегу (change harden-ci-and-add-release-pipeline, D8–D12;
 # требования release-pipeline «Workflow выпуска», «Проверка тега до сборки»,
-# «Артефакты выпуска»). Часть 1 (задача 2.7): `verify` и `build-cli`.
-# Сборка app (2.8), подпись (2.10), `checksums`/`attest`/`publish` (2.12)
-# добавляются отдельными джобами, не меняя эти.
+# «Артефакты выпуска»). Сейчас: `verify`, `build-cli` (2.7) и
+# `build-desktop` (2.8), `checksums`, `publish` (2.12). Подпись (2.10), `attest`
+# добавляются отдельными джобами, меняя только `needs` у `checksums` и `publish`.
+#
+# Первый выпуск по тегу возможен только после фазы 3: пока нет `sign-*`,
+# проверка полноты в `checksums` по тегу заведомо падает (D21, 2.10, 3.5), и
+# `publish` не запускается. Это намеренно: неподписанный выпуск не создаётся.
 #
 # События (D9): тег `v*`, который мейнтейнер ставит вручную на merge commit в
 # `master` (тег от GITHUB_TOKEN не запускает workflow), и `workflow_dispatch` —
@@ -147,7 +151,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # Без кэша: подписываемая сборка не читает кэш, записанный другим
+      # workflow (отравление кэша).
       - uses: ./.github/actions/prepare
+        with:
+          cache: 'false'
       # Версию берём из pubspec CLI: verify уже проверил, что она одна у всех
       # источников. VERSION попадает в среду следующих шагов.
       - name: Версия выпуска
@@ -176,8 +184,9 @@ jobs:
             echo "::error::codelab-agent не прошёл initialize, подробности — в журнале шага"
             exit 1
           fi
-      # Имена по D12: linux-* и macos-arm64 — итоговые, без архива; Windows
-      # кладётся как есть, архив с подписанными .exe собирает sign-windows.
+      # Имена по D12: без архива. Итоговыми в выпуск идут только linux-*;
+      # macos-arm64 подписывает и делает итоговым sign-macos, Windows кладётся
+      # как есть, архив с подписанными .exe собирает sign-windows.
       - name: Имена артефактов
         shell: bash
         env:
@@ -197,3 +206,354 @@ jobs:
           if-no-files-found: error
           # Промежуточные артефакты нужны только следующим джобам запуска.
           retention-days: 7
+
+  # App на трёх ОС: нативный раннер на цель, образы закреплены (D12, D8).
+  # Секретов нет: macOS собирается с ad-hoc подписью, Developer ID ставит
+  # `sign-macos` поверх (`codesign --force`), Windows подписывает
+  # `sign-windows` (zip и MSIX собираются там, D20, D20а), Linux не подписывается.
+  # Это сборка, а не тест на устройстве: приёмка app идёт отдельно на pull
+  # request в `master` (§21), здесь `test:e2e:app:*` запрещён сторожем.
+  build-desktop:
+    name: build-desktop (${{ matrix.target }})
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos-universal
+            os: macos-15
+          - target: windows-x64
+            os: windows-2022
+          - target: linux-x64
+            os: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # Пакеты по apps/codelab_desktop/linux/README.md (D12); `dpkg-deb` для
+      # .deb уже есть в образе.
+      - name: Пакеты Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake git ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev libstdc++-12-dev
+      # Без кэша, как в build-cli.
+      - uses: ./.github/actions/prepare
+        with:
+          cache: 'false'
+      # Версию берём у CLI, как в build-cli: verify уже сверил её с desktop
+      # (у desktop `version` содержит `+N`, а в имена она идёт без него).
+      - name: Версия выпуска
+        shell: bash
+        run: |
+          echo "VERSION=$(sed -n 's/^version: *//p' apps/codelab_cli/pubspec.yaml | head -n 1)" >> "$GITHUB_ENV"
+      # macOS (D12): ad-hoc подпись без секретов, как в приёмке app
+      # (app-e2e-macos.yml): у хоста нет профиля и сертификата команды.
+      - name: Сборка macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          FLUTTER_XCODE_CODE_SIGN_IDENTITY: '-'
+          FLUTTER_XCODE_DEVELOPMENT_TEAM: ''
+          FLUTTER_XCODE_PROVISIONING_PROFILE_SPECIFIER: ''
+        run: |
+          fvm dart run melos exec --scope=codelab_desktop -- fvm flutter build macos --release
+      # Универсальность — свойство артефакта (D12): `lipo -archs` печатается в
+      # журнал и обязан содержать обе архитектуры. `.app` кладём в zip через
+      # `ditto`: upload-artifact теряет символьные ссылки и права файлов
+      # фреймворков, а sign-macos подписывает именно этот пакет (D19).
+      - name: Архитектуры и упаковка macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          app=$(ls -d apps/codelab_desktop/build/macos/Build/Products/Release/*.app | head -n 1)
+          bin=$(ls "$app"/Contents/MacOS/* | head -n 1)
+          archs=$(lipo -archs "$bin")
+          echo "lipo -archs: $archs"
+          for a in arm64 x86_64; do
+            case " $archs " in
+              *" $a "*) ;;
+              *) echo "::error::В $bin нет архитектуры $a (lipo: $archs)"; exit 1 ;;
+            esac
+          done
+          mkdir -p dist
+          ditto -c -k --keepParent "$app" dist/codelab-app-macos-universal.app.zip
+      - name: Сборка Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: fvm dart run melos run build:windows
+      # Каталог Release целиком уходит в артефакт; zip и MSIX собирает
+      # sign-windows из подписанного (D20, D20а).
+      - name: Проверка каталога Release
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          rel=apps/codelab_desktop/build/windows/x64/runner/Release
+          if [ ! -f "$rel/codelab_desktop.exe" ]; then
+            echo "::error::В $rel нет codelab_desktop.exe"
+            exit 1
+          fi
+      # D23: имя и адрес Maintainer .deb — переменные репозитория, не
+      # секреты. Пробный прогон без них собирает пакет с заглушкой и
+      # предупреждает; тег без них — ошибка с именами переменных.
+      - name: Сборка Linux и упаковка
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          DEBFULLNAME: ${{ vars.DEBFULLNAME }}
+          DEBEMAIL: ${{ vars.DEBEMAIL }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          missing=()
+          [ -n "$DEBFULLNAME" ] || missing+=(DEBFULLNAME)
+          [ -n "$DEBEMAIL" ] || missing+=(DEBEMAIL)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            if [ "$EVENT" = "push" ]; then
+              echo "::error::Не заданы переменные репозитория: ${missing[*]} (Maintainer пакета .deb, D23)"
+              exit 1
+            fi
+            echo "::warning::Не заданы переменные репозитория: ${missing[*]}; пробный прогон собирает .deb с заглушкой Maintainer"
+            export DEBFULLNAME="CodeLab CI"
+            export DEBEMAIL="noreply@invalid"
+          fi
+          fvm dart run melos run build:linux:deb
+          mkdir -p dist
+          tar -czf "dist/codelab-app-$VERSION-linux-x64.tar.gz" \
+            -C apps/codelab_desktop/build/linux/x64/release/bundle .
+          cp "apps/codelab_desktop/build/linux/packages/codelab-app_${VERSION}_amd64.deb" dist/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: runner.os != 'Windows'
+        with:
+          name: build-desktop-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: runner.os == 'Windows'
+        with:
+          name: build-desktop-${{ matrix.target }}
+          path: apps/codelab_desktop/build/windows/x64/runner/Release/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Итоговые файлы выпуска и SHA256SUMS (D13). Формат — §12.7.4: `sha256sum`
+  # с `LC_ALL=C`, `<hex>  <имя>`, сортировка по имени, без самого SHA256SUMS.
+  # Выполняется и в пробном прогоне (D9). Секретов и записи нет.
+  #
+  # Артефакты скачиваются по явным именам, не по маске: новый артефакт
+  # сборки не попадёт в выпуск молча. Из `build-*` в выпуск идёт только то,
+  # что итоговое без подписи (Linux): `build-cli-macos-arm64`,
+  # `build-cli-windows-x64`, `build-desktop-macos-universal` и
+  # `build-desktop-windows-x64` — входы `sign-*`, их итоговыми делает подпись.
+  #
+  # TODO(2.10): когда появятся `sign-macos` и `sign-windows`, добавить их в
+  # `needs` (правило сторожа: checksums идёт после всех `build-*` и `sign-*`) и
+  # по одному шагу скачивания с явным именем их артефакта. Файлы подписи
+  # дополняют Linux-файлы; одноимённых файлов быть не должно (копирование
+  # падает на дубликате), Windows-архивы и .dmg войдут в SHA256SUMS сами.
+  checksums:
+    needs: [build-cli, build-desktop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      # Нужен pubspec CLI: версия для перечня ожидаемых имён.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: build-cli-linux-x64
+          path: artifacts/build-cli-linux-x64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: build-cli-linux-arm64
+          path: artifacts/build-cli-linux-arm64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: build-desktop-linux-x64
+          path: artifacts/build-desktop-linux-x64
+      - name: Сборка файлов выпуска и SHA256SUMS
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          VERSION=$(sed -n 's/^version: *//p' apps/codelab_cli/pubspec.yaml | head -n 1)
+          mkdir release
+          for d in artifacts/build-cli-linux-x64 artifacts/build-cli-linux-arm64 \
+            artifacts/build-desktop-linux-x64; do
+            for f in "$d"/*; do
+              name=$(basename "$f")
+              if [ -e "release/$name" ]; then
+                echo "::error::Файл $name есть в двух артефактах выпуска; перезапись запрещена"
+                exit 1
+              fi
+              cp "$f" "release/$name"
+            done
+          done
+          # Полнота выпуска (D12, D21): полный перечень имён из версии. Пока
+          # нет sign-* (2.10, фаза 3.5), по тегу проверка заведомо падает —
+          # неподписанный выпуск не создаётся. В пробном прогоне — предупреждение.
+          expected=(
+            "codelab-$VERSION-linux-x64" "codelab-agent-$VERSION-linux-x64"
+            "codelab-$VERSION-linux-arm64" "codelab-agent-$VERSION-linux-arm64"
+            "codelab-$VERSION-macos-arm64" "codelab-agent-$VERSION-macos-arm64"
+            "codelab-cli-$VERSION-windows-x64.zip"
+            "CodeLab-$VERSION-macos-universal.dmg"
+            "codelab-app-$VERSION-windows-x64.msix"
+            "codelab-app-$VERSION-windows-x64.zip"
+            "codelab-app_${VERSION}_amd64.deb"
+            "codelab-app-$VERSION-linux-x64.tar.gz"
+          )
+          missing=()
+          for name in "${expected[@]}"; do
+            [ -f "release/$name" ] || missing+=("$name")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            if [ "$EVENT" = "push" ]; then
+              echo "::error::В выпуске нет файлов: ${missing[*]}"
+              exit 1
+            fi
+            echo "::warning::Пробный прогон: в выпуске нет файлов: ${missing[*]}"
+          fi
+          cd release
+          LC_ALL=C sha256sum -- * | LC_ALL=C sort -k 2 > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          cat SHA256SUMS
+          # Те же правила, что у потребителя выпуска (спецификация «Каждый
+          # файл в SHA256SUMS»).
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-files
+          path: release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Черновик GitHub Release (D14): владелец публикует его вручную. Только для
+  # тега (D9), в защищённом окружении release (D21). Единственное место с
+  # `contents: write` (D4). `gh` есть в образе, сторонний action не нужен.
+  # TODO(фаза 3, D26): когда появится `attest`, добавить его в `needs` — тогда
+  # выпуск не создаётся без аттестаций (правило сторожа требует `attest` в
+  # `needs`, только если джоб есть).
+  publish:
+    needs: checksums
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      # Нужны CHANGELOG.md и release_check.dart; токен в git не сохраняется.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        with:
+          problem-matcher: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+          path: release
+      # Тег должен указывать на коммит запуска: тег могли переставить после
+      # старта, а `release/*` собрана из `github.sha`. Аннотированный тег
+      # разыменовываем до коммита.
+      - name: Тег указывает на коммит запуска
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          ref=$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq '[.object.type, .object.sha] | @tsv')
+          read -r type sha <<< "$ref"
+          if [ "$type" = "tag" ]; then
+            sha=$(gh api "repos/$REPO/git/tags/$sha" --jq .object.sha)
+          fi
+          if [ "$sha" != "$SHA" ]; then
+            echo "::error::Тег $TAG указывает на $sha, а выпуск собран из $SHA"
+            exit 1
+          fi
+      # Файлы те же, что посчитал checksums: sha256sum -c и каждый файл каталога
+      # перечислен в SHA256SUMS (ни одного неучтённого файла в выпуске).
+      - name: Суммы файлов выпуска
+        shell: bash
+        run: |
+          cd release
+          sha256sum -c SHA256SUMS
+          listed=$(sed 's/^[0-9a-f]*  //' SHA256SUMS)
+          for f in *; do
+            [ "$f" = "SHA256SUMS" ] && continue
+            if ! grep -Fxq -- "$f" <<< "$listed"; then
+              echo "::error::Файл $f не перечислен в SHA256SUMS"
+              exit 1
+            fi
+          done
+      # Существующий выпуск тега — ошибка, не перезапись (D14, REL-5).
+      # Черновики `gh release view` по тегу не находит, поэтому смотрим список;
+      # тег сравнивается в bash, а не подставляется в jq.
+      - name: Выпуск для тега ещё не существует
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          tags=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+          if grep -Fxq -- "$TAG" <<< "$tags"; then
+            echo "::error::Выпуск для тега $TAG уже существует (в том числе черновик); удалите его вручную, если нужно пересоздать"
+            exit 1
+          fi
+      # Тело — раздел CHANGELOG.md (--notes) и фиксированное примечание D14.
+      # TODO(фаза 3, D26): абзац про `gh attestation verify` добавить вместе с
+      # джобом `attest`; сторож не пропустит его раньше. Абзац про форматы
+      # Windows идёт только если в выпуске есть .msix или .zip.
+      - name: Описание выпуска
+        shell: bash
+        run: |
+          echo '{"configVersion":2,"packages":[]}' > "$RUNNER_TEMP/package_config.json"
+          if ! dart --packages="$RUNNER_TEMP/package_config.json" tool/release/release_check.dart --notes > "$RUNNER_TEMP/notes.md"; then
+            echo "::error::release_check --notes не прошёл, подробности — в журнале шага"
+            exit 1
+          fi
+          cat >> "$RUNNER_TEMP/notes.md" <<'NOTE'
+
+          ## Проверка файлов
+
+          - Целостность: `sha256sum -c SHA256SUMS` (Linux, macOS) или `Get-FileHash -Algorithm SHA256 <файл>` (Windows) и сверка со строкой в `SHA256SUMS`.
+          NOTE
+          if ls release/*.msix release/*.zip > /dev/null 2>&1; then
+            cat >> "$RUNNER_TEMP/notes.md" <<'NOTE'
+
+          ## Форматы для Windows
+
+          - `.msix` — установка с проверкой подписи и чистым удалением; нужен доверенный сертификат публикатора.
+          - `.zip` — портативный архив без установщика; запуск `codelab_desktop.exe` из распакованного каталога.
+          NOTE
+          fi
+      # `--draft` всегда; `--prerelease` для версий до 1.0.0 и с суффиксом.
+      # Версия — из pubspec CLI (verify уже сверил её с тегом).
+      - name: Создание черновика выпуска
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/^version: *//p' apps/codelab_cli/pubspec.yaml | head -n 1)
+          flags=()
+          major=${version%%.*}
+          if [ "$major" = "0" ] || [[ "$version" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$TAG" --draft --verify-tag "${flags[@]}" \
+            --title "CodeLab $version" --notes-file "$RUNNER_TEMP/notes.md" release/*
+          msg="Черновик выпуска $TAG создан: опубликуйте его вручную и влейте release/* обратно в develop pull request-ом (§22; pull request от GITHUB_TOKEN не запускает ci)"
+          echo "::notice::$msg"
+          # Step Summary тоже напоминает об обратном merge (D9).
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"

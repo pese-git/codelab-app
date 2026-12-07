@@ -11,6 +11,15 @@ inputs:
       boolean: входы composite action всегда строки.
     required: false
     default: 'false'
+  # Кэш, записанный другим workflow (например, pull request), мог быть
+  # отравлен; подписываемая сборка выпуска не должна его читать или писать
+  # (harden-ci-and-add-release-pipeline, ревью 2б). release.yml передаёт 'false'.
+  cache:
+    description: >-
+      'false' — не восстанавливать и не сохранять кэш FVM и pub (сборки
+      выпуска). По умолчанию 'true'.
+    required: false
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -20,6 +29,7 @@ runs:
       with:
         problem-matcher: false
     - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      if: inputs.cache == 'true'
       with:
         path: |
           ~/fvm
