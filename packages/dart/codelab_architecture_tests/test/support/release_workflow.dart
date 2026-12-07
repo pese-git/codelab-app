@@ -40,6 +40,10 @@ const releaseSecretScopeRule =
 /// Правило параметров `msix:create` (D20).
 const releaseMsixRule = 'msix:create без тестового сертификата (D20)';
 
+/// Правило временной упаковки MSIX в `build-desktop` (задача 2.9, D20, D21).
+const releaseMsixDryRunRule =
+    'MSIX в build-desktop без подписи, публикатор из vars (D20, 2.9)';
+
 /// Правило обращения с секретами в подписывающих джобах (D21).
 const releaseSecretHandlingRule = 'секрет через env: и очистка always() (D21)';
 
@@ -392,8 +396,12 @@ List<String> releaseMsixViolations(File file, {required String root}) {
       final run = step.text('run');
       if (run == null || !run.contains('msix:create')) continue;
       final at = '$rel:${step.line}: $releaseMsixRule';
-      if (job.id != 'sign-windows') {
-        result.add('$at: `msix:create` в `${job.id}`, а не в `sign-windows`');
+      // Решение владельца (2.9): до 2.10 упаковка идёт в `build-desktop`.
+      if (job.id != 'sign-windows' && job.id != 'build-desktop') {
+        result.add(
+          '$at: `msix:create` в `${job.id}`, а не в `sign-windows` '
+          'или `build-desktop`',
+        );
       }
       if (!RegExp(r'--build-windows\s+false\b').hasMatch(run)) {
         result.add('$at: нет `--build-windows false`');
@@ -412,6 +420,91 @@ List<String> releaseMsixViolations(File file, {required String root}) {
       if (!fromVars) {
         result.add('$at: `--publisher` не из `vars.MSIX_PUBLISHER`');
       }
+    }
+  }
+  return result;
+}
+
+/// Нарушения временного шага упаковки MSIX в `build-desktop` (задача 2.9).
+///
+/// Почему: решение владельца — до `sign-windows` (2.10) проверять упаковку
+/// пробным прогоном без подписи и сертификата (D20, D21). Шаг ОБЯЗАН быть:
+/// только для Windows; `melos exec --scope=codelab_desktop -- fvm dart run
+/// msix:create` с `--build-windows false`, `--sign-msix false`,
+/// `--output-name codelab-app-$VERSION-windows-x64` (имя D12) и
+/// `--output-path`; `--publisher "$MSIX_PUBLISHER"`, где переменная шага из
+/// `vars.MSIX_PUBLISHER` (в `run:` выражений нет, D4). Заглушка
+/// `CN=CodeLab Dry Run` допустима для не-`push`; для `push` пустая
+/// переменная — `::error::` с именем. Условие «есть `build-desktop`»: без
+/// джоба нарушений нет (его требует `releaseJobsViolations`).
+List<String> releaseMsixDryRunViolations(File file, {required String root}) {
+  final rel = p.relative(file.path, from: root);
+  final jobs = WorkflowLines.read(
+    file,
+  ).jobs.where((j) => j.id == 'build-desktop');
+  if (jobs.isEmpty) return const [];
+  final job = jobs.first;
+  final at0 = '$rel:1: $releaseMsixDryRunRule';
+  final steps = [
+    for (final s in job.steps)
+      if ((s.text('run') ?? '').contains('msix:create')) s,
+  ];
+  if (steps.isEmpty) {
+    return ['$at0: в `build-desktop` нет шага `msix:create` для Windows'];
+  }
+  final result = <String>[];
+  for (final step in steps) {
+    final run = step.text('run')!;
+    final at = '$rel:${step.line}: $releaseMsixDryRunRule';
+    if (!(step.text('if') ?? '').toLowerCase().contains('windows')) {
+      result.add(
+        '$at: шаг без условия Windows (`if: runner.os == \'Windows\'`)',
+      );
+    }
+    if (!RegExp(
+      r'melos\s+exec\s+--scope=codelab_desktop\s+--\s+fvm\s+dart\s+run\s+msix:create',
+    ).hasMatch(run)) {
+      result.add(
+        '$at: нет `melos exec --scope=codelab_desktop -- fvm dart run msix:create`',
+      );
+    }
+    if (!RegExp(r'--build-windows\s+false\b').hasMatch(run)) {
+      result.add('$at: нет `--build-windows false`');
+    }
+    if (!RegExp(r'--sign-msix\s+false\b').hasMatch(run)) {
+      result.add('$at: нет `--sign-msix false`');
+    }
+    if (!RegExp(
+      r'--output-name\s+["\x27]?codelab-app-\$\{?VERSION\}?-windows-x64["\x27]?(\s|$)',
+    ).hasMatch(run)) {
+      result.add('$at: нет `--output-name codelab-app-\$VERSION-windows-x64`');
+    }
+    if (!RegExp(r'--output-path\s+\S+').hasMatch(run)) {
+      result.add('$at: нет `--output-path`');
+    }
+    if (!RegExp(
+      r'--publisher\s+["\x27]?\$\{?MSIX_PUBLISHER\}?',
+    ).hasMatch(run)) {
+      result.add('$at: `--publisher` не из переменной `MSIX_PUBLISHER`');
+    }
+    if (!(step.envValue('MSIX_PUBLISHER') ?? '').contains(
+      'vars.MSIX_PUBLISHER',
+    )) {
+      result.add('$at: `env: MSIX_PUBLISHER` не из `vars.MSIX_PUBLISHER`');
+    }
+    if (run.contains(r'${{')) {
+      result.add('$at: выражение `\${{` в `run:` (только через `env:`, D4)');
+    }
+    if (!run.contains('CN=CodeLab Dry Run')) {
+      result.add('$at: нет заглушки `CN=CodeLab Dry Run` для пробного прогона');
+    }
+    if (!run.contains('::error::') || !run.contains('MSIX_PUBLISHER')) {
+      result.add('$at: нет `::error::` с именем `MSIX_PUBLISHER` для тега');
+    }
+    if (!(step.envValue('EVENT') ?? '').contains('github.event_name')) {
+      result.add(
+        '$at: нет `env: EVENT: \${{ github.event_name }}` (push или нет)',
+      );
     }
   }
   return result;
