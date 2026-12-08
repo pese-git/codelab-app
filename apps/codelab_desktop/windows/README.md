@@ -58,7 +58,22 @@ Compress-Archive -Path apps\codelab_desktop\build\windows\x64\runner\Release\* -
 
 Отдельного скрипта Melos для `.zip` нет.
 
-В CI (`release.yml`, джоб `build-desktop` на `windows-2022`) выполняется тот же `melos run build:windows`, проверяется наличие `codelab_desktop.exe`, и каталог `Release` целиком уходит в промежуточный артефакт `build-desktop-windows-x64`. Подписи и `.zip` для выпуска этот джоб не создаёт: они появятся вместе с джобом `sign-windows` (задача 2.10).
+В CI (`release.yml`, джоб `build-desktop`) выполняется тот же `melos run build:windows` на нативном раннере каждой архитектуры: `windows-2022` для `windows-x64` и `windows-11-arm` для `windows-arm64`. Кросс-компиляции нет: у `flutter build windows` нет флага целевой платформы, архитектуру задаёт хост. Джоб проверяет наличие `codelab_desktop.exe`, читает поле `Machine` у каждого `.exe` и `.dll` каталога `Release` (`8664` для x64, `AA64` для arm64) и загружает каталог целиком в промежуточный артефакт `build-desktop-windows-x64` или `build-desktop-windows-arm64`. Подписи и `.zip` для выпуска этот джоб не создаёт: они появятся вместе с джобом `sign-windows` (задача 2.10).
+
+Подробности и разбор сбоя проверки архитектуры — в разделе [«Windows: архитектуры и файлы выпуска»](../../../docs/ops/ci-and-release.md#windows-архитектуры-и-файлы-выпуска) руководства по CI.
+
+### Какой файл выпуска выбрать
+
+Архитектура входит в имя файла. Выбирайте по процессору компьютера:
+
+| Компьютер | Файлы |
+|---|---|
+| Процессор Intel или AMD | `codelab-app-<версия>-windows-x64.msix` или `.zip`; `codelab-cli-<версия>-windows-x64.zip` |
+| ПК на ARM с Windows 11 | `codelab-app-<версия>-windows-arm64.msix` или `.zip`; `codelab-cli-<версия>-windows-arm64.zip` |
+
+Заявлена только Windows 11 на ARM. Windows 10 на ARM не поддерживается.
+
+Если на ПК на ARM уже установлен x64-`.msix`, сначала удалите его, затем установите arm64-`.msix`. Ставить arm64-пакет поверх x64 нельзя.
 
 Если после обновления SDK сборка падает с ошибками `C1083` о файлах в `windows\flutter\ephemeral\`, очистите сборку:
 
@@ -72,7 +87,7 @@ cd ..\..
 
 ## Сборка `codelab.exe` и `codelab-agent.exe`
 
-Скрипты `build:cli` и `build:agent` вызывают `scripts/build_bin.dart`: он создаёт `build/bin` и добавляет `.exe` на Windows.
+Скрипты `build:cli` и `build:agent` вызывают `scripts/build_bin.dart`: он создаёт `build/bin` и добавляет `.exe` на Windows. Архитектура бинарей — архитектура Dart SDK, которым запущен скрипт; на ARM-хосте она должна быть arm64 (в CI это обеспечивает `PROCESSOR_ARCHITECTURE=ARM64` джоба `build-cli`). Это предположение пока не подтверждено прогоном: оно подтверждается пробным прогоном выпуска (задача 3.1 change `add-windows-arm64-release`).
 
 ```powershell
 fvm dart run melos run build:cli
@@ -102,13 +117,19 @@ fvm dart run melos run build:agent
 fvm dart run melos run build:windows:msix
 ```
 
-Результат: `apps\codelab_desktop\build\windows\x64\runner\Release\codelab_desktop.msix`.
+Результат: `apps\codelab_desktop\build\windows\x64\runner\Release\codelab_desktop.msix` (на ARM-хосте с `--architecture arm64` — каталог `arm64`).
+
+**На ARM-хосте** `msix_config` архитектуру не задаёт, и пакет `msix` по умолчанию ищет каталог `x64`. Упаковывайте arm64-сборку явным флагом, из каталога `apps\codelab_desktop` (скрипт `build:windows:msix` флаг не передаёт):
+
+```powershell
+fvm dart run msix:create --architecture arm64
+```
 
 Параметров для публикации в Microsoft Store (например, `store: true`) в `msix_config` нет: текущая конфигурация подписывает пакет тестовым сертификатом. Для магазина настройте их по документации пакета `msix`.
 
 ### Сборка MSIX в CI
 
-В `release.yml` шаг «Упаковка MSIX без подписи» (джоб `build-desktop`, `windows-2022`) берёт уже собранный каталог `Release` и вызывает `msix:create` с параметрами `--build-windows false`, `--sign-msix false`, `--publisher`, `--output-name codelab-app-<версия>-windows-x64` и `--output-path` в `dist`. Результат — `codelab-app-<версия>-windows-x64.msix` в отдельном артефакте `build-desktop-windows-x64-msix`.
+В `release.yml` шаг «Упаковка MSIX без подписи» (джоб `build-desktop`, на раннере своей архитектуры) берёт уже собранный каталог `Release` и вызывает `msix:create` с параметрами `--build-windows false`, `--sign-msix false`, `--publisher`, `--architecture` (`x64` или `arm64` из матрицы), `--output-name codelab-app-<версия>-<цель>` и `--output-path` в `dist`. Цель — `windows-x64` или `windows-arm64`. Результат — `codelab-app-<версия>-<цель>.msix` в отдельном артефакте `build-desktop-<цель>-msix`. Следующий шаг сверяет `ProcessorArchitecture` в `AppxManifest.xml` с архитектурой цели. Флаг `--architecture` обязателен у каждого вызова `msix:create` в `release.yml`: без него пакет ищет каталог `x64`; это проверяет сторож.
 
 `Publisher` берётся из переменной репозитория `MSIX_PUBLISHER`: в ней записан Subject сертификата подписи без изменений ([CI и выпуск](../../../docs/ops/ci-and-release.md#публикатор-msix-varsmsix_publisher)). Если она не задана, пробный прогон (`workflow_dispatch`) упаковывает с заглушкой `CN=CodeLab Dry Run` и печатает предупреждение, а запуск по тегу падает с ошибкой.
 

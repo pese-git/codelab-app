@@ -1242,10 +1242,11 @@ CI разделён на два уровня: полный прогон и пр�
 * «Приёмка приложения на Windows в CI» — отдельный workflow `app-e2e-windows.yml`: события запуска и то, что его джобы вне `ci.yml`, `ci`, `check` и `fullJobs`;
 * «Приёмка приложения на macOS в CI» — отдельный workflow `app-e2e-macos.yml`: события запуска, проверка журнала на упавшие файлы, ad-hoc подпись debug-сборки и то, что его джобы вне `ci.yml`, `ci`, `check` и `fullJobs`;
 * «Приёмка приложения на Linux в CI» — отдельный workflow `app-e2e-linux.yml`: события запуска, критерий полной приёмки по сводке раннера (общий скрипт `tool/e2e/ci_run_app_e2e.sh`), явный экран Xvfb, канал окна и то, что его джобы вне `ci.yml`, `ci`, `check` и `fullJobs`;
+* «Приёмка приложения на Windows arm64 в CI» — отдельный workflow `app-e2e-windows-arm64.yml` на `windows-11-arm`: события запуска, `PROCESSOR_ARCHITECTURE: ARM64`, проверка архитектуры сборки приёмки и то, что его джобы вне `ci.yml`, `ci`, `check` и `fullJobs` (требование добавляет change `add-windows-arm64-release`; до его архивации — дельта `openspec/changes/add-windows-arm64-release/specs/testing-quality/spec.md`);
 * «Проверки workspace» — полный прогон CI выполняет те же скрипты, что `melos run check`;
 * «Гигиена workflow CI» — правила цепочки поставки и минимальных прав для всех `.github/workflows/*.yml` и `.github/actions/**/action.yml`: закрепление внешних actions по SHA, состав `.github/dependabot.yml`, версия FVM, `permissions:`, `persist-credentials: false`, `timeout-minutes`, группа `concurrency` с `github.run_id` для `workflow_dispatch` (требование добавляет change `harden-ci-and-add-release-pipeline`; до его архивации — дельта `openspec/changes/harden-ci-and-add-release-pipeline/specs/testing-quality/spec.md`). Устройство и обоснование — «Гигиена workflow» ниже.
 
-Первые пять требований проверяет `codelab_architecture_tests/test/ci_scope_test.dart`, в том числе тесты «Полный прогон CI совпадает с check», «macOS-джобы только в app-e2e-macos.yml» (читает все `.github/workflows/*.yml`, а не только `ci.yml`), «Windows-приёмка не идёт на pull request в develop», «macOS-приёмка не идёт на pull request в develop», «Linux-приёмка не идёт на pull request в develop» и «Приёмка app только в своих workflow» (читает все `.github/workflows/*.yml` и composite actions `.github/actions/**/action.yml`). «Гигиену workflow CI» проверяют `workflow_hygiene_test.dart` (workflow и composite actions) и `dependabot_test.dart` (`.github/dependabot.yml`). Этот раздел состав джобов не пересказывает: ниже — устройство, обоснования и то, чего спека не задаёт. Что запускать локально перед pull request — `AGENTS.md` §21.
+Первые шесть требований проверяет `codelab_architecture_tests/test/ci_scope_test.dart`, в том числе тесты «Полный прогон CI совпадает с check», «macOS-джобы только в app-e2e-macos.yml» (читает все `.github/workflows/*.yml`, а не только `ci.yml`), «Windows-приёмка не идёт на pull request в develop», «macOS-приёмка не идёт на pull request в develop», «Linux-приёмка не идёт на pull request в develop», «Windows arm64-приёмка не идёт на pull request в develop» и «Приёмка app только в своих workflow» (читает все `.github/workflows/*.yml` и composite actions `.github/actions/**/action.yml`). «Гигиену workflow CI» проверяют `workflow_hygiene_test.dart` (workflow и composite actions) и `dependabot_test.dart` (`.github/dependabot.yml`). Этот раздел состав джобов не пересказывает: ниже — устройство, обоснования и то, чего спека не задаёт. Что запускать локально перед pull request — `AGENTS.md` §21.
 
 Сужение по затронутому действует для любого pull request, кроме pull request в `master` и из `release/*`: причину полного прогона (`FULL_REASON`) `ci.yml` передаёт для любого события, кроме `pull_request`, и для этих двух видов pull request. По git flow (`AGENTS.md` §22) в `develop` идут pull request из `feature/*` и `hotfix/*`, поэтому на практике суженный прогон — это они (change `align-cross-cutting-specs`, D7).
 
@@ -1310,13 +1311,40 @@ D1): `ci.yml` идёт на pull request в `develop` и на push, и приё�
 виртуальный дисплей Xvfb есть только у Linux. Общий `runs-on` — не повод смешивать уровни. Поэтому
 признак приёмки в стороже — содержимое, а не ОС в `runs-on` (D8): тест «Приёмка app только в своих
 workflow» ищет прогон `test:e2e:app:*`, раннер, Xvfb и `flutter test … -d <ОС>` во всех workflow,
-кроме трёх `app-e2e-*.yml`, и во всех composite actions — шаг `uses: ./.github/actions/<имя>`
+кроме `app-e2e-*.yml` приёмки (`app-e2e-windows.yml`, `app-e2e-macos.yml`, `app-e2e-linux.yml`,
+`app-e2e-windows-arm64.yml`), и во всех composite actions — шаг `uses: ./.github/actions/<имя>`
 исполняет их строки как свои. Следствие: логика приёмки (события, `runs-on`, экран, ad-hoc подпись,
 вызов раннера) остаётся в файлах workflow и в общий action не выносится; в `prepare` живут только общие
 шаги без признаков приёмки — вход `link-sdk` (см. «Гигиена workflow» ниже); критерий итогов прогона (сводка раннера, `FAILED`, `SKIPPED`, `PASSED`, код `melos`) один на три ОС
 и лежит в скрипте `tool/e2e/ci_run_app_e2e.sh`, который вызывает каждый workflow приёмки. `app-e2e-linux.yml` запускается на pull request в `master` и по `workflow_dispatch`; pull request в
 `master` включён после базовой линии (`add-linux-e2e-ci`, D7, задача 6.1). Нормы — требование «Приёмка
 приложения на Linux в CI».
+
+Приёмка app на Windows arm64 — отдельный workflow `app-e2e-windows-arm64.yml`, а не матрица в
+`app-e2e-windows.yml` (change `add-windows-arm64-release`, D10): своя базовая линия, свой момент
+включения на pull request в `master` и свой статус — красный arm64 не маскирует зелёный x64. Шаги —
+те же, что у x64 (`prepare` с `link-sdk: 'true'`, смена разрешения экрана, общий скрипт
+`tool/e2e/ci_run_app_e2e.sh test:e2e:app:windows`), с тремя отличиями:
+
+* `runs-on: windows-11-arm` — метка без закреплённой версии образа (решение Q3 change);
+* `PROCESSOR_ARCHITECTURE: ARM64` на уровне джоба. Без него `prepare` поставит x64 Dart SDK,
+  `flutter test -d windows` соберёт x64-приложение, и приёмка тихо пройдёт под эмуляцией.
+  Scripted-агент берёт `dart.exe` из того же SDK, поэтому тоже идёт arm64;
+* шаг «Архитектура сборки приёмки» (`if: always()`) читает поле `Machine` PE-заголовка
+  `apps/codelab_desktop/build/windows/arm64/runner/Debug/codelab_desktop.exe` и требует `AA64`; файла
+  нет — печатает найденные `codelab_desktop.exe` под `build/windows/` и падает. Путь подтверждён
+  базовой линией: `build/windows/arm64/runner/Debug/codelab_desktop.exe`, `Machine: 0xAA64`.
+
+Код `tool/e2e` не меняется: путей `build/windows/<arch>` в раннере нет. Приёмка включалась этапами,
+как у Linux (D10): **этап 3 включён** — события `pull_request: branches: [master]` и
+`workflow_dispatch` (`gh workflow run app-e2e-windows-arm64 --ref <ветка>` для ручного разбора, только
+по просьбе пользователя), push и `schedule` нет. `cancel-in-progress` действует только для
+`pull_request`, группа с `run_id` у `workflow_dispatch`, как у `app-e2e-windows.yml`. Базовая линия —
+три зелёных прогона подряд на `develop` (24 из 24 файлов, около 32 минут, образ
+`windows-11-vs2026-arm64`): `48011043442`, `48021134720`, `48021143035`. Тест сторожа «Windows
+arm64-приёмка не идёт на pull request в develop» требует `pull_request` только с `branches: [master]`.
+В итоговый `ci`, `check` и `fullJobs` workflow не входит. Нормы — требование «Приёмка приложения на
+Windows arm64 в CI».
 
 В ночном запуске и в `workflow_dispatch` к полному прогону добавляются машинные отчёты тестов
 (`CODELAB_TEST_REPORT_DIR`) и джоб `parity` — статус доказательств строк Must (§74.1; change
@@ -1513,11 +1541,36 @@ app, попадающие в репозиторий, проверяются ещ
 
 * **`.github/workflows/release.yml` (D8, D9).** События — `push` тегов `v*` (тег мейнтейнера) и
   `workflow_dispatch` (пробный прогон). Джобы: `verify` (D10: аннотированный тег, согласованность версии,
-  коммит в `origin/master`, зелёный `ci` на нём) → `build-cli` (четыре цели D12, дымовые `--version` и
-  `initialize`) и `build-desktop` (macOS universal, Windows, Linux `.deb` и `.tar.gz`) → `checksums`
-  (`SHA256SUMS` по D13 и проверка полноты по перечню имён D12) → `publish` (черновик GitHub Release через
-  `gh`, окружение `release`, только `push`, D14). Каждый `prepare` в выпуске — с `cache: 'false'` (D6).
-  Фаза 2в добавит `sign-macos` и `sign-windows` (D19–D22), фаза 3 — `attest` (D26) и `site-deploy` (D17).
+  коммит в `origin/master`, зелёный `ci` на нём) → `build-cli` (пять целей: `linux-x64`, `linux-arm64`,
+  `macos-arm64`, `windows-x64`, `windows-arm64`; дымовые `--version` и `initialize`) и `build-desktop`
+  (macOS universal, Windows `x64` и `arm64`, Linux `.deb` и `.tar.gz`) → `checksums` (`SHA256SUMS` по D13 и
+  проверка полноты по перечню имён D12) → `publish` (черновик GitHub Release через `gh`, окружение
+  `release`, только `push`, D14). Каждый `prepare` в выпуске — с `cache: 'false'` (D6). Фаза 2в добавит
+  `sign-macos` и `sign-windows` (D19–D22), фаза 3 — `attest` (D26) и `site-deploy` (D17).
+* **Windows arm64 (change `add-windows-arm64-release`, D2–D9).** В `include` матриц `build-cli` и
+  `build-desktop` — цель `windows-arm64` на `windows-11-arm`, нативно, без кросс-компиляции. У обеих целей
+  Windows есть поле `processor-architecture` (`AMD64` у `windows-x64`, `ARM64` у `windows-arm64`), у
+  `build-desktop` ещё `arch` (`x64`, `arm64`). На уровне джоба
+  `PROCESSOR_ARCHITECTURE: ${{ matrix.processor-architecture }}`: Flutter из `.fvmrc` ставит arm64 Dart SDK
+  только при `ARM64`, а `build_bin.dart` компилирует CLI тем же Dart из Flutter SDK, поэтому переменная
+  нужна обоим джобам; у `windows-x64` значение совпадает с собственным значением раннера, у macOS и Linux
+  поле не задано. Путь `build/windows/<arch>/runner/Release`, `--architecture "$ARCH"` и
+  `--output-name "codelab-app-$VERSION-$TARGET"` у временного `msix:create` берутся из матрицы через
+  `env:` шагов. Артефакты — `build-cli-${{ matrix.target }}`, `build-desktop-${{ matrix.target }}` и
+  `build-desktop-${{ matrix.target }}-msix`. Перечень полноты `checksums` дополнен
+  `codelab-app-$VERSION-windows-arm64.{msix,zip}` и `codelab-cli-$VERSION-windows-arm64.zip`. Для целей
+  Windows до сборки печатаются `dart --version` и `fvm dart --version` (диагностика D9, предупреждения
+  `Can't load Kernel binary` не подавляются).
+* **Проверка архитектуры (D4).** Ошибка выбора Dart сборку не роняет, а даёт x64-файл на ARM-раннере,
+  поэтому архитектура проверяется на артефакте до загрузки. Шаги `pwsh` читают смещение PE-заголовка
+  (`0x3C`) и поле `Machine`, печатают `<файл>: Machine: 0x<hex>` и сверяют с целью (`AA64` — arm64, `8664` —
+  x64); расхождение — `::error::` с файлом и обоими значениями и выход `1`. В `build-cli` — шаг
+  «Архитектура codelab.exe и codelab-agent.exe» до дымовой проверки, ожидание по `matrix.target`. В
+  `build-desktop` — шаг «Архитектура каталога Release»: каждый `.exe` и `.dll` каталога, в том числе
+  `flutter_windows.dll` и нативные библиотеки hook (`pty2`), ожидание по `matrix.arch`. После
+  `msix:create` шаг «Архитектура пакета MSIX» открывает `.msix` как zip и сверяет `ProcessorArchitecture` в
+  `AppxManifest.xml` с `ARCH`. Проверка идёт и у `windows-x64`: смена образа или Flutter не подменит
+  архитектуру молча.
 * **`tool/release/` (D11).** `release_version.dart` — сверка версии выпуска по всем источникам (pubspec
   продуктов, константы версий, раздел `CHANGELOG.md`, новость сайта, `msix_version`); `release_check.dart` —
   CLI `--tag`, `--notes`, коды `0`/`1`/`64`. Его вызывают `verify` и `publish` с пустым package config, как
@@ -1530,7 +1583,25 @@ app, попадающие в репозиторий, проверяются ещ
   через `env:` и шаг очистки, параметры `msix:create`, свойства безопасности (`cache: 'false'`, явные имена
   артефактов, перечень полноты в `checksums`, сверка тега с `github.sha` в `publish`). Правила к ещё не
   реализованным джобам (`sign-*`, `attest`) действуют, только если джоб есть в файле (D15, D26). Негативные
-  случаи — на временных образцах, как у гигиены.
+  случаи — на временных образцах, как у гигиены. Change `add-windows-arm64-release` (D11) дополняет их:
+  * перечни `expectedReleaseNameParts` и `intermediateArtifacts` — три arm64-имени выпуска и промежуточные
+    `build-cli-windows-arm64`, `build-desktop-windows-arm64` (D11.1);
+  * каждый вызов `msix:create` — с `--architecture` из переменной шага, а не литералом; в `build-desktop`
+    переменная обязана браться из `matrix.arch` (строго), в джобах без матрицы (`sign-windows`) достаточно
+    переменной шага; `--output-name` — `codelab-app-$VERSION-$TARGET` с `TARGET` из `matrix.target` или прежний
+    литерал `…-windows-x64` (D11.2);
+  * правило «Windows arm64 в сборке (D3, D4, D8)» (`releaseWindowsArm64Rule`) для `build-desktop` и
+    `build-cli` (D11.3): в `include` есть `target: windows-arm64` с `os: windows-11-arm` и
+    `processor-architecture: ARM64` (у `build-desktop` ещё `arch: arm64`); у `windows-x64` —
+    `processor-architecture: AMD64`; `PROCESSOR_ARCHITECTURE` джоба — из `matrix.processor-architecture`;
+    есть шаг Windows с проверкой `Machine`, содержащий `AA64` и `8664`; в шагах `build-desktop` нет литерала
+    `build/windows/x64`; у шагов проверки архитектуры нет `continue-on-error`, `if` — только
+    `runner.os == 'Windows'` или `always()`; в `build-desktop` есть шаг, сверяющий `ProcessorArchitecture`
+    манифеста MSIX с `$env:ARCH`. Сообщение нарушения называет джоб и недостающее.
+
+  Правила сторожа проверяют форму workflow, а не результат на хосте: что на `windows-11-arm` действительно
+  выходят `Machine: 0xAA64` и `ProcessorArchitecture="arm64"`, доказывает только пробный прогон выпуска
+  (задача 3.1 `add-windows-arm64-release`, отчёт со ссылкой на запуск).
 * **Выпуск по тегу невозможен до фазы 3 (D8).** Решение владельца: первый выпуск — только когда есть
   подпись (2.10) и `attest` (3.5). До этого `checksums` по тегу красный на проверке полноты: подписанных
   файлов macOS и Windows нет, и `publish` не запускается; пробный прогон получает `::warning::` о неполном

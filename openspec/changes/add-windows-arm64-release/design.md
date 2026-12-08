@@ -281,14 +281,16 @@ Authenticode подписывает файл PE независимо от его
 
 1. **Перечни.** `expectedReleaseNameParts` дополняется `windows-arm64.msix`, `codelab-app-$VERSION-windows-arm64.zip` и `codelab-cli-$VERSION-windows-arm64.zip`. `intermediateArtifacts` дополняется `build-cli-windows-arm64` и `build-desktop-windows-arm64`.
 2. **`msix:create`** (`releaseMsixViolations`, `releaseMsixDryRunViolations`):
-   - каждый вызов содержит `--architecture` со значением из переменной шага, которая берётся из `matrix.arch`;
+   - каждый вызов содержит `--architecture` со значением из переменной шага. В `build-desktop` она обязана браться из `matrix.arch` через `env:` (строго, `releaseMsixDryRunViolations`). В джобах без матрицы (`sign-windows`, D7, цикл по архитектурам) достаточно переменной шага, а литерал запрещён (мягко, `releaseMsixViolations`);
    - `--output-name` — `codelab-app-$VERSION-$TARGET` с `TARGET` из `matrix.target` или прежний литерал `…-windows-x64`.
 3. **Новое правило «Windows arm64 в сборке (D3, D4, D8)»** — для джобов `build-desktop` и `build-cli`:
    - в `include` матрицы есть `target: windows-arm64` с `os: windows-11-arm` и `processor-architecture: ARM64`; у `build-desktop` ещё `arch: arm64`;
    - у целей `windows-x64` — `processor-architecture: AMD64`;
    - на уровне джоба `PROCESSOR_ARCHITECTURE` берётся из `matrix.processor-architecture`;
    - есть шаг Windows с проверкой поля `Machine`: он содержит `AA64` и `8664`;
-   - в шагах `build-desktop` нет литерала `build/windows/x64`.
+   - в шагах `build-desktop` нет литерала `build/windows/x64`;
+   - у шагов проверки архитектуры нет `continue-on-error`, а `if` — только `runner.os == 'Windows'` или `always()`;
+   - в `build-desktop` есть шаг, сверяющий `ProcessorArchitecture` манифеста MSIX с `$env:ARCH`.
 
    Как разбирать `include` построчным помощником `workflow_lines.dart`, решает исполнитель. Если помощник не видит матрицы, он расширяется в той же задаче без изменения существующих проверок.
 

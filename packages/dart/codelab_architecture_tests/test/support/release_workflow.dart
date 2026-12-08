@@ -44,6 +44,10 @@ const releaseMsixRule = 'msix:create без тестового сертифик�
 const releaseMsixDryRunRule =
     'MSIX в build-desktop без подписи, публикатор из vars (D20, 2.9)';
 
+/// Правило цели Windows arm64 в сборке (add-windows-arm64-release, D3, D4,
+/// D8, D11.3).
+const releaseWindowsArm64Rule = 'Windows arm64 в сборке (D3, D4, D8)';
+
 /// Правило обращения с секретами в подписывающих джобах (D21).
 const releaseSecretHandlingRule = 'секрет через env: и очистка always() (D21)';
 
@@ -87,6 +91,9 @@ const intermediateArtifacts = {
   'build-cli-windows-x64',
   'build-desktop-windows-x64',
   'build-desktop-macos-universal',
+  // add-windows-arm64-release, D5, D11.1: входы `sign-windows`, как у x64.
+  'build-cli-windows-arm64',
+  'build-desktop-windows-arm64',
 };
 
 /// Фрагменты имён D12, которые `checksums` обязан сверять по перечню
@@ -96,6 +103,10 @@ const expectedReleaseNameParts = [
   'windows-x64.msix',
   'codelab-app-\$VERSION-windows-x64.zip',
   'codelab-cli-\$VERSION-windows-x64.zip',
+  // add-windows-arm64-release, D5, D11.1: полный перечень включает arm64.
+  'codelab-app-\$VERSION-windows-arm64.msix',
+  'codelab-app-\$VERSION-windows-arm64.zip',
+  'codelab-cli-\$VERSION-windows-arm64.zip',
   'amd64.deb',
   'linux-x64.tar.gz',
 ];
@@ -420,9 +431,42 @@ List<String> releaseMsixViolations(File file, {required String root}) {
       if (!fromVars) {
         result.add('$at: `--publisher` не из `vars.MSIX_PUBLISHER`');
       }
+      final arch = _architectureViolation(step, run, strict: false);
+      if (arch != null) result.add('$at: $arch');
     }
   }
   return result;
+}
+
+/// Нарушение флага `--architecture` у `msix:create` или `null`
+/// (add-windows-arm64-release, D6, D11.2).
+///
+/// Почему: у пакета `msix` по умолчанию `x64`, и без флага arm64-цель
+/// упакует не тот каталог (факт 4). Значение — переменная шага (`"$ARCH"`);
+/// литерал `x64`/`arm64` запрещён, чтобы цель матрицы не разошлась с
+/// пакетом. При [strict] (джоб с матрицей — `build-desktop`) у шага обязан
+/// быть `env:` с этой переменной из `matrix.arch`; без строгости
+/// (`sign-windows`, переменная цикла по архитектурам, D7) достаточно самой
+/// переменной.
+String? _architectureViolation(
+  WorkflowStep step,
+  String run, {
+  required bool strict,
+}) {
+  final m = RegExp(r'--architecture(?:\s+(\S+))?').firstMatch(run);
+  if (m == null) return 'нет `--architecture` (D6)';
+  final value = (m.group(1) ?? '').replaceAll(RegExp('''["']'''), '');
+  final v = RegExp(r'^\$\{?(\w+)\}?$').firstMatch(value);
+  if (v == null) {
+    return '`--architecture` с литералом `$value` вместо переменной шага '
+        'из `matrix.arch` (D6)';
+  }
+  final env = step.envValue(v.group(1)!);
+  if (env == null ? strict : !env.contains('matrix.arch')) {
+    return '`--architecture` не из `matrix.arch`: у шага нет '
+        '`env: ${v.group(1)}: \${{ matrix.arch }}` (D6)';
+  }
+  return null;
 }
 
 /// Нарушения временного шага упаковки MSIX в `build-desktop` (задача 2.9).
@@ -432,8 +476,9 @@ List<String> releaseMsixViolations(File file, {required String root}) {
 /// только для Windows; `fvm dart run msix:create`, запущенный из
 /// `apps/codelab_desktop` (`working-directory:` шага или `cd` в `run:`), с
 /// `--build-windows false`, `--sign-msix false`,
-/// `--output-name codelab-app-$VERSION-windows-x64` (имя D12) и
-/// `--output-path`; `--publisher "$MSIX_PUBLISHER"`, где переменная шага из
+/// `--output-name codelab-app-$VERSION-$TARGET` (имя D12, `TARGET` из
+/// `matrix.target`; прежний литерал `…-windows-x64` допустим),
+/// `--architecture "$ARCH"` (`ARCH` из `matrix.arch`, D6) и `--output-path`; `--publisher "$MSIX_PUBLISHER"`, где переменная шага из
 /// `vars.MSIX_PUBLISHER` (в `run:` выражений нет, D4). Заглушка
 /// `CN=CodeLab Dry Run` допустима для не-`push`; для `push` пустая
 /// переменная — `::error::` с именем. Условие «есть `build-desktop`»: без
@@ -492,11 +537,22 @@ List<String> releaseMsixDryRunViolations(File file, {required String root}) {
     if (!RegExp(r'--sign-msix\s+false\b').hasMatch(run)) {
       result.add('$at: нет `--sign-msix false`');
     }
-    if (!RegExp(
-      r'--output-name\s+["\x27]?codelab-app-\$\{?VERSION\}?-windows-x64["\x27]?(\s|$)',
-    ).hasMatch(run)) {
-      result.add('$at: нет `--output-name codelab-app-\$VERSION-windows-x64`');
+    // D6: имя — `codelab-app-$VERSION-$TARGET` с TARGET из `matrix.target`
+    // либо прежний литерал `…-windows-x64`.
+    final outName = RegExp(
+      r'--output-name\s+["\x27]?codelab-app-\$\{?VERSION\}?-(windows-x64|\$\{?(\w+)\}?)["\x27]?(\s|$)',
+    ).firstMatch(run);
+    final targetVar = outName?.group(2);
+    if (outName == null ||
+        (targetVar != null &&
+            !(step.envValue(targetVar) ?? '').contains('matrix.target'))) {
+      result.add(
+        '$at: нет `--output-name codelab-app-\$VERSION-\$TARGET` '
+        '(`TARGET` из `matrix.target`) или `…-windows-x64`',
+      );
     }
+    final arch = _architectureViolation(step, run, strict: true);
+    if (arch != null) result.add('$at: $arch');
     if (!RegExp(r'--output-path\s+\S+').hasMatch(run)) {
       result.add('$at: нет `--output-path`');
     }
@@ -524,6 +580,130 @@ List<String> releaseMsixDryRunViolations(File file, {required String root}) {
     }
   }
   return result;
+}
+
+/// Нарушения правила «Windows arm64 в сборке» для `build-desktop` и
+/// `build-cli` (add-windows-arm64-release, D3, D4, D8, D11.3; сценарии
+/// «Цель arm64 удалена из матрицы» и «Проверка архитектуры удалена»).
+///
+/// Почему: ошибка архитектуры не роняет сборку — на ARM-раннере без
+/// `PROCESSOR_ARCHITECTURE=ARM64` Flutter молча берёт x64 Dart SDK и выходит
+/// x64-файл (факт 2). Поэтому у обоих джобов обязаны быть: цель
+/// `windows-arm64` на `windows-11-arm` с `processor-architecture: ARM64` (у
+/// `build-desktop` ещё `arch: arm64`), у `windows-x64` — `AMD64` (и `x64`),
+/// `PROCESSOR_ARCHITECTURE` на уровне джоба из
+/// `matrix.processor-architecture` и шаг Windows с проверкой PE `Machine`
+/// (`AA64` и `8664`). В шагах `build-desktop` нет литерала
+/// `build/windows/x64`: путь берётся из `matrix.arch`.
+///
+/// Условие «есть джоб»: отсутствие `build-*` ловит [releaseJobsViolations].
+/// Сообщение называет джоб и недостающее.
+List<String> releaseWindowsArm64Violations(File file, {required String root}) {
+  final rel = p.relative(file.path, from: root);
+  final result = <String>[];
+  for (final job in WorkflowLines.read(file).jobs) {
+    if (job.id != 'build-desktop' && job.id != 'build-cli') continue;
+    final desktop = job.id == 'build-desktop';
+    final at = '$rel:${job.line}: $releaseWindowsArm64Rule: в `${job.id}`';
+    final include = job.matrixInclude;
+    Map<String, String>? target(String name) =>
+        include.where((t) => t['target'] == name).firstOrNull;
+
+    final arm = target('windows-arm64');
+    if (arm == null) {
+      result.add('$at нет цели `target: windows-arm64` в матрице');
+    } else {
+      if (arm['os'] != 'windows-11-arm') {
+        result.add('$at у `windows-arm64` `os` не `windows-11-arm`');
+      }
+      if (arm['processor-architecture'] != 'ARM64') {
+        result.add('$at у `windows-arm64` нет `processor-architecture: ARM64`');
+      }
+      if (desktop && arm['arch'] != 'arm64') {
+        result.add('$at у `windows-arm64` нет `arch: arm64`');
+      }
+    }
+    final x64 = target('windows-x64');
+    if (x64 != null) {
+      if (x64['processor-architecture'] != 'AMD64') {
+        result.add('$at у `windows-x64` нет `processor-architecture: AMD64`');
+      }
+      if (desktop && x64['arch'] != 'x64') {
+        result.add('$at у `windows-x64` нет `arch: x64`');
+      }
+    }
+    if (!(job.envValue('PROCESSOR_ARCHITECTURE') ?? '').contains(
+      'matrix.processor-architecture',
+    )) {
+      result.add(
+        '$at `PROCESSOR_ARCHITECTURE` джоба не из '
+        '`matrix.processor-architecture`',
+      );
+    }
+    final machineStep = job.steps.any((s) {
+      final run = s.text('run') ?? '';
+      return (s.text('if') ?? '').toLowerCase().contains('windows') &&
+          run.contains('AA64') &&
+          run.contains('8664');
+    });
+    if (!machineStep) {
+      result.add(
+        '$at нет шага Windows с проверкой `Machine` (`AA64` и `8664`, D4)',
+      );
+    }
+    // Шаг проверки не должен молча отключаться: `continue-on-error` делает
+    // ошибку архитектуры предупреждением, а произвольное `if` пропускает
+    // проверку (D4, D11.3). Допустимы только Windows-условие и `always()`.
+    final msixStep = job.steps.any(_isMsixArchStep);
+    for (final s in job.steps) {
+      if (!_isMachineStep(s) && !_isMsixArchStep(s)) continue;
+      final sat = '$rel:${s.line}: $releaseWindowsArm64Rule: в `${job.id}`';
+      final coe = (s.text('continue-on-error') ?? '').trim();
+      if (coe.isNotEmpty) {
+        result.add('$sat шаг проверки архитектуры с `continue-on-error: $coe`');
+      }
+      final cond = (s.text('if') ?? '').replaceAll(RegExp(r'\s'), '');
+      if (cond.isNotEmpty &&
+          !RegExp(
+            r"^(\$\{\{)?(runner\.os=='Windows'|always\(\))(\}\})?$",
+          ).hasMatch(cond)) {
+        result.add(
+          '$sat шаг проверки архитектуры с произвольным `if: $cond` '
+          '(допустимы `runner.os == \'Windows\'` и `always()`)',
+        );
+      }
+    }
+    if (desktop && !msixStep) {
+      result.add(
+        '$at нет шага проверки `ProcessorArchitecture` пакета MSIX '
+        'по `\$env:ARCH` (D4)',
+      );
+    }
+    if (desktop) {
+      final code = [
+        for (final l in job.body)
+          if (!l.trimLeft().startsWith('#')) l.split(' #').first,
+      ].join('\n');
+      if (code.contains('build/windows/x64')) {
+        result.add(
+          '$at литерал `build/windows/x64` в шагах; путь — из `matrix.arch`',
+        );
+      }
+    }
+  }
+  return result;
+}
+
+/// Шаг проверки PE `Machine`: в `run:` оба ожидаемых значения.
+bool _isMachineStep(WorkflowStep s) {
+  final run = s.text('run') ?? '';
+  return run.contains('AA64') && run.contains('8664');
+}
+
+/// Шаг проверки архитектуры пакета MSIX: `ProcessorArchitecture` и `$env:ARCH`.
+bool _isMsixArchStep(WorkflowStep s) {
+  final run = s.text('run') ?? '';
+  return run.contains('ProcessorArchitecture') && run.contains(r'$env:ARCH');
 }
 
 /// Нарушения обращения с секретами в `sign-macos` и `sign-windows`: в `run:`

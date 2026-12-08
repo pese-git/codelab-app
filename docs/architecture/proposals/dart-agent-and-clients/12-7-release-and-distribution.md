@@ -43,10 +43,10 @@
   releases/<version>/
     SHA256SUMS, SHA256SUMS.sig                                     # P-256, §12.7.4
     manifest.json, manifest.json.sig                               # манифест версии, для --version
-    codelab-<version>-<target>[.exe]                               # 5 целей
+    codelab-<version>-<target>[.exe]                               # 6 целей
     codelab-agent-<version>-<target>[.exe]
     CodeLab-<version>-macos-universal.dmg
-    CodeLab-<version>-windows-x64-setup.exe
+    CodeLab-<version>-windows-x64-setup.exe, CodeLab-<version>-windows-arm64-setup.exe
     codelab-app-<version>-linux-x64.tar.gz, codelab-app_<version>_amd64.deb
     install.sh, install.ps1                                        # с вшитой версией по умолчанию
     provenance.intoto.jsonl, RELEASE_NOTES.md, PRIVACY.md, TERMS.md
@@ -64,12 +64,25 @@
 | `linux-x64` | `ubuntu-22.04` (glibc 2.35 — нижняя граница) | — |
 | `linux-arm64` | `ubuntu-22.04-arm` | — |
 | `windows-x64` | `windows-2022` | Authenticode |
+| `windows-arm64` | `windows-11-arm`, `PROCESSOR_ARCHITECTURE=ARM64` на уровне джоба | Authenticode |
 
 Артефакт — сам бинарь без архива (так его скачивает §12.6.4, шаг 4). Голый Mach-O нельзя
 сшить (`stapler`) с тикетом нотаризации: бинарь отправляется в `notarytool` в zip, тикет
 проверяется Gatekeeper онлайн; `curl` не ставит атрибут карантина, поэтому установка скриптом
-без сети тикета не требует. Windows на ARM64 получает `windows-x64` (эмуляция). musl (Alpine)
-не поддерживается: бинарь `dart compile exe` связан с glibc.
+без сети тикета не требует. musl (Alpine) не поддерживается: бинарь `dart compile exe` связан с
+glibc.
+
+**Windows: две архитектуры** (change `add-windows-arm64-release`, D2, D3, D8). App, `codelab` и
+`codelab-agent` выпускаются нативно под `windows-x64` и `windows-arm64`; эмуляция x64 на ARM-ПК
+для файлов выпуска больше не нужна. Заявляется только Windows 11 на ARM (решение Q7 change).
+Почему у `windows-arm64` переменная `PROCESSOR_ARCHITECTURE=ARM64`: Flutter из `.fvmrc` выбирает
+архитектуру по своему Dart-процессу и скачивает arm64 Dart SDK только при этом значении, а шаги
+Git Bash на ARM-раннере видят `AMD64`. Без переменной сборка не падает, а тихо выходит x64.
+`scripts/build_bin.dart` компилирует CLI и агента Dart-ом из Flutter SDK (`fvm dart run`), а не
+из `setup-dart`, поэтому переменная нужна и CLI, а не только app. Архитектура — свойство
+артефакта: `release.yml` до загрузки сверяет поле `Machine` PE-заголовка каждого Windows-бинаря
+(`AA64` — arm64, `8664` — x64) и `ProcessorArchitecture` в `AppxManifest.xml` пакета MSIX (D4).
+Как это устроено в workflow — [`testing.md` §74.2](../../testing.md).
 
 **App.** До первого релиза: идентификатор пакета `com.example.codelabApp` и
 `PRODUCT_COPYRIGHT` в `apps/codelab_desktop/macos/Runner/Configs/AppInfo.xcconfig` заменяются
@@ -83,7 +96,10 @@
   собирается `.dmg` (`hdiutil create -format UDZO`), подписывается, нотаризуется
   (`xcrun notarytool submit --wait`) и сшивается (`xcrun stapler staple`). `.pkg` не выпускается,
   пока нет установки в системные каталоги.
-* **Windows** — `flutter build windows --release`, установщик Inno Setup
+* **Windows** — `flutter build windows --release` на раннере каждой архитектуры (`windows-2022`
+  для `x64`, `windows-11-arm` для `arm64`): флага целевой платформы у `flutter build windows` нет,
+  архитектуру задаёт хост, каталог сборки — `build/windows/<arch>/runner/Release`
+  (`add-windows-arm64-release`, D2, D3). Установщик Inno Setup
   (`tool/release/windows/codelab.iss`): установка для текущего пользователя в
   `%LOCALAPPDATA%\Programs\CodeLab` без прав администратора, ярлык в меню «Пуск», удаление
   через «Приложения». Authenticode (SHA-256, отметка времени RFC 3161) ставится на
@@ -214,6 +230,10 @@ curl -fsSL <base>/install.sh | sh -s -- [--version <x.y.z>] [--channel stable|be
    `arm64|aarch64`→`arm64`. macOS под Rosetta (`sysctl -n sysctl.proc_translated` = `1`) →
    `arm64`. Linux с musl → `E_UNSUPPORTED_PLATFORM`, код `2`. Нужны `curl` или `wget`,
    `openssl`, `shasum` или `sha256sum`; нет — `E_TOOL_MISSING` с именем программы.
+   `install.ps1` определяет архитектуру **ОС**, а не своего процесса: PowerShell под эмуляцией
+   x64 на ARM-ПК видит `PROCESSOR_ARCHITECTURE=AMD64` и выбрал бы `windows-x64`. Архитектура ОС
+   `ARM64` → `arm64`, `AMD64` → `x64`. Конкретный способ определения сверяется с документацией
+   Windows/.NET при реализации скрипта (задача 9.4; `add-windows-arm64-release`, D8).
 2. **Версия.** `--version` — как есть (формат semver, иначе код `64`). Иначе канал (`--channel`,
    по умолчанию `stable`; `pinned` без версии берёт текущий `stable`): скачать
    `<channel>/latest.txt` и `.sig`, проверить подпись, взять версию. Скрипт из
@@ -493,7 +513,7 @@ Change `add-app-legal-page` его не расширяет: адреса стр�
 | Джоб | Окружение | Что делает |
 |---|---|---|
 | `verify-tag` | — | тег аннотированный, коммит в `main`, CI зелёный, версия в `pubspec.yaml` CLI и app = тег, раздел CHANGELOG есть |
-| `build` (матрица 5 целей + app ×3) | — | `fvm` из `.fvmrc`, `melos run test`, `dart compile exe`, `flutter build`; артефакты — в `actions/upload-artifact` |
+| `build` (матрица 6 целей + app ×4: macOS, Windows x64 и arm64, Linux) | — | `fvm` из `.fvmrc`, `melos run test`, `dart compile exe`, `flutter build`; артефакты — в `actions/upload-artifact` |
 | `sign` (матрица macOS, Windows) | `release`, ручное одобрение | `codesign`, `notarytool`, `stapler`; облачный Authenticode; сборка `.dmg` и установщика |
 | `assemble` | `release` | `SHA256SUMS` + подпись P-256, подписи ed25519 артефактов CLI, `manifest.json` версии, скрипты из шаблонов, `PRIVACY.md`, `TERMS.md` |
 | `attest` | — (`id-token: write`, `attestations: write`) | происхождение §12.7.6 |
