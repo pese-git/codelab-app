@@ -69,8 +69,15 @@
 - **THEN** `signtool verify /pa` проходит для `codelab_desktop.exe` и DLL плагинов каталога `Release` цели `windows-arm64`, для `codelab.exe` и `codelab-agent.exe` этой цели и для `codelab-app-<версия>-windows-arm64.msix`. У каждой подписи есть отметка времени RFC 3161, а `Publisher` манифеста совпадает с Subject подписи. Иначе джоб красный
 
 ### Requirement: Примечание выпуска об архитектурах Windows
-Абзац о форматах Windows в теле GitHub Release SHALL называть, какие файлы (`windows-x64` или `windows-arm64`) для какого процессора ПК — для app и для CLI (design.md, D5).
+Абзац о форматах Windows в теле GitHub Release SHALL (design.md, D5):
+- называть, какие файлы (`windows-x64` или `windows-arm64`) для какого процессора ПК — для app и для CLI;
+- называть для `windows-arm64` только Windows 11;
+- требовать при переходе с x64-`.msix` на arm64-`.msix` сначала удалить x64-пакет, а не ставить arm64 поверх.
 
 #### Scenario: Примечание называет архитектуры Windows
 - **WHEN** `publish` формирует тело выпуска, среди файлов которого есть файлы Windows обеих архитектур
-- **THEN** абзац о форматах Windows называет файлы `windows-x64` и `windows-arm64` и процессоры, для которых они предназначены
+- **THEN** абзац о форматах Windows называет файлы `windows-x64` и `windows-arm64`, процессоры, для которых они предназначены, и Windows 11 для `windows-arm64`
+
+#### Scenario: Переход с x64-пакета
+- **WHEN** пользователь ARM-ПК с установленным x64-`.msix` читает тело выпуска
+- **THEN** абзац о форматах Windows велит удалить x64-пакет до установки `codelab-app-<версия>-windows-arm64.msix` и не ставить его поверх
