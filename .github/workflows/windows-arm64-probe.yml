@@ -1,0 +1,67 @@
+name: windows-arm64-probe
+
+# Пробная сборка codelab_desktop под Windows arm64 на раннере windows-11-arm.
+#
+# Почему: выпуск сейчас собирает только x64, а ARM-ПК работают через эмуляцию
+# (12-7-release-and-distribution.md). Нужно узнать, ставится ли Flutter на
+# ARM-раннер, собираются ли нативные плагины и умеет ли msix упаковать arm64.
+# Временный workflow: только workflow_dispatch, без секретов, ничего не
+# публикует; после ответа удаляется или превращается в change.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare
+      - name: Flutter doctor
+        shell: bash
+        run: |
+          uname -m
+          echo "PROCESSOR_ARCHITECTURE=$PROCESSOR_ARCHITECTURE"
+          fvm flutter doctor -v
+      # continue-on-error: нужен результат каждого шага, а не остановка на первом.
+      - name: Build Windows release
+        id: build
+        continue-on-error: true
+        shell: bash
+        working-directory: apps/codelab_desktop
+        run: fvm flutter build windows --release
+      - name: Target architecture of built exe
+        if: steps.build.outcome == 'success'
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem apps/codelab_desktop/build/windows -Recurse -Filter codelab_desktop.exe | Select-Object -First 1
+          $exe.FullName
+          $fs = [IO.File]::OpenRead($exe.FullName)
+          $b = New-Object byte[] 4096; $fs.Read($b, 0, 4096) | Out-Null; $fs.Close()
+          $pe = [BitConverter]::ToInt32($b, 0x3C)
+          $machine = '{0:X4}' -f [BitConverter]::ToUInt16($b, $pe + 4)
+          "Machine: 0x$machine (AA64 = arm64, 8664 = x64)"
+      - name: Build MSIX
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        working-directory: apps/codelab_desktop
+        run: fvm dart run msix:create --build-windows false
+      - name: Show MSIX manifest architecture
+        if: always()
+        shell: pwsh
+        run: |
+          $msix = Get-ChildItem apps/codelab_desktop/build/windows -Recurse -Filter *.msix -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $msix) { 'MSIX not produced'; exit 0 }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z = [IO.Compression.ZipFile]::OpenRead($msix.FullName)
+          $e = $z.Entries | Where-Object FullName -eq 'AppxManifest.xml'
+          (New-Object IO.StreamReader($e.Open())).ReadToEnd() | Select-String 'ProcessorArchitecture'
+          $z.Dispose()
+      - name: Fail if build failed
+        if: steps.build.outcome != 'success'
+        shell: bash
+        run: exit 1
