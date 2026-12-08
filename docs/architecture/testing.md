@@ -1332,17 +1332,19 @@ workflow» ищет прогон `test:e2e:app:*`, раннер, Xvfb и `flutte
   Scripted-агент берёт `dart.exe` из того же SDK, поэтому тоже идёт arm64;
 * шаг «Архитектура сборки приёмки» (`if: always()`) читает поле `Machine` PE-заголовка
   `apps/codelab_desktop/build/windows/arm64/runner/Debug/codelab_desktop.exe` и требует `AA64`; файла
-  нет — печатает найденные `codelab_desktop.exe` под `build/windows/` и падает. Путь выбирает Flutter
-  для arm64-хоста; по журналу первого прогона он сверяется и записывается в D10 change.
+  нет — печатает найденные `codelab_desktop.exe` под `build/windows/` и падает. Путь подтверждён
+  базовой линией: `build/windows/arm64/runner/Debug/codelab_desktop.exe`, `Machine: 0xAA64`.
 
-Код `tool/e2e` не меняется: путей `build/windows/<arch>` в раннере нет. Приёмка включается этапами,
-как у Linux (D10): **сейчас — этап 1**, workflow запускается только по `workflow_dispatch`
-(`gh workflow run app-e2e-windows-arm64 --ref <ветка>`, только по просьбе пользователя), push,
-`schedule` и `pull_request` в нём нет. Тест сторожа «Windows arm64-приёмка не идёт на pull request в
-develop» в этом переходном состоянии допускает форму без `pull_request`. Событие
-`pull_request: branches: [master]` добавляет этап 3 — после базовой линии из трёх зелёных прогонов
-подряд. В итоговый `ci`, `check` и `fullJobs` workflow не входит. Нормы — требование «Приёмка
-приложения на Windows arm64 в CI».
+Код `tool/e2e` не меняется: путей `build/windows/<arch>` в раннере нет. Приёмка включалась этапами,
+как у Linux (D10): **этап 3 включён** — события `pull_request: branches: [master]` и
+`workflow_dispatch` (`gh workflow run app-e2e-windows-arm64 --ref <ветка>` для ручного разбора, только
+по просьбе пользователя), push и `schedule` нет. `cancel-in-progress` действует только для
+`pull_request`, группа с `run_id` у `workflow_dispatch`, как у `app-e2e-windows.yml`. Базовая линия —
+три зелёных прогона подряд на `develop` (24 из 24 файлов, около 32 минут, образ
+`windows-11-vs2026-arm64`): `48011043442`, `48021134720`, `48021143035`. Тест сторожа «Windows
+arm64-приёмка не идёт на pull request в develop» требует `pull_request` только с `branches: [master]`.
+В итоговый `ci`, `check` и `fullJobs` workflow не входит. Нормы — требование «Приёмка приложения на
+Windows arm64 в CI».
 
 В ночном запуске и в `workflow_dispatch` к полному прогону добавляются машинные отчёты тестов
 (`CODELAB_TEST_REPORT_DIR`) и джоб `parity` — статус доказательств строк Must (§74.1; change

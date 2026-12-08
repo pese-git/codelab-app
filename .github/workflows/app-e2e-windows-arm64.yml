@@ -9,10 +9,13 @@ name: app-e2e-windows-arm64
 # master и свой статус; красный arm64 не маскирует зелёный x64. В итоговый
 # статус `ci` она не входит (AGENTS.md §21).
 #
-# Этап 1 (D10): только workflow_dispatch. `pull_request: branches: [master]`
-# добавляет этап 3 (задача 8.6) после трёх зелёных прогонов базовой линии.
-# push и schedule не используются; на pull request в develop приёмка не идёт.
+# Этап 3 (D10, задача 8.6): добавлен `pull_request: branches: [master]` —
+# приёмка выпуска, как у app-e2e-windows.yml; этапы 1-2 (workflow_dispatch и
+# базовая линия) пройдены. push и schedule не используются; на pull request в
+# develop приёмка не идёт.
 on:
+  pull_request:
+    branches: [master]
   workflow_dispatch:
 
 # Секретов джоб не получает, токен только на чтение.
@@ -20,8 +23,8 @@ permissions:
   contents: read
 
 # Ручные запуски не вытесняют друг друга (D5 harden-ci-and-add-release-pipeline):
-# группа содержит run_id. cancel-in-progress нужен только pull_request, который
-# появится на этапе 3 (8.6).
+# группа содержит run_id. cancel-in-progress только у pull_request: новый push
+# в ветку выпуска делает старый прогон бессмысленным (как в app-e2e-windows.yml).
 concurrency:
   group: >-
     app-e2e-windows-arm64-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch'
