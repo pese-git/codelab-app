@@ -6,16 +6,23 @@
 - «Владелец» — действия пользователя: запуск прогонов, ручные проверки на устройстве;
 - `[protocol]`, `[agent]`, `[client]`, `[desktop]`, `[site]` — задач нет: код продуктов, `scripts/build_bin.dart`, `msix_config` и сайт не меняются (design.md, D14).
 
-Что проверяется только на хосте GitHub (3.1, 4.3), — ссылка на прогон Actions в отчёте исполнителя. Утверждать «прошло» без прогона нельзя (`AGENTS.md` §21). Запуск `gh workflow run` — только по просьбе пользователя.
+Что проверяется только на хосте GitHub (3.1, 4.3, 8.4–8.6), — ссылка на прогон Actions в отчёте исполнителя. Утверждать «прошло» без прогона нельзя (`AGENTS.md` §21). Запуск `gh workflow run` — только по просьбе пользователя.
 
 Фазы:
 - **Фаза A** — 1.x, 2.x, 3.x, 5.x. Не зависит от задачи 2.10 `harden-ci-and-add-release-pipeline`, вливается в `develop` одним pull request из `feature/add-windows-arm64-release`.
 - **Фаза B** — 4.x. Вместе с задачей 2.10 `harden-…` или после неё.
+- **Приёмка arm64** — 8.x, три этапа (design.md, D10):
+  - этап 1 (8.1–8.3) — в том же pull request, что фаза A, или отдельным;
+  - этап 2 (8.4, 8.5) — после merge этапа 1;
+  - этап 3 (8.6–8.8) — отдельный pull request в `develop`.
+
+  Change архивируется после этапа 3.
 
 ## 0. Условия старта
 
-- [ ] 0.1 `[docs]` (codelab-architect) Ответы пользователя на Q2–Q10 (design.md, «Open Questions») внесены в design.md с датой. Если они меняют объём, обновлены дельта и задачи. Фаза A может идти до ответов. Без ответа на Q5 не начинается 6.1.
+- [x] 0.1 `[docs]` (codelab-architect) Ответы пользователя на Q2–Q10 внесены в design.md 2026-12-08 («Open Questions», строки «Qn, решение»). Q9 расширил объём: D10, D15, дельта `testing-quality`, группа задач 8. Q6 и Q7 вошли в дельту `release-pipeline` («Примечание выпуска об архитектурах Windows») и в задачи 2.7, 5.4, 5.5, 6.1. Открытым остаётся только Q4 (отложен, D9).
 - [ ] 0.2 `[docs]` (codelab-architect) Перед архивацией: `harden-ci-and-add-release-pipeline` архивирован раньше этого change, capability `release-pipeline` есть в `openspec/specs/` (D1). Требование этого change ADDED, поэтому при архивации текст не пересобирается. Нужно проверить, что «Артефакты выпуска» и «Подпись и нотаризация артефактов» в главной спеке ему не противоречат: перечень целей CLI, имена `windows-x64`, перечень полноты.
+- [ ] 0.4 `[docs]` (codelab-architect) Перед архивацией, после `add-linux-e2e-ci` и `harden-…` (D15): в дельту `testing-quality` этого change добавить MODIFIED «Непрерывная интеграция». Текст берётся из главной спеки на момент архивации. Меняются только перечень workflow приёмки (добавить `app-e2e-windows-arm64.yml`) и сценарий «Приёмка app только в своих workflow»; проверить, что остальные нормы не потеряны.
 - [ ] 0.3 `[ci]` Перед фазой B: задача 2.10 `harden-…` (Windows-часть, после Q11) начата или влита. Если `sign-windows` уже реализован, фаза B правит существующий джоб, а не создаёт его.
 
 ## 1. Сторож — красные тесты (`[ci]`, D11)
@@ -61,7 +68,7 @@
 
   Тест 1.2 зелёный.
 - [ ] 2.6 `[ci]` `checksums`: три arm64-имени в перечне полноты; комментарий TODO(2.10) о скачивании итоговых файлов `sign-windows` дополнен arm64 (D5). Тест 1.1 зелёный.
-- [ ] 2.7 `[ci]` Абзац «Форматы для Windows» в шаге `publish` «Описание выпуска» (D5; сценарий «Примечание называет архитектуры Windows»): `windows-x64` — Intel/AMD, `windows-arm64` — ПК на ARM, для app и CLI. Если сторож проверяет текст абзаца, тест идёт первым и красный. Иначе — проверка ревью с записью в отчёт.
+- [ ] 2.7 `[ci]` Абзац «Форматы для Windows» в шаге `publish` «Описание выпуска» (D5; сценарий «Примечание называет архитектуры Windows»): `windows-x64` — Intel/AMD, `windows-arm64` — ПК на ARM с Windows 11 (Q7), для app и CLI. Сценарий «Переход с x64-пакета»: сначала удалить x64-`.msix`, затем установить arm64-`.msix`, поверх не ставить (Q6). Если сторож проверяет текст абзаца, тест идёт первым и красный. Иначе — проверка ревью с записью в отчёт.
 - [ ] 2.8 `[ci]` Диагностика D9 в `build-cli` и `build-desktop` для целей Windows: `dart --version` и `fvm dart --version` до сборки. Подавлений предупреждений нет.
 - [ ] 2.9 `[ci]` Удалить `.github/workflows/windows-arm64-probe.yml` (D13). `workflow_hygiene_test.dart`, `ci_scope_test.dart` и `release_workflow_test.dart` зелёные.
 - [ ] 2.10 `[ci]` Локальные проверки §21:
@@ -117,27 +124,31 @@
   - образы раннеров с `windows-11-arm` и оговоркой о метке без версии образа (D3, Risks);
   - имена промежуточных артефактов `build-cli-windows-arm64`, `build-desktop-windows-<arch>[-msix]`;
   - таблица файлов выпуска;
-  - разбор сбоя «проверка `Machine`/`ProcessorArchitecture`».
+  - разбор сбоя «проверка `Machine`/`ProcessorArchitecture`»;
+  - поддерживается только Windows 11 на ARM (Q7);
+  - переход x64-`.msix` → arm64-`.msix`: удалить x64-пакет, затем установить arm64; поверх не ставить (Q6). Предупреждение о данных app — по итогам 6.1;
+  - строка `app-e2e-windows-arm64.yml` в таблице workflow и команда `gh workflow run app-e2e-windows-arm64 --ref <ветка>` — в редакции этапа 1, конечная — в 8.7.
 
   Проверка фактов — architecture-reviewer.
 - [ ] 5.5 `[docs]` (docs-writer) `apps/codelab_desktop/windows/README.md`:
   - «Сборка в CI» и «Сборка MSIX в CI» для двух архитектур;
   - локальная упаковка на ARM-хосте: `msix:create --architecture arm64`, иначе пакет ищет каталог `x64` (факт 4);
   - какой файл выпуска выбрать по процессору;
-  - переход x64 → arm64 — по итогам Q6 и 6.1.
-- [ ] 5.6 `[docs]` (docs-writer) `packages/dart/codelab_architecture_tests/README.md` — правило D11.3 и `--architecture` у `msix:create`.
+  - только Windows 11 на ARM (Q7);
+  - переход x64 → arm64: удалить x64-пакет, затем установить arm64; поверх не ставить (Q6).
+- [ ] 5.6 `[docs]` (docs-writer) `packages/dart/codelab_architecture_tests/README.md` — правило D11.3, `--architecture` у `msix:create` и тест «Windows arm64-приёмка не идёт на pull request в develop» (8.1).
 - Новость сайта и `CHANGELOG.md` в этом change не пишутся: раздел выпуска и новость готовятся в `release/*` (§22, D10 `add-astro-site`). `docs/user/`, `site/`, README и `doc/` `apps/codelab_cli` и `apps/codelab_agent` не меняются: архитектура Windows там не упоминается (D12).
 
 ## 6. Первый выпуск с arm64-файлами (Владелец)
 
-- [ ] 6.1 До ручной публикации черновика выпуска (D14 `harden-…`) — чек-лист на ARM-ПК с Windows 11 (Q5). App:
+- [ ] 6.1 До ручной публикации черновика выпуска (D14 `harden-…`) владелец выполняет чек-лист на своём ARM-ПК с Windows 11 (Q5, решение 2026-12-08). Выпуска с пометкой «не проверено» нет: пока чек-лист не пройден, черновик не публикуется. App:
   - установка подписанного `codelab-app-<v>-windows-arm64.msix` и запуск неупакованного `.zip`;
   - «О программе» показывает `Windows arm64`;
   - встроенный агент: промпт и ответ;
   - внешний `codelab-agent.exe` arm64 из `codelab-cli-<v>-windows-arm64.zip`;
   - терминал (`pty2`);
   - выбор файла, перетаскивание, открытие ссылки;
-  - установка arm64-`.msix` поверх ранее установленного x64-`.msix` той же версии и сохранение данных (Q6);
+  - переход по Q6: при установленном x64-`.msix` удалить его, затем установить arm64-`.msix`. Записать, сохранились ли настройки app: от этого зависит предупреждение в примечании и `docs/ops/` (D5);
   - удаление.
 
   CLI:
@@ -148,6 +159,53 @@
 
   Отчёт — в описании выпуска или в задаче 2.14 `harden-…`. Найденные дефекты — отдельные changes, не обход в workflow.
 
+## 8. Приёмка app на arm64 (`[ci]`, D10, D15; решение Q9)
+
+Этап 1 — pull request в `develop`; прогона на хосте до merge нет.
+
+- [ ] 8.1 `[ci]` Тест — `ci_scope_test.dart`, новый тест «Windows arm64-приёмка не идёт на pull request в develop» по образцу «Linux-приёмка не идёт на pull request в develop» (testing-quality «Приёмка приложения на Windows arm64 в CI», сценарий «Pull request в develop не запускает arm64-приёмку»). Проверяется:
+  - `app-e2e-windows-arm64.yml` существует;
+  - в `on:` есть `workflow_dispatch`, нет `push` и `schedule`, `pull_request` — только `branches: [master]`;
+  - все `runs-on` — `windows-11-arm`;
+  - на уровне джоба `PROCESSOR_ARCHITECTURE: ARM64`;
+  - в строках-не-комментариях есть `tool/e2e/ci_run_app_e2e.sh test:e2e:app:windows` и шаг с `AA64` (сценарий «Приёмка идёт arm64-сборкой»);
+  - `permissions:` с `contents: read`, нет `${{ secrets.`;
+  - `prepare` с `link-sdk: 'true'` — это уже проверяет правило D7 `harden-…`.
+
+  До этапа 3 тест допускает форму без `pull_request` (переходное состояние D10). Красный: файла нет.
+- [ ] 8.2 `[ci]` Тест — в «Приёмка app только в своих workflow» (`ci_scope_test.dart`) к исключениям добавляется `app-e2e-windows-arm64.yml` (сценарий «arm64-приёмка в своём workflow»). Негативный случай — та же строка `test:e2e:app:windows` в `ci.yml` — по-прежнему нарушение. Тест красный, пока 8.3 не добавил workflow с признаками приёмки, — либо, если первым идёт 8.3, сначала красный 8.2.
+- [ ] 8.3 `[ci]` Реализация `.github/workflows/app-e2e-windows-arm64.yml` по D10 — копия `app-e2e-windows.yml` со своими отличиями:
+  - только `workflow_dispatch`;
+  - `runs-on: windows-11-arm`, `env: PROCESSOR_ARCHITECTURE: ARM64` на уровне джоба;
+  - concurrency `app-e2e-windows-arm64-${{ github.ref }}-…` с `run_id` (D5 `harden-…`), `timeout-minutes: 120`, `persist-credentials: false`;
+  - `prepare` с `link-sdk: 'true'`, шаг смены разрешения экрана;
+  - `tool/e2e/ci_run_app_e2e.sh test:e2e:app:windows`;
+  - шаг `pwsh` `if: always()` «Архитектура сборки приёмки» — `Machine` у `apps/codelab_desktop/build/windows/arm64/runner/Debug/codelab_desktop.exe` равно `AA64`, иначе `::error::`. Если файла нет по этому пути, шаг печатает найденные `codelab_desktop.exe` под `build/windows/` и падает; путь уточняется по журналу 8.4 и записывается в D10;
+  - диагностика D9.
+
+  Код `tool/e2e/run_app_e2e.dart`, `tool/e2e/app_e2e_plan.dart` и `tool/e2e/ci_run_app_e2e.sh` не меняется: путей `build/windows/<arch>` в них нет, каталог сборки выбирает `flutter test -d windows` (прочитано, D10). Тесты 8.1, 8.2, `workflow_hygiene_test.dart` и локальные проверки §21 (как 2.10) зелёные.
+
+Этап 2 — после merge этапа 1; каждый прогон — только по просьбе пользователя.
+
+- [ ] 8.4 Владелец, отчёт — `[ci]`. Базовая линия: `gh workflow run app-e2e-windows-arm64 --ref develop`. Отчёт:
+  - ссылка на прогон;
+  - сводка раннера по файлам;
+  - `Machine: 0xAA64` и фактический путь сборки приёмки;
+  - режим экрана после смены разрешения;
+  - длительность;
+  - число строк `Can't load Kernel binary` (D9);
+  - `Image:` из «Set up job» (Q3).
+- [ ] 8.5 `[ci]` Разбор падений базовой линии — следующими ветками `feature/<имя>` от `develop`. Правки `apps/codelab_desktop/lib/` — отдельные changes, а не обход в workflow (без `continue-on-error` и автоповтора). Условие перехода к этапу 3: **три зелёных прогона подряд** по критерию полной приёмки (`ci_run_app_e2e.sh`), ссылки в отчёте.
+
+Этап 3 — отдельный pull request в `develop`.
+
+- [ ] 8.6 `[ci]` Тест 8.1 делает `pull_request: branches: [master]` обязательным — красный. Реализация: событие в `app-e2e-windows-arm64.yml`, concurrency с `cancel-in-progress` только для `pull_request`, как у `app-e2e-windows.yml`. Тест зелёный.
+- [ ] 8.7 `[docs]` Конечная редакция документов приёмки:
+  - `docs/architecture/testing.md` §74 (codelab-architect);
+  - `docs/ops/ci-and-release.md` (docs-writer);
+  - `AGENTS.md` §21 — четвёртый workflow приёмки в перечне (codelab-architect, только после одобрения пользователя; дата и формулировка одобрения записываются здесь).
+- [ ] 8.8 Владелец. Сделать статус `app-e2e-windows-arm64` обязательным в защите `master`, если нужно. Исполнитель rulesets не меняет. Сначала — решение по design.md, «Замеченное расхождение (вне scope)».
+
 ## 7. Завершение
 
-- [ ] 7.1 `[docs]` (codelab-architect) `openspec validate add-windows-arm64-release --strict` зелёный. Перед архивацией — 0.2 и ссылки на прогоны 3.1 и 4.3.
+- [ ] 7.1 `[docs]` (codelab-architect) `openspec validate add-windows-arm64-release --strict` зелёный. Перед архивацией — 0.2, 0.4, этап 3 приёмки (8.6–8.7) и ссылки на прогоны 3.1, 4.3, 8.4, 8.5.
