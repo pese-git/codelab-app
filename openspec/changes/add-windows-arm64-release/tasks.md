@@ -51,7 +51,8 @@
   - `processor-architecture` у обеих целей Windows;
   - `env: PROCESSOR_ARCHITECTURE` на уровне джоба;
   - комментарий по §15: почему CLI тоже нужна переменная — `build_bin.dart` компилирует Dart из Flutter SDK, а не из `setup-dart` (D8).
-- [ ] 2.2 `[ci]` Шаг `pwsh` «Архитектура codelab.exe и codelab-agent.exe» в `build-cli` до дымовой проверки (D4, D8; сценарий «Тихая x64-сборка на ARM-раннере»): `<файл>: Machine: 0x<hex>` в журнал, сверка с целью, `::error::` и выход `1`. Обязательная проверка предположения D8: если на `windows-11-arm` вышел не `0xAA64`, задача не закрывается. Причина и решение записываются в D8, способ выбора Dart правится, и 2.1–2.2 повторяются.
+- [x] 2.2 `[ci]` Шаг `pwsh` «Архитектура codelab.exe и codelab-agent.exe» в `build-cli` до дымовой проверки (D4, D8; сценарий «Тихая x64-сборка на ARM-раннере»): `<файл>: Machine: 0x<hex>` в журнал, сверка с целью, `::error::` и выход `1`. Обязательная проверка предположения D8: если на `windows-11-arm` вышел не `0xAA64`, задача не закрывается. Причина и решение записываются в D8, способ выбора Dart правится, и 2.1–2.2 повторяются.
+  Выполнено 2026-12-08: прогон [48007614983](https://github.com/pese-git/codelab-app/actions/runs/48007614983) на `develop` — `codelab.exe` и `codelab-agent.exe` на `windows-11-arm`: `Machine: 0xAA64`; предположение D8 подтверждено.
 - [x] 2.3 `[ci]` `build-desktop` (D2, D3; сценарий «Нативная сборка app arm64»):
   - цель `windows-arm64` на `windows-11-arm`;
   - поля `arch` и `processor-architecture` у обеих целей Windows;
@@ -82,7 +83,7 @@
 
 ## 3. Пробный прогон до merge (Владелец, отчёт — `[ci]`)
 
-- [ ] 3.1 По просьбе пользователя: `gh workflow run release --ref feature/add-windows-arm64-release`. `release.yml` уже есть в `develop`, поэтому `workflow_dispatch` с ветки доступен. Отчёт:
+- [x] 3.1 По просьбе пользователя: `gh workflow run release --ref feature/add-windows-arm64-release`. `release.yml` уже есть в `develop`, поэтому `workflow_dispatch` с ветки доступен. Отчёт:
   - ссылка на прогон, итоги всех джобов; `publish` — `skipped`;
   - `build-cli (windows-arm64)`: `Machine: 0xAA64` у `codelab.exe` и `codelab-agent.exe`, дымовые `--version` и `initialize` зелёные, артефакт `build-cli-windows-arm64`. Это проверка предположения D8;
   - `build-desktop (windows-arm64)`: `Machine: 0xAA64` у всех `.exe`/`.dll`, `ProcessorArchitecture="arm64"`, артефакты `build-desktop-windows-arm64` и `build-desktop-windows-arm64-msix`;
@@ -187,7 +188,7 @@
 
 Этап 2 — после merge этапа 1; каждый прогон — только по просьбе пользователя.
 
-- [ ] 8.4 Владелец, отчёт — `[ci]`. Базовая линия: `gh workflow run app-e2e-windows-arm64 --ref develop`. Отчёт:
+- [x] 8.4 Владелец, отчёт — `[ci]`. Базовая линия: `gh workflow run app-e2e-windows-arm64 --ref develop`. Отчёт:
   - ссылка на прогон;
   - сводка раннера по файлам;
   - `Machine: 0xAA64` и фактический путь сборки приёмки;
@@ -195,15 +196,17 @@
   - длительность;
   - число строк `Can't load Kernel binary` (D9);
   - `Image:` из «Set up job» (Q3).
-- [ ] 8.5 `[ci]` Разбор падений базовой линии — следующими ветками `feature/<имя>` от `develop`. Правки `apps/codelab_desktop/lib/` — отдельные changes, а не обход в workflow (без `continue-on-error` и автоповтора). Условие перехода к этапу 3: **три зелёных прогона подряд** по критерию полной приёмки (`ci_run_app_e2e.sh`), ссылки в отчёте.
+- [x] 8.5 `[ci]` Разбор падений базовой линии — следующими ветками `feature/<имя>` от `develop`. Правки `apps/codelab_desktop/lib/` — отдельные changes, а не обход в workflow (без `continue-on-error` и автоповтора). Условие перехода к этапу 3: **три зелёных прогона подряд** по критерию полной приёмки (`ci_run_app_e2e.sh`), ссылки в отчёте.
+  Выполнено 2026-12-08: три зелёных прогона подряд на `develop` (24 из 24 файлов, `Machine: 0xAA64`): [48011043442](https://github.com/pese-git/codelab-app/actions/runs/48011043442), [48021134720](https://github.com/pese-git/codelab-app/actions/runs/48021134720), [48021143035](https://github.com/pese-git/codelab-app/actions/runs/48021143035). Образ `windows-11-vs2026-arm64` 20261127.230.1; 5 строк `Can't load Kernel binary` на прогон (D9).
 
 Этап 3 — отдельный pull request в `develop`.
 
-- [ ] 8.6 `[ci]` Тест 8.1 делает `pull_request: branches: [master]` обязательным — красный. Реализация: событие в `app-e2e-windows-arm64.yml`, concurrency с `cancel-in-progress` только для `pull_request`, как у `app-e2e-windows.yml`. Тест зелёный.
-- [ ] 8.7 `[docs]` Конечная редакция документов приёмки:
+- [x] 8.6 `[ci]` Тест 8.1 делает `pull_request: branches: [master]` обязательным — красный. Реализация: событие в `app-e2e-windows-arm64.yml`, concurrency с `cancel-in-progress` только для `pull_request`, как у `app-e2e-windows.yml`. Тест зелёный.
+- [x] 8.7 `[docs]` Конечная редакция документов приёмки:
   - `docs/architecture/testing.md` §74 (codelab-architect);
   - `docs/ops/ci-and-release.md` (docs-writer);
   - `AGENTS.md` §21 — четвёртый workflow приёмки в перечне (codelab-architect, только после одобрения пользователя; дата и формулировка одобрения записываются здесь).
+    Одобрение пользователя получено 2026-12-08 («да, приступай к этапу 3» в ответ на вопрос, одобряет ли он добавить `app-e2e-windows-arm64.yml` четвёртым workflow приёмки в перечень `AGENTS.md` §21); правка внесена оркестратором: перечень в абзацах про приёмку выпуска и про отдельные workflow.
 - [ ] 8.8 Владелец. Сделать статус `app-e2e-windows-arm64` обязательным в защите `master`, если нужно. Исполнитель rulesets не меняет. Сначала — решение по design.md, «Замеченное расхождение (вне scope)».
 
 ## 7. Завершение

@@ -10,10 +10,10 @@
 |---|---|---|
 | `ci.yml` | pull request, push в `master` и `develop`, ночью (03:00 UTC), `workflow_dispatch` | Проверка кода и сайта; итоговый статус `ci` |
 | `app-e2e-linux.yml`, `app-e2e-macos.yml`, `app-e2e-windows.yml` | pull request в `master`, `workflow_dispatch` | Приёмка настольного приложения на реальном устройстве своей ОС. Статусы — `app-e2e-linux`, `app-e2e-macos`, `app-e2e-windows` |
-| `app-e2e-windows-arm64.yml` | только `workflow_dispatch`; на pull request пока не запускается | Приёмка настольного приложения на Windows arm64 (раннер `windows-11-arm`). После прогона тестов шаг проверяет поле `Machine` собранного `codelab_desktop.exe`: должно быть `AA64`. Статус — `app-e2e-windows-arm64` |
+| `app-e2e-windows-arm64.yml` | pull request в `master`, `workflow_dispatch` | Приёмка настольного приложения на Windows arm64 (раннер `windows-11-arm`). После прогона тестов шаг проверяет поле `Machine` собранного `codelab_desktop.exe`: должно быть `AA64`. Статус — `app-e2e-windows-arm64` |
 | `release.yml` | push тега `v*`, `workflow_dispatch` | Сборка выпуска: джобы `verify`, `build-cli`, `build-desktop`, `checksums`, `publish`. **Тег `v*` ставить нельзя** — см. «Выпуск по тегу». На pull request не запускается |
 
-Приёмка не запускается на pull request в `develop` и не входит в итоговый статус `ci`. `app-e2e-windows-arm64.yml` пока запускается только вручную: запуск на pull request в `master` добавят отдельным pull request (этап 3 change `add-windows-arm64-release`). Приёмку приложения можно описывать только в четырёх файлах `app-e2e-*.yml`: сторож `codelab_architecture_tests` падает, если её признаки найдены в другом workflow или composite action.
+Приёмка не запускается на pull request в `develop` и не входит в итоговый статус `ci`. Приёмка Windows arm64 (`app-e2e-windows-arm64.yml`) — такое же условие pull request в `master`, как у трёх других: она запускается на pull request в `master` и вручную. Образ раннера не закреплён версией (метка `windows-11-arm`), поэтому его смена видна только по строке `Image:` в журнале. Приёмку приложения можно описывать только в четырёх файлах `app-e2e-*.yml`: сторож `codelab_architecture_tests` падает, если её признаки найдены в другом workflow или composite action.
 
 ### Связь джобов в `ci.yml`
 

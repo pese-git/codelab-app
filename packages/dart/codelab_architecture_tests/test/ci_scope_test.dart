@@ -1014,10 +1014,9 @@ flutter:
   // сценарии «Pull request в develop не запускает arm64-приёмку» и «Приёмка
   // идёт arm64-сборкой» (add-windows-arm64-release, D10, D15, задача 8.1).
   //
-  // Переходное состояние этапа 1 (D10): допустима форма только с
-  // `workflow_dispatch`; `pull_request: branches: [master]` обязательным
-  // станет на этапе 3 (задача 8.6). Красный, пока нет
-  // app-e2e-windows-arm64.yml (задача 8.3). Что `Machine` собранного
+  // Этап 3 (D10, задача 8.6): `pull_request: branches: [master]` обязателен
+  // вместе с `workflow_dispatch` (форма без него больше не допускается).
+  // Красный, пока нет app-e2e-windows-arm64.yml (задача 8.3). Что `Machine` собранного
   // `codelab_desktop.exe` равен `AA64`, проверяет шаг workflow на хосте; здесь
   // сторож лишь требует, чтобы такой шаг был.
   test('Windows arm64-приёмка не идёт на pull request в develop', () {
@@ -1034,10 +1033,9 @@ flutter:
     expect(events, contains('workflow_dispatch'));
     expect(events, isNot(contains('push')));
     expect(events, isNot(contains('schedule')));
+    expect(events, contains('pull_request'));
     expect(events.difference({'workflow_dispatch', 'pull_request'}), isEmpty);
-    if (events.contains('pull_request')) {
-      expect(workflow.onBranches, ['branches: [master]']);
-    }
+    expect(workflow.onBranches, ['branches: [master]']);
 
     final runsOn = workflow.runsOn;
     expect(runsOn, isNotEmpty);
