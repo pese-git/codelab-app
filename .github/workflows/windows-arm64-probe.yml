@@ -7,13 +7,12 @@ name: windows-arm64-probe
 # ARM-раннер, собираются ли нативные плагины и умеет ли msix упаковать arm64.
 # Временный workflow: только workflow_dispatch, без секретов, ничего не
 # публикует; после ответа удаляется или превращается в change.
+# Временно: пока файла нет в develop, workflow_dispatch недоступен; прогон
+# запускается пушем в эту ветку. Убрать вместе с файлом.
 on:
-  workflow_dispatch:
-  # Временно: пока файла нет в develop, workflow_dispatch недоступен; прогон
-  # запускается пушем в эту ветку. Убрать вместе с файлом.
   push:
     branches: [feature/windows-arm64-probe]
-    paths: [.github/workflows/windows-arm64-probe.yml]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -70,4 +69,3 @@ jobs:
         if: steps.build.outcome != 'success'
         shell: bash
         run: exit 1
-# retrigger
