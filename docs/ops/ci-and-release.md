@@ -84,7 +84,7 @@ gh workflow run ci.yml --ref <ветка>
 gh workflow run app-e2e-linux.yml --ref <ветка>
 gh workflow run app-e2e-macos.yml --ref <ветка>
 gh workflow run app-e2e-windows.yml --ref <ветка>
-gh workflow run app-e2e-windows-arm64 --ref <ветка>
+gh workflow run app-e2e-windows-arm64.yml --ref <ветка>
 ```
 
 `ci.yml` по `workflow_dispatch` выполняется полностью и кладёт отчёты проверок в артефакты. Ручной запуск приёмки в `feature/*` нужен для разбора и не является условием merge.
@@ -123,11 +123,11 @@ fvm dart test packages/dart/codelab_architecture_tests/test/dependabot_test.dart
 
 ## Требуемая конфигурация GitHub
 
-Эти настройки задаёт владелец репозитория в GitHub; из репозитория они не видны, и документ описывает требуемое состояние, а не проверенное. Без них проверки есть, но ничего не блокируют.
+Эти настройки задаёт владелец репозитория в GitHub; из репозитория они не видны. Колонка «Требуется» — целевое состояние, а не действующее: колонка «Сейчас» отражает ruleset `git-flow: master и develop` (id 25658192), прочитанный через `gh api repos/<владелец>/<репозиторий>/rulesets` 2026-12-08. Пока целевое состояние не настроено, приёмка `app-e2e-*` в защите `master` не обязательна: проверки есть, но merge в `master` они не блокируют, а единственный обязательный статус — `ci`.
 
 | Что | Сейчас | Требуется |
 |---|---|---|
-| Ruleset веток | один общий для `master` и `develop` | отдельные: `develop` — статус `ci`; `master` — `ci` и три `app-e2e-*` |
+| Ruleset веток | один общий для `master` и `develop` | отдельные: `develop` — статус `ci`; `master` — `ci` и четыре `app-e2e-*` |
 | Обязательные статусы | только `ci` | см. строку выше |
 | Методы merge | merge, squash, rebase | `master` — только merge commit |
 | Защита тегов `v*` | нет | ruleset `refs/tags/v*` |
@@ -136,7 +136,7 @@ fvm dart test packages/dart/codelab_architecture_tests/test/dependabot_test.dart
 | Ruleset | Цель | Требования |
 |---|---|---|
 | `develop` | ветка `develop` | pull request обязателен; обязательный статус `ci`; запрет удаления и force push |
-| `master` | ветка `master` | pull request обязателен; обязательные статусы `ci`, `app-e2e-windows`, `app-e2e-macos`, `app-e2e-linux`; единственный метод merge — merge commit; запрет удаления и force push |
+| `master` | ветка `master` | pull request обязателен; обязательные статусы `ci`, `app-e2e-windows`, `app-e2e-windows-arm64`, `app-e2e-macos`, `app-e2e-linux`; единственный метод merge — merge commit; запрет удаления и force push |
 | теги | `refs/tags/v*` | создание только владельцем; запрет удаления и перемещения |
 
 Правила для `develop` и `master` разделены намеренно. В общем ruleset pull request в `develop` ждал бы статусов приёмки, которые на нём не запускаются, и не мог бы слиться. Имена обязательных статусов совпадают с именами джобов `app-e2e-*`; переименование джоба сломает защиту, поэтому приёмка не выносится в reusable workflow.
