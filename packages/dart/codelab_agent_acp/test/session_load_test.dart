@@ -155,6 +155,7 @@ void main() {
       expect(updates[7]['currentModeId'], 'standard');
       expect(updates[9]['availableCommands'], [
         ...builtinCommandsBeforeConfig,
+        builtinRenameCommand,
         builtinHelpCommand,
       ]);
       expect(updates[10]['title'], 'Read README.md');

@@ -146,10 +146,10 @@ void main() {
     await tester.pump();
     cubit = binding.scope.resolve<CodeLabShellCubit>();
     if (listed.isEmpty) {
-      await tester.runAsync(() => cubit.startWith());
+      await driveInFakeZone(tester, () => cubit.startWith());
     } else {
       // Агент отдаёт список сессий: запуск ждёт ответа на `session/list`.
-      await tester.runAsync(() async {
+      await driveInFakeZone(tester, () async {
         final request = agent.sent.firstWhere(
           (m) => m is JsonRpcRequest && m.method == sessionListMethod,
         );
@@ -1314,11 +1314,11 @@ void main() {
       );
       await tester.pump();
       cubit = binding.scope.resolve<CodeLabShellCubit>();
-      await tester.runAsync(() => cubit.startWith());
+      await driveInFakeZone(tester, () => cubit.startWith());
       await tester.pump();
       await sessionWithApproval(tester, 845);
-      await tester.runAsync(() => cubit.restartAgent());
-      await tester.runAsync(() => cubit.confirmRestart());
+      await driveInFakeZone(tester, () => cubit.restartAgent());
+      await driveInFakeZone(tester, () => cubit.confirmRestart());
       await settle(tester);
       await shortFrames(tester);
       await afterSettling(tester);

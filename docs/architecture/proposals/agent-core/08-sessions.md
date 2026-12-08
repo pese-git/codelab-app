@@ -136,7 +136,7 @@ final class SessionHeader {
 | `label` | `targetId`, `label?` | нет | закладка на запись; `null` или пустая строка снимает метку |
 | `leaf` | `targetId` | нет | перемещение активного листа (MVP); после §17.6 ядро её не пишет, но читает по правилу §8.4 |
 | `branch` | `targetId`, `fromLeafId`, `reason` (`"switch"` \| `"rewind"` \| `"checkpoint"`; `checkpoint` — после MVP, откат к метке, §17.11.6), `summaryStatus` (`"generated"` \| `"skipped"` \| `"failed"`), `summary?`, `details` (с `details.usage` при сгенерированной сводке, §12.6.1; при `reason: "checkpoint"` — `details.checkpoint: {label, rewindToolCallId}`) | user-сообщение со сводкой покинутой ветки и/или заметкой о неоткатанных эффектах либо ничего (§8.7, шаг 6) | после MVP: переключение ветки или перемотка (§17.6.2); `parentId` равен `targetId`, лист после записи — её `id` |
-| `session_info` | `title?`, `source?` | нет | заголовок сессии; последняя запись с непустым `title` выигрывает. После MVP `source`: `"auto"` (по умолчанию, поле отсутствует) \| `"user"`; заголовок с `source: "user"` автоматика не перезаписывает (§17.6.4, SESM-6) |
+| `session_info` | `title?`, `source?` | нет | заголовок сессии; последняя запись с непустым `title` выигрывает. `source`: `"auto"` (по умолчанию, поле отсутствует) \| `"user"`; заголовок с `source: "user"` автоматика не перезаписывает (§17.6.4, SESM-6). Запись с `source: "user"` вводит change `add-session-management-actions` — пишется по id (`AgentRuntime.renameSession`, §8.3, agent-runtime «Переименование, архивирование и удаление сессии по id») и внутрисессионным ярлыком `/rename`, с нормализацией как у авто-заголовка (схлопывание пробелов, 80 символов по границе слова) |
 | `custom` | `customType`, `data` | нет | данные хоста; неизвестный `customType` сохраняется и игнорируется. Известные `customType` ядра — ниже, после таблицы |
 | `subagent` | `subagentId`, `toolCallId`, `agent`, `description`, `childSessionId?`, `journal?`, `status`, `failure?`, `report?`, `usage?`, `toolCalls?`, `durationMs?`, `background?`, `remote?` (`{agent, contextId, taskId, state}`) | нет | после MVP (база — change `add-subagents-and-tasks`): связь с журналом субагента и его итоговый отчёт, в журнале **прямого** родителя (запись о внуке — в журнале ребёнка); последняя запись с данным `subagentId` выигрывает (§17.3.6); `remote` — у удалённого A2A-агента (§17.15.3) |
 | `job` | `jobId`, `toolCallId`, `command`, `cwd`, `kind` (`"local"` \| `"terminal"`), `status` (`"running"` \| `"exited"` \| `"killed"` \| `"timed_out"` \| `"lost"` \| `"interrupted"`), `exitCode?`, `signal?`, `killedBy?`, `notice?`, `pid?`, `procStart?`, `host?`, `terminalId?`, `log?` (`{path, bytes?, lines?, trust, source}`), `startedAt`, `endedAt?`, `maxDurationMs`, `yielded?` | нет | после MVP: состояние фоновой команды; последняя запись с данным `jobId` выигрывает; задачи принадлежат процессу, а не ветке — восстановление читает записи `job` по всем веткам (§17.9.10) |
@@ -155,6 +155,7 @@ final class SessionHeader {
 |---|---|---|---|
 | `codelab.cwd_changed` | `from`, `to` | `loadSession` с `cwd`, отличным от заголовка (§13.5, шаг 2) | ядро не читает; след смены рабочей папки для диагностики |
 | `codelab.compaction_discarded` | `usage` (форма `usage` §8.2.3; сумма запросов прохода), `summaryModel` (`<provider>/<id>`; ядро пишет всегда, свёртка терпит отсутствие — модель «неизвестна»), `reason` (`"no reduction"` \| `"stale"`), `trigger`, `pass`, `tokensBefore`, `tokensAfter`; текста резюме нет | компактор, когда суммаризатор ответил, а сжатие не записано по CMP-10 или CMP-12 (§9.8, CMP-13; change `fix-discarded-compaction-usage`, D1) | журнал usage: вызов суммаризатора в `summaries` и `discarded` при любом `reason` (§12.6.1) |
+| `codelab.archived` | `archived` (`bool`) | `AgentRuntime.archiveSession` (§8.3, agent-runtime) — признак «сессия в архиве»; change `add-session-management-actions`, D4 | `summarize` (§8.10): текущее `archived` — последняя такая запись, latest-wins, по умолчанию `false`. Признак не в иммутабельном заголовке и не только в кеше `index.json`: запись журнала переживает перестройку индекса, едет с сессией и одинаково видна всем клиентам агента (agent-sessions «Признак архива сессии») |
 
 Строка `segment` (после MVP, §17.13.2) — не служебная запись, а заголовок сегмента журнала
 (§8.2.1): в дерево не входит и в таблице выше не значится.
@@ -316,6 +317,15 @@ abstract interface class SessionStore {
   Future<SessionPage> list({String? cwd, String? cursor, int pageSize = 50});
   /// Закрывает открытый дескриптор файла, дожидается очереди записи.
   Future<void> close(SessionId id);
+  /// Change add-session-management-actions (D5; agent-sessions «Удаление журнала сессии»):
+  /// необратимо стирает весь набор файлов сессии и не оставляет её следов (DEL-1): основной
+  /// *.jsonl, карантин .corrupt, usage.json, дочерние журналы субагентов и запись в index.json
+  /// (раскладка — §8.9). Сперва close(id) — дождаться слива очереди записи (SES-4), затем unlink,
+  /// чтобы удаление не пересекалось с незаконченной записью. Несуществующий id — без ошибки
+  /// (идемпотентность). Дочерние журналы разрешаются безопасно (DEL-3): путь берётся не из
+  /// недоверенного поля journal записи subagent, а строится из childSessionId внутри корня
+  /// хранилища и проверяется realpath-ом; путь за корнем пропускается с предупреждением.
+  Future<void> delete(SessionId id);
   /// После MVP (§17.6.2): разбор и ремонт только в памяти, файл не меняется (как list, §8.10, шаг 2).
   Future<SessionSnapshot> openReadOnly(SessionId id);
   /// После MVP: новый файл целиком (заголовок и записи) через <file>.tmp и rename — fork (§17.6.7).
@@ -389,7 +399,8 @@ List<MessageRecord> healInterruptedTurn(SessionSnapshot s, IdGenerator ids, Cloc
 | `SubagentFinished` (после MVP) | `subagent` с итоговым `status`, `report`, `usage` (пишется **до** `ToolCallFinished(agent)`, SUB-10) | **да** |
 | `SubagentProgress` (после MVP) | ничего | — |
 | `switchBranch` / `rewind` `AgentSession` (после MVP, §17.6.5) | `branch` (пишется **до** `BranchChanged`, событие подтверждает запись) | **да** |
-| `rename` (после MVP, §17.6.4) | `session_info` с `source: "user"` | нет |
+| `rename` (change `add-session-management-actions`, §17.6.4 — алгоритм нормализации; by-id путь — agent-runtime) | `session_info` с `source: "user"` | нет |
+| `archive` (change `add-session-management-actions`, agent-runtime) | `custom` с `customType: "codelab.archived"`, `archived: <bool>`; latest-wins | нет |
 | `JobStarted` (после MVP, уровень `AgentSession`, §17.9.3) | `job` со `status: "running"` (пишется **до** `ToolCallFinished(exec)`, JOB-2) | **да** |
 | `JobSettled` (после MVP) | итоговая `job` (`exited`, `killed`, `timed_out`, `lost`, `interrupted`); у остановки `job_kill` модели — `notice: false` | **да** |
 | уведомление задачи доставлено (после MVP, §17.9.6) | `message` user с `origin: "job_notice"` и `jobId` | нет |
@@ -901,6 +912,8 @@ String fnv1a32Hex(List<int> bytes) {
 final class SessionSummary {
   final SessionId id; final String cwd; final String? title;
   final TitleSource? titleSource;   // после MVP (S-14): откуда заголовок; null — заголовка нет
+  final bool archived;              // change add-session-management-actions: признак архива из
+                                    // последней custom codelab.archived (latest-wins; false, если записи нет)
   final DateTime updatedAt;
   final int? messageCount;          // после MVP: null — сводка получена пробой большого файла (§8.10.1)
   final bool? lastTurnFailed;       // после MVP: то же
@@ -919,6 +932,8 @@ summarize(snapshot):                 // заголовок, cwd и записи 
 2. updatedAt := timestamp последней записи; если записей нет — header.created
 3. messageCount := число записей с isUserWords и записей message с role assistant на активной ветке
 4. lastTurnFailed := последнее assistant-сообщение ветки имеет stopReason error
+5. archived := поле archived последней записи custom codelab.archived (latest-wins); записи нет → false
+   (change add-session-management-actions, agent-sessions «Признак архива сессии»)
 
 list(cwd, cursor, pageSize):
 1. файлы := все *.jsonl в sessions/*/ без рекурсии — шаблон sessions/*/*.jsonl (если cwd задан —
@@ -938,9 +953,10 @@ list(cwd, cursor, pageSize):
 Автоматический заголовок. После первого завершённого хода, в котором есть запись с `isUserWords`
 (ход пробуждения только из уведомлений не в счёт, §8.2.5), если `session_info` ещё нет,
 `AgentSession` пишет `session_info` с заголовком из шага 1 и эмитит `SessionTitleChanged` (ACP:
-`session_info_update`). Автоматический заголовок пишется с `source: "auto"`. После MVP ни он,
-ни будущая генерация заголовка моделью НЕ ДОЛЖНЫ заменять заголовок с `source: "user"`
-(переименование, §17.6.4, SESM-6).
+`session_info_update`). Автоматический заголовок пишется с `source: "auto"`. Ни он, ни будущая генерация заголовка
+моделью НЕ ДОЛЖНЫ заменять заголовок с `source: "user"` (переименование, §17.6.4, SESM-6);
+запись с `source: "user"` вводит change `add-session-management-actions` (agent-sessions
+«Пользовательское переименование сессии»).
 
 ### 8.10.1. Быстрое чтение заголовка (S-14)
 
@@ -1001,7 +1017,8 @@ probeSummary(file, cached?):                       // HEAD = 1 МиБ, TAIL = 25
 3  matches := элементы с title (схлопнутые пробелы) == name, с учётом регистра;
    элемент с _meta.codelab.titleSource == "derived" (заголовок из первого сообщения) не подходит
 4  0 совпадений → session/new {cwd}; затем, до первого промпта, имя:
-     агент объявил sessionTree → _codelab/session/rename {sessionId, title: name} (§17.6.10);
+     агент объявил sessionActions → _codelab/session/rename {sessionId, cwd, title: name}
+       (§17.6.4, §13.12; change `add-session-management-actions`, D16 — rename у sessionActions, не sessionTree);
      иначе агент объявил команду rename (available_commands_update) → session/prompt "/rename <name>"
        (команда агента, модель не вызывается, §13.6);
      иначе stderr "codelab: the agent cannot name sessions; continuing in unnamed session <id>"
@@ -1039,6 +1056,9 @@ probeSummary(file, cached?):                       // HEAD = 1 МиБ, TAIL = 25
 13. **SES-13.** После MVP: `close(seal: true)` запечатывает писатель после `TurnEnded` идущего хода и до остановки субагентов и фоновых команд; сессия, открытая с `_meta.codelab.sealOnClose`, закрывается с `seal: true` при отсоединении открывшего её соединения, если других подключённых соединений нет.
 14. **SES-14, SES-15.** После MVP: решение «слова пользователя» принимает только `isUserWords` / `isUserWordsEvent`, классификация `origin` полна и явна — §8.2.5, «Инварианты».
 15. **SES-16.** Одновременные вызовы записи одного писателя дают цепочку: каждая запись получает родителем лист после предыдущей записи очереди писателя, и ни одна не уходит с активной ветки (§8.5, «Сериализация»).
+16. **DEL-1.** `delete(id)` (change `add-session-management-actions`, D5) стирает весь след сессии и ничего не оставляет: основной `*.jsonl`, карантин `.corrupt`, `usage.json`, дочерние журналы субагентов и запись сессии в `index.json` (раскладка §8.9). После `delete(id)` ни `open(id)`, ни `list` сессию не находят, а её файлов на диске нет; несуществующий id — без ошибки (идемпотентность). Контрактный набор `session_store_contract.dart` проходят и `MemorySessionStore`, и `JsonlSessionStore`.
+17. **DEL-2.** `delete(id)` сперва `close(id)` — дождаться слива очереди записи (SES-4), затем удалять файлы: удаление не пересекается с незаконченной записью. Удаление сессии с идущим ходом отклоняется `sessionBusy` (решение рантайма, agent-runtime), файлы не трогаются; одновременный `open`/`loadSession` удаляемой сессии не воскрешает её — после удаления даёт `SessionNotFound`.
+18. **DEL-3.** Дочерние журналы субагентов при удалении разрешаются безопасно (containment, `AGENTS.md` §2 приоритет 1): путь берётся не из недоверенного поля `journal` записи `subagent` как есть, а строится из `childSessionId` внутри корня хранилища и проверяется `realpath`-ом; путь за корнем пропускается с предупреждением и не удаляется.
 
 ## 8.12. Обоснование решения
 
@@ -1085,7 +1105,7 @@ probeSummary(file, cached?):                       // HEAD = 1 МиБ, TAIL = 25
 * Тест `list`: фильтр по `cwd`, сортировка, курсор на границе страницы, неверный курсор → `InvalidCursor`.
 * Тест побайтовой воспроизводимости: два прогона одного сценария с детерминированными `Clock` и `IdGenerator` дают одинаковые файлы (PKG-6).
 * После MVP — `session_title_probe_test.dart`: файлы по 3 МиБ с `session_info` только в начале, только в хвосте, только в середине, без неё (заголовок из первого сообщения, `derived`), с двумя переименованиями; оборванная последняя строка и строка, начатая до окна хвоста; результат `probeSummary` совпадает с `summarize` по полному разбору; счётчик разобранных JSON-строк середины равен числу строк `session_info`; второй вызов после дописывания 10 КиБ сканирует только дописанное; файл и mtime не меняются (SES-11).
-* После MVP — `cli/session-name-open-or-create` (`codelab_cli`, scripted-агент): `codelab --session fix-login -p "…"` в папке без такой сессии → `session/new`, `_codelab/session/rename` до `session/prompt`, код 0; второй запуск с тем же именем → `session/load` той же сессии, `session/new` не вызывается; две сессии с этим именем → в headless код 1 и список id в stderr, в REPL — выбор по номеру; элемент с `titleSource: "derived"` не совпадает; агент без `sessionTree` и без команды `rename` → предупреждение в stderr, прогон продолжается; `--session` вместе с `--resume` → код 64.
+* После MVP — `cli/session-name-open-or-create` (`codelab_cli`, scripted-агент): `codelab --session fix-login -p "…"` в папке без такой сессии → `session/new`, `_codelab/session/rename` до `session/prompt`, код 0; второй запуск с тем же именем → `session/load` той же сессии, `session/new` не вызывается; две сессии с этим именем → в headless код 1 и список id в stderr, в REPL — выбор по номеру; элемент с `titleSource: "derived"` не совпадает; агент без `sessionActions` и без команды `rename` → предупреждение в stderr, прогон продолжается; `--session` вместе с `--resume` → код 64.
 * После MVP — `core/session-seal-drops-late-appends` (`session_seal_test.dart`): сессия с фоновым субагентом и фоновой командой; `close(seal: true)` → файл побайтово равен состоянию до `close`, ни записи `subagent`, ни `job` не дописано, ровно одно предупреждение `session.sealed.dropped` на каждый вид (`subagent`, `job`); повторное открытие → незапечатанный писатель, задача получает `interrupted`, субагент — `failed` с `interrupted`, оба уведомления доставляются при следующем `prompt()`; без `seal` те же остановки пишутся как `killed`/`cancelled` (SES-12, SES-13).
 * После MVP — `acp/session-seal-on-close`: `session/new` с `_meta.codelab.sealOnClose: true`, ход, закрытие транспорта → сессия закрыта без `detachGrace`, журнал запечатан; при втором подключённом соединении сессия остаётся открытой и не запечатывается (SES-13).
 * После MVP — `core/user-words-predicate` и тесты потребителей предиката «слова пользователя» — §8.2.5, «Как проверить» (SES-14, SES-15).

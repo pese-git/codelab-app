@@ -23,6 +23,7 @@
 | `ModeChanged` | `current_mode_update`, затем `config_option_update` | `currentModeId`; полный снимок опций |
 | `ModelOptionsChanged` | `config_option_update` | полный снимок опций |
 | `SessionTitleChanged` | `session_info_update` | `title`, `updatedAt` |
+| `SessionArchivedChanged` | `session_info_update` | `updatedAt` и `_meta.codelab.archived`; только клиенту с согласием `sessionActions` (фильтр в `SessionBridge`), остальным кадра нет |
 | `SubagentActivity` | `tool_call` / `tool_call_update` с цепочкой `toolCallId` | только клиенту с согласием; `_meta.codelab.parentToolCallId` |
 | `TurnStarted`, `StepStarted`, `ModelRequested`, `MessageStarted`, `MessageEnded`, `ToolPairingRepaired`, `AgentError`, `SubagentStarted`, `SubagentProgress`, `SubagentFinished` | — | клиент их не видит |
 | `StepEnded`, `ContextCompacted`, `CompactionDiscarded` | — | usage уходит уведомлением `_codelab/session/usage`, а не `session/update` |

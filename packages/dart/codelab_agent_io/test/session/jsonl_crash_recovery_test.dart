@@ -204,6 +204,9 @@ final class _OpenSpy implements SessionStore {
 
   @override
   Future<void> close(SessionId id) => _inner.close(id);
+
+  @override
+  Future<void> delete(SessionId id) => _inner.delete(id);
 }
 
 /// В ходе этих тестов инструменты не вызываются.

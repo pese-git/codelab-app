@@ -374,6 +374,23 @@ void main() {
       expect(events.every((e) => e.sessionId == id), isTrue);
     });
 
+    // agent-sessions «Пользовательское переименование сессии»: реплей несёт
+    // источник заголовка, чтобы клиент отличал `user` от `auto`.
+    test('the title replays with the source of its record', () {
+      final events = buildReplay(
+        snapshot([
+          user('u1', null),
+          sessionInfo('i1', 'u1', 'Auto one'),
+          sessionInfo('i2', 'i1', 'Release prep', source: 'user'),
+        ]),
+      ).whereType<SessionTitleChanged>().toList();
+
+      expect(events.map((e) => (e.title, e.source)), [
+        ('Auto one', TitleSource.auto),
+        ('Release prep', TitleSource.user),
+      ]);
+    });
+
     test('an interrupted call replays as failed with the flag', () {
       final s = snapshot([
         user('u1', null),

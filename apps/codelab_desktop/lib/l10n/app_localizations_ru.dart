@@ -2259,7 +2259,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get settingsSearchKeywordsGeneral =>
-      'язык, бюджет, шаги, сжатие, субагент, уровень журнала, запуск, открывать, игнорируемые, о программе, версия, лицензия, диагностика, телеметрия';
+      'язык, бюджет, шаги, сжатие, субагент, уровень журнала, запуск, открывать, игнорируемые, о программе, версия, лицензия, диагностика, телеметрия, не спать, сон';
 
   @override
   String get settingsGeneralGroupBudget => 'Бюджет';
@@ -4439,4 +4439,50 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get settingsKeyboardWhereProtocolLog =>
       'Панель «Протокол», вид «Журнал»';
+
+  @override
+  String get sessionRenameTitle => 'Переименовать сессию';
+
+  @override
+  String get sessionRenameFieldPlaceholder => 'Название сессии';
+
+  @override
+  String get sessionRenameConfirm => 'Переименовать';
+
+  @override
+  String get sessionRenameFailed => 'Не удалось переименовать сессию.';
+
+  @override
+  String get sessionDeleteTitle => 'Удалить сессию?';
+
+  @override
+  String sessionDeleteBody(String title) {
+    return 'Удалить «$title»? Действие необратимо: журнал сессии будет стёрт.';
+  }
+
+  @override
+  String get sessionDeleteConfirm => 'Удалить';
+
+  @override
+  String get sessionDeleteBusy =>
+      'Отмените идущий ход, прежде чем удалять эту сессию.';
+
+  @override
+  String get sessionDeleteFailed => 'Не удалось удалить сессию.';
+
+  @override
+  String get settingsGeneralKeepAwakeTitle =>
+      'Не давать компьютеру засыпать, пока сессия работает';
+
+  @override
+  String get settingsGeneralKeepAwakeDescription =>
+      'Включено: не давать системе уснуть, пока в сессии идёт ход. Выключено: система засыпает как обычно.';
+
+  @override
+  String get settingsGeneralKeepAwakeUnsupported =>
+      'Недоступно на этой платформе.';
+
+  @override
+  String get settingsGeneralKeepAwakeSaveFailed =>
+      'Не удалось сохранить настройку.';
 }

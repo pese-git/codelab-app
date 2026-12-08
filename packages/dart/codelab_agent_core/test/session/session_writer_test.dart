@@ -163,6 +163,32 @@ void main() {
     expect(info.source, 'auto');
   });
 
+  // SESM-6: автозаголовок не перезаписывает пользовательский; решение
+  // принимается в очереди записи, по снимку после всех предыдущих записей.
+  test('an auto title is not written over a user title, a user title '
+      'is written over an auto one', () async {
+    await feed([
+      SessionTitleChanged(id, title: 'Auto', updatedAt: at),
+      SessionTitleChanged(
+        id,
+        title: 'Mine',
+        updatedAt: at,
+        source: TitleSource.user,
+      ),
+      SessionTitleChanged(id, title: 'Auto again', updatedAt: at),
+    ]);
+
+    final infos = [
+      for (final a in store.appended) a.record as SessionInfoRecord,
+    ];
+    expect(
+      [for (final i in infos) (i.title, i.source)],
+      [('Auto', 'auto'), ('Mine', 'user')],
+    );
+    // Обе записи на одной ветке: родитель — предыдущая запись.
+    expect(infos[1].parentId, infos[0].id);
+  });
+
   test('deltas, progress and other events are not written', () async {
     await feed([
       MessageDelta(id, delta: 'x', partial: answer),

@@ -2204,7 +2204,7 @@ void main() {
     );
     final shellCubit = binding.scope.resolve<CodeLabShellCubit>();
 
-    await tester.runAsync(() => shellCubit.startWith());
+    await driveInFakeZone(tester, () => shellCubit.startWith());
     await tester.pump();
     shellCubit.openCommandPalette();
     await tester.pumpAndSettle(
@@ -2251,7 +2251,7 @@ void main() {
       );
       final shellCubit = binding.scope.resolve<CodeLabShellCubit>();
 
-      await tester.runAsync(() => shellCubit.startWith());
+      await driveInFakeZone(tester, () => shellCubit.startWith());
       await tester.pump();
       shellCubit.openCommandPalette();
       await tester.pump();
@@ -2392,7 +2392,7 @@ void main() {
       );
       final shellCubit = binding.scope.resolve<CodeLabShellCubit>();
 
-      await tester.runAsync(() => shellCubit.startWith());
+      await driveInFakeZone(tester, () => shellCubit.startWith());
       await tester.pump();
       final createRequestFuture = agentTransport.sent.first;
       final createFuture = shellCubit.createSession();
@@ -2518,7 +2518,7 @@ void main() {
       );
       final shellCubit = binding.scope.resolve<CodeLabShellCubit>();
 
-      await tester.runAsync(() => shellCubit.startWith());
+      await driveInFakeZone(tester, () => shellCubit.startWith());
       await tester.pump();
       final createRequestFuture = agentTransport.sent.first;
       final createFuture = shellCubit.createSession();
@@ -2599,7 +2599,7 @@ void main() {
       );
       final shellCubit = binding.scope.resolve<CodeLabShellCubit>();
 
-      await tester.runAsync(() => shellCubit.startWith());
+      await driveInFakeZone(tester, () => shellCubit.startWith());
       await tester.pump();
       final createRequestFuture = agentTransport.sent.first;
       final createFuture = shellCubit.createSession();
@@ -2818,7 +2818,7 @@ void main() {
       );
       final shellCubit = binding.scope.resolve<CodeLabShellCubit>();
 
-      await tester.runAsync(() => shellCubit.startWith());
+      await driveInFakeZone(tester, () => shellCubit.startWith());
       await tester.pump();
       final createRequestFuture = agentTransport.sent.first;
       final createFuture = shellCubit.createSession();

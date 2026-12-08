@@ -53,6 +53,11 @@ abstract interface class AgentBackend {
   /// kit отличает ответ запроса старого соединения (`AGENTS.md` §9).
   int get generation;
 
+  /// Текущее состояние соединения ядра: по нему провайдер session-операций
+  /// читает согласованные расширения и поколение без своего кэша (change
+  /// `add-session-management-actions`, D12).
+  ClientConnectionState get connectionState;
+
   Future<ClientConnectionState> connect(AcpTransport transport);
 
   Future<ClientConnectionState> reconnect(ReconnectCommand command);
@@ -83,6 +88,30 @@ abstract interface class AgentBackend {
   Future<UsageLedgerReply> requestUsageLedger({
     required SessionId sessionId,
     bool rebuild = false,
+  });
+
+  /// `_codelab/session/rename` по id без загрузки (D2, D14, D16); только при
+  /// согласованном `sessionActions`, иначе исключение без кадра. Ошибка
+  /// агента — `SessionActionException`.
+  Future<SessionActionReply> requestRenameSession({
+    required SessionId sessionId,
+    required String cwd,
+    required String title,
+  });
+
+  /// `_codelab/session/archive` по id без загрузки; правила как у
+  /// [requestRenameSession].
+  Future<SessionActionReply> requestArchiveSession({
+    required SessionId sessionId,
+    required String cwd,
+    required bool archived,
+  });
+
+  /// `_codelab/session/delete` по id без загрузки; правила как у
+  /// [requestRenameSession].
+  Future<SessionActionReply> requestDeleteSession({
+    required SessionId sessionId,
+    required String cwd,
   });
 }
 
@@ -128,6 +157,9 @@ final class AcpClientBackend implements AgentBackend {
   int get generation => _application.generation;
 
   @override
+  ClientConnectionState get connectionState => _application.connectionState;
+
+  @override
   Future<ClientConnectionState> connect(AcpTransport transport) =>
       _application.connect(transport);
 
@@ -170,4 +202,32 @@ final class AcpClientBackend implements AgentBackend {
     required SessionId sessionId,
     bool rebuild = false,
   }) => _application.requestUsageLedger(sessionId: sessionId, rebuild: rebuild);
+
+  @override
+  Future<SessionActionReply> requestRenameSession({
+    required SessionId sessionId,
+    required String cwd,
+    required String title,
+  }) => _application.requestRenameSession(
+    sessionId: sessionId,
+    cwd: cwd,
+    title: title,
+  );
+
+  @override
+  Future<SessionActionReply> requestArchiveSession({
+    required SessionId sessionId,
+    required String cwd,
+    required bool archived,
+  }) => _application.requestArchiveSession(
+    sessionId: sessionId,
+    cwd: cwd,
+    archived: archived,
+  );
+
+  @override
+  Future<SessionActionReply> requestDeleteSession({
+    required SessionId sessionId,
+    required String cwd,
+  }) => _application.requestDeleteSession(sessionId: sessionId, cwd: cwd);
 }

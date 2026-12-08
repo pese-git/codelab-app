@@ -9,6 +9,7 @@ import 'connection/acp_error.dart';
 import 'connection/client_requests.dart';
 import 'event_projection.dart';
 import 'replay.dart';
+import 'session_actions.dart';
 import 'session_paths.dart';
 import 'subagent_chain.dart';
 import 'usage_accounting.dart';
@@ -732,6 +733,18 @@ final class SessionBridge {
     await _events?.cancel();
   }
 
+  /// Снимает мост, чья сессия уже закрыта и удалена рантаймом
+  /// (`AgentRuntime.deleteSession`; design.md change
+  /// `add-session-management-actions`, D5).
+  ///
+  /// Почему не [close]: рантайм закрыл сессию до удаления файлов, а повторное
+  /// `session.close()` после стирания не должно трогать хранилище. Остаётся
+  /// отменить таймер ожидания переподключения и подписку на события.
+  Future<void> release() async {
+    _grace?.cancel();
+    await _events?.cancel();
+  }
+
   void _expire() {
     if (!_detached) {
       return;
@@ -775,14 +788,24 @@ final class SessionBridge {
     if (event is SubagentFinished) {
       _subagentDone[event.parentToolCallId] = event;
     }
-    for (final update in projectEvent(
-      event,
-      configOptions: () => configOptions,
-      paths: paths,
-      subagentResult: event is ToolCallFinished
-          ? _subagentDone.remove(event.toolCallId)
-          : null,
-    )) {
+    // Кадр `archived` уходит только клиенту с согласием `sessionActions`:
+    // стороннему клиенту новый `session_info_update` не нужен
+    // (`15-Extensibility.md`; agent-acp-server, «Расширения
+    // _codelab/session/*»). Согласие читается в момент события.
+    final skipArchived =
+        event is SessionArchivedChanged &&
+        !sessionActionsConsent(_link.capabilities);
+    for (final update
+        in skipArchived
+            ? const <acp.SessionUpdate>[]
+            : projectEvent(
+                event,
+                configOptions: () => configOptions,
+                paths: paths,
+                subagentResult: event is ToolCallFinished
+                    ? _subagentDone.remove(event.toolCallId)
+                    : null,
+              )) {
       if (maybeEcho && update is acp.ConfigOptionUpdate) {
         _heldConfigUpdates[event.changeId!] = update;
         continue;

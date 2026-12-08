@@ -301,6 +301,119 @@ final class JsonlSessionStore implements SessionStore {
     await writeQueue.run(path, () => _drop(path));
   }
 
+  /// Необратимо стирает след сессии: журнал, `.corrupt`, каталог данных
+  /// (`usage.json`, журналы потомков любой глубины) и запись `index.json`
+  /// (agent-sessions «Удаление журнала сессии»; DEL-1, DEL-2, DEL-3; design.md
+  /// change `add-session-management-actions`, D5).
+  ///
+  /// Почему каталог данных удаляется целиком, а не по списку из журнала: поле
+  /// `journal` записи `subagent` приходит из файла и недоверенное (DEL-3), а
+  /// потомки по построению лежат плоско в `<журнал без .jsonl>/subagents/`
+  /// (`createChild`, D7). Поэтому путь из `journal` не разыменовывается вовсе:
+  /// запись, адрес которой выходит за ожидаемый каталог, только логируется
+  /// (`session.delete.child_skipped`, без пути), а удаляется ровно то, что
+  /// лежит под ключом самого хранилища. Ссылки (`Link`) не обходятся:
+  /// симлинк стирается как ссылка, цель остаётся (рекурсивное удаление
+  /// `dart:io` не заходит по ссылкам); журнал с реальным путём вне [root]
+  /// не трогается.
+  ///
+  /// Порядок: дескрипторы журнала и потомков закрываются до unlink (на
+  /// Windows открытый файл не удалить, а живая запись воссоздала бы журнал,
+  /// SES-4), всё идёт в очереди записи пути; затем забываются кеши путей, и
+  /// поздний `append` получает [SessionNotFound]. Неизвестный id — без
+  /// ошибки.
+  @override
+  Future<void> delete(SessionId id) async {
+    final path = _paths[id] ?? await _find(id);
+    if (path == null || !path.endsWith('.jsonl')) {
+      _childPaths.remove(id);
+      return;
+    }
+    if (!await _insideRoot(File(path))) {
+      _logger?.log(
+        LogLevel.warning,
+        'session.delete.outside_root',
+        fields: {'session_id': id.value},
+      );
+      return;
+    }
+    final stem = path.substring(0, path.length - '.jsonl'.length);
+    await writeQueue.run(path, () async {
+      await _logSkippedChildren(id, path, stem);
+      // Закрыть всё, что открыто под журналом и под каталогом данных.
+      for (final open in _handles.keys.toList()) {
+        if (open == path || open.startsWith('$stem/')) {
+          await _drop(open);
+        }
+      }
+      await _deleteFile(File(path));
+      await _deleteFile(File('$path.corrupt'));
+      await _deleteFile(File('$path.tmp'));
+      switch (await FileSystemEntity.type(stem, followLinks: false)) {
+        case FileSystemEntityType.link:
+          await Link(stem).delete();
+        case FileSystemEntityType.directory:
+          await Directory(stem).delete(recursive: true);
+        default:
+          break;
+      }
+    });
+    _paths.remove(id);
+    _childPaths.removeWhere((_, child) => child.startsWith('$stem/'));
+    final index = await _readIndex();
+    if (index.remove(_keyOf(path)) != null) {
+      await _writeIndex(index);
+    }
+  }
+
+  Future<void> _deleteFile(File file) async {
+    try {
+      await file.delete();
+    } on PathNotFoundException {
+      // Файла нет — цель достигнута (идемпотентность).
+    }
+  }
+
+  /// Записи `subagent` с адресом вне каталога потомков этой сессии: только
+  /// предупреждение (DEL-3). Сбой чтения журнала удаление не прерывает: оно
+  /// не зависит от содержимого.
+  Future<void> _logSkippedChildren(
+    SessionId id,
+    String path,
+    String stem,
+  ) async {
+    try {
+      final text = utf8.decode(
+        await File(path).readAsBytes(),
+        allowMalformed: true,
+      );
+      final parsed = parseSessionLines(text, id: id);
+      final expected = '${_keyOf(stem)}/subagents/';
+      for (final record in parsed.snapshot.records) {
+        if (record is! SubagentRecord) {
+          continue;
+        }
+        final journal = record.journal;
+        if (journal == null) {
+          continue;
+        }
+        final shape =
+            journal.startsWith(expected) &&
+            !journal.contains(r'\') &&
+            !journal.split('/').contains('..');
+        if (!shape) {
+          _logger?.log(
+            LogLevel.warning,
+            'session.delete.child_skipped',
+            fields: {'session_id': id.value, 'subagent_id': record.subagentId},
+          );
+        }
+      }
+    } on Object {
+      // Недоступный или непонятный журнал не мешает стиранию.
+    }
+  }
+
   /// Каталог данных сессии — путь её файла журнала без `.jsonl` (§8.9;
   /// design.md change `add-usage-ledger`, D3, D13). `null`, если журнала с
   /// таким id нет под [root] или его файл по ссылкам выходит за [root].
@@ -637,6 +750,8 @@ final class _IndexEntry {
       updatedAt: DateTime.parse(json['updatedAt']! as String),
       messageCount: json['messageCount']! as int,
       lastTurnFailed: json['lastTurnFailed']! as bool,
+      // Кеш старой версии без поля: журнал без записи архива — не в архиве.
+      archived: json['archived'] as bool? ?? false,
     ),
   );
 
@@ -655,5 +770,6 @@ final class _IndexEntry {
     'updatedAt': formatJournalTime(summary.updatedAt),
     'messageCount': summary.messageCount,
     'lastTurnFailed': summary.lastTurnFailed,
+    'archived': summary.archived,
   };
 }

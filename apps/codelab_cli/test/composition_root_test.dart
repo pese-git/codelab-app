@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:codelab_acp_protocol/codelab_acp_protocol.dart' show SessionId;
 import 'package:codelab_acp_transports/codelab_acp_transports.dart'
     show AcpTransport;
 import 'package:codelab_cli/src/composition_root.dart';
@@ -86,6 +87,46 @@ void main() {
     expect(stderr.toString(), contains('embedded.close_timeout'));
     hanging!.release.complete();
     await hanging!.disposeInner();
+  });
+
+  // Организация сессий (change `add-session-management-actions`, D19,
+  // задача 1.8): CLI интерфейса закрепления не показывает, но хранилище
+  // подключено, чтобы ядро клиента владело состоянием. Идентичность записей —
+  // `ConnectionProfile.id`.
+  test('sessionOrganization reaches the workspace: a pinned session of the '
+      'profile identity is listed from its snapshot', () async {
+    final store = InMemorySessionOrganizationStore();
+    await store.put(
+      SessionOrganizationEntry(
+        identity: embeddedCliProfile.id,
+        sessionId: const SessionId('pinned-1'),
+        pinned: true,
+        snapshot: SessionRowSnapshot(title: 'Pinned', cwd: tmp.path),
+      ),
+    );
+    final runtime = buildCliRuntime(
+      environment: {'CODELAB_HOME': '${tmp.path}/home'},
+      stderr: StringBuffer(),
+      verbose: false,
+      sessionOrganization: store,
+      embeddedOpener: scriptedEmbeddedAgentOpener(
+        llm: _script,
+        codelabHome: '${tmp.path}/home',
+        logger: const CliEmbeddedLogger.silent(),
+      ),
+    );
+    addTearDown(runtime.dispose);
+
+    await runtime.workspace.connect(
+      embeddedCliProfile,
+      projectDirectory: tmp.path,
+    );
+
+    final row = runtime.workspace.current.sessions.singleWhere(
+      (session) => session.id.value == 'pinned-1',
+    );
+    expect(row.isPinned, isTrue);
+    expect(row.title, 'Pinned');
   });
 
   test('a hanging embedded agent is announced by one stderr line even '

@@ -16,7 +16,10 @@ const _supportedExtensionVersion = 1;
 /// клиент показывает их вложенными строками, поэтому агент вправе слать кадры
 /// потомков с `_meta.codelab.parentToolCallId`) и `usage` (уведомление
 /// `_codelab/session/usage`, change `add-usage-extension`, D3, D21 Т1: агент
-/// шлёт снимки расхода только объявившему клиенту).
+/// шлёт снимки расхода только объявившему клиенту) и `sessionActions`
+/// (`_codelab/session/rename|archive|delete`, change
+/// `add-session-management-actions`, D3: агент подтверждает его эхом и
+/// только тогда отдаёт `archived` в `session/list` и `session_info_update`).
 ///
 /// Для чего: `initialize` кладёт его в `ClientCapabilities.meta`; агент
 /// отвечает блоком объявлений, только если этот объект пришёл. Других
@@ -27,6 +30,7 @@ const Map<String, Object?> codelabClientExtensionsMeta = {
     'subagents': {'version': _supportedExtensionVersion},
     'subagentToolCalls': {'version': _supportedExtensionVersion},
     'usage': {'version': _supportedExtensionVersion},
+    'sessionActions': {'version': _supportedExtensionVersion},
   },
 };
 
@@ -50,6 +54,7 @@ final class CodelabExtensions {
     this.subagentToolCalls = false,
     this.usage = false,
     this.usageLedger = false,
+    this.sessionActions = false,
     this.subagentsMaxDepth,
   });
 
@@ -81,6 +86,7 @@ final class CodelabExtensions {
       subagentToolCalls: known('subagentToolCalls') != null,
       usage: known('usage') != null,
       usageLedger: known('usageLedger') != null,
+      sessionActions: known('sessionActions') != null,
       subagentsMaxDepth: maxDepth is int && maxDepth > 0 ? maxDepth : null,
     );
   }
@@ -97,6 +103,12 @@ final class CodelabExtensions {
   /// `_codelab/session/usage/ledger` (change `add-usage-ledger`, D7, D9).
   /// Клиент ключ НЕ объявляет: запрос шлёт он сам.
   final bool usageLedger;
+
+  /// Агент подтвердил `sessionActions: {"version": 1}` (change
+  /// `add-session-management-actions`, D3): доступны `_codelab/session/rename`,
+  /// `archive`, `delete`, а `archived` приходит от агента. Одно согласование
+  /// на весь набор; клиент ключ объявляет сам.
+  final bool sessionActions;
 
   /// `subagents.maxDepth`; `null` — не объявлено или неверной формы.
   final int? subagentsMaxDepth;

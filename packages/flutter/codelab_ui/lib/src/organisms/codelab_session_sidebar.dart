@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:fluent_ui/fluent_ui.dart';
 
 import '../atomics/atomics.dart';
@@ -29,11 +31,34 @@ class CodeLabSessionListItem {
     required this.status,
     this.subtitle,
     this.updatedLabel,
+    this.pinned = false,
+    this.archived = false,
+    this.unread = false,
+    this.canRename = false,
+    this.canArchive = false,
+    this.canDelete = false,
   });
 
   final String id;
   final String title;
   final CodeLabSessionStatus status;
+
+  /// Организация строки (change `add-session-management-actions`): виджет её
+  /// только рисует и ничего не выводит сам — признаки и порядок даёт хост из
+  /// `SessionView`/`SessionSummaryView` ядра клиента (D4, D9, D21).
+  ///
+  /// [pinned] — иконка закрепления `session-row-pinned`; [unread] — точка
+  /// `session-row-unread`; [archived] — строка из представления «Archived»
+  /// (пункт меню читается `Unarchive`).
+  final bool pinned;
+  final bool archived;
+  final bool unread;
+
+  /// Доступность пунктов меню строки `Rename`/`Archive`/`Delete` — признаки
+  /// самой строки (D21). `Pin` доступен всегда.
+  final bool canRename;
+  final bool canArchive;
+  final bool canDelete;
 
   /// Вторая строка (обычно `cwd`); в сайдбаре по проектам — подсказка строки,
   /// проект и так виден заголовком группы.
@@ -69,6 +94,7 @@ class CodeLabSidebarProject {
     this.current = false,
     this.expanded = false,
     this.sessions = const [],
+    this.archivedSessions = const [],
   });
 
   /// Полный путь папки — идентификатор группы и подсказка заголовка.
@@ -83,6 +109,11 @@ class CodeLabSidebarProject {
   /// упала. Параметр без логики — решение принимает хост.
   final bool expanded;
   final List<CodeLabSessionListItem> sessions;
+
+  /// Архивные сессии группы: показываются отдельным представлением
+  /// «Archived» (`session-archived-view`), в [sessions] их нет (хост делит
+  /// список; `add-session-management-actions`, D4).
+  final List<CodeLabSessionListItem> archivedSessions;
 }
 
 /// Сайдбар сессий по проектам.
@@ -115,6 +146,10 @@ class CodeLabSessionSidebar extends StatefulWidget {
     this.onSettings,
     this.emptyLabel,
     this.noProjectsLabel,
+    this.onSessionRename,
+    this.onSessionPinChanged,
+    this.onSessionArchiveChanged,
+    this.onSessionDelete,
     super.key,
   });
 
@@ -130,6 +165,20 @@ class CodeLabSessionSidebar extends StatefulWidget {
       ValueKey('sidebar-project-$name');
 
   static ValueKey<String> sessionKey(String id) => ValueKey('session-$id');
+
+  /// Кнопка `…` строки сессии (одинаковый ключ у всех строк: искать внутри
+  /// [sessionKey]) и пункты её меню (`add-session-management-actions`, D14).
+  static const rowActionsKey = ValueKey('session-row-actions');
+  static const actionRenameKey = ValueKey('session-action-rename');
+  static const actionPinKey = ValueKey('session-action-pin');
+  static const actionArchiveKey = ValueKey('session-action-archive');
+  static const actionDeleteKey = ValueKey('session-action-delete');
+
+  /// Признаки строки и представление «Archived».
+  static const rowPinnedKey = ValueKey('session-row-pinned');
+  static const rowUnreadKey = ValueKey('session-row-unread');
+  static const archivedToggleKey = ValueKey('session-archived-toggle');
+  static const archivedViewKey = ValueKey('session-archived-view');
 
   final List<CodeLabSidebarProject> projects;
   final String? activeSessionId;
@@ -159,6 +208,17 @@ class CodeLabSessionSidebar extends StatefulWidget {
   /// projects yet.», `add-empty-project-screen`, D9, D11).
   final String? noProjectsLabel;
 
+  /// Действия меню строки (`add-session-management-actions`, D14): работают
+  /// по `sessionId` и НЕ выбирают строку. Пункт показывается, если колбэк
+  /// задан и признак строки (`canRename`/`canArchive`/`canDelete`) истинен;
+  /// `Pin` — всегда, когда задан [onSessionPinChanged]. Решения («можно ли»,
+  /// подтверждение удаления, исполнение) принимает хост, виджет только
+  /// сообщает выбор.
+  final CodeLabSessionSelected? onSessionRename;
+  final void Function(String sessionId, bool pinned)? onSessionPinChanged;
+  final void Function(String sessionId, bool archived)? onSessionArchiveChanged;
+  final CodeLabSessionSelected? onSessionDelete;
+
   @override
   State<CodeLabSessionSidebar> createState() => _CodeLabSessionSidebarState();
 }
@@ -170,6 +230,10 @@ class _CodeLabSessionSidebarState extends State<CodeLabSessionSidebar> {
   /// новый текущий заново.
   bool _currentCollapsed = false;
   String? _currentPath;
+
+  /// Показано представление «Archived» вместо основного списка: временное
+  /// состояние окна, как и фильтр; решения о том, что архивно, у хоста.
+  bool _showArchived = false;
 
   @override
   void initState() {
@@ -189,6 +253,7 @@ class _CodeLabSessionSidebarState extends State<CodeLabSessionSidebar> {
     if (current?.path != _currentPath) {
       _currentPath = current?.path;
       _currentCollapsed = false;
+      _showArchived = false;
     }
     final theme = FluentTheme.of(context);
     return DecoratedBox(
@@ -317,35 +382,99 @@ class _CodeLabSessionSidebarState extends State<CodeLabSessionSidebar> {
         ),
       ),
       if (expanded) ...[
-        if (sessions.isEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(38, 6, 8, 6),
-            child: CodeLabText(
-              query.isEmpty
-                  ? widget.emptyLabel ?? strings.codeLabSidebarNoSessions
-                  : strings.codeLabSidebarNoMatchingSessions,
-              role: CodeLabTextRole.caption,
+        // Без архивных сессий представление «Archived» не держится: после
+        // последнего `Unarchive` показывается основной список.
+        if (project.current &&
+            _showArchived &&
+            project.archivedSessions.isNotEmpty)
+          ..._archivedView(project, query)
+        else ...[
+          if (sessions.isEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(38, 6, 8, 6),
+              child: CodeLabText(
+                query.isEmpty
+                    ? widget.emptyLabel ?? strings.codeLabSidebarNoSessions
+                    : strings.codeLabSidebarNoMatchingSessions,
+                role: CodeLabTextRole.caption,
+              ),
             ),
-          ),
-        for (final session in sessions)
-          _SessionRow(
-            session: session,
-            selected: session.id == widget.activeSessionId,
-            onSelected: () => widget.onSessionSelected(session.id),
-          ),
-        if (widget.onLoadMore != null && query.isEmpty)
-          Padding(
-            padding: const EdgeInsetsDirectional.only(start: 18),
-            child: _PaneRow(
-              key: CodeLabSessionSidebar.loadMoreKey,
-              icon: FluentIcons.chevron_down_med,
-              label: strings.codeLabSidebarLoadMore,
-              onPressed: widget.onLoadMore,
+          for (final session in sessions) _sessionRow(session),
+          if (widget.onLoadMore != null && query.isEmpty)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 18),
+              child: _PaneRow(
+                key: CodeLabSessionSidebar.loadMoreKey,
+                icon: FluentIcons.chevron_down_med,
+                label: strings.codeLabSidebarLoadMore,
+                onPressed: widget.onLoadMore,
+              ),
             ),
-          ),
+          if (project.current && project.archivedSessions.isNotEmpty)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 18),
+              child: _PaneRow(
+                key: CodeLabSessionSidebar.archivedToggleKey,
+                icon: FluentIcons.archive,
+                label: strings.codeLabSidebarArchived,
+                trailing: '${project.archivedSessions.length}',
+                onPressed: () => setState(() => _showArchived = true),
+              ),
+            ),
+        ],
       ],
     ];
   }
+
+  /// Представление «Archived» (`session-archived-view`): архивные сессии
+  /// проекта и возврат к основному списку. Строки те же, что в основном
+  /// списке; `Unarchive` — пункт их меню.
+  List<Widget> _archivedView(CodeLabSidebarProject project, String query) {
+    final strings = codeLabStringsOf(context);
+    final archived = [
+      for (final session in project.archivedSessions)
+        if (query.isEmpty || session.title.toLowerCase().contains(query))
+          session,
+    ];
+    return [
+      Padding(
+        padding: const EdgeInsetsDirectional.only(start: 18),
+        child: _PaneRow(
+          icon: FluentIcons.back,
+          label: strings.codeLabSidebarArchivedBack,
+          onPressed: () => setState(() => _showArchived = false),
+        ),
+      ),
+      KeyedSubtree(
+        key: CodeLabSessionSidebar.archivedViewKey,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (archived.isEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(38, 6, 8, 6),
+                child: CodeLabText(
+                  strings.codeLabSidebarNoArchived,
+                  role: CodeLabTextRole.caption,
+                ),
+              ),
+            for (final session in archived) _sessionRow(session),
+          ],
+        ),
+      ),
+    ];
+  }
+
+  Widget _sessionRow(CodeLabSessionListItem session) => _SessionRow(
+    key: ValueKey('row-${session.id}'),
+    session: session,
+    selected: session.id == widget.activeSessionId,
+    onSelected: () => widget.onSessionSelected(session.id),
+    onRename: widget.onSessionRename,
+    onPinChanged: widget.onSessionPinChanged,
+    onArchiveChanged: widget.onSessionArchiveChanged,
+    onDelete: widget.onSessionDelete,
+  );
 
   Widget _buildCompact(CodeLabSidebarProject? current) {
     final strings = codeLabStringsOf(context);
@@ -458,41 +587,146 @@ class _PaneRow extends StatelessWidget {
   }
 }
 
-class _SessionRow extends StatelessWidget {
+/// Строка сессии с меню действий (`add-session-management-actions`, D14).
+///
+/// Почему StatefulWidget: у `FlyoutController` меню должен быть владелец с
+/// `dispose`; больше состояния у строки нет — признаки приходят от хоста.
+///
+/// Как работает меню: кнопка `…` (`session-row-actions`, фокусируется и
+/// открывается с клавиатуры) и правый клик по строке открывают один и тот же
+/// `MenuFlyout`. Выбор пункта вызывает колбэк хоста по `sessionId`; строка при
+/// этом НЕ выбирается и активная сессия не меняется.
+class _SessionRow extends StatefulWidget {
   const _SessionRow({
     required this.session,
     required this.selected,
     required this.onSelected,
+    required this.onRename,
+    required this.onPinChanged,
+    required this.onArchiveChanged,
+    required this.onDelete,
+    super.key,
   });
 
   final CodeLabSessionListItem session;
   final bool selected;
   final VoidCallback onSelected;
+  final CodeLabSessionSelected? onRename;
+  final void Function(String sessionId, bool pinned)? onPinChanged;
+  final void Function(String sessionId, bool archived)? onArchiveChanged;
+  final CodeLabSessionSelected? onDelete;
+
+  @override
+  State<_SessionRow> createState() => _SessionRowState();
+}
+
+class _SessionRowState extends State<_SessionRow> {
+  final _menu = FlyoutController();
+
+  @override
+  void dispose() {
+    _menu.dispose();
+    super.dispose();
+  }
+
+  bool get _hasMenu =>
+      widget.onPinChanged != null ||
+      (widget.session.canRename && widget.onRename != null) ||
+      (widget.session.canArchive && widget.onArchiveChanged != null) ||
+      (widget.session.canDelete && widget.onDelete != null);
+
+  void _openMenu() {
+    if (!_hasMenu) return;
+    unawaited(_menu.showFlyout<void>(builder: _buildMenu));
+  }
+
+  Widget _buildMenu(BuildContext context) {
+    final strings = codeLabStringsOf(context);
+    final session = widget.session;
+    return MenuFlyout(
+      items: [
+        if (session.canRename && widget.onRename != null)
+          MenuFlyoutItem(
+            key: CodeLabSessionSidebar.actionRenameKey,
+            leading: const Icon(FluentIcons.rename),
+            text: Text(strings.codeLabSessionActionRename),
+            onPressed: () => widget.onRename!(session.id),
+          ),
+        if (widget.onPinChanged != null)
+          MenuFlyoutItem(
+            key: CodeLabSessionSidebar.actionPinKey,
+            leading: Icon(
+              session.pinned ? FluentIcons.unpin : FluentIcons.pinned,
+            ),
+            text: Text(
+              session.pinned
+                  ? strings.codeLabSessionActionUnpin
+                  : strings.codeLabSessionActionPin,
+            ),
+            onPressed: () => widget.onPinChanged!(session.id, !session.pinned),
+          ),
+        if (session.canArchive && widget.onArchiveChanged != null)
+          MenuFlyoutItem(
+            key: CodeLabSessionSidebar.actionArchiveKey,
+            leading: const Icon(FluentIcons.archive),
+            text: Text(
+              session.archived
+                  ? strings.codeLabSessionActionUnarchive
+                  : strings.codeLabSessionActionArchive,
+            ),
+            onPressed: () =>
+                widget.onArchiveChanged!(session.id, !session.archived),
+          ),
+        if (session.canDelete && widget.onDelete != null) ...[
+          const MenuFlyoutSeparator(),
+          MenuFlyoutItem(
+            key: CodeLabSessionSidebar.actionDeleteKey,
+            leading: const Icon(FluentIcons.delete),
+            text: Text(strings.codeLabSessionActionDelete),
+            onPressed: () => widget.onDelete!(session.id),
+          ),
+        ],
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = FluentTheme.of(context);
-    final badge = _statusBadge(codeLabStringsOf(context), session.status);
+    final strings = codeLabStringsOf(context);
+    final session = widget.session;
+    final badge = _statusBadge(strings, session.status);
     final row = HoverButton(
       key: CodeLabSessionSidebar.sessionKey(session.id),
-      onPressed: onSelected,
+      onPressed: widget.onSelected,
       builder: (context, states) => Container(
         height: 36,
         margin: const EdgeInsets.symmetric(vertical: 1),
-        padding: const EdgeInsetsDirectional.only(start: 30, end: 8),
+        padding: const EdgeInsetsDirectional.only(start: 30, end: 2),
         decoration: BoxDecoration(
-          color: selected
+          color: widget.selected
               ? theme.resources.subtleFillColorSecondary
               : states.isHovered
               ? theme.resources.subtleFillColorTertiary
               : null,
           borderRadius: BorderRadius.circular(4),
-          border: selected
+          border: widget.selected
               ? Border(left: BorderSide(color: theme.accentColor, width: 3))
               : null,
         ),
         child: Row(
           children: [
+            if (session.pinned) ...[
+              Tooltip(
+                message: strings.codeLabSessionPinned,
+                child: const Icon(
+                  FluentIcons.pinned,
+                  key: CodeLabSessionSidebar.rowPinnedKey,
+                  size: 11,
+                ),
+              ),
+              const SizedBox(width: 6),
+            ],
             Expanded(
               child: CodeLabText(
                 session.title,
@@ -504,12 +738,52 @@ class _SessionRow extends StatelessWidget {
               const SizedBox(width: 6),
               CodeLabBadge(label: badge, tone: _statusTone(session.status)),
             ],
+            if (session.unread) ...[
+              const SizedBox(width: 6),
+              Tooltip(
+                message: strings.codeLabSessionUnread,
+                child: Container(
+                  key: CodeLabSessionSidebar.rowUnreadKey,
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: theme.accentColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ),
+            ],
+            if (_hasMenu)
+              // Компактная кнопка 24x24: в узком сайдбаре и на русском статус
+              // «Не загружена» рядом с обычной (32 px) кнопкой не помещался.
+              SizedBox(
+                width: 24,
+                height: 24,
+                child: IconButton(
+                  key: CodeLabSessionSidebar.rowActionsKey,
+                  icon: const Icon(FluentIcons.more, size: 12),
+                  style: ButtonStyle(
+                    padding: WidgetStatePropertyAll(EdgeInsets.zero),
+                  ),
+                  onPressed: _openMenu,
+                ),
+              ),
           ],
         ),
       ),
     );
     final subtitle = session.subtitle;
-    return subtitle == null ? row : Tooltip(message: subtitle, child: row);
+    final shown = subtitle == null
+        ? row
+        : Tooltip(message: subtitle, child: row);
+    return FlyoutTarget(
+      controller: _menu,
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onSecondaryTap: _openMenu,
+        child: shown,
+      ),
+    );
   }
 }
 

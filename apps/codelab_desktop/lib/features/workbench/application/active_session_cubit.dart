@@ -373,6 +373,16 @@ final class ActiveSessionCubit extends ShellPartCubit<ActiveSessionState> {
     );
   }
 
+  /// Показываемой сессии нет: стартовый экран проекта (архив или удаление
+  /// активной сессии, change `add-session-management-actions`, D14). Подписка
+  /// на `SessionView` снимается, лента и панели пустеют; черновик композера
+  /// сбрасывается вместе с сессией.
+  void showNone() {
+    _shown = null;
+    emit(const ActiveSessionState());
+    _watchView(null);
+  }
+
   /// Выбрана сессия, которой нет в ядре клиента: показывать нечего, кроме
   /// её очереди.
   void showMissing(String sessionId) {

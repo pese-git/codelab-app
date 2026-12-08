@@ -4,7 +4,7 @@
     "14-Slash Commands.md#advertising-commands",
     "14-Slash Commands.md#running-commands"
   ],
-  "description": "Встроенные slash-команды без модели (R-08; agent-core-architecture §13.4, §13.6; design.md change add-agent-builtin-slash-commands, D2, D4, Q1): после session/new список содержит compact, mode, model, status, usage, mcp, help (config нет — у прогона нет источника конфигурации). «/help» отвечает одним agent_message_chunk побайтово: строка «Commands:» и по строке «/<name>[ <hint>] - <description>» на команду в порядке списка; end_turn. Неизвестная «/nope» не уходит модели и не даёт ошибку протокола: agent_message_chunk «Unknown command: /nope. Run /help to list commands.» и end_turn. Scripted-модель не получает запросов.",
+  "description": "Встроенные slash-команды без модели (R-08; agent-core-architecture §13.4, §13.6; design.md change add-agent-builtin-slash-commands, D2, D4, Q1): после session/new список содержит compact, mode, model, status, usage, mcp, rename, help (config нет — у прогона нет источника конфигурации). «/help» отвечает одним agent_message_chunk побайтово: строка «Commands:» и по строке «/<name>[ <hint>] - <description>» на команду в порядке списка; end_turn. Неизвестная «/nope» не уходит модели и не даёт ошибку протокола: agent_message_chunk «Unknown command: /nope. Run /help to list commands.» и end_turn. Scripted-модель не получает запросов.",
   "goals": [
     "R-08"
   ],
@@ -92,7 +92,7 @@
     },
     {
       "dir": "a2c",
-      "note": "R-08, agent-core-architecture §13.4: встроенные команды MVP в порядке правила (compact, mode, model, status, mcp, help); config нет — у прогона нет источника конфигурации",
+      "note": "R-08, agent-core-architecture §13.4: встроенные команды MVP в порядке правила (compact, mode, model, status, mcp, rename, help); config нет — у прогона нет источника конфигурации",
       "frame": {
         "jsonrpc": "2.0",
         "method": "session/update",
@@ -141,6 +141,13 @@
                 }
               },
               {
+                "name": "rename",
+                "description": "Set a custom title for this session",
+                "input": {
+                  "hint": "<title>"
+                }
+              },
+              {
                 "name": "help",
                 "description": "List commands"
               }
@@ -181,7 +188,7 @@
             "sessionUpdate": "agent_message_chunk",
             "content": {
               "type": "text",
-              "text": "Commands:\n/compact [focus] - Compact the session history\n/mode plan | ask | standard | accept-edits | bypass - Switch the session mode\n/model provider/model - Switch the model\n/status - Show the model, mode, working directory and MCP servers\n/usage [rebuild] - Show token usage and cost of the session\n/mcp list | reload [<id>] | enable <id> | disable <id> - List, reload, enable or disable MCP servers\n/help - List commands"
+              "text": "Commands:\n/compact [focus] - Compact the session history\n/mode plan | ask | standard | accept-edits | bypass - Switch the session mode\n/model provider/model - Switch the model\n/status - Show the model, mode, working directory and MCP servers\n/usage [rebuild] - Show token usage and cost of the session\n/mcp list | reload [<id>] | enable <id> | disable <id> - List, reload, enable or disable MCP servers\n/rename <title> - Set a custom title for this session\n/help - List commands"
             }
           }
         }

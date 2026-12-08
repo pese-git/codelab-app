@@ -418,6 +418,45 @@ final _stateChecks = <String, _StateCheck>{
     expect(turn.approvals, hasLength(2));
     expect(result.environment!.fileSystem.files['README.md'], '# baz\n');
   },
+  // Действия над сессией через расширение `sessionActions` (change
+  // `add-session-management-actions`, задача 9.1): драйвер пишет коды отказов
+  // агента в `sessionActionResults` (`null` — успех) и страницы `session/list`
+  // в `sessionListPages`.
+  'acp/session-rename': (user, _) {
+    // id3 пустой title → -32602; id4 несуществующая → -32002; id5 успех (D5).
+    expect(user.sessionActionResults.map((e) => e?.code), [
+      -32602,
+      -32002,
+      null,
+    ]);
+    // Два `session/list`: до переименования и после (source user, SESM-6).
+    expect(user.sessionListPages.map((p) => p.sessions.single.title), [
+      'Почини тест парсера',
+      'Release prep',
+    ]);
+  },
+  'acp/session-archive': (user, _) {
+    // id3 несуществующая → -32002; id4 archive true; id6 archive false (D5).
+    expect(user.sessionActionResults.map((e) => e?.code), [-32002, null, null]);
+    // Три `session/list`: признак агента latest-wins (false → true → false).
+    expect(user.sessionListPages.map((p) => p.sessions.single.archived), [
+      false,
+      true,
+      false,
+    ]);
+  },
+  'acp/session-delete': (user, _) {
+    final results = user.sessionActionResults;
+    // id2 успех; id5 повтор идемпотентен; id6 не ULID → -32602; id9 занятая
+    // сессия → -32602 с reason sessionBusy (D5).
+    expect(results.map((e) => e?.code), [null, null, -32602, -32602]);
+    expect(results[2]!.isBusy, isFalse);
+    expect(results[3]!.isBusy, isTrue);
+    // Единственный `session/list` после удаления пуст; `session/load`
+    // удалённой сессии дал ошибку — tombstone её не воскрешает (D14).
+    expect(user.sessionListPages.single.sessions, isEmpty);
+    expect(user.sessionLoadErrors, hasLength(1));
+  },
   'acp/session-info-title': (user, _) {
     expect(_lastTurn(user).status, PromptTurnStatus.completed);
     expect(

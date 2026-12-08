@@ -73,6 +73,11 @@ final class WorkspaceRestorer {
   /// снимке, пока пользователь их не откроет (ленивая загрузка, D6 шаг 2).
   final _pending = <SessionId, SessionRef>{};
 
+  /// Сессии, удалённые в этом запуске (`forget`): в снимок они не попадают ни
+  /// строкой, ни активной (D22 change `add-session-management-actions`).
+  /// Идентификаторы сессий не переиспользуются, поэтому набор не чистится.
+  final _forgotten = <SessionId>{};
+
   /// Проект, которому принадлежат [_restoring] и [_pending]; `null` — снимок
   /// без проекта или восстанавливать уже нечего.
   String? _snapshotProject;
@@ -105,6 +110,35 @@ final class WorkspaceRestorer {
   WorkspaceSnapshot? _written;
   WorkspaceSnapshot? _wanted;
   Future<void>? _writing;
+
+  /// Забывает удалённую сессию [id]: после этого она отсутствует в любой
+  /// последующей записи снимка — ни в `openSessions`, ни в `activeSessionId`.
+  ///
+  /// Почему: `deleteSession` рестореру ничего не сообщал, а [_pending] чистился
+  /// только при сбое восстановления, смене проекта и [skip] — не открытая в
+  /// этом запуске, но удалённая сессия возвращалась после перезапуска строкой
+  /// `notLoaded` (D22; персистентный близнец очистки `SessionOrganizationStore`).
+  ///
+  /// Как использовать: рабочее пространство зовёт после успешного удаления
+  /// агентом. Работает и пока [restoreAfterConnect] ждёт `session/load`.
+  void forget(SessionId id) {
+    _forgotten.add(id);
+    _pending.remove(id);
+    final snapshot = _restoring;
+    if (snapshot != null) {
+      _restoring = WorkspaceSnapshot(
+        projectDirectory: snapshot.projectDirectory,
+        activeSessionId: snapshot.activeSessionId == id
+            ? null
+            : snapshot.activeSessionId,
+        openSessions: [
+          for (final session in snapshot.openSessions)
+            if (session.id != id) session,
+        ],
+      );
+    }
+    _observeCurrent();
+  }
 
   /// Старт без восстановления (D9): снимок прошлого запуска не читается, и
   /// первое подключение ничего по нему не восстанавливает, но запись снимка
@@ -260,7 +294,11 @@ final class WorkspaceRestorer {
       } else {
         try {
           await _host.loadSession(active, cwd: cwd);
-          _host.activate(active);
+          // Сессию могли удалить, пока шёл `session/load` (D22): не
+          // активируем удалённую.
+          if (!_forgotten.contains(active)) {
+            _host.activate(active);
+          }
         } on Object {
           _pending.remove(active);
           await _host.newSessionWithNotice(
@@ -308,13 +346,16 @@ final class WorkspaceRestorer {
     }
     final opened = [
       for (final session in state.sessions)
-        if (session.status != SessionStatusView.notLoaded)
+        if (session.status != SessionStatusView.notLoaded &&
+            !_forgotten.contains(session.id))
           SessionRef(id: session.id, cwd: session.cwd),
     ];
     final openedIds = {for (final session in opened) session.id};
     final next = WorkspaceSnapshot(
       projectDirectory: state.projectDirectory ?? _restoring?.projectDirectory,
-      activeSessionId: state.activeSessionId ?? _restoring?.activeSessionId,
+      activeSessionId: _liveActive(
+        state.activeSessionId ?? _restoring?.activeSessionId,
+      ),
       openSessions: [
         ...opened,
         for (final session in _pending.values)
@@ -327,6 +368,9 @@ final class WorkspaceRestorer {
     _wanted = next;
     _writing ??= _drain();
   }
+
+  SessionId? _liveActive(SessionId? id) =>
+      id != null && _forgotten.contains(id) ? null : id;
 
   /// Сколько [flush] ждёт идущее чтение снимка. Почему есть предел:
   /// хранилище может зависнуть (заблокированный файл, сетевой диск), и

@@ -23,6 +23,7 @@ import '../application/ui_mappers.dart'
     show connectionTooltipOf, sidebarProjectsOf;
 import 'widgets/main_pane.dart';
 import 'widgets/secret_migration_banner.dart';
+import 'widgets/session_action_dialogs.dart';
 import 'widgets/workbench_agents_pane.dart';
 
 /// Рабочее место CodeLab: каркас из app bar, сайдбара по проектам, панели
@@ -225,6 +226,29 @@ class CodeLabShell extends StatelessWidget {
                         .compactFor(defaultTargetPlatform),
                     onSettings: () =>
                         _openSettings(context, SettingsOpenSource.sidebar),
+                    // Меню строки (change `add-session-management-actions`,
+                    // D14): действия по id, без загрузки сессии. Доступность
+                    // пунктов — признаки самой строки; хост её не вычисляет.
+                    onSessionRename: (id) => unawaited(
+                      showRenameSessionDialog(
+                        context,
+                        cubit: cubit,
+                        sessionId: id,
+                        currentTitle: _titleOfSession(state, id),
+                      ),
+                    ),
+                    onSessionPinChanged: (id, pinned) =>
+                        unawaited(cubit.setSessionPinned(id, pinned)),
+                    onSessionArchiveChanged: (id, archived) =>
+                        unawaited(cubit.setSessionArchived(id, archived)),
+                    onSessionDelete: (id) => unawaited(
+                      showDeleteSessionDialog(
+                        context,
+                        cubit: cubit,
+                        sessionId: id,
+                        title: _titleOfSession(state, id),
+                      ),
+                    ),
                   ),
                   sessionPane: WorkbenchMainPane(
                     state: state,
@@ -289,6 +313,14 @@ class CodeLabShell extends StatelessWidget {
       },
     );
   }
+}
+
+/// Заголовок строки сессии [id] для диалогов меню; без строки — сам id.
+String _titleOfSession(CodeLabShellState state, String id) {
+  for (final row in state.sessions) {
+    if (row.id == id) return row.title;
+  }
+  return id;
 }
 
 /// Открывает настройки: Cmd/Ctrl+, и кнопка «Settings» сайдбара.

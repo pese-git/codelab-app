@@ -18,11 +18,16 @@ final class KitAgent {
     AgentCapabilities capabilities = const AgentCapabilities(),
     this.snapshots,
     this.clock,
+    this.organization,
   }) {
     transport.initializeAgentCapabilities = capabilities;
   }
 
   final WorkspaceSnapshotStore? snapshots;
+
+  /// Хранилище организации сессий (закрепление, `archivedLocal`); без него
+  /// организация живёт только в памяти (change `add-session-management-actions`).
+  final SessionOrganizationStore? organization;
 
   /// Часы kit для времени работающих строк панели Agents (D49 Т3);
   /// без них — `DateTime.now`.
@@ -45,6 +50,7 @@ final class KitAgent {
     resolvers: [ConfigTransportResolver(stdio: (_) => transport)],
     snapshots: snapshots,
     clock: clock,
+    organization: organization,
   );
   final diagnostics = <WorkspaceDiagnostic>[];
   StreamSubscription<WorkspaceDiagnostic>? _subscription;

@@ -306,6 +306,12 @@ sealed class AcpSession with _$AcpSession {
     required SessionId id,
     required String cwd,
     String? title,
+
+    /// Признак архива от агента (`session_info_update` с
+    /// `_meta.codelab.archived`, change `add-session-management-actions`,
+    /// D4). `null` — агент признак не присылал; кадр без ключа значение не
+    /// меняет (title-only апдейт не «разархивирует»).
+    bool? archived,
     @Default(SessionLifecycleStatus.idle) SessionLifecycleStatus status,
     @Default([]) List<PromptTurn> turns,
     SessionModeState? modes,

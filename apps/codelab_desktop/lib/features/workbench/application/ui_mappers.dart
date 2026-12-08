@@ -56,6 +56,7 @@ const _promptTitleMaxLength = 60;
 CodeLabSessionListItem sessionListItemOf(
   AcpSession session, {
   required AppLocalizations l10n,
+  SessionRowOrganization organization = SessionRowOrganization.none,
 }) {
   final title = session.title?.trim().isNotEmpty == true
       ? session.title!.trim()
@@ -66,7 +67,61 @@ CodeLabSessionListItem sessionListItemOf(
     status: _sessionStatusOf(session.status),
     subtitle: session.cwd,
     updatedLabel: l10n.workbenchSessionActive,
+    pinned: organization.pinned,
+    archived: organization.archived,
+    unread: organization.unread,
+    canRename: organization.canRename,
+    canArchive: organization.canArchive,
+    canDelete: organization.canDelete,
   );
+}
+
+/// Организация строки сайдбара: признаки закрепления, архива, «непрочитано» и
+/// доступности пунктов меню (change `add-session-management-actions`, D4, D9,
+/// D21).
+///
+/// Почему отдельный тип: признаки выводит ядро клиента (`SessionView` у
+/// загруженной сессии, `SessionSummaryView` у не загруженной), а хост их только
+/// переносит в [CodeLabSessionListItem]; свою политику («можно ли удалить»,
+/// «чьё это состояние») хост не вычисляет. Для чего: единый вход обоих
+/// маппера-ов строки. Как использовать: [SessionRowOrganization.ofView] и
+/// [SessionRowOrganization.ofSummary] — единственные места чтения признаков.
+final class SessionRowOrganization {
+  const SessionRowOrganization({
+    this.pinned = false,
+    this.archived = false,
+    this.unread = false,
+    this.canRename = false,
+    this.canArchive = false,
+    this.canDelete = false,
+  });
+
+  /// Признаки загруженной сессии — из её `SessionView`.
+  SessionRowOrganization.ofView(SessionView view)
+    : pinned = view.isPinned,
+      archived = view.isArchived,
+      unread = view.isUnread,
+      canRename = view.canRename,
+      canArchive = view.canArchive,
+      canDelete = view.canDelete;
+
+  /// Признаки не загруженной строки — из её `SessionSummaryView` (D21).
+  SessionRowOrganization.ofSummary(SessionSummaryView summary)
+    : pinned = summary.isPinned,
+      archived = summary.isArchived,
+      unread = summary.isUnread,
+      canRename = summary.canRename,
+      canArchive = summary.canArchive,
+      canDelete = summary.canDelete;
+
+  static const none = SessionRowOrganization();
+
+  final bool pinned;
+  final bool archived;
+  final bool unread;
+  final bool canRename;
+  final bool canArchive;
+  final bool canDelete;
 }
 
 String? _firstPromptTitle(AcpSession session) {
@@ -92,6 +147,7 @@ CodeLabSessionListItem sessionListItemOfSummary(
   SessionSummaryView summary, {
   required AppLocalizations l10n,
 }) {
+  final organization = SessionRowOrganization.ofSummary(summary);
   final title = summary.title?.trim();
   final updated = summary.updatedAt?.toLocal();
   return CodeLabSessionListItem(
@@ -104,6 +160,12 @@ CodeLabSessionListItem sessionListItemOfSummary(
     updatedLabel: updated == null
         ? null
         : l10n.workbenchSessionUpdated(_minuteOf(updated)),
+    pinned: organization.pinned,
+    archived: organization.archived,
+    unread: organization.unread,
+    canRename: organization.canRename,
+    canArchive: organization.canArchive,
+    canDelete: organization.canDelete,
   );
 }
 
@@ -1083,8 +1145,18 @@ List<CodeLabSidebarProject> sidebarProjectsOf({
   };
   final byPath = <String, List<CodeLabSessionListItem>>{};
   final underSelected = <CodeLabSessionListItem>[];
-  for (final session in sessions) {
+  final archivedByPath = <String, List<CodeLabSessionListItem>>{};
+  final archivedUnderSelected = <CodeLabSessionListItem>[];
+  for (final session in sessionsInSidebarOrder(sessions)) {
     final folder = sessionFolders[session.id];
+    final underOther = folder != null && otherPaths.contains(folder);
+    if (session.archived) {
+      (underOther ? (archivedByPath[folder] ??= []) : archivedUnderSelected)
+          .add(session);
+      // Архивная сессия с идущим ходом остаётся видимой по живому статусу,
+      // пока ход не завершится (spec «Архивные сессии»).
+      if (!_isLive(session)) continue;
+    }
     if (folder != null && otherPaths.contains(folder)) {
       (byPath[folder] ??= []).add(session);
     } else {
@@ -1111,6 +1183,7 @@ List<CodeLabSidebarProject> sidebarProjectsOf({
           : projectNameOf(selected),
       current: true,
       sessions: underSelected,
+      archivedSessions: archivedUnderSelected,
     ),
     for (final recent in recentProjects)
       if (recent.path != selected)
@@ -1119,9 +1192,29 @@ List<CodeLabSidebarProject> sidebarProjectsOf({
           name: projectNameOf(recent.path),
           expanded: attention(byPath[recent.path] ?? const []),
           sessions: byPath[recent.path] ?? const [],
+          archivedSessions: archivedByPath[recent.path] ?? const [],
         ),
   ];
 }
+
+/// Строки сайдбара: закреплённые сверху, остальное в прежнем порядке.
+///
+/// Почему здесь: порядок — политика отображения хоста, виджет `codelab_ui`
+/// рисует список как получил (spec «Закрепление сессий»). Порядок внутри
+/// закреплённых и незакреплённых сохраняется: список уже идёт по свежести
+/// (`SessionsCubit`), сортировка устойчивая.
+List<CodeLabSessionListItem> sessionsInSidebarOrder(
+  List<CodeLabSessionListItem> sessions,
+) => [
+  for (final session in sessions)
+    if (session.pinned) session,
+  for (final session in sessions)
+    if (!session.pinned) session,
+];
+
+bool _isLive(CodeLabSessionListItem session) =>
+    session.status == CodeLabSessionStatus.running ||
+    session.status == CodeLabSessionStatus.awaitingApproval;
 
 /// Значение опции режима для чипа шапки сессии — по категории `mode` из
 /// ACP; без такой опции чипа нет (change `redesign-workbench-shell`, D7).
