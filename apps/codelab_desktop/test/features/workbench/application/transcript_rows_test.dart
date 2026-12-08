@@ -12,6 +12,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/l10n_app.dart';
+import '../../../support/start_agent.dart';
 import '../../../support/transcript_rows.dart';
 import 'shell_cubit_characterization/harness.dart';
 
@@ -120,10 +121,12 @@ void main() {
   testWidgets('a new session while connected shows the empty transcript, not '
       'the connection screen', (tester) async {
     final h = ShellHarness();
-    await tester.runAsync(() async {
-      await h.connect();
-      await h.createSession('session-1');
+    await driveInFakeZone(tester, () async {
+      await h.projectReady();
+      await h.cubit.startOnLaunch();
     });
+    expect(h.cubit.state.connectionStatus, CodeLabConnectionStatus.connected);
+    await tester.runAsync(() => h.createSession('session-1'));
 
     await tester.pumpWidget(
       FluentApp(
