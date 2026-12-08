@@ -128,6 +128,14 @@ jobs:
   # кросс-компиляции (D12). Образы закреплены: нижняя граница glibc — свойство
   # артефакта. Подпись macOS и Windows добавляют sign-* (2.10) поверх этих
   # артефактов, поэтому здесь они без подписи и без архива Windows (D8).
+  #
+  # Windows arm64 (add-windows-arm64-release, D3, D8): нативная сборка на
+  # `windows-11-arm`. `PROCESSOR_ARCHITECTURE` джоба берётся из матрицы:
+  # `build_bin.dart` компилирует Dart из Flutter SDK (`fvm dart run`), а не из
+  # `setup-dart`, и без `ARM64` FVM скачает x64 Dart SDK и тихо соберёт x64
+  # (факт 2). Эта же причина требует переменную у CLI, а не только у app.
+  # У `windows-x64` значение `AMD64` равно собственному значению раннера;
+  # у Linux и macOS поле не задано, переменную никто не читает (D3).
   build-cli:
     name: build-cli (${{ matrix.target }})
     needs: verify
@@ -135,6 +143,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      PROCESSOR_ARCHITECTURE: ${{ matrix.processor-architecture }}
     strategy:
       fail-fast: false
       matrix:
@@ -147,6 +157,10 @@ jobs:
             os: macos-15
           - target: windows-x64
             os: windows-2022
+            processor-architecture: AMD64
+          - target: windows-arm64
+            os: windows-11-arm
+            processor-architecture: ARM64
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -156,6 +170,14 @@ jobs:
       - uses: ./.github/actions/prepare
         with:
           cache: 'false'
+      # Диагностика D9: версии Dart из `setup-dart` и из Flutter SDK. Строки
+      # `Can't load Kernel binary` не подавляются; шаг помогает их разобрать.
+      - name: Версии Dart (диагностика)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dart --version
+          fvm dart --version
       # Версию берём из pubspec CLI: verify уже проверил, что она одна у всех
       # источников. VERSION попадает в среду следующих шагов.
       - name: Версия выпуска
@@ -167,6 +189,39 @@ jobs:
         run: |
           fvm dart run melos run build:cli
           fvm dart run melos run build:agent
+      # D4, D8: архитектура — свойство артефакта. Ошибка выбора Dart не роняет
+      # сборку, а даёт x64-файл на ARM-раннере, поэтому читаем `Machine` из
+      # PE-заголовка (смещение 0x3C) до дымовой проверки. Ожидание — по
+      # `matrix.target`, а не по переменной окружения, чтобы проверка не
+      # зависела от того, что она проверяет. Если на `windows-11-arm` вышел не
+      # `AA64`, задача 2.2 не закрыта: причина и решение — в D8.
+      - name: Архитектура codelab.exe и codelab-agent.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          $expected = if ($env:TARGET -eq 'windows-arm64') { 'AA64' } elseif ($env:TARGET -eq 'windows-x64') { '8664' } else { throw "Неизвестная цель Windows: $env:TARGET (ожидались AA64 для arm64 и 8664 для x64)" }
+          $bad = $false
+          foreach ($f in 'build/bin/codelab.exe', 'build/bin/codelab-agent.exe') {
+            if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { Write-Host "::error::${f}: файл не найден (ожидалось 0x$expected)"; $bad = $true; continue }
+            $fs = [IO.File]::OpenRead((Resolve-Path -LiteralPath $f).Path)
+            try {
+              $b = New-Object byte[] 4096
+              $n = $fs.Read($b, 0, 4096)
+            } finally { $fs.Close() }
+            if ($n -lt 64 -or $b[0] -ne 0x4D -or $b[1] -ne 0x5A) { Write-Host "::error::${f}: не PE-файл"; $bad = $true; continue }
+            $pe = [BitConverter]::ToInt32($b, 0x3C)
+            if ($pe -lt 0 -or $pe + 6 -gt $n) { Write-Host "::error::${f}: e_lfanew 0x$('{0:X}' -f $pe) вне прочитанных $n байт"; $bad = $true; continue }
+            if ($b[$pe] -ne 0x50 -or $b[$pe + 1] -ne 0x45 -or $b[$pe + 2] -ne 0 -or $b[$pe + 3] -ne 0) { Write-Host "::error::${f}: нет сигнатуры PE\0\0 по смещению 0x$('{0:X}' -f $pe)"; $bad = $true; continue }
+            $m = '{0:X4}' -f [BitConverter]::ToUInt16($b, $pe + 4)
+            Write-Host "${f}: Machine: 0x$m"
+            if ($m -ne $expected) {
+              Write-Host "::error::${f}: Machine 0x$m, ожидалось 0x$expected (цель $env:TARGET; AA64 = arm64, 8664 = x64)"
+              $bad = $true
+            }
+          }
+          if ($bad) { exit 1 }
       # Дымовые проверки до загрузки (D12): `codelab --version` и
       # `initialize` агенту по stdio (tool/release/smoke_agent.dart).
       - name: Дымовая проверка
@@ -213,6 +268,13 @@ jobs:
   # `sign-windows` (zip и MSIX собираются там, D20, D20а), Linux не подписывается.
   # Это сборка, а не тест на устройстве: приёмка app идёт отдельно на pull
   # request в `master` (§21), здесь `test:e2e:app:*` запрещён сторожем.
+  #
+  # Windows arm64 (add-windows-arm64-release, D2, D3): нативная сборка на
+  # `windows-11-arm`; у `flutter build windows` нет флага целевой платформы,
+  # архитектуру задаёт хост. `arch` — каталог `build/windows/<arch>/...` и
+  # значение `--architecture` у `msix:create` (D6); `PROCESSOR_ARCHITECTURE`
+  # джоба заставляет FVM поставить arm64 Dart SDK (иначе тихая x64-сборка,
+  # факт 2). У `windows-x64` `AMD64` равно собственному значению раннера.
   build-desktop:
     name: build-desktop (${{ matrix.target }})
     needs: verify
@@ -220,6 +282,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    env:
+      PROCESSOR_ARCHITECTURE: ${{ matrix.processor-architecture }}
     strategy:
       fail-fast: false
       matrix:
@@ -228,6 +292,12 @@ jobs:
             os: macos-15
           - target: windows-x64
             os: windows-2022
+            arch: x64
+            processor-architecture: AMD64
+          - target: windows-arm64
+            os: windows-11-arm
+            arch: arm64
+            processor-architecture: ARM64
           - target: linux-x64
             os: ubuntu-22.04
     steps:
@@ -283,21 +353,69 @@ jobs:
           done
           mkdir -p dist
           ditto -c -k --keepParent "$app" dist/codelab-app-macos-universal.app.zip
+      # Диагностика D9: версии Dart из `setup-dart` и из Flutter SDK; строки
+      # `Can't load Kernel binary` не подавляются.
+      - name: Версии Dart (диагностика)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dart --version
+          fvm dart --version
       - name: Сборка Windows
         if: runner.os == 'Windows'
         shell: bash
         run: fvm dart run melos run build:windows
       # Каталог Release целиком уходит в артефакт; zip и MSIX собирает
-      # sign-windows из подписанного (D20, D20а).
+      # sign-windows из подписанного (D20, D20а). Путь — по `matrix.arch`
+      # через env: в `run:` выражений нет (D3).
       - name: Проверка каталога Release
         if: runner.os == 'Windows'
         shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          rel=apps/codelab_desktop/build/windows/x64/runner/Release
+          rel="apps/codelab_desktop/build/windows/$ARCH/runner/Release"
           if [ ! -f "$rel/codelab_desktop.exe" ]; then
             echo "::error::В $rel нет codelab_desktop.exe"
             exit 1
           fi
+      # D4: `Machine` каждого .exe и .dll каталога Release (в том числе
+      # `flutter_windows.dll` и нативные библиотеки hook, например `pty2`):
+      # hook мог собрать x64, когда `codelab_desktop.exe` — arm64. `AA64` —
+      # arm64, `8664` — x64; расхождение с `ARCH` — ошибка до загрузки.
+      - name: Архитектура каталога Release
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $expected = if ($env:ARCH -eq 'arm64') { 'AA64' } elseif ($env:ARCH -eq 'x64') { '8664' } else { throw "Неизвестная архитектура: $env:ARCH (ожидались arm64 с AA64 и x64 с 8664)" }
+          $rel = Join-Path 'apps/codelab_desktop/build/windows' "$env:ARCH/runner/Release"
+          if (-not (Test-Path -LiteralPath $rel -PathType Container)) { Write-Host "::error::${rel}: каталог не найден (ожидалось 0x$expected)"; exit 1 }
+          $root = (Resolve-Path -LiteralPath $rel).Path
+          $files = Get-ChildItem -LiteralPath $rel -Recurse -Include *.exe, *.dll
+          if (-not $files) { Write-Host "::error::В $rel нет .exe и .dll (ожидалось 0x$expected)"; exit 1 }
+          $bad = $false
+          foreach ($f in $files) {
+            # Путь относительно каталога: имя одного файла в подкаталогах неоднозначно.
+            $name = [IO.Path]::GetRelativePath($root, $f.FullName)
+            $fs = [IO.File]::OpenRead($f.FullName)
+            try {
+              $b = New-Object byte[] 4096
+              $n = $fs.Read($b, 0, 4096)
+            } finally { $fs.Close() }
+            if ($n -lt 64 -or $b[0] -ne 0x4D -or $b[1] -ne 0x5A) { Write-Host "::error::${rel}/${name}: не PE-файл"; $bad = $true; continue }
+            $pe = [BitConverter]::ToInt32($b, 0x3C)
+            if ($pe -lt 0 -or $pe + 6 -gt $n) { Write-Host "::error::${rel}/${name}: e_lfanew 0x$('{0:X}' -f $pe) вне прочитанных $n байт"; $bad = $true; continue }
+            if ($b[$pe] -ne 0x50 -or $b[$pe + 1] -ne 0x45 -or $b[$pe + 2] -ne 0 -or $b[$pe + 3] -ne 0) { Write-Host "::error::${rel}/${name}: нет сигнатуры PE\0\0 по смещению 0x$('{0:X}' -f $pe)"; $bad = $true; continue }
+            $m = '{0:X4}' -f [BitConverter]::ToUInt16($b, $pe + 4)
+            Write-Host "${rel}/${name}: Machine: 0x$m"
+            if ($m -ne $expected) {
+              Write-Host "::error::${rel}/${name}: Machine 0x$m, ожидалось 0x$expected (ARCH $env:ARCH; AA64 = arm64, 8664 = x64)"
+              $bad = $true
+            }
+          }
+          if ($bad) { exit 1 }
       # D23: имя и адрес Maintainer .deb — переменные репозитория, не
       # секреты. Пробный прогон без них собирает пакет с заглушкой и
       # предупреждает; тег без них — ошибка с именами переменных.
@@ -338,6 +456,10 @@ jobs:
       # (`CN=CodeLab Dry Run`, реальный `CN=…, O=…`) обрезается (прогон
       # 47836322530). `--output-path` абсолютный, т.к. каталог шага другой.
       # В 2.10 шаг переезжает в `sign-windows`.
+      # add-windows-arm64-release, D6: `--architecture "$ARCH"` обязателен, у
+      # `msix` по умолчанию `x64` и пакет искал бы каталог `x64` (факт 4);
+      # имя — `codelab-app-$VERSION-$TARGET` (`windows-x64`, `windows-arm64`).
+      # `ARCH` и `TARGET` — из матрицы через `env:` шага.
       - name: Упаковка MSIX без подписи
         if: runner.os == 'Windows'
         shell: bash
@@ -345,6 +467,8 @@ jobs:
         env:
           MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
           EVENT: ${{ github.event_name }}
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
         run: |
           if [ -z "$MSIX_PUBLISHER" ]; then
             if [ "$EVENT" = "push" ]; then
@@ -355,15 +479,49 @@ jobs:
             MSIX_PUBLISHER="CN=CodeLab Dry Run"
           fi
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          fvm dart run msix:create --build-windows false --sign-msix false --publisher "$MSIX_PUBLISHER" --output-name "codelab-app-$VERSION-windows-x64" --output-path "$GITHUB_WORKSPACE/dist"
+          fvm dart run msix:create --build-windows false --sign-msix false --publisher "$MSIX_PUBLISHER" --architecture "$ARCH" --output-name "codelab-app-$VERSION-$TARGET" --output-path "$GITHUB_WORKSPACE/dist"
           ls -l "$GITHUB_WORKSPACE/dist"
-      # Отдельный артефакт: `build-desktop-windows-x64` — вход `sign-windows`
+      # D4: архитектура пакета — свойство артефакта. `ProcessorArchitecture` в
+      # `AppxManifest.xml` должен совпасть с `ARCH`; иначе пакет упакован не
+      # для той цели.
+      - name: Архитектура пакета MSIX
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          # Ровно один .msix на цель: dist шага свежий, лишний пакет — ошибка,
+          # а не молчаливая проверка только первого.
+          $all = @(Get-ChildItem dist -Filter *.msix)
+          if ($all.Count -ne 1) { Write-Host "::error::В dist ожидался ровно один .msix, найдено $($all.Count)"; exit 1 }
+          $msix = $all[0]
+          $pkg = "dist/$($msix.Name)"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z = [IO.Compression.ZipFile]::OpenRead($msix.FullName)
+          $r = $null
+          try {
+            $e = $z.Entries | Where-Object FullName -eq 'AppxManifest.xml' | Select-Object -First 1
+            if (-not $e) { Write-Host "::error::${pkg}: в пакете нет AppxManifest.xml"; exit 1 }
+            $r = New-Object IO.StreamReader($e.Open())
+            $xml = $r.ReadToEnd()
+          } finally {
+            if ($r) { $r.Dispose() }
+            $z.Dispose()
+          }
+          if ($xml -notmatch 'ProcessorArchitecture="([^"]+)"') { Write-Host "::error::${pkg}: в AppxManifest.xml нет ProcessorArchitecture"; exit 1 }
+          $got = $Matches[1]
+          Write-Host "${pkg}: ProcessorArchitecture=$got"
+          if ($got -ne $env:ARCH) {
+            Write-Host "::error::${pkg}: ProcessorArchitecture $got, ожидалось $env:ARCH"
+            exit 1
+          }
+      # Отдельный артефакт: `build-desktop-windows-<arch>` — вход `sign-windows`
       # (каталог Release), `.msix` туда не кладём. `checksums` его не скачивает
       # (явные имена), поэтому пробный `.msix` в выпуск не попадает (D13).
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: runner.os == 'Windows'
         with:
-          name: build-desktop-windows-x64-msix
+          name: build-desktop-${{ matrix.target }}-msix
           path: dist/*.msix
           if-no-files-found: error
           retention-days: 7
@@ -378,7 +536,7 @@ jobs:
         if: runner.os == 'Windows'
         with:
           name: build-desktop-${{ matrix.target }}
-          path: apps/codelab_desktop/build/windows/x64/runner/Release/
+          path: apps/codelab_desktop/build/windows/${{ matrix.arch }}/runner/Release/
           if-no-files-found: error
           retention-days: 7
 
@@ -390,13 +548,18 @@ jobs:
   # сборки не попадёт в выпуск молча. Из `build-*` в выпуск идёт только то,
   # что итоговое без подписи (Linux): `build-cli-macos-arm64`,
   # `build-cli-windows-x64`, `build-desktop-macos-universal` и
-  # `build-desktop-windows-x64` — входы `sign-*`, их итоговыми делает подпись.
+  # `build-desktop-windows-x64` и их `windows-arm64`-пары (D5) — входы
+  # `sign-*`, их итоговыми делает подпись.
   #
   # TODO(2.10): когда появятся `sign-macos` и `sign-windows`, добавить их в
   # `needs` (правило сторожа: checksums идёт после всех `build-*` и `sign-*`) и
   # по одному шагу скачивания с явным именем их артефакта. Файлы подписи
   # дополняют Linux-файлы; одноимённых файлов быть не должно (копирование
   # падает на дубликате), Windows-архивы и .dmg войдут в SHA256SUMS сами.
+  # Для Windows `sign-windows` отдаёт итоговые файлы обеих архитектур (D5,
+  # D7): `codelab-app-$VERSION-windows-{x64,arm64}.{msix,zip}` и
+  # `codelab-cli-$VERSION-windows-{x64,arm64}.zip`; их скачивание — шаг с
+  # явным именем артефакта, как для остальных итоговых файлов.
   checksums:
     needs: [build-cli, build-desktop]
     runs-on: ubuntu-24.04
@@ -449,6 +612,9 @@ jobs:
             "CodeLab-$VERSION-macos-universal.dmg"
             "codelab-app-$VERSION-windows-x64.msix"
             "codelab-app-$VERSION-windows-x64.zip"
+            "codelab-cli-$VERSION-windows-arm64.zip"
+            "codelab-app-$VERSION-windows-arm64.msix"
+            "codelab-app-$VERSION-windows-arm64.zip"
             "codelab-app_${VERSION}_amd64.deb"
             "codelab-app-$VERSION-linux-x64.tar.gz"
           )
@@ -556,7 +722,9 @@ jobs:
       # Тело — раздел CHANGELOG.md (--notes) и фиксированное примечание D14.
       # TODO(фаза 3, D26): абзац про `gh attestation verify` добавить вместе с
       # джобом `attest`; сторож не пропустит его раньше. Абзац про форматы
-      # Windows идёт только если в выпуске есть .msix или .zip.
+      # Windows идёт только если в выпуске есть .msix или .zip; он называет
+      # архитектуры и порядок перехода x64 -> arm64 (add-windows-arm64-release,
+      # D5; решения Q6 и Q7: удалить x64-пакет, только Windows 11 на ARM).
       - name: Описание выпуска
         shell: bash
         run: |
@@ -578,6 +746,8 @@ jobs:
 
           - `.msix` — установка с проверкой подписи и чистым удалением; нужен доверенный сертификат публикатора.
           - `.zip` — портативный архив без установщика; запуск `codelab_desktop.exe` из распакованного каталога.
+          - Архитектура — часть имени файла (app и CLI): `windows-x64` — для процессоров Intel и AMD, `windows-arm64` — для ПК на ARM с Windows 11.
+          - Переход с `windows-x64` на `windows-arm64`: сначала удалите установленный x64-`.msix`, затем установите arm64-`.msix`; устанавливать поверх нельзя.
           NOTE
           fi
       # `--draft` всегда; `--prerelease` для версий до 1.0.0 и с суффиксом.

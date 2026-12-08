@@ -10,9 +10,10 @@
 |---|---|---|
 | `ci.yml` | pull request, push в `master` и `develop`, ночью (03:00 UTC), `workflow_dispatch` | Проверка кода и сайта; итоговый статус `ci` |
 | `app-e2e-linux.yml`, `app-e2e-macos.yml`, `app-e2e-windows.yml` | pull request в `master`, `workflow_dispatch` | Приёмка настольного приложения на реальном устройстве своей ОС. Статусы — `app-e2e-linux`, `app-e2e-macos`, `app-e2e-windows` |
+| `app-e2e-windows-arm64.yml` | только `workflow_dispatch`; на pull request пока не запускается | Приёмка настольного приложения на Windows arm64 (раннер `windows-11-arm`). После прогона тестов шаг проверяет поле `Machine` собранного `codelab_desktop.exe`: должно быть `AA64`. Статус — `app-e2e-windows-arm64` |
 | `release.yml` | push тега `v*`, `workflow_dispatch` | Сборка выпуска: джобы `verify`, `build-cli`, `build-desktop`, `checksums`, `publish`. **Тег `v*` ставить нельзя** — см. «Выпуск по тегу». На pull request не запускается |
 
-Приёмка не запускается на pull request в `develop` и не входит в итоговый статус `ci`. Приёмку приложения можно описывать только в трёх файлах `app-e2e-*.yml`: сторож `codelab_architecture_tests` падает, если её признаки найдены в другом workflow или composite action.
+Приёмка не запускается на pull request в `develop` и не входит в итоговый статус `ci`. `app-e2e-windows-arm64.yml` пока запускается только вручную: запуск на pull request в `master` добавят отдельным pull request (этап 3 change `add-windows-arm64-release`). Приёмку приложения можно описывать только в четырёх файлах `app-e2e-*.yml`: сторож `codelab_architecture_tests` падает, если её признаки найдены в другом workflow или composite action.
 
 ### Связь джобов в `ci.yml`
 
@@ -54,7 +55,7 @@ fvm dart run tool/ci/affected.dart --base origin/develop
 
 Composite action `.github/actions/prepare` ставит Dart, поднимает кэш `~/fvm` и pub-cache, активирует FVM, устанавливает Flutter SDK из `.fvmrc`, выполняет `flutter pub get` и генерирует код (без него `*.freezed.dart` отсутствуют, и пакеты не компилируются).
 
-Вход `link-sdk` (по умолчанию `'false'`) нужен приёмке приложения. Со значением `'true'` action дополнительно связывает `.fvm/flutter_sdk` (раннер `tool/e2e` берёт путь к `dart` оттуда), возвращает `.fvmrc` и `.gitignore`, которые правит `fvm use`, и печатает `flutter doctor -v`. Все три файла `app-e2e-*.yml` вызывают `prepare` с `link-sdk: 'true'` и не повторяют эти шаги у себя.
+Вход `link-sdk` (по умолчанию `'false'`) нужен приёмке приложения. Со значением `'true'` action дополнительно связывает `.fvm/flutter_sdk` (раннер `tool/e2e` берёт путь к `dart` оттуда), возвращает `.fvmrc` и `.gitignore`, которые правит `fvm use`, и печатает `flutter doctor -v`. Все четыре файла `app-e2e-*.yml` вызывают `prepare` с `link-sdk: 'true'` и не повторяют эти шаги у себя.
 
 ### Скрипт `tool/e2e/ci_run_app_e2e.sh`
 
@@ -83,6 +84,7 @@ gh workflow run ci.yml --ref <ветка>
 gh workflow run app-e2e-linux.yml --ref <ветка>
 gh workflow run app-e2e-macos.yml --ref <ветка>
 gh workflow run app-e2e-windows.yml --ref <ветка>
+gh workflow run app-e2e-windows-arm64 --ref <ветка>
 ```
 
 `ci.yml` по `workflow_dispatch` выполняется полностью и кладёт отчёты проверок в артефакты. Ручной запуск приёмки в `feature/*` нужен для разбора и не является условием merge.
@@ -159,12 +161,12 @@ flowchart LR
 | Джоб | Что делает |
 |---|---|
 | `verify` | Версия во всех источниках согласована (`tool/release/release_check.dart`). Для тега дополнительно: тег аннотированный, его имя совпадает с версией, коммит достижим из `origin/master`, полный `ci` на этом коммите зелёный (ожидание до 60 минут) |
-| `build-cli` | `codelab` и `codelab-agent` на нативном раннере каждой цели (`linux-x64`, `linux-arm64`, `macos-arm64`, `windows-x64`), дымовая проверка (`codelab --version`, `initialize` агенту по stdio), загрузка артефакта |
-| `build-desktop` | Приложение на `macos-15` (универсальный бинарь, архитектуры проверяются `lipo -archs`), `windows-2022` и `ubuntu-22.04`. Для Linux — `.tar.gz` и `.deb`. Для Windows дополнительно неподписанный `.msix` в отдельном артефакте `build-desktop-windows-x64-msix` (шаг временный, в задаче 2.10 переедет в `sign-windows`). Это сборка, а не тест на устройстве |
+| `build-cli` | `codelab` и `codelab-agent` на нативном раннере каждой цели (`linux-x64`, `linux-arm64`, `macos-arm64`, `windows-x64`, `windows-arm64`). Для Windows до дымовой проверки шаг сверяет архитектуру обоих `.exe` (см. «Windows: архитектуры и файлы выпуска»). Дымовая проверка (`codelab --version`, `initialize` агенту по stdio), загрузка артефакта |
+| `build-desktop` | Приложение на `macos-15` (универсальный бинарь, архитектуры проверяются `lipo -archs`), `windows-2022` (`windows-x64`), `windows-11-arm` (`windows-arm64`) и `ubuntu-22.04`. Для Linux — `.tar.gz` и `.deb`. Для Windows дополнительно сверяется архитектура каждого `.exe` и `.dll` и собирается неподписанный `.msix` в отдельном артефакте `build-desktop-windows-<arch>-msix` (шаг временный, в задаче 2.10 переедет в `sign-windows`). Это сборка, а не тест на устройстве |
 | `checksums` | Собирает файлы выпуска, сверяет их с полным перечнем имён и считает `SHA256SUMS`. Скачивает артефакты по явным именам |
 | `publish` | Только для тега, в окружении `release`: сверяет тег с коммитом запуска и суммы файлов, затем создаёт черновик GitHub Release |
 
-Образы раннеров закреплены (`ubuntu-22.04`, `macos-15`, `windows-2022`), а не `-latest`. Выпуск не отменяется новым запуском (`cancel-in-progress: false`).
+Образы раннеров закреплены (`ubuntu-22.04`, `macos-15`, `windows-2022`), а не `-latest`. Исключение — Windows arm64: метка `windows-11-arm` не содержит версии образа, и GitHub может сменить образ под ней без коммита в репозиторий. Это принятый риск. Сдвиг образа виден по строке `Image:` в журнале шага «Set up job» каждого джоба на `windows-11-arm`, а смену архитектуры ловит проверка `Machine`. Выпуск не отменяется новым запуском (`cancel-in-progress: false`).
 
 ### Пробный прогон
 
@@ -234,6 +236,7 @@ gh variable set DEBEMAIL --body "you@example.com"
 | `verify`, «ci зелёный на коммите» | `ci` на коммите красный или не завершился за 60 минут | перезапустить `ci` на этом коммите, затем перезапустить `verify` |
 | `build-desktop`, Linux | не заданы `DEBFULLNAME` и `DEBEMAIL` | завести переменные (раздел выше), перезапустить джоб |
 | `build-desktop`, Windows, «Упаковка MSIX без подписи» | по тегу не задана `MSIX_PUBLISHER` | завести переменную, перезапустить джоб |
+| `build-cli` или `build-desktop`, Windows, «Архитектура codelab.exe и codelab-agent.exe», «Архитектура каталога Release», «Архитектура пакета MSIX» | `Machine` файла или `ProcessorArchitecture` в `AppxManifest.xml` не совпали с целью | см. «Сбой проверки архитектуры Windows» ниже |
 | `checksums`, «в выпуске нет файлов» | нет файлов подписи | сейчас ожидаемо (джобов `sign-*` ещё нет); пропадёт после задачи 2.10 |
 | `publish`, «Тег указывает на коммит запуска» | тег переставили после старта | выпуск остановлен; разберитесь, кто переставил тег, и запустите выпуск заново |
 
@@ -405,7 +408,7 @@ signtool verify /pa /v <файл>
 - пробный прогон (`workflow_dispatch`) печатает `::warning::` и упаковывает с заглушкой `CN=CodeLab Dry Run`;
 - запуск по тегу падает с `::error::` и именем переменной.
 
-Собранный так `.msix` не подписан и не устанавливается — это ожидаемо (D20). Он лежит в артефакте `build-desktop-windows-x64-msix` (хранится 7 дней), называется `codelab-app-<версия>-windows-x64.msix`, и в выпуск не попадает: `checksums` артефакт не скачивает. Подпись и перенос шага в `sign-windows` — задача 2.10; минимальная версия Windows (1809) в манифесте пакета прогоном ещё не проверена.
+Собранный так `.msix` не подписан и не устанавливается — это ожидаемо (D20). Он лежит в артефакте `build-desktop-windows-<arch>-msix` (хранится 7 дней), называется `codelab-app-<версия>-windows-<arch>.msix`, где `<arch>` — `x64` или `arm64`, и в выпуск не попадает: `checksums` артефакт не скачивает. Подпись и перенос шага в `sign-windows` — задача 2.10; минимальная версия Windows (1809) в манифесте пакета прогоном ещё не проверена.
 
 **Проверка после выпуска.** На Windows установите `.msix` из выпуска и сверьте издателя пакета с подписью:
 
@@ -448,6 +451,52 @@ gh variable set APPLE_TEAM_ID --body "<TEAM_ID>"
 
   После отзыва удалите секреты из окружения `release` и проверьте журнал запусков workflow на неожиданные запуски.
 - **Утечка в журнале.** Секреты GitHub маскируются в журналах, но производные значения (например, перекодированные) — нет. Если значение попало в журнал, считайте его скомпрометированным и ротируйте.
+
+## Windows: архитектуры и файлы выпуска
+
+Приложение, `codelab` и `codelab-agent` собираются под Windows нативно в двух вариантах: `windows-x64` (раннер `windows-2022`) и `windows-arm64` (раннер `windows-11-arm`). Кросс-компиляции нет: у `flutter build windows` нет флага целевой платформы, архитектуру задаёт хост. Заявлена только Windows 11 на ARM; Windows 10 на ARM не поддерживается.
+
+Джобы `build-cli` и `build-desktop` задают на уровне джоба `PROCESSOR_ARCHITECTURE` из поля матрицы `processor-architecture` (`AMD64` для x64, `ARM64` для arm64). Без `ARM64` на ARM-раннере FVM скачает x64 Dart SDK и тихо выпустит x64-файлы: сборка при этом не падает. Переменная, по всей видимости, нужна и CLI: `scripts/build_bin.dart` компилирует Dart из Flutter SDK, а не из `setup-dart`, поэтому архитектура бинарей должна совпасть с архитектурой этого SDK. Это предположение (D8) подтверждается пробным прогоном выпуска (задача 3.1 change `add-windows-arm64-release`).
+
+Промежуточные артефакты (хранятся 7 дней, в выпуск не попадают):
+
+| Артефакт | Содержимое | Кто использует |
+|---|---|---|
+| `build-cli-windows-x64`, `build-cli-windows-arm64` | `codelab.exe` и `codelab-agent.exe` без архива | `sign-windows` (задача 2.10) |
+| `build-desktop-windows-x64`, `build-desktop-windows-arm64` | каталог `Release` приложения | `sign-windows` (задача 2.10) |
+| `build-desktop-windows-x64-msix`, `build-desktop-windows-arm64-msix` | неподписанный `.msix`, временный шаг упаковки | только разбор; `checksums` их не скачивает |
+
+Файлы Windows в выпуске (полный перечень, который сверяет `checksums`; `sign-windows` пока нет, поэтому по тегу они не собираются, см. «Выпуск по тегу»):
+
+| Файл | Для кого |
+|---|---|
+| `codelab-app-<версия>-windows-x64.msix`, `codelab-app-<версия>-windows-x64.zip` | приложение, процессоры Intel и AMD |
+| `codelab-cli-<версия>-windows-x64.zip` | `codelab` и `codelab-agent`, процессоры Intel и AMD |
+| `codelab-app-<версия>-windows-arm64.msix`, `codelab-app-<версия>-windows-arm64.zip` | приложение, ПК на ARM с Windows 11 |
+| `codelab-cli-<версия>-windows-arm64.zip` | `codelab` и `codelab-agent`, ПК на ARM с Windows 11 |
+
+Архитектура входит в имя файла. Выбор по процессору — в [README Windows](../../apps/codelab_desktop/windows/README.md#какой-файл-выпуска-выбрать).
+
+### Переход с x64-пакета на arm64
+
+Если на ПК на ARM уже стоит x64-`.msix`, сначала удалите его, затем установите arm64-`.msix`. Ставить arm64-пакет поверх x64 нельзя.
+
+### Сбой проверки архитектуры Windows
+
+Ошибка нужна, чтобы x64-файл не ушёл в arm64-выпуск и наоборот. Три шага читают архитектуру из самих файлов:
+
+- «Архитектура codelab.exe и codelab-agent.exe» (`build-cli`) и «Архитектура каталога Release» (`build-desktop`) читают поле `Machine` в PE-заголовке каждого `.exe` и, для app, каждой `.dll`, включая `flutter_windows.dll` и нативные библиотеки плагинов. Ожидается `AA64` для `windows-arm64` и `8664` для `windows-x64`. В журнал печатается `<файл>: Machine: 0x<hex>`;
+- «Архитектура пакета MSIX» (`build-desktop`) сверяет `ProcessorArchitecture` в `AppxManifest.xml` пакета с `x64` или `arm64`.
+
+Что делать при сбое:
+
+1. Откройте журнал шага: ошибка называет файл, найденное и ожидаемое значение.
+2. Если на `windows-11-arm` вышли x64-файлы (`0x8664`), проверьте, что `PROCESSOR_ARCHITECTURE` джоба берётся из `matrix.processor-architecture`, и сравните версии Dart в шаге «Версии Dart (диагностика)». Причина обычно в выборе Dart SDK во Flutter, а не в коде приложения.
+3. Если ошибка только у `.dll`, а `codelab_desktop.exe` верный, нативная библиотека собрана не под ту архитектуру: смотрите журнал сборки соответствующего плагина.
+4. Если сбой в «Архитектуре пакета MSIX», проверьте, что у `msix:create` передан `--architecture "$ARCH"`: без флага пакет по умолчанию `x64`. Сторож ловит такой вызов.
+5. Не отключайте проверку и не добавляйте `continue-on-error`: правится причина.
+
+В журналах шагов с `fvm` на arm64 могут быть строки `Can't load Kernel binary`. Они не блокируют сборку, их причина не разобрана; workflow их не подавляет, а шаги «Версии Dart (диагностика)» печатают версии Dart для разбора.
 
 ## Linux: сборка и целостность
 

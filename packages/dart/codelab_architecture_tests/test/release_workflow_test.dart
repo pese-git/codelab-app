@@ -72,6 +72,13 @@ const _buildDesktop =
 const _machineRun =
     "          if (\$m -ne 'AA64' -and \$m -ne '8664') { exit 1 }\n";
 
+/// Шаг проверки пакета MSIX (D4): `ProcessorArchitecture` против `$env:ARCH`.
+const _msixRun =
+    "          if (\$Matches[1] -ne \$env:ARCH) { Write-Host 'ProcessorArchitecture'; exit 1 }\n";
+
+/// Условие шага по умолчанию (допустимое по D11.3).
+const _winIf = "if: runner.os == 'Windows'";
+
 /// Образец `build-cli` с матрицей Windows (D3, D8). Параметры — места, где
 /// негативные тесты ломают по одному свойству правила D11.3.
 String _armCli({
@@ -81,6 +88,8 @@ String _armCli({
   String x64Pa = 'AMD64',
   String envPa = '\${{ matrix.processor-architecture }}',
   String check = _machineRun,
+  String checkIf = _winIf,
+  String checkExtra = '',
 }) =>
     '  build-cli:\n'
     '    needs: verify\n'
@@ -93,7 +102,7 @@ String _armCli({
     '${arm ? '          - target: windows-arm64\n            os: $armOs\n            processor-architecture: $armPa\n' : ''}'
     '    steps:\n'
     '      - uses: ./.github/actions/prepare\n        with:\n          cache: \'false\'\n'
-    '      - name: Архитектура\n        if: runner.os == \'Windows\'\n        shell: pwsh\n'
+    '      - name: Архитектура\n        $checkIf\n$checkExtra        shell: pwsh\n'
     '        run: |\n$check';
 
 /// Образец `build-desktop` с матрицей Windows (D2–D4): дополнительно `arch` и
@@ -106,6 +115,12 @@ String _armDesktop({
   String x64Pa = 'AMD64',
   String envPa = '\${{ matrix.processor-architecture }}',
   String check = _machineRun,
+  String checkIf = _winIf,
+  String checkExtra = '',
+  bool msixStep = true,
+  String msix = _msixRun,
+  String msixIf = _winIf,
+  String msixExtra = '',
   String path = 'apps/codelab_desktop/build/windows/\$ARCH/runner/Release',
 }) =>
     '  build-desktop:\n'
@@ -122,8 +137,9 @@ String _armDesktop({
     '      - name: Каталог Release\n        if: runner.os == \'Windows\'\n        shell: bash\n'
     '        env:\n          ARCH: \${{ matrix.arch }}\n'
     '        run: ls $path\n'
-    '      - name: Архитектура\n        if: runner.os == \'Windows\'\n        shell: pwsh\n'
-    '        run: |\n$check';
+    '      - name: Архитектура\n        $checkIf\n$checkExtra        shell: pwsh\n'
+    '        run: |\n$check'
+    '${msixStep ? '      - name: Архитектура пакета MSIX\n        $msixIf\n$msixExtra        shell: pwsh\n        run: |\n$msix' : ''}';
 
 /// Минимально верный образец workflow выпуска (фаза 2б: `verify`,
 /// `build-cli`, `build-desktop`, `checksums`, `publish`) плюс добавки джобов.
@@ -959,6 +975,67 @@ void main() {
           contains(allOf(contains('`build-desktop`'), contains('`Machine`'))),
         );
       }
+    });
+
+    // Ревью: проверка архитектуры не должна молча отключаться.
+    test('continue-on-error у шага проверки — нарушение', () {
+      const extra = '        continue-on-error: true\n';
+      expect(
+        check(cli: _armCli(checkExtra: extra)),
+        contains(allOf(contains('`build-cli`'), contains('continue-on-error'))),
+      );
+      expect(
+        check(desktop: _armDesktop(checkExtra: extra)),
+        contains(
+          allOf(contains('`build-desktop`'), contains('continue-on-error')),
+        ),
+      );
+      expect(
+        check(desktop: _armDesktop(msixExtra: extra)),
+        contains(contains('continue-on-error')),
+      );
+    });
+
+    test('произвольное if у шага проверки — нарушение', () {
+      const bad = "if: github.event_name == 'push'";
+      expect(
+        check(cli: _armCli(checkIf: bad)),
+        contains(contains('произвольным `if')),
+      );
+      expect(
+        check(desktop: _armDesktop(checkIf: bad)),
+        contains(contains('произвольным `if')),
+      );
+      expect(
+        check(desktop: _armDesktop(msixIf: bad)),
+        contains(contains('произвольным `if')),
+      );
+      // Допустимые условия нарушением не считаются.
+      expect(check(desktop: _armDesktop(msixIf: 'if: always()')), isEmpty);
+      expect(
+        check(
+          desktop: _armDesktop(msixIf: "if: \${{ runner.os == 'Windows' }}"),
+        ),
+        isEmpty,
+      );
+    });
+
+    test('нет шага ProcessorArchitecture с \$env:ARCH в build-desktop', () {
+      expect(
+        check(desktop: _armDesktop(msixStep: false)),
+        contains(
+          allOf(contains('`build-desktop`'), contains('ProcessorArchitecture')),
+        ),
+      );
+      // Без `$env:ARCH` шаг не считается проверкой.
+      expect(
+        check(
+          desktop: _armDesktop(
+            msix: "          Write-Host 'ProcessorArchitecture'\n",
+          ),
+        ),
+        contains(contains('ProcessorArchitecture')),
+      );
     });
 
     test('литерал build/windows/x64 в build-desktop — нарушение', () {

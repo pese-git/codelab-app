@@ -651,6 +651,34 @@ List<String> releaseWindowsArm64Violations(File file, {required String root}) {
         '$at нет шага Windows с проверкой `Machine` (`AA64` и `8664`, D4)',
       );
     }
+    // Шаг проверки не должен молча отключаться: `continue-on-error` делает
+    // ошибку архитектуры предупреждением, а произвольное `if` пропускает
+    // проверку (D4, D11.3). Допустимы только Windows-условие и `always()`.
+    final msixStep = job.steps.any(_isMsixArchStep);
+    for (final s in job.steps) {
+      if (!_isMachineStep(s) && !_isMsixArchStep(s)) continue;
+      final sat = '$rel:${s.line}: $releaseWindowsArm64Rule: в `${job.id}`';
+      final coe = (s.text('continue-on-error') ?? '').trim();
+      if (coe.isNotEmpty) {
+        result.add('$sat шаг проверки архитектуры с `continue-on-error: $coe`');
+      }
+      final cond = (s.text('if') ?? '').replaceAll(RegExp(r'\s'), '');
+      if (cond.isNotEmpty &&
+          !RegExp(
+            r"^(\$\{\{)?(runner\.os=='Windows'|always\(\))(\}\})?$",
+          ).hasMatch(cond)) {
+        result.add(
+          '$sat шаг проверки архитектуры с произвольным `if: $cond` '
+          '(допустимы `runner.os == \'Windows\'` и `always()`)',
+        );
+      }
+    }
+    if (desktop && !msixStep) {
+      result.add(
+        '$at нет шага проверки `ProcessorArchitecture` пакета MSIX '
+        'по `\$env:ARCH` (D4)',
+      );
+    }
     if (desktop) {
       final code = [
         for (final l in job.body)
@@ -664,6 +692,18 @@ List<String> releaseWindowsArm64Violations(File file, {required String root}) {
     }
   }
   return result;
+}
+
+/// Шаг проверки PE `Machine`: в `run:` оба ожидаемых значения.
+bool _isMachineStep(WorkflowStep s) {
+  final run = s.text('run') ?? '';
+  return run.contains('AA64') && run.contains('8664');
+}
+
+/// Шаг проверки архитектуры пакета MSIX: `ProcessorArchitecture` и `$env:ARCH`.
+bool _isMsixArchStep(WorkflowStep s) {
+  final run = s.text('run') ?? '';
+  return run.contains('ProcessorArchitecture') && run.contains(r'$env:ARCH');
 }
 
 /// Нарушения обращения с секретами в `sign-macos` и `sign-windows`: в `run:`

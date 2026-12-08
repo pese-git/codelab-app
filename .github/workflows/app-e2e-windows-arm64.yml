@@ -1,0 +1,161 @@
+name: app-e2e-windows-arm64
+
+# Приёмка приложения codelab_desktop на Windows arm64: интеграционные тесты
+# integration_test/ настоящим приложением и scripted-агентом, по одному файлу
+# (change add-windows-arm64-release, D10, D15; образец — app-e2e-windows.yml).
+#
+# Почему отдельный workflow, а не матрица в app-e2e-windows.yml (D10): у
+# arm64-приёмки своя базовая линия, свой момент включения на pull request в
+# master и свой статус; красный arm64 не маскирует зелёный x64. В итоговый
+# статус `ci` она не входит (AGENTS.md §21).
+#
+# Этап 1 (D10): только workflow_dispatch. `pull_request: branches: [master]`
+# добавляет этап 3 (задача 8.6) после трёх зелёных прогонов базовой линии.
+# push и schedule не используются; на pull request в develop приёмка не идёт.
+on:
+  workflow_dispatch:
+
+# Секретов джоб не получает, токен только на чтение.
+permissions:
+  contents: read
+
+# Ручные запуски не вытесняют друг друга (D5 harden-ci-and-add-release-pipeline):
+# группа содержит run_id. cancel-in-progress нужен только pull_request, который
+# появится на этапе 3 (8.6).
+concurrency:
+  group: >-
+    app-e2e-windows-arm64-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch'
+    && github.run_id || 'pr' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  app-e2e-windows-arm64:
+    # Метка без версии образа: у windows-11-arm нет закреплённой версии (Q3).
+    runs-on: windows-11-arm
+    # Как у x64: ~50-60 минут и запас на холодный кэш.
+    timeout-minutes: 120
+    # D10, D2: без ARM64 `prepare` поставит x64 Dart SDK, `flutter test -d
+    # windows` соберёт x64-приложение, и приёмка тихо пройдёт под эмуляцией
+    # (факт 2). Scripted-агент берёт dart.exe из того же SDK, поэтому тоже arm64.
+    env:
+      PROCESSOR_ARCHITECTURE: ARM64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # link-sdk (D7 harden-…): ссылка .fvm/flutter_sdk для раннера tool/e2e.
+      - uses: ./.github/actions/prepare
+        with:
+          link-sdk: 'true'
+      # Диагностика D9: версии Dart из setup-dart и из Flutter SDK.
+      - name: Dart versions (diagnostics)
+        shell: bash
+        run: |
+          dart --version
+          fvm dart --version
+      # Тесты задают окну 1440x900 (клиентская область), а виртуальный дисплей
+      # раннера меньше. На windows-11-arm шаг не проверялся: проверка — первый
+      # прогон этапа 2 (D10, задача 8.4).
+      - name: Set display resolution
+        shell: pwsh
+        run: |
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+          public struct DEVMODE {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+            public short dmSpecVersion; public short dmDriverVersion; public short dmSize;
+            public short dmDriverExtra; public int dmFields;
+            public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation;
+            public int dmDisplayFixedOutput; public short dmColor; public short dmDuplex;
+            public short dmYResolution; public short dmTTOption; public short dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+            public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth;
+            public int dmPelsHeight; public int dmDisplayFlags; public int dmDisplayFrequency;
+            public int dmICMMethod; public int dmICMIntent; public int dmMediaType;
+            public int dmDitherType; public int dmReserved1; public int dmReserved2;
+            public int dmPanningWidth; public int dmPanningHeight;
+          }
+          public static class Display {
+            [DllImport("user32.dll", CharSet = CharSet.Ansi)]
+            public static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
+            [DllImport("user32.dll", CharSet = CharSet.Ansi)]
+            public static extern int ChangeDisplaySettings(ref DEVMODE dm, int flags);
+          }
+          '@
+          $dm = New-Object DEVMODE
+          $dm.dmSize = [Runtime.InteropServices.Marshal]::SizeOf($dm)
+          [Display]::EnumDisplaySettings([NullString]::Value, -1, [ref]$dm) | Out-Null
+          "Current: $($dm.dmPelsWidth)x$($dm.dmPelsHeight)"
+          # Наименьший режим не меньше 1600x1000: клиентская область 1440x900 плюс рамка, заголовок и панель задач на экране 1440x900 не помещаются.
+          $modes = @(); $i = 0
+          while ([Display]::EnumDisplaySettings([NullString]::Value, $i, [ref]$dm)) {
+            $modes += [pscustomobject]@{ W = $dm.dmPelsWidth; H = $dm.dmPelsHeight }
+            $i++
+          }
+          $modes | Sort-Object W, H -Unique | ForEach-Object { "mode $($_.W)x$($_.H)" }
+          $pick = $modes | Where-Object { $_.W -ge 1600 -and $_.H -ge 1000 } |
+            Sort-Object W, H | Select-Object -First 1
+          if (-not $pick) { throw 'No display mode >= 1600x1000 on this runner' }
+          [Display]::EnumDisplaySettings([NullString]::Value, -1, [ref]$dm) | Out-Null
+          $dm.dmPelsWidth = $pick.W; $dm.dmPelsHeight = $pick.H
+          # $null PowerShell превращает в "" и вызов даёт false: нужен NullString.
+          $dm.dmFields = 0x80000 -bor 0x100000
+          $r = [Display]::ChangeDisplaySettings([ref]$dm, 0)
+          if ($r -ne 0) { throw "ChangeDisplaySettings failed: $r" }
+          [Display]::EnumDisplaySettings([NullString]::Value, -1, [ref]$dm) | Out-Null
+          "Now: $($dm.dmPelsWidth)x$($dm.dmPelsHeight)"
+      - name: Run app e2e tests
+        shell: bash
+        # Критерий полной приёмки (сводка, FAILED, SKIPPED, нулевой прогон,
+        # код melos) — в общем скрипте всех ОС. Код tool/e2e не меняется:
+        # каталог сборки выбирает `flutter test -d windows` (D10).
+        run: tool/e2e/ci_run_app_e2e.sh test:e2e:app:windows
+      # D10, D4: приёмка обязана идти arm64-сборкой. Проверяется и после
+      # падения тестов (always()): красная приёмка всё равно должна показать
+      # архитектуру. Путь build/windows/arm64/runner/Debug выбирает Flutter для
+      # arm64-хоста; если файла там нет, печатаем найденные codelab_desktop.exe
+      # и падаем. Точный путь уточняется по журналу задачи 8.4 и записывается
+      # в D10.
+      - name: Архитектура сборки приёмки
+        if: always()
+        shell: pwsh
+        run: |
+          $exe = 'apps/codelab_desktop/build/windows/arm64/runner/Debug/codelab_desktop.exe'
+          if (-not (Test-Path $exe)) {
+            Write-Host "::error::Нет $exe; найденные codelab_desktop.exe ниже"
+            Get-ChildItem apps/codelab_desktop/build/windows -Recurse -Filter codelab_desktop.exe -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+            exit 1
+          }
+          # Читает `Machine` из PE-заголовка; при любой неполадке — `::error::` и $null.
+          function Get-Machine([string]$path) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Write-Host "::error::${path}: файл не найден (ожидалось 0xAA64)"; return $null }
+            $fs = [IO.File]::OpenRead((Resolve-Path -LiteralPath $path).Path)
+            try {
+              $b = New-Object byte[] 4096
+              $n = $fs.Read($b, 0, 4096)
+            } finally { $fs.Close() }
+            if ($n -lt 64 -or $b[0] -ne 0x4D -or $b[1] -ne 0x5A) { Write-Host "::error::${path}: не PE-файл"; return $null }
+            $pe = [BitConverter]::ToInt32($b, 0x3C)
+            if ($pe -lt 0 -or $pe + 6 -gt $n) { Write-Host "::error::${path}: e_lfanew 0x$('{0:X}' -f $pe) вне прочитанных $n байт"; return $null }
+            if ($b[$pe] -ne 0x50 -or $b[$pe + 1] -ne 0x45 -or $b[$pe + 2] -ne 0 -or $b[$pe + 3] -ne 0) { Write-Host "::error::${path}: нет сигнатуры PE\0\0 по смещению 0x$('{0:X}' -f $pe)"; return $null }
+            return '{0:X4}' -f [BitConverter]::ToUInt16($b, $pe + 4)
+          }
+          # Диагностика (не условие): `dart.exe` из Flutter SDK и из setup-dart.
+          # Если приёмка соберётся x64, здесь видно, какой Dart её собирал (D9).
+          $sdkDart = '.fvm/flutter_sdk/bin/cache/dart-sdk/bin/dart.exe'
+          $setupDart = (Get-Command dart -ErrorAction SilentlyContinue).Source
+          foreach ($d in $sdkDart, $setupDart) {
+            if ($d -and (Test-Path -LiteralPath $d -PathType Leaf)) {
+              $dm = Get-Machine $d
+              Write-Host "${d}: Machine: 0x$dm"
+            } else { Write-Host "dart.exe не найден: $d" }
+          }
+          $m = Get-Machine $exe
+          if ($null -eq $m) { exit 1 }
+          Write-Host "${exe}: Machine: 0x$m"
+          if ($m -ne 'AA64') {
+            Write-Host "::error::${exe}: Machine 0x$m, ожидалось 0xAA64 (arm64)"
+            exit 1
+          }
