@@ -9,6 +9,11 @@ name: windows-arm64-probe
 # публикует; после ответа удаляется или превращается в change.
 on:
   workflow_dispatch:
+  # Временно: пока файла нет в develop, workflow_dispatch недоступен; прогон
+  # запускается пушем в эту ветку. Убрать вместе с файлом.
+  push:
+    branches: [feature/windows-arm64-probe]
+    paths: [.github/workflows/windows-arm64-probe.yml]
 
 permissions:
   contents: read
