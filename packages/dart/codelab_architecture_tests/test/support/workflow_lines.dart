@@ -281,6 +281,65 @@ class WorkflowJob {
     return block;
   }
 
+  /// Значение переменной блока `env:` самого джоба (отступ четыре пробела,
+  /// не шага) без комментария; `null`, если блока или переменной нет.
+  ///
+  /// Почему: `PROCESSOR_ARCHITECTURE` у целей Windows ARM задаётся на уровне
+  /// джоба, чтобы дойти и до composite `prepare` (change
+  /// `add-windows-arm64-release`, D2, D3); правило D11.3 читает её отсюда.
+  String? envValue(String name) {
+    final at = body.indexWhere(
+      (l) => RegExp(r'^    env:\s*(#.*)?$').hasMatch(l),
+    );
+    if (at < 0) return null;
+    for (final l in body.skip(at + 1)) {
+      if (l.trim().isEmpty || l.trimLeft().startsWith('#')) continue;
+      if (_indentOf(l) <= 4) break;
+      final m = RegExp('^\\s+${RegExp.escape(name)}:\\s*(.*)\$').firstMatch(l);
+      if (m != null) return m.group(1)!.split('#').first.trim();
+    }
+    return null;
+  }
+
+  /// Элементы `strategy.matrix.include` джоба: каждый элемент — карта
+  /// «ключ → значение» (без кавычек и комментариев); пусто, если матрицы
+  /// `include` нет.
+  ///
+  /// Почему: правило «Windows arm64 в сборке» (D11.3) проверяет поля цели
+  /// (`os`, `processor-architecture`, `arch`) в матрицах `build-desktop` и
+  /// `build-cli`. Разбор рассчитан на стиль репозитория: элемент начинается
+  /// строкой `- ключ: значение`, остальные ключи — глубже; вложенные
+  /// структуры внутри элемента не поддерживаются.
+  List<Map<String, String>> get matrixInclude {
+    final lines = body;
+    final at = lines.indexWhere(
+      (l) => RegExp(r'^\s+include:\s*(#.*)?$').hasMatch(l),
+    );
+    if (at < 0) return const [];
+    final includeIndent = _indentOf(lines[at]);
+    final result = <Map<String, String>>[];
+    Map<String, String>? current;
+    for (final l in lines.skip(at + 1)) {
+      if (l.trim().isEmpty || l.trimLeft().startsWith('#')) continue;
+      final isDash = l.trimLeft().startsWith('- ');
+      final indent = _indentOf(l);
+      if (indent < includeIndent || (indent == includeIndent && !isDash)) {
+        break;
+      }
+      final text = isDash ? l.trimLeft().substring(2) : l.trim();
+      if (isDash) result.add(current = <String, String>{});
+      final m = RegExp(r'^([A-Za-z0-9_-]+):\s*(.*)$').firstMatch(text);
+      if (m == null || current == null) continue;
+      current[m.group(1)!] = m
+          .group(2)!
+          .split('#')
+          .first
+          .trim()
+          .replaceAll(RegExp('''^["']|["']\$'''), '');
+    }
+    return result;
+  }
+
   /// Шаги джоба.
   List<WorkflowStep> get steps => _file._stepsIn(_start, _end);
 }
