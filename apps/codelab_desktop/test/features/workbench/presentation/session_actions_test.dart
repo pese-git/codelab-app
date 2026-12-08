@@ -311,6 +311,22 @@ void main() {
       await tearDownApp(tester);
     });
 
+    // Пункт меню закрывает меню асинхронно (`maybePop` перед `onPressed`), а
+    // диалог открывается синхронно: отложенный `pop` не должен закрыть диалог,
+    // оставив меню на экране.
+    testWidgets('the row menu is closed once the dialog opens', (tester) async {
+      await pumpConnected(tester);
+      await openDelete(tester);
+
+      expect(find.byKey(const ValueKey('session-delete-dialog')), findsOne);
+      expect(
+        find.byKey(CodeLabSessionSidebar.actionDeleteKey),
+        findsNothing,
+        reason: 'меню строки закрыто',
+      );
+      await tearDownApp(tester);
+    });
+
     testWidgets('Enter does not confirm: focus is on Cancel', (tester) async {
       await pumpConnected(tester);
       await openDelete(tester);

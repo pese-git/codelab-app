@@ -72,6 +72,47 @@ Finder _actionsOf(String id) => find.descendant(
 );
 
 void main() {
+  // Фокус кнопки `…` не должен теряться, когда соседи по строке меняются:
+  // бейдж статуса хода («Running») исчезает по окончании хода. Без ключа
+  // обёртки Flutter сопоставляет её с прежним отступом `SizedBox(width: 6)` и
+  // пересоздаёт кнопку, а клавиатурный фокус уходит из строки (после отмены
+  // хода фокус не возвращался в композер — `fix-approval-focus`).
+  testWidgets('the focus of the row menu button survives the status badge '
+      'going away', (tester) async {
+    CodeLabSessionListItem running() => CodeLabSessionListItem(
+      id: 'a',
+      title: 'Session a',
+      status: CodeLabSessionStatus.running,
+      canRename: true,
+      canArchive: true,
+      canDelete: true,
+    );
+
+    await tester.pumpWidget(_host(calls: [], sessions: [running()]));
+    final button = _actionsOf('a').evaluate().single;
+    final focusNode = FocusManager.instance.rootScope.descendants.firstWhere((
+      node,
+    ) {
+      var inside = false;
+      node.context?.visitAncestorElements((element) {
+        if (identical(element, button)) inside = true;
+        return !inside;
+      });
+      return inside && node.canRequestFocus;
+    });
+    focusNode.requestFocus();
+    await tester.pump();
+    expect(focusNode.hasPrimaryFocus, isTrue);
+
+    await tester.pumpWidget(_host(calls: [], sessions: [_item('a')]));
+
+    expect(
+      focusNode.hasPrimaryFocus,
+      isTrue,
+      reason: 'кнопка меню не пересоздана, фокус остался на ней',
+    );
+  });
+
   testWidgets('a pinned row carries session-row-pinned, others do not', (
     tester,
   ) async {

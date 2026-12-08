@@ -169,6 +169,10 @@ class CodeLabSessionSidebar extends StatefulWidget {
   /// Кнопка `…` строки сессии (одинаковый ключ у всех строк: искать внутри
   /// [sessionKey]) и пункты её меню (`add-session-management-actions`, D14).
   static const rowActionsKey = ValueKey('session-row-actions');
+
+  /// Обёртка кнопки `…`: стабильное сопоставление элемента при смене соседей
+  /// строки (бейдж статуса, точка «непрочитано»), чтобы фокус кнопки не терялся.
+  static const rowActionsSlotKey = ValueKey('session-row-actions-slot');
   static const actionRenameKey = ValueKey('session-action-rename');
   static const actionPinKey = ValueKey('session-action-pin');
   static const actionArchiveKey = ValueKey('session-action-archive');
@@ -640,6 +644,18 @@ class _SessionRowState extends State<_SessionRow> {
     unawaited(_menu.showFlyout<void>(builder: _buildMenu));
   }
 
+  /// Закрывает меню строки, затем выполняет действие хоста.
+  ///
+  /// Почему не `closeAfterClick`: пункт Fluent зовёт `maybePop` — он закрывает
+  /// меню асинхронно, после `onPressed`. Действия «Переименовать» и «Удалить»
+  /// открывают диалог синхронно, и отложенный `pop` закрывал уже диалог, а
+  /// меню оставалось на экране. Синхронный `pop` до вызова действия убирает
+  /// меню первым, диалог ложится поверх уже закрытого меню.
+  void _pick(BuildContext menuContext, VoidCallback action) {
+    Navigator.of(menuContext).pop();
+    action();
+  }
+
   Widget _buildMenu(BuildContext context) {
     final strings = codeLabStringsOf(context);
     final session = widget.session;
@@ -650,7 +666,8 @@ class _SessionRowState extends State<_SessionRow> {
             key: CodeLabSessionSidebar.actionRenameKey,
             leading: const Icon(FluentIcons.rename),
             text: Text(strings.codeLabSessionActionRename),
-            onPressed: () => widget.onRename!(session.id),
+            closeAfterClick: false,
+            onPressed: () => _pick(context, () => widget.onRename!(session.id)),
           ),
         if (widget.onPinChanged != null)
           MenuFlyoutItem(
@@ -663,7 +680,11 @@ class _SessionRowState extends State<_SessionRow> {
                   ? strings.codeLabSessionActionUnpin
                   : strings.codeLabSessionActionPin,
             ),
-            onPressed: () => widget.onPinChanged!(session.id, !session.pinned),
+            closeAfterClick: false,
+            onPressed: () => _pick(
+              context,
+              () => widget.onPinChanged!(session.id, !session.pinned),
+            ),
           ),
         if (session.canArchive && widget.onArchiveChanged != null)
           MenuFlyoutItem(
@@ -674,8 +695,11 @@ class _SessionRowState extends State<_SessionRow> {
                   ? strings.codeLabSessionActionUnarchive
                   : strings.codeLabSessionActionArchive,
             ),
-            onPressed: () =>
-                widget.onArchiveChanged!(session.id, !session.archived),
+            closeAfterClick: false,
+            onPressed: () => _pick(
+              context,
+              () => widget.onArchiveChanged!(session.id, !session.archived),
+            ),
           ),
         if (session.canDelete && widget.onDelete != null) ...[
           const MenuFlyoutSeparator(),
@@ -683,7 +707,8 @@ class _SessionRowState extends State<_SessionRow> {
             key: CodeLabSessionSidebar.actionDeleteKey,
             leading: const Icon(FluentIcons.delete),
             text: Text(strings.codeLabSessionActionDelete),
-            onPressed: () => widget.onDelete!(session.id),
+            closeAfterClick: false,
+            onPressed: () => _pick(context, () => widget.onDelete!(session.id)),
           ),
         ],
       ],
@@ -756,7 +781,15 @@ class _SessionRowState extends State<_SessionRow> {
             if (_hasMenu)
               // Компактная кнопка 24x24: в узком сайдбаре и на русском статус
               // «Не загружена» рядом с обычной (32 px) кнопкой не помещался.
+              //
+              // Ключ обёртки: перед кнопкой в `Row` появляются и исчезают
+              // бейдж статуса и точка «непрочитано» без ключей, и без ключа
+              // Flutter сопоставил бы обёртку с прежним `SizedBox(width: 6)`,
+              // а элемент кнопки пересоздал — клавиатурный фокус на кнопке
+              // терялся при смене статуса хода (фокус после отмены хода не
+              // возвращался в композер, `fix-approval-focus`).
               SizedBox(
+                key: CodeLabSessionSidebar.rowActionsSlotKey,
                 width: 24,
                 height: 24,
                 child: IconButton(
