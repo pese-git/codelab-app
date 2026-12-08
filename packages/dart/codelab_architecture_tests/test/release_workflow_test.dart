@@ -50,7 +50,96 @@ const _checksums =
     '          for n in codelab-app-\$VERSION-windows-x64.msix \\\n'
     '            CodeLab-\$VERSION-macos-universal.dmg codelab-app-\$VERSION-windows-x64.zip \\\n'
     '            codelab-cli-\$VERSION-windows-x64.zip codelab-app_\${VERSION}_amd64.deb \\\n'
+    '            codelab-app-\$VERSION-windows-arm64.msix codelab-app-\$VERSION-windows-arm64.zip \\\n'
+    '            codelab-cli-\$VERSION-windows-arm64.zip \\\n'
     '            codelab-app-\$VERSION-linux-x64.tar.gz; do echo \$n; done\n';
+
+const _buildCli =
+    '  build-cli:\n'
+    '    needs: verify\n'
+    '    runs-on: ubuntu-22.04\n'
+    '    steps:\n'
+    '      - uses: ./.github/actions/prepare\n        with:\n          cache: \'false\'\n'
+    '      - run: echo build\n';
+
+const _buildDesktop =
+    '  build-desktop:\n'
+    '    needs: verify\n'
+    '    runs-on: macos-15\n'
+    '    steps:\n      - run: echo desktop\n';
+
+/// Шаг проверки `Machine` (D4): тело содержит оба ожидаемых значения.
+const _machineRun =
+    "          if (\$m -ne 'AA64' -and \$m -ne '8664') { exit 1 }\n";
+
+/// Шаг проверки пакета MSIX (D4): `ProcessorArchitecture` против `$env:ARCH`.
+const _msixRun =
+    "          if (\$Matches[1] -ne \$env:ARCH) { Write-Host 'ProcessorArchitecture'; exit 1 }\n";
+
+/// Условие шага по умолчанию (допустимое по D11.3).
+const _winIf = "if: runner.os == 'Windows'";
+
+/// Образец `build-cli` с матрицей Windows (D3, D8). Параметры — места, где
+/// негативные тесты ломают по одному свойству правила D11.3.
+String _armCli({
+  bool arm = true,
+  String armOs = 'windows-11-arm',
+  String armPa = 'ARM64',
+  String x64Pa = 'AMD64',
+  String envPa = '\${{ matrix.processor-architecture }}',
+  String check = _machineRun,
+  String checkIf = _winIf,
+  String checkExtra = '',
+}) =>
+    '  build-cli:\n'
+    '    needs: verify\n'
+    '    runs-on: \${{ matrix.os }}\n'
+    '    env:\n      PROCESSOR_ARCHITECTURE: $envPa\n'
+    '    strategy:\n      matrix:\n        include:\n'
+    '          - target: linux-x64\n            os: ubuntu-22.04\n'
+    '          - target: windows-x64\n            os: windows-2022\n'
+    '            processor-architecture: $x64Pa\n'
+    '${arm ? '          - target: windows-arm64\n            os: $armOs\n            processor-architecture: $armPa\n' : ''}'
+    '    steps:\n'
+    '      - uses: ./.github/actions/prepare\n        with:\n          cache: \'false\'\n'
+    '      - name: Архитектура\n        $checkIf\n$checkExtra        shell: pwsh\n'
+    '        run: |\n$check';
+
+/// Образец `build-desktop` с матрицей Windows (D2–D4): дополнительно `arch` и
+/// каталог `Release` по `ARCH`.
+String _armDesktop({
+  bool arm = true,
+  String armOs = 'windows-11-arm',
+  String armPa = 'ARM64',
+  String armArch = 'arm64',
+  String x64Pa = 'AMD64',
+  String envPa = '\${{ matrix.processor-architecture }}',
+  String check = _machineRun,
+  String checkIf = _winIf,
+  String checkExtra = '',
+  bool msixStep = true,
+  String msix = _msixRun,
+  String msixIf = _winIf,
+  String msixExtra = '',
+  String path = 'apps/codelab_desktop/build/windows/\$ARCH/runner/Release',
+}) =>
+    '  build-desktop:\n'
+    '    needs: verify\n'
+    '    runs-on: \${{ matrix.os }}\n'
+    '    env:\n      PROCESSOR_ARCHITECTURE: $envPa\n'
+    '    strategy:\n      matrix:\n        include:\n'
+    '          - target: macos-universal\n            os: macos-15\n'
+    '          - target: windows-x64\n            os: windows-2022\n'
+    '            arch: x64\n            processor-architecture: $x64Pa\n'
+    '${arm ? '          - target: windows-arm64\n            os: $armOs\n            arch: $armArch\n            processor-architecture: $armPa\n' : ''}'
+    '    steps:\n'
+    '      - uses: ./.github/actions/prepare\n        with:\n          cache: \'false\'\n'
+    '      - name: Каталог Release\n        if: runner.os == \'Windows\'\n        shell: bash\n'
+    '        env:\n          ARCH: \${{ matrix.arch }}\n'
+    '        run: ls $path\n'
+    '      - name: Архитектура\n        $checkIf\n$checkExtra        shell: pwsh\n'
+    '        run: |\n$check'
+    '${msixStep ? '      - name: Архитектура пакета MSIX\n        $msixIf\n$msixExtra        shell: pwsh\n        run: |\n$msix' : ''}';
 
 /// Минимально верный образец workflow выпуска (фаза 2б: `verify`,
 /// `build-cli`, `build-desktop`, `checksums`, `publish`) плюс добавки джобов.
@@ -59,6 +148,8 @@ String _release({
   String extraJobs = '',
   String publish = _publish,
   String checksums = _checksums,
+  String buildCli = _buildCli,
+  String buildDesktop = _buildDesktop,
 }) =>
     'name: release\n'
     'on:\n$on'
@@ -71,16 +162,8 @@ String _release({
     '    runs-on: ubuntu-24.04\n'
     '    permissions:\n      contents: read\n      actions: read\n'
     '    steps:\n      - run: echo verify\n'
-    '  build-cli:\n'
-    '    needs: verify\n'
-    '    runs-on: ubuntu-22.04\n'
-    '    steps:\n'
-    '      - uses: ./.github/actions/prepare\n        with:\n          cache: \'false\'\n'
-    '      - run: echo build\n'
-    '  build-desktop:\n'
-    '    needs: verify\n'
-    '    runs-on: macos-15\n'
-    '    steps:\n      - run: echo desktop\n'
+    '$buildCli'
+    '$buildDesktop'
     '$checksums'
     '$publish'
     '$extraJobs';
@@ -391,21 +474,68 @@ void main() {
       final viaEnv = write(
         _release(
           extraJobs: sign(
-            r'fvm dart run msix:create --build-windows false --sign-msix false --publisher "$MSIX_PUBLISHER"',
+            r'fvm dart run msix:create --build-windows false --sign-msix false --publisher "$MSIX_PUBLISHER" --architecture "$ARCH"',
             env:
-                '        env:\n          MSIX_PUBLISHER: \${{ vars.MSIX_PUBLISHER }}\n',
+                '        env:\n          MSIX_PUBLISHER: \${{ vars.MSIX_PUBLISHER }}\n'
+                '          ARCH: \${{ matrix.arch }}\n',
           ),
         ),
       );
       expect(releaseMsixViolations(viaEnv, root: root), isEmpty);
+      // `sign-windows` без матрицы (D7): `ARCH` — переменная цикла по
+      // архитектурам, env у шага не нужен.
       final direct = write(
+        _release(
+          extraJobs: sign(
+            'fvm dart run msix:create --build-windows false --sign-msix false --publisher \${{ vars.MSIX_PUBLISHER }} --architecture "\$ARCH"',
+          ),
+        ),
+      );
+      expect(releaseMsixViolations(direct, root: root), isEmpty);
+    });
+
+    // add-windows-arm64-release, D6, D11.2; сценарий «msix:create без явной
+    // архитектуры».
+    test('msix:create без --architecture — нарушение', () {
+      final f = write(
         _release(
           extraJobs: sign(
             'fvm dart run msix:create --build-windows false --sign-msix false --publisher \${{ vars.MSIX_PUBLISHER }}',
           ),
         ),
       );
-      expect(releaseMsixViolations(direct, root: root), isEmpty);
+      expect(
+        releaseMsixViolations(f, root: root),
+        contains(contains('нет `--architecture`')),
+      );
+    });
+
+    test('--architecture с литералом или не из matrix.arch — нарушение', () {
+      const base =
+          'fvm dart run msix:create --build-windows false --sign-msix false --publisher \${{ vars.MSIX_PUBLISHER }}';
+      for (final literal in ['arm64', 'x64', '"arm64"']) {
+        final f = write(
+          _release(extraJobs: sign('$base --architecture $literal')),
+        );
+        expect(
+          releaseMsixViolations(f, root: root),
+          contains(contains('литералом')),
+          reason: literal,
+        );
+      }
+      // Переменная шага есть, но её значение не из матрицы.
+      final fixed = write(
+        _release(
+          extraJobs: sign(
+            '$base --architecture "\$ARCH"',
+            env: '        env:\n          ARCH: arm64\n',
+          ),
+        ),
+      );
+      expect(
+        releaseMsixViolations(fixed, root: root),
+        contains(contains('не из `matrix.arch`')),
+      );
     });
 
     // Сценарий «MSIX без тестового сертификата».
@@ -447,7 +577,8 @@ void main() {
         '          fi\n'
         '          fvm dart run msix:create '
         '--build-windows false --sign-msix false --publisher "\$MSIX_PUBLISHER" '
-        '--output-name "codelab-app-\$VERSION-windows-x64" --output-path "\$GITHUB_WORKSPACE/dist"\n';
+        '--architecture "\$ARCH" '
+        '--output-name "codelab-app-\$VERSION-\$TARGET" --output-path "\$GITHUB_WORKSPACE/dist"\n';
 
     String release({
       String run = goodRun,
@@ -456,7 +587,9 @@ void main() {
           '        working-directory: apps/codelab_desktop\n',
       String env =
           '        env:\n          MSIX_PUBLISHER: \${{ vars.MSIX_PUBLISHER }}\n'
-          '          EVENT: \${{ github.event_name }}\n',
+          '          EVENT: \${{ github.event_name }}\n'
+          '          ARCH: \${{ matrix.arch }}\n'
+          '          TARGET: \${{ matrix.target }}\n',
     }) => _release().replaceFirst(
       '    steps:\n      - run: echo desktop\n',
       '    steps:\n      - name: MSIX\n$cond$env        run: |\n$run',
@@ -529,6 +662,64 @@ void main() {
         ),
       );
       expect(releaseMsixDryRunViolations(f, root: root), isEmpty);
+    });
+
+    // add-windows-arm64-release, D6, D11.2: сценарий «msix:create без явной
+    // архитектуры» для временного шага `build-desktop`.
+    test('без --architecture, с литералом или не из matrix.arch', () {
+      final none = write(
+        release(run: goodRun.replaceFirst(' --architecture "\$ARCH"', '')),
+      );
+      expect(
+        releaseMsixDryRunViolations(none, root: root),
+        contains(contains('нет `--architecture`')),
+      );
+      final literal = write(
+        release(run: goodRun.replaceFirst('"\$ARCH"', 'arm64')),
+      );
+      expect(
+        releaseMsixDryRunViolations(literal, root: root),
+        contains(contains('литералом')),
+      );
+      final noEnv = write(
+        release(
+          env:
+              '        env:\n          MSIX_PUBLISHER: \${{ vars.MSIX_PUBLISHER }}\n'
+              '          EVENT: \${{ github.event_name }}\n'
+              '          TARGET: \${{ matrix.target }}\n',
+        ),
+      );
+      expect(
+        releaseMsixDryRunViolations(noEnv, root: root),
+        contains(contains('не из `matrix.arch`')),
+      );
+    });
+
+    test('--output-name: TARGET из matrix.target или литерал windows-x64', () {
+      final literal = write(
+        release(run: goodRun.replaceFirst('-\$TARGET"', '-windows-x64"')),
+      );
+      expect(releaseMsixDryRunViolations(literal, root: root), isEmpty);
+      final wrong = write(
+        release(run: goodRun.replaceFirst('-\$TARGET"', '-windows-arm64"')),
+      );
+      expect(
+        releaseMsixDryRunViolations(wrong, root: root),
+        contains(contains('--output-name')),
+      );
+      final badTarget = write(
+        release(
+          env:
+              '        env:\n          MSIX_PUBLISHER: \${{ vars.MSIX_PUBLISHER }}\n'
+              '          EVENT: \${{ github.event_name }}\n'
+              '          ARCH: \${{ matrix.arch }}\n'
+              '          TARGET: windows-x64\n',
+        ),
+      );
+      expect(
+        releaseMsixDryRunViolations(badTarget, root: root),
+        contains(contains('`TARGET` из `matrix.target`')),
+      );
     });
 
     test('публикатор прямой подстановкой, env не из vars — нарушения', () {
@@ -628,6 +819,42 @@ void main() {
       );
     });
 
+    // add-windows-arm64-release, D5, D11.1; сценарий «Неполный выпуск без
+    // arm64»: перечень полноты называет каждое из трёх arm64-имён.
+    test('в перечне полноты нет arm64-имени — нарушение называет имя', () {
+      for (final name in [
+        'codelab-app-\$VERSION-windows-arm64.msix',
+        'codelab-app-\$VERSION-windows-arm64.zip',
+        'codelab-cli-\$VERSION-windows-arm64.zip',
+      ]) {
+        final f = write(_release(checksums: _checksums.replaceAll(name, '')));
+        expect(
+          releaseSafetyViolations(f, root: root),
+          contains(contains('нет имени `$name`')),
+          reason: name,
+        );
+      }
+    });
+
+    // Сценарий «Промежуточный артефакт arm64 в выпуске».
+    test('checksums берёт промежуточный артефакт arm64 — нарушение', () {
+      for (final name in [
+        'build-cli-windows-arm64',
+        'build-desktop-windows-arm64',
+      ]) {
+        final f = write(
+          _release(
+            checksums: _checksums.replaceFirst('build-cli-linux-x64', name),
+          ),
+        );
+        expect(
+          releaseSafetyViolations(f, root: root),
+          contains(contains('промежуточный артефакт `$name`')),
+          reason: name,
+        );
+      }
+    });
+
     test('publish без сверки тега и сумм — нарушения', () {
       final f = write(
         _release(
@@ -648,6 +875,187 @@ void main() {
       expect(
         releaseSafetyViolations(f, root: root),
         contains(contains('без джоба `attest`')),
+      );
+    });
+  });
+
+  // add-windows-arm64-release, D3, D4, D8, D11.3: сценарии «Цель arm64
+  // удалена из матрицы» и «Проверка архитектуры удалена».
+  group('Windows arm64 в сборке (временные файлы)', () {
+    List<String> check({String? cli, String? desktop}) =>
+        releaseWindowsArm64Violations(
+          write(
+            _release(
+              buildCli: cli ?? _armCli(),
+              buildDesktop: desktop ?? _armDesktop(),
+            ),
+          ),
+          root: root,
+        );
+
+    test('верные образцы проходят, образец без матриц — нарушения', () {
+      expect(check(), isEmpty);
+      // Образец без build-* матриц правило не касается только при отсутствии
+      // джоба; здесь джобы есть, поэтому недостающее — нарушения.
+      expect(
+        releaseWindowsArm64Violations(write(_release()), root: root),
+        isNotEmpty,
+      );
+    });
+
+    test('нет цели windows-arm64 — нарушение называет джоб', () {
+      expect(
+        check(cli: _armCli(arm: false)),
+        contains(allOf(contains('`build-cli`'), contains('windows-arm64'))),
+      );
+      expect(
+        check(desktop: _armDesktop(arm: false)),
+        contains(allOf(contains('`build-desktop`'), contains('windows-arm64'))),
+      );
+    });
+
+    test('os цели arm64 не windows-11-arm', () {
+      expect(
+        check(cli: _armCli(armOs: 'windows-2022')),
+        contains(contains('windows-11-arm')),
+      );
+      expect(
+        check(desktop: _armDesktop(armOs: 'windows-2022')),
+        contains(contains('windows-11-arm')),
+      );
+    });
+
+    test('нет processor-architecture: ARM64 (и arch: arm64 у app)', () {
+      expect(
+        check(cli: _armCli(armPa: 'AMD64')),
+        contains(contains('`processor-architecture: ARM64`')),
+      );
+      expect(
+        check(desktop: _armDesktop(armPa: 'AMD64')),
+        contains(contains('`processor-architecture: ARM64`')),
+      );
+      expect(
+        check(desktop: _armDesktop(armArch: 'x64')),
+        contains(contains('`arch: arm64`')),
+      );
+    });
+
+    test('у windows-x64 нет processor-architecture: AMD64', () {
+      expect(
+        check(cli: _armCli(x64Pa: 'ARM64')),
+        contains(allOf(contains('`build-cli`'), contains('AMD64'))),
+      );
+      expect(
+        check(desktop: _armDesktop(x64Pa: '')),
+        contains(allOf(contains('`build-desktop`'), contains('AMD64'))),
+      );
+    });
+
+    test('PROCESSOR_ARCHITECTURE джоба не из матрицы', () {
+      expect(
+        check(cli: _armCli(envPa: 'ARM64')),
+        contains(contains('`PROCESSOR_ARCHITECTURE` джоба')),
+      );
+      expect(
+        check(desktop: _armDesktop(envPa: 'AMD64')),
+        contains(contains('`PROCESSOR_ARCHITECTURE` джоба')),
+      );
+    });
+
+    test('нет шага Windows с проверкой AA64 и 8664', () {
+      const onlyArm = "          if (\$m -ne 'AA64') { exit 1 }\n";
+      const onlyX64 = "          if (\$m -ne '8664') { exit 1 }\n";
+      for (final c in [onlyArm, onlyX64]) {
+        expect(
+          check(cli: _armCli(check: c)),
+          contains(allOf(contains('`build-cli`'), contains('`Machine`'))),
+        );
+        expect(
+          check(desktop: _armDesktop(check: c)),
+          contains(allOf(contains('`build-desktop`'), contains('`Machine`'))),
+        );
+      }
+    });
+
+    // Ревью: проверка архитектуры не должна молча отключаться.
+    test('continue-on-error у шага проверки — нарушение', () {
+      const extra = '        continue-on-error: true\n';
+      expect(
+        check(cli: _armCli(checkExtra: extra)),
+        contains(allOf(contains('`build-cli`'), contains('continue-on-error'))),
+      );
+      expect(
+        check(desktop: _armDesktop(checkExtra: extra)),
+        contains(
+          allOf(contains('`build-desktop`'), contains('continue-on-error')),
+        ),
+      );
+      expect(
+        check(desktop: _armDesktop(msixExtra: extra)),
+        contains(contains('continue-on-error')),
+      );
+    });
+
+    test('произвольное if у шага проверки — нарушение', () {
+      const bad = "if: github.event_name == 'push'";
+      expect(
+        check(cli: _armCli(checkIf: bad)),
+        contains(contains('произвольным `if')),
+      );
+      expect(
+        check(desktop: _armDesktop(checkIf: bad)),
+        contains(contains('произвольным `if')),
+      );
+      expect(
+        check(desktop: _armDesktop(msixIf: bad)),
+        contains(contains('произвольным `if')),
+      );
+      // Допустимые условия нарушением не считаются.
+      expect(check(desktop: _armDesktop(msixIf: 'if: always()')), isEmpty);
+      expect(
+        check(
+          desktop: _armDesktop(msixIf: "if: \${{ runner.os == 'Windows' }}"),
+        ),
+        isEmpty,
+      );
+    });
+
+    test('нет шага ProcessorArchitecture с \$env:ARCH в build-desktop', () {
+      expect(
+        check(desktop: _armDesktop(msixStep: false)),
+        contains(
+          allOf(contains('`build-desktop`'), contains('ProcessorArchitecture')),
+        ),
+      );
+      // Без `$env:ARCH` шаг не считается проверкой.
+      expect(
+        check(
+          desktop: _armDesktop(
+            msix: "          Write-Host 'ProcessorArchitecture'\n",
+          ),
+        ),
+        contains(contains('ProcessorArchitecture')),
+      );
+    });
+
+    test('литерал build/windows/x64 в build-desktop — нарушение', () {
+      expect(
+        check(
+          desktop: _armDesktop(
+            path: 'apps/codelab_desktop/build/windows/x64/runner/Release',
+          ),
+        ),
+        contains(contains('build/windows/x64')),
+      );
+      // Комментарий с литералом не считается шагом.
+      expect(
+        check(
+          desktop: _armDesktop().replaceFirst(
+            '      - name: Каталог Release\n',
+            '      # раньше было build/windows/x64\n      - name: Каталог Release\n',
+          ),
+        ),
+        isEmpty,
       );
     });
   });
@@ -680,6 +1088,12 @@ void main() {
 
     test('MSIX без тестового сертификата (если есть шаг msix:create)', () {
       expect(releaseMsixViolations(file, root: repoRoot()), isEmpty);
+    });
+
+    // add-windows-arm64-release, задача 1.3: цели, архитектура и проверка
+    // `Machine` в обоих джобах сборки.
+    test('Windows arm64 в сборке (build-desktop и build-cli)', () {
+      expect(releaseWindowsArm64Violations(file, root: repoRoot()), isEmpty);
     });
 
     // Задача 2.9: шаг упаковки MSIX обязателен в build-desktop.

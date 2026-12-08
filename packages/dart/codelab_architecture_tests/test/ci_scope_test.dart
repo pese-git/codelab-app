@@ -865,7 +865,22 @@ flutter:
       'app-e2e-windows.yml',
       'app-e2e-macos.yml',
       'app-e2e-linux.yml',
+      // add-windows-arm64-release, D10, D15; сценарий «arm64-приёмка в своём
+      // workflow».
+      'app-e2e-windows-arm64.yml',
     };
+    // Исключение действует только для существующего файла с признаком
+    // приёмки: опечатка в перечне или пустой workflow не должны молча
+    // выводить имя из-под проверки.
+    for (final name in ownWorkflows) {
+      final own = File(p.join(repoRoot(), '.github', 'workflows', name));
+      expect(own.existsSync(), isTrue, reason: 'нет workflow $name');
+      expect(
+        own.readAsStringSync(),
+        contains('test:e2e:app:'),
+        reason: '$name не запускает приёмку app',
+      );
+    }
     final github = Directory(p.join(repoRoot(), '.github'));
     final files = <File>[
       for (final f in Directory(
@@ -969,6 +984,85 @@ flutter:
       '-screen 0 ',
       'xdpyinfo',
       'tool/e2e/ci_run_app_e2e.sh test:e2e:app:linux',
+    ]) {
+      expect(
+        code.any((l) => l.contains(needle)),
+        isTrue,
+        reason: 'в workflow нет `$needle`',
+      );
+    }
+
+    // Права только на чтение, секретов джоб не получает.
+    final permissionsAt = code.indexWhere((l) => l.trim() == 'permissions:');
+    expect(permissionsAt, isNonNegative, reason: 'нет permissions:');
+    expect(
+      code
+          .skip(permissionsAt + 1)
+          .take(3)
+          .any((l) => l.trim() == 'contents: read'),
+      isTrue,
+      reason: 'permissions: не содержит contents: read',
+    );
+    expect(
+      code.where((l) => l.contains(r'${{ secrets.')),
+      isEmpty,
+      reason: 'секретов джоб не получает',
+    );
+  });
+
+  // Требование `testing-quality` «Приёмка приложения на Windows arm64 в CI»,
+  // сценарии «Pull request в develop не запускает arm64-приёмку» и «Приёмка
+  // идёт arm64-сборкой» (add-windows-arm64-release, D10, D15, задача 8.1).
+  //
+  // Переходное состояние этапа 1 (D10): допустима форма только с
+  // `workflow_dispatch`; `pull_request: branches: [master]` обязательным
+  // станет на этапе 3 (задача 8.6). Красный, пока нет
+  // app-e2e-windows-arm64.yml (задача 8.3). Что `Machine` собранного
+  // `codelab_desktop.exe` равен `AA64`, проверяет шаг workflow на хосте; здесь
+  // сторож лишь требует, чтобы такой шаг был.
+  test('Windows arm64-приёмка не идёт на pull request в develop', () {
+    final file = File(
+      p.join(repoRoot(), '.github', 'workflows', 'app-e2e-windows-arm64.yml'),
+    );
+    expect(file.existsSync(), isTrue, reason: 'workflow не найден: $file');
+    final workflow = WorkflowLines.read(file);
+    // Строки-комментарии YAML не считаются шагами и проверками.
+    final code = workflow.lines
+        .where((l) => !l.trimLeft().startsWith('#'))
+        .toList();
+    final events = workflow.events;
+    expect(events, contains('workflow_dispatch'));
+    expect(events, isNot(contains('push')));
+    expect(events, isNot(contains('schedule')));
+    expect(events.difference({'workflow_dispatch', 'pull_request'}), isEmpty);
+    if (events.contains('pull_request')) {
+      expect(workflow.onBranches, ['branches: [master]']);
+    }
+
+    final runsOn = workflow.runsOn;
+    expect(runsOn, isNotEmpty);
+    expect(
+      runsOn.every((v) => v == 'windows-11-arm'),
+      isTrue,
+      reason: '$runsOn',
+    );
+
+    // D10, D2: без `PROCESSOR_ARCHITECTURE=ARM64` на уровне джоба `prepare`
+    // поставит x64 Dart SDK, и приёмка тихо пройдёт под эмуляцией.
+    final jobs = workflow.jobs;
+    expect(jobs, isNotEmpty);
+    for (final job in jobs) {
+      expect(
+        job.envValue('PROCESSOR_ARCHITECTURE'),
+        'ARM64',
+        reason: 'в джобе `${job.id}` нет env PROCESSOR_ARCHITECTURE: ARM64',
+      );
+    }
+
+    // Критерий полной приёмки D2 и проверка архитектуры сборки (`AA64`).
+    for (final needle in [
+      'tool/e2e/ci_run_app_e2e.sh test:e2e:app:windows',
+      'AA64',
     ]) {
       expect(
         code.any((l) => l.contains(needle)),
