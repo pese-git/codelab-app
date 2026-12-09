@@ -1133,10 +1133,24 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     // снимок `load` приходит после ответа, но может быть обработан раньше
     // обновления сессии по ответу, и сброс по ответу его стёр бы.
     _handles[id]?.beginLoad();
+    // Поколение отправки: ответ прежнего соединения не применяется (§9).
+    _syncActionsGeneration();
+    final generation = _backend.generation;
     try {
       final session = await _backend.loadSession(
         LoadSessionCommand(sessionId: id, cwd: cwd),
       );
+      // Сессию могли удалить (tombstone) или соединение сменилось, пока
+      // шёл `session/load`: поздний ответ не регистрирует handle и не
+      // возвращает строку в список (§9, D22). AcpSession — значение без
+      // ресурсов, закрывать нечего; вызывающий получает типизированную
+      // ошибку, а не handle удалённой сессии.
+      if (_isStaleAction(id, generation)) {
+        throw ClientWorkspaceException(
+          'Session ${id.value} was deleted or the connection changed '
+          'while it was loading.',
+        );
+      }
       // Строка `session/list` остаётся: из неё заголовок и время изменения,
       // а дубля нет — открытая сессия в [_summaries] вытесняет её.
       final handle = _track(session);
@@ -1445,7 +1459,19 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       _reportSessionAction('delete', id, error);
       rethrow;
     }
-    if (_isStaleAction(id, reply.generation)) {
+    final stale = _isStaleAction(id, reply.generation);
+    // Агент сессию уже удалил, поэтому персистентная очистка нужна и при
+    // устаревшем ответе (прежнее поколение или параллельный delete): иначе
+    // закрепление и запись снимка пережили бы удаление. Меняется только
+    // состояние в памяти — оно уже принадлежит новому поколению (§9).
+    if (stale) {
+      _restorer?.forget(id);
+      final identity = _orgIdentity ?? _current.profile?.id;
+      final store = _organizationStore;
+      if (store != null && identity != null) {
+        _enqueueOrganization(() => store.remove(identity, id));
+      }
+      await _orgTail;
       return;
     }
     _tombstones.add(id);

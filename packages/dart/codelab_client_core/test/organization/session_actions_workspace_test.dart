@@ -507,6 +507,71 @@ void main() {
     });
   });
 
+  group('delete during load and stale delete reply (§9)', () {
+    test('delete while session/load is in flight: the late load reply does '
+        'not register the deleted session', () async {
+      await start(_withActions);
+      final loadRequest = agent.next(sessionLoadMethod);
+      final loading = agent.workspace.loadSession(
+        const SessionId('sess-1'),
+        cwd: '/work',
+      );
+      final load = await loadRequest;
+      // Выходим из доставки кадра: поток транспорта синхронный.
+      await pumpEventQueue();
+      final loadOutcome = expectLater(
+        loading,
+        throwsA(isA<ClientWorkspaceException>()),
+      );
+
+      final done = agent.workspace.deleteSession(const SessionId('sess-1'));
+      agent.respond(
+        await _sent(agent, '_codelab/session/delete'),
+        const <String, Object?>{},
+      );
+      await done;
+      expect(hasRow('sess-1'), isFalse);
+
+      agent.respond(load, const <String, Object?>{});
+      await loadOutcome;
+
+      expect(hasRow('sess-1'), isFalse);
+      expect(agent.workspace.session(const SessionId('sess-1')), isNull);
+    });
+
+    test('a stale delete reply still cleans the persisted organization '
+        'entry', () async {
+      await start(_withActions);
+      await agent.workspace.setSessionPinned(const SessionId('sess-1'), true);
+      expect(await store.load('agent'), isNotEmpty);
+
+      // Две параллельные записи: ответ второй приходит после tombstone
+      // первой, то есть устарел, но очистка хранилища всё равно идёт.
+      final first = agent.workspace.deleteSession(const SessionId('sess-1'));
+      final second = agent.workspace.deleteSession(const SessionId('sess-1'));
+      await pumpEventQueue();
+      final sent = agent.transport.sentMessages
+          .whereType<JsonRpcRequest>()
+          .where((r) => r.method == '_codelab/session/delete')
+          .toList();
+      expect(sent, hasLength(2));
+      agent.respond(sent[0], const <String, Object?>{});
+      await first;
+      // Запись возвращается в хранилище «позже» первой очистки.
+      await store.put(
+        SessionOrganizationEntry(
+          identity: 'agent',
+          sessionId: const SessionId('sess-1'),
+          pinned: true,
+        ),
+      );
+      agent.respond(sent[1], const <String, Object?>{});
+      await second;
+
+      expect(await store.load('agent'), isEmpty);
+    });
+  });
+
   group('can* flags and the capability set (D12)', () {
     test('canRename/canArchive/canDelete follow the agreement; delete is '
         'unavailable while a turn runs', () async {

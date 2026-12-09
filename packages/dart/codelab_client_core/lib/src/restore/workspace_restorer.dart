@@ -301,6 +301,13 @@ final class WorkspaceRestorer {
           }
         } on Object {
           _pending.remove(active);
+          // Удалённая во время загрузки сессия — не сбой восстановления:
+          // `loadSession` отвечает ошибкой на поздний ответ (§9, D22), а
+          // подменять её новой сессией с уведомлением не нужно.
+          if (_forgotten.contains(active)) {
+            _observeCurrent();
+            return;
+          }
           await _host.newSessionWithNotice(
             project,
             'Session ${active.value} could not be restored; '
