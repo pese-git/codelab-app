@@ -4979,7 +4979,12 @@ final class _Session implements AgentSession {
   /// Сессия занята: идёт ход модели или встроенная команда (слот хода).
   ///
   /// Для `deleteSession`: стирать файлы под живой записью нельзя (DEL-2).
-  bool get _isBusy => _agent.isRunning || _builtinRunning;
+  /// Потомок, остановленный по `cancel_grace` и ещё не закрытый, тоже
+  /// занятость: он дописывает свой журнал под каталогом сессии.
+  bool get _isBusy =>
+      _agent.isRunning ||
+      _builtinRunning ||
+      (_subagents?.hasLingeringChildren ?? false);
 
   /// Записывает пользовательский заголовок [title] (уже нормализованный) и
   /// публикует `SessionTitleChanged` с `source: user`: общая операция для
