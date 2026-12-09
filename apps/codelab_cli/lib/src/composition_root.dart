@@ -97,6 +97,14 @@ final class CliRuntime {
 /// поверх `ClientSecretAccess`, потому что IO-барель моста разрешён только
 /// там. Без него `secret:` читается как «секрета нет» и подключение идёт без
 /// токена.
+///
+/// [sessionOrganization] — хранилище организации сессий (закрепление,
+/// локальный архив; design.md change `add-session-management-actions`, D19):
+/// `run.dart` передаёт `JsonFileSessionOrganizationStore` на
+/// `$CODELAB_HOME/session_organization.json`. CLI в этой волне закрепление,
+/// архив и «непрочитано» не показывает, но хранилище подключено, чтобы ядро
+/// клиента владело состоянием и CLI переиспользовал его позже без правки
+/// composition root; без хранилища организация живёт только в памяти запуска.
 CliRuntime buildCliRuntime({
   required Map<String, String> environment,
   required StringSink stderr,
@@ -105,6 +113,7 @@ CliRuntime buildCliRuntime({
   bool debugLlmErrors = false,
   embedded.EmbeddedAgentOpener? embeddedOpener,
   ProfileSecrets? profileSecrets,
+  SessionOrganizationStore? sessionOrganization,
   Duration embeddedCloseTimeout = const Duration(seconds: 10),
 }) {
   const textFileIo = IoTextFileIo();
@@ -161,6 +170,7 @@ CliRuntime buildCliRuntime({
       ),
       resolver,
     ],
+    organization: sessionOrganization,
     logger: clientLogger,
   );
   return CliRuntime._(

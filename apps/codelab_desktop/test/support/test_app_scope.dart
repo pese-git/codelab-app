@@ -15,7 +15,11 @@ import 'package:codelab_desktop/core/platform/app_appearance_preferences.dart'
 import 'package:codelab_desktop/core/platform/system_accent_source.dart'
     show SystemAccentSource;
 import 'package:codelab_desktop/core/platform/local_folder_opener.dart';
+import 'package:codelab_desktop/core/platform/keep_awake_preferences.dart'
+    show KeepAwakePreferences;
 import 'package:codelab_desktop/core/platform/startup_preferences.dart';
+import 'package:codelab_desktop/core/platform/system_sleep_blocker.dart'
+    show SystemSleepBlocker;
 import 'package:codelab_desktop/features/settings/application/about_diagnostics.dart';
 import 'package:codelab_desktop/features/settings/application/legal_ports.dart';
 import 'package:codelab_desktop/core/platform/app_language_preferences.dart'
@@ -40,10 +44,12 @@ import 'package:codelab_acp_transports/codelab_acp_transports.dart'
     show codelabAgentStdioProfile;
 import 'package:codelab_client_core/codelab_client_core.dart'
     show
+        InMemorySessionOrganizationStore,
         ProfileSecrets,
         ProfileStore,
         ProjectFiles,
         RecentProjectsStore,
+        SessionOrganizationStore,
         ThemeLibrary;
 import 'package:codelab_desktop/features/settings/application/provider_settings_session.dart'
     show ProviderSettingsOpener;
@@ -182,6 +188,15 @@ final class CodeLabTestBinding {
     // Часы рабочего места (задержки ответа сочетанием, D14): тест двигает их
     // явно, а не ждёт реальное время (`testing.md` §20).
     DateTime Function()? clock,
+    // Организация сессий (закрепление, архив; `add-session-management-actions`,
+    // D19): по умолчанию в памяти, настоящий файл `$CODELAB_HOME` разработчика
+    // тесты не трогают.
+    SessionOrganizationStore? sessionOrganizationStore,
+    // Запрет сна (D6): по умолчанию порт «не поддержан»; тесты передают
+    // `FakeSystemSleepBlocker`. Хранение настройки — в памяти, чтобы
+    // `shared_preferences` теста не делили лок.
+    SystemSleepBlocker? systemSleepBlocker,
+    KeepAwakePreferences? keepAwakePreferences,
   }) : transport = transport ?? FakeAcpTransport() {
     // `shared_preferences` в тестах нужен остальным настройкам (снимок
     // рабочего пространства, профиль по умолчанию): у плагина нет реализации
@@ -280,6 +295,10 @@ final class CodeLabTestBinding {
       projectFiles: projectFiles,
       projectFilesEnabled: projectFiles != null,
       clock: clock,
+      sessionOrganizationStore:
+          sessionOrganizationStore ?? InMemorySessionOrganizationStore(),
+      systemSleepBlocker: systemSleepBlocker,
+      keepAwakePreferences: keepAwakePreferences,
     );
     // `CherryPick.openRootScope()` is a process-global singleton that
     // silently REUSES an unclosed scope, so a test that fails before its own

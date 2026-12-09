@@ -25,6 +25,15 @@ import 'ui_mappers.dart';
 /// нормализованный `cwd` для текста диалога.
 typedef PendingRootSession = ({String sessionId, String cwd});
 
+/// Исход действия над сессией из сайдбара (переименование, удаление) для
+/// диалога (change `add-session-management-actions`, D5, D14).
+///
+/// Почему перечисление, а не исключение: виджет не должен видеть
+/// `SessionActionException` и тексты исключений (в них бывают пути): он
+/// показывает фиксированный InfoBar по исходу. [busy] — агент отказал, потому
+/// что в сессии идёт ход (`sessionBusy`); [failed] — любой другой сбой.
+enum SessionActionOutcome { done, busy, failed }
+
 /// Список сессий и выбранная сессия.
 final class SessionsState {
   const SessionsState({
@@ -419,6 +428,169 @@ final class SessionsCubit extends ShellPartCubit<SessionsState> {
   /// Следующая страница сессий агента.
   Future<void> loadMoreSessions() => _workspace.loadMoreSessions();
 
+  /// Удалённые в этом запуске сессии: поздний `session/update` удалённой
+  /// сессии не возвращает строку и не делает её показываемой (AGENTS.md §9).
+  ///
+  /// Это не второй источник истины, а фильтр прямой подписки Cubit на
+  /// `AcpClientApplication.sessionChanges`: события приходят мимо tombstone
+  /// kit, который к тому же сбрасывается со сменой поколения. Набор не
+  /// сбрасывается намеренно: id сессий (ULID) не переиспользуются, а жизнь
+  /// Cubit ограничена запуском.
+  final _deleted = <String>{};
+
+  /// Признаки строки открытой сессии: из её `SessionView`, а если handle уже
+  /// нет — из сводки списка (D21). Хост доступность сам не вычисляет и
+  /// `ClientWorkspace.sessionOperations` не читает.
+  SessionRowOrganization _organizationOf(SessionId id) {
+    final view = _workspace.session(id)?.current;
+    if (view != null) {
+      return SessionRowOrganization.ofView(view);
+    }
+    for (final summary in _workspace.current.sessions) {
+      if (summary.id == id) {
+        return SessionRowOrganization.ofSummary(summary);
+      }
+    }
+    return SessionRowOrganization.none;
+  }
+
+  /// Закрепляет или открепляет сессию [sessionId] на этом клиенте: по id, без
+  /// загрузки и без смены активной (D14, D18). Состояние ведёт и персистит
+  /// kit, строка обновится из `WorkspaceState`; сбой — в диагностику.
+  Future<void> setSessionPinned(String sessionId, bool pinned) => _runAction(
+    'pin',
+    sessionId,
+    () => _workspace.setSessionPinned(SessionId(sessionId), pinned),
+  );
+
+  /// Архивирует или возвращает из архива [sessionId] по id без загрузки
+  /// (D4, D14): при подтверждённом `sessionActions` — состояние агента, иначе
+  /// client-local; выбор делает kit.
+  ///
+  /// Архив активной сессии показывает стартовый экран. Активную снимает kit
+  /// (`WorkspaceState.activeSessionId == null`, как при удалении), так что
+  /// снимок восстановления её не вернёт; здесь только состояние окна
+  /// (spec «Архивные сессии»). Показываемой снова архивная сессия не
+  /// становится от позднего события (`_handleSessionChange`).
+  Future<void> setSessionArchived(String sessionId, bool archived) async {
+    final done = await _runAction(
+      'archive',
+      sessionId,
+      () => _workspace.archiveSession(SessionId(sessionId), archived),
+    );
+    if (done && archived && state.activeSessionId == sessionId && !isClosed) {
+      _showStartScreen();
+    }
+  }
+
+  /// Переименовывает [sessionId] по id без загрузки и без записи в ленту (D1,
+  /// D14). Заголовок в сайдбаре и шапке обновит `session_info_update` или
+  /// следующий `session/list` — второго источника нет. Исход — для InfoBar
+  /// диалога; текст исключения наружу не уходит (пути).
+  Future<SessionActionOutcome> renameSession(String sessionId, String title) =>
+      _runOutcome(
+        'rename',
+        sessionId,
+        () => _workspace.renameSession(SessionId(sessionId), title),
+      );
+
+  /// Удаляет [sessionId] по id без загрузки (D2, D14). Успех убирает строку, а
+  /// удаление активной сессии показывает стартовый экран. Занятая сессия —
+  /// [SessionActionOutcome.busy]: строка остаётся.
+  Future<SessionActionOutcome> deleteSession(String sessionId) async {
+    final outcome = await _runOutcome(
+      'delete',
+      sessionId,
+      () => _workspace.deleteSession(SessionId(sessionId)),
+    );
+    if (outcome != SessionActionOutcome.done || isClosed) {
+      return outcome;
+    }
+    _deleted.add(sessionId);
+    _openSessions = [
+      for (final session in _openSessions)
+        if (session.id.value != sessionId) session,
+    ];
+    if (state.activeSessionId == sessionId) {
+      _showStartScreen();
+    } else {
+      emit(_withRows());
+    }
+    return outcome;
+  }
+
+  Future<bool> _runAction(
+    String action,
+    String sessionId,
+    Future<void> Function() body,
+  ) async =>
+      await _runOutcome(action, sessionId, body) == SessionActionOutcome.done;
+
+  /// Общий путь действий: исключение превращается в исход, а в журнал
+  /// событий идёт только имя действия, id сессии и тип ошибки (без текста и
+  /// путей, AGENTS.md §16). Подробную диагностику пишет kit.
+  Future<SessionActionOutcome> _runOutcome(
+    String action,
+    String sessionId,
+    Future<void> Function() body,
+  ) async {
+    try {
+      await body();
+      return SessionActionOutcome.done;
+    } on SessionActionException catch (error) {
+      _eventLogger?.warning(
+        'session.action_failed',
+        context: {
+          'action': action,
+          'session_id': sessionId,
+          'busy': error.isBusy,
+        },
+      );
+      return error.isBusy
+          ? SessionActionOutcome.busy
+          : SessionActionOutcome.failed;
+    } on Object catch (error) {
+      _eventLogger?.warning(
+        'session.action_failed',
+        context: {
+          'action': action,
+          'session_id': sessionId,
+          'error_type': error.runtimeType.toString(),
+        },
+      );
+      return SessionActionOutcome.failed;
+    }
+  }
+
+  /// Стартовый экран проекта: активной сессии нет (архив или удаление
+  /// активной). Ядро клиента «нет активной» после архива и удаления уже
+  /// выставило само; здесь — только состояние окна (хост не источник истины).
+  void _showStartScreen() {
+    _focusIntent++;
+    batch(() {
+      emit(
+        SessionsState(
+          sessions: _rows(),
+          activeSessionId: null,
+          currentSessionLabel: _l10n.workbenchNoActiveSession,
+          currentSessionDetail: '',
+          hasMoreSessions: _hasMore,
+          pendingRootSession: _pendingRoot,
+        ),
+      );
+      _activeSession.showNone();
+    });
+  }
+
+  SessionsState _withRows() => SessionsState(
+    sessions: _rows(),
+    activeSessionId: state.activeSessionId,
+    currentSessionLabel: state.currentSessionLabel,
+    currentSessionDetail: state.currentSessionDetail,
+    hasMoreSessions: _hasMore,
+    pendingRootSession: _pendingRoot,
+  );
+
   @override
   Future<void> close() async {
     await _languageSubscription.cancel();
@@ -563,6 +735,14 @@ final class SessionsCubit extends ShellPartCubit<SessionsState> {
       '|',
       ...detached,
       '|${workspace.hasMoreSessions}',
+      '|',
+      // Организация и признаки меню всех строк: закрепление, архив,
+      // «непрочитано» и `can*` меняются без нового `AcpSession`, поэтому
+      // `sessionChanges` их не принесёт (D4, D9, D21).
+      for (final summary in workspace.sessions)
+        '${summary.id.value}:${summary.isPinned}${summary.isArchived}'
+            '${summary.isUnread}${summary.canRename}${summary.canArchive}'
+            '${summary.status.isBusy}',
     ].join(',');
     if (rows == _workspaceRows) {
       return;
@@ -612,7 +792,12 @@ final class SessionsCubit extends ShellPartCubit<SessionsState> {
     final l10n = _l10n;
     final open = [
       for (final session in _openSessions)
-        sessionListItemOf(session, l10n: l10n),
+        if (!_deleted.contains(session.id.value))
+          sessionListItemOf(
+            session,
+            l10n: l10n,
+            organization: _organizationOf(session.id),
+          ),
     ];
     final openIds = {for (final row in open) row.id};
     return [
@@ -624,6 +809,12 @@ final class SessionsCubit extends ShellPartCubit<SessionsState> {
                 status: CodeLabSessionStatus.detached,
                 subtitle: row.subtitle,
                 updatedLabel: row.updatedLabel,
+                pinned: row.pinned,
+                archived: row.archived,
+                unread: row.unread,
+                canRename: row.canRename,
+                canArchive: row.canArchive,
+                canDelete: row.canDelete,
               )
             : row,
       for (final summary in _availableSummaries)
@@ -638,9 +829,18 @@ final class SessionsCubit extends ShellPartCubit<SessionsState> {
     // Пока идёт намерение фокуса, сессия без показываемой сама показываемой
     // не становится: выбор делает последнее намерение (D17), иначе сессия
     // устаревшего `session/new` забрала бы фокус.
+    final id = session.id.value;
+    if (_deleted.contains(id)) {
+      // Поздний кадр удалённой сессии: строки и фокуса она не получает.
+      return;
+    }
+    // Архивная сессия без показываемой сама показываемой не становится:
+    // иначе фоновый ход архивной снова открыл бы её вместо стартового экрана.
     final isActive =
-        (state.activeSessionId == null && _focusInFlight == 0) ||
-        state.activeSessionId == session.id.value;
+        (state.activeSessionId == null &&
+            _focusInFlight == 0 &&
+            !_organizationOf(session.id).archived) ||
+        state.activeSessionId == id;
     batch(() {
       _showFirst(session, activate: isActive);
       if (isActive) {
@@ -652,7 +852,11 @@ final class SessionsCubit extends ShellPartCubit<SessionsState> {
   /// Поднимает строку [session] в начало списка; с [activate] — ещё и
   /// делает её показываемой.
   void _showFirst(AcpSession session, {required bool activate}) {
-    final item = sessionListItemOf(session, l10n: _l10n);
+    final item = sessionListItemOf(
+      session,
+      l10n: _l10n,
+      organization: _organizationOf(session.id),
+    );
     _openSessions = [
       session,
       ..._openSessions.where((other) => other.id != session.id),

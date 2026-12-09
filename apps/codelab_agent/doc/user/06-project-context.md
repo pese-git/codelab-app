@@ -82,7 +82,7 @@ Review the changes in branch $1 and list the defects.
 - Имя команды — имя файла без `.md`: строчные буквы, цифры и `-`, до 64 знаков.
 - В тексте доступны `$ARGUMENTS` (вся строка аргументов) и `$1`…`$9` (слова с учётом кавычек).
 - Команда проекта заменяет одноимённую команду из `$CODELAB_HOME/prompts`.
-- Имена встроенных команд (`compact`, `mode`, `model`, `status`, `usage`, `config`, `mcp`, `help`) и слово `skill` занять нельзя.
+- Имена встроенных команд (`compact`, `mode`, `model`, `status`, `usage`, `config`, `mcp`, `rename`, `help`) и слово `skill` занять нельзя.
 - Шаблон проекта читается только из доверенного проекта.
 
 ### Встроенные команды агента
@@ -98,6 +98,7 @@ Review the changes in branch $1 and list the defects.
 | `/usage [rebuild]` | показывает расход токенов и стоимость сессии |
 | `/config reload` или `/config check` | перечитывает или проверяет конфигурацию агента |
 | `/mcp list`, `reload`, `enable <имя>`, `disable <имя>` | управляет MCP-серверами — [глава о MCP](08-mcp.md) |
+| `/rename <заголовок>` | задаёт свой заголовок текущей сессии |
 | `/help` | перечисляет команды |
 
 Список с вашими шаблонами и навыками агент печатает на `/help`. Реальный ответ в демонстрационном проекте из этой главы:
@@ -112,6 +113,7 @@ Commands:
 /usage [rebuild] - Show token usage and cost of the session
 /config reload | check - Reload or check the agent config
 /mcp list | reload [<id>] | enable <id> | disable <id> - List, reload, enable or disable MCP servers
+/rename <title> - Set a custom title for this session
 /help - List commands
 /review <branch> - Review the changes of a branch (template)
 /skill:release-notes arguments - Use when the user asks for release notes (skill)

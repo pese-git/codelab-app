@@ -917,7 +917,9 @@ final class SessionInfoRecord extends SessionRecord {
 
   final String? title;
 
-  /// `auto` (по умолчанию) или, после MVP, `user`.
+  /// `auto` (по умолчанию) или `user` — заголовок, заданный пользователем
+  /// (`/rename`, `AgentRuntime.renameSession`); `user` автоматика не
+  /// перезаписывает (§17.6.4, SESM-6).
   final String? source;
 
   @override
@@ -937,6 +939,37 @@ final class SessionInfoRecord extends SessionRecord {
 /// §8.2.4. Как использовать: значение `CustomRecord.customType`; поля
 /// `data` описаны в design.md D1.
 const compactionDiscardedCustomType = 'codelab.compaction_discarded';
+
+/// `customType` записи признака архива сессии (agent-sessions «Признак архива
+/// сессии»; design.md change `add-session-management-actions`, D4).
+///
+/// Почему `custom` в журнале, а не поле заголовка или `index.json`: заголовок
+/// пишется один раз при создании и неизменяем, а `index.json` — перестраиваемый
+/// кеш списка. Журнал — источник истины, поэтому признак переживает пересборку
+/// индекса и едет с сессией. Данные — `{"archived": true|false}`, действует
+/// последняя запись (latest-wins), как у `session_info` для заголовка.
+///
+/// Как использовать: `AgentRuntime.archiveSession` дописывает запись,
+/// `summarize` читает текущее значение (`SessionSummary.archived`).
+const archivedCustomType = 'codelab.archived';
+
+/// Запись признака архива: `custom codelab.archived` с `{"archived": value}`.
+///
+/// Почему функция: запись строят две точки — открытая сессия через свой
+/// писатель и рантайм для не открытой; один построитель не даёт форме данных
+/// разойтись с чтением в `isArchived`.
+CustomRecord archivedRecord(
+  String id,
+  String? parentId,
+  DateTime timestamp,
+  bool archived,
+) => CustomRecord(
+  id: id,
+  parentId: parentId,
+  timestamp: timestamp,
+  customType: archivedCustomType,
+  data: {'archived': archived},
+);
 
 /// Данные хоста или запись неизвестного типа.
 ///

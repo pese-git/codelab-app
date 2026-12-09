@@ -157,6 +157,18 @@ const _usageLedgerFixtures = {
   'acp/compact-no-gain-usage',
 };
 
+/// Фикстуры change `add-session-management-actions` (задача 9.1;
+/// acp-golden-fixtures «Фикстуры действий над сессией»): метка
+/// `sessionActions` (FIX-4), ссылки `spec` на `15-Extensibility.md`.
+/// Роль `client` у rename/archive/delete (клиент шлёт `_codelab/session/*`);
+/// `not-agreed` только агентская — клиент CodeLab объявляет расширение всегда.
+const _sessionActionsFixtures = {
+  'acp/session-rename',
+  'acp/session-archive',
+  'acp/session-delete',
+  'acp/session-actions-not-agreed',
+};
+
 /// Блок `agentCapabilities._meta.codelab` ответа `initialize` фикстуры.
 Map<Object?, Object?> _agentCodelabBlock(AcpFixture fixture) {
   final response = fixture.frames
@@ -187,7 +199,45 @@ void main() {
       ..._tasksFixtures,
       ..._usageFixtures,
       ..._usageLedgerFixtures,
+      ..._sessionActionsFixtures,
     });
+  });
+
+  // acp-golden-fixtures «Фикстуры действий над сессией»: метка
+  // `sessionActions`, ссылка на `15-Extensibility.md`; у фикстур с
+  // согласованием клиент объявляет `sessionActions: {version: 1}`, а у
+  // `acp/session-actions-not-agreed` — нет (проверка «стороннему клиенту
+  // ничего нового»).
+  test('the session actions fixtures carry the label, the extensibility link '
+      'and the consent of the client', () {
+    for (final fixture in corpus.where(
+      (f) => _sessionActionsFixtures.contains(f.id),
+    )) {
+      expect(fixture.extensions, ['sessionActions'], reason: fixture.id);
+      // Клиентская роль — у трёх фикстур с согласием; `not-agreed` только
+      // агентская: клиент CodeLab sessionActions объявляет всегда.
+      expect(
+        fixture.roles,
+        fixture.id == 'acp/session-actions-not-agreed'
+            ? {FixtureRole.agent}
+            : {FixtureRole.agent, FixtureRole.client},
+        reason: fixture.id,
+      );
+      expect(
+        fixture.spec.any((s) => s.startsWith('15-Extensibility.md')),
+        isTrue,
+        reason: fixture.id,
+      );
+      final caps = fixture.setup.clientCapabilities as Map?;
+      final codelab = (caps?['_meta'] as Map?)?['codelab'] as Map?;
+      expect(
+        codelab?['sessionActions'],
+        fixture.id == 'acp/session-actions-not-agreed'
+            ? isNull
+            : {'version': 1},
+        reason: fixture.id,
+      );
+    }
   });
 
   // acp-golden-fixtures «Фикстуры расширения usage» (D13, D18 Т8): метка
@@ -394,6 +444,9 @@ void main() {
       'tasks': {'version': 1},
       'usage': {'version': 1},
       'usageLedger': {'version': 1},
+      // change `add-session-management-actions`, задача 9.1 (D3): агент
+      // эхом подтверждает объявленный клиентом sessionActions.
+      'sessionActions': {'version': 1},
     });
     final request = fixture.frames
         .where((f) => f.direction == FrameDirection.c2a)
@@ -406,6 +459,8 @@ void main() {
       'subagents': {'version': 1},
       'subagentToolCalls': {'version': 1},
       'usage': {'version': 1},
+      // Клиент CodeLab объявляет sessionActions (задача 9.1, D3).
+      'sessionActions': {'version': 1},
     });
   });
 

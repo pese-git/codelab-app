@@ -89,4 +89,7 @@ final class RecordingStore implements SessionStore {
 
   @override
   Future<void> close(SessionId id) => inner.close(id);
+
+  @override
+  Future<void> delete(SessionId id) => inner.delete(id);
 }

@@ -41,6 +41,7 @@ flowchart LR
 | `AcpClientExecutionEnv` | `ExecutionEnv` ядра поверх `fs/*` и `terminal/*` клиента |
 | `AcpPermissionGate` | `PermissionGate` ядра поверх `session/request_permission` |
 | `usage_accounting.dart` | Расширение `_codelab/session/usage` и `_codelab/session/usage/ledger` |
+| `session_actions.dart` | Имена методов `_codelab/session/rename`, `archive`, `delete` и согласие клиента на `sessionActions` |
 
 ## Что сервер обслуживает
 
@@ -56,6 +57,7 @@ flowchart LR
 | `session/cancel` | Уведомление; отменяет идущий ход. Присланный запросом получает ответ `null` |
 | `session/set_mode`, `session/set_config_option` | Смена режима, модели, уровня рассуждений, агента (`mode`, `model`, `effort` и опция агента) |
 | `_codelab/session/usage/ledger` | Расширение CodeLab: история usage сессии |
+| `_codelab/session/rename`, `_codelab/session/archive`, `_codelab/session/delete` | Расширения CodeLab: переименование, архивирование и удаление сессии по `sessionId` без её загрузки. Объявляются и принимаются, только если клиент согласовал `_meta.codelab.sessionActions` (`version: 1`) и у агента включено сохранение сессий; иначе — `-32601`. Успех — пустой результат; `session/list` и `session_info_update` несут `archived` в `_meta.codelab` только таким клиентам |
 
 Запросы агента к клиенту (все — через `ClientRequests`; таймауты `AcpTimeouts` есть у `fs/*`, `terminal/create`, `terminal/output`, `terminal/kill` и `terminal/release`, а `session/request_permission` и `terminal/wait_for_exit` таймаута не имеют — их прерывает отмена):
 

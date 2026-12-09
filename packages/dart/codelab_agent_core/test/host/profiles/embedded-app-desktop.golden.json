@@ -377,6 +377,10 @@
       "description": "Show token usage and cost of the session"
     },
     {
+      "name": "rename",
+      "description": "Set a custom title for this session"
+    },
+    {
       "name": "help",
       "description": "List commands"
     }

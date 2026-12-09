@@ -21,9 +21,9 @@ final scriptedModel = ModelRef(
 /// Встроенные команды в кадре `available_commands_update` (agent-slash-commands
 /// «Встроенные команды MVP», «Список команд сессии»; design.md change
 /// `add-agent-builtin-slash-commands`, D2): порядок `compact`, `mode`,
-/// `model`, `status`, `usage`, `config`, `mcp`, `help`, затем шаблоны. Профиль
+/// `model`, `status`, `usage`, `config`, `mcp`, `rename`, `help`, затем шаблоны. Профиль
 /// `agent-serve` включает capability `compaction`; `config` и `mcp` тест
-/// вставляет сам между [builtinCommandsBeforeConfig] и [builtinHelpCommand].
+/// вставляет сам между [builtinCommandsBeforeConfig] и [builtinRenameCommand].
 const builtinCommandsBeforeConfig = <Map<String, Object?>>[
   {
     'name': 'compact',
@@ -52,6 +52,15 @@ const builtinCommandsBeforeConfig = <Map<String, Object?>>[
     'input': {'hint': '[rebuild]'},
   },
 ];
+
+/// Команда-ярлык `rename` стоит после `mcp` и перед `help` (§13.4;
+/// design.md change `add-session-management-actions`, D1, D17): объявляется
+/// всегда, независимо от `sessionPersistence`.
+const builtinRenameCommand = <String, Object?>{
+  'name': 'rename',
+  'description': 'Set a custom title for this session',
+  'input': {'hint': '<title>'},
+};
 
 /// Команда `help` — последняя из встроенных (D2).
 const builtinHelpCommand = <String, Object?>{
@@ -525,6 +534,16 @@ final class JournalStore implements SessionStore {
   /// минутами, а замеряется не запись журнала, а ответ по нему.
   final prebuilt = <SessionId, SessionSnapshot>{};
 
+  /// Сбой хранилища: пока задан, `append` бросает его. Так тест проверяет
+  /// отказ записи как `-32603` без текста исключения в ответе
+  /// (`session_actions_test.dart`; design.md change
+  /// `add-session-management-actions`, D5 «Коды ошибок»).
+  Object? appendFailure;
+
+  /// Сбой удаления: пока задан, `delete` бросает его (отказ хранилища в
+  /// `_codelab/session/delete` — `-32603`).
+  Object? deleteFailure;
+
   /// Ворота записи: пока задан, `append` ждёт его завершения. Так тест
   /// держит ход начавшимся (`turnActive`), а его запись `user` — ещё не в
   /// журнале (`usage_ledger_request_test.dart`, `running`).
@@ -567,6 +586,9 @@ final class JournalStore implements SessionStore {
     SessionRecord record, {
     bool durable = false,
   }) async {
+    if (appendFailure case final failure?) {
+      throw failure;
+    }
     if (appendGate case final gate?) {
       await gate.future;
     }
@@ -592,6 +614,14 @@ final class JournalStore implements SessionStore {
 
   @override
   Future<void> close(SessionId id) => inner.close(id);
+
+  @override
+  Future<void> delete(SessionId id) async {
+    if (deleteFailure case final failure?) {
+      throw failure;
+    }
+    await inner.delete(id);
+  }
 }
 
 /// Env хоста для сборки: сессии сервера его не используют — они получают env

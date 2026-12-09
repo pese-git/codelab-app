@@ -11,9 +11,6 @@ import 'support/corpus_invariants.dart';
 ///
 /// The list only shrinks: an element covered by a fixture must leave it.
 const pendingCoverage = {
-  // В codelab_client_acp нет вызова `session/list`: список сессий клиент не
-  // запрашивает. Агентскую сторону покрывает acp/session-list-cwd-filter.
-  'session/list',
   // Клиент codelab-app метод не вызывает: режимы — через configOptions
   // (§13.6). Агентскую сторону покрывают фикстуры acp/set-mode-*.
   'session/set_mode',

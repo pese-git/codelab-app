@@ -14,6 +14,7 @@ import 'connection/outbound_queue.dart';
 import 'connection/pending_requests.dart';
 import 'prompt_content.dart';
 import 'session_bridge.dart';
+import 'session_actions.dart';
 import 'session_paths.dart';
 import 'usage_accounting.dart';
 
@@ -295,6 +296,9 @@ final class _Connection {
       // null (§13.7, шаг 6).
       acp.sessionCancelMethod => _cancelRequest(request.params),
       usageLedgerMethod => _usageLedger(request.params),
+      sessionRenameMethod ||
+      sessionArchiveMethod ||
+      sessionDeleteMethod => _sessionAction(request),
       _ => throw AcpRequestError.methodNotFound('Method not found: $method'),
     };
   }
@@ -351,6 +355,8 @@ final class _Connection {
         meta: _codelabExtensions(
           request.clientCapabilities.meta,
           _server._runtime.subagents,
+          sessionActions:
+              persistent && sessionActionsConsent(request.clientCapabilities),
         ),
       ),
       agentInfo: _server.config.agentInfo,
@@ -374,10 +380,17 @@ final class _Connection {
   /// проецируются только при включённых субагентах, а состав блока от того,
   /// что объявил клиент, не зависит; согласие клиента мост читает отдельно
   /// (D47 Т3).
+  ///
+  /// `sessionActions` — действия над сессией по id (change
+  /// `add-session-management-actions`, D3, D17): ключ идёт, только если
+  /// [sessionActions] истинно — клиент объявил его с `version: 1` **и** у
+  /// агента включён `sessionPersistence`; иначе ключа нет, а методы
+  /// `_codelab/session/*` отвечают `-32601`.
   static Map<String, Object?>? _codelabExtensions(
     Map<String, Object?>? clientMeta,
-    SubagentsInfo? subagents,
-  ) {
+    SubagentsInfo? subagents, {
+    required bool sessionActions,
+  }) {
     if (clientMeta?['codelab'] is! Map) {
       return null;
     }
@@ -395,6 +408,7 @@ final class _Connection {
         // принимает запрос `_codelab/session/usage/ledger`; ключ клиента
         // `usageLedger` ни на что не влияет.
         'usageLedger': {'version': 1},
+        if (sessionActions) sessionActionsKey: {'version': 1},
       },
     };
   }
@@ -417,6 +431,7 @@ final class _Connection {
     'subagentToolCalls',
     'tasks',
     'usage',
+    sessionActionsKey,
   ];
 
   /// `session/new` (§13.4) в объёме этапа 4.
@@ -711,6 +726,16 @@ final class _Connection {
           fields: {'session_id': id, 'error': error.runtimeType.toString()},
         );
       }
+      // Зеркало проверки ветки нового load (DEL-2; design.md change
+      // `add-session-management-actions`, D5): реаттач простаивающей сессии
+      // не под `_serialById` рантайма, и пока `setMcpServers` ждёт, другое
+      // соединение удаляет её через `_codelab/session/delete`. Без проверки
+      // ушёл бы реплей из устаревшего снимка и успех на удалённую сессию.
+      // `release()` не зовём: `_codelab/session/delete` сам снимает мост с
+      // реестра и освобождает его, повтор был бы двойным освобождением.
+      if (bridge.session.isClosed) {
+        throw AcpRequestError.notFound('Session not found: $id');
+      }
     } else {
       final wiring = _wire(cwd, checked.driveLetter)..link.sessionId = id;
       final AgentSession session;
@@ -729,6 +754,16 @@ final class _Connection {
       bridge = wiring.bridge..attach(session);
       // Засев суммы сессии журналом (D8): до реплея, пока событий хода нет.
       await bridge.seedUsage();
+      // Окно между `loadSession` и регистрацией не под `_serialById` рантайма:
+      // `_codelab/session/delete` (в том числе с другого соединения) видит
+      // сессию простаивающей, закрывает её и стирает журнал. Мёртвый мост в
+      // реестр не кладём, иначе следующий `session/load` переподключился бы
+      // к нему вместо `-32002`, а `session/prompt` упал бы (DEL-2; design.md
+      // change `add-session-management-actions`, D5).
+      if (session.isClosed) {
+        await bridge.release();
+        throw AcpRequestError.notFound('Session not found: $id');
+      }
       _server._sessions[id] = bridge;
     }
     // Кадры живого хода, придержанные на время реплея дерева, уходят после
@@ -844,6 +879,10 @@ final class _Connection {
     } on InvalidCursor {
       throw const AcpRequestError.invalidParams('invalid cursor');
     }
+    // `archived` в `_meta.codelab` — только клиенту с согласием: без него
+    // ответ остаётся прежним (agent-acp-server, «session/list без
+    // согласования не несёт archived»; `15-Extensibility.md`).
+    final withArchived = _sessionActionsAgreed;
     final response = acp.ListSessionsResponse(
       sessions: [
         for (final summary in page.items)
@@ -858,6 +897,11 @@ final class _Connection {
             ).path(summary.cwd, 'SessionInfo.cwd'),
             title: summary.title,
             updatedAt: formatJournalTime(summary.updatedAt),
+            meta: withArchived
+                ? {
+                    'codelab': {'archived': summary.archived},
+                  }
+                : null,
           ),
       ],
       nextCursor: page.nextCursor,
@@ -943,6 +987,97 @@ final class _Connection {
       },
     );
     return Reply(built.result);
+  }
+
+  /// Согласованы ли на этом соединении действия над сессией по id: клиент
+  /// объявил `sessionActions` (`version: 1`) **и** у агента есть
+  /// `sessionPersistence` (design.md change `add-session-management-actions`,
+  /// D3, D17). Читается в момент запроса, а не при `initialize`.
+  bool get _sessionActionsAgreed {
+    final client = _client;
+    return client != null &&
+        _server._persistent &&
+        sessionActionsConsent(client);
+  }
+
+  /// Запросы клиента `_codelab/session/rename`, `_codelab/session/archive` и
+  /// `_codelab/session/delete` (change `add-session-management-actions`, D1,
+  /// D2, D5, D14, D16; `15-Extensibility.md`, «Custom Requests»).
+  ///
+  /// Почему по id без загрузки: действия идут из сайдбара над любой сессией,
+  /// в том числе не загруженной (D14), поэтому мост сессии не нужен — рантайм
+  /// пишет в журнал или стирает его сам (`AgentRuntime.renameSession`,
+  /// `archiveSession`, `deleteSession`). `cwd` — только проверка абсолютности
+  /// (`_translateCwd`, без `stat`): сессия ищется по id, а каталог проекта
+  /// удалённой сессии мог уже исчезнуть (D5, Q6).
+  ///
+  /// Коды (D5 «Коды ошибок»): не согласовано — `-32601`; параметры неверного
+  /// типа, не ULID, не абсолютный `cwd`, пустой `title` — `-32602`; нет сессии
+  /// у `rename`/`archive` — `-32002`; занятая сессия при `delete` — `-32602`
+  /// с `data.codelab.reason: "sessionBusy"`; отказ хранилища — `-32603`
+  /// (общий обработчик маршрутизатора, без текста исключения). Успех всех трёх
+  /// методов — пустой результат (D16); `delete` неизвестной сессии тоже успех.
+  Future<Reply> _sessionAction(acp.JsonRpcRequest request) async {
+    // Без согласия метод для клиента не существует (D3).
+    if (!_sessionActionsAgreed) {
+      throw AcpRequestError.methodNotFound(
+        'Method not found: ${request.method}',
+      );
+    }
+    final method = request.method;
+    final params = request.params is Map
+        ? request.params! as Map<Object?, Object?>
+        : const <Object?, Object?>{};
+    String text(String key) => switch (params[key]) {
+      final String value => value,
+      _ => throw AcpRequestError.invalidParams('$key must be a string'),
+    };
+    final sessionId = text('sessionId');
+    final cwd = _translateCwd(
+      text('cwd'),
+      method: method,
+      requestId: request.id,
+    );
+    final id = SessionId(sessionId);
+    final runtime = _server._runtime;
+    try {
+      switch (method) {
+        case sessionRenameMethod:
+          await runtime.renameSession(cwd, id, text('title'));
+        case sessionArchiveMethod:
+          final archived = params['archived'];
+          if (archived is! bool) {
+            throw const AcpRequestError.invalidParams(
+              'archived must be a boolean',
+            );
+          }
+          await runtime.archiveSession(cwd, id, archived);
+        default:
+          await runtime.deleteSession(cwd, id);
+          // Рантайм уже закрыл сессию и стёр журнал: мост снимается с
+          // реестра сервера, иначе следующий `session/load` переподключился
+          // бы к удалённой сессии, а не получил `-32002`. Занятая сессия
+          // (`SessionBusy`) сюда не доходит, её мост остаётся.
+          await _server._sessions.remove(sessionId)?.release();
+      }
+    } on SessionNotFound {
+      throw AcpRequestError.notFound('Session not found');
+    } on SessionBusy {
+      throw const AcpRequestError.invalidParams(
+        'the session is busy: cancel the turn first',
+        data: {
+          'codelab': {'reason': 'sessionBusy'},
+        },
+      );
+    } on SessionActionException catch (error) {
+      throw AcpRequestError.invalidParams(switch (error) {
+        InvalidSessionId() => 'sessionId must be a ULID',
+        InvalidSessionCwd() => 'cwd must be an absolute path',
+        EmptySessionTitle() => 'title must not be empty',
+        SessionBusy() => 'the session is busy',
+      });
+    }
+    return const Reply(<String, Object?>{});
   }
 
   Future<Reply> _cancelRequest(Object? params) async {

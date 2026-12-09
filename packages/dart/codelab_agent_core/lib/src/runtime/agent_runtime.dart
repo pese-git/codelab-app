@@ -23,7 +23,7 @@ import '../config/core_config.dart';
 import '../config/folder_session_config.dart';
 import '../config/host_settings.dart';
 import '../config/project_config.dart';
-import '../config/key_path.dart' show pathComponents, samePath;
+import '../config/key_path.dart' show isAbsolutePath, pathComponents, samePath;
 import '../env/bounded_env.dart';
 import '../env/execution_env.dart';
 import '../llm/event_stream.dart';
@@ -89,6 +89,7 @@ import '../host/services.dart';
 import 'agent_session.dart';
 import 'config_reload.dart';
 import 'select_session_model.dart';
+import 'session_actions.dart';
 
 /// Кто пишет журналы этого ядра (поле `agent` заголовка, §8.2.1).
 /// Предел фазы чтения файлов проекта в `session/new` (D6).
@@ -183,6 +184,45 @@ abstract interface class AgentRuntime {
   /// `null` — сессия неизвестна или закрыта. Поток закрывается вместе с
   /// сессией и с `dispose()`.
   McpStatusPort? mcpStatus(SessionId id);
+
+  /// Задаёт пользовательский заголовок сессии [id] без её загрузки: дописывает
+  /// в журнал `session_info` с `source: "user"` (agent-runtime
+  /// «Переименование, архивирование и удаление сессии по id»; design.md change
+  /// `add-session-management-actions`, D1, D14; SESM-6).
+  ///
+  /// Почему на рантайме, а не слэш-командой: действие из сайдбара идёт над
+  /// любой сессией по id и не должно поднимать ход, занимать его слот или
+  /// грузить транскрипт. Допустимо во время идущего хода: запись встаёт в
+  /// очередь журнала (SES-4, SES-16). У сессии, открытой в процессе, запись
+  /// идёт через её писателя, и она эмитит `SessionTitleChanged`.
+  ///
+  /// Как использовать: [cwd] — абсолютный путь ядра (ACP-адаптер переводит
+  /// путь хоста через `HostPaths`), [title] нормализуется как автоматический
+  /// (пробелы схлопнуты, до 80 символов). Отказы: [InvalidSessionId],
+  /// [InvalidSessionCwd], [EmptySessionTitle] — до обращения к хранилищу;
+  /// нет сессии — `SessionNotFound`. Это не инструмент модели.
+  Future<void> renameSession(String cwd, SessionId id, String title);
+
+  /// Ставит или снимает признак архива сессии [id] без её загрузки: дописывает
+  /// `custom codelab.archived` (agent-sessions «Признак архива сессии»,
+  /// latest-wins; D4).
+  ///
+  /// Для чего: архив — свойство сессии на агенте, его видят все клиенты
+  /// (`SessionSummary.archived`). Идемпотентно по значению, допустимо во
+  /// время хода, у открытой сессии эмитит `SessionArchivedChanged`. Отказы и
+  /// предусловия — как у [renameSession]. Не инструмент модели.
+  Future<void> archiveSession(String cwd, SessionId id, bool archived);
+
+  /// Необратимо удаляет сессию [id] и весь её след (`SessionStore.delete`,
+  /// DEL-1) без её загрузки.
+  ///
+  /// Если сессия открыта и в ней идёт ход или она ещё открывается —
+  /// [SessionBusy], файлы не тронуты (DEL-2). Открытая простаивающая сессия
+  /// сперва закрывается и снимается с реестра, и только потом стираются
+  /// файлы: живой писатель иначе воссоздал бы журнал. Неизвестный id — без
+  /// ошибки. Отказы ввода — как у [renameSession]. Не инструмент модели:
+  /// модель не должна уметь стереть журнал (D2).
+  Future<void> deleteSession(String cwd, SessionId id);
 
   /// Возможность субагентов по применённому конфигу: `null` — в нём
   /// `subagents.enabled: false`, иначе значение с `maxDepth`
@@ -699,8 +739,35 @@ final class AgentRuntimeImpl implements AgentRuntime {
     }
   }
 
+  /// Загрузка идёт в той же цепочке по id, что `renameSession`,
+  /// `archiveSession` и `deleteSession` (design.md change
+  /// `add-session-management-actions`, D5).
+  ///
+  /// Почему: между `SessionStore.open` и добавлением сессии в реестр она
+  /// невидима для операций по id. Удаление в этом окне ничего бы не закрыло и
+  /// стёрло файлы под открывающейся сессией (DEL-2), а запись по id взяла бы
+  /// лист журнала, который загрузка тут же продолжит, и раздвоила бы дерево.
+  /// В цепочке операция по id видит либо ещё не начатую загрузку, либо уже
+  /// отданную сессию.
   @override
   Future<AgentSession> loadSession(
+    SessionId id,
+    SessionHostPorts ports, {
+    ModelRef? model,
+    String? cwd,
+    List<McpServerConfig> mcpServers = const [],
+  }) => _serialById(
+    id,
+    () => _loadSessionNow(
+      id,
+      ports,
+      model: model,
+      cwd: cwd,
+      mcpServers: mcpServers,
+    ),
+  );
+
+  Future<AgentSession> _loadSessionNow(
     SessionId id,
     SessionHostPorts ports, {
     ModelRef? model,
@@ -1195,6 +1262,155 @@ final class AgentRuntimeImpl implements AgentRuntime {
     String? cursor,
     int pageSize = 50,
   }) => _store.list(cwd: cwd, cursor: cursor, pageSize: pageSize);
+
+  // ---- операции над сессией по id (design.md change
+  // `add-session-management-actions`, D1, D4, D5, D14) ----------------------
+
+  /// Хвост цепочки операций по id: две операции над одной не открытой сессией
+  /// читают лист журнала одна за другой, иначе обе взяли бы один `parentId` и
+  /// вторая запись ушла бы на боковую ветку (SES-16 для сессий без писателя).
+  final _byIdTails = <SessionId, Future<void>>{};
+
+  Future<T> _serialById<T>(SessionId id, Future<T> Function() operation) {
+    final previous = _byIdTails[id] ?? Future<void>.value();
+    final run = previous.then((_) => operation());
+    final tail = run.then<void>((_) {}, onError: (Object _) {});
+    _byIdTails[id] = tail;
+    unawaited(
+      tail.then((_) {
+        if (identical(_byIdTails[id], tail)) {
+          _byIdTails.remove(id);
+        }
+      }),
+    );
+    return run;
+  }
+
+  /// Ввод операции по id до хранилища: ULID и абсолютный путь ядра (DEL-3).
+  void _checkTarget(String cwd, SessionId id) {
+    if (!isSessionIdFormat(id.value)) {
+      throw const InvalidSessionId();
+    }
+    if (!isAbsolutePath(cwd)) {
+      throw const InvalidSessionCwd();
+    }
+  }
+
+  /// Открытая в процессе сессия [id] (не закрытая и отданная вызывающему);
+  /// `null` — сессии в памяти нет.
+  _Session? _openById(SessionId id) {
+    for (final session in _sessions) {
+      if (session.id == id && session._handedOut && !session._closed) {
+        return session;
+      }
+    }
+    return null;
+  }
+
+  /// Дописывает запись в журнал не открытой сессии: снимок читается, лист —
+  /// родитель, запись уходит `append`, дескриптор закрывается. Ошибка
+  /// хранилища (в том числе `SessionNotFound`) уходит вызывающему.
+  Future<R> _appendDetached<R extends SessionRecord>(
+    SessionId id,
+    RecordBuilder<R> build,
+  ) async {
+    final snapshot = await _store.open(id);
+    final record = build(
+      newRecordId(services.ids, snapshot.byId.containsKey),
+      snapshot.leafId,
+      services.clock.now(),
+    );
+    try {
+      await _store.append(id, record, durable: true);
+    } finally {
+      await _store.close(id);
+    }
+    return record;
+  }
+
+  @override
+  Future<void> renameSession(String cwd, SessionId id, String title) async {
+    _checkTarget(cwd, id);
+    final normalized = sessionTitleFrom(title);
+    if (normalized == null) {
+      throw const EmptySessionTitle();
+    }
+    await _serialById(id, () async {
+      if (_openById(id) case final open?) {
+        await open._renameByUser(normalized);
+        return;
+      }
+      await _appendDetached(
+        id,
+        (rid, parent, at) => SessionInfoRecord(
+          id: rid,
+          parentId: parent,
+          timestamp: at,
+          title: normalized,
+          source: TitleSource.user.name,
+        ),
+      );
+      // Текст заголовка — пользовательские данные, в лог не идёт (§16).
+      services.logger.log(
+        LogLevel.info,
+        'session.rename',
+        fields: {'session_id': id.value, 'source': TitleSource.user.name},
+      );
+    });
+  }
+
+  @override
+  Future<void> archiveSession(String cwd, SessionId id, bool archived) async {
+    _checkTarget(cwd, id);
+    await _serialById(id, () async {
+      if (_openById(id) case final open?) {
+        await open._archive(archived);
+        return;
+      }
+      await _appendDetached(
+        id,
+        (rid, parent, at) => archivedRecord(rid, parent, at, archived),
+      );
+      services.logger.log(
+        LogLevel.info,
+        'session.archive',
+        fields: {'session_id': id.value, 'archived': archived},
+      );
+    });
+  }
+
+  @override
+  Future<void> deleteSession(String cwd, SessionId id) async {
+    _checkTarget(cwd, id);
+    await _serialById(id, () async {
+      final inMemory = [
+        for (final session in _sessions)
+          if (session.id == id) session,
+      ];
+      // Открывающаяся сессия (ещё не отдана вызывающему) занята так же, как
+      // идущий ход: её журнал вот-вот будет писаться.
+      if (inMemory.any((s) => !s._closed && (!s._handedOut || s._isBusy))) {
+        services.logger.log(
+          LogLevel.warning,
+          'session.delete.refused',
+          fields: {'session_id': id.value, 'reason': 'sessionBusy'},
+        );
+        throw SessionBusy(id);
+      }
+      // Сначала закрыть и снять с реестра, потом стирать файлы: живой писатель
+      // воссоздал бы журнал следующей записью (DEL-2).
+      for (final session in inMemory) {
+        _sessions.remove(session);
+        await session.close();
+      }
+      await _store.delete(id);
+      services.logger.log(
+        LogLevel.info,
+        'session.delete',
+        fields: {'session_id': id.value},
+      );
+    });
+  }
 
   @override
   Future<void> dispose() async {
@@ -3067,6 +3283,7 @@ final class _Session implements AgentSession {
       currentModel: () => '${_model.provider}/${_model.id}',
       hasModel: (model) => _catalog.resolve(ModelId(model)) != null,
       setModel: _setModelFromCommand,
+      rename: _renameFromCommand,
       workingDirectory: cwd,
       commands: () => commands,
       servers: () => _mcp.tools?.servers ?? const [],
@@ -4332,6 +4549,9 @@ final class _Session implements AgentSession {
   );
 
   @override
+  bool get isClosed => _closed;
+
+  @override
   Future<void> close() async {
     _closed = true;
     _pendingMcp = null;
@@ -4756,10 +4976,93 @@ final class _Session implements AgentSession {
     }
   }
 
+  /// Сессия занята: идёт ход модели или встроенная команда (слот хода).
+  ///
+  /// Для `deleteSession`: стирать файлы под живой записью нельзя (DEL-2).
+  /// Потомок, остановленный по `cancel_grace` и ещё не закрытый, тоже
+  /// занятость: он дописывает свой журнал под каталогом сессии.
+  bool get _isBusy =>
+      _agent.isRunning ||
+      _builtinRunning ||
+      (_subagents?.hasLingeringChildren ?? false);
+
+  /// Записывает пользовательский заголовок [title] (уже нормализованный) и
+  /// публикует `SessionTitleChanged` с `source: user`: общая операция для
+  /// `AgentRuntime.renameSession` над открытой сессией и ярлыка `/rename`
+  /// (design.md change `add-session-management-actions`, D1).
+  ///
+  /// Почему `append` писателя, а не событие через `_sessionEvent`: запись идёт
+  /// в той же очереди журнала, что остальные (SES-16), но ошибка хранилища
+  /// должна дойти до вызывающего, а не остановить ход через `onFailure`.
+  /// Слот хода не занимается: допустимо во время идущего хода. После записи
+  /// автозаголовок не пишется (`_titled`, SESM-6).
+  Future<void> _renameByUser(String title) async {
+    final record = await _writer.append(
+      (id, parent, at) => SessionInfoRecord(
+        id: id,
+        parentId: parent,
+        timestamp: at,
+        title: title,
+        source: TitleSource.user.name,
+      ),
+      durable: true,
+    );
+    _titled = true;
+    _publish(
+      SessionTitleChanged(
+        id,
+        title: title,
+        updatedAt: record.timestamp,
+        source: TitleSource.user,
+      ),
+    );
+    // Текст заголовка — пользовательские данные, в лог не идёт (§16).
+    _logger.log(
+      LogLevel.info,
+      'session.rename',
+      fields: {'session_id': id.value, 'source': TitleSource.user.name},
+    );
+  }
+
+  /// Порт `/rename`: нормализует аргумент и пишет заголовок общей операцией
+  /// [_renameByUser]; пустой после нормализации — `null`, без записи.
+  Future<String?> _renameFromCommand(String raw) async {
+    final title = sessionTitleFrom(raw);
+    if (title == null) {
+      return null;
+    }
+    await _renameByUser(title);
+    return title;
+  }
+
+  /// Записывает признак архива и публикует `SessionArchivedChanged`; как
+  /// [_renameByUser], в очереди журнала и без слота хода.
+  Future<void> _archive(bool archived) async {
+    final record = await _writer.append(
+      (id, parent, at) => archivedRecord(id, parent, at, archived),
+      durable: true,
+    );
+    _publish(
+      SessionArchivedChanged(
+        id,
+        archived: archived,
+        updatedAt: record.timestamp,
+      ),
+    );
+    _logger.log(
+      LogLevel.info,
+      'session.archive',
+      fields: {'session_id': id.value, 'archived': archived},
+    );
+  }
+
   /// Автоматический заголовок после первого хода со словами пользователя
   /// (§8.10, design.md D6).
   Future<void> _afterTurn() async {
-    if (_titled) {
+    // Пользовательский заголовок мог лечь в журнал во время хода (по id, без
+    // слота хода): автоматика его не перезаписывает (SESM-6).
+    if (_titled || _hasTitle(_writer.snapshot)) {
+      _titled = true;
       return;
     }
     final title = summarize(_writer.snapshot, logger: _logger).title;

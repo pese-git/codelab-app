@@ -559,13 +559,20 @@ List<FixtureFrame> _handshake(AcpFixture fixture) {
       'result': {
         'protocolVersion': 1,
         'agentCapabilities': <String, Object?>{
-          // Метка `usageLedger` (FIX-4): агент объявляет запрос журнала, без
-          // чего клиент его не шлёт (design.md change `add-usage-ledger`, D7,
-          // D9; acp-golden-fixtures «Клиентский прогон журнала»).
-          if (fixture.extensions.contains('usageLedger'))
+          // Метки `usageLedger` (FIX-4) и `sessionActions`: агент объявляет
+          // запрос журнала и действия над сессией, без чего клиент их не шлёт
+          // (design.md changes `add-usage-ledger`, D7, D9, и
+          // `add-session-management-actions`, D3; acp-golden-fixtures
+          // «Клиентский прогон журнала», «Клиентский прогон действий над
+          // сессией»).
+          if (fixture.extensions.contains('usageLedger') ||
+              fixture.extensions.contains('sessionActions'))
             '_meta': {
               'codelab': {
-                'usageLedger': {'version': 1},
+                if (fixture.extensions.contains('usageLedger'))
+                  'usageLedger': {'version': 1},
+                if (fixture.extensions.contains('sessionActions'))
+                  'sessionActions': {'version': 1},
               },
             },
         },

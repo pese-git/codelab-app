@@ -118,6 +118,9 @@
                 },
                 "usage": {
                   "version": 1
+                },
+                "sessionActions": {
+                  "version": 1
                 }
               }
             }

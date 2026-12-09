@@ -14,7 +14,7 @@ import 'input/history.dart';
 /// `add-codelab-cli`, D4).
 ///
 /// Для чего: единственное место путей CLI — `profiles.json`, `cli_history`
-/// и `recent_projects.json` (общий с app список недавних проектов; design.md
+/// `recent_projects.json` (общий с app список недавних проектов; design.md
 /// change `share-recent-projects-store`, D1).
 ///
 /// Как использовать: `CodelabHome.resolve(environment)`; перед записью —
@@ -46,6 +46,13 @@ final class CodelabHome {
 
   /// Общий с app список недавних проектов (`JsonFileRecentProjectsStore`).
   String get recentProjectsFile => p.join(path, 'recent_projects.json');
+
+  /// Организация сессий клиента — закрепление и локальный архив
+  /// (`JsonFileSessionOrganizationStore`, change
+  /// `add-session-management-actions`, D19): файл общий с app, записи
+  /// разделены идентичностью агента (`ConnectionProfile.id`).
+  String get sessionOrganizationFile =>
+      p.join(path, 'session_organization.json');
 
   /// Создаёт каталог с правами `0700`: в нём история промптов пользователя
   /// (design.md, D4). В `dart:io` нет API прав доступа, поэтому — `chmod`

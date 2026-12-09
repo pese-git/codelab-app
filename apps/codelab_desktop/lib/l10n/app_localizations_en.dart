@@ -2226,7 +2226,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsSearchKeywordsGeneral =>
-      'language, budget, steps, compaction, subagent, log level, startup, reopen, ignored, about, version, license, diagnostics, telemetry';
+      'language, budget, steps, compaction, subagent, log level, startup, reopen, ignored, about, version, license, diagnostics, telemetry, keep awake, sleep';
 
   @override
   String get settingsGeneralGroupBudget => 'Budget';
@@ -4365,4 +4365,50 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsKeyboardWhereProtocolLog => 'Protocol pane, Log view';
+
+  @override
+  String get sessionRenameTitle => 'Rename session';
+
+  @override
+  String get sessionRenameFieldPlaceholder => 'Session title';
+
+  @override
+  String get sessionRenameConfirm => 'Rename';
+
+  @override
+  String get sessionRenameFailed => 'Couldn\'t rename this session.';
+
+  @override
+  String get sessionDeleteTitle => 'Delete session?';
+
+  @override
+  String sessionDeleteBody(String title) {
+    return 'Delete “$title”? This can\'t be undone: the session log is erased.';
+  }
+
+  @override
+  String get sessionDeleteConfirm => 'Delete';
+
+  @override
+  String get sessionDeleteBusy =>
+      'Cancel the running turn before deleting this session.';
+
+  @override
+  String get sessionDeleteFailed => 'Couldn\'t delete this session.';
+
+  @override
+  String get settingsGeneralKeepAwakeTitle =>
+      'Keep the computer awake while a session is working';
+
+  @override
+  String get settingsGeneralKeepAwakeDescription =>
+      'On: prevent system sleep while a session\'s turn is running. Off: let the system sleep as usual.';
+
+  @override
+  String get settingsGeneralKeepAwakeUnsupported =>
+      'Not available on this platform.';
+
+  @override
+  String get settingsGeneralKeepAwakeSaveFailed =>
+      'Couldn\'t save this setting.';
 }

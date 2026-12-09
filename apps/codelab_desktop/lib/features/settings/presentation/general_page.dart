@@ -733,8 +733,9 @@ class _TextEditorState extends State<_TextEditor> {
   );
 }
 
-/// Блок «Startup and files»: строка «Reopen the last project and its tabs»
-/// (design.md change `add-app-general-page`, D9).
+/// Блок «Startup and files»: строки «Reopen the last project and its tabs»
+/// (design.md change `add-app-general-page`, D9) и «Keep the computer awake
+/// while a session is working» (change `add-session-management-actions`, D6).
 ///
 /// Для чего: только отображение [StartupSettingsState]. Строка «Show ignored
 /// files» появится в этом блоке вместе со своим владельцем значения (D10,
@@ -777,6 +778,33 @@ class _StartupSection extends StatelessWidget {
             trailing: ToggleSwitch(
               checked: state.reopenLastProject,
               onChanged: (value) => unawaited(cubit.select(value)),
+            ),
+          ),
+          // Запрет сна (change `add-session-management-actions`, D6): строка
+          // остаётся и на платформе без wake lock, но недоступна с пояснением.
+          if (state.keepAwakeSaveFailed)
+            InfoBar(
+              key: const ValueKey('settings-general-keep-awake-save-failed'),
+              title: Text(l10n.settingsGeneralKeepAwakeSaveFailed),
+              severity: InfoBarSeverity.warning,
+              action: Button(
+                key: const ValueKey('settings-general-keep-awake-retry'),
+                onPressed: () => unawaited(cubit.retryKeepAwake()),
+                child: Text(l10n.settingsLanguageSaveRetry),
+              ),
+            ),
+          CodeLabSettingsRow(
+            key: const ValueKey('settings-general-keep-awake'),
+            title: l10n.settingsGeneralKeepAwakeTitle,
+            description: state.keepAwakeSupported
+                ? l10n.settingsGeneralKeepAwakeDescription
+                : l10n.settingsGeneralKeepAwakeUnsupported,
+            descriptionMaxLines: null,
+            trailing: ToggleSwitch(
+              checked: state.keepAwake,
+              onChanged: state.keepAwakeSupported
+                  ? (value) => unawaited(cubit.selectKeepAwake(value))
+                  : null,
             ),
           ),
         ],

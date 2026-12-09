@@ -5,7 +5,7 @@
     "14-Slash Commands.md#running-commands",
     "15-Extensibility.md#custom-notifications"
   ],
-  "description": "Встроенная команда /usage (change add-usage-ledger, D5, D11, Q7 (а); agent-slash-commands «Команда /usage»): после session/new список содержит compact, mode, model, status, usage, mcp, help — usage сразу после status (config нет — у прогона нет источника конфигурации). Клиент не объявляет _meta.codelab.usage, поэтому уведомлений _codelab/session/usage нет и в ходе. Ход из двух шагов модели с ценами (вызов task_create, затем текст), затем «/usage» — один agent_message_chunk с отчётом §12.6.1 (Total, By model, стоимость $0.0282, последняя строка — состояние файла: «rebuilt from journal», файл usage.json появляется в каталоге сессии) и end_turn без модели и без _codelab/session/usage; «/usage x» — «Usage: /usage [rebuild]». Красная, пока команды /usage нет (задача 1.6 add-usage-ledger).",
+  "description": "Встроенная команда /usage (change add-usage-ledger, D5, D11, Q7 (а); agent-slash-commands «Команда /usage»): после session/new список содержит compact, mode, model, status, usage, mcp, rename, help — usage сразу после status (config нет — у прогона нет источника конфигурации). Клиент не объявляет _meta.codelab.usage, поэтому уведомлений _codelab/session/usage нет и в ходе. Ход из двух шагов модели с ценами (вызов task_create, затем текст), затем «/usage» — один agent_message_chunk с отчётом §12.6.1 (Total, By model, стоимость $0.0282, последняя строка — состояние файла: «rebuilt from journal», файл usage.json появляется в каталоге сессии) и end_turn без модели и без _codelab/session/usage; «/usage x» — «Usage: /usage [rebuild]». Красная, пока команды /usage нет (задача 1.6 add-usage-ledger).",
   "goals": [
     "R-08",
     "L-11"
@@ -208,6 +208,13 @@
                 "description": "List, reload, enable or disable MCP servers",
                 "input": {
                   "hint": "list | reload [<id>] | enable <id> | disable <id>"
+                }
+              },
+              {
+                "name": "rename",
+                "description": "Set a custom title for this session",
+                "input": {
+                  "hint": "<title>"
                 }
               },
               {

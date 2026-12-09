@@ -33,6 +33,9 @@ final class MemorySessionStore implements SessionStore {
   /// видели (D7).
   final _children = <SessionId, StringBuffer>{};
 
+  /// Корень дерева каждого журнала потомка — для [delete].
+  final _childRoots = <SessionId, SessionId>{};
+
   /// Текст журнала, как был бы в файле; `null` — журнала нет.
   String? textOf(SessionId id) => (_texts[id] ?? _children[id])?.toString();
 
@@ -63,6 +66,7 @@ final class MemorySessionStore implements SessionStore {
       throw StateError('session ${header.id.value} already exists');
     }
     _children[header.id] = StringBuffer('${jsonEncode(header.toJson())}\n');
+    _childRoots[header.id] = parent.rootSessionId;
     return 'subagents/${parent.rootSessionId.value}/${header.id.value}.jsonl';
   }
 
@@ -182,6 +186,21 @@ final class MemorySessionStore implements SessionStore {
 
   @override
   Future<void> close(SessionId id) async {}
+
+  @override
+  Future<void> delete(SessionId id) async {
+    _texts.remove(id);
+    _corrupt.remove(id);
+    // Потомки дерева уходят вместе с корнем (DEL-1).
+    final descendants = [
+      for (final MapEntry(:key, :value) in _childRoots.entries)
+        if (value == id) key,
+    ];
+    for (final child in descendants) {
+      _children.remove(child);
+      _childRoots.remove(child);
+    }
+  }
 
   /// Только чтение для списка: журнал новой версии пропускается.
   SessionSnapshot? _snapshotOrNull(SessionId id, String text) {

@@ -1,5 +1,5 @@
 /// Встроенные команды сессии: `/compact`, `/mode`, `/model`, `/status`,
-/// `/config`, `/mcp`, `/help` и ответ на неизвестную команду (design.md
+/// `/usage`, `/config`, `/mcp`, `/rename`, `/help` и ответ на неизвестную команду (design.md
 /// changes `add-config-writer-and-reload`, D12, R7-1, R7-2, и
 /// `add-agent-builtin-slash-commands`, D1–D7; `agent-core-architecture`
 /// §13.4, §13.6, §13.7, §17.2.6, §17.5.6, §17.5.7).
@@ -34,6 +34,7 @@ const _maxUserRunes = 64;
 
 const _configUsage = 'Usage: /config reload | /config check';
 const _usageUsage = 'Usage: /usage [rebuild]';
+const _renameUsage = 'Usage: /rename <title>';
 const _mcpUsage =
     'Usage: /mcp list | /mcp reload [<id>] | /mcp enable <id> | '
     '/mcp disable <id>';
@@ -50,12 +51,13 @@ enum BuiltinName {
   usage,
   config,
   mcp,
+  rename,
   help;
 
   /// Команда меняет состояние сессии (журнал, режим, модель): такой ход
   /// всегда доводится до конца, а ответ строится по факту (D14).
   bool get changesState => switch (this) {
-    compact || mode || model => true,
+    compact || mode || model || rename => true,
     status || usage || config || mcp || help => false,
   };
 }
@@ -149,6 +151,7 @@ final class BuiltinCommands {
     required this.currentModel,
     required this.hasModel,
     required this.setModel,
+    required this.rename,
     required this.workingDirectory,
     required this.commands,
     this.templateNames = const {},
@@ -214,6 +217,13 @@ final class BuiltinCommands {
   /// `AgentSession.setModel` и событие изменения опции `model` (D6); возвращает
   /// `provider/id` выбранной модели.
   final Future<String> Function(String id) setModel;
+
+  /// Ярлык `/rename`: записывает пользовательский заголовок текущей сессии
+  /// той же операцией, что `AgentRuntime.renameSession`, и возвращает
+  /// нормализованный заголовок; `null` — после нормализации заголовок пуст,
+  /// запись не сделана (design.md change `add-session-management-actions`,
+  /// D1). Аргумент [raw] — остаток команды как есть.
+  final Future<String?> Function(String raw) rename;
 
   /// `cwd` сессии для `/status`.
   final String workingDirectory;
@@ -289,6 +299,14 @@ final class BuiltinCommands {
         source: SlashCommandSource.builtin,
         inputHint: 'list | reload [<id>] | enable <id> | disable <id>',
       ),
+    // Ярлык к `AgentRuntime.renameSession` над текущей сессией; объявлена
+    // всегда, место — после `mcp`, перед `help` (§13.4; D1).
+    const SlashCommand(
+      name: 'rename',
+      description: 'Set a custom title for this session',
+      source: SlashCommandSource.builtin,
+      inputHint: '<title>',
+    ),
     const SlashCommand(
       name: 'help',
       description: 'List commands',
@@ -322,6 +340,7 @@ final class BuiltinCommands {
       'help' => BuiltinName.help,
       'config' when reloadConfig != null => BuiltinName.config,
       'mcp' when mcpDeclared => BuiltinName.mcp,
+      'rename' => BuiltinName.rename,
       _ => null,
     };
     if (name == null) {
@@ -364,6 +383,7 @@ final class BuiltinCommands {
         args.isEmpty
             ? 'show'
             : (args.join(' ') == 'rebuild' ? 'rebuild' : 'usage'),
+      BuiltinName.rename => arg.isEmpty ? 'usage' : 'set',
       // `status` и `help`: аргументы игнорируются (D7).
       BuiltinName.status || BuiltinName.help => 'show',
     };
@@ -419,6 +439,7 @@ final class BuiltinCommands {
       BuiltinName.model => BuiltinText(await _model(c, cancel)),
       BuiltinName.status => BuiltinText(_status()),
       BuiltinName.usage => BuiltinText(await _usage(c)),
+      BuiltinName.rename => BuiltinText(await _rename(c, cancel)),
       BuiltinName.help => BuiltinText(_help()),
     },
   };
@@ -433,6 +454,18 @@ final class BuiltinCommands {
       NothingToCompact() => const BuiltinText('Nothing to compact.'),
       CompactionFailed() => const BuiltinTurnFailed(),
     };
+  }
+
+  /// `/rename <title>`: ярлык к записи пользовательского заголовка (D1).
+  /// Пустой заголовок — строка использования без записи; отмена до начала —
+  /// ни записи, ни события (D14 `add-agent-builtin-slash-commands`).
+  Future<String> _rename(BuiltinCall call, CancelToken cancel) async {
+    if (call.raw.trim().isEmpty) {
+      return _renameUsage;
+    }
+    cancel.throwIfCancelled();
+    final title = await rename(call.raw);
+    return title == null ? _renameUsage : 'Renamed to "$title".';
   }
 
   static final _modeList = ModeId.values.map((m) => m.value).join(', ');

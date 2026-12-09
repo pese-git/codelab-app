@@ -80,7 +80,7 @@ final class _Env {
       ),
     );
     await tester.pump();
-    await tester.runAsync(() async {
+    await driveInFakeZone(tester, () async {
       await shell.selectProject('/work/a');
       await shell.startWith();
       final sent = agent.sent.firstWhere(

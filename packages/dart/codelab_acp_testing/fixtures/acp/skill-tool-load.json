@@ -205,6 +205,13 @@
                 }
               },
               {
+                "name": "rename",
+                "description": "Set a custom title for this session",
+                "input": {
+                  "hint": "<title>"
+                }
+              },
+              {
                 "name": "help",
                 "description": "List commands"
               },

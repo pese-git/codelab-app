@@ -76,10 +76,10 @@ sequenceDiagram
 Кадр `initialize`, который реально уходит агенту (клиент без `clientInfo`, порты файлов и терминала переданы):
 
 ```text
-C→A {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true,"_meta":{"codelab":{"tasks":{"version":1},"subagents":{"version":1},"subagentToolCalls":{"version":1},"usage":{"version":1}}}}}}
+C→A {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true,"_meta":{"codelab":{"tasks":{"version":1},"subagents":{"version":1},"subagentToolCalls":{"version":1},"usage":{"version":1},"sessionActions":{"version":1}}}}}}
 ```
 
-Возможности клиента честные: `fs.readTextFile` равно `true`, только если передан `TextFileReader`; `fs.writeTextFile` — только если передан `TextFileWriter`; `terminal` — только если передан `TerminalProcessRunner`. Блок `_meta.codelab` объявляет расширения CodeLab (`codelabClientExtensionsMeta`): агент присылает свои данные только объявившему клиенту. ACP разрешает такие объявления лишь в `_meta` (`15-Extensibility.md`).
+Возможности клиента честные: `fs.readTextFile` равно `true`, только если передан `TextFileReader`; `fs.writeTextFile` — только если передан `TextFileWriter`; `terminal` — только если передан `TerminalProcessRunner`. Блок `_meta.codelab` объявляет расширения CodeLab (`codelabClientExtensionsMeta`): агент присылает свои данные только объявившему клиенту. ACP разрешает такие объявления лишь в `_meta` (`15-Extensibility.md`). `sessionActions` разрешает переименование, архивирование и удаление сессии по id; при подтверждённом расширении агент кладёт признак `archived` в `_meta.codelab` элементов `session/list` (читает `SessionInfo.archived`: нет поля — `false`) и в `session_info_update` (`AcpSession.archived`; кадр без ключа значение не меняет).
 
 ### Отказ транспорта
 
@@ -145,6 +145,7 @@ second=ClientConnectionReady
 | `listSessions` | `session/list` | без `sessionCapabilities.list` в ответе `initialize` запрос не уходит, бросается `AcpClientApplicationException` |
 | `setSessionConfigOption` | `session/set_config_option` | заменяет `configOptions` сессии ответом |
 | `requestUsageLedger` | `_codelab/session/usage/ledger` | расширение CodeLab; без объявленного агентом `usageLedger` запрос не уходит |
+| `requestRenameSession`, `requestArchiveSession`, `requestDeleteSession` | `_codelab/session/rename`, `archive`, `delete` | расширение CodeLab `sessionActions`: клиент объявляет его в `initialize`, агент подтверждает эхом (`CodelabExtensions.sessionActions`); без подтверждения кадр не уходит. Работают по `sessionId` и `cwd` без `session/load`, результат пустой, в ответе — поколение отправки (`SessionActionReply`). Отказ агента — `SessionActionException` (код JSON-RPC и `data.codelab.reason`, у занятой сессии `isBusy`) |
 
 Каждый запрос, кроме `session/prompt`, снимается таймером `requestTimeout` (60 с по умолчанию): `AcpRequestTimeoutException`. Поздний ответ на снятый запрос состояние не меняет, а пишет в журнал `response_ignored`.
 

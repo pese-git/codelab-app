@@ -69,4 +69,10 @@ final class CwdTrackingStore implements SessionStore {
 
   @override
   Future<void> close(SessionId id) => _inner.close(id);
+
+  @override
+  Future<void> delete(SessionId id) {
+    _cwd.remove(id.value);
+    return _inner.delete(id);
+  }
 }

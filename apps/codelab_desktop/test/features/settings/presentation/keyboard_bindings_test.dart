@@ -186,7 +186,7 @@ void main() {
       );
       await tester.pump();
       cubit = binding.scope.resolve<CodeLabShellCubit>();
-      await tester.runAsync(() => cubit.startWith());
+      await driveInFakeZone(tester, () => cubit.startWith());
       await tester.pump();
     }
 
@@ -618,7 +618,7 @@ void main() {
       );
       await tester.pump();
       shell = binding.scope.resolve<CodeLabShellCubit>();
-      await tester.runAsync(() => shell.startWith());
+      await driveInFakeZone(tester, () => shell.startWith());
       await tester.pump();
       agent.drainSentMessages();
       unawaited(shell.createSession());

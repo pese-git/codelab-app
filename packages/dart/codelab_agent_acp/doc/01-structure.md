@@ -18,9 +18,9 @@
 
 | Файл | Ответственность | Строк |
 |---|---|---|
-| `agent_server.dart` | `AcpAgentServer`, `AcpServerConfig`, `AcpTimeouts`, закрытый `_Connection`: все обработчики методов | 1101 |
-| `session_bridge.dart` | `SessionBridge`: состояние одной ACP-сессии над `AgentSession` | 1118 |
-| `event_projection.dart` | `projectEvent`, `projectionTable`, `turnResponse`: чистые функции без состояния | 555 |
+| `agent_server.dart` | `AcpAgentServer`, `AcpServerConfig`, `AcpTimeouts`, закрытый `_Connection`: все обработчики методов | 1224 |
+| `session_bridge.dart` | `SessionBridge`: состояние одной ACP-сессии над `AgentSession` | 1141 |
+| `event_projection.dart` | `projectEvent`, `projectionTable`, `turnResponse`: чистые функции без состояния | 571 |
 | `replay.dart` | `replayUpdates`: история сессии для `session/load` | 163 |
 | `acp_permission_gate.dart` | `AcpPermissionGate`: `PermissionGate` ядра поверх `session/request_permission` | 232 |
 | `acp_client_env.dart` | `AcpClientExecutionEnv`: `ExecutionEnv` ядра поверх `fs/*` и `terminal/*` | 443 |
@@ -29,6 +29,7 @@
 | `prompt_content.dart` | блоки `prompt` ACP в блоки ядра | 56 |
 | `subagent_chain.dart` | цепочки `toolCallId` вызовов потомков, согласие клиента | 65 |
 | `usage_accounting.dart` | расширение CodeLab `_codelab/session/usage` и `_codelab/session/usage/ledger` | 938 |
+| `session_actions.dart` | имена методов `_codelab/session/rename`, `archive`, `delete`, согласие клиента `sessionActionsConsent` | 36 |
 | `connection/inbound_router.dart` | `InboundRouter`: чтение кадров, ответы на запросы | 160 |
 | `connection/outbound_queue.dart` | `OutboundQueue`: единая очередь исходящих кадров | 104 |
 | `connection/pending_requests.dart` | `PendingRequests`: ожидание ответов клиента | 65 |
@@ -97,6 +98,7 @@ flowchart TD
 | `session/set_mode` | `_setMode` | `SessionBridge.setMode` → `AgentSession.setMode` |
 | `session/set_config_option` | `_setConfigOption` | `setMode`, `setModel`, `setEffort` или `setAgent` моста — по `configId` |
 | `_codelab/session/usage/ledger` | `_usageLedger` | `SessionBridge.usageLedgerResult` → `AgentSession.usageLedger(rebuild:)` |
+| `_codelab/session/rename`, `_codelab/session/archive`, `_codelab/session/delete` | `_sessionAction` | `AgentRuntime.renameSession` / `archiveSession` / `deleteSession` по id, без моста сессии; после `delete` — `SessionBridge.release` |
 | любой другой | — | `-32601 Method not found: <метод>` |
 
 Ответ обработчика — `Reply(result, after:)`. `result` уже закодирован кодеком метода (`acp.acpSessionNew.encodeResult(…)`). `after` — действие, которое маршрутизатор выполняет сразу после постановки ответа в очередь. Оно нужно там, где уведомления обязаны идти после ответа: `available_commands_update` после `session/new` (до ответа клиент не знает `sessionId`, ACP-8) и снимок usage с возобновлением хода после `session/load`.
@@ -133,7 +135,7 @@ flowchart TD
 | `authMethods` | пусто: методов аутентификации у агента нет, `authenticate` получает `-32601` (`robustness/bad_frames_test.dart`) |
 | `_meta.codelab` | см. ниже |
 
-Блок `_meta.codelab` (`_codelabExtensions`) уходит, только если клиент прислал объект `clientCapabilities._meta.codelab` (пусть пустой): сторонний клиент получает ровно поля стандарта (ACP-2). В блоке: `tasks`, `usage` и `usageLedger` — всегда; `subagents` (с `maxDepth`) и `subagentToolCalls` — только если ядро включило субагентов (`AgentRuntime.subagents != null`). Геттер читается в момент `initialize`, поэтому перезагрузка конфигурации меняет блок для следующих соединений.
+Блок `_meta.codelab` (`_codelabExtensions`) уходит, только если клиент прислал объект `clientCapabilities._meta.codelab` (пусть пустой): сторонний клиент получает ровно поля стандарта (ACP-2). В блоке: `tasks`, `usage` и `usageLedger` — всегда; `sessionActions` — только если клиент объявил его с `version: 1` и у агента включено `sessionPersistence`; `subagents` (с `maxDepth`) и `subagentToolCalls` — только если ядро включило субагентов (`AgentRuntime.subagents != null`). Геттер читается в момент `initialize`, поэтому перезагрузка конфигурации меняет блок для следующих соединений.
 
 Согласие клиента — отдельное правило. `codelabKeyAgreed(meta, key)` (`usage_accounting.dart`) считает ключ согласованным, только если значение — объект с целым `version: 1`; `2`, `'1'`, `1.5` и не-объект — согласия нет. Мост читает согласие из `ClientLink.capabilities` в момент каждого события, а не при создании: после переподключения объявление клиента может смениться. Какие ключи согласованы, видно в логе `acp.extensions.negotiated {keys: […]}` (уровень debug; проверяются `subagents`, `subagentToolCalls`, `tasks`, `usage`).
 
@@ -141,7 +143,7 @@ flowchart TD
 
 **`session/load`** различает два случая. Сессия уже открыта в сервере (`_sessions[id]`): если ход идёт и соединение не отсоединено — `-32602 the session is busy in another connection` с `data.codelab.reason: "sessionBusy"`; иначе мост переходит к новому владельцу (`reattach`), а набор MCP-серверов заменяется (`setMcpServers`; сбой пишется `mcp.servers.replace_failed`, `session/load` не падает). Сессия закрыта: `AgentRuntime.loadSession`, неизвестный id — `-32002 Session not found: <id>`. Дальше общая часть: `replayInto` ставит кадры истории, ответ несёт `modes` и `configOptions`, а в `after` уходят снимок usage (`sendLoadSnapshot`) и, при переподключении идущего хода, `resume`. Подробно — [глава 2](02-session-bridge.md#реплей-при-sessionload).
 
-**`session/list`**: `cwd` (если задан) — абсолютный путь, `cursor` — как выдало хранилище; неверный курсор — `-32602 invalid cursor`. Ответ — `SessionInfo` с `sessionId`, `cwd`, `title`, `updatedAt` и `nextCursor`. Метод не проверяет `sessionCapabilities.list`: без хранилища (как на сценарии) он отвечает `{"sessions":[]}`.
+**`session/list`**: `cwd` (если задан) — абсолютный путь, `cursor` — как выдало хранилище; неверный курсор — `-32602 invalid cursor`. Ответ — `SessionInfo` с `sessionId`, `cwd`, `title`, `updatedAt` и `nextCursor`; клиенту с согласием `sessionActions` каждый элемент несёт ещё `_meta.codelab.archived` (булево), остальным ответ прежний. Метод не проверяет `sessionCapabilities.list`: без хранилища (как на сценарии) он отвечает `{"sessions":[]}`.
 
 **`session/prompt`**: `promptContent` переводит блоки ACP в блоки ядра (`prompt_content.dart`): `text` и `image` — как есть, встроенный текстовый ресурс — `<resource uri="…">текст</resource>`, бинарный — пометка `Binary resource <uri>, <N> bytes, not passed`, ссылка — `Resource link <uri> (<name>)`. Пустой список — `-32602 prompt must not be empty`; `audio` — `-32602`. Если ход уже идёт, ответ `-32602 a turn is already running` с `data.codelab.reason: "turnActive"` и запись `acp.prompt.rejected`. Дальше — `SessionBridge.prompt`.
 
@@ -155,6 +157,8 @@ flowchart TD
 | `agent` | значение — имя из `session.agents` или `default`, если определения есть | `bridge.setAgent` |
 
 Ответ — полный список `configOptions` после смены. Недопустимое значение `model` или `agent` — `-32602 unknown value: <значение>`; неизвестный `configId` (включая `effort` у модели без рассуждения) — `-32602 unknown config option: <configId>`; неизвестный режим — `-32602 unknown mode: <значение>`. `config_option_update` в ответ на запрос клиента не дублируется (ACP-11, [глава 2](02-session-bridge.md#смена-настроек-без-дубля-config_option_update)). Опции строит `sessionConfigOptions` ([`config_options.dart`](../lib/src/config_options.dart)) в порядке `mode`, `model`, `effort`, `agent`; режимов пять (`modeInfos`: `plan`, `ask`, `standard`, `accept-edits`, `bypass`).
+
+**`_codelab/session/rename`, `_codelab/session/archive`, `_codelab/session/delete`** — расширения CodeLab «действия над сессией» (change `add-session-management-actions`, D2, D3, D5). Параметры — сырой объект: `{sessionId, cwd, title}`, `{sessionId, cwd, archived}`, `{sessionId, cwd}`. Метод существует, только если клиент объявил `clientCapabilities._meta.codelab.sessionActions` с целым `version: 1` и у агента включено `sessionPersistence`; тогда агент эхом отвечает `agentCapabilities._meta.codelab.sessionActions: {version: 1}`. Иначе (в том числе до `initialize`) — `-32601`. Сессия ищется по `sessionId`, моста сессии не нужно; `cwd` только проверяется на абсолютность (`_translateCwd`, без `stat`: каталог проекта удалённой сессии мог исчезнуть). Успех всех трёх — пустой результат; `delete` неизвестной сессии тоже успех. Ошибки: не строка, не ULID, не абсолютный `cwd`, пустой `title`, не булево `archived` — `-32602`; нет сессии у `rename`/`archive` — `-32002`; `delete` занятой сессии — `-32602` с `data.codelab.reason: "sessionBusy"`; отказ хранилища — `-32603 Internal error`. После `delete` мост сессии снимается с реестра сервера, иначе `session/load` переподключился бы к удалённой сессии.
 
 **`_codelab/session/usage/ledger`** — расширение CodeLab (имя с `_`, `15-Extensibility.md`): запрос журнала usage сессии. Параметры `sessionId` (строка) и необязательный `rebuild` (булево) проверяются вручную, потому что кодека в протоколе нет. Сбой построения — `-32603 usage ledger failed` с `data.codelab.reason: "usageLedgerFailed"` и записью `acp.usage.ledger_failed`.
 
@@ -172,6 +176,7 @@ flowchart TD
 | `-32602` | относительный `cwd`, пустой промпт, `audio`, неизвестный режим или значение опции, неверный курсор | тексты — в таблицах выше |
 | `-32602` | ход уже идёт | `a turn is already running`, `data.codelab.reason: "turnActive"` |
 | `-32602` | сессия занята другим соединением | `the session is busy in another connection`, `reason: "sessionBusy"` |
+| `-32602` | `_codelab/session/delete` занятой сессии | `the session is busy: cancel the turn first`, `reason: "sessionBusy"` |
 | `-32602` | `cwd` не существует (при локальном листинге) | `cwd does not exist: <путь>` |
 | `-32602` | `cwd` не переводится в путь ядра на этом хосте | `cwd is not supported: UNC and device paths` или `cwd is not supported: invalid Windows path segment`; не абсолютный путь — `cwd must be an absolute path`; событие `acp.cwd.rejected` |
 | `-32602` | `cwd` существует, но `realpath` не удался | `cwd is not supported: cannot resolve real path`, событие `acp.cwd.rejected` с `reason: realpath` |

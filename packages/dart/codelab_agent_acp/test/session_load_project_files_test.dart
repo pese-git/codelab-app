@@ -99,6 +99,7 @@ void commandsAfterNew() {
     expect(update['sessionUpdate'], 'available_commands_update');
     expect(update['availableCommands'], [
       ...builtinCommandsBeforeConfig,
+      builtinRenameCommand,
       builtinHelpCommand,
       {
         'name': 'fix',

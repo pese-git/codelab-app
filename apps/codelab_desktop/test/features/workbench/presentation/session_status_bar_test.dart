@@ -93,7 +93,7 @@ final class _Scene {
       binding.bootstrap(child: const CodeLabApp(startOnLaunch: false)),
     );
     await tester.pump();
-    await tester.runAsync(cubit.startWith);
+    await driveInFakeZone(tester, cubit.startWith);
     final scene = _Scene._(tester, agent, cubit);
     await scene.flush();
     return scene;

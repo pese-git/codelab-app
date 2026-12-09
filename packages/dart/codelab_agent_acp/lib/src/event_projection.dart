@@ -49,6 +49,12 @@ const projectionTable = <Type, String>{
   CompactionDiscarded:
       'not sent as session/update: _codelab/session/usage, compactionDiscarded',
   SessionTitleChanged: 'session_info_update',
+  // Признак архива идёт `session_info_update` с `_meta.codelab.archived` —
+  // только клиенту с согласием `sessionActions` (фильтр в `SessionBridge`;
+  // design.md change `add-session-management-actions`, D4).
+  SessionArchivedChanged:
+      'session_info_update with _meta.codelab.archived, only to a client '
+      'that agreed on sessionActions',
   TurnEnded:
       'the answer to session/prompt; _codelab/session/usage, turn, before it',
   ModelOptionsChanged: 'config_option_update',
@@ -219,6 +225,16 @@ List<acp.SessionUpdate> projectEvent(
     acp.SessionUpdate.sessionInfoUpdate(
       title: title,
       updatedAt: formatJournalTime(updatedAt),
+    ),
+  ],
+  // Без `title`: клиент по этому кадру обновляет только признак архива и
+  // `updatedAt`. Согласие клиента проверяет мост, а не чистая проекция.
+  SessionArchivedChanged(:final archived, :final updatedAt) => [
+    acp.SessionUpdate.sessionInfoUpdate(
+      updatedAt: formatJournalTime(updatedAt),
+      meta: {
+        'codelab': {'archived': archived},
+      },
     ),
   ],
 };

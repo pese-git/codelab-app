@@ -55,9 +55,35 @@ void main() {
         SubagentRecord,
         SubagentRecord,
         SubagentRecord,
+        SessionInfoRecord,
+        CustomRecord,
         MessageRecord,
       ],
     );
+  });
+
+  // Сценарии «Golden-разбор» change `add-session-management-actions`:
+  // пользовательский заголовок и признак архива читаются в свои формы.
+  test('a user title record keeps source user', () {
+    final record =
+        SessionRecord.fromJson(
+              json(lines.firstWhere((l) => l.contains('"Release prep"'))),
+            )
+            as SessionInfoRecord;
+
+    expect(record.title, 'Release prep');
+    expect(record.source, 'user');
+  });
+
+  test('the archived record is a custom record with the data flag', () {
+    final record =
+        SessionRecord.fromJson(
+              json(lines.firstWhere((l) => l.contains('codelab.archived'))),
+            )
+            as CustomRecord;
+
+    expect(record.customType, archivedCustomType);
+    expect(record.data, {'archived': true});
   });
 
   test('toJson of every record equals its line', () {

@@ -454,9 +454,48 @@ final class SessionTitleChanged extends AgentEvent {
     super.sessionId, {
     required this.title,
     required this.updatedAt,
+    this.source = TitleSource.auto,
   });
 
   final String title;
+  final DateTime updatedAt;
+
+  /// Кто задал заголовок: по умолчанию автоматика (первый ход), `user` —
+  /// переименование (`/rename`, `AgentRuntime.renameSession`). Писатель
+  /// журнала кладёт значение в поле `source` записи `session_info`.
+  final TitleSource source;
+}
+
+/// Источник заголовка сессии (`agent-core-architecture` §8.2.4,
+/// §17.6.4; SESM-6).
+///
+/// Почему enum: значение уходит в поле `source` записи `session_info`, а
+/// автоматика не должна перезаписывать [user] — закрытый список не даёт
+/// опечатки в строке.
+enum TitleSource {
+  /// Заголовок из слов пользователя первого хода.
+  auto,
+
+  /// Заголовок, который пользователь задал сам.
+  user,
+}
+
+/// Признак архива сессии записан в журнал (событие уровня `AgentSession`;
+/// design.md change `add-session-management-actions`, D4).
+///
+/// Почему событие: у открытой сессии клиент узнаёт о смене архива так же, как
+/// о смене заголовка ([SessionTitleChanged]), без чтения журнала. ACP-мост
+/// проецирует его в `session_info_update` (задача 6.5 того же change). У не
+/// открытой в процессе сессии события нет: значение приходит следующим
+/// `session/list`.
+final class SessionArchivedChanged extends AgentEvent {
+  const SessionArchivedChanged(
+    super.sessionId, {
+    required this.archived,
+    required this.updatedAt,
+  });
+
+  final bool archived;
   final DateTime updatedAt;
 }
 

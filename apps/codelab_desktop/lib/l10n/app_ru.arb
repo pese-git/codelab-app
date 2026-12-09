@@ -580,7 +580,7 @@
   "settingsSearchKeywordsMcpServers": "сервер, инструменты, заголовки",
   "settingsSearchKeywordsAgentsAndModes": "режим, разрешение, план, рассуждение, определение, субагент",
   "settingsSearchKeywordsSkillsAndExtensions": "навык, контекст, шаблон, промпт, расширение",
-  "settingsSearchKeywordsGeneral": "язык, бюджет, шаги, сжатие, субагент, уровень журнала, запуск, открывать, игнорируемые, о программе, версия, лицензия, диагностика, телеметрия",
+  "settingsSearchKeywordsGeneral": "язык, бюджет, шаги, сжатие, субагент, уровень журнала, запуск, открывать, игнорируемые, о программе, версия, лицензия, диагностика, телеметрия, не спать, сон",
   "settingsGeneralGroupBudget": "Бюджет",
   "settingsGeneralGroupAgent": "Агент",
   "settingsGeneralGroupSubagents": "Субагенты",
@@ -1131,5 +1131,18 @@
   "settingsKeyboardActionProtocolFrameMove": "Предыдущий или следующий кадр",
   "settingsKeyboardActionProtocolRecordMove": "Предыдущая или следующая запись журнала",
   "settingsKeyboardWhereProtocolFrames": "Панель «Протокол», вид «Кадры»",
-  "settingsKeyboardWhereProtocolLog": "Панель «Протокол», вид «Журнал»"
+  "settingsKeyboardWhereProtocolLog": "Панель «Протокол», вид «Журнал»",
+  "sessionRenameTitle": "Переименовать сессию",
+  "sessionRenameFieldPlaceholder": "Название сессии",
+  "sessionRenameConfirm": "Переименовать",
+  "sessionRenameFailed": "Не удалось переименовать сессию.",
+  "sessionDeleteTitle": "Удалить сессию?",
+  "sessionDeleteBody": "Удалить «{title}»? Действие необратимо: журнал сессии будет стёрт.",
+  "sessionDeleteConfirm": "Удалить",
+  "sessionDeleteBusy": "Отмените идущий ход, прежде чем удалять эту сессию.",
+  "sessionDeleteFailed": "Не удалось удалить сессию.",
+  "settingsGeneralKeepAwakeTitle": "Не давать компьютеру засыпать, пока сессия работает",
+  "settingsGeneralKeepAwakeDescription": "Включено: не давать системе уснуть, пока в сессии идёт ход. Выключено: система засыпает как обычно.",
+  "settingsGeneralKeepAwakeUnsupported": "Недоступно на этой платформе.",
+  "settingsGeneralKeepAwakeSaveFailed": "Не удалось сохранить настройку."
 }

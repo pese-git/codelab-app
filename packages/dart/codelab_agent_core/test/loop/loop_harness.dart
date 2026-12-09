@@ -224,6 +224,8 @@ String describe(AgentEvent e) => switch (e) {
   CompactionDiscarded(:final tokensBefore, :final tokensAfter) =>
     'CompactionDiscarded($tokensBefore -> $tokensAfter)',
   SessionTitleChanged(:final title) => 'SessionTitleChanged($title)',
+  SessionArchivedChanged(:final archived) =>
+    'SessionArchivedChanged($archived)',
   ModelOptionsChanged() => 'ModelOptionsChanged',
   SubagentStarted(:final subagentId) => 'SubagentStarted($subagentId)',
   SubagentProgress() => 'SubagentProgress',

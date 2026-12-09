@@ -196,7 +196,8 @@ void main() {
     expect(shellCubit.state.profileLabel, 'codelab-agent (stdio)');
 
     const endpoint = 'wss://agent.example.test/acp';
-    await tester.runAsync(
+    await driveInFakeZone(
+      tester,
       () => shellCubit.startWith(_webSocketProfile(endpoint)),
     );
     await tester.pump();
@@ -264,7 +265,7 @@ void main() {
     // Экран подключения теперь — экран сбоя старта (D18): старт агента
     // профиля по умолчанию не удаётся, и на экране есть «Configure connection».
     final shell = binding.scope.resolve<CodeLabShellCubit>();
-    await tester.runAsync(() => shell.startOnLaunch());
+    await driveInFakeZone(tester, () => shell.startOnLaunch());
     await tester.pump();
     final buttonFinder = find.descendant(
       of: find.byType(CodeLabConnectionScreen),
@@ -2204,7 +2205,7 @@ void main() {
     );
     final shellCubit = binding.scope.resolve<CodeLabShellCubit>();
 
-    await tester.runAsync(() => shellCubit.startWith());
+    await driveInFakeZone(tester, () => shellCubit.startWith());
     await tester.pump();
     shellCubit.openCommandPalette();
     await tester.pumpAndSettle(
@@ -2234,59 +2235,60 @@ void main() {
     await closeCodeLabRootScopeInTest();
   });
 
-  testWidgets(
-    'selecting /reconnect from the palette reconnects and closes it',
-    (tester) async {
-      final initialTransport = FakeAcpTransport();
-      final connectedTransport = FakeAcpTransport();
-      final reconnectedTransport = FakeAcpTransport();
-      final replacements = [connectedTransport, reconnectedTransport];
-      final binding = CodeLabTestBinding(
-        project: '/workspace',
-        transport: initialTransport,
-        stdioTransportFactory: (_) => replacements.removeAt(0),
+  testWidgets('selecting /reconnect from the palette reconnects and closes it', (
+    tester,
+  ) async {
+    final initialTransport = FakeAcpTransport();
+    final connectedTransport = FakeAcpTransport();
+    final reconnectedTransport = FakeAcpTransport();
+    final replacements = [connectedTransport, reconnectedTransport];
+    final binding = CodeLabTestBinding(
+      project: '/workspace',
+      transport: initialTransport,
+      stdioTransportFactory: (_) => replacements.removeAt(0),
+    );
+    await tester.pumpWidget(
+      binding.bootstrap(child: const CodeLabApp(startOnLaunch: false)),
+    );
+    final shellCubit = binding.scope.resolve<CodeLabShellCubit>();
+
+    await driveInFakeZone(tester, () => shellCubit.startWith());
+    await tester.pump();
+    shellCubit.openCommandPalette();
+    await tester.pump();
+    expect(shellCubit.state.isCommandPaletteOpen, isTrue);
+
+    // Select the same way the palette row's onPressed would (tap-driven
+    // UI wiring is already covered by the /new test above); reconnect()'s
+    // transport teardown/rebind chain needs the real event loop, which a
+    // tap handler running inside the fake test zone can't provide, so run
+    // it — and wait for it to actually finish — via `driveInFakeZone`: the core
+    // client continues after the agent start in microtasks of the test
+    // zone, which a bare `runAsync` never advances.
+    await driveInFakeZone(tester, () async {
+      selectPaletteCommand(
+        tester.element(find.byType(CodeLabApp)),
+        shellCubit,
+        CodeLabCommandAction.defaults.firstWhere((a) => a.id == 'reconnect'),
       );
-      await tester.pumpWidget(
-        binding.bootstrap(child: const CodeLabApp(startOnLaunch: false)),
-      );
-      final shellCubit = binding.scope.resolve<CodeLabShellCubit>();
+      while (shellCubit.state.connectionStatus !=
+          CodeLabConnectionStatus.connected) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    await tester.pump();
 
-      await tester.runAsync(() => shellCubit.startWith());
-      await tester.pump();
-      shellCubit.openCommandPalette();
-      await tester.pump();
-      expect(shellCubit.state.isCommandPaletteOpen, isTrue);
+    expect(connectedTransport.state, AcpTransportState.closed);
+    expect(reconnectedTransport.state, AcpTransportState.connected);
+    expect(
+      shellCubit.state.connectionStatus,
+      CodeLabConnectionStatus.connected,
+    );
+    expect(shellCubit.state.isCommandPaletteOpen, isFalse);
 
-      // Select the same way the palette row's onPressed would (tap-driven
-      // UI wiring is already covered by the /new test above); reconnect()'s
-      // transport teardown/rebind chain needs the real event loop, which a
-      // tap handler running inside the fake test zone can't provide, so run
-      // it — and wait for it to actually finish — via `tester.runAsync`.
-      await tester.runAsync(() async {
-        selectPaletteCommand(
-          tester.element(find.byType(CodeLabApp)),
-          shellCubit,
-          CodeLabCommandAction.defaults.firstWhere((a) => a.id == 'reconnect'),
-        );
-        while (shellCubit.state.connectionStatus !=
-            CodeLabConnectionStatus.connected) {
-          await Future<void>.delayed(const Duration(milliseconds: 10));
-        }
-      });
-      await tester.pump();
-
-      expect(connectedTransport.state, AcpTransportState.closed);
-      expect(reconnectedTransport.state, AcpTransportState.connected);
-      expect(
-        shellCubit.state.connectionStatus,
-        CodeLabConnectionStatus.connected,
-      );
-      expect(shellCubit.state.isCommandPaletteOpen, isFalse);
-
-      await tester.pumpWidget(const SizedBox.shrink());
-      await closeCodeLabRootScopeInTest();
-    },
-  );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await closeCodeLabRootScopeInTest();
+  });
 
   testWidgets('selecting /logs opens the Protocol pane of the tool dock', (
     tester,
@@ -2392,7 +2394,7 @@ void main() {
       );
       final shellCubit = binding.scope.resolve<CodeLabShellCubit>();
 
-      await tester.runAsync(() => shellCubit.startWith());
+      await driveInFakeZone(tester, () => shellCubit.startWith());
       await tester.pump();
       final createRequestFuture = agentTransport.sent.first;
       final createFuture = shellCubit.createSession();
@@ -2518,7 +2520,7 @@ void main() {
       );
       final shellCubit = binding.scope.resolve<CodeLabShellCubit>();
 
-      await tester.runAsync(() => shellCubit.startWith());
+      await driveInFakeZone(tester, () => shellCubit.startWith());
       await tester.pump();
       final createRequestFuture = agentTransport.sent.first;
       final createFuture = shellCubit.createSession();
@@ -2599,7 +2601,7 @@ void main() {
       );
       final shellCubit = binding.scope.resolve<CodeLabShellCubit>();
 
-      await tester.runAsync(() => shellCubit.startWith());
+      await driveInFakeZone(tester, () => shellCubit.startWith());
       await tester.pump();
       final createRequestFuture = agentTransport.sent.first;
       final createFuture = shellCubit.createSession();
@@ -2818,7 +2820,7 @@ void main() {
       );
       final shellCubit = binding.scope.resolve<CodeLabShellCubit>();
 
-      await tester.runAsync(() => shellCubit.startWith());
+      await driveInFakeZone(tester, () => shellCubit.startWith());
       await tester.pump();
       final createRequestFuture = agentTransport.sent.first;
       final createFuture = shellCubit.createSession();
@@ -3242,7 +3244,7 @@ void main() {
       if (tester == null) {
         return body();
       }
-      return tester.runAsync(body).then((value) => value as T);
+      return driveInFakeZone(tester, body);
     }
 
     Future<
@@ -3458,7 +3460,7 @@ void main() {
       'hides entirely once every entry is completed',
       (tester) async {
         final harness = await createSessionCubit(tester: tester);
-        addTearDown(harness.shellCubit.close);
+        addTearDown(() => driveInFakeZone(tester, harness.shellCubit.close));
         addTearDown(harness.application.dispose);
 
         Future<void> pumpMainPane(CodeLabShellState state) => tester.pumpWidget(
@@ -3528,7 +3530,7 @@ void main() {
     testWidgets('the docked plan summary is hidden while the Plan pane is '
         'open and returns once it is closed', (tester) async {
       final harness = await createSessionCubit(tester: tester);
-      addTearDown(harness.shellCubit.close);
+      addTearDown(() => driveInFakeZone(tester, harness.shellCubit.close));
       addTearDown(harness.application.dispose);
 
       const plan = [
@@ -3589,7 +3591,7 @@ void main() {
     testWidgets('dismissing the plan from the activity bar clears it on the '
         'real cubit', (tester) async {
       final harness = await createSessionCubit(tester: tester);
-      addTearDown(harness.shellCubit.close);
+      addTearDown(() => driveInFakeZone(tester, harness.shellCubit.close));
       addTearDown(harness.application.dispose);
 
       await submitPromptWithPlan(harness.shellCubit, harness.agentTransport, [
@@ -3631,7 +3633,7 @@ void main() {
     testWidgets('a lost connection shows the banner with its reason and '
         'Retry above a non-empty transcript', (tester) async {
       final harness = await createSessionCubit(tester: tester);
-      addTearDown(harness.shellCubit.close);
+      addTearDown(() => driveInFakeZone(tester, harness.shellCubit.close));
       addTearDown(harness.application.dispose);
 
       final state = harness.shellCubit.state.copyWith(
@@ -3717,7 +3719,7 @@ void main() {
     testWidgets('a rejected token shows its reason in the banner and on the '
         'connection screen', (tester) async {
       final harness = await createSessionCubit(tester: tester);
-      addTearDown(harness.shellCubit.close);
+      addTearDown(() => driveInFakeZone(tester, harness.shellCubit.close));
       addTearDown(harness.application.dispose);
 
       const reason = 'The agent rejected the token (HTTP 401).';
@@ -3756,7 +3758,7 @@ void main() {
     testWidgets('an empty transcript keeps the connection screen instead of '
         'the banner', (tester) async {
       final harness = await createSessionCubit(tester: tester);
-      addTearDown(harness.shellCubit.close);
+      addTearDown(() => driveInFakeZone(tester, harness.shellCubit.close));
       addTearDown(harness.application.dispose);
 
       await tester.pumpWidget(
@@ -3789,7 +3791,7 @@ void main() {
       tester,
     ) async {
       final harness = await createSessionCubit(tester: tester);
-      addTearDown(harness.shellCubit.close);
+      addTearDown(() => driveInFakeZone(tester, harness.shellCubit.close));
       addTearDown(harness.application.dispose);
 
       final state = harness.shellCubit.state.copyWith(
@@ -3873,7 +3875,7 @@ void main() {
       if (tester == null) {
         return body();
       }
-      return tester.runAsync(body).then((value) => value as T);
+      return driveInFakeZone(tester, body);
     }
 
     Future<
@@ -4386,7 +4388,7 @@ void main() {
       'when both are non-empty',
       (tester) async {
         final harness = await createSessionCubit(tester: tester);
-        addTearDown(harness.shellCubit.close);
+        addTearDown(() => driveInFakeZone(tester, harness.shellCubit.close));
         addTearDown(harness.application.dispose);
 
         final state = harness.shellCubit.state.copyWith(

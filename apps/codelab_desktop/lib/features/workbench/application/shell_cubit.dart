@@ -811,6 +811,22 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
 
   void selectSession(String sessionId) => _sessions.selectSession(sessionId);
 
+  /// Действия меню строки сессии (change `add-session-management-actions`,
+  /// D14): по `sessionId`, без загрузки сессии и без смены активной. Решение
+  /// «можно ли» хост не принимает — признаки строки даёт ядро клиента;
+  /// подтверждение удаления — дело диалога.
+  Future<void> setSessionPinned(String sessionId, bool pinned) =>
+      _sessions.setSessionPinned(sessionId, pinned);
+
+  Future<void> setSessionArchived(String sessionId, bool archived) =>
+      _sessions.setSessionArchived(sessionId, archived);
+
+  Future<SessionActionOutcome> renameSession(String sessionId, String title) =>
+      _sessions.renameSession(sessionId, title);
+
+  Future<SessionActionOutcome> deleteSession(String sessionId) =>
+      _sessions.deleteSession(sessionId);
+
   /// Пользователь подтвердил открытие сессии в корне диска (D24).
   void confirmRootSession() => _sessions.confirmRootSession();
 
