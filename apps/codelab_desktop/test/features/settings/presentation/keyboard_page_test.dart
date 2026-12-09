@@ -529,6 +529,18 @@ void main() {
       }
     }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
+    testWidgets('поиск «enter» находит строки send, file-tree-open и '
+        'command-menu-run', (tester) async {
+      await _pumpPage(tester);
+
+      await _type(tester, 'enter');
+
+      expect(
+        _rowKeysOnScreen(tester),
+        containsAll(['send', 'file-tree-open', 'command-menu-run']),
+      );
+    });
+
     testWidgets('«ctrl shift e» — только toggle-files', (tester) async {
       await _pumpPage(tester);
 

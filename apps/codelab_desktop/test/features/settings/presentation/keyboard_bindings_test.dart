@@ -289,7 +289,12 @@ void main() {
         expect(cubit.state.queuedPrompts, isEmpty);
         await focusApproval(tester);
 
-        await pressShortcut(tester, CodeLabShortcut.send, useMeta: useMeta);
+        await pressShortcut(
+          tester,
+          CodeLabShortcut.send,
+          combo: 1,
+          useMeta: useMeta,
+        );
         await settle(tester);
 
         expect(permissionAnswers(), isEmpty, reason: 'Enter — не ответ');
@@ -327,7 +332,12 @@ void main() {
         await tester.tap(composerField());
         await tester.enterText(composerField(), 'later');
         await tester.pump();
-        await pressShortcut(tester, CodeLabShortcut.send, useMeta: useMeta);
+        await pressShortcut(
+          tester,
+          CodeLabShortcut.send,
+          combo: 1,
+          useMeta: useMeta,
+        );
         await settle(tester);
 
         expect(cubit.state.queuedPrompts, hasLength(1));
