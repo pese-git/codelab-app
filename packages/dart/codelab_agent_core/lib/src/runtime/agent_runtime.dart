@@ -4549,6 +4549,9 @@ final class _Session implements AgentSession {
   );
 
   @override
+  bool get isClosed => _closed;
+
+  @override
   Future<void> close() async {
     _closed = true;
     _pendingMcp = null;

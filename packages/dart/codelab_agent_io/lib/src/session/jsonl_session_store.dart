@@ -325,8 +325,9 @@ final class JsonlSessionStore implements SessionStore {
   @override
   Future<void> delete(SessionId id) async {
     final path = _paths[id] ?? await _find(id);
+    // Неизвестный id — операция без эффекта: кеш путей потомков не трогается
+    // (чужой id мог совпасть с ключом живого потомка).
     if (path == null || !path.endsWith('.jsonl')) {
-      _childPaths.remove(id);
       return;
     }
     if (!await _insideRoot(File(path))) {
@@ -346,9 +347,10 @@ final class JsonlSessionStore implements SessionStore {
           await _drop(open);
         }
       }
-      await _deleteFile(File(path));
-      await _deleteFile(File('$path.corrupt'));
-      await _deleteFile(File('$path.tmp'));
+      // Основной `.jsonl` удаляется последним: он — маркер существования
+      // сессии для `_find`. Если сбой прервал стирание на полпути, журнал
+      // остаётся находимым и повторный `delete` дочистит каталог данных и
+      // `.corrupt`, а не оставит осиротевшие файлы под «несуществующим» id.
       switch (await FileSystemEntity.type(stem, followLinks: false)) {
         case FileSystemEntityType.link:
           await Link(stem).delete();
@@ -357,6 +359,9 @@ final class JsonlSessionStore implements SessionStore {
         default:
           break;
       }
+      await _deleteFile(File('$path.corrupt'));
+      await _deleteFile(File('$path.tmp'));
+      await _deleteFile(File(path));
     });
     _paths.remove(id);
     _childPaths.removeWhere((_, child) => child.startsWith('$stem/'));

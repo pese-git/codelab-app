@@ -162,4 +162,52 @@ void main() {
     expect(guard.existsSync(), isTrue);
     expect(Directory(stem).existsSync(), isFalse);
   });
+
+  test('неизвестный id — операция без эффекта: путь живого дочернего журнала '
+      'в кеше не стирается', () async {
+    final store = storeAt(root);
+    await store.create(headerOf(rootId));
+    await store.createChild(childHeader(childId, rootId, 1));
+
+    // У дочернего id нет собственного журнала в корне: для `delete` он
+    // «неизвестен» и не должен снимать регистрацию живого потомка.
+    await store.delete(const SessionId(childId));
+
+    await store.append(
+      const SessionId(childId),
+      userRecord('aaaaaaaa', null, 'still writable'),
+    );
+  });
+
+  test('сбой посреди удаления оставляет основной журнал: повторный delete '
+      'дочищает остатки', () async {
+    final store = storeAt(root);
+    await store.create(headerOf(rootId));
+    final journal = journalFile(root, rootId);
+    final stem = journal.path.substring(
+      0,
+      journal.path.length - '.jsonl'.length,
+    );
+    File('$stem/usage.json')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('{}');
+    // Каталог на месте карантина: `File.delete` на нём бросает, как и любой
+    // сбой файловой системы посреди удаления.
+    final blocker = Directory('${journal.path}.corrupt')..createSync();
+    File('${blocker.path}/keep').writeAsStringSync('x');
+
+    await expectLater(
+      store.delete(const SessionId(rootId)),
+      throwsA(isA<FileSystemException>()),
+    );
+
+    // Основной журнал — маркер сессии для `_find` — остаётся последним.
+    expect(journal.existsSync(), isTrue);
+    expect(Directory(stem).existsSync(), isFalse);
+
+    blocker.deleteSync(recursive: true);
+    await storeAt(root).delete(const SessionId(rootId));
+
+    expect(everything().where((p) => p.contains(rootId)), isEmpty);
+  });
 }

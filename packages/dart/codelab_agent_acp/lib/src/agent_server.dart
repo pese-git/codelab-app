@@ -744,6 +744,16 @@ final class _Connection {
       bridge = wiring.bridge..attach(session);
       // Засев суммы сессии журналом (D8): до реплея, пока событий хода нет.
       await bridge.seedUsage();
+      // Окно между `loadSession` и регистрацией не под `_serialById` рантайма:
+      // `_codelab/session/delete` (в том числе с другого соединения) видит
+      // сессию простаивающей, закрывает её и стирает журнал. Мёртвый мост в
+      // реестр не кладём, иначе следующий `session/load` переподключился бы
+      // к нему вместо `-32002`, а `session/prompt` упал бы (DEL-2; design.md
+      // change `add-session-management-actions`, D5).
+      if (session.isClosed) {
+        await bridge.release();
+        throw AcpRequestError.notFound('Session not found: $id');
+      }
       _server._sessions[id] = bridge;
     }
     // Кадры живого хода, придержанные на время реплея дерева, уходят после
