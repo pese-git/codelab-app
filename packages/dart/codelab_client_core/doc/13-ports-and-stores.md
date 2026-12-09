@@ -52,6 +52,7 @@
 | `canonicalRoot(folder)` | realpath папки; `notFound`, если её нет |
 | `list(root, relativeDir, {maxEntries = 5000})` | один уровень папки как `DirectoryListing(relativeDir, entries, omitted)` |
 | `read(root, relativePath, {maxBytes = 1 << 20})` | просмотр файла; читается не больше `maxBytes + 1` байт |
+| `watch(root, relativeDir)` | `Stream<String>`: сигнал «папка изменилась» (её `relativeDir`), нерекурсивно; исчезновение папки — один сигнал и `done` без ошибки; путь вне корня — `outsideRoot` до создания наблюдателя; сбой наблюдателя — ошибка потока |
 
 `FilePreview` — закрытая иерархия: `TextPreview(text)`, `BinaryPreview(size)`, `TooLargePreview(size)`. Ошибка — `ProjectFilesFailure(kind, relativePath)` с видами `outsideRoot`, `notFound`, `unreadable`, `invalidPath`; в `toString()` путь не попадает, потому что он может раскрыть структуру проекта. `ProjectEntry` — `relativePath`, `name`, `kind` (`file`, `directory`, `symlinkOutside`, `other`), `size`; ссылка с целью вне корня показывается, но не раскрывается и не открывается.
 

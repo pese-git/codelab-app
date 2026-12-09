@@ -11,12 +11,18 @@ import 'package:codelab_client_core/codelab_client_core.dart'
         ProjectFilesFailure,
         ProjectFilesFailureKind,
         SessionStatusView,
+        TextPreview,
+        BinaryPreview,
+        TooLargePreview,
+        FilePreview,
         WorkspaceState,
         isMaybeSecretFileName;
 import 'package:codelab_ui/codelab_ui.dart' show CodeLabFileTreeRowData;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:path/path.dart' as p;
 
+import '../../../core/platform/watch_limit.dart'
+    show kDefaultWatchLimit, normalizeWatchLimit;
 import 'project_tree_rows.dart';
 import 'project_tree_state.dart';
 
@@ -79,6 +85,19 @@ bool _within(String root, String base) =>
 /// всё ещё раскрыта. Подписка на workspace отменяется в [close], после
 /// которого результаты ничего не меняют.
 ///
+/// Наблюдение (`add-file-tree-ignore-watch-follow`, D3, D4, D6): папка
+/// наблюдается тогда и только тогда, когда она корень, раскрыта или это папка
+/// выбранного файла («корень ∪ раскрытые ∪ папка выбора»). Единственная точка
+/// подписки — [_loadDirectory] (до `list`, чтобы не потерять события между
+/// подпиской и перечислением); снимают подписку [_collapse], [_syncWatches]
+/// при смене выбора, [_switchTo] и [close]. Сигналы папок склеиваются одним
+/// таймером на 200 мс; по таймеру дерево перечитывается тем же
+/// [_loadDirectory] (защита `_listSeq` и поколения от поздних событий), а
+/// просмотр выбранного файла — отдельной веткой [_readSelected] без
+/// `PreviewLoading`. Лимит наблюдаемых папок (корень в счёте) приходит потоком
+/// и применяется без перезапуска; сверх лимита и при сбое `watch()` папка
+/// «не отслеживается» (`changesNotTracked`) и обновляется только по Refresh.
+///
 /// Логи (D5): события `project_files.*` несут только вид сбоя и `session_id`;
 /// относительный путь — только на уровне debug; содержимое файла и абсолютные
 /// пути не пишутся никогда.
@@ -95,11 +114,15 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
     Logger? logger,
     bool available = true,
     Stream<bool>? availability,
+    int watchLimit = kDefaultWatchLimit,
+    Stream<int>? watchLimits,
   }) : _files = files,
        _workspace = workspace,
        _logger = logger,
        _available = available,
+       _watchLimit = normalizeWatchLimit(watchLimit),
        super(const ProjectTreeState()) {
+    _limitSubscription = watchLimits?.listen(_applyLimit);
     _subscription = workspace.state.listen(_onWorkspace);
     _availabilitySubscription = availability?.listen((value) {
       _available = value;
@@ -113,6 +136,24 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
   final Logger? _logger;
   late final StreamSubscription<WorkspaceState> _subscription;
   late final StreamSubscription<bool>? _availabilitySubscription;
+  late final StreamSubscription<int>? _limitSubscription;
+
+  /// Окно склейки сигналов `watch` (spec workspace-file-browser «Наблюдение за
+  /// раскрытыми папками»).
+  static const _coalesceWindow = Duration(milliseconds: 200);
+
+  /// Живые подписки `watch` по папке (пусто — корень).
+  final _watchers = <String, StreamSubscription<String>>{};
+
+  /// Папки из наблюдаемого набора без подписки: сверх лимита или сбой
+  /// `watch()`. Пока набор не пуст, панель показывает «Changes are not
+  /// tracked».
+  final _untracked = <String>{};
+
+  /// Папки, сигнал которых ждёт склейки, и единственный таймер на всех.
+  final _dirty = <String>{};
+  Timer? _coalesceTimer;
+  int _watchLimit;
 
   /// Панель Files доступна (локальная папка сессии, Q8). Пока нет, Cubit не
   /// обращается к порту вовсе: `cwd` удалённой сессии на локальном диске —
@@ -206,6 +247,7 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
 
   Future<void> _switchTo(String? folder) async {
     final generation = ++_generation;
+    _cancelAllWatches();
     _folder = folder;
     _root = null;
     _expanded = <String>{};
@@ -295,7 +337,10 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
         preview: PreviewLoading(relativePath),
       ),
     );
-    await _readSelected(relativePath, entry.name);
+    // Выбор сменился: прежняя папка выбора может перестать быть наблюдаемой.
+    _syncWatches();
+    _emitTracking();
+    await _readSelected(relativePath);
   }
 
   /// Перечитывает корень, раскрытые папки и выбранный файл (Q9). Повторное
@@ -306,13 +351,13 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
     _refreshing = true;
     _log('project_files.refresh');
     try {
+      // Просмотр читается по пути выбранного файла, а не по строке дерева:
+      // при свёрнутой папке её записей в `_listings` нет (D4).
       final selected = state.selected;
-      final selectedEntry = selected == null ? null : _entryOf(selected);
       await Future.wait([
         _loadDirectory('', generation),
         for (final dir in _expanded.toList()) _loadDirectory(dir, generation),
-        if (selected != null && selectedEntry != null)
-          _readSelected(selected, selectedEntry.name),
+        if (selected != null) _readSelected(selected),
       ]);
     } finally {
       if (generation == _generation) {
@@ -321,7 +366,13 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
     }
   }
 
-  bool _stale(int generation) => isClosed || generation != _generation;
+  /// Поднимается синхронно первой строкой [close]: `isClosed` меняется только
+  /// в конце закрытия, а чтения, висящие на `await`, до тех пор проходили бы
+  /// [_stale] и создавали бы новые подписки после отмены.
+  bool _closing = false;
+
+  bool _stale(int generation) =>
+      _closing || isClosed || generation != _generation;
 
   ProjectEntry? _entryOf(String relativePath) {
     final slash = relativePath.lastIndexOf('/');
@@ -348,6 +399,8 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
     for (final key in _listSeq.keys.where(inside).toList()) {
       _listSeq[key] = (_listSeq[key] ?? 0) + 1;
     }
+    // Подписки потомков снимает тот же предикат; папка выбора остаётся (D4).
+    _syncWatches();
   }
 
   /// Читает один уровень [dir] (пусто — корень). `true`, если результат
@@ -355,6 +408,8 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
   Future<bool> _loadDirectory(String dir, int generation) async {
     final root = _root;
     if (root == null) return false;
+    // Подписка до `list`: событие между подпиской и перечислением не теряется.
+    _ensureWatch(dir, generation);
     final seq = _listSeq[dir] = (_listSeq[dir] ?? 0) + 1;
     bool current() =>
         !_stale(generation) &&
@@ -364,9 +419,20 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
     try {
       final listing = await _files.list(root, dir);
       if (!current()) return false;
+      final previous = _listings[dir];
+      // Тот же перечень (постоянно пишущийся лог-файл: событие каждые
+      // 200 мс) состояния не меняет: остальное дерево не перечитывается и не
+      // перерисовывается.
+      final unchanged =
+          previous != null &&
+          _sameListing(previous, listing) &&
+          !_loading.contains(dir) &&
+          !_failed.contains(dir) &&
+          (dir.isNotEmpty || state.status == ProjectTreeStatus.ready);
       _listings[dir] = listing;
       _loading.remove(dir);
       _failed.remove(dir);
+      if (unchanged) return true;
       if (dir.isEmpty) {
         // Корень прочитан: дерево готово (`loading` → `ready`).
         emit(
@@ -376,6 +442,7 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
             expanded: Set.of(_expanded),
             rows: _rows(),
             rootOutsideProject: _outsideProject,
+            changesNotTracked: _untracked.isNotEmpty,
           ),
         );
       } else {
@@ -387,6 +454,7 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
       _logFailure('project_files.list_failed', error, path: dir);
       _loading.remove(dir);
       if (dir.isEmpty) {
+        _cancelAllWatches();
         emit(
           ProjectTreeState(
             status: ProjectTreeStatus.unavailable,
@@ -402,7 +470,16 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
     }
   }
 
-  Future<void> _readSelected(String relativePath, String name) async {
+  /// Читает просмотр файла [relativePath] по пути (не по строке дерева).
+  ///
+  /// Почему без имени из записи: при свёрнутой папке её записей нет, а
+  /// `maybeSecret` определяется по последнему сегменту пути (D4). Не эмитит
+  /// `PreviewLoading`: его выдаёт только [selectFile], а перечитывание по
+  /// сигналу `watch` и [refresh] оставляют прежнее содержимое, прокрутку и
+  /// подсветку строки. Результат, равный показанному по содержимому, и
+  /// повторная та же ошибка состояния не меняют: типы `FilePreview` `==` не
+  /// переопределяют.
+  Future<void> _readSelected(String relativePath) async {
     final root = _root;
     if (root == null) return;
     final generation = _generation;
@@ -415,18 +492,36 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
     try {
       final preview = await _files.read(root, relativePath);
       if (!current()) return;
+      final maybeSecret = isMaybeSecretFileName(
+        relativePath.substring(relativePath.lastIndexOf('/') + 1),
+      );
+      final previous = state.preview;
+      final same = previous is PreviewShown && previous.path == relativePath;
+      if (same &&
+          previous.maybeSecret == maybeSecret &&
+          _samePreview(previous.preview, preview)) {
+        return;
+      }
       _log('project_files.preview_opened', path: relativePath);
       emit(
         state.copyWith(
           preview: PreviewShown(
             relativePath,
             preview,
-            maybeSecret: isMaybeSecretFileName(name),
+            maybeSecret: maybeSecret,
+            line: same ? previous.line : null,
           ),
         ),
       );
     } on Object catch (error) {
       if (!current()) return;
+      final kind = _kindOf(error);
+      final previous = state.preview;
+      if (previous is PreviewFailed &&
+          previous.path == relativePath &&
+          previous.kind == kind) {
+        return;
+      }
       _logFailure('project_files.read_failed', error, path: relativePath);
       emit(
         state.copyWith(preview: PreviewFailed(relativePath, _kindOf(error))),
@@ -441,8 +536,199 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
     failed: _failed,
   );
 
-  void _emitTree() =>
-      emit(state.copyWith(expanded: Set.of(_expanded), rows: _rows()));
+  void _emitTree() => emit(
+    state.copyWith(
+      expanded: Set.of(_expanded),
+      rows: _rows(),
+      changesNotTracked: _untracked.isNotEmpty,
+    ),
+  );
+
+  static bool _sameListing(DirectoryListing a, DirectoryListing b) {
+    if (a.omitted != b.omitted || a.entries.length != b.entries.length) {
+      return false;
+    }
+    for (var i = 0; i < a.entries.length; i++) {
+      if (a.entries[i] != b.entries[i]) return false;
+    }
+    return true;
+  }
+
+  static bool _samePreview(FilePreview a, FilePreview b) => switch ((a, b)) {
+    (TextPreview(text: final x), TextPreview(text: final y)) => x == y,
+    (BinaryPreview(size: final x), BinaryPreview(size: final y)) => x == y,
+    (TooLargePreview(size: final x), TooLargePreview(size: final y)) => x == y,
+    _ => false,
+  };
+
+  static String _parentOf(String path) {
+    final slash = path.lastIndexOf('/');
+    return slash < 0 ? '' : path.substring(0, slash);
+  }
+
+  /// Должна ли папка [dir] наблюдаться: корень, раскрытая или папка выбранного
+  /// файла (объединение, D4).
+  bool _wanted(String dir) {
+    if (dir.isEmpty || _expanded.contains(dir)) return true;
+    final selected = state.selected;
+    return selected != null && _parentOf(selected) == dir;
+  }
+
+  /// Подписывается на [dir], если подписки нет, папка не помечена «не
+  /// отслеживается» и лимит не исчерпан. Единственная точка подписки.
+  void _ensureWatch(String dir, int generation) {
+    final root = _root;
+    if (root == null ||
+        _stale(generation) ||
+        _watchers.containsKey(dir) ||
+        _untracked.contains(dir)) {
+      return;
+    }
+    if (_watchers.length >= _watchLimit) {
+      // Сверх лимита: освободившийся слот эту папку сам не возьмёт, она
+      // попадёт под наблюдение при следующем раскрытии (D6).
+      _untracked.add(dir);
+      // Главная деградация наблюдения видна и в release: событие без пути,
+      // путь — отдельной записью debug (§16).
+      _log('project_files.watch_over_limit');
+      _log('project_files.watch_over_limit', path: dir);
+      return;
+    }
+    late final StreamSubscription<String> subscription;
+    try {
+      subscription = _files
+          .watch(root, dir)
+          .listen(
+            (_) => _onSignal(dir, generation),
+            onError: (Object error, StackTrace _) =>
+                _onWatchError(dir, generation, subscription, error),
+            // `done` приходит только после исчезновения папки (сигнал + done,
+            // D3; её сбой покажет листинг), поэтому ошибкой не считается.
+            // Закрытие потока платформой у живой папки порт отдаёт ошибкой
+            // потока — это [_onWatchError].
+            onDone: () {
+              if (identical(_watchers[dir], subscription)) {
+                _watchers.remove(dir);
+              }
+            },
+          );
+    } on Object catch (error) {
+      // `watch()` бросил синхронно (исчерпание хэндлов): та же деградация.
+      // `notFound` — ожидаемое исчезновение папки, не сбой наблюдения.
+      if (_kindOf(error) != ProjectFilesFailureKind.notFound) {
+        _logFailure('project_files.watch_failed', error, path: dir);
+        _untracked.add(dir);
+      }
+      return;
+    }
+    _watchers[dir] = subscription;
+  }
+
+  void _onWatchError(
+    String dir,
+    int generation,
+    StreamSubscription<String> subscription,
+    Object error,
+  ) {
+    if (_stale(generation) || !identical(_watchers[dir], subscription)) return;
+    _watchers.remove(dir);
+    _dirty.remove(dir);
+    unawaited(subscription.cancel());
+    // Папка, которой уже нет, — не сбой наблюдения: листинг покажет
+    // `notFound`, warning на каждый Refresh не пишется. Любая другая ошибка
+    // (в том числе закрытие потока платформой у живой папки) — деградация.
+    if (_kindOf(error) != ProjectFilesFailureKind.notFound) {
+      _logFailure('project_files.watch_failed', error, path: dir);
+      _untracked.add(dir);
+      _emitTracking();
+    }
+  }
+
+  void _onSignal(String dir, int generation) {
+    if (_stale(generation)) return;
+    _dirty.add(dir);
+    _coalesceTimer ??= Timer(_coalesceWindow, () => _flush(generation));
+  }
+
+  /// Склейка сработала: дерево перечитывается единственным путём
+  /// [_loadDirectory], просмотр — отдельной веткой по папке выбранного файла.
+  /// Выбранный файл разрешается здесь, а не при подписке (D4).
+  void _flush(int generation) {
+    _coalesceTimer = null;
+    final dirs = _dirty.toList();
+    _dirty.clear();
+    if (_stale(generation)) return;
+    final selected = state.selected;
+    final previewDir = selected == null ? null : _parentOf(selected);
+    for (final dir in dirs) {
+      if (selected != null && dir == previewDir) {
+        unawaited(_readSelected(selected));
+      }
+      if (dir.isEmpty || _expanded.contains(dir)) {
+        unawaited(_loadDirectory(dir, generation));
+      }
+    }
+  }
+
+  Future<void> _cancelWatch(String dir) {
+    _dirty.remove(dir);
+    _untracked.remove(dir);
+    if (_dirty.isEmpty) {
+      _coalesceTimer?.cancel();
+      _coalesceTimer = null;
+    }
+    return _watchers.remove(dir)?.cancel() ?? Future<void>.value();
+  }
+
+  /// Снимает подписки папок, которые больше не в наблюдаемом наборе, и их
+  /// отметки «не отслеживается». Состояние не эмитит: вызывающий эмитит сам.
+  void _syncWatches() {
+    for (final dir in {..._watchers.keys, ..._untracked}) {
+      if (!_wanted(dir)) unawaited(_cancelWatch(dir));
+    }
+  }
+
+  Future<void> _cancelAllWatches() async {
+    _coalesceTimer?.cancel();
+    _coalesceTimer = null;
+    _dirty.clear();
+    _untracked.clear();
+    final subscriptions = _watchers.values.toList();
+    _watchers.clear();
+    await Future.wait([for (final s in subscriptions) s.cancel()]);
+  }
+
+  void _emitTracking() {
+    final value = _untracked.isNotEmpty;
+    if (state.status == ProjectTreeStatus.ready &&
+        state.changesNotTracked != value) {
+      emit(state.copyWith(changesNotTracked: value));
+    }
+  }
+
+  /// Новый лимит от `WatchLimitCubit`: лишние подписки снимаются сразу. Порядок
+  /// приоритета: корень, папка выбора, остальные в порядке подписки; при
+  /// лимите 1 остаётся только корень. Снятые папки — «не отслеживаются». Повышение
+  /// лимита не берёт ни одну папку автоматически (D6).
+  void _applyLimit(int value) {
+    _watchLimit = normalizeWatchLimit(value);
+    if (_watchers.length <= _watchLimit) return;
+    final selected = state.selected;
+    final selectedDir = selected == null ? null : _parentOf(selected);
+    final keep = <String>[
+      if (_watchers.containsKey('')) '',
+      if (selectedDir != null && _watchers.containsKey(selectedDir))
+        selectedDir,
+      for (final dir in _watchers.keys)
+        if (dir.isNotEmpty && dir != selectedDir) dir,
+    ].take(_watchLimit).toSet();
+    for (final dir in _watchers.keys.toList()) {
+      if (keep.contains(dir)) continue;
+      unawaited(_cancelWatch(dir));
+      _untracked.add(dir);
+    }
+    _emitTracking();
+  }
 
   void _log(String event, {String? path}) {
     final logger = _logger;
@@ -488,8 +774,14 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
 
   @override
   Future<void> close() async {
+    _closing = true;
+    // Подписки и таймер склейки снимаются сразу и синхронно, до первого
+    // `await`: истёкший после закрытия таймер порт не вызывает.
+    final watches = _cancelAllWatches();
     await _subscription.cancel();
     await _availabilitySubscription?.cancel();
+    await _limitSubscription?.cancel();
+    await watches;
     return super.close();
   }
 }

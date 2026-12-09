@@ -42,7 +42,9 @@ import 'dart:io';
 import 'dart:ui' show Tristate;
 
 import 'package:codelab_desktop/app/codelab_app_widget.dart';
+import 'package:codelab_desktop/app/file_browser/watch_limit_cubit.dart';
 import 'package:codelab_desktop/app/language/app_language_cubit.dart';
+import 'package:codelab_desktop/core/platform/file_browser_preferences.dart';
 import 'package:codelab_desktop/app/legal_ports_factory.dart';
 import 'package:codelab_desktop/features/settings/application/legal_ports.dart';
 import 'package:codelab_desktop/app/navigation/app_destination.dart';
@@ -138,6 +140,17 @@ final class _StartupPort implements StartupPreferences {
       throw StateError('disk is read-only: /secret/path');
     }
   }
+}
+
+/// Порт настроек файлового браузера: записи — в [saves].
+final class _WatchLimitPort implements FileBrowserPreferences {
+  final saves = <int>[];
+
+  @override
+  Future<int> loadWatchLimit() async => 256;
+
+  @override
+  Future<void> setWatchLimit(int value) async => saves.add(value);
 }
 
 /// Cubit-двойник: состояние задаёт тест, вызовы страницы — в [calls].
@@ -445,6 +458,7 @@ void main() {
       Locale locale = const Locale('en'),
       Size size = const Size(1200, 2600),
       AboutPorts? about,
+      WatchLimitCubit? watchLimit,
       void Function(LegalTab tab, LegalLinkSource from)? onOpenLegal,
     }) async {
       tester.view.physicalSize = size;
@@ -482,6 +496,7 @@ void main() {
                 content: SingleChildScrollView(
                   child: GeneralPage(
                     about: about,
+                    watchLimit: watchLimit,
                     onOpenLegal: onOpenLegal ?? (tab, from) {},
                   ),
                 ),
@@ -730,6 +745,8 @@ void main() {
           'startup',
           'reopen',
           'ignored',
+          'watch',
+          'limit',
           'about',
           'version',
           'license',
@@ -777,7 +794,14 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        for (final word in const ['бюджет', 'язык', 'лицензия', 'субагент']) {
+        for (final word in const [
+          'бюджет',
+          'язык',
+          'лицензия',
+          'субагент',
+          'наблюдение',
+          'лимит',
+        ]) {
           await tester.enterText(
             find.byKey(CodeLabSettingsNavigation.searchKey),
             word,
@@ -789,6 +813,108 @@ void main() {
             reason: word,
           );
         }
+      });
+    });
+
+    // Лимит наблюдения (задача 4.7 change `add-file-tree-ignore-watch-follow`;
+    // spec app-settings «Лимит наблюдения файлового браузера на странице
+    // «General»» и «Страница «General»: состав и порядок», сценарии «Порядок
+    // блоков» и «Значение вне диапазона приводится»; design.md D6).
+    group('Limit watched folders (D6)', () {
+      late _WatchLimitPort port;
+      late WatchLimitCubit limit;
+
+      Future<void> pumpWithLimit(
+        WidgetTester tester, {
+        Locale locale = const Locale('en'),
+      }) async {
+        port = _WatchLimitPort();
+        limit = WatchLimitCubit(preferences: port);
+        addTearDown(limit.close);
+        await pumpPage(tester, _ready(), watchLimit: limit, locale: locale);
+      }
+
+      Finder field() => find.descendant(
+        of: key('settings-general-watch-limit'),
+        matching: find.byType(TextBox),
+      );
+
+      Future<void> submit(WidgetTester tester, String text) async {
+        await tester.enterText(field(), text);
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+      }
+
+      testWidgets('no owner (no ProjectFiles): no row', (tester) async {
+        await pumpPage(tester, _ready());
+
+        expect(key('settings-general-watch-limit'), findsNothing);
+      });
+
+      testWidgets('the row follows «Reopen» and precedes «No telemetry»', (
+        tester,
+      ) async {
+        await pumpWithLimit(tester);
+
+        final reopen = tester.getTopLeft(
+          key('settings-general-reopen-last-project'),
+        );
+        final row = tester.getTopLeft(key('settings-general-watch-limit'));
+        final privacy = tester.getTopLeft(key('settings-general-privacy'));
+        expect(row.dy, greaterThan(reopen.dy));
+        expect(row.dy, lessThan(privacy.dy));
+        expect(find.text('Limit watched folders'), findsOneWidget);
+        expect(
+          find.text(
+            'The Files pane watches at most this many open folders for live '
+            'updates; the rest refresh on demand.',
+          ),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('shows the current limit', (tester) async {
+        await pumpWithLimit(tester);
+
+        expect(tester.widget<TextBox>(field()).controller!.text, '256');
+      });
+
+      testWidgets('Enter applies the value to the owner and the port', (
+        tester,
+      ) async {
+        await pumpWithLimit(tester);
+
+        await submit(tester, '8');
+
+        expect(limit.state, 8);
+        expect(port.saves, [8]);
+      });
+
+      testWidgets('out-of-range and garbage input is normalized and shown '
+          'back', (tester) async {
+        await pumpWithLimit(tester);
+
+        await submit(tester, '5000');
+        expect(limit.state, 1024);
+        expect(tester.widget<TextBox>(field()).controller!.text, '1024');
+
+        // Значение владельца не изменилось, но поле всё равно показывает его.
+        await submit(tester, '9999');
+        expect(tester.widget<TextBox>(field()).controller!.text, '1024');
+
+        await submit(tester, 'many');
+        expect(limit.state, 256);
+        expect(tester.widget<TextBox>(field()).controller!.text, '256');
+
+        await submit(tester, '0');
+        expect(limit.state, 256);
+      });
+
+      testWidgets('ru: title and description are translated', (tester) async {
+        await pumpWithLimit(tester, locale: const Locale('ru'));
+
+        expect(find.text('Лимит наблюдаемых папок'), findsOneWidget);
+        expect(find.text('Limit watched folders'), findsNothing);
       });
     });
 

@@ -16,6 +16,14 @@ import 'package:codelab_client_core/codelab_client_core.dart';
 /// Как использовать: [listings] — `root → relativeDir → записи`, [files] —
 /// `root → relativePath → просмотр`; [roots] переводит папку в «realpath»
 /// (по умолчанию — она же), [missingFolders] даёт `notFound`.
+///
+/// Наблюдение (`watch`, change `add-file-tree-ignore-watch-follow`, D3):
+/// каждая подписка на папку — свой управляемый поток. Тест подаёт сигнал
+/// [signal], завершает поток [finishWatch] (исчезновение папки) или
+/// проваливает его [watchErrors]/[watchThrows] (исчерпание хэндлов);
+/// [activeWatches] — папки с живой подпиской сейчас, [order] — события
+/// `watch:<dir>`/`unwatch:<dir>`/`list:<dir>` по порядку (подписка должна
+/// предшествовать `list`).
 final class FakeProjectFiles implements ProjectFiles {
   FakeProjectFiles({
     Map<String, Map<String, DirectoryListing>>? listings,
@@ -40,6 +48,24 @@ final class FakeProjectFiles implements ProjectFiles {
   /// Папки и файлы, чтение которых должно завершиться ошибкой.
   final failingDirs = <(String root, String dir), ProjectFilesFailureKind>{};
   final failingFiles = <(String root, String path), ProjectFilesFailureKind>{};
+
+  /// Журнал событий порта по порядку: `watch:<dir>` (подписка началась),
+  /// `unwatch:<dir>` (отменена), `list:<dir>`.
+  final order = <String>[];
+
+  /// Все подписки `watch` за время теста: `(root, dir)` по порядку.
+  final watchCalls = <(String root, String dir)>[];
+
+  /// Папки, на которые сейчас есть живая подписка.
+  final activeWatches = <(String root, String dir)>{};
+
+  /// Ошибка потока `watch` сразу после подписки (исчерпание хэндлов).
+  final watchErrors = <(String root, String dir), Object>{};
+
+  /// Исключение, которое `watch` бросает синхронно, не вернув поток.
+  final watchThrows = <(String root, String dir), Object>{};
+
+  final _watchers = <(String, String), StreamController<String>>{};
 
   /// Непредвиденные исключения порта (не `ProjectFilesFailure`): панель не
   /// должна зависать в `loading`, если адаптер бросил что-то своё.
@@ -75,6 +101,7 @@ final class FakeProjectFiles implements ProjectFiles {
     int maxEntries = 5000,
   }) async {
     listCalls.add((root, relativeDir));
+    order.add('list:$relativeDir');
     // Содержимое снимается до ожидания: ответ принадлежит моменту запроса,
     // как у настоящего перечисления.
     final snapshot = listings[root]?[relativeDir];
@@ -110,6 +137,43 @@ final class FakeProjectFiles implements ProjectFiles {
           ProjectFilesFailureKind.notFound,
           relativePath,
         ));
+  }
+
+  @override
+  Stream<String> watch(String root, String relativeDir) {
+    final key = (root, relativeDir);
+    if (watchThrows[key] case final error?) throw error;
+    late final StreamController<String> controller;
+    controller = StreamController<String>(
+      onListen: () {
+        watchCalls.add(key);
+        activeWatches.add(key);
+        order.add('watch:$relativeDir');
+        _watchers[key] = controller;
+        if (watchErrors[key] case final error?) {
+          controller.addError(error);
+          unawaited(controller.close());
+        }
+      },
+      onCancel: () {
+        activeWatches.remove(key);
+        order.add('unwatch:$relativeDir');
+        if (identical(_watchers[key], controller)) _watchers.remove(key);
+      },
+    );
+    return controller.stream;
+  }
+
+  /// Сигнал «папка [dir] изменилась» живой подписке; без подписки — пусто.
+  void signal(String root, String dir) => _watchers[(root, dir)]?.add(dir);
+
+  /// Исчезновение папки: один сигнал и завершение потока без ошибки (D3).
+  void finishWatch(String root, String dir) {
+    final controller = _watchers.remove((root, dir));
+    if (controller == null) return;
+    activeWatches.remove((root, dir));
+    controller.add(dir);
+    unawaited(controller.close());
   }
 }
 

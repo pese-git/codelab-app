@@ -772,6 +772,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get projectFilesRefresh => 'Refresh';
 
   @override
+  String get projectFilesChangesNotTracked => 'Changes are not tracked';
+
+  @override
   String get projectFilesSelectFile => 'Select a file to preview it.';
 
   @override
@@ -2142,6 +2145,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'On: open the last project and its open sessions. Off: start with recent projects in the sidebar. Applies at the next start.';
 
   @override
+  String get settingsGeneralWatchLimitTitle => 'Limit watched folders';
+
+  @override
+  String get settingsGeneralWatchLimitDescription =>
+      'The Files pane watches at most this many open folders for live updates; the rest refresh on demand.';
+
+  @override
   String get settingsGeneralStartupSaveFailed =>
       'Couldn\'t save this setting. The previous value applies at the next start.';
 
@@ -2226,7 +2236,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsSearchKeywordsGeneral =>
-      'language, budget, steps, compaction, subagent, log level, startup, reopen, ignored, about, version, license, diagnostics, telemetry';
+      'language, budget, steps, compaction, subagent, log level, startup, reopen, ignored, watch, limit, about, version, license, diagnostics, telemetry';
 
   @override
   String get settingsGeneralGroupBudget => 'Budget';

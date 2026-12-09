@@ -14,10 +14,13 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../app/app_scope.dart';
+import '../../../app/file_browser/watch_limit_cubit.dart';
 import '../../../app/language/app_language_cubit.dart';
 import '../../../app/navigation/navigation_cubit.dart';
 import '../../../app/navigation/settings_page.dart';
 import '../../../core/platform/app_language_preferences.dart';
+import '../../../core/platform/watch_limit.dart'
+    show kDefaultWatchLimit, normalizeWatchLimit;
 import '../../../l10n/l10n.dart';
 import 'config_source_label.dart';
 import '../application/agent_defaults_cubit.dart';
@@ -82,6 +85,7 @@ class _GeneralPageHostState extends State<GeneralPageHost> {
     ],
     child: GeneralPage(
       about: codeLabDependenciesOf(context).aboutPorts,
+      watchLimit: codeLabDependenciesOf(context).watchLimitCubit,
       onOpenLegal: _openLegal,
     ),
   );
@@ -129,7 +133,19 @@ class _GeneralPageHostState extends State<GeneralPageHost> {
 /// ближайших `BlocProvider`. Названия `English` и `Русский` — эндонимы, они не
 /// переводятся.
 class GeneralPage extends StatelessWidget {
-  const GeneralPage({this.about, required this.onOpenLegal, super.key});
+  const GeneralPage({
+    this.about,
+    this.watchLimit,
+    required this.onOpenLegal,
+    super.key,
+  });
+
+  /// Владелец лимита наблюдения панели Files для строки
+  /// `settings-general-watch-limit`; `null` — без привязки `ProjectFiles` или в
+  /// тестах других блоков: строка без поведения не показывается (SETUP-17;
+  /// design.md change `add-file-tree-ignore-watch-follow`, D6). Страница
+  /// только передаёт ввод владельцу, приведение к диапазону — его.
+  final WatchLimitCubit? watchLimit;
 
   /// Переход на страницу «Legal» на вкладке [LegalTab]; хозяин страницы
   /// связывает его с навигацией и журналом (D9). Виджет `NavigationCubit` не
@@ -206,7 +222,7 @@ class GeneralPage extends StatelessWidget {
               ),
             ],
           ),
-          const _StartupSection(),
+          _StartupSection(watchLimit: watchLimit),
           _PrivacySection(onOpenLegal: onOpenLegal),
           if (about case final ports?)
             AboutSection(ports: ports, onOpenLegal: onOpenLegal),
@@ -664,6 +680,7 @@ class _Tag extends StatelessWidget {
 /// фокусе, чтобы перечитывание снимка не стирало набираемый текст.
 class _TextEditor extends StatefulWidget {
   const _TextEditor({
+    super.key,
     required this.value,
     required this.placeholder,
     required this.enabled,
@@ -741,7 +758,9 @@ class _TextEditorState extends State<_TextEditor> {
 /// SETUP-17). Значение применяется при следующем запуске, поэтому текущую
 /// работу переключение не трогает.
 class _StartupSection extends StatelessWidget {
-  const _StartupSection();
+  const _StartupSection({this.watchLimit});
+
+  final WatchLimitCubit? watchLimit;
 
   @override
   Widget build(BuildContext context) {
@@ -779,7 +798,61 @@ class _StartupSection extends StatelessWidget {
               onChanged: (value) => unawaited(cubit.select(value)),
             ),
           ),
+          // После «Show ignored files» (итерация 3), когда он появится.
+          if (watchLimit case final limit?) _WatchLimitRow(cubit: limit),
         ],
+      ),
+    );
+  }
+}
+
+/// Строка «Limit watched folders»: числовое поле поверх `WatchLimitCubit`
+/// (spec app-settings «Лимит наблюдения файлового браузера на странице
+/// «General»»; design.md change `add-file-tree-ignore-watch-follow`, D6).
+///
+/// Почему отдельный виджет: после отправки поле должно показать значение,
+/// приведённое к диапазону (`5000` → `1024`), даже если состояние владельца не
+/// изменилось и `BlocBuilder` не перестроится; для этого поле пересоздаётся
+/// ключом-счётчиком.
+class _WatchLimitRow extends StatefulWidget {
+  const _WatchLimitRow({required this.cubit});
+
+  final WatchLimitCubit cubit;
+
+  @override
+  State<_WatchLimitRow> createState() => _WatchLimitRowState();
+}
+
+class _WatchLimitRowState extends State<_WatchLimitRow> {
+  var _epoch = 0;
+
+  void _submit(String text) {
+    // Нечисловой ввод и пустое поле — дефолт, как и мусор в хранилище.
+    final value = normalizeWatchLimit(int.tryParse(text.trim()));
+    unawaited(widget.cubit.select(value));
+    setState(() => _epoch++);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    return BlocBuilder<WatchLimitCubit, int>(
+      bloc: widget.cubit,
+      builder: (context, limit) => CodeLabSettingsRow(
+        key: const ValueKey('settings-general-watch-limit'),
+        title: l10n.settingsGeneralWatchLimitTitle,
+        description: l10n.settingsGeneralWatchLimitDescription,
+        descriptionMaxLines: null,
+        trailing: SizedBox(
+          width: 96,
+          child: _TextEditor(
+            key: ValueKey('settings-general-watch-limit-field-$_epoch'),
+            value: '$limit',
+            placeholder: '$kDefaultWatchLimit',
+            enabled: true,
+            onSubmit: _submit,
+          ),
+        ),
       ),
     );
   }
