@@ -84,6 +84,7 @@ final class ProjectTreeState {
     this.preview = const PreviewNone(),
     this.rootOutsideProject = false,
     this.failure,
+    this.changesNotTracked = false,
   });
 
   final ProjectTreeStatus status;
@@ -95,6 +96,12 @@ final class ProjectTreeState {
   final bool rootOutsideProject;
   final ProjectFilesFailureKind? failure;
 
+  /// Часть наблюдаемых папок не отслеживается (сверх лимита или сбой
+  /// `watch()`): панель показывает «Changes are not tracked», обновление —
+  /// по «Refresh» (spec workspace-file-browser «Наблюдение за раскрытыми
+  /// папками»; не ошибка листинга, [failure] не затрагивает).
+  final bool changesNotTracked;
+
   ProjectTreeState copyWith({
     ProjectTreeStatus? status,
     Object? root = _unset,
@@ -103,6 +110,7 @@ final class ProjectTreeState {
     Object? selected = _unset,
     FilePreviewState? preview,
     bool? rootOutsideProject,
+    bool? changesNotTracked,
   }) => ProjectTreeState(
     status: status ?? this.status,
     root: identical(root, _unset) ? this.root : root as String?,
@@ -112,6 +120,7 @@ final class ProjectTreeState {
     preview: preview ?? this.preview,
     rootOutsideProject: rootOutsideProject ?? this.rootOutsideProject,
     failure: failure,
+    changesNotTracked: changesNotTracked ?? this.changesNotTracked,
   );
 
   static const Object _unset = Object();

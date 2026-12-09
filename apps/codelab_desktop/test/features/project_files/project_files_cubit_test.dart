@@ -50,12 +50,18 @@ void main() {
   late RecordingLogger logger;
   late ProjectFilesCubit cubit;
 
-  ProjectFilesCubit make(WorkspaceState initial) {
+  ProjectFilesCubit make(
+    WorkspaceState initial, {
+    int watchLimit = 256,
+    Stream<int>? watchLimits,
+  }) {
     workspace = FakeWorkspace(initial);
     cubit = ProjectFilesCubit(
       files: files,
       workspace: workspace,
       logger: logger,
+      watchLimit: watchLimit,
+      watchLimits: watchLimits,
     );
     addTearDown(cubit.close);
     return cubit;
@@ -1074,6 +1080,578 @@ void main() {
       expect(entry['kind'], 'unexpected');
       expect(entry['error_type'], 'StateError');
       expect(jsonEncode(entry), isNot(contains('boom-secret-text')));
+    });
+  });
+
+  // Наблюдение за папками и живое превью (задачи 4.2, 4.4, 4.7 change
+  // `add-file-tree-ignore-watch-follow`; spec workspace-file-browser
+  // «Наблюдение за раскрытыми папками» и «Наблюдение за открытым файлом»;
+  // design.md D3, D4, D6). Время — fake: `testWidgets` и `tester.pump(Duration)`
+  // (пакет `fake_async` в проект не добавляется); порт `watch` — управляемый
+  // двойник `FakeProjectFiles`.
+  group('watching', () {
+    const app = '/work/app';
+    const coalesce = Duration(milliseconds: 200);
+
+    // В `testWidgets` ожидание `Future` без `pump` не завершается (fake-async
+    // зона): методы Cubit запускаются без `await`, а `pump` прокручивает
+    // микрозадачи.
+    Future<void> flush(WidgetTester tester) => tester.pump();
+    Future<void> closeCubit(WidgetTester tester) async {
+      unawaited(cubit.close());
+      await tester.pump();
+    }
+
+    Future<void> elapse(WidgetTester tester) async {
+      await tester.pump(coalesce);
+      await tester.pump();
+    }
+
+    Future<void> open(
+      WidgetTester tester, {
+      int watchLimit = 256,
+      Stream<int>? watchLimits,
+    }) async {
+      make(
+        _stateOf(project: app),
+        watchLimit: watchLimit,
+        watchLimits: watchLimits,
+      );
+      await flush(tester);
+    }
+
+    Future<void> expand(WidgetTester tester, String dir) async {
+      unawaited(cubit.toggleDirectory(dir));
+      await flush(tester);
+    }
+
+    Future<void> select(WidgetTester tester, String path) async {
+      unawaited(cubit.selectFile(path));
+      await flush(tester);
+    }
+
+    Set<String> active() => {for (final (_, dir) in files.activeWatches) dir};
+
+    List<ProjectTreeState> record() {
+      final emitted = <ProjectTreeState>[];
+      final sub = cubit.stream.listen(emitted.add);
+      addTearDown(sub.cancel);
+      return emitted;
+    }
+
+    group('tree (4.2)', () {
+      testWidgets('the root is watched before its first list', (tester) async {
+        await open(tester);
+
+        expect(files.order.take(2), ['watch:', 'list:']);
+        expect(active(), {''});
+        expect(cubit.state.changesNotTracked, isFalse);
+        await closeCubit(tester);
+      });
+
+      testWidgets('a new file in the root appears without Refresh', (
+        tester,
+      ) async {
+        await open(tester);
+        files.listCalls.clear();
+        files.listings[app]![''] = listingOf('', [
+          dirEntry('lib'),
+          fileEntry('new.txt'),
+        ]);
+
+        files.signal(app, '');
+        await tester.pump(const Duration(milliseconds: 199));
+        expect(files.listCalls, isEmpty, reason: 'coalescing window');
+        await tester.pump(const Duration(milliseconds: 1));
+        await flush(tester);
+
+        expect(files.listCalls, [(app, '')]);
+        expect(_paths(cubit.state), contains('new.txt'));
+        await closeCubit(tester);
+      });
+
+      testWidgets('a burst of signals is coalesced into one list', (
+        tester,
+      ) async {
+        await open(tester);
+        files.listCalls.clear();
+
+        for (var i = 0; i < 5; i++) {
+          files.signal(app, '');
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        await elapse(tester);
+
+        expect(files.listCalls, [(app, '')]);
+        await closeCubit(tester);
+      });
+
+      testWidgets('an expanded folder is watched before its list and only '
+          'the changed folder is re-read', (tester) async {
+        await open(tester);
+        await expand(tester, 'lib');
+
+        expect(files.order.skip(2), ['watch:lib', 'list:lib']);
+        files.listCalls.clear();
+        files.listings[app]!['lib'] = listingOf('lib', [
+          dirEntry('lib/src'),
+          fileEntry('lib/a.dart'),
+          fileEntry('lib/new.dart'),
+        ]);
+        files.signal(app, 'lib');
+        await elapse(tester);
+
+        expect(files.listCalls, [(app, 'lib')]);
+        expect(_paths(cubit.state), contains('lib/new.dart'));
+        await closeCubit(tester);
+      });
+
+      testWidgets('an unchanged listing is not emitted again', (tester) async {
+        await open(tester);
+        final emitted = record();
+        files.listCalls.clear();
+
+        files.signal(app, '');
+        await elapse(tester);
+
+        expect(files.listCalls, [(app, '')]);
+        expect(emitted, isEmpty);
+        await closeCubit(tester);
+      });
+
+      testWidgets('collapsing cancels the subscription of the folder and of '
+          'its descendants and drops a pending timer', (tester) async {
+        await open(tester);
+        await expand(tester, 'lib');
+        await expand(tester, 'lib/src');
+        expect(active(), {'', 'lib', 'lib/src'});
+        files.signal(app, 'lib');
+        files.listCalls.clear();
+
+        unawaited(cubit.toggleDirectory('lib'));
+        await flush(tester);
+        await elapse(tester);
+
+        expect(active(), {''});
+        expect(files.listCalls, isEmpty);
+        await closeCubit(tester);
+      });
+
+      testWidgets('switching the root cancels every subscription and timer, '
+          'returning re-subscribes the restored folders', (tester) async {
+        await open(tester);
+        await expand(tester, 'lib');
+        files.signal(app, '');
+
+        workspace.emit(_stateOf(project: '/work/b'));
+        await flush(tester);
+        files.listCalls.clear();
+        await elapse(tester);
+
+        expect(files.activeWatches, {('/work/b', '')});
+        expect(files.listCalls, isEmpty, reason: 'timer of the old root');
+
+        files.order.clear();
+        workspace.emit(_stateOf(project: app));
+        await flush(tester);
+
+        expect(files.activeWatches, {(app, ''), (app, 'lib')});
+        expect(files.order, containsAllInOrder(['watch:lib', 'list:lib']));
+        await closeCubit(tester);
+      });
+
+      testWidgets('close cancels subscriptions and timers: an expired timer '
+          'does not call the port', (tester) async {
+        await open(tester);
+        await expand(tester, 'lib');
+        files.signal(app, '');
+        files.signal(app, 'lib');
+        await tester.pump(const Duration(milliseconds: 50));
+
+        await closeCubit(tester);
+        files.listCalls.clear();
+        files.readCalls.clear();
+        await tester.pump(coalesce);
+
+        expect(files.activeWatches, isEmpty);
+        expect(files.listCalls, isEmpty);
+        expect(files.readCalls, isEmpty);
+      });
+
+      testWidgets('close during an in-flight list leaves no watcher', (
+        tester,
+      ) async {
+        await open(tester);
+        await expand(tester, 'lib');
+        workspace.emit(_stateOf(project: '/work/b'));
+        await flush(tester);
+        final gate = files.gateList(app, '');
+        workspace.emit(_stateOf(project: app));
+        await flush(tester);
+
+        await closeCubit(tester);
+        gate.complete();
+        await flush(tester);
+        await tester.pump(coalesce);
+
+        expect(files.activeWatches, isEmpty);
+      });
+
+      testWidgets('a watch error shows "not tracked" and keeps the tree', (
+        tester,
+      ) async {
+        files.watchErrors[(app, 'lib')] = StateError('EMFILE');
+        await open(tester);
+        await expand(tester, 'lib');
+
+        expect(cubit.state.changesNotTracked, isTrue);
+        expect(_paths(cubit.state), contains('lib/a.dart'));
+        // Корень наблюдается по-прежнему.
+        expect(active(), {''});
+        await closeCubit(tester);
+      });
+
+      testWidgets('an expected notFound of a vanished folder is not a '
+          'warning on every Refresh', (tester) async {
+        await open(tester);
+        await expand(tester, 'lib');
+        files.listings[app]!.remove('lib');
+        files.watchErrors[(app, 'lib')] = const ProjectFilesFailure(
+          ProjectFilesFailureKind.notFound,
+          'lib',
+        );
+        files.finishWatch(app, 'lib');
+        await elapse(tester);
+        logger.entries.clear();
+
+        unawaited(cubit.refresh());
+        await flush(tester);
+
+        expect(
+          logger.entries.where(
+            (e) => e['event'] == 'project_files.watch_failed',
+          ),
+          isEmpty,
+        );
+        await closeCubit(tester);
+      });
+
+      testWidgets('over the limit is logged without a path above debug', (
+        tester,
+      ) async {
+        await open(tester, watchLimit: 1);
+        await expand(tester, 'lib');
+
+        final entries = logger.entries.where(
+          (e) => e['event'] == 'project_files.watch_over_limit',
+        );
+        expect(
+          entries.any((e) => e['level'] != 'debug' && !e.containsKey('path')),
+          isTrue,
+        );
+        await closeCubit(tester);
+      });
+
+      testWidgets('a watch() that throws degrades the same way', (
+        tester,
+      ) async {
+        files.watchThrows[(app, 'lib')] = StateError('EMFILE');
+        await open(tester);
+        await expand(tester, 'lib');
+
+        expect(cubit.state.changesNotTracked, isTrue);
+        expect(_paths(cubit.state), contains('lib/a.dart'));
+        await closeCubit(tester);
+      });
+
+      testWidgets('a vanished folder (signal and done) is re-read without '
+          'the "not tracked" line', (tester) async {
+        await open(tester);
+        await expand(tester, 'lib');
+        files.listings[app]!.remove('lib');
+
+        files.finishWatch(app, 'lib');
+        await elapse(tester);
+
+        expect(cubit.state.changesNotTracked, isFalse);
+        expect(cubit.state.status, ProjectTreeStatus.ready);
+        await closeCubit(tester);
+      });
+
+      testWidgets('the root counts toward the limit', (tester) async {
+        await open(tester, watchLimit: 1);
+        await expand(tester, 'lib');
+
+        expect(active(), {''});
+        expect(cubit.state.changesNotTracked, isTrue);
+        await closeCubit(tester);
+      });
+
+      testWidgets('over the limit: not watched, and a freed slot does not '
+          'take the folder automatically', (tester) async {
+        await open(tester, watchLimit: 2);
+        await expand(tester, 'lib');
+        await expand(tester, 'docs');
+
+        expect(active(), {'', 'lib'});
+        expect(cubit.state.changesNotTracked, isTrue);
+
+        unawaited(cubit.toggleDirectory('lib'));
+        await flush(tester);
+        expect(active(), {''}, reason: 'docs is not taken automatically');
+        expect(cubit.state.changesNotTracked, isTrue);
+
+        // Свёрнутая и раскрытая заново папка попадает под наблюдение.
+        unawaited(cubit.toggleDirectory('docs'));
+        await flush(tester);
+        expect(cubit.state.changesNotTracked, isFalse);
+        await expand(tester, 'docs');
+        expect(active(), {'', 'docs'});
+        expect(cubit.state.changesNotTracked, isFalse);
+        await closeCubit(tester);
+      });
+
+      testWidgets('a new limit from the stream applies without restart', (
+        tester,
+      ) async {
+        final limits = StreamController<int>.broadcast(sync: true);
+        addTearDown(limits.close);
+        await open(tester, watchLimits: limits.stream);
+        await expand(tester, 'lib');
+        await expand(tester, 'docs');
+        await select(tester, 'lib/a.dart');
+        expect(active(), {'', 'lib', 'docs'});
+
+        limits.add(2);
+        await flush(tester);
+
+        // Корень и папка выбора остаются, остальное — «Refresh».
+        expect(active(), {'', 'lib'});
+        expect(cubit.state.changesNotTracked, isTrue);
+
+        limits.add(10);
+        await flush(tester);
+        expect(active(), {'', 'lib'}, reason: 'no automatic pick-up');
+        await closeCubit(tester);
+      });
+    });
+
+    group('preview (4.4)', () {
+      testWidgets('editing the open file re-reads it without PreviewLoading', (
+        tester,
+      ) async {
+        await open(tester);
+        await select(tester, 'README.md');
+        final emitted = record();
+        files.files[app]!['README.md'] = const TextPreview('# new');
+
+        files.signal(app, '');
+        await elapse(tester);
+
+        final shown = cubit.state.preview as PreviewShown;
+        expect((shown.preview as TextPreview).text, '# new');
+        expect(emitted.any((s) => s.preview is PreviewLoading), isFalse);
+        await closeCubit(tester);
+      });
+
+      testWidgets('a neighbour edit with the same content does not emit', (
+        tester,
+      ) async {
+        await open(tester);
+        await select(tester, 'README.md');
+        final before = cubit.state.preview;
+        final emitted = record();
+        files.readCalls.clear();
+
+        files.signal(app, '');
+        await elapse(tester);
+
+        expect(files.readCalls, [(app, 'README.md')]);
+        expect(identical(cubit.state.preview, before), isTrue);
+        expect(emitted, isEmpty);
+        await closeCubit(tester);
+      });
+
+      testWidgets('a change in another folder leaves the preview alone', (
+        tester,
+      ) async {
+        await open(tester);
+        await expand(tester, 'docs');
+        await select(tester, 'README.md');
+        files.readCalls.clear();
+
+        files.signal(app, 'docs');
+        await elapse(tester);
+
+        expect(files.readCalls, isEmpty);
+        await closeCubit(tester);
+      });
+
+      testWidgets('a collapsed folder of the selection stays watched and the '
+          'preview stays live; no list of the collapsed folder', (
+        tester,
+      ) async {
+        files.listings[app]!['lib'] = listingOf('lib', [
+          fileEntry('lib/a.dart'),
+          fileEntry('lib/.env'),
+        ]);
+        files.files[app]!['lib/.env'] = const TextPreview('K=1');
+        await open(tester);
+        await expand(tester, 'lib');
+        await select(tester, 'lib/.env');
+        unawaited(cubit.toggleDirectory('lib'));
+        await flush(tester);
+        expect(active(), {'', 'lib'});
+        files.listCalls.clear();
+        files.files[app]!['lib/.env'] = const TextPreview('K=2');
+
+        files.signal(app, 'lib');
+        await elapse(tester);
+
+        final shown = cubit.state.preview as PreviewShown;
+        expect((shown.preview as TextPreview).text, 'K=2');
+        // `maybeSecret` — из последнего сегмента пути, строки дерева нет.
+        expect(shown.maybeSecret, isTrue);
+        expect(files.listCalls, isEmpty);
+        await closeCubit(tester);
+      });
+
+      testWidgets('selecting a neighbour keeps the watch of an expanded '
+          'folder; the selection folder is released when nothing holds it', (
+        tester,
+      ) async {
+        await open(tester);
+        await expand(tester, 'lib');
+        await select(tester, 'lib/a.dart');
+        await select(tester, 'README.md');
+        expect(active(), {'', 'lib'}, reason: 'lib is still expanded');
+
+        await select(tester, 'lib/a.dart');
+        unawaited(cubit.toggleDirectory('lib'));
+        await flush(tester);
+        expect(active(), {'', 'lib'}, reason: 'lib holds the selection');
+
+        // README.md выбирается из корня: `lib` не выбор и не раскрыта.
+        files.order.clear();
+        unawaited(cubit.selectFile('README.md'));
+        await flush(tester);
+        expect(active(), {''});
+        expect(files.order, contains('unwatch:lib'));
+        await closeCubit(tester);
+      });
+
+      testWidgets('removing the open file gives notFound, keeps the '
+          'selection, and a restored file returns to shown', (tester) async {
+        await open(tester);
+        await select(tester, 'README.md');
+
+        final removed = files.files[app]!.remove('README.md')!;
+        files.signal(app, '');
+        await elapse(tester);
+
+        final failed = cubit.state.preview as PreviewFailed;
+        expect(failed.path, 'README.md');
+        expect(failed.kind, ProjectFilesFailureKind.notFound);
+        expect(cubit.state.selected, 'README.md');
+
+        files.files[app]!['README.md'] = removed;
+        files.signal(app, '');
+        await elapse(tester);
+
+        expect(cubit.state.preview, isA<PreviewShown>());
+        await closeCubit(tester);
+      });
+
+      testWidgets('removing the folder of the open file gives notFound', (
+        tester,
+      ) async {
+        await open(tester);
+        await expand(tester, 'lib');
+        await select(tester, 'lib/a.dart');
+        files.files[app]!.remove('lib/a.dart');
+        files.listings[app]!.remove('lib');
+
+        files.finishWatch(app, 'lib');
+        await elapse(tester);
+
+        final failed = cubit.state.preview as PreviewFailed;
+        expect(failed.kind, ProjectFilesFailureKind.notFound);
+        expect(cubit.state.selected, 'lib/a.dart');
+        expect(cubit.state.changesNotTracked, isFalse);
+        await closeCubit(tester);
+      });
+
+      testWidgets('Refresh reads by the path of the selection even when its '
+          'folder is collapsed', (tester) async {
+        await open(tester);
+        await expand(tester, 'lib');
+        await select(tester, 'lib/a.dart');
+        unawaited(cubit.toggleDirectory('lib'));
+        await flush(tester);
+        files.readCalls.clear();
+        files.files[app]!['lib/a.dart'] = const TextPreview('class A2 {}');
+
+        unawaited(cubit.refresh());
+        await flush(tester);
+
+        expect(files.readCalls, [(app, 'lib/a.dart')]);
+        final shown = cubit.state.preview as PreviewShown;
+        expect((shown.preview as TextPreview).text, 'class A2 {}');
+        await closeCubit(tester);
+      });
+
+      testWidgets('the selection is resolved when the timer fires, not when '
+          'the signal arrives', (tester) async {
+        await open(tester);
+        await expand(tester, 'lib');
+        await select(tester, 'README.md');
+        files.signal(app, '');
+        await tester.pump(const Duration(milliseconds: 100));
+        await select(tester, 'lib/a.dart');
+        files.readCalls.clear();
+
+        await elapse(tester);
+
+        expect(files.readCalls, isNot(contains((app, 'README.md'))));
+        await closeCubit(tester);
+      });
+
+      testWidgets('a late re-read of a replaced selection is dropped', (
+        tester,
+      ) async {
+        await open(tester);
+        await select(tester, 'README.md');
+        final gate = files.gateRead(app, 'README.md');
+        files.signal(app, '');
+        await elapse(tester);
+
+        await select(tester, '.env');
+        gate.complete();
+        await flush(tester);
+
+        expect(cubit.state.selected, '.env');
+        expect((cubit.state.preview as PreviewShown).path, '.env');
+        await closeCubit(tester);
+      });
+
+      testWidgets('a late re-read after the root switch is dropped', (
+        tester,
+      ) async {
+        await open(tester);
+        await select(tester, 'README.md');
+        final gate = files.gateRead(app, 'README.md');
+        files.signal(app, '');
+        await elapse(tester);
+
+        workspace.emit(_stateOf(project: '/work/b'));
+        await flush(tester);
+        gate.complete();
+        await flush(tester);
+
+        expect(cubit.state.root, '/work/b');
+        expect(cubit.state.preview, isA<PreviewNone>());
+        await closeCubit(tester);
+      });
     });
   });
 }

@@ -789,6 +789,9 @@ class AppLocalizationsRu extends AppLocalizations {
   String get projectFilesRefresh => 'Обновить';
 
   @override
+  String get projectFilesChangesNotTracked => 'Изменения не отслеживаются';
+
+  @override
   String get projectFilesSelectFile => 'Выберите файл для просмотра.';
 
   @override
@@ -2175,6 +2178,13 @@ class AppLocalizationsRu extends AppLocalizations {
       'Включено: открывать последний проект и его открытые сессии. Выключено: начинать с недавних проектов в боковой панели. Применится при следующем запуске.';
 
   @override
+  String get settingsGeneralWatchLimitTitle => 'Лимит наблюдаемых папок';
+
+  @override
+  String get settingsGeneralWatchLimitDescription =>
+      'Панель Files следит за обновлениями не более чем в таком числе открытых папок; остальные обновляются по запросу.';
+
+  @override
   String get settingsGeneralStartupSaveFailed =>
       'Не удалось сохранить настройку. При следующем запуске применится прежнее значение.';
 
@@ -2259,7 +2269,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get settingsSearchKeywordsGeneral =>
-      'язык, бюджет, шаги, сжатие, субагент, уровень журнала, запуск, открывать, игнорируемые, о программе, версия, лицензия, диагностика, телеметрия, не спать, сон';
+      'язык, бюджет, шаги, сжатие, субагент, уровень журнала, запуск, открывать, игнорируемые, наблюдение, лимит, о программе, версия, лицензия, диагностика, телеметрия, не спать, сон';
 
   @override
   String get settingsGeneralGroupBudget => 'Бюджет';

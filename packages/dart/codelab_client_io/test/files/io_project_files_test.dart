@@ -1,9 +1,14 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:codelab_client_core/codelab_client_core.dart';
 import 'package:codelab_client_io/codelab_client_io.dart';
 import 'package:codelab_client_io/src/files/io_project_files.dart'
-    show resolveLexicallyInsideRoot, openFileRange;
+    show
+        resolveLexicallyInsideRoot,
+        openFileRange,
+        DirectoryChange,
+        defaultDirectoryEvents;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -198,6 +203,275 @@ void main() {
       final listing = await files.list(root, '', maxEntries: 2);
       expect(listing.entries.map((e) => e.name), ['f0', 'f1']);
       expect(listing.omitted, 3);
+    });
+  });
+
+  // Change `add-file-tree-ignore-watch-follow`, задача 4.1, D3, D5; spec
+  // `acp-client-kit` «Чтение папки проекта в границах рабочей папки».
+  group('watch', () {
+    const timeout = Duration(seconds: 10);
+    const watcher = IoProjectFiles(
+      existencePollInterval: Duration(milliseconds: 200),
+    );
+
+    /// Повторяет [act] каждые 100 мс, пока не придёт первый сигнал: время
+    /// установки реального наблюдателя неизвестно, поэтому тест не ставит на
+    /// фиксированную паузу (`testing.md`, детерминизм).
+    Future<String> firstSignal(
+      String relDir,
+      Future<void> Function(int attempt) act,
+    ) async {
+      final first = Completer<String>();
+      final sub = watcher
+          .watch(root, relDir)
+          .listen(
+            (d) {
+              if (!first.isCompleted) first.complete(d);
+            },
+            onError: (Object e) {
+              if (!first.isCompleted) first.completeError(e);
+            },
+          );
+      var attempt = 0;
+      final timer = Timer.periodic(const Duration(milliseconds: 100), (_) {
+        if (!first.isCompleted) unawaited(act(attempt++));
+      });
+      try {
+        return await first.future.timeout(timeout);
+      } finally {
+        timer.cancel();
+        await sub.cancel();
+      }
+    }
+
+    test('создание файла в папке даёт сигнал с относительным путём', () async {
+      await Directory(p.join(root, 'a', 'b')).create(recursive: true);
+      final signal = await firstSignal(
+        'a/b',
+        (i) => File(p.join(root, 'a', 'b', 'new$i.txt')).writeAsString('x'),
+      );
+      expect(signal, 'a/b');
+    });
+
+    test('правка содержимого существующего файла даёт сигнал папки', () async {
+      await writeFile(p.join(root, 'dir', 'f.txt'), [0x61]);
+      // Файл уже есть: сигнал даст только modify.
+      final signal = await firstSignal(
+        'dir',
+        (i) => File(p.join(root, 'dir', 'f.txt')).writeAsString('changed$i'),
+      );
+      expect(signal, 'dir');
+    });
+
+    test('корень наблюдается пустым relativeDir', () async {
+      final signal = await firstSignal(
+        '',
+        (i) => File(p.join(root, 'n$i.txt')).writeAsString('x'),
+      );
+      expect(signal, '');
+    });
+
+    test('отмена подписки отменяет подписку на события', () async {
+      final listening = Completer<void>();
+      final controller = StreamController<DirectoryChange>(
+        onListen: listening.complete,
+      );
+      final f = IoProjectFiles(directoryEvents: (_) => controller.stream);
+      final sub = f.watch(root, '').listen((_) {});
+      // Ждём, пока `watch` разрешит путь и подпишется на события.
+      await listening.future.timeout(timeout);
+      expect(controller.hasListener, isTrue);
+      await sub.cancel();
+      expect(controller.hasListener, isFalse);
+    });
+
+    Future<void> expectVanishes(
+      String relDir,
+      Future<void> Function() act,
+    ) async {
+      final received = <String>[];
+      final done = Completer<void>();
+      final errors = <Object>[];
+      final sub = watcher
+          .watch(root, relDir)
+          .listen(received.add, onError: errors.add, onDone: done.complete);
+      addTearDown(sub.cancel);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // Запоздалые события создания папки (FSEvents) приходят до act.
+      final before = received.length;
+      await act();
+      await done.future.timeout(timeout);
+      expect(received.sublist(before), [
+        relDir,
+      ], reason: 'после исчезновения — ровно один сигнал, затем done');
+      expect(errors, isEmpty);
+    }
+
+    test('удаление наблюдаемой папки: один сигнал и done без ошибки', () async {
+      await Directory(p.join(root, 'gone')).create();
+      await expectVanishes(
+        'gone',
+        () => Directory(p.join(root, 'gone')).delete(),
+      );
+    });
+
+    test('rm -rf предка наблюдаемой папки: один сигнал и done', () async {
+      await Directory(
+        p.join(root, 'top', 'mid', 'leaf'),
+      ).create(recursive: true);
+      await expectVanishes(
+        'top/mid/leaf',
+        () => Directory(p.join(root, 'top')).delete(recursive: true),
+      );
+    }, skip: Platform.isWindows ? 'rm -rf: Windows ведёт себя иначе' : null);
+
+    test(
+      'исчезновение определяется детерминированно по фабрике событий',
+      () async {
+        await Directory(p.join(root, 'd')).create();
+        final listening = Completer<void>();
+        final controller = StreamController<DirectoryChange>(
+          onListen: listening.complete,
+        );
+        final f = IoProjectFiles(directoryEvents: (_) => controller.stream);
+        final received = <String>[];
+        final done = Completer<void>();
+        f.watch(root, 'd').listen(received.add, onDone: done.complete);
+        await listening.future.timeout(timeout);
+        await Directory(p.join(root, 'd')).delete();
+        controller.add(DirectoryChange(path: p.join(root, 'd')));
+        await done.future.timeout(timeout);
+        expect(received, ['d']);
+        expect(controller.hasListener, isFalse);
+      },
+    );
+
+    test('закрытие потока событий при живой папке — ошибка потока', () async {
+      final listening = Completer<void>();
+      final controller = StreamController<DirectoryChange>(
+        onListen: listening.complete,
+      );
+      final f = IoProjectFiles(directoryEvents: (_) => controller.stream);
+      final errors = <Object>[];
+      final done = Completer<void>();
+      f
+          .watch(root, '')
+          .listen((_) {}, onError: errors.add, onDone: done.complete);
+      await listening.future.timeout(timeout);
+      await controller.close();
+      await done.future.timeout(timeout);
+      // Тихое `done` отключило бы наблюдение незаметно; хост должен увидеть
+      // сбой и показать «Changes are not tracked» (без петли re-watch).
+      expect(errors, hasLength(1));
+    });
+
+    test(
+      'папка исчезла в зазоре до подписки: notFound, не unreadable',
+      () async {
+        await Directory(p.join(root, 'gap')).create();
+        final f = IoProjectFiles(
+          directoryEvents: (d) {
+            Directory(d.path).deleteSync();
+            return defaultDirectoryEvents(d);
+          },
+        );
+        await expectLater(
+          f.watch(root, 'gap'),
+          emitsError(
+            isA<ProjectFilesFailure>().having(
+              (e) => e.kind,
+              'kind',
+              ProjectFilesFailureKind.notFound,
+            ),
+          ),
+        );
+      },
+    );
+
+    test('ошибка потока событий уходит ошибкой потока', () async {
+      final listening = Completer<void>();
+      final controller = StreamController<DirectoryChange>(
+        onListen: listening.complete,
+      );
+      final f = IoProjectFiles(directoryEvents: (_) => controller.stream);
+      final errors = <Object>[];
+      f.watch(root, '').listen((_) {}, onError: errors.add);
+      await listening.future.timeout(timeout);
+      controller.addError(StateError('boom'));
+      await Future<void>.delayed(Duration.zero);
+      expect(errors, hasLength(1));
+      await controller.close();
+    });
+
+    test('путь вне корня: outsideRoot и фабрика не вызвана', () async {
+      if (Platform.isWindows) return;
+      await Link(p.join(root, 'out')).create(outside);
+      var created = 0;
+      final f = IoProjectFiles(
+        directoryEvents: (_) {
+          created++;
+          return const Stream.empty();
+        },
+      );
+      await expectLater(
+        f.watch(root, 'out'),
+        emitsError(
+          isA<ProjectFilesFailure>().having(
+            (e) => e.kind,
+            'kind',
+            ProjectFilesFailureKind.outsideRoot,
+          ),
+        ),
+      );
+      expect(created, 0);
+    });
+
+    test('.. за корень: invalidPath и фабрика не вызвана', () async {
+      var created = 0;
+      final f = IoProjectFiles(
+        directoryEvents: (_) {
+          created++;
+          return const Stream.empty();
+        },
+      );
+      await expectLater(
+        f.watch(root, '../outside'),
+        emitsError(
+          isA<ProjectFilesFailure>().having(
+            (e) => e.kind,
+            'kind',
+            ProjectFilesFailureKind.invalidPath,
+          ),
+        ),
+      );
+      expect(created, 0);
+    });
+
+    test('несуществующая папка: notFound', () async {
+      await expectLater(
+        files.watch(root, 'nope'),
+        emitsError(
+          isA<ProjectFilesFailure>().having(
+            (e) => e.kind,
+            'kind',
+            ProjectFilesFailureKind.notFound,
+          ),
+        ),
+      );
+    });
+
+    test('файл вместо папки: unreadable', () async {
+      await writeFile(p.join(root, 'f.txt'), [0x61]);
+      await expectLater(
+        files.watch(root, 'f.txt'),
+        emitsError(
+          isA<ProjectFilesFailure>().having(
+            (e) => e.kind,
+            'kind',
+            ProjectFilesFailureKind.unreadable,
+          ),
+        ),
+      );
     });
   });
 

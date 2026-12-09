@@ -27,6 +27,7 @@ import 'package:codelab_desktop/features/project_files/application/project_files
 import 'package:codelab_desktop/features/project_files/presentation/project_files_pane.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:codelab_desktop/app/codelab_app_widget.dart';
+import 'package:codelab_desktop/app/file_browser/watch_limit_cubit.dart';
 import 'package:codelab_desktop/features/workbench/application/shell_cubit.dart';
 import 'package:codelab_ui/codelab_ui.dart';
 import 'package:fluent_ui/fluent_ui.dart';
@@ -375,6 +376,31 @@ void main() {
     await tearDownApp(tester);
   });
 
+  // Задача 4.7 change `add-file-tree-ignore-watch-follow` (spec app-settings
+  // «Лимит наблюдения…», сценарий «Лимит применяется к открытой панели»): лимит
+  // от `WatchLimitCubit` root scope доходит до открытой панели без перезапуска.
+  testWidgets('a new watch limit applies to the open Files pane without a '
+      'restart', (tester) async {
+    final files = _files();
+    final binding = CodeLabTestBinding(projectFiles: files);
+    final cubit = await pumpApp(tester, binding);
+    await cubit.selectProject('/work/app');
+    cubit.openPane(ToolPane.files);
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('file-tree-row-lib')));
+    await settle(tester);
+    expect(files.activeWatches, {('/work/app', ''), ('/work/app', 'lib')});
+    expect(find.text('Changes are not tracked'), findsNothing);
+
+    unawaited(binding.scope.resolve<WatchLimitCubit>().select(1));
+    await settle(tester);
+
+    expect(files.activeWatches, {('/work/app', '')});
+    expect(find.text('Changes are not tracked'), findsOneWidget);
+
+    await tearDownApp(tester);
+  });
+
   testWidgets('the folders stay expanded after switching to another tab and '
       'back: the window, not the tab, owns the tree (D6)', (tester) async {
     final files = _files();
@@ -476,6 +502,34 @@ void main() {
         find.byKey(const ValueKey('project-files-root-outside')),
         findsNothing,
       );
+    });
+
+    // Задачи 4.2–4.3 change `add-file-tree-ignore-watch-follow` (spec
+    // workspace-file-browser «Наблюдение за раскрытыми папками»): ошибка
+    // наблюдения — строка рядом с «Refresh», а не ошибка листинга.
+    testWidgets('a watch failure shows “Changes are not tracked” next to '
+        'Refresh and keeps the tree; without a failure there is no line', (
+      tester,
+    ) async {
+      final files = _files();
+      await pumpView(tester, files, withCwd('/work/app'));
+      expect(
+        find.byKey(const ValueKey('project-files-not-tracked')),
+        findsNothing,
+      );
+      expect(find.text('Changes are not tracked'), findsNothing);
+
+      final failing = _files()
+        ..watchErrors[('/work/app', '')] = StateError('EMFILE');
+      await pumpView(tester, failing, withCwd('/work/app'));
+
+      expect(find.text('Changes are not tracked'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('project-files-not-tracked')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('project-files-refresh')), findsOne);
+      expect(find.byKey(const ValueKey('file-tree-row-README.md')), findsOne);
     });
 
     testWidgets('a missing folder and an unreadable one have their own '

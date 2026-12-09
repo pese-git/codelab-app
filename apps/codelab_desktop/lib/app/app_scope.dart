@@ -152,6 +152,8 @@ import '../features/settings/application/appearance_settings_cubit.dart';
 import 'language/app_language_cubit.dart' show AppLanguageCubit, AppStrings;
 import 'language/app_language_start.dart';
 import '../core/platform/app_language_preferences.dart';
+import '../core/platform/file_browser_preferences.dart';
+import 'file_browser/watch_limit_cubit.dart';
 
 part 'app_scope.module.cherrypick.g.dart';
 
@@ -163,6 +165,9 @@ Scope createCodeLabRootScope({
   // языке. Без шва — `en` (тесты и хосты без предпочтения).
   AppLanguageStart? language,
   AppLanguagePreferences? languagePreferences,
+  // Шов порта настроек файлового браузера (лимит наблюдения, D6 change
+  // `add-file-tree-ignore-watch-follow`): без него — `shared_preferences`.
+  FileBrowserPreferences? fileBrowserPreferences,
   // Шов onboarding первого запуска (`add-app-onboarding`, D3): `main` читает
   // флаг до `runApp`. Без шва onboarding не показывается (тесты и хосты без
   // него); порты фактов и флага — швы тестов.
@@ -265,6 +270,7 @@ Scope createCodeLabRootScope({
         language: language,
         preferences: languagePreferences,
       ),
+      CodeLabFileBrowserModule(preferences: fileBrowserPreferences),
       CodeLabOnboardingModule(
         start: onboarding,
         probe: onboardingProbe,
@@ -734,6 +740,35 @@ final class CodeLabLanguageModule extends Module {
     }
     bind<AppLanguageCubit>().toInstance(cubit);
     bind<AppStrings>().toInstance(cubit);
+  }
+}
+
+/// Регистрирует настройки файлового браузера: порт и владельца лимита
+/// наблюдения.
+///
+/// Почему отдельный модуль: настройка принадлежит окну, а не панели и не
+/// странице — её читают `ProjectFilesCubit` и строка «General» (design.md
+/// change `add-file-tree-ignore-watch-follow`, D6).
+///
+/// Для чего: порт [FileBrowserPreferences] и singleton [WatchLimitCubit];
+/// scope закрывает его как `Disposable`.
+///
+/// Как использовать: `createCodeLabRootScope(fileBrowserPreferences:)` —
+/// шов тестов; без него — `shared_preferences`.
+final class CodeLabFileBrowserModule extends Module {
+  CodeLabFileBrowserModule({this.preferences});
+
+  final FileBrowserPreferences? preferences;
+
+  @override
+  void builder(Scope currentScope) {
+    final port = preferences ?? const SharedPreferencesFileBrowserPreferences();
+    bind<FileBrowserPreferences>().toInstance(port);
+    bind<WatchLimitCubit>()
+        .toProvide(
+          () => WatchLimitCubit(preferences: port, logger: _settingsLogger()),
+        )
+        .singleton();
   }
 }
 
@@ -1418,6 +1453,10 @@ final class CodeLabPresentationModule extends Module {
               () => ProjectFilesCubit(
                 files: projectFiles,
                 workspace: currentScope.resolve<ClientWorkspace>(),
+                // Лимит наблюдения: владелец — `WatchLimitCubit`, смена
+                // применяется без перезапуска (D6).
+                watchLimit: currentScope.resolve<WatchLimitCubit>().state,
+                watchLimits: currentScope.resolve<WatchLimitCubit>().stream,
                 // Доступность решает application рабочего места (профиль
                 // окна): пока Files недоступна, Cubit не трогает диск (Q8).
                 available: currentScope
@@ -2145,6 +2184,7 @@ final class CodeLabDependencies {
     required this.openOnboardingWizard,
     required this.onboardingAppLogsLabel,
     this.projectFilesCubit,
+    this.watchLimitCubit,
   });
 
   final AcpClientApplication application;
@@ -2239,6 +2279,12 @@ final class CodeLabDependencies {
   /// привязал `ProjectFiles`, панель не предлагается (design.md change
   /// `add-file-preview-and-tree`, D6, D7).
   final ProjectFilesCubit Function()? projectFilesCubit;
+
+  /// Владелец лимита наблюдения для строки `settings-general-watch-limit`;
+  /// `null`, если `ProjectFiles` не привязан: наблюдать нечего, строка без
+  /// поведения не показывается (SETUP-17; `add-file-tree-ignore-watch-follow`,
+  /// D6).
+  final WatchLimitCubit? watchLimitCubit;
 
   /// Backs the in-app log viewer (docked panel and full-screen master-detail
   /// — `replace-debug-log-panel-with-fluent/design.md`, Decision 3/4).
@@ -2373,6 +2419,9 @@ class _CodeLabBootstrapState extends State<CodeLabBootstrap> {
       _scope.resolve<ConnectionEnvironment>().variables,
     ),
     projectFilesCubit: _projectFilesCubitOf(_scope),
+    watchLimitCubit: _scope.tryResolve<ProjectFiles>() == null
+        ? null
+        : _scope.resolve<WatchLimitCubit>(),
   );
 
   /// Слушатель запроса выхода от ОС; владелец — это состояние, `dispose`

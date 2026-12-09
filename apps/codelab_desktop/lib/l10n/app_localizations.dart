@@ -1286,6 +1286,12 @@ abstract class AppLocalizations {
   /// **'Refresh'**
   String get projectFilesRefresh;
 
+  /// Строка панели Files рядом с Refresh: наблюдение за частью папок не работает (сверх лимита или сбой ОС), изменения видны только по Refresh. Не ошибка листинга.
+  ///
+  /// In en, this message translates to:
+  /// **'Changes are not tracked'**
+  String get projectFilesChangesNotTracked;
+
   /// Пустой предпросмотр панели Files.
   ///
   /// In en, this message translates to:
@@ -3444,6 +3450,18 @@ abstract class AppLocalizations {
   /// **'On: open the last project and its open sessions. Off: start with recent projects in the sidebar. Applies at the next start.'**
   String get settingsGeneralReopenDescription;
 
+  /// Подпись строки страницы General: максимум одновременно наблюдаемых папок панели Files (числовое поле, 1–1024, по умолчанию 256).
+  ///
+  /// In en, this message translates to:
+  /// **'Limit watched folders'**
+  String get settingsGeneralWatchLimitTitle;
+
+  /// Пояснение строки «Limit watched folders».
+  ///
+  /// In en, this message translates to:
+  /// **'The Files pane watches at most this many open folders for live updates; the rest refresh on demand.'**
+  String get settingsGeneralWatchLimitDescription;
+
   /// Предупреждение на странице General, когда значение настройки запуска не удалось записать; кнопка Retry повторяет запись.
   ///
   /// In en, this message translates to:
@@ -3585,7 +3603,7 @@ abstract class AppLocalizations {
   /// Ключевые слова поиска «Find a setting» для страницы General: слова и короткие фразы через запятую, запятой внутри слова нет, пробелы по краям отбрасываются. Перевод — по глоссарию, строчными буквами; число и порядок слов в переводе не обязаны совпадать с английскими; слова другой страницы не добавлять. Ключи конфигурации, имена протоколов и файлов (stdio, websocket, mcp, agents.md) не переводятся и в перевод не включаются: английские слова ищутся всегда.
   ///
   /// In en, this message translates to:
-  /// **'language, budget, steps, compaction, subagent, log level, startup, reopen, ignored, about, version, license, diagnostics, telemetry, keep awake, sleep'**
+  /// **'language, budget, steps, compaction, subagent, log level, startup, reopen, ignored, watch, limit, about, version, license, diagnostics, telemetry, keep awake, sleep'**
   String get settingsSearchKeywordsGeneral;
 
   /// Подзаголовок группы строк Agent defaults: раздел реестра настроек агента Budget (ключи budget.*). Английский текст равен имени раздела реестра.
