@@ -539,6 +539,35 @@ void main() {
       expect(agent.workspace.session(const SessionId('sess-1')), isNull);
     });
 
+    test('a load that lost the race to delete is not an error diagnostic '
+        '(expected race, AGENTS.md §16)', () async {
+      await start(_withActions);
+      final loadRequest = agent.next(sessionLoadMethod);
+      final loading = agent.workspace.loadSession(
+        const SessionId('sess-1'),
+        cwd: '/work',
+      );
+      final load = await loadRequest;
+      await pumpEventQueue();
+      final loadOutcome = expectLater(
+        loading,
+        throwsA(isA<ClientWorkspaceException>()),
+      );
+      final done = agent.workspace.deleteSession(const SessionId('sess-1'));
+      agent.respond(
+        await _sent(agent, '_codelab/session/delete'),
+        const <String, Object?>{},
+      );
+      await done;
+      agent.respond(load, const <String, Object?>{});
+      await loadOutcome;
+
+      expect(
+        agent.diagnostics.where((d) => d.severity == DiagnosticSeverity.error),
+        isEmpty,
+      );
+    });
+
     test('a stale delete reply still cleans the persisted organization '
         'entry', () async {
       await start(_withActions);

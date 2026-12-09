@@ -1118,8 +1118,10 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     final attempt = _attempt;
     final wasDetached = _handles[id]?.isDetached ?? false;
     final handle = await _load(id, cwd);
-    // Соединение могло смениться во время загрузки: новая попытка сама
-    // перезагрузит сессию (§9).
+    // Соединение могло смениться во время загрузки: `_load` тогда уже бросил
+    // `_StaleSessionLoadException`, досюда управление не доходит. Проверка
+    // остаётся для смены поколения уже после возврата `_load`; новая попытка
+    // сама перезагрузит сессию (§9).
     if (wasDetached && !_isStale(attempt)) {
       _handles[id]?.resume();
       _publish(_current.copyWith(sessions: _summaries()));
@@ -1146,7 +1148,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       // ресурсов, закрывать нечего; вызывающий получает типизированную
       // ошибку, а не handle удалённой сессии.
       if (_isStaleAction(id, generation)) {
-        throw ClientWorkspaceException(
+        throw _StaleSessionLoadException(
           'Session ${id.value} was deleted or the connection changed '
           'while it was loading.',
         );
@@ -1156,6 +1158,16 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       final handle = _track(session);
       _publish(_current.copyWith(sessions: _summaries()));
       return handle;
+    } on _StaleSessionLoadException {
+      // Ожидаемая гонка с удалением пользователя или со сменой соединения:
+      // не сбой, поэтому без error-диагностики (§16); след — debug-лог.
+      _logger
+          .withCorrelation(
+            sessionId: id.value,
+            connectionGeneration: generation,
+          )
+          .debug('session.load.stale');
+      rethrow;
     } on Object catch (error) {
       _report(
         WorkspaceDiagnostic(
@@ -1462,6 +1474,9 @@ final class DefaultClientWorkspace implements ClientWorkspace {
   @override
   Future<void> deleteSession(SessionId id) async {
     final cwd = _cwdOf(id);
+    // Идентичность фиксируется ДО await: пока шёл запрос, профиль мог смениться,
+    // и очистка хранилища по новой идентичности стёрла бы чужую запись.
+    final identity = _orgIdentity ?? _current.profile?.id;
     final SessionActionReply reply;
     try {
       reply = await sessionOperations.delete(id, cwd: cwd);
@@ -1475,10 +1490,11 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     // Агент сессию уже удалил, поэтому персистентная очистка нужна и при
     // устаревшем ответе (прежнее поколение или параллельный delete): иначе
     // закрепление и запись снимка пережили бы удаление. Меняется только
-    // состояние в памяти — оно уже принадлежит новому поколению (§9).
+    // состояние в памяти — оно уже принадлежит новому поколению (§9), поэтому
+    // `_orgEntries` здесь не трогаем: строка в памяти относится к текущей
+    // идентичности, а очищается хранилище прежней (идентичность взята до await).
     if (stale) {
       _restorer?.forget(id);
-      final identity = _orgIdentity ?? _current.profile?.id;
       final store = _organizationStore;
       if (store != null && identity != null) {
         _enqueueOrganization(() => store.remove(identity, id));
@@ -1501,7 +1517,6 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     _agentArchived.remove(id);
     // Запись организации (закрепление, `archivedLocal`, снимок) стирается:
     // иначе закреплённая удалённая сессия вернулась бы строкой «not loaded».
-    final identity = _orgIdentity ?? _current.profile?.id;
     final store = _organizationStore;
     _orgEntries.remove(id);
     if (store != null && identity != null) {
@@ -2900,4 +2915,15 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
   }
 
   Future<void> close() => _views.close();
+}
+
+/// Поздний ответ `session/load` устарел: сессию удалили (tombstone) или
+/// соединение сменилось (§9, D22).
+///
+/// Почему: это ожидаемая гонка с действием самого пользователя, а не сбой
+/// загрузки; общий обработчик `_load` не должен публиковать для неё
+/// error-диагностику (AGENTS.md §16). Вызывающий по-прежнему получает
+/// [ClientWorkspaceException], подкласс приватен и нужен только `_load`.
+class _StaleSessionLoadException extends ClientWorkspaceException {
+  const _StaleSessionLoadException(super.message);
 }
