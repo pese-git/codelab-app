@@ -428,7 +428,7 @@ void main() {
       expect(focusInside<CodeLabPromptComposer>(), isTrue);
       expect(focusInApproval(), isFalse);
 
-      await pressShortcut(tester, CodeLabShortcut.send);
+      await pressShortcut(tester, CodeLabShortcut.send, combo: 1);
       await settle(tester);
 
       expect(focusInside<CodeLabPromptComposer>(), isTrue);

@@ -514,7 +514,7 @@ void main() {
       await focusComposer(tester, text: 'run tests');
       await afterSettling(tester);
 
-      await pressShortcut(tester, CodeLabShortcut.send);
+      await pressShortcut(tester, CodeLabShortcut.send, combo: 1);
       await settle(tester);
 
       expect(cubit.state.queuedPrompts, hasLength(1));
