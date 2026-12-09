@@ -24,6 +24,9 @@ extension CodeLabShellStart on CodeLabShellCubit {
   }
 }
 
+/// Предел шагов цикла в [driveInFakeZone]: защита от вечного ожидания.
+const int _maxPumpSteps = 50;
+
 /// Выполняет [body] в fake-async зоне теста и качает её `pump`-ами до конца.
 ///
 /// Почему: ядро клиента подписано на транспорт в зоне `testWidgets`, и его
@@ -52,15 +55,21 @@ Future<T> driveInFakeZone<T>(
       done = true;
     },
   );
-  for (var i = 0; i < 1000 && !done; i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 5)),
-    );
-    // Небольшой шаг времени, чтобы таймеры тела (`Future.delayed`) тоже шли.
+  // Без опроса по настенным часам (`docs/architecture/testing.md`, «Future.delayed
+  // для синхронизации»): шаг — один оборот реальной очереди событий
+  // (`runAsync(Future.delayed(Duration.zero))`, время не ждём — на нём живут
+  // реальные async-части тестовой обвязки: ввод-вывод, фабрики транспорта) и
+  // `pump` fake-зоны, который продвигает микрозадачи ядра клиента (загрузка
+  // организации сессий) и таймеры тела на фиксированный шаг fake-времени.
+  // Сейчас хватает одного шага; запас нужен только для тел с цепочкой ожиданий.
+  for (var i = 0; i < _maxPumpSteps && !done; i++) {
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump(const Duration(milliseconds: 5));
   }
   if (!done) {
-    throw StateError('driveInFakeZone: body did not complete');
+    throw StateError(
+      'driveInFakeZone: body did not complete in $_maxPumpSteps steps',
+    );
   }
   await running;
   if (failure != null) {
