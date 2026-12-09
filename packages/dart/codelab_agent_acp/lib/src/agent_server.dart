@@ -726,6 +726,16 @@ final class _Connection {
           fields: {'session_id': id, 'error': error.runtimeType.toString()},
         );
       }
+      // Зеркало проверки ветки нового load (DEL-2; design.md change
+      // `add-session-management-actions`, D5): реаттач простаивающей сессии
+      // не под `_serialById` рантайма, и пока `setMcpServers` ждёт, другое
+      // соединение удаляет её через `_codelab/session/delete`. Без проверки
+      // ушёл бы реплей из устаревшего снимка и успех на удалённую сессию.
+      // `release()` не зовём: `_codelab/session/delete` сам снимает мост с
+      // реестра и освобождает его, повтор был бы двойным освобождением.
+      if (bridge.session.isClosed) {
+        throw AcpRequestError.notFound('Session not found: $id');
+      }
     } else {
       final wiring = _wire(cwd, checked.driveLetter)..link.sessionId = id;
       final AgentSession session;

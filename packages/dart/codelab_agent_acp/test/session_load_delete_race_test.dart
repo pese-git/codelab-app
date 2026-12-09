@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:test/test.dart';
 
@@ -48,6 +50,73 @@ void main() {
     // получает «не найдено», а не переподключение к мёртвой сессии.
     expect(second.errorCode, -32002);
     expect(h!.store.inner.textOf(SessionId(ulid)), isNull);
+  });
+
+  test('удаление во время замены MCP-серверов при реаттаче: load отвечает '
+      '-32002, журнал стёрт, prompt тоже -32002', () async {
+    final spy = SpyMcpConnector();
+    h = await ServerHarness.start(mcp: (_) => spy);
+    // Расширение `_codelab/session/delete` требует согласования
+    // `sessionActions` (D2); соединение удаления его заявляет.
+    await h!.initialize(
+      clientCapabilities: {
+        'fs': {'readTextFile': true, 'writeTextFile': true},
+        'terminal': true,
+        '_meta': {
+          'codelab': {
+            'sessionActions': {'version': 1},
+          },
+        },
+      },
+    );
+    // Сессия с MCP-сервером: без него замена набора не ждёт `replaceGate`.
+    final created = await h!.client.request('session/new', {
+      'cwd': cwd,
+      'mcpServers': [
+        {
+          'name': 'a',
+          'command': 'mcp-a',
+          'args': <Object?>[],
+          'env': <Object?>[],
+        },
+      ],
+    });
+    await h!.client.next();
+    final sessionId = created.resultMap['sessionId']! as String;
+    final other = await h!.connect();
+
+    // Реаттач простаивающей сессии зависает на `setMcpServers`: мост уже
+    // зарегистрирован, а `session/load` ещё не ответил.
+    spy.replaceGate = Completer<void>();
+    final slowLoad = other.request('session/load', {
+      'sessionId': sessionId,
+      'cwd': cwd,
+      'mcpServers': [
+        {
+          'name': 'b',
+          'command': 'mcp-b',
+          'args': <Object?>[],
+          'env': <Object?>[],
+        },
+      ],
+    });
+    await pumpEventQueue();
+
+    // Закрытие сессии ждёт идущую замену набора, поэтому удаление
+    // завершится только после отпускания затвора.
+    final deleting = h!.client.request('_codelab/session/delete', {
+      'sessionId': sessionId,
+      'cwd': cwd,
+    });
+    await pumpEventQueue();
+    spy.replaceGate!.complete();
+
+    expect((await deleting).error, isNull);
+    final loaded = await slowLoad;
+    expect(loaded.errorCode, -32002);
+    expect(h!.store.inner.textOf(SessionId(sessionId)), isNull);
+    final prompt = await h!.prompt(sessionId, 'hi');
+    expect(prompt.errorCode, -32002);
   });
 }
 

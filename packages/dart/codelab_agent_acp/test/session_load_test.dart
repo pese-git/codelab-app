@@ -497,7 +497,7 @@ void main() {
   );
 
   test(
-    'a failing setMcpServers is logged and session/load still answers',
+    'a failing setMcpServers is logged; a closed session answers -32002',
     () async {
       final spy = SpyMcpConnector();
       h = await ServerHarness.start(mcp: (_) => spy);
@@ -510,7 +510,8 @@ void main() {
               as String;
       await h.client.next();
       // Закрытая сессия: `setMcpServers` бросает `StateError` (контракт ядра);
-      // ответ `session/load` всё равно уходит, сбой пишется в лог.
+      // сбой пишется в лог, а ответ — `-32002`: закрытую сессию реплеить
+      // нельзя (DEL-2; design.md `add-session-management-actions`, D5).
       await h.core.runtime.dispose();
 
       final response = await load(
@@ -519,7 +520,7 @@ void main() {
         mcpServers: [stdioServer('b')],
       );
 
-      expect(response.error, isNull);
+      expect(response.errorCode, -32002);
       final logs = h.logger.eventsOf('mcp.servers.replace_failed');
       expect(logs, hasLength(1));
       expect(logs.single.fields['session_id'], sessionId);
