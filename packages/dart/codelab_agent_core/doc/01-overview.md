@@ -124,7 +124,7 @@ flowchart TB
 | `subagents/` | инструмент `agent`: потомок — обычная сессия со своим журналом и лимитами; `SubagentPermissionGate` ведёт его вопросы в шлюз корня |
 | `skills/` | каталог навыков (`SKILL.md`), активные навыки сессии, команды `skill:*`. `isAbsoluteSkillRoot` и `isRelativeSkillRoot` (`skill_root_entry.dart`) решают, абсолютный ли элемент `skills.extra_roots`, по `HostPaths`, который передаёт вызывающий (адаптер `codelab_agent_io` или мост `codelab_setup`): параметр обязателен, ядро ОС не угадывает и сами функции не вызывает |
 | `mcp/` | только порты и данные MCP: `McpConnector`, `McpServerConfig`, правило имён инструментов, `McpStatusPort`; протокол MCP — в `codelab_agent_mcp` |
-| `commands/` | слэш-команды: встроенные (`/compact`, `/mode`, `/model`, `/status`, `/usage`, `/config`, `/mcp`, `/help`), шаблоны проекта, разбор аргументов |
+| `commands/` | слэш-команды: встроенные (`/compact`, `/mode`, `/model`, `/status`, `/usage`, `/config`, `/mcp`, `/rename`, `/help`), шаблоны проекта, разбор аргументов |
 
 ### Состояние
 
