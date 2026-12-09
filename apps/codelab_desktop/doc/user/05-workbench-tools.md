@@ -119,7 +119,7 @@
 | Previous or next frame | ⌥← / ⌥→ | Alt+← / Alt+→ | панель Protocol, вид Frames |
 | Previous or next log record | ⌥↑ / ⌥↓ | Alt+↑ / Alt+↓ | панель Protocol, вид Log |
 | Cancel the running turn | Esc | Esc | рабочее место или поле ввода, пока идёт ход |
-| Send the message; it is queued while the session is busy | ⌘⏎ | Ctrl+Enter | поле ввода |
+| Send the message; it is queued while the session is busy | ⏎ / ⌘⏎ | Enter / Ctrl+Enter | поле ввода |
 | Move through commands | ↑ / ↓ | ↑ / ↓ | меню команд после `/` |
 | Run the highlighted command | Enter | Enter | меню команд после `/` |
 | Close the command menu | Esc | Esc | меню команд после `/` |
