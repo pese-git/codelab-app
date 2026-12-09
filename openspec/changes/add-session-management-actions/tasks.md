@@ -107,15 +107,16 @@
 ## 9. Фикстуры и встроенный агент (acp-golden-fixtures «Фикстуры действий над сессией»)
 
 - [x] 9.1 `[protocol]` Фикстуры `acp/session-rename` (`_codelab/session/rename` по id без `session/load`, **ответ — пустой результат** (не `{title, updatedAt}`, D16), последующий `session/list` с новым заголовком; вариант пустого `title` → `-32602`; вариант несуществующей сессии → `-32002`), `acp/session-archive` (`_codelab/session/archive` по id без `session/load`, `custom codelab.archived`, последующий `session/list` с `archived: true` в `_meta.codelab`; вариант `archived: false` — latest-wins) и `acp/session-delete` (роли `agent` и `client`), включая вариант `sessionBusy`, вариант повторного удаления (пустой результат, идемпотентно) и вызов без согласования `sessionActions` → `-32601`. Красные. (сценарии «Переименование в корпусе без загрузки», «Переименование несуществующей сессии даёт -32002», «Архивирование в корпусе без загрузки», «Удаление в корпусе», «Повторное удаление безопасно», «Клиентский прогон действий над сессией»)
-- [ ] 9.2 `[protocol]` Проигрывание фикстур зелёное; `protocol-conformance`, `conformance:agent`, `conformance:client` зелёные.
-  - Открыто: тесты корпуса и клиентского прогона в ветке есть (`fixtures_load_test.dart`, `client_fixture_conformance_test.dart`), прогон — за `check-runner` в этом ревью.
+- [x] 9.2 `[protocol]` Проигрывание фикстур зелёное; `protocol-conformance`, `conformance:agent`, `conformance:client` зелёные.
+  - Выполнено: `protocol-conformance` (+135), `conformance:client` (50 passed/39 skipped), `conformance:agent` (87) прогнаны зелёными; `conformance:agent` перепрогнан после фикса гонки реаттача.
 - [x] 9.3 `[protocol]` Обновить существующие фикстуры с `available_commands_update`/`/help` на запись `rename` в §13.4-порядке (acp-golden-fixtures «Изменение существующих фикстур»): `acp/slash-help`, `acp/session-new-modes-config`, `acp/session-load-replay`, `acp/available-commands-no-tools` и прочие с этим кадром; список уточнить по факту. Выполняется после архивации `add-interrupted-turn-resume` (его фикстуры уже содержат `continue`).
-- [ ] 9.4 `[agent]` `conformance:embedded` и `test:e2e:cli:embedded` зелёные: встроенный агент объявляет расширение `sessionActions` (и команду-ярлык `rename`) и исполняет rename/archive/delete по id через `InProcessAcpLink` в процессе клиента (отдельного кода в `codelab_embedded` не требуется — всё идёт через `codelab_agent_acp`).
-  - Открыто: прогон — за `check-runner` в этом ревью.
+- [x] 9.4 `[agent]` `conformance:embedded` и `test:e2e:cli:embedded` зелёные: встроенный агент объявляет расширение `sessionActions` (и команду-ярлык `rename`) и исполняет rename/archive/delete по id через `InProcessAcpLink` в процессе клиента (отдельного кода в `codelab_embedded` не требуется — всё идёт через `codelab_agent_acp`).
+  - Выполнено: `conformance:embedded` и `test:e2e:cli:embedded` прогнаны зелёными.
 
 ## 10. Проверка затронутого (§21)
 
-- [ ] 10.1 `fvm dart format` изменённых файлов; `fvm dart analyze` изменённых пакетов и зависящих при смене public API.
-- [ ] 10.2 Тесты изменённых пакетов; `melos run guard` (изменены импорты/allowlist); `conformance:*`, `protocol-conformance`; `l10n:check`; `web-compile` (web-безопасные пакеты).
-  - Открыто: из этого списка в ревью tasks.md запускался только `l10n:check` (`fvm dart run tool/l10n_check.dart`, код выхода 0); остальное — за `check-runner`.
+- [x] 10.1 `fvm dart format` изменённых файлов; `fvm dart analyze` изменённых пакетов и зависящих при смене public API.
+  - Выполнено: `melos analyze` зелёный (8 info, без ошибок/warning); `check-format` зелёный.
+- [x] 10.2 Тесты изменённых пакетов; `melos run guard` (изменены импорты/allowlist); `conformance:*`, `protocol-conformance`; `l10n:check`; `web-compile` (web-безопасные пакеты).
+  - Выполнено: тесты всех затронутых пакетов зелёные (включая `codelab_architecture_tests` = guard); `protocol-conformance`, `conformance:client/agent/embedded`, `test:e2e:cli:embedded`, `l10n:check`, `web-compile` — все зелёные.
 - [x] 10.3 `openspec validate add-session-management-actions --strict`.

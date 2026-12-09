@@ -47,10 +47,18 @@ final class SessionOperationCapabilities {
   final bool archiveOnAgent;
 
   /// Архивирование доступно всегда: на агенте или client-local.
+  ///
+  /// Это факт возможности, а НЕ источник доступности пункта меню: показ
+  /// «Archive» в строке решает `SessionSummaryView.canArchive` (Ready-гейтинг,
+  /// вариант «б», D21), а не этот геттер.
   bool get archive => true;
 
   /// Организация (закрепление, непрочитано) — клиентская возможность и
   /// от агента не зависит (D4, D18).
+  ///
+  /// Как и [archive], не источник доступности меню: pin/непрочитано всегда
+  /// client-local, а показ пунктов решает строка (`SessionSummaryView`),
+  /// не этот геттер (вариант «б», D21).
   bool get organization => true;
 }
 
