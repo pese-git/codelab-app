@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_client_core/codelab_client_core.dart';
 
@@ -23,7 +25,10 @@ import 'json_file.dart';
 /// запись неверной формы пропускается, остальные читаются. Причина:
 /// закрепления — удобство, а не пользовательские данные, которые нельзя
 /// потерять; при этом отказ читать оставил бы закрепление нерабочим навсегда.
-/// Следующая запись заменяет такой файл целиком. Операции экземпляра идут
+/// Следующая запись заменяет такой файл целиком; исключение — файл более
+/// новой `version` (его записала новая сборка клиента, это не мусор): перед
+/// заменой он копируется в `<path>.v<N>.bak`, чтобы откат версии не стёр
+/// данные новой (copy-before-overwrite, существующая копия не перезаписывается). Операции экземпляра идут
 /// по очереди (read-modify-write без потерь); между процессами порядок не
 /// гарантирован — при столкновении может потеряться одна запись, файл
 /// остаётся целым. Сбой ввода-вывода (права, диск) — исключение вызывающему.
@@ -83,14 +88,27 @@ final class JsonFileSessionOrganizationStore
     return result;
   }
 
+  /// Версия файла новее [_version], увиденная последним чтением; её надо
+  /// сохранить копией перед первой записью.
+  Object? _newerVersion;
+
   Future<List<SessionOrganizationEntry>> _read() async {
+    _newerVersion = null;
     final Map<String, Object?>? json;
     try {
       json = await readJsonObject(path);
     } on FormatException {
       return [];
     }
-    if (json == null || json['version'] != _version) {
+    if (json == null) {
+      return [];
+    }
+    final version = json['version'];
+    if (version is int && version > _version) {
+      _newerVersion = version;
+      return [];
+    }
+    if (version != _version) {
       return [];
     }
     final entries = json['entries'];
@@ -102,9 +120,18 @@ final class JsonFileSessionOrganizationStore
     ];
   }
 
-  Future<void> _write(List<SessionOrganizationEntry> entries) =>
-      writeJsonObject(path, {
-        'version': _version,
-        'entries': [for (final entry in entries) entry.toJson()],
-      });
+  Future<void> _write(List<SessionOrganizationEntry> entries) async {
+    final newer = _newerVersion;
+    if (newer != null) {
+      _newerVersion = null;
+      final backup = File('$path.v$newer.bak');
+      if (!backup.existsSync()) {
+        await File(path).copy(backup.path);
+      }
+    }
+    await writeJsonObject(path, {
+      'version': _version,
+      'entries': [for (final entry in entries) entry.toJson()],
+    });
+  }
 }

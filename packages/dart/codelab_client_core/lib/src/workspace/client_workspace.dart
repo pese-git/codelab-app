@@ -1357,6 +1357,22 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     return generation != _backend.generation || _tombstones.contains(id);
   }
 
+  /// Debug-след by-id операции: `session.action.done` или
+  /// `session.action.stale` (ответ прежнего поколения или удалённой сессии
+  /// отброшен). Только `session_id`, поколение и операция, без заголовков и
+  /// секретов (§16). Ожидаемое — не сбой, поэтому не диагностика, как и
+  /// `session.load.stale`.
+  void _logSessionAction(
+    String event,
+    String operation,
+    SessionId id,
+    int generation,
+  ) {
+    _logger
+        .withCorrelation(sessionId: id.value, connectionGeneration: generation)
+        .debug(event, context: {'operation': operation});
+  }
+
   /// Диагностика сбоя by-id операции. `sessionBusy` — ожидаемый отказ,
   /// который хост показывает сам, шума в диагностике он не даёт.
   void _reportSessionAction(String operation, SessionId id, Object error) {
@@ -1396,8 +1412,10 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       rethrow;
     }
     if (_isStaleAction(id, reply.generation)) {
+      _logSessionAction('session.action.stale', 'rename', id, reply.generation);
       return;
     }
+    _logSessionAction('session.action.done', 'rename', id, reply.generation);
     // Не открытая сессия живого `session_info_update` не получит: заголовок
     // подменяется в той же строке списка, а следующий `session/list` его
     // согласует (D1, D14).
@@ -1442,12 +1460,30 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     switch (result.target) {
       case SessionArchiveTarget.agent:
         if (_isStaleAction(id, result.generation)) {
+          _logSessionAction(
+            'session.action.stale',
+            'archive',
+            id,
+            result.generation,
+          );
           return;
         }
+        _logSessionAction(
+          'session.action.done',
+          'archive',
+          id,
+          result.generation,
+        );
         // Источник истины — агент: запись организации не трогается (D4).
         _agentArchived[id] = (value: archived, seq: ++_mutationSeq);
       case SessionArchiveTarget.clientLocal:
         final identity = _requireOrgIdentity('archive a session locally');
+        _logSessionAction(
+          'session.action.done',
+          'archive',
+          id,
+          result.generation,
+        );
         _putEntry(
           (_orgEntries[id] ??
                   SessionOrganizationEntry(identity: identity, sessionId: id))
@@ -1494,6 +1530,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     // `_orgEntries` здесь не трогаем: строка в памяти относится к текущей
     // идентичности, а очищается хранилище прежней (идентичность взята до await).
     if (stale) {
+      _logSessionAction('session.action.stale', 'delete', id, reply.generation);
       _restorer?.forget(id);
       final store = _organizationStore;
       if (store != null && identity != null) {
@@ -1502,6 +1539,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       await _orgTail;
       return;
     }
+    _logSessionAction('session.action.done', 'delete', id, reply.generation);
     _tombstones.add(id);
     // Снимок восстановления забывает id (D22): иначе строка из снимка
     // прошлого запуска вернулась бы призраком `notLoaded` после перезапуска.

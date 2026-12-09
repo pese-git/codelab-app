@@ -117,6 +117,23 @@ void main() {
     expect(await JsonFileSessionOrganizationStore(path).load('agent'), isEmpty);
   });
 
+  test(
+    'a file of a newer version is backed up before the first write',
+    () async {
+      const original = '{"version": 2, "entries": [{"future": true}]}';
+      File(path)
+        ..createSync(recursive: true)
+        ..writeAsStringSync(original);
+      final store = JsonFileSessionOrganizationStore(path);
+
+      await store.put(pinned);
+      await store.put(hidden);
+
+      expect(File('$path.v2.bak').readAsStringSync(), original);
+      expect(await store.load('agent'), [pinned, hidden]);
+    },
+  );
+
   test('a malformed record is skipped, the others are kept', () async {
     File(path)
       ..createSync(recursive: true)

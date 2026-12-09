@@ -148,5 +148,13 @@ void main() {
       agent.workspace.current.activeSessionId,
       isNot(const SessionId('s-1')),
     );
+    // Восстановление не подменяет удалённую активную сессию новой: `session/new`
+    // не уходит (D22).
+    expect(
+      agent.transport.sentMessages.whereType<JsonRpcRequest>().map(
+        (request) => request.method,
+      ),
+      isNot(contains(sessionNewMethod)),
+    );
   });
 }

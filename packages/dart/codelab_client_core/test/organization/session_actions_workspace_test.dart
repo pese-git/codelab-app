@@ -361,6 +361,69 @@ void main() {
     });
   });
 
+  group('log events (§16)', () {
+    test('successful rename, archive and delete leave debug events with '
+        'session_id and connection_generation, without the title', () async {
+      await start(_withActions);
+      const id = SessionId('sess-1');
+
+      final rename = agent.workspace.renameSession(id, 'Secret title');
+      agent.respond(
+        await _sent(agent, '_codelab/session/rename'),
+        const <String, Object?>{},
+      );
+      await rename;
+      final archive = agent.workspace.archiveSession(id, true);
+      agent.respond(
+        await _sent(agent, '_codelab/session/archive'),
+        const <String, Object?>{},
+      );
+      await archive;
+      final delete = agent.workspace.deleteSession(id);
+      agent.respond(
+        await _sent(agent, '_codelab/session/delete'),
+        const <String, Object?>{},
+      );
+      await delete;
+
+      final done = agent.logger.where('session.action.done').toList();
+      expect(
+        [for (final e in done) e.context['operation']],
+        ['rename', 'archive', 'delete'],
+      );
+      for (final entry in done) {
+        expect(entry.level, 'debug');
+        expect(entry.context['session_id'], 'sess-1');
+        expect(entry.context['connection_generation'], isA<int>());
+        expect(entry.context.toString(), isNot(contains('Secret title')));
+      }
+    });
+
+    test(
+      'a reply for a session deleted meanwhile is logged as stale',
+      () async {
+        await start(_withActions);
+        const id = SessionId('sess-1');
+
+        final rename = agent.workspace.renameSession(id, 'x');
+        final renameRequest = await _sent(agent, '_codelab/session/rename');
+        final delete = agent.workspace.deleteSession(id);
+        agent.respond(
+          await _sent(agent, '_codelab/session/delete'),
+          const <String, Object?>{},
+        );
+        await delete;
+        agent.respond(renameRequest, const <String, Object?>{});
+        await rename;
+
+        final stale = agent.logger.where('session.action.stale').single;
+        expect(stale.context['operation'], 'rename');
+        expect(stale.context['session_id'], 'sess-1');
+        expect(stale.context['connection_generation'], isA<int>());
+      },
+    );
+  });
+
   group('delete', () {
     test('a not-loaded session is deleted by id, removed from the list and '
         'from the organization store', () async {
