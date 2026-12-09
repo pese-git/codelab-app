@@ -18,8 +18,8 @@
 
 **Вход.**
 
-- ACP: `session/new`, `session/list`, `session/load`, `session/prompt`, `session/cancel`, `session/set_mode`, `session/set_config_option`. Других методов, которые создают, закрывают или удаляют сессию, в протоколе агента нет (`codelab_acp_protocol/lib/src/acp/acp_method_codec.dart`).
-- Слэш-команды в тексте промпта: `/mode`, `/model`, `/compact`, `/status`, `/usage`.
+- ACP: `session/new`, `session/list`, `session/load`, `session/prompt`, `session/cancel`, `session/set_mode`, `session/set_config_option`. Стандартных методов, которые закрывают или удаляют сессию, в протоколе агента нет (`codelab_acp_protocol/lib/src/acp/acp_method_codec.dart`). Есть расширения `_codelab/session/rename`, `_codelab/session/archive` и `_codelab/session/delete` — [операции по id](#операции-по-id-переименование-архив-удаление) ниже.
+- Слэш-команды в тексте промпта: `/mode`, `/model`, `/compact`, `/status`, `/usage`, `/rename`.
 - Конфигурация: `sessions.dir`, `sessions.fsync`; корень данных `CODELAB_HOME`.
 - Часы и генератор случайных символов хоста (`Clock`, `IdGenerator`): id и время приходят от хоста, а не из `DateTime.now()`.
 
@@ -737,9 +737,9 @@ a2c {"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"cwd does not exist
 
 Правила удаления:
 
-- **DEL-1.** Стираются журнал и его карантин `.corrupt`, `usage.json`, журналы потомков-субагентов (они ищутся по id внутри корня хранилища, а не по пути из записи) и запись в `index.json`. Неизвестный id — не ошибка.
+- **DEL-1.** Стираются журнал, его карантин `.corrupt` и временный `.tmp`, весь каталог данных сессии `<имя журнала без .jsonl>/` (`usage.json`, журналы потомков-субагентов) и запись в `index.json`. Каталог стирается целиком, без захода по символическим ссылкам: ссылка внутри удаляется как ссылка, её цель остаётся. Порядок: каталог данных, `.corrupt` и `.tmp`, основной `.jsonl` последним — он маркер существования сессии, поэтому после сбоя повторный `delete` дочистит остатки. Неизвестный id — не ошибка.
 - **DEL-2.** Хранилище сначала сливает очередь записи (SES-4), потом стирает. Сессия с идущим ходом, а также открывающаяся и ещё не отданная вызывающему, отклоняется как `SessionBusy`; ACP отвечает `-32602` с `data.codelab.reason: "sessionBusy"`. Простаивающую открытую сессию рантайм закрывает до стирания, чтобы писатель не воссоздал файл.
-- **DEL-3.** Агент проверяет формат ULID у `sessionId` и абсолютность `cwd` до обращения к хранилищу: нарушение — `-32602`.
+- **DEL-3.** Containment: путь из поля `journal` записей `subagent` — недоверенное содержимое журнала, и удаление его не разыменовывает; потомков стирает только очистка каталога данных. Запись, чей `journal` выходит за каталог потомков сессии, лишь логируется предупреждением `session.delete.child_skipped` без пути. Журнал, чей `realpath` лежит вне корня хранилища, не удаляется (`session.delete.outside_root`). Кроме того, агент проверяет формат ULID у `sessionId` и абсолютность `cwd` до обращения к хранилищу: нарушение — `-32602`.
 
 По проводу операции приходят расширениями `_codelab/session/rename`, `_codelab/session/archive` и `_codelab/session/delete` (`codelab_agent_acp`, `agent_server.dart`: `_sessionAction`). Метод существует только для клиента, который объявил `_meta.codelab.sessionActions`, и только если включена `sessionPersistence`; иначе ответ `-32601`. Успех — пустой результат. Расширения не входят в ACP: стандарт методов переименования, архива и удаления не определяет.
 

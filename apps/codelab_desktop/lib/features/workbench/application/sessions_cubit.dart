@@ -429,8 +429,13 @@ final class SessionsCubit extends ShellPartCubit<SessionsState> {
   Future<void> loadMoreSessions() => _workspace.loadMoreSessions();
 
   /// Удалённые в этом запуске сессии: поздний `session/update` удалённой
-  /// сессии не возвращает строку и не делает её показываемой (AGENTS.md §9;
-  /// kit держит tombstone так же).
+  /// сессии не возвращает строку и не делает её показываемой (AGENTS.md §9).
+  ///
+  /// Это не второй источник истины, а фильтр прямой подписки Cubit на
+  /// `AcpClientApplication.sessionChanges`: события приходят мимо tombstone
+  /// kit, который к тому же сбрасывается со сменой поколения. Набор не
+  /// сбрасывается намеренно: id сессий (ULID) не переиспользуются, а жизнь
+  /// Cubit ограничена запуском.
   final _deleted = <String>{};
 
   /// Признаки строки открытой сессии: из её `SessionView`, а если handle уже

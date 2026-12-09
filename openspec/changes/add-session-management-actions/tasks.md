@@ -18,8 +18,8 @@
 - [x] 0.2 `codelab-architect`: `docs/architecture/technology-stack.md` — плагин wake lock (`wakelock_plus`, D6) в таблице плагинов desktop, импорт только из `lib/core/platform/`; отметка в `desktopAllowlist`/`rules.dart`. Запись в `THIRD_PARTY_NOTICES.md` **не вносится** — зависимости pub.dev туда не идут (§20и п. 5 / §20з п. 8).
 - [x] 0.3 `codelab-architect`: `agent-core/08-sessions.md` — перевести §17.6.4 (`rename`, `source:"user"`) из статуса «после MVP» в реализованное; описать признак архива записью `custom codelab.archived` (latest-wins, проекция `summarize`); §8.3 — операция `SessionStore.delete` (набор файлов DEL-1, containment дочерних журналов DEL-3).
 - [x] 0.4 `codelab-architect`: `agent-core/13-acp-adapter.md` — §13.4 команда-ярлык `rename` (объявление, порядок); §13.12 расширения `_codelab/session/rename`, `_codelab/session/archive` и `_codelab/session/delete`, согласование `_meta.codelab.sessionActions` и `archived` в `session/list`/`session_info_update`.
-- [ ] 0.5 `docs-writer`: README затронутых пакетов (`codelab_client_core` — порт организации сессий; `apps/codelab_desktop` — меню сессии), если описанное поведение меняется.
-  - **Выполняется в этом ревью** (`docs-writer`, шаг 2а `/implement`): документы пакетов и приложений сверяются с diff ветки; отметка ставится после правки.
+- [x] 0.5 `docs-writer`: README затронутых пакетов (`codelab_client_core` — порт организации сессий; `apps/codelab_desktop` — меню сессии), если описанное поведение меняется.
+  - Выполнено в ревью (`docs-writer`, шаг 2а `/implement`): документы пакетов и приложений сверены с diff ветки и исправлены.
 
 ## Слой A — организация сессий (client/desktop, без агента и ACP)
 
