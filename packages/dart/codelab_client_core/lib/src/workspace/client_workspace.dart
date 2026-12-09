@@ -1443,7 +1443,19 @@ final class DefaultClientWorkspace implements ClientWorkspace {
         );
     }
     _syncOrganization(id);
-    _publish(_current.copyWith(sessions: _summaries()));
+    // Архив активной сессии снимает активную в состоянии kit (как
+    // `deleteSession`): иначе хост сам показал бы стартовый экран, а
+    // `WorkspaceRestorer.observe` записал бы архивную сессию активной в снимок
+    // и после перезапуска она вернулась бы (change
+    // `add-session-management-actions`, spec acp-client-kit «Архив активной
+    // сессии снимает активную»; AGENTS.md клиента §8: хост только отображает).
+    // Разархивирование и архив неактивной активную сессию не трогают.
+    final clearsActive = archived && _current.activeSessionId == id;
+    _publish(
+      clearsActive
+          ? _current.copyWith(activeSessionId: null, sessions: _summaries())
+          : _current.copyWith(sessions: _summaries()),
+    );
     await _orgTail;
   }
 
