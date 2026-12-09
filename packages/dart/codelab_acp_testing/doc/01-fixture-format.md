@@ -8,7 +8,7 @@
 
 Один файл проверяет обе стороны. Драйвер клиента играет агента: подаёт клиенту кадры `a2c` и ждёт от него кадры `c2a`. Драйвер агента играет клиента: шлёт агенту кадры `c2a` и ждёт кадры `a2c`. Поле `roles` сужает фикстуру до одной стороны.
 
-Корпус лежит плоско в `packages/dart/codelab_acp_testing/fixtures/acp/`: подкаталоги запрещены, имя файла — `<область>-<сценарий>[-<исход>].json` в kebab-case (`prompt-text-end-turn.json`, `tool-read-range.json`). Файлы с `_` в начале — не фикстуры (`_schema.json`). На 2026-11-25 в корпусе 85 фикстур: 45 для обеих ролей, 37 только для агента, 3 только для клиента (`acp/errors-unknown-session-update-tolerated`, `acp/prompt-update-plan`, `acp/tool-kind-unknown-tolerated`).
+Корпус лежит плоско в `packages/dart/codelab_acp_testing/fixtures/acp/`: подкаталоги запрещены, имя файла — `<область>-<сценарий>[-<исход>].json` в kebab-case (`prompt-text-end-turn.json`, `tool-read-range.json`). Файлы с `_` в начале — не фикстуры (`_schema.json`). На 2026-12-08 в корпусе 89 фикстур: 45 для обеих ролей, 41 только для агента, 3 только для клиента (`acp/errors-unknown-session-update-tolerated`, `acp/prompt-update-plan`, `acp/tool-kind-unknown-tolerated`).
 
 Пример целиком — [`fixtures/acp/prompt-text-end-turn.json`](../fixtures/acp/prompt-text-end-turn.json): промпт, модель отвечает текстом, агент присылает дельты, необязательное название сессии и ответ `end_turn`.
 

@@ -13,6 +13,12 @@ import 'session_store.dart';
 import 'tree.dart';
 import 'user_words.dart';
 
+/// В журнале есть пользовательский заголовок (`session_info` с `source:
+/// "user"` и непустым `title`) на активной ветке (SESM-6).
+bool hasUserTitle(SessionSnapshot snapshot) => pathToLeaf(snapshot).any(
+  (r) => r is SessionInfoRecord && r.source == 'user' && (r.title ?? '') != '',
+);
+
 /// Собирает запись по выданным писателем id, родителю и времени.
 typedef RecordBuilder<R extends SessionRecord> =
     R Function(String id, String? parentId, DateTime timestamp);
@@ -212,14 +218,21 @@ final class SessionWriter {
           ),
           durable: true,
         );
-      case SessionTitleChanged(:final title):
-        await _write(
-          (id, parent, at) => SessionInfoRecord(
-            id: id,
-            parentId: parent,
-            timestamp: at,
-            title: title,
-            source: 'auto',
+      case SessionTitleChanged(:final title, :final source):
+        // Автозаголовок не перезаписывает пользовательский (SESM-6): решение
+        // принимается внутри очереди, по снимку после всех предыдущих записей,
+        // иначе `/rename`, вставший в очередь первым, был бы затёрт.
+        await _guard(
+          () => appendWith(
+            (current) => source == TitleSource.auto && hasUserTitle(current)
+                ? null
+                : SessionInfoRecord(
+                    id: newRecordId(_ids, current.byId.containsKey),
+                    parentId: current.leafId,
+                    timestamp: _clock.now(),
+                    title: title,
+                    source: source.name,
+                  ),
           ),
         );
       case TurnEnded():

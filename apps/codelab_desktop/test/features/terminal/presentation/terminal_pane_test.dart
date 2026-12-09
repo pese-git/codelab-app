@@ -94,7 +94,7 @@ final class _Env {
     String id, {
     String cwd = '/work/a',
   }) async {
-    await tester.runAsync(() async {
+    await driveInFakeZone(tester, () async {
       await shell.selectProject(cwd);
       if (shell.state.connectionStatus != CodeLabConnectionStatus.connected) {
         await shell.startWith();
@@ -115,7 +115,7 @@ final class _Env {
 
   /// Переподключение на второй транспорт и `session/load` открытых сессий.
   Future<void> reconnect(WidgetTester tester) async {
-    await tester.runAsync(() async {
+    await driveInFakeZone(tester, () async {
       final loads = <String>[];
       final sub = second.sent.listen((m) {
         if (m is JsonRpcRequest && m.method == sessionLoadMethod) {
@@ -279,7 +279,10 @@ void main() {
       await _frames(tester);
       final process = env.launcher.shells.single;
 
-      await tester.runAsync(() => env.shell.selectProject('/work/other'));
+      await driveInFakeZone(
+        tester,
+        () => env.shell.selectProject('/work/other'),
+      );
       await _frames(tester);
       expect(find.byKey(CodeLabTerminalPane.tabKey('t1')), findsOneWidget);
 

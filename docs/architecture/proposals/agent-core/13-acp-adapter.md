@@ -93,7 +93,7 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
 агент проецирует вызовы потомков; design.md change, D36, Т12) и
 `tasks: {"version": 1}` (§17.16.5). Change `add-usage-extension` добавляет `usage: {"version": 1}` — всегда, когда агент
 отвечает блоком; уведомление `_codelab/session/usage` получает только соединение, объявившее
-`clientCapabilities._meta.codelab.usage` с `version`, равным целому JSON-числу `1` (правило согласования D9; §13.12). Change `add-usage-ledger` добавляет `usageLedger: {"version": 1}` — тоже всегда, когда агент отвечает блоком: агент принимает запрос `_codelab/session/usage/ledger` (§13.12); клиент этот ключ не объявляет. Дальше: `subagentBoard` (§17.3.7), `subagentWake` — агент поддерживает пробуждение
+`clientCapabilities._meta.codelab.usage` с `version`, равным целому JSON-числу `1` (правило согласования D9; §13.12). Change `add-usage-ledger` добавляет `usageLedger: {"version": 1}` — тоже всегда, когда агент отвечает блоком: агент принимает запрос `_codelab/session/usage/ledger` (§13.12); клиент этот ключ не объявляет. Change `add-session-management-actions` добавляет `sessionActions: {"version": 1}` — объявляется, **только если** клиент объявил `clientCapabilities._meta.codelab.sessionActions` с `version`, равным целому JSON-числу `1` (строгое сравнение по правилу D9: не `1.0`, не `"1"`), **и** у агента включён `sessionPersistence` (без него нет `list`/`loadSession` — by-id действовать не над чем, D3/D17); одно согласование покрывает весь набор by-id методов `_codelab/session/rename`, `_codelab/session/archive` и `_codelab/session/delete`, а также признак `archived` в `session/list`/`session_info_update` (§13.12). Дальше: `subagentBoard` (§17.3.7), `subagentWake` — агент поддерживает пробуждение
 (§17.3.8), `sessionTree: {"version": 1}` — методы `_codelab/session/*`
 (§17.6.10), `steering: {"maxBytes", "maxPending"}` — метод `_codelab/session/steer`, только при
 `steering.enabled` (§17.7.2.2), `jobs: {"version": 1}` — методы `_codelab/jobs/*` (§17.9.11), `sessionSearch: {"version": 1, "maxLimit": 50, "scopes": ["cwd", "all"]}` — метод `_codelab/session/search`, только при `sessions.search.enabled` и `sessionPersistence`; `"all"` — только при `sessions.search.allow_all` (§17.6.17). Это единственное исключение из правила «ровно эти поля»:
@@ -212,14 +212,17 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
 
 После MVP список дополняется командами `usage` (при `sessionPersistence`, §12.6.1) и `redact`
 (всегда, §12.4.3) — сразу после `status`, затем `config` (если `services.config != null`) и `mcp`
-(при включённой capability `mcp`) — между ними и `help` (§17.5.6, §17.5.7), а затем командами
-сессии `rename`, `branches`, `branch`, `rewind`, `fork`, `label` (при `sessionPersistence`,
+(при включённой capability `mcp`) — между ними и `help` (§17.5.6, §17.5.7), а затем командой
+`rename` (всегда — внутрисессионный ярлык к `AgentRuntime.renameSession`, change
+`add-session-management-actions`, agent-slash-commands «Команда /rename») и будущими командами
+сессии `branches`, `branch`, `rewind`, `fork`, `label` (при `sessionPersistence`,
 §17.6.10), затем `approve` (§17.12.4), `timer` (§17.12.5), `memory` (при capability `memory`,
 §17.11.4), затем `tasks` (при фоновых субагентах или фоновых командах, §17.3.8, §17.9.11).
 
 **Правило порядка** (единственное место, где оно задано; остальные разделы ссылаются сюда):
 встроенные команды — `compact`, `mode`, `model`, `status`, `usage`, `redact`, `config`, `mcp`,
-команды сессии (`rename`, `branches`, `branch`, `rewind`, `fork`, `label`), `approve`, `timer`,
+`rename` (всегда, change `add-session-management-actions`) и будущие команды сессии (`branches`,
+`branch`, `rewind`, `fork`, `label`, при `sessionPersistence`), `approve`, `timer`,
 `memory`, `tasks`, `help`; затем команды плагинов в порядке `plugins.enabled` (§17.14.3.3);
 затем шаблоны и skills (§17.2.9). Отсутствующая команда просто пропускается, порядок остальных не
 меняется. `/model --role` — форма команды `model`, отдельного элемента у неё нет. Пример полного
@@ -335,7 +338,10 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
    запись `plan` → `plan`, если план был); затем `current_mode_update`,
    `config_option_update` (полный снимок; с этапа 8.8 — с опцией `agent` и восстановленным
    агентом, если она есть), `available_commands_update` (команды `AgentSession.commands`),
-   `session_info_update` (`title`, `updatedAt`) — если у сессии есть заголовок. Повторный
+   `session_info_update` (`title`, `updatedAt`) — если у сессии есть заголовок. Реплей
+   `session/load` этот кадр шлёт **title-only, без** `_meta.codelab.archived` (`session_bridge.dart`:
+   кадр несёт только `title`/`updatedAt`); признак архива клиент получает из `session/list`, а не из
+   реплея (change `add-session-management-actions`, D20). Повторный
    `session/load` уже открытой в процессе сессии идёт через `reattach` без
    `AgentRuntime.loadSession`: файлы проекта не перечитываются, команды и определения агентов
    остаются прежними до закрытия сессии (design.md change `add-agent-project-files`, D6).
@@ -388,7 +394,12 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
 `cwdSlug('/c/proj')`. Нет совпадений — пустой `sessions`, без `nextCursor`. После MVP элементы
 получают `_meta.codelab.lease: {profile, pid, since}` (сессия открыта на запись другим
 процессом), `_meta.codelab.forkedFrom: {sessionId, recordId}` (§17.6.10) и
-`_meta.codelab.titleSource`: `"user"` \| `"auto"` \| `"derived"` (§8.10.2).
+`_meta.codelab.titleSource`: `"user"` \| `"auto"` \| `"derived"` (§8.10.2). Change
+`add-session-management-actions`: каждый элемент несёт `_meta.codelab.archived: <bool>`
+(из `summarize`, §8.10) — **только если** на соединении согласовано расширение `sessionActions`;
+без согласования ответ `session/list` остаётся прежним (никакого `_meta.codelab.archived`), чтобы
+стороннему клиенту ничего нового не появлялось (`15-Extensibility.md`; agent-acp-server
+«Расширения _codelab/session/rename, _codelab/session/archive и _codelab/session/delete»).
 
 ## 13.6. Режимы и опции: `session/set_mode`, `session/set_config_option`
 
@@ -638,6 +649,7 @@ change `switch-default-agent-to-dart`); до него `/<server>:<prompt>` — �
 | `CommandsChanged` | `available_commands_update` | `availableCommands` |
 | `ConfigOptionChanged` | `config_option_update` | полный снимок `configOptions` |
 | `SessionTitleChanged` | `session_info_update` | `title`, `updatedAt`; после MVP — всем подключённым соединениям (§17.6.4) |
+| `SessionArchivedChanged` (change `add-session-management-actions`, D4) | `session_info_update` | `_meta.codelab.archived: <bool>` (+ `updatedAt`) — **только** соединениям, согласовавшим `sessionActions`; у открытой сессии после `archiveSession` (у не открытой события нет — значение приходит следующим `session/list`) |
 | `BranchChanged` (после MVP) | `session_info_update` | при объявленном `sessionTree` — `_meta.codelab.branchChanged: {leafId, fromLeafId, reason}`, всем подключённым; без расширения не передаётся (ответ команды предлагает перезагрузить сессию, §17.6.10) |
 | `SessionAccessChanged` (после MVP) | `session_info_update` | при объявленном `sessionTree` — `_meta.codelab.readOnly: {owner}` или `null` (`leaseAvailable`); лог `session.lease.lost` при `leaseLost`/`foreignWrite` (§17.6.8) |
 | `ContextCompacted` | — | лог; при `/compact` — `agent_message_chunk` с итогом `Compacted: 118400 → 21950 tokens.`; соединениям, объявившим `usage`, — `_codelab/session/usage` с `trigger: "compaction"` (change `add-usage-extension`); `usage` суммаризатора из события входит в сумму сессии, но не в ход (change `add-usage-ledger`, D4) |
@@ -952,7 +964,7 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 | `data.codelab.reason: "subagentSession"` (после MVP) | ошибка `-32602` на `session/load` дочерней сессии | история ребёнка открывается только через родителя (§17.3.6) |
 | `_meta.codelab.spill: {"path", "bytes", "lines"}` (после 9, §17.4.5) | `tool_call_update` и `tool_call` реплея с вынесенным результатом | клиент показывает «полный вывод: <путь>» без разбора текста маркера; без расширения путь виден в `content` |
 | capability `sessionTree: {"version": 1}` (после MVP, §17.6.10) | `agentCapabilities._meta.codelab` в `initialize` | агент принимает методы `_codelab/session/*` |
-| `_codelab/session/rename`, `/branches`, `/leaf`, `/rewind`, `/fork`, `/label` (после MVP) | методы клиент → агент | переименование, список веток, переключение, перемотка, fork, метки со структурированным ответом (§17.6.10); без расширения — агентские slash-команды (SESM-14) |
+| `_codelab/session/branches`, `/leaf`, `/rewind`, `/fork`, `/label` (после MVP) | методы клиент → агент | список веток, переключение, перемотка, fork, метки со структурированным ответом (§17.6.10); без расширения — агентские slash-команды (SESM-14). **Коллизия имени разрешена (change `add-session-management-actions`, D16):** `_codelab/session/rename` принадлежит capability `sessionActions` (волна 1, строки ниже), поэтому `sessionTree` его **не содержит** — набор добавляет только методы дерева. Структурированный ответ rename, если понадобится волне 2, — forward-compatible расширение результата того же метода под `sessionActions`, а не второй контракт под `sessionTree` (две capability на один метод неоднозначны, ACP-2) |
 | `_meta.codelab.openMode` (после MVP) | параметры `session/load` | режим открытия: `write`, `readOnlyIfLocked`, `readOnly` (§17.6.8) |
 | `_meta.codelab.readOnly`, `_meta.codelab.branchChanged` (после MVP) | ответ `session/load`; `session_info_update` | режим только чтения и его владелец; смена ветки — клиент перезагружает сессию (§17.6.10) |
 | `_meta.codelab.recordId`, `_meta.codelab.userMessageId` (после MVP) | `user_message_chunk`/`agent_message_chunk` реплея и эхо промпта; ответ `session/prompt` | id записей для «перемотать сюда» (§17.6.10) |
@@ -978,6 +990,9 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 | `_codelab/session/usage` (change `add-usage-extension`, D1, D2; соответствие `15-Extensibility.md` — D17) | уведомление агент → клиент, только соединениям, объявившим `usage`; поводы `step`, `turn` (до ответа `session/prompt`), `compaction`, `load` (после ответа `session/load`, change `add-usage-ledger`, D8), `compactionDiscarded` (проход сжатия отброшен после оплаченного вызова суммаризатора, change `fix-discarded-compaction-usage`, D5; клиент v1 принимает его как незнакомый повод — снимок без шага) | снимок usage шага, хода и сессии (`tokens`, `cost` десятичной строкой с `currency`, `steps`, `turns`, `partial`), заполнение контекста (`used`, `size`, `compactAt`) и `seq` сессии для идемпотентности; для строки статуса клиента (L-11, U-13, D-09, §12.6); необязательное поле `budget` в снимках `step` и `turn` — прогресс бюджета хода C-13 (`steps`, `tokens`, `cost`, `duration` с `used` и `limit`) из `StepEnded`/`TurnEnded` (§5.2), только при заданных `max_tokens`, `max_cost` или `max_duration`, в снимках `compaction`, `compactionDiscarded` и `load` его нет, без смены версии `usage` по правилу совместимости D2 change `add-usage-extension` (change `add-desktop-usage-pane`, D7); невалидный `max_cost` (NaN, бесконечность, отрицательный, не представимый целыми микродолларами) — подполя `cost` нет, а без других необязательных лимитов нет и поля `budget`; новых корневых полей и видов `sessionUpdate` нет |
 | capability `usageLedger: {"version": 1}` (change `add-usage-ledger`, D7) | `agentCapabilities._meta.codelab` в `initialize` | агент принимает `_codelab/session/usage/ledger`; объявляется всегда, когда агент отвечает блоком D9; клиент ключ не объявляет |
 | `_codelab/session/usage/ledger` (change `add-usage-ledger`, D6; соответствие «Custom Requests» `15-Extensibility.md`: имя с `_`, ответ с тем же `id`, поддержка объявлена ключом) | запрос клиент → агент `{sessionId, rebuild?}`; ответ `{sessionId, seq, ledger, total, turns, models, subagents?, summaries?, currency?}`; `summaries` с необязательным целым `discarded` — число отброшенных вызовов суммаризатора, только при ненулевом значении, без смены `usageLedger.version` (change `fix-discarded-compaction-usage`, D5) | журнал usage сессии по ходам и шагам (§12.6.1) для панели Usage (D-09, L-29); деньги и причины — правила `_codelab/session/usage`; незнакомая сессия — `-32002`, сбой свёртки — `-32603` с `data.codelab.reason: "usageLedgerFailed"`; агент без ключа отвечает `-32601`; одновременные запросы сессии склеиваются в одно построение, присоединившийся пишет debug `acp.usage.ledger.coalesced {session_id, rebuild}` (без токенов, денег и подписей) |
+| capability `sessionActions: {"version": 1}` (change `add-session-management-actions`, D3) | `clientCapabilities._meta.codelab`, `agentCapabilities._meta.codelab` в `initialize` | by-id действия над сессией без её загрузки; агент эхом подтверждает ключ, **только если** клиент объявил его целым `version == 1` (строгое сравнение D9) **и** у агента включён `sessionPersistence` (без него нет `list`/`loadSession`, нечего действовать by-id; D3/D17). Одно согласование покрывает `_codelab/session/rename`, `_codelab/session/archive`, `_codelab/session/delete` и признак `archived` в `session/list`/`session_info_update`. Внутрисессионный ярлык `/rename` объявляется отдельно, обычной командой `available_commands` (§13.4), и **всегда** — он не зависит от `sessionActions`/`sessionPersistence` (живой ярлык над загруженной сессией, D17) |
+| `_codelab/session/rename`, `_codelab/session/archive`, `_codelab/session/delete` (change `add-session-management-actions`, D1, D2, D4; соответствие «Custom Requests» `15-Extensibility.md`: имя с `_`, params в `_meta`/без новых базовых полей) | методы клиент → агент; params сырым map в `codelab_agent_acp`/`codelab_client_acp` без типов в `codelab_acp_protocol` (образец `usageLedger`, D2); ответ — пустой результат | `rename {sessionId, cwd, title}` → `AgentRuntime.renameSession` (пустой `title` → `-32602`); `archive {sessionId, cwd, archived}` → `AgentRuntime.archiveSession` (запись `custom codelab.archived`); `delete {sessionId, cwd}` → `AgentRuntime.deleteSession`. Все три — без загрузки сессии (D14), допустимы во время хода, кроме `delete` занятой (`-32602` с `data.codelab.reason: "sessionBusy"`). Коды (матрица D5): не ULID `sessionId`/неабсолютный `cwd`/пустой `title` → `-32602`; `rename`/`archive` несуществующей сессии (валидный ULID, в хранилище нет) → `-32002`; `delete` несуществующей — пустой результат (идемпотентно, не `-32002`); отказ хранилища → `-32603`; расширение не согласовано → `-32601`. `cwd` проверяется на абсолютность, но ключом поиска не является (сессия находится по id). Как инструмент модели не доступны |
+| `_meta.codelab.archived` (change `add-session-management-actions`, D4, D20) | элементы `session/list`; `session_info_update` — **только** при согласованном `sessionActions` | `bool` из `summarize` (§8.10, custom `codelab.archived` latest-wins); без согласования поля нет и ответ прежний (`15-Extensibility.md`). Кадры заголовка и архива раздельны: `SessionTitleChanged`/реплей дают title-only `session_info_update` без этого ключа, `SessionArchivedChanged` — кадр с ключом без `title`. **Чтение клиентом различается по типу кадра (D20):** в элементе `session/list` (полный снимок) отсутствие ключа → `false`; в `session_info_update` (дельта) отсутствие ключа → «без изменений», иначе title-only кадр rename разархивировал бы сессию. Дельта-правило для ключа расширения `_meta.codelab.archived` задаёт `sessionActions` по аналогии с частичным обновлением ACP (`17-Schema.md` «All fields are optional…» — об объявленных `title`/`updatedAt`; для `_meta` ACP допущений не делает, `15-Extensibility.md`) |
 
 Агрегаты `_codelab/session/usage` считает `UsageAccounting` (`codelab_agent_acp/lib/src/usage_accounting.dart`)
 на сессию сервера: шаг — из `StepEnded`, итог хода — из `TurnEnded.usage`, сессия — засев свёрткой

@@ -14,6 +14,7 @@
 * `IoThemeLibrary` (`themes/io_theme_library.dart`) — порт `ThemeLibrary` kit: каталог `<home>/themes/*.json` (чтение не больше 64 КиБ + 1 байт, ссылки читаются как файлы, сбой чтения — запись с ошибкой) и импорт файла темы байт в байт через `writeBytesAtomically` (`stores/json_file.dart`); путь назначения строится только из проверенного `name` (change `add-app-appearance-page`, D2, D9);
 * `JsonFileProfileStore` (`$CODELAB_HOME/profiles.json`, общий у CLI и app) — порт хранилища kit;
 * `JsonFileRecentProjectsStore` (`$CODELAB_HOME/recent_projects.json`, общий у CLI и app) — порт `RecentProjectsStore` kit: формат `version: 1`, строгое чтение (`FormatException`, нечитаемый файл не перезаписывается), очередь операций экземпляра, метод `merge`; правило списка — `mergeRecentProjects` kit (change `share-recent-projects-store`, D1–D3, D5).
+* `JsonFileSessionOrganizationStore` (`$CODELAB_HOME/session_organization.json`) — порт `SessionOrganizationStore` kit: закрепление и `archivedLocal` с снимком строки, `version: 1`, терпимое чтение (битый файл, чужая версия — пусто, плохая запись пропускается; следующая запись заменяет файл, а файл более новой версии перед первой записью копируется в `<path>.v<N>.bak`), очередь операций экземпляра, атомарная запись (change `add-session-management-actions`, D4, D7).
 
 Реализации на Flutter-плагинах (`FileSelectorProjectFolderPicker`) остаются в app; реализации `RecentProjectsStore` на `shared_preferences` в app нет (D9).
 

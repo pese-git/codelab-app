@@ -23,6 +23,7 @@ String kindOf(AgentEvent event) => switch (event) {
   ContextCompacted() => 'compacted',
   CompactionDiscarded() => 'compaction.discarded',
   SessionTitleChanged() => 'title',
+  SessionArchivedChanged() => 'archived',
   ModelOptionsChanged() => 'model.options',
   SubagentStarted() => 'subagent.start',
   SubagentProgress() => 'subagent.progress',

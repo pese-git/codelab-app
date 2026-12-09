@@ -18,6 +18,7 @@ import 'application_models.dart';
 import 'failure_metadata.dart';
 import 'protocol_frame.dart';
 import 'protocol_frame_recorder.dart';
+import 'session_actions.dart';
 import 'usage_ledger_reply.dart';
 import 'usage_notification.dart';
 
@@ -583,6 +584,79 @@ final class AcpClientApplication {
       },
     );
     return UsageLedgerReply(result: result, generation: generation);
+  }
+
+  /// `_codelab/session/rename` по id без загрузки сессии (change
+  /// `add-session-management-actions`, D2, D14, D16).
+  ///
+  /// Только при согласованном `sessionActions`, иначе
+  /// [AcpClientApplicationException] без кадра. Ошибка агента —
+  /// [SessionActionException].
+  Future<SessionActionReply> requestRenameSession({
+    required SessionId sessionId,
+    required String cwd,
+    required String title,
+  }) => _sessionAction(sessionRenameMethod, {
+    'sessionId': sessionId.value,
+    'cwd': cwd,
+    'title': title,
+  });
+
+  /// `_codelab/session/archive` по id без загрузки; правила как у
+  /// [requestRenameSession].
+  Future<SessionActionReply> requestArchiveSession({
+    required SessionId sessionId,
+    required String cwd,
+    required bool archived,
+  }) => _sessionAction(sessionArchiveMethod, {
+    'sessionId': sessionId.value,
+    'cwd': cwd,
+    'archived': archived,
+  });
+
+  /// `_codelab/session/delete` по id без загрузки; правила как у
+  /// [requestRenameSession]. Занятая сессия — [SessionActionException.isBusy].
+  Future<SessionActionReply> requestDeleteSession({
+    required SessionId sessionId,
+    required String cwd,
+  }) => _sessionAction(sessionDeleteMethod, {
+    'sessionId': sessionId.value,
+    'cwd': cwd,
+  });
+
+  /// Общий путь трёх by-id запросов `sessionActions`.
+  ///
+  /// Почему: параметры — сырой map без типов в протоколе (D2); поколение
+  /// берётся ДО отправки, как у [requestUsageLedger] (`AGENTS.md` §9);
+  /// ответ старого соединения не приходит (ожидающий запрос завершается
+  /// ошибкой при замене транспорта).
+  Future<SessionActionReply> _sessionAction(
+    String method,
+    Map<String, Object?> params,
+  ) async {
+    final state = _connectionState;
+    if (state is! ClientConnectionReady ||
+        !state.codelabExtensions.sessionActions) {
+      throw AcpClientApplicationException(
+        'The ACP agent does not support $method.',
+      );
+    }
+    final generation = _generation;
+    try {
+      await _sendRawRequest(method: method, params: params);
+    } on AcpClientApplicationException catch (error) {
+      final cause = error.cause;
+      if (cause is JsonRpcError) {
+        throw SessionActionException(
+          code: cause.code,
+          message: cause.message,
+          reason: sessionActionReasonOf(cause),
+          cause: cause,
+        );
+      }
+      rethrow;
+    }
+    return SessionActionReply(generation: generation);
   }
 
   Future<AcpSession> setSessionConfigOption(

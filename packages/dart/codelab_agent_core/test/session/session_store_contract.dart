@@ -493,4 +493,97 @@ void sessionStoreContract(Future<SessionStore> Function() make) {
       );
     });
   });
+
+  // `delete` порта (agent-sessions «Удаление журнала сессии»; DEL-1, DEL-2;
+  // design.md change `add-session-management-actions`, D5).
+  group('delete', () {
+    const id = SessionId('01JB8Q2W6R9T3M5K7N1P4X8Z0E');
+    const other = SessionId('01JB8Q2W6R9T3M5K7N1P4X8Z0F');
+    const childId = SessionId('01JB8Q3A1D2E3F4G5H6J7K8M9N');
+
+    Future<void> seed(SessionId sid) async {
+      await store.create(headerOf(sid.value, '/work/demo', t0));
+      await store.append(sid, userRecord('aaaaaaaa', null, t0, 'one'));
+    }
+
+    test('после удаления open даёт SessionNotFound, list сессию не '
+        'возвращает', () async {
+      await seed(id);
+      await seed(other);
+
+      await store.delete(id);
+
+      await expectLater(store.open(id), throwsA(isA<SessionNotFound>()));
+      final page = await store.list();
+      expect(page.items.map((s) => s.id), [other]);
+      expect((await store.open(other)).records, hasLength(1));
+    });
+
+    test('несуществующий id — без ошибки, ничего не меняет', () async {
+      await seed(other);
+
+      await store.delete(id);
+      await store.delete(id);
+
+      expect((await store.open(other)).records, hasLength(1));
+    });
+
+    test('сессия, открытая на запись, закрывается перед удалением, а '
+        'поздняя запись её не воскрешает (SES-4)', () async {
+      await seed(id);
+      await store.flush(id);
+
+      await store.delete(id);
+
+      await expectLater(
+        store.append(id, userRecord('bbbbbbbb', 'aaaaaaaa', t0, 'late')),
+        throwsA(isA<SessionNotFound>()),
+      );
+      await expectLater(store.open(id), throwsA(isA<SessionNotFound>()));
+      expect((await store.list()).items, isEmpty);
+    });
+
+    test('журнал потомка уходит вместе с корнем', () async {
+      await seed(id);
+      final address = await store.createChild(
+        SessionHeader(
+          id: childId,
+          cwd: '/work/demo',
+          created: t0,
+          agent: const AgentInfo(name: 'codelab-agent', version: '0.1.0'),
+          parent: const SessionParent(
+            sessionId: id,
+            rootSessionId: id,
+            toolCallId: 'call_3',
+            subagentId: 'sub_k3f9a1c2',
+            agent: 'explore',
+            depth: 1,
+          ),
+        ),
+      );
+      await store.append(id, userRecord('bbbbbbbb', 'aaaaaaaa', t0, 'two'));
+      await store.append(
+        id,
+        SubagentRecord(
+          id: 'cccccccc',
+          parentId: 'bbbbbbbb',
+          timestamp: t0,
+          subagentId: 'sub_k3f9a1c2',
+          toolCallId: 'call_3',
+          agent: 'explore',
+          description: 'look',
+          childSessionId: childId.value,
+          journal: address,
+          status: 'completed',
+        ),
+      );
+
+      await store.delete(id);
+
+      await expectLater(
+        store.openChildReadOnly(address, rootSessionId: id),
+        throwsA(isA<SessionNotFound>()),
+      );
+    });
+  });
 }

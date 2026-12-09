@@ -27,6 +27,17 @@ void main() {
     expect(home.recentProjectsFile, '/data/codelab/recent_projects.json');
   });
 
+  // Организация сессий клиента (change `add-session-management-actions`,
+  // D19, задача 1.8): файл рядом с `profiles.json`, общий с app.
+  test('sessionOrganizationFile is <home>/session_organization.json', () {
+    final home = CodelabHome.resolve({'CODELAB_HOME': '/data/codelab'});
+
+    expect(
+      home.sessionOrganizationFile,
+      '/data/codelab/session_organization.json',
+    );
+  });
+
   test('without CODELAB_HOME the home is ~/.codelab', () {
     expect(
       CodelabHome.resolve({'HOME': '/Users/me'}).path,

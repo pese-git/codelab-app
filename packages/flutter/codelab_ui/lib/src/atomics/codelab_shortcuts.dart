@@ -282,15 +282,32 @@ enum CodeLabShortcut {
   cancelTurn(CodeLabShortcutGroup.transcript, [
     CodeLabKeyCombo(LogicalKeyboardKey.escape),
   ]),
+  // Отправка prompt (change `composer-enter-to-send`, D1, D2): plain Enter
+  // (и numpad Enter) первой, Cmd/Ctrl+Enter второй. Порядок важен: страница
+  // «Keyboard» показывает альтернативы в нём, а plain-комбинацию композер
+  // обрабатывает на уровне события (IME-guard, D3), а не через
+  // `CallbackShortcuts`. Shift+Enter не совпадает ни с одной комбинацией
+  // (`accepts` сверяет Shift точно) и остаётся переносом строки поля.
   send(CodeLabShortcutGroup.composer, [
+    CodeLabKeyCombo(
+      LogicalKeyboardKey.enter,
+      alsoKeys: [LogicalKeyboardKey.numpadEnter],
+    ),
     CodeLabKeyCombo(LogicalKeyboardKey.enter, primary: true),
   ]),
   commandMenuMove(CodeLabShortcutGroup.composer, [
     CodeLabKeyCombo(LogicalKeyboardKey.arrowUp),
     CodeLabKeyCombo(LogicalKeyboardKey.arrowDown),
   ]),
+  // `alsoKeys: [numpadEnter]` держит каталог и страницу «Keyboard»
+  // согласованными с `send` (design.md D4). Маршрутизация при открытой
+  // палитре идёт по `paletteOpen` в композере, а numpad Enter и так
+  // принимается комбинацией `send`.
   commandMenuRun(CodeLabShortcutGroup.composer, [
-    CodeLabKeyCombo(LogicalKeyboardKey.enter),
+    CodeLabKeyCombo(
+      LogicalKeyboardKey.enter,
+      alsoKeys: [LogicalKeyboardKey.numpadEnter],
+    ),
   ]),
   commandMenuClose(CodeLabShortcutGroup.composer, [
     CodeLabKeyCombo(LogicalKeyboardKey.escape),

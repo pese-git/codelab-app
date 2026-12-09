@@ -51,7 +51,26 @@ SessionSummary summarize(SessionSnapshot snapshot, {Logger? logger}) {
         snapshot.records.lastOrNull?.timestamp ?? snapshot.header.created,
     messageCount: count,
     lastTurnFailed: lastAnswer?.stopReason == StopReason.error,
+    archived: isArchived(snapshot),
   );
+}
+
+/// Текущий признак архива журнала: последняя запись `custom
+/// codelab.archived` с булевым `archived` (latest-wins), без неё — `false`.
+///
+/// Почему по всем записям файла, а не по ветке до листа: признак относится к
+/// сессии целиком, а не к ветке истории; запись с неразборчивыми данными
+/// пропускается, действует предыдущая (fail-safe: порча не прячет сессию).
+bool isArchived(SessionSnapshot snapshot) {
+  for (final record in snapshot.records.reversed) {
+    if (record case CustomRecord(
+      customType: archivedCustomType,
+      data: {'archived': final bool archived},
+    )) {
+      return archived;
+    }
+  }
+  return false;
 }
 
 /// Заголовок из текста пользователя: пробелы схлопнуты, не длиннее 80

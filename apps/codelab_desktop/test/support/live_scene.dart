@@ -84,33 +84,46 @@ final class LiveScene {
     await tester.pump();
     final scene = LiveScene._(tester, binding, agent, cubit);
     if (connect) {
-      await tester.runAsync(() async {
-        if (listed == null) {
-          await cubit.startWith();
-          return;
+      // Старт ведётся из fake-async зоны теста и качается `pump`-ами: ядро
+      // клиента подписано на транспорт в этой зоне, и его продолжения (теперь
+      // с ожиданием загрузки организации сессий, `add-session-management-
+      // actions`) без `pump` не идут, а `runAsync` один их не дожидается.
+      var done = false;
+      final starting = cubit.startWith().whenComplete(() => done = true);
+      var answered = listed == null;
+      for (var i = 0; i < 400 && !(done && answered); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        // `idle`, а не `pump`: кадры во время подключения показали бы
+        // промежуточные экраны старта, которых прежний прогон не рисовал.
+        await tester.idle();
+        if (!answered) {
+          final request = agent.sentMessages
+              .whereType<JsonRpcRequest>()
+              .where((m) => m.method == sessionListMethod)
+              .firstOrNull;
+          if (request != null) {
+            answered = true;
+            agent.emitInbound(
+              JsonRpcMessage.response(
+                id: request.id,
+                result: ListSessionsResponse(
+                  sessions: [
+                    for (final entry in listed!.entries)
+                      SessionInfo(
+                        sessionId: SessionId(entry.key),
+                        cwd: entry.value,
+                        title: entry.key,
+                      ),
+                  ],
+                ).toJson(),
+              ),
+            );
+          }
         }
-        final sent = agent.sent.firstWhere(
-          (m) => m is JsonRpcRequest && m.method == sessionListMethod,
-        );
-        final starting = cubit.startWith();
-        final request = await sent as JsonRpcRequest;
-        agent.emitInbound(
-          JsonRpcMessage.response(
-            id: request.id,
-            result: ListSessionsResponse(
-              sessions: [
-                for (final entry in listed.entries)
-                  SessionInfo(
-                    sessionId: SessionId(entry.key),
-                    cwd: entry.value,
-                    title: entry.key,
-                  ),
-              ],
-            ).toJson(),
-          ),
-        );
-        await starting;
-      });
+      }
+      await starting;
       await scene.flush();
     }
     return scene;

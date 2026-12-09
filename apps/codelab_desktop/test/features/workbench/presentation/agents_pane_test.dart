@@ -253,7 +253,7 @@ final class _Scene {
       ),
     );
     await tester.pump();
-    await tester.runAsync(() async {
+    await driveInFakeZone(tester, () async {
       final starting = cubit.startWith();
       if (list != null) {
         final request =

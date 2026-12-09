@@ -1,0 +1,243 @@
+{
+  "id": "acp/session-actions-not-agreed",
+  "spec": [
+    "15-Extensibility.md#custom-requests",
+    "15-Extensibility.md#advertising-custom-capabilities",
+    "04-Session List.md#listing-sessions"
+  ],
+  "description": "Расширение не согласовано (change add-session-management-actions, D3; задача 9.1): клиент не объявил sessionActions, поэтому _codelab/session/rename, archive и delete дают -32601, журнал не меняется, а session/list не несёт _meta.codelab.archived. Проверка «стороннему клиенту ничего нового» (15-Extensibility.md). Роль только agent (клиент CodeLab всегда объявляет sessionActions, поэтому кадр initialize этой фикстуры без него клиентом не воспроизводится): у клиента CodeLab без согласия метод не отправляется (acp-client-kit «Агент не подтвердил расширение»).",
+  "extensions": [
+    "sessionActions"
+  ],
+  "roles": [
+    "agent"
+  ],
+  "setup": {
+    "cwd": "/work/demo",
+    "profile": "agent-serve",
+    "mode": "standard",
+    "skipInitialize": true,
+    "clientCapabilities": {
+      "fs": {
+        "readTextFile": true,
+        "writeTextFile": true
+      },
+      "terminal": true
+    },
+    "sessions": {
+      "01JB8Q2W6R9T3M5K7N1P4X8Z0C": [
+        {
+          "type": "session",
+          "version": 1,
+          "id": "01JB8Q2W6R9T3M5K7N1P4X8Z0C",
+          "cwd": "${cwd}",
+          "created": "2026-10-25T10:00:00.000Z",
+          "agent": {
+            "name": "codelab-agent",
+            "version": "0.1.0"
+          }
+        },
+        {
+          "type": "model_change",
+          "id": "r0",
+          "parentId": null,
+          "timestamp": "2026-10-25T10:00:00.000Z",
+          "provider": "scripted",
+          "modelId": "scripted-1"
+        },
+        {
+          "type": "message",
+          "id": "r1",
+          "parentId": "r0",
+          "timestamp": "2026-10-25T10:00:01.000Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Почини тест парсера"
+              }
+            ],
+            "timestamp": "2026-10-25T10:00:01.000Z"
+          }
+        },
+        {
+          "type": "message",
+          "id": "r2",
+          "parentId": "r1",
+          "timestamp": "2026-10-25T10:00:02.000Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Готово."
+              }
+            ],
+            "model": {
+              "provider": "scripted",
+              "id": "scripted-1"
+            },
+            "usage": {
+              "input": 10,
+              "output": 5
+            },
+            "stopReason": "stop",
+            "timestamp": "2026-10-25T10:00:02.000Z"
+          }
+        },
+        {
+          "type": "session_info",
+          "id": "r3",
+          "parentId": "r2",
+          "timestamp": "2026-10-25T10:00:03.000Z",
+          "title": "Почини тест парсера",
+          "source": "auto"
+        }
+      ]
+    }
+  },
+  "frames": [
+    {
+      "dir": "c2a",
+      "note": "клиент не объявляет sessionActions: расширение для него не существует",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+          "protocolVersion": 1,
+          "clientCapabilities": {
+            "fs": {
+              "readTextFile": true,
+              "writeTextFile": true
+            },
+            "terminal": true
+          }
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "$partial": {
+            "protocolVersion": 1
+          }
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "note": "без согласования sessionActions метод для клиента не существует",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "_codelab/session/rename",
+        "params": {
+          "sessionId": "01JB8Q2W6R9T3M5K7N1P4X8Z0C",
+          "cwd": "${cwd}",
+          "title": "Release prep"
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "error": {
+          "code": -32601,
+          "message": {
+            "$any": true
+          }
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "_codelab/session/archive",
+        "params": {
+          "sessionId": "01JB8Q2W6R9T3M5K7N1P4X8Z0C",
+          "cwd": "${cwd}",
+          "archived": true
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "error": {
+          "code": -32601,
+          "message": {
+            "$any": true
+          }
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "_codelab/session/delete",
+        "params": {
+          "sessionId": "01JB8Q2W6R9T3M5K7N1P4X8Z0C",
+          "cwd": "${cwd}"
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "error": {
+          "code": -32601,
+          "message": {
+            "$any": true
+          }
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "session/list",
+        "params": {
+          "cwd": "${cwd}"
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "note": "без согласования session/list не несёт _meta.codelab.archived: ответ прежний, стороннему клиенту ничего нового",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "result": {
+          "sessions": [
+            {
+              "sessionId": "01JB8Q2W6R9T3M5K7N1P4X8Z0C",
+              "cwd": "${cwd}",
+              "updatedAt": "<ts>",
+              "title": "Почини тест парсера",
+              "_meta": {
+                "$absent": true
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

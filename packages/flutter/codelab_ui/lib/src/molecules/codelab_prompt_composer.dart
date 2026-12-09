@@ -1,5 +1,6 @@
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 
 import '../atomics/atomics.dart';
 import '../l10n/strings.dart';
@@ -231,7 +232,11 @@ class _AcpPromptComposerState extends State<CodeLabPromptComposer> {
     final shortcutBoundBody = widget.shortcutsEnabled
         ? CallbackShortcuts(
             bindings: _shortcutBindings(showInlinePalette, filteredCommands),
-            child: Focus(autofocus: true, child: body),
+            child: Focus(
+              autofocus: true,
+              onKeyEvent: _handleKeyEvent,
+              child: body,
+            ),
           )
         : body;
 
@@ -295,8 +300,11 @@ class _AcpPromptComposerState extends State<CodeLabPromptComposer> {
     bool showInlinePalette,
     List<CodeLabCommandAction> filteredCommands,
   ) {
+    // Plain/numpad Enter здесь не привязан: его обрабатывает
+    // `_handleKeyEvent` (IME-guard и палитра, D3, D4). В `CallbackShortcuts`
+    // остаётся только Cmd/Ctrl+Enter — вторая комбинация записи `send`.
     final bindings = <ShortcutActivator, VoidCallback>{
-      ...CodeLabShortcut.send.bind(_submit),
+      for (final a in CodeLabShortcut.send.combos[1].activators) a: _submit,
     };
 
     if (showInlinePalette) {
@@ -306,11 +314,6 @@ class _AcpPromptComposerState extends State<CodeLabPromptComposer> {
       final up = move[0];
       final down = move[1];
       bindings
-        ..addEntries(
-          CodeLabShortcut.commandMenuRun
-              .bind(() => _handleInlineEnter(filteredCommands))
-              .entries,
-        )
         ..addEntries(
           {
             for (final a in down.activators)
@@ -327,6 +330,59 @@ class _AcpPromptComposerState extends State<CodeLabPromptComposer> {
     }
 
     return bindings;
+  }
+
+  /// Enter и numpad Enter на уровне события (change `composer-enter-to-send`,
+  /// D3, D4, D7).
+  ///
+  /// Почему не `CallbackShortcuts`: он поглощает клавишу при совпадении, а
+  /// Enter подтверждения кандидата IME (CJK) должен дойти до поля и не
+  /// отправить prompt; обычный Enter при открытой палитре и при отправке
+  /// должен быть поглощён, иначе поле вставит перенос строки.
+  ///
+  /// Как работает: IME-композиция — `ignored` (не отправляем, не
+  /// поглощаем); открыта inline-палитра — выбрать подсвеченную команду
+  /// (`commandMenuRun`); иначе отправка (`send`, plain-комбинация). Результат
+  /// `handled` возвращается всегда, в том числе при пустом тексте: `_submit`
+  /// сам ничего не делает, а `ignored` вставил бы пустую строку после
+  /// `_controller.clear()`. Shift+Enter и прочие сочетания не совпадают с
+  /// plain-комбинациями и остаются `ignored` — перенос строки делает поле.
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    // Обработчик висит на всём теле композера, а Enter на кнопках Send/Cancel
+    // и чипах опций должен активировать саму кнопку. Действуем, только когда
+    // фокус в поле ввода или на самой обёртке (autofocus, пока поле ещё не
+    // сфокусировано), но не на actionable-потомке.
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary != _textFocusNode && primary != node) {
+      return KeyEventResult.ignored;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    final paletteOpen = _inlineTriggerEnabled && _triggerStart != null;
+    final runsCommand = CodeLabShortcut.commandMenuRun.combos.single.accepts(
+      event,
+      keyboard,
+    );
+    final sends = CodeLabShortcut.send.combos.first.accepts(event, keyboard);
+    if (!runsCommand && !sends) {
+      return KeyEventResult.ignored;
+    }
+    final composing = _controller.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    // Автоповтор удерживаемого Enter поглощаем без действия: первый
+    // `KeyDownEvent` уже отправил prompt или выбрал команду, а повтор после
+    // выбора агентской команды (палитра закрылась, в поле `/name `) иначе
+    // отправил бы команду без аргументов.
+    if (event is KeyRepeatEvent) {
+      return KeyEventResult.handled;
+    }
+    if (paletteOpen) {
+      _handleInlineEnter(_filteredCommandActions());
+    } else if (sends) {
+      _submit();
+    }
+    return KeyEventResult.handled;
   }
 
   void _handleTextChanged() {

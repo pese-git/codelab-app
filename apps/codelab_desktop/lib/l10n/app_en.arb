@@ -3107,7 +3107,7 @@
   "@settingsSearchKeywordsSkillsAndExtensions": {
     "description": "Ключевые слова поиска «Find a setting» для страницы Skills & extensions: слова и короткие фразы через запятую, запятой внутри слова нет, пробелы по краям отбрасываются. Перевод — по глоссарию, строчными буквами; число и порядок слов в переводе не обязаны совпадать с английскими; слова другой страницы не добавлять. Ключи конфигурации, имена протоколов и файлов (stdio, websocket, mcp, agents.md) не переводятся и в перевод не включаются: английские слова ищутся всегда."
   },
-  "settingsSearchKeywordsGeneral": "language, budget, steps, compaction, subagent, log level, startup, reopen, ignored, watch, limit, about, version, license, diagnostics, telemetry",
+  "settingsSearchKeywordsGeneral": "language, budget, steps, compaction, subagent, log level, startup, reopen, ignored, watch, limit, about, version, license, diagnostics, telemetry, keep awake, sleep",
   "@settingsSearchKeywordsGeneral": {
     "description": "Ключевые слова поиска «Find a setting» для страницы General: слова и короткие фразы через запятую, запятой внутри слова нет, пробелы по краям отбрасываются. Перевод — по глоссарию, строчными буквами; число и порядок слов в переводе не обязаны совпадать с английскими; слова другой страницы не добавлять. Ключи конфигурации, имена протоколов и файлов (stdio, websocket, mcp, agents.md) не переводятся и в перевод не включаются: английские слова ищутся всегда."
   },
@@ -6016,5 +6016,62 @@
   "settingsKeyboardWhereProtocolLog": "Protocol pane, Log view",
   "@settingsKeyboardWhereProtocolLog": {
     "description": "Колонка «Где»: вид Log панели Protocol."
+  },
+  "sessionRenameTitle": "Rename session",
+  "@sessionRenameTitle": {
+    "description": "Заголовок диалога переименования сессии из сайдбара."
+  },
+  "sessionRenameFieldPlaceholder": "Session title",
+  "@sessionRenameFieldPlaceholder": {
+    "description": "Подсказка поля заголовка в диалоге переименования сессии."
+  },
+  "sessionRenameConfirm": "Rename",
+  "@sessionRenameConfirm": {
+    "description": "Кнопка подтверждения переименования сессии. Недоступна при пустом заголовке."
+  },
+  "sessionRenameFailed": "Couldn't rename this session.",
+  "@sessionRenameFailed": {
+    "description": "InfoBar диалога переименования: сбой. Текст исключения и пути не показываются."
+  },
+  "sessionDeleteTitle": "Delete session?",
+  "@sessionDeleteTitle": {
+    "description": "Заголовок диалога удаления сессии."
+  },
+  "sessionDeleteBody": "Delete “{title}”? This can't be undone: the session log is erased.",
+  "@sessionDeleteBody": {
+    "description": "Текст диалога удаления сессии. Плейсхолдер title — заголовок сессии пользователя, не переводить. Предупреждение о необратимости не смягчать.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionDeleteConfirm": "Delete",
+  "@sessionDeleteConfirm": {
+    "description": "Кнопка подтверждения удаления сессии (не получает фокус по умолчанию)."
+  },
+  "sessionDeleteBusy": "Cancel the running turn before deleting this session.",
+  "@sessionDeleteBusy": {
+    "description": "InfoBar диалога удаления: в сессии идёт ход (агент ответил sessionBusy)."
+  },
+  "sessionDeleteFailed": "Couldn't delete this session.",
+  "@sessionDeleteFailed": {
+    "description": "InfoBar диалога удаления: прочий сбой. Текст исключения и пути не показываются."
+  },
+  "settingsGeneralKeepAwakeTitle": "Keep the computer awake while a session is working",
+  "@settingsGeneralKeepAwakeTitle": {
+    "description": "Заголовок строки настройки запрета сна на странице General."
+  },
+  "settingsGeneralKeepAwakeDescription": "On: prevent system sleep while a session's turn is running. Off: let the system sleep as usual.",
+  "@settingsGeneralKeepAwakeDescription": {
+    "description": "Пояснение строки запрета сна на странице General."
+  },
+  "settingsGeneralKeepAwakeUnsupported": "Not available on this platform.",
+  "@settingsGeneralKeepAwakeUnsupported": {
+    "description": "Пояснение недоступной строки запрета сна: платформа не поддерживает wake lock."
+  },
+  "settingsGeneralKeepAwakeSaveFailed": "Couldn't save this setting.",
+  "@settingsGeneralKeepAwakeSaveFailed": {
+    "description": "Предупреждение строки запрета сна: запись не удалась; рядом кнопка Retry. Переключатель остаётся в выбранном положении."
   }
 }

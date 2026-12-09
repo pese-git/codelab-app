@@ -152,7 +152,15 @@ final _table = <(CodeLabShortcut, String, CodeLabShortcutGroup, List<_Combo>)>[
     CodeLabShortcut.send,
     'send',
     CodeLabShortcutGroup.composer,
-    [_c(LogicalKeyboardKey.enter, primary: true)],
+    // Enter отправляет (change `composer-enter-to-send`, D1, D2): plain Enter
+    // с numpad первой, Cmd/Ctrl+Enter второй.
+    [
+      _c(
+        LogicalKeyboardKey.enter,
+        also: const [LogicalKeyboardKey.numpadEnter],
+      ),
+      _c(LogicalKeyboardKey.enter, primary: true),
+    ],
   ),
   (
     CodeLabShortcut.commandMenuMove,
@@ -164,7 +172,12 @@ final _table = <(CodeLabShortcut, String, CodeLabShortcutGroup, List<_Combo>)>[
     CodeLabShortcut.commandMenuRun,
     'command-menu-run',
     CodeLabShortcutGroup.composer,
-    [_c(LogicalKeyboardKey.enter)],
+    [
+      _c(
+        LogicalKeyboardKey.enter,
+        also: const [LogicalKeyboardKey.numpadEnter],
+      ),
+    ],
   ),
   (
     CodeLabShortcut.commandMenuClose,
@@ -586,7 +599,7 @@ void main() {
       ),
       ('newSession', _combo(CodeLabShortcut.newSession), '⌘N', 'Ctrl+N'),
       ('openFolder', _combo(CodeLabShortcut.openFolder), '⌘O', 'Ctrl+O'),
-      ('send', _combo(CodeLabShortcut.send), '⌘⏎', 'Ctrl+⏎'),
+      ('send', _combo(CodeLabShortcut.send, 1), '⌘⏎', 'Ctrl+⏎'),
       ('primary+Alt+Enter', _primaryAltEnter, '⌥⌘⏎', 'Ctrl+Alt+⏎'),
       ('primary+Backspace', _primaryBackspace, '⌘⌫', 'Ctrl+⌫'),
       ('primary+Alt+Backspace', _primaryAltBackspace, '⌥⌘⌫', 'Ctrl+Alt+⌫'),
@@ -866,7 +879,7 @@ void main() {
       tester,
     ) async {
       final always = _primaryAltEnter;
-      final once = _combo(CodeLabShortcut.send);
+      final once = _combo(CodeLabShortcut.send, 1);
       final enter = down(LogicalKeyboardKey.enter, PhysicalKeyboardKey.enter);
 
       await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
@@ -897,6 +910,48 @@ void main() {
       expect(combo.accepts(enter, HardwareKeyboard.instance), isTrue);
       expect(combo.accepts(numpad, HardwareKeyboard.instance), isTrue);
       expect(combo.accepts(up, HardwareKeyboard.instance), isFalse);
+    });
+
+    // change `composer-enter-to-send`, D1, D2, D4: активаторы отправки и
+    // запуска команды принимают Enter и numpad Enter, но не Shift+Enter.
+    testWidgets('send: plain Enter и numpad Enter, затем Cmd/Ctrl+Enter', (
+      tester,
+    ) async {
+      final plain = _combo(CodeLabShortcut.send);
+      final primary = _combo(CodeLabShortcut.send, 1);
+      final enter = down(LogicalKeyboardKey.enter, PhysicalKeyboardKey.enter);
+      final numpad = down(
+        LogicalKeyboardKey.numpadEnter,
+        PhysicalKeyboardKey.numpadEnter,
+      );
+      final kb = HardwareKeyboard.instance;
+
+      expect(plain.primary, isFalse);
+      expect(primary.primary, isTrue);
+      expect(plain.accepts(enter, kb), isTrue);
+      expect(plain.accepts(numpad, kb), isTrue);
+      expect(primary.accepts(enter, kb), isFalse);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      expect(plain.accepts(enter, kb), isFalse);
+      expect(primary.accepts(enter, kb), isTrue);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      for (final combo in CodeLabShortcut.send.combos) {
+        expect(combo.accepts(enter, kb), isFalse, reason: 'Shift+Enter');
+        expect(combo.accepts(numpad, kb), isFalse, reason: 'Shift+numpad');
+      }
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    });
+
+    testWidgets('commandMenuRun принимает numpad Enter', (tester) async {
+      final run = CodeLabShortcut.commandMenuRun.combos.single;
+      final numpad = down(
+        LogicalKeyboardKey.numpadEnter,
+        PhysicalKeyboardKey.numpadEnter,
+      );
+      expect(run.accepts(numpad, HardwareKeyboard.instance), isTrue);
     });
 
     // Раскладка ввода: каталог сравнивает логическую клавишу (D16 отклонён —

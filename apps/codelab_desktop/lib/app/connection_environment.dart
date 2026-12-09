@@ -24,6 +24,7 @@ final class ConnectionEnvironment {
   const ConnectionEnvironment({
     required this.variables,
     this.profilesPath,
+    this.sessionOrganizationPath,
     this.codelabHome,
     this.homeProblem,
   });
@@ -34,6 +35,7 @@ final class ConnectionEnvironment {
       return ConnectionEnvironment(
         variables: environment,
         profilesPath: p.join(home, 'profiles.json'),
+        sessionOrganizationPath: p.join(home, 'session_organization.json'),
         codelabHome: home,
       );
     } on CodelabHomeException catch (error) {
@@ -48,6 +50,12 @@ final class ConnectionEnvironment {
 
   /// Путь к `profiles.json`; `null` — [homeProblem].
   final String? profilesPath;
+
+  /// Путь к `session_organization.json` (закрепление и client-local архив
+  /// сессий; design.md change `add-session-management-actions`, D19); `null` —
+  /// [homeProblem]: организация тогда живёт только в памяти запуска, файл не
+  /// создаётся.
+  final String? sessionOrganizationPath;
 
   /// Дом CodeLab (`CODELAB_HOME` или `~/.codelab`); `null` — [homeProblem].
   /// Нужен странице «Providers» как дом агента по умолчанию (design.md change

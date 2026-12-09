@@ -3603,7 +3603,7 @@ abstract class AppLocalizations {
   /// Ключевые слова поиска «Find a setting» для страницы General: слова и короткие фразы через запятую, запятой внутри слова нет, пробелы по краям отбрасываются. Перевод — по глоссарию, строчными буквами; число и порядок слов в переводе не обязаны совпадать с английскими; слова другой страницы не добавлять. Ключи конфигурации, имена протоколов и файлов (stdio, websocket, mcp, agents.md) не переводятся и в перевод не включаются: английские слова ищутся всегда.
   ///
   /// In en, this message translates to:
-  /// **'language, budget, steps, compaction, subagent, log level, startup, reopen, ignored, watch, limit, about, version, license, diagnostics, telemetry'**
+  /// **'language, budget, steps, compaction, subagent, log level, startup, reopen, ignored, watch, limit, about, version, license, diagnostics, telemetry, keep awake, sleep'**
   String get settingsSearchKeywordsGeneral;
 
   /// Подзаголовок группы строк Agent defaults: раздел реестра настроек агента Budget (ключи budget.*). Английский текст равен имени раздела реестра.
@@ -6940,6 +6940,84 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Protocol pane, Log view'**
   String get settingsKeyboardWhereProtocolLog;
+
+  /// Заголовок диалога переименования сессии из сайдбара.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename session'**
+  String get sessionRenameTitle;
+
+  /// Подсказка поля заголовка в диалоге переименования сессии.
+  ///
+  /// In en, this message translates to:
+  /// **'Session title'**
+  String get sessionRenameFieldPlaceholder;
+
+  /// Кнопка подтверждения переименования сессии. Недоступна при пустом заголовке.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename'**
+  String get sessionRenameConfirm;
+
+  /// InfoBar диалога переименования: сбой. Текст исключения и пути не показываются.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t rename this session.'**
+  String get sessionRenameFailed;
+
+  /// Заголовок диалога удаления сессии.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete session?'**
+  String get sessionDeleteTitle;
+
+  /// Текст диалога удаления сессии. Плейсхолдер title — заголовок сессии пользователя, не переводить. Предупреждение о необратимости не смягчать.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete “{title}”? This can\'t be undone: the session log is erased.'**
+  String sessionDeleteBody(String title);
+
+  /// Кнопка подтверждения удаления сессии (не получает фокус по умолчанию).
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get sessionDeleteConfirm;
+
+  /// InfoBar диалога удаления: в сессии идёт ход (агент ответил sessionBusy).
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel the running turn before deleting this session.'**
+  String get sessionDeleteBusy;
+
+  /// InfoBar диалога удаления: прочий сбой. Текст исключения и пути не показываются.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t delete this session.'**
+  String get sessionDeleteFailed;
+
+  /// Заголовок строки настройки запрета сна на странице General.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep the computer awake while a session is working'**
+  String get settingsGeneralKeepAwakeTitle;
+
+  /// Пояснение строки запрета сна на странице General.
+  ///
+  /// In en, this message translates to:
+  /// **'On: prevent system sleep while a session\'s turn is running. Off: let the system sleep as usual.'**
+  String get settingsGeneralKeepAwakeDescription;
+
+  /// Пояснение недоступной строки запрета сна: платформа не поддерживает wake lock.
+  ///
+  /// In en, this message translates to:
+  /// **'Not available on this platform.'**
+  String get settingsGeneralKeepAwakeUnsupported;
+
+  /// Предупреждение строки запрета сна: запись не удалась; рядом кнопка Retry. Переключатель остаётся в выбранном положении.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t save this setting.'**
+  String get settingsGeneralKeepAwakeSaveFailed;
 }
 
 class _AppLocalizationsDelegate

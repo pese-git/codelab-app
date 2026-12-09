@@ -437,6 +437,9 @@ final class _Backend implements AgentBackend {
   int get generation => _inner.generation;
 
   @override
+  ClientConnectionState get connectionState => _inner.connectionState;
+
+  @override
   Future<ClientConnectionState> connect(AcpTransport transport) =>
       _inner.connect(transport);
 
@@ -463,6 +466,31 @@ final class _Backend implements AgentBackend {
   @override
   Future<PromptTurn> cancelTurn(CancelTurnCommand command) =>
       _maybeFail('cancel', () => _inner.cancelTurn(command));
+
+  @override
+  Future<SessionActionReply> requestRenameSession({
+    required SessionId sessionId,
+    required String cwd,
+    required String title,
+  }) =>
+      _inner.requestRenameSession(sessionId: sessionId, cwd: cwd, title: title);
+
+  @override
+  Future<SessionActionReply> requestArchiveSession({
+    required SessionId sessionId,
+    required String cwd,
+    required bool archived,
+  }) => _inner.requestArchiveSession(
+    sessionId: sessionId,
+    cwd: cwd,
+    archived: archived,
+  );
+
+  @override
+  Future<SessionActionReply> requestDeleteSession({
+    required SessionId sessionId,
+    required String cwd,
+  }) => _inner.requestDeleteSession(sessionId: sessionId, cwd: cwd);
 
   @override
   Future<ApprovalRequest> respondToPermission(

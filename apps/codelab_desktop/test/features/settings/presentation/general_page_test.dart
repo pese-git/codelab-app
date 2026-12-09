@@ -588,7 +588,7 @@ void main() {
         );
 
         testWidgets('порядок блоков: shared-info, Agent defaults, Language, '
-            'Reopen, No telemetry, About', (tester) async {
+            'Reopen, Keep awake, No telemetry, About', (tester) async {
           await pumpPage(tester, _ready(), about: aboutPorts);
 
           final order = [
@@ -596,6 +596,8 @@ void main() {
             key('settings-general-agent-defaults'),
             key('settings-general-language'),
             key('settings-general-reopen-last-project'),
+            // Запрет сна (`add-session-management-actions`, D6).
+            key('settings-general-keep-awake'),
             key('settings-general-no-telemetry'),
             key('settings-general-about'),
           ];

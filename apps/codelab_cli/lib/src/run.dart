@@ -657,6 +657,9 @@ Future<int> _runRepl(
     debugLlmErrors: options.debugLlmErrors,
     embeddedOpener: embeddedOpener,
     profileSecrets: profileSecrets,
+    sessionOrganization: JsonFileSessionOrganizationStore(
+      home.sessionOrganizationFile,
+    ),
   );
   final repl = Repl(
     setup: _setupCommands(options, environment, io, home),
@@ -767,6 +770,9 @@ Future<int> _runTui(
     debugLlmErrors: options.debugLlmErrors,
     embeddedOpener: embeddedOpener,
     profileSecrets: profileSecrets,
+    sessionOrganization: JsonFileSessionOrganizationStore(
+      home.sessionOrganizationFile,
+    ),
   );
   final tui = TuiRunner(
     input: stdinStream,
@@ -862,6 +868,9 @@ Future<int> _runHeadless(
     debugLlmErrors: options.debugLlmErrors,
     embeddedOpener: embeddedOpener,
     profileSecrets: profileSecrets,
+    sessionOrganization: JsonFileSessionOrganizationStore(
+      home.sessionOrganizationFile,
+    ),
   );
   final runner = HeadlessRunner(
     tokenSource: ProfileSecretSource(environment, stored: profileSecrets),

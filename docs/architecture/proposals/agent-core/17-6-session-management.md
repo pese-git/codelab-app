@@ -2,7 +2,13 @@
 
 > Часть [архитектуры ядра агента CodeLab](../agent-core-architecture.md). Status: Accepted. Общие соглашения, термины и порядок чтения — в оглавлении.
 >
-> **Статус реализации (сверено с кодом 2026-11-26).** Не реализовано: `/rename`, `/branches`, `/branch`, `/rewind`, `/fork`, `/label` только зарезервированы как имена (`command_template.dart`), обработчиков нет (`builtin_commands.dart`); lease, несколько клиентов одной сессии и поиск по тексту сессий (D-17) отсутствуют. Есть только автоматический заголовок сессии после первого хода (§8.10, не эта глава).
+> **Статус реализации.** Переименование (`/rename` и by-id `_codelab/session/rename`) реализовано
+> отдельным change `add-session-management-actions` (волна 1) **без lease**, под capability
+> `sessionActions` (§17.6.10, §13.12), с нормализацией заголовка как у авто-заголовка (§17.6.4).
+> Ещё не реализовано: `/branches`, `/branch`, `/rewind`, `/fork`, `/label` только зарезервированы как
+> имена (`command_template.dart`), обработчиков нет; lease (§17.6.8), несколько клиентов одной сессии
+> (§17.6.9) и поиск по тексту сессий (D-17) отсутствуют. Эти операции — будущие волны по тому же
+> образцу (запись журнала + событие), с lease поверх.
 
 ← [17.5. Настройка агента: провайдеры, секреты, реестр настроек, живая перезагрузка](17-5-agent-setup.md) · [Оглавление ядра](../agent-core-architecture.md) · [17.7. Steering: сообщение посреди хода](17-7-steering.md) →
 
@@ -232,27 +238,41 @@ flowchart TB
 
 ## 17.6.4. Алгоритм: переименование (S-06)
 
+> Приведено к поставленной реализации волны 1 (change `add-session-management-actions`): переименование
+> — by-id операция **без lease**, нормализация заголовка — как у авто-заголовка (§8.10, шаг 1).
+> Прежняя редакция описывала переименование через lease (`SessionLockedException`, `readOnly`) и
+> усечение до 200 символов; lease (§17.6.8) ещё не реализован, поэтому его предусловие здесь —
+> будущее (см. ниже), а не часть контракта волны 1.
+
 ```text
 rename(title):
-1. t := title без управляющих символов (U+0000–U+001F, U+007F), пробельные последовательности
-   (включая переводы строк) → один пробел, trim
-2. t пусто → InvalidTitle("Title cannot be empty.")
-   длина t > 200 → InvalidTitle("Title is too long (max 200 characters).")
-3. access == readOnly → ReadOnlySession
-4. append(session_info{title: t, source: "user"})     // durable: нет; ход не нужен
-5. emit SessionTitleChanged(t, updatedAt: timestamp записи)
-6. вернуть t
+1. t := sessionTitleFrom(title)   // trim; пробельные последовательности → один пробел;
+                                   // длиннее 80 — обрезка по границе слова с «…» (§8.10, шаг 1).
+                                   // Это НЕ ошибка: превышение усекается, как у авто-заголовка.
+2. t == null (пусто после нормализации) → EmptySessionTitle   // запись не пишется
+3. append(session_info{title: t, source: "user"})     // durable: да; ход не нужен
+4. emit SessionTitleChanged(t, updatedAt: timestamp записи)
 ```
+
+Управляющие символы (U+0000–U+001F, U+007F) код отдельно не вырезает — `sessionTitleFrom` схлопывает
+только `\s+`; это осознанное упрощение относительно прежней редакции.
 
 Переименование разрешено во время хода: запись `session_info` встаёт на текущий лист между
 сообщениями и в контекст модели не входит, а `healInterruptedTurn` (§8.8) и срез сжатия (§9.6)
 служебные записи пропускают. `SessionTitleChanged` уходит **всем** соединениям, подключённым к
-сессии (§17.6.9), как `session_info_update`; процессы, открывшие сессию только для чтения, видят
-новую запись через слежение за файлом (§17.6.8).
+сессии (§17.6.9), как `session_info_update`.
 
-`AgentRuntime.renameSession` для незагруженной сессии: `acquire` lease (§17.6.8) → `open` →
-шаги 1–4 → `release`. Lease занят → `SessionLockedException`; сессия открыта в этом процессе —
-вызов делегируется её `AgentSession`.
+`AgentRuntime.renameSession(cwd, id, title)` работает **по id, без загрузки** (твёрдое требование
+D14 change). Сессия открыта в этом процессе — вызов делегируется её `AgentSession`; не открыта —
+ядро дописывает запись отдельным дескриптором (`_appendDetached`: `open` снимка → `append` →
+`close`), не поднимая сессию в реестр. `cwd` проверяется на абсолютность, но ключом поиска не
+является — сессия находится по суффиксу id (§8.10 раскладка). Несуществующая сессия (валидный ULID,
+в хранилище нет) → `SessionNotFound`.
+
+**Будущее (волна 2, lease §17.6.8).** Когда появится lease, by-id операции над незагруженной
+сессией получат предусловие `acquire`/`release`, а занятый писателем журнал даст отказ блокировки.
+В волне 1 этого шага нет: `_codelab/session/rename` под capability `sessionActions` (см. §17.6.10,
+§13.12) lease не берёт и ошибок `sessionLocked`/`readOnly` не возвращает.
 
 ## 17.6.5. Алгоритм: переключение ветки и сводка покинутой ветки (S-07)
 
@@ -641,14 +661,14 @@ Lease — свойство **процесса**. Внутри процесса-�
 
 | Команда | `input.hint` | Действие | Ответ (`agent_message_chunk`, английский) |
 |---|---|---|---|
-| `rename` | `<title>` | `rename` | `Session renamed to "<title>".`; без аргумента — `Usage: /rename <title>` |
+| `rename` (волна 1, реализовано) | `<title>` | `rename` | `Renamed to "<title>".`; без аргумента — `Usage: /rename <title>` |
 | `branches` | — | `tree()` | список веток и сообщений активной ветки (§17.6.13) |
 | `branch` | `<n> \| <record id>` | `switchBranch` к кончику ветки `n` или к записи | `Switched to branch <n>. <effects>` |
 | `rewind` | `[<n> \| <record id>]` | без аргумента — список сообщений; с аргументом — `rewind` | `Rewound to before message <n>. <effects>` + исходное сообщение цитатой |
 | `fork` | `[<n> \| <record id>]` | без аргумента — fork от листа; с номером — `before` сообщения `n` | `Forked into session <id> ("<title>"). Open it with session/load.` |
 | `label` | `<text> \| clear` | метка текущего листа | `Label set.` / `Label removed.` |
 
-Поле `description` в `available_commands_update`: `rename` — `Rename the session`, `branches` —
+Поле `description` в `available_commands_update`: `rename` — `Set a custom title for this session` (волна 1, §13.4), `branches` —
 `List branches and messages of the current branch`, `branch` — `Continue from another branch or
 record`, `rewind` — `Rewind to before a user message (files are not restored)`, `fork` — `Copy the
 session into a new session`, `label` — `Label the current point of the session` (пример полного
@@ -667,18 +687,25 @@ open for writing in <profile> (pid <pid>).` и `end_turn`.
 клиент без поддержки их просто не вызывает. Отдельной клиентской capability не нужно: все
 расширения — запросы клиента или поля `_meta`, которые стандартный клиент игнорирует.
 
+> **Коллизия имени разрешена (change `add-session-management-actions`, D16).** `_codelab/session/rename`
+> уже введён волной 1 под capability `sessionActions` (§13.12) с параметрами `{sessionId, cwd, title}`,
+> **пустым** результатом и без lease. Поэтому `sessionTree` его **не переопределяет** и в таблице ниже
+> его нет: будущий набор добавляет только методы дерева. Если волне 2 понадобится структурированный
+> ответ rename — это forward-compatible расширение результата того же метода под `sessionActions`, а не
+> второй контракт под `sessionTree` (две capability на один метод неоднозначны).
+
 | Метод | Параметры | Результат | Ошибки (`data.codelab.reason`) |
 |---|---|---|---|
-| `_codelab/session/rename` | `sessionId`, `title` | `{title, updatedAt}` | `invalidTitle`, `sessionLocked`, `readOnly` |
 | `_codelab/session/branches` | `sessionId` | `{leafId, branches[], userMessages[], labels[]}` (поля §17.6.2) | — |
 | `_codelab/session/leaf` | `sessionId`, `targetId`, `summarize?` | `{leafId, fromLeafId, summary, filesNotRestored[], otherEffects}` | `turnActive`, `invalidTarget`, `readOnly` |
 | `_codelab/session/rewind` | `sessionId`, `messageId`, `summarize?`, `dryRun?` | то же + `prompt: ContentBlock[]`, `command?` | `turnActive`, `invalidTarget`, `readOnly` |
 | `_codelab/session/fork` | `sessionId`, `recordId?`, `position?` (`"at"`), `title?` | `{sessionId, title, forkedFrom: {sessionId, recordId}}` | `turnActive`, `invalidTarget` |
 | `_codelab/session/label` | `sessionId`, `targetId`, `label` (string \| null) | `{}` | `invalidTarget`, `readOnly` |
 
-Неизвестный `sessionId` → `-32002`; ошибки параметров → `-32602` с `reason`. `rename`, `fork` и
-`branches` принимают и незагруженную сессию (§17.6.4, §17.6.7); `leaf`, `rewind`, `label` — только
-загруженную этим соединением, иначе `-32602` с `reason: "sessionNotLoaded"`.
+Неизвестный `sessionId` → `-32002`; ошибки параметров → `-32602` с `reason`. `fork` и
+`branches` принимают и незагруженную сессию (§17.6.7); `leaf`, `rewind`, `label` — только
+загруженную этим соединением, иначе `-32602` с `reason: "sessionNotLoaded"`. (Переименование
+по id без загрузки — уже у `sessionActions`, §17.6.4, §13.12.)
 
 **Поля `_meta.codelab` (через тот же OpenSpec change):**
 
@@ -701,9 +728,12 @@ open for writing in <profile> (pid <pid>).` и `end_turn`.
 
 **CLI** ([09-11-stage-6-cli-mvp.md](../dart-agent-and-clients/09-11-stage-6-cli-mvp.md),
 [12-2-cli-display-and-input.md](../dart-agent-and-clients/12-2-cli-display-and-input.md)). Клиентские
-команды REPL `/rename`, `/branches`, `/branch`, `/rewind`, `/fork`, `/label`: если агент объявил
+команды REPL `/branches`, `/branch`, `/rewind`, `/fork`, `/label`: если агент объявил
 `sessionTree` — вызывают расширения, иначе передаются агентской команде того же имени (как
-`/agent:<имя>`), иначе печатают `The agent does not support /<name>.`.
+`/agent:<имя>`), иначе печатают `The agent does not support /<name>.`. `/rename` — отдельно: его
+by-id расширение `_codelab/session/rename` объявляется под `sessionActions` (волна 1, §17.6.4,
+§13.12), а не `sessionTree`; без `sessionActions` клиент передаёт `/rename` агентской команде того же
+имени (внутрисессионный ярлык над загруженной сессией).
 
 * `/rewind` без аргумента — нумерованный список `userMessages`; выбор → `dryRun` → вопрос
   `Files will not be restored: <пути>. Rewind? [y/N]` → `rewind` → `session/load` для
@@ -883,7 +913,7 @@ Switch with /branch <n>, rewind with /rewind <n>, copy with /fork <n>.
 `packages/dart/codelab_agent_io/test/session/`.
 
 * `session_rename_test.dart`: `"  Fix\n a_test  "` → `Fix a_test`; пустая строка и 201 символ → `InvalidTitle`; после `rename` автозаголовок не пишется; два подключённых fake-соединения получают одинаковый `session_info_update` (SESM-6).
-* Golden ACP-фикстура **`acp/session-rename`** (после OpenSpec): `_codelab/session/rename` → ответ `{title, updatedAt}`, `session_info_update` всем соединениям, `session/list` возвращает новый `title`.
+* Golden ACP-фикстура **`acp/session-rename`** (change `add-session-management-actions`, волна 1): `_codelab/session/rename {sessionId, cwd, title}` → **пустой** результат (не `{title, updatedAt}`, D16), `session_info_update` подключённым соединениям, `session/list` возвращает новый `title`. Контракт фикстуры — у капабилити `sessionActions` (§13.12, task 9.1).
 * `session_branches_test.dart`: дерево схемы §17.6.3 → две ветки, `divergesAt == k3f9a1c2`, метка `retry-point` во второй; пустая ветка (перемотка без нового сообщения) не показана; `leaf`-записи не создают кончиков.
 * `session_switch_branch_test.dart`: переключение → одна запись `branch` с `parentId == targetId`; scripted-суммаризатор получает регион покинутой ветки и промпт `session/branch_summary.md`; контекст новой ветки содержит обёртку со сводкой; ошибка суммаризатора → `summaryStatus: failed` и заметка; отмена → журнал побайтово не изменён; цель внутри пакета инструментов → `InvalidTarget` (SESM-2, SESM-5, SESM-16).
 * `session_branch_carry_settings_test.dart`: режим `plan` выбран после ветвления, переключение на ветку с `bypass` → дописан `mode_change` `plan`, проекция даёт `plan`; список задач — `buildTaskList` новой ветки, клиенту ушёл `plan` с ним, записи `task` нет (SESM-3, TSK-7, §17.16.6).

@@ -21,28 +21,36 @@ final class MemorySessionStore implements SessionStore {
   MemorySessionStore({this.logger});
 
   final Logger? logger;
-  final _texts = <SessionId, String>{};
+  // Текст журнала копится в `StringBuffer`: `append` дописывает строку за
+  // O(1). Склейка `'$text$line\n'` копировала весь журнал на каждой записи,
+  // и наполнение длинной сессии шло за O(N²) (200 ходов по 40 шагов — около
+  // 19 с). Чтение (`open`, `list`, [textOf]) собирает строку целиком, как
+  // чтение файла.
+  final _texts = <SessionId, StringBuffer>{};
   final _corrupt = <SessionId, String>{};
 
   /// Журналы потомков: отдельно от [_texts], чтобы `open` и `list` их не
   /// видели (D7).
-  final _children = <SessionId, String>{};
+  final _children = <SessionId, StringBuffer>{};
+
+  /// Корень дерева каждого журнала потомка — для [delete].
+  final _childRoots = <SessionId, SessionId>{};
 
   /// Текст журнала, как был бы в файле; `null` — журнала нет.
-  String? textOf(SessionId id) => _texts[id] ?? _children[id];
+  String? textOf(SessionId id) => (_texts[id] ?? _children[id])?.toString();
 
   /// Строки карантина (`.corrupt`); `null` — карантина не было.
   String? corruptOf(SessionId id) => _corrupt[id];
 
   /// Подкладывает журнал как есть — например, оборванный при сбое.
-  void putText(SessionId id, String text) => _texts[id] = text;
+  void putText(SessionId id, String text) => _texts[id] = StringBuffer(text);
 
   @override
   Future<void> create(SessionHeader header) async {
     if (_texts.containsKey(header.id)) {
       throw StateError('session ${header.id.value} already exists');
     }
-    _texts[header.id] = '${jsonEncode(header.toJson())}\n';
+    _texts[header.id] = StringBuffer('${jsonEncode(header.toJson())}\n');
   }
 
   @override
@@ -57,7 +65,8 @@ final class MemorySessionStore implements SessionStore {
     if (_texts.containsKey(header.id) || _children.containsKey(header.id)) {
       throw StateError('session ${header.id.value} already exists');
     }
-    _children[header.id] = '${jsonEncode(header.toJson())}\n';
+    _children[header.id] = StringBuffer('${jsonEncode(header.toJson())}\n');
+    _childRoots[header.id] = parent.rootSessionId;
     return 'subagents/${parent.rootSessionId.value}/${header.id.value}.jsonl';
   }
 
@@ -69,11 +78,13 @@ final class MemorySessionStore implements SessionStore {
     final id = _childIdOf(journal);
     final (:text, :parsed) = _readChild(journal, id, rootSessionId);
     if (parsed.quarantine.isNotEmpty) {
-      _children[id] = parsed.onlyTailBroken
-          ? text.substring(0, text.lastIndexOf('\n') + 1)
-          : '${parsed.keptLines.join('\n')}\n';
+      _children[id] = StringBuffer(
+        parsed.onlyTailBroken
+            ? text.substring(0, text.lastIndexOf('\n') + 1)
+            : '${parsed.keptLines.join('\n')}\n',
+      );
     } else if (parsed.missingFinalNewline) {
-      _children[id] = '$text\n';
+      _children[id]!.write('\n');
     }
     return parsed.snapshot;
   }
@@ -96,7 +107,7 @@ final class MemorySessionStore implements SessionStore {
     SessionId rootSessionId,
   ) {
     final segments = journal.split('/');
-    final text = _children[id] ?? (throw SessionNotFound(id));
+    final text = (_children[id] ?? (throw SessionNotFound(id))).toString();
     final parsed = parseSessionLines(text, id: id, logger: logger);
     if (segments.length != 3 ||
         segments[1] != rootSessionId.value ||
@@ -127,12 +138,9 @@ final class MemorySessionStore implements SessionStore {
     if (line.contains('\n') || line.contains('\r')) {
       throw StateError('a journal line must not contain line breaks');
     }
-    if (_children[id] case final child?) {
-      _children[id] = '$child$line\n';
-      return;
-    }
-    final text = _texts[id] ?? (throw SessionNotFound(id));
-    _texts[id] = '$text$line\n';
+    (_children[id] ?? _texts[id] ?? (throw SessionNotFound(id)))
+      ..write(line)
+      ..write('\n');
   }
 
   @override
@@ -140,7 +148,7 @@ final class MemorySessionStore implements SessionStore {
 
   @override
   Future<SessionSnapshot> open(SessionId id) async {
-    final text = _texts[id] ?? (throw SessionNotFound(id));
+    final text = (_texts[id] ?? (throw SessionNotFound(id))).toString();
     final parsed = parseSessionLines(text, id: id, logger: logger);
     if (parsed.quarantine.isNotEmpty) {
       _corrupt[id] = [
@@ -150,11 +158,13 @@ final class MemorySessionStore implements SessionStore {
       ].join();
       // Те же шаги 5a–5b §8.6, что у файла: усечение оборванного хвоста или
       // переписывание из уцелевших строк.
-      _texts[id] = parsed.onlyTailBroken
-          ? text.substring(0, text.lastIndexOf('\n') + 1)
-          : '${parsed.keptLines.join('\n')}\n';
+      _texts[id] = StringBuffer(
+        parsed.onlyTailBroken
+            ? text.substring(0, text.lastIndexOf('\n') + 1)
+            : '${parsed.keptLines.join('\n')}\n',
+      );
     } else if (parsed.missingFinalNewline) {
-      _texts[id] = '$text\n';
+      _texts[id]!.write('\n');
     }
     return parsed.snapshot;
   }
@@ -167,7 +177,7 @@ final class MemorySessionStore implements SessionStore {
   }) async {
     final summaries = [
       for (final MapEntry(key: id, value: text) in _texts.entries)
-        if (_snapshotOrNull(id, text) case final snapshot?)
+        if (_snapshotOrNull(id, text.toString()) case final snapshot?)
           if (cwd == null || snapshot.header.cwd == cwd)
             summarize(snapshot, logger: logger),
     ];
@@ -176,6 +186,21 @@ final class MemorySessionStore implements SessionStore {
 
   @override
   Future<void> close(SessionId id) async {}
+
+  @override
+  Future<void> delete(SessionId id) async {
+    _texts.remove(id);
+    _corrupt.remove(id);
+    // Потомки дерева уходят вместе с корнем (DEL-1).
+    final descendants = [
+      for (final MapEntry(:key, :value) in _childRoots.entries)
+        if (value == id) key,
+    ];
+    for (final child in descendants) {
+      _children.remove(child);
+      _childRoots.remove(child);
+    }
+  }
 
   /// Только чтение для списка: журнал новой версии пропускается.
   SessionSnapshot? _snapshotOrNull(SessionId id, String text) {

@@ -22,6 +22,8 @@
 * `_meta.codelab.subagent`: у первого `tool_call` вызова `agent` — `{id, type}`; у финального `tool_call_update` — `{id, summary}`, при `failed` ещё `failure`. Отменённый `agent` с итогом ребёнка получает `content: []`, отменённый вызов другого инструмента — без `content` (D52 п. 1); так же — в реплее `session/load` и у вложенного `agent`, закрытого вместе с поддеревом (D53).
 * `_meta.codelab.task` у entries `plan` и `_meta.codelab.taskChange` (только вживую, не при реплее) — проекция `TaskListChanged`.
 
+Расширение change `add-session-management-actions` (design.md D2, D3, D5, D14, D16, D17): методы `_codelab/session/rename`, `_codelab/session/archive`, `_codelab/session/delete` работают по `sessionId` без загрузки сессии (`AgentRuntime.renameSession`/`archiveSession`/`deleteSession`), сырые params без типов в `codelab_acp_protocol` (`session_actions.dart`). Метод и ключ `agentCapabilities._meta.codelab.sessionActions` существуют, только если клиент объявил `sessionActions` с `version: 1` **и** у агента есть `sessionPersistence`; иначе `-32601`. `archived` идёт в `_meta.codelab` элементов `session/list` и в `session_info_update` только такому клиенту. `cwd` проверяется только на абсолютность (не ключ поиска, без `stat`). Команда-ярлык `/rename` объявляется всегда.
+
 ## 2. Границы
 
 * Пакет НЕ ДОЛЖЕН импортировать `dart:io`, `package:flutter/` и `package:codelab_acp_transports/io.dart` (PKG-3): правило `packages/dart/codelab_architecture_tests/test/support/rules.dart`, проверка — `melos run guard`.

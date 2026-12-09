@@ -203,7 +203,7 @@ void main() {
       stdioTransportFactory: (_) => agent,
     );
     final cubit = await pumpApp(tester, binding);
-    await tester.runAsync(() => cubit.startWith());
+    await driveInFakeZone(tester, () => cubit.startWith());
     await tester.pump();
     agent.drainSentMessages();
 
@@ -362,7 +362,7 @@ void main() {
         settingsPages: withConnection,
       );
       final cubit = await pumpApp(tester, binding);
-      await tester.runAsync(() => cubit.startWith());
+      await driveInFakeZone(tester, () => cubit.startWith());
       await tester.pump();
       agent.drainSentMessages();
       await createSession(tester, cubit, agent, 'session-B');
@@ -495,7 +495,7 @@ void main() {
         settingsPages: withConnection,
       );
       final cubit = await pumpApp(tester, binding);
-      await tester.runAsync(() => cubit.startWith());
+      await driveInFakeZone(tester, () => cubit.startWith());
       await tester.pump();
       agent.drainSentMessages();
       await createSession(tester, cubit, agent, 'session-1');
@@ -628,7 +628,7 @@ void main() {
         settingsPages: withConnection,
       );
       final cubit = await pumpApp(tester, binding);
-      await tester.runAsync(() => cubit.startWith());
+      await driveInFakeZone(tester, () => cubit.startWith());
       await tester.pump();
       return (cubit, agent);
     }
@@ -995,7 +995,7 @@ void main() {
       final listed = agent.sent.firstWhere(
         (m) => m is JsonRpcRequest && m.method == sessionListMethod,
       );
-      await tester.runAsync(() async {
+      await driveInFakeZone(tester, () async {
         // Проект восстановлен до подключения: ожидания (и его таймера) нет.
         await binding.scope
             .resolve<CodeLabShellParts>()
@@ -1224,7 +1224,7 @@ void main() {
         },
       );
       final cubit = await pumpApp(tester, binding);
-      await tester.runAsync(() => cubit.startOnLaunch());
+      await driveInFakeZone(tester, () => cubit.startOnLaunch());
       await tester.pump();
       agent.drainSentMessages();
       unawaited(cubit.createSession());
