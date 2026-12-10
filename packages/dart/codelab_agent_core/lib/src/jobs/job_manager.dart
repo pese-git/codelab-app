@@ -1,0 +1,466 @@
+import 'dart:async';
+import 'dart:convert';
+
+import '../cancel/cancel_token.dart';
+import '../env/background_shell.dart';
+import '../util/clock.dart';
+import '../util/ids.dart';
+import '../util/logger.dart';
+import '../util/result.dart';
+import 'job_output_sink.dart';
+import 'job_types.dart';
+
+/// Владелец фоновых задач одной корневой сессии.
+///
+/// Почему: фоновый процесс должен жить между ходами (dev-сервер), но не
+/// дольше сессии, и у него должен быть один владелец, а не набор таймеров в
+/// инструментах (JOB-3; design.md change `add-background-jobs`, D4, D5;
+/// `17-9-background-commands.md` §17.9.2.2). Конкретный класс: реализация
+/// одна, тесты используют фейковые `BackgroundProcess`, `Clock` и
+/// `IdGenerator` (`AGENTS.md` §13).
+///
+/// Для чего: регистрирует уже запущенные процессы ([start]), ведёт машину
+/// состояний `running → exited | killed | timedOut`, держит кольцо вывода и
+/// курсор модели ([read], [advanceCursor]), срок жизни, остановку ([kill],
+/// [closeAll]), очередь уведомлений о завершении ([pendingNotices],
+/// [acknowledgeNotice]) и пишет логи `job.start`, `job.end`,
+/// `job.kill_timeout` (без команды, `cwd` и вывода — D9).
+///
+/// Как использовать: `_Session` создаёт менеджер при открытии сессии с
+/// включённым фоновым режимом, кладёт в `ToolServices.jobs` и зовёт
+/// [closeAll] в `close()`. `ExecTool` до `spawn` спрашивает [startRefusal],
+/// после `spawn` отдаёт процесс в [start]. Переход состояния — синхронная
+/// проверка «ещё `running`?» и смена состояния до первого `await`: первый
+/// переход выигрывает любую гонку (D4, CON-005). Логгер приходит уже связанным
+/// с `session_id` (`BoundLogger`, D4, «Логи пишет менеджер»).
+final class JobManager {
+  JobManager({
+    required Clock clock,
+    required IdGenerator ids,
+    required Logger logger,
+    this.maxRunning = 4,
+    this.bufferBytes = 1 << 20,
+    this.killTimeout = const Duration(seconds: 5),
+  }) : _clock = clock,
+       _ids = ids,
+       _logger = logger;
+
+  /// Лимит одновременно работающих задач (`jobs.max_running`).
+  final int maxRunning;
+
+  /// Размер кольца вывода каждой задачи (`jobs.buffer_bytes`).
+  final int bufferBytes;
+
+  /// Предел ожидания остановки одного процесса (ENV-5).
+  final Duration killTimeout;
+
+  final Clock _clock;
+  final IdGenerator _ids;
+  final Logger _logger;
+
+  static const _idAlphabet = '0123456789abcdefghijklmnopqrstuvwxyz';
+  static const _noticeTailLines = 20;
+  static const _noticeTailBytes = 2048;
+  static const _closingText =
+      'Background commands are not available: the session is closing.';
+
+  final _jobs = <JobId, _Job>{};
+  final _order = <_Job>[];
+  final _notices = <JobNotice>[];
+  final _noticesChanged = StreamController<void>.broadcast();
+  var _closing = false;
+
+  /// Текст отказа в запуске до `spawn` или `null` (D4, фаза 1): закрытие
+  /// сессии или лимит [maxRunning]. Синхронно, процесс не создаётся.
+  String? startRefusal() {
+    if (_closing) return _closingText;
+    final busy = _order.where((j) => j.occupiesSlot).length;
+    if (busy >= maxRunning) {
+      return 'Background job limit reached: at most $maxRunning run at once. '
+          'Stop one with job_kill or wait for a notice.';
+    }
+    return null;
+  }
+
+  /// Регистрирует уже запущенный [process] (D4, фаза 2).
+  ///
+  /// Повторяет проверку [startRefusal] синхронно, до первого `await`: между
+  /// фазами был `await spawn`. При отказе останавливает и отпускает процесс,
+  /// id не выдаёт, задачу не регистрирует и возвращает `Err(текст)` — процесс
+  /// не остаётся без владельца ни на одном пути.
+  Future<Result<JobSnapshot, String>> start(
+    JobSpec spec,
+    BackgroundProcess process,
+  ) async {
+    final refusal = startRefusal();
+    if (refusal != null) {
+      await _killBounded(process);
+      await _release(process);
+      return Err(refusal);
+    }
+    final job = _Job(
+      id: _newId(),
+      spec: spec,
+      process: process,
+      startedAt: _clock.now(),
+    );
+    job.sink = JobOutputSink(
+      clock: _clock,
+      bufferBytes: bufferBytes,
+      onFlush: () => _wake(job),
+    );
+    _jobs[job.id] = job;
+    _order.add(job);
+    job.chunks = process.chunks.listen(job.sink.add, onError: (Object _) {});
+    job.lifetime = _clock.timer(spec.maxDuration, () {
+      if (job.state == JobState.running) _terminate(job, JobKillReason.timeout);
+    });
+    unawaited(
+      process.exited.then(
+        (exit) => _onExit(job, exit),
+        onError: (Object _) => _onExit(job, const ExecExit()),
+      ),
+    );
+    _logger.log(
+      LogLevel.info,
+      'job.start',
+      fields: {
+        'job_id': job.id,
+        'tool_call_id': spec.toolCallId,
+        'pid': process.pid,
+        'max_duration_s': spec.maxDuration.inSeconds,
+      },
+    );
+    return Ok(_snapshot(job));
+  }
+
+  /// Снимок задачи или `null`, если такого id нет в сессии.
+  JobSnapshot? lookup(JobId id) {
+    final job = _jobs[id];
+    return job == null ? null : _snapshot(job);
+  }
+
+  /// Все задачи сессии в порядке запуска, включая завершённые.
+  List<JobSnapshot> list() => [for (final job in _order) _snapshot(job)];
+
+  /// Читает вывод задачи [id].
+  ///
+  /// Без [offset] и [tailLines] начинает с курсора модели (D7); сам курсор
+  /// `read` не меняет никогда — его сдвигает инструмент после усечения
+  /// ([advanceCursor]). [tailLines] — последние строки, курсор не читает.
+  /// [wait] ждёт нового вывода после начальной позиции, терминального
+  /// состояния, срока `Clock` или [cancel]; отмена не ошибка (D4).
+  /// Неизвестный [id] — `StateError`: инструмент проверяет [lookup] раньше.
+  Future<JobRead> read(
+    JobId id, {
+    int? offset,
+    int? tailLines,
+    Duration wait = Duration.zero,
+    CancelToken? cancel,
+  }) async {
+    final job = _require(id);
+    if (wait > Duration.zero && tailLines == null) {
+      await _waitForOutput(job, offset ?? job.cursor, wait, cancel);
+    }
+    final slice = tailLines != null
+        ? job.sink.tail(tailLines)
+        : job.sink.read(offset ?? job.cursor);
+    return JobRead(
+      job: _snapshot(job),
+      text: slice.text,
+      from: slice.from,
+      to: slice.to,
+      total: slice.total,
+      gaps: slice.gaps,
+    );
+  }
+
+  /// Сдвигает курсор модели вперёд до [to] (D7). Только растёт: меньшее
+  /// значение игнорируется, поэтому параллельные `job_output` и явный
+  /// `offset` назад не теряют вывод. Неизвестный id игнорируется.
+  void advanceCursor(JobId id, int to) {
+    final job = _jobs[id];
+    if (job != null && to > job.cursor) job.cursor = to;
+  }
+
+  /// Останавливает задачу [id] по причине [reason] и ждёт остановки.
+  ///
+  /// Состояние меняется синхронно. Если задача уже не `running`, процесс не
+  /// трогается: возвращается снимок после той же остановки (D4, гонки).
+  /// Неизвестный [id] — `StateError`.
+  Future<JobSnapshot> kill(JobId id, JobKillReason reason) async {
+    final job = _require(id);
+    if (job.state == JobState.running) _terminate(job, reason);
+    await job.done.future;
+    return _snapshot(job);
+  }
+
+  /// Закрывает менеджер: останавливает все `running`-задачи параллельно
+  /// (`sessionClose`), не дольше [killTimeout] на задачу (D5). Повторный
+  /// вызов безвреден; новые запуски после начала закрытия отклоняются.
+  Future<void> closeAll() async {
+    _closing = true;
+    for (final job in List.of(_order)) {
+      if (job.state == JobState.running) {
+        _terminate(job, JobKillReason.sessionClose);
+      }
+    }
+    await Future.wait([for (final job in _order) job.done.future]);
+  }
+
+  /// Уведомления о завершении, ждущие записи в журнал: FIFO по `settledAt`,
+  /// копия, без удаления (D8).
+  List<JobNotice> get pendingNotices => List.unmodifiable(_notices);
+
+  /// Сколько уведомлений ждёт подтверждения.
+  int get pendingNoticeCount => _notices.length;
+
+  /// Удаляет уведомление задачи [id] после записи сообщения `job_notice`.
+  /// Повтор и неизвестный id безвредны (D8).
+  void acknowledgeNotice(JobId id) {
+    final before = _notices.length;
+    _notices.removeWhere((n) => n.id == id);
+    if (_notices.length != before) _noticesChanged.add(null);
+  }
+
+  /// Срабатывает на постановку и на подтверждение уведомления.
+  Stream<void> get noticesChanged => _noticesChanged.stream;
+
+  // --- внутреннее ---
+
+  _Job _require(JobId id) =>
+      _jobs[id] ?? (throw StateError('Unknown background job: $id'));
+
+  JobId _newId() {
+    while (true) {
+      final id = 'job_${_ids.nextChars(8, _idAlphabet)}';
+      if (!_jobs.containsKey(id)) return id;
+    }
+  }
+
+  JobSnapshot _snapshot(_Job job) => JobSnapshot(
+    id: job.id,
+    toolCallId: job.spec.toolCallId,
+    command: job.spec.command,
+    cwd: job.spec.cwd,
+    pid: job.process.pid,
+    trust: job.spec.trust,
+    state: job.state,
+    startedAt: job.startedAt,
+    endedAt: job.endedAt,
+    exitCode: job.exitCode,
+    signal: job.signal,
+    killedBy: job.killedBy,
+    outputBytes: job.sink.total,
+  );
+
+  /// Синхронный переход `running → [state]`; `false`, если уже терминальное.
+  bool _settle(_Job job, JobState state, {ExecExit? exit, JobKillReason? by}) {
+    if (job.state != JobState.running) return false;
+    job.state = state;
+    job.killedBy = by;
+    job.exitCode = exit?.exitCode;
+    job.signal = exit?.signal;
+    job.endedAt = _clock.now();
+    job.lifetime?.cancel();
+    job.lifetime = null;
+    _wake(job);
+    return true;
+  }
+
+  void _onExit(_Job job, ExecExit exit) {
+    if (job.state != JobState.running) {
+      // Процесс вышел посреди остановки: состояние уже решено, но код выхода
+      // нужен логу `job.end`.
+      job.exitCode ??= exit.exitCode;
+      job.signal ??= exit.signal;
+      return;
+    }
+    _settle(job, JobState.exited, exit: exit);
+    unawaited(_completeExit(job));
+  }
+
+  Future<void> _completeExit(_Job job) async {
+    job.sink.finish();
+    unawaited(job.chunks?.cancel());
+    _enqueueNotice(job);
+    _logEnd(job);
+    await _release(job.process);
+    job.done.complete();
+  }
+
+  void _terminate(_Job job, JobKillReason reason) {
+    _settle(
+      job,
+      reason == JobKillReason.timeout ? JobState.timedOut : JobState.killed,
+      by: reason,
+    );
+    unawaited(_stop(job));
+  }
+
+  Future<void> _stop(_Job job) async {
+    final timedOut = await _killBounded(job.process);
+    if (timedOut) {
+      _logger.log(
+        LogLevel.warning,
+        'job.kill_timeout',
+        fields: {'job_id': job.id},
+      );
+    }
+    job.sink.finish();
+    unawaited(job.chunks?.cancel());
+    // По `job_kill` модели и закрытию сессии уведомление не нужно: о
+    // решении знает тот, кто его принял (D8).
+    if (job.killedBy == JobKillReason.timeout) _enqueueNotice(job);
+    _logEnd(job);
+    await _release(job.process);
+    job.done.complete();
+  }
+
+  /// `kill()` не дольше [killTimeout]; `true`, если срок истёк.
+  Future<bool> _killBounded(BackgroundProcess process) async {
+    final expired = Completer<bool>();
+    final timer = _clock.timer(killTimeout, () {
+      if (!expired.isCompleted) expired.complete(true);
+    });
+    final stopped = process.kill().then(
+      (_) => false,
+      onError: (Object _) => false,
+    );
+    final result = await Future.any([stopped, expired.future]);
+    timer.cancel();
+    return result;
+  }
+
+  Future<void> _release(BackgroundProcess process) async {
+    try {
+      await process.release();
+    } on Object {
+      // Освобождение лучшее из возможного: задача уже терминальна.
+    }
+  }
+
+  void _enqueueNotice(_Job job) {
+    final snapshot = _snapshot(job);
+    final notice = JobNotice(
+      id: job.id,
+      job: snapshot,
+      tail: _noticeTail(job.sink),
+      settledAt: job.endedAt!,
+    );
+    var index = _notices.length;
+    while (index > 0 &&
+        _notices[index - 1].settledAt.isAfter(notice.settledAt)) {
+      index--;
+    }
+    _notices.insert(index, notice);
+    _noticesChanged.add(null);
+  }
+
+  /// Последние 20 строк, но не больше 2048 байт: целые строки, а единственная
+  /// строка длиннее — её последние байты от границы символа (D7).
+  String _noticeTail(JobOutputSink sink) {
+    final text = sink.tail(_noticeTailLines).text;
+    final bytes = utf8.encode(text);
+    if (bytes.length <= _noticeTailBytes) return text;
+    final start = bytes.length - _noticeTailBytes;
+    final newline = bytes.indexOf(0x0A, start - 1);
+    if (newline != -1 && newline + 1 < bytes.length) {
+      return utf8.decode(bytes.sublist(newline + 1), allowMalformed: true);
+    }
+    var cut = start;
+    while (cut < bytes.length && (bytes[cut] & 0xC0) == 0x80) {
+      cut++;
+    }
+    return utf8.decode(bytes.sublist(cut), allowMalformed: true);
+  }
+
+  void _logEnd(_Job job) {
+    _logger.log(
+      LogLevel.info,
+      'job.end',
+      fields: {
+        'job_id': job.id,
+        'state': job.state.name,
+        if (job.exitCode != null) 'exit_code': job.exitCode,
+        if (job.signal != null) 'signal': job.signal,
+        if (job.killedBy != null) 'killed_by': job.killedBy!.name,
+        'duration_ms': job.endedAt!.difference(job.startedAt).inMilliseconds,
+        'output_bytes': job.sink.total,
+      },
+    );
+  }
+
+  void _wake(_Job job) {
+    for (final waiter in List.of(job.waiters)) {
+      if (!waiter.isCompleted) waiter.complete();
+    }
+  }
+
+  Future<void> _waitForOutput(
+    _Job job,
+    int from,
+    Duration wait,
+    CancelToken? cancel,
+  ) async {
+    var expired = false;
+    final timer = _clock.timer(wait, () {
+      expired = true;
+      _wake(job);
+    });
+    var cancelled = cancel?.isCancelled ?? false;
+    cancel?.onCancel.then((_) {
+      cancelled = true;
+      _wake(job);
+    });
+    try {
+      while (job.sink.total <= from &&
+          job.state == JobState.running &&
+          !expired &&
+          !cancelled) {
+        final waiter = Completer<void>();
+        job.waiters.add(waiter);
+        try {
+          await waiter.future;
+        } finally {
+          job.waiters.remove(waiter);
+        }
+      }
+    } finally {
+      timer.cancel();
+    }
+  }
+}
+
+final class _Job {
+  _Job({
+    required this.id,
+    required this.spec,
+    required this.process,
+    required this.startedAt,
+  });
+
+  final JobId id;
+  final JobSpec spec;
+  final BackgroundProcess process;
+  final DateTime startedAt;
+  late final JobOutputSink sink;
+  StreamSubscription<String>? chunks;
+  ClockTimer? lifetime;
+  var state = JobState.running;
+  int? exitCode;
+  String? signal;
+  JobKillReason? killedBy;
+  DateTime? endedAt;
+  var cursor = 0;
+  final waiters = <Completer<void>>[];
+
+  /// Завершается, когда остановка закончена и процесс отпущен.
+  final done = Completer<void>();
+
+  /// Слот занят, пока процесс работает или ещё останавливается: вышедший сам
+  /// процесс слот освобождает сразу.
+  bool get occupiesSlot =>
+      state == JobState.running ||
+      (state != JobState.exited && !done.isCompleted);
+}

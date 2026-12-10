@@ -164,6 +164,18 @@ abstract final class Prompts {
     text:
         'Run a non-interactive shell command in the workspace. The tail of the output and a non-zero exit code are returned. A command that exceeds the timeout is stopped and reported as failed.',
   );
+  static const toolDescriptionsJobKill = PromptTemplate(
+    id: 'tool_descriptions.job_kill',
+    vars: {},
+    text:
+        'Stop a background command of this session by its job id and return the last lines of its output. Use it for dev servers and watchers you no longer need. A job that has already finished is reported as not running and is left alone.',
+  );
+  static const toolDescriptionsJobOutput = PromptTemplate(
+    id: 'tool_descriptions.job_output',
+    vars: {},
+    text:
+        'Read the output of a background command started with exec and run_in_background, or list the background jobs of this session when id is omitted. Each result says whether the job is still running and gives next_offset; a call without offset continues after the output you already read. Use tail for the last lines only, and wait_seconds to wait for new output or for the job to exit.',
+  );
   static const toolDescriptionsLs = PromptTemplate(
     id: 'tool_descriptions.ls',
     vars: {},
@@ -286,6 +298,8 @@ abstract final class Prompts {
     'tool_descriptions.agent': toolDescriptionsAgent,
     'tool_descriptions.edit': toolDescriptionsEdit,
     'tool_descriptions.exec': toolDescriptionsExec,
+    'tool_descriptions.job_kill': toolDescriptionsJobKill,
+    'tool_descriptions.job_output': toolDescriptionsJobOutput,
     'tool_descriptions.ls': toolDescriptionsLs,
     'tool_descriptions.read': toolDescriptionsRead,
     'tool_descriptions.search': toolDescriptionsSearch,

@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import '../util/posix_path.dart';
 import '../util/result.dart';
+import 'background_shell.dart';
 import 'execution_env.dart';
 
 /// Граница рабочей папки (`agent-core-architecture` §4.4).
@@ -75,19 +76,31 @@ abstract final class BoundedEnv {
       roots.isEmpty ? null : readOnlyFs,
       execInReadOnlyRoots,
     );
+    // ENV-4: каждая опциональная возможность видна у обёртки, только если она
+    // есть у внутреннего env; `BackgroundShell` — четвёртый признак выбора
+    // варианта (design.md change `add-background-jobs`, D3).
     return switch ((
       inner is DirectoryListing,
       inner is BinaryFiles,
       resolver != null,
+      inner is BackgroundShell,
     )) {
-      (false, false, false) => _Bounded(guard),
-      (true, false, false) => _BoundedL(guard),
-      (false, true, false) => _BoundedB(guard),
-      (false, false, true) => _BoundedR(guard),
-      (true, true, false) => _BoundedLB(guard),
-      (true, false, true) => _BoundedLR(guard),
-      (false, true, true) => _BoundedBR(guard),
-      (true, true, true) => _BoundedLBR(guard),
+      (false, false, false, false) => _Bounded(guard),
+      (true, false, false, false) => _BoundedL(guard),
+      (false, true, false, false) => _BoundedB(guard),
+      (false, false, true, false) => _BoundedR(guard),
+      (true, true, false, false) => _BoundedLB(guard),
+      (true, false, true, false) => _BoundedLR(guard),
+      (false, true, true, false) => _BoundedBR(guard),
+      (true, true, true, false) => _BoundedLBR(guard),
+      (false, false, false, true) => _BoundedS(guard),
+      (true, false, false, true) => _BoundedLS(guard),
+      (false, true, false, true) => _BoundedBS(guard),
+      (false, false, true, true) => _BoundedRS(guard),
+      (true, true, false, true) => _BoundedLBS(guard),
+      (true, false, true, true) => _BoundedLRS(guard),
+      (false, true, true, true) => _BoundedBRS(guard),
+      (true, true, true, true) => _BoundedLBRS(guard),
     };
   }
 }
@@ -366,4 +379,65 @@ final class _BoundedBR extends _Bounded with _Binary, _Resolver {
 
 final class _BoundedLBR extends _Bounded with _Listing, _Binary, _Resolver {
   _BoundedLBR(super.guard);
+}
+
+/// Фоновый запуск под границей рабочей папки (ENV-2, ENV-3).
+///
+/// Почему: `cwd` фоновой команды приходит от модели так же, как у `exec`, и
+/// проверяется тем же правилом: вне корня — `outsideWorkspace` до запуска.
+/// Подмешивается только когда внутренний env реализует [BackgroundShell]
+/// (ENV-4; design.md change `add-background-jobs`, D3).
+base mixin _Background on _Bounded implements BackgroundShell {
+  @override
+  Future<Result<BackgroundProcess, ExecError>> spawn(
+    String command,
+    BackgroundExecOptions options,
+  ) async {
+    final t = await _guard.target(options.cwd);
+    if (t == null || (t.readOnly && !_guard.execInRo)) {
+      return Err(
+        ExecError(
+          ExecErrorCode.outsideWorkspace,
+          message: 'working directory is outside the workspace: ${options.cwd}',
+        ),
+      );
+    }
+    return (_guard.inner as BackgroundShell).spawn(
+      command,
+      options.copyWith(cwd: t.abs),
+    );
+  }
+}
+
+final class _BoundedS extends _Bounded with _Background {
+  _BoundedS(super.guard);
+}
+
+final class _BoundedLS extends _Bounded with _Listing, _Background {
+  _BoundedLS(super.guard);
+}
+
+final class _BoundedBS extends _Bounded with _Binary, _Background {
+  _BoundedBS(super.guard);
+}
+
+final class _BoundedRS extends _Bounded with _Resolver, _Background {
+  _BoundedRS(super.guard);
+}
+
+final class _BoundedLBS extends _Bounded with _Listing, _Binary, _Background {
+  _BoundedLBS(super.guard);
+}
+
+final class _BoundedLRS extends _Bounded with _Listing, _Resolver, _Background {
+  _BoundedLRS(super.guard);
+}
+
+final class _BoundedBRS extends _Bounded with _Binary, _Resolver, _Background {
+  _BoundedBRS(super.guard);
+}
+
+final class _BoundedLBRS extends _Bounded
+    with _Listing, _Binary, _Resolver, _Background {
+  _BoundedLBRS(super.guard);
 }

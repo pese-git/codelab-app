@@ -1,5 +1,6 @@
 import '../cancel/cancel_token.dart';
 import '../env/execution_env.dart';
+import '../jobs/job_manager.dart';
 import '../llm/messages.dart';
 import '../llm/stream_function.dart';
 import '../loop/agent_events.dart';
@@ -164,6 +165,7 @@ final class ToolServices {
     required this.logger,
     ApprovalWaitMeter? approvalWait,
     TaskList? tasks,
+    this.jobs,
   }) : approvalWait = approvalWait ?? ApprovalWaitMeter(),
        tasks = tasks ?? SessionTaskList();
 
@@ -177,6 +179,13 @@ final class ToolServices {
   /// §17.16.2; change `add-subagents-and-tasks`, D13). Сессия кладёт сюда
   /// `SessionTaskList` с публикацией `TaskListChanged`.
   final TaskList tasks;
+
+  /// Фоновые задачи сессии (`agent-core/17-9-background-commands.md`
+  /// §17.9.2.2; change `add-background-jobs`, D4). `null` — фонового режима у
+  /// сессии нет (capability выключена, дочерняя сессия, env без
+  /// `BackgroundShell`): тогда нет ни параметра `run_in_background`, ни
+  /// инструментов `job_*` (HOST-4).
+  final JobManager? jobs;
 }
 
 /// Счётчик времени ожидания человека в текущем ходе корня.
