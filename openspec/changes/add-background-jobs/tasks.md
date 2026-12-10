@@ -74,7 +74,7 @@
 ### Проверки итерации 1 (`AGENTS.md` §21)
 
 - [ ] 1.29 `[agent]` `fvm dart format --set-exit-if-changed` изменённых файлов; `fvm dart analyze` в `codelab_agent_core`, `codelab_agent_io`, `codelab_agent_acp`, `codelab_embedded`, `apps/codelab_agent`; тесты этих пакетов; `melos run prompts:check`, `conformance:agent`, `conformance:embedded`, `test:e2e:cli:embedded`, `test:e2e:cli:dart-agent`, `web-compile`, `guard`.
-- [ ] 1.30 `[agent]` Ручная проверка на macOS в app по сценарию из proposal: «запусти проект» в Flutter-проекте → `exec` с `run_in_background`, ход продолжается, `job_output` показывает `Debug service listening`, `job_kill` останавливает; выход из app не оставляет процесса `flutter`. Итог — в описание PR.
+- [x] 1.30 `[agent]` Ручная проверка на macOS в app по сценарию из proposal: «запусти проект» в Flutter-проекте → `exec` с `run_in_background`, ход продолжается, `job_output` показывает `Debug service listening`, `job_kill` останавливает; выход из app не оставляет процесса `flutter`. Итог — в описание PR. Выполнено 2026-12-10 (embedded, MiniMax-M3, `~/TMP/first_app`): фоновый `flutter run -d chrome` — `job.start`, ход завершился через 14 с; `job_output`, список и `job_kill` без блокировки промптов, `job.end killed_by: model`, дерево процессов (включая Chrome) остановлено; таймаут 120 с у переднего плана; выход из app — `job.end killed_by: sessionClose`, сирот нет.
 
 ## 2. Итерация 2 — журнал и восстановление
 
