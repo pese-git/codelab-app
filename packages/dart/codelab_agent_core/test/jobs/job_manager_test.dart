@@ -618,9 +618,33 @@ void main() {
       );
       expect(process.releaseCalls, 1);
 
+      // Окно killTimeout (5 с) проходит, а процесс жив: слот не освобождается
+      // по таймеру и таймаут не логируется — сигнала не было (D4).
+      await clock.elapse(const Duration(seconds: 6));
+      expect(jobs.startRefusal(), contains('at most 1'));
+      expect(logger.eventsOf('job.kill_timeout'), isEmpty);
+
       await process.exit(signal: 'SIGKILL');
       await pumpEventQueue();
 
+      expect(jobs.startRefusal(), isNull);
+    });
+
+    test('kill() бросает, затем exited завершается ошибкой: лог '
+        'job.exit_unknown, слот освобождён', () async {
+      jobs = manager(maxRunning: 1);
+      final process = FakeBackgroundProcess(killThrows: true);
+      final job = await startOk(process);
+
+      await jobs.kill(job.id, JobKillReason.model);
+      expect(jobs.startRefusal(), isNotNull);
+
+      process.failExited(StateError('boom'));
+      await pumpEventQueue();
+
+      final logs = logger.eventsOf('job.exit_unknown');
+      expect(logs, hasLength(1));
+      expect(logs.single.fields['job_id'], job.id);
       expect(jobs.startRefusal(), isNull);
     });
 

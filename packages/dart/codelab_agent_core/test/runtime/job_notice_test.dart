@@ -348,6 +348,11 @@ void main() {
       await rig.clock.elapse(const Duration(seconds: 1));
       final failed = await first;
       expect(failed.reason, TurnEndReason.failed);
+      await pumpEventQueue();
+      expect(
+        rig.events.whereType<AgentError>().map((e) => e.cls),
+        contains(AgentErrorClass.storage),
+      );
 
       rig.recording.failAppends = false;
       await rig.run('дальше');
@@ -374,9 +379,23 @@ void main() {
       rig.recording.failAppends = true;
       final failed = await rig.run('дальше');
       expect(failed.reason, TurnEndReason.failed);
+      await pumpEventQueue();
+      expect(
+        rig.events.whereType<AgentError>().map((e) => e.cls),
+        contains(AgentErrorClass.storage),
+      );
+      // Сбойный ход не дошёл до модели (ошибка на записи слов пользователя),
+      // поэтому порядок смотрим в контексте следующего хода: уведомление уже
+      // в памяти агента и стоит перед словами пользователя (D8).
+      expect(rig.jobs!.pendingNoticeCount, 0);
 
       rig.recording.failAppends = false;
       await rig.run('ещё');
+
+      final texts = userTexts(rig.contexts.last);
+      final noticeAt = texts.indexWhere((t) => t.startsWith('<job-notice'));
+      expect(noticeAt, isNonNegative);
+      expect(noticeAt, lessThan(texts.indexOf('дальше')));
 
       expect(noticesIn(rig.contexts.last), hasLength(1));
       expect(rig.jobs!.pendingNoticeCount, 0);
