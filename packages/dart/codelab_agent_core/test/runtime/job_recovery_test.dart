@@ -1485,7 +1485,16 @@ void main() {
       expect(probe.terminated, isEmpty);
       expect(statusesOf(id), ['running', 'killed']);
       expect(jobLinesOf(store.textOf(id)!).last['killedBy'], 'session_close');
-      expect(noticesIn(rig.contexts.last), isEmpty);
+      // Итог закрытия — обычное уведомление D13.7 (как в «Закрытие сессии и
+      // следующее открытие»), а не уведомление восстановления: фраз про
+      // восстановление нет.
+      final notices = noticesIn(rig.contexts.last);
+      expect(notices, hasLength(1));
+      expect(
+        notices.single,
+        contains('stopped because the session was closed'),
+      );
+      expect(notices.single, isNot(contains('recovery')));
       expect(
         rig.logger.eventsOf('job.recovery'),
         isEmpty,

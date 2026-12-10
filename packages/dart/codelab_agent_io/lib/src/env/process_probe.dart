@@ -64,7 +64,7 @@ final class LocalProcessProbe implements ProcessProbe {
     final kill = _kill;
     if (kill == null) return true;
     try {
-      final result = await Process.run(kill, [
+      final result = await runTool(kill, [
         '-0',
         '$pid',
       ], environment: _cEnvironment);
@@ -83,7 +83,7 @@ final class LocalProcessProbe implements ProcessProbe {
     final ps = _ps;
     if (ps == null) return null;
     try {
-      final result = await Process.run(ps, [
+      final result = await runTool(ps, [
         '-o',
         'lstart=',
         '-p',
@@ -96,11 +96,20 @@ final class LocalProcessProbe implements ProcessProbe {
     }
   }
 
+  /// Завершает [pid] и его потомков (D13.9, меры 2, 7, 9).
+  ///
+  /// Порядок: снимок таблицы → проверка полноты (свой pid обязан быть в
+  /// снимке, иначе цепочку предков не построить — ошибка без сигналов) →
+  /// цель-агент, предок или init — [TreeTermination.protectedTarget] без
+  /// сигналов → сигналы потомкам цели с крайним сроком [_signalDeadline] от
+  /// начала вызова: он меньше внешнего срока ядра (7 с, D13.5), и `SIGKILL`
+  /// не придёт после записанного исхода. Мёртвый pid — пустая работа.
   @override
-  Future<void> terminateTree(int pid) async {
+  Future<TreeTermination> terminateTree(int pid) async {
+    final deadline = DateTime.now().add(_signalDeadline);
     if (Platform.isWindows) {
       await Process.run('taskkill', ['/T', '/F', '/PID', '$pid']);
-      return;
+      return TreeTermination.attempted;
     }
     // Без `ps` снимка нет, а сигналы «вслепую» недопустимы: ошибка до первого
     // сигнала (D13.9, мера 3).
@@ -109,8 +118,13 @@ final class LocalProcessProbe implements ProcessProbe {
       throw ProcessException('ps', const [], 'ps not found');
     }
     // Снимок до сигналов: после выхода корня потомки отдаются init и в
-    // таблице уже не связаны с ним. Мёртвый pid — пустая работа, не ошибка.
+    // таблице уже не связаны с ним.
     final parents = await processParents(ps: ps);
+    // Снимок без своего pid неполон (пустой вывод, обрезанная таблица):
+    // цепочки предков по нему нет, и защита агента молча не сработала бы.
+    if (!parents.containsKey(io.pid)) {
+      throw ProcessException(ps, const [], 'process table has no own pid');
+    }
     // Свой процесс и предки (до init включительно) не завершаются никогда
     // (D13.9, мера 2); init добавлен явно — в контейнере цепочка может
     // оборваться раньше.
@@ -121,7 +135,9 @@ final class LocalProcessProbe implements ProcessProbe {
     }
     // Цель — сам агент или его предок: сигналов нет вовсе (у предка в дереве
     // соседние программы пользователя).
-    if (pid <= 1 || protected.contains(pid)) return;
+    if (pid <= 1 || protected.contains(pid)) {
+      return TreeTermination.protectedTarget;
+    }
     final children = childrenOf(parents);
     final family = [pid];
     for (var i = 0; i < family.length; i++) {
@@ -129,11 +145,20 @@ final class LocalProcessProbe implements ProcessProbe {
     }
     // Потомки агента (живые задачи, MCP) не исключаются: законная уборка
     // сироты того же процесса (D13.9, мера 2).
-    await terminatePids([
-      for (final p in family)
-        if (!protected.contains(p)) p,
-    ], ps: ps);
+    await terminatePids(
+      [
+        for (final p in family)
+          if (!protected.contains(p)) p,
+      ],
+      ps: ps,
+      deadline: deadline,
+    );
+    return TreeTermination.attempted;
   }
+
+  /// Крайний срок сигналов `terminateTree`: меньше внешнего срока ядра 7 с
+  /// (D13.5) на запас для `SIGKILL`; решение Q15.
+  static const _signalDeadline = Duration(milliseconds: 6500);
 
   static const _cEnvironment = {'LC_ALL': 'C'};
 }

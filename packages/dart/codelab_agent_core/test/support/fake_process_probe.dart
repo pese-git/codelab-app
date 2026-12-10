@@ -42,7 +42,12 @@ final class FakeProcessProbe implements ProcessProbe {
     this.onIsAlive,
     this.onStartTime,
     this.onTerminate,
+    this.answer = TreeTermination.attempted,
   }) : alive = alive ?? {};
+
+  /// Ответ `terminateTree` (D13.1): `protectedTarget` — цель агент или его
+  /// предок, процесс из [alive] не удаляется; `attempted` — как обычно.
+  final TreeTermination answer;
 
   /// Подменяет ответ `isAlive`; `call` — номер вызова (с единицы).
   Future<bool> Function(int pid, int call)? onIsAlive;
@@ -102,13 +107,17 @@ final class FakeProcessProbe implements ProcessProbe {
   });
 
   @override
-  Future<void> terminateTree(int pid) => _track(() async {
+  Future<TreeTermination> terminateTree(int pid) => _track(() async {
     terminated.add(pid);
     final hook = onTerminate;
-    if (hook != null) return hook(pid);
+    if (hook != null) {
+      await hook(pid);
+      return answer;
+    }
     final error = terminateError;
     if (error != null) throw error;
-    alive.remove(pid);
+    if (answer == TreeTermination.attempted) alive.remove(pid);
+    return answer;
   });
 }
 

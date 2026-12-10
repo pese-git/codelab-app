@@ -4,6 +4,7 @@ import 'dart:io' as io;
 import 'dart:typed_data';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
+import 'package:meta/meta.dart';
 
 import 'local_host_paths.dart';
 import 'host_variables.dart';
@@ -57,13 +58,15 @@ final class LocalExecutionEnv
     HostPaths? hostPaths,
     String? shell,
     Map<String, String>? hostEnvironment,
-  }) : this._(cwd, hostPaths ?? localHostPaths, shell, hostEnvironment);
+    @visibleForTesting String? ps,
+  }) : this._(cwd, hostPaths ?? localHostPaths, shell, hostEnvironment, ps);
 
   LocalExecutionEnv._(
     String cwd,
     this.hostPaths,
     String? shell,
     Map<String, String>? hostEnvironment,
+    this._ps,
   ) : _shell = shell ?? (hostPaths.isWindows ? 'cmd.exe' : '/bin/sh'),
       _hostEnvironment = hostEnvironment ?? io.Platform.environment,
       cwd = _coreCwd(cwd, hostPaths);
@@ -76,6 +79,10 @@ final class LocalExecutionEnv
   final HostPaths hostPaths;
   final String _shell;
   final Map<String, String> _hostEnvironment;
+
+  /// Путь к `ps` вместо найденного по умолчанию: шов тестов «без ps»
+  /// (D13.9, мера 3); `null` — как у публичного конструктора.
+  final String? _ps;
 
   static String _coreCwd(String cwd, HostPaths hostPaths) {
     // Форма ядра (`/c/proj`) на Windows приходит от сервера ACP; `//…` — UNC в
@@ -315,7 +322,14 @@ final class LocalExecutionEnv
     final end = await ended.future;
     timer?.cancel();
     if (end is! _Exited) {
-      await terminateTree(process);
+      // Остановка корня не зависит от `ps` (D13.9, мера 3): ошибка снимка
+      // означает лишь необойдённых потомков, а результат остаётся обычным
+      // таймаутом или отменой (D10), а не исключением из `exec`.
+      try {
+        await terminateTree(process, ps: _ps);
+      } on Object {
+        // Корень уже остановлен по handle; потомки не обойдены.
+      }
     }
     // A grandchild may inherit a pipe and keep it open: unsubscribe after
     // the grace period (§4.6, step 7).
@@ -413,7 +427,7 @@ final class LocalExecutionEnv
     String command,
     BackgroundExecOptions options,
   ) async => switch (await _start(command, options.cwd, options.env)) {
-    Ok(:final value) => Ok(_LocalBackgroundProcess(value)),
+    Ok(:final value) => Ok(_LocalBackgroundProcess(value, _ps)),
     Err(:final error) => Err(error),
   };
 
@@ -453,7 +467,7 @@ final class _Cancelled extends _End {
 /// зовёт [kill] и [release]; оба идемпотентны. Выход определяется по
 /// `exitCode` процесса: отрицательный код — сигнал.
 final class _LocalBackgroundProcess implements BackgroundProcess {
-  _LocalBackgroundProcess(this._process) {
+  _LocalBackgroundProcess(this._process, this._ps) {
     final decoder = Utf8Decoder(allowMalformed: true);
     // Два пайпа в один поток: порядок чанков — порядок поступления.
     _subscriptions = [
@@ -473,6 +487,7 @@ final class _LocalBackgroundProcess implements BackgroundProcess {
   }
 
   final io.Process _process;
+  final String? _ps;
   final _chunks = StreamController<String>();
   late final List<StreamSubscription<String>> _subscriptions;
   late final List<Future<void>> _pipes;
@@ -507,8 +522,11 @@ final class _LocalBackgroundProcess implements BackgroundProcess {
     }
   }();
 
+  /// Корень останавливается по handle даже без `ps`; тогда `kill()`
+  /// завершается ошибкой снимка — потомки не обойдены, и менеджер пишет
+  /// `job.kill_failed` (D13.9, мера 3, D4).
   @override
-  Future<void> kill() => _killing ??= terminateTree(_process);
+  Future<void> kill() => _killing ??= terminateTree(_process, ps: _ps);
 
   @override
   Future<void> release() => _drain();
