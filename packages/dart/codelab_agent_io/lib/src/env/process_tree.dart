@@ -235,18 +235,21 @@ Future<List<int>> descendantsOf(int root, {String? ps}) async {
 /// дети, поэтому выход определяется по таблице процессов. [ps] — см.
 /// [processParents].
 ///
-/// [deadline] — крайний срок действия (D13.9, мера 9): после него `SIGKILL`
-/// не отправляется, а вызов завершается [TimeoutException] — внешний срок
-/// ядра уже истёк, и поздний сигнал пришёл бы после записанного исхода.
-/// `null` — прежнее поведение (MCP: потомки своего ребёнка, внешнего срока
-/// ядра нет). Проверка присутствия по таблице fail-closed ([processParents]):
+/// [deadline] — крайний срок действия, отсчитываемый от входа в функцию
+/// (D13.9, мера 9): после него `SIGKILL` не отправляется, а вызов завершается
+/// [TimeoutException] — внешний срок ядра уже истёк, и поздний сигнал пришёл
+/// бы после записанного исхода. Срок и пауза измеряются `Stopwatch`
+/// (монотонные часы): перевод настенных часов не сдвигает ни срок, ни паузу
+/// перед `SIGKILL`. `null` — прежнее поведение (MCP: потомки своего ребёнка,
+/// внешнего срока ядра нет). Проверка присутствия по таблице fail-closed ([processParents]):
 /// ошибка `ps` — исключение, а не «все мертвы».
 Future<void> terminatePids(
   List<int> pids, {
   Duration grace = const Duration(seconds: 5),
   String? ps,
-  DateTime? deadline,
+  Duration? deadline,
 }) async {
+  final watch = Stopwatch()..start();
   var alive = await _alive(pids, ps);
   if (alive.isEmpty) {
     return;
@@ -254,9 +257,9 @@ Future<void> terminatePids(
   for (final pid in alive) {
     Process.killPid(pid, ProcessSignal.sigterm);
   }
-  bool expired() => deadline != null && !DateTime.now().isBefore(deadline);
-  final pauseEnd = DateTime.now().add(grace);
-  while (DateTime.now().isBefore(pauseEnd)) {
+  bool expired() => deadline != null && watch.elapsed >= deadline;
+  final pauseStart = watch.elapsed;
+  while (watch.elapsed - pauseStart < grace) {
     if (expired()) throw _deadlineExceeded();
     alive = await _alive(alive, ps);
     if (alive.isEmpty) {

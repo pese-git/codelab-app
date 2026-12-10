@@ -69,6 +69,8 @@ sequenceDiagram
 4. Не вышел — `terminateTree`: `SIGTERM` дереву, до 5 секунд, `SIGKILL`. Затем ещё до 2 секунд на код выхода; если процесс его так и не отдал (после `SIGKILL` не бывает), закрытие завершается без кода, чтобы не подвешивать закрытие сессии.
 5. **Потомки, пережившие корень** (проигнорировали EOF), — `terminatePids`: `SIGTERM`, до 5 секунд по таблице процессов, `SIGKILL`. На Windows `descendantsOf` возвращает пустой список, а `terminateTree` вызывает `taskkill /T /F` (ветка проверяется вручную, см. [главу 13](13-troubleshooting.md#после-закрытия-остались-процессы)).
 
+Если снимок потомков или остановка по таблице процессов не удались, закрытие всё равно доводится до конца, а в лог пишется один `mcp.server.tree_walk_failed` (`warning`, поле `server`, без текста ошибки) на закрытие.
+
 Тесты: `a server that ignores EOF and SIGTERM is killed with its descendants within 10 s` и `a descendant that ignores EOF and SIGTERM does not outlive a root that left on EOF`.
 
 Когда процесс вышел (сам, по `close` или после слишком длинной строки), `_complete` дочитывает каналы не дольше 1 секунды (потомок мог унаследовать канал), отменяет подписки, закрывает поток, пишет `mcp.server.closed` (info, поля `server`, `transport: stdio`, `exit_code`) и завершает `done` значением `McpTransportClosed(reason, exitCode)`. Причина: `message too large`, `closed` (запрошено `close`) или `process exited`.

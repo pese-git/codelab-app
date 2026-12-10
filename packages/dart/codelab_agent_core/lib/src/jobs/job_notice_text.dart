@@ -78,7 +78,9 @@ String _statusPhrase(JobSnapshot job, String duration) => switch (job.state) {
 
 /// Базовая фраза `interrupted` и добавка по исходу восстановления (D13.7):
 /// `gone` и `unknown` у локальной задачи добавки не имеют; `left` даёт модели
-/// `pid` (только когда он подтверждён пробой этой машины, D13.6).
+/// `pid` только когда время старта процесса подтверждено пробой
+/// (`pidConfirmed`, Q17, D13.6): иначе снимок строится с `pid: null`, и фраза
+/// не называет pid, который мог достаться чужому процессу.
 String _interruptedPhrase(JobSnapshot job) {
   const base =
       'The background command stopped being tracked: the session was closed '
@@ -87,6 +89,7 @@ String _interruptedPhrase(JobSnapshot job) {
     JobRecovery.killed => ' It was terminated during recovery.',
     JobRecovery.left when job.pid != null =>
       ' It may still be running (pid ${job.pid}).',
+    JobRecovery.left => ' It may still be running.',
     JobRecovery.unknown when job.kind == BackgroundEnvKind.terminal =>
       ' It ran in the client terminal; its state is unknown.',
     _ => '',

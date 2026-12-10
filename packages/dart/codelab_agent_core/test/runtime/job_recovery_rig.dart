@@ -22,9 +22,10 @@ import '../support/spawning_env.dart';
 /// (`loadSession`) над общим хранилищем, с пробой процессов и часами теста,
 /// которые тест двигает сам.
 ///
-/// Как использовать: `RecoveryRig(store, probe, steps)`; [clock] — часы теста (иначе
-/// свои), [env] — окружение с фоновым shell (иначе `SpawningEnv()`); открытие из журнала — `rig.runtime.loadSession`, новая сессия с
-/// фоновым `exec` — `rig.runtime.createSession` и `rig.session.prompt`.
+/// Как использовать: `RecoveryRig(store, probe, steps)`; [clock] — часы теста
+/// (иначе свои), [env] — окружение с фоновым shell (иначе `SpawningEnv()`);
+/// открытие из журнала — `rig.runtime.loadSession`, новая сессия с фоновым
+/// `exec` — `rig.runtime.createSession` и `rig.session.prompt`.
 final class RecoveryRig {
   RecoveryRig(
     SessionStore store,
@@ -73,6 +74,13 @@ final class RecoveryRig {
   late AgentSession session;
 }
 
+/// Открытая из журнала сессия и удобные чтения её запросов к модели.
+///
+/// Почему: тесты восстановления проверяют, что модель получила (или не
+/// получила) уведомление в запросе, а не внутренности сессии.
+///
+/// Как использовать: после `loadSession` — `RecoveryOpened(rig)`; [prompt]
+/// делает ход, [notices] читает уведомления `<job-notice` запроса по номеру.
 final class RecoveryOpened {
   RecoveryOpened(this.rig);
 

@@ -304,7 +304,12 @@ final class AgentHost {
     // нельзя (HOST-2).
     // Один локальный env хоста: и базовое окружение инструментов, и чтение
     // файлов проекта идут через один и тот же экземпляр.
-    final localEnv = LocalExecutionEnv(cwd: root, hostPaths: style);
+    // Логгер хоста — для `exec.tree_walk_failed` (D13.9, меры 3 и 6).
+    final localEnv = LocalExecutionEnv(
+      cwd: root,
+      hostPaths: style,
+      logger: logger,
+    );
     // Пути PERM-11 (D8): те же входы, что у загрузки конфига. Сценарий
     // `--llm-script` `$CODELAB_HOME` не читает, поэтому защищает только
     // список §7.6.1. Непредставимый путь защиты (UNC, недопустимый сегмент у

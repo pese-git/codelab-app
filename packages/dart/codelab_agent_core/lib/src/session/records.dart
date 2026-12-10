@@ -331,6 +331,9 @@ sealed class SessionRecord {
         killedBy: json['killedBy'] as String?,
         notice: json['notice'] as bool?,
         recovery: json['recovery'] as String?,
+        // Пишется только `true` (D13.4): `false` и прочее читаются как
+        // отсутствие подтверждения.
+        pidConfirmed: json['pidConfirmed'] == true ? true : null,
         pid: json['pid'] as int?,
         procStart: _optionalTime(json['procStart']),
         host: json['host'] as String?,
@@ -817,6 +820,7 @@ final class JobRecord extends SessionRecord {
     this.killedBy,
     this.notice,
     this.recovery,
+    this.pidConfirmed,
     this.pid,
     this.procStart,
     this.host,
@@ -840,6 +844,7 @@ final class JobRecord extends SessionRecord {
     'killedBy',
     'notice',
     'recovery',
+    'pidConfirmed',
     'pid',
     'procStart',
     'host',
@@ -869,6 +874,13 @@ final class JobRecord extends SessionRecord {
 
   /// `killed`, `left`, `gone`, `unknown`; только у `interrupted`.
   final String? recovery;
+
+  /// Время старта процесса подтверждено пробой при восстановлении, и
+  /// уведомление `left` называет [pid] (решение Q17, D13.4, D13.6, D13.7).
+  /// Пишется только `true` и только у `interrupted` с `recovery: left`;
+  /// `null` — `pid` в уведомление не попадает. Незнакомое старому ядру поле
+  /// сохраняется в `extra`, поэтому добавление совместимо.
+  final bool? pidConfirmed;
 
   /// Pid процесса задачи; только `local`.
   final int? pid;
@@ -909,6 +921,7 @@ final class JobRecord extends SessionRecord {
     'killedBy': ?killedBy,
     'notice': ?notice,
     'recovery': ?recovery,
+    'pidConfirmed': ?pidConfirmed,
     'pid': ?pid,
     'procStart': ?(procStart == null ? null : _formatSeconds(procStart!)),
     'host': ?host,

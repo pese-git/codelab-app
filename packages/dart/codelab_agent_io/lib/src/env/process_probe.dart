@@ -106,7 +106,8 @@ final class LocalProcessProbe implements ProcessProbe {
   /// не придёт после записанного исхода. Мёртвый pid — пустая работа.
   @override
   Future<TreeTermination> terminateTree(int pid) async {
-    final deadline = DateTime.now().add(_signalDeadline);
+    // Монотонные часы: срок не зависит от перевода времени (мера 9).
+    final watch = Stopwatch()..start();
     if (Platform.isWindows) {
       await Process.run('taskkill', ['/T', '/F', '/PID', '$pid']);
       return TreeTermination.attempted;
@@ -151,7 +152,7 @@ final class LocalProcessProbe implements ProcessProbe {
           if (!protected.contains(p)) p,
       ],
       ps: ps,
-      deadline: deadline,
+      deadline: _signalDeadline - watch.elapsed,
     );
     return TreeTermination.attempted;
   }

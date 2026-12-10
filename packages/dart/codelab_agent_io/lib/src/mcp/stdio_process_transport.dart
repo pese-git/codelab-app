@@ -265,6 +265,8 @@ final class StdioProcessTransport implements McpTransport {
   /// `_done`.
   Future<void> _shutdown() async {
     _closeRequested = true;
+    // Ошибка снимка или остановки — один лог на закрытие (D13.9, мера 6).
+    var walkFailed = false;
     // Потомков снимаем ДО закрытия stdin: если корень выйдет по EOF, они
     // отдадутся init, и найти их по дереву уже нельзя. `npx`-обёртка
     // порождает сервер, который может пережить корень.
@@ -272,6 +274,7 @@ final class StdioProcessTransport implements McpTransport {
     try {
       family = await descendantsOf(_process.pid, ps: _ps);
     } on Object {
+      walkFailed = true;
       family = const [];
     }
     // Не ждём закрытия: при полном канале и сервере, который не читает,
@@ -283,6 +286,7 @@ final class StdioProcessTransport implements McpTransport {
         await terminateTree(_process, grace: _exitAfterTerm, ps: _ps);
       } on Object {
         // Корень остановлен по handle; не обойдены только потомки.
+        walkFailed = true;
       }
       // `terminateTree` шлёт `SIGKILL` и не ждёт выхода.
       final killed = await _exitCode(_exitAfterKill);
@@ -297,6 +301,15 @@ final class StdioProcessTransport implements McpTransport {
       await terminatePids(family, grace: _exitAfterTerm, ps: _ps);
     } on Object {
       // Проверка присутствия не удалась: потомки не подтверждены.
+      walkFailed = true;
+    }
+    if (walkFailed) {
+      // Только имя сервера, без текста ошибки: в нём мог бы быть путь `ps`.
+      _logger.log(
+        LogLevel.warning,
+        'mcp.server.tree_walk_failed',
+        fields: {'server': _server},
+      );
     }
     await _done.future;
   }

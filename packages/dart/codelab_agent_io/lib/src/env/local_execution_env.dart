@@ -46,6 +46,11 @@ const _fixedVariables = {
 /// `workingDirectoryProblem` и сообщает пользователю, поэтому конструктор
 /// бросает `ArgumentError` (причина в тексте, путь — нет), а не возвращает
 /// значение.
+///
+/// [logger] (необязательный) — логгер хоста: ошибка снимка дерева процессов
+/// при остановке `exec` и `kill()` фоновой задачи пишется предупреждением
+/// `exec.tree_walk_failed` без полей и текста ошибки (D13.9, мера 6); без
+/// логгера ошибка не пишется.
 final class LocalExecutionEnv
     implements
         ExecutionEnv,
@@ -59,7 +64,15 @@ final class LocalExecutionEnv
     String? shell,
     Map<String, String>? hostEnvironment,
     @visibleForTesting String? ps,
-  }) : this._(cwd, hostPaths ?? localHostPaths, shell, hostEnvironment, ps);
+    Logger? logger,
+  }) : this._(
+         cwd,
+         hostPaths ?? localHostPaths,
+         shell,
+         hostEnvironment,
+         ps,
+         logger,
+       );
 
   LocalExecutionEnv._(
     String cwd,
@@ -67,6 +80,7 @@ final class LocalExecutionEnv
     String? shell,
     Map<String, String>? hostEnvironment,
     this._ps,
+    this._logger,
   ) : _shell = shell ?? (hostPaths.isWindows ? 'cmd.exe' : '/bin/sh'),
       _hostEnvironment = hostEnvironment ?? io.Platform.environment,
       cwd = _coreCwd(cwd, hostPaths);
@@ -83,6 +97,10 @@ final class LocalExecutionEnv
   /// Путь к `ps` вместо найденного по умолчанию: шов тестов «без ps»
   /// (D13.9, мера 3); `null` — как у публичного конструктора.
   final String? _ps;
+
+  /// Логгер хоста для `exec.tree_walk_failed` (D13.9, меры 3 и 6); `null` —
+  /// ошибка снимка дерева не пишется (тесты, одноразовые окружения).
+  final Logger? _logger;
 
   static String _coreCwd(String cwd, HostPaths hostPaths) {
     // Форма ядра (`/c/proj`) на Windows приходит от сервера ACP; `//…` — UNC в
@@ -328,7 +346,9 @@ final class LocalExecutionEnv
       try {
         await terminateTree(process, ps: _ps);
       } on Object {
-        // Корень уже остановлен по handle; потомки не обойдены.
+        // Корень уже остановлен по handle; потомки не обойдены. Без полей и
+        // текста ошибки: в нём мог бы оказаться путь `ps` (D9, D13.9).
+        _logTreeWalkFailed(_logger);
       }
     }
     // A grandchild may inherit a pipe and keep it open: unsubscribe after
@@ -427,7 +447,7 @@ final class LocalExecutionEnv
     String command,
     BackgroundExecOptions options,
   ) async => switch (await _start(command, options.cwd, options.env)) {
-    Ok(:final value) => Ok(_LocalBackgroundProcess(value, _ps)),
+    Ok(:final value) => Ok(_LocalBackgroundProcess(value, _ps, _logger)),
     Err(:final error) => Err(error),
   };
 
@@ -467,7 +487,7 @@ final class _Cancelled extends _End {
 /// зовёт [kill] и [release]; оба идемпотентны. Выход определяется по
 /// `exitCode` процесса: отрицательный код — сигнал.
 final class _LocalBackgroundProcess implements BackgroundProcess {
-  _LocalBackgroundProcess(this._process, this._ps) {
+  _LocalBackgroundProcess(this._process, this._ps, this._logger) {
     final decoder = Utf8Decoder(allowMalformed: true);
     // Два пайпа в один поток: порядок чанков — порядок поступления.
     _subscriptions = [
@@ -488,6 +508,7 @@ final class _LocalBackgroundProcess implements BackgroundProcess {
 
   final io.Process _process;
   final String? _ps;
+  final Logger? _logger;
   final _chunks = StreamController<String>();
   late final List<StreamSubscription<String>> _subscriptions;
   late final List<Future<void>> _pipes;
@@ -524,10 +545,26 @@ final class _LocalBackgroundProcess implements BackgroundProcess {
 
   /// Корень останавливается по handle даже без `ps`; тогда `kill()`
   /// завершается ошибкой снимка — потомки не обойдены, и менеджер пишет
-  /// `job.kill_failed` (D13.9, мера 3, D4).
+  /// `job.kill_failed` (D13.9, мера 3, D4). Ошибка снимка пишется ещё и здесь
+  /// как `exec.tree_walk_failed` (без полей и текста), потом пробрасывается.
   @override
-  Future<void> kill() => _killing ??= terminateTree(_process, ps: _ps);
+  Future<void> kill() => _killing ??= _terminate();
+
+  Future<void> _terminate() async {
+    try {
+      await terminateTree(_process, ps: _ps);
+    } on Object {
+      _logTreeWalkFailed(_logger);
+      rethrow;
+    }
+  }
 
   @override
   Future<void> release() => _drain();
 }
+
+/// Предупреждение об ошибке снимка дерева процессов (D13.9, меры 3 и 6):
+/// корень остановлен по handle, не обойдены только потомки. Без полей, текста
+/// ошибки и стека: в них мог бы оказаться путь `ps` или текст ОС.
+void _logTreeWalkFailed(Logger? logger) =>
+    logger?.log(LogLevel.warning, 'exec.tree_walk_failed');

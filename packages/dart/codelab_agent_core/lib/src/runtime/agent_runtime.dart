@@ -805,6 +805,15 @@ final class AgentRuntimeImpl implements AgentRuntime {
         // Ошибка закрытия — дело вызвавшего `close()`; для нас важен конец.
       }
     }
+    // D13.8, «Гонка `close()` и `loadSession`»: ответ «в рантайме открыта
+    // другая сессия с тем же id» фиксируется СИНХРОННО сразу после ожидания и
+    // до чтения журнала — он описывает состояние не позже снимка. Ленивое
+    // вычисление после `_store.open` принимало задачи сессии, закрытой между
+    // чтением и проверкой, за сирот. Закрытая сессия (`_closeDone`) открытой
+    // не считается: её итог уже в журнале; начавшая закрываться после
+    // ожидания остаётся живым владельцем (безопасная сторона). Открываемой
+    // сессии в `_sessions` ещё нет, поэтому `identical` не нужен.
+    final ownerSessionOpen = _sessions.any((s) => s.id == id && !s._closeDone);
     final snapshot = await _store.open(id);
     final restored = buildLlmContext(snapshot);
     final resolved = await _canonicalCwd(cwd ?? snapshot.header.cwd);
@@ -859,21 +868,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       await session._heal();
       // Задачи, оставшиеся `running` после сбоя, — до выдачи сессии, а не
       // лениво на первом `prompt()` (D13.5).
-      await session._recoverJobs(
-        // Рантайм-восстановитель уже в `_sessions`, но владельцем ещё не
-        // стал: «открыта здесь» — это другая сессия с тем же id (D13.8).
-        // Закрытая сессия остаётся в `_sessions` и открытой не считается: её
-        // задачи остановлены при `close()` (D5), а уведомление ждёт нас.
-        // Начавшая закрываться, но не закончившая `close()` — ещё открыта
-        // (D13.8): так выходит сессия, закрытие которой началось после
-        // ожидания выше.
-        ownerSessionOpen: () => _sessions.any(
-          (s) =>
-              !identical(s, session) &&
-              s.id == id &&
-              (!s._closed || !s._closeDone),
-        ),
-      );
+      await session._recoverJobs(ownerSessionOpen: ownerSessionOpen);
       if (restored.model case final journal?
           when journal.provider != chosen.provider ||
               journal.modelId != chosen.id) {
@@ -4811,11 +4806,11 @@ final class _Session implements AgentSession {
   ///
   /// Задачи и уведомления живого владельца (`ownerPid`, D13.8) не трогаются:
   /// лог `job.recovery action: owner_alive` без pid, записи нет.
-  Future<void> _recoverJobs({required bool Function() ownerSessionOpen}) async {
+  Future<void> _recoverJobs({required bool ownerSessionOpen}) async {
     final probe = _services.processProbe;
     final owner = OwnerLiveness(
       probe: probe,
-      ownerSessionOpen: ownerSessionOpen,
+      ownerSessionOpen: () => ownerSessionOpen,
       clock: _services.clock,
     );
     final result = await recoverOrphans(
@@ -4835,6 +4830,7 @@ final class _Session implements AgentSession {
           'session_id': id.value,
           'skipped': result.skipped,
           'limit': recoveryMaxRecords,
+          'owner_limit': recoveryMaxOwners,
         },
       );
     }
@@ -4861,6 +4857,7 @@ final class _Session implements AgentSession {
           timestamp: at,
           // Владелец уведомления — мы, если его примет наш менеджер (D13.8).
           ownerPid: _jobs == null ? null : probe?.pid,
+          pidConfirmed: job.pidConfirmed,
         ),
         durable: true,
       );

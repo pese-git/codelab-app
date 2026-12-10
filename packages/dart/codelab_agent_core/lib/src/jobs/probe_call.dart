@@ -13,9 +13,9 @@ const probeCallTimeout = Duration(seconds: 5);
 /// `loadSession` и результат `exec`. Результат вызова после срока
 /// отбрасывается, его поздняя ошибка не теряется в зоне как необработанная.
 ///
-/// Как использовать: `boundedCallOr(clock, timeout, () => probe.terminateTree(pid))`
-/// — `null` значит «ошибка или срок»; для вызовов с безопасным ответом —
-/// [boundedProbeCall].
+/// Как использовать: `boundedCallOr(clock, timeout,
+/// () => probe.terminateTree(pid))` — `null` значит «ошибка или срок»; для
+/// вызовов с безопасным ответом — [boundedProbeCall].
 Future<T?> boundedCallOr<T>(
   Clock clock,
   Duration timeout,
@@ -43,23 +43,6 @@ Future<T?> boundedCallOr<T>(
   } finally {
     timer.cancel();
   }
-}
-
-/// [boundedCallOr] без значения: ждёт завершения [call] или срока [timeout],
-/// ошибка и срок не различаются и не пробрасываются.
-///
-/// Почему: вызовам, чей результат не нужен (только «закончилось или нет»),
-/// ответ [boundedCallOr] не требуется, и `null` не надо разбирать. Сейчас
-/// восстановление читает ответ `terminateTree` и берёт [boundedCallOr];
-/// функция оставлена для вызовов без ответа.
-///
-/// Как использовать: `await boundedCall(clock, timeout, () => port.flush())`.
-Future<void> boundedCall<T>(
-  Clock clock,
-  Duration timeout,
-  Future<T> Function() call,
-) async {
-  await boundedCallOr<T>(clock, timeout, call);
 }
 
 /// Вызов пробы не дольше [probeCallTimeout] по [clock]; ошибка и срок дают

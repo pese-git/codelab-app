@@ -14,7 +14,7 @@ import '../support/tool_scripts.dart';
 /// меры 2, 3, 7 и 9).
 ///
 /// Почему отдельный файл: тесты нуждаются в API `src/`, которого нет в
-/// публичном барале, и подменяют внешние программы: `LocalProcessProbe
+/// публичном баррели, и подменяют внешние программы: `LocalProcessProbe
 /// .withToolPaths` принимает списки путей `ps` и `kill`, а `processParents`,
 /// `descendantsOf` и `terminatePids` — путь `ps`. Так «нет `ps`», «`ps` с
 /// ненулевым кодом» и «зависший `ps`» воспроизводятся без `PATH` и без

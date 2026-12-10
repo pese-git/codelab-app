@@ -166,7 +166,7 @@ void main() {
         terminatePids(
           [target.pid],
           grace: const Duration(seconds: 5),
-          deadline: DateTime.now().add(const Duration(milliseconds: 500)),
+          deadline: const Duration(milliseconds: 500),
         ),
         throwsA(anything),
       );
