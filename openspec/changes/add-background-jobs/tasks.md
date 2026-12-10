@@ -6,7 +6,7 @@
 - `[agent]` — `codelab_agent_core`, `codelab_agent_io`, `codelab_agent_acp`, `codelab_embedded`, `apps/codelab_agent`;
 - `[protocol]` — фикстуры `codelab_acp_testing`.
 
-Задач `[client]`, `[desktop]` и `[site]` нет: клиенты видят обычные `tool_call`, ACP и UI не меняются (design.md, D16, D18). Документацию пакетов пишет `docs-writer` (группа 4).
+Задач `[client]` и `[site]` нет: клиенты видят обычные `tool_call`, ACP не меняется (design.md, D16, D18). Единственная задача `[desktop]` — 1.31: ключ `jobs.enabled` реестра `scope: shared` обязан попасть в таблицу страницы General (иначе красен тест полноты `agent_defaults_rows_test.dart`, PR #621). Документацию пакетов пишет `docs-writer` (группа 4).
 
 Вопросы Q1–Q8 решены пользователем (design.md, «Решения по открытым вопросам»).
 
@@ -75,6 +75,7 @@
 
 - [ ] 1.29 `[agent]` `fvm dart format --set-exit-if-changed` изменённых файлов; `fvm dart analyze` в `codelab_agent_core`, `codelab_agent_io`, `codelab_agent_acp`, `codelab_embedded`, `apps/codelab_agent`; тесты этих пакетов; `melos run prompts:check`, `conformance:agent`, `conformance:embedded`, `test:e2e:cli:embedded`, `test:e2e:cli:dart-agent`, `web-compile`, `guard`.
 - [x] 1.30 `[agent]` Ручная проверка на macOS в app по сценарию из proposal: «запусти проект» в Flutter-проекте → `exec` с `run_in_background`, ход продолжается, `job_output` показывает `Debug service listening`, `job_kill` останавливает; выход из app не оставляет процесса `flutter`. Итог — в описание PR. Выполнено 2026-12-10 (embedded, MiniMax-M3, `~/TMP/first_app`): фоновый `flutter run -d chrome` — `job.start`, ход завершился через 14 с; `job_output`, список и `job_kill` без блокировки промптов, `job.end killed_by: model`, дерево процессов (включая Chrome) остановлено; таймаут 120 с у переднего плана; выход из app — `job.end killed_by: sessionClose`, сирот нет.
+- [x] 1.31 `[desktop]` Ключ `jobs.enabled` (единственный `scope: shared` раздела `jobs`; остальные четыре — `fileOnly`) отнесён к странице General, блок «Agent defaults», раздел «Background jobs» после Subagents и перед Logging: `agent_defaults_rows.dart`, ARB `agentSettingLabel_jobs_enabled`, `agentSettingDescription_jobs_enabled`, `settingsGeneralGroupBackgroundJobs` (en/ru), `agent_setting_labels.dart`, `general_page.dart`; дельта `specs/app-settings` (MODIFIED «Умолчания агента на странице «General»: доступ и строки»); тесты `agent_defaults_rows_test.dart`, `agent_defaults_cubit_test.dart`, `agent_setting_labels_test.dart`, `general_page_test.dart`; документация `apps/codelab_desktop/doc/user/09-settings.md`, `docs/user/configuration.md`.
 
 ## 2. Итерация 2 — журнал и восстановление
 

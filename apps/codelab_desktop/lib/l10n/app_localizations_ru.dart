@@ -2048,6 +2048,13 @@ class AppLocalizationsRu extends AppLocalizations {
       'Сколько вызов ждёт остановки субагентов после отмены.';
 
   @override
+  String get agentSettingLabel_jobs_enabled => 'Фоновые команды';
+
+  @override
+  String get agentSettingDescription_jobs_enabled =>
+      'Разрешить агенту запускать команды в фоне (нужен перезапуск).';
+
+  @override
   String get agentSettingLabel_compaction_enabled => 'Автоматическое сжатие';
 
   @override
@@ -2279,6 +2286,9 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get settingsGeneralGroupSubagents => 'Субагенты';
+
+  @override
+  String get settingsGeneralGroupBackgroundJobs => 'Фоновые задачи';
 
   @override
   String get settingsGeneralGroupLogging => 'Журнал агента';

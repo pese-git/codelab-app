@@ -229,7 +229,7 @@ AgentDefaultsReady _ready({
   );
 }
 
-/// Ключи всех 18 строк блока.
+/// Ключи всех 19 строк блока (18 прежних и `jobs.enabled`).
 final _rowKeys = [
   for (final d in SettingsRegistry.all)
     if (d.scope == SettingScope.shared &&
@@ -678,7 +678,7 @@ void main() {
       });
 
       testWidgets('строки идут по группам: Budget, Agent, Subagents, '
-          'Logging', (tester) async {
+          'Background jobs, Logging', (tester) async {
         await pumpPage(tester, _ready());
 
         final order = [
@@ -687,6 +687,7 @@ void main() {
           'compaction.enabled',
           'subagents.enabled',
           'subagents.cancel_grace',
+          'jobs.enabled',
           'logging.level',
         ];
         for (final k in order) {
@@ -701,12 +702,12 @@ void main() {
         }
       });
 
-      testWidgets('есть строка для каждого из 18 ключей, чужих ключей нет', (
+      testWidgets('есть строка для каждого из 19 ключей, чужих ключей нет', (
         tester,
       ) async {
         await pumpPage(tester, _ready());
 
-        expect(_rowKeys, hasLength(18));
+        expect(_rowKeys, hasLength(19));
         for (final k in _rowKeys) {
           expect(row(k), findsOneWidget, reason: k);
         }
@@ -1006,7 +1007,13 @@ void main() {
           inRow('budget.max_steps', '(applies after restart)'),
           findsNothing,
         );
-        expect(find.text('(applies after restart)'), findsOneWidget);
+        // `jobs.enabled` тоже требует перезапуска (change add-background-jobs,
+        // D12).
+        expect(
+          inRow('jobs.enabled', '(applies after restart)'),
+          findsOneWidget,
+        );
+        expect(find.text('(applies after restart)'), findsNWidgets(2));
       });
 
       testWidgets('источник project или local оставляет редактор и называет '
@@ -1033,6 +1040,7 @@ void main() {
 
         expect(editor<ToggleSwitch>('compaction.enabled'), findsOneWidget);
         expect(editor<ToggleSwitch>('subagents.enabled'), findsOneWidget);
+        expect(editor<ToggleSwitch>('jobs.enabled'), findsOneWidget);
         expect(editor<ComboBox<String>>('logging.level'), findsOneWidget);
         for (final k in [
           'budget.max_steps', // int
@@ -1719,6 +1727,8 @@ void main() {
           key('${groupKey}subagents'),
           row('subagents.max_steps'),
           row('subagents.cancel_grace'),
+          key('${groupKey}background-jobs'),
+          row('jobs.enabled'),
           key('${groupKey}logging'),
           row('logging.level'),
         ];
@@ -1749,6 +1759,7 @@ void main() {
           'budget': 'Budget',
           'agent': 'Agent',
           'subagents': 'Subagents',
+          'background-jobs': 'Background jobs',
           'logging': 'Logging',
         }.entries) {
           expect(
@@ -1772,6 +1783,7 @@ void main() {
           'budget': 'Бюджет',
           'agent': 'Агент',
           'subagents': 'Субагенты',
+          'background-jobs': 'Фоновые задачи',
           'logging': 'Журнал агента',
         }.entries) {
           expect(
@@ -1798,7 +1810,12 @@ void main() {
         );
 
         expect(key('${groupKey}logging'), findsOneWidget);
-        for (final section in ['budget', 'agent', 'subagents']) {
+        for (final section in [
+          'budget',
+          'agent',
+          'subagents',
+          'background-jobs',
+        ]) {
           expect(key('$groupKey$section'), findsNothing, reason: section);
         }
       });

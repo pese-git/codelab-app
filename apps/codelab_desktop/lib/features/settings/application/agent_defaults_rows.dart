@@ -47,17 +47,22 @@ final class AgentDefaultsRow {
 final class AgentDefaultsGroup {
   const AgentDefaultsGroup({required this.section, required this.rows});
 
-  /// Раздел реестра: `Budget`, `Agent`, `Subagents` или `Logging`.
+  /// Раздел реестра: `Budget`, `Agent`, `Subagents`, `Background jobs` или
+  /// `Logging`.
   final String section;
   final List<AgentDefaultsRow> rows;
 }
 
 /// Ключи блока «Agent defaults» (D2): бюджет хода, сжатие контекста, все 12
-/// ключей субагентов и уровень журнала.
+/// ключей субагентов, переключатель фоновых задач и уровень журнала.
 ///
 /// Почему перечислены поимённо, а не `subagents.*`: новый ключ раздела
 /// `subagents` не должен молча появиться на странице; без строки в таблице
 /// его ловит тест полноты.
+///
+/// Из раздела `jobs` (change `add-background-jobs`, D12) `scope: shared` только
+/// `jobs.enabled`; остальные четыре ключа `fileOnly` (правятся в файле) и на
+/// страницу не попадают.
 const _generalKeys = {
   'budget.max_steps',
   'budget.max_tokens',
@@ -76,6 +81,7 @@ const _generalKeys = {
   'subagents.progress_interval',
   'subagents.heartbeat_interval',
   'subagents.cancel_grace',
+  'jobs.enabled',
   'logging.level',
 };
 
@@ -91,7 +97,13 @@ const _otherOwners = <String, SettingsPageOwner>{
 };
 
 /// Порядок разделов реестра на странице (D2).
-const _sectionOrder = ['Budget', 'Agent', 'Subagents', 'Logging'];
+const _sectionOrder = [
+  'Budget',
+  'Agent',
+  'Subagents',
+  'Background jobs',
+  'Logging',
+];
 
 /// Владелец ключа реестра по шаблону дескриптора (`providers.*.base_url`,
 /// а не `providers.local.base_url`); `null` — ключа нет в таблице.
@@ -114,7 +126,7 @@ SettingsPageOwner? settingsPageOwnerOf(String descriptorKey) {
 /// Строит группы блока «Agent defaults» из строк `settingFieldsOf`.
 ///
 /// Для чего: оставляет только ключи владельца `general`, группирует по
-/// разделу реестра в порядке Budget, Agent, Subagents, Logging (раздел
+/// разделу реестра в порядке Budget, Agent, Subagents, Background jobs, Logging (раздел
 /// неизвестного порядка идёт после них), внутри группы сохраняет порядок
 /// входа (порядок реестра, как у `/settings`). Пустые группы не создаются.
 /// Отказ в правке и перекрытие проектным слоем берутся из правила моста
