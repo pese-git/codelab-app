@@ -24,7 +24,15 @@
 | §17.9 | В change `add-background-jobs` | Почему |
 |---|---|---|
 | журнал вывода `job_<id>.log` в каталоге выноса (§17.9.4), поле `logPath`, фразы `Its output is saved to …` и `Full output: …` | только кольцо `jobs.buffer_bytes`; потерянная середина — заметка gap; `jobs.log_max_bytes` остаётся с `applied: false` | §17.4 не реализован; вести файл без `SpillStore` значит повторить его квоту, удаление и границу доверия, ради которых §17.9.15 и выбрал каталог выноса |
-| общая очередь уведомлений с субагентами и steering (§17.9.6, «Общая очередь со steering») | очередь в `JobManager` той же формы: `takePendingNotices`, `pendingNoticeCount`, `noticesChanged` (D8) | очереди фоновых субагентов (§17.3.8) нет; форма совпадает, и этап 3 субагентов объединит очереди без смены сигнатур |
+| общая очередь уведомлений с субагентами и steering (§17.9.6, «Общая очередь со steering»); забор `takePendingNotices()` (§17.9.2.2) | очередь в `JobManager`: просмотр `pendingNotices` без удаления, `acknowledgeNotice(id)` после записи сообщения, `pendingNoticeCount`, `noticesChanged` (D8) | очереди фоновых субагентов (§17.3.8) нет. Забор с удалением противоречит §17.9.6, шаг 5 («удаляется только после записи»): взятое, но не записанное уведомление пришлось бы хранить второму владельцу. Этап 3 субагентов объединит очереди в форме просмотра и подтверждения |
+| лимит `jobs.max_running` проверяется в `start` (§17.9.2.2, §17.9.3, шаги 4 и 8) | проверка в две фазы: `startRefusal()` до `spawn`, повтор в `start(spec, process)` с остановкой и отпусканием уже запущенного процесса при отказе (D4) | `start` получает запущенный процесс, а между проверкой и регистрацией есть `await spawn`: параллельный `exec` того же ответа или начатое закрытие сессии могут занять слот |
+| состав §17.9.2.2 целиком | состав итерации 1 — ниже, «API `JobManager` в change»; `events`, `JobStarted`/`JobSettled` — итерация 2, `BackgroundEnvKind` и `kind` — итерация 3, `yielded`, `logPath`, `JobKillReason.user`/`drain` — вне change (D4) | у этих элементов нет потребителя в итерации 1 |
+| курсор `cursor[id]` внутри `job_output` (§17.9.5, шаг 7) без указания владельца | курсор хранит `JobManager`, сдвигает инструмент `job_output` после усечения §6.3.5 вызовом `advanceCursor` (D7) | менеджер не знает, сколько покажет инструмент после усечения; инструмент не владеет состоянием вне вызова (§6.2) |
+| лимит `max_running` считает задачи `running` (§17.9.12) | считаются занятые слоты: `running` и задачи, которые агент ещё останавливает (`killed`, `timedOut` до выхода процесса или истечения `killTimeout`); вышедший сам процесс освобождает слот сразу (D4, «Что занимает слот») | процесс, не ответивший на остановку, жив и держит порт; `job_kill` с немедленным новым запуском иначе давал бы `max_running + 1` живых процессов |
+| уведомление при закрытии сессии «доставляется при следующем открытии» (§17.9.6, таблица причин) | в итерации 1 менеджер ставит уведомление только для `exited` и `timedOut`; при `sessionClose` — нет; доставку при следующем открытии даёт итерация 2 по итоговой записи `job` (D8, D13) | очередь итерации 1 живёт в памяти закрываемой сессии, доставить уведомление в этом процессе некому |
+| ограда результата `job_output`/`job_kill` по `job.trust` (§17.9.5) без указания механизма; точка исполнения огораживает по `outputTrust(args)` (§6.3.1, шаг 8d) | `outputTrust` обоих инструментов — `trusted`; результат по задаче `untrusted` инструмент сам целиком оборачивает `fenceUntrusted(text, source: "exec")` после усечения; список задач и ошибки — без ограды; хвост уведомления огораживает сессия (design.md D6, «Ограда по доверию задачи») | доверие задачи — состояние менеджера, из аргументов его не вывести; образец §6.3.6 — `session_history` и `context_expand` (объявлены `trusted`, огораживают фрагменты сами). Расширять `outputTrust` доступом к сервисам — менять публичный контракт всех инструментов ради одного потребителя |
+| `jobs.max_duration` и лимиты применяются «со следующего вызова инструмента» (§17.9.12) | `max_running`, `max_duration`, `buffer_bytes` фиксируются при открытии сессии; `max_duration` приходит в `ExecTool(backgroundEnabled:, backgroundMaxDuration:)` при сборке инструментов сессии, `JobManager` его не знает — срок задачи в `JobSpec.maxDuration` (D12) | описание `timeout` в схеме `exec` содержит `max_duration`, а схема сессии после открытия не меняется (кэш промпта) |
+| строка длиннее кольца не описана (§17.9.4) | кольцо всегда ≤ `jobs.buffer_bytes`: такая строка хранится хвостом от границы символа UTF-8, голова — gap; при следующих вытеснениях этот хвост подрезается с головы по байтам на нехватку места, остальные куски вытесняются целиком (D7) | одна строка без перевода не должна держать неограниченную память |
 | `abstract interface class JobManager` (§17.9.2.2) | конкретный `final class JobManager` (D4) | одна реализация; тесты — через фейковый `BackgroundShell`, `Clock`, `IdGenerator` (`AGENTS.md` §13) |
 | `job_kill` — kind `think` (§17.9.2.3, §17.9.11) | kind `other` | ACP `think` — внутреннее рассуждение (`docs/protocols/acp/protocol/08-Tool Calls.md`); остановка процесса — не рассуждение, `other` — честное значение для клиента |
 | вывод хранится отредактированным (§12.4), позиции — по отредактированному потоку (принцип «Вывод хранится отредактированным», §17.9.4, JOB-5) | вывод **не маскируется** — так же, как вывод обычного `exec`; в кольцо, ответ `job_output` и уведомление идёт исходный текст; позиции `offset` — байты UTF-8 исходного потока (D9) | решение R8-1: до 1.0 вывод инструментов, промпт, запрос к провайдеру, журнал и ACP не редактируются (`agent-parity-goals.md`, P-10); ответ пользователя на Q2 — фоновая задача ведёт себя как обычный `exec`. Маскирование — будущий change P-10 вместе с редактором §12.4 сразу для всех инструментов. Логи `job.*` при этом не содержат ни команды, ни `cwd`, ни вывода — это правило логирования (`AGENTS.md` §16), а не маскирование того, что видит модель |
@@ -38,6 +46,36 @@
 Состояния задачи по итерациям: `running → exited | killed | timedOut` (1), плюс `interrupted` (2),
 плюс `lost` (3). Причины `killedBy` в change — `model`, `sessionClose`, `timeout`; `user` и
 `drain` приходят с доской.
+
+**API `JobManager` в change** (итерация 1; design.md D4, D7, D8; закреплён тестами
+`codelab_agent_core/test/jobs/job_manager_test.dart` и `job_output_sink_test.dart`):
+
+```dart
+final class JobManager {
+  JobManager({required Clock clock, required IdGenerator ids, required Logger logger,
+      int maxRunning = 4, int bufferBytes = 1 << 20,
+      Duration killTimeout = const Duration(seconds: 5)});
+  String? startRefusal();                          // лимит или закрытие — до spawn
+  Future<Result<JobSnapshot, String>> start(JobSpec spec, BackgroundProcess process);
+                                                   // повтор проверки; отказ → kill() + release()
+  JobSnapshot? lookup(JobId id);
+  List<JobSnapshot> list();
+  Future<JobRead> read(JobId id, {int? offset, int? tailLines,
+      Duration wait = Duration.zero, CancelToken? cancel});   // без offset и tail — с курсора
+  void advanceCursor(JobId id, int to);            // cursor := max(cursor, to)
+  Future<JobSnapshot> kill(JobId id, JobKillReason reason);
+  Future<void> closeAll();
+  List<JobNotice> get pendingNotices;              // FIFO по settledAt, без удаления
+  void acknowledgeNotice(JobId id);                // после записи message origin job_notice
+  int get pendingNoticeCount;
+  Stream<void> get noticesChanged;
+}
+```
+
+`JobSpec` — без `yielded`, `maxDuration` уже вычислен `ExecTool` из `timeout` и `jobs.max_duration`; `JobSnapshot` — с `pid` и `trust`, без `kind`, `logPath`, `yielded`. `JobNoticeOrigin` (ветка `sealed` `MessageOrigin`) вводится вместе с доставкой уведомлений в сессии, а не с менеджером.
+Логгер конструктора уже связан с `session_id` владельцем (`BoundLogger`); логи `job.start`,
+`job.end`, `job.kill_timeout` пишет менеджер, `job.session_off` — сессия. Поле `kind` лога
+`job.start` появляется в итерации 3. Приёмник `JobOutputSink` — внутренний тип `lib/src/jobs/`.
 
 **Тексты для модели в change** (без фраз журнала вывода, D1, D8):
 
@@ -244,6 +282,12 @@ final class JobNoticeOrigin extends MessageOrigin { final JobId id; const JobNot
 `ToolServices` (§6.2) получает поле `JobManager? jobs`; при выключенной capability оно `null`,
 и инструментов задач нет (правило «выключено — невидимо», §10.9).
 
+*В change `add-background-jobs`:* конкретный класс в составе итерации 1, лимит в две фазы
+(`startRefusal()` и повтор в `start`), очередь просмотром и подтверждением (`pendingNotices`,
+`acknowledgeNotice`) вместо `takePendingNotices()`, курсор `advanceCursor`; `events` и
+`JobStarted`/`JobSettled` — с итерации 2, `kind` — с итерации 3 (раздел «Реализация в change
+`add-background-jobs`», «API `JobManager` в change»).
+
 ### 17.9.2.3. Инструменты
 
 **`exec`** (§6.4) получает параметр, если capability `backgroundJobs` включена:
@@ -347,6 +391,10 @@ a notice. Its output is kept outside of the conversation; read it with job_outpu
 9  вернуть текст запуска; outcome completed; ToolCallFinished(exec) — сразу (JOB-2)
 ```
 
+*В change `add-background-jobs`:* шаг 4 — `jobs.startRefusal()`; шаг 8 повторяет проверку лимита и
+закрытия и при отказе останавливает и отпускает процесс `p`, возвращая тот же текст (D4); шаг 8b —
+без журнала вывода, шаг 8c — с итерации 2.
+
 Запись `job` со `status: running` пишется раньше результата `exec`: если процесс агента упадёт
 между ними, восстановление (§17.9.9) найдёт задачу и по записи, и по синтетическому результату
 `interrupted` вызова `exec` (§8.8).
@@ -372,6 +420,12 @@ a notice. Its output is kept outside of the conversation; read it with job_outpu
 4  emit(text): ring.add(text); log.append(text) (если журнал открыт и не исчерпан); total += bytes(text)
 5  при выходе процесса — сброс pending по шагу 3 без ожидания
 ```
+
+*В change `add-background-jobs`* (D7): шаг 4 — только `ring.add(text)`. Кольцо всегда хранит не
+больше `jobs.buffer_bytes`: старые куски вытесняются целиком; кусок длиннее кольца (строка с `\n` из
+одного большого чанка или сброс шага 3) хранится последними ≤ `buffer_bytes` байтами от границы
+символа UTF-8, его голова — недоступный диапазон (gap), `total` растёт на весь кусок; в `tail` хвост
+такого куска — одна строка. Хвост уведомления (≤ 2048 байт) режется так же.
 
 Редакция построчная (§12.4): секрет, разрезанный принудительным сбросом шага 3 посреди строки
 длиннее 4 КиБ, может не распознаться — то же ограничение, что у потоковых `ToolCallProgress`
@@ -414,6 +468,12 @@ job_output(id?, offset?, tail?, wait_seconds):
 8  результат: заголовок, текст с пометками gap, строка «More output…» при to < total;
    ограда по job.trust: untrusted → <untrusted-content source="exec"> (§6.3.6)
 ```
+
+*В change `add-background-jobs`* (D7): шаги 3–5 выполняет `JobManager.read` (без журнала — только
+кольцо; без `offset` и `tail` `from` — курсор менеджера, `read` курсор не меняет). Шаг 6 — в
+инструменте общей функцией `truncateHead`; `to` — конец реально показанного, а если первая строка
+длиннее лимита байт — конец её показанной части. Шаг 7 — `jobs.advanceCursor(id, to)` из
+инструмента при чтении без `tail`, курсор только растёт.
 
 `job_output` результат не выносится (`spillable == false`): весь вывод уже лежит в журнале, а
 лимит усечения и `next_offset` дают дочитать остальное. Поведение `cursor` — «продолжить с того
@@ -778,7 +838,7 @@ job_x8c7v6b5  job                exited 1 8.4 s     "npm test -- --watch"
 |---|---|---|---|
 | `enabled` | bool | `true` | `false` → capability `backgroundJobs` off: нет параметра `run_in_background`, инструментов `job_*`, строк задач в `/tasks` |
 | `max_running` | int | `4` | задач в состоянии `running` на сессию; `1..16` |
-| `max_duration` | duration | `"8h"` | срок жизни задачи без `timeout` и верхняя граница `timeout`; `1m..7d` |
+| `max_duration` | duration | `"8h"` | срок жизни задачи без `timeout` и верхняя граница `timeout`; `1m..168h` (суффикса суток разборщик длительностей не знает) |
 | `buffer_bytes` | int | `1048576` | кольцевой буфер и `outputByteLimit` терминала; `65536..16777216` |
 | `log_max_bytes` | int | `16777216` | предел журнала вывода одной задачи; `0` — журнал не ведётся; иначе `1048576..tools.spill.max_session_bytes` |
 | `poll_interval` | duration | `"5s"` | опрос `terminal/output` во внешнем режиме; `1s..60s` |

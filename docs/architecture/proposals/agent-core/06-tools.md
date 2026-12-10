@@ -382,6 +382,7 @@ Future<T> runAll<T>(Iterable<String> keys, Future<T> Function() body) {
 | `inspect_image` (после MVP) | всегда `untrusted` (§17.11.5) |
 | `memory`, `ask`, `checkpoint`, `discover_tools` (после MVP) | `trusted` (§17.11) |
 | `session_history` (после MVP) | `trusted`; фрагменты огороженных записей переоградятся с исходным `source` (§17.11.8) |
+| `job_output`, `job_kill` (§17.9) | `trusted`; результат по фоновой задаче с доверием `untrusted` (доверие команды при запуске, §10.6) инструмент сам целиком оборачивает в ограду `source="exec"` после усечения; список задач и ошибки — без ограды (JOB-6; change `add-background-jobs`, D6) |
 | `context_expand` (после MVP) | `trusted`; возвращает содержимое журнала, уже огороженное при первой выдаче (§17.13.4) |
 | `lsp` (после MVP, §17.8.7) | `diagnostics`, `symbols`, `rename` — как `read`; `definition`, `references` — как `search` (позиция вне `cwd` или в `untrusted_paths` → весь результат `untrusted`); `hover` — всегда `untrusted`; `source="lsp"` |
 
