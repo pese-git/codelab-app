@@ -13,7 +13,7 @@
 | имя продукта (`.app`) | `codelab_app` | `PRODUCT_NAME` в `macos/Runner/Configs/AppInfo.xcconfig` |
 | идентификатор бандла | `com.openidealab.codelab` | `PRODUCT_BUNDLE_IDENTIFIER` в том же файле и в `macos/Runner.xcodeproj/project.pbxproj` |
 | версия и номер сборки | поле `version` (`<версия>+<номер сборки>`) | `apps/codelab_desktop/pubspec.yaml`; в `Info.plist` — `FLUTTER_BUILD_NAME` и `FLUTTER_BUILD_NUMBER` |
-| минимальная macOS | 12.0 | `macos/Podfile`, `MACOSX_DEPLOYMENT_TARGET` в проекте Xcode |
+| минимальная macOS | 12.0 | `MACOSX_DEPLOYMENT_TARGET` в проекте Xcode |
 | категория App Store | `public.app-category.developer-tools` | `LSApplicationCategoryType` в `macos/Runner/Info.plist` |
 
 ## Скрипты Melos
