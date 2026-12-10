@@ -253,6 +253,14 @@ final class ExecWriteGuard {
 
 Seatbelt наследуется всеми потомками через `fork`/`exec`, включая `nohup … &`, пережившие `exec` (эксперимент). Отдельного фонового режима у `exec` нет: `ExecOptions` без него, а фоновые процессы — потомки оболочки. Отмена и таймаут убивают дерево как раньше. Набор `P` фонового процесса — на момент запуска (D12, п. 4). Процесс одобренной команды (D4) и его потомки идут без песочницы: это решение человека.
 
+**Фоновый режим из `add-background-jobs`.** Фраза «отдельного фонового режима у `exec` нет» верна на момент проектирования этого change. Change `add-background-jobs` (итерация 1) вводит второй путь запуска: порт `BackgroundShell.spawn` с `BackgroundExecOptions` и параметр `exec` `run_in_background` (его design.md, D2, D3). Если `add-background-jobs` влит раньше этого change, то по правилу D14 того change этот change при слиянии после него обязан перенести защиту записи на `spawn`, иначе `run_in_background` становится обходом PERM-11. Если этот change вливается первым, перенос делает `add-background-jobs` (его задача 1.14). Состав переноса в обоих случаях один:
+- `BackgroundExecOptions` получает поле `writeProtection: ExecWriteProtection?` с той же семантикой, что у `ExecOptions` (D3); `BoundedEnv` и `ListingOverlayEnv` передают его в `spawn` внутреннего env без изменений;
+- `ExecTool` при `run_in_background` строит защиту тем же `ExecWriteGuard` (D2) на `toolCallId` запуска. Снятие защиты одобрением человека (D4) действует на весь срок жизни задачи этого `toolCallId`; набор `P` фиксируется на момент запуска (D12, п. 4);
+- `LocalExecutionEnv.spawn` с `MacSandboxExec` и непустым `writeProtection` запускает команду через `sandbox-exec` тем же профилем и теми же параметрами `-D`, что `exec` (D7); сбой применения — `Err(ExecError(sandboxFailed))` без запуска, задача не создаётся (fail closed); у `BackgroundProcess` есть признак `writeProtected`;
+- остановка задачи (`kill()`, `terminateTree`) под песочницей работает как без неё.
+
+Тест «фоновый процесс под защитой» — задачи 3.7–3.8 и сценарий «Фоновая задача под защитой» спецификации `agent-execution-env` этого change.
+
 ### D14. Терминал клиента ACP — вне scope
 
 `AcpClientExecutionEnv` исполняет `exec` через `terminal/create` клиента (`codelab_client_io/terminal_process_runner.dart`). Его в change не включаем:

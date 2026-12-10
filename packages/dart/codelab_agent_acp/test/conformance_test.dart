@@ -266,6 +266,13 @@ Future<AgentUnderTest> startAgent(
         title: 'CodeLab Agent',
         version: '0.1.0',
       ),
+      // Профили `embedded-*` исполняют команды на машине агента (D19): у
+      // сервера есть `localEnv`, и фоновые задачи идут без `terminal/*`.
+      // Процесс — детерминированная пустышка: работает до `kill()`, реальная
+      // оболочка не нужна (`tool-exec-background-local`).
+      localEnv: setup.profile.startsWith('embedded-')
+          ? (cwd) => _FixtureBackgroundEnv(LocalExecutionEnv(cwd: cwd))
+          : null,
       localListing: (cwd) => LocalExecutionEnv(cwd: cwd),
       // Рабочая папка прогона — настоящий каталог ОС (C:\... на Windows).
       hostPaths: localHostPaths,
@@ -728,4 +735,76 @@ final class _ConfigServerRouting implements McpTransportFactory {
     };
     return _inner.open(routed, cwd: cwd, cancel: cancel, logger: logger);
   }
+}
+
+/// Локальный env фикстур `embedded-*`: файлы и листинг — настоящие, фоновый
+/// `spawn` — процесс-пустышка, живущий до `kill()` (design.md change
+/// `add-background-jobs`, D3, D19; фикстура `acp/tool-exec-background-local`).
+final class _FixtureBackgroundEnv
+    implements ExecutionEnv, DirectoryListing, BackgroundShell {
+  _FixtureBackgroundEnv(this._inner);
+
+  final LocalExecutionEnv _inner;
+
+  @override
+  String get cwd => _inner.cwd;
+
+  @override
+  Future<Result<BackgroundProcess, ExecError>> spawn(
+    String command,
+    BackgroundExecOptions options,
+  ) async => Ok(_FixtureProcess());
+
+  @override
+  Future<Result<String, FileError>> readText(
+    String path, {
+    int? line,
+    int? limit,
+  }) => _inner.readText(path, line: line, limit: limit);
+
+  @override
+  Future<Result<void, FileError>> writeText(String path, String content) =>
+      _inner.writeText(path, content);
+
+  @override
+  Future<Result<FileStat, FileError>> stat(String path) => _inner.stat(path);
+
+  @override
+  Future<Result<List<FileStat>, FileError>> listDir(String path) =>
+      _inner.listDir(path);
+
+  @override
+  Future<Result<ExecResult, ExecError>> exec(
+    String command,
+    ExecOptions options,
+  ) => _inner.exec(command, options);
+}
+
+/// Процесс-пустышка: не выходит сам, `kill()` завершает его сигналом.
+final class _FixtureProcess implements BackgroundProcess {
+  final _chunks = StreamController<String>();
+  final _exited = Completer<ExecExit>();
+
+  @override
+  int? get pid => 4242;
+
+  @override
+  String? get terminalId => null;
+
+  @override
+  Stream<String> get chunks => _chunks.stream;
+
+  @override
+  Future<ExecExit> get exited => _exited.future;
+
+  @override
+  Future<void> kill() async {
+    if (!_exited.isCompleted) {
+      _exited.complete(const ExecExit(signal: 'SIGTERM'));
+      unawaited(_chunks.close());
+    }
+  }
+
+  @override
+  Future<void> release() async {}
 }

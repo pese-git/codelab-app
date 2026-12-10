@@ -47,6 +47,7 @@
 | `read`, чтение внутри `edit`, `present` для diff | агент-хост: `LocalExecutionEnv.readText` в процессе клиента | клиент: `fs/read_text_file` → `IoTextFileIo.readText` | клиент: то же | агент выбирает: сам или `fs/read_text_file` к клиенту |
 | `write`, запись внутри `edit` | агент-хост: `LocalExecutionEnv.writeText` | клиент: `fs/write_text_file` → `IoTextFileIo.writeText` | клиент: то же | агент выбирает: сам или `fs/write_text_file` |
 | `exec` | агент-хост: `LocalExecutionEnv.exec`, `/bin/sh -c`, окружение по allowlist (ENV-6) | клиент: `terminal/create` → `IoTerminalProcessRunner`, `/bin/sh -c`, окружение клиента целиком | клиент: то же | агент выбирает: сам или `terminal/*` к клиенту |
+| `exec` с `run_in_background` | агент-хост: `LocalExecutionEnv.spawn` (порт `BackgroundShell`), процессом владеет `JobManager` сессии | пока нет: env клиента (`AcpClientExecutionEnv`) порт не реализует, у сессии нет фона (`job.session_off`, `env_unsupported`) | то же | не относится: у внешнего агента свои возможности |
 | `ls`, `search`: листинг и `stat` | агент-хост: `LocalExecutionEnv.listDir` | агент, на своей ФС: `ListingOverlayEnv` над `LocalExecutionEnv`; содержимое для `search` читает клиент по `fs/read_text_file` | инструментов нет: `fileListing` выключена | агент, свой код; в ACP метода листинга нет |
 | Файлы проекта (`AGENTS.md`), навыки | агент-хост: `ProjectFilesLoader`, ФС процесса | агент: `ProjectFilesLoader`, ФС процесса агента | не читаются (`project_files.skipped`) | агент |
 | MCP-инструмент | агент: процесс stdio-сервера и HTTP-клиент хоста; тот же `PermissionPolicy` | агент: то же | выключен (`mcp` off); пропускаются серверы клиента и серверы из конфигурации (`agent_host.dart`, `narrowing[mcp]`) | агент, свой код |
@@ -58,6 +59,18 @@
 - Столбцы различаются только строками исполнения и containment. Строки «решение», «вопрос», «диалог», «запоминание» одинаковы везде: это граница безопасности, и транспорт её не меняет.
 - Профиль `embedded-*` — единственный, где агент не обращается к `fs/*` и `terminal/*`. Встроенный агент идёт через клиента только в одном случае: сценарный открыватель `codelab_embedded/testing.dart` принимает ещё профиль `agent-serve` (так `codelab test-scenario` играет фикстуры). `createEmbeddedAgent` и `localEmbeddedAgentOpener` принимают только `embedded-*` (`checkEmbeddedProfile`), поэтому app и CLI до `fs/*` не доходят.
 - По WebSocket агент не читает листинг и файлы проекта, потому что `cwd` приходит из сети и клиент может быть на другой машине. Поэтому у модели нет `ls` и `search`, но есть `read`, `write`, `edit` и `exec` через клиента.
+
+## Фоновые команды
+
+Фоновый запуск (`exec` с `run_in_background: true`, инструменты `job_output` и `job_kill`) есть только там, где процесс запускает сам агент: во встроенном режиме. Сессия получает фон, если env реализует порт `BackgroundShell` (`LocalExecutionEnv` из `codelab_agent_io` реализует). Решение принимается один раз при открытии сессии (`_backgroundOffReason` в `core/runtime/agent_runtime.dart`).
+
+- **Решение, вопрос и «всегда» — как у обычного `exec`.** Политика та же, шаблон тот же; в вопросе заголовок `Run in background: <команда>` ([глава 07](../07-permissions.md#фоновые-команды)). Транспорт границу безопасности не меняет.
+- **Исполнение — на стороне агента.** Клиенту во встроенном режиме `terminal/*` не уходит, как и у обычного `exec`. Процесс живёт в процессе клиента, пока жива сессия агента; закрытие сессии (в том числе `dispose` встроенного агента, Reconnect, выход из приложения) останавливает задачи.
+- **`serve --stdio` и `serve --ws` — фона нет.** Env сессии здесь — клиент ACP, он порт `BackgroundShell` не реализует. У модели нет `run_in_background`, `job_output`, `job_kill`, а текст таймаута `exec` без подсказки про фон. Агент пишет `job.session_off` с `reason: env_unsupported`. Фон через `terminal/*` клиента и локальное исполнение в `serve` (флага `--local-exec` в этой версии нет) не реализованы.
+- **Внешний агент** — свой код и свои правила.
+- **Отсоединение клиента.** Серверу ACP с локальным env отсоединение `--ws` отменяет только идущий ход; задачи принадлежат сессии, а не соединению, и продолжают работать до `shutdown` сервера, срока `jobs.max_duration` или остановки (см. [`codelab_agent_acp`](../../../codelab_agent_acp/doc/02-session-bridge.md#фоновые-задачи-и-отсоединение)).
+
+Устройство задач, лимиты и тексты — [глава 06](../06-tools.md#фоновые-команды), настройки — [`jobs`](../09-config-prompts-commands.md#фоновые-команды-jobs).
 
 ## Выбор ветки по транспорту
 

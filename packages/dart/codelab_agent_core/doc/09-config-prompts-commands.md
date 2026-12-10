@@ -84,7 +84,7 @@ sequenceDiagram
 | `trusted_projects`, `secrets` | отбрасываются всегда: читаются только из глобального слоя | то же |
 | `sessions`, `logging`, `exec`, `config` | отбрасываются: решают, куда агент пишет и как следит за файлами | в `config.yaml` отбрасываются, в `config.local.yaml` читаются |
 | `providers`, `model_catalog`, `prompts`, `hooks`, `plugins`, `a2a`, `lsp`, `mcp.servers` | отбрасываются | читаются |
-| `permissions`, `redact`, `budget`, `tools.project_context.max_bytes`, `skills.*`, `subagents.*` (кроме `skills.extra_roots`, см. следующую строку) | только ужесточение относительно слоёв ниже (меньше число, `deny` объединяется со списком пользователя) | в границах схемы |
+| `permissions`, `redact`, `budget`, `tools.project_context.max_bytes`, `skills.*`, `subagents.*`, `jobs.*` (кроме `skills.extra_roots`, см. следующую строку) | только ужесточение относительно слоёв ниже (меньше число, `deny` объединяется со списком пользователя) | в границах схемы |
 | `skills.extra_roots` | отбрасывается из `config.yaml` проекта всегда; из `config.local.yaml` читается только у доверенного проекта | то же: из `config.yaml` отбрасывается даже у доверенного, потому что согласие на чтение каталога вне проекта даёт пользователь, а не репозиторий |
 | `permissions.mode` | не мягче режима нижних слоёв и профиля хоста | не мягче того же при слое 3 |
 
@@ -105,6 +105,26 @@ sequenceDiagram
 5. Одна атомарная замена записи `_Applied` (снимок, `values`, функция модели, каталог). Между чтением и заменой нет `await`, поэтому «двойного снимка» не бывает. Живые сессии получают новые серверы MCP и список моделей; отложенное логируется `config.reload.restart_required`.
 
 Итог для клиента — `ConfigApplyReport` (`applied`, `unchanged`, `failed`; списки ключей без значений). Бюджет и параметры сжатия сессия читает из применённого снимка на границе каждого хода, поэтому они действуют «со следующего хода» (CFG-16). `AgentRuntime.configStatus()` отдаёт `ConfigStatus`: время загрузки, источники, последнюю неудачу и ключи, ждущие перезапуска; его показывают `/config` и `codelab config`.
+
+### Фоновые команды: `jobs`
+
+Раздел `jobs` задаёт фоновые команды ([глава 06](./06-tools.md#фоновые-команды)). Схема — `lib/src/config/schema.dart`, значения и диапазоны проверяет `_Builder._jobs` (`resolve.dart`), применённые значения хранит `JobsConfig` (`lib/src/jobs/jobs_config.dart`) в `CoreConfig.jobs`. Ошибка вне диапазона — `ConfigIssue` вида `value` (`must be between …`), а не молчаливая замена умолчанием.
+
+| Ключ | По умолчанию | Диапазон | Что задаёт |
+|---|---|---|---|
+| `jobs.enabled` | `true` | `true` / `false` | есть ли у новых сессий `run_in_background`, `job_output`, `job_kill` |
+| `jobs.max_running` | `4` | 1–16 | одновременно работающих задач одной сессии |
+| `jobs.max_duration` | `8h` (28800 с) | `1m`–`168h` | срок жизни задачи; он же умолчание и верхняя граница `timeout` фоновой команды |
+| `jobs.buffer_bytes` | `1048576` (1 МиБ) | 65536–16777216 | кольцо вывода одной задачи в памяти; старый вывод вытесняется, `job_output` пишет `[Note: output bytes a-b are no longer available.]` |
+| `jobs.log_max_bytes` | — | — | схема принимает ключ, но он не применяется (`config.key.not_applied`) |
+
+Что важно:
+
+- **`jobs.enabled` действует после перезапуска агента.** Ключ помечен `restartRequired` в `SettingsRegistry`: `reloadConfig` оставляет прежнее значение (`CoreConfig.withDeferred`, `DeferredConfigParts.jobsEnabled`) и пишет `config.reload.restart_required`. Выключить фон можно и профилем хоста: `profile.<name>.background_jobs: off`.
+- **Лимиты фиксируются при открытии сессии.** Сессия берёт снимок `jobs` один раз: по нему строятся и схема `exec` (текст `timeout`), и `JobManager`. Правка `max_running`, `max_duration` или `buffer_bytes` применяется к новым сессиям; открытые сессии её не видят, потому что схема инструмента не меняется посреди сессии (кэш промпта).
+- **Проект только ужесточает.** Недоверенный проект может выключить фон и уменьшить лимиты; `enabled: true` поверх `false` и значения больше нижних слоёв отбрасываются с `config.project.untrusted_key` (`_lowerJobs`, `trust.dart`).
+- **Только файл.** Ключи `max_running`, `max_duration` и `buffer_bytes` в реестре — `fileOnly`: страница настроек клиента показывает для них ссылку на файл вместо редактора, а `jobs.enabled` правит.
+- Ключа `jobs.poll_interval` в схеме нет: неизвестный ключ — ошибка конфигурации.
 
 ### Правка файлов
 

@@ -61,6 +61,7 @@ export 'src/config/mask_url.dart'
 export 'src/config/redact_settings.dart';
 export 'src/config/secret_name_rule.dart';
 export 'src/config/settings_registry.dart' hide coveringDescriptors;
+export 'src/env/background_shell.dart';
 export 'src/env/bounded_env.dart' show BoundedEnv;
 export 'src/env/execution_env.dart';
 export 'src/env/host_paths.dart';
@@ -74,6 +75,11 @@ export 'src/host/services.dart';
 export 'src/llm/decorators/fallback.dart';
 export 'src/llm/decorators/retry.dart' show RetryPolicy, withTransientRetry;
 export 'src/llm/decorators/watchdog.dart';
+// Фоновые задачи сессии (change `add-background-jobs`, D4). Приёмник вывода
+// `JobOutputSink` внутренний и не экспортируется.
+export 'src/jobs/job_manager.dart' show JobManager;
+export 'src/jobs/job_types.dart';
+export 'src/jobs/jobs_config.dart' show JobsConfig;
 export 'src/llm/builtin_models.dart'
     show builtinModelInfo, safeDefaultContextWindow;
 export 'src/llm/errors.dart';

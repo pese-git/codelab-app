@@ -107,8 +107,11 @@ P7.  _ended = null; _agentPending = false
      _applyMcpUpdate()                                   // набор MCP-инструментов меняется только между ходами
 P8.  cancel?.onCancel.then(_agent.abort(cancel.reason))  // токен вызывающего отменяет ход
 P9.  message = _expandCommand(content)                   // навык /skill:, затем шаблон; иначе UserMessage(content)
+P9a. leading = уведомления о фоновых задачах из JobManager, ещё не переданные в steer
+     // (JobNoticeOrigin(jobId)); каждое встаёт в транскрипт ДО слов пользователя,
+     // со своим origin, и не входит в TurnStarted.input (D8)
 P10. try:
-         await _agent.prompt([message])                  // уровень 3
+         await _agent.prompt([message], leading: leading)   // уровень 3
      finally:
          _startPendingMcp()                              // отложенная смена MCP-серверов, пришедшая во время хода
 P11. ended = _ended!                                     // событие TurnEnded, сохранённое _publish
@@ -120,7 +123,7 @@ P13. return TurnResult(reason, usage, budgetExceeded, held, subagentUsage)   // 
 G1. if isRunning: throw StateError('a turn is already running')   // LOOP-10
 G2. source = CancelTokenSource(); _turn = source
 G3. try:
-        out = await runAgentLoop(prompts: messages,
+        out = await runAgentLoop(prompts: messages, leading: leading,   // служебные сообщения перед prompts, каждое со своим origin
                                  context: LoopContext(systemPrompt, _messages, tools),
                                  config: config.copyWith(steering: _steering, followUp: _followUp),
                                  emit: emit, cancel: source.token)

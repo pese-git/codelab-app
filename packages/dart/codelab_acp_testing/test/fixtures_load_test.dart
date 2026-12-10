@@ -169,6 +169,10 @@ const _sessionActionsFixtures = {
   'acp/session-actions-not-agreed',
 };
 
+/// Фикстуры change `add-background-jobs` (задача 1.23; agent-acp-server
+/// «Фоновый запуск во встроенном режиме»): без расширений, обе роли.
+const _backgroundJobsFixtures = {'acp/tool-exec-background-local'};
+
 /// Блок `agentCapabilities._meta.codelab` ответа `initialize` фикстуры.
 Map<Object?, Object?> _agentCodelabBlock(AcpFixture fixture) {
   final response = fixture.frames
@@ -200,6 +204,7 @@ void main() {
       ..._usageFixtures,
       ..._usageLedgerFixtures,
       ..._sessionActionsFixtures,
+      ..._backgroundJobsFixtures,
     });
   });
 

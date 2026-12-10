@@ -1,4 +1,5 @@
 import '../util/result.dart';
+import 'background_shell.dart';
 import 'execution_env.dart';
 
 /// Env, у которого листинг каталога берётся из другого env
@@ -20,8 +21,20 @@ import 'execution_env.dart';
 /// `ListingOverlayEnv(acpClientEnv, localListing(cwd))` в порты сессии, а
 /// сессия оборачивает результат в `BoundedEnv` целиком — граница рабочей
 /// папки одна для обоих env, и путь вне корня отклоняется до [listing].
+///
+/// Фоновый запуск (ENV-4; design.md change `add-background-jobs`, D3):
+/// конструктор — фабрика. Результат реализует [BackgroundShell] только при
+/// `primary is BackgroundShell`, и `spawn` уходит в [primary]; env листинга на
+/// возможность не влияет — процессы запускает основной env. Иначе
+/// `is BackgroundShell` дал бы `true` без возможности (у `serve --stdio`
+/// без `--local-exec` основной env — клиент ACP).
 final class ListingOverlayEnv implements ExecutionEnv, DirectoryListing {
-  ListingOverlayEnv(this.primary, this.listing);
+  factory ListingOverlayEnv(ExecutionEnv primary, ExecutionEnv listing) =>
+      primary is BackgroundShell
+      ? _BackgroundOverlayEnv(primary, listing)
+      : ListingOverlayEnv._(primary, listing);
+
+  ListingOverlayEnv._(this.primary, this.listing);
 
   final ExecutionEnv primary;
 
@@ -57,4 +70,16 @@ final class ListingOverlayEnv implements ExecutionEnv, DirectoryListing {
         final DirectoryListing directories => directories.listDir(path),
         _ => Err(FileError(FileErrorCode.unsupported, path)),
       };
+}
+
+/// Вариант [ListingOverlayEnv] с портом: `spawn` отдаётся основному env.
+final class _BackgroundOverlayEnv extends ListingOverlayEnv
+    implements BackgroundShell {
+  _BackgroundOverlayEnv(super.primary, super.listing) : super._();
+
+  @override
+  Future<Result<BackgroundProcess, ExecError>> spawn(
+    String command,
+    BackgroundExecOptions options,
+  ) => (primary as BackgroundShell).spawn(command, options);
 }

@@ -930,7 +930,8 @@ class _PrivacySection extends StatelessWidget {
 class _GroupTitle extends StatelessWidget {
   const _GroupTitle({required this.section});
 
-  /// Имя раздела реестра: `Budget`, `Agent`, `Subagents`, `Logging`.
+  /// Имя раздела реестра: `Budget`, `Agent`, `Subagents`, `Background jobs`,
+  /// `Logging`.
   final String section;
 
   @override
@@ -940,12 +941,15 @@ class _GroupTitle extends StatelessWidget {
       'Budget' => l10n.settingsGeneralGroupBudget,
       'Agent' => l10n.settingsGeneralGroupAgent,
       'Subagents' => l10n.settingsGeneralGroupSubagents,
+      'Background jobs' => l10n.settingsGeneralGroupBackgroundJobs,
       'Logging' => l10n.settingsGeneralGroupLogging,
       // Раздел без перевода (новый ключ реестра): показывается как есть.
       _ => section,
     };
     return Padding(
-      key: ValueKey('settings-general-agent-group-${section.toLowerCase()}'),
+      key: ValueKey(
+        'settings-general-agent-group-${section.toLowerCase().replaceAll(' ', '-')}',
+      ),
       padding: const EdgeInsets.only(top: 8, bottom: 4),
       child: CodeLabText(title, role: CodeLabTextRole.caption),
     );

@@ -32,6 +32,9 @@ const restartKeyPatterns = [
   'secrets.backend',
   'permissions.*',
   'trusted_projects',
+  // Раздел `jobs` (change `add-background-jobs`, D12): `jobs.enabled`
+  // применяется после перезапуска, прочие ключи — с новой сессии.
+  'jobs.enabled',
 ];
 
 bool isRestartKey(String key) {
@@ -168,6 +171,10 @@ Map<String, Object?> resolvedDefaults() {
     'skills.catalog_max_chars': config.skills.catalogMaxChars,
     'skills.reattach.per_skill_tokens': config.skills.reattachPerSkillTokens,
     'skills.reattach.total_tokens': config.skills.reattachTotalTokens,
+    'jobs.enabled': config.jobs.enabled,
+    'jobs.max_running': config.jobs.maxRunning,
+    'jobs.max_duration': _seconds(config.jobs.maxDuration),
+    'jobs.buffer_bytes': config.jobs.bufferBytes,
     'subagents.enabled': config.subagents.enabled,
     'subagents.max_depth': config.subagents.maxDepth,
     'subagents.max_concurrent': config.subagents.maxConcurrent,

@@ -137,8 +137,8 @@ final class ConfigPosition { final int line, column; }   // нумерация �
 | новый `lsp.servers.<id>`; любое поле существующего сервера, кроме `enabled = false` (`command`, `args`, `env`, `extensions`, `language_ids`, `root_markers`, `initialization_options`, `settings`) (после MVP) | нет (игнорируется с предупреждением `config.project.untrusted_key`) | да | проект в `trusted_projects` |
 | увеличение лимитов `lsp.*` (после MVP) | нет | да | глобальный конфиг или проект в `trusted_projects` |
 | `${secret:<name>}` в `lsp.servers.*.env` (после MVP) | нет | да | проект в `trusted_projects` |
-| `jobs.enabled = false`; уменьшение `jobs.max_running`, `jobs.max_duration`, `jobs.buffer_bytes`, `jobs.log_max_bytes` (после MVP, §17.9.12) | да | да | — |
-| увеличение лимитов `jobs.*`, `jobs.poll_interval` (после MVP) | нет | да | глобальный конфиг или проект в `trusted_projects` |
+| `jobs.enabled = false`; уменьшение `jobs.max_running`, `jobs.max_duration`, `jobs.buffer_bytes` (change `add-background-jobs`, D12; §17.9.12) | да | да | — |
+| увеличение лимитов `jobs.*`, `jobs.poll_interval` (change `add-background-jobs`; `poll_interval` — с итерации 3) | нет (отбрасывается с `config.project.untrusted_key`) | да | глобальный конфиг или проект в `trusted_projects` |
 | `llm.roles.vision` (после MVP, §17.11.5) | да (как `llm.roles.*`) | да | — |
 | `tools.load`, `tools.mounted`, `tools.edit.anchors`; `enabled = false` и уменьшение лимитов `tools.read.*`, `tools.inspect_image.*`, `tools.checkpoint.*`, `tools.history.*`; `tools.ask.enabled = false`, уменьшение `tools.ask.timeout` (конечное значение поверх `null`); `memory.enabled = false`, `memory.inject = false`, уменьшение `memory.*` (после MVP, §17.11.10) | да | да | — |
 | увеличение лимитов `tools.read.*`, `tools.inspect_image.*`, `tools.checkpoint.*`, `tools.history.*`, `memory.*`; `tools.ask.enabled = true` поверх `false` нижнего слоя, увеличение `tools.ask.timeout` (в том числе `null`) (после MVP) | нет | да | глобальный конфиг или проект в `trusted_projects` |
@@ -598,9 +598,30 @@ web-инструменты: `enabled` (`false` — capability `network` off), `f
 `drain_timeout` (`"60s"`); фоновый режим (§17.3.8) — `background` (`true`), `max_background`
 (`4`, `0..8`), `auto_wake` (`true`), `max_wakes` (`3`). Подробно — §17.3.10.
 
-**`jobs`** (после MVP, §17.9.12) — фоновые команды: `enabled` (`true`), `max_running` (`4`),
-`max_duration` (`"8h"`), `buffer_bytes` (`1048576`), `log_max_bytes` (`16777216`), `poll_interval`
-(`"5s"`). Подробно — §17.9.12.
+**`jobs`** (§17.9.12; change `add-background-jobs`, D12) — фоновые команды. Раздел перестаёт быть
+разделом «после MVP» целиком: его ключи проверяются по схеме и применяются по итерациям change.
+
+| Ключ | Тип | По умолчанию | Диапазон | Итерация | Применение |
+|---|---|---|---|---|---|
+| `jobs.enabled` | bool | `true` | — | 1 | после перезапуска агента; реестр — `shared`, `restartRequired: true` |
+| `jobs.max_running` | int | `4` | 1–16 | 1 | фиксируется при открытии сессии: действует для сессий, открытых после загрузки; реестр — `fileOnly` |
+| `jobs.max_duration` | duration | `"8h"` | 1m–168h | 1 | фиксируется при открытии сессии (описание `timeout` в схеме `exec`); идущие задачи сохраняют свой срок; `fileOnly` |
+| `jobs.buffer_bytes` | int | `1048576` | 65536–16777216 | 1 | фиксируется при открытии сессии; идущие задачи сохраняют свой буфер; `fileOnly` |
+| `jobs.poll_interval` | duration | `"5s"` | 1s–60s | 3 | внешний режим (опрос `terminal/output`, §17.9.8); до итерации 3 ключа в схеме нет |
+| `jobs.log_max_bytes` | int | `16777216` | — | — | не применяется: ключ с `applied: false`, явное значение даёт `config.key.not_applied`. Журнала вывода в каталоге выноса в change нет (D1: §17.4 не реализован); вывод задачи хранится только в кольце `buffer_bytes` |
+
+Верхняя граница `jobs.max_duration` пишется `168h`: разборщик длительностей знает только `ms`, `s`, `m`,
+`h`, суффикса суток нет. Типизированный вид — `CoreConfig.jobs` типа `JobsConfig {enabled, maxRunning,
+maxDuration, bufferBytes}`, как `SubagentsConfig`. `jobs.enabled` после `reloadConfig` попадает в
+`restartRequiredKeys`, а применённый снимок до перезапуска сохраняет прежнее значение.
+
+Значение вне диапазона или неверного типа даёт `ConfigIssue` с путём ключа, строкой и столбцом;
+как у `subagents` и любой проблемы загрузки, снимка нет (`config: null`): умолчание молча не
+подставляется (требование `agent-configuration` «Раздел jobs» change).
+`min`/`max` дескрипторов `SettingsRegistry` совпадают со схемой. `jobs.enabled: false` не
+выключает capability `backgroundJobs` в `CorePlan`: это решение сессии с логом `job.session_off`
+`reason: config_disabled` (§10.8). Выключение capability целиком — `profile.<name>.background_jobs: off`.
+Подробно — §17.9.12.
 
 **`hooks`** (после MVP, §17.14.2.4) — `enabled` (`true`), `default_timeout` (`"10s"`, `1s..120s`),
 `max_output_bytes` (`8192`, `1024..65536`), списки `before_tool` и `after_tool`: `name`, `command`,
@@ -702,7 +723,8 @@ snake_case, значения — `"off"` или список транспорт�
 читатель YAML 1.1 не принял его за логическое значение); `skills = "off"` — известная capability
 (change `add-agent-skills`, §17.2). После MVP — также `network = "off"`
 (§17.1.5), `language_servers = "off"` (§17.8.10), `background_jobs = "off"`
-(§17.9.12), `memory = "off"`, `user_questions = "off"` (§17.11) и `user_hooks = "off"` (§17.14.2).
+(§17.9.12; с change `add-background-jobs` — известная capability, сужает без
+`config.key.not_applied`), `memory = "off"`, `user_questions = "off"` (§17.11) и `user_hooks = "off"` (§17.14.2).
 `<name>` — только встроенные профили (§10.4), другое имя — `unknownKey`; неизвестная capability —
 `unknownKey`, capability после MVP — `config.key.not_applied`. Расширение — `HostWiringException`,
 который загрузчик переводит в ошибку с ключом `profile.<name>.<capability>` (ревью итерации 1
@@ -771,9 +793,11 @@ loadConfig(cwd, env, flags):
      после MVP: sessions.lease.stale_after ≥ 3 × sessions.lease.heartbeat (§17.6.12);
        steering: max_steps ≥ 1, 1 ≤ max_pending ≤ max_steps, 1024 ≤ max_bytes ≤ 1048576;
        steering.yield_long_tools требует jobs.enabled (§17.9.7, §17.9.12);
-       jobs: 1 ≤ max_running ≤ 16, 1m ≤ max_duration ≤ 7d, 65536 ≤ buffer_bytes ≤ 16777216,
-         log_max_bytes = 0 или 1048576 ≤ log_max_bytes ≤ tools.spill.max_session_bytes,
-         1s ≤ poll_interval ≤ 60s;
+       jobs (change add-background-jobs, D12): диапазоны max_running, max_duration, buffer_bytes
+         (с итерации 3 — poll_interval) проверяются схемой ключа (§15.4, «jobs»): нарушение —
+         ConfigIssue и значение по умолчанию, а не ConfigException; log_max_bytes не применяется
+         (config.key.not_applied), поэтому проверка log_max_bytes ≤ tools.spill.max_session_bytes
+         откладывается до change журнала вывода (§17.4, §17.9.4);
        lsp: диапазоны §17.8.10; одно расширение у двух включённых lsp.servers → ConfigException
        providers (§17.10.12): preset известен; kind согласован с пресетом; auth: oauth без oauth
          в пресете → ConfigException("providers.<id>.auth: preset <p> has no sign-in");
@@ -813,9 +837,11 @@ loadConfig(cwd, env, flags):
 `agent.summary_model`, `permissions.timeout`, `model_catalog.*`, `providers.*.list_models*`,
 `logging.trace*`, `redact.*` и др.), проверяется по схеме, а явно заданный даёт одно предупреждение
 `config.key.not_applied {key, source}` на каждый явно заданный лист за загрузку; значение по умолчанию предупреждения не
-даёт. Раздел верхнего уровня «после MVP» (`llm`, `images`, `subagents`, `jobs`, `hooks`,
+даёт. Раздел верхнего уровня «после MVP» (`llm`, `images`, `subagents`, `hooks`,
 `plugins`, `a2a`, `memory`, `steering`, `lsp` и др.; `secrets` получил схему в 8.9, `config` — в 8.10, D7 change `add-config-writer-and-reload`, `skills` — в change `add-agent-skills`, кроме подраздела `skills.operative`) распознаётся по имени и
-даёт то же предупреждение без проверки типов: его схему введёт change, который добавит потребителя.
+даёт то же предупреждение без проверки типов: его схему введёт change, который добавит потребителя
+(`jobs` получает схему в change `add-background-jobs`, кроме `jobs.log_max_bytes`, который остаётся
+ключом с `applied: false`).
 Ключ, которого нет ни в схеме, ни в списке разделов после MVP, — `unknownKey` (CFG-1). Ошибка на
 документированном ключе сломала бы старт пользователю, который следует документу, а тихий приём
 противоречил бы CFG-1; предупреждение называет ключ и источник и запуск не ломает. Разделы

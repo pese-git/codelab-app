@@ -2018,6 +2018,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'How long a call waits for subagents to stop after a cancel.';
 
   @override
+  String get agentSettingLabel_jobs_enabled => 'Background commands';
+
+  @override
+  String get agentSettingDescription_jobs_enabled =>
+      'Let the agent run commands in the background (needs a restart).';
+
+  @override
   String get agentSettingLabel_compaction_enabled => 'Automatic compaction';
 
   @override
@@ -2246,6 +2253,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsGeneralGroupSubagents => 'Subagents';
+
+  @override
+  String get settingsGeneralGroupBackgroundJobs => 'Background jobs';
 
   @override
   String get settingsGeneralGroupLogging => 'Logging';

@@ -58,21 +58,30 @@ OriginClass classifyOrigin(RecordOrigin origin) => switch (origin) {
 RecordOrigin recordOriginOf(MessageOrigin origin) => switch (origin) {
   LoopNudgeOrigin() => RecordOrigin.loopNudge,
   LoopNoteOrigin() => RecordOrigin.loopNote,
+  JobNoticeOrigin() => RecordOrigin.jobNotice,
 };
 
 /// Поля записи, которые писатель журнала ставит рядом с `origin` (§8.2.3).
-({String origin, String? nudge, int? attempt}) originFieldsOf(
+({String origin, String? nudge, int? attempt, String? jobId}) originFieldsOf(
   MessageOrigin origin,
 ) => switch (origin) {
   LoopNudgeOrigin(:final reason, :final attempt) => (
     origin: recordOriginOf(origin).wire,
     nudge: _nudgeWire(reason),
     attempt: attempt,
+    jobId: null,
   ),
   LoopNoteOrigin(:final reason) => (
     origin: recordOriginOf(origin).wire,
     nudge: _nudgeWire(reason),
     attempt: null,
+    jobId: null,
+  ),
+  JobNoticeOrigin(:final jobId) => (
+    origin: recordOriginOf(origin).wire,
+    nudge: null,
+    attempt: null,
+    jobId: jobId,
   ),
 };
 

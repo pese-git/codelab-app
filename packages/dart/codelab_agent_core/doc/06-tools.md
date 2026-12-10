@@ -41,7 +41,7 @@ flowchart LR
 
 Четыре уровня `ToolTier` — `read`, `write`, `network`, `exec`. Ни один встроенный инструмент и ни один MCP-инструмент сейчас не имеет уровня `network`: он зарезервирован под инструменты «адрес выбирает модель». Строка таблицы режимов для него в политике есть (см. [главу 07](./07-permissions.md#режимы-и-уровни)).
 
-`execute` получает `ToolContext` (`lib/src/tools/agent_tool.dart`): ограниченный `env`, токен отмены `cancel`, `onUpdate` для частичного результата (`ToolCallProgress`), `onTerminal` для встраивания терминала клиента, `toolCallId`, сервисы сессии `ToolServices` (часы, логгер, счётчик ожидания человека `ApprovalWaitMeter`, список задач `tasks`), имена схем текущего шага `stepTools` и признак `supportsImages`. Контекст создаёт только исполнитель, на один вызов.
+`execute` получает `ToolContext` (`lib/src/tools/agent_tool.dart`): ограниченный `env`, токен отмены `cancel`, `onUpdate` для частичного результата (`ToolCallProgress`), `onTerminal` для встраивания терминала клиента, `toolCallId`, сервисы сессии `ToolServices` (часы, логгер, счётчик ожидания человека `ApprovalWaitMeter`, список задач `tasks`, менеджер фоновых задач `jobs`, `null` без фонового режима), имена схем текущего шага `stepTools` и признак `supportsImages`. Контекст создаёт только исполнитель, на один вызов.
 
 Результат — `ToolExecutionResult`: блоки `content` (`TextContent`, `ImageContent`), `diffs` и флаг `isError`. Ожидаемая ошибка возвращается значением (`isError: true`), а не исключением. Исключение из `execute` исполнитель превращает в результат-ошибку с исходом `failed` (TOOL-3). Исключение `ToolCancelled` позволяет инструменту отдать собственный текст при отмене (так делает `exec`).
 
@@ -60,6 +60,7 @@ flowchart LR
 | `edit` | `write` | всегда | `lib/src/tools/builtin/edit.dart` |
 | `task_create`, `task_update`, `task_list`, `task_get` | `read` | всегда | `lib/src/tools/tasks/task_tools.dart` |
 | `exec` | `exec` | capability `shellExec` | `lib/src/tools/builtin/exec.dart` |
+| `job_output`, `job_kill` | `read` | сессия с фоновым режимом (см. [«Фоновые команды»](#фоновые-команды)) | `lib/src/tools/builtin/job_output.dart`, `job_kill.dart` |
 | `ls`, `search` | `read` | capability `fileListing` | `lib/src/tools/builtin/ls.dart`, `search.dart` |
 | `skill` | `read` | сессия, если у каталога навыков есть видимые модели навыки | `lib/src/tools/builtin/skill.dart` |
 | `agent` | `read` | сессия, если `subagents.enabled` | `lib/src/subagents/subagent_tool.dart` |
@@ -71,7 +72,7 @@ flowchart LR
 
 - **`read`** — вид `read`. Выводит строки `<номер>| <текст>`, умеет `offset` и `limit`, сам усекает вывод. Вывод недоверенный, если путь лежит в каталоге `node_modules`, `.dart_tool` или `vendor` (`defaultUntrustedPaths`, `lib/src/tools/fence.dart`). Когда у сессии есть навыки, рантайм заменяет его экземпляром `ReadTool(skills:, root:)`, который читает файлы из каталогов навыков вне рабочей папки.
 - **`write`** и **`edit`** — вид `edit`, вывод доверенный. Оба переопределяют `lockPath`, поэтому параллельные правки одного файла идут по очереди. `edit` меняет единственное точное совпадение, ноль или несколько совпадений — ошибка, файл не меняется (TOOL-8); сохраняет CRLF и BOM. Оба строят diff в `present`, и политика берёт его для запроса разрешения.
-- **`exec`** — вид `execute`. Ненулевой код выхода — не сбой инструмента, а данные для модели: результат помечен `isError`, но содержит вывод. Тайм-аут по умолчанию 120 с, максимум 3600 с. Вывод недоверенный, если команда сетевая (`isNetworkCommand`: `curl`, `wget`, `git clone`, `npm install`, `dart pub get` и другие префиксы): уровень при этом остаётся `exec`, меняется только доверие к выводу. Если у сессии есть корни навыков только для чтения и команды идут не на машине агента, `exec` сам отклоняет `cwd` внутри каталога навыка и подсказывает путь к скрипту.
+- **`exec`** — вид `execute`. Ненулевой код выхода — не сбой инструмента, а данные для модели: результат помечен `isError`, но содержит вывод. Тайм-аут по умолчанию 120 с, максимум 3600 с; по истечении результат прямо говорит, что команда не завершилась (текст — в разделе [«Фоновые команды»](#фоновые-команды)). У сессии с фоновым режимом у `exec` есть ещё параметр `run_in_background`. Вывод недоверенный, если команда сетевая (`isNetworkCommand`: `curl`, `wget`, `git clone`, `npm install`, `dart pub get` и другие префиксы): уровень при этом остаётся `exec`, меняется только доверие к выводу. Если у сессии есть корни навыков только для чтения и команды идут не на машине агента, `exec` сам отклоняет `cwd` внутри каталога навыка и подсказывает путь к скрипту.
 - **`ls`** и **`search`** — вид `search`; требуют, чтобы env реализовывал `DirectoryListing`, поэтому зависят от capability `fileListing`. `ls` — один уровень, не больше 500 записей. `search` — `RegExp` Dart или литерал, не больше 100 совпадений и 10 000 просмотренных файлов.
 - **`task_*`** — вид `think`, уровень `read`, шаблон разрешения `*`. Подробности — в разделе про список задач ниже.
 
@@ -240,6 +241,39 @@ flowchart TD
 
 Нормы списка задач — требование «Инструменты списка задач» спецификации [`agent-tools`](../../../../openspec/specs/agent-tools/spec.md).
 
+### Фоновые команды
+
+Обычный `exec` держит ход, пока команда не выйдет. Dev-сервер, `flutter run` или `tail -f` сами не завершаются: ход ждал бы весь `timeout`, а потом процессы убивались. Для таких команд у сессии есть фоновый режим: `exec` с `run_in_background: true` запускает команду и сразу возвращает идентификатор задачи, а ход идёт дальше. Состояние задач держит `JobManager` сессии (`lib/src/jobs/job_manager.dart`) — единственный владелец фоновых процессов. Нормы — требования [`agent-tools`](../../../../openspec/specs/agent-tools/spec.md) и [`agent-execution-env`](../../../../openspec/specs/agent-execution-env/spec.md), введённые change `add-background-jobs`; в этой версии реализован фон во встроенном режиме и честный текст таймаута, журнал задач и восстановление после сбоя агента — нет.
+
+**Когда режим включён.** `AgentRuntime` решает один раз при открытии корневой сессии (`_backgroundOffReason`, `lib/src/runtime/agent_runtime.dart`). Фон включён, если в профиле хоста включены capability `backgroundJobs` и `shellExec`, `jobs.enabled` не `false`, env сессии реализует порт `BackgroundShell` и инструмент `exec` в реестре — встроенный `ExecTool`. Иначе у сессии нет параметра `run_in_background`, инструментов `job_output` и `job_kill`, секции промпта про фон, а в текст таймаута не добавляется подсказка. Причину фиксирует запись журнала `job.session_off` (см. [главу 10](./10-observability-and-errors.md#что-пишет-ядро)). У дочерних сессий (субагентов) фона нет.
+
+**`exec` с `run_in_background`.**
+- Разрешение то же, что у обычного `exec`: уровень `exec`, тот же шаблон «разрешить всегда» (строка команды), те же критические шаблоны, в режиме `plan` вызов отклоняется. Отличается только заголовок вопроса — `Run in background: <команда>`: человек видит, что команда останется работать. Подробнее — [глава 07](./07-permissions.md#фоновые-команды).
+- Порядок в `ExecTool._startBackground`: сначала `JobManager.startRefusal()` (закрытие сессии или лимит `jobs.max_running` — процесс не создаётся), затем `BackgroundShell.spawn` в ограниченном env (`BoundedEnv` проверяет `cwd` как у обычного `exec`), затем `JobManager.start`. `start` повторяет проверку лимита, потому что между фазами был `await`: при отказе процесс останавливается и отпускается.
+- `timeout` фоновой команды — срок жизни задачи. Умолчание и верхняя граница — `jobs.max_duration` (по умолчанию 28800 с), а не 120 и 3600 с обычного `exec`. Значение вне диапазона `1..max` исправляется с пометкой `[Note: timeout must be within 1..N seconds; using M.]`. Текст параметра `timeout` в схеме без фона остаётся прежним.
+- Результат — `Started background job job_xxxxxxxx: <команда>. You will receive a notice when it exits. Use job_output to read its output and job_kill to stop it.` Идентификатор — `job_` и 8 символов `[0-9a-z]`. Если env сессии не умеет фон или менеджера нет, результат — ошибка `Background commands are not available in this environment.`; отказ менеджера (лимит, закрытие сессии) — тоже ошибка с понятным текстом.
+- Доверие к выводу (`isNetworkCommand`) вычисляется один раз при запуске и действует всю жизнь задачи.
+
+**Состояния задачи** (`JobState`, `lib/src/jobs/job_types.dart`): `running` → `exited` (процесс вышел сам, код или сигнал), `killed` (остановил агент: `job_kill` модели или закрытие сессии) или `timedOut` (истёк срок `maxDuration`). Терминальное состояние не меняется: первый переход выигрывает любую гонку.
+
+**`job_output`** — вывод задачи и список задач сессии (`lib/src/tools/builtin/job_output.dart`). Уровень `read`, параллельный.
+- Без `id` — список: строка `<id> <состояние> <длительность> "<команда>"` на задачу или `No background jobs.`
+- С `id` — заголовок `[job <id> <состояние>; output bytes <от>-<до> of <всего>; next_offset=<N>]`, пометки `[Note: output bytes a-b are no longer available.]` о вытесненном из кольца выводе и текст.
+- Параметры: `offset` (байтовая позиция), `tail` (последние N строк, до 2000; вместе с `offset` нельзя), `wait_seconds` (ждать новый вывод или выход, до 120). Без `offset` и `tail` чтение продолжается с курсора модели; `tail` курсор не двигает. Усечение общее (`truncateHead`); `next_offset` указывает на реально показанный конец, поэтому следующий вызов не теряет вывод.
+- Неизвестный `id` — ошибка `Unknown background job: <id>. Call job_output without id to list jobs.`
+
+**`job_kill`** — остановка задачи своей сессии (`lib/src/tools/builtin/job_kill.dart`). Уровень `read`, вид `other`, последовательный. Останавливает дерево процессов, возвращает `Stopped background job <id> (<команда>) after <t> s.` и последние до 20 строк вывода. Уже завершённая задача не трогается: ответ `Background job <id> is not running (state: …).` То же, если задача завершилась раньше вызова.
+
+Уровень `read` у обоих выбран потому, что инструменты видят только задачи своей сессии: запуск человек уже одобрил, а остановка не расширяет действие. Вывод `untrusted`-задачи они огораживают сами (`jobResult`, `lib/src/tools/builtin/job_format.dart`): доверие хранит менеджер, а `outputTrust(args)` точки исполнения его не видит.
+
+**Уведомление о завершении.** Если процесс вышел сам или истёк срок жизни, модель получает сообщение `user` с `origin: job_notice` и блоком `<job-notice id=… status=… exit_code=… duration=… command=…>`; после него — хвост вывода (до 20 строк и 2048 байт) в ограде `<untrusted-content source="exec">` всегда, даже у доверенной задачи: уведомление идёт в роли `user`, и вывод команды не должен сойти за слова пользователя (у `job_output`/`job_kill` ограда зависит от доверия задачи). Внутри хода сообщение уходит через `steer`, вне хода — перед словами следующего `session/prompt` (`_steerPendingNotices`, `_leadingNotices`). Агент ход сам не начинает. Уведомление удаляется из очереди после того, как сообщение попало в транскрипт хода (`MessageEnded`); сбой записи журнала подтверждение не отменяет — он отдельно доходит как `AgentError(storage)`. Остановка через `job_kill` и закрытие сессии уведомления не создают. Текст формирует `formatJobNotice` (`lib/src/jobs/job_notice_text.dart`).
+
+**Закрытие сессии.** `AgentSession.close` после отмены хода и закрытия субагентов вызывает `JobManager.closeAll`: все `running`-задачи останавливаются параллельно, не дольше 5 с на задачу. Не остановившаяся в срок даёт запись `job.kill_timeout`, состояние всё равно `killed`. Задача не переживает сессию. `session/cancel` отменяет ход, но не фоновые задачи. Такой же путь у `AgentRuntime.dispose`.
+
+**Текст таймаута обычного `exec`.** Теперь он прямо говорит, что команда не завершилась: после хвоста вывода идёт строка `[Command timed out after <t> s and was terminated. It did not finish: do not report it as successful or as still running.]`. Префикс `[Command timed out after` сохранён для поиска в журналах. У сессии с фоновым режимом последней строкой добавляется `[Note: for a command that keeps running until stopped, such as a dev server, a file watcher or an app run command, call exec again with run_in_background: true.]`; без фона подсказки нет — инструмент не называет недоступных возможностей. Причина правки: по хвосту вывода (`Debug service listening…`) модель принимала остановленную команду за успешный запуск.
+
+**Что не входит в эту версию.** Записи журнала о задачах, восстановление после сбоя агента, фон во внешнем режиме (терминал клиента через `terminal/*`, `serve` без локального исполнения) и фоновые команды у субагентов. Правила модели про фон лежат в `prompts/tools/exec_background.md` (секция добавляется в промпт только сессиям с фоном).
+
 ### MCP
 
 MCP (Model Context Protocol) — протокол, по которому агент подключает инструменты внешних серверов. Нормы — [`agent-mcp-client`](../../../../openspec/specs/agent-mcp-client/spec.md). Ядро MCP не знает: оно держит только порты, а клиент живёт в пакете `codelab_agent_mcp`.
@@ -286,4 +320,4 @@ flowchart LR
 
 ## Что не реализовано
 
-В ядре нет инструментов `web_fetch`, `web_search`, LSP, фоновых команд и выноса вывода на диск (`spill`): это проектные документы `docs/architecture/proposals/agent-core/17-*.md`. Поля `ToolServices` для них не заведены.
+В ядре нет инструментов `web_fetch`, `web_search`, LSP и выноса вывода на диск (`spill`): это проектные документы `docs/architecture/proposals/agent-core/17-*.md`. Поля `ToolServices` для них не заведены.

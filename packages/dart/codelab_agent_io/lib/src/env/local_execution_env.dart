@@ -46,7 +46,12 @@ const _fixedVariables = {
 /// бросает `ArgumentError` (причина в тексте, путь — нет), а не возвращает
 /// значение.
 final class LocalExecutionEnv
-    implements ExecutionEnv, DirectoryListing, BinaryFiles, PathResolver {
+    implements
+        ExecutionEnv,
+        DirectoryListing,
+        BinaryFiles,
+        PathResolver,
+        BackgroundShell {
   LocalExecutionEnv({
     required String cwd,
     HostPaths? hostPaths,
@@ -272,44 +277,11 @@ final class LocalExecutionEnv
     ExecOptions options,
   ) async {
     final watch = Stopwatch()..start();
-    final dir = _host(options.cwd);
-    if (dir == null) {
-      // Каталог непредставим на хосте (`/` без диска, сегмент Win32): процесс
-      // не запускается, диска не касаемся (D3, fail-closed).
-      return const Err(
-        ExecError(
-          ExecErrorCode.spawnFailed,
-          message: 'working directory is not supported',
-        ),
-      );
+    final started = await _start(command, options.cwd, options.env);
+    if (started case Err(:final error)) {
+      return Err(error);
     }
-    if (!await io.Directory(dir).exists()) {
-      return const Err(
-        ExecError(
-          ExecErrorCode.spawnFailed,
-          message: 'working directory does not exist',
-        ),
-      );
-    }
-    final io.Process process;
-    try {
-      process = await io.Process.start(
-        _shell,
-        hostPaths.isWindows ? ['/d', '/s', '/c', command] : ['-c', command],
-        workingDirectory: dir,
-        environment: _environment(options.env),
-        includeParentEnvironment: false,
-      );
-    } on io.ProcessException catch (e) {
-      final missing = !hostPaths.isWindows && !await io.File(_shell).exists();
-      return Err(
-        ExecError(
-          missing ? ExecErrorCode.shellUnavailable : ExecErrorCode.spawnFailed,
-          message: e.message,
-        ),
-      );
-    }
-    unawaited(process.stdin.close().catchError((Object _) {}));
+    final process = (started as Ok<io.Process, ExecError>).value;
     final buffer = OutputBuffer(options.outputByteLimit);
     void onChunk(String chunk) {
       buffer.add(chunk);
@@ -379,6 +351,72 @@ final class LocalExecutionEnv
     };
   }
 
+  /// Общий с [exec] запуск процесса: перевод каталога в путь ОС, shell,
+  /// окружение (allowlist §4.5 плюс [extra], ENV-6) и закрытый `stdin`.
+  ///
+  /// Почему общий: фоновый [spawn] обязан строить окружение и `cwd` так же, как
+  /// `exec` (design.md change `add-background-jobs`, D3), и дублировать эти
+  /// правила нельзя. Сбои — значения `Err(ExecError)` (ENV-1).
+  Future<Result<io.Process, ExecError>> _start(
+    String command,
+    String cwd,
+    Map<String, String> extra,
+  ) async {
+    final dir = _host(cwd);
+    if (dir == null) {
+      // Каталог непредставим на хосте (`/` без диска, сегмент Win32): процесс
+      // не запускается, диска не касаемся (D3, fail-closed).
+      return const Err(
+        ExecError(
+          ExecErrorCode.spawnFailed,
+          message: 'working directory is not supported',
+        ),
+      );
+    }
+    if (!await io.Directory(dir).exists()) {
+      return const Err(
+        ExecError(
+          ExecErrorCode.spawnFailed,
+          message: 'working directory does not exist',
+        ),
+      );
+    }
+    final io.Process process;
+    try {
+      process = await io.Process.start(
+        _shell,
+        hostPaths.isWindows ? ['/d', '/s', '/c', command] : ['-c', command],
+        workingDirectory: dir,
+        environment: _environment(extra),
+        includeParentEnvironment: false,
+      );
+    } on io.ProcessException catch (e) {
+      final missing = !hostPaths.isWindows && !await io.File(_shell).exists();
+      return Err(
+        ExecError(
+          missing ? ExecErrorCode.shellUnavailable : ExecErrorCode.spawnFailed,
+          message: e.message,
+        ),
+      );
+    }
+    unawaited(process.stdin.close().catchError((Object _) {}));
+    return Ok(process);
+  }
+
+  /// Фоновый запуск (`BackgroundShell`, design.md change
+  /// `add-background-jobs`, D3): возвращается сразу после старта процесса.
+  ///
+  /// Вывод идёт потоком [_LocalBackgroundProcess.chunks], остановка — через
+  /// `terminateTree` (§4.6, шаг 6).
+  @override
+  Future<Result<BackgroundProcess, ExecError>> spawn(
+    String command,
+    BackgroundExecOptions options,
+  ) async => switch (await _start(command, options.cwd, options.env)) {
+    Ok(:final value) => Ok(_LocalBackgroundProcess(value)),
+    Err(:final error) => Err(error),
+  };
+
   Map<String, String> _environment(Map<String, String> extra) => {
     for (final name in hostEnvironmentAllowlist) name: ?_hostEnvironment[name],
     ..._fixedVariables,
@@ -402,4 +440,76 @@ final class _TimedOut extends _End {
 
 final class _Cancelled extends _End {
   const _Cancelled();
+}
+
+/// Локальный фоновый процесс ([BackgroundProcess]).
+///
+/// Почему: фоновая задача не ждёт выхода в `exec`, поэтому подписки на пайпы,
+/// выход и остановку держит объект. Внук, унаследовавший пайп, не должен
+/// держать задачу: после выхода процесса подписки снимаются не позже
+/// [_pipeGrace] (§4.6, шаг 7).
+///
+/// Как использовать: владелец слушает [chunks] (однократно), ждёт [exited],
+/// зовёт [kill] и [release]; оба идемпотентны. Выход определяется по
+/// `exitCode` процесса: отрицательный код — сигнал.
+final class _LocalBackgroundProcess implements BackgroundProcess {
+  _LocalBackgroundProcess(this._process) {
+    final decoder = Utf8Decoder(allowMalformed: true);
+    // Два пайпа в один поток: порядок чанков — порядок поступления.
+    _subscriptions = [
+      _process.stdout.transform(decoder).listen(_chunks.add, onError: (_) {}),
+      _process.stderr
+          .transform(Utf8Decoder(allowMalformed: true))
+          .listen(_chunks.add, onError: (_) {}),
+    ];
+    _pipes = [for (final s in _subscriptions) s.asFuture<void>()];
+    _exited = _process.exitCode.then((code) async {
+      await _drain();
+      return ExecExit(
+        exitCode: code >= 0 ? code : null,
+        signal: code < 0 ? 'SIG${-code}' : null,
+      );
+    });
+  }
+
+  final io.Process _process;
+  final _chunks = StreamController<String>();
+  late final List<StreamSubscription<String>> _subscriptions;
+  late final List<Future<void>> _pipes;
+  late final Future<ExecExit> _exited;
+  Future<void>? _killing;
+  Future<void>? _draining;
+
+  @override
+  int? get pid => _process.pid;
+
+  @override
+  String? get terminalId => null;
+
+  @override
+  Stream<String> get chunks => _chunks.stream;
+
+  @override
+  Future<ExecExit> get exited => _exited;
+
+  /// Дожидается пайпов не дольше [_pipeGrace], затем отписывается и закрывает
+  /// поток чанков (один раз).
+  Future<void> _drain() => _draining ??= () async {
+    await Future.wait(_pipes).timeout(_pipeGrace, onTimeout: () => const []);
+    for (final s in _subscriptions) {
+      await s.cancel();
+    }
+    // Не `await`: `close()` одноподписчикового контроллера без слушателя не
+    // завершается, а владелец может освободить процесс, так и не подписавшись
+    // (гонка «spawn ↔ закрытие», design.md change `add-background-jobs`, D4).
+    if (!_chunks.isClosed) {
+      unawaited(_chunks.close());
+    }
+  }();
+
+  @override
+  Future<void> kill() => _killing ??= terminateTree(_process);
+
+  @override
+  Future<void> release() => _drain();
 }

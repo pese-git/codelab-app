@@ -1,0 +1,260 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import '../util/clock.dart';
+
+/// Срез вывода фоновой задачи, прочитанный из кольца [JobOutputSink].
+///
+/// Почему отдельный тип: `job_output`, `job_kill` и уведомление читают вывод
+/// по-разному (с позиции, хвост), но всем нужны одни и те же сведения о том,
+/// что показано и чего уже нет (design.md change `add-background-jobs`, D7).
+///
+/// Как использовать: [from] и [to] — байтовые позиции исходного потока
+/// (UTF-8, с 0); [total] — всего сброшено в кольцо; [gaps] — недоступные
+/// (вытесненные) диапазоны внутри запрошенного, для заметки `no longer
+/// available`.
+final class JobOutputSlice {
+  const JobOutputSlice({
+    required this.text,
+    required this.from,
+    required this.to,
+    required this.total,
+    this.gaps = const [],
+  });
+
+  final String text;
+  final int from;
+  final int to;
+  final int total;
+  final List<(int, int)> gaps;
+}
+
+/// Приёмник вывода фоновой задачи: сборка строк и кольцо в памяти.
+///
+/// Почему: процесс отдаёт сырые чанки пайпов, а модели нужны целые строки,
+/// стабильные байтовые позиции и ограниченная память (`jobs.buffer_bytes`).
+/// Журнала вывода в итерации 1 нет — только кольцо (design.md change
+/// `add-background-jobs`, D1, D7; `17-9-background-commands.md` §17.9.4).
+///
+/// Для чего: единственное место, где вывод превращается в куски кольца.
+/// Вывод хранится как есть, без маскирования (D9); позиции — байты UTF-8
+/// исходного потока, они не перезапускаются при вытеснении.
+///
+/// Как использовать: `JobManager` создаёт по приёмнику на задачу, кормит
+/// его [add], в терминальном состоянии зовёт [finish] (сброс остатка, дальше
+/// чанки отбрасываются — `AGENTS.md` §9). Строка без `\n` ждёт в остатке и
+/// сбрасывается при ≥ 4096 байт или через 250 мс без новых чанков (таймер от
+/// `Clock`). Внутренний тип: в барель не экспортируется.
+///
+/// Кольцо: вытесняются целые старые куски, пока сумма не станет ≤
+/// `bufferBytes`. Кусок длиннее кольца хранится хвостом (от границы символа),
+/// его голова сразу даёт gap. Такой кусок и дальше вытесняется с головы по
+/// байтам, а не целиком: иначе одна короткая строка после него стёрла бы
+/// всё, что от него осталось (D7).
+final class JobOutputSink {
+  JobOutputSink({
+    required Clock clock,
+    int bufferBytes = 1 << 20,
+    void Function()? onFlush,
+  }) : _clock = clock,
+       _bufferBytes = bufferBytes,
+       _onFlush = onFlush;
+
+  /// Порог сброса строки без перевода, байт (D7).
+  static const flushBytes = 4096;
+
+  /// Пауза без новых чанков, после которой остаток сбрасывается (D7).
+  static const idleFlush = Duration(milliseconds: 250);
+
+  final Clock _clock;
+  final int _bufferBytes;
+  final void Function()? _onFlush;
+
+  final _pieces = <_Piece>[];
+  var _stored = 0;
+  var _total = 0;
+  var _pending = '';
+  var _pendingBytes = 0;
+  ClockTimer? _idle;
+  var _finished = false;
+
+  /// Байты исходного потока, уже сброшенные в кольцо (остаток не входит).
+  int get total => _total;
+
+  /// Первая позиция, которая ещё есть в кольце.
+  int get availableFrom => _pieces.isEmpty ? _total : _pieces.first.start;
+
+  /// Принимает чанк; после [finish] отбрасывает.
+  void add(String chunk) {
+    if (_finished || chunk.isEmpty) return;
+    var text = _pending + chunk;
+    final lastNewline = text.lastIndexOf('\n');
+    var flushed = false;
+    if (lastNewline >= 0) {
+      final whole = text.substring(0, lastNewline + 1);
+      text = text.substring(lastNewline + 1);
+      var start = 0;
+      while (start < whole.length) {
+        final end = whole.indexOf('\n', start) + 1;
+        _append(whole.substring(start, end));
+        start = end;
+      }
+      flushed = true;
+    }
+    _pending = text;
+    _pendingBytes = text.isEmpty ? 0 : utf8.encode(text).length;
+    if (_pendingBytes >= flushBytes) {
+      _flushPending();
+      flushed = true;
+    }
+    _restartIdle();
+    if (flushed) _onFlush?.call();
+  }
+
+  /// Сбрасывает остаток и закрывает приёмник: дальше чанки отбрасываются.
+  void finish() {
+    if (_finished) return;
+    final had = _pending.isNotEmpty;
+    _flushPending();
+    _finished = true;
+    _idle?.cancel();
+    _idle = null;
+    if (had) _onFlush?.call();
+  }
+
+  /// Вывод с позиции [from]. Позиция внутри символа сдвигается вперёд до
+  /// границы, позиция за [total] приводится к [total]; вытесненная часть —
+  /// в [JobOutputSlice.gaps].
+  JobOutputSlice read(int from) {
+    final wanted = from < 0 ? 0 : from;
+    if (wanted >= _total) {
+      return JobOutputSlice(text: '', from: _total, to: _total, total: _total);
+    }
+    final first = availableFrom;
+    final gaps = <(int, int)>[if (wanted < first) (wanted, first)];
+    final bytes = _join(0);
+    var offset = wanted > first ? wanted - first : 0;
+    while (offset < bytes.length && (bytes[offset] & 0xC0) == 0x80) {
+      offset++;
+    }
+    return JobOutputSlice(
+      text: utf8.decode(bytes.sublist(offset), allowMalformed: true),
+      from: wanted > first ? first + offset : wanted,
+      to: _total,
+      total: _total,
+      gaps: gaps,
+    );
+  }
+
+  /// Последние [lines] строк; сохранённый хвост длинного куска — одна строка.
+  JobOutputSlice tail(int lines) {
+    var index = _pieces.length;
+    var seen = 0;
+    while (index > 0 && seen < lines) {
+      index--;
+      if (_startsLine(index)) seen++;
+    }
+    final bytes = _join(index);
+    return JobOutputSlice(
+      text: utf8.decode(bytes, allowMalformed: true),
+      from: index < _pieces.length ? _pieces[index].start : _total,
+      to: _total,
+      total: _total,
+    );
+  }
+
+  bool _startsLine(int index) =>
+      index == 0 || _pieces[index - 1].endsWithNewline;
+
+  Uint8List _join(int fromIndex) {
+    final builder = BytesBuilder(copy: false);
+    for (var i = fromIndex; i < _pieces.length; i++) {
+      builder.add(_pieces[i].bytes);
+    }
+    return builder.takeBytes();
+  }
+
+  void _flushPending() {
+    if (_pending.isEmpty) return;
+    final text = _pending;
+    _pending = '';
+    _pendingBytes = 0;
+    _append(text);
+  }
+
+  void _restartIdle() {
+    _idle?.cancel();
+    _idle = null;
+    if (_pending.isEmpty || _finished) return;
+    _idle = _clock.timer(idleFlush, () {
+      _idle = null;
+      _flushPending();
+      _onFlush?.call();
+    });
+  }
+
+  void _append(String text) {
+    final all = utf8.encode(text);
+    final start = _total;
+    _total += all.length;
+    var stored = all;
+    var storedStart = start;
+    var oversized = false;
+    if (all.length > _bufferBytes) {
+      var cut = all.length - _bufferBytes;
+      while (cut < all.length && (all[cut] & 0xC0) == 0x80) {
+        cut++;
+      }
+      stored = Uint8List.sublistView(all, cut);
+      storedStart = start + cut;
+      oversized = true;
+    }
+    _pieces.add(
+      _Piece(
+        start: storedStart,
+        bytes: stored,
+        endsWithNewline: text.endsWith('\n'),
+        oversized: oversized,
+      ),
+    );
+    _stored += stored.length;
+    _evict();
+  }
+
+  void _evict() {
+    while (_stored > _bufferBytes && _pieces.isNotEmpty) {
+      final first = _pieces.first;
+      final excess = _stored - _bufferBytes;
+      if (first.bytes.length <= excess || !first.oversized) {
+        _pieces.removeAt(0);
+        _stored -= first.bytes.length;
+        continue;
+      }
+      var cut = excess;
+      while (cut < first.bytes.length && (first.bytes[cut] & 0xC0) == 0x80) {
+        cut++;
+      }
+      _stored -= cut;
+      _pieces[0] = _Piece(
+        start: first.start + cut,
+        bytes: Uint8List.sublistView(first.bytes, cut),
+        endsWithNewline: first.endsWithNewline,
+        oversized: true,
+      );
+    }
+  }
+}
+
+final class _Piece {
+  const _Piece({
+    required this.start,
+    required this.bytes,
+    required this.endsWithNewline,
+    required this.oversized,
+  });
+
+  final int start;
+  final Uint8List bytes;
+  final bool endsWithNewline;
+  final bool oversized;
+}

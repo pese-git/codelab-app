@@ -50,14 +50,16 @@
 | 3 — фон и пробуждение | `run_in_background`, `agent_status`, `agent_cancel`, `wake` | §17.3.8, §17.3.9 | отдельный change, 1.x (первый) |
 | 4 — продолжение ребёнка (C-17) | `agent_send`, `agent_resume`, `agent_observe`; `output_schema` и ремонт отчёта | §17.3.8.1, §17.3.5 | отдельный change, 1.x (третий) |
 | 5a — панель Agents v1 (клиент) | список субагентов сессии в доке app из данных этапов 1 и 2 (`_meta.codelab.subagent`, итог, дерево `parentToolCallId`, запросы потомков); ядро и протокол не меняются | dart-agent-and-clients §12.3, A15 | `add-subagents-and-tasks`, итерация 5b — **выполнено** |
-| 5 — доска (U-21, D-25) и `/tasks` | `_codelab/subagents/*` в той же панели Agents, вид CLI `tasks` | §17.3.7, §17.3.8 | `add-subagent-board`, 1.x (второй) |
-| 6 — фоновые команды (T-10) | `_codelab/jobs/*` на той же доске | §17.9 | `add-background-jobs`, 1.x (четвёртый) |
+| 5 — доска (U-21, D-25) и `/tasks` | `_codelab/subagents/*` и `_codelab/jobs/*` в той же панели Agents, вид CLI `tasks`, `/tasks` для субагентов и задач | §17.3.7, §17.3.8, §17.9.11 | `add-subagent-board`, 1.x (решения Q3, Q4 change `add-background-jobs`) |
+| 6 — фоновые команды (T-10) | `exec run_in_background`, `job_output`, `job_kill`; очередь уведомлений в `JobManager` той же формы; доска задач — в этапе 5 | §17.9 | `add-background-jobs`, 1.x — перенесён вперёд, до этапа 3 (решение Q1 того change) |
 | позже | общий список задач между сессиями; изоляция ребёнка в git worktree | — | — |
 
 Решение пользователя 2026-11-10: 1.0 = этапы 1 и 2 (change `add-subagents-and-tasks`); этапы 3 → 5 →
 4 → 6 — начало пула 1.x в этом порядке (дорожная карта §6.2, §6.4). Решение 2026-11-12 (Q13,
 design.md change, D33): клиентская панель Agents v1 (строка «5a») входит в 1.0; ядру и адаптеру она
-ничего не добавляет, доска этапа 5 встаёт в ту же панель.
+ничего не добавляет, доска этапа 5 встаёт в ту же панель. Решение 2026-12-10 (Q1 change
+`add-background-jobs`): этап 6 перенесён вперёд и идёт раньше этапа 3; доска задач и `/tasks`
+остаются в этапе 5 (Q3, Q4).
 
 ## 17.3.2. Контракт
 

@@ -69,10 +69,26 @@ flowchart LR
 | `secrets` | `secrets.lookup`, `secrets.backend.unavailable` | `lib/src/secrets/secret_resolver.dart` |
 | проект | `project_context.loaded`, `project_files.diagnostic`, `commands.loaded`, `command.expanded`, `command.builtin`, `command.unknown`, `agents.loaded`, `agent.selected`, `skills.loaded`, `skill.activated` | `agent_runtime.dart`, `lib/src/tools/builtin/skill.dart` |
 | `subagent` | `subagent.spawn`, `subagent.start`, `subagent.end`, `subagent.failed`, `subagent.heal_failed`, `subagent.replay_failed`, `subagent.slot.*` | `lib/src/subagents/`, `lib/src/session/replay_tree.dart` |
+| `job` | `job.start` (`info`), `job.end` (`info`), `job.kill_timeout`, `job.kill_failed`, `job.exit_unknown`, `job.output_error`, `job.release_failed` (все `warning`), `job.session_off` (`info`) | `lib/src/jobs/job_manager.dart`; `job.session_off` — `agent_runtime.dart` |
 | `usage` | `usage.ledger.write_failed`, `usage.ledger.rebuild` | `lib/src/usage/` |
 | `acp` | `acp.turn.failed`, `acp.handler.failed`, `acp.frame.bad`, `acp.cancel.no_turn`, `acp.prompt.rejected`, `acp.usage.*`, `acp.session.*` | `packages/dart/codelab_agent_acp/lib/src/` |
 | `mcp` | `mcp.server.connect`, `mcp.server.failed`, `mcp.server.skipped`, `mcp.tools.changed`, `mcp.call.timeout` и другие | `packages/dart/codelab_agent_mcp/lib/src/` |
 | `serve` | `serve.stdio.start`, `serve.ws.listening`, `serve.stop`, `serve.config.invalid` | `apps/codelab_agent/lib/src/` |
+
+События `job.*` описывают фоновые команды ([глава 06](./06-tools.md#фоновые-команды)). Менеджер пишет их связанным логгером, поэтому в каждой записи есть `session_id`. Команда, `cwd` и вывод процесса в записи не попадают: они могут нести секреты, а корреляции хватает идентификатора задачи.
+
+| Событие | Когда | Поля |
+|---|---|---|
+| `job.start` | задача зарегистрирована | `job_id`, `tool_call_id`, `pid`, `max_duration_s` |
+| `job.end` | задача перешла в терминальное состояние | `job_id`, `state` (`exited`, `killed`, `timedOut`), `exit_code` или `signal`, `killed_by` (`model`, `sessionClose`, `timeout`), `duration_ms`, `output_bytes` |
+| `job.kill_timeout` | процесс не остановился за 5 с | `job_id`; состояние задачи всё равно `killed`. При отказе `start` (процесс уже создан, а слота нет) вместо `job_id` — `tool_call_id` |
+| `job.kill_failed` | `kill()` процесса бросил ошибку | `job_id` (или `tool_call_id` при отказе `start`); задача `killed`, но слот занят до фактического выхода процесса (сигнал мог не уйти); при `job.kill_timeout` слот освобождается сразу; текста ошибки нет |
+| `job.exit_unknown` | `exited` процесса завершился ошибкой | `job_id`; задача считается `exited` без кода |
+| `job.output_error` | ошибка потока вывода процесса | `job_id`; текста ошибки нет: он может нести вывод |
+| `job.release_failed` | `release()` процесса бросил ошибку | `job_id` (или `tool_call_id`); задача уже терминальна |
+| `job.session_off` | у корневой сессии нет фонового режима, хотя профиль его допускает | `session_id`, `reason`: `config_disabled` (`jobs.enabled: false`), `env_unsupported` (env сессии не умеет фон, например `serve` с терминалом клиента), `exec_replaced` (хост подменил `exec`) |
+
+Если фон выключен профилем (`profile.<name>.background_jobs: off`) или нет `shellExec`, `job.session_off` не пишется: сессия и не должна была его получить.
 
 Новое событие нужно называть по этой схеме, поля брать из имён, которые уже есть (`session_id`, `tool_call_id`, `tool`, `provider`, `model`, `trigger`), и не писать в поля значения секретов, тексты промптов и аргументы вызовов.
 

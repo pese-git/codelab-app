@@ -222,6 +222,7 @@ sealed class SessionRecord {
         origin: json['origin'] as String?,
         nudge: json['nudge'] as String?,
         attempt: json['attempt'] as int?,
+        jobId: json['jobId'] as String?,
         command: command,
         extra: extra(
           command == null
@@ -448,6 +449,7 @@ final class MessageRecord extends SessionRecord {
     this.origin,
     this.nudge,
     this.attempt,
+    this.jobId,
     this.command,
     super.extra,
   });
@@ -459,6 +461,7 @@ final class MessageRecord extends SessionRecord {
     'origin',
     'nudge',
     'attempt',
+    'jobId',
     'command',
     'message',
   };
@@ -484,6 +487,11 @@ final class MessageRecord extends SessionRecord {
   /// Номер повтора подсказки цикла, с 1.
   final int? attempt;
 
+  /// Задача, о завершении которой уведомление `origin: job_notice`
+  /// (`add-background-jobs`, D8): по нему восстановление отличает доставленное
+  /// уведомление от ожидающего.
+  final String? jobId;
+
   /// Исходная команда, если сообщение пользователя получено разворачиванием
   /// шаблона (§8.2.3; design.md change `add-agent-project-files`, D8).
   /// Модель поле не видит: оно не входит в [message]. Реплей показывает по
@@ -502,6 +510,7 @@ final class MessageRecord extends SessionRecord {
     'origin': ?origin,
     'nudge': ?nudge,
     'attempt': ?attempt,
+    'jobId': ?jobId,
     'command': ?command?.toJson(),
     'message': message.toJson(),
   };

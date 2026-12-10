@@ -135,6 +135,7 @@ final class SessionWriter {
             origin: fields?.origin,
             nudge: fields?.nudge,
             attempt: fields?.attempt,
+            jobId: fields?.jobId,
             command: _commands[message],
           ),
         );

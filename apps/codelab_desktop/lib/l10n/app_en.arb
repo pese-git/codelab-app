@@ -2816,6 +2816,14 @@
   "@agentSettingDescription_subagents_cancel_grace": {
     "description": "Строка блока Agent defaults страницы General: описание ключа конфигурации агента `subagents.cancel_grace`. Текст совпадает с реестром настроек агента; ключ конфигурации не переводится."
   },
+  "agentSettingLabel_jobs_enabled": "Background commands",
+  "@agentSettingLabel_jobs_enabled": {
+    "description": "Строка блока Agent defaults страницы General: подпись ключа конфигурации агента `jobs.enabled`. Текст совпадает с реестром настроек агента; ключ конфигурации не переводится."
+  },
+  "agentSettingDescription_jobs_enabled": "Let the agent run commands in the background (needs a restart).",
+  "@agentSettingDescription_jobs_enabled": {
+    "description": "Строка блока Agent defaults страницы General: описание ключа конфигурации агента `jobs.enabled`. Текст совпадает с реестром настроек агента; ключ конфигурации не переводится."
+  },
   "agentSettingLabel_compaction_enabled": "Automatic compaction",
   "@agentSettingLabel_compaction_enabled": {
     "description": "Строка блока Agent defaults страницы General: подпись ключа конфигурации агента `compaction.enabled`. Текст совпадает с реестром настроек агента; ключ конфигурации не переводится."
@@ -3122,6 +3130,10 @@
   "settingsGeneralGroupSubagents": "Subagents",
   "@settingsGeneralGroupSubagents": {
     "description": "Подзаголовок группы строк Agent defaults: раздел реестра Subagents (ключи subagents.*). Английский текст равен имени раздела реестра."
+  },
+  "settingsGeneralGroupBackgroundJobs": "Background jobs",
+  "@settingsGeneralGroupBackgroundJobs": {
+    "description": "Подзаголовок группы строк Agent defaults: раздел реестра Background jobs (jobs.enabled; остальные ключи jobs.* правятся в файле). Английский текст равен имени раздела реестра."
   },
   "settingsGeneralGroupLogging": "Logging",
   "@settingsGeneralGroupLogging": {

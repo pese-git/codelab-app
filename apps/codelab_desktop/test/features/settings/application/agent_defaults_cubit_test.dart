@@ -200,7 +200,7 @@ void main() {
       }
       expect(
         [for (final g in state.groups) g.section],
-        ['Budget', 'Agent', 'Subagents', 'Logging'],
+        ['Budget', 'Agent', 'Subagents', 'Background jobs', 'Logging'],
       );
       expect(state.saving, isFalse);
       expect(state.banner, isNull);
@@ -208,7 +208,7 @@ void main() {
       expect(opened.single.cwd, fx.project);
       final loaded = events('agent_defaults.loaded').single;
       expect(loaded['access'], 'editable');
-      expect(loaded['rows'], 18);
+      expect(loaded['rows'], 19);
     });
 
     test('a key with restart is marked and the others are not', () async {

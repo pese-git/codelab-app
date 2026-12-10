@@ -1,4 +1,5 @@
 import 'package:meta/meta.dart' show internal;
+import '../jobs/jobs_config.dart';
 import '../llm/model_catalog.dart';
 import '../llm/model_ref.dart';
 import '../loop/turn_budget.dart';
@@ -103,6 +104,7 @@ final class DeferredConfigParts {
     this.disabledServersWithoutProject = const {},
     this.permissions = false,
     this.defaultModel = false,
+    this.jobsEnabled = false,
   });
 
   /// Идентификаторы провайдеров, чья группа адреса и аутентификации (и
@@ -133,6 +135,7 @@ final class DeferredConfigParts {
     disabledServersWithoutProject: disabledServersWithoutProject,
     permissions: permissions,
     defaultModel: defaultModel,
+    jobsEnabled: jobsEnabled,
   );
 
   /// Весь раздел `permissions` берётся прежним.
@@ -141,8 +144,16 @@ final class DeferredConfigParts {
   /// `agent.default_model` остаётся прежней.
   final bool defaultModel;
 
+  /// `jobs.enabled` остаётся прежним: ключ `restartRequired` (design.md change
+  /// `add-background-jobs`, D12); прочие ключи `jobs.*` применяются.
+  final bool jobsEnabled;
+
   bool get isEmpty =>
-      providers.isEmpty && servers.isEmpty && !permissions && !defaultModel;
+      providers.isEmpty &&
+      servers.isEmpty &&
+      !permissions &&
+      !defaultModel &&
+      !jobsEnabled;
 
   /// Объединение: отложенное в любом из снимков откладывается в обоих.
   /// Исключение — `disabledServers` и `disabledServersWithoutProject`: они
@@ -158,6 +169,7 @@ final class DeferredConfigParts {
     },
     permissions: permissions || other.permissions,
     defaultModel: defaultModel || other.defaultModel,
+    jobsEnabled: jobsEnabled || other.jobsEnabled,
   );
 }
 
@@ -187,6 +199,7 @@ final class CoreConfig {
     this.projectContextMaxBytes = defaultProjectContextMaxBytes,
     this.skills = const SkillsConfig(),
     this.subagents = const SubagentsConfig(),
+    this.jobs = const JobsConfig(),
     this.trustedProjects = const [],
     this.projectRoot,
     this.withoutProject,
@@ -338,6 +351,14 @@ final class CoreConfig {
                 ? DefaultModelSource.firstProvider
                 : null),
       permissions: deferred.permissions ? previous.permissions : null,
+      jobs: deferred.jobsEnabled
+          ? JobsConfig(
+              enabled: previous.jobs.enabled,
+              maxRunning: next.jobs.maxRunning,
+              maxDuration: next.jobs.maxDuration,
+              bufferBytes: next.jobs.bufferBytes,
+            )
+          : null,
       mcpServers: [
         for (final server in next.mcpServers)
           if (!servers.contains(server.name))
@@ -381,6 +402,7 @@ final class CoreConfig {
     ModelRef? defaultModel,
     DefaultModelSource? defaultModelSource,
     PermissionsConfig? permissions,
+    JobsConfig? jobs,
     List<McpServerConfig>? mcpServers,
     List<CatalogProvider>? providers,
     Map<String, String>? providerProblems,
@@ -400,6 +422,7 @@ final class CoreConfig {
     projectContextMaxBytes: projectContextMaxBytes,
     skills: skills,
     subagents: subagents,
+    jobs: jobs ?? this.jobs,
     trustedProjects: trustedProjects,
     projectRoot: projectRoot,
     withoutProject: withoutProject,
@@ -490,6 +513,10 @@ final class CoreConfig {
   /// читаются при каждом `spawn`, `enabled` и `max_depth` — при создании
   /// сессии (D22, D37).
   final SubagentsConfig subagents;
+
+  /// Раздел `jobs` (change `add-background-jobs`, D12): лимиты фоновых
+  /// команд; сессия берёт значения при открытии и не меняет их до закрытия.
+  final JobsConfig jobs;
 
   /// Канонические корни `trusted_projects` глобального слоя (~ раскрыт,
   /// symlink раскрыт `ConfigLoader`). Runtime сравнивает с ними канонический

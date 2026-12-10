@@ -50,7 +50,15 @@ final class Agent {
 
   /// Запускает ход; второй вызов во время хода — [StateError] (LOOP-10).
   /// Завершается после `TurnEnded` и всех подписчиков.
-  Future<void> prompt(List<Message> messages) async {
+  ///
+  /// [leading] — служебные сообщения, которые встают в транскрипт хода перед
+  /// [messages], каждое со своим `origin` (уведомления о фоновых задачах:
+  /// `add-background-jobs`, D8). В `TurnStarted.input` они не входят: это не
+  /// ввод пользователя.
+  Future<void> prompt(
+    List<Message> messages, {
+    List<(Message, MessageOrigin)> leading = const [],
+  }) async {
     if (isRunning) {
       throw StateError('a turn is already running');
     }
@@ -61,6 +69,7 @@ final class Agent {
     try {
       final out = await runAgentLoop(
         prompts: messages,
+        leading: leading,
         context: LoopContext(
           systemPrompt: systemPrompt,
           messages: _messages,

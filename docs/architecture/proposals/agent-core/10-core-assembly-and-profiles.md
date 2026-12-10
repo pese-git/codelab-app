@@ -34,7 +34,7 @@ Capability — крупная возможность хоста, которая 
 | `skills` (после MVP) | каталог skills, инструмент `skill`, команды `/skill:<name>` и шаблоны (§17.2) | схема `skill`, секции `skills/catalog` и `skills/operative` (если каталог модели не пуст) |
 | `outputSpill` (этап 3) | вынос огромного результата `exec`, `web_fetch`, MCP в файл сессии вместо усечения (§17.4) | ничего нового: ни схем, ни секций; только фрагменты результата с маркером и путём |
 | `languageServers` (после MVP) | инструмент `lsp` поверх языковых серверов из конфигурации `lsp.servers` (§17.8) | схема `lsp`, секция `tools/lsp` |
-| `backgroundJobs` (после MVP) | фоновые команды: параметр `run_in_background` у `exec`, инструменты `job_output`, `job_kill` (§17.9) | параметр в схеме `exec`, схемы `job_output`, `job_kill`, абзац `tools/exec_background` в секции `tools/exec` |
+| `backgroundJobs` (change `add-background-jobs`) | фоновые команды: параметр `run_in_background` у `exec`, инструменты `job_output`, `job_kill` (§17.9); включённая capability — необходимое, но не достаточное условие: фоновый режим получает сессия, у которой выполнены условия §10.8 | у сессии с фоновым режимом: параметр в схеме `exec`, схемы `job_output`, `job_kill`, абзац `tools/exec_background` в секции `tools/exec`, подсказка в тексте таймаута `exec` (§6.4) |
 | `memory` (после MVP) | инструмент `memory`, вставка заметок, команда `/memory` (§17.11.4) | схема `memory`, секция `tools/memory`, записи `memory_recall` |
 | `userQuestions` (после MVP) | инструмент `ask` через `QuestionGate` (§17.11.7) | схема `ask` |
 | `userHooks` (после MVP) | запуск команд хуков `hooks.before_tool` и `hooks.after_tool` на машине агента (§17.14.2) | ничего; только тексты отказа и заметки хуков в результатах |
@@ -371,7 +371,7 @@ llm, secrets:)` и `StaticModelCatalog(config.providers)`: `http.Client` и се
 | `skills` (после MVP, §17.2) | on | on | on | off: «нет локальных каталогов skills» | off: «нет локальных каталогов skills» |
 | `outputSpill` (этап 3, §17.4.6) | transport `local` | transport `local` | transport `local` | off: «нет shell — главного источника огромного вывода; результаты усекаются» | off: «нет локальной файловой системы агента; результаты усекаются» |
 | `languageServers` (после MVP, §17.8.9) | transport `local` для stdio-клиента (та же машина, как `fileListing`); off для WebSocket-клиента: «корень сессии может быть не на файловой системе агента» | transport `local` | transport `local` | off: «нет процессов» | off: «нет процессов» |
-| `backgroundJobs` (после MVP, §17.9.12) | transport `acp-terminal` или `local` (как `shellExec`) | transport `local` | transport `local` | off: «на платформе нет shell» | off: «на платформе нет shell» |
+| `backgroundJobs` (§17.9.12; change `add-background-jobs`, D12) | итерации 1–2 change: transport `local` — фоновый режим фактически есть только с `--local-exec`, где env сессии — `LocalExecutionEnv`; с итерации 3: transport `acp-terminal` (только если клиент объявил `clientCapabilities.terminal: true`) или `local` | transport `local` | transport `local` | off: «на платформе нет shell» | off: «на платформе нет shell» |
 | `memory` (после MVP, §17.11.4) | transport `local-file` | transport `local-file` | transport `local-file` | transport `app-documents` | off: «нет постоянного хранилища заметок до этапа 10» |
 | `userQuestions` (после MVP, §17.11.7) | transport `acp` при `_meta.codelab.ask` клиента | transport `acp` (встроенный `QuestionGate`) | transport `acp` (встроенный `QuestionGate`); off в `codelab -p` и `autopilot`: «нет человека» | transport `acp` | transport `acp` |
 | `userHooks` (после MVP, §17.14.2) | transport `local` | transport `local` | transport `local` | off: «нет процессов» | off: «нет процессов» |
@@ -462,8 +462,9 @@ buildAgentCore(profile, services, config, streamFunction):
        services.languageServers == null → languageServers := off("фабрика языковых серверов не передана");
        lsp.enabled = false → languageServers := off("выключено конфигом");
        нет ни одного включённого lsp.servers.<id> → languageServers := off("нет настроенных языковых серверов") (§17.8.9);
-       jobs.enabled = false → backgroundJobs := off("выключено конфигом");
-       shellExec выключена или baseEnv не реализует BackgroundShell → backgroundJobs := off (§17.9.12);
+       backgroundJobs конфигом сужает только profile.<name>.background_jobs: off (причина — в offReasons);
+         shellExec, jobs.enabled и BackgroundShell env сессии capability НЕ сужают — это решение
+         сессии (шаг 4; change add-background-jobs, D12)
        services.memory == null или memory.enabled = false → memory := off (§17.11.4);
        services.questions == null или tools.ask.enabled = false → userQuestions := off (§17.11.7);
        services.hookLauncher == null → userHooks := off("запуск процессов не передан") (§17.14.2)
@@ -478,7 +479,13 @@ buildAgentCore(profile, services, config, streamFunction):
      readOnlyRoots := SpillService.dir сессии, если outputSpill включена (этап 3, §17.4.4),
      и после MVP корни skills (§17.2.3); readOnlyFs := локальная ФС агента (SpillStore.readFs); при включённой
      outputSpill фабрика создаёт SpillService на сессию и кладёт его в ToolServices.spill;
-     при включённой backgroundJobs — JobManager на сессию в ToolServices.jobs (§17.9.2.2)
+     фоновый режим сессии (change add-background-jobs, D3, D12) — один раз при открытии сессии:
+       backgroundJobs включена и shellExec включена, jobs.enabled конфигурации сессии = true,
+       базовый env сессии до BoundedEnv (SessionHostPorts.env ?? services.baseEnv) is BackgroundShell
+         (обёртки реализуют порт только вместе с внутренним env, §4.2),
+       сессия не дочерняя (JOB-10) → JobManager на сессию в ToolServices.jobs (§17.9.2.2);
+       иначе ToolServices.jobs = null; корневая сессия при включённой capability пишет лог
+       job.session_off{session_id, reason: config_disabled | env_unsupported}; дочерняя — не пишет
 5. реестр инструментов:
      a. базовые: read, write, edit, task_create, task_update, task_list, task_get — над TaskList сессии
         в ToolServices.tasks (§17.16.2; до change add-subagents-and-tasks — update_plan)
@@ -493,7 +500,8 @@ buildAgentCore(profile, services, config, streamFunction):
         subagents.follow_ups → ещё agent_send, agent_resume, agent_observe (§17.3.8.1; run_in_background в их схемах — только при subagents.background);
         languageServers → lsp (на сессию: LanguageServerToolFactory.openSession, после web_fetch и
           web_search, до MCP; хук сессии afterToolCall ставится после хуков хоста, §17.8.2, §5.2);
-        backgroundJobs → параметр run_in_background у exec, job_output, job_kill (вместе с exec, §17.9.2.3);
+        фоновый режим сессии (шаг 4) → параметр run_in_background у exec, job_output, job_kill
+          (на сессию, вместе с exec, §17.9.2.3); без него схема exec побайтово прежняя;
         после lsp и до MCP (§17.11): memory → memory; userQuestions → ask; inspect_image (задана
           роль vision, модель принимает картинки, env реализует BinaryFiles); tools.checkpoint.enabled →
           checkpoint; sessionPersistence и tools.history.enabled → session_history;
@@ -544,10 +552,47 @@ buildAgentCore(profile, services, config, streamFunction):
 | `skills` | `SkillCatalog` в `SessionSpec`, загруженный хостом (§17.2.1); пустой каталог — нет схемы и секций (SKL-5) |
 | `outputSpill` | `SpillStore` с `readFs` (локальная ФС агента, §17.4.2) |
 | `languageServers` | `LanguageServerToolFactory` (`codelab_agent_lsp`) поверх `ByteProcessLauncher` (`LocalProcessLauncher` из `codelab_agent_io`, §17.8.2); `shellExec` не требуется |
-| `backgroundJobs` | `shellExec` включена и `baseEnv is BackgroundShell` (§17.9.2.1); журнал вывода — при `outputSpill` |
+| `backgroundJobs` | Сервиса сборка не требует (HOST-3 не применяется): фоновый режим получает **сессия**, если её базовый env до `BoundedEnv` реализует `BackgroundShell` (§4.2, §17.9.2.1), `shellExec` включена, `jobs.enabled: true` и сессия не дочерняя; иначе — без фонового режима и с логом `job.session_off` (ниже). Журнал вывода в каталоге выноса в change `add-background-jobs` не ведётся (D1) |
 | `memory` | `MemoryStore` (`FileMemoryStore` из `codelab_agent_io`, §17.11.4) |
 | `userQuestions` | `QuestionGate` (`AcpQuestionGate` ACP-адаптера или шлюз встроенного хоста, §17.11.7) |
 | `userHooks` | `ByteProcessLauncher` (`hookLauncher`; `LocalProcessLauncher` из `codelab_agent_io`) |
+
+**Фоновый режим сессии** (change `add-background-jobs`, D3, D12, D19). Почему решение принимает
+сессия, а не сборка: env у `agent-serve` свой на каждое соединение (`SessionHostPorts.env`), а
+`jobs.enabled` проектного слоя относится к папке сессии. Решение принимается один раз при открытии
+сессии и до её закрытия не меняется. Режимы агента отличаются только env под сессией:
+
+| Режим | Базовый env сессии | `BackgroundShell` | Итерация change |
+|---|---|---|---|
+| `embedded-cli`, `embedded-app-desktop` | `LocalExecutionEnv` | да | 1 |
+| `serve --stdio --local-exec`, `serve --ws --local-exec` | `localEnv(cwd)` хоста (`LocalExecutionEnv`) | да | 1 (флаг вводит `add-agent-remote-exec`) |
+| `serve` без `--local-exec`, клиент объявил `clientCapabilities.terminal: true` | env клиента ACP с `BackgroundShell` | да | 3 |
+| `serve` без `--local-exec`, `terminal` не объявлен (поле нет или `false`) | env клиента ACP без `BackgroundShell` | нет | — |
+| `serve` без `--local-exec` до итерации 3 | env клиента ACP | нет | — |
+
+Условие `clientCapabilities.terminal` проверяет ACP-сервер при `session/new` и `session/load`
+(открытие из журнала), выбирая вариант env клиента (§13; D15): ACP запрещает агенту вызывать
+`terminal/*`, если клиент `terminal` не объявил (`docs/protocols/acp/protocol/10-Terminal.md`,
+«Checking Support»). Ядро о capability клиента не знает: оно видит только `is BackgroundShell`.
+
+Диагностика выключения (HOST-4: модель причину не видит, у неё просто нет параметра и инструментов):
+
+* `profile.<name>.background_jobs: off` — `CorePlan.offReasons` и лог `host.plan` (HOST-1), как у
+  любой capability;
+* capability включена, а корневая сессия фонового режима не получила — лог `job.session_off`
+  (info) с `session_id` и `reason` из закрытого списка: `config_disabled` (`jobs.enabled: false`),
+  `env_unsupported` (базовый env без `BackgroundShell`; так до итерации 3 у `serve` без
+  `--local-exec`). Дочерние сессии лог не пишут: у них фонового режима нет по правилу JOB-10;
+* итерация 3: клиент не объявил `terminal` — ACP-сервер пишет `acp.session.background_off` (info)
+  с `session_id` и `reason: "client_terminal_not_declared"`; тогда же ядро пишет `job.session_off`
+  с `env_unsupported`. Пути, команды и capabilities клиента целиком в лог не попадают.
+
+У `serve --stdio` без `--local-exec` базовый env сессии —
+`ListingOverlayEnv(env клиента ACP, localListing(cwd))` (`AcpAgentServer`, ветка без `localEnv`).
+По правилу обёрток (§4.2; design.md D3, ENV-4) обёртка реализует `BackgroundShell`, только если
+его реализует env клиента, поэтому проверка `baseEnv is BackgroundShell` смотрит на одну обёртку
+и не знает об её устройстве: до итерации 3 и у клиента без `terminal` — `false`, с итерации 3 при
+`terminal: true` — `true`. Локальный env листинга на решение не влияет.
 
 ## 10.9. Правило «выключено — невидимо»
 
@@ -608,6 +653,7 @@ flowchart TD
 * Тест-сторож: в `apps/codelab_agent` и `codelab_embedded` нет `ToolRegistry(`, `Agent(` и `AgentRuntime(` вне `buildAgentCore` (HOST-6).
 * Тест режима по умолчанию: `codelab -p` без TTY и без флагов → агент спрашивает через `AcpPermissionGate`, CLI отвечает по `--approve reject` (по умолчанию): вызов `write` отклонён с причиной (`rejected`, в stderr `codelab: rejected … (policy reject)`), ход продолжается; с `--approve allow-all` или `--permission-mode bypass` — исполнен (HOST-7, P-09, §7.7).
 * Тест `outputTrust`: `exec curl …` в `agent-serve` даёт результат в ограде, `exec dart test` — без неё.
+* `host_profile_test.dart` и golden-матрицы профилей (change `add-background-jobs`, D12): `embedded-app-desktop` над `LocalExecutionEnv` — у сессии `run_in_background`, `job_output`, `job_kill`, `offReasons` без `backgroundJobs`; сессия над env без `BackgroundShell` — схема `exec` побайтово прежняя, лог `job.session_off` с `reason: env_unsupported`; `jobs.enabled: false` — `config_disabled`; `profile.embedded-cli.background_jobs: off` — причина в `offReasons`, без `config.key.not_applied`; дочерняя сессия лог не пишет.
 
 ---
 

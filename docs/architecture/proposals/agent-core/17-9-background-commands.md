@@ -2,9 +2,123 @@
 
 > Часть [архитектуры ядра агента CodeLab](../agent-core-architecture.md). Status: Accepted. Общие соглашения, термины и порядок чтения — в оглавлении.
 >
-> **Статус реализации (сверено с кодом 2026-11-26).** Не реализовано: инструментов `job_output` и `job_kill` нет; раздел `jobs` и capability `background_jobs` распознаются без применения (`schema.dart`, `resolve.dart`).
+> **Статус реализации (сверено с кодом `develop` `42e264f0`, 2026-12-10).** Не реализовано: инструментов `job_output` и `job_kill` нет; раздел `jobs` и capability `background_jobs` распознаются без применения (`schema.dart`, `resolve.dart`). Реализацию ведёт OpenSpec change `add-background-jobs` в сокращённом объёме и в три итерации — раздел «Реализация в change `add-background-jobs`» ниже. После каждой итерации эта шапка сверяется с кодом (задача 4.2 change, `codelab_agent_core/AGENTS.md` §3 (е)).
+>
+> | Итерация change | Что | Статус |
+> |---|---|---|
+> | 1 | встроенный режим (`LocalExecutionEnv`: `embedded-*`, `serve --local-exec`); `JobManager` в памяти; `exec run_in_background`, `job_output`, `job_kill`; уведомления в процессе; честный таймаут `exec` (§6.4); ключи `jobs` итерации 1; логи `job.*` | не начата |
+> | 2 | записи `job` (§17.9.10 без `log` и `yielded`), восстановление сирот (§17.9.9), уведомление ровно один раз после сбоя | не начата |
+> | 3 | внешний режим через `terminal/*` клиента, только при `clientCapabilities.terminal: true` (§17.9.8 с отклонением ниже); ключ `jobs.poll_interval` | не начата |
 
 ← [17.8. LSP: языковые серверы](17-8-lsp.md) · [Оглавление ядра](../agent-core-architecture.md) · [17.10. Провайдеры и устойчивость LLM](17-10-providers.md) →
+
+## Реализация в change `add-background-jobs`
+
+Этот раздел — мост между принятой целевой архитектурой (§17.9.1–§17.9.16) и тем, что реально
+строит change `add-background-jobs` (`openspec/changes/add-background-jobs/design.md`). Где он
+расходится с текстом ниже, для кода действует этот раздел; целевые разделы не удалены, потому что
+описывают то, к чему придут следующие changes (вынос §17.4, очередь субагентов §17.3.8, доска).
+
+**Отклонения от §17.9** (design.md, D1):
+
+| §17.9 | В change `add-background-jobs` | Почему |
+|---|---|---|
+| журнал вывода `job_<id>.log` в каталоге выноса (§17.9.4), поле `logPath`, фразы `Its output is saved to …` и `Full output: …` | только кольцо `jobs.buffer_bytes`; потерянная середина — заметка gap; `jobs.log_max_bytes` остаётся с `applied: false` | §17.4 не реализован; вести файл без `SpillStore` значит повторить его квоту, удаление и границу доверия, ради которых §17.9.15 и выбрал каталог выноса |
+| общая очередь уведомлений с субагентами и steering (§17.9.6, «Общая очередь со steering»); забор `takePendingNotices()` (§17.9.2.2) | очередь в `JobManager`: просмотр `pendingNotices` без удаления, `acknowledgeNotice(id)` после записи сообщения, `pendingNoticeCount`, `noticesChanged` (D8) | очереди фоновых субагентов (§17.3.8) нет. Забор с удалением противоречит §17.9.6, шаг 5 («удаляется только после записи»): взятое, но не записанное уведомление пришлось бы хранить второму владельцу. Этап 3 субагентов объединит очереди в форме просмотра и подтверждения |
+| лимит `jobs.max_running` проверяется в `start` (§17.9.2.2, §17.9.3, шаги 4 и 8) | проверка в две фазы: `startRefusal()` до `spawn`, повтор в `start(spec, process)` с остановкой и отпусканием уже запущенного процесса при отказе (D4) | `start` получает запущенный процесс, а между проверкой и регистрацией есть `await spawn`: параллельный `exec` того же ответа или начатое закрытие сессии могут занять слот |
+| состав §17.9.2.2 целиком | состав итерации 1 — ниже, «API `JobManager` в change»; `events`, `JobStarted`/`JobSettled` — итерация 2, `BackgroundEnvKind` и `kind` — итерация 3, `yielded`, `logPath`, `JobKillReason.user`/`drain` — вне change (D4) | у этих элементов нет потребителя в итерации 1 |
+| курсор `cursor[id]` внутри `job_output` (§17.9.5, шаг 7) без указания владельца | курсор хранит `JobManager`, сдвигает инструмент `job_output` после усечения §6.3.5 вызовом `advanceCursor` (D7) | менеджер не знает, сколько покажет инструмент после усечения; инструмент не владеет состоянием вне вызова (§6.2) |
+| лимит `max_running` считает задачи `running` (§17.9.12) | считаются занятые слоты: `running` и задачи, которые агент ещё останавливает (`killed`, `timedOut` до выхода процесса или истечения `killTimeout`); вышедший сам процесс освобождает слот сразу (D4, «Что занимает слот») | процесс, не ответивший на остановку, жив и держит порт; `job_kill` с немедленным новым запуском иначе давал бы `max_running + 1` живых процессов |
+| из pending уведомление удаляется только после записи `message` (§17.9.6, шаг 5; JOB-4) | уведомление подтверждается, когда его сообщение попало в транскрипт хода (`MessageEnded` с `JobNoticeOrigin`); сбой записи журнала подтверждение не отменяет и отдельно доходит до клиента как `AgentError` с `cls: storage`; в итерации 1 такое уведомление из журнала не восстанавливается (D8) | сообщение уже в транскрипте и уходит модели: ожидание успешной записи вставило бы уведомление в следующий ход второй раз. Восстановление по итоговой записи `job` без сообщения `job_notice` — итерация 2 |
+| слот освобождается после остановки или истечения `killTimeout` (D4, строка выше) | если `kill()` процесса бросил ошибку, задача `killed`, лог `job.kill_failed`, а слот держится до фактического выхода процесса, без предела `killTimeout`; `job_kill` и `closeAll()` выхода не ждут (D4, «Сбой остановки держит слот до выхода процесса») | при `kill_timeout` сигналы уже отправлены, при `kill_failed` — могли не уйти вовсе (Linux без `ps`: дерево не строится до первого сигнала); освобождение слота давало бы обход `max_running` и неучтённые живые процессы (JOB-3, JOB-7) |
+| уведомление при закрытии сессии «доставляется при следующем открытии» (§17.9.6, таблица причин) | в итерации 1 менеджер ставит уведомление только для `exited` и `timedOut`; при `sessionClose` — нет; доставку при следующем открытии даёт итерация 2 по итоговой записи `job` (D8, D13) | очередь итерации 1 живёт в памяти закрываемой сессии, доставить уведомление в этом процессе некому |
+| ограда результата `job_output`/`job_kill` по `job.trust` (§17.9.5) без указания механизма; точка исполнения огораживает по `outputTrust(args)` (§6.3.1, шаг 8d) | `outputTrust` обоих инструментов — `trusted`; результат по задаче `untrusted` инструмент сам целиком оборачивает `fenceUntrusted(text, source: "exec")` после усечения; список задач и ошибки — без ограды; хвост уведомления сессия огораживает всегда, при любом доверии задачи (§17.9.6, шаг 3; design.md D6, «Ограда по доверию задачи») | доверие задачи — состояние менеджера, из аргументов его не вывести; образец §6.3.6 — `session_history` и `context_expand` (объявлены `trusted`, огораживают фрагменты сами). Расширять `outputTrust` доступом к сервисам — менять публичный контракт всех инструментов ради одного потребителя |
+| `jobs.max_duration` и лимиты применяются «со следующего вызова инструмента» (§17.9.12) | `max_running`, `max_duration`, `buffer_bytes` фиксируются при открытии сессии; `max_duration` приходит в `ExecTool(backgroundEnabled:, backgroundMaxDuration:)` при сборке инструментов сессии, `JobManager` его не знает — срок задачи в `JobSpec.maxDuration` (D12) | описание `timeout` в схеме `exec` содержит `max_duration`, а схема сессии после открытия не меняется (кэш промпта) |
+| строка длиннее кольца не описана (§17.9.4) | кольцо всегда ≤ `jobs.buffer_bytes`: такая строка хранится хвостом от границы символа UTF-8, голова — gap; при следующих вытеснениях этот хвост подрезается с головы по байтам на нехватку места, остальные куски вытесняются целиком (D7) | одна строка без перевода не должна держать неограниченную память |
+| `abstract interface class JobManager` (§17.9.2.2) | конкретный `final class JobManager` (D4) | одна реализация; тесты — через фейковый `BackgroundShell`, `Clock`, `IdGenerator` (`AGENTS.md` §13) |
+| `job_kill` — kind `think` (§17.9.2.3, §17.9.11) | kind `other` | ACP `think` — внутреннее рассуждение (`docs/protocols/acp/protocol/08-Tool Calls.md`); остановка процесса — не рассуждение, `other` — честное значение для клиента |
+| вывод хранится отредактированным (§12.4), позиции — по отредактированному потоку (принцип «Вывод хранится отредактированным», §17.9.4, JOB-5) | вывод **не маскируется** — так же, как вывод обычного `exec`; в кольцо, ответ `job_output` и уведомление идёт исходный текст; позиции `offset` — байты UTF-8 исходного потока (D9) | решение R8-1: до 1.0 вывод инструментов, промпт, запрос к провайдеру, журнал и ACP не редактируются (`agent-parity-goals.md`, P-10); ответ пользователя на Q2 — фоновая задача ведёт себя как обычный `exec`. Маскирование — будущий change P-10 вместе с редактором §12.4 сразу для всех инструментов. Логи `job.*` при этом не содержат ни команды, ни `cwd`, ни вывода — это правило логирования (`AGENTS.md` §16), а не маскирование того, что видит модель |
+| `command`, `cwd` записи `job` — после редакции (§17.9.10) | как есть (итерация 2, D13) | журнал уже хранит аргументы обычного `exec` открытым текстом (R8-1); маскировать только запись `job` бессмысленно, когда та же команда лежит рядом в аргументах вызова |
+| зеркало терминала продолжает работу после переподключения в пределах `detachGrace` с тем же `terminalId` (§17.9.8, «Соединение») | разрыв соединения, создавшего терминал, переводит задачу в `lost`; запросы `terminal/*` по этому терминалу больше не отправляются ни старому, ни новому соединению (D15) | `detachGrace` = 0 во всех хостах CodeLab (бинарь — change `cancel-turn-on-ws-disconnect`, D1; встроенный агент — embedded-agent), а клиент CodeLab завершает терминалы при отключении (acp-terminal-client, «Завершение активных процессов при disconnect/dispose»); опрос после переподключения держал бы задачу `running` с вечными ошибками опроса |
+| `AcpClientExecutionEnv` реализует `BackgroundShell` всегда (§17.9.2.1) | env клиента ACP с `BackgroundShell` выбирается сервером при `session/new` и `session/load` только при `clientCapabilities.terminal: true`; иначе — env без возможности и лог `acp.session.background_off` (D15) | ACP: «If `terminal` is `false` or not present, the Agent MUST NOT attempt to call any terminal methods» (`10-Terminal.md`, «Checking Support»); ядро решает о фоновом режиме по `is`, и env, всегда реализующий порт, дал бы модели параметр и инструменты, которыми нельзя воспользоваться |
+| `processStart`, `snapshot()`, `kind` в `BackgroundProcess` (§17.9.2.1) | порт итерации 1 в сокращённом составе D3 (`pid`, `terminalId`, `chunks`, `exited`, `kill`, `release`); `processStart` — в итерации 2, `snapshot()` — в итерации 3, вместе с потребителями | контракт расширяется, используемые сигнатуры не меняются (`codelab_agent_core/AGENTS.md` §3 (в)) |
+| `/tasks`, `_codelab/jobs/*`, `_meta.codelab.job`, drain `codelab -p`, `notice job_settled` в stream-json (§17.9.11), уступка (§17.9.7) | вне change; доска задач и `/tasks` — в change `add-subagent-board` (этап 5), одна доска на оба вида фоновой работы | proposal change, «Не входит»; решения пользователя Q3, Q4 (`/tasks` — вместе с доской, после архивации `add-interrupted-turn-resume`) |
+| капабилити `backgroundJobs` выключается конфигом `jobs.enabled: false` и отсутствием `BackgroundShell` при сборке (§10.7, §17.9.12) | capability в `CorePlan` сужает только профиль; `jobs.enabled`, `shellExec` и `BackgroundShell` базового env решаются **сессией** при открытии, с логом `job.session_off` (D12, §10.8) | env у `agent-serve` свой на соединение, а `jobs.enabled` проектного слоя относится к папке сессии |
+
+Состояния задачи по итерациям: `running → exited | killed | timedOut` (1), плюс `interrupted` (2),
+плюс `lost` (3). Причины `killedBy` в change — `model`, `sessionClose`, `timeout`; `user` и
+`drain` приходят с доской.
+
+**API `JobManager` в change** (итерация 1; design.md D4, D7, D8; закреплён тестами
+`codelab_agent_core/test/jobs/job_manager_test.dart` и `job_output_sink_test.dart`):
+
+```dart
+final class JobManager {
+  JobManager({required Clock clock, required IdGenerator ids, required Logger logger,
+      int maxRunning = 4, int bufferBytes = 1 << 20,
+      Duration killTimeout = const Duration(seconds: 5)});
+  String? startRefusal();                          // лимит или закрытие — до spawn
+  Future<Result<JobSnapshot, String>> start(JobSpec spec, BackgroundProcess process);
+                                                   // повтор проверки; отказ → kill() + release()
+  JobSnapshot? lookup(JobId id);
+  List<JobSnapshot> list();
+  Future<JobRead> read(JobId id, {int? offset, int? tailLines,
+      Duration wait = Duration.zero, CancelToken? cancel});   // без offset и tail — с курсора
+  void advanceCursor(JobId id, int to);            // cursor := max(cursor, to)
+  Future<JobSnapshot> kill(JobId id, JobKillReason reason);
+  Future<void> closeAll();
+  List<JobNotice> get pendingNotices;              // FIFO по settledAt, без удаления
+  void acknowledgeNotice(JobId id);                // по MessageEnded сообщения origin job_notice
+  int get pendingNoticeCount;
+  Stream<void> get noticesChanged;
+}
+```
+
+`JobSpec` — без `yielded`, `maxDuration` уже вычислен `ExecTool` из `timeout` и `jobs.max_duration`; `JobSnapshot` — с `pid` и `trust`, без `kind`, `logPath`, `yielded`. `JobNoticeOrigin` (ветка `sealed` `MessageOrigin`) вводится вместе с доставкой уведомлений в сессии, а не с менеджером.
+Логгер конструктора уже связан с `session_id` владельцем (`BoundLogger`); логи `job.start`,
+`job.end`, `job.kill_timeout`, `job.kill_failed`, `job.exit_unknown`, `job.output_error`,
+`job.release_failed` пишет менеджер (`kill_*` и `release_failed` при отказе `start` — с `tool_call_id`
+вместо `job_id`; текста ошибки нет), `job.session_off` — сессия. Поле `kind` лога
+`job.start` появляется в итерации 3. Приёмник `JobOutputSink` — внутренний тип `lib/src/jobs/`.
+
+**Тексты для модели в change** (без фраз журнала вывода, D1, D8):
+
+* запуск — `Started background job <id>: <command>. You will receive a notice when it exits. Use job_output to read its output and job_kill to stop it.`;
+* фраза вывода уведомления — `The last lines of its output follow. Use job_output to read more.` или `It produced no output.`; после восстановления (итерация 2), когда кольца уже нет, — `Its output is no longer available.`;
+* абзац `prompts/tools/exec_background.md` пишется заново (`codelab_agent_core/AGENTS.md` §5) и не
+  говорит, что вывод «хранится вне разговора в файле»; пример текста в §17.9.2.3 — ориентир смысла,
+  а не текст промпта;
+* остальные тексты (§17.9.2.3, §17.9.5, §17.9.6) — без изменений; `job_output` с `id` берёт текст
+  только из кольца, вытесненная часть — строка `[Note: output bytes <a>-<b> are no longer available.]`.
+
+Текст таймаута обычного `exec` меняется во всех режимах, в том числе без фона (§6.4, шаг 5; D10).
+
+**Режимы агента** (D19; решение принимает сессия по базовому env, §10.8):
+
+| Режим | Env сессии | `BackgroundShell` | Итерация | Отключение клиента |
+|---|---|---|---|---|
+| встроенный агент `embedded-cli`, `embedded-app-desktop` | `BoundedEnv(LocalExecutionEnv)` | да | 1 | закрытие клиентского конца → `EmbeddedAgent.dispose` → `shutdown` → закрытие сессий: задачи остановлены; Reconnect создаёт нового агента, задачи не возвращаются (с итерации 2 — уведомление `killed` после `session/load`) |
+| `serve --stdio --local-exec` | `localEnv` хоста (`LocalExecutionEnv`) | да | 1 | конец stdin → `shutdown`: задачи остановлены |
+| `serve --ws --local-exec` | `localEnv` хоста | да | 1 | ход отменён, сессия открыта, задачи работают; `session/load` нового соединения возвращает их (ниже) |
+| `serve --stdio` / `--ws` без `--local-exec`, `terminal: true` | env клиента ACP с `BackgroundShell` | да | 3 | задачи → `lost` (D15) |
+| то же, `terminal` не объявлен | env клиента ACP без `BackgroundShell` | нет | — | фонового режима нет; лог `acp.session.background_off` |
+| `serve` без `--local-exec` до итерации 3 | env клиента ACP | нет | — | фонового режима нет; лог `job.session_off` с `reason: env_unsupported` |
+
+Флаг `--local-exec` вводит change `add-agent-remote-exec`. Фоновый режим `serve --local-exec`
+включается без новой проводки, как только флаг передаст `AcpServerConfig.localEnv`.
+
+**Отсоединение клиента `serve --ws`** (D5; решение пользователя Q8, вариант (а)). При закрытии
+транспорта `AcpAgentServer._detach` вызывает `SessionBridge.detach(detachGrace)`. При
+`detachGrace` = 0 идущий ход отменяется, а сессия **остаётся открытой** в сервере и ждёт
+`session/load`: закрывают её только `AcpAgentServer.shutdown` и удаление сессии. Поэтому локальные
+задачи `serve --ws --local-exec` переживают отключение клиента и видны после `session/load` нового
+соединения. Это следствие правила «задача живёт, пока живёт сессия», а не новый механизм. Предел
+жизни такой задачи — `jobs.max_duration` (8 ч), удаление сессии и остановка процесса агента. Это
+поправляет абзац §17.9.9 «Когда ACP-адаптер закрывает сессию»: окончательное отсоединение сессию в
+текущем сервере не закрывает. Терминальные задачи итерации 3 при том же отсоединении переходят в
+`lost`. Отвергнутый вариант (б) — останавливать задачи при отсоединении — требовал нового шага в
+`SessionBridge.detach` и приравнивал обрыв сети к выходу. Во встроенном агенте и `--stdio` вопроса
+нет: отключение там — остановка агента.
 
 Цели: T-10 (фоновые команды: dev-сервер, watcher). Связанные цели: H-05 (ожидание фоновой работы
 в `codelab -p`), S-15 (запечатывание сессии, §8.5.1), C-03 (перевод долгой команды в фон при
@@ -38,9 +152,13 @@ steering, §17.7.3.5), S-13 (восстановление после сбоя). 
 * **Агент не начинает ход сам** (SUB-13): уведомление входит в контекст через `steer` идущего хода
   или перед сообщением пользователя следующего `session/prompt` (в том числе пробуждения).
 * **Вывод хранится отредактированным.** Секреты (§12.4) вырезаются до записи в буфер, файл и
-  уведомление; позиции `offset` считаются по отредактированному потоку.
+  уведомление; позиции `offset` считаются по отредактированному потоку. *В change
+  `add-background-jobs` не действует:* вывод не маскируется, как у обычного `exec` (R8-1, D9;
+  раздел «Реализация в change `add-background-jobs`»).
 * **Одна очередь уведомлений.** Уведомления задач и фоновых субагентов лежат в одной FIFO-очереди
   с пользовательским steering (§17.7.3.2) и доставляются ровно один раз, в том числе после сбоя.
+  *В change `add-background-jobs`:* очередь — в `JobManager` той же формы, «после сбоя» — с
+  итерации 2 (D1, D8).
 
 Не входит: интерактивный ввод в фоновый процесс (`stdin` закрыт, как у `exec`, T-11 — Won't),
 автоматический перевод долгой команды в фон без сообщения пользователя, перезапуск задач после
@@ -92,7 +210,11 @@ final class TerminalSnapshot { final String output; final bool truncated; final 
 ```
 
 `LocalExecutionEnv` и `AcpClientExecutionEnv` реализуют `BackgroundShell`; `BoundedEnv`
-пробрасывает его с теми же проверками `cwd`, что у `exec` (§4.4); `MemoryExecutionEnv` — нет. В
+пробрасывает его с теми же проверками `cwd`, что у `exec` (§4.4); `MemoryExecutionEnv` — нет.
+*В change `add-background-jobs`* (D3, D15): порт итерации 1 — в сокращённом составе (§4.2);
+`BoundedEnv` и `ListingOverlayEnv` реализуют порт, только если его реализует внутренний env
+(ENV-4, §4.2 «Правило обёрток»); env клиента ACP получает возможность с итерации 3 и только при
+`clientCapabilities.terminal: true` (раздел «Реализация в change `add-background-jobs`»). В
 `agent-serve` с флагом `--local-exec` (`exec.local_fallback`) фоновые команды исполняются
 локально, как и обычные.
 
@@ -164,6 +286,12 @@ final class JobNoticeOrigin extends MessageOrigin { final JobId id; const JobNot
 `ToolServices` (§6.2) получает поле `JobManager? jobs`; при выключенной capability оно `null`,
 и инструментов задач нет (правило «выключено — невидимо», §10.9).
 
+*В change `add-background-jobs`:* конкретный класс в составе итерации 1, лимит в две фазы
+(`startRefusal()` и повтор в `start`), очередь просмотром и подтверждением (`pendingNotices`,
+`acknowledgeNotice`) вместо `takePendingNotices()`, курсор `advanceCursor`; `events` и
+`JobStarted`/`JobSettled` — с итерации 2, `kind` — с итерации 3 (раздел «Реализация в change
+`add-background-jobs`», «API `JobManager` в change»).
+
 ### 17.9.2.3. Инструменты
 
 **`exec`** (§6.4) получает параметр, если capability `backgroundJobs` включена:
@@ -180,7 +308,7 @@ final class JobNoticeOrigin extends MessageOrigin { final JobId id; const JobNot
 | Инструмент | Параметры | tier / kind | Режим пакета |
 |---|---|---|---|
 | `job_output` | `id` (необязательный); `offset` (int ≥ 0); `tail` (1–2000 строк); `wait_seconds` (0–120, по умолчанию 0) | `read` / `read` | `parallel` |
-| `job_kill` | `id` (обязательный) | `read` / `think` | `sequential` |
+| `job_kill` | `id` (обязательный) | `read` / `think` (в change `add-background-jobs` — `other`, D1) | `sequential` |
 
 ```json
 {"name":"job_output","parameters":{"type":"object","properties":{
@@ -267,6 +395,10 @@ a notice. Its output is kept outside of the conversation; read it with job_outpu
 9  вернуть текст запуска; outcome completed; ToolCallFinished(exec) — сразу (JOB-2)
 ```
 
+*В change `add-background-jobs`:* шаг 4 — `jobs.startRefusal()`; шаг 8 повторяет проверку лимита и
+закрытия и при отказе останавливает и отпускает процесс `p`, возвращая тот же текст (D4); шаг 8b —
+без журнала вывода, шаг 8c — с итерации 2.
+
 Запись `job` со `status: running` пишется раньше результата `exec`: если процесс агента упадёт
 между ними, восстановление (§17.9.9) найдёт задачу и по записи, и по синтетическому результату
 `interrupted` вызова `exec` (§8.8).
@@ -292,6 +424,12 @@ a notice. Its output is kept outside of the conversation; read it with job_outpu
 4  emit(text): ring.add(text); log.append(text) (если журнал открыт и не исчерпан); total += bytes(text)
 5  при выходе процесса — сброс pending по шагу 3 без ожидания
 ```
+
+*В change `add-background-jobs`* (D7): шаг 4 — только `ring.add(text)`. Кольцо всегда хранит не
+больше `jobs.buffer_bytes`: старые куски вытесняются целиком; кусок длиннее кольца (строка с `\n` из
+одного большого чанка или сброс шага 3) хранится последними ≤ `buffer_bytes` байтами от границы
+символа UTF-8, его голова — недоступный диапазон (gap), `total` растёт на весь кусок; в `tail` хвост
+такого куска — одна строка. Хвост уведомления (≤ 2048 байт) режется так же.
 
 Редакция построчная (§12.4): секрет, разрезанный принудительным сбросом шага 3 посреди строки
 длиннее 4 КиБ, может не распознаться — то же ограничение, что у потоковых `ToolCallProgress`
@@ -334,6 +472,12 @@ job_output(id?, offset?, tail?, wait_seconds):
 8  результат: заголовок, текст с пометками gap, строка «More output…» при to < total;
    ограда по job.trust: untrusted → <untrusted-content source="exec"> (§6.3.6)
 ```
+
+*В change `add-background-jobs`* (D7): шаги 3–5 выполняет `JobManager.read` (без журнала — только
+кольцо; без `offset` и `tail` `from` — курсор менеджера, `read` курсор не меняет). Шаг 6 — в
+инструменте общей функцией `truncateHead`; `to` — конец реально показанного, а если первая строка
+длиннее лимита байт — конец её показанной части. Шаг 7 — `jobs.advanceCursor(id, to)` из
+инструмента при чтении без `tail`, курсор только растёт.
 
 `job_output` результат не выносится (`spillable == false`): весь вывод уже лежит в журнале, а
 лимит усечения и `next_offset` дают дочитать остальное. Поведение `cursor` — «продолжить с того
@@ -381,8 +525,9 @@ job_kill(id):
      <job-notice id="<id>" status="<state>" exit_code="<N | none>" duration="<d>" command="<command>">
      <фраза статуса> <фраза вывода>
      </job-notice>
-     + tail (если не пуст) отдельным блоком текста; при trust untrusted — внутри
-       <untrusted-content source="exec">
+     + tail (если не пуст) отдельным блоком текста, всегда — при любом trust — внутри
+       <untrusted-content source="exec"> (маркеры экранированы, §6.3.6); блок <job-notice>
+       не огораживается — его составляет ядро
    command в атрибуте: кавычки → ', переводы строк → пробел, не длиннее 200 символов с '…'
 4  ход идёт → agent.steer(message, origin: JobNoticeOrigin(id)); иначе — ждать следующего prompt()
 5  доставка = запись message{role: user, origin: "job_notice", jobId} и MessageStarted;
@@ -390,7 +535,19 @@ job_kill(id):
 6  AgentSession.prompt(content) при непустом pending (задачи и субагенты): сначала все
    уведомления по одному user-сообщению в порядке settledAt (субагентов — по времени итоговой
    записи; при равенстве — по id), затем content пользователя; всё — в одном ходе (§17.3.8, шаг 6)
+   механизм — Agent.prompt(content, leading: [(уведомление, JobNoticeOrigin(id)), …]): leading
+   встаёт в транскрипт до content со своим origin и не входит в TurnStarted.input (§5.4, шаг 1;
+   §5.6); не через steer — steering опрашивается после слов пользователя (§5.4, шаг 3)
+   (design.md change add-background-jobs, D8)
 ```
+
+Почему хвост уведомления огорожен всегда, а результаты `job_output`/`job_kill` — по `job.trust`
+(§17.9.5): уведомление приходит модели сообщением роли `user`, и его текст получает авторитет
+слов пользователя. Доверие §10.6 оценивает команду, а не данные, которые она печатает: вывод и
+доверенной команды (`npm run dev`) несёт внешние данные — строки HTTP-запросов, сообщения пакетов
+из `node_modules` — и может содержать инъекцию или поддельный `<job-notice>`. Результат
+инструмента уже идёт с ролью `tool` и огораживается по тому же правилу, что обычный `exec`
+(решение пользователя 2026-12-10, design.md change `add-background-jobs`, D6, D8).
 
 Фразы статуса (фиксированы):
 
@@ -500,6 +657,16 @@ dev-сервера не держится: часть клиентов огран
 ни остановить терминал, ни освободить его: это делает клиент при разрыве), уведомление — при
 следующем открытии сессии.
 
+*В change `add-background-jobs` (D15) иначе:* терминал задачи принадлежит соединению, которое его
+создало. Процесс задачи запоминает запросы этого соединения, и при его разрыве
+(`ClientDisconnected`) задача сразу переходит в `lost`; запросы `terminal/*` по ней больше не
+отправляются ни старому, ни новому соединению. Уведомление `lost` ставится в очередь сессии и
+доставляется в следующем ходе, в том числе после `session/load` нового соединения. Так же задача
+переходит в `lost`, если сессия закрывается без соединения. Ошибка опроса без разрыва (таймаут
+ответа, ошибка JSON-RPC) состояние не меняет. Если открытую сессию с фоновым режимом подхватывает
+соединение без `terminal`, схема сессии не меняется, а новый фоновый запуск получает
+`Err(ExecError(shellUnavailable, message: 'the client does not support terminals'))` без запросов.
+
 ## 17.9.9. Жизненный цикл: закрытие сессии, выход процесса, сбой
 
 **Закрытие сессии.** `AgentSession.close({bool seal = false})` (§5.6, §8.5.1):
@@ -516,7 +683,13 @@ dev-сервера не держится: часть клиентов огран
 
 Когда ACP-адаптер закрывает сессию: окончательное отсоединение (все соединения сессии
 отсоединены и `detachGrace` истёк без переподключения, §13.10), конец stdin для stdio,
-`shutdown()` агента, `AgentRuntime.dispose` встроенного хоста. Сессия, открытая с
+`shutdown()` агента, `AgentRuntime.dispose` встроенного хоста. *Сверено с кодом для change
+`add-background-jobs` (D5):* отсоединение сессию не закрывает — `SessionBridge.detach` при
+`detachGrace` = 0 только отменяет идущий ход, сессия ждёт `session/load`; закрывают её
+`AcpAgentServer.shutdown` и удаление. Локальные задачи `serve --ws --local-exec` поэтому
+переживают отключение клиента (раздел «Реализация в change `add-background-jobs`», Q8). Удаление открытой простаивающей сессии
+закрывает её и останавливает задачи; работающие задачи сессию занятой не делают. Задачи
+останавливаются параллельно: выход из app ограничен 5 с суммарно. Сессия, открытая с
 `_meta.codelab.sealOnClose: true` (§8.5.1), закрывается **без** `detachGrace` при отсоединении
 открывшего её соединения и с `seal: true`.
 
@@ -616,10 +789,10 @@ notice: false}` для каждой скопированной задачи бе
 | `ToolCallFinished(exec)` | `tool_call_update` | `status: "completed"`, `content`: терминал (внешний режим) и текст запуска |
 | `JobStarted`, `JobSettled` | — | лог `job.start` / `job.end`; доска (ниже) |
 | уведомление (`origin: "job_notice"`) | — | в ленту как `user_message_chunk` не отправляется ни вживую, ни при реплее (как `subagent_notice`, §13.5, шаг 5) |
-| `job_output`, `job_kill` | `tool_call` … `tool_call_update` | обычные вызовы: `kind` `read` / `think`, `title` `Read output of <id>` / `Stop background job <id>` |
+| `job_output`, `job_kill` | `tool_call` … `tool_call_update` | обычные вызовы: `kind` `read` / `other` (не `think`: остановка процесса — не рассуждение; design.md change `add-background-jobs`, D1), `title` `Read output of <id>` (без `id` — `List background jobs`) / `Stop background job <id>` |
 | уступка (§17.9.7) | `tool_call_update` | `status: "completed"`, текст §17.7.3.5; терминал остаётся в `content` |
 
-**Расширение (через OpenSpec change `add-background-jobs`).** Согласование:
+**Расширение (через OpenSpec change `add-subagent-board`, этап 5; решение Q3 change `add-background-jobs`: одна доска на субагентов и задачи).** Согласование:
 `agentCapabilities._meta.codelab.jobs: {"version": 1}` и `clientCapabilities._meta.codelab.jobBoard:
 true` в `initialize`. Только при обеих:
 
@@ -682,7 +855,7 @@ job_x8c7v6b5  job                exited 1 8.4 s     "npm test -- --watch"
 |---|---|---|---|
 | `enabled` | bool | `true` | `false` → capability `backgroundJobs` off: нет параметра `run_in_background`, инструментов `job_*`, строк задач в `/tasks` |
 | `max_running` | int | `4` | задач в состоянии `running` на сессию; `1..16` |
-| `max_duration` | duration | `"8h"` | срок жизни задачи без `timeout` и верхняя граница `timeout`; `1m..7d` |
+| `max_duration` | duration | `"8h"` | срок жизни задачи без `timeout` и верхняя граница `timeout`; `1m..168h` (суффикса суток разборщик длительностей не знает) |
 | `buffer_bytes` | int | `1048576` | кольцевой буфер и `outputByteLimit` терминала; `65536..16777216` |
 | `log_max_bytes` | int | `16777216` | предел журнала вывода одной задачи; `0` — журнал не ведётся; иначе `1048576..tools.spill.max_session_bytes` |
 | `poll_interval` | duration | `"5s"` | опрос `terminal/output` во внешнем режиме; `1s..60s` |
@@ -779,10 +952,10 @@ sequenceDiagram
 1. **JOB-1.** Запуск фоновой команды проходит те же разрешения, что обычный `exec`: уровень `exec`, тот же `permissionPattern`, проверка критических команд, запрет в `plan`. `job_output` и `job_kill` — уровень `read`; остановка задачи не требует вопроса в `standard`.
 2. **JOB-2.** `exec` с `run_in_background` возвращает результат, не дожидаясь выхода процесса; запись `job` со `status: running` записана (`durable`) до `ToolCallFinished(exec)`.
 3. **JOB-3.** Ни одна задача не переживает свою сессию: `AgentSession.close` останавливает каждую `running`-задачу (дерево процессов локально; `terminal/kill`, `terminal/output`, `terminal/release` во внешнем режиме) не дольше 5 с на задачу. `session/cancel` хода фоновые задачи не останавливает; присоединённый `exec` до уступки останавливается, как обычный.
-4. **JOB-4.** Каждая задача, ставшая терминальной с `notice != false`, даёт ровно одно уведомление: оно входит в контекст только внутри хода (через `steer` или перед сообщением пользователя `session/prompt`, SUB-13), удаляется из pending только после записи `message` с `origin: "job_notice"` и после сбоя восстанавливается по итоговым записям `job` без такого сообщения.
-5. **JOB-5.** Вывод задачи хранится только отредактированным (§12.4): кольцо, журнал вывода, уведомление, ответы `job_output` и `_codelab/jobs/output` не содержат исходного текста секретов; позиции `offset` относятся к отредактированному потоку.
-6. **JOB-6.** Вывод задачи попадает к модели с доверием, вычисленным для команды при запуске; при `untrusted` — внутри ограды `source="exec"`, в том числе при чтении журнала вывода через `read`.
-7. **JOB-7.** Одновременно `running` не больше `jobs.max_running` задач сессии. После сбоя задачи не перезапускаются; процесс-сирота завершается при восстановлении только после проверки `host`, `pid` и времени старта процесса.
+4. **JOB-4.** Каждая задача, ставшая терминальной с `notice != false`, даёт ровно одно уведомление: оно входит в контекст только внутри хода (через `steer` или перед сообщением пользователя `session/prompt`, SUB-13), удаляется из pending только после записи `message` с `origin: "job_notice"` и после сбоя восстанавливается по итоговым записям `job` без такого сообщения. *В change `add-background-jobs`*: подтверждение — по попаданию сообщения в транскрипт хода (`MessageEnded`); сбой записи журнала его не отменяет и доходит до клиента как `AgentError` с `cls: storage`; в итерации 1 такое уведомление не восстанавливается (раздел «Реализация в change», D8).
+5. **JOB-5.** Вывод задачи хранится только отредактированным (§12.4): кольцо, журнал вывода, уведомление, ответы `job_output` и `_codelab/jobs/output` не содержат исходного текста секретов; позиции `offset` относятся к отредактированному потоку. *Отложен до change P-10* (редактор §12.4): в change `add-background-jobs` вывод не маскируется, как у обычного `exec` (R8-1, D9); логи `job.*` не содержат команды, `cwd` и вывода.
+6. **JOB-6.** Вывод задачи в результатах инструментов (`job_output`, `job_kill`, `read` журнала вывода) попадает к модели с доверием, вычисленным для команды при запуске; при `untrusted` — внутри ограды `source="exec"`. Хвост вывода в уведомлении (§17.9.6) огорожен `source="exec"` всегда, при любом доверии задачи.
+7. **JOB-7.** Одновременно `running` не больше `jobs.max_running` задач сессии (в change `add-background-jobs` считаются занятые слоты, в том числе задачи, `kill()` которых бросил ошибку, — до выхода процесса; D4). После сбоя задачи не перезапускаются; процесс-сирота завершается при восстановлении только после проверки `host`, `pid` и времени старта процесса.
 8. **JOB-8.** Во внешнем режиме каждый терминал задачи освобождается `terminal/release` ровно один раз; агент не вызывает `terminal/wait_for_exit` для фоновой задачи. Во встроенном режиме `terminal/*` не вызывается.
 9. **JOB-9.** `yieldToken` отменяется только при `steering.yield_long_tools: true`, принятом пользовательском steering и вызове `yieldable`, работающем дольше `steering.yield_after`; уступка не прерывает процесс, а вывод до и после неё — один поток.
 10. **JOB-10.** Субагенты не запускают фоновые команды: у дочернего `exec` нет параметра `run_in_background`, инструментов `job_*` в наборе ребёнка нет.
@@ -861,7 +1034,8 @@ sequenceDiagram
   уведомлении и ответе `job_output`; строка без `\n` сбрасывается через 250 мс; позиции считаются
   после редакции (JOB-5).
 * `job_trust_test.dart`: задача `curl …` (сетевая по §10.6) → `job_output`, уведомление и `read`
-  журнала — в ограде `source="exec"`; `dart test` — без ограды (JOB-6).
+  журнала — в ограде `source="exec"`; `dart test` — `job_output` и `read` без ограды, хвост
+  уведомления в ограде (JOB-6).
 * `job_limits_test.dart`: пятый запуск при `max_running = 4` → текст лимита, процесс не
   запущен; `timeout: 5` → состояние `timed_out` и фраза времени; журнал больше `log_max_bytes` →
   строка-заметка и дальнейшее чтение из кольца; квота `max_session_bytes` общая с выносами (JOB-7).
@@ -893,7 +1067,7 @@ sequenceDiagram
 * `acp/slash-tasks` (расширение §17.3.14): `/tasks` перечисляет фоновых детей и задачи; `/tasks
   cancel job_…` останавливает задачу (`killedBy: user`, уведомление будет); `/tasks output job_…`
   — последние 40 строк; модель не вызывается.
-* `acp/jobs-board` (после OpenSpec `add-background-jobs`): без согласования методов
+* `acp/jobs-board` (после OpenSpec `add-subagent-board`): без согласования методов
   `_codelab/jobs/*` и `_meta.codelab.job` нет; с ним — `update` на старт и завершение, в том числе
   вне хода, `pendingNotices` — сумма уведомлений задач и субагентов; `tool_call_update` с
   `_meta.codelab.job` после выхода процесса.

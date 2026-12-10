@@ -40,6 +40,7 @@ Future<TurnOutput> runAgentLoop({
   required AgentLoopConfig config,
   required AgentEventSink emit,
   required CancelToken cancel,
+  List<(Message, MessageOrigin)> leading = const [],   // служебные сообщения перед prompts, каждое со своим origin; не входят в TurnStarted.input
 });
 
 final class TurnOutput {                   // транскрипт после хода = (history ?? старая история) + added
@@ -322,8 +323,11 @@ MessageStarted/Ended(result c1), MessageStarted/Ended(result c2), StepEnded
 ## 5.4. Алгоритм хода
 
 ```text
-runAgentLoop(prompts, context, config, emit, cancel):
- 1  emit TurnStarted; для каждого p из prompts: transcript.add(p); emit MessageStarted(p), MessageEnded(p)
+runAgentLoop(prompts, context, config, emit, cancel, leading):
+ 1  emit TurnStarted(input = prompts)                     # leading во input не входит
+    для каждого (l, origin) из leading: transcript.add(l, origin); emit MessageStarted(l), MessageEnded(l)   # до слов пользователя
+    для каждого p из prompts: transcript.add(p); emit MessageStarted(p), MessageEnded(p)
+    hasNewInput = prompts или leading не пусты
  2  step = 0; steeringSteps = 0; revisions = 0; emptyStreak = 0; usage = 0; pendingCalls = false; emergencyUsed = false
  3  pollSteering()                                        # перед первым шагом
  4  loop:
@@ -735,7 +739,10 @@ sequenceDiagram
 final class Agent {
   Agent({required AgentLoopConfig config, required String systemPrompt,
       required List<AgentTool> tools, List<Message> history = const []});
-  Future<void> prompt(List<Message> messages);     // StateError, если ход уже идёт (LOOP-10)
+  /// leading — служебные сообщения со своим origin перед messages (уведомления о фоновых задачах,
+  /// JobNoticeOrigin, §17.9.6); в TurnStarted.input не входят.
+  Future<void> prompt(List<Message> messages,
+      {List<(Message, MessageOrigin)> leading = const []});   // StateError, если ход уже идёт (LOOP-10)
   /// Уведомления субагентов (§17.3.8, origin — SubagentNoticeOrigin); без хода — в начало следующего.
   void steer(Message m, {MessageOrigin? origin});
   /// После MVP (§17.7.2.1): пользовательский steering; принимается только в идущем и не запечатанном

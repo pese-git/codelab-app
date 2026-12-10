@@ -106,6 +106,8 @@
   - сценарий «MCP по WebSocket с локальным исполнением» в `config_mcp_ws_test.dart` — fake stdio-сервер, pid после `SIGTERM`. Сценарий «WS-профиль не запускает MCP-серверы» без флага остаётся зелёным;
   - сценарий «serve --ws --local-exec читает конфиг папки сессии» в `agent_host_project_config_test.dart`.
 
+- [ ] 5.5 `[agent]` Сквозной тест фоновой задачи (перенос задачи 1.26 change `add-background-jobs`, его D19 и D5) в `local_exec_stdio_process_test.dart`: `serve --stdio --local-exec` со сценарием модели запускает `exec` с `run_in_background: true` (долгая команда, pid пишется в файл), затем клиент закрывает stdin; процесс агента завершается, и pid задачи не жив ≤ 5 с. Выполняется при слиянии после итерации 1 `add-background-jobs`; если она к этому моменту ещё не влита, задача не пропускается, а блокирует закрытие этого change до её слияния. Красный до раздела 7.
+
 ## 6. Бинарь: флаги и сеть (D1, D3)
 
 - [ ] 6.1 `[agent]` `ServeOptions.localExec`, `ServeOptions.workspaceRoots`; разбор и проверки в `serve_args.dart`: коды `64`, loopback до привязки, раскрытие корней и перевод в путь ядра через `HostPaths.toCore` / `toCoreResolved` (корень, отклонённый `HostPaths`, — код `64`) до сборки ядра. 5.1 зелёные.
@@ -119,7 +121,7 @@
   - `skillFiles` и `hostFiles` по `--ws --local-exec`;
   - событие `serve.local_exec`.
 
-  Обновить doc-комментарий `AgentHost` и `apps/codelab_agent/AGENTS.md` §2 (строки о `--ws`). 5.3 и 5.4 зелёные.
+  Обновить doc-комментарий `AgentHost` и `apps/codelab_agent/AGENTS.md` §2 (строки о `--ws`). 5.3, 5.4 и 5.5 (если она не заблокирована слиянием `add-background-jobs`) зелёные.
 
 ## 8. Клиент: приёмка без изменения кода (D9)
 
