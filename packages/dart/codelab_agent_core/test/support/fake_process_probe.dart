@@ -18,8 +18,7 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 /// `job.kill_failed`, D13.6); [isAlive] при ошибке проверки в фейке не
 /// моделируется. [pid] — pid «этого» процесса агента для `ownerPid` записей
 /// `job` (D13.8, задача 2.4a); по умолчанию `null`, как у пробы без проверки
-/// жизни (Windows), поэтому тесты 2.3 и счётчик [calls] не меняются. Геттер
-/// пока без `@override`: в порту `ProcessProbe` его добавит реализация 2.4a.
+/// жизни (Windows), поэтому тесты 2.3 и счётчик [calls] не меняются.
 final class FakeProcessProbe implements ProcessProbe {
   FakeProcessProbe({
     this.host = 'host-a',
@@ -29,6 +28,7 @@ final class FakeProcessProbe implements ProcessProbe {
   }) : alive = alive ?? {};
 
   /// Pid процесса агента (D13.8); `null` — владелец не записывается.
+  @override
   final int? pid;
 
   @override

@@ -345,6 +345,7 @@ final class JobStarted extends AgentEvent {
     required this.maxDuration,
     this.processStart,
     this.host,
+    this.ownerPid,
   });
 
   /// Снимок задачи в момент запуска (`state: running`).
@@ -359,6 +360,10 @@ final class JobStarted extends AgentEvent {
 
   /// Имя машины агента от пробы; `null` без пробы.
   final String? host;
+
+  /// Pid процесса агента от пробы (`ownerPid` записи, D13.8, задача 2.4a);
+  /// `null` — нет пробы или она не проверяет жизнь процессов (Windows).
+  final int? ownerPid;
 }
 
 /// Фоновая задача перешла в терминальное состояние (D13.3): писатель
@@ -367,7 +372,12 @@ final class JobStarted extends AgentEvent {
 /// (D13.7). Последняя запись с данным `jobId` выигрывает. Проекция ACP событие
 /// не отправляет (D18).
 final class JobSettled extends AgentEvent {
-  const JobSettled(super.sessionId, {required this.job, required this.notice});
+  const JobSettled(
+    super.sessionId, {
+    required this.job,
+    required this.notice,
+    this.ownerPid,
+  });
 
   /// Снимок задачи после перехода.
   final JobSnapshot job;
@@ -375,6 +385,11 @@ final class JobSettled extends AgentEvent {
   /// `false` только для остановки моделью (`killedBy: model`): итог ей уже
   /// сообщил `job_kill`; в журнал пишется `notice: false`.
   final bool notice;
+
+  /// Pid процесса агента, только если уведомление встало в очередь его
+  /// менеджера (`exited`, `timed_out`): `ownerPid` итоговой записи (D13.8).
+  /// У остановки моделью и закрытия сессии — `null`: держать нечего.
+  final int? ownerPid;
 }
 
 /// Событие потомка, переизлучённое в поток родителя (SUB-24). Обёртка

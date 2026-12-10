@@ -334,6 +334,7 @@ sealed class SessionRecord {
         pid: json['pid'] as int?,
         procStart: _optionalTime(json['procStart']),
         host: json['host'] as String?,
+        ownerPid: json['ownerPid'] as int?,
         terminalId: json['terminalId'] as String?,
         startedAt: _optionalTime(json['startedAt']) ?? timestamp,
         endedAt: _optionalTime(json['endedAt']),
@@ -819,6 +820,7 @@ final class JobRecord extends SessionRecord {
     this.pid,
     this.procStart,
     this.host,
+    this.ownerPid,
     this.terminalId,
     required this.startedAt,
     this.endedAt,
@@ -841,6 +843,7 @@ final class JobRecord extends SessionRecord {
     'pid',
     'procStart',
     'host',
+    'ownerPid',
     'terminalId',
     'startedAt',
     'endedAt',
@@ -876,6 +879,14 @@ final class JobRecord extends SessionRecord {
   /// Машина агента-владельца.
   final String? host;
 
+  /// Pid процесса агента, державшего в памяти то, что запись ещё не
+  /// завершила (D13.8, решение Q10): у `running` — ведущего задачу, у
+  /// итоговой записи — поставившего уведомление в очередь, у `interrupted` —
+  /// восстановившего задачу. Восстановление не трогает задачи и уведомления
+  /// живого владельца. `null` — без пробы, на Windows, у остановки моделью и
+  /// по закрытию сессии. Не входит в неизменяемые поля (D13.4).
+  final int? ownerPid;
+
   /// Терминал клиента; только `terminal` (итерация 3).
   final String? terminalId;
   final DateTime startedAt;
@@ -901,6 +912,7 @@ final class JobRecord extends SessionRecord {
     'pid': ?pid,
     'procStart': ?(procStart == null ? null : _formatSeconds(procStart!)),
     'host': ?host,
+    'ownerPid': ?ownerPid,
     'terminalId': ?terminalId,
     'startedAt': formatJournalTime(startedAt),
     'endedAt': ?(endedAt == null ? null : formatJournalTime(endedAt!)),

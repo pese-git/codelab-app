@@ -845,7 +845,12 @@ final class AgentRuntimeImpl implements AgentRuntime {
       await session._heal();
       // Задачи, оставшиеся `running` после сбоя, — до выдачи сессии, а не
       // лениво на первом `prompt()` (D13.5).
-      await session._recoverJobs();
+      await session._recoverJobs(
+        // Рантайм-восстановитель уже в `_sessions`, но владельцем ещё не
+        // стал: «открыта здесь» — это другая сессия с тем же id (D13.8).
+        ownerSessionOpen: () =>
+            _sessions.any((s) => !identical(s, session) && s.id == id),
+      );
       if (restored.model case final journal?
           when journal.provider != chosen.provider ||
               journal.modelId != chosen.id) {
@@ -4769,22 +4774,46 @@ final class _Session implements AgentSession {
   /// ожидающие уведомления журнала встают в очередь менеджера (если он есть;
   /// иначе остаются ожидающими в журнале до открытия с фоновым режимом).
   /// Вызывается один раз из `loadSession` после [_heal].
-  Future<void> _recoverJobs() async {
+  ///
+  /// Задачи и уведомления живого владельца (`ownerPid`, D13.8) не трогаются:
+  /// лог `job.recovery action: owner_alive` без pid, записи нет.
+  Future<void> _recoverJobs({required bool Function() ownerSessionOpen}) async {
+    final probe = _services.processProbe;
+    final owner = OwnerLiveness(
+      probe: probe,
+      ownerSessionOpen: ownerSessionOpen,
+    );
     final recovered = await recoverOrphans(
       snapshot: _writer.snapshot,
-      probe: _services.processProbe,
+      probe: probe,
+      owner: owner,
       clock: _services.clock,
       logger: _logger,
       sessionId: id.value,
     );
     for (final job in recovered) {
+      final outcome = job.outcome;
+      if (outcome == null) {
+        _logger.log(
+          LogLevel.info,
+          'job.recovery',
+          fields: {
+            'session_id': id.value,
+            'job_id': job.running.jobId,
+            'action': 'owner_alive',
+          },
+        );
+        continue;
+      }
       await _writer.append(
         (rid, parent, at) => interruptedRecord(
           job.running,
-          job.outcome,
+          outcome,
           id: rid,
           parentId: parent,
           timestamp: at,
+          // Владелец уведомления — мы, если его примет наш менеджер (D13.8).
+          ownerPid: _jobs == null ? null : probe?.pid,
         ),
         durable: true,
       );
@@ -4795,14 +4824,16 @@ final class _Session implements AgentSession {
         fields: {
           'session_id': id.value,
           'job_id': job.running.jobId,
-          'action': job.outcome.wire,
+          'action': outcome.wire,
         },
       );
     }
+    final jobs = _jobs;
+    if (jobs == null) return;
     final snapshot = _writer.snapshot;
-    _jobs?.restoreFromJournal(
+    jobs.restoreFromJournal(
       knownIds: knownJobIds(snapshot),
-      notices: pendingJobNotices(snapshot),
+      notices: await pendingJobNotices(snapshot, owner: owner),
     );
   }
 

@@ -242,6 +242,7 @@ final class SessionWriter {
             event.job,
             started: event,
             status: JobState.running,
+            ownerPid: event.ownerPid,
           ),
           durable: true,
         );
@@ -257,6 +258,7 @@ final class SessionWriter {
             started: _jobStarts.remove(event.job.id),
             status: event.job.state,
             notice: event.notice ? null : false,
+            ownerPid: event.ownerPid,
           ),
           durable: true,
         );
@@ -293,6 +295,7 @@ final class SessionWriter {
     required JobStarted? started,
     required JobState status,
     bool? notice,
+    int? ownerPid,
   }) => JobRecord(
     id: id,
     parentId: parent,
@@ -311,6 +314,7 @@ final class SessionWriter {
     pid: job.kind == BackgroundEnvKind.local ? job.pid : null,
     procStart: started?.processStart,
     host: started?.host,
+    ownerPid: ownerPid,
     startedAt: job.startedAt,
     endedAt: job.endedAt,
     maxDurationMs: started?.maxDuration.inMilliseconds ?? 0,

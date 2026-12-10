@@ -210,6 +210,7 @@ final class JobManager {
           maxDuration: spec.maxDuration,
           processStart: processStart,
           host: probe?.host,
+          ownerPid: probe?.pid,
         ),
         emit,
       );
@@ -389,7 +390,7 @@ final class JobManager {
       unawaited(job.chunks?.cancel());
       // Итог — в журнал раньше уведомления: сбой между ними восстанавливается
       // по записи (D13.3, D13.7).
-      await _settledEvent(job, notice: true);
+      await _settledEvent(job, notice: true, queued: true);
       _enqueueNotice(job);
       _logEnd(job);
       await _release(job.process, {'job_id': job.id});
@@ -418,7 +419,12 @@ final class JobManager {
       // (D8); в журнал это уходит как `notice: false`. По закрытию сессии
       // уведомление не ставится в очередь (её некому доставить), но запись
       // идёт без `notice: false` — его доставит восстановление (D13.7).
-      await _settledEvent(job, notice: job.killedBy != JobKillReason.model);
+      // `ownerPid` итога — только если уведомление встанет в очередь (D13.8).
+      await _settledEvent(
+        job,
+        notice: job.killedBy != JobKillReason.model,
+        queued: job.killedBy == JobKillReason.timeout,
+      );
       if (job.killedBy == JobKillReason.timeout) _enqueueNotice(job);
       _logEnd(job);
       await _release(job.process, {'job_id': job.id});
@@ -428,12 +434,23 @@ final class JobManager {
     }
   }
 
-  Future<void> _settledEvent(_Job job, {required bool notice}) async {
+  /// [queued] — уведомление встанет в очередь этого менеджера: итоговая запись
+  /// тогда несёт `ownerPid` пробы (D13.8).
+  Future<void> _settledEvent(
+    _Job job, {
+    required bool notice,
+    required bool queued,
+  }) async {
     final emit = _emit;
     if (emit == null) return;
     await _emitSafely(
       job,
-      JobSettled(_sessionId!, job: _snapshot(job), notice: notice),
+      JobSettled(
+        _sessionId!,
+        job: _snapshot(job),
+        notice: notice,
+        ownerPid: queued ? _probe?.pid : null,
+      ),
       emit,
     );
   }

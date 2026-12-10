@@ -21,7 +21,45 @@ import 'job_types.dart';
 /// уведомлений делает сессия.
 
 /// Задача, последняя запись которой — `running`, и исход её восстановления.
-typedef RecoveredJob = ({JobRecord running, JobRecovery outcome});
+/// `outcome == null` — владелец задачи жив, задача не тронута (D13.8).
+typedef RecoveredJob = ({JobRecord running, JobRecovery? outcome});
+
+/// Ответ на вопрос «жив ли владелец записи `job`» (design.md change
+/// `add-background-jobs`, D13.8, решение Q10).
+///
+/// Почему: без lease один журнал могут открыть два процесса агента, и
+/// восстановление второго завершило бы задачу первого и забрало бы его
+/// уведомление. Запись несёт `ownerPid`, и задачи живого владельца не
+/// трогаются — ни при восстановлении, ни при постановке уведомлений.
+///
+/// Как использовать: сессия создаёт один экземпляр на открытие и передаёт и в
+/// [recoverOrphans], и в [pendingJobNotices]; ответы по pid запоминаются, чтобы
+/// не опрашивать ОС дважды. [ownerSessionOpen] — открыта ли в этом рантайме
+/// другая сессия с тем же id (сам рантайм, восстанавливающий журнал, не
+/// считается: он ещё не владелец). Ошибка пробы — «жив» (безопасная сторона).
+final class OwnerLiveness {
+  OwnerLiveness({required this.probe, required this.ownerSessionOpen});
+
+  final ProcessProbe? probe;
+  final bool Function() ownerSessionOpen;
+  final _byPid = <int, bool>{};
+
+  /// Жив ли владелец [job]. Без пробы, без `ownerPid` и при другом `host`
+  /// владелец не проверяется (`false`: D13.6 и D13.7 как есть).
+  Future<bool> isOwnerAlive(JobRecord job) async {
+    final probe = this.probe;
+    final owner = job.ownerPid;
+    if (probe == null || owner == null || job.host != probe.host) return false;
+    // Тот же pid: «это мы» только если сессия с этим id открыта здесь; иначе
+    // pid унаследован у упавшего предшественника (агент — pid 1 в
+    // контейнере), и задача сирота (D13.8, альтернатива (д)).
+    if (owner == probe.pid) return ownerSessionOpen();
+    final known = _byPid[owner];
+    if (known != null) return known;
+    final alive = await _guarded(() => probe.isAlive(owner), orElse: true);
+    return _byPid[owner] = alive;
+  }
+}
 
 /// Последние записи `job` по `jobId` — по ВСЕМ веткам журнала, а не по пути к
 /// листу: процесс принадлежит процессу агента, а не ветке (D13). Порядок —
@@ -52,10 +90,12 @@ Set<String> knownJobIds(SessionSnapshot snapshot) => {
 /// `Clock` хоста — PKG-6). Без [probe] процесс не трогается и исход `unknown`
 /// (D13.1). Ошибки пробы — на безопасную сторону: `isAlive` → «жив», время
 /// старта → `null`; сбой или истечение срока завершения — `left` и лог
-/// `job.kill_failed` (warning, `job_id`, без текста ошибки, D9).
+/// `job.kill_failed` (warning, `job_id`, без текста ошибки, D9). Задача
+/// живого владельца ([owner], D13.8) не трогается: исход `null`.
 Future<List<RecoveredJob>> recoverOrphans({
   required SessionSnapshot snapshot,
   required ProcessProbe? probe,
+  required OwnerLiveness owner,
   required Clock clock,
   required Logger logger,
   required String sessionId,
@@ -66,7 +106,8 @@ Future<List<RecoveredJob>> recoverOrphans({
       if (record.status == JobState.running.wire) record,
   ];
   final outcomes = await Future.wait([
-    for (final job in running) _decide(job, probe, clock, logger, killTimeout),
+    for (final job in running)
+      _decide(job, probe, owner, clock, logger, killTimeout),
   ]);
   return [
     for (var i = 0; i < running.length; i++)
@@ -74,13 +115,17 @@ Future<List<RecoveredJob>> recoverOrphans({
   ];
 }
 
-Future<JobRecovery> _decide(
+Future<JobRecovery?> _decide(
   JobRecord job,
   ProcessProbe? probe,
+  OwnerLiveness owner,
   Clock clock,
   Logger logger,
   Duration killTimeout,
 ) async {
+  // Первый шаг (D13.8): задача живого агента принадлежит ему, а не нам;
+  // процесс задачи не опрашивается и не завершается.
+  if (await owner.isOwnerAlive(job)) return null;
   final pid = job.pid;
   if (job.kind != BackgroundEnvKind.local.name ||
       probe == null ||
@@ -148,12 +193,15 @@ Future<bool> _terminateBounded(
 
 /// Запись `interrupted` по записи [last] со `status: running` (D13.4, D13.6):
 /// неизменяемые поля повторяются, чтобы последняя запись была самодостаточной.
+/// [ownerPid] — pid процесса, чья сессия передаст уведомление своему
+/// менеджеру (D13.8); `null` у сессии без фонового режима.
 JobRecord interruptedRecord(
   JobRecord last,
   JobRecovery outcome, {
   required String id,
   required String? parentId,
   required DateTime timestamp,
+  int? ownerPid,
 }) => JobRecord(
   id: id,
   parentId: parentId,
@@ -168,6 +216,9 @@ JobRecord interruptedRecord(
   pid: last.pid,
   procStart: last.procStart,
   host: last.host,
+  // Владелец `interrupted` — процесс, восстановивший задачу, а не владелец
+  // записи `running` (D13.8): поэтому поле не переносится из [last].
+  ownerPid: ownerPid,
   terminalId: last.terminalId,
   startedAt: last.startedAt,
   endedAt: timestamp,
@@ -183,8 +234,12 @@ JobRecord interruptedRecord(
 /// Вызывается после записи `interrupted`, поэтому сюда попадают и задачи
 /// этого открытия, и итоговые записи прошлого процесса, чьё уведомление не
 /// дошло. Запись с неизвестным состоянием (например `lost` будущей итерации)
-/// пропускается: текст для неё ядру неизвестен.
-List<JobNotice> pendingJobNotices(SessionSnapshot snapshot) {
+/// пропускается: текст для неё ядру неизвестен. Уведомление записи с живым
+/// владельцем ([owner], D13.8) лежит в очереди владельца и здесь не ставится.
+Future<List<JobNotice>> pendingJobNotices(
+  SessionSnapshot snapshot, {
+  required OwnerLiveness owner,
+}) async {
   final delivered = {
     for (final record in snapshot.records)
       if (record is MessageRecord &&
@@ -201,6 +256,7 @@ List<JobNotice> pendingJobNotices(SessionSnapshot snapshot) {
         delivered.contains(record.jobId)) {
       continue;
     }
+    if (await owner.isOwnerAlive(record)) continue;
     notices.add(_noticeOf(record, state));
   }
   return notices;

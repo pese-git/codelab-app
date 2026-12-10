@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:io' as io show pid;
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 
@@ -29,6 +30,11 @@ final class LocalProcessProbe implements ProcessProbe {
   /// нормализация не нужна (D13.1).
   @override
   String get host => Platform.localHostname;
+
+  /// Pid этого процесса агента (`ownerPid`, D13.8). На Windows `null`: там
+  /// `isAlive` всегда `true`, и записанный владелец считался бы живым вечно.
+  @override
+  int? get pid => Platform.isWindows ? null : io.pid;
 
   /// Английские имена месяцев вывода `ps` при `LC_ALL=C`.
   static const _months = [
