@@ -70,7 +70,7 @@
 | Открытие внешних ссылок (`codelab_desktop`, только `lib/core/platform/`) | `url_launcher` (change `add-desktop-markdown`, D5) |
 | Системный цвет акцента (`codelab_desktop`, только `lib/core/platform/`) | `system_theme` (change [`add-app-appearance-page`](../../openspec/changes/archive/2026-11-20-add-app-appearance-page/design.md), D7; §20з) |
 | Приём перетаскивания файлов и папок из ОС (`codelab_desktop`, только `lib/core/platform/os_drop_region.dart`) | `desktop_drop` (change [`add-empty-project-screen`](../../openspec/changes/archive/2026-11-22-add-empty-project-screen/design.md), D3; §20и) |
-| Запрет сна во время активной сессии (`codelab_desktop`, только `lib/core/platform/`, за портом `SystemSleepBlocker`) | кандидат `wakelock_plus` (change [`add-session-management-actions`](../../openspec/changes/add-session-management-actions/design.md), D6; §20к — не проверен, проверка платформ в реализации) |
+| Запрет сна во время активной сессии (`codelab_desktop`, только `lib/core/platform/`, за портом `SystemSleepBlocker`) | кандидат `wakelock_plus` (change [`add-session-management-actions`](../../openspec/changes/archive/2026-12-09-add-session-management-actions/design.md), D6; §20к — не проверен, проверка платформ в реализации) |
 | Локализация интерфейса (`codelab_desktop`, `codelab_ui`) | `flutter_localizations`, `gen-l10n` (ARB), `intl` для сгенерированного кода (change [`add-desktop-localization`](../../openspec/changes/archive/2026-11-20-add-desktop-localization/design.md), D1; §20ж) |
 | Сайт-визитка (`site/`, вне pub workspace и Melos) | Astro на Node, пакетный менеджер npm (ADR-0003, §28) |
 
@@ -1068,7 +1068,7 @@ Sink получает те же события `category=application`, что и
 
 ## 20к. `codelab_desktop`: запрет сна во время активной сессии — плагин wake lock
 
-**Статус: кандидат, не проверен.** Источник — change [`add-session-management-actions`](../../openspec/changes/add-session-management-actions/design.md), D6; spec `app-settings` «Запрет сна во время активной сессии на странице General»; порт и адаптер — `platform-integration.md` §40а. Пока в сессии идёт ход или она ждёт approval, desktop удерживает системный wake lock, чтобы ОС не усыпила локальную машину (область — только клиентский хост, D6).
+**Статус: кандидат, не проверен.** Источник — change [`add-session-management-actions`](../../openspec/changes/archive/2026-12-09-add-session-management-actions/design.md), D6; spec `app-settings` «Запрет сна во время активной сессии на странице General»; порт и адаптер — `platform-integration.md` §40а. Пока в сессии идёт ход или она ждёт approval, desktop удерживает системный wake lock, чтобы ОС не усыпила локальную машину (область — только клиентский хост, D6).
 
 Технология-кандидат: [`wakelock_plus`](https://pub.dev/packages/wakelock_plus) с API `WakelockPlus.enable()`/`WakelockPlus.disable()`. Пакет **не добавлен** в `pubspec.yaml` app и **не проверен**: его поддержка Windows, macOS и Linux (в том числе поведение на Linux без D-Bus под Xvfb в e2e-джобе) и способность блокировать именно засыпание системы проверяются первым шагом задачи адаптера (tasks.md 3.2). Точная версия, пин, транзитивное замыкание и совместимость с `.fvmrc` фиксируются при утверждении — по образцу полной проверки §24–§25, как у `desktop_drop` (§20и). До проверки заявлять платформенную поддержку как факт нельзя.
 
