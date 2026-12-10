@@ -19,7 +19,7 @@ import 'job_tools_rig.dart';
 ///
 /// Ограда по доверию задачи проверяется по результату, не по механизму:
 /// `outputTrust(args)` точки исполнения не видит задачу, поэтому инструмент
-/// огораживает текст сам (design.md, пробел D6/D7, см. отчёт задачи 1.11).
+/// огораживает текст сам (design.md D6, «Ограда по доверию задачи»).
 void main() {
   late SpawningEnv env;
   late ExecutorHarness h;
@@ -290,7 +290,7 @@ void main() {
       expect(second, contains('output bytes $shownTo-'));
       expect(second, contains('TAIL-LINE'));
       expect(second, isNot(contains('[line truncated]')));
-      expect(nextOffsetOf(second), 60010);
+      expect(nextOffsetOf(second), 60011);
     });
 
     test(

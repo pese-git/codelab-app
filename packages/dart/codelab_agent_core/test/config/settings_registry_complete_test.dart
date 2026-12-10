@@ -32,6 +32,9 @@ const restartKeyPatterns = [
   'secrets.backend',
   'permissions.*',
   'trusted_projects',
+  // Раздел `jobs` (change `add-background-jobs`, D12): `jobs.enabled`
+  // применяется после перезапуска, прочие ключи — с новой сессии.
+  'jobs.enabled',
 ];
 
 bool isRestartKey(String key) {

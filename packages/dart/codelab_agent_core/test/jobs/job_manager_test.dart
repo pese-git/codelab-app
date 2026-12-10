@@ -549,6 +549,16 @@ void main() {
       expect(logger.eventsOf('job.kill_timeout'), isEmpty);
     });
 
+    test('closeAll queues no notices (agent-runtime)', () async {
+      await startOk(FakeBackgroundProcess());
+      await startOk(FakeBackgroundProcess(pid: 2));
+
+      await jobs.closeAll();
+
+      expect(jobs.pendingNotices, isEmpty);
+      expect(jobs.pendingNoticeCount, 0);
+    });
+
     test('closeAll leaves finished jobs alone and is repeatable', () async {
       final done = FakeBackgroundProcess();
       final job = await startOk(done);
@@ -584,6 +594,66 @@ void main() {
         expect(jobs.startRefusal(), text);
       },
     );
+  });
+
+  group('слот до конца остановки (D4, «Что занимает слот»)', () {
+    /// Лимит 1, чтобы занятость слота была видна по `startRefusal`.
+    Future<void> expectSlotHeldUntilKillTimeout(
+      FakeBackgroundProcess process,
+      void Function() stop,
+    ) async {
+      stop();
+      await clock.elapse(Duration.zero);
+      expect(process.killCalls, 1);
+      expect(jobs.startRefusal(), isNotNull, reason: 'kill ещё не вернулся');
+      expect(logger.eventsOf('job.kill_timeout'), isEmpty);
+
+      await clock.elapse(const Duration(seconds: 4, milliseconds: 999));
+      expect(jobs.startRefusal(), isNotNull);
+      await clock.elapse(const Duration(milliseconds: 1));
+      await pumpEventQueue();
+
+      expect(jobs.startRefusal(), isNull, reason: 'срок остановки истёк');
+      expect(logger.eventsOf('job.kill_timeout'), hasLength(1));
+    }
+
+    test('job_kill of a stubborn process holds the slot for 5 s', () async {
+      jobs = manager(maxRunning: 1);
+      final process = FakeBackgroundProcess(killHangs: true);
+      final job = await startOk(process);
+
+      await expectSlotHeldUntilKillTimeout(
+        process,
+        () => unawaited(jobs.kill(job.id, JobKillReason.model)),
+      );
+      expect(jobs.lookup(job.id)!.state, JobState.killed);
+    });
+
+    test('a timedOut stubborn process holds the slot for 5 s', () async {
+      jobs = manager(maxRunning: 1);
+      final process = FakeBackgroundProcess(killHangs: true);
+      final job = await startOk(
+        process,
+        withSpec: spec(maxDuration: const Duration(seconds: 10)),
+      );
+
+      await expectSlotHeldUntilKillTimeout(
+        process,
+        () => unawaited(clock.elapse(const Duration(seconds: 10))),
+      );
+      expect(jobs.lookup(job.id)!.state, JobState.timedOut);
+    });
+
+    test('a process that exited by itself frees the slot at once', () async {
+      jobs = manager(maxRunning: 1);
+      final process = FakeBackgroundProcess();
+      await startOk(process);
+
+      await process.exit(exitCode: 0);
+      await pumpEventQueue();
+
+      expect(jobs.startRefusal(), isNull);
+    });
   });
 
   group('уведомления', () {
