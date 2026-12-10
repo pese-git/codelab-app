@@ -100,6 +100,7 @@ Capabilities:
 | `sessionPersistence` | журнал на постоянном носителе, `session/load`, `session/list` |
 | `mcp` | подключение MCP-серверов сессии; транспорты `stdio` и `http` |
 | `skills` | `SKILL.md` из корней проекта и пользователя, секция каталога, инструмент `skill`, команды `skill:*` |
+| `backgroundJobs` | фоновые команды: `run_in_background` у `exec`, `job_output`, `job_kill` ([глава 06](06-tools.md#фоновые-команды)); сессия получает их, только если env умеет фон и `jobs.enabled` не `false` |
 
 Встроенных профилей три: `HostProfile.of(name)` знает `agent-serve`, `embedded-cli` и `embedded-app-desktop`; другое имя — `ArgumentError`. Режим по умолчанию у всех трёх — `ModeId.standard` (HOST-7: `permissions.mode` из конфигурации заменяет его, `autopilot` включается только флагом запуска).
 
@@ -112,6 +113,7 @@ Capabilities:
 | `sessionPersistence` | транспорт `jsonl-file`: `$CODELAB_HOME/sessions` | то же |
 | `mcp` | транспорты `stdio`, `http` | то же |
 | `skills` | включена | включена |
+| `backgroundJobs` | транспорт `local`; но `serve` без локального env фона не получает (`job.session_off`, `env_unsupported`) | транспорт `local`: процессы хоста |
 
 Профили `embedded-cli` и `embedded-app-desktop` совпадают по состояниям: разные имена нужны, чтобы в конфигурации сужать их по-разному (`profile.<name>.*`) и различать в записи `host.plan` журнала. Паритет закреплён тестом `test/host/host_profile_test.dart`.
 

@@ -8,6 +8,7 @@
 
 - сборка и инструменты: [инструмент не виден модели](#инструмент-не-виден-модели), [`HostWiringException`](#hostwiringexception-при-сборке), [вызов заблокирован `MisuseBreaker`](#вызов-заблокирован-misusebreaker);
 - разрешения: [ход ждёт ответа на запрос разрешения](#ход-ждёт-ответа-на-запрос-разрешения);
+- команды: [«команда остановлена по таймауту»](#команда-остановлена-по-таймауту), [фоновый режим недоступен](#фоновый-режим-недоступен);
 - конфигурация и секреты: [`config.key.not_applied`](#configkeynot_applied), [секрет не найден](#секрет-не-найден), [ключ проекта игнорируется](#ключ-проекта-игнорируется);
 - контекст: [контекст переполнен](#контекст-переполнен), [сжатие не сработало](#сжатие-не-сработало);
 - MCP: [сервер в состоянии `disabled`](#mcp-сервер-в-состоянии-disabled);
@@ -70,6 +71,34 @@ info host.plan {"profile":"agent-serve","tools":["read","write","edit",…,"sear
 - Если gate не передан, зависания нет, а есть отказ: вызов получает `Denied('no approval interface is available')`, в логе — `permission.denied` с полем `reason`. Для автоматических запусков выберите режим, который не спрашивает, или передайте gate ([07-permissions.md](07-permissions.md)).
 - В тесте подставляйте `FakeGate` (`test/permissions/fake_gate.dart`): он отвечает заданным решением; с `FakeClock` и `wait` — после паузы на поддельных часах.
 - Любой сбой клиента при вопросе (ошибка, недекодируемый ответ, обрыв соединения) становится отказом, а не разрешением. Исключение — режим `waitForReconnect`: вопрос ждёт нового соединения и задаётся заново с тем же `toolCallId`.
+
+## Команда остановлена по таймауту
+
+**Симптом.** Результат `exec` оканчивается строкой `[Command timed out after 180.1 s and was terminated. It did not finish: do not report it as successful or as still running.]`, исход вызова — `failed`. Модель при этом могла решить, что команда сработала.
+
+**Причина.** Команда не завершилась за `timeout` (по умолчанию 120 с, максимум 3600 с), и `exec` остановил дерево процессов (`ExecTool._failure`, `lib/src/tools/builtin/exec.dart`). Так бывает с командами, которые не завершаются сами: `flutter run`, `npm run dev`, `build_runner watch`, `tail -f`. Хвост вывода перед строкой может выглядеть как успешный запуск (`Debug service listening…`), но процесса уже нет. Фраза «It did not finish…» добавлена, чтобы модель не принимала остановленную команду за результат. Префикс `[Command timed out after` не менялся: по нему ищут такие случаи в журналах сессии.
+
+**Что сделать.**
+
+- Если команда должна работать, пока её не остановят, запускайте её с `run_in_background: true`. Если фон включён, подсказка идёт последней строкой результата: `[Note: for a command that keeps running until stopped … call exec again with run_in_background: true.]`. Нет подсказки — нет и фона, см. [фоновый режим недоступен](#фоновый-режим-недоступен).
+- Если команда обычная, но долгая, увеличьте `timeout` до 3600 с или разбейте её на шаги.
+- В тесте текст зафиксирован `test/tools/exec_timeout_text_test.dart` (без фона) и `exec_timeout_background_text_test.dart` (с подсказкой).
+
+## Фоновый режим недоступен
+
+**Симптом.** У модели нет параметра `run_in_background` у `exec` и инструментов `job_output`, `job_kill`; в результате таймаута нет строки про `run_in_background`. Или инструмент отвечает `Background commands are not available in this environment.` / `Background commands are not available: the session is closing.`
+
+**Причина.** Фон включается один раз при открытии корневой сессии (`_backgroundOffReason`, `lib/src/runtime/agent_runtime.dart`). Если профиль допускает фон, но сессия его не получила, ядро пишет `job.session_off` (`info`) с полем `reason`:
+
+| `reason` | Что значит | Что сделать |
+|---|---|---|
+| `config_disabled` | `jobs.enabled: false` в конфигурации (в том числе из недоверенного проекта: он может только выключать) | включите ключ в глобальном `config.yaml` и перезапустите агента: ключ применяется после перезапуска |
+| `env_unsupported` | env сессии не реализует `BackgroundShell`: клиент ACP (`serve --stdio`, `--ws`), `MemoryExecutionEnv`, чужой env | во встроенном режиме и с `LocalExecutionEnv` порт есть; для остальных сред фона в этой версии нет |
+| `exec_replaced` | хост зарегистрировал свой `exec` вместо встроенного `ExecTool` | схему и поведение хоста ядро не меняет: реализуйте фон в своём инструменте или верните встроенный |
+
+Записи нет, если фон выключен профилем (`profile.<name>.background_jobs: off`) или нет `shellExec`. У дочерних сессий (субагентов) фона нет по правилу. Закрывающаяся сессия отказывает новым запускам текстом `…the session is closing.`
+
+Отдельный отказ — лимит: `Background job limit reached: at most N run at once. Stop one with job_kill or wait for a notice.` Это не «недоступно»: у сессии уже работает `jobs.max_running` задач. Остановите лишнюю `job_kill` или поднимите лимит (1–16) для новых сессий ([глава 09](./09-config-prompts-commands.md#фоновые-команды-jobs)).
 
 ## `config.key.not_applied`
 
