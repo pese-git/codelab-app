@@ -1,0 +1,248 @@
+import 'package:codelab_agent_core/codelab_agent_core.dart';
+import 'package:codelab_agent_core/src/session/user_words.dart'
+    show isUserWordsEvent;
+import 'package:test/test.dart';
+
+import '../subagents/subagent_rig.dart' show oneCallStep;
+import 'job_session_rig.dart';
+
+/// Уведомления о завершении фоновых задач: доставка, запись в журнал,
+/// подтверждение, дубли (agent-runtime «Фоновые команды сессии», design.md
+/// change `add-background-jobs`, D8; `agent-core/17-9` §17.9.6; задача 1.19).
+///
+/// Отдельный файл от `job_session_close_test.dart`: `JobNoticeOrigin` вводит
+/// задача 1.20, до неё файл не компилируется, а тесты закрытия остаются
+/// исполняемыми.
+///
+/// Красные до задачи 1.20: нет `JobNoticeOrigin` (компиляция), доставки
+/// через `steer` и перед `prompt()`, записи `message` с `origin: "job_notice"`
+/// и `jobId`, подтверждения `acknowledgeNotice`, ограды хвоста.
+void main() {
+  /// Процесс выходит с кодом 1 после вывода `boom`.
+  Future<void> crash(JobRig rig) async {
+    final process = rig.env.processes.single;
+    process.emit('boom\n');
+    await process.exit(exitCode: 1);
+    await pumpEventQueue(times: 30);
+  }
+
+  Map<String, Object?> killStep(JobRig rig) =>
+      oneCallStep('k1', 'job_kill', {'id': rig.jobId});
+
+  /// Ход с фоновой задачей, где на втором запросе процесс падает.
+  Future<JobRig> crashedDuringTurn(String command) async {
+    final rig = JobRig(
+      steps: [bgStep(command), probeStep(delayMs: 1000), textStep('done')],
+    );
+    await rig.open();
+    final turn = rig.run('go');
+    await rig.untilRequests(2);
+    await crash(rig);
+    await rig.clock.elapse(const Duration(seconds: 1));
+    await turn;
+    return rig;
+  }
+
+  group('Уведомление во время хода', () {
+    test('на границе шага модель получает user-сообщение job-notice с '
+        'хвостом; запись с origin и jobId, очередь пуста только после '
+        'записи', () async {
+      final rig = JobRig(
+        steps: [
+          bgStep('npm run dev'),
+          probeStep(delayMs: 1000),
+          textStep('done'),
+        ],
+      );
+      await rig.open();
+      final turn = rig.run('go');
+      await rig.untilRequests(2);
+
+      await crash(rig);
+      // Передано в steer, но граница шага ещё не наступила: записи нет,
+      // уведомление остаётся в очереди менеджера (D8).
+      expect(rig.noticeRecords, 0);
+      expect(rig.jobs!.pendingNoticeCount, 1);
+
+      await rig.clock.elapse(const Duration(seconds: 1));
+      await turn;
+
+      final notices = noticesIn(rig.contexts[2]);
+      expect(notices, hasLength(1));
+      final text = notices.single;
+      expect(
+        text,
+        matches(
+          RegExp(r'^<job-notice id="[^"]+" status="exited" exit_code="1"'),
+        ),
+      );
+      expect(text, contains('The background command exited with code 1.'));
+      expect(
+        text,
+        contains(
+          'The last lines of its output follow. Use job_output to read more.',
+        ),
+      );
+      expect(text, contains('boom'));
+
+      final id = RegExp(r'id="([^"]+)"').firstMatch(text)![1]!;
+      expect(id, rig.jobs!.list().single.id);
+      expect(rig.noticeRecords, 1);
+      expect(rig.journal, contains('"jobId":"$id"'));
+      expect(rig.jobs!.pendingNoticeCount, 0);
+    });
+
+    test('клиенту оно не уходит как слова пользователя: событие с '
+        'JobNoticeOrigin, isUserWordsEvent — false', () async {
+      final rig = await crashedDuringTurn('npm run dev');
+
+      final started = rig.events
+          .whereType<MessageStarted>()
+          .where((e) => e.origin is JobNoticeOrigin)
+          .single;
+      final origin = started.origin! as JobNoticeOrigin;
+      expect(origin.jobId, rig.jobs!.list().single.id);
+      expect(isUserWordsEvent(started.message, started.origin), isFalse);
+    });
+
+    test('хвост задачи untrusted — в ограде source="exec", блок job-notice '
+        'без неё (D6, D8)', () async {
+      final rig = await crashedDuringTurn('curl http://localhost:3000');
+
+      final text = noticesIn(rig.contexts[2]).single;
+      final close = text.indexOf('</job-notice>');
+      final fence = text.indexOf('<untrusted-content source="exec">');
+      expect(close, greaterThan(0));
+      expect(fence, greaterThan(close), reason: 'хвост после блока');
+      expect(
+        text.substring(fence),
+        '<untrusted-content source="exec">\nboom\n</untrusted-content>',
+      );
+      expect(text.substring(0, close), isNot(contains('untrusted-content')));
+    });
+
+    test('хвост доверенной задачи — без ограды', () async {
+      final rig = await crashedDuringTurn('npm run dev');
+
+      final text = noticesIn(rig.contexts[2]).single;
+      expect(text, contains('boom'));
+      expect(text, isNot(contains('untrusted-content')));
+    });
+  });
+
+  group('Уведомление вне хода', () {
+    test('ждёт prompt(): сначала уведомление, затем слова пользователя, в '
+        'одном ходе; в журнале один раз', () async {
+      final rig = JobRig(
+        steps: [bgStep('npm run dev'), textStep('started'), textStep('ok')],
+      );
+      await rig.open();
+      await rig.run('go');
+
+      await crash(rig);
+      // Хода нет, агент сам его не начинает (SUB-13).
+      expect(rig.noticeRecords, 0);
+      expect(rig.jobs!.pendingNoticeCount, 1);
+      expect(rig.contexts, hasLength(2));
+
+      await rig.run('дальше');
+
+      final texts = userTexts(rig.contexts[2]);
+      expect(texts[texts.length - 2], startsWith('<job-notice id="'));
+      expect(texts.last, 'дальше');
+      expect(noticesIn(rig.contexts[2]), hasLength(1));
+      expect(rig.noticeRecords, 1);
+      expect(rig.journal, contains('"jobId":"${rig.jobs!.list().single.id}"'));
+      expect(rig.jobs!.pendingNoticeCount, 0);
+    });
+
+    test('два уведомления — в порядке завершения задач', () async {
+      final rig = JobRig(
+        steps: [twoBgStep(), textStep('started'), textStep('ok')],
+      );
+      await rig.open();
+      await rig.run('go');
+      final first = rig.env.processes[0];
+      final second = rig.env.processes[1];
+
+      await second.exit(exitCode: 2);
+      await pumpEventQueue(times: 30);
+      await first.exit(exitCode: 3);
+      await pumpEventQueue(times: 30);
+      await rig.run('дальше');
+
+      final notices = noticesIn(rig.contexts.last);
+      expect(notices, hasLength(2));
+      expect(notices[0], contains('exit_code="2"'));
+      expect(notices[1], contains('exit_code="3"'));
+      expect(rig.noticeRecords, 2);
+    });
+  });
+
+  group('job_kill не даёт уведомления', () {
+    test('остановка моделью, затем prompt(): сообщений job_notice нет, '
+        'очередь пуста', () async {
+      final rig = JobRig(
+        steps: [
+          bgStep('npm run dev'),
+          killStep,
+          textStep('stopped'),
+          textStep('ok'),
+        ],
+      );
+      await rig.open();
+      await rig.run('go');
+      expect(rig.jobs!.list().single.state, JobState.killed);
+      expect(rig.jobs!.list().single.killedBy, JobKillReason.model);
+      await pumpEventQueue(times: 30);
+
+      await rig.run('дальше');
+
+      for (final context in rig.contexts) {
+        expect(noticesIn(context), isEmpty);
+      }
+      expect(rig.noticeRecords, 0);
+      expect(rig.jobs!.pendingNoticeCount, 0);
+    });
+  });
+
+  group('Уведомление после конца хода доставляется один раз', () {
+    test('передано в steer, ход закончен отменой до границы шага: в '
+        'следующем ходе одно сообщение, не дубль перед словами; одна '
+        'запись; очередь пуста после записи', () async {
+      final rig = JobRig(
+        steps: [
+          bgStep('npm run dev'),
+          textStep('never', delayMs: 1000),
+          textStep('ok'),
+        ],
+      );
+      await rig.open();
+      final first = rig.run('go');
+      await rig.untilRequests(2);
+      await crash(rig);
+      expect(rig.jobs!.pendingNoticeCount, 1);
+
+      await rig.session.cancel();
+      await first;
+      // Ход закончился раньше границы шага: записи нет, уведомление в
+      // очереди менеджера и не потеряно (D8).
+      expect(rig.noticeRecords, 0);
+      expect(rig.jobs!.pendingNoticeCount, 1);
+
+      await rig.run('дальше');
+
+      expect(
+        noticesIn(rig.contexts.last),
+        hasLength(1),
+        reason:
+            'steer-очередь отдала его первым опросом, prompt() не вставил '
+            'второй раз',
+      );
+      expect(rig.noticeRecords, 1);
+      expect(rig.journal, contains('"jobId":"${rig.jobs!.list().single.id}"'));
+      expect(rig.jobs!.pendingNoticeCount, 0);
+      expect(rig.contexts, hasLength(3));
+    });
+  });
+}
