@@ -132,4 +132,13 @@ void main() {
 
     expect(text, isNot(contains('<untrusted-content')));
   });
+
+  test('present: "Stop background job <id>"', () async {
+    final (j, _) = await startJob(h, command: 'sleep 99');
+
+    await h.run('job_kill', {'id': j.id});
+
+    final started = h.events.whereType<ToolCallStarted>().single;
+    expect(started.title, 'Stop background job ${j.id}');
+  });
 }

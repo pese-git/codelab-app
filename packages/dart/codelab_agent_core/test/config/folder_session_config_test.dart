@@ -887,6 +887,41 @@ void main() {
     });
   });
 
+  group('jobs.enabled (D12 change add-background-jobs, D5)', () {
+    Map<String, Object?> withJobs(bool enabled) => {
+      ...user(),
+      'jobs': {'enabled': enabled},
+    };
+
+    test('a global change waits for the restart in another folder: the '
+        'folder keeps the base value, jobs.enabled is a restart key', () {
+      final root = load('/A', global: withJobs(true));
+      final folder = load('/B', global: withJobs(false));
+
+      final result = defer(root, folder);
+
+      expect(configOf(result).jobs.enabled, isTrue);
+      expect(keysOf(result), ['jobs.enabled']);
+    });
+
+    test('the project of the folder sets jobs.enabled itself: its value '
+        'applies at once and the key is not deferred', () {
+      final root = load('/A', global: withJobs(true));
+      final folder = load(
+        '/B',
+        global: withJobs(true),
+        local: {
+          'jobs': {'enabled': false},
+        },
+      );
+
+      final result = defer(root, folder);
+
+      expect(configOf(result).jobs.enabled, isFalse);
+      expect(keysOf(result), isEmpty);
+    });
+  });
+
   test('every field of DeferredConfigParts has an overlap rule (D5)', () {
     // Новое структурированное отложенное поле без правила перекрытия
     // оставило бы дыру R0 в сессиях других папок: поля читаются из исходника.

@@ -70,4 +70,143 @@ void main() {
     expect(env, isA<BackgroundShell>());
     expect(env, isNot(isA<DirectoryListing>()));
   });
+
+  // Тот же рубеж, что у `exec` (ENV-2, ENV-3): цель проверяется одним
+  // методом `BoundedEnv`, поэтому `spawn` не может быть мягче `exec`.
+  group('containment цели spawn совпадает с exec', () {
+    Future<(ExecutionEnv, _ResolvingShellEnv)> wrapped({
+      Map<String, String> links = const {},
+      List<String> readOnlyRoots = const [],
+      bool execInRo = false,
+    }) async {
+      await memory.writeText('/outside/f.txt', 'x');
+      await memory.writeText('/skills/a/f.txt', 'x');
+      await memory.writeText('/proj/sub/f.txt', 'x');
+      final inner = _ResolvingShellEnv(ResolvingEnv(memory, links: links));
+      final env = await BoundedEnv.wrap(
+        inner,
+        '/proj',
+        readOnlyRoots: readOnlyRoots,
+        readOnlyFs: readOnlyRoots.isEmpty ? null : memory,
+        execInReadOnlyRoots: execInRo,
+      );
+      return (env, inner);
+    }
+
+    ExecErrorCode? codeOf(Result<Object?, ExecError> r) => switch (r) {
+      Ok() => null,
+      Err(:final error) => error.code,
+    };
+
+    test('an absolute path outside the root is outsideWorkspace', () async {
+      final (env, inner) = await wrapped();
+
+      final spawn = await (env as BackgroundShell).spawn(
+        'sleep 1',
+        BackgroundExecOptions(cwd: '/outside'),
+      );
+      final exec = await env.exec('sleep 1', ExecOptions(cwd: '/outside'));
+
+      expect(codeOf(spawn), ExecErrorCode.outsideWorkspace);
+      expect(codeOf(exec), ExecErrorCode.outsideWorkspace);
+      expect(inner.spawnCalls, isEmpty);
+    });
+
+    test(
+      'a symlink inside the root to a directory outside is rejected',
+      () async {
+        final (env, inner) = await wrapped(links: {'/proj/link': '/outside'});
+
+        final spawn = await (env as BackgroundShell).spawn(
+          'sleep 1',
+          BackgroundExecOptions(cwd: 'link'),
+        );
+        final exec = await env.exec('sleep 1', ExecOptions(cwd: 'link'));
+
+        expect(codeOf(spawn), ExecErrorCode.outsideWorkspace);
+        expect(codeOf(exec), ExecErrorCode.outsideWorkspace);
+        expect(inner.spawnCalls, isEmpty);
+      },
+    );
+
+    test(
+      'a read-only root is rejected while execInReadOnlyRoots is false',
+      () async {
+        final (env, inner) = await wrapped(readOnlyRoots: ['/skills/a']);
+
+        final spawn = await (env as BackgroundShell).spawn(
+          'sleep 1',
+          BackgroundExecOptions(cwd: '/skills/a'),
+        );
+        final exec = await env.exec('sleep 1', ExecOptions(cwd: '/skills/a'));
+
+        expect(codeOf(spawn), ExecErrorCode.outsideWorkspace);
+        expect(codeOf(exec), ExecErrorCode.outsideWorkspace);
+        expect(inner.spawnCalls, isEmpty);
+      },
+    );
+
+    test(
+      'a read-only root is allowed with execInReadOnlyRoots: true',
+      () async {
+        final (env, inner) = await wrapped(
+          readOnlyRoots: ['/skills/a'],
+          execInRo: true,
+        );
+
+        final spawn = await (env as BackgroundShell).spawn(
+          'sleep 1',
+          BackgroundExecOptions(cwd: '/skills/a'),
+        );
+
+        expect(spawn, isA<Ok<BackgroundProcess, ExecError>>());
+        expect(inner.spawnCalls, ['sleep 1 @ /skills/a']);
+      },
+    );
+  });
+}
+
+/// [ResolvingEnv] с портом [BackgroundShell]: запоминает дошедшие `spawn`.
+final class _ResolvingShellEnv
+    implements ExecutionEnv, PathResolver, BackgroundShell {
+  _ResolvingShellEnv(this.inner);
+
+  final ResolvingEnv inner;
+  final spawnCalls = <String>[];
+
+  @override
+  String get cwd => inner.cwd;
+
+  @override
+  Future<Result<BackgroundProcess, ExecError>> spawn(
+    String command,
+    BackgroundExecOptions options,
+  ) async {
+    spawnCalls.add('$command @ ${options.cwd}');
+    return Ok(FakeBackgroundProcess());
+  }
+
+  @override
+  Future<Result<String, FileError>> realpath(String path) =>
+      inner.realpath(path);
+
+  @override
+  Future<Result<String, FileError>> readText(
+    String path, {
+    int? line,
+    int? limit,
+  }) => inner.readText(path, line: line, limit: limit);
+
+  @override
+  Future<Result<void, FileError>> writeText(String path, String content) =>
+      inner.writeText(path, content);
+
+  @override
+  Future<Result<FileStat, FileError>> stat(String path) => inner.stat(path);
+
+  @override
+  Future<Result<ExecResult, ExecError>> exec(
+    String command,
+    ExecOptions options,
+  ) => inner.exec(command, options);
 }

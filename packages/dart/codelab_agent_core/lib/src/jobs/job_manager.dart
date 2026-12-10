@@ -24,7 +24,9 @@ import 'job_types.dart';
 /// курсор модели ([read], [advanceCursor]), срок жизни, остановку ([kill],
 /// [closeAll]), очередь уведомлений о завершении ([pendingNotices],
 /// [acknowledgeNotice]) и пишет логи `job.start`, `job.end`,
-/// `job.kill_timeout` (без команды, `cwd` и вывода — D9).
+/// `job.kill_timeout`, `job.kill_failed`, `job.exit_unknown`,
+/// `job.output_error`, `job.release_failed` (без команды, `cwd`, вывода и
+/// текста ошибок — D9).
 ///
 /// Как использовать: `_Session` создаёт менеджер при открытии сессии с
 /// включённым фоновым режимом, кладёт в `ToolServices.jobs` и зовёт
@@ -94,8 +96,9 @@ final class JobManager {
   ) async {
     final refusal = startRefusal();
     if (refusal != null) {
-      await _killBounded(process);
-      await _release(process);
+      // Задачи ещё нет: в логах только вызов, который запустил процесс.
+      await _killBounded(process, {'tool_call_id': spec.toolCallId});
+      await _release(process, {'tool_call_id': spec.toolCallId});
       return Err(refusal);
     }
     final job = _Job(
@@ -111,14 +114,31 @@ final class JobManager {
     );
     _jobs[job.id] = job;
     _order.add(job);
-    job.chunks = process.chunks.listen(job.sink.add, onError: (Object _) {});
+    job.chunks = process.chunks.listen(
+      job.sink.add,
+      // Ошибка потока вывода не должна терять диагностику (§12); текст
+      // ошибки в лог не идёт: он может нести вывод процесса (D9).
+      onError: (Object _) => _logger.log(
+        LogLevel.warning,
+        'job.output_error',
+        fields: {'job_id': job.id},
+      ),
+    );
     job.lifetime = _clock.timer(spec.maxDuration, () {
       if (job.state == JobState.running) _terminate(job, JobKillReason.timeout);
     });
     unawaited(
       process.exited.then(
         (exit) => _onExit(job, exit),
-        onError: (Object _) => _onExit(job, const ExecExit()),
+        onError: (Object _) {
+          // Код выхода неизвестен: задача всё равно завершена (D4).
+          _logger.log(
+            LogLevel.warning,
+            'job.exit_unknown',
+            fields: {'job_id': job.id},
+          );
+          _onExit(job, const ExecExit());
+        },
       ),
     );
     _logger.log(
@@ -206,6 +226,8 @@ final class JobManager {
       }
     }
     await Future.wait([for (final job in _order) job.done.future]);
+    // Больше ни постановок, ни подтверждений: подписчики получают `done`.
+    await _noticesChanged.close();
   }
 
   /// Уведомления о завершении, ждущие записи в журнал: FIFO по `settledAt`,
@@ -220,7 +242,7 @@ final class JobManager {
   void acknowledgeNotice(JobId id) {
     final before = _notices.length;
     _notices.removeWhere((n) => n.id == id);
-    if (_notices.length != before) _noticesChanged.add(null);
+    if (_notices.length != before) _notifyChanged();
   }
 
   /// Срабатывает на постановку и на подтверждение уведомления.
@@ -285,7 +307,7 @@ final class JobManager {
     unawaited(job.chunks?.cancel());
     _enqueueNotice(job);
     _logEnd(job);
-    await _release(job.process);
+    await _release(job.process, {'job_id': job.id});
     job.done.complete();
   }
 
@@ -299,44 +321,56 @@ final class JobManager {
   }
 
   Future<void> _stop(_Job job) async {
-    final timedOut = await _killBounded(job.process);
-    if (timedOut) {
-      _logger.log(
-        LogLevel.warning,
-        'job.kill_timeout',
-        fields: {'job_id': job.id},
-      );
-    }
+    await _killBounded(job.process, {'job_id': job.id});
     job.sink.finish();
     unawaited(job.chunks?.cancel());
     // По `job_kill` модели и закрытию сессии уведомление не нужно: о
     // решении знает тот, кто его принял (D8).
     if (job.killedBy == JobKillReason.timeout) _enqueueNotice(job);
     _logEnd(job);
-    await _release(job.process);
+    await _release(job.process, {'job_id': job.id});
     job.done.complete();
   }
 
-  /// `kill()` не дольше [killTimeout]; `true`, если срок истёк.
-  Future<bool> _killBounded(BackgroundProcess process) async {
-    final expired = Completer<bool>();
+  /// `kill()` не дольше [killTimeout]: истечение срока пишет
+  /// `job.kill_timeout`, сбой `kill()` — `job.kill_failed` (оба warning, поля
+  /// [fields], без текста ошибки, D9). И то и другое освобождает слот: задача
+  /// уже терминальна, а ошибки не теряются (§12).
+  Future<void> _killBounded(
+    BackgroundProcess process,
+    Map<String, Object?> fields,
+  ) async {
+    final expired = Completer<void>();
     final timer = _clock.timer(killTimeout, () {
-      if (!expired.isCompleted) expired.complete(true);
+      if (!expired.isCompleted) expired.complete();
     });
+    var failed = false;
     final stopped = process.kill().then(
-      (_) => false,
-      onError: (Object _) => false,
+      (_) {},
+      onError: (Object _) {
+        failed = true;
+      },
     );
-    final result = await Future.any([stopped, expired.future]);
+    var timedOut = false;
+    await Future.any([stopped, expired.future.then((_) => timedOut = true)]);
     timer.cancel();
-    return result;
+    if (failed) {
+      _logger.log(LogLevel.warning, 'job.kill_failed', fields: fields);
+    } else if (timedOut) {
+      _logger.log(LogLevel.warning, 'job.kill_timeout', fields: fields);
+    }
   }
 
-  Future<void> _release(BackgroundProcess process) async {
+  /// Освобождение лучшее из возможного: задача уже терминальна, но сбой
+  /// пишется в `job.release_failed` (warning, без текста ошибки).
+  Future<void> _release(
+    BackgroundProcess process,
+    Map<String, Object?> fields,
+  ) async {
     try {
       await process.release();
     } on Object {
-      // Освобождение лучшее из возможного: задача уже терминальна.
+      _logger.log(LogLevel.warning, 'job.release_failed', fields: fields);
     }
   }
 
@@ -354,7 +388,11 @@ final class JobManager {
       index--;
     }
     _notices.insert(index, notice);
-    _noticesChanged.add(null);
+    _notifyChanged();
+  }
+
+  void _notifyChanged() {
+    if (!_noticesChanged.isClosed) _noticesChanged.add(null);
   }
 
   /// Последние 20 строк, но не больше 2048 байт: целые строки, а единственная
@@ -409,10 +447,14 @@ final class JobManager {
       _wake(job);
     });
     var cancelled = cancel?.isCancelled ?? false;
-    cancel?.onCancel.then((_) {
+    // `Future.then` снять нельзя, поэтому по окончании ожидания обработчик
+    // обнуляется: токен хода живёт дольше `job_output`, и каждое ожидание
+    // иначе удерживало бы задачу через своё замыкание.
+    void Function()? onCancelled = () {
       cancelled = true;
       _wake(job);
-    });
+    };
+    cancel?.onCancel.then((_) => onCancelled?.call());
     try {
       while (job.sink.total <= from &&
           job.state == JobState.running &&
@@ -428,6 +470,7 @@ final class JobManager {
       }
     } finally {
       timer.cancel();
+      onCancelled = null;
     }
   }
 }

@@ -99,6 +99,20 @@ final class JobOutputTool extends AgentTool {
       ? 'Use either offset or tail, not both.'
       : null;
 
+  /// Заголовок вызова для клиента: без него UI показывал бы только имя
+  /// инструмента. Сырые аргументы не валидированы (§6.2), поэтому `id`
+  /// проверяется по типу.
+  @override
+  Future<ToolPresentation> present(
+    Map<String, Object?> args,
+    ToolContext ctx,
+  ) async {
+    final id = args['id'];
+    return ToolPresentation(
+      title: id is String ? 'Read output of $id' : 'List background jobs',
+    );
+  }
+
   @override
   Future<ToolExecutionResult> execute(
     Map<String, Object?> args,

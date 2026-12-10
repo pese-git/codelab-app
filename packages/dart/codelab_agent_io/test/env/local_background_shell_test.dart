@@ -35,10 +35,14 @@ void main() {
       command,
       BackgroundExecOptions(cwd: cwd ?? tmp.resolveSymbolicLinksSync()),
     );
-    return switch (result) {
+    final process = switch (result) {
       Ok(:final value) => value,
       Err(:final error) => fail('spawn failed: ${error.code} ${error.message}'),
     };
+    // Упавший тест не должен оставлять живой процесс (повторный kill
+    // безвреден: ждёт ту же остановку).
+    addTearDown(process.kill);
+    return process;
   }
 
   bool alive(int pid) => Process.runSync('kill', ['-0', '$pid']).exitCode == 0;

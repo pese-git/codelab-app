@@ -596,6 +596,97 @@ void main() {
     );
   });
 
+  group('ошибки порта не теряются (§12)', () {
+    test('kill() бросает: лог job.kill_failed без текста ошибки, слот '
+        'освобождён как при kill_timeout', () async {
+      jobs = manager(maxRunning: 1);
+      final process = FakeBackgroundProcess(killThrows: true);
+      final job = await startOk(process);
+
+      await jobs.kill(job.id, JobKillReason.model);
+
+      final logs = logger.eventsOf('job.kill_failed');
+      expect(logs, hasLength(1));
+      expect(logs.single.level, LogLevel.warning);
+      expect(logs.single.fields, {'job_id': job.id});
+      expect(logs.single.error, isNull);
+      expect(jobs.startRefusal(), isNull);
+      expect(process.releaseCalls, 1);
+    });
+
+    test('exited завершился ошибкой: лог job.exit_unknown, задача exited '
+        'без кода', () async {
+      final process = FakeBackgroundProcess();
+      final job = await startOk(process);
+
+      process.failExited(StateError('boom'));
+      await pumpEventQueue();
+
+      final logs = logger.eventsOf('job.exit_unknown');
+      expect(logs, hasLength(1));
+      expect(logs.single.level, LogLevel.warning);
+      expect(logs.single.fields['job_id'], job.id);
+      expect(jobs.lookup(job.id)!.state, JobState.exited);
+    });
+
+    test('ошибка потока chunks: лог job.output_error', () async {
+      final process = FakeBackgroundProcess();
+      final job = await startOk(process);
+
+      process.emitError(StateError('boom'));
+      await pumpEventQueue();
+
+      final logs = logger.eventsOf('job.output_error');
+      expect(logs, hasLength(1));
+      expect(logs.single.level, LogLevel.warning);
+      expect(logs.single.fields['job_id'], job.id);
+    });
+
+    test(
+      'release() бросает: лог job.release_failed, остановка завершается',
+      () async {
+        final process = FakeBackgroundProcess(releaseThrows: true);
+        final job = await startOk(process);
+
+        await jobs.kill(job.id, JobKillReason.model);
+
+        final logs = logger.eventsOf('job.release_failed');
+        expect(logs, hasLength(1));
+        expect(logs.single.level, LogLevel.warning);
+        expect(logs.single.fields['job_id'], job.id);
+      },
+    );
+
+    test(
+      'отказ start: истечение killTimeout и сбой kill() логируются',
+      () async {
+        jobs = manager(maxRunning: 1);
+        await startOk(FakeBackgroundProcess());
+        final stubborn = FakeBackgroundProcess(killHangs: true);
+
+        final refused = jobs.start(spec(toolCallId: 'late'), stubborn);
+        await clock.elapse(const Duration(seconds: 5));
+        await refused;
+
+        final logs = logger.eventsOf('job.kill_timeout');
+        expect(logs, hasLength(1));
+        expect(logs.single.fields['tool_call_id'], 'late');
+
+        final broken = FakeBackgroundProcess(killThrows: true);
+        await jobs.start(spec(toolCallId: 'late2'), broken);
+        expect(logger.eventsOf('job.kill_failed'), hasLength(1));
+      },
+    );
+
+    test('closeAll закрывает noticesChanged', () async {
+      final done = jobs.noticesChanged.toList();
+
+      await jobs.closeAll();
+
+      await done;
+    });
+  });
+
   group('слот до конца остановки (D4, «Что занимает слот»)', () {
     /// Лимит 1, чтобы занятость слота была видна по `startRefusal`.
     Future<void> expectSlotHeldUntilKillTimeout(

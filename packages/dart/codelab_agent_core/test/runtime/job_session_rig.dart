@@ -14,92 +14,14 @@ import '../host/core_harness.dart' show inMemoryJournal;
 import '../permissions/fake_gate.dart';
 import '../subagents/subagent_rig.dart'
     show multiCallStep, oneCallStep, pumpUntil, replyStep;
-import '../support/fake_background_shell.dart';
+import '../session/recording_store.dart';
 import '../support/models.dart';
+import '../support/spawning_env.dart';
 import '../tools/fake_tools.dart';
 
 /// Шаг модели, который строится в момент запроса: нужен там, где аргумент
 /// вызова (id задачи) известен только из предыдущих результатов.
 typedef StepOf = Map<String, Object?> Function(JobRig rig);
-
-/// Env с обычным `exec` и фоновым `spawn`: процессы по порядку, у выбранных
-/// `kill()` не возвращается до `finishKill()`.
-///
-/// Почему отдельно от `SpawningEnv`: сценарии закрытия сессии (agent-runtime
-/// «Закрытие сессии останавливает задачи») требуют «упрямого» процесса, а
-/// `SpawningEnv` создаёт только послушные.
-///
-/// Как использовать: `hangingKills` — индексы процессов (с нуля), чей `kill()`
-/// висит; [holdSpawns], [untilSpawns], [releaseSpawns] держат `spawn` в полёте
-/// для гонки со `close()` (design.md change `add-background-jobs`, D4).
-final class JobTestEnv implements ExecutionEnv, BackgroundShell {
-  JobTestEnv({this.hangingKills = const {}})
-    : memory = MemoryExecutionEnv(cwd: '/proj');
-
-  final Set<int> hangingKills;
-  final MemoryExecutionEnv memory;
-  final processes = <FakeBackgroundProcess>[];
-  Completer<void>? _hold;
-  final _arrivals = <(int, Completer<void>)>[];
-
-  @override
-  String get cwd => memory.cwd;
-
-  void holdSpawns() => _hold = Completer<void>();
-
-  void releaseSpawns() => _hold?.complete();
-
-  Future<void> untilSpawns(int count) {
-    if (processes.length >= count) return Future.value();
-    final waiter = Completer<void>();
-    _arrivals.add((count, waiter));
-    return waiter.future;
-  }
-
-  @override
-  Future<Result<BackgroundProcess, ExecError>> spawn(
-    String command,
-    BackgroundExecOptions options,
-  ) async {
-    final process = FakeBackgroundProcess(
-      pid: 1000 + processes.length,
-      killHangs: hangingKills.contains(processes.length),
-    );
-    processes.add(process);
-    for (final (count, waiter) in List.of(_arrivals)) {
-      if (processes.length >= count && !waiter.isCompleted) waiter.complete();
-    }
-    await _hold?.future;
-    return Ok(process);
-  }
-
-  @override
-  Future<Result<ExecResult, ExecError>> exec(
-    String command,
-    ExecOptions options,
-  ) async => const Ok(
-    ExecResult(
-      exitCode: 0,
-      output: 'ok',
-      truncated: false,
-      duration: Duration(milliseconds: 1),
-    ),
-  );
-
-  @override
-  Future<Result<String, FileError>> readText(
-    String path, {
-    int? line,
-    int? limit,
-  }) => memory.readText(path, line: line, limit: limit);
-
-  @override
-  Future<Result<void, FileError>> writeText(String path, String content) =>
-      memory.writeText(path, content);
-
-  @override
-  Future<Result<FileStat, FileError>> stat(String path) => memory.stat(path);
-}
 
 /// Корневая сессия над настоящим `ExecTool` и `JobManager`, модель — по
 /// шагам: `n`-й запрос получает `n`-й шаг (в одной сессии скрипт один).
@@ -114,7 +36,7 @@ final class JobTestEnv implements ExecutionEnv, BackgroundShell {
 /// [StepOf]; [bgStep] — вызов фонового `exec` вместе с пробником; время —
 /// `FakeClock`: шаг с `delayMs` ждёт `clock.elapse`.
 final class JobRig {
-  JobRig({required this.steps, JobTestEnv? env}) : env = env ?? JobTestEnv() {
+  JobRig({required this.steps, SpawningEnv? env}) : env = env ?? SpawningEnv() {
     probe = FakeTool(
       'probe',
       onExecute: (args, ctx) {
@@ -133,7 +55,7 @@ final class JobRig {
         logger: logger,
         clock: clock,
         ids: SequentialIdGenerator(),
-        sessions: store,
+        sessions: recording,
       ),
       config: CoreConfig(defaultModel: subagentTestModel),
       registry: ToolRegistry()
@@ -144,10 +66,14 @@ final class JobRig {
   }
 
   final List<Object> steps;
-  final JobTestEnv env;
+  final SpawningEnv env;
   final clock = FakeClock();
   final logger = RecordingLogger();
-  final store = MemorySessionStore();
+
+  /// Хранилище с отказом записи по требованию (`failAppends`): сценарии
+  /// «сбой журнала при доставке уведомления» (D8).
+  final recording = RecordingStore();
+  MemorySessionStore get store => recording.inner;
   final contexts = <LlmContext>[];
   final events = <AgentEvent>[];
   late final FakeTool probe;

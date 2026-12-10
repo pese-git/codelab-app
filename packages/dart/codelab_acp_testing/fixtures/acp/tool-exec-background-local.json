@@ -7,7 +7,7 @@
   ],
   "description": "Фоновый запуск во встроенном режиме (change add-background-jobs, agent-acp-server «Фоновый запуск во встроенном режиме»): в профиле embedded-cli и режиме bypass модель вызывает exec с run_in_background: true; агент запускает процесс на своей машине (localEnv) и завершает вызов completed, пока процесс ещё работает; терминал клиента не используется — ни одного terminal/*; модель отвечает текстом, ход завершается end_turn, а процесс останавливается вместе с сессией при остановке агента.",
   "goals": [
-    "T-08"
+    "T-10"
   ],
   "setup": {
     "cwd": "/work/demo",
@@ -133,7 +133,7 @@
                 "content": {
                   "type": "text",
                   "text": {
-                    "$any": "Started background job job_1: sleep 30. You will receive a notice when it exits. Use job_output to read its output and job_kill to stop it."
+                    "$contains": ": sleep 30. You will receive a notice when it exits."
                   }
                 }
               }
@@ -141,7 +141,7 @@
           }
         }
       },
-      "note": "вызов завершён сразу после запуска, процесс ещё работает; id задачи зависит от генератора id хоста, поэтому текст сравнивается через $any"
+      "note": "вызов завершён сразу после запуска, процесс ещё работает; id задачи зависит от генератора id хоста, поэтому текст сравнивается по хвосту через $contains"
     },
     {
       "dir": "a2c",

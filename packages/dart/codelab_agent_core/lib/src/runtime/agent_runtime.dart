@@ -584,11 +584,9 @@ final class AgentRuntimeImpl implements AgentRuntime {
     }
     final registry = ToolRegistry();
     for (final tool in spec.tools) {
-      // Фон — только у корня (JOB-10, D3): ребёнок получает `exec` без
-      // `run_in_background`, а `job_*` в его набор не попадают.
-      if (tool is JobOutputTool || tool is JobKillTool) {
-        continue;
-      }
+      // Фон — только у корня (JOB-10, D3): `job_*` в набор ребёнка не
+      // попадают (`selectChildTools`), а `exec` пересобирается здесь без
+      // `run_in_background`.
       registry.register(
         tool is ExecTool && tool.backgroundEnabled
             ? ExecTool(
@@ -3882,9 +3880,9 @@ final class _Session implements AgentSession {
     final message = _expandCommand(content);
     // Уведомления о задачах — перед словами пользователя, в том же ходе (D8).
     final leading = _leadingNotices();
-    for (final (m, origin) in leading) {
+    // `_noticeMessages` заполняет `_acknowledgeNotice` по `MessageStarted`.
+    for (final (_, origin) in leading) {
       _steeredNotices.add((origin as JobNoticeOrigin).jobId);
-      _noticeMessages[m] = origin.jobId;
     }
     try {
       await _agent.prompt([message], leading: leading);
@@ -4684,7 +4682,7 @@ final class _Session implements AgentSession {
     _agent.abort(const ShutdownCancel());
     _backgroundCancel?.cancel(const ShutdownCancel());
     await _subagents?.closeAll(const ShutdownCancel());
-    // Задачи не переживают сессию (JOB-6, D5): после субагентов, потому что
+    // Задачи не переживают сессию (JOB-3, D5): после субагентов, потому что
     // ребёнок мог бы ещё запускать команды. Подписка снимается раньше остановки:
     // закрытие уведомлений не ставит, но и слушать больше некого.
     await _noticeSubscription?.cancel();
@@ -5135,15 +5133,22 @@ final class _Session implements AgentSession {
         (_noticeMessage(notice), JobNoticeOrigin(notice.id)),
   ];
 
-  /// Подтверждает уведомление в менеджере после записи его сообщения (D8):
-  /// до этого оно остаётся в очереди и не теряется при сбое хода или записи.
+  /// Подтверждает уведомление в менеджере, когда его сообщение попало в
+  /// транскрипт (`MessageEnded`, D8): до этого оно остаётся в очереди и не
+  /// теряется при обрыве хода.
+  ///
+  /// Сбой записи журнала подтверждение не отменяет: сообщение уже в памяти
+  /// агента, модель его видела, а сам сбой отдельно доходит до клиента как
+  /// `AgentError(storage)`. Иначе steer-путь оставлял бы уведомление в
+  /// `_steeredNotices` навсегда, а leading-путь вставлял бы его в следующий
+  /// `prompt()` второй раз (§12).
   void _acknowledgeNotice(AgentEvent event) {
     switch (event) {
       case MessageStarted(:final message, origin: final JobNoticeOrigin origin):
         _noticeMessages[message] = origin.jobId;
       case MessageEnded(:final message):
         final jobId = _noticeMessages[message];
-        if (jobId == null || _writer.hasFailed) {
+        if (jobId == null) {
           return;
         }
         _steeredNotices.remove(jobId);

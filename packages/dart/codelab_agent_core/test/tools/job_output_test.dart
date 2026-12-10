@@ -384,4 +384,22 @@ void main() {
       expect(await output({}), isNot(contains('<untrusted-content')));
     });
   });
+
+  group('present', () {
+    test('with id: "Read output of <id>"', () async {
+      final (j, _) = await job();
+
+      await output({'id': j.id});
+
+      final started = h.events.whereType<ToolCallStarted>().single;
+      expect(started.title, 'Read output of ${j.id}');
+    });
+
+    test('without id: "List background jobs"', () async {
+      await output({});
+
+      final started = h.events.whereType<ToolCallStarted>().single;
+      expect(started.title, 'List background jobs');
+    });
+  });
 }

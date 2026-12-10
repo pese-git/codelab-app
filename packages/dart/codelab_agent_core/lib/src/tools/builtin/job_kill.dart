@@ -57,6 +57,18 @@ final class JobKillTool extends AgentTool {
   @override
   bool get truncatesOutput => true;
 
+  /// Заголовок вызова для клиента (сырые аргументы не валидированы, §6.2).
+  @override
+  Future<ToolPresentation> present(
+    Map<String, Object?> args,
+    ToolContext ctx,
+  ) async {
+    final id = args['id'];
+    return ToolPresentation(
+      title: id is String ? 'Stop background job $id' : name,
+    );
+  }
+
   @override
   Future<ToolExecutionResult> execute(
     Map<String, Object?> args,

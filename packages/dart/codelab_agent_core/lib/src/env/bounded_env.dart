@@ -290,16 +290,31 @@ base class _Bounded implements ExecutionEnv {
     String command,
     ExecOptions options,
   ) async {
-    final t = await _guard.target(options.cwd);
+    final target = await _execTarget(options.cwd);
+    return switch (target) {
+      Err(:final error) => Err(error),
+      Ok(:final value) => _guard.inner.exec(
+        command,
+        options.copyWith(cwd: value),
+      ),
+    };
+  }
+
+  /// Проверка `cwd` исполнения — единая для `exec` и фонового `spawn`
+  /// (ENV-2, ENV-3): путь вне корня, ссылка наружу и корень только для чтения
+  /// при `execInReadOnlyRoots: false` дают `outsideWorkspace` до запуска.
+  /// Второй копии правила нет: `spawn` не может оказаться мягче `exec`.
+  Future<Result<String, ExecError>> _execTarget(String cwd) async {
+    final t = await _guard.target(cwd);
     if (t == null || (t.readOnly && !_guard.execInRo)) {
       return Err(
         ExecError(
           ExecErrorCode.outsideWorkspace,
-          message: 'working directory is outside the workspace: ${options.cwd}',
+          message: 'working directory is outside the workspace: $cwd',
         ),
       );
     }
-    return _guard.inner.exec(command, options.copyWith(cwd: t.abs));
+    return Ok(t.abs);
   }
 }
 
@@ -393,19 +408,14 @@ base mixin _Background on _Bounded implements BackgroundShell {
     String command,
     BackgroundExecOptions options,
   ) async {
-    final t = await _guard.target(options.cwd);
-    if (t == null || (t.readOnly && !_guard.execInRo)) {
-      return Err(
-        ExecError(
-          ExecErrorCode.outsideWorkspace,
-          message: 'working directory is outside the workspace: ${options.cwd}',
-        ),
-      );
-    }
-    return (_guard.inner as BackgroundShell).spawn(
-      command,
-      options.copyWith(cwd: t.abs),
-    );
+    final target = await _execTarget(options.cwd);
+    return switch (target) {
+      Err(:final error) => Err(error),
+      Ok(:final value) => (_guard.inner as BackgroundShell).spawn(
+        command,
+        options.copyWith(cwd: value),
+      ),
+    };
   }
 }
 

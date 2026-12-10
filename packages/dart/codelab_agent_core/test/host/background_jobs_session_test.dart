@@ -11,6 +11,7 @@ import 'package:codelab_agent_core/testing.dart';
 import 'package:test/test.dart';
 
 import '../config/config_support.dart' as cfg;
+import '../config/config_support.dart' show baseValues, withValues;
 import '../permissions/fake_gate.dart';
 import '../subagents/subagent_rig.dart';
 import '../support/models.dart';
@@ -323,7 +324,11 @@ void main() {
   group('jobs.enabled: false', () {
     test('нет фонового режима, лог job.session_off с config_disabled, '
         'capability в offReasons не попадает', () async {
-      final source = LayeredConfigSource()..user['jobs'] = {'enabled': false};
+      final source = LayeredConfigSource(
+        withValues(windowedValues(baseValues()), {
+          'jobs': {'enabled': false},
+        }),
+      );
       final rig = build(source: source);
 
       final request = await firstRequest(rig);
@@ -347,7 +352,11 @@ void main() {
   group('дочерняя сессия (JOB-10)', () {
     test('у ребёнка нет фонового режима и лог job.session_off не пишется, '
         'когда корень его не получил', () async {
-      final source = LayeredConfigSource()..user['jobs'] = {'enabled': false};
+      final source = LayeredConfigSource(
+        withValues(windowedValues(baseValues()), {
+          'jobs': {'enabled': false},
+        }),
+      );
       final rig = build(
         source: source,
         scripts: {
@@ -400,8 +409,11 @@ void main() {
       'схема exec и срок задачи двух сессий до и после reloadConfig',
       () async {
         final env = SpawningEnv();
-        final source = LayeredConfigSource()
-          ..user['jobs'] = {'max_duration': '10m'};
+        final source = LayeredConfigSource(
+          withValues(windowedValues(baseValues()), {
+            'jobs': {'max_duration': '10m'},
+          }),
+        );
         final rig = build(
           env: env,
           source: source,

@@ -98,6 +98,13 @@ void main() {
           (u) => u['toolCallId'] == 'call_2' && u['status'] == 'completed',
         );
         expect('${listing['content']}', contains('running'));
+        // Кадр `tool_call` несёт заголовок `present()` инструмента, а не его
+        // имя.
+        final created = TestClient.updates(other.received).singleWhere(
+          (u) =>
+              u['toolCallId'] == 'call_2' && u['sessionUpdate'] == 'tool_call',
+        );
+        expect(created['title'], 'List background jobs');
         expect(process.killCalls, 0);
 
         await h.server.shutdown(grace: Duration.zero);

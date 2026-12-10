@@ -5,7 +5,8 @@ import 'package:codelab_agent_core/src/prompts/compose.dart';
 import 'package:test/test.dart';
 
 import '../subagents/subagent_rig.dart'
-    show SubagentRig, LayeredConfigSource, replyStep;
+    show SubagentRig, LayeredConfigSource, replyStep, windowedValues;
+import '../config/config_support.dart' show baseValues, withValues;
 import '../permissions/fake_gate.dart';
 import '../support/package_dir.dart';
 import '../support/spawning_env.dart';
@@ -91,7 +92,11 @@ void main() {
 
   group('на уровне сессии', () {
     Future<String> firstPrompt({required bool enabled}) async {
-      final source = LayeredConfigSource()..user['jobs'] = {'enabled': enabled};
+      final source = LayeredConfigSource(
+        withValues(windowedValues(baseValues()), {
+          'jobs': {'enabled': enabled},
+        }),
+      );
       final rig = SubagentRig(
         profile: 'embedded-app-desktop',
         baseEnv: SpawningEnv(),

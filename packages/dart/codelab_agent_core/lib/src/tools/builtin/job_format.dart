@@ -1,4 +1,10 @@
 import '../../jobs/job_types.dart';
+// Временный реэкспорт: `jobs/job_notice_text.dart` (файл ждёт решения
+// пользователя по ограде хвоста и пока не правится) всё ещё импортирует
+// длительность отсюда. После правки его импорта на `jobs/job_duration.dart`
+// строку удалить.
+export '../../jobs/job_duration.dart' show formatJobDuration, jobElapsed;
+import '../../jobs/job_duration.dart';
 import '../../llm/messages.dart';
 import '../agent_tool.dart';
 import '../fence.dart';
@@ -18,14 +24,6 @@ const jobsUnavailableText =
 /// Неизвестный id задачи (общий для `job_output` и `job_kill`).
 String unknownJobText(String id) =>
     'Unknown background job: $id. Call job_output without id to list jobs.';
-
-/// Длительность: секунды с одним знаком и суффиксом ` s`.
-String formatJobDuration(Duration d) =>
-    '${(d.inMilliseconds / 1000).toStringAsFixed(1)} s';
-
-/// Сколько задача работает или проработала: у терминальной — до `endedAt`.
-Duration jobElapsed(JobSnapshot job, DateTime now) =>
-    (job.endedAt ?? now).difference(job.startedAt);
 
 /// Слово состояния для списка и для «not running»: `running`,
 /// `exited <code>`, `killed`, `timed_out`.

@@ -19,7 +19,12 @@ import 'fake_background_shell.dart';
 /// порядку. Для гонки: [holdSpawns] включает ожидание, [untilSpawns] ждёт
 /// прихода `n` вызовов, [releaseSpawns] отпускает все.
 final class SpawningEnv implements ExecutionEnv, BackgroundShell {
-  SpawningEnv({String cwd = '/proj'}) : memory = MemoryExecutionEnv(cwd: cwd);
+  SpawningEnv({String cwd = '/proj', this.hangingKills = const {}})
+    : memory = MemoryExecutionEnv(cwd: cwd);
+
+  /// Индексы процессов (с нуля), чей `kill()` не возвращается до
+  /// `finishKill()`: сценарии закрытия сессии требуют «упрямого» процесса.
+  final Set<int> hangingKills;
 
   /// Файлы env: рабочая папка из памяти, нужна `BoundedEnv.wrap`.
   final MemoryExecutionEnv memory;
@@ -59,7 +64,10 @@ final class SpawningEnv implements ExecutionEnv, BackgroundShell {
     spawnCalls.add('$command @ ${options.cwd}');
     final error = spawnError;
     if (error != null) return Err(error);
-    final process = FakeBackgroundProcess(pid: 1000 + processes.length);
+    final process = FakeBackgroundProcess(
+      pid: 1000 + processes.length,
+      killHangs: hangingKills.contains(processes.length),
+    );
     processes.add(process);
     for (final (count, waiter) in List.of(_arrivals)) {
       if (processes.length >= count && !waiter.isCompleted) waiter.complete();

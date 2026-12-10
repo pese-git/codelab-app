@@ -275,7 +275,7 @@ final SectionNode rootSchema = SectionNode({
   }),
   // Фоновые команды (change `add-background-jobs`, D12): ключи итерации 1;
   // `poll_interval` (итерация 3) в схему не входит (CFG-5). `log_max_bytes`
-  // читается без потребителя до итерации 2.
+  // читается без потребителя в этом change.
   'jobs': SectionNode({
     'enabled': _bool,
     'max_running': _int,

@@ -245,4 +245,61 @@ void main() {
       expect(rig.contexts, hasLength(3));
     });
   });
+
+  // Сбой записи журнала (§12, D8): уведомление попало в транскрипт памяти,
+  // значит, модель его видела; оно не должно ни прийти дважды, ни повиснуть
+  // в очереди навсегда.
+  group('Сбой записи журнала при доставке уведомления', () {
+    test('steer-путь: после failed-хода модель видит уведомление ровно '
+        'один раз, очередь менеджера пуста', () async {
+      final rig = JobRig(
+        steps: [
+          bgStep('npm run dev'),
+          probeStep(delayMs: 1000),
+          textStep('lost'),
+          textStep('ok'),
+        ],
+      );
+      await rig.open();
+      final first = rig.run('go');
+      await rig.untilRequests(2);
+      await crash(rig);
+      rig.recording.failAppends = true;
+      await rig.clock.elapse(const Duration(seconds: 1));
+      final failed = await first;
+      expect(failed.reason, TurnEndReason.failed);
+
+      rig.recording.failAppends = false;
+      await rig.run('дальше');
+
+      expect(noticesIn(rig.contexts.last), hasLength(1));
+      expect(rig.jobs!.pendingNoticeCount, 0);
+    });
+
+    test('leading-путь: после failed-хода уведомление не вставляется '
+        'повторно и не висит в очереди', () async {
+      final rig = JobRig(
+        steps: [
+          bgStep('npm run dev'),
+          textStep('started'),
+          textStep('lost'),
+          textStep('ok'),
+        ],
+      );
+      await rig.open();
+      await rig.run('go');
+      await crash(rig);
+      expect(rig.jobs!.pendingNoticeCount, 1);
+
+      rig.recording.failAppends = true;
+      final failed = await rig.run('дальше');
+      expect(failed.reason, TurnEndReason.failed);
+
+      rig.recording.failAppends = false;
+      await rig.run('ещё');
+
+      expect(noticesIn(rig.contexts.last), hasLength(1));
+      expect(rig.jobs!.pendingNoticeCount, 0);
+    });
+  });
 }

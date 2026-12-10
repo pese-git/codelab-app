@@ -93,9 +93,11 @@ responses of MCP servers and web pages.
 # Background commands
 
 - Pass run_in_background for a command that keeps running by design: a dev server, a file
-  watcher, a long build you do not need to wait for. The call returns at once with a job id
-  and the turn goes on. Do not use it for a command whose result you need before the next
-  step.
+  watcher, or a command that starts an application (for example flutter run). The call
+  returns at once with a job id and the turn goes on. Do not use it for a build or a test run
+  that ends on its own, or for any command whose result you need before the next step; run
+  those in the foreground. Do not add & or nohup to the command: background mode already
+  keeps the process running.
 - Read what the job printed with job_output and its id. A call without offset continues after
   the output you already read; use tail for the last lines only. Check the output before you
   tell the user that a server is up.

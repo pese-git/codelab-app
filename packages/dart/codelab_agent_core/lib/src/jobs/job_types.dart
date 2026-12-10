@@ -24,10 +24,7 @@ enum JobState {
   killed,
 
   /// Истёк срок жизни `maxDuration`; процесс остановлен агентом.
-  timedOut;
-
-  /// `true`, если состояние уже не изменится.
-  bool get isTerminal => this != running;
+  timedOut,
 }
 
 /// Кто остановил задачу (D4). `user` и `drain` приходят вместе с доской задач

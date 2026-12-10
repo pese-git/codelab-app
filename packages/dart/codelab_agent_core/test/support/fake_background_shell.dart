@@ -12,7 +12,19 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 /// [killCalls] и [releaseCalls] считают обращения (идемпотентность `kill`
 /// проверяется по счётчику). Design.md change `add-background-jobs`, D3.
 final class FakeBackgroundProcess implements BackgroundProcess {
-  FakeBackgroundProcess({this.pid = 4242, this.killHangs = false});
+  FakeBackgroundProcess({
+    this.pid = 4242,
+    this.killHangs = false,
+    this.killThrows = false,
+    this.releaseThrows = false,
+  });
+
+  /// `true` — `kill()` бросает ошибку: проверяются лог `job.kill_failed` и
+  /// освобождение слота (§12, ошибки не теряются).
+  final bool killThrows;
+
+  /// `true` — `release()` бросает ошибку (лог `job.release_failed`).
+  final bool releaseThrows;
 
   /// `true` — `kill()` только считает вызовы и не завершает процесс, пока тест
   /// не вызовет [finishKill]: так проверяются «упрямый» процесс, срок
@@ -52,6 +64,14 @@ final class FakeBackgroundProcess implements BackgroundProcess {
     unawaited(_chunks.close());
   }
 
+  /// Завершает [exited] ошибкой (лог `job.exit_unknown`).
+  void failExited(Object error) {
+    if (!_exited.isCompleted) _exited.completeError(error);
+  }
+
+  /// Отдаёт ошибку в поток [chunks] (лог `job.output_error`).
+  void emitError(Object error) => _chunks.addError(error);
+
   /// Завершает зависший `kill()` (режим [killHangs]) сигналом `SIGTERM`.
   Future<void> finishKill() async {
     await exit(exitCode: null, signal: 'SIGTERM');
@@ -61,6 +81,7 @@ final class FakeBackgroundProcess implements BackgroundProcess {
   @override
   Future<void> kill() async {
     killCalls++;
+    if (killThrows) throw StateError('kill failed');
     if (killHangs) {
       return _killDone.future;
     }
@@ -70,6 +91,7 @@ final class FakeBackgroundProcess implements BackgroundProcess {
   @override
   Future<void> release() async {
     releaseCalls++;
+    if (releaseThrows) throw StateError('release failed');
   }
 }
 

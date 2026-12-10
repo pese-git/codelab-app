@@ -2,6 +2,7 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:test/test.dart';
 
 import '../subagents/subagent_rig.dart' show multiCallStep;
+import '../support/spawning_env.dart';
 import 'job_session_rig.dart';
 
 /// Закрытие сессии, отмена хода и удаление при фоновых задачах (agent-runtime
@@ -22,7 +23,7 @@ void main() {
     test('kill() вызван у обеих параллельно, close() ждёт упрямую не больше '
         '5 с, у неё job.kill_timeout, обе killed', () async {
       final rig = JobRig(
-        env: JobTestEnv(hangingKills: {1}),
+        env: SpawningEnv(hangingKills: {1}),
         steps: [twoBackground(), textStep('started')],
       );
       await rig.open();

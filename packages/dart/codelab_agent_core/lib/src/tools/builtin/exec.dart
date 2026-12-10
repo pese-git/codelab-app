@@ -238,7 +238,10 @@ final class ExecTool extends AgentTool {
   ) async {
     final jobs = ctx.services.jobs;
     final env = ctx.env;
-    final shell = env is BackgroundShell ? env as BackgroundShell : null;
+    final shell = switch (env) {
+      final BackgroundShell s => s,
+      _ => null,
+    };
     if (jobs == null || shell == null) {
       return errorResult(
         _join([
@@ -248,7 +251,7 @@ final class ExecTool extends AgentTool {
       );
     }
     final refusal = jobs.startRefusal();
-    if (refusal != null) return errorResult(refusal);
+    if (refusal != null) return errorResult(_join([refusal, ...notes]));
     final spawned = await shell.spawn(
       command,
       BackgroundExecOptions(
@@ -282,7 +285,7 @@ final class ExecTool extends AgentTool {
           ]),
         ),
       ]),
-      Err(:final error) => errorResult(error),
+      Err(:final error) => errorResult(_join([error, ...notes])),
     };
   }
 

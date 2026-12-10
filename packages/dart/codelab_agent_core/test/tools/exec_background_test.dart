@@ -219,6 +219,24 @@ void main() {
       },
     );
 
+    test('the refusal keeps the timeout note', () async {
+      env = SpawningEnv();
+      h = await jobsHarness(env, maxRunning: 1);
+      await h.run('exec', {
+        'command': 'a',
+        'run_in_background': true,
+      }, id: 'c1');
+
+      final refused = await h.run('exec', {
+        'command': 'b',
+        'run_in_background': true,
+        'timeout': 0,
+      }, id: 'c2');
+
+      expect(refused.outcome, ToolOutcome.failed);
+      expect(textOf(refused), contains('[Note: timeout must be within 1..'));
+    });
+
     test('scenario "Гонка за последний слот": the second process is '
         'stopped and released', () async {
       env = SpawningEnv();

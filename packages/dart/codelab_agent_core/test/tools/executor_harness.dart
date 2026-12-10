@@ -18,13 +18,13 @@ final class ExecutorHarness {
     this.jobs,
   );
 
+  /// Собирает стенд. `jobs` — фабрика `JobManager` на часах и логгере стенда:
+  /// даёт `ToolServices.jobs` (change `add-background-jobs`, D4); без неё
+  /// фонового режима нет.
   static Future<ExecutorHarness> create(
     List<AgentTool> tools, {
     MemoryExecutionEnv? memory,
     ExecutionEnv? base,
-
-    /// Фабрика `JobManager` на часах и логгере стенда: даёт `ToolServices.jobs`
-    /// (change `add-background-jobs`, D4). Без неё фонового режима нет.
     JobManager Function(FakeClock clock, Logger logger)? jobs,
   }) async {
     final clock = FakeClock();
