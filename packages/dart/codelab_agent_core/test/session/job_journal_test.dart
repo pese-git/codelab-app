@@ -31,12 +31,8 @@ import 'recording_store.dart';
 /// design.md change `add-background-jobs`, D13; `agent-core/17-9` §17.9.10;
 /// задача 2.1).
 ///
-/// Красные до задачи 2.2: писатель журнала не пишет записей `job` (нет
-/// `JobManager.events`, `JobStarted`, `JobSettled`, `JobRecord`). Тесты
-/// работают на уровне JSON журнала и не обращаются к новым типам, поэтому
-/// падают на утверждениях, а не на компиляции. «Старое ядро» зелёный
-/// сразу: охранный тест совместимости вперёд, он должен остаться зелёным и
-/// после 2.2, когда `job` перестанет быть неизвестным типом.
+/// Тесты работают на уровне JSON журнала. Тест «Старое ядро» — охранный тест
+/// совместимости вперёд: неизвестный тип записи не ломает чтение журнала.
 void main() {
   const bearerCommand =
       'curl -H "Authorization: Bearer x" http://localhost:3000';
@@ -171,8 +167,7 @@ void main() {
   group('Владелец в записи', () {
     // Задача 2.4a (решение Q10, D13.8): `ownerPid` — pid процесса агента,
     // который держит задачу (`running`) или её уведомление в памяти (итоговая
-    // запись). Красные до реализации: порт `ProcessProbe` не имеет `pid`, а
-    // `JobStarted`/`JobSettled` — `ownerPid`.
+    // запись).
     FakeProcessProbe probeWith({int? pid = 7777}) => FakeProcessProbe(
       pid: pid,
       // pid первого процесса SpawningEnv — 1000.
@@ -491,9 +486,8 @@ void main() {
 
 /// Корневая сессия над настоящим `ExecTool` с пробой процессов.
 ///
-/// Почему не `JobRig`: порта `ProcessProbe` и `AgentCoreServices.processProbe`
-/// ещё нет, и параметр в общем `JobRig` сломал бы компиляцию тестов
-/// итерации 1; здесь красная компиляция ограничена этим файлом (D13.2).
+/// Почему не `JobRig`: проба нужна только записям `job` с `procStart`, `host`
+/// и `ownerPid` (D13.2, D13.8), общему `JobRig` она не нужна.
 /// Как использовать: `await rig.open()`, затем `rig.session.prompt(...)`.
 final class _ProbeRig {
   _ProbeRig(FakeProcessProbe probe, List<Map<String, Object?>> steps)

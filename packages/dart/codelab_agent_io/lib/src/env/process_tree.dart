@@ -1,10 +1,47 @@
 import 'dart:io';
 
-/// Ending a process tree (`agent-core-architecture` §4.6, step 6): Dart
-/// cannot start a process in a new process group, so descendants are found
-/// through a snapshot of the process table and signalled in one pass —
-/// otherwise a killed parent hands its children to init and they drop out
-/// of the next snapshot.
+/// Абсолютные пути `ps`, из которых берётся первый существующий файл
+/// (design.md change `add-background-jobs`, D13.9, мера 3).
+///
+/// Почему не `PATH`: каталоги `PATH` процесса агента могут вести в рабочую
+/// папку проекта (`./bin`, `node_modules/.bin`, `direnv`), и `ps`, положенный
+/// туда моделью, запускался бы с правами агента. Системы, где `ps` лежит только
+/// вне списка (NixOS, Guix), теряют обход дерева: решение Q12, предел описан в
+/// `doc/` пакета.
+const psSearchPaths = ['/bin/ps', '/usr/bin/ps'];
+
+/// Абсолютные пути `kill` (проба `kill -0`), см. [psSearchPaths].
+const killSearchPaths = ['/bin/kill', '/usr/bin/kill'];
+
+/// Первый существующий файл из [paths] или `null`.
+///
+/// Как использовать: результат запоминается вызывающим — для списков по
+/// умолчанию это [psExecutable] и [killExecutable].
+String? firstExistingTool(List<String> paths) {
+  for (final path in paths) {
+    if (File(path).existsSync()) return path;
+  }
+  return null;
+}
+
+/// `ps` для обхода дерева: первый существующий из [psSearchPaths]; поиск идёт
+/// один раз и общий для пробы процессов, остановки `exec` и stdio-серверов
+/// MCP (D13.9). `null` — `ps` нет в списке.
+final String? psExecutable = firstExistingTool(psSearchPaths);
+
+/// `kill` для `kill -0` пробы: первый существующий из [killSearchPaths].
+final String? killExecutable = firstExistingTool(killSearchPaths);
+
+/// Завершение дерева процессов (`agent-core-architecture` §4.6, шаг 6).
+///
+/// Почему так: Dart не умеет запустить процесс в новой группе процессов,
+/// поэтому потомки находятся по снимку таблицы процессов и получают сигнал за
+/// один проход — иначе убитый родитель отдаст детей init, и они выпадут из
+/// следующего снимка.
+///
+/// Для чего: останавливает процесс `exec` по таймауту и `job_kill`
+/// (`LocalExecutionEnv`). Без `ps` из [psSearchPaths] снимок не строится, и
+/// ошибка выходит до первого сигнала (D13.9, мера 3).
 Future<void> terminateTree(
   Process process, {
   Duration grace = const Duration(seconds: 2),
@@ -29,9 +66,9 @@ Future<void> terminateTree(
   }
 }
 
-/// [root] and every descendant, breadth-first.
+/// [root] и все его потомки, в ширину.
 Future<List<int>> _descendants(int root) async {
-  final children = await _table();
+  final children = childrenOf(await processParents());
   final out = <int>[root];
   for (var i = 0; i < out.length; i++) {
     out.addAll(children[out[i]] ?? const []);
@@ -40,7 +77,7 @@ Future<List<int>> _descendants(int root) async {
 }
 
 Future<Set<int>> _descendantsOfAny(List<int> roots) async {
-  final children = await _table();
+  final children = childrenOf(await processParents());
   final out = <int>{};
   final queue = [...roots];
   while (queue.isNotEmpty) {
@@ -54,10 +91,14 @@ Future<Set<int>> _descendantsOfAny(List<int> roots) async {
   return out;
 }
 
-/// Parent → children from `ps -A -o pid=,ppid=`.
-Future<Map<int, List<int>>> _table() async {
-  final result = await Process.run('ps', ['-A', '-o', 'pid=,ppid=']);
-  final children = <int, List<int>>{};
+/// Таблица `pid → ppid` из `ps -A -o pid=,ppid=`.
+///
+/// [ps] — путь к `ps` вместо [psExecutable] (шов пробы процессов и тестов).
+/// Без `ps` — [ProcessException]: снимка нет, и вызывающий не должен слать
+/// сигналы «вслепую».
+Future<Map<int, int>> processParents({String? ps}) async {
+  final result = await Process.run(_requirePs(ps), ['-A', '-o', 'pid=,ppid=']);
+  final parents = <int, int>{};
   for (final line in '${result.stdout}'.split('\n')) {
     final parts = line.trim().split(RegExp(r'\s+'));
     if (parts.length != 2) {
@@ -66,10 +107,29 @@ Future<Map<int, List<int>>> _table() async {
     final pid = int.tryParse(parts[0]);
     final ppid = int.tryParse(parts[1]);
     if (pid != null && ppid != null) {
-      (children[ppid] ??= []).add(pid);
+      parents[pid] = ppid;
     }
   }
+  return parents;
+}
+
+/// Таблица `ppid → дети` по таблице [parents] (`pid → ppid`).
+Map<int, List<int>> childrenOf(Map<int, int> parents) {
+  final children = <int, List<int>>{};
+  parents.forEach((pid, ppid) => (children[ppid] ??= []).add(pid));
   return children;
+}
+
+String _requirePs(String? ps) {
+  final path = ps ?? psExecutable;
+  if (path == null) {
+    throw ProcessException(
+      'ps',
+      const [],
+      'ps not found in ${psSearchPaths.join(', ')}',
+    );
+  }
+  return path;
 }
 
 /// Потомки [root] (без него самого) на сейчас; пусто на Windows, где дерево
@@ -77,22 +137,29 @@ Future<Map<int, List<int>>> _table() async {
 ///
 /// Зачем отдельно от [terminateTree]: снимок берётся ДО того, как корень
 /// выйдет, — после выхода корня потомки отдаются init и в таблице процессов
-/// уже не связаны с ним (stdio-транспорт MCP, D9).
-Future<List<int>> descendantsOf(int root) async {
+/// уже не связаны с ним (stdio-транспорт MCP, D9). [ps] — см. [processParents].
+Future<List<int>> descendantsOf(int root, {String? ps}) async {
   if (Platform.isWindows) {
     return const [];
   }
-  return (await _descendants(root)).skip(1).toList();
+  final children = childrenOf(await processParents(ps: ps));
+  final out = <int>[root];
+  for (var i = 0; i < out.length; i++) {
+    out.addAll(children[out[i]] ?? const []);
+  }
+  return out.skip(1).toList();
 }
 
 /// Завершает [pids], если они ещё живы: `SIGTERM`, ожидание до [grace] и
 /// `SIGKILL` оставшимся. Для потомков, переживших корень: они уже не наши
-/// дети, поэтому выход определяется по таблице процессов.
+/// дети, поэтому выход определяется по таблице процессов. [ps] — см.
+/// [processParents].
 Future<void> terminatePids(
   List<int> pids, {
   Duration grace = const Duration(seconds: 5),
+  String? ps,
 }) async {
-  var alive = await _alive(pids);
+  var alive = await _alive(pids, ps);
   if (alive.isEmpty) {
     return;
   }
@@ -101,23 +168,23 @@ Future<void> terminatePids(
   }
   final deadline = DateTime.now().add(grace);
   while (DateTime.now().isBefore(deadline)) {
-    alive = await _alive(alive);
+    alive = await _alive(alive, ps);
     if (alive.isEmpty) {
       return;
     }
     await Future<void>.delayed(const Duration(milliseconds: 100));
   }
-  for (final pid in await _alive(alive)) {
+  for (final pid in await _alive(alive, ps)) {
     Process.killPid(pid, ProcessSignal.sigkill);
   }
 }
 
 /// Из [pids] — те, что есть в таблице процессов.
-Future<List<int>> _alive(List<int> pids) async {
+Future<List<int>> _alive(List<int> pids, String? ps) async {
   if (pids.isEmpty) {
     return const [];
   }
-  final result = await Process.run('ps', ['-A', '-o', 'pid=']);
+  final result = await Process.run(_requirePs(ps), ['-A', '-o', 'pid=']);
   final present = {
     for (final line in '${result.stdout}'.split('\n'))
       ?int.tryParse(line.trim()),

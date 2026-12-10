@@ -13,6 +13,7 @@ import '../util/result.dart';
 import 'job_output_sink.dart';
 import 'job_time.dart';
 import 'job_types.dart';
+import 'probe_call.dart';
 
 /// Владелец фоновых задач одной корневой сессии.
 ///
@@ -131,14 +132,15 @@ final class JobManager {
     final pid = process.pid;
     DateTime? processStart;
     if (probe != null && pid != null) {
-      try {
-        final started = await probe.startTime(pid);
-        processStart = started == null ? null : wholeSecondsUtc(started);
-      } on Object {
-        // Ошибка пробы: времени старта нет, восстановление не опознает процесс
-        // и не тронет его (безопасная сторона, D13.2).
-        processStart = null;
-      }
+      // Ошибка или ожидание дольше 5 с по `Clock`: времени старта нет,
+      // восстановление не опознает процесс и не тронет его (безопасная
+      // сторона, D13.2, D13.9 мера 4); зависшая проба `start` не держит.
+      final started = await boundedProbeCall<DateTime?>(
+        _clock,
+        () => probe.startTime(pid),
+        orElse: null,
+      );
+      processStart = started == null ? null : wholeSecondsUtc(started);
     }
     final refusal = startRefusal();
     if (refusal != null) {
@@ -455,9 +457,13 @@ final class JobManager {
     );
   }
 
-  /// Эмит события журнала не отменяет запуск и остановку (D13.3): сбой записи
-  /// уже дошёл до клиента как `AgentError(storage)` через писатель, здесь он
-  /// только пишется в лог без текста ошибки (D9).
+  /// Эмит события журнала не отменяет запуск и остановку (D13.3).
+  ///
+  /// `job.emit_failed` (warning, `job_id`, без текста ошибки, D9) означает сбой
+  /// подписчика `Agent.emit`, отличного от писателя (проекция ACP, хост), а НЕ
+  /// сбой журнала и не то, что запись не легла: запись делает писатель, и её
+  /// сбой — это `session.append.failed` и `AgentError(storage)`. Пропуск записи
+  /// писателем после сбоя — `job.record_skipped` (D13.3, предел).
   Future<void> _emitSafely(
     _Job job,
     AgentEvent event,

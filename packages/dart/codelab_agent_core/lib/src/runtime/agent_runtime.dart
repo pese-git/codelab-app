@@ -848,8 +848,11 @@ final class AgentRuntimeImpl implements AgentRuntime {
       await session._recoverJobs(
         // Рантайм-восстановитель уже в `_sessions`, но владельцем ещё не
         // стал: «открыта здесь» — это другая сессия с тем же id (D13.8).
-        ownerSessionOpen: () =>
-            _sessions.any((s) => !identical(s, session) && s.id == id),
+        // Закрытая сессия остаётся в `_sessions` и открытой не считается: её
+        // задачи остановлены при `close()` (D5), а уведомление ждёт нас.
+        ownerSessionOpen: () => _sessions.any(
+          (s) => !identical(s, session) && !s._closed && s.id == id,
+        ),
       );
       if (restored.model case final journal?
           when journal.provider != chosen.provider ||
@@ -4782,6 +4785,7 @@ final class _Session implements AgentSession {
     final owner = OwnerLiveness(
       probe: probe,
       ownerSessionOpen: ownerSessionOpen,
+      clock: _services.clock,
     );
     final recovered = await recoverOrphans(
       snapshot: _writer.snapshot,
@@ -4789,7 +4793,6 @@ final class _Session implements AgentSession {
       owner: owner,
       clock: _services.clock,
       logger: _logger,
-      sessionId: id.value,
     );
     for (final job in recovered) {
       final outcome = job.outcome;
@@ -4833,7 +4836,15 @@ final class _Session implements AgentSession {
     final snapshot = _writer.snapshot;
     jobs.restoreFromJournal(
       knownIds: knownJobIds(snapshot),
-      notices: await pendingJobNotices(snapshot, owner: owner),
+      notices: await pendingJobNotices(
+        snapshot,
+        owner: owner,
+        // Записи этого открытия проверку владельца не проходят (D13.7).
+        recoveredJobIds: {
+          for (final job in recovered)
+            if (job.outcome != null) job.running.jobId,
+        },
+      ),
     );
   }
 

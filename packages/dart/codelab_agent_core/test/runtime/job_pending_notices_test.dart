@@ -1,6 +1,7 @@
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/src/jobs/job_recovery.dart'
     show OwnerLiveness, pendingJobNotices;
+import 'package:codelab_agent_core/testing.dart' show FakeClock;
 import 'package:test/test.dart';
 
 import '../session/job_lines.dart';
@@ -15,12 +16,8 @@ import '../support/fake_process_probe.dart';
 /// этого открытия с `ownerPid == probe.pid`» нельзя собрать через
 /// `loadSession`; проверка идёт на уровне `pendingJobNotices`.
 ///
-/// ШОВ (нужно решение реализации 2.9): у `pendingJobNotices` должен появиться
-/// именованный параметр с `jobId` записей `interrupted`, дописанных этим
-/// открытием, — здесь он назван `recoveredJobIds` (`Set<String>`). Имя в
-/// design.md/tasks.md не зафиксировано; вызов идёт через `Function.apply`,
-/// чтобы файл компилировался до появления параметра. После 2.9 замените на
-/// типизированный вызов и, при другом имени, поправьте его здесь.
+/// Параметр `recoveredJobIds` — `jobId` записей `interrupted` этого открытия
+/// (D13.7): они проверку владельца не проходят.
 void main() {
   const sessionId = SessionId('01JB8Q2W6R9T3M5K7N1P4X8Z0C');
   const self = 4000;
@@ -60,17 +57,15 @@ void main() {
   OwnerLiveness liveness() => OwnerLiveness(
     probe: FakeProcessProbe(pid: self),
     ownerSessionOpen: () => true,
+    clock: FakeClock(start: DateTime.utc(2026, 10, 21, 8)),
   );
 
   Future<List<JobNotice>> pending({Set<String>? recoveredJobIds}) async {
-    final result =
-        await Function.apply(
-              pendingJobNotices,
-              [snapshot()],
-              {#owner: liveness(), #recoveredJobIds: ?recoveredJobIds},
-            )
-            as List<JobNotice>;
-    return result;
+    return pendingJobNotices(
+      snapshot(),
+      owner: liveness(),
+      recoveredJobIds: recoveredJobIds ?? const {},
+    );
   }
 
   test('без перечня id запись с ownerPid этого процесса и открытой другой '

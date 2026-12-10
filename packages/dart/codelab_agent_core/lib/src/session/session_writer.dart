@@ -93,6 +93,13 @@ final class SessionWriter {
 
   /// Ход, запись которого не удалась: до следующего `TurnStarted` писатель
   /// молчит, иначе в журнале появились бы записи с пропуском посередине.
+  ///
+  /// Предел для записей `job` (design.md change `add-background-jobs`, D13.3):
+  /// в этом окне они тоже пропускаются, задача работает, а её `running` или
+  /// итог в журнал не попадает. Пропуск не молчаливый: на каждое событие
+  /// `JobStarted`/`JobSettled` — лог `job.record_skipped`. Обход `_failed` для
+  /// `job` отвергнут: запись легла бы на лист после пропущенных сообщений
+  /// хода, а цепочка `parentId` описывает именно этот порядок.
   var _failed = false;
 
   SessionId get _id => _snapshot.header.id;
@@ -115,6 +122,18 @@ final class SessionWriter {
       _jobStarts[event.job.id] = event;
     }
     if (_failed) {
+      final skipped = switch (event) {
+        JobStarted(:final job) || JobSettled(:final job) => job.id,
+        _ => null,
+      };
+      if (skipped != null) {
+        // Без команды и `cwd`: только корреляция (D9, D13.3).
+        _logger.log(
+          LogLevel.warning,
+          'job.record_skipped',
+          fields: {'session_id': _id.value, 'job_id': skipped},
+        );
+      }
       return;
     }
     switch (event) {

@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:io' as io show pid;
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
+import 'package:meta/meta.dart';
 
 import 'process_tree.dart';
 
@@ -23,8 +24,29 @@ import 'process_tree.dart';
 /// Windows (решение Q6): `startTime` всегда `null`, `isAlive` всегда `true`
 /// (не проверяется — безопасная сторона), `terminateTree` — `taskkill`; без
 /// времени старта сирота не опознаётся и не трогается.
+///
+/// Недоверенный `pid` (D13.9): запись журнала могла быть подделана, поэтому
+/// `ps` и `kill` запускаются по абсолютным путям из [psSearchPaths] и
+/// [killSearchPaths], а не по `PATH` (мера 3); без `kill` `isAlive` даёт
+/// `true`, без `ps` `startTime` даёт `null`, а `terminateTree` не шлёт
+/// сигналов и завершается ошибкой. `terminateTree` не трогает свой процесс и
+/// его предков (мера 2). Поиск `ps` общий с остановкой `exec` и stdio-серверов
+/// MCP (`process_tree.dart`).
 final class LocalProcessProbe implements ProcessProbe {
-  LocalProcessProbe();
+  LocalProcessProbe() : _ps = psExecutable, _kill = killExecutable;
+
+  /// Проба с подменённым списком путей `ps` и `kill`: только для тестов
+  /// («нет ps и kill из списка», D13.9).
+  @visibleForTesting
+  LocalProcessProbe.withToolPaths({
+    required List<String> psPaths,
+    required List<String> killPaths,
+  }) : _ps = firstExistingTool(psPaths),
+       _kill = firstExistingTool(killPaths);
+
+  /// Найденные `ps` и `kill`; `null` — данные недоступны (D13.9, мера 3).
+  final String? _ps;
+  final String? _kill;
 
   /// Одно имя и для записи `job`, и для сравнения при восстановлении, поэтому
   /// нормализация не нужна (D13.1).
@@ -36,27 +58,13 @@ final class LocalProcessProbe implements ProcessProbe {
   @override
   int? get pid => Platform.isWindows ? null : io.pid;
 
-  /// Английские имена месяцев вывода `ps` при `LC_ALL=C`.
-  static const _months = [
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'May',
-    'Jun',
-    'Jul',
-    'Aug',
-    'Sep',
-    'Oct',
-    'Nov',
-    'Dec',
-  ];
-
   @override
   Future<bool> isAlive(int pid) async {
     if (Platform.isWindows) return true;
+    final kill = _kill;
+    if (kill == null) return true;
     try {
-      final result = await Process.run('kill', [
+      final result = await Process.run(kill, [
         '-0',
         '$pid',
       ], environment: _cEnvironment);
@@ -72,15 +80,17 @@ final class LocalProcessProbe implements ProcessProbe {
   @override
   Future<DateTime?> startTime(int pid) async {
     if (Platform.isWindows) return null;
+    final ps = _ps;
+    if (ps == null) return null;
     try {
-      final result = await Process.run('ps', [
+      final result = await Process.run(ps, [
         '-o',
         'lstart=',
         '-p',
         '$pid',
       ], environment: _cEnvironment);
       if (result.exitCode != 0) return null;
-      return _parseLstart('${result.stdout}');
+      return parseLstart('${result.stdout}');
     } on Object {
       return null;
     }
@@ -92,30 +102,77 @@ final class LocalProcessProbe implements ProcessProbe {
       await Process.run('taskkill', ['/T', '/F', '/PID', '$pid']);
       return;
     }
-    // Снимок потомков до сигналов: после выхода корня они отдаются init и в
-    // таблице уже не связаны с ним. Мёртвый pid — пустая работа, не ошибка.
-    final family = [pid, ...await descendantsOf(pid)];
-    await terminatePids(family);
-  }
-
-  /// `Tue Oct 21 08:02:00 2026` (день может быть дополнен пробелом) как
-  /// местное время → UTC. Ошибка разбора → `null`.
-  static DateTime? _parseLstart(String output) {
-    final parts = output.trim().split(RegExp(r'\s+'));
-    if (parts.length != 5) return null;
-    final month = _months.indexOf(parts[1]) + 1;
-    final day = int.tryParse(parts[2]);
-    final year = int.tryParse(parts[4]);
-    final time = parts[3].split(':');
-    if (month == 0 || day == null || year == null || time.length != 3) {
-      return null;
+    // Без `ps` снимка нет, а сигналы «вслепую» недопустимы: ошибка до первого
+    // сигнала (D13.9, мера 3).
+    final ps = _ps;
+    if (ps == null) {
+      throw ProcessException('ps', const [], 'ps not found');
     }
-    final h = int.tryParse(time[0]);
-    final m = int.tryParse(time[1]);
-    final s = int.tryParse(time[2]);
-    if (h == null || m == null || s == null) return null;
-    return DateTime(year, month, day, h, m, s).toUtc();
+    // Снимок до сигналов: после выхода корня потомки отдаются init и в
+    // таблице уже не связаны с ним. Мёртвый pid — пустая работа, не ошибка.
+    final parents = await processParents(ps: ps);
+    // Свой процесс и предки (до init включительно) не завершаются никогда
+    // (D13.9, мера 2); init добавлен явно — в контейнере цепочка может
+    // оборваться раньше.
+    final protected = {io.pid, 1};
+    var ancestor = parents[io.pid];
+    while (ancestor != null && protected.add(ancestor)) {
+      ancestor = parents[ancestor];
+    }
+    // Цель — сам агент или его предок: сигналов нет вовсе (у предка в дереве
+    // соседние программы пользователя).
+    if (pid <= 1 || protected.contains(pid)) return;
+    final children = childrenOf(parents);
+    final family = [pid];
+    for (var i = 0; i < family.length; i++) {
+      family.addAll(children[family[i]] ?? const []);
+    }
+    // Потомки агента (живые задачи, MCP) не исключаются: законная уборка
+    // сироты того же процесса (D13.9, мера 2).
+    await terminatePids([
+      for (final p in family)
+        if (!protected.contains(p)) p,
+    ], ps: ps);
   }
 
   static const _cEnvironment = {'LC_ALL': 'C'};
+}
+
+/// Английские имена месяцев вывода `ps` при `LC_ALL=C`.
+const _months = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+/// Разбор вывода `ps -o lstart=`: `Tue Oct 21 08:02:00 2026` (день может быть
+/// дополнен пробелом, вокруг — пробелы и перевод строки) как местное время →
+/// UTC. Незнакомый месяц, неполная строка и нечисловые поля — `null`.
+///
+/// Верхнеуровневая функция в `src/`, в барель пакета не экспортируется: нужна
+/// тестам разбора (задача 2.8).
+DateTime? parseLstart(String output) {
+  final parts = output.trim().split(RegExp(r'\s+'));
+  if (parts.length != 5) return null;
+  final month = _months.indexOf(parts[1]) + 1;
+  final day = int.tryParse(parts[2]);
+  final year = int.tryParse(parts[4]);
+  final time = parts[3].split(':');
+  if (month == 0 || day == null || year == null || time.length != 3) {
+    return null;
+  }
+  final h = int.tryParse(time[0]);
+  final m = int.tryParse(time[1]);
+  final s = int.tryParse(time[2]);
+  if (h == null || m == null || s == null) return null;
+  return DateTime(year, month, day, h, m, s).toUtc();
 }

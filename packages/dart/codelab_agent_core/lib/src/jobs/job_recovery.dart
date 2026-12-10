@@ -1,14 +1,15 @@
 import 'dart:async';
 
+import '../env/background_shell.dart' show BackgroundEnvKind;
 import '../env/process_probe.dart';
 import '../session/records.dart';
 import '../session/session_store.dart';
 import '../tools/agent_tool.dart' show ContentTrust;
 import '../util/clock.dart';
 import '../util/logger.dart';
-import '../env/background_shell.dart' show BackgroundEnvKind;
 import 'job_time.dart';
 import 'job_types.dart';
+import 'probe_call.dart';
 
 /// Восстановление фоновых задач после сбоя по журналу
 /// (`agent-core/17-9-background-commands.md` §17.9.9; design.md change
@@ -32,31 +33,47 @@ typedef RecoveredJob = ({JobRecord running, JobRecovery? outcome});
 /// уведомление. Запись несёт `ownerPid`, и задачи живого владельца не
 /// трогаются — ни при восстановлении, ни при постановке уведомлений.
 ///
+/// Порядок проверок (D13.8): (1) в этом рантайме открыта другая сессия с тем
+/// же id ([ownerSessionOpen]) — владелец жив для ВСЕХ записей журнала, до
+/// проверок `ownerPid`, `host` и пробы: задачи живы в памяти той сессии, а
+/// записи без `ownerPid` (Windows, нет пробы, записи до 2.4a) иначе
+/// считались бы сиротами; (2) без пробы, без `ownerPid` или при другом `host`
+/// владелец не проверяется; (3) `ownerPid == probe.pid` без открытой сессии —
+/// pid унаследован у упавшего предшественника, владелец не жив; (4) иначе
+/// `isAlive(ownerPid)` не дольше 5 с по [clock] (D13.9, мера 4), ошибка и
+/// срок — «жив» (безопасная сторона).
+///
 /// Как использовать: сессия создаёт один экземпляр на открытие и передаёт и в
 /// [recoverOrphans], и в [pendingJobNotices]; ответы по pid запоминаются, чтобы
 /// не опрашивать ОС дважды. [ownerSessionOpen] — открыта ли в этом рантайме
 /// другая сессия с тем же id (сам рантайм, восстанавливающий журнал, не
-/// считается: он ещё не владелец). Ошибка пробы — «жив» (безопасная сторона).
+/// считается: он ещё не владелец). [clock] приходит от хоста (PKG-6).
 final class OwnerLiveness {
-  OwnerLiveness({required this.probe, required this.ownerSessionOpen});
+  OwnerLiveness({
+    required this.probe,
+    required this.ownerSessionOpen,
+    required this.clock,
+  });
 
   final ProcessProbe? probe;
   final bool Function() ownerSessionOpen;
+  final Clock clock;
   final _byPid = <int, bool>{};
 
-  /// Жив ли владелец [job]. Без пробы, без `ownerPid` и при другом `host`
-  /// владелец не проверяется (`false`: D13.6 и D13.7 как есть).
+  /// Жив ли владелец [job] (порядок проверок — в описании класса).
   Future<bool> isOwnerAlive(JobRecord job) async {
+    if (ownerSessionOpen()) return true;
     final probe = this.probe;
     final owner = job.ownerPid;
     if (probe == null || owner == null || job.host != probe.host) return false;
-    // Тот же pid: «это мы» только если сессия с этим id открыта здесь; иначе
-    // pid унаследован у упавшего предшественника (агент — pid 1 в
-    // контейнере), и задача сирота (D13.8, альтернатива (д)).
-    if (owner == probe.pid) return ownerSessionOpen();
+    if (owner == probe.pid) return false;
     final known = _byPid[owner];
     if (known != null) return known;
-    final alive = await _guarded(() => probe.isAlive(owner), orElse: true);
+    final alive = await boundedProbeCall(
+      clock,
+      () => probe.isAlive(owner),
+      orElse: true,
+    );
     return _byPid[owner] = alive;
   }
 }
@@ -82,32 +99,66 @@ Set<String> knownJobIds(SessionSnapshot snapshot) => {
     if (record is JobRecord) record.jobId,
 };
 
+/// Сколько задач восстановления идёт одновременно (D13.9, мера 5): журнал с
+/// тысячами записей `running` (накопленный или подделанный) иначе запускал бы
+/// тысячи `ps` разом при каждом открытии. Константа, не ключ конфигурации:
+/// потребителя настройки нет (`AGENTS.md` §13).
+const recoveryConcurrency = 4;
+
+/// Внешний срок завершения одной сироты (D13.5, D13.6): пауза пробы между
+/// SIGTERM и SIGKILL — 5 с (ENV-5, `terminatePids`) плюс 2 с запаса на снимок
+/// таблицы процессов и сам SIGKILL. Срок, равный паузе, истекал бы раньше
+/// SIGKILL и давал ложные `left` и `job.kill_failed` у процесса, игнорирующего
+/// SIGTERM.
+const recoveryKillTimeout = Duration(seconds: 7);
+
 /// Проверяет и, если можно, завершает процессы задач, оставшихся `running`
 /// (D13.6); возвращает исходы в порядке записей `running`.
 ///
-/// Как использовать: вызывается из `loadSession` после лечения хода. Ожидания
-/// завершения идут параллельно, каждое не дольше [killTimeout] (ENV-5, по
-/// `Clock` хоста — PKG-6). Без [probe] процесс не трогается и исход `unknown`
-/// (D13.1). Ошибки пробы — на безопасную сторону: `isAlive` → «жив», время
-/// старта → `null`; сбой или истечение срока завершения — `left` и лог
-/// `job.kill_failed` (warning, `job_id`, без текста ошибки, D9). Задача
-/// живого владельца ([owner], D13.8) не трогается: исход `null`.
+/// Почему так: запись журнала недоверенна (D13.9) — её могла подделать
+/// модель или другой процесс, поэтому каждый шаг ограничен по времени и
+/// идёт на безопасную сторону.
+///
+/// Как использовать: вызывается из `loadSession` после лечения хода. Записи
+/// обрабатывает пул из [recoveryConcurrency] задач (проверка и завершение
+/// одной записи — одна единица); порядок результатов от пула не зависит.
+/// Каждое ожидание — по `Clock` хоста (PKG-6). Без [probe] процесс не
+/// трогается и исход `unknown` (D13.1). Задача живого владельца ([owner],
+/// D13.8) не трогается: исход `null`. Логи `job.kill_failed` — `session_id`
+/// не пишется, только `job_id` (D9, D13.9, мера 6).
 Future<List<RecoveredJob>> recoverOrphans({
   required SessionSnapshot snapshot,
   required ProcessProbe? probe,
   required OwnerLiveness owner,
   required Clock clock,
   required Logger logger,
-  required String sessionId,
-  Duration killTimeout = const Duration(seconds: 5),
+  Duration killTimeout = recoveryKillTimeout,
 }) async {
   final running = [
     for (final record in latestJobRecords(snapshot))
       if (record.status == JobState.running.wire) record,
   ];
-  final outcomes = await Future.wait([
-    for (final job in running)
-      _decide(job, probe, owner, clock, logger, killTimeout),
+  final outcomes = List<JobRecovery?>.filled(running.length, null);
+  var next = 0;
+  // Каждый рабочий берёт следующую запись, пока они есть: одновременно идёт
+  // не больше [recoveryConcurrency] записей, результат кладётся по индексу.
+  Future<void> worker() async {
+    while (next < running.length) {
+      final index = next++;
+      outcomes[index] = await _decide(
+        running[index],
+        probe,
+        owner,
+        clock,
+        logger,
+        killTimeout,
+      );
+    }
+  }
+
+  await Future.wait([
+    for (var i = 0; i < recoveryConcurrency && i < running.length; i++)
+      worker(),
   ]);
   return [
     for (var i = 0; i < running.length; i++)
@@ -115,6 +166,14 @@ Future<List<RecoveredJob>> recoverOrphans({
   ];
 }
 
+/// Исход одной записи `running` (D13.6, D13.8, D13.9); `null` — владелец жив.
+///
+/// Порядок: владелец → `kind`/проба/`host`/`pid` → `pid <= 1` или свой `pid`
+/// (`unknown` до любого вызова пробы по процессу, решение Q13) → `isAlive` →
+/// время старта → `terminateTree` → перепроверка. Перепроверка идёт при любом
+/// исходе `terminateTree` (успех, ошибка, срок): `killed` — только если
+/// процесса с тем же `pid` и временем старта больше нет; жив и время то же
+/// или не получено — `left` и `job.kill_failed`.
 Future<JobRecovery?> _decide(
   JobRecord job,
   ProcessProbe? probe,
@@ -134,20 +193,27 @@ Future<JobRecovery?> _decide(
       pid == null) {
     return JobRecovery.unknown;
   }
-  final alive = await _guarded(() => probe.isAlive(pid), orElse: true);
+  // D13.9, мера 1: init и сам агент законным процессом задачи быть не могут;
+  // запись подделана, а фраза `left` назвала бы модели их pid.
+  if (pid <= 1 || pid == probe.pid) return JobRecovery.unknown;
+  final alive = await boundedProbeCall(
+    clock,
+    () => probe.isAlive(pid),
+    orElse: true,
+  );
   if (!alive) return JobRecovery.gone;
   final recorded = job.procStart;
   if (recorded == null) return JobRecovery.left;
-  final started = await _guarded<DateTime?>(
+  final started = await boundedProbeCall<DateTime?>(
+    clock,
     () => probe.startTime(pid),
     orElse: null,
   );
   if (started == null || !sameWholeSecond(started, recorded)) {
     return JobRecovery.left;
   }
-  if (await _terminateBounded(probe, pid, clock, killTimeout)) {
-    return JobRecovery.killed;
-  }
+  await _terminateBounded(probe, pid, clock, killTimeout);
+  if (await _gone(probe, pid, recorded, clock)) return JobRecovery.killed;
   logger.log(
     LogLevel.warning,
     'job.kill_failed',
@@ -156,40 +222,40 @@ Future<JobRecovery?> _decide(
   return JobRecovery.left;
 }
 
-Future<T> _guarded<T>(Future<T> Function() call, {required T orElse}) async {
-  try {
-    return await call();
-  } on Object {
-    return orElse;
-  }
+/// Перепроверка после `terminateTree` (D13.6): `true`, если процесса с тем же
+/// `pid` и временем старта [recorded] больше нет. Жив, а время старта не
+/// получено (`null`, ошибка, срок) — `false`: отсутствие ответа не считается
+/// отсутствием процесса.
+Future<bool> _gone(
+  ProcessProbe probe,
+  int pid,
+  DateTime recorded,
+  Clock clock,
+) async {
+  final alive = await boundedProbeCall(
+    clock,
+    () => probe.isAlive(pid),
+    orElse: true,
+  );
+  if (!alive) return true;
+  final again = await boundedProbeCall<DateTime?>(
+    clock,
+    () => probe.startTime(pid),
+    orElse: null,
+  );
+  // Другое время старта — на `pid` уже другой процесс.
+  return again != null && !sameWholeSecond(again, recorded);
 }
 
-/// `terminateTree` не дольше [timeout] по `Clock`; `false` — сбой или срок
-/// истёк (процесс мог остаться жить).
-Future<bool> _terminateBounded(
+/// `terminateTree` не дольше [timeout] по `Clock`. Исход не возвращается:
+/// успех, ошибка и срок — одинаково повод для перепроверки (D13.6), а не
+/// исход.
+Future<void> _terminateBounded(
   ProcessProbe probe,
   int pid,
   Clock clock,
   Duration timeout,
-) async {
-  final expired = Completer<void>();
-  final timer = clock.timer(timeout, () {
-    if (!expired.isCompleted) expired.complete();
-  });
-  var failed = false;
-  final stopped = probe
-      .terminateTree(pid)
-      .then(
-        (_) {},
-        onError: (Object _) {
-          failed = true;
-        },
-      );
-  var timedOut = false;
-  await Future.any([stopped, expired.future.then((_) => timedOut = true)]);
-  timer.cancel();
-  return !failed && !timedOut;
-}
+) => boundedCall<void>(clock, timeout, () => probe.terminateTree(pid));
 
 /// Запись `interrupted` по записи [last] со `status: running` (D13.4, D13.6):
 /// неизменяемые поля повторяются, чтобы последняя запись была самодостаточной.
@@ -236,9 +302,16 @@ JobRecord interruptedRecord(
 /// дошло. Запись с неизвестным состоянием (например `lost` будущей итерации)
 /// пропускается: текст для неё ядру неизвестен. Уведомление записи с живым
 /// владельцем ([owner], D13.8) лежит в очереди владельца и здесь не ставится.
+///
+/// [recoveredJobIds] — `jobId` записей `interrupted`, дописанных ЭТИМ
+/// открытием (D13.7): проверку владельца они не проходят, потому что их
+/// `ownerPid` — pid этого процесса, а владелец уведомления — открываемая
+/// сессия, которой ещё нет в списке открытых; иначе ветка D13.8 отфильтровала
+/// бы собственное уведомление как чужое.
 Future<List<JobNotice>> pendingJobNotices(
   SessionSnapshot snapshot, {
   required OwnerLiveness owner,
+  Set<String> recoveredJobIds = const {},
 }) async {
   final delivered = {
     for (final record in snapshot.records)
@@ -256,7 +329,10 @@ Future<List<JobNotice>> pendingJobNotices(
         delivered.contains(record.jobId)) {
       continue;
     }
-    if (await owner.isOwnerAlive(record)) continue;
+    if (!recoveredJobIds.contains(record.jobId) &&
+        await owner.isOwnerAlive(record)) {
+      continue;
+    }
     notices.add(_noticeOf(record, state));
   }
   return notices;
