@@ -4,7 +4,7 @@
 ACP-сервер SHALL проецировать фоновые команды стандартными кадрами без новых методов, полей и состояний ACP (design.md change `add-background-jobs`, D11, D18; §17.9.11):
 - `exec` с `run_in_background: true` — `tool_call` с `kind: "execute"` и `title: "Run in background: <command>"`; после запуска — `tool_call_update` со `status: "completed"` и текстом запуска, до выхода процесса;
 - таймаут обычного `exec` — `tool_call_update` со `status: "failed"` и текстом результата; признак таймаута в `_meta` НЕ SHALL добавляться;
-- `job_output` и `job_kill` — обычные вызовы с `kind` `read` и `other` и заголовками `Read output of <id>` и `Stop background job <id>`;
+- `job_output` и `job_kill` — обычные вызовы с `kind` `read` и `other`; заголовок `job_output` с `id` — `Read output of <id>`, без `id` (список задач сессии) — `List background jobs`; заголовок `job_kill` — `Stop background job <id>`;
 - уведомления `origin: "job_notice"` НЕ SHALL отправляться клиенту как `user_message_chunk` ни вживую, ни при реплее `session/load` (JOB-11);
 - в режиме локального исполнения (`localEnv`: встроенный агент, `serve --local-exec`) запросы `terminal/*` клиенту НЕ SHALL отправляться;
 - закрытие соединения, которое не закрывает сессию (отсоединение при `detachGrace` = 0 отменяет только ход), НЕ SHALL останавливать локальные фоновые задачи сессии; `session/load` этой сессии новым соединением SHALL возвращать ту же сессию с теми же задачами (design.md change `add-background-jobs`, D5, Q8). `AcpAgentServer.shutdown` SHALL останавливать их через закрытие сессий.

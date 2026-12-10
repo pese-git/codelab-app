@@ -530,6 +530,10 @@ job_kill(id):
 6  AgentSession.prompt(content) при непустом pending (задачи и субагенты): сначала все
    уведомления по одному user-сообщению в порядке settledAt (субагентов — по времени итоговой
    записи; при равенстве — по id), затем content пользователя; всё — в одном ходе (§17.3.8, шаг 6)
+   механизм — Agent.prompt(content, leading: [(уведомление, JobNoticeOrigin(id)), …]): leading
+   встаёт в транскрипт до content со своим origin и не входит в TurnStarted.input (§5.4, шаг 1;
+   §5.6); не через steer — steering опрашивается после слов пользователя (§5.4, шаг 3)
+   (design.md change add-background-jobs, D8)
 ```
 
 Фразы статуса (фиксированы):
@@ -772,7 +776,7 @@ notice: false}` для каждой скопированной задачи бе
 | `ToolCallFinished(exec)` | `tool_call_update` | `status: "completed"`, `content`: терминал (внешний режим) и текст запуска |
 | `JobStarted`, `JobSettled` | — | лог `job.start` / `job.end`; доска (ниже) |
 | уведомление (`origin: "job_notice"`) | — | в ленту как `user_message_chunk` не отправляется ни вживую, ни при реплее (как `subagent_notice`, §13.5, шаг 5) |
-| `job_output`, `job_kill` | `tool_call` … `tool_call_update` | обычные вызовы: `kind` `read` / `think`, `title` `Read output of <id>` / `Stop background job <id>` |
+| `job_output`, `job_kill` | `tool_call` … `tool_call_update` | обычные вызовы: `kind` `read` / `other` (не `think`: остановка процесса — не рассуждение; design.md change `add-background-jobs`, D1), `title` `Read output of <id>` (без `id` — `List background jobs`) / `Stop background job <id>` |
 | уступка (§17.9.7) | `tool_call_update` | `status: "completed"`, текст §17.7.3.5; терминал остаётся в `content` |
 
 **Расширение (через OpenSpec change `add-subagent-board`, этап 5; решение Q3 change `add-background-jobs`: одна доска на субагентов и задачи).** Согласование:

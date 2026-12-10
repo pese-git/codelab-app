@@ -66,7 +66,7 @@
 **Вывод**: вывод задачи SHALL попадать в кольцо, в ответ `job_output` и в уведомление как есть, без маскирования, так же как вывод обычного `exec` (решение R8-1; design.md change `add-background-jobs`, D9). Строка без `\n` сбрасывается при 4096 байтах или через 250 мс без новых чанков. Позиции `offset` считаются в байтах UTF-8 исходного потока. Кольцо SHALL хранить не больше `jobs.buffer_bytes` байт: старые строки вытесняются целиком, а строка длиннее кольца хранится своими последними байтами (не больше `jobs.buffer_bytes`, начало — на границе символа UTF-8); её вытесненная голова при чтении обозначается заметкой о недоступных байтах, позиции потока при этом не перезапускаются. Сохранённые байты такой строки при следующем вытеснении SHALL подрезаться с головы ровно на нехватку места (до границы символа), а не вытесняться целиком (D7).
 
 **Наблюдаемость**:
-- `job.start` (info) — `session_id`, `job_id`, `tool_call_id`, `pid` (поле `kind` — с итерации 3, вместе с внешним режимом; design.md change `add-background-jobs`, D4);
+- `job.start` (info) — `session_id`, `job_id`, `tool_call_id`, `pid`, `max_duration_s` (срок жизни задачи в секундах, `JobSpec.maxDuration`) (поле `kind` — с итерации 3, вместе с внешним режимом; design.md change `add-background-jobs`, D4);
 - `job.end` (info) — `session_id`, `job_id`, `state`, `exit_code`, `signal`, `killed_by`, `duration_ms`, `output_bytes`;
 - `job.kill_timeout` (warning) — `session_id`, `job_id`.
 

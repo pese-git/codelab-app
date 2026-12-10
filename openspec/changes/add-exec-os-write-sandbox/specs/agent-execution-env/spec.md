@@ -89,3 +89,21 @@
 #### Scenario: Linux и Windows без механизма
 - **WHEN** `detectExecSandbox()` выполняется на Linux или Windows
 - **THEN** результат — `NoOsWriteSandbox` с причиной `not implemented on linux` или `not implemented on windows`, а `exec` с `writeProtection` запускает команду без песочницы, `writeProtected` — `false`
+
+### Requirement: Защита записи фоновых задач
+Фоновый запуск `BackgroundShell.spawn` (change `add-background-jobs`) SHALL получать ту же защиту записи, что `exec` (design.md, D13, «Фоновый режим из `add-background-jobs`»):
+- `BackgroundExecOptions.writeProtection: ExecWriteProtection?` — с той же семантикой, что `ExecOptions.writeProtection`; `BoundedEnv` и `ListingOverlayEnv` SHALL передавать его в `spawn` внутреннего env без изменений;
+- `exec` с `run_in_background` SHALL строить защиту тем же `ExecWriteGuard` на `toolCallId` запуска; запуск, одобренный человеком, идёт без защиты на весь срок жизни задачи;
+- `LocalExecutionEnv.spawn` с `MacSandboxExec` и непустым `writeProtection` SHALL запускать команду через `sandbox-exec` тем же профилем, что `exec`, либо возвращать `Err(ExecError(sandboxFailed))` без запуска (fail closed).
+
+#### Scenario: Фоновый запуск получает защиту вызова
+- **WHEN** модель вызывает `exec` с `run_in_background: true` в сессии над фейковым env со статусом `ExecSandboxActive('fake')`, без одобрения человека
+- **THEN** `spawn` получает `writeProtection` с теми же путями, что получил бы обычный `exec` того же вызова (`exec_background_sandbox_test.dart`)
+
+#### Scenario: Фоновая задача под защитой
+- **WHEN** на macOS с `MacSandboxExec` `spawn` запускает `sh -c 'sleep 0.3; echo y > .codelab/g; echo done'` с `writeProtection` на `.codelab`
+- **THEN** после выхода задачи файла `.codelab/g` нет, вывод содержит `done`, `writeProtected` — `true` (`local_background_sandbox_test.dart`)
+
+#### Scenario: Сбой песочницы у фонового запуска
+- **WHEN** `MacSandboxExec` настроен на несуществующий путь `sandbox-exec`, а `spawn` запускает `touch <t>/marker` с непустым `writeProtection`
+- **THEN** `spawn` возвращает `Err(ExecError(sandboxFailed))`, файла `<t>/marker` нет, задача не создаётся

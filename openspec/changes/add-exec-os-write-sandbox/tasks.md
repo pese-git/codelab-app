@@ -117,6 +117,10 @@
   - `detectExecSandbox()` — один раз в composition root;
   - параметр обнаружения в `ConfigCommands` для тестов;
   - строка `Exec sandbox:` и предупреждение (D9).
+- [ ] 3.7 `[agent]` Красные тесты защиты фоновых задач (D13, «Фоновый режим из `add-background-jobs`»; D14 change `add-background-jobs`; spec `agent-execution-env`, требование «Защита записи фоновых задач»):
+  - ядро: `test/tools/exec_background_sandbox_test.dart` — сценарий «Фоновый запуск получает защиту вызова» на фейковом `BackgroundShell` со статусом `ExecSandboxActive('fake')`; одобренный человеком запуск — без защиты; `BoundedEnv` и `ListingOverlayEnv` передают `writeProtection` в `spawn` (`bounded_env_background_test.dart`, `listing_overlay_env_background_test.dart`);
+  - `codelab_agent_io`: `test/env/local_background_sandbox_test.dart`, `@TestOn('mac-os')`, `skip` без `MacSandboxExec` — сценарии «Фоновая задача под защитой» и «Сбой песочницы у фонового запуска».
+- [ ] 3.8 `[agent]` Реализация 3.7: поле `BackgroundExecOptions.writeProtection` и признак `BackgroundProcess.writeProtected` (`lib/src/env/background_shell.dart`), проброс в обёртках, `ExecTool` строит защиту `ExecWriteGuard` на `toolCallId` запуска, `LocalExecutionEnv.spawn` запускает через `MacSandboxExec`. Обновить `docs/architecture/proposals/agent-core/17-9-background-commands.md` (защита записи фоновых задач) и `codelab_agent_io/doc`, если там описан `spawn`.
 
 ## 4. Проверка (`AGENTS.md` §21, затронутое)
 
