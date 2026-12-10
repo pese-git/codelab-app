@@ -121,12 +121,16 @@ void main() {
       expect(text.substring(0, close), isNot(contains('untrusted-content')));
     });
 
-    test('хвост доверенной задачи — без ограды', () async {
+    test('хвост доверенной задачи тоже огорожен: уведомление идёт в роли '
+        'user, авторитет выше результата инструмента (D6)', () async {
       final rig = await crashedDuringTurn('npm run dev');
 
       final text = noticesIn(rig.contexts[2]).single;
-      expect(text, contains('boom'));
-      expect(text, isNot(contains('untrusted-content')));
+      final close = text.indexOf('</job-notice>');
+      expect(
+        text.substring(close + '</job-notice>'.length),
+        '\n\n<untrusted-content source="exec">\nboom\n</untrusted-content>',
+      );
     });
   });
 

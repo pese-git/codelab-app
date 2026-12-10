@@ -1,6 +1,5 @@
-import '../tools/agent_tool.dart' show ContentTrust;
-import '../tools/builtin/job_format.dart' show formatJobDuration, jobElapsed;
 import '../tools/fence.dart';
+import 'job_duration.dart';
 import 'job_types.dart';
 
 /// Собирает текст сообщения `user` с уведомлением о завершении задачи
@@ -12,9 +11,13 @@ import 'job_types.dart';
 /// доставляет готовое сообщение; логики формата в рантайме быть не должно.
 ///
 /// Для чего: блок `<job-notice …>` составляет ядро, поэтому он не
-/// огораживается; хвост вывода пришёл от команды и у задачи `untrusted` идёт
-/// отдельным блоком внутри `<untrusted-content source="exec">` (D6, JOB-6),
-/// после закрывающего тега уведомления.
+/// огораживается; хвост вывода пришёл от команды и идёт отдельным блоком
+/// внутри `<untrusted-content source="exec">` после закрывающего тега
+/// уведомления (D6, JOB-6) ВСЕГДА, независимо от доверия задачи. Почему: в
+/// отличие от результата `job_output`/`job_kill` (ограда по доверию задачи)
+/// уведомление приходит в роли `user`, чей авторитет выше результата
+/// инструмента, и вывод даже доверенной команды не должен сойти за слова
+/// пользователя.
 ///
 /// Как использовать: `_Session` вызывает для каждого [JobNotice] из
 /// `JobManager.pendingNotices` и кладёт результат в `UserMessage`. Фраз про
@@ -36,10 +39,7 @@ String formatJobNotice(JobNotice notice) {
   if (tail.isEmpty) {
     return head;
   }
-  final body = job.trust == ContentTrust.untrusted
-      ? fenceUntrusted(tail, source: 'exec')
-      : tail;
-  return '$head\n\n$body';
+  return '$head\n\n${fenceUntrusted(tail, source: 'exec')}';
 }
 
 String _status(JobState state) => switch (state) {

@@ -5,6 +5,7 @@ import '../../prompts/prompts.g.dart';
 import '../agent_tool.dart';
 import '../truncate.dart';
 import 'common.dart';
+import '../../jobs/job_duration.dart';
 import 'job_format.dart';
 
 /// `job_output` — вывод фоновой команды и список задач сессии (design.md

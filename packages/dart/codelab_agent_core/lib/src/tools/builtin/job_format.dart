@@ -1,9 +1,4 @@
 import '../../jobs/job_types.dart';
-// Временный реэкспорт: `jobs/job_notice_text.dart` (файл ждёт решения
-// пользователя по ограде хвоста и пока не правится) всё ещё импортирует
-// длительность отсюда. После правки его импорта на `jobs/job_duration.dart`
-// строку удалить.
-export '../../jobs/job_duration.dart' show formatJobDuration, jobElapsed;
 import '../../jobs/job_duration.dart';
 import '../../llm/messages.dart';
 import '../agent_tool.dart';

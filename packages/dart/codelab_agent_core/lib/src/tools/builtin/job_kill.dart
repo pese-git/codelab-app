@@ -3,6 +3,7 @@ import '../../prompts/prompts.g.dart';
 import '../agent_tool.dart';
 import '../truncate.dart';
 import 'common.dart';
+import '../../jobs/job_duration.dart';
 import 'job_format.dart';
 
 /// `job_kill` — остановка фоновой команды своей сессии (design.md change
