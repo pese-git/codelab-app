@@ -597,8 +597,8 @@ void main() {
   });
 
   group('ошибки порта не теряются (§12)', () {
-    test('kill() бросает: лог job.kill_failed без текста ошибки, слот '
-        'освобождён как при kill_timeout', () async {
+    test('kill() бросает до сигнала: лог job.kill_failed без текста ошибки, '
+        'слот занят до выхода процесса и освобождается после', () async {
       jobs = manager(maxRunning: 1);
       final process = FakeBackgroundProcess(killThrows: true);
       final job = await startOk(process);
@@ -610,8 +610,29 @@ void main() {
       expect(logs.single.level, LogLevel.warning);
       expect(logs.single.fields, {'job_id': job.id});
       expect(logs.single.error, isNull);
-      expect(jobs.startRefusal(), isNull);
+      expect(jobs.lookup(job.id)!.state, JobState.killed);
+      expect(
+        jobs.startRefusal(),
+        isNotNull,
+        reason: 'сигнала не было: процесс мог остаться жить',
+      );
       expect(process.releaseCalls, 1);
+
+      await process.exit(signal: 'SIGKILL');
+      await pumpEventQueue();
+
+      expect(jobs.startRefusal(), isNull);
+    });
+
+    test('kill() бросает: closeAll не виснет (слоты после закрытия '
+        'не важны)', () async {
+      jobs = manager(maxRunning: 1);
+      final process = FakeBackgroundProcess(killThrows: true);
+      await startOk(process);
+
+      await jobs.closeAll();
+
+      expect(logger.eventsOf('job.kill_failed'), hasLength(1));
     });
 
     test('exited завершился ошибкой: лог job.exit_unknown, задача exited '

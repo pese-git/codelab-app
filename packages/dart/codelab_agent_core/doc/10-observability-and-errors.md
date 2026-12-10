@@ -82,7 +82,7 @@ flowchart LR
 | `job.start` | задача зарегистрирована | `job_id`, `tool_call_id`, `pid`, `max_duration_s` |
 | `job.end` | задача перешла в терминальное состояние | `job_id`, `state` (`exited`, `killed`, `timedOut`), `exit_code` или `signal`, `killed_by` (`model`, `sessionClose`, `timeout`), `duration_ms`, `output_bytes` |
 | `job.kill_timeout` | процесс не остановился за 5 с | `job_id`; состояние задачи всё равно `killed`. При отказе `start` (процесс уже создан, а слота нет) вместо `job_id` — `tool_call_id` |
-| `job.kill_failed` | `kill()` процесса бросил ошибку | `job_id` (или `tool_call_id` при отказе `start`); слот освобождается как при `job.kill_timeout`, текста ошибки нет |
+| `job.kill_failed` | `kill()` процесса бросил ошибку | `job_id` (или `tool_call_id` при отказе `start`); задача `killed`, но слот занят до фактического выхода процесса (сигнал мог не уйти); при `job.kill_timeout` слот освобождается сразу; текста ошибки нет |
 | `job.exit_unknown` | `exited` процесса завершился ошибкой | `job_id`; задача считается `exited` без кода |
 | `job.output_error` | ошибка потока вывода процесса | `job_id`; текста ошибки нет: он может нести вывод |
 | `job.release_failed` | `release()` процесса бросил ошибку | `job_id` (или `tool_call_id`); задача уже терминальна |

@@ -237,8 +237,10 @@ final class JobManager {
   /// Сколько уведомлений ждёт подтверждения.
   int get pendingNoticeCount => _notices.length;
 
-  /// Удаляет уведомление задачи [id] после записи сообщения `job_notice`.
-  /// Повтор и неизвестный id безвредны (D8).
+  /// Удаляет уведомление задачи [id], когда сообщение `job_notice` попало в
+  /// транскрипт хода (`MessageEnded`). Сбой записи журнала подтверждение не
+  /// отменяет — он отдельно доходит как `AgentError(storage)`. Повтор и
+  /// неизвестный id безвредны (D8).
   void acknowledgeNotice(JobId id) {
     final before = _notices.length;
     _notices.removeWhere((n) => n.id == id);
@@ -291,6 +293,7 @@ final class JobManager {
   }
 
   void _onExit(_Job job, ExecExit exit) {
+    job.processExited = true;
     if (job.state != JobState.running) {
       // Процесс вышел посреди остановки: состояние уже решено, но код выхода
       // нужен логу `job.end`.
@@ -321,7 +324,9 @@ final class JobManager {
   }
 
   Future<void> _stop(_Job job) async {
-    await _killBounded(job.process, {'job_id': job.id});
+    job.signalsMaybeUnsent = await _killBounded(job.process, {
+      'job_id': job.id,
+    });
     job.sink.finish();
     unawaited(job.chunks?.cancel());
     // По `job_kill` модели и закрытию сессии уведомление не нужно: о
@@ -334,9 +339,14 @@ final class JobManager {
 
   /// `kill()` не дольше [killTimeout]: истечение срока пишет
   /// `job.kill_timeout`, сбой `kill()` — `job.kill_failed` (оба warning, поля
-  /// [fields], без текста ошибки, D9). И то и другое освобождает слот: задача
-  /// уже терминальна, а ошибки не теряются (§12).
-  Future<void> _killBounded(
+  /// [fields], без текста ошибки, D9). Ожидание ограничено [killTimeout], поэтому
+  /// `closeAll` не виснет.
+  ///
+  /// Возвращает `true`, если `kill()` бросил: сигнал мог не уйти (на Linux без
+  /// `ps` обход дерева падает до первого `killPid`), и процесс жив. Тогда слот
+  /// остаётся за задачей до `process.exited` (D4, «Что занимает слот»). При
+  /// истечении срока сигналы уже отправлены, слот освобождается.
+  Future<bool> _killBounded(
     BackgroundProcess process,
     Map<String, Object?> fields,
   ) async {
@@ -359,6 +369,7 @@ final class JobManager {
     } else if (timedOut) {
       _logger.log(LogLevel.warning, 'job.kill_timeout', fields: fields);
     }
+    return failed;
   }
 
   /// Освобождение лучшее из возможного: задача уже терминальна, но сбой
@@ -501,9 +512,18 @@ final class _Job {
   /// Завершается, когда остановка закончена и процесс отпущен.
   final done = Completer<void>();
 
+  /// Процесс вышел (`exited` завершился, в том числе ошибкой).
+  var processExited = false;
+
+  /// `kill()` бросил: сигнал мог не уйти, процесс мог остаться жить.
+  var signalsMaybeUnsent = false;
+
   /// Слот занят, пока процесс работает или ещё останавливается: вышедший сам
-  /// процесс слот освобождает сразу.
+  /// процесс слот освобождает сразу. После сбоя `kill()` задача `killed`, но
+  /// слот держится до фактического выхода процесса. Закрытый менеджер новых
+  /// запусков не принимает (`startRefusal`), поэтому там слоты не важны.
   bool get occupiesSlot =>
       state == JobState.running ||
-      (state != JobState.exited && !done.isCompleted);
+      (state != JobState.exited &&
+          (!done.isCompleted || (signalsMaybeUnsent && !processExited)));
 }
