@@ -162,7 +162,7 @@ abstract final class Prompts {
     id: 'tool_descriptions.exec',
     vars: {},
     text:
-        'Run a non-interactive shell command in the workspace. The tail of the output and a non-zero exit code are returned.',
+        'Run a non-interactive shell command in the workspace. The tail of the output and a non-zero exit code are returned. A command that exceeds the timeout is stopped and reported as failed.',
   );
   static const toolDescriptionsLs = PromptTemplate(
     id: 'tool_descriptions.ls',
@@ -236,7 +236,7 @@ abstract final class Prompts {
     vars: {'maxLines', 'defaultTimeout'},
     tools: {'exec'},
     text:
-        '# Running commands\n\n- Run only non-interactive commands: there is no input, and a command waiting for it hangs\n  until the timeout.\n- The default timeout is {{defaultTimeout}} seconds; pass a longer timeout for slow builds and\n  test runs.\n- The output is cut to the last {{maxLines}} lines. A non-zero exit code is reported at the\n  end: read the error and fix the cause.\n- Do not use commands to read or search files when a dedicated tool exists.',
+        '# Running commands\n\n- Run only non-interactive commands: there is no input, and a command waiting for it hangs\n  until the timeout.\n- The default timeout is {{defaultTimeout}} seconds; pass a longer timeout for slow builds and\n  test runs.\n- A command that does not finish by itself is stopped when the timeout expires. A timeout\n  is a failure, not a sign that the command is running or has succeeded.\n- The output is cut to the last {{maxLines}} lines. A non-zero exit code is reported at the\n  end: read the error and fix the cause.\n- Do not use commands to read or search files when a dedicated tool exists.',
   );
   static const toolsListing = PromptTemplate(
     id: 'tools.listing',

@@ -19,6 +19,14 @@ const _maxTimeout = 3600;
 /// Как использовать: модель передаёт `command` и при необходимости `timeout`
 /// и `cwd`; инструмент регистрируется при включённой capability `shellExec`.
 ///
+/// Таймаут (design.md change `add-background-jobs`, D10): результат честно
+/// говорит, что команда не завершилась и успехом или «работающим» процессом её
+/// считать нельзя; префикс `[Command timed out after <t> s and was terminated`
+/// сохранён для поиска в журналах. Если у сессии есть фоновый режим
+/// ([backgroundEnabled], то есть в схеме есть `run_in_background`), последней
+/// строкой идёт подсказка про фон; без него подсказки нет — инструмент не
+/// называет недоступных возможностей (§6.4).
+///
 /// Подсказка Q23 (design.md change `add-agent-skills`, D5, D17): если env
 /// сессии — клиент ACP, он отклонит `cwd` вне рабочей папки, поэтому `cwd` в
 /// каталоге навыка инструмент отклоняет сам, до вызова env, и подсказывает
@@ -30,6 +38,7 @@ final class ExecTool extends AgentTool {
   ExecTool({
     List<String> readOnlyRoots = const [],
     this.execInReadOnlyRoots = false,
+    this.backgroundEnabled = false,
   }) : readOnlyRoots = List.unmodifiable(readOnlyRoots);
 
   /// Каталоги навыков вне рабочей папки сессии.
@@ -37,6 +46,10 @@ final class ExecTool extends AgentTool {
 
   /// Env сессии исполняет команды на машине агента: `cwd` в навыке допустим.
   final bool execInReadOnlyRoots;
+
+  /// У сессии есть фоновый режим: к тексту таймаута добавляется подсказка
+  /// `run_in_background` (D10). Рантайм выставляет флаг вместе с параметром схемы.
+  final bool backgroundEnabled;
 
   @override
   String get name => 'exec';
@@ -138,7 +151,7 @@ final class ExecTool extends AgentTool {
         ]);
         return ToolExecutionResult([TextContent(text)], isError: failed);
       case Err(:final error):
-        return _failure(error, cwd, ctx, notes);
+        return _failure(error, cwd, ctx, notes, backgroundEnabled);
     }
   }
 
@@ -147,13 +160,19 @@ final class ExecTool extends AgentTool {
     String cwd,
     ToolContext ctx,
     List<String> notes,
+    bool backgroundEnabled,
   ) {
     final seconds = ((error.duration ?? Duration.zero).inMilliseconds / 1000)
         .toStringAsFixed(1);
     final text = switch (error.code) {
       ExecErrorCode.timeout => _join([
         _tail(error.outputTail),
-        '[Command timed out after $seconds s and was terminated]',
+        '[Command timed out after $seconds s and was terminated. It did not '
+            'finish: do not report it as successful or as still running.]',
+        if (backgroundEnabled)
+          '[Note: for a command that keeps running until stopped, such as a dev '
+              'server, a file watcher or an app run command, call exec again '
+              'with run_in_background: true.]',
       ]),
       ExecErrorCode.aborted => _join([
         _tail(error.outputTail),

@@ -24,10 +24,10 @@
 
 ### Честный таймаут (не зависит от фона, может идти первым PR)
 
-- [ ] 1.1 `[agent]` Красные тесты: `test/tools/exec_timeout_text_test.dart` — сценарии `agent-tools` «Таймаут exec без фонового режима» и «Таймаут exec с фоновым режимом» (второй — через флаг конструктора `ExecTool`); golden инструментов обновляется.
-- [ ] 1.2 `[agent]` Реализация 1.1: `tools/builtin/exec.dart` `_failure` — текст D10; doc-комментарий `ExecTool` переводится и дополняется ссылкой на D10.
-- [ ] 1.3 `[agent]` Красные тесты промптов: golden `test/prompts/golden/*` с новым `tools/exec`; `prompts_sync_test.dart` (`agent-prompts` «Синхронизация промптов»).
-- [ ] 1.4 `[agent]` Реализация 1.3: `prompts/tools/exec.md`, `prompts/tool_descriptions/exec.md` — тексты пишутся заново (`AGENTS.md` §5); `fvm dart run tool/gen_prompts.dart`.
+- [x] 1.1 `[agent]` Красные тесты: `test/tools/exec_timeout_text_test.dart` — сценарии `agent-tools` «Таймаут exec без фонового режима» и «Таймаут exec с фоновым режимом» (второй — через флаг конструктора `ExecTool`); golden инструментов обновляется.
+- [x] 1.2 `[agent]` Реализация 1.1: `tools/builtin/exec.dart` `_failure` — текст D10; doc-комментарий `ExecTool` переводится и дополняется ссылкой на D10.
+- [x] 1.3 `[agent]` Красные тесты промптов: golden `test/prompts/golden/*` с новым `tools/exec`; `prompts_sync_test.dart` (`agent-prompts` «Синхронизация промптов»).
+- [x] 1.4 `[agent]` Реализация 1.3: `prompts/tools/exec.md`, `prompts/tool_descriptions/exec.md` — тексты пишутся заново (`AGENTS.md` §5); `fvm dart run tool/gen_prompts.dart`.
 
 ### Порт и локальный env
 
