@@ -791,7 +791,7 @@ UI НЕ ДОЛЖЕН показывать сырое `PlatformException.toString
 
 ### 40а. Запрет сна: порт `SystemSleepBlocker`
 
-Источник — change [`add-session-management-actions`](../../openspec/changes/add-session-management-actions/design.md), D6; spec `app-settings` «Запрет сна во время активной сессии на странице General». Кандидат-плагин wake lock и его проверка на Windows, macOS и Linux — `technology-stack.md` §20к (не проверен, проверка — задача адаптера).
+Источник — change [`add-session-management-actions`](../../openspec/changes/archive/2026-12-09-add-session-management-actions/design.md), D6; spec `app-settings` «Запрет сна во время активной сессии на странице General». Кандидат-плагин wake lock и его проверка на Windows, macOS и Linux — `technology-stack.md` §20к (не проверен, проверка — задача адаптера).
 
 Пока в сессии идёт ход (и, по решению пользователя, пока сессия ждёт approval), desktop удерживает системный wake lock, чтобы ОС не усыпила машину посреди долгой работы. Возможность оформлена по схеме §8 (порт + адаптер платформы), а не прямым вызовом плагина из фичи:
 
