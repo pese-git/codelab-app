@@ -99,7 +99,8 @@ void main() {
     expect(outcome.outcome, ToolOutcome.failed);
     expect(
       textOf(outcome),
-      'still running\n\n[Command timed out after 1.5 s and was terminated]',
+      'still running\n\n[Command timed out after 1.5 s and was terminated. It '
+      'did not finish: do not report it as successful or as still running.]',
     );
   });
 
