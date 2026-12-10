@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/testing.dart';
@@ -410,6 +411,102 @@ void main() {
     });
   });
 
+  group('курсор модели (D7)', () {
+    Future<JobSnapshot> withOutput() async {
+      final process = FakeBackgroundProcess();
+      final job = await startOk(process);
+      process.emit('one\ntwo\nthree\n'); // 4 + 4 + 6 байт
+      await pumpEventQueue();
+      return job;
+    }
+
+    test('read without offset and tail starts at 0 for a new job', () async {
+      final job = await withOutput();
+
+      final read = await jobs.read(job.id);
+
+      expect(read.from, 0);
+      expect(read.text, 'one\ntwo\nthree\n');
+    });
+
+    test('read without offset and tail starts at the cursor', () async {
+      final job = await withOutput();
+      jobs.advanceCursor(job.id, 4);
+
+      final read = await jobs.read(job.id);
+
+      expect(read.from, 4);
+      expect(read.text, 'two\nthree\n');
+    });
+
+    test('read never moves the cursor', () async {
+      final job = await withOutput();
+      jobs.advanceCursor(job.id, 4);
+
+      await jobs.read(job.id);
+      await jobs.read(job.id, offset: 8);
+      await jobs.read(job.id, tailLines: 1);
+      final again = await jobs.read(job.id);
+
+      expect(again.from, 4);
+    });
+
+    test('an explicit offset overrides the cursor', () async {
+      final job = await withOutput();
+      jobs.advanceCursor(job.id, 8);
+
+      final read = await jobs.read(job.id, offset: 0);
+
+      expect(read.from, 0);
+    });
+
+    test('advanceCursor is monotonic: a smaller value is ignored', () async {
+      final job = await withOutput();
+
+      jobs.advanceCursor(job.id, 8);
+      jobs.advanceCursor(job.id, 4);
+      jobs.advanceCursor(job.id, 0);
+
+      expect((await jobs.read(job.id)).from, 8);
+      jobs.advanceCursor(job.id, 14);
+      expect((await jobs.read(job.id)).from, 14);
+    });
+
+    test('tail does not read the cursor', () async {
+      final job = await withOutput();
+      jobs.advanceCursor(job.id, 14);
+
+      final read = await jobs.read(job.id, tailLines: 2);
+
+      expect(read.text, 'two\nthree\n');
+      expect(read.from, 4);
+    });
+  });
+
+  group('гонка за последний слот (D4, две фазы)', () {
+    test('both startRefusal are null, the second start is refused', () async {
+      final ids = _ScriptedIds(['aaaaaaaa']); // вторая выдача id упала бы
+      jobs = manager(maxRunning: 1, ids: ids);
+      // Оба exec прошли startRefusal до своих spawn.
+      expect(jobs.startRefusal(), isNull);
+      expect(jobs.startRefusal(), isNull);
+      final first = FakeBackgroundProcess();
+      final second = FakeBackgroundProcess();
+
+      final a = await jobs.start(spec(toolCallId: 'a'), first);
+      final b = await jobs.start(spec(toolCallId: 'b'), second);
+
+      expect(a, isA<Ok<JobSnapshot, String>>());
+      expect(b, isA<Err<JobSnapshot, String>>());
+      expect((b as Err<JobSnapshot, String>).error, contains('at most 1'));
+      expect(jobs.list(), hasLength(1));
+      expect(first.killCalls, 0);
+      expect(second.killCalls, 1);
+      expect(second.releaseCalls, 1);
+      expect(ids.counts, hasLength(1), reason: 'id для отказа не выдан');
+    });
+  });
+
   group('закрытие', () {
     test(
       'closeAll stops running jobs in parallel; a stubborn one is killed after the timeout',
@@ -540,6 +637,35 @@ void main() {
       expect(tail.length, lessThanOrEqualTo(2048));
       expect(tail, endsWith('019${'x' * 196}\n'));
       expect(tail, matches(RegExp(r'^\d{3}x')));
+    });
+
+    test('a single line longer than 2048 bytes gives its last bytes', () async {
+      final process = FakeBackgroundProcess();
+      await startOk(process);
+      process.emit('${'x' * 5000}\n');
+      await pumpEventQueue();
+      await process.exit(exitCode: 1);
+      await pumpEventQueue();
+
+      final tail = jobs.pendingNotices.single.tail;
+
+      expect(utf8.encode(tail).length, 2048);
+      expect(tail, '${'x' * 2047}\n');
+    });
+
+    test('a long Cyrillic line is cut on a character boundary', () async {
+      final process = FakeBackgroundProcess();
+      await startOk(process);
+      process.emit('${'я' * 3000}\n'); // 6001 байт
+      await pumpEventQueue();
+      await process.exit(exitCode: 1);
+      await pumpEventQueue();
+
+      final tail = jobs.pendingNotices.single.tail;
+
+      expect(utf8.encode(tail).length, lessThanOrEqualTo(2048));
+      expect(tail, matches(RegExp(r'^я+\n$')));
+      expect(tail.length, greaterThan(1000));
     });
 
     test('job_kill by the model queues no notice', () async {

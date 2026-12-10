@@ -1,4 +1,8 @@
+import 'dart:convert';
+
 import 'package:codelab_agent_core/codelab_agent_core.dart';
+// Приёмник внутренний и в барель не экспортируется (D4).
+import 'package:codelab_agent_core/src/jobs/job_output_sink.dart';
 import 'package:codelab_agent_core/testing.dart';
 import 'package:test/test.dart';
 
@@ -240,6 +244,110 @@ void main() {
 
       expect(sink.total, 1025 * 1024);
       expect(sink.availableFrom, 1024);
+    });
+  });
+
+  group(
+    'строка длиннее кольца (D7, agent-runtime «Строка длиннее кольца»)',
+    () {
+      const ring = 65536;
+
+      test('an ASCII line of 100000 bytes keeps the last 65536', () {
+        final sink = sink0(bufferBytes: ring);
+
+        sink.add('${'a' * 99999}\n');
+
+        expect(sink.total, 100000);
+        expect(sink.availableFrom, 34464);
+        final slice = sink.read(0);
+        expect(slice.gaps, [(0, 34464)]);
+        expect(slice.from, 0);
+        expect(slice.to, 100000);
+        expect(slice.total, 100000);
+        expect(utf8.encode(slice.text).length, ring);
+        expect(slice.text, '${'a' * 65535}\n');
+      });
+
+      test('a Cyrillic line starts at a UTF-8 character boundary', () {
+        final sink = sink0(bufferBytes: ring);
+
+        // 50000 символов по 2 байта и перевод строки: 100001 байт. Сырой
+        // старт хвоста 34465 попадает внутрь символа и сдвигается на 34466.
+        sink.add('${'я' * 50000}\n');
+
+        expect(sink.total, 100001);
+        expect(sink.availableFrom, 34466);
+        final slice = sink.read(0);
+        expect(slice.gaps, [(0, 34466)]);
+        expect(slice.text, '${'я' * 32767}\n');
+        expect(utf8.encode(slice.text).length, lessThanOrEqualTo(ring));
+      });
+
+      test('tail counts the stored tail of such a line as one line', () {
+        final sink = sink0(bufferBytes: ring);
+        sink.add('ab\n');
+        sink.add('${'a' * 99999}\n');
+
+        final one = sink.tail(1);
+        final several = sink.tail(5);
+
+        expect(sink.total, 100003);
+        expect(one.text, '${'a' * 65535}\n');
+        expect(one.from, sink.availableFrom);
+        expect(one.total, 100003);
+        expect(
+          several.text,
+          one.text,
+          reason: 'старые куски вытеснены целиком',
+        );
+      });
+
+      test('an earlier short line is evicted whole, positions keep going', () {
+        final sink = sink0(bufferBytes: ring);
+        sink.add('ab\n');
+
+        sink.add('${'a' * 99999}\n');
+        sink.add('next\n');
+
+        expect(sink.total, 100008);
+        expect(sink.read(sink.availableFrom).text, endsWith('a\nnext\n'));
+        expect(sink.read(100003).text, 'next\n');
+      });
+    },
+  );
+
+  group('offset внутри многобайтного символа (D7)', () {
+    test('is moved forward to the next character boundary', () {
+      final sink = sink0();
+      sink.add('привет\n');
+
+      final slice = sink.read(1); // середина 'п' (байты 0-1)
+
+      expect(slice.from, 2);
+      expect(slice.text, 'ривет\n');
+      expect(slice.to, 13);
+      expect(slice.gaps, isEmpty);
+    });
+
+    test('a position on a boundary is kept', () {
+      final sink = sink0();
+      sink.add('привет\n');
+
+      final slice = sink.read(2);
+
+      expect(slice.from, 2);
+      expect(slice.text, 'ривет\n');
+    });
+
+    test('a position beyond total is clamped to total', () {
+      final sink = sink0();
+      sink.add('a\n');
+
+      final slice = sink.read(99);
+
+      expect(slice.from, 2);
+      expect(slice.to, 2);
+      expect(slice.text, isEmpty);
     });
   });
 }
