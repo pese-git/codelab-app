@@ -163,7 +163,7 @@ void main() {
       expect(
         mask({
           'enabled': {'x': 'v'},
-        }, 'jobs'),
+        }, 'hooks'),
         opaque,
       );
     });

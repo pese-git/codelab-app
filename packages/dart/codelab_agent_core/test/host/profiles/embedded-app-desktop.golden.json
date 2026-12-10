@@ -42,6 +42,13 @@
     },
     "skills": {
       "state": "on"
+    },
+    "backgroundJobs": {
+      "state": "transport",
+      "transports": [
+        "local"
+      ],
+      "reason": "процессы хоста; итерация 1 — только локальное исполнение"
     }
   },
   "toolNames": [

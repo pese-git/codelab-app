@@ -79,6 +79,7 @@ export 'src/llm/decorators/watchdog.dart';
 // `JobOutputSink` внутренний и не экспортируется.
 export 'src/jobs/job_manager.dart' show JobManager;
 export 'src/jobs/job_types.dart';
+export 'src/jobs/jobs_config.dart' show JobsConfig;
 export 'src/llm/builtin_models.dart'
     show builtinModelInfo, safeDefaultContextWindow;
 export 'src/llm/errors.dart';

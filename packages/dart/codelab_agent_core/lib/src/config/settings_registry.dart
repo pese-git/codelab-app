@@ -199,6 +199,9 @@ SettingDescriptor _shared(
   layers: layers,
 );
 
+/// Причина `fileOnly` для ключей раздела `jobs` (D12).
+const _jobsReason = 'background job limits are configured in the config file';
+
 /// Причина `fileOnly` для ключей раздела `skills` (D11).
 const _skillsReason = 'skills are configured in the config file';
 
@@ -636,6 +639,56 @@ final List<SettingDescriptor> _descriptors = List.unmodifiable([
     'Turn time without waiting for approvals.',
   ),
 
+  // ---- Jobs (change `add-background-jobs`, D12) ------------------------------
+  _shared(
+    'jobs.enabled',
+    SettingType.bool,
+    'Background jobs',
+    'Background commands',
+    'Let the agent run commands in the background (needs a restart).',
+    defaultValue: true,
+    restartRequired: true,
+  ),
+  _fileOnly(
+    'jobs.max_running',
+    SettingType.int,
+    'Background jobs',
+    'Max running jobs',
+    'Background commands running at the same time in one session.',
+    _jobsReason,
+    defaultValue: 4,
+    min: 1,
+    max: 16,
+  ),
+  _fileOnly(
+    'jobs.max_duration',
+    SettingType.duration,
+    'Background jobs',
+    'Max duration',
+    'How long a background command may run (1m to 168h).',
+    _jobsReason,
+    defaultValue: '28800s',
+  ),
+  _fileOnly(
+    'jobs.buffer_bytes',
+    SettingType.int,
+    'Background jobs',
+    'Output buffer',
+    'Bytes of output kept in memory for one background command.',
+    _jobsReason,
+    defaultValue: 1048576,
+    min: 65536,
+    max: 16777216,
+  ),
+  _fileOnly(
+    'jobs.log_max_bytes',
+    SettingType.int,
+    'Background jobs',
+    'Output log limit',
+    'Size limit of the output log file of a job (not applied in this version).',
+    'not applied in this version',
+  ),
+
   // ---- Subagents (change `add-subagents-and-tasks`, D17, D22) ---------------
   _shared(
     'subagents.enabled',
@@ -1057,7 +1110,6 @@ final List<SettingDescriptor> _descriptors = List.unmodifiable([
   ),
 
   // ---- Sections after the MVP (opaque in this build) -----------------------
-  _opaque('jobs'),
   _opaque('hooks'),
   _opaque('plugins'),
   _opaque('a2a'),

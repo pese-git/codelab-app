@@ -301,6 +301,25 @@ void main() {
     });
   });
 
+  group('сценарий «Фон без shellExec»', () {
+    test('capability backgroundJobs включена, shellExec выключена: exec не '
+        'зарегистрирован, job_* нет, лога job.session_off нет', () async {
+      final rig = build(
+        narrow: {
+          ...noListing,
+          HostCapability.shellExec: const CapabilityOff('нет процессов'),
+        },
+      );
+
+      final request = await firstRequest(rig);
+
+      expect(toolNamesOf(request), isNot(contains('exec')));
+      expect(toolNamesOf(request), isNot(contains('job_output')));
+      expect(toolNamesOf(request), isNot(contains('job_kill')));
+      expect(sessionOff(rig), isEmpty);
+    });
+  });
+
   group('jobs.enabled: false', () {
     test('нет фонового режима, лог job.session_off с config_disabled, '
         'capability в offReasons не попадает', () async {

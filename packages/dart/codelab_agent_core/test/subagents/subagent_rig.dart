@@ -333,13 +333,16 @@ Future<void> pumpUntil(
 /// (agent-runtime «Живая перезагрузка конфигурации»; CFG-15).
 final class LayeredConfigSource implements ConfigSource {
   LayeredConfigSource([Map<String, Object?>? user])
-    : user = user ?? windowedValues(baseValues()) {
-    _initial = _load();
-  }
+    : user = user ?? windowedValues(baseValues());
 
   /// Слой пользователя; тест правит его между перезагрузками.
   final Map<String, Object?> user;
-  late ConfigLoadResult _initial;
+
+  /// Первая загрузка откладывается до первого обращения: тест правит слой
+  /// `user` сразу после конструктора (`LayeredConfigSource()..user['jobs'] =
+  /// …`), и снимок открытия должен видеть эту правку (change
+  /// `add-background-jobs`, задача 1.17).
+  late final ConfigLoadResult _initial = _load();
 
   ConfigLoadResult _load() {
     final result = CoreConfig.fromLayers([layer(user)], environment: const {});

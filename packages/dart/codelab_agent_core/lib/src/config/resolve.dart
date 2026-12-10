@@ -11,6 +11,7 @@ import '../permissions/modes.dart';
 import '../permissions/pattern.dart';
 import '../permissions/policy.dart';
 import '../skills/skills_config.dart';
+import '../jobs/jobs_config.dart';
 import '../subagents/subagents_config.dart';
 import '../secrets/secret_names.dart';
 import '../secrets/secret_template.dart';
@@ -385,6 +386,7 @@ ConfigLoadResult _resolve(
             projectContextMaxBytes: full.projectContextMaxBytes,
             skills: full.skills,
             subagents: full.subagents,
+            jobs: full.jobs,
             trustedProjects: full.trustedProjects,
             projectRoot: projectRoot,
             withoutProject: bare,
@@ -606,6 +608,7 @@ final class _Builder {
       projectContextMaxBytes: projectContextMaxBytes,
       skills: skills,
       subagents: subagents,
+      jobs: _jobs(),
       trustedProjects:
           pinnedTrustedProjects ?? _trustedRoots(layers, environment),
     );
@@ -1978,6 +1981,55 @@ final class _Builder {
     );
   }
 
+  /// Раздел `jobs` (change `add-background-jobs`, D12): диапазоны ключей;
+  /// значение вне диапазона — проблема конфига, ключ остаётся с умолчанием.
+  /// Верхняя граница `max_duration` — 168h (7 суток): разбор длительности
+  /// суффикса `d` не знает.
+  JobsConfig _jobs() {
+    const defaults = JobsConfig();
+    int bounded(String key, int lower, int upper, int fallback) {
+      final value = _int(['jobs', key]);
+      if (value == null) {
+        return fallback;
+      }
+      if (value < lower || value > upper) {
+        _bad(
+          ['jobs', key],
+          'must be between $lower and $upper',
+          kind: ConfigIssueKind.value,
+        );
+        return fallback;
+      }
+      return value;
+    }
+
+    var duration = defaults.maxDuration;
+    final value = _dur(['jobs', 'max_duration']);
+    if (value != null) {
+      if (value < const Duration(minutes: 1) ||
+          value > const Duration(hours: 168)) {
+        _bad(
+          ['jobs', 'max_duration'],
+          'must be between 1m and 168h',
+          kind: ConfigIssueKind.value,
+        );
+      } else {
+        duration = value;
+      }
+    }
+    return JobsConfig(
+      enabled: _bool(['jobs', 'enabled']) ?? defaults.enabled,
+      maxRunning: bounded('max_running', 1, 16, defaults.maxRunning),
+      maxDuration: duration,
+      bufferBytes: bounded(
+        'buffer_bytes',
+        65536,
+        16777216,
+        defaults.bufferBytes,
+      ),
+    );
+  }
+
   /// Раздел `subagents` (change `add-subagents-and-tasks`, D17): диапазоны
   /// ключей; значение вне диапазона — проблема конфига, ключ остаётся со
   /// значением по умолчанию.
@@ -2188,7 +2240,6 @@ final class _Builder {
   static const _afterMvpCapabilities = {
     'network',
     'language_servers',
-    'background_jobs',
     'memory',
     'user_questions',
     'user_hooks',

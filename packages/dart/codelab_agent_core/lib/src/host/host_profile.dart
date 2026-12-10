@@ -28,6 +28,15 @@ enum HostCapability {
   /// (`profile.<name>.skills: off`, HOST-4). `skills.enabled: false` capability
   /// не трогает: настройка действует на сессии своей папки (Q45).
   skills,
+
+  /// Фоновые команды: `run_in_background` у `exec`, `job_output`, `job_kill`
+  /// (design.md change `add-background-jobs`, D3). Нужны процессы на машине
+  /// агента, поэтому в итерации 1 — `{local}` у всех профилей; `agent-serve`
+  /// без локального исполнения остаётся без фона по env сессии (лог
+  /// `job.session_off`), а не по профилю. Сужает её профиль
+  /// (`profile.<name>.background_jobs: off`, HOST-4); `jobs.enabled: false`
+  /// capability не трогает (D12).
+  backgroundJobs,
 }
 
 sealed class CapabilityState {
@@ -93,6 +102,9 @@ final class HostProfile {
         'http',
       }, 'серверы MCP: процесс клиента и streamable HTTP'),
       HostCapability.skills: CapabilityOn(),
+      HostCapability.backgroundJobs: CapabilityTransport({
+        'local',
+      }, 'процессы на машине агента; итерация 1 — только локальное исполнение'),
     }, ModeId.standard),
     // Профили встроенного агента различаются только хостом, а не
     // возможностями: те же состояния и режим, что у `embedded-cli` (§10.4;
@@ -124,6 +136,9 @@ final class HostProfile {
       'http',
     }, 'серверы MCP: процессы хоста и streamable HTTP'),
     HostCapability.skills: CapabilityOn(),
+    HostCapability.backgroundJobs: CapabilityTransport({
+      'local',
+    }, 'процессы хоста; итерация 1 — только локальное исполнение'),
   };
 
   final String name;

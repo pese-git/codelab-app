@@ -24,6 +24,7 @@ import '../config/folder_session_config.dart';
 import '../config/host_settings.dart';
 import '../config/project_config.dart';
 import '../config/key_path.dart' show isAbsolutePath, pathComponents, samePath;
+import '../env/background_shell.dart';
 import '../env/bounded_env.dart';
 import '../env/execution_env.dart';
 import '../llm/event_stream.dart';
@@ -70,7 +71,11 @@ import '../session/session_writer.dart';
 import '../session/summary.dart';
 import '../session/tree.dart';
 import '../tools/agent_tool.dart';
+import '../jobs/job_manager.dart';
+import '../jobs/jobs_config.dart';
 import '../tools/builtin/exec.dart';
+import '../tools/builtin/job_kill.dart';
+import '../tools/builtin/job_output.dart';
 import '../tools/builtin/read.dart';
 import '../tools/builtin/skill.dart';
 import '../tools/executor.dart';
@@ -577,8 +582,18 @@ final class AgentRuntimeImpl implements AgentRuntime {
     }
     final registry = ToolRegistry();
     for (final tool in spec.tools) {
+      // Фон — только у корня (JOB-10, D3): ребёнок получает `exec` без
+      // `run_in_background`, а `job_*` в его набор не попадают.
+      if (tool is JobOutputTool || tool is JobKillTool) {
+        continue;
+      }
       registry.register(
-        tool is SubagentTool && nested != null
+        tool is ExecTool && tool.backgroundEnabled
+            ? ExecTool(
+                readOnlyRoots: tool.readOnlyRoots,
+                execInReadOnlyRoots: tool.execInReadOnlyRoots,
+              )
+            : tool is SubagentTool && nested != null
             ? tool.nested(
                 manager: nested,
                 parentSessionId: childId,
@@ -1800,6 +1815,29 @@ final class AgentRuntimeImpl implements AgentRuntime {
     baseUrl: model.baseUrl.toString(),
   );
 
+  /// Причина, по которой корневая сессия остаётся без фона, или `null`, если
+  /// он включён (design.md change `add-background-jobs`, D3, D12, Q9).
+  ///
+  /// Порядок проверок: `jobs.enabled`, env без `BackgroundShell`, `exec`
+  /// реестра не встроенный (хост подменил инструмент — схему и поведение
+  /// хоста не меняем).
+  static String? _backgroundOffReason({
+    required JobsConfig jobsConfig,
+    required ExecutionEnv env,
+    required ToolRegistry registry,
+  }) {
+    if (!jobsConfig.enabled) {
+      return 'config_disabled';
+    }
+    if (env is! BackgroundShell) {
+      return 'env_unsupported';
+    }
+    if (registry.lookup('exec') is! ExecTool) {
+      return 'exec_replaced';
+    }
+    return null;
+  }
+
   /// Общая сборка новой и загруженной сессии: env, политика, агент,
   /// писатель журнала.
   Future<_Session> _open({
@@ -1903,11 +1941,54 @@ final class AgentRuntimeImpl implements AgentRuntime {
         sessionRegistry.lookup('read') is ReadTool) {
       sessionRegistry.register(ReadTool(skills: skills, root: canonicalCwd));
     }
-    if (readOnlyRoots.isNotEmpty &&
+    // Фоновые команды (change `add-background-jobs`, D3, D12): решение
+    // принимается один раз при открытии корневой сессии по снимку
+    // конфигурации; схема `exec` и `JobManager` берут лимиты из него, поэтому
+    // `reloadConfig` открытую сессию не меняет. Дочерние сессии идут другим
+    // путём (`_createChildSession`) и фона не получают (JOB-10).
+    final jobsConfig = settingsOf().jobs;
+    final backgroundOff = _backgroundOffReason(
+      jobsConfig: jobsConfig,
+      env: env,
+      registry: sessionRegistry,
+    );
+    final jobsOn =
+        profile.isOn(HostCapability.backgroundJobs) &&
+        profile.isOn(HostCapability.shellExec) &&
+        backgroundOff == null;
+    if (profile.isOn(HostCapability.backgroundJobs) &&
+        profile.isOn(HostCapability.shellExec) &&
+        backgroundOff != null) {
+      logger.log(
+        LogLevel.info,
+        'job.session_off',
+        fields: {'session_id': id.value, 'reason': backgroundOff},
+      );
+    }
+    final jobs = jobsOn
+        ? JobManager(
+            clock: services.clock,
+            ids: services.ids,
+            logger: BoundLogger(logger, {'session_id': id.value}),
+            maxRunning: jobsConfig.maxRunning,
+            bufferBytes: jobsConfig.bufferBytes,
+          )
+        : null;
+    if ((readOnlyRoots.isNotEmpty || jobsOn) &&
         sessionRegistry.lookup('exec') is ExecTool) {
       sessionRegistry.register(
-        ExecTool(readOnlyRoots: readOnlyRoots, execInReadOnlyRoots: execOnHost),
+        ExecTool(
+          readOnlyRoots: readOnlyRoots,
+          execInReadOnlyRoots: execOnHost,
+          backgroundEnabled: jobsOn,
+          backgroundMaxDuration: jobsConfig.maxDuration,
+        ),
       );
+    }
+    if (jobsOn) {
+      sessionRegistry
+        ..register(JobOutputTool())
+        ..register(JobKillTool());
     }
     // Субагенты (change `add-subagents-and-tasks`, D37, D36 Т5): `agent`
     // регистрируется в копии реестра сессии после `skill` и до MCP, только если
@@ -2017,6 +2098,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       clock: services.clock,
       logger: logger,
       tasks: taskList,
+      jobs: jobs,
     );
     final gate = profile.isOn(HostCapability.interactiveApproval)
         ? ports.gate ?? services.gate
@@ -2187,6 +2269,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       skillsConfig: settings.skills,
       modeFloor: settings.permissions.mode ?? profile.defaultMode,
       subagents: subagentManager,
+      jobs: jobs,
     );
     session._subagentsShown = windowOk;
     if (subagentManager != null) {
@@ -3197,7 +3280,9 @@ final class _Session implements AgentSession {
     required this.skillsConfig,
     required ModeId modeFloor,
     SubagentManager? subagents,
+    JobManager? jobs,
   }) : _subagents = subagents,
+       _jobs = jobs,
        _mode = mode,
        _modeFloor = modeFloor,
        agents = List.unmodifiable(agents),
@@ -3360,6 +3445,9 @@ final class _Session implements AgentSession {
   /// Менеджер потомков сессии; `null` — субагенты выключены в её конфигурации
   /// на момент создания (D37).
   final SubagentManager? _subagents;
+
+  /// Фоновые задачи сессии; `null` — фонового режима нет (D3, D12).
+  final JobManager? _jobs;
 
   /// Выбранный агент; `null` — `default`.
   AgentDefinition? _activeAgent;
@@ -4561,6 +4649,9 @@ final class _Session implements AgentSession {
     _agent.abort(const ShutdownCancel());
     _backgroundCancel?.cancel(const ShutdownCancel());
     await _subagents?.closeAll(const ShutdownCancel());
+    // Задачи не переживают сессию (JOB-6); полный порядок закрытия и гонки со
+    // spawn — задачи 1.19–1.20.
+    await _jobs?.closeAll();
     await _agent.waitForIdle();
     await _background;
     // Сжатие или смена по команде не должны писать в журнал после его

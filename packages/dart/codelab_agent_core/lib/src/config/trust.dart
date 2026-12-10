@@ -1,5 +1,6 @@
 import '../loop/turn_budget.dart';
 import '../skills/skills_config.dart';
+import '../jobs/jobs_config.dart';
 import '../subagents/subagents_config.dart';
 import 'config_issue.dart';
 import 'config_tree.dart';
@@ -109,6 +110,7 @@ import 'validate.dart' show configModeId;
     _lowerProjectContext(values, lower, warn);
     _lowerSkills(values, lower, warn);
     _lowerSubagents(values, lower, warn);
+    _lowerJobs(values, lower, warn);
   }
   if (isProject || !trusted) {
     _dropSkillRoots(values, warn);
@@ -450,6 +452,52 @@ void _lowerSubagents(
         'subagents.$key',
         'a project config can only lower the subagent limits; the limit of '
             'the global config is kept',
+      );
+    }
+  }
+}
+
+/// Ключи `jobs.*` недоверенного проекта: проект только ужесточает (design.md
+/// change `add-background-jobs`, D12; как `subagents`). Меньшие значения и
+/// `enabled: false` применяются, бо́льшие и `enabled: true` поверх `false`
+/// отбрасываются с `config.project.untrusted_key`.
+void _lowerJobs(
+  Map<String, Object?> values,
+  Map<String, Object?> lower,
+  void Function(String key, String reason) warn,
+) {
+  final section = values['jobs'];
+  if (section is! Map<String, Object?>) {
+    return;
+  }
+  final below = lower['jobs'] is Map<String, Object?>
+      ? lower['jobs'] as Map<String, Object?>
+      : const <String, Object?>{};
+  if (section['enabled'] == true && below['enabled'] == false) {
+    section.remove('enabled');
+    warn(
+      'jobs.enabled',
+      'a project config cannot switch background jobs back on; the setting '
+          'of the global config is kept',
+    );
+  }
+  const defaults = JobsConfig();
+  final fallbacks = <String, Object?>{
+    'max_running': defaults.maxRunning,
+    'max_duration': '8h',
+    'buffer_bytes': defaults.bufferBytes,
+  };
+  for (final MapEntry(:key, value: fallback) in fallbacks.entries) {
+    final own = section[key];
+    if (own == null) {
+      continue;
+    }
+    if (_greater(own, below[key] ?? fallback)) {
+      section.remove(key);
+      warn(
+        'jobs.$key',
+        'a project config can only lower the background job limits; the '
+            'limit of the global config is kept',
       );
     }
   }
