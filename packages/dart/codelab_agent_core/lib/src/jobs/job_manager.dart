@@ -3,11 +3,15 @@ import 'dart:convert';
 
 import '../cancel/cancel_token.dart';
 import '../env/background_shell.dart';
+import '../env/process_probe.dart';
+import '../loop/agent_events.dart'
+    show AgentEvent, JobSettled, JobStarted, SessionId;
 import '../util/clock.dart';
 import '../util/ids.dart';
 import '../util/logger.dart';
 import '../util/result.dart';
 import 'job_output_sink.dart';
+import 'job_time.dart';
 import 'job_types.dart';
 
 /// Владелец фоновых задач одной корневой сессии.
@@ -28,6 +32,13 @@ import 'job_types.dart';
 /// `job.output_error`, `job.release_failed` (без команды, `cwd`, вывода и
 /// текста ошибок — D9).
 ///
+/// Журнал (итерация 2, D13.3): менеджер ждёт вызова [emit] с `JobStarted`
+/// (до результата `exec`, JOB-2) и `JobSettled` (до постановки уведомления) —
+/// по образцу `SubagentManager`. Без [emit] событий нет (тесты менеджера без
+/// журнала). Время старта процесса и имя машины для записи `running` менеджер
+/// берёт у [probe] (D13.2). Восстановленные из журнала уведомления встают в
+/// очередь через [restoreFromJournal] (D13.7).
+///
 /// Как использовать: `_Session` создаёт менеджер при открытии сессии с
 /// включённым фоновым режимом, кладёт в `ToolServices.jobs` и зовёт
 /// [closeAll] в `close()`. `ExecTool` до `spawn` спрашивает [startRefusal],
@@ -43,9 +54,19 @@ final class JobManager {
     this.maxRunning = 4,
     this.bufferBytes = 1 << 20,
     this.killTimeout = const Duration(seconds: 5),
-  }) : _clock = clock,
+    SessionId? sessionId,
+    ProcessProbe? probe,
+    Future<void> Function(AgentEvent event)? emit,
+  }) : assert(
+         emit == null || sessionId != null,
+         'emit requires sessionId for the journal events',
+       ),
+       _clock = clock,
        _ids = ids,
-       _logger = logger;
+       _logger = logger,
+       _sessionId = sessionId,
+       _probe = probe,
+       _emit = emit;
 
   /// Лимит одновременно работающих задач (`jobs.max_running`).
   final int maxRunning;
@@ -59,6 +80,9 @@ final class JobManager {
   final Clock _clock;
   final IdGenerator _ids;
   final Logger _logger;
+  final SessionId? _sessionId;
+  final ProcessProbe? _probe;
+  final Future<void> Function(AgentEvent event)? _emit;
 
   static const _idAlphabet = '0123456789abcdefghijklmnopqrstuvwxyz';
   static const _noticeTailLines = 20;
@@ -69,6 +93,9 @@ final class JobManager {
   final _jobs = <JobId, _Job>{};
   final _order = <_Job>[];
   final _notices = <JobNotice>[];
+
+  /// `jobId` журнала, которых новый id не должен повторить (D13.7).
+  final _knownIds = <JobId>{};
   final _noticesChanged = StreamController<void>.broadcast();
   var _closing = false;
 
@@ -86,14 +113,33 @@ final class JobManager {
 
   /// Регистрирует уже запущенный [process] (D4, фаза 2).
   ///
-  /// Повторяет проверку [startRefusal] синхронно, до первого `await`: между
-  /// фазами был `await spawn`. При отказе останавливает и отпускает процесс,
-  /// id не выдаёт, задачу не регистрирует и возвращает `Err(текст)` — процесс
-  /// не остаётся без владельца ни на одном пути.
+  /// Повторяет проверку [startRefusal] синхронно: между фазами был `await
+  /// spawn`. При отказе останавливает и отпускает процесс, id не выдаёт,
+  /// задачу не регистрирует и возвращает `Err(текст)` — процесс не остаётся
+  /// без владельца ни на одном пути.
+  ///
+  /// С пробой процессов время старта читается ДО проверки (D13.2): между
+  /// проверкой и регистрацией `await` по-прежнему нет, а закрытие сессии,
+  /// начавшееся во время чтения, проверка увидит. Затем, с журналом, `await
+  /// emit(JobStarted)` — результат `exec` не уйдёт модели раньше записи
+  /// `running` (JOB-2, D13.3).
   Future<Result<JobSnapshot, String>> start(
     JobSpec spec,
     BackgroundProcess process,
   ) async {
+    final probe = _probe;
+    final pid = process.pid;
+    DateTime? processStart;
+    if (probe != null && pid != null) {
+      try {
+        final started = await probe.startTime(pid);
+        processStart = started == null ? null : wholeSecondsUtc(started);
+      } on Object {
+        // Ошибка пробы: времени старта нет, восстановление не опознает процесс
+        // и не тронет его (безопасная сторона, D13.2).
+        processStart = null;
+      }
+    }
     final refusal = startRefusal();
     if (refusal != null) {
       // Задачи ещё нет: в логах только вызов, который запустил процесс.
@@ -151,7 +197,39 @@ final class JobManager {
         'max_duration_s': spec.maxDuration.inSeconds,
       },
     );
-    return Ok(_snapshot(job));
+    final snapshot = _snapshot(job);
+    final emit = _emit;
+    if (emit != null) {
+      // Вызов эмита синхронен с регистрацией: `JobSettled` быстро вышедшего
+      // процесса встанет в очередь писателя после `JobStarted` (D13.3).
+      await _emitSafely(
+        job,
+        JobStarted(
+          _sessionId!,
+          job: snapshot,
+          maxDuration: spec.maxDuration,
+          processStart: processStart,
+          host: probe?.host,
+        ),
+        emit,
+      );
+    }
+    return Ok(snapshot);
+  }
+
+  /// Ставит в очередь уведомления, восстановленные из журнала при открытии
+  /// сессии (D13.7), и запоминает [knownIds] — все `jobId` журнала: id новой
+  /// задачи с ними не совпадёт (иначе «последняя запись выигрывает» смешала
+  /// бы старую и новую задачу). Порядок [notices] сохраняется; доставка — как у
+  /// обычных уведомлений (D8). Вызывается один раз, до первого хода.
+  void restoreFromJournal({
+    required Set<JobId> knownIds,
+    required List<JobNotice> notices,
+  }) {
+    _knownIds.addAll(knownIds);
+    if (notices.isEmpty) return;
+    _notices.addAll(notices);
+    _notifyChanged();
   }
 
   /// Снимок задачи или `null`, если такого id нет в сессии.
@@ -258,7 +336,7 @@ final class JobManager {
   JobId _newId() {
     while (true) {
       final id = 'job_${_ids.nextChars(8, _idAlphabet)}';
-      if (!_jobs.containsKey(id)) return id;
+      if (!_jobs.containsKey(id) && !_knownIds.contains(id)) return id;
     }
   }
 
@@ -306,12 +384,18 @@ final class JobManager {
   }
 
   Future<void> _completeExit(_Job job) async {
-    job.sink.finish();
-    unawaited(job.chunks?.cancel());
-    _enqueueNotice(job);
-    _logEnd(job);
-    await _release(job.process, {'job_id': job.id});
-    job.done.complete();
+    try {
+      job.sink.finish();
+      unawaited(job.chunks?.cancel());
+      // Итог — в журнал раньше уведомления: сбой между ними восстанавливается
+      // по записи (D13.3, D13.7).
+      await _settledEvent(job, notice: true);
+      _enqueueNotice(job);
+      _logEnd(job);
+      await _release(job.process, {'job_id': job.id});
+    } finally {
+      job.done.complete();
+    }
   }
 
   void _terminate(_Job job, JobKillReason reason) {
@@ -324,17 +408,53 @@ final class JobManager {
   }
 
   Future<void> _stop(_Job job) async {
-    job.signalsMaybeUnsent = await _killBounded(job.process, {
-      'job_id': job.id,
-    });
-    job.sink.finish();
-    unawaited(job.chunks?.cancel());
-    // По `job_kill` модели и закрытию сессии уведомление не нужно: о
-    // решении знает тот, кто его принял (D8).
-    if (job.killedBy == JobKillReason.timeout) _enqueueNotice(job);
-    _logEnd(job);
-    await _release(job.process, {'job_id': job.id});
-    job.done.complete();
+    try {
+      job.signalsMaybeUnsent = await _killBounded(job.process, {
+        'job_id': job.id,
+      });
+      job.sink.finish();
+      unawaited(job.chunks?.cancel());
+      // Уведомления по `job_kill` модели нет: итог ей уже сообщил `job_kill`
+      // (D8); в журнал это уходит как `notice: false`. По закрытию сессии
+      // уведомление не ставится в очередь (её некому доставить), но запись
+      // идёт без `notice: false` — его доставит восстановление (D13.7).
+      await _settledEvent(job, notice: job.killedBy != JobKillReason.model);
+      if (job.killedBy == JobKillReason.timeout) _enqueueNotice(job);
+      _logEnd(job);
+      await _release(job.process, {'job_id': job.id});
+    } finally {
+      // Любой сбой выше не должен подвесить `kill` и `closeAll` (D4).
+      job.done.complete();
+    }
+  }
+
+  Future<void> _settledEvent(_Job job, {required bool notice}) async {
+    final emit = _emit;
+    if (emit == null) return;
+    await _emitSafely(
+      job,
+      JobSettled(_sessionId!, job: _snapshot(job), notice: notice),
+      emit,
+    );
+  }
+
+  /// Эмит события журнала не отменяет запуск и остановку (D13.3): сбой записи
+  /// уже дошёл до клиента как `AgentError(storage)` через писатель, здесь он
+  /// только пишется в лог без текста ошибки (D9).
+  Future<void> _emitSafely(
+    _Job job,
+    AgentEvent event,
+    Future<void> Function(AgentEvent event) emit,
+  ) async {
+    try {
+      await emit(event);
+    } on Object {
+      _logger.log(
+        LogLevel.warning,
+        'job.emit_failed',
+        fields: {'job_id': job.id},
+      );
+    }
   }
 
   /// `kill()` не дольше [killTimeout]: истечение срока пишет

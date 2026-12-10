@@ -73,6 +73,7 @@ export 'src/config/environment_layer.dart' show testSecretStorePath;
 export 'src/config/provider_preconfig.dart' show ProviderPreconfigFlags;
 export 'src/env/local_execution_env.dart';
 export 'src/env/local_host_paths.dart';
+export 'src/env/process_probe.dart' show LocalProcessProbe;
 export 'src/env/working_directory.dart';
 export 'src/mcp/stdio_process_transport.dart'
     show StdioMcpTransportFactory, StdioProcessTransport;

@@ -16,13 +16,20 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 /// ядра (D13.4), и тест «доли секунды» проверяет именно её. [terminateError]
 /// заставляет `terminateTree` бросить ошибку после записи вызова (сценарий
 /// `job.kill_failed`, D13.6); [isAlive] при ошибке проверки в фейке не
-/// моделируется.
+/// моделируется. [pid] — pid «этого» процесса агента для `ownerPid` записей
+/// `job` (D13.8, задача 2.4a); по умолчанию `null`, как у пробы без проверки
+/// жизни (Windows), поэтому тесты 2.3 и счётчик [calls] не меняются. Геттер
+/// пока без `@override`: в порту `ProcessProbe` его добавит реализация 2.4a.
 final class FakeProcessProbe implements ProcessProbe {
   FakeProcessProbe({
     this.host = 'host-a',
     Map<int, DateTime?>? alive,
     this.terminateError,
+    this.pid,
   }) : alive = alive ?? {};
+
+  /// Pid процесса агента (D13.8); `null` — владелец не записывается.
+  final int? pid;
 
   @override
   final String host;

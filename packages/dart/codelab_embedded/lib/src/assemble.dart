@@ -81,6 +81,7 @@ Future<EmbeddedAgent> assembleEmbeddedAgent({
       ids: services.ids,
       sessions: services.sessions,
       usageLedger: services.usageLedger,
+      processProbe: services.processProbe,
       platform: services.platform,
       models: models,
       secrets: services.secrets,

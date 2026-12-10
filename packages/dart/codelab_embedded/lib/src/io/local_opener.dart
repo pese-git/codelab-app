@@ -208,6 +208,8 @@ EmbeddedAgentOpener localEmbeddedAgentOpener({
       ),
       sessions: journals,
       usageLedger: JsonlUsageLedgerStore(journals),
+      // Восстановление фоновых задач после сбоя (D13.1).
+      processProbe: LocalProcessProbe(),
       logProviderErrorBodies: logLlmErrorBodies,
       secrets: secrets,
       http: http,

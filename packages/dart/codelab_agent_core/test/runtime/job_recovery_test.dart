@@ -47,6 +47,7 @@ void main() {
     int? pid = 4242,
     String jid = jobId,
     String? terminalId,
+    int? ownerPid,
     List<String Function(String parent)> tail = const [],
     bool onSideBranch = false,
   }) {
@@ -94,6 +95,7 @@ void main() {
           kind: kind,
           pid: pid,
           terminalId: terminalId,
+          ownerPid: ownerPid,
         ),
       )
       ..add(toolResult('r1', 'j1', callId: 'c1', tool: 'exec'))
@@ -114,6 +116,7 @@ void main() {
     int? exitCode = 1,
     bool? notice,
     String? killedBy,
+    int? ownerPid,
     String id = 'jt0',
   }) =>
       (parent) => jobLine(
@@ -124,6 +127,7 @@ void main() {
         exitCode: exitCode,
         notice: notice,
         killedBy: killedBy,
+        ownerPid: ownerPid,
         endedAt: '2026-10-21T08:02:08.400Z',
       );
 
@@ -140,8 +144,14 @@ void main() {
   Future<_Opened> open(
     FakeProcessProbe? probe, {
     List<Map<String, Object?>>? steps,
+    bool jobsEnabled = true,
   }) async {
-    final rig = _Rig(store, probe, steps ?? [replyStep('ok')]);
+    final rig = _Rig(
+      store,
+      probe,
+      steps ?? [replyStep('ok')],
+      jobsEnabled: jobsEnabled,
+    );
     rig.session = await rig.runtime.loadSession(
       sessionId,
       const SessionHostPorts(),
@@ -201,7 +211,10 @@ void main() {
       await secondOpen.prompt('again');
 
       expect(second.terminated, isEmpty);
-      expect(secondOpen.notices(0), isEmpty);
+      // В контексте ровно одно уведомление — доставленное первым открытием и
+      // восстановленное из журнала; нового не добавлено (D8, «один раз»).
+      expect(secondOpen.notices(0), hasLength(1));
+      expect(_noticeRecords(store.textOf(sessionId)!), 1);
       expect(jobLinesOf(store.textOf(sessionId)!).map((j) => j['status']), [
         'running',
         'interrupted',
@@ -513,7 +526,8 @@ void main() {
       final secondOpen = await open(second);
       await secondOpen.prompt('again');
 
-      expect(secondOpen.notices(0), isEmpty);
+      // Уведомление первого открытия лежит в истории; второго нет (D8).
+      expect(secondOpen.notices(0), hasLength(1));
       expect(second.calls, 0);
       expect(_noticeRecords(store.textOf(sessionId)!), 1);
     });
@@ -532,6 +546,167 @@ void main() {
       expect(_noticeRecords(store.textOf(sessionId)!), 0);
     });
   });
+
+  // Задача 2.4a (решение Q10, D13.8): задачи и уведомления живого владельца
+  // восстановление не трогает. Красные до реализации: порт `ProcessProbe` не
+  // имеет `pid`, восстановление не знает `ownerPid`. `probe.pid` — pid
+  // «этого» процесса агента (4000), `ownerPid` записи — владелец (5000).
+  group('Задача живого владельца', () {
+    const self = 4000;
+    const owner = 5000;
+
+    test('Задача живого владельца не трогается: проверяется только '
+        'isAlive(ownerPid), процесс задачи не опрашивается и не '
+        'завершается, interrupted нет, уведомления нет, лог owner_alive '
+        '(без pid)', () async {
+      store.putText(sessionId, seed(ownerPid: owner));
+      final probe = FakeProcessProbe(
+        pid: self,
+        alive: {owner: startedAt, 4242: startedAt},
+      );
+
+      final opened = await open(probe);
+      await opened.prompt('go');
+
+      expect(probe.isAliveCalls, [owner]);
+      expect(probe.startTimeCalls, isEmpty);
+      expect(probe.terminated, isEmpty);
+      expect(jobLinesOf(store.textOf(sessionId)!).map((j) => j['status']), [
+        'running',
+      ]);
+      expect(opened.notices(0), isEmpty);
+      final logs = opened.rig.logger.eventsOf('job.recovery');
+      expect(logs, hasLength(1));
+      expect(logs.single.fields['action'], 'owner_alive');
+      expect(logs.single.fields['job_id'], jobId);
+      expect(logs.single.fields.toString(), isNot(contains('$owner')));
+      expect(logs.single.fields.toString(), isNot(contains('4242')));
+    });
+
+    test('Уведомление живого владельца не дублируется: итоговая exited с '
+        'живым ownerPid — без уведомления; после смерти владельца — ровно '
+        'одно', () async {
+      store.putText(
+        sessionId,
+        seed(
+          tail: [settled(ownerPid: owner)],
+          ownerPid: owner,
+        ),
+      );
+      final alive = FakeProcessProbe(
+        pid: self,
+        alive: {owner: startedAt, 4242: startedAt},
+      );
+
+      final first = await open(alive);
+      await first.prompt('go');
+
+      expect(alive.isAliveCalls, [owner]);
+      expect(alive.terminated, isEmpty);
+      expect(first.notices(0), isEmpty);
+      expect(_noticeRecords(store.textOf(sessionId)!), 0);
+
+      final dead = FakeProcessProbe(pid: self);
+      final second = await open(dead);
+      await second.prompt('again');
+
+      expect(second.notices(0), hasLength(1));
+      expect(_noticeRecords(store.textOf(sessionId)!), 1);
+      expect(dead.terminated, isEmpty);
+    });
+
+    test('Владелец умер, его pid унаследован: ownerPid равен pid этого '
+        'процесса, но сессия с этим id здесь не открыта — задача '
+        'восстанавливается (killed), interrupted несёт ownerPid этого '
+        'процесса', () async {
+      store.putText(sessionId, seed(ownerPid: self));
+      final probe = FakeProcessProbe(pid: self, alive: {4242: startedAt});
+
+      final opened = await open(probe);
+      await opened.prompt('go');
+
+      expect(probe.isAliveCalls, isNot(contains(self)));
+      expect(probe.terminated, [4242]);
+      final jobs = jobLinesOf(store.textOf(sessionId)!);
+      expect(jobs.map((j) => j['status']), ['running', 'interrupted']);
+      expect(jobs.last['recovery'], 'killed');
+      expect(jobs.last['ownerPid'], self);
+      expect(opened.notices(0), hasLength(1));
+    });
+
+    test('Pid владельца занят чужим процессом: владелец считается живым '
+        '(безопасная сторона), время старта владельца не сверяется; после '
+        'его смерти задача восстанавливается', () async {
+      store.putText(sessionId, seed(ownerPid: owner));
+      final foreign = FakeProcessProbe(
+        pid: self,
+        // Чужой процесс с pid владельца: время старта у него другое.
+        alive: {owner: startedAt.add(const Duration(days: 3)), 4242: startedAt},
+      );
+
+      final first = await open(foreign);
+      await first.prompt('go');
+
+      expect(foreign.terminated, isEmpty);
+      expect(foreign.startTimeCalls, isEmpty);
+      expect(jobLinesOf(store.textOf(sessionId)!).map((j) => j['status']), [
+        'running',
+      ]);
+
+      final after = FakeProcessProbe(pid: self, alive: {4242: startedAt});
+      await open(after);
+
+      expect(after.terminated, [4242]);
+      expect(recoveryOf(), 'killed');
+      // У `interrupted` свой владелец — процесс, который восстановил задачу,
+      // а не владелец записи `running` (D13.8: `ownerPid` вне списка
+      // неизменяемых полей).
+      expect(jobLinesOf(store.textOf(sessionId)!).last['ownerPid'], self);
+    });
+
+    test('Другой хост владельца: владелец не проверяется, проба не '
+        'вызывалась, исход unknown (D13.6)', () async {
+      store.putText(sessionId, seed(ownerPid: owner, host: 'host-b'));
+      final probe = FakeProcessProbe(
+        host: 'host-a',
+        pid: self,
+        alive: {owner: startedAt, 4242: startedAt},
+      );
+
+      final opened = await open(probe);
+      await opened.prompt('go');
+
+      expect(probe.calls, 0);
+      expect(recoveryOf(), 'unknown');
+      expect(
+        jobLinesOf(store.textOf(sessionId)!).last['status'],
+        'interrupted',
+      );
+    });
+
+    test('Сессия без фонового режима: interrupted дописана, но ownerPid '
+        'в ней нет (уведомление остаётся ожидающим в журнале)', () async {
+      store.putText(sessionId, seed());
+      final probe = FakeProcessProbe(pid: self, alive: {4242: startedAt});
+
+      await open(probe, jobsEnabled: false);
+
+      final last = jobLinesOf(store.textOf(sessionId)!).last;
+      expect(last['status'], 'interrupted');
+      expect(last['recovery'], 'killed');
+      expect(last.containsKey('ownerPid'), isFalse);
+    });
+
+    test('Запись interrupted сессии с менеджером задач несёт ownerPid '
+        'этого процесса', () async {
+      store.putText(sessionId, seed());
+      final probe = FakeProcessProbe(pid: self, alive: {4242: startedAt});
+
+      await open(probe);
+
+      expect(jobLinesOf(store.textOf(sessionId)!).last['ownerPid'], self);
+    });
+  });
 }
 
 int _noticeRecords(String journalText) =>
@@ -547,8 +722,9 @@ final class _Rig {
   _Rig(
     MemorySessionStore store,
     FakeProcessProbe? probe,
-    List<Map<String, Object?>> steps,
-  ) : env = SpawningEnv() {
+    List<Map<String, Object?>> steps, {
+    bool jobsEnabled = true,
+  }) : env = SpawningEnv() {
     runtime = AgentRuntimeImpl(
       profile: HostProfile.of('embedded-app-desktop').narrowed({
         ...inMemoryJournal,
@@ -563,7 +739,10 @@ final class _Rig {
         sessions: store,
         processProbe: probe,
       ),
-      config: CoreConfig(defaultModel: subagentTestModel),
+      config: CoreConfig(
+        defaultModel: subagentTestModel,
+        jobs: JobsConfig(enabled: jobsEnabled),
+      ),
       registry: ToolRegistry()..register(ExecTool()),
       stream: (ref, context, {CancelToken? cancel}) {
         contexts.add(context);

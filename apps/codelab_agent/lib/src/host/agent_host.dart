@@ -382,6 +382,10 @@ final class AgentHost {
           ids: RandomIdGenerator(Random.secure()),
           sessions: sessions,
           usageLedger: usageLedger,
+          // Проба процессов ОС для фоновых задач и восстановления после сбоя
+          // (change `add-background-jobs`, D13.1): `host` и время старта в записи
+          // `job`, опознание и завершение сирот при `session/load`.
+          processProbe: LocalProcessProbe(),
           platform: Platform.operatingSystem,
           models: catalog,
           secrets: secrets,

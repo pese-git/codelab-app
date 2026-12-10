@@ -11,7 +11,8 @@ import 'journal_lines.dart' show at;
 /// поэтому тесты собирают её на уровне JSON, и менять придётся одно место.
 ///
 /// [recovery] — исход восстановления (`killed`, `left`, `gone`, `unknown`),
-/// только у `status: interrupted` (D13.4, D13.6).
+/// только у `status: interrupted` (D13.4, D13.6). [ownerPid] — pid процесса
+/// агента-владельца задачи или её уведомления (D13.8, задача 2.4a).
 ///
 /// Как использовать: поля без значения (`null`) в строку не попадают; время
 /// записи фиксировано ([at]), `startedAt` по умолчанию — `2026-10-21T08:02:00Z`.
@@ -27,6 +28,7 @@ String jobLine(
   int? pid = 4242,
   String? procStart = '2026-10-21T08:02:00Z',
   String? host = 'host-a',
+  int? ownerPid,
   String? terminalId,
   int? exitCode,
   String? signal,
@@ -55,6 +57,7 @@ String jobLine(
   'pid': ?pid,
   'procStart': ?procStart,
   'host': ?host,
+  'ownerPid': ?ownerPid,
   'terminalId': ?terminalId,
   'startedAt': startedAt,
   'endedAt': ?endedAt,

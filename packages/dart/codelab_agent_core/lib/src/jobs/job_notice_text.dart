@@ -1,3 +1,4 @@
+import '../env/background_shell.dart' show BackgroundEnvKind;
 import '../tools/fence.dart';
 import 'job_duration.dart';
 import 'job_types.dart';
@@ -21,13 +22,19 @@ import 'job_types.dart';
 ///
 /// Как использовать: `_Session` вызывает для каждого [JobNotice] из
 /// `JobManager.pendingNotices` и кладёт результат в `UserMessage`. Фраз про
-/// журнал вывода в итерации 1 нет (D8, «Текст уведомления»).
+/// журнал вывода нет (D8, «Текст уведомления»). Уведомление, собранное из
+/// журнала ([JobNotice.restored], итерация 2, D13.7), вместо хвоста вывода
+/// говорит `Its output is no longer available.` и ограды не имеет: кольца
+/// вывода уже нет; для `interrupted` фраза зависит от исхода восстановления
+/// ([JobSnapshot.recovery]).
 String formatJobNotice(JobNotice notice) {
   final job = notice.job;
   final exit = job.exitCode?.toString() ?? 'none';
   final duration = formatJobDuration(jobElapsed(job, notice.settledAt));
   final tail = notice.tail.replaceFirst(RegExp(r'\n+$'), '');
-  final output = tail.isEmpty
+  final output = notice.restored
+      ? 'Its output is no longer available.'
+      : tail.isEmpty
       ? 'It produced no output.'
       : 'The last lines of its output follow. Use job_output to read more.';
   final head =
@@ -47,6 +54,7 @@ String _status(JobState state) => switch (state) {
   JobState.exited => 'exited',
   JobState.killed => 'killed',
   JobState.timedOut => 'timed_out',
+  JobState.interrupted => 'interrupted',
 };
 
 /// Фразы статуса фиксированы §17.9.6; ветки `killed` итерации 1 в очередь не
@@ -64,8 +72,27 @@ String _statusPhrase(JobSnapshot job, String duration) => switch (job.state) {
       'The background command was stopped because the session was closed.',
     _ => 'The background command was stopped.',
   },
+  JobState.interrupted => _interruptedPhrase(job),
   JobState.running => 'The background command is still running.',
 };
+
+/// Базовая фраза `interrupted` и добавка по исходу восстановления (D13.7):
+/// `gone` и `unknown` у локальной задачи добавки не имеют; `left` даёт модели
+/// `pid` (только когда он подтверждён пробой этой машины, D13.6).
+String _interruptedPhrase(JobSnapshot job) {
+  const base =
+      'The background command stopped being tracked: the session was closed '
+      'or the agent process stopped while it was running.';
+  final extra = switch (job.recovery) {
+    JobRecovery.killed => ' It was terminated during recovery.',
+    JobRecovery.left when job.pid != null =>
+      ' It may still be running (pid ${job.pid}).',
+    JobRecovery.unknown when job.kind == BackgroundEnvKind.terminal =>
+      ' It ran in the client terminal; its state is unknown.',
+    _ => '',
+  };
+  return '$base$extra';
+}
 
 /// Кавычки → `'`, переводы строк → пробел, не длиннее 200 символов с `…`
 /// (§17.9.6, шаг 3): атрибут не должен ломать разметку и раздувать сообщение.

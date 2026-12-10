@@ -62,6 +62,7 @@ export 'src/config/redact_settings.dart';
 export 'src/config/secret_name_rule.dart';
 export 'src/config/settings_registry.dart' hide coveringDescriptors;
 export 'src/env/background_shell.dart';
+export 'src/env/process_probe.dart';
 export 'src/env/bounded_env.dart' show BoundedEnv;
 export 'src/env/execution_env.dart';
 export 'src/env/host_paths.dart';

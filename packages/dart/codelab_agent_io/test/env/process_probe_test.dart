@@ -99,4 +99,13 @@ void main() {
 
     await probe.terminateTree(process.pid);
   }, skip: skip);
+
+  // Задача 2.4a (решение Q10, D13.1, D13.8). Красный до реализации: у
+  // `LocalProcessProbe` нет `pid` — файл не компилируется, поэтому тесты 2.5
+  // выше до реализации тоже «красные» (по ошибке компиляции).
+  test('Pid своего процесса: pid этого процесса агента на macOS и Linux, '
+      'null на Windows (там isAlive не проверяет, и записанный ownerPid '
+      'считался бы живым навсегда)', () {
+    expect(probe.pid, Platform.isWindows ? isNull : pid);
+  });
 }

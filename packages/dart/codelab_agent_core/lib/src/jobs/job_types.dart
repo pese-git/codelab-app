@@ -1,3 +1,4 @@
+import '../env/background_shell.dart' show BackgroundEnvKind;
 import '../tools/agent_tool.dart' show ContentTrust;
 
 /// Идентификатор фоновой задачи: `job_` и 8 символов `[0-9a-z]` (D4).
@@ -9,10 +10,12 @@ typedef JobId = String;
 
 /// Состояние фоновой задачи (design.md change `add-background-jobs`, D4).
 ///
-/// Почему закрытый список: машина состояний итерации 1 — `running →
+/// Почему закрытый список: машина состояний менеджера — `running →
 /// exited | killed | timedOut`; терминальное состояние не меняется (CON-005).
-/// `interrupted` приходит в итерации 2, `lost` — в итерации 3, вместе со
-/// своими потребителями (D4, «Состав типов по итерациям»).
+/// `interrupted` появляется только у задач, восстановленных из журнала
+/// (итерация 2, D13.6): живой менеджер его не выставляет. `lost` приходит в
+/// итерации 3 вместе со своим потребителем (D4, «Состав типов по
+/// итерациям»).
 enum JobState {
   /// Процесс запущен и не остановлен.
   running,
@@ -25,6 +28,81 @@ enum JobState {
 
   /// Истёк срок жизни `maxDuration`; процесс остановлен агентом.
   timedOut,
+
+  /// Агент перестал отслеживать задачу: сессия закрыта аварийно или процесс
+  /// агента остановился (запись `interrupted`, D13.6). Исход — в
+  /// [JobSnapshot.recovery].
+  interrupted,
+}
+
+/// Имена состояний и причин остановки в записи `job` журнала (D13.4).
+///
+/// Почему здесь: имя в журнале — стабильный формат на диске, и прямое и
+/// обратное преобразование должны жить рядом с перечислением, а не в
+/// писателе и разборщике по отдельности.
+extension JobStateWire on JobState {
+  /// `running`, `exited`, `killed`, `timed_out`, `interrupted`.
+  String get wire => switch (this) {
+    JobState.timedOut => 'timed_out',
+    _ => name,
+  };
+
+  /// Состояние по имени из журнала; `null` — имя незнакомо.
+  static JobState? fromWire(Object? value) {
+    for (final s in JobState.values) {
+      if (s.wire == value) return s;
+    }
+    return null;
+  }
+}
+
+/// Имя причины остановки в записи `job`: `model`, `session_close`, `timeout`.
+extension JobKillReasonWire on JobKillReason {
+  String get wire => switch (this) {
+    JobKillReason.sessionClose => 'session_close',
+    _ => name,
+  };
+
+  static JobKillReason? fromWire(Object? value) {
+    for (final r in JobKillReason.values) {
+      if (r.wire == value) return r;
+    }
+    return null;
+  }
+}
+
+/// Исход восстановления задачи после сбоя (D13.6): что сделано с её процессом
+/// и что знает модель.
+///
+/// Почему хранится в записи `interrupted`: агент мог упасть между записью и
+/// доставкой уведомления, а повторная проверка дала бы другой ответ (процесс
+/// убит прошлым восстановлением). Имя в журнале — [wire].
+enum JobRecovery {
+  /// Процесс опознан (хост, `pid`, время старта) и завершён.
+  killed('killed'),
+
+  /// Процесс этой машины жив, но не опознан или не завершился; не трогается.
+  left('left'),
+
+  /// Процесс этой машины не жив.
+  gone('gone'),
+
+  /// Отсюда проверить нельзя: терминал клиента, другой хост, нет пробы или
+  /// `pid`. Фразы с `pid` в уведомлении нет.
+  unknown('unknown');
+
+  const JobRecovery(this.wire);
+
+  /// Значение поля `recovery` записи `job`.
+  final String wire;
+
+  /// Исход по имени из журнала; `null` — поле пусто или неизвестно.
+  static JobRecovery? fromWire(Object? value) {
+    for (final r in values) {
+      if (r.wire == value) return r;
+    }
+    return null;
+  }
 }
 
 /// Кто остановил задачу (D4). `user` и `drain` приходят вместе с доской задач
@@ -84,6 +162,8 @@ final class JobSnapshot {
     this.signal,
     this.killedBy,
     this.endedAt,
+    this.kind = BackgroundEnvKind.local,
+    this.recovery,
   });
 
   final JobId id;
@@ -105,6 +185,13 @@ final class JobSnapshot {
 
   /// Байты исходного потока, уже сброшенные в кольцо.
   final int outputBytes;
+
+  /// Где работает процесс; у задач менеджера итерации 2 всегда `local`
+  /// (D13.4).
+  final BackgroundEnvKind kind;
+
+  /// Исход восстановления; только у `interrupted` (D13.6).
+  final JobRecovery? recovery;
 }
 
 /// Результат `JobManager.read`: срез вывода и снимок задачи.
@@ -140,6 +227,7 @@ final class JobNotice {
     required this.job,
     required this.tail,
     required this.settledAt,
+    this.restored = false,
   });
 
   final JobId id;
@@ -150,4 +238,8 @@ final class JobNotice {
   /// Последние ≤ 20 строк и ≤ 2048 байт вывода; пусто, если вывода не было.
   final String tail;
   final DateTime settledAt;
+
+  /// Уведомление собрано из журнала после сбоя или закрытия (D13.7): хвоста
+  /// вывода нет, текст получает фразу `Its output is no longer available.`.
+  final bool restored;
 }

@@ -234,4 +234,6 @@ String describe(AgentEvent e) => switch (e) {
     'SubagentFinished($subagentId ${status.name})',
   SubagentActivity(:final subagentId, :final event) =>
     'SubagentActivity($subagentId ${describe(event)})',
+  JobStarted(:final job) => 'JobStarted(${job.id})',
+  JobSettled(:final job) => 'JobSettled(${job.id} ${job.state.name})',
 };

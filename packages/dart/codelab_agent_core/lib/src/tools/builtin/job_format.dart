@@ -27,6 +27,7 @@ String jobStateWord(JobSnapshot job) => switch (job.state) {
   JobState.exited => 'exited ${job.exitCode ?? job.signal ?? 'unknown'}',
   JobState.killed => 'killed',
   JobState.timedOut => 'timed_out',
+  JobState.interrupted => 'interrupted',
 };
 
 /// Слова состояния в заголовке результата `job_output`.
@@ -40,6 +41,7 @@ String jobStatusPhrase(JobSnapshot job, DateTime now) {
           : 'was killed by signal ${job.signal ?? 'unknown'} after $d',
     JobState.killed => 'was stopped after $d',
     JobState.timedOut => 'timed out after $d',
+    JobState.interrupted => 'stopped being tracked after $d',
   };
 }
 

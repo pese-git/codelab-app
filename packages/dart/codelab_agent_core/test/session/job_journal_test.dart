@@ -164,6 +164,85 @@ void main() {
     });
   });
 
+  group('Владелец в записи', () {
+    // Задача 2.4a (решение Q10, D13.8): `ownerPid` — pid процесса агента,
+    // который держит задачу (`running`) или её уведомление в памяти (итоговая
+    // запись). Красные до реализации: порт `ProcessProbe` не имеет `pid`, а
+    // `JobStarted`/`JobSettled` — `ownerPid`.
+    FakeProcessProbe probeWith({int? pid = 7777}) => FakeProcessProbe(
+      pid: pid,
+      // pid первого процесса SpawningEnv — 1000.
+      alive: {1000: DateTime.utc(2026, 10, 21, 8, 2, 0)},
+    );
+
+    Future<_ProbeRig> started(FakeProcessProbe probe) async {
+      final rig = _ProbeRig(probe, [bgStep('npm run dev'), textStep('ok')]);
+      await rig.open();
+      await rig.session.prompt([const TextContent('go')]);
+      return rig;
+    }
+
+    test('running и exited несут ownerPid — pid пробы', () async {
+      final rig = await started(probeWith());
+      await rig.env.processes.single.exit(exitCode: 0);
+      await pumpEventQueue(times: 30);
+
+      final jobs = jobLinesOf(rig.journal);
+      expect(jobs.map((j) => j['status']), ['running', 'exited']);
+      expect(jobs.map((j) => j['ownerPid']), [7777, 7777]);
+    });
+
+    test('killed/model: у итоговой записи ownerPid нет, у running есть '
+        '(уведомление не ставится, держать нечего)', () async {
+      final rig = await started(probeWith());
+      await rig.jobs!.kill(rig.jobs!.list().single.id, JobKillReason.model);
+
+      final jobs = jobLinesOf(rig.journal);
+      expect(jobs.map((j) => j['status']), ['running', 'killed']);
+      expect(jobs.first['ownerPid'], 7777);
+      expect(jobs.last['notice'], false);
+      expect(jobs.last.containsKey('ownerPid'), isFalse);
+    });
+
+    test('killed/session_close: у итоговой записи ownerPid нет '
+        '(уведомление ждёт восстановления)', () async {
+      final rig = await started(probeWith());
+      await rig.session.close();
+
+      final jobs = jobLinesOf(rig.journal);
+      expect(jobs.map((j) => j['status']), ['running', 'killed']);
+      expect(jobs.last['killedBy'], 'session_close');
+      expect(jobs.first['ownerPid'], 7777);
+      expect(jobs.last.containsKey('ownerPid'), isFalse);
+    });
+
+    test('проба с pid: null (Windows): ownerPid нет ни в одной записи, '
+        'host есть', () async {
+      final rig = await started(probeWith(pid: null));
+      await rig.env.processes.single.exit(exitCode: 0);
+      await pumpEventQueue(times: 30);
+
+      final jobs = jobLinesOf(rig.journal);
+      expect(jobs.map((j) => j['status']), ['running', 'exited']);
+      for (final job in jobs) {
+        expect(job.containsKey('ownerPid'), isFalse);
+      }
+      expect(jobs.first['host'], 'host-a');
+    });
+
+    test('без пробы: ownerPid нет ни в одной записи', () async {
+      final rig = JobRig(steps: [bgStep('npm run dev'), textStep('ok')]);
+      await rig.open();
+      await rig.run('go');
+      await rig.env.processes.single.exit(exitCode: 0);
+      await pumpEventQueue(times: 30);
+
+      for (final job in jobLinesOf(rig.journal)) {
+        expect(job.containsKey('ownerPid'), isFalse);
+      }
+    });
+  });
+
   group('Итоговая запись', () {
     test('выход с кодом 1: одна итоговая запись exited с exitCode 1, в '
         'контекст модели записи job не входят', () async {
@@ -269,7 +348,10 @@ final class _ProbeRig {
       _steps = steps {
     final probeTool = FakeTool(
       'probe',
-      onExecute: (args, ctx) => const ToolExecutionResult([TextContent('p')]),
+      onExecute: (args, ctx) {
+        jobs = ctx.services.jobs;
+        return const ToolExecutionResult([TextContent('p')]);
+      },
     );
     runtime = AgentRuntimeImpl(
       profile: HostProfile.of('embedded-app-desktop').narrowed({
@@ -305,6 +387,9 @@ final class _ProbeRig {
   final contexts = <LlmContext>[];
   late final AgentRuntimeImpl runtime;
   late AgentSession session;
+
+  /// Менеджер задач сессии: известен после первого вызова пробника `probe`.
+  JobManager? jobs;
 
   Future<void> open() async =>
       session = await runtime.createSession(SessionSpec(cwd: '/proj'));

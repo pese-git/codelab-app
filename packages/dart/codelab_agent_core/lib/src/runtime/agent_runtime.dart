@@ -72,6 +72,7 @@ import '../session/summary.dart';
 import '../session/tree.dart';
 import '../tools/agent_tool.dart';
 import '../jobs/job_manager.dart';
+import '../jobs/job_recovery.dart';
 import '../jobs/job_notice_text.dart';
 import '../jobs/job_types.dart' show JobId, JobNotice;
 import '../jobs/jobs_config.dart';
@@ -842,6 +843,9 @@ final class AgentRuntimeImpl implements AgentRuntime {
     );
     try {
       await session._heal();
+      // Задачи, оставшиеся `running` после сбоя, — до выдачи сессии, а не
+      // лениво на первом `prompt()` (D13.5).
+      await session._recoverJobs();
       if (restored.model case final journal?
           when journal.provider != chosen.provider ||
               journal.modelId != chosen.id) {
@@ -1972,6 +1976,11 @@ final class AgentRuntimeImpl implements AgentRuntime {
             logger: BoundLogger(logger, {'session_id': id.value}),
             maxRunning: jobsConfig.maxRunning,
             bufferBytes: jobsConfig.bufferBytes,
+            // Журнал задач (D13.3): ожидаемый вызов через очередь агента, как у
+            // субагентов; `session` появится ниже, замыкание читает его позже.
+            sessionId: id,
+            probe: services.processProbe,
+            emit: (event) => session._agent.emit(event),
           )
         : null;
     if ((readOnlyRoots.isNotEmpty || jobsOn) &&
@@ -4751,6 +4760,50 @@ final class _Session implements AgentSession {
     for (final template in interruptedChildren) {
       await _healChild(template, healer: id, depth: 1, visited: visited);
     }
+  }
+
+  /// Восстановление фоновых задач после сбоя (`agent-sessions`
+  /// «Восстановление фоновых задач после сбоя»; design.md change
+  /// `add-background-jobs`, D13.5–D13.7): сироты опознаются и завершаются
+  /// пробой, для каждой дописывается `interrupted` с исходом, затем
+  /// ожидающие уведомления журнала встают в очередь менеджера (если он есть;
+  /// иначе остаются ожидающими в журнале до открытия с фоновым режимом).
+  /// Вызывается один раз из `loadSession` после [_heal].
+  Future<void> _recoverJobs() async {
+    final recovered = await recoverOrphans(
+      snapshot: _writer.snapshot,
+      probe: _services.processProbe,
+      clock: _services.clock,
+      logger: _logger,
+      sessionId: id.value,
+    );
+    for (final job in recovered) {
+      await _writer.append(
+        (rid, parent, at) => interruptedRecord(
+          job.running,
+          job.outcome,
+          id: rid,
+          parentId: parent,
+          timestamp: at,
+        ),
+        durable: true,
+      );
+      // Без команды, `cwd` и `pid` (D9, D13.6).
+      _logger.log(
+        LogLevel.info,
+        'job.recovery',
+        fields: {
+          'session_id': id.value,
+          'job_id': job.running.jobId,
+          'action': job.outcome.wire,
+        },
+      );
+    }
+    final snapshot = _writer.snapshot;
+    _jobs?.restoreFromJournal(
+      knownIds: knownJobIds(snapshot),
+      notices: pendingJobNotices(snapshot),
+    );
   }
 
   /// Предел глубины лечения: `subagents.max_depth` не больше 3 (D3), журнал

@@ -1,0 +1,115 @@
+import 'dart:io';
+
+import 'package:codelab_agent_core/codelab_agent_core.dart';
+
+import 'process_tree.dart';
+
+/// Проба процессов локальной ОС для восстановления фоновых задач
+/// (design.md change `add-background-jobs`, D13.1; `agent-core-architecture`
+/// §17.9.9; спецификация `agent-execution-env` «Проба процессов ОС»).
+///
+/// Почему: ядро web-безопасно и ОС не знает (PKG-1), а после сбоя агента нужно
+/// опознать процесс записанной задачи: жив ли он и тот ли это процесс (`pid`
+/// мог достаться чужому — поэтому сверяется время старта).
+///
+/// Для чего: единственная реализация порта [ProcessProbe] для хостов с
+/// `dart:io`; дерево потомков завершается тем же кодом, что и дерево
+/// фонового процесса и stdio-сервера MCP (`process_tree.dart`).
+///
+/// Как использовать: хост создаёт `LocalProcessProbe()` и передаёт в
+/// `AgentCoreServices.processProbe`. macOS и Linux: `isAlive` — `kill -0`,
+/// `startTime` — `ps -o lstart= -p` с `LC_ALL=C` (английские имена месяцев).
+/// Windows (решение Q6): `startTime` всегда `null`, `isAlive` всегда `true`
+/// (не проверяется — безопасная сторона), `terminateTree` — `taskkill`; без
+/// времени старта сирота не опознаётся и не трогается.
+final class LocalProcessProbe implements ProcessProbe {
+  LocalProcessProbe();
+
+  /// Одно имя и для записи `job`, и для сравнения при восстановлении, поэтому
+  /// нормализация не нужна (D13.1).
+  @override
+  String get host => Platform.localHostname;
+
+  /// Английские имена месяцев вывода `ps` при `LC_ALL=C`.
+  static const _months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+
+  @override
+  Future<bool> isAlive(int pid) async {
+    if (Platform.isWindows) return true;
+    try {
+      final result = await Process.run('kill', [
+        '-0',
+        '$pid',
+      ], environment: _cEnvironment);
+      if (result.exitCode == 0) return true;
+      // `kill -0` чужого процесса даёт EPERM (процесс жив): мёртвым считается
+      // только «No such process», остальное — безопасная сторона.
+      return !'${result.stderr}'.contains('No such process');
+    } on Object {
+      return true;
+    }
+  }
+
+  @override
+  Future<DateTime?> startTime(int pid) async {
+    if (Platform.isWindows) return null;
+    try {
+      final result = await Process.run('ps', [
+        '-o',
+        'lstart=',
+        '-p',
+        '$pid',
+      ], environment: _cEnvironment);
+      if (result.exitCode != 0) return null;
+      return _parseLstart('${result.stdout}');
+    } on Object {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> terminateTree(int pid) async {
+    if (Platform.isWindows) {
+      await Process.run('taskkill', ['/T', '/F', '/PID', '$pid']);
+      return;
+    }
+    // Снимок потомков до сигналов: после выхода корня они отдаются init и в
+    // таблице уже не связаны с ним. Мёртвый pid — пустая работа, не ошибка.
+    final family = [pid, ...await descendantsOf(pid)];
+    await terminatePids(family);
+  }
+
+  /// `Tue Oct 21 08:02:00 2026` (день может быть дополнен пробелом) как
+  /// местное время → UTC. Ошибка разбора → `null`.
+  static DateTime? _parseLstart(String output) {
+    final parts = output.trim().split(RegExp(r'\s+'));
+    if (parts.length != 5) return null;
+    final month = _months.indexOf(parts[1]) + 1;
+    final day = int.tryParse(parts[2]);
+    final year = int.tryParse(parts[4]);
+    final time = parts[3].split(':');
+    if (month == 0 || day == null || year == null || time.length != 3) {
+      return null;
+    }
+    final h = int.tryParse(time[0]);
+    final m = int.tryParse(time[1]);
+    final s = int.tryParse(time[2]);
+    if (h == null || m == null || s == null) return null;
+    return DateTime(year, month, day, h, m, s).toUtc();
+  }
+
+  static const _cEnvironment = {'LC_ALL': 'C'};
+}
