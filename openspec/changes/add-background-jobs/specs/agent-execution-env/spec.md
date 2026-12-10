@@ -47,3 +47,24 @@
 #### Scenario: stdin закрыт
 - **WHEN** задача запускает `cat`
 - **THEN** `cat` получает конец ввода и выходит с кодом 0
+
+### Requirement: Проба процессов ОС
+Ядро SHALL получать сведения ОС о процессах машины только через порт `ProcessProbe` (`codelab_agent_core`, поле `AgentCoreServices.processProbe`, по умолчанию `null`; итерация 2; design.md change `add-background-jobs`, D13.1; PKG-1). Порт — тот же, что lease §17.6.8 расширит полями `bootId` и `pid` вместе со своим потребителем:
+- `host` — имя этой машины;
+- `isAlive(pid)` — жив ли процесс; ошибка проверки SHALL давать `true`;
+- `startTime(pid)` — время старта в UTC с целыми секундами или `null`, если процесса нет или время недоступно;
+- `terminateTree(pid)` — завершение процесса и его потомков (§4.6, шаг 6), не дольше 5 с до `SIGKILL` (ENV-5), в том числе для процесса, который не является дочерним; мёртвый `pid` НЕ SHALL давать ошибку.
+
+`LocalProcessProbe` пакета `codelab_agent_io` (конструктор без аргументов, экспорт из бареля) SHALL реализовывать порт: `host` — имя хоста ОС; на macOS и Linux `startTime` — по `ps -o lstart=` в локали `C`. На Windows `startTime` SHALL всегда давать `null`, а `isAlive` — `true` без проверки: сирота там не опознаётся и не трогается, модель получает `pid` (решение Q6). Хосты с `dart:io` (`codelab_embedded/io.dart`, `apps/codelab_agent`) SHALL передавать `LocalProcessProbe()`.
+
+#### Scenario: Живой процесс
+- **WHEN** проба спрашивает о только что запущенном `sleep 60`
+- **THEN** `isAlive` — `true`, `startTime` не `null`, отличается от момента запуска меньше чем на 3 с и одинаково при двух вызовах (`process_probe_test.dart`, Dart VM, кроме Windows)
+
+#### Scenario: Мёртвый pid
+- **WHEN** процесс вышел и исчез из таблицы процессов
+- **THEN** `isAlive` — `false`, `startTime` — `null`, `terminateTree` завершается без ошибки
+
+#### Scenario: Завершение не дочернего дерева
+- **WHEN** `terminateTree` вызывается для процесса, порождённого не пробой, у которого есть внук
+- **THEN** не живы ни процесс, ни внук

@@ -92,7 +92,7 @@ final class AgentCoreServices {                    // всё внешнее, ч�
   final ModelCatalog? models;                      // каталог моделей начального снимка (§2.12.2); хост с ConfigSource берёт его из modelsFor(config).catalog (D8)
   final AgentConfigPaths? agentConfigPaths;        // этап 8.10 (D8; OQ2): {paths, expansions, caseInsensitive} — пути PERM-11 (§7.6.1), HOME/CODELAB_HOME для exec, регистр ФС
   final SessionLeaseStore? leases;                 // после MVP (§17.6.8): null → lease только внутри процесса
-  final ProcessProbe? processProbe;                // после MVP (§17.6.8): host, bootId, pid, isAlive для lease
+  final ProcessProbe? processProbe;                // change add-background-jobs, итерация 2 (§17.9.9, D13.1): host, isAlive, startTime, terminateTree — восстановление фоновых задач; null → сирота не опознаётся и не трогается; lease (§17.6.8) добавит bootId и pid
   final LanguageServerToolFactory? languageServers;  // после MVP (§17.8.2): null → languageServers off
   final OAuthLoginService? login;                  // после MVP (§17.10.6): null → authMethods пуст
   final LlmDiagnostics? llmDiagnostics;            // после MVP (§17.10.10): снимки зависаний; передаётся в CoreLlmServices.diagnostics (§2.10)
@@ -552,7 +552,7 @@ buildAgentCore(profile, services, config, streamFunction):
 | `skills` | `SkillCatalog` в `SessionSpec`, загруженный хостом (§17.2.1); пустой каталог — нет схемы и секций (SKL-5) |
 | `outputSpill` | `SpillStore` с `readFs` (локальная ФС агента, §17.4.2) |
 | `languageServers` | `LanguageServerToolFactory` (`codelab_agent_lsp`) поверх `ByteProcessLauncher` (`LocalProcessLauncher` из `codelab_agent_io`, §17.8.2); `shellExec` не требуется |
-| `backgroundJobs` | Сервиса сборка не требует (HOST-3 не применяется): фоновый режим получает **сессия**, если её базовый env до `BoundedEnv` реализует `BackgroundShell` (§4.2, §17.9.2.1), `shellExec` включена, `jobs.enabled: true` и сессия не дочерняя; иначе — без фонового режима и с логом `job.session_off` (ниже). Журнал вывода в каталоге выноса в change `add-background-jobs` не ведётся (D1) |
+| `backgroundJobs` | Сервиса сборка не требует (HOST-3 не применяется): фоновый режим получает **сессия**, если её базовый env до `BoundedEnv` реализует `BackgroundShell` (§4.2, §17.9.2.1), `shellExec` включена, `jobs.enabled: true` и сессия не дочерняя; иначе — без фонового режима и с логом `job.session_off` (ниже). Журнал вывода в каталоге выноса в change `add-background-jobs` не ведётся (D1). `ProcessProbe` необязателен: без него восстановление после сбоя пишет `interrupted` с исходом `unknown` и сироту не трогает (итерация 2, D13.1) |
 | `memory` | `MemoryStore` (`FileMemoryStore` из `codelab_agent_io`, §17.11.4) |
 | `userQuestions` | `QuestionGate` (`AcpQuestionGate` ACP-адаптера или шлюз встроенного хоста, §17.11.7) |
 | `userHooks` | `ByteProcessLauncher` (`hookLauncher`; `LocalProcessLauncher` из `codelab_agent_io`) |

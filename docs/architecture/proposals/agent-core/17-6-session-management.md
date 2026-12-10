@@ -175,6 +175,13 @@ abstract interface class ProcessProbe {     // codelab_agent_io: hostname, boot 
 }
 ```
 
+*Порт `ProcessProbe` уже введён change `add-background-jobs` (итерация 2, design.md D13.1) для
+восстановления фоновых задач (§17.9.9) в составе `host`, `isAlive(pid)`, `startTime(pid)`,
+`terminateTree(pid)` (`lib/src/env/process_probe.dart`; `LocalProcessProbe` в `codelab_agent_io`).
+Это тот же порт: change lease добавляет в него `bootId` и `pid` вместе со своим потребителем, а не
+вводит второй. На Windows `LocalProcessProbe.isAlive` всегда `true` — быстрая ветка «владелец умер»
+там не срабатывает, и протухание определяется по `stale_after`.*
+
 `SessionStore` (§8.3) получает три метода: `openReadOnly(id)` — разбор и ремонт только в памяти,
 файл не меняется (как `list`, §8.10, шаг 2); `createFrom(header, records)` — запись нового файла
 целиком через `<file>.tmp` и `rename`; `lengthOf(id)` — длина файла для сравнения ревизии.

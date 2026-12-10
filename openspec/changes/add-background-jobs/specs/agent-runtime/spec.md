@@ -45,13 +45,14 @@
 ### Requirement: Фоновые команды сессии
 Сессия с фоновым режимом SHALL владеть одним `JobManager` (design.md change `add-background-jobs`, D4, D5, D8). Он создаётся при открытии сессии, передаётся инструментам через `ToolServices.jobs` и закрывается в `AgentSession.close()`. Других владельцев фоновых процессов в ядре НЕ SHALL быть.
 
-**Состояния задачи** (итерация 1): `running`, `exited`, `killed`, `timedOut`. Всё, кроме `running`, — терминальное и больше не меняется. Переход SHALL выполняться синхронно, до первого `await`: из гонки «выход процесса — `job_kill` — срок жизни — закрытие сессии» выигрывает первый переход, остальные видят терминальное состояние.
+**Состояния задачи** (итерация 1): `running`, `exited`, `killed`, `timedOut`; итерация 2 добавляет `interrupted` — его получает только задача, восстановленная из журнала после сбоя (требование `agent-sessions` «Восстановление фоновых задач после сбоя»). Всё, кроме `running`, — терминальное и больше не меняется. Переход SHALL выполняться синхронно, до первого `await`: из гонки «выход процесса — `job_kill` — срок жизни — закрытие сессии» выигрывает первый переход, остальные видят терминальное состояние.
 
 **Срок жизни**: по истечении `timeout` фоновой команды задача SHALL переходить в `timedOut`, а её дерево процессов — останавливаться. Таймер — от `Clock` хоста (PKG-6).
 
 **Закрытие**:
 - `AgentSession.close()` SHALL останавливать каждую `running`-задачу с причиной `sessionClose`. Задачи останавливаются параллельно, ожидание каждой — не дольше 5 с. Не остановившаяся в срок задача даёт лог `job.kill_timeout` уровня `warning`, её состояние всё равно `killed`.
 - Это закрытие SHALL выполняться и при удалении открытой сессии, при `AgentRuntime.dispose`, при остановке встроенного агента и ACP-сервера.
+- С итерации 2 остановка задач SHALL завершаться до сброса и закрытия писателя журнала: итоговые записи `job` со `killedBy: "session_close"` попадают в журнал, и уведомление о них доставляется при следующем открытии (design.md change `add-background-jobs`, D8, D13.3).
 - Работающие задачи НЕ SHALL делать сессию занятой для `deleteSession`.
 - `session/cancel` и любая другая отмена хода НЕ SHALL останавливать фоновые задачи.
 - `spawn`, завершившийся после начала закрытия, SHALL приводить к немедленной остановке процесса. Задача не регистрируется, а `exec` возвращает `Background commands are not available: the session is closing.` с outcome `failed`.
@@ -73,6 +74,7 @@
 - `job.exit_unknown` (warning) — `session_id`, `job_id`: ожидание выхода процесса завершилось ошибкой, задача считается `exited` без кода;
 - `job.output_error` (warning) — `session_id`, `job_id`: ошибка потока вывода процесса;
 - `job.release_failed` (warning) — `session_id`, `job_id`: `release()` процесса бросил ошибку, задача уже терминальна.
+- `job.recovery` (info, итерация 2) — `session_id`, `job_id`, `action` (`killed`, `left`, `gone`, `unknown`): исход восстановления задачи при открытии сессии; без команды, `cwd` и `pid` (design.md change `add-background-jobs`, D13.6). Сбой завершения сироты — `job.kill_failed` с `job_id`.
 
 Если `start` отказал после `spawn` (лимит или начатое закрытие, задачи ещё нет), `job.kill_timeout`, `job.kill_failed` и `job.release_failed` SHALL нести `tool_call_id` вызова `exec` вместо `job_id`. Текст ошибки в эти логи НЕ SHALL попадать: он может нести вывод процесса (D9).
 
@@ -123,6 +125,10 @@
 #### Scenario: Закрытие сессии не ставит уведомление
 - **WHEN** у сессии `running`-задача, и вызывается `close()`
 - **THEN** задача `killed` с `killedBy: sessionClose`, очередь уведомлений менеджера пуста (`job_manager_test.dart`)
+
+#### Scenario: Уведомление о закрытии при следующем открытии
+- **WHEN** (итерация 2) сессия с `running`-задачей закрывается, затем открывается `loadSession` и приходит `prompt()`
+- **THEN** в журнале итоговая запись `job` со `status: "killed"` и `killedBy: "session_close"` без `notice` стоит до конца закрытия; модель в этом ходе получает уведомление `The background command was stopped because the session was closed. Its output is no longer available.` ровно один раз (`job_recovery_test.dart`)
 
 #### Scenario: Гонка spawn и закрытия
 - **WHEN** фейковый `spawn` завершается после начала `close()` сессии
