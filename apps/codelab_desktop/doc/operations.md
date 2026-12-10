@@ -56,7 +56,7 @@ fvm flutter build macos
 | имя приложения | `codelab_app` | `macos/Runner/Configs/AppInfo.xcconfig` |
 | идентификатор бандла | `com.openidealab.codelab` | `macos/Runner/Configs/AppInfo.xcconfig`, `macos/Runner.xcodeproj/project.pbxproj` |
 | версия | `0.1.0` | `pubspec.yaml` |
-| минимальная macOS | 12.0 | `macos/Podfile`, `macos/Runner.xcodeproj` |
+| минимальная macOS | 12.0 | `macos/Runner.xcodeproj` |
 
 ### Платформы
 

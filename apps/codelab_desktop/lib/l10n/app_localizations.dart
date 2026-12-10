@@ -3252,6 +3252,18 @@ abstract class AppLocalizations {
   /// **'How long a call waits for subagents to stop after a cancel.'**
   String get agentSettingDescription_subagents_cancel_grace;
 
+  /// Строка блока Agent defaults страницы General: подпись ключа конфигурации агента `jobs.enabled`. Текст совпадает с реестром настроек агента; ключ конфигурации не переводится.
+  ///
+  /// In en, this message translates to:
+  /// **'Background commands'**
+  String get agentSettingLabel_jobs_enabled;
+
+  /// Строка блока Agent defaults страницы General: описание ключа конфигурации агента `jobs.enabled`. Текст совпадает с реестром настроек агента; ключ конфигурации не переводится.
+  ///
+  /// In en, this message translates to:
+  /// **'Let the agent run commands in the background (needs a restart).'**
+  String get agentSettingDescription_jobs_enabled;
+
   /// Строка блока Agent defaults страницы General: подпись ключа конфигурации агента `compaction.enabled`. Текст совпадает с реестром настроек агента; ключ конфигурации не переводится.
   ///
   /// In en, this message translates to:
@@ -3623,6 +3635,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Subagents'**
   String get settingsGeneralGroupSubagents;
+
+  /// Подзаголовок группы строк Agent defaults: раздел реестра Background jobs (jobs.enabled; остальные ключи jobs.* правятся в файле). Английский текст равен имени раздела реестра.
+  ///
+  /// In en, this message translates to:
+  /// **'Background jobs'**
+  String get settingsGeneralGroupBackgroundJobs;
 
   /// Подзаголовок группы строк Agent defaults: раздел реестра Logging (logging.level); речь о журнале агента, а не журнале app. Английский текст равен имени раздела реестра.
   ///

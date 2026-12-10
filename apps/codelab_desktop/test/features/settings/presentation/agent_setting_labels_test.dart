@@ -20,8 +20,8 @@ void main() {
   final en = AppLocalizationsEn();
   final ru = AppLocalizationsRu();
 
-  test('ключей general 18: тест не проходит на пустом наборе', () {
-    expect(general, hasLength(18));
+  test('ключей general 19: тест не проходит на пустом наборе', () {
+    expect(general, hasLength(19));
   });
 
   test('английская подпись и описание равны реестру для каждого ключа', () {
