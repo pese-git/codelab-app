@@ -88,6 +88,10 @@ final class SessionWriter {
   /// молчит, иначе в журнале появились бы записи с пропуском посередине.
   var _failed = false;
 
+  /// Запись текущего хода не удалась: события до следующего `TurnStarted` не
+  /// пишутся. Подтверждать доставку по такому событию нельзя (D8).
+  bool get hasFailed => _failed;
+
   SessionId get _id => _snapshot.header.id;
 
   /// Запоминает, что [message] получено разворачиванием [command]: его запись
@@ -135,6 +139,7 @@ final class SessionWriter {
             origin: fields?.origin,
             nudge: fields?.nudge,
             attempt: fields?.attempt,
+            jobId: fields?.jobId,
             command: _commands[message],
           ),
         );

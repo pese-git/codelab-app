@@ -201,6 +201,7 @@ String describe(AgentEvent e) => switch (e) {
         '${switch (origin) {
           LoopNudgeOrigin(:final attempt) => ' nudge $attempt',
           LoopNoteOrigin() => ' note',
+          JobNoticeOrigin(:final jobId) => ' job_notice $jobId',
           null => '',
         }})',
   MessageDelta(:final delta) => 'MessageDelta($delta)',

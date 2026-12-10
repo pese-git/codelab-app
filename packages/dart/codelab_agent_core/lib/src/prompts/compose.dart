@@ -135,6 +135,10 @@ List<(String, String)> _sections(PromptInputs inputs) {
           'defaultTimeout': '$_defaultExecTimeout',
         }),
       ),
+    // Секция фона называет `job_output` и `job_kill`, поэтому входит, только
+    // если они среди инструментов сессии (PR-6, add-background-jobs D2, D12).
+    if (shell && on(Prompts.toolsExecBackground))
+      (Prompts.toolsExecBackground.id, Prompts.toolsExecBackground.render({})),
     if (on(Prompts.toolsTasks))
       (Prompts.toolsTasks.id, Prompts.toolsTasks.render({})),
     // Шаг 9 §11.5: секция `mcp` только при включённой capability и хотя бы

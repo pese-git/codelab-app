@@ -572,6 +572,16 @@ final class LoopNudgeOrigin extends MessageOrigin {
   final int attempt;
 }
 
+/// Уведомление о завершении фоновой задачи (`add-background-jobs`, D8,
+/// JOB-11): сообщение `user`, написанное ядром, а не человеком, поэтому
+/// клиенту оно не уходит как `user_message_chunk` (`isUserWords`, S-16).
+final class JobNoticeOrigin extends MessageOrigin {
+  const JobNoticeOrigin(this.jobId);
+
+  /// Задача, о которой уведомление; пишется в запись как `jobId`.
+  final String jobId;
+}
+
 /// A synthetic assistant note of the loop.
 final class LoopNoteOrigin extends MessageOrigin {
   const LoopNoteOrigin(this.reason);

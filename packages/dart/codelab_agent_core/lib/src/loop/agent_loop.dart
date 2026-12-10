@@ -53,7 +53,8 @@ Future<TurnOutput> runAgentLoop({
   required AgentLoopConfig config,
   required AgentEventSink emit,
   required CancelToken cancel,
-}) => _Turn(context, config, emit, cancel).run(prompts);
+  List<(Message, MessageOrigin)> leading = const [],
+}) => _Turn(context, config, emit, cancel).run(prompts, leading: leading);
 
 /// Итог хода для владельца транскрипта.
 ///
@@ -120,7 +121,10 @@ final class _Turn {
 
   SessionId get _session => _config.sessionId;
 
-  Future<TurnOutput> run(List<Message> prompts) async {
+  Future<TurnOutput> run(
+    List<Message> prompts, {
+    List<(Message, MessageOrigin)> leading = const [],
+  }) async {
     TurnEndReason? reason;
     BudgetLimit? exceeded;
     String? held;
@@ -129,11 +133,14 @@ final class _Turn {
       _turnId = TurnId(_config.ids.nextId());
       _config.onOwnUsage?.call(Usage.zero);
       await _emit(TurnStarted(_session, turnId: _turnId, input: prompts));
+      for (final (message, origin) in leading) {
+        await _append(message, origin: origin);
+      }
       for (final prompt in prompts) {
         await _append(prompt);
       }
       var pending = false;
-      var newInput = prompts.isNotEmpty;
+      var newInput = prompts.isNotEmpty || leading.isNotEmpty;
       var emptyStreak = 0;
       var revisions = 0;
       UserMessage? reviseNote;
