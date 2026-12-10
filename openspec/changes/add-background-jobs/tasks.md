@@ -12,13 +12,13 @@
 
 ## 0. Документы до кода
 
-- [ ] 0.1 `[agent]` Документ ядра (`codelab_agent_core/AGENTS.md`, «сначала документ»):
+- [x] 0.1 `[agent]` Документ ядра (`codelab_agent_core/AGENTS.md`, «сначала документ»):
   - `agent-core/17-9-background-commands.md` — статус реализации: итерации change; таблица отклонений D1 (кольцо без журнала вывода, очередь в `JobManager`, конкретный класс, `job_kill` kind `other`, вывод без маскирования — как у обычного `exec` по R8-1, разрыв соединения терминала → `lost` вместо опроса после переподключения §17.9.8); поведение задач при отсоединении `serve --ws` (D5); тексты без фраз журнала вывода;
   - `04-execution-env.md` — `BackgroundShell` в сокращённом составе D3, правило обёрток;
   - `06-tools.md` §6.4 — новый текст таймаута и подсказка (D10);
   - `10-core-assembly-and-profiles.md` — `backgroundJobs`: `agent-serve` `{local}` до итерации 3; условие `clientCapabilities.terminal` во внешнем режиме; лог `job.session_off` (D12, D19);
   - `15-configuration.md` — ключи итерации 1, `log_max_bytes` без применения.
-- [ ] 0.2 `[agent]` `docs/architecture/proposals/delivery-roadmap.md` §6.4, §10 — T-10 перенесён вперёд (решение Q1), доска задач и `/tasks` — в `add-subagent-board` (решения Q3, Q4).
+- [x] 0.2 `[agent]` `docs/architecture/proposals/delivery-roadmap.md` §6.4, §10 — T-10 перенесён вперёд (решение Q1), доска задач и `/tasks` — в `add-subagent-board` (решения Q3, Q4).
 
 ## 1. Итерация 1 — встроенный режим и честный таймаут
 
@@ -31,8 +31,8 @@
 
 ### Порт и локальный env
 
-- [ ] 1.5 `[agent]` Красные тесты порта (`agent-execution-env` «Порт BackgroundShell»): `test/env/bounded_env_test.dart` — «Обёртка проверяет cwd», «Внутренний env без возможности»; `listing_overlay_env_test.dart` — «Проброс через ListingOverlayEnv». Фейковый `BackgroundShell` с управляемыми чанками и выходом — в `test/support/`.
-- [ ] 1.6 `[agent]` Реализация 1.5: `BackgroundShell`, `BackgroundExecOptions`, `BackgroundProcess`, `ExecExit` (`env/background_shell.dart`); `_Bounded` и `ListingOverlayEnv` реализуют возможность; экспорт из бареля. Doc-комментарии — по-русски, «почему / для чего / как».
+- [ ] 1.5 `[agent]` Красные тесты порта (`agent-execution-env` «Порт BackgroundShell»): `test/env/bounded_env_test.dart` — «Обёртка проверяет cwd», «Внутренний env без возможности» (`is BackgroundShell` — `false`, прочие возможности как прежде); `listing_overlay_env_test.dart` — «Проброс через ListingOverlayEnv», «ListingOverlayEnv над env без возможности» (основной env без порта, env листинга с портом → обёртка порт не реализует, `DirectoryListing` реализует). Фейковый `BackgroundShell` с управляемыми чанками и выходом — в `test/support/`.
+- [ ] 1.6 `[agent]` Реализация 1.5: `BackgroundShell`, `BackgroundExecOptions`, `BackgroundProcess`, `ExecExit` (`env/background_shell.dart`); правило обёрток D3 (ENV-4): `BoundedEnv.wrap` выбирает вариант и по `inner is BackgroundShell` — `base mixin _Background on _Bounded` с проверкой `cwd` и объявления вариантов `_Bounded*` с ним без своего кода; `ListingOverlayEnv` — фабричный конструктор с прежней сигнатурой, закрытый подкласс с `BackgroundShell` только при `primary is BackgroundShell`; экспорт из бареля. Doc-комментарии — по-русски, «почему / для чего / как».
 - [ ] 1.7 `[agent]` Красные тесты `codelab_agent_io` (`agent-execution-env` «Фоновый запуск в LocalExecutionEnv»): `test/env/local_background_shell_test.dart` — «spawn возвращается до выхода», «kill завершает внука», «stdin закрыт», несуществующий `cwd` → `spawnFailed`.
 - [ ] 1.8 `[agent]` Реализация 1.7: `LocalExecutionEnv implements BackgroundShell`; общий с `exec` код запуска (shell, окружение, перевод путей) — без дублирования.
 
@@ -59,7 +59,7 @@
 ### ACP и встроенный агент
 
 - [ ] 1.23 `[protocol]` Красная фикстура `codelab_acp_testing/fixtures/acp/tool-exec-background-local.json` (`agent-acp-server` «Фоновый запуск во встроенном режиме»): `tool_call` с `Run in background: …`, `completed` до выхода процесса, ни одного `terminal/*`.
-- [ ] 1.24 `[agent]` Красный тест `codelab_agent_acp` на `server_harness` с `localEnv` и `detachGrace` = 0 (`agent-acp-server` «Отключение WebSocket не останавливает локальные задачи»; режим `serve --ws --local-exec`, design.md D5, D19, Q8): после закрытия соединения A процесс жив, `session/load` соединения B видит задачу `running`, `shutdown` её останавливает.
+- [ ] 1.24 `[agent]` Красный тест `codelab_agent_acp` на `server_harness` с `localEnv` и `detachGrace` = 0 (`agent-acp-server` «Отключение WebSocket не останавливает локальные задачи»; режим `serve --ws --local-exec`, design.md D5, D19, Q8): после закрытия соединения A процесс жив, `session/load` соединения B видит задачу `running`, `shutdown` её останавливает. Второй тест — режим `serve --stdio` без `--local-exec` (`agent-runtime` «serve без локального исполнения до итерации 3»; design.md D3): сервер с `localListing` над локальным env с `BackgroundShell` и без `localEnv` — схема `exec` без `run_in_background`, нет `job_output` и `job_kill`, лог `job.session_off` с `reason: env_unsupported`.
 - [ ] 1.25 `[agent]` Реализация 1.23–1.24 и «Реплей без уведомления» в `codelab_agent_acp`: заголовки `job_*`, отсутствие `user_message_chunk` для `job_notice` при реплее (тест `replay_test.dart`); ожидается, что для 1.24 новой проводки не нужно (D5); `conformance:agent` и `conformance:embedded` зелёные.
 - [ ] 1.26 `[agent]` Режим `serve --local-exec` в бинаре (D19). **Если `add-agent-remote-exec` уже влит** — сквозной тест `apps/codelab_agent` на Dart VM: `serve --stdio --local-exec` со сценарием модели запускает фоновую задачу, конец stdin останавливает её процесс. **Если не влит** — тест и пункт уходят в задачи `add-agent-remote-exec`, об этом пишется в PR итерации 1.
 - [ ] 1.27 `[agent]` Красный тест `codelab_embedded` (`embedded-agent` «dispose при работающей задаче»): настоящий процесс `sh -c 'sleep 300'`, после `dispose()` процесс и потомки не живы; второй вариант — закрытие клиентского конца вместо `dispose()` (так делает Reconnect клиента).
@@ -84,7 +84,7 @@
 
 - [ ] 3.1 `[protocol]` Красная фикстура `acp/tool-exec-background-terminal.json` (`agent-acp-server` «Внешний режим»): `terminal/create` с `outputByteLimit`, `completed` с блоком терминала, опрос `terminal/output`, без `wait_for_exit`, `kill` → `output` → один `release`.
 - [ ] 3.2 `[agent]` Красные тесты `codelab_agent_acp`: `test/acp_client_env_background_test.dart` — «Выход через exitStatus», «Потерянный вывод клиента», ошибка опроса без разрыва не меняет состояние, `release` ровно один раз при ошибке и закрытии, `lost` при закрытии без соединения.
-- [ ] 3.3 `[agent]` Красные тесты `codelab_agent_acp` на `server_harness` (`agent-acp-server` «Клиент без terminal», «Разрыв соединения с терминальной задачей»; design.md D15): клиент без поля `terminal` и с `terminal: false` — схемы шага без `run_in_background` и `job_*`, ни одного `terminal/*`, лог `acp.session.background_off`; разрыв соединения → `lost`, ни одного `terminal/*` с этим `terminalId` после разрыва, уведомление в ходе нового соединения; соединение без `terminal`, подхватившее сессию с фоновым режимом, — `shellUnavailable` без запросов.
+- [ ] 3.3 `[agent]` Красные тесты `codelab_agent_acp` на `server_harness` (`agent-acp-server` «Клиент без terminal», «Разрыв соединения с терминальной задачей»; design.md D15): клиент без поля `terminal` и с `terminal: false`, в том числе с `localListing` (env сессии — `ListingOverlayEnv`, D3), — схемы шага без `run_in_background` и `job_*`, ни одного `terminal/*`, лог `acp.session.background_off`; разрыв соединения → `lost`, ни одного `terminal/*` с этим `terminalId` после разрыва, уведомление в ходе нового соединения; соединение без `terminal`, подхватившее сессию с фоновым режимом, — `shellUnavailable` без запросов.
 - [ ] 3.4 `[agent]` Реализация 3.1–3.3: env клиента ACP с `BackgroundShell` выбирается при `session/new` и `session/load` только при `clientCapabilities.terminal: true`, иначе — прежний `AcpClientExecutionEnv` и лог `acp.session.background_off`; зеркало терминала с якорем, таймер опроса от `Clock`; процесс задачи помнит запросы соединения, создавшего терминал, и при `ClientDisconnected` переходит в `lost`; ключ `jobs.poll_interval` (схема, реестр, тест диапазона); состояние `lost`; `agent-serve` — transport `{acp-terminal, local}`.
 - [ ] 3.5 `[agent]` Проверки §21: `codelab_agent_acp`, `codelab_agent_core`, `apps/codelab_agent`; `protocol-conformance`, `conformance:agent`, `conformance:client`, `test:e2e:cli:dart-agent`.
 

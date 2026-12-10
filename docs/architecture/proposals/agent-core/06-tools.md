@@ -88,7 +88,7 @@ final class ToolContext {
   final String toolCallId;
   final ToolServices services;                  // список задач TaskList (§17.16.2; до change add-subagents-and-tasks —
                                                 // сервис плана), Clock, Logger; с этапа 3 — SpillService? spill (§17.4.2),
-                                                // JobManager? jobs (§17.9.2.2; null — capability backgroundJobs off);
+                                                // JobManager? jobs (§17.9.2.2; null — у сессии нет фонового режима, §10.8);
                                                 // после MVP (§17.11): ReadLedger? readLedger, MemoryService? memory,
                                                 // CheckpointService? checkpoints, SessionHistory? history,
                                                 // QuestionGate? questions, StreamFunction роли vision;
@@ -689,11 +689,28 @@ MCP-селектор, которому при создании сессии не
 2. `Shell.exec(command, ExecOptions(cwd, timeout, cancel, onOutput: → ToolCallProgress, onTerminal: → ToolCallProgress))`.
 3. Вывод: усечение хвоста; пустой вывод → `(no output)`. С этапа 3 `exec` — `spillable` с `spillDirection: tail`: при включённой capability `outputSpill` вывод больше лимитов выносится в файл (§17.4), а `ExecOptions.outputByteLimit = [tools.spill] max_file_bytes`; иначе 1 МиБ.
 4. Код 0 → результат `completed`. Ненулевой → `isError: true`, текст = вывод + `\n[Command exited with code <N>]`.
-5. Таймаут → `isError: true`, хвост вывода + `\n[Command timed out after <t> s and was terminated]` (фактическая длительность с одним знаком после запятой). Отмена → `[Command was cancelled after <t> s]`, outcome `cancelled`.
+5. Таймаут → `isError: true`, outcome `failed`, во всех режимах (встроенном и внешнем, с фоновым
+   режимом и без него) — хвост вывода и последней строкой
+   `\n[Command timed out after <t> s and was terminated. It did not finish: do not report it as successful or as still running.]`
+   (фактическая длительность с одним знаком после запятой). Если в схеме этого `exec` есть
+   параметр `run_in_background` (фоновый режим сессии, §17.9.2.3), за ней идёт строка
+   `\n[Note: for a command that keeps running until stopped, such as a dev server, a file watcher or an app run command, call exec again with run_in_background: true.]`;
+   без параметра подсказки нет: текст называет только доступные модели инструменты. Отмена →
+   `[Command was cancelled after <t> s]`, outcome `cancelled`.
+   Почему так (design.md change `add-background-jobs`, D10): прежний текст
+   `[Command timed out after <t> s and was terminated]` стоял после хвоста вывода, в котором у
+   долгоживущей команды бывает строка «готовности» (`Debug service listening…`), и модель читала
+   таймаут как успешный запуск. Статус по-прежнему последняя строка результата, а прежний префикс
+   `[Command timed out after <t> s and was terminated` сохранён для поиска в журналах и тестах.
+   Текст не обещает, что остановлены **все** процессы: во внешнем режиме `terminal/kill` клиента
+   сигналит только самому процессу, а ушедший в демон процесс переживает и `terminateTree`
+   (§4.6). Структурного признака таймаута в ACP нет: клиент получает `tool_call_update` со
+   `status: "failed"` и этим текстом (D11 того же change).
 6. `shellUnavailable` → `Shell commands are not available in this environment.`
-7. После MVP — параметр `run_in_background` и инструменты `job_output`, `job_kill` при capability
-   `backgroundJobs` (§17.9). Перезапись секретов в команде и заметка — §17.12.6; запрет
-   команд-читателей файлов учётных данных — §17.12.7.
+7. Фоновый режим (change `add-background-jobs`, итерации 1–3): параметр `run_in_background` и
+   инструменты `job_output`, `job_kill` — только при фоновом режиме сессии (§10.8, §17.9.2.3);
+   без него схема `exec` побайтово прежняя. Перезапись секретов в команде и заметка — §17.12.6;
+   запрет команд-читателей файлов учётных данных — §17.12.7.
 
 ### Инструменты списка задач — tier `read`, kind `think`
 
@@ -914,6 +931,7 @@ essential`, §17.11.9). Схемы, тексты и алгоритмы — §17.
 * `tool_switches_test.dart` (ядро): `tools.disabled: [exec, mcp__github__*]` в глобальном конфиге + `CODELAB_TOOLS=exec=on` → `exec` есть; флаг `--tools exec=off` поверх → нет; `mcp__github__create_issue=on` после шаблона `mcp__github__*=off` возвращает один инструмент; проектный `tools.disabled: []` не возвращает глобально выключенный `exec` (объединение); схемы запроса, `Available tools` и системный промпт не содержат `exec` и секции `tools/exec`; определение агента с `tools: [read, exec]` даёт только `read`; субагент не получает `exec`; режим `standard` спрашивает одобрение на `write` как без выключения; `exec=on` в профиле `mobile` → `ConfigException` про `shellExec`; `exce=off` → ошибка со списком и подсказкой `exec`; выключение `agent` убирает `agent_status` и `agent_cancel`; `task_create=off` убирает `task_update`, `task_list`, `task_get` и секцию `tools/tasks`, а `task_get=off` — только `task_get`; `task_create=off,task_get=on`, `agent=off,agent_status=on` и `exec=off,job_output=on` → `ConfigException` «якорь выключен»; тип субагента с `tools: [read, task_update]` при включённом `task_create` получает `task_update` (TOOL-12, TOOL-13; D30 change `add-subagents-and-tasks`).
 * `cli/tools-flag-disables-exec` (критерий матрицы T-26, сценарий CLI на scripted провайдере): `codelab -p "list files" --tools exec=off` со встроенным агентом → первый запрос к модели не содержит схемы `exec` и секции `tools/exec`; модель зовёт `exec` → результат `Tool "exec" is not available. Available tools: …` без вопроса одобрения; код выхода 0; `--tools exce=off` → ошибка со списком инструментов, код выхода 64.
 * `builtin_tools_golden_test.dart`: каждый инструмент на `MemoryExecutionEnv` — вывод совпадает с golden; `search` с glob `**/*.dart`; `exec` на `MemoryExecutionEnv` → текст `Shell commands are not available...`.
+* `exec_timeout_text_test.dart` (change `add-background-jobs`, D10): `ExecError(timeout)` с хвостом `Debug service listening…` → outcome `failed`, последняя строка — `[Command timed out after 180.1 s and was terminated. It did not finish: …]`, строки про `run_in_background` нет; тот же таймаут у `exec` с фоновым режимом → строка `[Note: … call exec again with run_in_background: true.]` последней.
 
 ---
 

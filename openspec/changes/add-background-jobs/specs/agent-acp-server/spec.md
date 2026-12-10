@@ -22,7 +22,7 @@ ACP-сервер SHALL проецировать фоновые команды с
 - **THEN** реплей содержит `tool_call` вызова `exec` с текстом запуска и не содержит `user_message_chunk` с текстом `<job-notice`
 
 ### Requirement: Фоновые команды через терминал клиента
-В итерации 3 `AcpClientExecutionEnv` SHALL реализовывать `BackgroundShell` существующими методами `terminal/*` (`docs/protocols/acp/protocol/10-Terminal.md`; design.md change `add-background-jobs`, D15; JOB-8):
+В итерации 3 при `clientCapabilities.terminal: true` сервер SHALL выбирать для сессии env клиента ACP, реализующий `BackgroundShell` существующими методами `terminal/*` (`docs/protocols/acp/protocol/10-Terminal.md`; design.md change `add-background-jobs`, D3, D15; JOB-8). У `serve --stdio` этот env оборачивается в `ListingOverlayEnv`, и обёртка реализует `BackgroundShell` только вместе с ним (agent-execution-env «Порт BackgroundShell»). Фоновый запуск в таком env:
 - запуск — `terminal/create` с `command` оболочки, `args` `["-c", <command>]`, `cwd`, `env` и `outputByteLimit = jobs.buffer_bytes`; терминал встраивается в вызов `exec` блоком `{"type":"terminal","terminalId"}`;
 - `terminal/wait_for_exit` для фоновой задачи НЕ SHALL вызываться;
 - вывод и выход — опросом `terminal/output` раз в `jobs.poll_interval` и сразу перед `job_output` и остановкой; приращение вычисляется по длине вывода, а при `truncated` — по якорю из последних не более 4096 переданных байт; если якорь не найден, в вывод задачи SHALL добавляться строка `[Note: some output was dropped by the client terminal before this point.]` и лог `job.output_gap`;

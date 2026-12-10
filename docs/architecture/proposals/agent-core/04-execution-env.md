@@ -111,13 +111,66 @@ abstract interface class ByteProcess {
 }
 ```
 
-**Исполнение в фоне** (после MVP, `env/background_shell.dart`, §17.9.2.1). Опциональная
-возможность `ExecutionEnv` `BackgroundShell`, проверяется через `is`, как `DirectoryListing`:
-`spawn(command, options)` запускает команду через тот же shell, что `Shell.exec`, и возвращается
-сразу после запуска процесса (локально) или ответа на `terminal/create` (ACP). Её реализуют
-`LocalExecutionEnv` и `AcpClientExecutionEnv`; `BoundedEnv` пробрасывает её с теми же проверками
-`cwd`, что у `exec` (§4.4); `MemoryExecutionEnv` — нет. На ней строятся фоновые команды (capability `backgroundJobs`,
-§10.2).
+**Исполнение в фоне** (`env/background_shell.dart`, §17.9.2.1; change `add-background-jobs`,
+design.md D3). Опциональная возможность `ExecutionEnv` `BackgroundShell`, проверяется через `is`,
+как `DirectoryListing`: `spawn(command, options)` запускает команду через тот же shell и с тем же
+окружением и `cwd`, что `Shell.exec` (§4.5, ENV-6), закрывает `stdin` и возвращается сразу после
+запуска процесса (локально) или ответа на `terminal/create` (ACP). На ней строятся фоновые команды
+(capability `backgroundJobs`, §10.2, §10.8).
+
+Состав порта в итерации 1 change — сокращённый (D3):
+
+```dart
+abstract interface class BackgroundShell {
+  Future<Result<BackgroundProcess, ExecError>> spawn(
+      String command, BackgroundExecOptions options);
+}
+final class BackgroundExecOptions { cwd; env; outputByteLimit; onTerminal; }
+abstract interface class BackgroundProcess {
+  int? get pid;                     // local; null у терминала клиента
+  String? get terminalId;           // итерация 3
+  Stream<String> get chunks;        // local: сырые чанки stdout+stderr по порядку
+  Future<ExecExit> get exited;      // код или сигнал
+  Future<void> kill();              // дерево процессов (§4.6, шаг 6); идемпотентно
+  Future<void> release();           // local: отписка от пайпов; ACP: terminal/release ровно один раз
+}
+```
+
+`processStart` (восстановление сирот) и `snapshot()` (зеркало терминала) добавляются в итерациях 2
+и 3 вместе со своими потребителями: контракт расширяется, используемые сигнатуры не меняются.
+Ожидаемые сбои `spawn` — значения `Err(ExecError)` с кодами `spawnFailed`, `shellUnavailable`,
+`outsideWorkspace` (ENV-1).
+
+Кто реализует:
+
+* `LocalExecutionEnv` (`codelab_agent_io`) — с итерации 1: тот же код запуска, что у `exec`
+  (§4.6, шаги 1–3), без дублирования; `kill()` — `terminateTree` (§4.6, шаг 6); `release()`
+  отписывается от пайпов не позже льготного периода после выхода (§4.6, шаг 7).
+* Env клиента ACP — с итерации 3 и только в варианте, который сервер выбирает для соединения с
+  `clientCapabilities.terminal: true` (§4.7, §17.9.8; D15). Для клиента без `terminal` сервер
+  ставит env без этой возможности: ядро тогда не включает фоновый режим сессии.
+* `MemoryExecutionEnv` — нет.
+
+**Правило обёрток** (D3). Обёртка env реализует `BackgroundShell`, только если его реализует
+внутренний env, — по общему правилу ENV-4, как `DirectoryListing`, `BinaryFiles` и `PathResolver`.
+Без возможности у внутреннего env обёртка порт не реализует, и `is BackgroundShell` остаётся
+единственным способом узнать возможность:
+
+* `BoundedEnv.wrap` выбирает вариант и по `inner is BackgroundShell`: возможность — ещё один
+  `base mixin _Background on _Bounded`, как `_Listing`, `_Binary`, `_Resolver` (§4.3); варианты с
+  ним — объявления без своего кода. `spawn` проверяет `cwd` тем же кодом, что `exec` (§4.4,
+  шаг 7): вне корня — `Err(ExecError(outsideWorkspace))`, процесс не запускается (ENV-2, ENV-3);
+* `ListingOverlayEnv(primary, listing)` — фабричный конструктор: при `primary is BackgroundShell`
+  он даёт вариант с портом, который передаёт `spawn` основному env, иначе — вариант без порта.
+  Env листинга на возможность не влияет: процессы запускает `primary`;
+* новая обёртка env следует тому же правилу.
+
+Почему не «обёртка реализует порт всегда и отвечает `shellUnavailable`»: `ListingOverlayEnv` сам
+стоит базовым env сессии `serve --stdio` без `--local-exec` —
+`ListingOverlayEnv(AcpClientExecutionEnv, localListing(cwd))` (§4.7), и решение сессии
+`baseEnv is BackgroundShell` (§10.8) включило бы там фоновый режим, которого нет. Смотреть сквозь
+обёртки в решении сессии тоже не стали: знание об устройстве обёрток утекло бы в ядро сессии, и
+каждая новая обёртка добавляла бы ветку проверки (design.md D3, альтернативы (в), (г)).
 
 ## 4.3. Реализации и декораторы
 
@@ -438,7 +491,7 @@ Env выбирается, если клиент объявил в `initialize` `
 1. **ENV-1.** Методы `FileSystem` и `Shell` не бросают для ожидаемых ошибок (нет файла, нет прав, таймаут, отмена); исключение — только дефект реализации.
 2. **ENV-2.** Ни один инструмент не получает базовый env в обход `BoundedEnv`.
 3. **ENV-3.** Путь вне корня сессии отклоняется до вызова базового env, в том числе через `..`, символическую ссылку и соседний каталог с общим префиксом имени. Единственное исключение — чтение из `readOnlyRoots` (§4.4, шаг 9; SKL-9, SPL-5): только операции чтения и только каталоги загруженных skills и каталог выноса текущей сессии; запись, правка, удаление и `cwd` команды в них отклоняются так же, даже если они лежат внутри корня сессии.
-4. **ENV-4.** Декораторы пробрасывают опциональные возможности базового env только если могут сохранить свои гарантии (`BoundedEnv` проверяет путь и для `listDir`, и для `readBytes`).
+4. **ENV-4.** Декораторы пробрасывают опциональные возможности базового env только если могут сохранить свои гарантии (`BoundedEnv` проверяет путь и для `listDir`, и для `readBytes`, и для `cwd` у `spawn`). Возможности, которой нет у внутреннего env, у декоратора тоже нет — в том числе `BackgroundShell` у `BoundedEnv` и `ListingOverlayEnv` (§4.2, «Правило обёрток»; §10.8).
 5. **ENV-5.** `exec` с отменой или таймаутом возвращает управление не позже чем через 5 с после сигнала, даже если процесс не реагирует на SIGTERM.
 6. **ENV-6.** Переменные окружения `exec` — только явные (`ExecOptions.env`, `EnvVarsEnv`) плюс минимальный базовый набор (§4.5); значения секретов не попадают в транскрипт.
 7. **ENV-7.** `AcpClientExecutionEnv` всегда вызывает `terminal/release` для созданного терминала, включая пути ошибки и отмены.
@@ -479,6 +532,8 @@ Env выбирается, если клиент объявил в `initialize` `
 
 * `bounded_env_test.dart` — табличный тест §4.4 поверх `MemoryExecutionEnv` и (в `_io`) поверх `LocalExecutionEnv` с реальными ссылками во временном каталоге: все строки таблицы, включая `/proj_evil` и ссылку наружу; внутренний env не получает ни одного вызова для отклонённого пути (ENV-3).
 * `bounded_env_capabilities_test.dart`: обёртка над env без `DirectoryListing` не реализует `DirectoryListing`; над env с ним — реализует и проверяет путь (ENV-4).
+* `bounded_env_test.dart`, `listing_overlay_env_test.dart` (change `add-background-jobs`): `spawn` с `cwd` `../outside` → `Err(outsideWorkspace)` без вызова внутреннего env, с `cwd` `sub` — доходит до него с абсолютным путём; `BoundedEnv` над `MemoryExecutionEnv` — не `BackgroundShell`; `ListingOverlayEnv` отдаёт `spawn` основному env, а над основным env без `BackgroundShell` (и env листинга с ним) порт не реализует, `DirectoryListing` — реализует.
+* `local_background_shell_test.dart` (`codelab_agent_io`, Dart VM): `spawn` возвращается до выхода процесса; `kill()` дважды — процесс и внук не живы, второй вызов без новых сигналов; `cat` получает конец ввода; несуществующий `cwd` → `spawnFailed`.
 * `wiring_single_env_test.dart`: все инструменты сборки получили один и тот же экземпляр внешнего `BoundedEnv` (ENV-2).
 * `execution_env_contract.dart` — общий набор, который прогоняется на `MemoryExecutionEnv`, `LocalExecutionEnv` и `AcpClientExecutionEnv` с fake-клиентом: чтение диапазона строк, запись с созданием родителей, `notFound`, `isDirectory`, `notText`, отсутствие исключений (ENV-1). Для `AcpClientExecutionEnv` — с `clientBacked: true`: клиент различает только «не найдено», поэтому набор требует ошибку-значение без точного кода, а `stat` — файл без размера и без каталогов.
 * `local_exec_test.dart`: ненулевой код → `Ok`; таймаут с `sh -c 'trap "" TERM; sleep 60'` → `Err(timeout)` не позже 5 с (ENV-5); вывод больше лимита → хвост и `truncated`; окружение не содержит переменной, заданной в тестовом процессе, но не в allowlist (ENV-6); `read` из `stdin` получает EOF.

@@ -7,8 +7,8 @@
 - `spawn` SHALL возвращаться сразу после запуска процесса: `Ok(BackgroundProcess)` или `Err(ExecError)` с кодами `spawnFailed`, `shellUnavailable`, `outsideWorkspace`. Ожидаемые сбои — значения, а не исключения (ENV-1).
 - Окружение и `cwd` процесса SHALL строиться так же, как у `Shell.exec` (allowlist §4.5, ENV-6); `stdin` процесса SHALL быть закрыт.
 - `BackgroundProcess` SHALL давать `pid` (у процесса хоста), поток чанков вывода stdout и stderr в порядке поступления, `exited` (код или сигнал), идемпотентный `kill()` (завершение дерева процессов по §4.6, шаг 6, не дольше 5 с — ENV-5) и `release()`.
-- `BoundedEnv` и `ListingOverlayEnv` SHALL реализовывать `BackgroundShell` всегда. `BoundedEnv.spawn` SHALL проверять `cwd` тем же правилом, что `exec` (ENV-2): `cwd` вне корня даёт `Err(ExecError(outsideWorkspace))` без запуска процесса. `ListingOverlayEnv` SHALL передавать вызов основному (`primary`) env.
-- Если внутренний env `BackgroundShell` не реализует, обёртки SHALL возвращать `Err(ExecError(shellUnavailable, message: 'background commands are not available'))`, не запуская процесс.
+- Обёртки env (`BoundedEnv`, `ListingOverlayEnv`) SHALL реализовывать `BackgroundShell`, только если его реализует внутренний env, — то же правило, что для `DirectoryListing`, `BinaryFiles` и `PathResolver` (ENV-4). Для `ListingOverlayEnv` внутренний env — основной (`primary`); env листинга на возможность не влияет. Если внутренний env `BackgroundShell` не реализует, обёртка НЕ SHALL его реализовывать: проверка `is BackgroundShell` — единственный способ узнать возможность, и обёртка не должна давать на неё `true` без возможности.
+- `BoundedEnv.spawn` SHALL проверять `cwd` тем же правилом, что `exec` (ENV-2): `cwd` вне корня даёт `Err(ExecError(outsideWorkspace))` без запуска процесса. `ListingOverlayEnv.spawn` SHALL передавать вызов основному (`primary`) env.
 - `MemoryExecutionEnv` НЕ SHALL реализовывать `BackgroundShell`.
 - Ядро НЕ SHALL знать механизм ОС: в `codelab_agent_core` нет `dart:io` и `Platform` (PKG-1).
 
@@ -17,12 +17,16 @@
 - **THEN** первый вызов даёт `Err(ExecError(outsideWorkspace))`, внутренний `spawn` не вызывался; второй доходит до внутреннего env с абсолютным `cwd` внутри корня (`bounded_env_test.dart`)
 
 #### Scenario: Внутренний env без возможности
-- **WHEN** `BoundedEnv.wrap` оборачивает `MemoryExecutionEnv`, и вызывается `spawn`
-- **THEN** результат — `Err(ExecError(shellUnavailable))` с сообщением `background commands are not available`
+- **WHEN** `BoundedEnv.wrap` оборачивает `MemoryExecutionEnv`
+- **THEN** результат не реализует `BackgroundShell` (`is BackgroundShell` — `false`), а прочие возможности выбираются, как до change (`bounded_env_test.dart`)
 
 #### Scenario: Проброс через ListingOverlayEnv
-- **WHEN** `ListingOverlayEnv` собран над основным env с `BackgroundShell` и вызывается `spawn`
-- **THEN** вызов получает основной env, а не env листинга
+- **WHEN** `ListingOverlayEnv` собран над основным env с `BackgroundShell` и env листинга без `BackgroundShell`, и вызывается `spawn`
+- **THEN** результат реализует `BackgroundShell`, вызов получает основной env, а не env листинга (`listing_overlay_env_test.dart`)
+
+#### Scenario: ListingOverlayEnv над env без возможности
+- **WHEN** `ListingOverlayEnv` собран над основным env без `BackgroundShell` (как `AcpClientExecutionEnv` у `serve --stdio` без `--local-exec`) и env листинга с `BackgroundShell` (как `LocalExecutionEnv`)
+- **THEN** результат не реализует `BackgroundShell`, а `DirectoryListing` реализует, как до change; сессия над ним фонового режима не получает (`listing_overlay_env_test.dart`)
 
 ### Requirement: Фоновый запуск в LocalExecutionEnv
 `LocalExecutionEnv` пакета `codelab_agent_io` SHALL реализовывать `BackgroundShell` (design.md change `add-background-jobs`, D3):
