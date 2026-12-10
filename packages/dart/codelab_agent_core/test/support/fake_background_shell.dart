@@ -12,7 +12,13 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 /// [killCalls] и [releaseCalls] считают обращения (идемпотентность `kill`
 /// проверяется по счётчику). Design.md change `add-background-jobs`, D3.
 final class FakeBackgroundProcess implements BackgroundProcess {
-  FakeBackgroundProcess({this.pid = 4242});
+  FakeBackgroundProcess({this.pid = 4242, this.killHangs = false});
+
+  /// `true` — `kill()` только считает вызовы и не завершает процесс, пока тест
+  /// не вызовет [finishKill]: так проверяются «упрямый» процесс, срок
+  /// остановки при закрытии сессии и выход посреди `kill`.
+  final bool killHangs;
+  final _killDone = Completer<void>();
 
   @override
   final int? pid;
@@ -42,13 +48,23 @@ final class FakeBackgroundProcess implements BackgroundProcess {
   Future<void> exit({int? exitCode = 0, String? signal}) async {
     if (_exited.isCompleted) return;
     _exited.complete(ExecExit(exitCode: exitCode, signal: signal));
-    await _chunks.close();
+    // Не `await`: `close()` без слушателя не завершается.
+    unawaited(_chunks.close());
+  }
+
+  /// Завершает зависший `kill()` (режим [killHangs]) сигналом `SIGTERM`.
+  Future<void> finishKill() async {
+    await exit(exitCode: null, signal: 'SIGTERM');
+    if (!_killDone.isCompleted) _killDone.complete();
   }
 
   @override
   Future<void> kill() async {
     killCalls++;
-    await exit(exitCode: null, signal: 'SIGTERM');
+    if (killHangs) {
+      return _killDone.future;
+    }
+    await finishKill();
   }
 
   @override

@@ -142,4 +142,15 @@ void main() {
     },
     skip: skip,
   );
+
+  test('exited and release do not hang without a chunks listener (spawn vs '
+      'close race, D4)', () async {
+    final process = await spawnOk('true');
+
+    final exit = await process.exited.timeout(const Duration(seconds: 5));
+    await process.release().timeout(const Duration(seconds: 5));
+    await process.kill();
+
+    expect(exit.exitCode, 0);
+  }, skip: skip);
 }

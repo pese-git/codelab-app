@@ -11,8 +11,8 @@ import 'resolving_env.dart';
 /// Почему отдельный файл: типов порта в ядре ещё нет, и их импорт сломал бы
 /// компиляцию `bounded_env_test.dart`. После 1.6 кейсы можно перенести туда.
 ///
-/// Закрепляет за портом: `BackgroundShell.spawn(String, BackgroundExecOptions)
-/// -> Future<Result<BackgroundProcess, ExecError>>`;
+/// Закрепляет за портом: `BackgroundShell.spawn(String, BackgroundExecOptions)`
+/// с результатом `Future<Result<BackgroundProcess, ExecError>>`;
 /// `BackgroundExecOptions({required cwd, env = const {}, outputByteLimit,
 /// onTerminal})`; `ExecExit({exitCode, signal})`.
 void main() {
