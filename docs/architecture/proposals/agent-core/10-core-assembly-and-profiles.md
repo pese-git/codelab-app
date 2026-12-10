@@ -92,7 +92,7 @@ final class AgentCoreServices {                    // всё внешнее, ч�
   final ModelCatalog? models;                      // каталог моделей начального снимка (§2.12.2); хост с ConfigSource берёт его из modelsFor(config).catalog (D8)
   final AgentConfigPaths? agentConfigPaths;        // этап 8.10 (D8; OQ2): {paths, expansions, caseInsensitive} — пути PERM-11 (§7.6.1), HOME/CODELAB_HOME для exec, регистр ФС
   final SessionLeaseStore? leases;                 // после MVP (§17.6.8): null → lease только внутри процесса
-  final ProcessProbe? processProbe;                // change add-background-jobs, итерация 2 (§17.9.9, D13.1): host, isAlive, startTime, terminateTree — восстановление фоновых задач; null → сирота не опознаётся и не трогается; lease (§17.6.8) добавит bootId и pid
+  final ProcessProbe? processProbe;                // change add-background-jobs, итерация 2 (§17.9.9, D13.1, D13.8, D13.9): host, pid (int?, null на Windows; ownerPid записей job), isAlive, startTime, terminateTree — восстановление фоновых задач; ядро ждёт isAlive/startTime не дольше 5 с; null → сирота не опознаётся и не трогается; lease (§17.6.8) добавит только bootId
   final LanguageServerToolFactory? languageServers;  // после MVP (§17.8.2): null → languageServers off
   final OAuthLoginService? login;                  // после MVP (§17.10.6): null → authMethods пуст
   final LlmDiagnostics? llmDiagnostics;            // после MVP (§17.10.10): снимки зависаний; передаётся в CoreLlmServices.diagnostics (§2.10)

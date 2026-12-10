@@ -170,17 +170,22 @@ final class LeaseOwner {
 }
 enum LeaseCheck { held, lost }
 abstract interface class ProcessProbe {     // codelab_agent_io: hostname, boot id ОС, pid
-  String get host; String get bootId; int get pid;
+  String get host; String get bootId; int? get pid;   // pid: null на Windows (add-background-jobs, D13.1)
   Future<bool> isAlive(int pid);            // POSIX: kill -0; ошибка проверки → true (безопасная сторона)
 }
 ```
 
 *Порт `ProcessProbe` уже введён change `add-background-jobs` (итерация 2, design.md D13.1) для
-восстановления фоновых задач (§17.9.9) в составе `host`, `isAlive(pid)`, `startTime(pid)`,
+восстановления фоновых задач (§17.9.9) в составе `host`, `pid`, `isAlive(pid)`, `startTime(pid)`,
 `terminateTree(pid)` (`lib/src/env/process_probe.dart`; `LocalProcessProbe` в `codelab_agent_io`).
-Это тот же порт: change lease добавляет в него `bootId` и `pid` вместе со своим потребителем, а не
-вводит второй. На Windows `LocalProcessProbe.isAlive` всегда `true` — быстрая ветка «владелец умер»
-там не срабатывает, и протухание определяется по `stale_after`.*
+`pid` введён там же — его первый потребитель поле `ownerPid` записей `job` (D13.8) — и имеет тип
+`int?`: на Windows он `null`, потому что `isAlive` там не проверяется. Это тот же порт: change lease
+добавляет в него только `bootId` вместе со своим потребителем, а не вводит второй; `pid` lease берёт
+в типе `int?`, а что писать в `LeaseOwner.pid` при `null` — решает change lease. На Windows
+`LocalProcessProbe.isAlive` всегда `true` — быстрая ветка «владелец умер» там не срабатывает, и
+протухание определяется по `stale_after`. `LocalProcessProbe` запускает `ps` и `kill` по
+абсолютным путям (D13.9), а восстановление ждёт `isAlive` не дольше 5 с по `Clock`, считая
+истечение срока ответом «жив»; срок ожидания для lease задаёт change lease.*
 
 `SessionStore` (§8.3) получает три метода: `openReadOnly(id)` — разбор и ремонт только в памяти,
 файл не меняется (как `list`, §8.10, шаг 2); `createFrom(header, records)` — запись нового файла
