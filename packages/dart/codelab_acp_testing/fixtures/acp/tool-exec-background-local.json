@@ -124,15 +124,24 @@
         "params": {
           "sessionId": "${sessionId}",
           "update": {
-            "$partial": {
-              "sessionUpdate": "tool_call_update",
-              "toolCallId": "call_1",
-              "status": "completed"
-            }
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_1",
+            "status": "completed",
+            "content": [
+              {
+                "type": "content",
+                "content": {
+                  "type": "text",
+                  "text": {
+                    "$any": "Started background job job_1: sleep 30. You will receive a notice when it exits. Use job_output to read its output and job_kill to stop it."
+                  }
+                }
+              }
+            ]
           }
         }
       },
-      "note": "вызов завершён сразу после запуска, процесс ещё работает"
+      "note": "вызов завершён сразу после запуска, процесс ещё работает; id задачи зависит от генератора id хоста, поэтому текст сравнивается через $any"
     },
     {
       "dir": "a2c",
