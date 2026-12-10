@@ -6,6 +6,8 @@ import 'package:codelab_agent_core/src/runtime/agent_runtime.dart'
     show AgentRuntimeImpl;
 import 'package:codelab_agent_core/src/session/projections.dart'
     show buildLlmContext;
+import 'package:codelab_agent_core/src/session/session_writer.dart'
+    show SessionWriter;
 import 'package:codelab_agent_core/src/tools/builtin/exec.dart' show ExecTool;
 import 'package:codelab_agent_core/src/tools/registry.dart' show ToolRegistry;
 import 'package:codelab_agent_core/testing.dart';
@@ -13,6 +15,7 @@ import 'package:test/test.dart';
 
 import '../host/core_harness.dart' show inMemoryJournal;
 import '../permissions/fake_gate.dart';
+import '../support/fake_background_shell.dart';
 import '../support/fake_process_probe.dart';
 import '../support/models.dart';
 import '../support/spawning_env.dart';
@@ -22,6 +25,7 @@ import '../runtime/job_session_rig.dart';
 import '../subagents/subagent_rig.dart' show pumpUntil;
 import 'job_lines.dart';
 import 'journal_lines.dart';
+import 'recording_store.dart';
 
 /// Записи `job` фоновых команд (agent-sessions «Записи job фоновых команд»;
 /// design.md change `add-background-jobs`, D13; `agent-core/17-9` §17.9.10;
@@ -272,6 +276,155 @@ void main() {
         'ToolResultMessage',
         'AssistantMessage',
       ]);
+    });
+  });
+
+  // Задача 2.8 (design.md change `add-background-jobs`, D13.3): граница между
+  // сбоем подписчика события задачи и сбоем журнала, предел писателя.
+  group('Сбои писателя и подписчиков (D13.3)', () {
+    const id = SessionId('01JB8Q2W6R9T3M5K7N1P4X8Z0C');
+    final now = DateTime.utc(2026, 10, 21, 8);
+
+    late RecordingStore store;
+    late RecordingLogger logger;
+    late List<Object> failures;
+    late SessionWriter writer;
+
+    setUp(() async {
+      store = RecordingStore();
+      logger = RecordingLogger();
+      failures = [];
+      final header = SessionHeader(
+        id: id,
+        cwd: '/work/demo',
+        created: now,
+        agent: const AgentInfo(name: 'codelab-agent', version: '0.1.0'),
+      );
+      await store.create(header);
+      writer = SessionWriter(
+        store: store,
+        snapshot: SessionSnapshot.empty(header),
+        ids: SequentialIdGenerator(),
+        clock: FakeClock(start: now),
+        logger: logger,
+        onFailure: failures.add,
+      );
+    });
+
+    final prompt = UserMessage(const [TextContent('go')], timestamp: now);
+
+    JobSnapshot snapshot(String jobId, JobState state) => JobSnapshot(
+      id: jobId,
+      toolCallId: 'c1',
+      command: 'secret-command',
+      cwd: '/secret/dir',
+      pid: 1000,
+      trust: ContentTrust.untrusted,
+      state: state,
+      startedAt: now,
+      endedAt: state == JobState.running ? null : now,
+      exitCode: state == JobState.exited ? 1 : null,
+      outputBytes: 0,
+    );
+
+    Future<void> failTurnWrite() async {
+      store.failNextAppends = 1;
+      await writer.handle(
+        TurnStarted(id, turnId: const TurnId('t1'), input: [prompt]),
+      );
+      await writer.handle(MessageStarted(id, message: prompt));
+      await writer.handle(MessageEnded(id, message: prompt));
+      expect(failures, hasLength(1), reason: 'запись хода должна упасть');
+    }
+
+    List<Map<String, Object?>> jobsInJournal() =>
+        jobLinesOf(store.inner.textOf(id)!);
+
+    test('Писатель после сбоя пропускает записи job: job.record_skipped с '
+        'job_id для running и для итога, записей job нет, команды и cwd в '
+        'логе нет; после TurnStarted записи job пишутся', () async {
+      await failTurnWrite();
+
+      await writer.handle(
+        JobStarted(
+          id,
+          job: snapshot('job_aaaaaaaa', JobState.running),
+          maxDuration: const Duration(hours: 8),
+        ),
+      );
+      await writer.handle(
+        JobSettled(
+          id,
+          job: snapshot('job_aaaaaaaa', JobState.exited),
+          notice: true,
+        ),
+      );
+
+      expect(jobsInJournal(), isEmpty);
+      final skipped = logger.eventsOf('job.record_skipped');
+      expect(skipped.map((r) => r.fields['job_id']), [
+        'job_aaaaaaaa',
+        'job_aaaaaaaa',
+      ]);
+      for (final record in skipped) {
+        expect(record.level, LogLevel.warning);
+        expect(
+          record.fields.keys,
+          everyElement(isIn(['session_id', 'job_id'])),
+        );
+        expect(record.fields['session_id'], id.value);
+        expect('${record.fields}', isNot(contains('secret')));
+      }
+
+      await writer.handle(
+        TurnStarted(id, turnId: const TurnId('t2'), input: [prompt]),
+      );
+      await writer.handle(
+        JobStarted(
+          id,
+          job: snapshot('job_bbbbbbbb', JobState.running),
+          maxDuration: const Duration(hours: 8),
+        ),
+      );
+
+      expect(jobsInJournal().map((j) => j['jobId']), ['job_bbbbbbbb']);
+      expect(logger.eventsOf('job.record_skipped'), hasLength(2));
+    });
+
+    test('Сбой подписчика события задачи: подписчик после писателя бросает на '
+        'JobStarted — запуск удался, запись running есть, job.emit_failed с '
+        'job_id, session.append.failed нет (охранный тест; подписчика '
+        'Agent.emit сессии подставить нельзя, поэтому менеджер собран с '
+        'писателем и бросающим подписчиком вручную)', () async {
+      final jobs = JobManager(
+        clock: FakeClock(start: now),
+        ids: SequentialIdGenerator(),
+        logger: logger,
+        sessionId: id,
+        emit: (event) async {
+          await writer.handle(event);
+          if (event is JobStarted) throw StateError('secret-subscriber-text');
+        },
+      );
+
+      final result = await jobs.start(
+        JobSpec(
+          toolCallId: 'c1',
+          command: 'npm run dev',
+          cwd: '/proj',
+          maxDuration: const Duration(hours: 8),
+        ),
+        FakeBackgroundProcess(),
+      );
+
+      final job = (result as Ok<JobSnapshot, String>).value;
+      expect(jobsInJournal().single['status'], 'running');
+      expect(jobsInJournal().single['jobId'], job.id);
+      final failed = logger.eventsOf('job.emit_failed');
+      expect(failed.map((r) => r.fields['job_id']), [job.id]);
+      expect('${failed.single.fields}', isNot(contains('secret')));
+      expect(logger.eventsOf('session.append.failed'), isEmpty);
+      expect(failures, isEmpty);
     });
   });
 

@@ -6,6 +6,7 @@ import 'package:codelab_agent_core/testing.dart';
 import 'package:test/test.dart';
 
 import '../support/fake_background_shell.dart';
+import '../support/fake_process_probe.dart';
 
 /// `JobManager`: машина состояний, гонки D4, лимит, срок жизни, id,
 /// уведомления, закрытие (design.md change `add-background-jobs`, D4, D5,
@@ -1017,6 +1018,139 @@ void main() {
       expect(read.text, isEmpty);
       expect(read.job.state, JobState.running);
       expect(clock.pendingTimers, 1, reason: 'only the lifetime timer is left');
+    });
+  });
+
+  // Задача 2.8 (design.md change `add-background-jobs`, D13.2, D13.3, D13.9).
+  group('проба и журнал: сроки и сбои подписчика (2.8)', () {
+    const sessionId = SessionId('01JB8Q2W6R9T3M5K7N1P4X8Z0C');
+    final startedAt = DateTime.utc(2026, 10, 21, 8, 2, 0, 600);
+
+    JobManager journaled({
+      ProcessProbe? probe,
+      required Future<void> Function(AgentEvent event) emit,
+    }) => JobManager(
+      clock: clock,
+      ids: SequentialIdGenerator(),
+      logger: logger,
+      sessionId: sessionId,
+      probe: probe,
+      emit: emit,
+    );
+
+    JobStarted? startedOf(List<AgentEvent> events) =>
+        events.whereType<JobStarted>().firstOrNull;
+
+    test('startTime бросает: запуск удался, JobStarted без processStart '
+        '(процесс при восстановлении не опознается)', () async {
+      final events = <AgentEvent>[];
+      jobs = journaled(
+        probe: FakeProcessProbe(
+          pid: 7,
+          onStartTime: (pid, call) async => throw StateError('ps failed'),
+        ),
+        emit: (event) async => events.add(event),
+      );
+
+      final job = await startOk(FakeBackgroundProcess());
+
+      expect(job.state, JobState.running);
+      expect(startedOf(events)!.processStart, isNull);
+      expect(startedOf(events)!.host, 'host-a');
+    });
+
+    test('startTime зависает: start ждёт не дольше 5 с по часам теста и '
+        'возвращает Ok без processStart', () async {
+      final events = <AgentEvent>[];
+      jobs = journaled(
+        probe: FakeProcessProbe(
+          pid: 7,
+          onStartTime: (pid, call) => never<DateTime?>(),
+        ),
+        emit: (event) async => events.add(event),
+      );
+      var done = false;
+      final starting = jobs
+          .start(spec(), FakeBackgroundProcess())
+          .then((r) => done = r is Ok<JobSnapshot, String>);
+
+      await pumpEventQueue();
+      await clock.elapse(const Duration(milliseconds: 4900));
+      expect(done, isFalse, reason: 'срок ещё не истёк');
+      await clock.elapse(const Duration(milliseconds: 200));
+      await pumpEventQueue();
+
+      expect(done, isTrue, reason: 'start не должен ждать зависшую пробу');
+      await starting;
+      expect(startedOf(events)!.processStart, isNull);
+    });
+
+    test('startTime отвечает: processStart — целые секунды UTC '
+        '(охранный тест)', () async {
+      final events = <AgentEvent>[];
+      jobs = journaled(
+        probe: FakeProcessProbe(pid: 7, alive: {4242: startedAt}),
+        emit: (event) async => events.add(event),
+      );
+
+      await startOk(FakeBackgroundProcess());
+
+      expect(startedOf(events)!.processStart, DateTime.utc(2026, 10, 21, 8, 2));
+    });
+
+    test('подписчик emit бросает на JobStarted: запуск не отменён, лог '
+        'job.emit_failed с job_id без текста ошибки, процесс жив '
+        '(охранный тест D13.3)', () async {
+      jobs = journaled(
+        emit: (event) async => throw StateError('secret-subscriber-text'),
+      );
+      final process = FakeBackgroundProcess();
+
+      final job = await startOk(process);
+
+      expect(job.state, JobState.running);
+      expect(process.killCalls, 0);
+      final failed = logger.eventsOf('job.emit_failed');
+      expect(failed.map((r) => r.fields['job_id']), [job.id]);
+      expect(failed.single.level, LogLevel.warning);
+      expect(failed.single.fields.toString(), isNot(contains('secret')));
+      expect(failed.single.error, isNull);
+    });
+
+    test('подписчик emit бросает на JobSettled: остановка доведена до '
+        'конца, done завершается, процесс освобождён, лог emit_failed '
+        '(охранный тест D13.3)', () async {
+      jobs = journaled(
+        emit: (event) async {
+          if (event is JobSettled) throw StateError('subscriber');
+        },
+      );
+      final process = FakeBackgroundProcess();
+      final job = await startOk(process);
+
+      final killed = await jobs.kill(job.id, JobKillReason.model);
+
+      expect(killed.state, JobState.killed);
+      expect(process.releaseCalls, 1);
+      expect(logger.eventsOf('job.emit_failed'), hasLength(1));
+      expect(logger.eventsOf('job.end'), hasLength(1));
+    });
+
+    test('подписчик emit бросает на JobSettled при выходе процесса: '
+        'уведомление всё равно встало в очередь (охранный тест)', () async {
+      jobs = journaled(
+        emit: (event) async {
+          if (event is JobSettled) throw StateError('subscriber');
+        },
+      );
+      final process = FakeBackgroundProcess();
+      await startOk(process);
+
+      await process.exit(exitCode: 1);
+      await pumpEventQueue();
+
+      expect(jobs.pendingNoticeCount, 1);
+      expect(logger.eventsOf('job.emit_failed'), hasLength(1));
     });
   });
 

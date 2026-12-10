@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 
 /// Фейковая проба процессов ОС для тестов восстановления фоновых задач
@@ -19,13 +21,37 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 /// моделируется. [pid] — pid «этого» процесса агента для `ownerPid` записей
 /// `job` (D13.8, задача 2.4a); по умолчанию `null`, как у пробы без проверки
 /// жизни (Windows), поэтому тесты 2.3 и счётчик [calls] не меняются.
+///
+/// Управляемые ответы (задача 2.8, D13.5, D13.6, D13.9): [onIsAlive],
+/// [onStartTime] и [onTerminate] вызываются ПОСЛЕ записи обращения в журнал
+/// вызовов и подменяют ответ таблицы [alive]. Тест через них заставляет вызов
+/// зависнуть (`never()`), бросить ошибку, ответить по сигналу (`Completer`) или
+/// по часам теста (`clock.delay`), а также различает первое обращение и
+/// перепроверку по номеру вызова (`call`, с единицы, отдельно на каждый
+/// метод). Если [onTerminate] задан, состояние [alive] после него определяет
+/// сам тест: «процесс игнорирует SIGTERM» — хук ничего не удаляет, «убит, но
+/// завершение бросило ошибку» — хук удаляет и бросает. [inFlight] и
+/// [maxInFlight] считают одновременно идущие вызовы пробы (пул из 4, D13.9,
+/// мера 5).
 final class FakeProcessProbe implements ProcessProbe {
   FakeProcessProbe({
     this.host = 'host-a',
     Map<int, DateTime?>? alive,
     this.terminateError,
     this.pid,
+    this.onIsAlive,
+    this.onStartTime,
+    this.onTerminate,
   }) : alive = alive ?? {};
+
+  /// Подменяет ответ `isAlive`; `call` — номер вызова (с единицы).
+  Future<bool> Function(int pid, int call)? onIsAlive;
+
+  /// Подменяет ответ `startTime`; `call` — номер вызова (с единицы).
+  Future<DateTime?> Function(int pid, int call)? onStartTime;
+
+  /// Подменяет `terminateTree`: после него [alive] меняет сам хук.
+  Future<void> Function(int pid)? onTerminate;
 
   /// Pid процесса агента (D13.8); `null` — владелец не записывается.
   @override
@@ -40,27 +66,52 @@ final class FakeProcessProbe implements ProcessProbe {
   final startTimeCalls = <int>[];
   final terminated = <int>[];
 
+  /// Сколько вызовов пробы идёт прямо сейчас и сколько их было одновременно
+  /// не больше (вызов идёт от входа в метод до завершения его ответа).
+  int inFlight = 0;
+  int maxInFlight = 0;
+
+  Future<T> _track<T>(Future<T> Function() body) async {
+    inFlight++;
+    if (inFlight > maxInFlight) maxInFlight = inFlight;
+    try {
+      return await body();
+    } finally {
+      inFlight--;
+    }
+  }
+
   /// Сколько обращений к пробе всего: «проба не вызывалась» (JOB-4).
   int get calls =>
       isAliveCalls.length + startTimeCalls.length + terminated.length;
 
   @override
-  Future<bool> isAlive(int pid) async {
+  Future<bool> isAlive(int pid) => _track(() async {
     isAliveCalls.add(pid);
+    final hook = onIsAlive;
+    if (hook != null) return hook(pid, isAliveCalls.length);
     return alive.containsKey(pid);
-  }
+  });
 
   @override
-  Future<DateTime?> startTime(int pid) async {
+  Future<DateTime?> startTime(int pid) => _track(() async {
     startTimeCalls.add(pid);
+    final hook = onStartTime;
+    if (hook != null) return hook(pid, startTimeCalls.length);
     return alive[pid];
-  }
+  });
 
   @override
-  Future<void> terminateTree(int pid) async {
+  Future<void> terminateTree(int pid) => _track(() async {
     terminated.add(pid);
+    final hook = onTerminate;
+    if (hook != null) return hook(pid);
     final error = terminateError;
     if (error != null) throw error;
     alive.remove(pid);
-  }
+  });
 }
+
+/// Вызов пробы, который не завершится никогда: «зависшая проба» (D13.9).
+/// Ядро обязано уйти по сроку `Clock`, а не ждать ответа.
+Future<T> never<T>() => Completer<T>().future;
