@@ -74,7 +74,7 @@
 - `job.exit_unknown` (warning) — `session_id`, `job_id`: ожидание выхода процесса завершилось ошибкой, задача считается `exited` без кода;
 - `job.output_error` (warning) — `session_id`, `job_id`: ошибка потока вывода процесса;
 - `job.release_failed` (warning) — `session_id`, `job_id`: `release()` процесса бросил ошибку, задача уже терминальна.
-- `job.recovery` (info, итерация 2) — `session_id`, `job_id`, `action` (`killed`, `left`, `gone`, `unknown`): исход восстановления задачи при открытии сессии; без команды, `cwd` и `pid` (design.md change `add-background-jobs`, D13.6). Сбой завершения сироты — `job.kill_failed` с `job_id`.
+- `job.recovery` (info, итерация 2) — `session_id`, `job_id`, `action` (`killed`, `left`, `gone`, `unknown` или `owner_alive` — задача или её уведомление оставлены живому агенту-владельцу, D13.8): исход восстановления задачи при открытии сессии; без команды, `cwd`, `pid` и `ownerPid` (design.md change `add-background-jobs`, D13.6). Сбой завершения сироты — `job.kill_failed` с `job_id`.
 
 Если `start` отказал после `spawn` (лимит или начатое закрытие, задачи ещё нет), `job.kill_timeout`, `job.kill_failed` и `job.release_failed` SHALL нести `tool_call_id` вызова `exec` вместо `job_id`. Текст ошибки в эти логи НЕ SHALL попадать: он может нести вывод процесса (D9).
 
