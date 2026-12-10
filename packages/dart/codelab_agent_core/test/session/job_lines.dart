@@ -13,6 +13,8 @@ import 'journal_lines.dart' show at;
 /// [recovery] — исход восстановления (`killed`, `left`, `gone`, `unknown`),
 /// только у `status: interrupted` (D13.4, D13.6). [ownerPid] — pid процесса
 /// агента-владельца задачи или её уведомления (D13.8, задача 2.4a).
+/// [pidConfirmed] — `true` у `interrupted` с `left`: время старта процесса
+/// подтверждено пробой, и уведомление называет `pid` (D13.4, Q17).
 ///
 /// Как использовать: поля без значения (`null`) в строку не попадают; время
 /// записи фиксировано ([at]), `startedAt` по умолчанию — `2026-10-21T08:02:00Z`.
@@ -35,6 +37,7 @@ String jobLine(
   String? killedBy,
   String? recovery,
   bool? notice,
+  bool? pidConfirmed,
   String? endedAt,
   String startedAt = '2026-10-21T08:02:00.000Z',
   int maxDurationMs = 28800000,
@@ -54,6 +57,7 @@ String jobLine(
   'killedBy': ?killedBy,
   'recovery': ?recovery,
   'notice': ?notice,
+  'pidConfirmed': ?pidConfirmed,
   'pid': ?pid,
   'procStart': ?procStart,
   'host': ?host,

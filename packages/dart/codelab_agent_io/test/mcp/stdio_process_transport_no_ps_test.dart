@@ -25,8 +25,12 @@ void main() {
   final skip = Platform.isWindows ? '/bin/sh недоступен на Windows' : null;
 
   late Directory tmp;
+  late RecordingLogger logger;
 
-  setUp(() => tmp = Directory.systemTemp.createTempSync('stdio_no_ps_'));
+  setUp(() {
+    tmp = Directory.systemTemp.createTempSync('stdio_no_ps_');
+    logger = RecordingLogger();
+  });
   tearDown(() => tmp.deleteSync(recursive: true));
 
   Future<StdioProcessTransport> open(String script) async {
@@ -38,7 +42,7 @@ void main() {
       ),
       cwd: tmp.resolveSymbolicLinksSync(),
       hostEnvironment: Platform.environment,
-      logger: RecordingLogger(),
+      logger: logger,
       ps: '/nonexistent/ps',
     );
     // Страховка: транспорт закрывается и после упавшего теста.
@@ -86,6 +90,30 @@ void main() {
 
       expect(closed.exitCode, -9, reason: 'завершён SIGKILL');
       expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+    },
+    skip: skip,
+    timeout: const Timeout(Duration(seconds: 40)),
+  );
+
+  // Лог ошибки снимка дерева (agent-execution-env «MCP-сервер без ps»,
+  // D13.9, меры 3 и 6): один раз на закрытие, с именем сервера и без текста
+  // ошибки (в нём мог бы оказаться путь `ps`).
+  test(
+    'сервер игнорирует EOF и SIGTERM: ровно один '
+    'mcp.server.tree_walk_failed с server, без текста ошибки',
+    () async {
+      final transport = await open('trap "" TERM; while :; do sleep 1; done');
+
+      await transport.close();
+      await transport.done;
+
+      final events = logger.eventsOf('mcp.server.tree_walk_failed');
+      expect(events, hasLength(1), reason: 'три шага закрытия — один лог');
+      expect(events.single.level, LogLevel.warning);
+      expect(events.single.fields, {'server': 'sh'});
+      expect(events.single.error, isNull);
+      expect(events.single.stack, isNull);
+      expect('${events.single}', isNot(contains('nonexistent')));
     },
     skip: skip,
     timeout: const Timeout(Duration(seconds: 40)),

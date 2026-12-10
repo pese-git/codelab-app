@@ -131,6 +131,17 @@ void main() {
   String? recoveryOf() =>
       jobLinesOf(store.textOf(sessionId)!).last['recovery'] as String?;
 
+  /// Последняя запись `job` журнала.
+  Map<String, Object?> lastJob() => jobLinesOf(store.textOf(sessionId)!).last;
+
+  /// Уведомление `left` без подтверждённого времени старта (Q17, D13.7):
+  /// фраза без `pid`, чтобы подделанная запись не назвала модели чужой pid.
+  void expectUnconfirmedLeft(String notice) {
+    expect(notice, contains('It may still be running.'));
+    expect(notice, isNot(contains('(pid')));
+    expect(notice, isNot(contains('4242')));
+  }
+
   setUp(() => store = MemorySessionStore());
 
   /// Открывает сессию рантаймом «нового процесса агента» над общим
@@ -245,6 +256,7 @@ void main() {
 
       expect(probe.terminated, [4242]);
       expect(recoveryOf(), 'left');
+      expect(lastJob()['pidConfirmed'], isTrue);
       expect(
         opened.notices(0).single,
         contains('It may still be running (pid 4242).'),
@@ -297,16 +309,19 @@ void main() {
 
       expect(probe.terminated, isEmpty);
       final notice = opened.notices(0).single;
-      expect(notice, contains('It may still be running (pid 4242).'));
+      expectUnconfirmedLeft(notice);
       expect(notice, isNot(contains('It was terminated during recovery.')));
       expect(
         jobLinesOf(store.textOf(sessionId)!).last['status'],
         'interrupted',
       );
       expect(recoveryOf(), 'left');
+      expect(lastJob().containsKey('pidConfirmed'), isFalse);
+      expect(opened.rig.logger.eventsOf('job.kill_failed'), isEmpty);
     });
 
-    test('в записи нет procStart: процесс не трогается, фраза с pid', () async {
+    test('в записи нет procStart: процесс не трогается, фраза без pid '
+        '(Q17)', () async {
       store.putText(sessionId, seed(procStart: null));
       final probe = FakeProcessProbe(alive: {4242: startedAt});
 
@@ -314,15 +329,15 @@ void main() {
       await opened.prompt('go');
 
       expect(probe.terminated, isEmpty);
-      expect(
-        opened.notices(0).single,
-        contains('It may still be running (pid 4242).'),
-      );
+      expectUnconfirmedLeft(opened.notices(0).single);
       expect(recoveryOf(), 'left');
+      expect(lastJob().containsKey('pidConfirmed'), isFalse);
+      expect(opened.rig.logger.eventsOf('job.kill_failed'), isEmpty);
     });
 
     test('проба не знает время старта живого процесса: не трогается, '
-        'фраза с pid', () async {
+        'фраза без pid, job.kill_failed нет (Q17, «Восстановление без '
+        'ps»)', () async {
       store.putText(sessionId, seed());
       final probe = FakeProcessProbe(alive: {4242: null});
 
@@ -330,11 +345,10 @@ void main() {
       await opened.prompt('go');
 
       expect(probe.terminated, isEmpty);
-      expect(
-        opened.notices(0).single,
-        contains('It may still be running (pid 4242).'),
-      );
+      expectUnconfirmedLeft(opened.notices(0).single);
       expect(recoveryOf(), 'left');
+      expect(lastJob().containsKey('pidConfirmed'), isFalse);
+      expect(opened.rig.logger.eventsOf('job.kill_failed'), isEmpty);
     });
 
     test('другой хост: проба не вызывалась, исход unknown, фразы про pid '
@@ -461,6 +475,83 @@ void main() {
       expect(notice, contains('It was terminated during recovery.'));
       expect(notice, contains('Its output is no longer available.'));
     });
+  });
+
+  group('Подтверждённый pid в уведомлении (Q17; D13.4, D13.6, D13.7)', () {
+    /// Журнал с готовой записью `interrupted` и исходом `left`.
+    String reopened({bool? pidConfirmed}) => seed(
+      tail: [
+        (parent) => jobLine(
+          'jt0',
+          parent,
+          jobId: jobId,
+          status: 'interrupted',
+          recovery: 'left',
+          pidConfirmed: pidConfirmed,
+          endedAt: '2026-10-21T08:05:00.000Z',
+        ),
+      ],
+    );
+
+    test('повторное открытие: interrupted/left с pidConfirmed: true — '
+        'уведомление с pid', () async {
+      store.putText(sessionId, reopened(pidConfirmed: true));
+      final probe = FakeProcessProbe(alive: {4242: startedAt});
+
+      final opened = await open(probe);
+      await opened.prompt('go');
+
+      expect(probe.calls, 0);
+      expect(
+        opened.notices(0).single,
+        contains('It may still be running (pid 4242).'),
+      );
+    });
+
+    test('повторное открытие: interrupted/left без pidConfirmed — '
+        'уведомление без pid', () async {
+      store.putText(sessionId, reopened());
+      final probe = FakeProcessProbe(alive: {4242: startedAt});
+
+      final opened = await open(probe);
+      await opened.prompt('go');
+
+      expect(probe.calls, 0);
+      expectUnconfirmedLeft(opened.notices(0).single);
+    });
+
+    // `pidConfirmed` пишется только у подтверждённого `left` (D13.4).
+    final outcomes = <String, ({String journal, FakeProcessProbe probe})>{
+      'killed': (
+        journal: seed(),
+        probe: FakeProcessProbe(alive: {4242: startedAt}),
+      ),
+      'gone': (journal: seed(), probe: FakeProcessProbe()),
+      'unknown (другой хост)': (
+        journal: seed(host: 'host-b'),
+        probe: FakeProcessProbe(alive: {4242: startedAt}),
+      ),
+      'left (время не совпало)': (
+        journal: seed(),
+        probe: FakeProcessProbe(
+          alive: {4242: startedAt.add(const Duration(seconds: 5))},
+        ),
+      ),
+    };
+    for (final entry in outcomes.entries) {
+      test(
+        '${entry.key}: ключа pidConfirmed в записи interrupted нет',
+        () async {
+          store.putText(sessionId, entry.value.journal);
+
+          await open(entry.value.probe);
+
+          final last = lastJob();
+          expect(last['status'], 'interrupted');
+          expect(last.containsKey('pidConfirmed'), isFalse);
+        },
+      );
+    }
   });
 
   group('Закрытие сессии и следующее открытие', () {
@@ -790,6 +881,7 @@ void main() {
       await opened.prompt('go');
 
       expect(recoveryOf(), 'left');
+      expect(lastJob()['pidConfirmed'], isTrue);
       expect(opened.rig.logger.eventsOf('job.kill_failed'), hasLength(1));
       // Проверка до завершения и перепроверка после него.
       expect(probe.isAliveCalls, [4242, 4242]);
@@ -853,6 +945,7 @@ void main() {
       final opened = await open(probe);
 
       expect(recoveryOf(), 'left');
+      expect(lastJob()['pidConfirmed'], isTrue);
       expect(opened.rig.logger.eventsOf('job.kill_failed'), hasLength(1));
       expect(probe.isAliveCalls, [4242, 4242]);
       expect(probe.startTimeCalls, [4242, 4242]);
@@ -881,6 +974,11 @@ void main() {
         final opened = await openTimed(probe, clock);
 
         expect(recoveryOf(), 'left');
+        expect(
+          lastJob()['pidConfirmed'],
+          isTrue,
+          reason: 'время старта совпало до завершения: pid подтверждён',
+        );
         expect(opened.rig.logger.eventsOf('job.kill_failed'), hasLength(1));
         expect(probe.terminated, [4242]);
       });
@@ -1029,24 +1127,27 @@ void main() {
       expect(clock.elapsed, _between(fiveSeconds, inTime));
       expect(probe.terminated, isEmpty);
       expect(recoveryOf(), 'left');
-      expect(
-        opened.notices(0).single,
-        contains('It may still be running (pid 4242).'),
-      );
+      expectUnconfirmedLeft(opened.notices(0).single);
+      expect(lastJob().containsKey('pidConfirmed'), isFalse);
+      expect(opened.rig.logger.eventsOf('job.kill_failed'), isEmpty);
     });
 
-    test('startTime(pid) бросает: left, процесс не завершается '
-        '(охранный тест)', () async {
+    test('startTime(pid) бросает: left без pidConfirmed, процесс не '
+        'завершается, job.kill_failed нет (Q17)', () async {
       store.putText(sessionId, seed());
       final probe = FakeProcessProbe(
         alive: {4242: startedAt},
         onStartTime: (pid, call) async => throw StateError('ps failed'),
       );
 
-      await open(probe);
+      final opened = await open(probe);
+      await opened.prompt('go');
 
       expect(probe.terminated, isEmpty);
       expect(recoveryOf(), 'left');
+      expect(lastJob().containsKey('pidConfirmed'), isFalse);
+      expectUnconfirmedLeft(opened.notices(0).single);
+      expect(opened.rig.logger.eventsOf('job.kill_failed'), isEmpty);
     });
   });
 
@@ -1299,9 +1400,14 @@ void main() {
       expect(recoveries(), ['left', 'unknown', 'unknown']);
       final notices = opened.notices(0).join('\n');
       expect(
-        RegExp('pid').allMatches(notices),
+        notices,
+        isNot(contains('(pid')),
+        reason: 'время старта первой записи не совпало: pid не называется',
+      );
+      expect(
+        RegExp(r'It may still be running\.').allMatches(notices),
         hasLength(1),
-        reason: 'фраза с pid только у первой записи',
+        reason: 'фраза left без pid только у первой записи (Q17)',
       );
     });
 
@@ -1354,9 +1460,12 @@ void main() {
     const limit = 64;
     const self = 4000;
     String jid(int n) => 'job_${n.toString().padLeft(8, '0')}';
+    // Один неживой владелец на все записи: предел 64 проверяется отдельно от
+    // предела 16 разных владельцев (Q18, D13.8).
+    const owner = 9000;
     final records = [
       for (var i = 1; i <= total; i++)
-        (jobId: jid(i), pid: 5000 + i, procStart: null, ownerPid: 9000 + i),
+        (jobId: jid(i), pid: 5000 + i, procStart: null, ownerPid: owner),
     ];
 
     test('70 записей running: обработаны первые 64, остальные 6 остаются '
@@ -1374,12 +1483,12 @@ void main() {
       expect(interrupted, [for (var i = 1; i <= limit; i++) jid(i)]);
       expect(statuses().where((s) => s == 'running'), hasLength(total));
       final skippedProcesses = {
-        for (var i = limit + 1; i <= total; i++) ...[5000 + i, 9000 + i],
+        for (var i = limit + 1; i <= total; i++) 5000 + i,
       };
       expect(
         probe.isAliveCalls.where(skippedProcesses.contains),
         isEmpty,
-        reason: 'ни процесс, ни владелец сверх предела не проверяются',
+        reason: 'процесс сверх предела не проверяется',
       );
       expect(probe.startTimeCalls.where(skippedProcesses.contains), isEmpty);
       expect(probe.terminated.where(skippedProcesses.contains), isEmpty);
@@ -1393,10 +1502,13 @@ void main() {
       expect(skipped.single.level, LogLevel.warning);
       expect(skipped.single.fields['skipped'], total - limit);
       expect(skipped.single.fields['limit'], limit);
+      expect(skipped.single.fields['owner_limit'], 16);
       expect(skipped.single.fields.containsKey('job_id'), isFalse);
       expect(
         skipped.single.fields.keys,
-        everyElement(isIn(const ['session_id', 'skipped', 'limit'])),
+        everyElement(
+          isIn(const ['session_id', 'skipped', 'limit', 'owner_limit']),
+        ),
       );
     });
 
@@ -1414,11 +1526,148 @@ void main() {
       ];
       expect(interrupted.toSet(), {for (var i = 1; i <= total; i++) jid(i)});
       expect(second.isAliveCalls.toSet(), {
-        for (var i = limit + 1; i <= total; i++) ...[5000 + i, 9000 + i],
-      }, reason: 'только оставшиеся 6 записей: их процесс и владелец');
+        for (var i = limit + 1; i <= total; i++) 5000 + i,
+        owner,
+      }, reason: 'только оставшиеся 6 записей: их процесс и общий владелец');
       expect(opened.rig.logger.eventsOf('job.recovery_skipped'), isEmpty);
     });
   });
+
+  group(
+    'Невалидный ownerPid и предел владельцев (Q18; D13.8, D13.9, мера 8)',
+    () {
+      const self = 4000;
+      String jid(int n) => 'job_${n.toString().padLeft(8, '0')}';
+
+      Set<String> interruptedIds() => {
+        for (final j in jobLinesOf(store.textOf(sessionId)!))
+          if (j['status'] == 'interrupted') j['jobId']! as String,
+      };
+
+      for (final invalid in [0, 1]) {
+        test('ownerPid $invalid: проба по владельцу не вызывается, задача '
+            'восстановлена', () async {
+          store.putText(sessionId, seed(ownerPid: invalid));
+          // Процесс с таким pid «жив»: прежний код счёл бы владельца живым.
+          final probe = FakeProcessProbe(
+            pid: self,
+            alive: {invalid: startedAt, 4242: startedAt},
+          );
+
+          final opened = await open(probe);
+
+          expect(probe.isAliveCalls.where((p) => p <= 1), isEmpty);
+          expect(probe.startTimeCalls.where((p) => p <= 1), isEmpty);
+          expect(statuses(), ['running', 'interrupted']);
+          expect(recoveryOf(), 'killed');
+          expect(probe.terminated, [4242]);
+          expect(
+            opened.rig.logger
+                .eventsOf('job.recovery')
+                .map((e) => e.fields['action']),
+            ['killed'],
+          );
+        });
+      }
+
+      test('70 записей живого ownerPid и 3 записи без владельца в конце: один '
+          'isAlive(ownerPid), три записи обработаны, предела нет', () async {
+        const owner = 7000;
+        store.putText(
+          sessionId,
+          seedMany([
+            for (var i = 1; i <= 70; i++)
+              (jobId: jid(i), pid: 5000 + i, procStart: null, ownerPid: owner),
+            for (var i = 71; i <= 73; i++)
+              (jobId: jid(i), pid: 5000 + i, procStart: null, ownerPid: null),
+          ]),
+        );
+        final probe = FakeProcessProbe(pid: self, alive: {owner: startedAt});
+
+        final opened = await open(probe);
+
+        expect(probe.isAliveCalls.where((p) => p == owner), hasLength(1));
+        expect(interruptedIds(), {jid(71), jid(72), jid(73)});
+        expect(
+          statuses().where((s) => s == 'running'),
+          hasLength(73),
+          reason: 'записи живого владельца не тронуты',
+        );
+        expect(
+          opened.rig.logger.eventsOf('job.recovery_skipped'),
+          isEmpty,
+          reason: 'owner_alive в предел 64 не входит',
+        );
+        expect(
+          opened.rig.logger
+              .eventsOf('job.recovery')
+              .where((e) => e.fields['action'] == 'owner_alive'),
+          hasLength(70),
+        );
+      });
+
+      test('20 разных неживых ownerPid: isAlive только для первых 16, '
+          'четыре записи остаются running, один лог job.recovery_skipped с '
+          'owner_limit', () async {
+        store.putText(
+          sessionId,
+          seedMany([
+            for (var i = 1; i <= 20; i++)
+              (
+                jobId: jid(i),
+                pid: 5000 + i,
+                procStart: null,
+                ownerPid: 8000 + i,
+              ),
+          ]),
+        );
+        final probe = FakeProcessProbe(pid: self);
+
+        final opened = await open(probe);
+
+        // Пул из 4 может переставить вызовы: сравниваются множества.
+        final owners = probe.isAliveCalls.where((p) => p >= 8000).toList();
+        expect(owners, hasLength(16));
+        expect(owners.toSet(), {for (var i = 1; i <= 16; i++) 8000 + i});
+        expect(
+          probe.isAliveCalls.where((p) => p > 5016 && p < 8000),
+          isEmpty,
+          reason: 'процессы записей за пределом не проверяются',
+        );
+        expect(interruptedIds(), {for (var i = 1; i <= 16; i++) jid(i)});
+        expect(statuses().where((s) => s == 'running'), hasLength(20));
+        final skipped = opened.rig.logger.eventsOf('job.recovery_skipped');
+        expect(skipped, hasLength(1));
+        expect(skipped.single.level, LogLevel.warning);
+        expect(skipped.single.fields['skipped'], 4);
+        expect(skipped.single.fields['limit'], 64);
+        expect(skipped.single.fields['owner_limit'], 16);
+        expect(skipped.single.fields.containsKey('job_id'), isFalse);
+      });
+
+      test('следующее открытие обрабатывает записи за пределом владельцев '
+          'и не пишет job.recovery_skipped', () async {
+        store.putText(
+          sessionId,
+          seedMany([
+            for (var i = 1; i <= 20; i++)
+              (
+                jobId: jid(i),
+                pid: 5000 + i,
+                procStart: null,
+                ownerPid: 8000 + i,
+              ),
+          ]),
+        );
+        await open(FakeProcessProbe(pid: self));
+
+        final opened = await open(FakeProcessProbe(pid: self));
+
+        expect(interruptedIds(), {for (var i = 1; i <= 20; i++) jid(i)});
+        expect(opened.rig.logger.eventsOf('job.recovery_skipped'), isEmpty);
+      });
+    },
+  );
 
   group('Открытие во время закрытия (D13.5, D13.8)', () {
     const self = 4000;

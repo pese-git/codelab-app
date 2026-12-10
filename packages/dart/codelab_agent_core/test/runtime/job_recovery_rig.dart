@@ -97,23 +97,49 @@ final class RecoveryOpened {
 /// владельца; `open` журнала стоит ровно между ними.
 ///
 /// Как использовать: `holdOpen()` — следующие `open` ждут `releaseOpen()`;
-/// остальные методы передаются [inner] как есть.
+/// остальные методы передаются [inner] как есть. [readFirst] — `open` сначала
+/// читает журнал, а потом ждёт: снимок остаётся прежним, хотя журнал успевает
+/// измениться (гонка «`close()` после чтения», D13.8); [snapshotRead]
+/// завершается, когда снимок прочитан, [readStatuses] — статусы записей `job`
+/// в нём.
 final class GatedOpenStore implements SessionStore {
-  GatedOpenStore(this.inner);
+  GatedOpenStore(this.inner, {this.readFirst = false});
 
   final SessionStore inner;
+  final bool readFirst;
   Completer<void>? _gate;
+  var _read = Completer<void>();
+  final readStatuses = <String>[];
+
+  Future<void> get snapshotRead => _read.future;
 
   /// Следующие `open` ждут [releaseOpen].
-  void holdOpen() => _gate = Completer<void>();
+  void holdOpen() {
+    _gate = Completer<void>();
+    _read = Completer<void>();
+    readStatuses.clear();
+  }
 
   /// Отпускает ждущие `open`.
   void releaseOpen() => _gate?.complete();
 
   @override
   Future<SessionSnapshot> open(SessionId id) async {
-    await _gate?.future;
-    return inner.open(id);
+    if (!readFirst) {
+      await _gate?.future;
+      return inner.open(id);
+    }
+    final snapshot = await inner.open(id);
+    final gate = _gate;
+    if (gate != null) {
+      readStatuses.addAll([
+        for (final r in snapshot.records)
+          if (r is JobRecord) r.status,
+      ]);
+      _read.complete();
+      await gate.future;
+    }
+    return snapshot;
   }
 
   @override
