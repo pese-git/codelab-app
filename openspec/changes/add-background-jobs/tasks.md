@@ -185,7 +185,7 @@
 
 ### Проверки итерации 2
 
-- [ ] 2.7 `[agent]` Проверки §21 для затронутых пакетов (`codelab_agent_core`, `codelab_agent_io`, `codelab_agent_acp`, `codelab_embedded`, `apps/codelab_agent`), `conformance:agent`, `conformance:embedded`, `test:e2e:cli:embedded`, `test:e2e:cli:dart-agent` (меняется `process_tree.dart`, общий с `exec` бинаря), `web-compile`, `guard` — после 2.8–2.16, последней задачей итерации 2.
+- [x] 2.7 `[agent]` Проверки §21 для затронутых пакетов (`codelab_agent_core`, `codelab_agent_io`, `codelab_agent_acp`, `codelab_embedded`, `apps/codelab_agent`), `conformance:agent`, `conformance:embedded`, `test:e2e:cli:embedded`, `test:e2e:cli:dart-agent` (меняется `process_tree.dart`, общий с `exec` бинаря), `web-compile`, `guard` — после 2.8–2.16, последней задачей итерации 2.
 
 ## 3. Итерация 3 — терминал клиента
 

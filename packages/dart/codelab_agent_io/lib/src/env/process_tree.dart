@@ -241,8 +241,8 @@ Future<List<int>> descendantsOf(int root, {String? ps}) async {
 /// бы после записанного исхода. Срок и пауза измеряются `Stopwatch`
 /// (монотонные часы): перевод настенных часов не сдвигает ни срок, ни паузу
 /// перед `SIGKILL`. `null` — прежнее поведение (MCP: потомки своего ребёнка,
-/// внешнего срока ядра нет). Проверка присутствия по таблице fail-closed ([processParents]):
-/// ошибка `ps` — исключение, а не «все мертвы».
+/// внешнего срока ядра нет). Проверка присутствия по таблице fail-closed
+/// ([processParents]): ошибка `ps` — исключение, а не «все мертвы».
 Future<void> terminatePids(
   List<int> pids, {
   Duration grace = const Duration(seconds: 5),
