@@ -1,24 +1,15 @@
 import 'dart:async';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
-// Прямая сборка рантайма над общим хранилищем: второе открытие сессии — это
-// второй рантайм над теми же записями («процесс агента перезапущен»). Шов
-// тестов, а не публичный API (PKG-5).
-import 'package:codelab_agent_core/src/runtime/agent_runtime.dart'
-    show AgentRuntimeImpl;
-import 'package:codelab_agent_core/src/tools/builtin/exec.dart' show ExecTool;
-import 'package:codelab_agent_core/src/tools/registry.dart' show ToolRegistry;
 import 'package:codelab_agent_core/testing.dart';
 import 'package:test/test.dart';
 
-import '../host/core_harness.dart' show inMemoryJournal;
-import '../permissions/fake_gate.dart';
 import '../session/job_lines.dart';
 import '../session/journal_lines.dart';
 import '../subagents/subagent_rig.dart' show oneCallStep, replyStep;
 import '../support/fake_process_probe.dart';
-import '../support/models.dart';
 import '../support/spawning_env.dart';
+import 'job_recovery_rig.dart';
 import 'job_session_rig.dart' show JobRig, bgStep, noticesIn, textStep;
 
 /// Восстановление фоновых задач после сбоя (agent-sessions «Восстановление
@@ -144,13 +135,13 @@ void main() {
 
   /// Открывает сессию рантаймом «нового процесса агента» над общим
   /// хранилищем. Каждый вызов — отдельный рантайм со своим пробником.
-  Future<_Opened> open(
+  Future<RecoveryOpened> open(
     FakeProcessProbe? probe, {
     List<Map<String, Object?>>? steps,
     bool jobsEnabled = true,
     FakeClock? clock,
   }) async {
-    final rig = _Rig(
+    final rig = RecoveryRig(
       store,
       probe,
       steps ?? [replyStep('ok')],
@@ -161,7 +152,7 @@ void main() {
       sessionId,
       const SessionHostPorts(),
     );
-    return _Opened(rig);
+    return RecoveryOpened(rig);
   }
 
   group('Сирота завершается', () {
@@ -721,7 +712,7 @@ void main() {
 
   /// Открывает сессию, двигая часы теста до завершения `loadSession`; время
   /// открытия — `clock.elapsed`.
-  Future<_Opened> openTimed(
+  Future<RecoveryOpened> openTimed(
     FakeProcessProbe? probe,
     FakeClock clock, {
     bool jobsEnabled = true,
@@ -1069,7 +1060,7 @@ void main() {
       FakeProcessProbe? probe, {
       required bool ownerRecorded,
     }) async {
-      final rig = _Rig(store, probe, [
+      final rig = RecoveryRig(store, probe, [
         oneCallStep('bg', 'exec', {
           'command': 'npm run dev',
           'run_in_background': true,
@@ -1215,6 +1206,393 @@ void main() {
     });
   });
 
+  // ---------------------------------------------------------------------------
+  // Задача 2.11: исправления ревью итерации 2, раунд 2 (design.md D13.5, D13.8,
+  // D13.9, меры 7–9). Ответ `protectedTarget` проверяет
+  // `job_recovery_protected_test.dart`.
+  // ---------------------------------------------------------------------------
+
+  /// Журнал с записями `running` по порядку [records] (у каждой свои `pid`,
+  /// время старта и владелец), общим ходом `exec` до них и ответом после.
+  String seedMany(
+    List<({String jobId, int pid, String? procStart, int? ownerPid})> records,
+  ) {
+    final lines = <String>[
+      header(cwd: '/proj'),
+      user('u1', null),
+      answer(
+        'a1',
+        'u1',
+        calls: [
+          ('c1', 'exec', {'command': 'npm run dev', 'run_in_background': true}),
+        ],
+      ),
+    ];
+    var parent = 'a1';
+    for (var i = 0; i < records.length; i++) {
+      final r = records[i];
+      lines.add(
+        jobLine(
+          'j${i + 1}',
+          parent,
+          jobId: r.jobId,
+          status: 'running',
+          pid: r.pid,
+          procStart: r.procStart,
+          ownerPid: r.ownerPid,
+        ),
+      );
+      parent = 'j${i + 1}';
+    }
+    lines
+      ..add(toolResult('r1', parent, callId: 'c1', tool: 'exec'))
+      ..add(answer('a2', 'r1', text: 'started'));
+    return journal(lines);
+  }
+
+  /// Значения `recovery` записей `interrupted` по порядку журнала.
+  List<Object?> recoveries() => [
+    for (final j in jobLinesOf(store.textOf(sessionId)!))
+      if (j['status'] == 'interrupted') j['recovery'],
+  ];
+
+  group('Перебор времени старта: одна попытка на pid (D13.9, мера 8)', () {
+    // Подделка перебирает `procStart` у записей с одним `pid`: подходящая
+    // запись не первая, и без правила «одна попытка» она бы совпала.
+    String jid(int n) => 'job_${n.toString().padLeft(8, '0')}';
+
+    test('три записи с одним pid, подходящее время у второй: проба по '
+        'процессу только для первой (left), завершения нет, остальные '
+        'unknown без вызовов и без pid', () async {
+      store.putText(
+        sessionId,
+        seedMany([
+          (
+            jobId: jid(1),
+            pid: 4242,
+            procStart: '2026-10-21T08:02:05Z',
+            ownerPid: null,
+          ),
+          (
+            jobId: jid(2),
+            pid: 4242,
+            procStart: '2026-10-21T08:02:00Z',
+            ownerPid: null,
+          ),
+          (
+            jobId: jid(3),
+            pid: 4242,
+            procStart: '2026-10-21T08:02:03Z',
+            ownerPid: null,
+          ),
+        ]),
+      );
+      final probe = FakeProcessProbe(alive: {4242: startedAt});
+
+      final opened = await open(probe);
+      await opened.prompt('go');
+
+      expect(probe.terminated, isEmpty);
+      expect(probe.isAliveCalls, [4242]);
+      expect(probe.startTimeCalls, [4242]);
+      expect(statuses().where((s) => s == 'interrupted'), hasLength(3));
+      expect(recoveries(), ['left', 'unknown', 'unknown']);
+      final notices = opened.notices(0).join('\n');
+      expect(
+        RegExp('pid').allMatches(notices),
+        hasLength(1),
+        reason: 'фраза с pid только у первой записи',
+      );
+    });
+
+    test(
+      'подходящее время у первой записи: она завершена, остальные с тем '
+      'же pid — unknown без вызовов пробы и без pid в уведомлениях',
+      () async {
+        store.putText(
+          sessionId,
+          seedMany([
+            (
+              jobId: jid(1),
+              pid: 4242,
+              procStart: '2026-10-21T08:02:00Z',
+              ownerPid: null,
+            ),
+            (
+              jobId: jid(2),
+              pid: 4242,
+              procStart: '2026-10-21T08:02:00Z',
+              ownerPid: null,
+            ),
+            (
+              jobId: jid(3),
+              pid: 4242,
+              procStart: '2026-10-21T08:02:09Z',
+              ownerPid: null,
+            ),
+          ]),
+        );
+        final probe = FakeProcessProbe(alive: {4242: startedAt});
+
+        final opened = await open(probe);
+        await opened.prompt('go');
+
+        expect(probe.terminated, [4242]);
+        expect(probe.isAliveCalls, [
+          4242,
+          4242,
+        ], reason: 'проверка и перепроверка');
+        expect(probe.startTimeCalls, [4242]);
+        expect(recoveries(), ['killed', 'unknown', 'unknown']);
+        expect(opened.notices(0).join('\n'), isNot(contains('pid')));
+      },
+    );
+  });
+
+  group('Предел записей за открытие (D13.9, мера 8; Q14, Q15)', () {
+    const total = 70;
+    const limit = 64;
+    const self = 4000;
+    String jid(int n) => 'job_${n.toString().padLeft(8, '0')}';
+    final records = [
+      for (var i = 1; i <= total; i++)
+        (jobId: jid(i), pid: 5000 + i, procStart: null, ownerPid: 9000 + i),
+    ];
+
+    test('70 записей running: обработаны первые 64, остальные 6 остаются '
+        'running без вызовов пробы (в том числе isAlive(ownerPid)) и без '
+        'записей; один лог job.recovery_skipped без job_id', () async {
+      store.putText(sessionId, seedMany(records));
+      final probe = FakeProcessProbe(pid: self);
+
+      final opened = await open(probe);
+
+      final interrupted = [
+        for (final j in jobLinesOf(store.textOf(sessionId)!))
+          if (j['status'] == 'interrupted') j['jobId'],
+      ];
+      expect(interrupted, [for (var i = 1; i <= limit; i++) jid(i)]);
+      expect(statuses().where((s) => s == 'running'), hasLength(total));
+      final skippedProcesses = {
+        for (var i = limit + 1; i <= total; i++) ...[5000 + i, 9000 + i],
+      };
+      expect(
+        probe.isAliveCalls.where(skippedProcesses.contains),
+        isEmpty,
+        reason: 'ни процесс, ни владелец сверх предела не проверяются',
+      );
+      expect(probe.startTimeCalls.where(skippedProcesses.contains), isEmpty);
+      expect(probe.terminated.where(skippedProcesses.contains), isEmpty);
+      expect(
+        opened.rig.logger.eventsOf('job.recovery'),
+        hasLength(limit),
+        reason: 'по одной строке на обработанную запись, не на пропущенную',
+      );
+      final skipped = opened.rig.logger.eventsOf('job.recovery_skipped');
+      expect(skipped, hasLength(1));
+      expect(skipped.single.level, LogLevel.warning);
+      expect(skipped.single.fields['skipped'], total - limit);
+      expect(skipped.single.fields['limit'], limit);
+      expect(skipped.single.fields.containsKey('job_id'), isFalse);
+      expect(
+        skipped.single.fields.keys,
+        everyElement(isIn(const ['session_id', 'skipped', 'limit'])),
+      );
+    });
+
+    test('следующее открытие обрабатывает оставшиеся записи и не пишет '
+        'job.recovery_skipped', () async {
+      store.putText(sessionId, seedMany(records));
+      await open(FakeProcessProbe(pid: self));
+      final second = FakeProcessProbe(pid: self);
+
+      final opened = await open(second);
+
+      final interrupted = [
+        for (final j in jobLinesOf(store.textOf(sessionId)!))
+          if (j['status'] == 'interrupted') j['jobId'],
+      ];
+      expect(interrupted.toSet(), {for (var i = 1; i <= total; i++) jid(i)});
+      expect(second.isAliveCalls.toSet(), {
+        for (var i = limit + 1; i <= total; i++) ...[5000 + i, 9000 + i],
+      }, reason: 'только оставшиеся 6 записей: их процесс и владелец');
+      expect(opened.rig.logger.eventsOf('job.recovery_skipped'), isEmpty);
+    });
+  });
+
+  group('Открытие во время закрытия (D13.5, D13.8)', () {
+    const self = 4000;
+    final steps = [
+      oneCallStep('bg', 'exec', {
+        'command': 'npm run dev',
+        'run_in_background': true,
+      }),
+      replyStep('started'),
+      replyStep('again'),
+    ];
+
+    /// Сессия с фоновой задачей, чей `kill()` ждёт `finishKill()` теста.
+    Future<(RecoveryRig, SpawningEnv, FakeProcessProbe)> started(
+      SessionStore sessions,
+    ) async {
+      final env = SpawningEnv(hangingKills: {0});
+      // pid первого процесса `SpawningEnv` — 1000.
+      final probe = FakeProcessProbe(pid: self, alive: {1000: startedAt});
+      final rig = RecoveryRig(sessions, probe, steps, env: env);
+      rig.session = await rig.runtime.createSession(SessionSpec(cwd: '/proj'));
+      await rig.session.prompt([const TextContent('go')]);
+      // Упавший тест не оставляет `close()` без ответа процесса.
+      addTearDown(env.processes.single.finishKill);
+      expect(
+        jobLinesOf(store.textOf(rig.session.id)!).single['ownerPid'],
+        self,
+        reason: 'владелец записан: ветка «pid владельца равен pid процесса»',
+      );
+      return (rig, env, probe);
+    }
+
+    List<String> statusesOf(SessionId id) => [
+      for (final j in jobLinesOf(store.textOf(id)!)) j['status']! as String,
+    ];
+
+    test('loadSession того же id не завершается до конца close(): проба по '
+        'процессу задачи не вызывается, interrupted и уведомления о задаче '
+        'нет, итог — killed/session_close', () async {
+      final (rig, env, probe) = await started(store);
+      final id = rig.session.id;
+      final callsBefore = probe.calls;
+      final closing = rig.session.close();
+      await pumpEventQueue(times: 30);
+      expect(env.processes.single.killCalls, 1, reason: 'close() ждёт kill()');
+      var loaded = false;
+      final loading = rig.runtime
+          .loadSession(id, const SessionHostPorts())
+          .then((s) {
+            loaded = true;
+            return s;
+          });
+
+      await pumpEventQueue(times: 30);
+      expect(loaded, isFalse, reason: 'закрытие ещё идёт');
+      expect(probe.calls, callsBefore, reason: 'проба не вызывалась');
+
+      await env.processes.single.finishKill();
+      await closing;
+      final second = await loading.timeout(const Duration(seconds: 5));
+      await second.prompt([const TextContent('again')]);
+
+      expect(probe.calls, callsBefore);
+      expect(probe.terminated, isEmpty);
+      expect(statusesOf(id), ['running', 'killed']);
+      expect(jobLinesOf(store.textOf(id)!).last['killedBy'], 'session_close');
+      expect(noticesIn(rig.contexts.last), isEmpty);
+      expect(
+        rig.logger.eventsOf('job.recovery'),
+        isEmpty,
+        reason: 'у закрытой сессии нет записей running',
+      );
+    });
+
+    test('close() начался, когда loadSession уже прошёл ожидание закрытия и '
+        'открывает журнал: для этого открытия сессия — живой владелец '
+        '(owner_alive), задача не трогается', () async {
+      final gated = GatedOpenStore(store);
+      final (rig, env, probe) = await started(gated);
+      final id = rig.session.id;
+      final callsBefore = probe.calls;
+      gated.holdOpen();
+      var loaded = false;
+      final loading = rig.runtime
+          .loadSession(id, const SessionHostPorts())
+          .then((s) {
+            loaded = true;
+            return s;
+          });
+      await pumpEventQueue(times: 30);
+      expect(loaded, isFalse, reason: 'открытие журнала ещё не завершено');
+
+      // Закрытие начато уже после ожидания и до проверки владельца.
+      final closing = rig.session.close();
+      await pumpEventQueue(times: 30);
+      expect(env.processes.single.killCalls, 1);
+      gated.releaseOpen();
+      await loading.timeout(const Duration(seconds: 5));
+
+      expect(probe.calls, callsBefore, reason: 'задача не опрашивается');
+      expect(probe.terminated, isEmpty);
+      expect(statusesOf(id), ['running'], reason: 'interrupted не пишется');
+      final logs = rig.logger.eventsOf('job.recovery');
+      expect(logs, hasLength(1));
+      expect(logs.single.fields['action'], 'owner_alive');
+
+      await env.processes.single.finishKill();
+      await closing;
+      expect(statusesOf(id), ['running', 'killed']);
+    });
+  });
+
+  group('Зависшая проба при перепроверке и проверке владельца (D13.9, '
+      'меры 4, 7)', () {
+    const self = 4000;
+    const owner = 5000;
+
+    // `isAlive` перепроверки не отвечает за 5 с — ответ «жив», решает время
+    // старта: прежнее — процесс остался (left), другое — pid занят чужим
+    // (killed).
+    final recheck = <String, ({DateTime start, String action, int failed})>{
+      'то же время старта': (start: startedAt, action: 'left', failed: 1),
+      'другое время старта': (
+        start: startedAt.add(const Duration(hours: 1)),
+        action: 'killed',
+        failed: 0,
+      ),
+    };
+    for (final entry in recheck.entries) {
+      test('isAlive перепроверки зависает: ${entry.key} → '
+          '${entry.value.action}', () async {
+        store.putText(sessionId, seed());
+        final clock = FakeClock();
+        final probe = FakeProcessProbe(
+          alive: {4242: startedAt},
+          onTerminate: (pid) async {},
+        );
+        probe.onIsAlive = (pid, call) =>
+            call == 1 ? Future.value(true) : never<bool>();
+        probe.onStartTime = (pid, call) async =>
+            call == 1 ? startedAt : entry.value.start;
+
+        final opened = await openTimed(probe, clock);
+
+        expect(recoveryOf(), entry.value.action);
+        expect(
+          opened.rig.logger.eventsOf('job.kill_failed'),
+          hasLength(entry.value.failed),
+        );
+        expect(probe.startTimeCalls, [4242, 4242]);
+      });
+    }
+
+    test('проверка владельца не вызывает startTime: зависающий startTime не '
+        'задерживает owner_alive, счётчик вызовов — 0', () async {
+      store.putText(sessionId, seed(ownerPid: owner));
+      final clock = FakeClock();
+      final probe = FakeProcessProbe(
+        pid: self,
+        alive: {owner: startedAt, 4242: startedAt},
+        onStartTime: (pid, call) => never<DateTime?>(),
+      );
+
+      final opened = await openTimed(probe, clock);
+
+      expect(probe.startTimeCalls, isEmpty);
+      expect(clock.elapsed, Duration.zero);
+      expect(
+        opened.rig.logger.eventsOf('job.recovery').single.fields['action'],
+        'owner_alive',
+      );
+    });
+  });
+
   group('Логи восстановления без чувствительных полей (D9, D13.6, D13.9)', () {
     const self = 4000;
     const owner = 5000;
@@ -1295,79 +1673,6 @@ void main() {
 
 int _noticeRecords(String journalText) =>
     RegExp(r'"origin":"job_notice"').allMatches(journalText).length;
-
-/// Рантайм «нового процесса агента» над общим хранилищем и пробой.
-///
-/// Почему не `JobRig`: тому нужны своё хранилище и одна сессия, созданная
-/// `createSession`, а здесь сессия открывается из заранее собранного журнала
-/// (`loadSession`) над общим хранилищем, с пробой процессов и часами теста,
-/// которые тест двигает сам.
-///
-/// Как использовать: `_Rig(store, probe, steps)`; [clock] — часы теста (иначе
-/// свои); открытие из журнала — `rig.runtime.loadSession`, новая сессия с
-/// фоновым `exec` — `rig.runtime.createSession` и `rig.session.prompt`.
-final class _Rig {
-  _Rig(
-    MemorySessionStore store,
-    FakeProcessProbe? probe,
-    List<Map<String, Object?>> steps, {
-    bool jobsEnabled = true,
-    FakeClock? clock,
-  }) : env = SpawningEnv(),
-       clock = clock ?? FakeClock() {
-    runtime = AgentRuntimeImpl(
-      profile: HostProfile.of('embedded-app-desktop').narrowed({
-        ...inMemoryJournal,
-        HostCapability.fileListing: const CapabilityOff('тест без листинга'),
-      }),
-      services: AgentCoreServices(
-        baseEnv: env,
-        gate: FakeGate(),
-        logger: logger,
-        clock: this.clock,
-        ids: SequentialIdGenerator(),
-        sessions: store,
-        processProbe: probe,
-      ),
-      config: CoreConfig(
-        defaultModel: subagentTestModel,
-        jobs: JobsConfig(enabled: jobsEnabled),
-      ),
-      registry: ToolRegistry()..register(ExecTool()),
-      stream: (ref, context, {CancelToken? cancel}) {
-        contexts.add(context);
-        // Последний шаг повторяется: часть тестов делает больше ходов.
-        final step = steps[(contexts.length - 1).clamp(0, steps.length - 1)];
-        return ScriptedStreamFunction.fromJson({
-          'steps': [step],
-        }, clock: this.clock).call(ref, context, cancel: cancel);
-      },
-    );
-  }
-
-  final SpawningEnv env;
-  final FakeClock clock;
-  final logger = RecordingLogger();
-  final contexts = <LlmContext>[];
-  late final AgentRuntimeImpl runtime;
-  late AgentSession session;
-}
-
-final class _Opened {
-  _Opened(this.rig);
-
-  final _Rig rig;
-
-  Future<TurnResult> prompt(String text) =>
-      rig.session.prompt([TextContent(text)]);
-
-  /// Тексты уведомлений `<job-notice` в [request]-м запросе к модели.
-  List<String> notices(int request) => [
-    for (final m in rig.contexts[request].messages.whereType<UserMessage>())
-      for (final b in m.content.whereType<TextContent>())
-        if (b.text.startsWith('<job-notice')) b.text,
-  ];
-}
 
 /// Двигает часы теста, пока [future] не завершится: `elapse(1 с)` и оборот
 /// очереди событий. Один `elapse(7 с)` не годится: таймеры следующих фаз

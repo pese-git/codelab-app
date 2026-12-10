@@ -53,7 +53,8 @@ void main() {
   }
 
   /// Другая сессия с тем же id открыта в рантайме: для `OwnerLiveness` это
-  /// «владелец жив» у любой записи с `ownerPid == probe.pid`.
+  /// «владелец жив» у любой записи журнала, независимо от `ownerPid`, `host`
+  /// и пробы (design.md change `add-background-jobs`, D13.8).
   OwnerLiveness liveness() => OwnerLiveness(
     probe: FakeProcessProbe(pid: self),
     ownerSessionOpen: () => true,

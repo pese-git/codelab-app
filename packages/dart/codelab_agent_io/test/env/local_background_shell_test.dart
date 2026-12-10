@@ -6,7 +6,7 @@ import 'package:codelab_agent_io/codelab_agent_io.dart';
 import 'package:test/test.dart';
 
 /// agent-execution-env «Фоновый запуск в LocalExecutionEnv» (design.md change
-/// `add-background-jobs`, D3; задача 1.7, красный тест до 1.8).
+/// `add-background-jobs`, D3; задача 1.7).
 ///
 /// Настоящие процессы на Dart VM (`AGENTS.md` §21). Команды используют `sh`,
 /// поэтому тесты пропускаются на Windows: там оболочка другая, а поведение

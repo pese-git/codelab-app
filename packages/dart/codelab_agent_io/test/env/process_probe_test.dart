@@ -8,19 +8,28 @@ import 'package:test/test.dart';
 
 import '../support/dart_executable.dart';
 
-/// `LocalProcessProbe`: проверка процесса ОС для восстановления фоновых
-/// задач (agent-execution-env, agent-sessions «Восстановление фоновых задач
-/// после сбоя»; design.md change `add-background-jobs`, D13, Q6; задача 2.5,
-/// красный тест до 2.6).
+/// `LocalProcessProbe`: проверка и завершение процесса ОС при восстановлении
+/// фоновых задач (agent-execution-env «Проба процессов ОС», agent-sessions
+/// «Восстановление фоновых задач после сбоя»; design.md change
+/// `add-background-jobs`, D13, Q6).
 ///
-/// Настоящие процессы на Dart VM (`AGENTS.md` §21). На Windows пробы времени
-/// старта нет (Q6: там процесс при восстановлении не трогается), поэтому
-/// весь файл пропускается.
+/// Почему: после сбоя агента пробу просят опознать и завершить процесс по
+/// записи журнала. Запись недоверенная (D13.9), поэтому проба обязана
+/// отвечать безопасно: не трогать свой процесс и его предков, не запускать
+/// подложенные `ps` и `kill` из `PATH`.
 ///
-/// Закрепляет за реализацией: `LocalProcessProbe()` реализует порт ядра
-/// `ProcessProbe`: `host` → `String` (имя машины, D13.1), `isAlive(pid)` → `Future<bool>`, `startTime(pid)` →
-/// `Future<DateTime?>` (`null` у не живого процесса), `terminateTree(pid)` →
-/// `Future<void>` для любого pid, не только дочернего процесса.
+/// Для чего: закрепляет порт `ProcessProbe` на настоящих процессах:
+/// `host` — имя машины (D13.1), `isAlive(pid)` — `Future<bool>`,
+/// `startTime(pid)` — `Future<DateTime?>` (`null` у не живого процесса),
+/// `terminateTree(pid)` — завершение любого pid, не только дочернего, и ответ
+/// `TreeTermination`: `protectedTarget` для агента и его предков (сигналов
+/// нет), `attempted` для остальных.
+///
+/// Как использовать: настоящие процессы на Dart VM (`AGENTS.md` §21). На
+/// Windows пробы времени старта нет (Q6: там процесс при восстановлении не
+/// трогается), поэтому весь файл пропускается. Опасные сценарии идут в
+/// дочернем процессе-помощнике (`test/support/probe_helper.dart`,
+/// `probe_result_helper.dart`), чтобы сигнал не достался раннеру тестов.
 void main() {
   final skip = Platform.isWindows
       ? 'Q6: на Windows проба времени старта не реализуется'
@@ -114,10 +123,9 @@ void main() {
     expect(probe.pid, Platform.isWindows ? isNull : pid);
   });
 
-  // Задача 2.8 (D13.9, меры 2 и 3). Проба запускается отдельным процессом
-  // (`test/support/probe_helper.dart`): до реализации код реально шлёт
-  // сигналы, и целью могут быть только процессы, порождённые самим тестом, —
-  // не раннер и не его предки.
+  // Недоверенный pid (D13.9, меры 2 и 3). Проба запускается отдельным
+  // процессом (`test/support/probe_helper.dart`): целью сигналов могут быть
+  // только процессы, порождённые самим тестом, — не раннер и не его предки.
   group('Недоверенный pid (D13.9)', () {
     final dart = dartExecutable();
     final helper = File('test/support/probe_helper.dart').absolute.path;
@@ -133,7 +141,7 @@ void main() {
       try {
         return await queue.next.timeout(const Duration(seconds: 60));
       } on StateError {
-        // Процесс пробы получил сигнал и не дошёл до `done` (красный до 2.9).
+        // Процесс пробы получил сигнал и не дошёл до `done`.
         fail('процесс пробы завершился, не напечатав строку: получил сигнал');
       }
     }
@@ -171,6 +179,64 @@ void main() {
 
       expect(await next(output), 'done');
       expect(await process.exitCode, 0);
+    }, skip: skip);
+
+    final resultHelper = File(
+      'test/support/probe_result_helper.dart',
+    ).absolute.path;
+
+    test('Предок не завершается: ответ terminateTree(pid посредника) — '
+        'protectedTarget, посредник и его сосед живы', () async {
+      final mediator = await Process.start('sh', [
+        '-c',
+        r'sleep 100 & echo "$$ $!"; '
+            "'$dart' '$resultHelper' terminate-result \$\$; wait",
+      ]);
+      addTearDown(() => mediator.kill(ProcessSignal.sigkill));
+      final output = lines(mediator);
+      addTearDown(output.cancel);
+      final [mediatorPid, neighbour] = (await next(
+        output,
+      )).split(' ').map(int.parse).toList();
+      addTearDown(() => Process.killPid(neighbour, ProcessSignal.sigkill));
+
+      expect(await next(output), 'result=TreeTermination.protectedTarget');
+      expect(await next(output), 'done');
+
+      expect(alive(mediatorPid), isTrue);
+      expect(alive(neighbour), isTrue);
+    }, skip: skip);
+
+    test('Предок не завершается: ответ terminateTree(свой pid) — '
+        'protectedTarget', () async {
+      final process = await Process.start(dart, [
+        resultHelper,
+        'terminate-self-result',
+      ]);
+      addTearDown(() => process.kill(ProcessSignal.sigkill));
+      final output = lines(process);
+      addTearDown(output.cancel);
+
+      expect(await next(output), 'result=TreeTermination.protectedTarget');
+      expect(await next(output), 'done');
+      expect(await process.exitCode, 0);
+    }, skip: skip);
+
+    test('Обычная сирота: ответ terminateTree — attempted, процесс '
+        'завершён', () async {
+      final target = await start('sleep 100');
+      final process = await Process.start(dart, [
+        resultHelper,
+        'terminate-result',
+        '${target.pid}',
+      ]);
+      addTearDown(() => process.kill(ProcessSignal.sigkill));
+      final output = lines(process);
+      addTearDown(output.cancel);
+
+      expect(await next(output), 'result=TreeTermination.attempted');
+      expect(await next(output), 'done');
+      await expectDead(target.pid);
     }, skip: skip);
 
     test('ps и kill по абсолютному пути: подложенные первыми в PATH `ps` и '
