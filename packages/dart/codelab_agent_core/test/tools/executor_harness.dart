@@ -15,12 +15,17 @@ final class ExecutorHarness {
     this.clock,
     this.tasks,
     this.logger,
+    this.jobs,
   );
 
   static Future<ExecutorHarness> create(
     List<AgentTool> tools, {
     MemoryExecutionEnv? memory,
     ExecutionEnv? base,
+
+    /// Фабрика `JobManager` на часах и логгере стенда: даёт `ToolServices.jobs`
+    /// (change `add-background-jobs`, D4). Без неё фонового режима нет.
+    JobManager Function(FakeClock clock, Logger logger)? jobs,
   }) async {
     final clock = FakeClock();
     base ??= memory ?? MemoryExecutionEnv(cwd: '/proj', clock: clock);
@@ -29,12 +34,26 @@ final class ExecutorHarness {
     tools.forEach(registry.register);
     final tasks = SessionTaskList();
     final logger = RecordingLogger();
+    final manager = jobs?.call(clock, logger);
     final executor = ToolCallExecutor(
       registry: registry,
       env: env,
-      services: ToolServices(clock: clock, logger: logger, tasks: tasks),
+      services: ToolServices(
+        clock: clock,
+        logger: logger,
+        tasks: tasks,
+        jobs: manager,
+      ),
     );
-    final h = ExecutorHarness._(env, registry, executor, clock, tasks, logger);
+    final h = ExecutorHarness._(
+      env,
+      registry,
+      executor,
+      clock,
+      tasks,
+      logger,
+      manager,
+    );
     // Список задач публикуется в ту же запись событий, что и события вызова.
     tasks.publish = (items, change) =>
         h.events.add(TaskListChanged(session, items: items, change: change));
@@ -47,6 +66,9 @@ final class ExecutorHarness {
   final FakeClock clock;
   final SessionTaskList tasks;
   final RecordingLogger logger;
+
+  /// Фоновые задачи стенда; `null`, если фабрика не передана.
+  final JobManager? jobs;
   final events = <AgentEvent>[];
 
   ToolInvocation invocation({

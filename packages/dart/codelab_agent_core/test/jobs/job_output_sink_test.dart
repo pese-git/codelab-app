@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:codelab_agent_core/codelab_agent_core.dart';
 // Приёмник внутренний и в барель не экспортируется (D4).
 import 'package:codelab_agent_core/src/jobs/job_output_sink.dart';
 import 'package:codelab_agent_core/testing.dart';
@@ -191,7 +190,7 @@ void main() {
     // Строки по 10 байт и лимит 100: 15 строк — 150 байт, в кольце не больше
     // 100. Строки кратны лимиту, поэтому тест не навязывает, режет ли
     // реализация по байтам или по целым строкам.
-    String line(int i) => 'line-${i.toString().padLeft(3, '0')}\n';
+    String line(int i) => 'line-${i.toString().padLeft(4, '0')}\n';
 
     test('eviction keeps at most bufferBytes of the newest output', () {
       final sink = sink0(bufferBytes: 100);
