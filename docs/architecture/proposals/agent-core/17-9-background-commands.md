@@ -41,7 +41,9 @@
 | `command`, `cwd` записи `job` — после редакции (§17.9.10) | как есть (итерация 2, D13) | журнал уже хранит аргументы обычного `exec` открытым текстом (R8-1); маскировать только запись `job` бессмысленно, когда та же команда лежит рядом в аргументах вызова |
 | зеркало терминала продолжает работу после переподключения в пределах `detachGrace` с тем же `terminalId` (§17.9.8, «Соединение») | разрыв соединения, создавшего терминал, переводит задачу в `lost`; запросы `terminal/*` по этому терминалу больше не отправляются ни старому, ни новому соединению (D15) | `detachGrace` = 0 во всех хостах CodeLab (бинарь — change `cancel-turn-on-ws-disconnect`, D1; встроенный агент — embedded-agent), а клиент CodeLab завершает терминалы при отключении (acp-terminal-client, «Завершение активных процессов при disconnect/dispose»); опрос после переподключения держал бы задачу `running` с вечными ошибками опроса |
 | `AcpClientExecutionEnv` реализует `BackgroundShell` всегда (§17.9.2.1) | env клиента ACP с `BackgroundShell` выбирается сервером при `session/new` и `session/load` только при `clientCapabilities.terminal: true`; иначе — env без возможности и лог `acp.session.background_off` (D15) | ACP: «If `terminal` is `false` or not present, the Agent MUST NOT attempt to call any terminal methods» (`10-Terminal.md`, «Checking Support»); ядро решает о фоновом режиме по `is`, и env, всегда реализующий порт, дал бы модели параметр и инструменты, которыми нельзя воспользоваться |
-| `processStart`, `snapshot()`, `kind` в `BackgroundProcess` (§17.9.2.1) | порт итерации 1 в сокращённом составе D3 (`pid`, `terminalId`, `chunks`, `exited`, `kill`, `release`); `snapshot()` и `kind` процесса — в итерации 3; `processStart` не вводится: время старта и имя хоста для записи `job` `JobManager` берёт у пробы `ProcessProbe` (D13.2) | контракт расширяется, используемые сигнатуры не меняются (`codelab_agent_core/AGENTS.md` §3 (в)); один источник времени для записи и проверки сироты, без нового геттера в каждой реализации порта |
+| `processStart`, `snapshot()`, `kind` в `BackgroundProcess` (§17.9.2.1) | порт итерации 1 в сокращённом составе D3 (`pid`, `terminalId`, `chunks`, `exited`, `kill`, `release`); `snapshot()` и `kind` процесса — в итерации 3 (D15.2), вместе с `ExecExit.lost()`: у терминала клиента `exited` завершается **только** этим значением при разрыве соединения, создавшего терминал, а выход процесса менеджер берёт из `TerminalSnapshot.exit` и применяет в одном такте с последним приращением вывода — иначе обработчик `exited` мог бы закрыть приёмник раньше, чем в него попадёт последний вывод; `processStart` не вводится: время старта и имя хоста для записи `job` `JobManager` берёт у пробы `ProcessProbe` (D13.2) | контракт расширяется, используемые сигнатуры не меняются (`codelab_agent_core/AGENTS.md` §3 (в)); один источник времени для записи и проверки сироты, без нового геттера в каждой реализации порта |
+| внеочередной опрос терминала «немедленно перед `job_output`, `/tasks output` и остановкой» (§17.9.8) | перед `job_output` с `id` и перед `job_kill` модели; перед остановкой по сроку жизни и закрытием сессии и перед списком задач — нет; опросы одной задачи не перекрываются (D15.3). Владелец зеркала — `JobManager` (параметр `pollInterval` из `jobs.poll_interval`) | закрытие сессии ограничено 5 с на задачу (ENV-5), а «вышел сам или остановлен» там модели не показывается; перед `job_kill` опрос нужен, чтобы процесс, вышедший после последнего опроса, получил `exited` с кодом, а не `killed` |
+| остановка терминала: слот держится до выхода процесса при сбое `kill()` (общее правило D4) | у терминала слот освобождается после `terminal/release`, в том числе после `job.kill_failed`; `terminal/kill` и финальный `terminal/output` вместе ограничены `killTimeout`, `terminal/release` уходит всё равно (D15.3) | по ACP `terminal/release` сам завершает ещё работающую команду (`10-Terminal.md`, «Releasing Terminals»): после него агенту наблюдать нечего |
 | `JobManager.events` и события `JobStarted`/`JobSettled` (§17.9.2.2) | ожидаемый вызов `emit` менеджера по образцу `SubagentManager` (D13.3); запись `running` дожидается до результата `exec`, итоговая — до постановки уведомления | поток без обратного давления не даёт выполнить JOB-2 |
 | проба `ProcessProbe` (§17.9.9) и проба lease (§17.6.8) — разные описания под одним именем | один порт `ProcessProbe` ядра: `host`, `pid` (`int?`; на Windows `null`; источник `ownerPid`, D13.8), `isAlive`, `startTime`, `terminateTree`; lease добавит только `bootId` со своим потребителем; `AgentCoreServices.processProbe`; `LocalProcessProbe` в `codelab_agent_io`, на Windows `startTime` — `null`, `isAlive` — `true` (Q6) (D13.1) | одна ответственность — сведения ОС о процессах этой машины |
 | восстановление (§17.9.9): другой хост → `left`; исход только в логе; фраза вывода восстановленного уведомления — по журналу вывода | другой хост, нет пробы, терминал клиента → исход `unknown` без фразы с `pid` (у терминала — фраза `client terminal`); исход хранится в записи `interrupted` полем `recovery` (`killed`, `left`, `gone`, `unknown`); фраза вывода любого восстановленного уведомления — `Its output is no longer available.`; восстановление внутри `loadSession` после лечения хода, и у сессии без фонового режима (D13.5–D13.7) | `pid` другой машины здесь — чужой процесс; уведомление, не доставленное до следующего сбоя, сохраняет свою фразу |
@@ -86,7 +88,20 @@ final class JobManager {
 `job.release_failed`, а с итерации 2 — `job.emit_failed` (D13.3) пишет менеджер (`kill_*` и `release_failed` при отказе `start` — с `tool_call_id`
 вместо `job_id`; текста ошибки нет), `job.session_off` — сессия; `job.recovery` и `job.kill_failed`
 восстановления — сессия при открытии (D13.6), `job.record_skipped` — писатель журнала (D13.3). Поле `kind` лога
-`job.start` появляется в итерации 3. Приёмник `JobOutputSink` — внутренний тип `lib/src/jobs/`.
+`job.start` и лог `job.output_gap` (зеркало терминала) появляются в итерации 3. Приёмник `JobOutputSink` и зеркало
+`TerminalMirror` — внутренние типы `lib/src/jobs/`.
+
+**Внешний режим в change** (итерация 3; design.md D15.1–D15.5). Env клиента ACP с возможностью —
+`AcpClientBackgroundEnv` (подкласс `AcpClientExecutionEnv` в той же библиотеке `codelab_agent_acp`),
+процесс — `_AcpTerminalProcess`; сервер выбирает его при `session/new` и `session/load` по
+`clientCapabilities.terminal`. Процесс захватывает запросы соединения, создавшего терминал, и по
+сигналу `ClientRequests.disconnected` этого соединения сразу завершает `exited` значением
+`ExecExit.lost()`: задача переходит в `lost` без ожидания следующего опроса, и ни одного
+`terminal/*` по ней больше не уходит. Финальное `tool_call_update` фонового `exec` несёт блоки
+терминала первыми, затем текст результата: по ACP `content` заменяет коллекцию, и без блока клиент
+потерял бы живой вывод задачи (D15.5). Фикстуру `acp/tool-exec-background-terminal` играют
+`conformance:agent` и `conformance:client`; `codelab test-scenario` для `codelab-agent` и `embedded`
+её пропускает — id задачи и часы опроса у этих хостов недетерминированы (D15.6).
 
 **Тексты для модели в change** (без фраз журнала вывода, D1, D8):
 
@@ -673,6 +688,9 @@ dev-сервера не держится: часть клиентов огран
 ответа, ошибка JSON-RPC) состояние не меняет. Если открытую сессию с фоновым режимом подхватывает
 соединение без `terminal`, схема сессии не меняется, а новый фоновый запуск получает
 `Err(ExecError(shellUnavailable, message: 'the client does not support terminals'))` без запросов.
+Внеочередной опрос идёт только перед `job_output` с `id` и перед `job_kill`, а у `job_kill` работающей
+задачи порядок кадров — `terminal/output` → `terminal/kill` → `terminal/output` → `terminal/release`
+(design.md D15.3).
 
 ## 17.9.9. Жизненный цикл: закрытие сессии, выход процесса, сбой
 
