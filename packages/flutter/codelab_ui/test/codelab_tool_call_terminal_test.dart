@@ -49,10 +49,11 @@ Widget _tile(
   CodeLabToolCallRow row, {
   bool expanded = false,
   ValueChanged<bool>? onToggle,
+  double width = 700,
 }) => FluentApp(
   home: Center(
     child: SizedBox(
-      width: 700,
+      width: width,
       height: 800,
       child: SingleChildScrollView(
         child: CodeLabToolCallTile(
@@ -124,6 +125,22 @@ void main() {
 
       expect(find.textContaining(_mark(1)), findsOneWidget);
       expect(find.textContaining(_mark(2)), findsOneWidget);
+    });
+
+    testWidgets('long tail line does not make the tile taller', (tester) async {
+      // Высоту сравниваем у всей плитки, а не у одного `Text`: хвост может
+      // быть и одним виджетом, и тремя; важно, что каждая строка — одна.
+      Future<double> tileHeight(List<String> lines) async {
+        await tester.pumpWidget(
+          _tile(_row(terminals: [_terminal(lines: lines)]), width: 300),
+        );
+        return tester.getSize(find.byType(CodeLabToolCallTile)).height;
+      }
+
+      final shortLines = await tileHeight(['short', 'short too']);
+      final longLine = await tileHeight(['short', 'long ${'x ' * 100}']);
+
+      expect(longLine, shortLines);
     });
 
     testWidgets('running terminal of a Done call keeps its tail (D10)', (
@@ -221,6 +238,39 @@ void main() {
       expect(find.text('Running'), findsNothing);
     });
 
+    testWidgets('gap before a block does not depend on equal neighbours', (
+      tester,
+    ) async {
+      Future<double> secondOffset(String first, String second) async {
+        await tester.pumpWidget(
+          _tile(
+            _row(
+              status: CodeLabToolCallStatus.succeeded,
+              terminals: [
+                _terminal(title: first, running: false),
+                _terminal(title: second, running: false),
+              ],
+            ),
+            expanded: true,
+          ),
+        );
+        return tester.getTopLeft(find.text(second).last).dy -
+            tester.getTopLeft(find.text(first).first).dy;
+      }
+
+      final different = await secondOffset(
+        'Output unavailable',
+        'Output unavailable!',
+      );
+      final equal = await secondOffset(
+        'Output unavailable',
+        'Output unavailable',
+      );
+
+      // Сравнение по значению терял отступ у второго одинакового блока.
+      expect(equal, different);
+    });
+
     testWidgets('one block per terminal, in list order', (tester) async {
       await tester.pumpWidget(
         _tile(
@@ -257,6 +307,47 @@ void main() {
       // Допуск на отступы блока: не больше одной строки сверху.
       expect(many, lessThanOrEqualTo(sixteen + one));
       expect(_position(tester).maxScrollExtent, greaterThan(0));
+    });
+
+    testWidgets('block height follows the system text scale (D9)', (
+      tester,
+    ) async {
+      Future<double> scaledHeight(int count) async {
+        await tester.pumpWidget(
+          FluentApp(
+            home: Builder(
+              builder: (context) => MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: const TextScaler.linear(1.5)),
+                child: Center(
+                  child: SizedBox(
+                    width: 700,
+                    height: 800,
+                    child: SingleChildScrollView(
+                      child: CodeLabToolCallTile(
+                        row: _row(terminals: [_terminal(lines: _lines(count))]),
+                        expanded: true,
+                        onToggle: (_) {},
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        return tester.getSize(_block).height;
+      }
+
+      final one = await scaledHeight(1);
+      final sixteen = await scaledHeight(16);
+      final many = await scaledHeight(200);
+
+      // Строка уже масштабирована, поэтому предел — 16 масштабированных строк,
+      // а не 16 строк без масштаба (иначе при 1.5 видно ~10 строк).
+      expect(sixteen, closeTo(one * 16, 2));
+      expect(many, closeTo(one * 16, 2));
     });
 
     testWidgets('short text does not scroll', (tester) async {
