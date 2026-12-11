@@ -56,6 +56,7 @@ final class ClientChannel {
       outbound: outbound,
       pending: pending,
       clock: clock,
+      logger: logger,
     );
     final link = ClientLink(requests: requests, capabilities: capabilities)
       ..sessionId = 'sess_1';
@@ -140,6 +141,18 @@ final class FakeClient {
     _held[request.method]?.remove(request);
     return transport.send(
       JsonRpcMessage.response(id: request.id, result: result),
+    );
+  }
+
+  /// Ответ ошибкой JSON-RPC на ожидающий запрос [request] (поздний отказ
+  /// клиента, change `handle-late-terminal-create`, задача 2.1).
+  Future<void> respondError(JsonRpcRequest request, int code, String message) {
+    _held[request.method]?.remove(request);
+    return transport.send(
+      JsonRpcMessage.response(
+        id: request.id,
+        error: JsonRpcError(code: code, message: message),
+      ),
     );
   }
 

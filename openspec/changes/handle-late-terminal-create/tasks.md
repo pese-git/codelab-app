@@ -1,0 +1,80 @@
+Порядок: 0 → 1 → 2 → 3. Задачу 4 нельзя начинать до merge итерации 3 change `add-background-jobs` (design.md, D8), а 5 идёт последней. Код меняется только в пакете `packages/dart/codelab_agent_acp`. По таблице зон в `CLAUDE.md` этот пакет ведёт `acp-protocol-engineer`, поэтому кодовые задачи помечены `[protocol]`.
+
+TDD (`codelab_agent_core/AGENTS.md` §2, `codelab_agent_acp/AGENTS.md` §3): красный тест каждой пары коммитится отдельно до кода, но только по явной просьбе пользователя. Тесты идут на `InProcessAcpLink` с `FakeClock` и `RecordingLogger` (`test/support/client_channel.dart`, `server_harness.dart`). Фикстуры `codelab_acp_testing` не добавляются: формат фикстур не управляет часами агента (design.md, «Затронутые пакеты и граф»).
+
+## 0. Документы
+
+- [x] 0.1 `[protocol]` Документ ядра до кода (выполнено архитектором 2026-12-11; «сначала документ», `codelab_agent_acp/AGENTS.md`). Изменены:
+  - `docs/architecture/proposals/agent-core/13-acp-adapter.md`:
+    - §13.7 — пункт 3d алгоритма `session/cancel`;
+    - §13.9 — строка `terminal/create` таблицы и абзац «Поздний ответ на `terminal/create`»;
+    - §13.10 — строка «Ответ на неизвестный id»;
+  - `docs/architecture/proposals/agent-core/12-observability-and-errors.md` — событие `acp.terminal.late_create` в строке `acp`.
+
+## 1. Учёт брошенных запросов (`lib/src/connection/pending_requests.dart`)
+
+- [ ] 1.1 `[protocol]` Красные юнит-тесты, новый `test/connection/pending_requests_test.dart` (spec «Поздний ответ на terminal/create»: «Повторный поздний ответ», «Гонка ответа и таймаута», «Разрыв соединения очищает учёт», «Предел брошенных запросов»; design.md, D2, D4, D7):
+  - `abandon` ожидаемого id: ожидание завершается ошибкой, поздний `complete` → `true` и один вызов `onLate` с ответом;
+  - повторный `complete` того же id → `false`, `onLate` не зовётся второй раз;
+  - `abandon` id, на который ответ уже пришёл (`complete` раньше), и второй `abandon` того же id (таймаут и отмена) — без записи в учёт: поздний `complete` → `false`;
+  - `failAll` очищает учёт: `complete` после него → `false`, `onLate` и `onEvicted` не вызываются;
+  - предел (передаётся в конструктор; по умолчанию 64): `limit + 1` брошенных → один `onEvicted` самой старой записи, её поздний ответ → `false`, ответы остальных → `true`;
+  - `fail` без изменений: поздний `complete` → `false`.
+- [ ] 1.2 `[protocol]` Реализация 1.1. В `PendingRequests` появляются `abandon(id, error, {onLate, onEvicted})`, ограниченная карта брошенных в порядке вставки и проверка карты в `complete`; `failAll` её очищает. Doc-комментарии на русском, по схеме «почему / для чего / как» со ссылками на D2, D4, D7. Комментарий класса и `fail` больше не обещает «неизвестный id» для любого позднего ответа.
+
+## 2. `ClientRequests.createTerminal` и `exec` (`client_requests.dart`, `acp_client_env.dart`, `agent_server.dart`)
+
+- [ ] 2.1 `[protocol]` Подготовка тестов: `FakeClient` (`test/support/client_channel.dart`) получает ответ ошибкой JSON-RPC на придержанный запрос (`respondError(request, code, message)`). `ClientChannel` передаёт `RecordingLogger` в `ClientRequests`. Это только поддержка тестов, без проверок поведения.
+- [ ] 2.2 `[protocol]` Красные тесты, новый `test/late_terminal_create_test.dart` через `ClientChannel` и `AcpClientExecutionEnv.exec`. По сценарию spec на тест:
+  - «Поздний terminalId после таймаута»: `exec` → `spawnFailed`, затем ровно один `terminal/release` с `sessionId: sess_1` и поздним `terminalId`, без `terminal/kill`; `acp.terminal.late_create` с `outcome: release`, `request_id`, `terminal_id`; `acp.frame.bad` нет;
+  - «Поздний terminalId после отмены хода»: `exec` → `aborted`, затем `terminal/release`;
+  - «Поздняя ошибка на terminal/create»: кадров `terminal/*` после `create` нет, `outcome: rejected`;
+  - «Поздний ответ без terminalId»: `outcome: malformed`, кадров нет, следующий `exec` на том же канале проходит;
+  - «Повторный поздний ответ»: один `release`, второй ответ — `acp.frame.bad`;
+  - «Гонка ответа и таймаута»: ответ за миг до 30 с — обычный путь, `release` один;
+  - «Поздний release без ответа»: через 10 с `acp.terminal.release_failed` с `session_id` и `terminal_id`;
+  - «Разрыв соединения очищает учёт»: `FakeClient.close()` до ответа — нет `release` и `late_create`;
+  - «Секреты брошенного запроса не попадают в лог»: значение секрета из `ExecOptions.env`, команда и `cwd` не встречаются ни в одном поле записей `RecordingLogger`.
+- [ ] 2.3 `[protocol]` Красный тест сервера, `test/late_terminal_create_test.dart` (группа на `ServerHarness`), сценарий «Сессия агента закрыта до позднего ответа». Ход с `exec` бросает `terminal/create` отменой, сессия закрывается, соединение получает поздний `terminalId` → `terminal/release` уходит с `sessionId` сессии. Ошибка клиента на него даёт `acp.terminal.release_failed`.
+- [ ] 2.4 `[protocol]` Реализация 2.2–2.3:
+  - `ClientRequests` получает `Logger` в конструкторе (`_Connection` в `agent_server.dart` передаёт `_server._logger`);
+  - общая закрытая отправка для `request` и `createTerminal` (D2): таймер и отмена зовут `abandon`, если есть обработчик позднего ответа, иначе `fail`;
+  - `createTerminal(params, {timeout, releaseTimeout, cancel})`: обработчик замыкает только `params.sessionId` и id. Поздний успех ставит `terminal/release` через `unawaited` в `Future` со всеми пойманными и залогированными ошибками (§12 корневого `AGENTS.md`). События — по таблице D9;
+  - `AcpClientExecutionEnv.exec` вызывает `_link.requests.createTerminal(…)` с `terminalCreate`, `terminalRelease` и `options.cancel`; ветки `ExecError` не меняются.
+
+  Doc-комментарии `createTerminal` и обработчика — на русском, со ссылками на D1–D3, D7, D9 и `10-Terminal.md`.
+- [ ] 2.5 `[protocol]` Регрессия: существующие тесты остаются зелёными без правки ожиданий. Это `acp_client_env_test.dart` (поздний ответ `fs/read_text_file` → `acp.frame.bad`), `acp_permission_gate_test.dart`, `robustness/bad_frames_test.dart`, `acp_client_env_terminal_cancel_test.dart` и `cancel_test.dart`. Если какой-то тест требует правки, это сигнал изменения поведения сверх spec: остановиться и вернуть вопрос архитектору.
+
+## 3. Документация пакета
+
+- [ ] 3.1 `[protocol]` (исполнитель — `docs-writer`, шаг 2а `/implement`) `packages/dart/codelab_agent_acp/doc/03-projection-and-client-requests.md`:
+  - в разделе запросов и отмены (п. 4) поздний ответ на брошенный `terminal/create` не попадает в «неизвестный id», а освобождает терминал;
+  - пункт «Ошибки» раздела `exec`;
+  - строка `createTerminal` в описании `ClientRequests`.
+- [ ] 3.2 `[protocol]` (исполнитель — `docs-writer`) `packages/dart/codelab_agent_acp/doc/05-extending-and-troubleshooting.md`:
+  - строка `acp.terminal.late_create` в таблице событий;
+  - новый раздел диагностики «`acp.terminal.late_create`» (симптом, причина, что сделать);
+  - уточнение в разделе «`acp.frame.bad` — `unknown response id`»: брошенный `terminal/create` туда больше не попадает;
+  - п. 5 «Отмена».
+- [ ] 3.3 `[protocol]` (исполнитель — `docs-writer`) `packages/dart/codelab_agent_acp/doc/01-structure.md`:
+  - описание `InboundRouter`: поздний ответ на брошенный `terminal/create` — не `acp.frame.bad`;
+  - описания `PendingRequests` (учёт брошенных, предел 64, очистка в `failAll`) и `ClientRequests` (`createTerminal`);
+  - число строк файлов в таблице.
+
+  `README.md` пакета, абзац «Запросы агента к клиенту», дополняется одной фразой: поздний `terminalId` освобождается `terminal/release`.
+
+## 4. Фоновые задачи после итерации 3 `add-background-jobs` (зависит от merge итерации 3)
+
+- [ ] 4.1 `[protocol]` Красный тест в `test/acp_client_env_background_test.dart` (файл итерации 3), сценарий «Поздний ответ на terminal/create фоновой задачи». `spawn` → `spawnFailed` по таймауту, затем поздний `terminalId` → `terminal/release` через захваченные при запуске `requests` соединения. Задача не зарегистрирована в `JobManager`.
+- [ ] 4.2 `[protocol]` Реализация 4.1: `AcpClientBackgroundEnv.spawn` вызывает `requests.createTerminal(…)` (`timeout: _timeouts.terminalCreate`, `releaseTimeout: _timeouts.terminalRelease`, без `cancel`) вместо `requests.request(acpTerminalCreate, …)`. При перебазировании объединить правки `PendingRequests.failAll` (сигнал `closed` итерации 3 и очистка учёта брошенных этого change) и `ClientRequests` (`disconnected`, `isDisconnected` и `createTerminal`).
+- [ ] 4.3 `[protocol]` (исполнитель итерации 3, вне этого change) Отметить в `openspec/changes/add-background-jobs/design.md` риск «Поздний ответ `terminal/create`» и Q20 закрытыми ссылкой на `handle-late-terminal-create`. Если `docs/architecture/proposals/agent-core/17-9-background-commands.md` упоминает этот риск, обновить и его.
+
+## 5. Проверка (§21 корневого `AGENTS.md`)
+
+- [ ] 5.1 `[protocol]` `fvm dart format --set-exit-if-changed` по изменённым файлам; `fvm dart analyze` в `packages/dart/codelab_agent_acp` и в зависимых пакетах, если менялся публичный API (`AcpTimeouts` и барель не меняются, поэтому только пакет); `fvm dart test` в `packages/dart/codelab_agent_acp`.
+- [ ] 5.2 `[protocol]` Скрипты Melos для изменённой границы:
+  - `melos run conformance:agent` — изменена ACP-проекция агента;
+  - `melos run conformance:embedded` и `melos run test:e2e:cli:dart-agent` — через `codelab_agent_acp` с агентом работают мост `codelab_embedded` и CLI;
+  - `melos run guard` — подтвердить, что импорты и allowlist не изменились;
+  - `melos run web-compile` — подтвердить web-безопасность пакета.
+- [ ] 5.3 `[protocol]` `openspec validate handle-late-terminal-create --strict`.

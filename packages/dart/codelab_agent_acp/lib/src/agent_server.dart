@@ -230,6 +230,7 @@ final class _Connection {
       outbound: _outbound,
       pending: _pending,
       clock: _server.clock,
+      logger: _server._logger,
     );
     _router = InboundRouter(
       transport: _transport,
