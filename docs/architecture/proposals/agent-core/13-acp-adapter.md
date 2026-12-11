@@ -754,6 +754,8 @@ onCancel(sessionId):
    b. fs/* → Completer завершается ошибкой aborted; запрос клиенту не отзывается (в ACP нечем)
    c. terminal/wait_for_exit → AcpClientExecutionEnv отправляет terminal/kill, затем
       terminal/output (хвост вывода), затем terminal/release (ENV-7)
+   d. terminal/create → ожидание брошено; поздний terminalId освобождается
+      terminal/release (§13.9, «Поздний ответ на terminal/create»)
 4. цикл видит отмену: модель не вызывается, новые инструменты не стартуют;
    каждый начатый вызов получает ToolCallFinished(cancelled) → tool_call_update failed + outcome
 5. TurnEnded(cancelled) → после всех уведомлений ответ {"stopReason":"cancelled"} (ACP-5)
@@ -811,7 +813,7 @@ ACP не попадает — только в лог агента в режим�
 |---|---|---|---|
 | `fs/read_text_file` | `readText` (`path` абсолютный, `line`, `limit`) | 30 с | `Err(FileError(io))` с текстом `client did not answer … (timed out)` (кода `timeout` у `FileErrorCode` нет) |
 | `fs/write_text_file` | `writeText` | 30 с | `Err(FileError(io))` с тем же текстом и пометкой `the write may have completed` |
-| `terminal/create` | `exec`: `command: "/bin/sh"`, `args: ["-c", <команда>]`, `cwd`, `env` (`[{name, value}]`: `exec.env` и `exec.secrets`, §4.5), `outputByteLimit` = `ExecOptions.outputByteLimit` (1 МиБ) | 30 с | `Err(ExecError.spawnFailed)` |
+| `terminal/create` | `exec`: `command: "/bin/sh"`, `args: ["-c", <команда>]`, `cwd`, `env` (`[{name, value}]`: `exec.env` и `exec.secrets`, §4.5), `outputByteLimit` = `ExecOptions.outputByteLimit` (1 МиБ) | 30 с | `Err(ExecError.spawnFailed)`; запрос брошен, поздний `terminalId` → `terminal/release` (ниже) |
 | `terminal/wait_for_exit` | после `create` | нет собственного; ограничен таймаутом `exec` (по умолчанию 120 с) | `terminal/kill` → `terminal/output` → `terminal/release`, `Err(ExecError.timeout)` с хвостом |
 | `terminal/output` | после выхода или kill | 30 с | результат без вывода с пометкой |
 | `terminal/kill` | отмена или таймаут | 10 с | лог, переход к `release` |
@@ -820,6 +822,20 @@ ACP не попадает — только в лог агента в режим�
 
 Ошибка JSON-RPC от клиента на `fs/*` (например, `-32602` «path outside cwd») — `Err(FileError)`
 с текстом ошибки клиента; ход продолжается.
+
+**Поздний ответ на `terminal/create`** (change `handle-late-terminal-create`, D1–D9). Ожидание
+`terminal/create` может прекратиться раньше ответа клиента: истёк таймаут или отменён ход. Отозвать
+запрос в ACP нечем, а клиент мог уже запустить команду. Такой запрос *брошен*: `PendingRequests`
+соединения помнит его id и `sessionId` из параметров (без команды, `cwd` и `env`: там секреты), не
+больше 64 записей на соединение. При переполнении вытесняется самая старая запись с логом. Поздний
+успешный ответ с `terminalId` сразу даёт `terminal/release` по тому же соединению с тем же
+`sessionId` (таймаут `terminalRelease`). `terminal/kill` не нужен: по `10-Terminal.md` release сам
+завершает работающую команду. Сбой release пишется `acp.terminal.release_failed`. Поздняя ошибка и
+`result` без `terminalId` только снимают учёт. Каждый исход пишется `acp.terminal.late_create`
+(`session_id`, `request_id`, `terminal_id`, `outcome`: `release` | `rejected` | `malformed` |
+`evicted`). Разрыв соединения очищает учёт без кадров. Единственный путь `terminal/create` —
+`ClientRequests.createTerminal`: им пользуются `exec` и запуск фоновой задачи в терминале клиента.
+Результат вызова для модели не меняется.
 
 Запрос разрешения (поля — `RequestPermissionRequest`, `ToolCallUpdate`, `PermissionOption`):
 
@@ -841,7 +857,7 @@ JSON-RPC id исходящих запросов — строки `perm-<n>`, `fs
 | Правило | Поведение |
 |---|---|
 | Плохой кадр не убивает соединение | неразбираемый JSON → ответ `-32700` с `id: null`; не JSON-RPC 2.0 → `-32600`; неизвестный метод запроса → `-32601`; неизвестное уведомление → лог и игнор; параметры не проходят декодер `codelab_acp_protocol` → `-32602`. Соединение и активные ходы живут (ACP-4) |
-| Ответ на неизвестный id | лог `acp.frame.bad`, игнор |
+| Ответ на неизвестный id | лог `acp.frame.bad`, игнор; исключение — брошенный `terminal/create`: поздний ответ даёт `acp.terminal.late_create` и при `terminalId` — `terminal/release` (§13.9) |
 | Исключение обработчика | `-32603`, стек в лог, соединение живёт |
 | Порядок | все кадры соединения — через одну `OutboundQueue`; ответ на `session/prompt` — после последнего уведомления хода; ответ `session/load` — после реплея |
 | Сбой отправки | исключение транспорта при записи → соединение `detached`; ход продолжает работу и пишет журнал; уведомления копятся только как события ядра (не кадры) |
