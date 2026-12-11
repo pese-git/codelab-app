@@ -229,6 +229,13 @@ Widget codelabTranscriptPanelPreview() {
             status: CodeLabToolCallStatus.running,
             label: 'Run',
             detail: 'fvm dart analyze packages/flutter/codelab_ui',
+            terminals: [
+              CodeLabToolCallTerminal(
+                title: 'Running',
+                running: true,
+                lines: ['Analyzing codelab_ui...', 'No issues found!'],
+              ),
+            ],
           ),
           CodeLabNoticeRow(
             id: 'notice-1',

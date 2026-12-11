@@ -139,6 +139,9 @@ void main() {
     expect(terminal.title, 'Exited with code 2');
     expect(terminal.running, isFalse);
     expect(terminal.lines, ['boom']);
+    // Публикация после `release` ставит ещё одно окно склейки; тест не
+    // должен оставлять таймер зоны.
+    await _afterPublish(tester);
   });
 
   testWidgets(

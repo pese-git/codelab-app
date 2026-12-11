@@ -28,6 +28,7 @@ export 'src/domain/prompt_failure.dart';
 export 'src/domain/secret_redaction.dart';
 export 'src/domain/state_machines.dart';
 export 'src/domain/terminal_access.dart';
+export 'src/domain/terminal_output.dart';
 export 'src/infrastructure/structured_log_logger.dart';
 
 const acpClientCorePackageName = 'codelab_client_acp';

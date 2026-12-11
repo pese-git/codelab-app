@@ -988,6 +988,32 @@
       }
     }
   },
+  "toolCallTerminalExitedWithCode": "Exited with code {code}",
+  "@toolCallTerminalExitedWithCode": {
+    "description": "Заголовок блока терминала в строке вызова: процесс вышел с кодом. Плейсхолдер code — код выхода.",
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "toolCallTerminalTerminatedBy": "Terminated by {signal}",
+  "@toolCallTerminalTerminatedBy": {
+    "description": "Заголовок блока терминала в строке вызова: процесс завершён сигналом. Плейсхолдер signal — имя сигнала как есть (SIGTERM).",
+    "placeholders": {
+      "signal": {
+        "type": "String"
+      }
+    }
+  },
+  "toolCallTerminalUnavailable": "Output unavailable",
+  "@toolCallTerminalUnavailable": {
+    "description": "Заголовок блока терминала в строке вызова: вывода у клиента нет (загруженная сессия, процесс забыт)."
+  },
+  "toolCallTerminalOutputOmitted": "Earlier output omitted",
+  "@toolCallTerminalOutputOmitted": {
+    "description": "Пометка блока терминала в строке вызова: начало вывода обрезано по пределу."
+  },
   "terminalFailureShellNotFound": "Shell not found",
   "@terminalFailureShellNotFound": {
     "description": "Тег вкладки терминала: исполняемого файла оболочки нет."

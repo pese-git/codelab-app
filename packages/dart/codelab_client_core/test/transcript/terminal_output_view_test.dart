@@ -241,5 +241,24 @@ void main() {
       ),
     ]);
     expect(projector.items, projectTranscript(session));
+
+    // Второй шаг при том же ходе: снимок `t1` заменён (новый текст и статус
+    // вывода) — инкрементальный проектор обязан пересчитать вызов без
+    // `tool_call`, а не отдать прежний вид.
+    final replaced = rig.withTerminals([
+      snapshot('t1', text: 'hi there', truncated: true, shownIn: {'call_u'}),
+    ]);
+    projector.apply(replaced);
+
+    expect(projector.items, projectTranscript(replaced));
+    expect(
+      toolItem(projector.items, 'call_u').details!.terminals.single,
+      const TerminalOutputView.available(
+        terminalId: 't1',
+        text: 'hi there',
+        truncated: true,
+        status: TerminalStatusView.running(),
+      ),
+    );
   });
 }

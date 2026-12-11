@@ -143,6 +143,13 @@ final _stateChecks = <String, _StateCheck>{
     expect(_lastTurn(user).status, PromptTurnStatus.completed);
     expect(_toolCall(user, 'call_1').status, ToolCallStatus.completed);
     expect(result.environment!.terminal.started.single.args, ['-c', 'echo hi']);
+    // Тест-страж (change `show-terminal-output-in-tool-call`, 2.7):
+    // снимок терминала остаётся после `terminal/release` и привязан к `call_1`.
+    final snapshot = user.app.sessions.single.terminals.values.single;
+    expect(snapshot.text, 'hi\n');
+    expect(snapshot.state, const TerminalProcessState.exited(exitCode: 0));
+    expect(snapshot.released, isTrue);
+    expect(snapshot.shownIn, {const ToolCallId('call_1')});
   },
   // Фоновый запуск во встроенном режиме (change `add-background-jobs`, 1.23):
   // клиент не запускает терминал, вызов завершён, пока процесс работает.

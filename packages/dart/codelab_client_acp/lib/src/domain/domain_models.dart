@@ -2,6 +2,7 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 
 import 'prompt_failure.dart';
+import 'terminal_output.dart';
 
 part 'domain_models.freezed.dart';
 
@@ -322,6 +323,11 @@ sealed class AcpSession with _$AcpSession {
     /// (`docs/protocols/acp/protocol/14-Slash Commands.md`), agents may send this "at
     /// any time during a session", including before any prompt turn exists.
     @Default([]) List<AvailableCommand> availableCommands,
+
+    /// Снимки вывода встроенных терминалов сессии (D1 change
+    /// `show-terminal-output-in-tool-call`). Не выводятся из ходов и не
+    /// меняют их; ведёт и заменяет только `AcpClientApplication`.
+    @Default({}) Map<TerminalId, TerminalOutput> terminals,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) = _AcpSession;

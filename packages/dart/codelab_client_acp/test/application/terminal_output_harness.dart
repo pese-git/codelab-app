@@ -8,6 +8,7 @@
 // `pump` лишь прокачивает очередь событий (`docs/architecture/testing.md`).
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
@@ -38,8 +39,34 @@ final class ManualTerminalHandle implements TerminalProcessHandle {
   /// отменило подписку (D6: удаление снимка отменяет подписку).
   bool get hasSubscribers => _changes.hasListener;
 
+  /// Сколько раз прочитан полный `output`: снимок должен читать
+  /// `outputTail`, а не `output` (раздел 9 `tasks.md`).
+  var outputReads = 0;
+
+  /// Последний `maxBytes`, переданный в [outputTail].
+  int? lastTailMaxBytes;
+
   @override
-  String get output => _buffer.toString();
+  String get output {
+    outputReads++;
+    return _buffer.toString();
+  }
+
+  /// Хвост по UTF-8, выровненный вперёд до границы символа; `output` не
+  /// читает и [outputReads] не увеличивает.
+  @override
+  ({String text, bool cut}) outputTail(int maxBytes) {
+    lastTailMaxBytes = maxBytes;
+    final bytes = utf8.encode(_buffer.toString());
+    if (bytes.length <= maxBytes) {
+      return (text: _buffer.toString(), cut: false);
+    }
+    var start = bytes.length - maxBytes;
+    while (start < bytes.length && (bytes[start] & 0xC0) == 0x80) {
+      start++;
+    }
+    return (text: utf8.decode(bytes.sublist(start)), cut: true);
+  }
 
   @override
   bool get truncated => false;

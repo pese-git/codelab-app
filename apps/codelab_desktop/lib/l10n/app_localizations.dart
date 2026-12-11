@@ -1214,6 +1214,30 @@ abstract class AppLocalizations {
   /// **'Exited {code}'**
   String terminalStatusExitedWithCode(int code);
 
+  /// Заголовок блока терминала в строке вызова: процесс вышел с кодом. Плейсхолдер code — код выхода.
+  ///
+  /// In en, this message translates to:
+  /// **'Exited with code {code}'**
+  String toolCallTerminalExitedWithCode(int code);
+
+  /// Заголовок блока терминала в строке вызова: процесс завершён сигналом. Плейсхолдер signal — имя сигнала как есть (SIGTERM).
+  ///
+  /// In en, this message translates to:
+  /// **'Terminated by {signal}'**
+  String toolCallTerminalTerminatedBy(String signal);
+
+  /// Заголовок блока терминала в строке вызова: вывода у клиента нет (загруженная сессия, процесс забыт).
+  ///
+  /// In en, this message translates to:
+  /// **'Output unavailable'**
+  String get toolCallTerminalUnavailable;
+
+  /// Пометка блока терминала в строке вызова: начало вывода обрезано по пределу.
+  ///
+  /// In en, this message translates to:
+  /// **'Earlier output omitted'**
+  String get toolCallTerminalOutputOmitted;
+
   /// Тег вкладки терминала: исполняемого файла оболочки нет.
   ///
   /// In en, this message translates to:

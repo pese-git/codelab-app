@@ -19,7 +19,11 @@ import 'package:fluent_ui/fluent_ui.dart';
 /// expanded:, onToggle:, body:)`. [onToggle] `null` — шапка не нажимается и
 /// шеврона нет (строка без подробностей или с ожидающим одобрением).
 /// [body] рисуется, только когда передан: показывать ли его, решает
-/// владелец.
+/// владелец. [belowHeader] — необязательная полоса под рядом шапки (хвост
+/// вывода под свёрнутой строкой): она не входит в `title`, поэтому значок,
+/// теги и шеврон остаются на линии заголовка, а не уезжают к середине
+/// высокой шапки. Полоса видна и в свёрнутом виде, входит в нажимаемую
+/// область шапки и отступает слева по линии заголовка.
 class CodeLabExpanderCard extends StatelessWidget {
   const CodeLabExpanderCard({
     required this.leading,
@@ -28,6 +32,7 @@ class CodeLabExpanderCard extends StatelessWidget {
     this.trailing,
     this.onToggle,
     this.body,
+    this.belowHeader,
     this.bodyPadding = const EdgeInsets.all(16),
     this.headerKey,
     this.semanticLabel,
@@ -43,6 +48,9 @@ class CodeLabExpanderCard extends StatelessWidget {
   final bool expanded;
   final ValueChanged<bool>? onToggle;
   final Widget? body;
+
+  /// Полоса под рядом шапки; `null` — нет. См. описание класса.
+  final Widget? belowHeader;
   final EdgeInsetsGeometry bodyPadding;
   final Key? headerKey;
 
@@ -61,7 +69,8 @@ class CodeLabExpanderCard extends StatelessWidget {
     final trailing = this.trailing;
     final body = this.body;
 
-    final header = ConstrainedBox(
+    final belowHeader = this.belowHeader;
+    final headerRow = ConstrainedBox(
       constraints: const BoxConstraints(minHeight: _headerMinHeight),
       child: Padding(
         // Справа 6, когда последним стоит шеврон в зоне 32 px, — как в
@@ -92,6 +101,19 @@ class CodeLabExpanderCard extends StatelessWidget {
         ),
       ),
     );
+    // Левый отступ 16 + 16 (значок) + 12 (промежуток) = линия заголовка.
+    final header = belowHeader == null
+        ? headerRow
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              headerRow,
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16 + 16 + _gap, 0, 16, 8),
+                child: belowHeader,
+              ),
+            ],
+          );
 
     return DecoratedBox(
       decoration: BoxDecoration(

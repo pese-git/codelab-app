@@ -439,6 +439,10 @@ CodeLabToolCallRow _toolCallRowOf(
             l10n: l10n,
           ),
     awaitsRootDecision: waitsRootDecision,
+    terminals: [
+      for (final terminal in details?.terminals ?? const <TerminalOutputView>[])
+        _terminalOf(terminal, l10n),
+    ],
     // Одобрения потомков — блоки под строкой корня (D27 п. 4, D43 п. 2).
     childApprovals: [
       for (final child in call.childApprovals)
@@ -466,6 +470,43 @@ CodeLabToolCallRow _toolCallRowOf(
         },
     ].nonNulls.toList(),
   );
+}
+
+/// Блок терминала строки вызова (D9 change
+/// `show-terminal-output-in-tool-call`): kit даёт очищенный текст и статус,
+/// маппер — переведённые заголовок и пометку и деление на строки. Хвостовой
+/// перевод строки не даёт пустой последней строки; виджет сам решает, что
+/// показывать свёрнутым.
+CodeLabToolCallTerminal _terminalOf(
+  TerminalOutputView view,
+  AppLocalizations l10n,
+) => switch (view) {
+  TerminalOutputViewUnavailable() => CodeLabToolCallTerminal(
+    title: l10n.toolCallTerminalUnavailable,
+    running: false,
+  ),
+  TerminalOutputViewAvailable(:final text, :final truncated, :final status) =>
+    CodeLabToolCallTerminal(
+      title: switch (status) {
+        TerminalStatusViewRunning() => l10n.terminalStatusRunning,
+        TerminalStatusViewExited(:final exitCode?) =>
+          l10n.toolCallTerminalExitedWithCode(exitCode),
+        TerminalStatusViewExited(:final signal?) =>
+          l10n.toolCallTerminalTerminatedBy(signal),
+        TerminalStatusViewExited() => l10n.terminalStatusExited,
+      },
+      running: status is TerminalStatusViewRunning,
+      note: truncated ? l10n.toolCallTerminalOutputOmitted : null,
+      lines: _terminalLinesOf(text),
+    ),
+};
+
+/// Делит текст на строки без пустой последней строки от хвостового `\n`.
+List<String> _terminalLinesOf(String text) {
+  if (text.isEmpty) return const [];
+  final lines = text.split('\n');
+  if (lines.last.isEmpty) lines.removeLast();
+  return lines;
 }
 
 /// Одобрение вызова пришло от субагента (`subagent` у ожидающего и решённого).

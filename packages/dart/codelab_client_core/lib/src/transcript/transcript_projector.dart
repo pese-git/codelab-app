@@ -4,6 +4,7 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import '../session/session_views.dart';
 import 'subagent_views.dart';
 import 'task_ops.dart';
+import 'terminal_text.dart';
 import 'tool_call_tree.dart';
 import 'transcript_item.dart';
 
@@ -63,7 +64,7 @@ final class TranscriptProjector {
       if (index == _turns.length) {
         _turns.add(_TurnProjection(turn.id));
       }
-      changed = _turns[index].apply(turn, prior) || changed;
+      changed = _turns[index].apply(turn, prior, session.terminals) || changed;
       prior = _turns[index].lastPlan ?? prior;
     }
     if (!changed) {
@@ -131,13 +132,17 @@ List<TranscriptItem> projectTranscript(AcpSession session) {
   final items = <TranscriptItem>[];
   List<PlanEntry>? prior;
   for (final turn in session.turns) {
-    items.addAll(_rebuildTurn(turn, prior));
+    items.addAll(_rebuildTurn(turn, prior, session.terminals));
     prior = lastPlanOf(turn, prior);
   }
   return items;
 }
 
-List<TranscriptItem> _rebuildTurn(PromptTurn turn, List<PlanEntry>? prior) {
+List<TranscriptItem> _rebuildTurn(
+  PromptTurn turn,
+  List<PlanEntry>? prior,
+  Map<TerminalId, TerminalOutput> terminals,
+) {
   final items = <TranscriptItem>[];
   final user = _userItem(turn);
   if (user != null) {
@@ -166,7 +171,9 @@ List<TranscriptItem> _rebuildTurn(PromptTurn turn, List<PlanEntry>? prior) {
       case ToolCallSessionUpdate(:final toolCall):
         flush();
         if (seen.add(toolCall.toolCallId)) {
-          agent.add(_toolItem(turn, toolCall.toolCallId, focused, announced));
+          agent.add(
+            _toolItem(turn, toolCall.toolCallId, focused, announced, terminals),
+          );
         }
       case ToolCallUpdateSessionUpdate():
         flush();
@@ -189,7 +196,9 @@ List<TranscriptItem> _rebuildTurn(PromptTurn turn, List<PlanEntry>? prior) {
   }
   flush();
   final body = [...buildToolCallTree(agent, taskOperationsOf(turn, prior))];
-  body.addAll(_unannouncedApprovalItems(turn, seen, focused, announced));
+  body.addAll(
+    _unannouncedApprovalItems(turn, seen, focused, announced, terminals),
+  );
 
   items
     ..addAll(body)
@@ -229,10 +238,28 @@ final class _TurnProjection {
 
   List<TranscriptItem> items = const [];
 
-  bool apply(PromptTurn turn, List<PlanEntry>? prior) {
-    if (identical(turn, _turn)) {
+  /// Id терминалов, встроенных в вызовы хода, и снимки, по которым ход
+  /// проецировался в прошлый раз (`null` — снимка не было). Ход
+  /// перепроецируется, если объект снимка хоть одного из них сменился
+  /// (сравнение по идентичности, D2 change `show-terminal-output-in-tool-call`).
+  var _terminalIds = const <TerminalId>{};
+  var _terminalSnapshots = const <TerminalId, TerminalOutput?>{};
+
+  bool apply(
+    PromptTurn turn,
+    List<PlanEntry>? prior,
+    Map<TerminalId, TerminalOutput> terminals,
+  ) {
+    final sameTurn = identical(turn, _turn);
+    // Ссылки на терминалы читаются только при смене объекта хода: на каждый
+    // фрагмент потокового текста чужого хода обход вызовов не нужен.
+    final ids = sameTurn ? _terminalIds : _terminalIdsOf(turn);
+    final snapshots = {for (final id in ids) id: terminals[id]};
+    if (sameTurn && _sameSnapshots(snapshots, _terminalSnapshots)) {
       return false;
     }
+    _terminalIds = ids;
+    _terminalSnapshots = snapshots;
     if (turn.updates.length < _processed) {
       _reset();
     }
@@ -251,7 +278,7 @@ final class _TurnProjection {
     final announced = _toolPositions.keys.toSet();
     for (final MapEntry(key: toolCallId, value: position)
         in _toolPositions.entries) {
-      final next = _toolItem(turn, toolCallId, focused, announced);
+      final next = _toolItem(turn, toolCallId, focused, announced, terminals);
       if (next != _body[position]) {
         _body[position] = next;
       }
@@ -262,6 +289,7 @@ final class _TurnProjection {
       {...announced},
       focused,
       announced,
+      terminals,
     );
     final hasAgentItems = _body.isNotEmpty || unannounced.isNotEmpty;
     // Дерево вызовов потомков строится из плоского `_body` на каждом
@@ -415,13 +443,14 @@ TranscriptItem _toolItem(
   ToolCallId toolCallId,
   ApprovalRequestId? focused,
   Set<ToolCallId> announced,
+  Map<TerminalId, TerminalOutput> terminals,
 ) {
   final record = turn.toolCalls[toolCallId];
   return TranscriptItem.toolCall(
     id: _toolItemId(turn.id, toolCallId),
     toolCallId: toolCallId,
     title: record?.title ?? toolCallId.value,
-    details: record == null ? null : _callView(record),
+    details: record == null ? null : _callView(record, terminals: terminals),
     approval: _approvalView(turn, _approvalFor(turn, toolCallId), focused),
     childApprovals: [
       for (final approval in turn.approvals.values)
@@ -575,6 +604,7 @@ List<TranscriptItem> _unannouncedApprovalItems(
   Set<ToolCallId> seen,
   ApprovalRequestId? focused,
   Set<ToolCallId> announced,
+  Map<TerminalId, TerminalOutput> terminals,
 ) {
   bool own(ApprovalRequest a) => _hostRowOf(turn, a, announced) == null;
   return [
@@ -590,6 +620,7 @@ List<TranscriptItem> _unannouncedApprovalItems(
             ),
           )!,
           focused,
+          terminals,
         ),
   ];
 }
@@ -598,6 +629,7 @@ TranscriptItem _unannouncedItem(
   PromptTurn turn,
   ApprovalRequest approval,
   ApprovalRequestId? focused,
+  Map<TerminalId, TerminalOutput> terminals,
 ) => TranscriptItem.toolCall(
   id: _toolItemId(turn.id, approval.toolCall.id),
   toolCallId: approval.toolCall.id,
@@ -605,6 +637,7 @@ TranscriptItem _unannouncedItem(
   details: _callView(
     _cancelledWithTurn(turn, approval),
     subagent: _requesterOf(turn, approval),
+    terminals: terminals,
   ),
   approval: _approvalView(turn, approval, focused),
 );
@@ -727,34 +760,104 @@ String? _stoppedNoticeText(PromptTurn turn) => switch (turn.stopReason) {
   StopReason.endTurn || StopReason.cancelled || null => null,
 };
 
-ToolCallView _callView(ToolCallRecord record, {SubagentRequester? subagent}) =>
-    ToolCallView(
-      kind: record.kind,
-      status: switch (record.status) {
-        _ when record.cancelledByClient => ToolCallStatusView.cancelled,
-        // Агент сообщил исход: `failed` + `outcome: cancelled` — отмена для
-        // любого вызова; прочие значения остаются `failed` (D41 п. 1).
-        ToolCallStatus.failed when record.outcome == 'cancelled' =>
-          ToolCallStatusView.cancelled,
-        ToolCallStatus.pending => ToolCallStatusView.queued,
-        ToolCallStatus.inProgress => ToolCallStatusView.running,
-        ToolCallStatus.completed => ToolCallStatusView.succeeded,
-        ToolCallStatus.failed => ToolCallStatusView.failed,
-      },
-      command: _command(record),
-      rawInput: record.rawInput,
-      paths: [for (final location in record.locations) location.path],
-      textOutput: [
-        for (final item in record.content)
-          if (item case ToolCallContentBlock(content: TextContent(:final text)))
-            text,
-      ],
-      subagentCall: parseSubagentCall(record.subagentMeta),
-      subagentSummary: parseSubagentSummary(record.subagentMeta),
-      subagentFailure: parseSubagentFailure(record.subagentMeta),
-      subagent: subagent,
-      parentToolCallId: record.parentToolCallId,
-    );
+ToolCallView _callView(
+  ToolCallRecord record, {
+  SubagentRequester? subagent,
+  Map<TerminalId, TerminalOutput> terminals = const {},
+}) => ToolCallView(
+  kind: record.kind,
+  status: switch (record.status) {
+    _ when record.cancelledByClient => ToolCallStatusView.cancelled,
+    // Агент сообщил исход: `failed` + `outcome: cancelled` — отмена для
+    // любого вызова; прочие значения остаются `failed` (D41 п. 1).
+    ToolCallStatus.failed when record.outcome == 'cancelled' =>
+      ToolCallStatusView.cancelled,
+    ToolCallStatus.pending => ToolCallStatusView.queued,
+    ToolCallStatus.inProgress => ToolCallStatusView.running,
+    ToolCallStatus.completed => ToolCallStatusView.succeeded,
+    ToolCallStatus.failed => ToolCallStatusView.failed,
+  },
+  command: _command(record),
+  rawInput: record.rawInput,
+  paths: [for (final location in record.locations) location.path],
+  textOutput: [
+    for (final item in record.content)
+      if (item case ToolCallContentBlock(content: TextContent(:final text)))
+        text,
+  ],
+  subagentCall: parseSubagentCall(record.subagentMeta),
+  subagentSummary: parseSubagentSummary(record.subagentMeta),
+  subagentFailure: parseSubagentFailure(record.subagentMeta),
+  subagent: subagent,
+  parentToolCallId: record.parentToolCallId,
+  terminals: _terminalViews(record, terminals),
+);
+
+/// Терминалы вызова по блокам текущего `content`: порядок блоков, один элемент
+/// на `terminalId`. Снимок показывается, только если он привязан к этому
+/// вызову (`shownIn`, D4): снимок, встроенный другим вызовом или не
+/// привязанный реплеем `session/load`, даёт `unavailable`.
+List<TerminalOutputView> _terminalViews(
+  ToolCallRecord record,
+  Map<TerminalId, TerminalOutput> terminals,
+) {
+  final seen = <String>{};
+  return [
+    for (final block in record.content)
+      if (block case ToolCallTerminal(:final terminalId))
+        if (seen.add(terminalId))
+          switch (terminals[TerminalId(terminalId)]) {
+            final snapshot? when snapshot.shownIn.contains(record.id) =>
+              TerminalOutputView.available(
+                terminalId: terminalId,
+                text: terminalDisplayText(snapshot.text),
+                truncated: snapshot.truncated,
+                status: switch (snapshot.state) {
+                  TerminalProcessRunning() =>
+                    const TerminalStatusView.running(),
+                  TerminalProcessExited(:final exitCode, :final signal) =>
+                    TerminalStatusView.exited(
+                      exitCode: exitCode,
+                      signal: signal,
+                    ),
+                },
+              ),
+            _ => TerminalOutputView.unavailable(terminalId: terminalId),
+          },
+  ];
+}
+
+/// Id терминалов, встроенных в вызовы хода (блоки `terminal` `content`).
+Set<TerminalId> _terminalIdsOf(PromptTurn turn) => {
+  // Вызовы без `tool_call` живут только в записи одобрения: их терминалы тоже
+  // влияют на проекцию (замечание ревью, `_unannouncedItem`).
+  // Согласованность с полным пересчётом: инкрементальный проектор следит за
+  // теми же id, что и `projectTranscript`. Привязку снимка к вызову даёт только
+  // живой кадр (D4), `request_permission` снимок не привязывает: здесь id нужны
+  // лишь для чтения снимков, уже привязанных к такому вызову.
+  for (final record in [
+    ...turn.toolCalls.values,
+    for (final approval in turn.approvals.values) approval.toolCall,
+  ])
+    for (final block in record.content)
+      if (block case ToolCallTerminal(:final terminalId))
+        TerminalId(terminalId),
+};
+
+bool _sameSnapshots(
+  Map<TerminalId, TerminalOutput?> a,
+  Map<TerminalId, TerminalOutput?> b,
+) {
+  if (a.length != b.length) {
+    return false;
+  }
+  for (final MapEntry(:key, :value) in a.entries) {
+    if (!b.containsKey(key) || !identical(b[key], value)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 String? _command(ToolCallRecord record) {
   final command = record.rawInput?['command'];
