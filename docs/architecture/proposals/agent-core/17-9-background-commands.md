@@ -55,7 +55,9 @@
 
 Состояния задачи по итерациям: `running → exited | killed | timedOut` (1), плюс `interrupted` (2),
 плюс `lost` (3). Причины `killedBy` в change — `model`, `sessionClose`, `timeout`; `user` и
-`drain` приходят с доской.
+`drain` приходят с доской. Задача `interrupted` существует только в журнале и в восстановленном
+уведомлении: `JobManager` её не держит, поэтому в списке `job_output` её нет, а её `id` у `job_output`
+и `job_kill` даёт `Unknown background job: …` (D13.7); `lost` в списке и заголовках есть (§17.9.2.3).
 
 **API `JobManager` в change** (итерация 1; design.md D4, D7, D8; закреплён тестами
 `codelab_agent_core/test/jobs/job_manager_test.dart` и `job_output_sink_test.dart`):
@@ -658,11 +660,20 @@ mirror():
 1  s := await snapshot()                     // terminal/output
    Err (соединение потеряно) → не менять состояние; следующий опрос повторит
 2  если !s.truncated: delta := s.output[rawSeen..]; rawSeen := len(s.output)
-   иначе: i := последнее вхождение anchor (последние ≤ 4096 сырых байт, уже переданных) в s.output
-          найдено → delta := s.output после anchor
-          не найдено → JobOutputSink получает строку '[Note: some output was dropped by the
+   иначе: окно := вхождения anchor (последние ≤ 4096 сырых байт, уже переданных) в s.output,
+            которые кончаются не правее min(rawSeen, len(s.output)): клиент только отбрасывает
+            начало, вхождение правее rawSeen лежит в новом выводе
+          поиск линейный, O(n + m) (KMP): indexOf/lastIndexOf — O(n·m) на 16 МиБ
+          одно вхождение → delta := s.output после него
+          больше одного (якорь неоднозначен, обычно периодический вывод на пределе) →
+            JobOutputSink получает '[Note: some output may have been dropped by the client
+            terminal before this point.]\n', delta := s.output после ПОСЛЕДНЕГО вхождения в окне;
+            лог job.output_gap (cause: anchor_ambiguous)
+          ни одного → JobOutputSink получает строку '[Note: some output was dropped by the
             client terminal before this point.]\n', delta := s.output; лог job.output_gap
-   anchor := последние ≤ 4096 байт s.output
+            (cause: anchor_missing)
+          лог job.output_gap — не больше одного на задачу для каждой cause
+   rawSeen := len(s.output); anchor := последние ≤ 4096 байт s.output
 3  JobOutputSink(delta)
 4  s.exit != null → состояние exited (или timedOut/killed, если остановка шла от агента),
    финальный сброс, release, JobSettled
@@ -690,7 +701,14 @@ dev-сервера не держится: часть клиентов огран
 `Err(ExecError(shellUnavailable, message: 'the client does not support terminals'))` без запросов.
 Внеочередной опрос идёт только перед `job_output` с `id` и перед `job_kill`, а у `job_kill` работающей
 задачи порядок кадров — `terminal/output` → `terminal/kill` → `terminal/output` → `terminal/release`
-(design.md D15.3).
+(design.md D15.3). `job_output` ждёт внеочередной опрос не дольше отмены хода (отмена — не ошибка,
+чтение идёт по тому, что есть), `job_kill` — не дольше `killTimeout` и отмены, затем останавливает
+задачу по известному состоянию; брошенный опрос доезжает в фоне. Один срок `killTimeout`
+ограничивает `terminal/kill`, финальный опрос и ожидание ответа на `terminal/release`: сам
+`terminal/release` уходит всегда и ровно один раз, а не дождавшись ответа, менеджер освобождает
+слот (поздняя ошибка — `job.release_failed`). Финальное `tool_call_update` несёт блок терминала
+только у вызова, который действительно запустил задачу (мост узнаёт это по `JobStarted`), а не у
+любого `exec` с `run_in_background: true` в аргументах (design.md D15.3, D15.5).
 
 ## 17.9.9. Жизненный цикл: закрытие сессии, выход процесса, сбой
 
