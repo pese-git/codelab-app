@@ -109,6 +109,20 @@ final class CliProcess {
 
   void writeStdin(String text) => _process.stdin.write(text);
 
+  /// Pid процесса `dart`, в котором работает CLI (и встроенный агент):
+  /// сквозные тесты восстановления сверяют его с `ownerPid` журнала и шлют
+  /// процессу `SIGKILL` (design.md change `add-background-jobs`, D17.1).
+  int get pid => _process.pid;
+
+  /// Код выхода процесса; завершается и после [kill]. После `SIGKILL` тест
+  /// обязан его дождаться: до этого процесс зомби, `kill -0` его видит, и
+  /// следующий процесс счёл бы владельца живым (D17.1, «Синхронизация»).
+  Future<int> get exitCode => _process.exitCode;
+
+  /// Закрывает stdin процесса из [start]: headless `-p` без читателя stdin не
+  /// должен ждать ввода (D17.1).
+  Future<void> closeStdin() => _process.stdin.close();
+
   bool kill(ProcessSignal signal) => _process.kill(signal);
 
   String get stdoutText => _stdout.toString();
@@ -291,4 +305,44 @@ String dartExecutable() {
     }
   }
   return name;
+}
+
+/// Записи JSONL-журнала сессии из каталога [sessionsDir] (design.md change
+/// `add-background-jobs`, D17.1).
+///
+/// Почему помощник: сквозные тесты восстановления сверяются по журналу, а не
+/// по выводу процесса. Ожидается ровно один `*.jsonl` под каталогом (одна
+/// сессия теста); иначе — [StateError], чтобы не читать чужой журнал молча.
+/// Недописанная последняя строка (процесс убит посреди записи) пропускается.
+List<Map<String, Object?>> readSessionJournal(Directory sessionsDir) {
+  final files = sessionsDir.existsSync()
+      ? [
+          for (final entity in sessionsDir.listSync(recursive: true))
+            if (entity is File && entity.path.endsWith('.jsonl')) entity,
+        ]
+      : <File>[];
+  if (files.isEmpty) {
+    return const [];
+  }
+  if (files.length > 1) {
+    throw StateError(
+      'expected one session journal in ${sessionsDir.path}, '
+      'got ${files.map((f) => f.path).toList()}',
+    );
+  }
+  final records = <Map<String, Object?>>[];
+  for (final line in files.single.readAsLinesSync()) {
+    if (line.trim().isEmpty) {
+      continue;
+    }
+    try {
+      final decoded = jsonDecode(line);
+      if (decoded is Map<String, Object?>) {
+        records.add(decoded);
+      }
+    } on FormatException {
+      // Строка ещё пишется: следующий опрос увидит её целиком.
+    }
+  }
+  return records;
 }
