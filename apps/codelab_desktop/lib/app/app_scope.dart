@@ -219,6 +219,10 @@ Scope createCodeLabRootScope({
   ProviderSettingsOpener? providerSettingsOpener,
   Future<bool> Function(String cwd)? providerSetupProbe,
   UserShellLauncher? userShellLauncher,
+  // Порт процессов ACP `terminal/*` агента (change
+  // `show-terminal-output-in-tool-call`, 5.5): шов тестов, без него —
+  // `IoTerminalProcessRunner`.
+  TerminalProcessRunner? terminalProcessRunner,
   ExternalLinkOpener? externalLinkOpener,
   LocalFolderOpener? localFolderOpener,
   ProjectFolderPicker? projectFolderPicker,
@@ -287,6 +291,7 @@ Scope createCodeLabRootScope({
         directoryExists: directoryExists ?? ioDirectoryExists,
         localPathKind: localPathKind ?? ioLocalPathKind,
         userShellLauncher: userShellLauncher,
+        terminalProcessRunner: terminalProcessRunner,
         externalLinkOpener: externalLinkOpener,
         localFolderOpener: localFolderOpener,
         projectFolderPicker: projectFolderPicker,
@@ -937,6 +942,7 @@ final class CodeLabPlatformModule extends Module {
     required this.directoryExists,
     required this.localPathKind,
     UserShellLauncher? userShellLauncher,
+    TerminalProcessRunner? terminalProcessRunner,
     ExternalLinkOpener? externalLinkOpener,
     LocalFolderOpener? localFolderOpener,
     this.projectFolderPicker,
@@ -956,6 +962,7 @@ final class CodeLabPlatformModule extends Module {
        _themeFilePicker = themeFilePicker,
        _startupPreferences = startupPreferences,
        _userShellLauncher = userShellLauncher,
+       _terminalProcessRunner = terminalProcessRunner,
        _externalLinkOpener = externalLinkOpener,
        _localFolderOpener = localFolderOpener;
 
@@ -987,6 +994,11 @@ final class CodeLabPlatformModule extends Module {
   /// (`createCodeLabRootScope(userShellLauncher:)`, `add-integrated-terminal`,
   /// D2): без него — адаптер на `pty2`.
   final UserShellLauncher? _userShellLauncher;
+
+  /// Порт процессов `terminal/*` агента; шов тестов
+  /// (`createCodeLabRootScope(terminalProcessRunner:)`): без него — адаптер
+  /// `IoTerminalProcessRunner`.
+  final TerminalProcessRunner? _terminalProcessRunner;
 
   /// Порт открытия адреса во внешнем приложении; шов тестов
   /// (`createCodeLabRootScope(externalLinkOpener:)`, D11): без него — адаптер
@@ -1106,7 +1118,9 @@ final class CodeLabPlatformModule extends Module {
     bind<WorkspaceSnapshotStore>().toInstance(
       const SharedPreferencesWorkspaceSnapshotStore(),
     );
-    bind<TerminalProcessRunner>().toInstance(const IoTerminalProcessRunner());
+    bind<TerminalProcessRunner>().toInstance(
+      _terminalProcessRunner ?? const IoTerminalProcessRunner(),
+    );
     // Терминал пользователя (не путать с ACP `terminal/*` агента): процессы
     // запускает только этот порт (D2).
     bind<UserShellLauncher>().toInstance(
