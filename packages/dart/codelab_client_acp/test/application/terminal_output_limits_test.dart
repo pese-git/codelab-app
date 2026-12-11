@@ -39,6 +39,10 @@ void main() {
       final before = h.published.length;
 
       handle.appendOutput('a'); // первое изменение после паузы — сразу
+      // Сигналы `changes` доставляются микрозадачами: даём дойти сигналу `a`
+      // (публикация, окно открыто), не давая сработать таймеру окна.
+      await Future<void>.microtask(() {});
+      await Future<void>.microtask(() {});
       handle
         ..appendOutput('b')
         ..appendOutput('c')
@@ -185,6 +189,58 @@ void main() {
         const TerminalProcessState.exited(signal: 'SIGTERM'),
       );
       expect(h.logs('terminal.output.dropped'), isEmpty);
+    });
+
+    test('session delete drops the session snapshots, cancels the '
+        'subscription, and later process events publish nothing', () async {
+      // D6: «удаление сессии (`_codelab/session/delete`) … снимки сессии
+      // удаляются, подписки и таймеры отменяются». D12 причины для удаления
+      // не задаёт, поэтому записи `terminal.output.dropped` не проверяются.
+      // Таймер окна наблюдаемо не отличить от неотменённого (после удаления
+      // реестр пуст, и его срабатывание ничего не публикует), поэтому
+      // проверяются снимки, подписка и тишина публикаций.
+      final handle = ManualTerminalHandle();
+      h = await TerminalHarness.start(
+        runner: QueueTerminalRunner([handle]),
+        interval: _hour,
+        agentCapabilities: const AgentCapabilities(
+          meta: {
+            'codelab': {
+              'sessionActions': {'version': 1},
+            },
+          },
+        ),
+      );
+      await h.createTerminal(1);
+      handle.append('a\n');
+      await pump();
+      handle.append('b\n'); // внутри открытого окна: снимок «грязный»
+      await pump();
+      expect(h.session.terminals, hasLength(1));
+      expect(handle.hasSubscribers, isTrue);
+
+      h.fake.drainSentMessages();
+      final deleting = h.app.requestDeleteSession(
+        sessionId: harnessSession,
+        cwd: '/workspace',
+      );
+      await pump();
+      final request = h.fake.sentMessages.whereType<JsonRpcRequest>().single;
+      expect(request.method, sessionDeleteMethod);
+      h.fake.emitInbound(
+        JsonRpcMessage.response(id: request.id, result: const {}),
+      );
+      await deleting;
+      await pump();
+
+      expect(h.session.terminals, isEmpty);
+      expect(handle.hasSubscribers, isFalse);
+      final publications = h.published.length;
+      handle.append('c\n');
+      handle.exit(exitCode: 0);
+      await pump();
+      expect(h.published, hasLength(publications));
+      expect(h.session.terminals, isEmpty);
     });
   });
 }

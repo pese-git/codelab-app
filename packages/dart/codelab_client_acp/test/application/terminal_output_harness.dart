@@ -34,6 +34,10 @@ final class ManualTerminalHandle implements TerminalProcessHandle {
   TerminalProcessState _state = const TerminalProcessState.running();
   var killCalls = 0;
 
+  /// Есть ли подписчик у потока изменений: тест проверяет, что ядро клиента
+  /// отменило подписку (D6: удаление снимка отменяет подписку).
+  bool get hasSubscribers => _changes.hasListener;
+
   @override
   String get output => _buffer.toString();
 
@@ -187,16 +191,25 @@ final class TerminalHarness {
   static Future<TerminalHarness> start({
     TerminalProcessRunner? runner,
     Duration interval = Duration.zero,
+    AgentCapabilities? agentCapabilities,
   }) async {
     final fake = FakeAcpTransport();
-    await fake.start();
+    if (agentCapabilities != null) {
+      fake.initializeAgentCapabilities = agentCapabilities;
+    }
     final log = RecordingLogger();
+    // Транспорт-заглушка заменяется `connect(fake)`: `connect` на транспорте,
+    // уже привязанном к приложению, закрыл бы его.
     final app = AcpClientApplication(
-      transport: fake,
+      transport: FakeAcpTransport(),
       terminalProcessRunner: runner ?? FakeTerminalProcessRunner(),
       terminalOutputInterval: interval,
       logger: log,
     );
+    // Без `connect()` автомат остаётся в `disconnected`, и разрыв соединения
+    // не переходит ни в какое состояние (процессы не завершаются).
+    await app.connect(fake);
+    fake.drainSentMessages();
     final created = app.createSession(
       const CreateSessionCommand(cwd: '/workspace'),
     );
