@@ -2,13 +2,13 @@
 
 > Часть [архитектуры ядра агента CodeLab](../agent-core-architecture.md). Status: Accepted. Общие соглашения, термины и порядок чтения — в оглавлении.
 >
-> **Статус реализации (сверено с кодом ветки `feature/add-background-jobs-recovery` `9ce08d28`, 2026-12-11; итерация 2 ещё не влита в `develop`).** Реализовано: итерация 1 (влита в `develop`, PR #621, `b54de09e`) — `JobManager` (`codelab_agent_core/lib/src/jobs/`), `exec run_in_background`, инструменты `job_output` и `job_kill`, уведомления в процессе, ключ `jobs.enabled` на странице General приложения; итерация 2 — записи `job` в журнале (`JobRecord` в `records.dart`; события `JobStarted`/`JobSettled` менеджера), порт `ProcessProbe` и `LocalProcessProbe` (`codelab_agent_io`) в хостах `codelab_embedded` и `apps/codelab_agent`, восстановление сирот при открытии сессии (`job_recovery.dart`: исходы `killed`/`gone`/`left`/`unknown`, живой владелец — запись не трогается, лог `owner_alive`), уведомление ровно один раз после сбоя, пределы 64 записи и 16 владельцев на открытие, сквозной e2e CLI (D17.1). Не реализовано: `serve --local-exec` (перенесён в задачу 5.5 change `add-agent-remote-exec`); итерация 3 — `terminal/*`, `jobs.poll_interval`, состояние `lost`; вне change — `log`, `yielded`, `logPath` (`jobs.log_max_bytes` с `applied: false`). Объём change и отклонения — раздел «Реализация в change `add-background-jobs`» ниже. После каждой итерации эта шапка сверяется с кодом (задача 4.2 change, `codelab_agent_core/AGENTS.md` §3 (е)).
+> **Статус реализации (сверено 2026-12-11 с кодом ветки `feature/add-background-jobs-terminal`: коммит задач 3.11–3.14 change поверх `2a8072dc` — якорь зеркала, `kill(…, cancel:)`, признак фонового вызова по `JobStarted`, документация пакетов; итерации 2 и 3 реализованы, но не влиты в `develop`).** Реализовано: итерация 1 (влита в `develop`, PR #621, `b54de09e`) — `JobManager` (`codelab_agent_core/lib/src/jobs/`), `exec run_in_background`, инструменты `job_output` и `job_kill`, уведомления в процессе, ключ `jobs.enabled` на странице General приложения; итерация 2 — записи `job` в журнале (`JobRecord` в `records.dart`; события `JobStarted`/`JobSettled` менеджера), порт `ProcessProbe` и `LocalProcessProbe` (`codelab_agent_io`) в хостах `codelab_embedded` и `apps/codelab_agent`, восстановление сирот при открытии сессии (`job_recovery.dart`: исходы `killed`/`gone`/`left`/`unknown`, живой владелец — запись не трогается, лог `owner_alive`), уведомление ровно один раз после сбоя, пределы 64 записи и 16 владельцев на открытие, сквозной e2e CLI (D17.1); итерация 3 — внешний режим через `terminal/*` клиента (`AcpClientBackgroundEnv` и `_AcpTerminalProcess` в `codelab_agent_acp/lib/src/acp_client_env.dart`, выбор при `session/new` и `session/load` по `clientCapabilities.terminal`, иначе лог `acp.session.background_off`), порт `BackgroundProcess` с `kind`, `snapshot()` → `TerminalSnapshot` и `ExecExit.lost()` (`env/background_shell.dart`), зеркало `TerminalMirror` с линейным поиском якоря и логом `job.output_gap` (`cause`), опрос `JobManager(pollInterval:)` из `jobs.poll_interval`, состояние `lost`, остановка `kill → финальный опрос → release` в одном `killTimeout` (D15.3), блоки терминала в финальном `tool_call_update` только у вызова с `JobStarted` (D15.5), transport `backgroundJobs` у `agent-serve` — `{acp-terminal, local}` (`host/host_profile.dart`). Не реализовано: `serve --local-exec` (перенесён в задачу 5.5 change `add-agent-remote-exec`); вне change — `log`, `yielded`, `logPath` (`jobs.log_max_bytes` с `applied: false`). Объём change и отклонения — раздел «Реализация в change `add-background-jobs`» ниже. После каждой итерации эта шапка сверяется с кодом (задача 4.2 change, `codelab_agent_core/AGENTS.md` §3 (е)).
 >
 > | Итерация change | Что | Статус |
 > |---|---|---|
 > | 1 | встроенный режим (`LocalExecutionEnv`: `embedded-*`, `serve --local-exec`); `JobManager` в памяти; `exec run_in_background`, `job_output`, `job_kill`; уведомления в процессе; честный таймаут `exec` (§6.4); ключи `jobs` итерации 1; логи `job.*` | реализована, влита в `develop`; без `serve --local-exec` (задача 5.5 `add-agent-remote-exec`) |
-> | 2 | записи `job` (§17.9.10 без `log` и `yielded`), восстановление сирот (§17.9.9), уведомление ровно один раз после сбоя | реализована в `feature/add-background-jobs-recovery`, не влита |
-> | 3 | внешний режим через `terminal/*` клиента, только при `clientCapabilities.terminal: true` (§17.9.8 с отклонением ниже); ключ `jobs.poll_interval` | не начата |
+> | 2 | записи `job` (§17.9.10 без `log` и `yielded`), восстановление сирот (§17.9.9), уведомление ровно один раз после сбоя | реализована (`feature/add-background-jobs-recovery`, далее в `feature/add-background-jobs-terminal`), не влита |
+> | 3 | внешний режим через `terminal/*` клиента, только при `clientCapabilities.terminal: true` (§17.9.8 с отклонением ниже); ключ `jobs.poll_interval`; состояние `lost` | реализована в `feature/add-background-jobs-terminal` (`2a8072dc` и следующий коммит задач 3.11–3.14), не влита |
 
 ← [17.8. LSP: языковые серверы](17-8-lsp.md) · [Оглавление ядра](../agent-core-architecture.md) · [17.10. Провайдеры и устойчивость LLM](17-10-providers.md) →
 
@@ -59,14 +59,18 @@
 уведомлении: `JobManager` её не держит, поэтому в списке `job_output` её нет, а её `id` у `job_output`
 и `job_kill` даёт `Unknown background job: …` (D13.7); `lost` в списке и заголовках есть (§17.9.2.3).
 
-**API `JobManager` в change** (итерация 1; design.md D4, D7, D8; закреплён тестами
-`codelab_agent_core/test/jobs/job_manager_test.dart` и `job_output_sink_test.dart`):
+**API `JobManager` в change** (итерации 1–3; design.md D4, D7, D8, D13.2–D13.7, D15.2–D15.3;
+закреплён тестами `codelab_agent_core/test/jobs/job_manager_test.dart`, `job_output_sink_test.dart`,
+`job_manager_terminal_test.dart` и `terminal_mirror_test.dart`):
 
 ```dart
 final class JobManager {
   JobManager({required Clock clock, required IdGenerator ids, required Logger logger,
       int maxRunning = 4, int bufferBytes = 1 << 20,
-      Duration killTimeout = const Duration(seconds: 5)});
+      Duration killTimeout = const Duration(seconds: 5),
+      Duration pollInterval = const Duration(seconds: 5),   // jobs.poll_interval, итерация 3
+      SessionId? sessionId, ProcessProbe? probe,            // итерация 2: запись job, D13.2
+      Future<void> Function(AgentEvent event)? emit});      // итерация 2: JobStarted/JobSettled, D13.3
   String? startRefusal();                          // лимит или закрытие — до spawn
   Future<Result<JobSnapshot, String>> start(JobSpec spec, BackgroundProcess process);
                                                    // повтор проверки; отказ → kill() + release()
@@ -75,8 +79,12 @@ final class JobManager {
   Future<JobRead> read(JobId id, {int? offset, int? tailLines,
       Duration wait = Duration.zero, CancelToken? cancel});   // без offset и tail — с курсора
   void advanceCursor(JobId id, int to);            // cursor := max(cursor, to)
-  Future<JobSnapshot> kill(JobId id, JobKillReason reason);
+  Future<JobSnapshot> kill(JobId id, JobKillReason reason, {CancelToken? cancel});
+                                                   // cancel ограничивает только внеочередной опрос
+                                                   // терминала перед остановкой модели (D15.3)
   Future<void> closeAll();
+  void restoreFromJournal({required Set<JobId> knownIds,
+      required List<JobNotice> notices});         // итерация 2, D13.7
   List<JobNotice> get pendingNotices;              // FIFO по settledAt, без удаления
   void acknowledgeNotice(JobId id);                // по MessageEnded сообщения origin job_notice
   int get pendingNoticeCount;
@@ -84,13 +92,16 @@ final class JobManager {
 }
 ```
 
-`JobSpec` — без `yielded`, `maxDuration` уже вычислен `ExecTool` из `timeout` и `jobs.max_duration`; `JobSnapshot` — с `pid` и `trust`, без `kind`, `logPath`, `yielded`. `JobNoticeOrigin` (ветка `sealed` `MessageOrigin`) вводится вместе с доставкой уведомлений в сессии, а не с менеджером.
+`JobSpec` — без `yielded`, `maxDuration` уже вычислен `ExecTool` из `timeout` и `jobs.max_duration`; `JobSnapshot` — с `pid` и `trust`, с итерации 2 — `recovery` (только у `interrupted`), с итерации 3 — `kind` (по умолчанию `local`) и `terminalId` (только у `kind: terminal`), без `logPath`, `yielded`; `JobNotice` с итерации 2 несёт `restored`. `JobNoticeOrigin` (ветка `sealed` `MessageOrigin`) вводится вместе с доставкой уведомлений в сессии, а не с менеджером.
 Логгер конструктора уже связан с `session_id` владельцем (`BoundLogger`); логи `job.start`,
 `job.end`, `job.kill_timeout`, `job.kill_failed`, `job.exit_unknown`, `job.output_error`,
 `job.release_failed`, а с итерации 2 — `job.emit_failed` (D13.3) пишет менеджер (`kill_*` и `release_failed` при отказе `start` — с `tool_call_id`
 вместо `job_id`; текста ошибки нет), `job.session_off` — сессия; `job.recovery` и `job.kill_failed`
-восстановления — сессия при открытии (D13.6), `job.record_skipped` — писатель журнала (D13.3). Поле `kind` лога
-`job.start` и лог `job.output_gap` (зеркало терминала) появляются в итерации 3. Приёмник `JobOutputSink` и зеркало
+восстановления — сессия при открытии (D13.6), `job.record_skipped` — писатель журнала (D13.3). С итерации 3:
+поле `kind` лога `job.start`; лог `job.output_gap` (warning, поля `job_id` и `cause` — `anchor_missing`
+или `anchor_ambiguous`, не больше одного на задачу для каждой причины); `job.release_failed` пишется и
+для `terminal/release`, ответа на который менеджер не дождался в пределах `killTimeout`: запрос остаётся
+в полёте, его поздняя ошибка не теряется (D15.3). Приёмник `JobOutputSink` и зеркало
 `TerminalMirror` — внутренние типы `lib/src/jobs/`.
 
 **Внешний режим в change** (итерация 3; design.md D15.1–D15.5). Env клиента ACP с возможностью —
@@ -126,7 +137,7 @@ final class JobManager {
 | `serve --ws --local-exec` | `localEnv` хоста | да | 1 | ход отменён, сессия открыта, задачи работают; `session/load` нового соединения возвращает их (ниже) |
 | `serve --stdio` / `--ws` без `--local-exec`, `terminal: true` | env клиента ACP с `BackgroundShell` | да | 3 | задачи → `lost` (D15) |
 | то же, `terminal` не объявлен | env клиента ACP без `BackgroundShell` | нет | — | фонового режима нет; лог `acp.session.background_off` |
-| `serve` без `--local-exec` до итерации 3 | env клиента ACP | нет | — | фонового режима нет; лог `job.session_off` с `reason: env_unsupported` |
+| базовый env без `BackgroundShell` (например, `serve` без `--local-exec` до итерации 3) | env клиента ACP без возможности | нет | — | фонового режима нет; сессия пишет `job.session_off` с `reason: env_unsupported`; у `agent-serve` без `terminal` сервер дополнительно пишет `acp.session.background_off` (`reason: client_terminal_not_declared`) |
 
 Флаг `--local-exec` вводит change `add-agent-remote-exec`. Фоновый режим `serve --local-exec`
 включается без новой проводки, как только флаг передаст `AcpServerConfig.localEnv`.
@@ -291,8 +302,9 @@ abstract interface class JobManager {                 // один на AgentSess
   JobSnapshot? lookup(JobId id);
   List<JobSnapshot> list();                           // все задачи сессии в порядке запуска, включая завершённые
   Future<JobRead> read(JobId id, {int? offset, int? tailLines, Duration wait = Duration.zero});
-  /// Терминальная задача — без изменений, возвращает её снимок.
-  Future<JobSnapshot> kill(JobId id, JobKillReason reason);
+  /// Терминальная задача — без изменений, возвращает её снимок. cancel ограничивает только
+  /// внеочередной опрос терминала перед остановкой модели (в change — D15.3).
+  Future<JobSnapshot> kill(JobId id, JobKillReason reason, {CancelToken? cancel});
   /// Закрытие сессии: kill(sessionClose) всем running, ожидание не дольше 5 с на задачу (ENV-5).
   Future<void> closeAll();
   // Очередь уведомлений — та же форма, что у SubagentManager (§17.3.8):

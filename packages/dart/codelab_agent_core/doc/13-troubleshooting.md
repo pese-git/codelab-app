@@ -100,7 +100,7 @@ info host.plan {"profile":"agent-serve","tools":["read","write","edit",…,"sear
 
 Отдельный отказ — лимит: `Background job limit reached: at most N run at once. Stop one with job_kill or wait for a notice.` Это не «недоступно»: у сессии уже работает `jobs.max_running` задач. Остановите лишнюю `job_kill` или поднимите лимит (1–16) для новых сессий ([глава 09](./09-config-prompts-commands.md#фоновые-команды-jobs)).
 
-Ещё два случая у фона в терминале клиента (`serve`). Задача в состоянии `lost` и уведомление `The background command was lost: the client terminal that ran it is no longer available.` — соединение клиента разорвано, клиент завершил терминал; команду нужно запустить заново. В выводе заметка `[Note: some output was dropped by the client terminal before this point.]` и лог `job.output_gap` — клиент отбросил начало вывода между опросами (`outputByteLimit`); уменьшите `jobs.poll_interval` или выводите меньше.
+Ещё два случая у фона в терминале клиента (`serve`). Задача в состоянии `lost` и уведомление `The background command was lost: the client terminal that ran it is no longer available.` — соединение клиента разорвано, клиент завершил терминал; команду нужно запустить заново. В выводе заметка `[Note: some output was dropped by the client terminal before this point.]` и лог `job.output_gap` — клиент отбросил начало вывода между опросами (`outputByteLimit`). Заметка со словами `may have been dropped` и `cause: anchor_ambiguous` в логе означает неоднозначный якорь (повторяющийся вывод): потеря возможна, но не установлена. В обоих случаях уменьшите `jobs.poll_interval` или выводите меньше.
 
 ## Процесс остался после сбоя
 

@@ -760,35 +760,38 @@ final class SessionBridge {
   /// Итоги детей по `toolCallId` вызова `agent` до его `ToolCallFinished`.
   final _subagentDone = <String, SubagentFinished>{};
 
-  /// Фоновые `exec` (`run_in_background: true`) хода по id вызова в кадрах
-  /// (у потомков — цепочка) и терминалы, встроенные в них, в порядке
-  /// встраивания (design.md change `add-background-jobs`, D15.5): проекция
-  /// без состояния, а финальное `tool_call_update` обязано повторить блоки
-  /// терминала, иначе `content` заменит их и клиент потеряет живой вывод.
+  /// Терминалы, встроенные в вызовы верхнего уровня хода, по id вызова в
+  /// порядке встраивания, и вызовы, запустившие фоновую задачу
+  /// (design.md change `add-background-jobs`, D15.5): финальное
+  /// `tool_call_update` обязано повторить блоки терминала, иначе `content`
+  /// заменит их и клиент потеряет живой вывод.
+  ///
+  /// Фоновым вызов признаётся по событию ядра `JobStarted` (`job.toolCallId`),
+  /// а не по сырому `run_in_background` во входе: в сессии без фонового режима
+  /// `exec` с этим ключом выполняется обычным, и блока терминала в финальном
+  /// кадре быть не должно. Порядок надёжен: `ToolCallProgress` (во время
+  /// `spawn`) → `JobStarted` → `ToolCallFinished` идут одной очередью событий
+  /// агента. Потомки в учёте не участвуют: у дочерних сессий фона нет (JOB-10).
   final _backgroundCalls = <String>{};
-  final _backgroundTerminals = <String, List<String>>{};
-
-  /// Фоновый ли вызов: только `exec` с `run_in_background: true` (D15.5);
-  /// обычный `exec` и прочие инструменты правила не получают.
-  static bool _isBackgroundExec(String tool, Map<String, Object?> input) =>
-      tool == 'exec' && input['run_in_background'] == true;
+  final _callTerminals = <String, List<String>>{};
 
   void _rememberTerminals(String call, List<ToolCallContent> content) {
-    if (!_backgroundCalls.contains(call)) {
-      return;
-    }
-    final known = _backgroundTerminals[call] ??= [];
+    final known = _callTerminals[call] ??= [];
     for (final item in content.whereType<ToolCallTerminal>()) {
       if (!known.contains(item.terminalId)) {
         known.add(item.terminalId);
       }
     }
+    if (known.isEmpty) {
+      _callTerminals.remove(call);
+    }
   }
 
-  /// Терминалы фонового вызова к его финальному кадру; запись забывается.
+  /// Терминалы фонового вызова к его финальному кадру; запись вызова
+  /// забывается, у непомеченного вызова список пуст (D15.5).
   List<String> _takeTerminals(String call) {
-    _backgroundCalls.remove(call);
-    return _backgroundTerminals.remove(call) ?? const [];
+    final terminals = _callTerminals.remove(call) ?? const <String>[];
+    return _backgroundCalls.remove(call) ? terminals : const [];
   }
 
   void _onEvent(AgentEvent event) {
@@ -799,19 +802,14 @@ final class SessionBridge {
     switch (event) {
       case AgentError(retrying: false):
         _failure = event;
-      case ToolCallStarted(
-        :final toolCallId,
-        :final tool,
-        :final subagent,
-        :final input,
-      ):
+      case ToolCallStarted(:final toolCallId, :final tool, :final subagent):
         _announced.add(toolCallId);
         if (tool == 'agent' || subagent != null) {
           _agentCalls.add(toolCallId);
         }
-        if (_isBackgroundExec(tool, input)) {
-          _backgroundCalls.add(toolCallId);
-        }
+      case JobStarted(:final job):
+        // Признак фонового вызова (D15.5); `JobStarted` не проецируется.
+        _backgroundCalls.add(job.toolCallId);
       case ToolCallFinished(:final toolCallId):
         // Висящие вызовы поддерева закрываются до итога самого вызова
         // `agent` (D21, D47 Т3).
@@ -943,7 +941,7 @@ final class SessionBridge {
         _awaitingTerminal.clear();
         _shownTerminals.clear();
         _backgroundCalls.clear();
-        _backgroundTerminals.clear();
+        _callTerminals.clear();
         // `_closed` держится до начала следующего `prompt` (там он очищается):
         // поздний кадр закрытой цепочки отсекается и им, и признаком
         // `_turnEnded`.
@@ -1008,10 +1006,8 @@ final class SessionBridge {
       return;
     }
     final consent = _consent;
-    void project({
-      SubagentFinished? result,
-      List<String> terminals = const [],
-    }) {
+    // Фона у потомков нет (JOB-10): блоков терминала в их кадрах не бывает.
+    void project({SubagentFinished? result}) {
       if (!consent) {
         return;
       }
@@ -1021,19 +1017,13 @@ final class SessionBridge {
         subagentPrefix: prefix,
         paths: paths,
         subagentResult: result,
-        embeddedTerminals: terminals,
       )) {
         _send(update);
       }
     }
 
     switch (inner) {
-      case ToolCallStarted(
-        :final toolCallId,
-        :final tool,
-        :final subagent,
-        :final input,
-      ):
+      case ToolCallStarted(:final toolCallId, :final tool, :final subagent):
         final chain = SubagentChains.chainOf(prefix, toolCallId);
         if (_closed.contains(chain) || _descendantOpen.containsKey(chain)) {
           return;
@@ -1043,20 +1033,16 @@ final class SessionBridge {
         if (tool == 'agent' || subagent != null) {
           _agentCalls.add(chain);
         }
-        if (_isBackgroundExec(tool, input)) {
-          _backgroundCalls.add(chain);
-        }
         project();
         _awaitingAnnounce.remove(chain)?.complete();
         if (_earlyInProgress.remove(chain) && consent) {
           _send(inProgressUpdate(chain));
         }
-      case ToolCallProgress(:final toolCallId, :final content):
+      case ToolCallProgress(:final toolCallId):
         final chain = SubagentChains.chainOf(prefix, toolCallId);
         if (_closed.contains(chain)) {
           return;
         }
-        _rememberTerminals(chain, content);
         project();
       case ToolCallFinished(:final toolCallId):
         final chain = SubagentChains.chainOf(prefix, toolCallId);
@@ -1064,10 +1050,7 @@ final class SessionBridge {
           return;
         }
         _closeSubtree(chain);
-        project(
-          result: _nestedDone.remove(chain),
-          terminals: _takeTerminals(chain),
-        );
+        project(result: _nestedDone.remove(chain));
         _descendantOpen.remove(chain);
         _announced.remove(chain);
         _agentCalls.remove(chain);

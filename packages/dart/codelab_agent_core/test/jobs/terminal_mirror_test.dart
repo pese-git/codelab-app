@@ -8,17 +8,6 @@ import 'package:test/test.dart';
 /// `job_manager_terminal_test.dart`; здесь то, что на ASCII не видно:
 /// многобайтный вывод и предел якоря в байтах.
 void main() {
-  /// Причина потери из шага зеркала (задача 3.6, D15.3, «Якорь»): `null` —
-  /// якорь однозначен, `'anchor_missing'` / `'anchor_ambiguous'` — как в поле
-  /// `cause` лога `job.output_gap`.
-  ///
-  /// Тип причины в `lib/` ещё не выбран (задача 3.11): обращение через
-  /// `dynamic` держит файл компилируемым, а прежние тесты — зелёными, пока
-  /// поля `cause` нет; тесты 3.6 красные с `NoSuchMethodError`. Исполнитель
-  /// 3.11 заменяет помощника прямым `step.cause` (и сравнением с выбранным
-  /// типом, если это не строка).
-  Object? causeOf(Object step) => (step as dynamic).cause as Object?;
-
   TerminalSnapshot snap(String output, {bool truncated = false}) =>
       TerminalSnapshot(output: output, truncated: truncated);
 
@@ -29,13 +18,13 @@ void main() {
     final step = mirror.advance(snap('ab\ncd\n'));
 
     expect(step.delta, 'cd\n');
-    expect(step.gap, isFalse);
+    expect(step.cause, isNull);
   });
 
   test('усечение при пустом якоре (ничего не передано) — потеря вывода', () {
     final step = TerminalMirror().advance(snap('tail\n', truncated: true));
 
-    expect(step.gap, isTrue);
+    expect(step.cause, isNotNull);
     expect(step.delta, 'tail\n');
   });
 
@@ -52,7 +41,7 @@ void main() {
       snap('${head.substring(100)}\n😀tail\n', truncated: true),
     );
 
-    expect(step.gap, isFalse);
+    expect(step.cause, isNull);
     expect(step.delta, '😀tail\n');
   });
 
@@ -62,7 +51,7 @@ void main() {
 
     final step = mirror.advance(snap('second\n', truncated: true));
 
-    expect(step.gap, isTrue);
+    expect(step.cause, isNotNull);
     expect(step.delta, 'second\n');
   });
 
@@ -81,9 +70,9 @@ void main() {
       final second = mirror.advance(snap(ticks, truncated: true));
 
       expect(first.delta, isEmpty);
-      expect(causeOf(first), 'anchor_ambiguous');
+      expect(first.cause, OutputGapCause.anchorAmbiguous);
       expect(second.delta, isEmpty);
-      expect(causeOf(second), 'anchor_ambiguous');
+      expect(second.cause, OutputGapCause.anchorAmbiguous);
     });
 
     test('(б) повтор и новые строки между ответами: приращение — только '
@@ -101,7 +90,7 @@ void main() {
         step.delta.length,
         lessThanOrEqualTo(added.length + 'tick\n'.length),
       );
-      expect(causeOf(step), 'anchor_ambiguous');
+      expect(step.cause, OutputGapCause.anchorAmbiguous);
     });
 
     test('(в) вхождение якоря в новом выводе (правее seen) якорем не '
@@ -120,7 +109,7 @@ void main() {
       );
 
       expect(step.delta, 'tail\n$anchor');
-      expect(causeOf(step), isNull);
+      expect(step.cause, isNull);
     });
 
     test('(г) якоря нет: причина anchor_missing, весь ответ', () {
@@ -130,7 +119,7 @@ void main() {
       final step = mirror.advance(snap('new1\n', truncated: true));
 
       expect(step.delta, 'new1\n');
-      expect(causeOf(step), 'anchor_missing');
+      expect(step.cause, OutputGapCause.anchorMissing);
     });
 
     test('(д) уникальный якорь: причины нет', () {
@@ -143,14 +132,14 @@ void main() {
       );
 
       expect(step.delta, 'tail\n');
-      expect(causeOf(step), isNull);
+      expect(step.cause, isNull);
     });
 
     // Худший случай поиска. Способ: один вызов `advance` на ответе 16 МиБ
     // (`jobs.buffer_bytes` до 16 МиБ) из `a` и якоре `a…ab` (4096 байт), `b`
     // в ответе нет. Наивный `indexOf` — порядка 16·2^20 × 4096 ≈ 7·10^10
     // сравнений (минуты и часы), линейный KMP — доли секунды. Порог — 10 с
-    // (`Stopwatch` и `Timeout` теста): на порядки выше линейного времени
+    // (`Timeout` теста: зависший вызов он обрывает): на порядки выше линейного времени
     // даже на медленном CI и на порядки ниже наивного, поэтому не хрупок.
     test('(е) 16 МиБ из a и якорь a…ab, которого в ответе нет: advance '
         'завершается в пределах 10 с', () {
@@ -160,7 +149,7 @@ void main() {
 
       final step = mirror.advance(snap('a' * size, truncated: true));
 
-      expect(causeOf(step), 'anchor_missing');
+      expect(step.cause, OutputGapCause.anchorMissing);
       expect(step.delta.length, size);
     }, timeout: const Timeout(Duration(seconds: 10)));
   });

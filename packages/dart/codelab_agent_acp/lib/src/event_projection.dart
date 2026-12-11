@@ -104,10 +104,10 @@ const projectionTable = <Type, String>{
 /// переводятся в форму хоста (design.md change `unify-host-paths`, D6, D14).
 /// `null` — пути уходят как есть (POSIX-хост и тесты чистой проекции).
 ///
-/// [embeddedTerminals] — id терминалов, встроенных в фоновый `exec`
-/// (`run_in_background: true`) в порядке встраивания; мост запоминает их по
-/// `ToolCallProgress` и передаёт с `ToolCallFinished` этого вызова (D15.5).
-/// Пустой список — вызов не фоновый или терминала нет: кадр как раньше.
+/// [embeddedTerminals] — id терминалов, встроенных в вызов,
+/// запустивший фоновую задачу (мост узнаёт его по `JobStarted`, D15.5), в
+/// порядке встраивания; мост запоминает их по `ToolCallProgress` и передаёт с `ToolCallFinished` этого вызова (D15.5).
+/// Пустой список — вызов не запускал фон или терминала нет: кадр как раньше.
 List<acp.SessionUpdate> projectEvent(
   AgentEvent event, {
   required List<acp.SessionConfigOption> Function() configOptions,
@@ -437,12 +437,12 @@ acp.SessionUpdate _finished(
     // «only the fields being changed», ACP `08-Tool Calls.md`) снимает её;
     // у отменённого вызова другого инструмента ключа по-прежнему нет.
     //
-    // Фоновый `exec` с терминалом (D15.5): `content` в `ToolCallUpdate`
+    // Вызов, запустивший фоновую задачу с терминалом (D15.5): `content` в `ToolCallUpdate`
     // заменяет коллекцию (`17-Schema.md`, «Replace the content collection»),
     // и без блока терминала клиент потерял бы живой вывод задачи. Блоки
     // терминалов идут первыми, в порядке встраивания, затем результат запуска;
     // отменённый вызов остаётся без ключа `content`. Обычный `exec` сюда не
-    // попадает: мост передаёт список только для `run_in_background: true`.
+    // попадает: мост передаёт список только для вызова с `JobStarted`.
     content: event.outcome == ToolOutcome.cancelled
         ? (subagentResult != null ? const [] : null)
         : [

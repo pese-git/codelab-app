@@ -668,17 +668,11 @@ void main() {
 
   group('kill с отменой (3.7 (в), D15.3 «Ожидание внеочередного '
       'опроса»)', () {
-    // `kill(id, reason, {CancelToken? cancel})` появляется в 3.11: вызов
-    // через `dynamic` держит файл компилируемым, пока параметра нет (тесты
-    // красные с `NoSuchMethodError`). Исполнитель 3.11 заменяет помощника
-    // прямым вызовом.
     Future<JobSnapshot> killWithCancel(
       JobManager jobs,
       JobId id,
       CancelToken cancel,
-    ) async =>
-        await (jobs as dynamic).kill(id, JobKillReason.model, cancel: cancel)
-            as JobSnapshot;
+    ) => jobs.kill(id, JobKillReason.model, cancel: cancel);
 
     test('зависший внеочередной опрос: через killTimeout по часам задача '
         'killed и kill() вызван; поздний ответ брошенного опроса с exit '
@@ -815,7 +809,9 @@ void main() {
 
       expect(done, isTrue, reason: '3 s of the stop + 2 s left = killTimeout');
       expect(process.releaseCalls, 1);
-      expect(jobs.startRefusal(), isNull);
+      // Слот здесь не проверяется: после `closeAll` `startRefusal` всегда
+      // отвечает «сессия закрывается» (`_closing`); свободный слот при
+      // зависшем `release()` проверяет тест `kill(model)` выше.
       process.finishRelease(fail: true);
       await pumpEventQueue();
       expect(logger.eventsOf('job.release_failed'), hasLength(1));
