@@ -65,6 +65,7 @@ flowchart TD
 | Условие | Причина |
 |---|---|
 | `setup.mcp` не пуст (любой агент, кроме повторителя) | fake MCP-серверы живут в памяти фабрики агентского прогона и в процесс настоящего агента не передаются |
+| встроенный агент и `codelab-agent`: профиль хоста `agent-serve` (явно или по умолчанию) и в сценарии модели вызов `exec` с `run_in_background: true` (например, `acp/tool-exec-background-terminal`); причина `background commands through the client terminal depend on the harness clock and job ids` | сценарий адресует задачу литералом id, а эти хосты берут id случайно и опрашивают терминал по таймеру на системных часах: лишний кадр `terminal/output` делал бы прогон нестабильным. Фикстура с профилем `embedded-cli` (`acp/tool-exec-background-local`) играется |
 | встроенный агент: `setup.sessions`, `setup.config`, `setup.web` или `setup.profile`, кроме `agent-serve` и `embedded-cli` | эти входы сценарный открыватель не принимает |
 | `codelab-agent`: те же входы, `setup.profile` кроме `agent-serve` | их нельзя передать процессу агента флагами |
 | сторонний агент и фикстура с `llm` | сценарий модели стороннему агенту передать нельзя |

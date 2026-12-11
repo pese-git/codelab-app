@@ -23,10 +23,16 @@ final class _GatedHandle implements TerminalProcessHandle {
   String get output => '';
 
   @override
+  ({String text, bool cut}) outputTail(int maxBytes) => (text: '', cut: false);
+
+  @override
   bool get truncated => false;
 
   @override
   TerminalProcessState get state => const TerminalProcessState.running();
+
+  @override
+  Stream<void> get changes => const Stream<void>.empty();
 
   @override
   Future<TerminalProcessState> waitForExit() => exitGate.future;

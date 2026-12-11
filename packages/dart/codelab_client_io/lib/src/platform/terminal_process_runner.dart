@@ -69,12 +69,28 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
 
   final Process _process;
   final int? outputByteLimit;
-  final _outputBytes = BytesBuilder(copy: false);
+
+  /// Вывод кусками, как пришёл из потоков (D3, пересмотр Q4 change
+  /// `show-terminal-output-in-tool-call`), живые куски — `_chunks[_head..]`.
+  ///
+  /// Почему не `BytesBuilder`: хвост ([outputTail]) и обрезка по
+  /// `outputByteLimit` ([_storeChunk]) должны стоить O(размер хвоста / куска),
+  /// а не копировать весь буфер на каждый кусок. Начало отбрасывается
+  /// сдвигом [_head] (куски целиком) и срезом первого куска.
+  final _chunks = <List<int>>[];
+  var _head = 0;
+
+  /// Суммарный размер живых кусков в байтах.
+  var _size = 0;
   late final StreamSubscription<List<int>> _stdoutSubscription;
   late final StreamSubscription<List<int>> _stderrSubscription;
   final _exitCompleter = Completer<TerminalProcessState>();
   final _stdoutDone = Completer<void>();
   final _stderrDone = Completer<void>();
+
+  /// Сигналы [changes]; закрывается в [_handleExit] после дочитывания вывода
+  /// и выставления статуса (D3 change `show-terminal-output-in-tool-call`).
+  final _changes = StreamController<void>.broadcast();
 
   var _truncated = false;
 
@@ -85,9 +101,69 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
   Future<void>? _killing;
   TerminalProcessState _state = const TerminalProcessState.running();
 
+  /// Кеш декодированного [output].
+  ///
+  /// Почему: полный `output` читает `terminal/output` (агент может
+  /// опрашивать его часто), а декодирование всего буфера на каждое чтение —
+  /// O(N). Окно снимка (D5) полный `output` не читает — оно берёт
+  /// [outputTail]. Сбрасывается на новом куске и при обрезке
+  /// ([_appendOutput]); без нового вывода повторное чтение возвращает тот же
+  /// объект строки. [outputTail] кеш не сбрасывает; при буфере не длиннее
+  /// `maxBytes` заполняет его через [output].
+  String? _decodedOutput;
+
   @override
-  String get output =>
-      utf8.decode(_outputBytes.toBytes(), allowMalformed: true);
+  String get output => _decodedOutput ??= utf8.decode(
+    _joinChunks(_head, 0, _size),
+    allowMalformed: true,
+  );
+
+  @override
+  ({String text, bool cut}) outputTail(int maxBytes) {
+    if (maxBytes < 1) {
+      throw ArgumentError.value(maxBytes, 'maxBytes', 'must be >= 1');
+    }
+    if (_size <= maxBytes) {
+      return (text: output, cut: false);
+    }
+    // Хвост собирается с конца: берутся только куски, попавшие в `maxBytes`,
+    // поэтому стоимость — O(maxBytes), а не O(буфер) (D3).
+    var index = _chunks.length;
+    var covered = 0;
+    while (index > _head && covered < maxBytes) {
+      index--;
+      covered += _chunks[index].length;
+    }
+    final skipInFirst = covered - maxBytes; // > 0 только у первого куска
+    final bytes = _joinChunks(index, skipInFirst, maxBytes);
+    // Выравнивание вперёд до границы символа: как в `_storeChunk`.
+    var start = 0;
+    while (start < bytes.length && (bytes[start] & 0xC0) == 0x80) {
+      start++;
+    }
+    return (
+      text: utf8.decode(
+        start == 0 ? bytes : Uint8List.sublistView(bytes, start),
+        allowMalformed: true,
+      ),
+      cut: true,
+    );
+  }
+
+  /// Склеивает куски с [from] до конца, пропустив [skip] байт первого;
+  /// [length] — ожидаемый итоговый размер.
+  Uint8List _joinChunks(int from, int skip, int length) {
+    final result = Uint8List(length);
+    var offset = 0;
+    for (var i = from; i < _chunks.length; i++) {
+      final chunk = _chunks[i];
+      final begin = i == from ? skip : 0;
+      final count = chunk.length - begin;
+      result.setRange(offset, offset + count, chunk, begin);
+      offset += count;
+    }
+    return result;
+  }
 
   @override
   bool get truncated => _truncated;
@@ -97,6 +173,9 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
 
   @override
   Future<TerminalProcessState> waitForExit() => _exitCompleter.future;
+
+  @override
+  Stream<void> get changes => _changes.stream;
 
   /// Сколько ждать выхода после `SIGTERM`, прежде чем послать `SIGKILL`.
   ///
@@ -132,25 +211,68 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
   }
 
   void _appendOutput(List<int> chunk) {
-    _outputBytes.add(chunk);
+    _decodedOutput = null;
+    _storeChunk(chunk);
+    // Сигнал после обновления буфера: подписчик читает уже готовый
+    // `outputTail`.
+    _changes.add(null);
+  }
+
+  /// Добавляет [chunk] в буфер и обрезает начало по `outputByteLimit`.
+  void _storeChunk(List<int> chunk) {
+    _chunks.add(chunk);
+    _size += chunk.length;
     final limit = outputByteLimit;
-    if (limit == null || _outputBytes.length <= limit) {
+    if (limit == null || _size <= limit) {
       return;
     }
 
-    final bytes = _outputBytes.toBytes();
-    var cutIndex = bytes.length - limit;
-    // Advance past any UTF-8 continuation bytes (`10xxxxxx`) so the cut
-    // lands on a real character boundary — the retained output ends up
-    // slightly under `outputByteLimit`, exactly as ACP's `terminal/create`
-    // `outputByteLimit` field requires (`docs/protocols/acp/protocol/10-Terminal.md`).
-    while (cutIndex < bytes.length && (bytes[cutIndex] & 0xC0) == 0x80) {
-      cutIndex++;
+    // Отбрасываем начало, не копируя буфер: куски целиком сдвигом `_head`,
+    // первый оставшийся — срезом.
+    var drop = _size - limit;
+    while (_head < _chunks.length && _chunks[_head].length <= drop) {
+      drop -= _chunks[_head].length;
+      _size -= _chunks[_head].length;
+      _dropHeadChunk();
     }
-
-    _outputBytes.clear();
-    _outputBytes.add(bytes.sublist(cutIndex));
+    if (drop > 0) {
+      _chunks[_head] = _chunks[_head].sublist(drop);
+      _size -= drop;
+    }
+    // Сдвигаем начало вперёд за байты продолжения UTF-8 (`10xxxxxx`), чтобы
+    // обрезка пришлась на границу символа: сохранённый вывод чуть короче
+    // `outputByteLimit`, как требует поле `outputByteLimit` ACP
+    // `terminal/create` (`docs/protocols/acp/protocol/10-Terminal.md`).
+    while (_head < _chunks.length) {
+      final first = _chunks[_head];
+      var skip = 0;
+      while (skip < first.length && (first[skip] & 0xC0) == 0x80) {
+        skip++;
+      }
+      if (skip == 0) {
+        break;
+      }
+      _size -= skip;
+      if (skip == first.length) {
+        _dropHeadChunk();
+      } else {
+        _chunks[_head] = first.sublist(skip);
+        break;
+      }
+    }
+    // Освобождаем отброшенные куски, когда их накопилось много.
+    if (_head > 64 && _head * 2 > _chunks.length) {
+      _chunks.removeRange(0, _head);
+      _head = 0;
+    }
     _truncated = true;
+  }
+
+  /// Сдвигает начало буфера на один кусок, заменяя его пустым: память
+  /// освобождается сразу, а не при компактации `_chunks`.
+  void _dropHeadChunk() {
+    _chunks[_head] = const <int>[];
+    _head++;
   }
 
   Future<void> _handleExit(int exitCode) async {
@@ -173,6 +295,11 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
     if (!_exitCompleter.isCompleted) {
       _exitCompleter.complete(_state);
     }
+    // Последний сигнал — выход со статусом `exited`; затем поток закрывается,
+    // поздний подписчик получает `done` (D3). События broadcast доставляются
+    // до `done`, порядок сохраняется.
+    _changes.add(null);
+    unawaited(_changes.close());
   }
 }
 

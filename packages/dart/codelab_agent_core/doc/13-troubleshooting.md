@@ -93,12 +93,14 @@ info host.plan {"profile":"agent-serve","tools":["read","write","edit",…,"sear
 | `reason` | Что значит | Что сделать |
 |---|---|---|
 | `config_disabled` | `jobs.enabled: false` в конфигурации (в том числе из недоверенного проекта: он может только выключать) | включите ключ в глобальном `config.yaml` и перезапустите агента: ключ применяется после перезапуска |
-| `env_unsupported` | env сессии не реализует `BackgroundShell`: клиент ACP (`serve --stdio`, `--ws`), `MemoryExecutionEnv`, чужой env | во встроенном режиме и с `LocalExecutionEnv` порт есть; для остальных сред фона в этой версии нет |
+| `env_unsupported` | env сессии не реализует `BackgroundShell`: клиент ACP без `terminal` (`serve --stdio`, `--ws`), `MemoryExecutionEnv`, чужой env. У `serve` рядом лог `acp.session.background_off` с `reason: client_terminal_not_declared` | во встроенном режиме и с `LocalExecutionEnv` порт есть; у `serve` фон появляется, когда клиент объявляет `terminal: true` (`AcpClientBackgroundEnv`); для остальных сред фона нет |
 | `exec_replaced` | хост зарегистрировал свой `exec` вместо встроенного `ExecTool` | схему и поведение хоста ядро не меняет: реализуйте фон в своём инструменте или верните встроенный |
 
 Записи нет, если фон выключен профилем (`profile.<name>.background_jobs: off`) или нет `shellExec`. У дочерних сессий (субагентов) фона нет по правилу. Закрывающаяся сессия отказывает новым запускам текстом `…the session is closing.`
 
 Отдельный отказ — лимит: `Background job limit reached: at most N run at once. Stop one with job_kill or wait for a notice.` Это не «недоступно»: у сессии уже работает `jobs.max_running` задач. Остановите лишнюю `job_kill` или поднимите лимит (1–16) для новых сессий ([глава 09](./09-config-prompts-commands.md#фоновые-команды-jobs)).
+
+Ещё два случая у фона в терминале клиента (`serve`). Задача в состоянии `lost` и уведомление `The background command was lost: the client terminal that ran it is no longer available.` — соединение клиента разорвано, клиент завершил терминал; команду нужно запустить заново. В выводе заметка `[Note: some output was dropped by the client terminal before this point.]` и лог `job.output_gap` — клиент отбросил начало вывода между опросами (`outputByteLimit`). Заметка со словами `may have been dropped` и `cause: anchor_ambiguous` в логе означает неоднозначный якорь (повторяющийся вывод): потеря возможна, но не установлена. В обоих случаях уменьшите `jobs.poll_interval` или выводите меньше.
 
 ## Процесс остался после сбоя
 

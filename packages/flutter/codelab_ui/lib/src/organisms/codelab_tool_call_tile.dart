@@ -50,6 +50,16 @@ class CodeLabToolCallTile extends StatefulWidget {
   static const statusTagKey = ValueKey('tool-call-status');
   static const showFullCommandKey = ValueKey('tool-call-show-full-command');
 
+  /// Прокручиваемый блок текста терминала в раскрытой строке (D9).
+  static const terminalOutputKey = ValueKey('tool-call-terminal-output');
+
+  /// Сколько последних строк работающего терминала видно под свёрнутой
+  /// строкой (D9).
+  static const terminalTailLines = 3;
+
+  /// Предельная высота блока вывода терминала в строках (D9).
+  static const terminalMaxLines = 16;
+
   /// Сколько последних строк вывода видно в раскрытой строке.
   static const outputTailLines = 20;
 
@@ -134,6 +144,16 @@ class _CodeLabToolCallTileState extends State<CodeLabToolCallTile> {
                   const SizedBox(height: 8),
                 CodeLabText(_outputTail, role: CodeLabTextRole.mono),
               ],
+              // Отступ по индексу, а не по значению: два одинаковых блока
+              // (например, два `unavailable`) не должны терять отступ.
+              for (var i = 0; i < row.terminals.length; i++) ...[
+                if (row.secondary != null ||
+                    row.children.isNotEmpty ||
+                    showOutput ||
+                    i > 0)
+                  const SizedBox(height: 8),
+                _TerminalBlock(terminal: row.terminals[i]),
+              ],
               if (pending != null) ...[
                 if (row.secondary != null || showOutput)
                   const SizedBox(height: 12),
@@ -192,6 +212,7 @@ class _CodeLabToolCallTileState extends State<CodeLabToolCallTile> {
       bodyPadding: pending != null
           ? const EdgeInsets.all(4)
           : const EdgeInsets.all(16),
+      belowHeader: pending == null ? _terminalTails() : null,
       body: body,
     );
     if (row.childApprovals.isEmpty) {
@@ -271,6 +292,40 @@ class _CodeLabToolCallTileState extends State<CodeLabToolCallTile> {
       !pending &&
       !widget.expanded &&
       row.status == CodeLabToolCallStatus.succeeded;
+
+  /// Под свёрнутой строкой — заголовок и последние строки каждого
+  /// работающего терминала, в порядке списка, независимо от статуса вызова
+  /// (D9, D10). Пометка обрезки в свёрнутом виде не показывается; вышедший
+  /// процесс не показывается вовсе. Рисуется слотом `belowHeader` карточки,
+  /// а не внутри заголовка: иначе значок, теги и шеврон центрируются по
+  /// высоте всего хвоста, а не по строке заголовка.
+  Widget? _terminalTails() {
+    final running = row.terminals.where((t) => t.running).toList();
+    if (widget.expanded || running.isEmpty) {
+      return null;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final terminal in running) ...[
+          CodeLabText(terminal.title, role: CodeLabTextRole.caption),
+          // Каждая строка хвоста — отдельный виджет в одну строку с
+          // многоточием: «три строки» не растут от переноса длинной строки.
+          for (final line in terminal.lines.skip(
+            terminal.lines.length > CodeLabToolCallTile.terminalTailLines
+                ? terminal.lines.length - CodeLabToolCallTile.terminalTailLines
+                : 0,
+          ))
+            CodeLabText(
+              line,
+              role: CodeLabTextRole.mono,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+        ],
+      ],
+    );
+  }
 
   /// Что стоит под заголовком свёрнутой строки работающего `agent`: хвост из
   /// трёх последних вызовов поддерева и «+N more tool calls» (D25, Q15), а
@@ -441,6 +496,113 @@ class _CodeLabToolCallTileState extends State<CodeLabToolCallTile> {
         CodeLabApprovalOutcome.cancelled => CodeLabTone.warning,
         CodeLabApprovalOutcome.unknown => CodeLabTone.neutral,
       };
+}
+
+/// Блок терминала в раскрытой строке: заголовок, пометка обрезки и текст.
+///
+/// Почему: вывод длинной команды не должен растягивать ленту, а новый текст
+/// не должен вырывать пользователя из прокрутки, которую он сделал вверх
+/// (D9; spec agent-workbench-ui «Вывод терминала в строке вызова»).
+///
+/// Для чего: текст в блоке не выше [CodeLabToolCallTile.terminalMaxLines]
+/// строк, прокрутка прижата к концу, пока пользователь не прокрутил вверх.
+/// Прижатие — временное состояние просмотра, поэтому живёт в `State`
+/// (`codelab_ui` AGENTS.md §2). Возврат к концу снова включает следование.
+///
+/// Как использовать: создаёт [CodeLabToolCallTile]; данные готовые.
+class _TerminalBlock extends StatefulWidget {
+  const _TerminalBlock({required this.terminal});
+
+  final CodeLabToolCallTerminal terminal;
+
+  @override
+  State<_TerminalBlock> createState() => _TerminalBlockState();
+}
+
+class _TerminalBlockState extends State<_TerminalBlock> {
+  final _controller = ScrollController();
+  bool _pinned = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_onScroll);
+    _scheduleJump();
+  }
+
+  @override
+  void didUpdateWidget(_TerminalBlock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _scheduleJump();
+  }
+
+  @override
+  void dispose() {
+    _controller
+      ..removeListener(_onScroll)
+      ..dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_controller.hasClients) return;
+    final position = _controller.position;
+    _pinned = position.pixels >= position.maxScrollExtent - 1;
+  }
+
+  /// Прокрутка к концу после раскладки: до неё `maxScrollExtent` ещё старый.
+  void _scheduleJump() {
+    if (!_pinned) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_pinned || !_controller.hasClients) return;
+      final max = _controller.position.maxScrollExtent;
+      if (_controller.position.pixels != max) {
+        _controller.jumpTo(max);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final terminal = widget.terminal;
+    final style = CodeLabText.styleOf(context, CodeLabTextRole.mono);
+    final painter = TextPainter(
+      text: TextSpan(text: 'M', style: style),
+      textDirection: Directionality.of(context),
+      // Текст рисуется с масштабом системы, значит и предел в 16 строк
+      // считается по масштабированной строке (D9; образец — `_pendingTitle`).
+      textScaler: MediaQuery.maybeTextScalerOf(context) ?? TextScaler.noScaling,
+    )..layout();
+    final lineHeight = painter.height;
+    painter.dispose();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        CodeLabText(terminal.title, role: CodeLabTextRole.strong),
+        if (terminal.note case final note?)
+          CodeLabText(note, role: CodeLabTextRole.caption),
+        if (terminal.lines.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          ConstrainedBox(
+            key: CodeLabToolCallTile.terminalOutputKey,
+            constraints: BoxConstraints(
+              maxHeight: lineHeight * CodeLabToolCallTile.terminalMaxLines,
+            ),
+            child: SingleChildScrollView(
+              controller: _controller,
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: CodeLabText(
+                  terminal.lines.join('\n'),
+                  role: CodeLabTextRole.mono,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
 }
 
 /// Строка пути спрашивающего субагента над панелью решения.

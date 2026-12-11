@@ -460,7 +460,8 @@ void _lowerSubagents(
 /// Ключи `jobs.*` недоверенного проекта: проект только ужесточает (design.md
 /// change `add-background-jobs`, D12; как `subagents`). Меньшие значения и
 /// `enabled: false` применяются, бо́льшие и `enabled: true` поверх `false`
-/// отбрасываются с `config.project.untrusted_key`.
+/// отбрасываются с `config.project.untrusted_key`; `poll_interval` из
+/// недоверенного проекта тоже отбрасывается (доверенный проект её задаёт).
 void _lowerJobs(
   Map<String, Object?> values,
   Map<String, Object?> lower,
@@ -479,6 +480,16 @@ void _lowerJobs(
       'jobs.enabled',
       'a project config cannot switch background jobs back on; the setting '
           'of the global config is kept',
+    );
+  }
+  // `poll_interval` — нагрузка на клиента, а не лимит, который можно лишь
+  // ужесточить: недоверенный проект её не задаёт (доверенный — задаёт;
+  // agent-configuration «Раздел jobs»; D12).
+  if (section.remove('poll_interval') != null) {
+    warn(
+      'jobs.poll_interval',
+      'an untrusted project config cannot set the terminal poll interval; the '
+          'setting of the global config is kept',
     );
   }
   const defaults = JobsConfig();

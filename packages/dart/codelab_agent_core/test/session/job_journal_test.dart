@@ -17,6 +17,7 @@ import '../host/core_harness.dart' show inMemoryJournal;
 import '../permissions/fake_gate.dart';
 import '../support/fake_background_shell.dart';
 import '../support/fake_process_probe.dart';
+import '../support/fake_terminal_process.dart';
 import '../support/models.dart';
 import '../support/spawning_env.dart';
 import '../tools/fake_tools.dart';
@@ -80,6 +81,30 @@ void main() {
       expect(job['pid'], 1000);
       expect(job['startedAt'], isA<String>());
       expect(job['maxDurationMs'], isA<int>());
+    });
+
+    test('терминал клиента: запись job несёт terminalId, а pid нет '
+        '(D13.4, D15.2); у local terminalId нет', () async {
+      final terminalRig = JobRig(
+        steps: [bgStep('flutter run'), textStep('ok')],
+        env: SpawningEnv()..nextProcess = FakeTerminalProcess(terminalId: 't9'),
+      );
+      await terminalRig.open();
+      await terminalRig.run('go');
+      final terminal = jobLinesOf(terminalRig.journal).single;
+
+      expect(terminal['kind'], 'terminal');
+      expect(terminal['terminalId'], 't9');
+      expect(terminal.containsKey('pid'), isFalse);
+
+      final localRig = JobRig(steps: [bgStep('npm run dev'), textStep('ok')]);
+      await localRig.open();
+      await localRig.run('go');
+
+      expect(
+        jobLinesOf(localRig.journal).single.containsKey('terminalId'),
+        isFalse,
+      );
     });
 
     test('запись running и итоговая durable', () async {
@@ -481,6 +506,32 @@ void main() {
         jsonDecode(lines[5]),
       ]);
     });
+  });
+
+  test('запись job со status: lost читается и пишется обратно (D15.4)', () {
+    final text = journal([
+      header(cwd: '/proj'),
+      user('u1', null),
+      jobLine(
+        'j1',
+        'u1',
+        jobId: 'job_k3f9a1c2',
+        status: 'lost',
+        kind: 'terminal',
+        pid: null,
+        terminalId: 'term_1',
+        endedAt: '2026-10-21T08:05:00.000Z',
+      ),
+    ]);
+    final record = parseSessionLines(
+      text,
+      id: const SessionId('01JB8Q2W6R9T3M5K7N1P4X8Z0C'),
+    ).snapshot.records.whereType<JobRecord>().single;
+
+    expect(record.status, 'lost');
+    expect(record.terminalId, 'term_1');
+    expect(record.toJson()['status'], 'lost');
+    expect(record.toJson()['terminalId'], 'term_1');
   });
 }
 

@@ -1,6 +1,7 @@
 // `ScenarioAgent.skipReason` для фикстур с `setup.mcp` (change
 // `add-agent-mcp-client`, D15; spec cli-scenario-driver «Команда
 // test-scenario»).
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
@@ -20,6 +21,7 @@ ScenarioAgent _agent(String command, [List<String> args = const []]) =>
 
 void main() {
   secretTokenTests();
+  backgroundTerminalTests();
   final withMcp = _fixture('acp/mcp-stdio-tool-call');
 
   test('fixture setup.mcp is non-empty (guard for the tests below)', () {
@@ -165,5 +167,102 @@ void secretTokenTests() {
       'fake-token-value',
     );
     await connection.agent.stop();
+  });
+}
+
+const _backgroundReason =
+    'background commands through the client terminal depend on the harness '
+    'clock and job ids';
+
+/// Копия фоновой фикстуры с изменённым `setup.profile` и/или флагом
+/// `run_in_background` вызова `exec` (`null` профиль — ключ убирается, то есть
+/// профиль по умолчанию `agent-serve`).
+AcpFixture _variant({required String? profile, required bool background}) {
+  final source = _fixture('acp/tool-exec-background-terminal');
+  final json =
+      jsonDecode(File(source.sourcePath!).readAsStringSync())
+          as Map<String, Object?>;
+  final setup = json['setup']! as Map<String, Object?>;
+  if (profile == null) {
+    setup.remove('profile');
+  } else {
+    setup['profile'] = profile;
+  }
+  final steps = (json['llm']! as Map<String, Object?>)['steps']! as List;
+  final exec =
+      ((steps.first as Map)['reply'] as List).first['toolCall']['arguments']
+          as Map;
+  exec['run_in_background'] = background;
+  return AcpFixture.fromJson(
+    json,
+    fileName: 'tool-exec-background-terminal.json',
+  );
+}
+
+/// Правило пропуска фона через терминал клиента (change `add-background-jobs`,
+/// D15.6; spec cli-scenario-driver «Фоновая фикстура через терминал клиента»).
+void backgroundTerminalTests() {
+  group('background exec through the client terminal (D15.6)', () {
+    const embedded = EmbeddedProfile(
+      id: 'embedded',
+      label: 'Embedded agent',
+      hostProfile: 'embedded-cli',
+    );
+    final agents = <String, ScenarioAgent>{
+      'embedded': ScenarioAgent(embedded, environment: const {}),
+      'codelab-agent': _agent('codelab-agent', ['serve', '--stdio']),
+    };
+
+    for (final MapEntry(key: name, value: agent) in agents.entries) {
+      group(name, () {
+        test('skips the corpus fixture (explicit agent-serve)', () {
+          final fixture = _fixture('acp/tool-exec-background-terminal');
+          expect(fixture.setup.profile, 'agent-serve');
+          expect(agent.skipReason(fixture), _backgroundReason);
+        });
+
+        test('skips when the host profile is the default', () {
+          final fixture = _variant(profile: null, background: true);
+          expect(fixture.setup.profile, isNull);
+          expect(agent.skipReason(fixture), _backgroundReason);
+        });
+
+        test('plays a fixture with run_in_background: false', () {
+          final fixture = _variant(profile: 'agent-serve', background: false);
+          expect(agent.skipReason(fixture), isNull);
+        });
+
+        test('does not skip a fixture with another host profile by this '
+            'rule', () {
+          final fixture = _variant(profile: 'embedded-cli', background: true);
+          expect(agent.skipReason(fixture), isNot(_backgroundReason));
+        });
+      });
+    }
+
+    test('embedded plays acp/tool-exec-background-local (embedded-cli)', () {
+      expect(
+        agents['embedded']!.skipReason(
+          _fixture('acp/tool-exec-background-local'),
+        ),
+        isNull,
+      );
+    });
+
+    test('a replay agent taking {fixture} plays the fixture', () {
+      expect(
+        _agent('replay', [
+          '{fixture}',
+        ]).skipReason(_fixture('acp/tool-exec-background-terminal')),
+        isNull,
+      );
+    });
+
+    test('a fixture without background exec is not skipped by this rule', () {
+      final plain = _fixture('acp/prompt-text-end-turn');
+      for (final agent in agents.values) {
+        expect(agent.skipReason(plain), isNull);
+      }
+    });
   });
 }

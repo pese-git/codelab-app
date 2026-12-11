@@ -92,13 +92,19 @@ void main() {
       rig.logger.eventsOf('job.session_off');
 
   group('состояния профилей (HOST-1, HOST-2)', () {
-    test('embedded-cli, embedded-app-desktop и agent-serve — transport '
+    test('agent-serve после итерации 3 — transport {acp-terminal, local} '
+        'с непустой причиной (agent-runtime, задача 3.4)', () {
+      final state =
+          HostProfile.of('agent-serve').states[HostCapability.backgroundJobs]!
+              as CapabilityTransport;
+
+      expect(state.transports, {'acp-terminal', 'local'});
+      expect(state.reason, isNotEmpty);
+    });
+
+    test('embedded-cli и embedded-app-desktop — transport '
         '{local} с непустой причиной', () {
-      for (final name in [
-        'embedded-cli',
-        'embedded-app-desktop',
-        'agent-serve',
-      ]) {
+      for (final name in ['embedded-cli', 'embedded-app-desktop']) {
         final state = HostProfile.of(
           name,
         ).states[HostCapability.backgroundJobs];

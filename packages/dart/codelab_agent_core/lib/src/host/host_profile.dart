@@ -30,10 +30,12 @@ enum HostCapability {
   skills,
 
   /// Фоновые команды: `run_in_background` у `exec`, `job_output`, `job_kill`
-  /// (design.md change `add-background-jobs`, D3). Нужны процессы на машине
-  /// агента, поэтому в итерации 1 — `{local}` у всех профилей; `agent-serve`
-  /// без локального исполнения остаётся без фона по env сессии (лог
-  /// `job.session_off`), а не по профилю. Сужает её профиль
+  /// (design.md change `add-background-jobs`, D3, D15). Встроенные профили —
+  /// `{local}`: процессы идут на машине агента. `agent-serve` —
+  /// `{acp-terminal, local}`: команда идёт в терминале клиента, объявившего
+  /// `terminal`, или локально при `--local-exec`. Без того и другого сессия
+  /// остаётся без фона по env сессии (логи `job.session_off` и
+  /// `acp.session.background_off`), а не по профилю. Сужает её профиль
   /// (`profile.<name>.background_jobs: off`, HOST-4); `jobs.enabled: false`
   /// capability не трогает (D12).
   backgroundJobs,
@@ -102,9 +104,12 @@ final class HostProfile {
         'http',
       }, 'серверы MCP: процесс клиента и streamable HTTP'),
       HostCapability.skills: CapabilityOn(),
+      // Итерация 3 (D15, задача 3.4): как у `shellExec` — терминал клиента
+      // ACP или локальное исполнение по `--local-exec`.
       HostCapability.backgroundJobs: CapabilityTransport({
+        'acp-terminal',
         'local',
-      }, 'процессы на машине агента; итерация 1 — только локальное исполнение'),
+      }, 'клиент объявил terminal или задан флаг --local-exec'),
     }, ModeId.standard),
     // Профили встроенного агента различаются только хостом, а не
     // возможностями: те же состояния и режим, что у `embedded-cli` (§10.4;

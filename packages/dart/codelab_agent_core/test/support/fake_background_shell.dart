@@ -36,7 +36,15 @@ final class FakeBackgroundProcess implements BackgroundProcess {
   final int? pid;
 
   @override
+  BackgroundEnvKind get kind => BackgroundEnvKind.local;
+
+  @override
   String? get terminalId => null;
+
+  /// Локальный вид: менеджер `snapshot()` не зовёт (D15.2).
+  @override
+  Future<Result<TerminalSnapshot, ExecError>> snapshot() async =>
+      const Err(ExecError(ExecErrorCode.unknown));
 
   final _chunks = StreamController<String>();
   final _exited = Completer<ExecExit>();

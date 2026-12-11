@@ -40,6 +40,8 @@ import 'package:codelab_desktop/features/workbench/application/connection_cubit.
     show stdioConnectionProfileOf;
 import 'package:codelab_desktop/features/workbench/application/shell_cubit.dart';
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
+import 'package:codelab_client_acp/codelab_client_acp.dart'
+    show TerminalProcessRunner;
 import 'package:codelab_acp_transports/codelab_acp_transports.dart'
     show codelabAgentStdioProfile;
 import 'package:codelab_client_core/codelab_client_core.dart'
@@ -139,6 +141,7 @@ final class CodeLabTestBinding {
     ProviderSettingsOpener? providerSettingsOpener,
     Future<bool> Function(String cwd)? providerSetupProbe,
     UserShellLauncher? userShellLauncher,
+    TerminalProcessRunner? terminalProcessRunner,
     ExternalLinkOpener? externalLinkOpener,
     ProjectFiles? projectFiles,
     bool stdioDefault = true,
@@ -279,6 +282,7 @@ final class CodeLabTestBinding {
       // умолчанию app (без вкладок он ничего не делает), тесты терминала
       // передают `FakeUserShellLauncher`.
       userShellLauncher: userShellLauncher,
+      terminalProcessRunner: terminalProcessRunner,
       debugBuild: debugBuild,
       protocolExportSaver: protocolExportSaver,
       // Настоящий `url_launcher` открывал бы браузер: тесты ссылок терминала
