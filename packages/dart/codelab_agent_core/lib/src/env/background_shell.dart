@@ -28,8 +28,16 @@ enum BackgroundEnvKind {
 /// уведомления. Как использовать: env создаёт значение при выходе процесса;
 /// ровно одно из полей непустое, кроме случая, когда ОС не сообщила причину
 /// (design.md change `add-background-jobs`, D3).
+///
+/// [ExecExit.lost] — единственное значение, которое `exited` процесса в
+/// терминале клиента несёт вместо кода: соединение, создавшее терминал,
+/// разорвано, и наблюдать процесс больше нечем (D15.2, D15.4). У значения нет
+/// ни кода, ни сигнала; менеджер переводит задачу в `JobState.lost`.
 final class ExecExit {
-  const ExecExit({this.exitCode, this.signal});
+  const ExecExit({this.exitCode, this.signal}) : lost = false;
+
+  /// Процесс потерян вместе с соединением клиента (D15.2); кода и сигнала нет.
+  const ExecExit.lost() : exitCode = null, signal = null, lost = true;
 
   /// Код выхода; `null`, если процесс убит сигналом.
   final int? exitCode;
@@ -37,8 +45,41 @@ final class ExecExit {
   /// Имя сигнала (`SIGTERM`); `null`, если процесс вышел сам.
   final String? signal;
 
+  /// `true` — процесс потерян, а не вышел: см. [ExecExit.lost].
+  final bool lost;
+
   @override
-  String toString() => 'ExecExit(code: $exitCode, signal: $signal)';
+  String toString() =>
+      lost ? 'ExecExit.lost()' : 'ExecExit(code: $exitCode, signal: $signal)';
+}
+
+/// Ответ `terminal/output` терминала клиента: весь текущий вывод и выход.
+///
+/// Почему: клиент хранит вывод сам и отдаёт его целиком (хвост не больше
+/// `outputByteLimit`), поэтому приращение для приёмника вычисляет менеджер
+/// по длине и по якорю (`17-9-background-commands.md` §17.9.8; design.md
+/// change `add-background-jobs`, D15.2, D15.3).
+///
+/// Для чего: единственный канал, которым терминальный процесс отдаёт вывод и
+/// выход менеджеру. Как использовать: реализация порта строит значение из
+/// ответа клиента; [truncated] — клиент уже отбросил начало вывода; [exit] —
+/// `exitStatus` ответа (`null`, пока процесс работает). Код выхода и последний
+/// вывод приходят вместе, поэтому менеджер применяет их в одном такте.
+final class TerminalSnapshot {
+  const TerminalSnapshot({
+    required this.output,
+    required this.truncated,
+    this.exit,
+  });
+
+  /// Весь вывод терминала на момент ответа.
+  final String output;
+
+  /// Клиент отбросил начало вывода из-за `outputByteLimit`.
+  final bool truncated;
+
+  /// Выход процесса; `null`, пока он работает. Никогда не `lost` (D15.3).
+  final ExecExit? exit;
 }
 
 /// Параметры фонового запуска [BackgroundShell.spawn].
@@ -89,6 +130,12 @@ final class BackgroundExecOptions {
 /// ждёт [exited], вызывает [kill] при остановке и [release] после
 /// терминального состояния. [kill] и [release] идемпотентны.
 abstract interface class BackgroundProcess {
+  /// Где работает процесс: `local` или `terminal` клиента (D15.2).
+  ///
+  /// Менеджер по нему решает, нужно ли зеркало: у `terminal` вывод и выход
+  /// берутся опросом [snapshot], а не потоком [chunks].
+  BackgroundEnvKind get kind;
+
   /// Pid процесса хоста; `null` у терминала клиента.
   int? get pid;
 
@@ -99,7 +146,18 @@ abstract interface class BackgroundProcess {
   Stream<String> get chunks;
 
   /// Выход процесса: код или сигнал.
+  ///
+  /// У терминала клиента завершается только значением [ExecExit.lost] при
+  /// разрыве соединения, создавшего терминал; выход самого процесса виден
+  /// в [snapshot] (D15.2). После разрыва процесс не шлёт запросов `terminal/*`.
   Future<ExecExit> get exited;
+
+  /// Текущий вывод и выход терминала клиента (`terminal/output`, D15.2).
+  ///
+  /// Только для `kind: terminal`; менеджер у `local` его не вызывает, а ответ
+  /// такого процесса — `Err(ExecError(unknown))`. Ожидаемые сбои (таймаут
+  /// ответа, ошибка JSON-RPC, разрыв) — `Err`, не исключение.
+  Future<Result<TerminalSnapshot, ExecError>> snapshot();
 
   /// Завершает дерево процессов (§4.6, шаг 6) не дольше чем за 5 с (ENV-5).
   /// Повторный вызов ждёт ту же остановку и сигналов не шлёт.

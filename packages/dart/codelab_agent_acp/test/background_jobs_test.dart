@@ -114,13 +114,14 @@ void main() {
     },
   );
 
-  group('server with localListing and without localEnv (serve --stdio)', () {
+  group('server with localListing, a client without terminal and without '
+      'localEnv (serve --stdio)', () {
     test('the step schema has no run_in_background, no job tools, the log is '
         'job.session_off with env_unsupported', () async {
       final schemas = <List<ToolSchema>>[];
       h = await ServerHarness.start(
-        // Локальный env умеет фон, но сессия берёт env клиента ACP, который
-        // `BackgroundShell` не реализует до итерации 3 (D3, D15, D19).
+        // Локальный env умеет фон, но клиент не объявил terminal: сессия
+        // берёт env клиента ACP без `BackgroundShell` (D3, D15, D15.1, D19).
         localListing: (_) => _BackgroundEnv(),
         provider: (clock, logger) {
           final scripted = ScriptedStreamFunction.fromJson({
@@ -132,7 +133,12 @@ void main() {
           };
         },
       );
-      await h.initialize();
+      await h.initialize(
+        clientCapabilities: const {
+          'fs': {'readTextFile': true, 'writeTextFile': true},
+          'terminal': false,
+        },
+      );
       final sessionId = await h.newSession();
 
       final response = await h.prompt(sessionId, 'Hi');
@@ -149,6 +155,11 @@ void main() {
       final off = h.logger.eventsOf('job.session_off').single;
       expect(off.fields['reason'], 'env_unsupported');
       expect(off.fields['session_id'], sessionId);
+      // Оба лога (D15): ядро пишет свой, сервер — причину на стороне ACP
+      // (задача 3.3).
+      final serverOff = h.logger.eventsOf('acp.session.background_off').single;
+      expect(serverOff.fields['session_id'], sessionId);
+      expect(serverOff.fields['reason'], 'client_terminal_not_declared');
     });
   });
 }
@@ -162,6 +173,13 @@ final class _FakeProcess implements BackgroundProcess {
   int killCalls = 0;
 
   bool get isRunning => !_exited.isCompleted;
+
+  @override
+  BackgroundEnvKind get kind => BackgroundEnvKind.local;
+
+  @override
+  Future<Result<TerminalSnapshot, ExecError>> snapshot() async =>
+      const Err(ExecError(ExecErrorCode.unknown));
 
   @override
   int? get pid => 4242;

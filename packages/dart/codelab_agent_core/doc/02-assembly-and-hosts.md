@@ -113,7 +113,7 @@ Capabilities:
 | `sessionPersistence` | транспорт `jsonl-file`: `$CODELAB_HOME/sessions` | то же |
 | `mcp` | транспорты `stdio`, `http` | то же |
 | `skills` | включена | включена |
-| `backgroundJobs` | транспорт `local`; но `serve` без локального env фона не получает (`job.session_off`, `env_unsupported`) | транспорт `local`: процессы хоста |
+| `backgroundJobs` | транспорт `local`; `serve` получает фон только при клиенте с `terminal: true` (терминал клиента); без `terminal` — `job.session_off`, `env_unsupported` | транспорт `local`: процессы хоста |
 
 Профили `embedded-cli` и `embedded-app-desktop` совпадают по состояниям: разные имена нужны, чтобы в конфигурации сужать их по-разному (`profile.<name>.*`) и различать в записи `host.plan` журнала. Паритет закреплён тестом `test/host/host_profile_test.dart`.
 

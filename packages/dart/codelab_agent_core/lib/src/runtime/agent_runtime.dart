@@ -1999,6 +1999,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
             logger: BoundLogger(logger, {'session_id': id.value}),
             maxRunning: jobsConfig.maxRunning,
             bufferBytes: jobsConfig.bufferBytes,
+            pollInterval: jobsConfig.pollInterval,
             // Журнал задач (D13.3): ожидаемый вызов через очередь агента, как у
             // субагентов; `session` появится ниже, замыкание читает его позже.
             sessionId: id,

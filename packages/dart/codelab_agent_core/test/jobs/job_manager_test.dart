@@ -1190,6 +1190,13 @@ void main() {
       expect(everything, isNot(contains('sk-test0000')));
     });
 
+    test('job.start carries kind local for a local process '
+        '(D15, задача 3.2a)', () async {
+      await startOk(FakeBackgroundProcess());
+
+      expect(logger.eventsOf('job.start').single.fields['kind'], 'local');
+    });
+
     test('job.end of a model kill names who stopped it', () async {
       final job = await startOk(FakeBackgroundProcess());
 
@@ -1229,10 +1236,17 @@ final class _LateProcess implements BackgroundProcess {
   final _exited = Completer<ExecExit>();
 
   @override
+  BackgroundEnvKind get kind => BackgroundEnvKind.local;
+
+  @override
   int? get pid => 1;
 
   @override
   String? get terminalId => null;
+
+  @override
+  Future<Result<TerminalSnapshot, ExecError>> snapshot() async =>
+      const Err(ExecError(ExecErrorCode.unknown));
 
   @override
   Stream<String> get chunks => _chunks.stream;

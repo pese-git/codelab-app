@@ -13,8 +13,9 @@ import 'config_support.dart';
 ///
 /// Фиксируемый API: `CoreConfig.jobs` типа `JobsConfig` с полями `enabled`
 /// (`bool`), `maxRunning` (`int`), `maxDuration` (`Duration`), `bufferBytes`
-/// (`int`). Ключ `jobs.poll_interval` — итерация 3 change и в этот тест не
-/// входит; сценарий «Лимиты фиксируются при открытии сессии» — в
+/// (`int`). Ключ `jobs.poll_interval` (итерация 3, задача 3.4: умолчание `5s`,
+/// диапазон `1s..60s`, проект его не задаёт) проверяет группа в конце файла;
+/// сценарий «Лимиты фиксируются при открытии сессии» — в
 /// `test/host/background_jobs_session_test.dart` (задача 1.17).
 void main() {
   Map<String, Object?> jobs(Map<String, Object?> values) => {'jobs': values};
@@ -248,5 +249,67 @@ void main() {
       );
       expect(r.config!.jobs.maxRunning, 3);
     });
+  });
+
+  group('ключ jobs.poll_interval (итерация 3, D12, D15.3)', () {
+    test('умолчание 5s, значение читается без not_applied', () {
+      final byDefault = load([layer(baseValues())]);
+      final set = load([
+        user(jobs({'poll_interval': '2s'})),
+      ]);
+
+      expect(byDefault.config!.jobs.pollInterval, const Duration(seconds: 5));
+      expect(set.issues, isEmpty, reason: set.issues.join('\n'));
+      expect(set.config!.jobs.pollInterval, const Duration(seconds: 2));
+      expect(warningsOf(set, 'config.key.not_applied'), isEmpty);
+    });
+
+    test('границы 1s..60s', () {
+      for (final ok in ['1s', '60s', '1000ms']) {
+        final r = load([
+          user(jobs({'poll_interval': ok})),
+        ]);
+        expect(r.issues, isEmpty, reason: '$ok ${r.issues}');
+      }
+      for (final bad in ['999ms', '0s', '61s', '2m']) {
+        final r = load([
+          user(jobs({'poll_interval': bad})),
+        ]);
+        expect(issuesAt(r, 'jobs.poll_interval'), hasLength(1), reason: bad);
+        expect(r.config, isNull);
+      }
+    });
+
+    test('доверенный проект (trusted_projects) задаёт ключ без '
+        'config.project.untrusted_key (agent-configuration «Период опроса и '
+        'доверие проекта»)', () {
+      final r = load([
+        layer(
+          withValues(baseValues(), {
+            'trusted_projects': ['/proj'],
+          }),
+        ),
+        project(jobs({'poll_interval': '1s'})),
+      ], projectRoot: '/proj');
+
+      expect(r.config!.jobs.pollInterval, const Duration(seconds: 1));
+      expect(warningsOf(r, 'config.project.untrusted_key'), isEmpty);
+    });
+
+    test(
+      'проект не задаёт ключ: отбрасывается с config.project.untrusted_key',
+      () {
+        final r = load([
+          layer(baseValues()),
+          project(jobs({'poll_interval': '1s'})),
+        ], projectRoot: '/proj');
+
+        expect(r.config!.jobs.pollInterval, const Duration(seconds: 5));
+        expect(
+          warningsOf(r, 'config.project.untrusted_key').single.key,
+          'jobs.poll_interval',
+        );
+      },
+    );
   });
 }

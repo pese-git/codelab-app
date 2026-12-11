@@ -173,10 +173,11 @@ a2c {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-i
 
 | | Обычный (процесс `codelab-agent`) | Встроенный (`localEnv` задан) |
 |---|---|---|
-| окружение | `AcpClientExecutionEnv`; при `localListing` — `ListingOverlayEnv` поверх него | `localEnv(cwd)` |
+| окружение | `AcpClientBackgroundEnv`, если клиент объявил `terminal`, иначе `AcpClientExecutionEnv`; при `localListing` — `ListingOverlayEnv` поверх него | `localEnv(cwd)` |
 | шлюз | `AcpPermissionGate` | `AcpPermissionGate` |
 | хук `extraBeforeToolCall` | `bridge.markInProgress` | `bridge.markInProgress` |
 | `execOnHost` | `false`: команды исполняет клиент, каталог навыка агента ему не виден | `true` |
+| фоновые команды | есть при `terminal: true` у клиента ([ниже](#фоновые-команды-в-терминале-клиента)) | есть: процесс хоста |
 
 #### Файлы
 
@@ -225,7 +226,7 @@ sequenceDiagram
 Подробности из кода (`acp_client_env.dart`):
 
 - **Команда.** Всегда `/bin/sh -c <команда>`; `env`, `cwd` и `outputByteLimit` — из `ExecOptions` (в трассе — `1048576`). `cwd` уходит клиенту в форме хоста; если он непредставим, `terminal/create` не отправляется ([пути для клиента](#пути-для-клиента)).
-- **Без `terminal` у клиента.** `ExecError(shellUnavailable, message: 'the client does not support terminals')` без кадра.
+- **Без `terminal` у клиента.** `ExecError(shellUnavailable, message: 'the client does not support terminals')` без кадра; того же требует и `spawn` фона, если сессию подхватило соединение без `terminal`.
 - **Ошибки.** Сбой `terminal/create` — `ExecError(spawnFailed)`; отмена до создания — `aborted`. Сбой `terminal/wait_for_exit` (не отмена) — `ExecError(unknown, message: 'terminal/wait_for_exit failed: …', outputTail: <вывод>)`.
 - **Таймаут и отмена.** `ExecOptions.timeout` и токен отмены останавливают ожидание через общий источник `stop`. Дальше окружение шлёт `terminal/kill` (таймаут `terminalKill`), забирает `terminal/output` и возвращает `ExecError(timeout)` при таймауте команды или `aborted` при отмене; вывод — в `outputTail`.
 - **Освобождение.** `terminal/release` вызывается в `finally` на любом пути (ENV-7, ACP-9). Сбой `kill`, `output`, `release` не ломает результат: пишется `acp.terminal.kill_failed`, `acp.terminal.output_failed`, `acp.terminal.release_failed` с `{session_id, terminal_id, reason}`.
@@ -233,6 +234,27 @@ sequenceDiagram
 - **Показ терминала.** Пока `terminalShown` моста не завершился, `wait_for_exit` не посылается; ожидание гоняется с отменой (`raceCancel`), чтобы `exec` не повис, если мост отбросил кадр.
 
 Ответ клиента на `terminal/release` и `terminal/kill` может быть `null` или `{}`; окружение принимает оба.
+
+#### Фоновые команды в терминале клиента
+
+Если клиент объявил `terminal`, `_Connection._wire` при открытии сессии (`session/new` и `session/load` сессии, не открытой в сервере) создаёт `AcpClientBackgroundEnv` — наследника `AcpClientExecutionEnv`, который реализует порт ядра `BackgroundShell`. Ядро по `env is BackgroundShell` включает сессии `run_in_background` у `exec` и инструменты `job_output`, `job_kill` ([глава ядра 06](../../codelab_agent_core/doc/06-tools.md#фоновые-команды)). Чтобы клиент без `terminal` фона не получил, решение принимается здесь, по `link.capabilities.terminal`.
+
+Устройство терминальной задачи (закрытый `_AcpTerminalProcess`):
+
+| Действие | Запрос ACP | Особенности |
+|---|---|---|
+| запуск `spawn` | `terminal/create` | `/bin/sh -c <команда>`, `env`, `cwd` в форме хоста, `outputByteLimit` из опций; `terminal/wait_for_exit` не шлётся. Идентификатор терминала сразу уходит в `onTerminal`, и клиент показывает живой вывод |
+| вывод и выход | `terminal/output` | менеджер задач опрашивает терминал сам: по таймеру `jobs.poll_interval` и внеочередно перед `job_output` и перед `job_kill` модели. Ответ — весь текущий вывод и `exitStatus`; приращение менеджер считает по длине и по якорю |
+| остановка | `terminal/output` → `terminal/kill` → `terminal/output` → `terminal/release` | первый `output` — внеочередной опрос перед остановкой по `job_kill`: вышедший сам процесс получает `exited`, и `terminal/kill` не уходит. Остановка по сроку и при закрытии сессии идёт с `kill`. Сбой `kill` пишется как `job.kill_failed`, финальный опрос и `release` идут всё равно |
+| освобождение | `terminal/release` | ровно один раз на любом исходе (ENV-7); сбой — `acp.terminal.release_failed` |
+
+Таймауты запросов — `AcpTimeouts` (`terminalCreate`, `terminalOutput`, `terminalKill`, `terminalRelease`). Сбой опроса состояние задачи не меняет, следующий опрос повторит. Если клиент мог отбросить начало вывода между опросами (`truncated`), менеджер добавляет в вывод заметку и пишет `job.output_gap` с полем `cause`. `anchor_missing` — якоря в окне нет, потеря установлена, заметка `[Note: some output was dropped by the client terminal before this point.]`. `anchor_ambiguous` — якорь встречается несколько раз, вывод взят после последнего вхождения, потеря возможна, заметка `[Note: some output may have been dropped by the client terminal before this point.]`. Запись пишется раз на задачу для каждой причины ([ядро, глава 10](../../codelab_agent_core/doc/10-observability-and-errors.md#что-пишет-ядро)).
+
+**Клиент без `terminal`.** Сессия получает обычный `AcpClientExecutionEnv`: у модели нет `run_in_background`, `job_output`, `job_kill`. При открытии сессии (один раз, не при `reattach`) сервер пишет `acp.session.background_off` (`info`) с полями `session_id` и `reason: client_terminal_not_declared`. Ядро при этом пишет `job.session_off` с `reason: env_unsupported`. При `localEnv` (встроенный агент) выбор не делается и лога нет.
+
+**Разрыв соединения.** Терминал принадлежит соединению, создавшему его. `ClientRequests.disconnected` (и `isDisconnected`) завершается при закрытии соединения (`PendingRequests.failAll`); процесс задачи захватывает запросы своего соединения при запуске, поэтому `reattach` подменой `ClientLink.requests` его не касается. По сигналу задача сразу получает `ExecExit.lost()` и состояние `lost`; запросов `terminal/*` после разрыва нет, а освобождение терминалов клиент делает сам при отключении ([главу 2](02-session-bridge.md#фоновые-задачи-и-отсоединение)).
+
+**Финальное обновление вызова.** Фоновый `exec` завершается `tool_call_update` с блоками `terminal` первыми, затем с текстом результата запуска: иначе `content` заменит коллекцию, и клиент потеряет живой вывод. Мост запоминает терминалы вызовов верхнего уровня и передаёт их проекции (`embeddedTerminals`) только для вызова, запустившего задачу: фоновым вызов считается по событию `JobStarted`, а не по `rawInput`. `exec` с `run_in_background` в сессии без фона и отклонённые запуски получают обычный финальный кадр.
 
 ## Нормы и спецификации
 

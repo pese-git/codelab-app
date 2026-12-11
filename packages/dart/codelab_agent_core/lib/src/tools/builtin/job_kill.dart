@@ -83,7 +83,10 @@ final class JobKillTool extends AgentTool {
     final now = ctx.services.clock.now();
     if (before.state != JobState.running) return _notRunning(before);
 
-    final after = await jobs.kill(id, JobKillReason.model);
+    // Отмена хода обрывает только ожидание внеочередного опроса терминала;
+    // остановка идёт всё равно (design.md `add-background-jobs`, D15.3,
+    // «Ожидание внеочередного опроса»).
+    final after = await jobs.kill(id, JobKillReason.model, cancel: ctx.cancel);
     // Процесс мог выйти сам или истечь по сроку раньше нашего вызова (D4,
     // гонки): тогда остановили не мы, и текст «Stopped» был бы неправдой.
     if (after.killedBy != JobKillReason.model) return _notRunning(after);

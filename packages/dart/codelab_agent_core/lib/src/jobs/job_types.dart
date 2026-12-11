@@ -11,11 +11,12 @@ typedef JobId = String;
 /// Состояние фоновой задачи (design.md change `add-background-jobs`, D4).
 ///
 /// Почему закрытый список: машина состояний менеджера — `running →
-/// exited | killed | timedOut`; терминальное состояние не меняется (CON-005).
+/// exited | killed | timedOut | lost`; терминальное состояние не меняется
+/// (CON-005).
 /// `interrupted` появляется только у задач, восстановленных из журнала
-/// (итерация 2, D13.6): живой менеджер его не выставляет. `lost` приходит в
-/// итерации 3 вместе со своим потребителем (D4, «Состав типов по
-/// итерациям»).
+/// (итерация 2, D13.6): живой менеджер его не выставляет. `lost` — итерация 3
+/// (D15.4): терминал клиента потерян вместе с соединением, наблюдать задачу
+/// нечем.
 enum JobState {
   /// Процесс запущен и не остановлен.
   running,
@@ -33,6 +34,11 @@ enum JobState {
   /// агента остановился (запись `interrupted`, D13.6). Исход — в
   /// [JobSnapshot.recovery].
   interrupted,
+
+  /// Задача в терминале клиента ACP, соединение которого разорвано: клиент
+  /// завершает терминалы при отключении, а новое соединение его `terminalId`
+  /// не знает (D15.4). Слот не держит; уведомление ставится в очередь.
+  lost,
 }
 
 /// Имена состояний и причин остановки в записи `job` журнала (D13.4).
@@ -41,7 +47,7 @@ enum JobState {
 /// обратное преобразование должны жить рядом с перечислением, а не в
 /// писателе и разборщике по отдельности.
 extension JobStateWire on JobState {
-  /// `running`, `exited`, `killed`, `timed_out`, `interrupted`.
+  /// `running`, `exited`, `killed`, `timed_out`, `interrupted`, `lost`.
   String get wire => switch (this) {
     JobState.timedOut => 'timed_out',
     _ => name,
@@ -164,6 +170,7 @@ final class JobSnapshot {
     this.endedAt,
     this.kind = BackgroundEnvKind.local,
     this.recovery,
+    this.terminalId,
   });
 
   final JobId id;
@@ -186,12 +193,16 @@ final class JobSnapshot {
   /// Байты исходного потока, уже сброшенные в кольцо.
   final int outputBytes;
 
-  /// Где работает процесс; у задач менеджера итерации 2 всегда `local`
-  /// (D13.4).
+  /// Где работает процесс: берётся у `BackgroundProcess.kind` (итерация 3,
+  /// D15.2); у восстановленных из журнала — поле записи `job` (D13.4).
   final BackgroundEnvKind kind;
 
   /// Исход восстановления; только у `interrupted` (D13.6).
   final JobRecovery? recovery;
+
+  /// Id терминала клиента ACP; только у `kind: terminal` (D13.4, D15.2).
+  /// Идёт в итоговую запись `job`, чтобы восстановление знало терминал.
+  final String? terminalId;
 }
 
 /// Результат `JobManager.read`: срез вывода и снимок задачи.

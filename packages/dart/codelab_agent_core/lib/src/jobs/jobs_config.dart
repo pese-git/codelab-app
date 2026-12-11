@@ -7,8 +7,7 @@
 ///
 /// Для чего: значения по умолчанию и диапазоны — в схеме (`schema.dart`) и
 /// реестре настроек; здесь только применённые значения. Ключ
-/// `jobs.log_max_bytes` читается, но не применяется (`applied: false`);
-/// `jobs.poll_interval` — итерация 3 и в базе отсутствует (CFG-5).
+/// `jobs.log_max_bytes` читается, но не применяется (`applied: false`).
 ///
 /// Как использовать: `CoreConfig.jobs`; тесты создают значение напрямую
 /// (`JobsConfig(maxRunning: 1)`).
@@ -18,6 +17,7 @@ final class JobsConfig {
     this.maxRunning = 4,
     this.maxDuration = const Duration(hours: 8),
     this.bufferBytes = 1048576,
+    this.pollInterval = const Duration(seconds: 5),
   });
 
   /// `false` — ни `run_in_background`, ни `job_output`/`job_kill` у новых
@@ -32,4 +32,8 @@ final class JobsConfig {
 
   /// 64 КиБ–16 МиБ: кольцо вывода одной задачи в памяти.
   final int bufferBytes;
+
+  /// `1s`–`60s`: период опроса `terminal/output` задачи в терминале клиента
+  /// (итерация 3, D15.3). Для локальных задач не используется.
+  final Duration pollInterval;
 }

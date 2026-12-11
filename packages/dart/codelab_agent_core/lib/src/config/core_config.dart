@@ -357,6 +357,7 @@ final class CoreConfig {
               maxRunning: next.jobs.maxRunning,
               maxDuration: next.jobs.maxDuration,
               bufferBytes: next.jobs.bufferBytes,
+              pollInterval: next.jobs.pollInterval,
             )
           : null,
       mcpServers: [
