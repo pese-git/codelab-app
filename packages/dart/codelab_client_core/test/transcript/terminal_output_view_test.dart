@@ -217,4 +217,29 @@ void main() {
       hasLength(1),
     );
   });
+
+  // Ревью (NIT): `_unannouncedItem` вызывал `_callView` без снимков, и блок
+  // терминала у вызова без `tool_call` всегда был `unavailable`.
+  test('a call without tool_call shows the bound snapshot, and the '
+      'incremental projector agrees with the full rebuild', () async {
+    await rig.permissionRequest('call_u', [_terminal('t1')]);
+    final session = rig.withTerminals([
+      snapshot('t1', text: 'hi', shownIn: {'call_u'}),
+    ]);
+    final projector = TranscriptProjector()..apply(session);
+
+    final terminals = toolItem(
+      projectTranscript(session),
+      'call_u',
+    ).details!.terminals;
+    expect(terminals, [
+      const TerminalOutputView.available(
+        terminalId: 't1',
+        text: 'hi',
+        truncated: false,
+        status: TerminalStatusView.running(),
+      ),
+    ]);
+    expect(projector.items, projectTranscript(session));
+  });
 }

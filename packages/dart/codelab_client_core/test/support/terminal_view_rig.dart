@@ -14,6 +14,7 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
 import 'package:codelab_client_acp/codelab_client_acp.dart';
 import 'package:codelab_client_core/codelab_client_core.dart';
+import 'package:test/test.dart' show pumpEventQueue;
 
 const rigSession = SessionId('s-1');
 
@@ -89,6 +90,39 @@ final class TerminalViewRig {
     ),
   );
 
+  /// Запрос `session/request_permission` для вызова [id], о котором агент
+  /// `tool_call` не объявлял: в ленте он встаёт «вызовом без `tool_call`».
+  Future<void> permissionRequest(
+    String id,
+    List<ToolCallContent> content, {
+    int requestId = 900,
+  }) async {
+    transport.emitInbound(
+      JsonRpcMessage.request(
+        id: JsonRpcId.integer(requestId),
+        method: sessionRequestPermissionMethod,
+        params: RequestPermissionRequest(
+          sessionId: rigSession,
+          toolCall: ToolCallUpdate(
+            toolCallId: ToolCallId(id),
+            title: 'exec',
+            kind: ToolKind.execute,
+            status: ToolCallStatus.pending,
+            content: content,
+          ),
+          options: const [
+            PermissionOption(
+              optionId: PermissionOptionId('allow-once'),
+              name: 'Allow once',
+              kind: PermissionOptionKind.allowOnce,
+            ),
+          ],
+        ).toJson(),
+      ),
+    );
+    await pumpEventQueue();
+  }
+
   void _frame(SessionUpdate update) => transport.emitInbound(
     JsonRpcMessage.notification(
       method: sessionUpdateMethod,
@@ -128,7 +162,12 @@ final class TerminalViewRig {
   AcpSession withTerminals(Iterable<TerminalOutput> snapshots) =>
       session.copyWith(terminals: {for (final s in snapshots) s.terminalId: s});
 
-  Future<void> dispose() => app.dispose();
+  /// Ход, не завершённый тестом, при `dispose` падает с ошибкой «disposed»;
+  /// для стенда это ожидаемо, поэтому ошибка гасится до освобождения.
+  Future<void> dispose() {
+    unawaited(_done.then((_) {}, onError: (Object _) {}));
+    return app.dispose();
+  }
 }
 
 /// Единственный [ToolCallItem] ленты с [toolCallId].
