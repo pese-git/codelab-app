@@ -745,4 +745,130 @@ void main() {
       }
     });
   });
+
+  // Красные тесты задачи 5.3 change `show-terminal-output-in-tool-call`
+  // (spec agent-workbench-ui «Вывод терминала в строке вызова», design.md
+  // D9): `TerminalOutputView` → `CodeLabToolCallTerminal` с готовыми
+  // переведёнными заголовком и пометкой. Русские строки вне глоссария
+  // (`l10n-glossary.md` пока знает только «Running»/«Exited»): их вычитывает
+  // пользователь вместе с итерацией, ARB 5.4 повторяет их слово в слово.
+  group('терминал в строке вызова', () {
+    List<CodeLabToolCallTerminal> terminalsOf(
+      List<TerminalOutputView> views,
+      AppLocalizations l10n,
+    ) {
+      final rows = _rows([
+        TranscriptItem.toolCall(
+          id: 't1/tool-call-1',
+          toolCallId: const ToolCallId('call-1'),
+          title: 'exec',
+          details: ToolCallView(
+            kind: ToolKind.execute,
+            status: ToolCallStatusView.running,
+            terminals: views,
+          ),
+        ),
+      ], l10n: l10n);
+      return (rows.single as CodeLabToolCallRow).terminals;
+    }
+
+    TerminalOutputView available(
+      TerminalStatusView status, {
+      String text = 'a\n',
+      bool truncated = false,
+    }) => TerminalOutputView.available(
+      terminalId: 'term-1',
+      text: text,
+      truncated: truncated,
+      status: status,
+    );
+
+    test('работающий процесс: Running / Выполняется', () {
+      for (final (l10n, title) in [(_en, 'Running'), (_ru, 'Выполняется')]) {
+        final terminal = terminalsOf([
+          available(const TerminalStatusView.running()),
+        ], l10n).single;
+
+        expect(terminal.title, title);
+        expect(terminal.running, isTrue);
+        expect(terminal.note, isNull);
+      }
+    });
+
+    test('выход с кодом: Exited with code 2 / Завершён с кодом 2', () {
+      for (final (l10n, title) in [
+        (_en, 'Exited with code 2'),
+        (_ru, 'Завершён с кодом 2'),
+      ]) {
+        final terminal = terminalsOf([
+          available(const TerminalStatusView.exited(exitCode: 2)),
+        ], l10n).single;
+
+        expect(terminal.title, title);
+        expect(terminal.running, isFalse);
+      }
+    });
+
+    test('выход с кодом 0 тоже показывает код', () {
+      final terminal = terminalsOf([
+        available(const TerminalStatusView.exited(exitCode: 0)),
+      ], _en).single;
+
+      expect(terminal.title, 'Exited with code 0');
+    });
+
+    test('гибель по сигналу: Terminated by SIGTERM / Завершён сигналом '
+        'SIGTERM', () {
+      for (final (l10n, title) in [
+        (_en, 'Terminated by SIGTERM'),
+        (_ru, 'Завершён сигналом SIGTERM'),
+      ]) {
+        final terminal = terminalsOf([
+          available(const TerminalStatusView.exited(signal: 'SIGTERM')),
+        ], l10n).single;
+
+        expect(terminal.title, title);
+        expect(terminal.running, isFalse);
+      }
+    });
+
+    test('недоступный вывод: Output unavailable / Вывод недоступен', () {
+      for (final (l10n, title) in [
+        (_en, 'Output unavailable'),
+        (_ru, 'Вывод недоступен'),
+      ]) {
+        final terminal = terminalsOf([
+          const TerminalOutputView.unavailable(terminalId: 'term-1'),
+        ], l10n).single;
+
+        expect(terminal.title, title);
+        expect(terminal.running, isFalse);
+        expect(terminal.lines, isEmpty);
+        expect(terminal.note, isNull);
+      }
+    });
+
+    test('обрезанный вывод: пометка Earlier output omitted / Начало вывода '
+        'опущено', () {
+      for (final (l10n, note) in [
+        (_en, 'Earlier output omitted'),
+        (_ru, 'Начало вывода опущено'),
+      ]) {
+        final terminal = terminalsOf([
+          available(const TerminalStatusView.running(), truncated: true),
+        ], l10n).single;
+
+        expect(terminal.note, note);
+      }
+    });
+
+    test('терминалы идут в порядке списка', () {
+      final terminals = terminalsOf([
+        available(const TerminalStatusView.running()),
+        const TerminalOutputView.unavailable(terminalId: 'term-2'),
+      ], _en);
+
+      expect(terminals.map((t) => t.title), ['Running', 'Output unavailable']);
+    });
+  });
 }

@@ -1049,4 +1049,55 @@ void main() {
       expect(other.expanded, isTrue);
     });
   });
+
+  // Красные тесты задачи 5.3 change `show-terminal-output-in-tool-call`
+  // (design.md D9): деление текста терминала на строки — в маппере, без
+  // хвостовой пустой строки; текст уже очищен `terminalDisplayText` в kit.
+  group('terminal text lines (show-terminal-output-in-tool-call, 5.3)', () {
+    List<String> linesOf(String text) {
+      final rows = transcriptRowsOf(
+        [
+          TranscriptItem.toolCall(
+            id: 't1/tool-call-1',
+            toolCallId: const ToolCallId('call-1'),
+            title: 'exec',
+            details: ToolCallView(
+              kind: ToolKind.execute,
+              status: ToolCallStatusView.running,
+              terminals: [
+                TerminalOutputView.available(
+                  terminalId: 'term-1',
+                  text: text,
+                  truncated: false,
+                  status: const TerminalStatusView.running(),
+                ),
+              ],
+            ),
+          ),
+        ],
+        cwd: '/work',
+        approvalsEnabled: true,
+        onApprovalSelected: (_, _) {},
+        l10n: AppLocalizationsEn(),
+      );
+      return (rows.single as CodeLabToolCallRow).terminals.single.lines;
+    }
+
+    test('splits on newlines and drops the trailing empty line', () {
+      expect(linesOf('one\ntwo\n'), ['one', 'two']);
+      expect(linesOf('one\ntwo'), ['one', 'two']);
+    });
+
+    test('keeps empty lines inside the text', () {
+      expect(linesOf('one\n\ntwo\n'), ['one', '', 'two']);
+    });
+
+    test('empty text gives no lines', () {
+      expect(linesOf(''), isEmpty);
+    });
+
+    test('a text of a single newline gives one empty line, not two', () {
+      expect(linesOf('\n'), ['']);
+    });
+  });
 }
