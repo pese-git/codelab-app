@@ -160,6 +160,23 @@ final _stateChecks = <String, _StateCheck>{
       '-c',
       'sleep 600',
     ]);
+    // Вывод остаётся виден после завершения вызова (change
+    // `show-terminal-output-in-tool-call`, 3.9; D10): финальный кадр `call_1`
+    // несёт `[terminal, text]`, снимок привязан к `call_1`, а после
+    // `job_kill` (`terminal/kill` → `terminal/release`) — `released` со
+    // статусом выхода фейка.
+    expect(_toolCall(user, 'call_1').content, [
+      isA<ToolCallTerminal>(),
+      isA<ToolCallContentBlock>(),
+    ]);
+    final snapshot = user.app.sessions.single.terminals.values.single;
+    expect(snapshot.shownIn, {const ToolCallId('call_1')});
+    expect(snapshot.text, 'ready\n');
+    expect(snapshot.released, isTrue);
+    expect(
+      snapshot.state,
+      const TerminalProcessState.exited(signal: 'SIGTERM'),
+    );
   },
   'acp/prompt-update-plan': (user, _) {
     final turn = _lastTurn(user);
