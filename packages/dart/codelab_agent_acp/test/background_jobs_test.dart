@@ -175,6 +175,13 @@ final class _FakeProcess implements BackgroundProcess {
   bool get isRunning => !_exited.isCompleted;
 
   @override
+  BackgroundEnvKind get kind => BackgroundEnvKind.local;
+
+  @override
+  Future<Result<TerminalSnapshot, ExecError>> snapshot() async =>
+      const Err(ExecError(ExecErrorCode.unknown));
+
+  @override
   int? get pid => 4242;
 
   @override

@@ -103,6 +103,11 @@ const projectionTable = <Type, String>{
 /// [paths] — исходящие пути сессии: `ToolCallLocation.path` и `Diff.path`
 /// переводятся в форму хоста (design.md change `unify-host-paths`, D6, D14).
 /// `null` — пути уходят как есть (POSIX-хост и тесты чистой проекции).
+///
+/// [embeddedTerminals] — id терминалов, встроенных в фоновый `exec`
+/// (`run_in_background: true`) в порядке встраивания; мост запоминает их по
+/// `ToolCallProgress` и передаёт с `ToolCallFinished` этого вызова (D15.5).
+/// Пустой список — вызов не фоновый или терминала нет: кадр как раньше.
 List<acp.SessionUpdate> projectEvent(
   AgentEvent event, {
   required List<acp.SessionConfigOption> Function() configOptions,
@@ -110,6 +115,7 @@ List<acp.SessionUpdate> projectEvent(
   SubagentFinished? subagentResult,
   String? subagentPrefix,
   SessionPaths? paths,
+  List<String> embeddedTerminals = const [],
 }) => switch (event) {
   TurnStarted() ||
   StepStarted() ||
@@ -138,6 +144,7 @@ List<acp.SessionUpdate> projectEvent(
             configOptions: configOptions,
             subagentResult: subagentResult,
             paths: paths,
+            embeddedTerminals: embeddedTerminals,
           ),
   MessageDelta(:final delta) => [
     acp.SessionUpdate.agentMessageChunk(content: _text(delta)),
@@ -169,7 +176,9 @@ List<acp.SessionUpdate> projectEvent(
       ),
     ),
   ],
-  ToolCallFinished() => [_finished(event, subagentResult, paths)],
+  ToolCallFinished() => [
+    _finished(event, subagentResult, paths, embeddedTerminals),
+  ],
   TaskListChanged(:final items, :final change) => [
     acp.SessionUpdate.plan(
       // Привязка операции к вызову `task_*` без эвристики порядка кадров
@@ -259,6 +268,7 @@ List<acp.SessionUpdate> _chained(
   required List<acp.SessionConfigOption> Function() configOptions,
   SubagentFinished? subagentResult,
   SessionPaths? paths,
+  List<String> embeddedTerminals = const [],
 }) {
   if (inner is! ToolCallStarted &&
       inner is! ToolCallProgress &&
@@ -271,6 +281,7 @@ List<acp.SessionUpdate> _chained(
       configOptions: configOptions,
       subagentResult: subagentResult,
       paths: paths,
+      embeddedTerminals: embeddedTerminals,
     ))
       switch (update) {
         acp.ToolCallSessionUpdate(:final toolCall) =>
@@ -413,6 +424,7 @@ acp.SessionUpdate _finished(
   ToolCallFinished event,
   SubagentFinished? subagentResult,
   SessionPaths? paths,
+  List<String> embeddedTerminals,
 ) => acp.SessionUpdate.toolCallUpdate(
   toolCallUpdate: acp.ToolCallUpdate(
     toolCallId: acp.ToolCallId(event.toolCallId),
@@ -424,9 +436,24 @@ acp.SessionUpdate _finished(
     // она осталась бы в состоянии `running`. Пустой список (`content: []`,
     // «only the fields being changed», ACP `08-Tool Calls.md`) снимает её;
     // у отменённого вызова другого инструмента ключа по-прежнему нет.
+    //
+    // Фоновый `exec` с терминалом (D15.5): `content` в `ToolCallUpdate`
+    // заменяет коллекцию (`17-Schema.md`, «Replace the content collection»),
+    // и без блока терминала клиент потерял бы живой вывод задачи. Блоки
+    // терминалов идут первыми, в порядке встраивания, затем результат запуска;
+    // отменённый вызов остаётся без ключа `content`. Обычный `exec` сюда не
+    // попадает: мост передаёт список только для `run_in_background: true`.
     content: event.outcome == ToolOutcome.cancelled
         ? (subagentResult != null ? const [] : null)
-        : finishedContent(event, subagentResult: subagentResult, paths: paths),
+        : [
+            for (final id in embeddedTerminals)
+              acp.ToolCallContent.terminal(terminalId: id),
+            ...finishedContent(
+              event,
+              subagentResult: subagentResult,
+              paths: paths,
+            ),
+          ],
     meta: finishedMeta(event, subagentResult: subagentResult),
   ),
 );

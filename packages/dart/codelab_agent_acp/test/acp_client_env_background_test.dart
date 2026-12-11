@@ -24,12 +24,9 @@ import 'support/client_channel.dart';
 /// идёт по наблюдаемому — снимкам задач и кадрам клиента; способ, которым
 /// процесс сообщает менеджеру `lost`, тест не фиксирует (контракт —
 /// `ExecExit.lost()`, D15.2). Env с возможностью — `AcpClientBackgroundEnv`
-/// (D15.1); единственная точка, которую задача 3.4 поправит в тесте, —
-/// [shellOf]: фабрика env с возможностью появится в `ClientChannel` рядом с
-/// `env`. Файл компилируется и до реализации, чтобы красным было утверждение.
+/// (D15.1), его даёт `ClientChannel.backgroundEnv` ([shellOf]).
 ///
-/// Период опроса — умолчание `jobs.poll_interval` (5 с, D12); ключ вводит
-/// задача 3.4.
+/// Период опроса — умолчание `jobs.poll_interval` (5 с, D12).
 void main() {
   late ClientChannel ch;
   late JobManager jobs;
@@ -51,20 +48,9 @@ void main() {
     );
   });
 
-  /// Env клиента ACP как `BackgroundShell`. Сейчас `AcpClientExecutionEnv`
-  /// порт не реализует (D15.1, задача 3.4), поэтому тест падает здесь, с
-  /// понятной причиной; задача 3.4 подставит сюда `AcpClientBackgroundEnv`
-  /// через фабрику `ClientChannel`.
-  BackgroundShell shellOf(ClientChannel channel) {
-    final Object env = channel.env();
-    if (env is! BackgroundShell) {
-      fail(
-        'the ACP client env does not implement BackgroundShell: background '
-        'commands through terminal/* are not implemented (D3, D15)',
-      );
-    }
-    return env;
-  }
+  /// Env клиента ACP как `BackgroundShell` — `AcpClientBackgroundEnv`
+  /// (D15.1) из фабрики `ClientChannel.backgroundEnv`.
+  BackgroundShell shellOf(ClientChannel channel) => channel.backgroundEnv();
 
   /// Запуск `sleep 600` и регистрация в менеджере. Возвращает id задачи и
   /// id терминала, который выдал клиент.
@@ -190,7 +176,11 @@ void main() {
       serve(
         output: (_) => ++polls == 1
             ? {'output': 'first\n', 'truncated': false}
-            : {'output': 'rst\nsecond\n', 'truncated': true},
+            // Клиент отбросил начало вывода, но якорь (весь первый вывод,
+            // он короче 4096 байт) остался в хвосте целиком: приращение —
+            // всё после якоря (D15.3, §17.9.8). Якорь целиком — потому что
+            // зеркало ищет его вхождение, а не перекрытие суффикса.
+            : {'output': 'first\nsecond\n', 'truncated': true},
       );
       final job = await startJob();
 

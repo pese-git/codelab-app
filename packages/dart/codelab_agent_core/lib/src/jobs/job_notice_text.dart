@@ -55,6 +55,7 @@ String _status(JobState state) => switch (state) {
   JobState.killed => 'killed',
   JobState.timedOut => 'timed_out',
   JobState.interrupted => 'interrupted',
+  JobState.lost => 'lost',
 };
 
 /// Фразы статуса фиксированы §17.9.6; ветки `killed` итерации 1 в очередь не
@@ -73,6 +74,10 @@ String _statusPhrase(JobSnapshot job, String duration) => switch (job.state) {
     _ => 'The background command was stopped.',
   },
   JobState.interrupted => _interruptedPhrase(job),
+  // Текст строго по §17.9.6 и spec `agent-runtime` (D15.4).
+  JobState.lost =>
+    'The background command was lost: the client terminal that ran it is '
+        'no longer available.',
   JobState.running => 'The background command is still running.',
 };
 

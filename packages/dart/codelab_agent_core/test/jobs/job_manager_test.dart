@@ -1236,10 +1236,17 @@ final class _LateProcess implements BackgroundProcess {
   final _exited = Completer<ExecExit>();
 
   @override
+  BackgroundEnvKind get kind => BackgroundEnvKind.local;
+
+  @override
   int? get pid => 1;
 
   @override
   String? get terminalId => null;
+
+  @override
+  Future<Result<TerminalSnapshot, ExecError>> snapshot() async =>
+      const Err(ExecError(ExecErrorCode.unknown));
 
   @override
   Stream<String> get chunks => _chunks.stream;

@@ -331,6 +331,7 @@ final class SessionWriter {
     notice: notice,
     recovery: job.recovery?.wire,
     pid: job.kind == BackgroundEnvKind.local ? job.pid : null,
+    terminalId: job.kind == BackgroundEnvKind.terminal ? job.terminalId : null,
     procStart: started?.processStart,
     host: started?.host,
     ownerPid: ownerPid,

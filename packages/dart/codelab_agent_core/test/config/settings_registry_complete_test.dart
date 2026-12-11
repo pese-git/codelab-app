@@ -175,6 +175,7 @@ Map<String, Object?> resolvedDefaults() {
     'jobs.max_running': config.jobs.maxRunning,
     'jobs.max_duration': _seconds(config.jobs.maxDuration),
     'jobs.buffer_bytes': config.jobs.bufferBytes,
+    'jobs.poll_interval': _seconds(config.jobs.pollInterval),
     'subagents.enabled': config.subagents.enabled,
     'subagents.max_depth': config.subagents.maxDepth,
     'subagents.max_concurrent': config.subagents.maxConcurrent,

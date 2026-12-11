@@ -349,6 +349,47 @@ void main() {
       expect('${content[1]}', contains('You will receive a notice'));
     });
 
+    test('a session without background mode: exec with run_in_background runs '
+        'as a plain exec, the final update has [text] and no terminal block '
+        '(D15.5, "Какой вызов фоновый")', () async {
+      h = await ServerHarness.start(
+        // `jobs.enabled: false`: фонового режима нет, а валидатор `exec`
+        // игнорирует лишний ключ `run_in_background` (D15.5).
+        rootConfig: CoreConfig(
+          defaultModel: scriptedModel,
+          jobs: const JobsConfig(enabled: false),
+        ),
+        provider: scripted([
+          toolStep('call_1', 'exec', {
+            'command': 'echo hi',
+            'run_in_background': true,
+          }),
+          text('Done.'),
+        ]),
+      );
+      await h.initialize();
+      final sessionId = await h.newSession();
+      await setMode(h.client, sessionId, 'bypass');
+      serveTerminals(h.client);
+
+      final response = await h.prompt(sessionId, 'Run it');
+
+      expect(response.resultMap, {'stopReason': 'end_turn'});
+      expect(hasBackgroundParameter(contexts.first), isFalse);
+      expect(
+        terminalRequests(h.client),
+        containsAllInOrder(['terminal/create', 'terminal/wait_for_exit']),
+      );
+      final content = lastUpdate(h.client, 'call_1')['content']! as List;
+      expect(content, hasLength(1));
+      expect((content.single! as Map)['type'], 'content');
+      expect(
+        content.where((b) => (b! as Map)['type'] == 'terminal'),
+        isEmpty,
+        reason: 'a plain exec has no terminal block in the final update',
+      );
+    });
+
     test('job_kill of a process that already exited: the out-of-turn poll '
         'shows exited, the answer says "is not running (state: exited 3)", '
         'no terminal/kill (D15.3)', () async {
@@ -358,9 +399,14 @@ void main() {
             'command': 'sleep 600',
             'run_in_background': true,
           }),
-          // Id первой задачи — как в фикстуре `acp/tool-exec-background-terminal`
-          // (`SequentialIdGenerator`, D15.6).
-          toolStep('call_2', 'job_kill', {'id': 'job_00000005'}),
+          // Id первой задачи при `SequentialIdGenerator` харнесса. В фикстуре
+          // `acp/tool-exec-background-terminal` он `job_00000005` (D15.6):
+          // харнесс до задачи тратит `nextChars` на один раз больше (в нём
+          // свой набор вызовов, в том числе `newSession`), поэтому здесь `6`.
+          // Литерал привязан к сборке `ServerHarness`: риск «Id задачи в
+          // фикстуре и тестах» (design.md, раздел «Риски»); при изменении
+          // сборки правится вместе с ней.
+          toolStep('call_2', 'job_kill', {'id': 'job_00000006'}),
           text('Done.'),
         ]),
       );

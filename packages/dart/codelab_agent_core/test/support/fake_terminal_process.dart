@@ -57,6 +57,10 @@ final class FakeTerminalProcess implements BackgroundProcess {
   /// `kill()` не возвращается, пока тест не вызовет [finishKill].
   bool killHangs = false;
 
+  /// `release()` не возвращается, пока тест не вызовет [finishRelease]
+  /// (клиент не отвечает на `terminal/release`, D15.3).
+  bool releaseHangs = false;
+
   /// Обращения к процессу по порядку: `snapshot`, `kill`, `release`.
   final calls = <String>[];
 
@@ -68,6 +72,7 @@ final class FakeTerminalProcess implements BackgroundProcess {
 
   final _pending = <Completer<Result<TerminalSnapshot, ExecError>>>[];
   final _killDone = Completer<void>();
+  final _releaseDone = Completer<void>();
   final _exited = Completer<ExecExit>();
   var _disconnected = false;
 
@@ -121,9 +126,21 @@ final class FakeTerminalProcess implements BackgroundProcess {
     if (killHangs) await _killDone.future;
   }
 
+  /// Завершает зависший `release()` ([releaseHangs]); [fail] — поздней
+  /// ошибкой (ответ `ClientTimedOut` и подобные).
+  void finishRelease({bool fail = false}) {
+    if (_releaseDone.isCompleted) return;
+    if (fail) {
+      _releaseDone.completeError(StateError('terminal/release failed'));
+    } else {
+      _releaseDone.complete();
+    }
+  }
+
   @override
   Future<void> release() async {
     calls.add('release');
     releaseCalls++;
+    if (releaseHangs) await _releaseDone.future;
   }
 }

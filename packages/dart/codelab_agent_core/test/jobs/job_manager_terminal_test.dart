@@ -151,8 +151,9 @@ void main() {
       final process = FakeTerminalProcess();
       final job = await startOk(jobs, process);
       // Якорь — последние <= 4096 байт уже переданного; чтобы он целиком
-      // остался в усечённом ответе, переданное должно быть длиннее 4096.
-      final stream = [for (var i = 0; i < 500; i++) 'line-$i\n'].join();
+      // остался в ответе, усечённом на 300 байт с головы, переданное должно
+      // быть длиннее 4096 + 300 (500 строк — 4390 байт, якорь не помещался).
+      final stream = [for (var i = 0; i < 1000; i++) 'line-$i\n'].join();
       process.output = stream;
       await clock.elapse(poll);
       await pumpEventQueue();
@@ -534,6 +535,363 @@ void main() {
       expect(jobs.pendingNotices, isEmpty);
       expect(process.releaseCalls, 1);
     });
+  });
+
+  group('причина потери вывода (3.7 (а), D15.3 «Якорь»)', () {
+    const ambiguousNote =
+        '[Note: some output may have been dropped by the client terminal '
+        'before this point.]\n';
+    const missingNote =
+        '[Note: some output was dropped by the client terminal before this '
+        'point.]\n';
+    // 1000 × 5 = 5000 символов: якорь (4096 байт) короче вывода и входит в
+    // периодический вывод много раз.
+    final ticks = 'tick\n' * 1000;
+
+    test('неоднозначный якорь: заметка на каждом из трёх ответов, '
+        'job.output_gap с cause ровно один раз', () async {
+      final jobs = manager();
+      final process = FakeTerminalProcess();
+      final job = await startOk(jobs, process);
+      process.output = ticks;
+      await clock.elapse(poll);
+      await pumpEventQueue();
+
+      process.truncated = true; // клиент на пределе, вывод тот же
+      await clock.elapse(poll); // ответ 1
+      await pumpEventQueue();
+      await clock.elapse(poll); // ответ 2
+      await pumpEventQueue();
+      final read = await jobs.read(job.id, offset: 0); // ответ 3
+
+      expect(read.text, '$ticks$ambiguousNote$ambiguousNote$ambiguousNote');
+      final gaps = logger.eventsOf('job.output_gap');
+      expect(gaps, hasLength(1));
+      expect(gaps.single.level, LogLevel.warning);
+      expect(gaps.single.fields['job_id'], job.id);
+      expect(gaps.single.fields['cause'], 'anchor_ambiguous');
+    });
+
+    test('отсутствующий якорь: cause anchor_missing, лог один на задачу, '
+        'заметка на каждом ответе', () async {
+      final jobs = manager();
+      final process = FakeTerminalProcess();
+      final job = await startOk(jobs, process);
+      process.output = 'old\n';
+      await clock.elapse(poll);
+      await pumpEventQueue();
+
+      process.truncated = true;
+      process.output = 'new1\n';
+      await clock.elapse(poll);
+      await pumpEventQueue();
+      process.output = 'new2\n';
+      await clock.elapse(poll);
+      await pumpEventQueue();
+      process.output = 'new3\n';
+      final read = await jobs.read(job.id, offset: 0);
+
+      expect(
+        read.text,
+        'old\n${missingNote}new1\n${missingNote}new2\n${missingNote}new3\n',
+      );
+      final gaps = logger.eventsOf('job.output_gap');
+      expect(gaps, hasLength(1));
+      expect(gaps.single.fields['cause'], 'anchor_missing');
+    });
+
+    test('каждая причина логируется один раз на задачу независимо от '
+        'другой', () async {
+      final jobs = manager();
+      final process = FakeTerminalProcess();
+      await startOk(jobs, process);
+      process.output = ticks;
+      await clock.elapse(poll);
+      await pumpEventQueue();
+
+      process.truncated = true;
+      await clock.elapse(poll); // неоднозначный
+      await pumpEventQueue();
+      process.output = 'zzz\n';
+      await clock.elapse(poll); // якоря нет
+      await pumpEventQueue();
+      process.output = 'yyy\n';
+      await clock.elapse(poll); // якоря нет ещё раз
+      await pumpEventQueue();
+
+      expect(logger.eventsOf('job.output_gap').map((e) => e.fields['cause']), [
+        'anchor_ambiguous',
+        'anchor_missing',
+      ]);
+    });
+  });
+
+  group('отмена в read (3.7 (б), D15.3 «Ожидание внеочередного опроса»)', () {
+    test('зависший внеочередной опрос и отмена: read отвечает по имеющемуся '
+        'выводу без исключения, поздний ответ применяется обычным '
+        'путём', () async {
+      final jobs = manager();
+      final process = FakeTerminalProcess();
+      final job = await startOk(jobs, process);
+      process.output = 'a\n';
+      await clock.elapse(poll);
+      await pumpEventQueue();
+      process.manual = true;
+      process.snapshotCalls = 0;
+      final source = CancelTokenSource();
+
+      final reading = jobs.read(
+        job.id,
+        wait: const Duration(seconds: 30),
+        cancel: source.token,
+      );
+      await pumpEventQueue();
+      expect(process.snapshotCalls, 1, reason: 'extra poll is in flight');
+      source.cancel();
+      final read = await reading.timeout(const Duration(seconds: 2));
+
+      expect(read.text, 'a\n');
+      expect(clock.elapsed, poll, reason: 'wait_seconds did not start');
+      expect(jobs.lookup(job.id)!.outputBytes, 2);
+
+      // Брошенный опрос доезжает в фоне: это обычный опрос, а не поздний
+      // ответ, задача ещё running.
+      process.answer(_snap('a\nb\n'));
+      await pumpEventQueue();
+
+      final settled = jobs.lookup(job.id)!;
+      expect(settled.state, JobState.running);
+      expect(settled.outputBytes, 4);
+      expect(process.maxInFlight, 1);
+    });
+  });
+
+  group('kill с отменой (3.7 (в), D15.3 «Ожидание внеочередного '
+      'опроса»)', () {
+    // `kill(id, reason, {CancelToken? cancel})` появляется в 3.11: вызов
+    // через `dynamic` держит файл компилируемым, пока параметра нет (тесты
+    // красные с `NoSuchMethodError`). Исполнитель 3.11 заменяет помощника
+    // прямым вызовом.
+    Future<JobSnapshot> killWithCancel(
+      JobManager jobs,
+      JobId id,
+      CancelToken cancel,
+    ) async =>
+        await (jobs as dynamic).kill(id, JobKillReason.model, cancel: cancel)
+            as JobSnapshot;
+
+    test('зависший внеочередной опрос: через killTimeout по часам задача '
+        'killed и kill() вызван; поздний ответ брошенного опроса с exit '
+        'ничего не меняет', () async {
+      final jobs = manager();
+      final process = FakeTerminalProcess()..manual = true;
+      final job = await startOk(jobs, process);
+      final source = CancelTokenSource();
+
+      final stopping = killWithCancel(jobs, job.id, source.token);
+      await pumpEventQueue();
+      expect(process.snapshotCalls, 1);
+      expect(jobs.lookup(job.id)!.state, JobState.running);
+
+      await clock.elapse(const Duration(milliseconds: 4999));
+      await pumpEventQueue();
+      expect(process.killCalls, 0);
+      await clock.elapse(const Duration(milliseconds: 1));
+      await pumpEventQueue();
+
+      expect(jobs.lookup(job.id)!.state, JobState.killed);
+      expect(process.killCalls, 1);
+
+      // Ответ брошенного опроса (самый ранний) пришёл после перехода.
+      process.answer(_snap('late\n', exit: const ExecExit(exitCode: 9)));
+      await pumpEventQueue();
+      final after = jobs.lookup(job.id)!;
+      expect(after.state, JobState.killed);
+      expect(after.killedBy, JobKillReason.model);
+      expect(after.exitCode, isNull);
+
+      // Финальный опрос стоял за брошенным и молчит: остановка кончается
+      // сроком и release().
+      await clock.elapse(const Duration(seconds: 5));
+      final stopped = await stopping.timeout(const Duration(seconds: 2));
+      expect(stopped.state, JobState.killed);
+      expect(stopped.exitCode, isNull);
+      expect(process.releaseCalls, 1);
+      expect(jobs.pendingNotices, isEmpty);
+    });
+
+    test('отмена раньше срока: остановка идёт сразу, отмена не отменяет '
+        'остановку', () async {
+      final jobs = manager();
+      final process = FakeTerminalProcess()..manual = true;
+      final job = await startOk(jobs, process);
+      final source = CancelTokenSource();
+
+      final stopping = killWithCancel(jobs, job.id, source.token);
+      await pumpEventQueue();
+      await clock.elapse(const Duration(seconds: 1));
+      expect(jobs.lookup(job.id)!.state, JobState.running);
+      source.cancel();
+      await pumpEventQueue();
+
+      expect(jobs.lookup(job.id)!.state, JobState.killed);
+      expect(jobs.lookup(job.id)!.killedBy, JobKillReason.model);
+      expect(process.killCalls, 1);
+      expect(clock.elapsed, const Duration(seconds: 1));
+
+      await clock.elapse(const Duration(seconds: 5));
+      final stopped = await stopping.timeout(const Duration(seconds: 2));
+      expect(stopped.state, JobState.killed);
+      expect(process.releaseCalls, 1);
+    });
+  });
+
+  group('release() не отвечает (3.7 (г), (д), D15.3 «Срок», '
+      '«release() и срок»)', () {
+    test(
+      'kill(model): ожидание release() внутри killTimeout, release ровно '
+      'один раз, слот свободен, поздняя ошибка — job.release_failed',
+      () async {
+        final jobs = manager(maxRunning: 1);
+        final process = FakeTerminalProcess()..releaseHangs = true;
+        final job = await startOk(jobs, process);
+        var done = false;
+
+        final stopping = jobs.kill(job.id, JobKillReason.model).then((
+          snapshot,
+        ) {
+          done = true;
+          return snapshot;
+        });
+        await pumpEventQueue();
+        expect(process.calls, ['snapshot', 'kill', 'snapshot', 'release']);
+
+        await clock.elapse(const Duration(milliseconds: 4999));
+        await pumpEventQueue();
+        expect(done, isFalse);
+        await clock.elapse(const Duration(milliseconds: 1));
+        await pumpEventQueue();
+        expect(done, isTrue, reason: 'killTimeout counts from kill()');
+
+        expect((await stopping).state, JobState.killed);
+        expect(process.releaseCalls, 1);
+        expect(jobs.startRefusal(), isNull);
+        expect(logger.eventsOf('job.release_failed'), isEmpty);
+        expect(logger.eventsOf('job.kill_timeout'), isEmpty);
+
+        process.finishRelease(fail: true);
+        await pumpEventQueue();
+
+        final failed = logger.eventsOf('job.release_failed');
+        expect(failed, hasLength(1));
+        expect(failed.single.fields['job_id'], job.id);
+        expect(process.releaseCalls, 1);
+      },
+    );
+
+    test('closeAll: порядок kill, snapshot, release; ожидание release() — '
+        'остаток общего срока, не 5 с сверху', () async {
+      final jobs = manager(maxRunning: 1);
+      final process = FakeTerminalProcess()
+        ..manual = true
+        ..releaseHangs = true;
+      await startOk(jobs, process);
+      var done = false;
+
+      unawaited(jobs.closeAll().then((_) => done = true));
+      await pumpEventQueue();
+      expect(process.calls, ['kill', 'snapshot']);
+
+      await clock.elapse(const Duration(seconds: 3));
+      process.answer(_snap(''));
+      await pumpEventQueue();
+      expect(process.calls, ['kill', 'snapshot', 'release']);
+
+      await clock.elapse(const Duration(milliseconds: 1999));
+      await pumpEventQueue();
+      expect(done, isFalse);
+      await clock.elapse(const Duration(milliseconds: 1));
+      await pumpEventQueue();
+
+      expect(done, isTrue, reason: '3 s of the stop + 2 s left = killTimeout');
+      expect(process.releaseCalls, 1);
+      expect(jobs.startRefusal(), isNull);
+      process.finishRelease(fail: true);
+      await pumpEventQueue();
+      expect(logger.eventsOf('job.release_failed'), hasLength(1));
+    });
+
+    test('срок уже истёк (kill() завис): release() уходит один раз и не '
+        'ждётся, closeAll завершается ровно в killTimeout', () async {
+      final jobs = manager(maxRunning: 1);
+      final process = FakeTerminalProcess()
+        ..killHangs = true
+        ..releaseHangs = true;
+      await startOk(jobs, process);
+      var done = false;
+
+      unawaited(jobs.closeAll().then((_) => done = true));
+      await pumpEventQueue();
+      expect(process.calls, ['kill']);
+      await clock.elapse(const Duration(milliseconds: 4999));
+      await pumpEventQueue();
+      expect(done, isFalse);
+      await clock.elapse(const Duration(milliseconds: 1));
+      await pumpEventQueue();
+
+      expect(done, isTrue);
+      expect(process.calls, ['kill', 'release']);
+      expect(process.releaseCalls, 1);
+      expect(logger.eventsOf('job.kill_timeout'), hasLength(1));
+      process.finishKill();
+      process.finishRelease();
+      await pumpEventQueue();
+      expect(process.releaseCalls, 1);
+    });
+
+    for (final path in ['exit', 'lost']) {
+      for (final stop in ['kill(model)', 'closeAll']) {
+        test('путь $path: release() не отвечает, $stop после перехода '
+            'завершается не позже killTimeout от вызова release()', () async {
+          final jobs = manager(maxRunning: 1);
+          final process = FakeTerminalProcess()..releaseHangs = true;
+          final job = await startOk(jobs, process);
+          if (path == 'exit') {
+            process.output = 'bye\n';
+            process.exitStatus = const ExecExit(exitCode: 0);
+            await clock.elapse(poll);
+            await pumpEventQueue();
+          } else {
+            process.disconnect();
+            await pumpEventQueue();
+          }
+          expect(
+            jobs.lookup(job.id)!.state,
+            path == 'exit' ? JobState.exited : JobState.lost,
+          );
+          expect(process.releaseCalls, 1);
+          var done = false;
+
+          final stopping = stop == 'closeAll'
+              ? jobs.closeAll()
+              : jobs.kill(job.id, JobKillReason.model);
+          unawaited(stopping.then((_) => done = true));
+          await pumpEventQueue();
+          await clock.elapse(const Duration(milliseconds: 4999));
+          await pumpEventQueue();
+          expect(done, isFalse);
+          await clock.elapse(const Duration(milliseconds: 1));
+          await pumpEventQueue();
+
+          expect(done, isTrue);
+          expect(process.releaseCalls, 1);
+          expect(process.killCalls, 0);
+          process.finishRelease(fail: true);
+          await pumpEventQueue();
+          expect(logger.eventsOf('job.release_failed'), hasLength(1));
+        });
+      }
+    }
   });
 }
 

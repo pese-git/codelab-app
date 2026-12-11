@@ -102,9 +102,12 @@ final class HostProfile {
         'http',
       }, 'серверы MCP: процесс клиента и streamable HTTP'),
       HostCapability.skills: CapabilityOn(),
+      // Итерация 3 (D15, задача 3.4): как у `shellExec` — терминал клиента
+      // ACP или локальное исполнение по `--local-exec`.
       HostCapability.backgroundJobs: CapabilityTransport({
+        'acp-terminal',
         'local',
-      }, 'процессы на машине агента; итерация 1 — только локальное исполнение'),
+      }, 'клиент объявил terminal или задан флаг --local-exec'),
     }, ModeId.standard),
     // Профили встроенного агента различаются только хостом, а не
     // возможностями: те же состояния и режим, что у `embedded-cli` (§10.4;

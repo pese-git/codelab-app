@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:test/test.dart';
 
+import '../support/fake_terminal_process.dart';
 import '../support/spawning_env.dart';
 import 'executor_harness.dart';
 import 'job_tools_rig.dart';
@@ -72,6 +73,57 @@ void main() {
       await pumpEventQueue();
 
       expect(await output({}), '${a.id} timed_out 5.0 s "sleep 99"');
+    });
+  });
+
+  group('lost (терминал клиента потерян, D15.4)', () {
+    late FakeTerminalProcess lostProcess;
+
+    Future<JobSnapshot> lostJob() async {
+      final process = lostProcess = FakeTerminalProcess();
+      final started = await h.jobs!.start(
+        JobSpec(
+          toolCallId: 'launch',
+          command: 'flutter run',
+          cwd: '/proj',
+          maxDuration: const Duration(hours: 1),
+          trust: ContentTrust.trusted,
+        ),
+        process,
+      );
+      final j = switch (started) {
+        Ok(:final value) => value,
+        Err(:final error) => fail('start refused: $error'),
+      };
+      await h.clock.elapse(const Duration(seconds: 3));
+      process.disconnect();
+      await pumpEventQueue();
+      return j;
+    }
+
+    test('строка списка: <id> lost <d> "<command>"', () async {
+      final j = await lostJob();
+
+      expect(await output({}), '${j.id} lost 3.0 s "flutter run"');
+    });
+
+    test('чтение и список lost не обращаются к процессу: ни kill, ни '
+        'snapshot, ни повторный release', () async {
+      final j = await lostJob();
+
+      await output({});
+      await output({'id': j.id});
+
+      expect(lostProcess.calls, ['release'], reason: 'only the one on lost');
+    });
+
+    test('заголовок чтения: was lost after <d>', () async {
+      final j = await lostJob();
+
+      expect(
+        await output({'id': j.id}),
+        contains('[job ${j.id} was lost after 3.0 s;'),
+      );
     });
   });
 

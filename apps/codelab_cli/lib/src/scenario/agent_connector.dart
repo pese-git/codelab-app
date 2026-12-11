@@ -88,6 +88,12 @@ final class ScenarioAgent {
     if (setup.mcp.isNotEmpty) {
       return 'setup.mcp cannot be passed to the agent process';
     }
+    // Фон через терминал клиента (D15.6): пропуск до разбора `setup.*`, чтобы
+    // причина не зависела от остальных входов фикстуры.
+    if ((isEmbedded || isCodelabAgent) &&
+        _usesClientTerminalBackground(fixture)) {
+      return backgroundTerminalSkipReason;
+    }
     if (isEmbedded) {
       // Как у `codelab-agent`: эти входы сценарный открыватель не принимает,
       // поддержка «в процессе» — расширение вне этого change (D8).
@@ -120,6 +126,48 @@ final class ScenarioAgent {
     return fixture.llm == null
         ? null
         : 'third-party agent: llm script cannot be passed';
+  }
+
+  /// Причина пропуска фоновой команды через терминал клиента (D15.6).
+  static const backgroundTerminalSkipReason =
+      'background commands through the client terminal depend on the harness '
+      'clock and job ids';
+
+  /// Фикстура гонит фоновую команду через терминал клиента: профиль хоста —
+  /// `agent-serve` (явно или по умолчанию) и сценарий модели вызывает `exec`
+  /// с `run_in_background: true`.
+  ///
+  /// Почему пропуск, а не прогон (design.md change `add-background-jobs`,
+  /// D15.6): сценарий адресует задачу литералом id, а бинарь и сценарный
+  /// открыватель берут id у `RandomIdGenerator`; к тому же у этих хостов
+  /// системные часы, и опрос по таймеру `jobs.poll_interval` на медленной
+  /// машине добавил бы лишний кадр `terminal/output` — фикстура падала бы
+  /// нестабильно. Профиль `embedded-cli` (локальный фон) под правило не
+  /// попадает.
+  static bool _usesClientTerminalBackground(AcpFixture fixture) {
+    if ((fixture.setup.profile ?? 'agent-serve') != 'agent-serve') {
+      return false;
+    }
+    final steps = fixture.llm?.json['steps'];
+    if (steps is! List) {
+      return false;
+    }
+    for (final step in steps) {
+      final reply = step is Map ? step['reply'] : null;
+      if (reply is! List) {
+        continue;
+      }
+      for (final block in reply) {
+        final call = block is Map ? block['toolCall'] : null;
+        if (call is Map && call['name'] == 'exec') {
+          final arguments = call['arguments'];
+          if (arguments is Map && arguments['run_in_background'] == true) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
   }
 
   /// Подключение к агенту для фикстуры из файла [fixturePath].

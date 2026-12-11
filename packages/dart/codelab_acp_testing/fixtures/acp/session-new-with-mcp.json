@@ -77,6 +77,8 @@
             "exec",
             "ls",
             "search",
+            "job_output",
+            "job_kill",
             "agent",
             "mcp__fake__echo",
             "mcp__old__echo"
