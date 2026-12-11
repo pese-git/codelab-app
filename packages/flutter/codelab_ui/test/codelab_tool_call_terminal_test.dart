@@ -143,6 +143,40 @@ void main() {
       expect(longLine, shortLines);
     });
 
+    testWidgets('status, tag and chevron stay on the title line', (
+      tester,
+    ) async {
+      // Смещение центра от верха плитки: у строки с хвостом оно такое же, как
+      // у строки без терминала, а не уходит к середине всей плитки.
+      Future<List<double>> centers(CodeLabToolCallRow row) async {
+        await tester.pumpWidget(_tile(row));
+        final top = tester.getTopLeft(find.byType(CodeLabToolCallTile)).dy;
+        return [
+          for (final finder in [
+            find.byKey(CodeLabToolCallTile.statusTagKey),
+            find.byIcon(FluentIcons.chevron_down_small),
+          ])
+            tester.getCenter(finder).dy - top,
+        ];
+      }
+
+      final plain = await centers(
+        _row(
+          terminals: [_terminal(title: 'Exited', running: false)],
+          status: CodeLabToolCallStatus.succeeded,
+        ),
+      );
+      final withTail = await centers(
+        _row(
+          terminals: [_terminal(lines: _lines(3))],
+          status: CodeLabToolCallStatus.succeeded,
+        ),
+      );
+
+      expect(withTail[0], closeTo(plain[0], 1));
+      expect(withTail[1], closeTo(plain[1], 1));
+    });
+
     testWidgets('running terminal of a Done call keeps its tail (D10)', (
       tester,
     ) async {
