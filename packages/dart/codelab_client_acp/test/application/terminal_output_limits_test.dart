@@ -242,5 +242,45 @@ void main() {
       expect(h.published, hasLength(publications));
       expect(h.session.terminals, isEmpty);
     });
+
+    test('session delete does not publish the deleted session on '
+        'sessionChanges', () async {
+      // Ревью (MINOR): удалённую сессию не публикуем — подписчик не должен
+      // получить кадр сессии, которой больше нет (D6 публикации не требует);
+      // запись `_sessions` при этом обновляется без эмиссии.
+      final handle = ManualTerminalHandle();
+      h = await TerminalHarness.start(
+        runner: QueueTerminalRunner([handle]),
+        interval: _hour,
+        agentCapabilities: const AgentCapabilities(
+          meta: {
+            'codelab': {
+              'sessionActions': {'version': 1},
+            },
+          },
+        ),
+      );
+      await h.createTerminal(1);
+      handle.append('a\n');
+      await pump();
+      expect(h.session.terminals, hasLength(1));
+
+      h.fake.drainSentMessages();
+      final published = h.published.length;
+      final deleting = h.app.requestDeleteSession(
+        sessionId: harnessSession,
+        cwd: '/workspace',
+      );
+      await pump();
+      final request = h.fake.sentMessages.whereType<JsonRpcRequest>().single;
+      h.fake.emitInbound(
+        JsonRpcMessage.response(id: request.id, result: const {}),
+      );
+      await deleting;
+      await pump();
+
+      expect(h.published, hasLength(published));
+      expect(h.session.terminals, isEmpty);
+    });
   });
 }
