@@ -25,13 +25,21 @@ final class ClientRequests {
     required OutboundQueue outbound,
     required PendingRequests pending,
     required Clock clock,
+    required Logger logger,
   }) : _outbound = outbound,
        _pending = pending,
-       _clock = clock;
+       _clock = clock,
+       _logger = logger;
 
   final OutboundQueue _outbound;
   final PendingRequests _pending;
   final Clock _clock;
+
+  /// Логгер соединения для событий позднего `terminal/create` (design.md
+  /// change `handle-late-terminal-create`, D2, D9); пока не используется —
+  /// красная фаза TDD, использование появится в задаче 2.4.
+  // ignore: unused_field
+  final Logger _logger;
 
   /// Отправляет запрос [method] с id `<prefix>-<n>` и возвращает `result`
   /// ответа как JSON. [timeout] — `null` без собственного таймаута;

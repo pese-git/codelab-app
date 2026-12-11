@@ -14,6 +14,13 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 /// клиента. [expect] регистрирует ожидание, [complete] отдаёт пришедший
 /// ответ; `false` — ответа никто не ждёт (поздний или чужой).
 final class PendingRequests {
+  /// [abandonedLimit] — предел учёта брошенных запросов (design.md change
+  /// `handle-late-terminal-create`, D4); тесты передают малое значение.
+  PendingRequests({this.abandonedLimit = 64});
+
+  /// Предел учёта брошенных запросов на соединение (D4).
+  final int abandonedLimit;
+
   final _waiting = <JsonRpcId, Completer<JsonRpcResponse>>{};
   var _counter = 0;
 
@@ -51,6 +58,15 @@ final class PendingRequests {
   void fail(JsonRpcId id, Object error) {
     _waiting.remove(id)?.completeError(error);
   }
+
+  /// Заглушка красной фазы TDD (change `handle-late-terminal-create`,
+  /// задача 1.1): реализация — задача 1.2 (D2, D4, D7).
+  void abandon(
+    JsonRpcId id,
+    Object error, {
+    required void Function(JsonRpcResponse response) onLate,
+    required void Function() onEvicted,
+  }) => throw UnimplementedError('PendingRequests.abandon (задача 1.2)');
 
   /// Разрыв соединения: все ожидания и все будущие запросы завершаются
   /// ошибкой [error].
