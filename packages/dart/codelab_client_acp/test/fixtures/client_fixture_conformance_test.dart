@@ -151,6 +151,16 @@ final _stateChecks = <String, _StateCheck>{
     expect(_toolCall(user, 'call_1').status, ToolCallStatus.completed);
     expect(result.environment!.terminal.started, isEmpty);
   },
+  // Фоновый запуск через терминал клиента (change `add-background-jobs`, 3.1):
+  // клиент запускает один терминал и держит процесс до `terminal/kill`.
+  'acp/tool-exec-background-terminal': (user, result) {
+    expect(_lastTurn(user).status, PromptTurnStatus.completed);
+    expect(_toolCall(user, 'call_1').status, ToolCallStatus.completed);
+    expect(result.environment!.terminal.started.single.args, [
+      '-c',
+      'sleep 600',
+    ]);
+  },
   'acp/prompt-update-plan': (user, _) {
     final turn = _lastTurn(user);
     expect(turn.status, PromptTurnStatus.completed);
