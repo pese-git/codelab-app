@@ -313,7 +313,13 @@ String dartExecutable() {
 /// Почему помощник: сквозные тесты восстановления сверяются по журналу, а не
 /// по выводу процесса. Ожидается ровно один `*.jsonl` под каталогом (одна
 /// сессия теста); иначе — [StateError], чтобы не читать чужой журнал молча.
-/// Недописанная последняя строка (процесс убит посреди записи) пропускается.
+/// Пропускается только недописанная последняя строка (без завершающего `\n`:
+/// процесс убит посреди записи или писатель ещё пишет). Писатель журнала при
+/// следующем открытии сессии сам карантинит обрывок и обрезает файл до
+/// последнего `\n` (`JsonlSessionStore._repair`, `jsonl_session_store.dart`),
+/// а если хвост цел, но без `\n` — дописывает перевод строки, поэтому
+/// склейки записей нет. Битая строка в середине файла — [StateError] с
+/// номером строки.
 List<Map<String, Object?>> readSessionJournal(Directory sessionsDir) {
   final files = sessionsDir.existsSync()
       ? [
@@ -331,17 +337,31 @@ List<Map<String, Object?>> readSessionJournal(Directory sessionsDir) {
     );
   }
   final records = <Map<String, Object?>>[];
-  for (final line in files.single.readAsLinesSync()) {
+  final lines = files.single.readAsStringSync().split('\n');
+  // Последний элемент после `split('\n')` — хвост после последнего перевода
+  // строки: пустой при целом файле, иначе недописанная запись.
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
     if (line.trim().isEmpty) {
       continue;
     }
+    final isTail = i == lines.length - 1;
     try {
       final decoded = jsonDecode(line);
       if (decoded is Map<String, Object?>) {
         records.add(decoded);
       }
-    } on FormatException {
-      // Строка ещё пишется: следующий опрос увидит её целиком.
+    } on FormatException catch (e) {
+      if (isTail) {
+        // Строка ещё пишется (опрос во время работы писателя) или процесс
+        // убит посреди записи: писатель при открытии сессии сам карантинит и
+        // отрезает такой хвост (`JsonlSessionStore._repair`).
+        continue;
+      }
+      // Битая строка в середине — дефект журнала, прятать её нельзя.
+      throw StateError(
+        'битая строка журнала ${files.single.path}:${i + 1}: ${e.message}',
+      );
     }
   }
   return records;

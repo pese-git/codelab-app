@@ -41,6 +41,15 @@ import '../embedded_agent_config.dart';
 /// экземпляр передаётся серверу ACP, базовому окружению и фабрике `localEnv`.
 /// [onAssembled] — шов теста: получает конфигурацию и службы, переданные
 /// сборке агента (проверка «один стиль»); рабочий код его не задаёт.
+///
+/// Проба процессов (design.md change `add-background-jobs`, D17.1, D13.1
+/// «Проводка»): по умолчанию [localProcessProbe] выключен, и в службах хоста
+/// `processProbe == null`. Открыватель общий для фикстур и журналов сессий, а
+/// pid из фикстур нельзя проверять на настоящей машине — прогоны остаются
+/// детерминированными. Сквозному тесту восстановления после сбоя (настоящие
+/// процессы, сирота прошлого запуска) нужна живая проверка, поэтому он
+/// передаёт `localProcessProbe: true` — тогда в службы кладётся
+/// `LocalProcessProbe()`.
 EmbeddedAgentOpener scriptedEmbeddedAgentOpener({
   required Map<String, Object?> llm,
   required String codelabHome,
@@ -49,6 +58,7 @@ EmbeddedAgentOpener scriptedEmbeddedAgentOpener({
   String? permissionMode,
   String? sessionsDir,
   List<String> models = const [],
+  bool localProcessProbe = false,
   Clock clock = const SystemClock(),
   IdGenerator? ids,
   void Function(EmbeddedAgentConfig config, EmbeddedHostServices services)?
@@ -155,6 +165,8 @@ EmbeddedAgentOpener scriptedEmbeddedAgentOpener({
       // открывателю не задать, поэтому навыков он фактически не видит.
       skillFiles: loader,
       hostFiles: env,
+      // Только по явной просьбе (D17.1): умолчание — без пробы, см. doc выше.
+      processProbe: localProcessProbe ? LocalProcessProbe() : null,
     );
     onAssembled?.call(agentConfig, services);
     return assembleEmbeddedAgent(

@@ -21,6 +21,10 @@
 // идёт один раз — в `test:e2e:cli` (D5 change `add-cli-e2e-agent-matrix`).
 // Только macOS и Linux: на Windows время старта процесса не читается
 // (D13.1, Q6).
+// Суммарный срок `killed` (3 ожидания по `_deadline`, выход процесса 1 и
+// процесс 2 — по 30 с, всего 150 с) должен помещаться в общий `@Timeout`:
+// иначе тест падал бы по нему, а не понятным «не дождались» с выводом
+// процесса и журналом.
 @Timeout(Duration(seconds: 180))
 library;
 
@@ -73,21 +77,35 @@ void main() {
     sessionsDir.createSync();
     Process.runSync('/bin/chmod', ['700', home]);
     // Уникальная длительность: `ps` в уборке опознаёт именно команду теста.
-    sleepArgs = 'sleep ${3000 + Random().nextInt(5000)}';
+    // Небольшая: если уборка всё же не сработает, сирота исчезнет сам через
+    // 10-20 минут, а не через часы (тест живёт секунды).
+    sleepArgs = 'sleep ${600 + Random().nextInt(600)}';
   });
 
   tearDown(() async {
     for (final process in cliProcesses) {
       process.kill(ProcessSignal.sigkill);
     }
-    cliProcesses.clear();
-    // Процесс команды — только если `pid` всё ещё принадлежит команде теста
-    // (защита от переиспользованного `pid`, D17.1 «Уборка»).
-    final pid = _readPid(pidfile);
-    if (pid != null && !Platform.isWindows && _commandLine(pid) == sleepArgs) {
-      Process.killPid(pid, ProcessSignal.sigkill);
+    // Дожидаемся выхода убитых процессов (в `owner-alive` процесс 1 ещё жив):
+    // иначе они пишут в каталог, который удаляем (AGENTS.md §12). Срок
+    // ограничен, чтобы зависший выход не подвесил весь файл.
+    for (final process in cliProcesses) {
+      try {
+        await process.exitCode.timeout(const Duration(seconds: 30));
+      } on TimeoutException {
+        // Не вышел за срок: уборка каталога ниже всё равно идёт.
+      }
     }
-    tmp.deleteSync(recursive: true);
+    cliProcesses.clear();
+    final pid = _readPid(pidfile);
+    if (pid != null && !Platform.isWindows) {
+      _killIfOurs(pid, pidfile, sleepArgs);
+    }
+    try {
+      tmp.deleteSync(recursive: true);
+    } on FileSystemException {
+      // Гонка с ещё не вышедшим процессом не должна маскировать исход теста.
+    }
   });
 
   /// Окружение процесса CLI со сценарием модели [script].
@@ -173,6 +191,7 @@ void main() {
       'pidfile $pidfile',
       () => _readPid(pidfile),
       first,
+      sessionsDir,
     );
     final running = await _poll<Map<String, Object?>>(
       'запись job running с pid $commandPid',
@@ -184,6 +203,7 @@ void main() {
             r,
       ].firstOrNull,
       first,
+      sessionsDir,
     );
     // Без пробы в точке входа (до задачи 2.20) `ownerPid` нет (D13.8).
     expect(
@@ -198,13 +218,21 @@ void main() {
     ['-C', project, '-c', '-p', _userWords],
     environment: env('second', secondScript()),
     entry: CliEntry.scriptedEmbedded,
+    // Срок процесса 2 входит в суммарный срок `killed` (см. [_deadline]).
+    timeout: _deadline,
   );
 
   /// Процесс 1 убит `SIGKILL`; ждём его выход (иначе зомби, ложный
   /// `owner_alive`).
   Future<void> crashFirst(CliProcess first) async {
     first.kill(ProcessSignal.sigkill);
-    await first.exitCode.timeout(const Duration(seconds: 30));
+    try {
+      await first.exitCode.timeout(const Duration(seconds: 30));
+    } on TimeoutException {
+      throw TimeoutException(
+        'процесс 1 не вышел после SIGKILL\n${_diagnostics(sessionsDir, first)}',
+      );
+    }
   }
 
   Map<String, Object?> lastJobRecord(String jobId) => [
@@ -231,7 +259,12 @@ void main() {
 
       final second = await runSecond();
       expect(second.exitCode, 0, reason: '$second');
-      await _pollUntil('команда не жива', () => !_alive(job.commandPid));
+      await _pollUntil(
+        'команда не жива',
+        () => !_alive(job.commandPid),
+        context: () =>
+            '${_diagnostics(sessionsDir, first)}\nпроцесс 2: $second',
+      );
 
       final last = lastJobRecord(job.jobId);
       expect(last['status'], 'interrupted', reason: '$last');
@@ -252,10 +285,17 @@ void main() {
       final first = await startFirst();
       final job = await waitRunning(first);
       await crashFirst(first);
-      Process.killPid(job.commandPid, ProcessSignal.sigkill);
+      // Команда обязана умереть: не наша команда (ошибка теста) — fail, а не
+      // тихий пропуск, иначе `gone` проверил бы не то состояние.
+      expect(
+        _killIfOurs(job.commandPid, pidfile, sleepArgs),
+        isTrue,
+        reason: 'pid ${job.commandPid} не принадлежит команде теста',
+      );
       await _pollUntil(
         'команда не жива до процесса 2',
         () => !_alive(job.commandPid),
+        context: () => _diagnostics(sessionsDir, first),
       );
 
       final second = await runSecond();
@@ -302,7 +342,11 @@ void main() {
 }
 
 /// Крайний срок ожидания условий журнала и процессов.
-const _deadline = Duration(seconds: 60);
+///
+/// 30 с: `killed` ждёт трижды (pidfile, запись `running`, смерть команды),
+/// плюс выход процесса 1 и сам процесс 2 (`runSecond`) по 30 с —
+/// 5×30 = 150 с < `@Timeout` 180 с.
+const _deadline = Duration(seconds: 30);
 
 /// Опрашивает [probe], пока он не вернёт не-`null`; крайний срок
 /// [_deadline]. [watched] — процесс CLI: если он завершился раньше, ожидание
@@ -311,6 +355,7 @@ Future<T> _poll<T extends Object>(
   String what,
   T? Function() probe,
   CliProcess watched,
+  Directory sessionsDir,
 ) async {
   var exited = false;
   unawaited(watched.exitCode.then((_) => exited = true));
@@ -323,22 +368,28 @@ Future<T> _poll<T extends Object>(
     if (exited) {
       throw StateError(
         'процесс 1 завершился до появления: $what\n'
-        'stdout:\n${watched.stdoutText}\nstderr:\n${watched.stderrText}',
+        '${_diagnostics(sessionsDir, watched)}',
       );
     }
     if (DateTime.now().isAfter(end)) {
-      throw TimeoutException('не дождались: $what');
+      throw TimeoutException(
+        'не дождались: $what\n${_diagnostics(sessionsDir, watched)}',
+      );
     }
     await Future<void>.delayed(const Duration(milliseconds: 25));
   }
 }
 
 /// Опрашивает [condition] до `true`; крайний срок [_deadline].
-Future<void> _pollUntil(String what, bool Function() condition) async {
+Future<void> _pollUntil(
+  String what,
+  bool Function() condition, {
+  required String Function() context,
+}) async {
   final end = DateTime.now().add(_deadline);
   while (!condition()) {
     if (DateTime.now().isAfter(end)) {
-      throw TimeoutException('не дождались: $what');
+      throw TimeoutException('не дождались: $what\n${context()}');
     }
     await Future<void>.delayed(const Duration(milliseconds: 25));
   }
@@ -357,5 +408,46 @@ bool _alive(int pid) => Process.runSync('kill', ['-0', '$pid']).exitCode == 0;
 
 /// Командная строка процесса (`ps -o args=`); пусто, если процесса нет.
 String _commandLine(int pid) =>
-    (Process.runSync('ps', ['-o', 'args=', '-p', '$pid']).stdout as String)
+    (Process.runSync('ps', ['-ww', '-o', 'args=', '-p', '$pid']).stdout
+            as String)
         .trim();
+
+/// Вывод наблюдаемого процесса и сырой журнал для сообщения об ошибке:
+/// падение на CI разбирается без повторного прогона (AGENTS.md §16).
+String _diagnostics(Directory sessionsDir, CliProcess process) {
+  const limit = 8000;
+  final journal = StringBuffer();
+  if (sessionsDir.existsSync()) {
+    for (final entity in sessionsDir.listSync(recursive: true)) {
+      if (entity is File && entity.path.endsWith('.jsonl')) {
+        final text = entity.readAsStringSync();
+        journal
+          ..writeln('журнал ${entity.path}:')
+          ..writeln(
+            text.length > limit
+                ? '…(обрезано)…${text.substring(text.length - limit)}'
+                : text,
+          );
+      }
+    }
+  }
+  return 'stdout:\n${process.stdoutText}\nstderr:\n${process.stderrText}\n'
+      '$journal';
+}
+
+/// Убивает процесс [pid], только если он принадлежит команде теста; `true`,
+/// если убит. Защита от переиспользованного `pid` (D17.1 «Уборка»).
+///
+/// Команда — это либо `sleep N` (после `exec`), либо ещё `sh -c "echo $$ >
+/// pidfile; exec sleep N"` (тест упал между записью `pidfile` и `exec`): у
+/// второго в аргументах есть путь `pidfile` и `sleep N` в конце.
+bool _killIfOurs(int pid, String pidfile, String sleepArgs) {
+  final args = _commandLine(pid);
+  final ours =
+      args == sleepArgs || (args.contains(pidfile) && args.endsWith(sleepArgs));
+  if (!ours) {
+    return false;
+  }
+  Process.killPid(pid, ProcessSignal.sigkill);
+  return true;
+}

@@ -61,7 +61,7 @@
 | Перезагрузка конфигурации | `FileConfigSource` (он же `projectConfig`) | нет |
 | Файлы проекта и навыки | `ProjectFilesLoader` с `$CODELAB_HOME` и домашним каталогом пользователя | тот же загрузчик без обоих (`home: null`) |
 | Память последней модели | `FileLastModelStore` над `$CODELAB_HOME` | нет |
-| Проба процессов (`processProbe`) | `LocalProcessProbe()`: фоновые задачи пишут `host` и время старта, при открытии сессии после сбоя опознанный процесс-сирота завершается | `null`: процессы не проверяются, исход восстановления `unknown` |
+| Проба процессов (`processProbe`) | `LocalProcessProbe()`: фоновые задачи пишут `host` и время старта, при открытии сессии после сбоя опознанный процесс-сирота завершается | `null` по умолчанию: процессы не проверяются, исход восстановления `unknown`; с параметром `localProcessProbe: true` — `LocalProcessProbe()` |
 | Пути PERM-11 | `agentConfigPathsFor` | нет |
 | MCP | `McpClientConnector`, `Random.secure()` | `McpClientConnector`, `Random(0)`; серверы фикстур в процесс не передаются |
 | Идентификаторы | `RandomIdGenerator(Random.secure())` | параметр `ids` или случайные |
