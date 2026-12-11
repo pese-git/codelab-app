@@ -1,6 +1,7 @@
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:test/test.dart';
 
+import '../support/fake_terminal_process.dart';
 import '../support/spawning_env.dart';
 import 'executor_harness.dart';
 import 'job_tools_rig.dart';
@@ -74,6 +75,36 @@ void main() {
       'Background job ${j.id} is not running (state: exited 2).',
     );
     expect(p.killCalls, 0);
+  });
+
+  test('scenario "Выход до job_kill" (терминал): процесс вышел после '
+      'последнего опроса — is not running, kill() не вызван', () async {
+    final process = FakeTerminalProcess();
+    final started = await h.jobs!.start(
+      JobSpec(
+        toolCallId: 'launch',
+        command: 'flutter run',
+        cwd: '/proj',
+        maxDuration: const Duration(hours: 1),
+      ),
+      process,
+    );
+    final j = switch (started) {
+      Ok(:final value) => value,
+      Err(:final error) => fail('start refused: $error'),
+    };
+    // Выход виден только внеочередному опросу перед job_kill (D15.3).
+    process.exitStatus = const ExecExit(exitCode: 3);
+
+    final outcome = await h.run('job_kill', {'id': j.id});
+
+    expect(outcome.outcome, ToolOutcome.completed);
+    expect(
+      textOf(outcome),
+      'Background job ${j.id} is not running (state: exited 3).',
+    );
+    expect(process.killCalls, 0);
+    expect(h.jobs!.pendingNotices.map((n) => n.job.state), [JobState.exited]);
   });
 
   test('a second job_kill of the same job says it is not running', () async {
