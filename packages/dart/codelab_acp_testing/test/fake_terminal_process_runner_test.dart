@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
+import 'package:codelab_client_acp/codelab_client_acp.dart';
 import 'package:test/test.dart';
 
 /// Сигнал `changes` у `FakeTerminalProcessHandle` (design.md D3, D5):
@@ -87,5 +89,104 @@ void main() {
 
       await lateDone.future.timeout(const Duration(seconds: 1));
     });
+  });
+
+  /// Ограниченное чтение хвоста (design.md D3, spec acp-terminal-client
+  /// «Ограниченное чтение хвоста вывода terminal-процесса»): фейк обязан
+  /// держать тот же контракт, что настоящий адаптер.
+  group('FakeTerminalProcessHandle.outputTail', () {
+    test('буфер короче предела даёт весь output и cut: false', () {
+      final handle = FakeTerminalProcessHandle()..appendOutput('hello');
+
+      final tail = handle.outputTail(100);
+
+      expect(tail.text, 'hello');
+      expect(tail.cut, isFalse);
+    });
+
+    test('буфер ровно в предел не считается обрезанным', () {
+      final handle = FakeTerminalProcessHandle()..appendOutput('hello');
+
+      final tail = handle.outputTail(5);
+
+      expect(tail.text, 'hello');
+      expect(tail.cut, isFalse);
+    });
+
+    test('пустой буфер даёт пустой текст и cut: false', () {
+      final tail = FakeTerminalProcessHandle().outputTail(10);
+
+      expect(tail.text, isEmpty);
+      expect(tail.cut, isFalse);
+    });
+
+    test('длинный буфер даёт не больше maxBytes байт и cut: true', () {
+      final handle = FakeTerminalProcessHandle()..appendOutput('0123456789');
+
+      final tail = handle.outputTail(4);
+
+      expect(tail.text, '6789');
+      expect(utf8.encode(tail.text).length, lessThanOrEqualTo(4));
+      expect(tail.cut, isTrue);
+    });
+
+    test('граница внутри многобайтового символа сдвигается без U+FFFD', () {
+      // «я» — 2 байта UTF-8; 5 символов = 10 байт. Предел 5 байт попадает
+      // на байт продолжения: начало сдвигается к границе символа.
+      final handle = FakeTerminalProcessHandle()..appendOutput('яяяяя');
+
+      final tail = handle.outputTail(5);
+
+      expect(tail.text, 'яя');
+      expect(tail.text, isNot(contains('\uFFFD')));
+      expect(utf8.encode(tail.text).length, lessThanOrEqualTo(5));
+      expect(tail.cut, isTrue);
+    });
+
+    test('4-байтовый символ на границе не даёт U+FFFD', () {
+      final handle = FakeTerminalProcessHandle()..appendOutput('a😀😀');
+
+      final tail = handle.outputTail(6);
+
+      expect(tail.text, '😀');
+      expect(tail.text, isNot(contains('\uFFFD')));
+      expect(tail.cut, isTrue);
+    });
+
+    test('чтение не меняет output и truncated', () {
+      final handle = FakeTerminalProcessHandle(outputByteLimit: 8)
+        ..appendOutput('0123456789');
+      final outputBefore = handle.output;
+      final truncatedBefore = handle.truncated;
+
+      handle.outputTail(3);
+      handle.outputTail(3);
+
+      expect(handle.output, outputBefore);
+      expect(handle.truncated, truncatedBefore);
+      expect(truncatedBefore, isTrue);
+    });
+
+    test('после обрезки по outputByteLimit хвост берётся из буфера', () {
+      final handle = FakeTerminalProcessHandle(outputByteLimit: 8)
+        ..appendOutput('0123456789');
+
+      final whole = handle.outputTail(100);
+      final part = handle.outputTail(3);
+
+      expect(whole.text, '23456789');
+      expect(whole.cut, isFalse, reason: 'cut не зависит от truncated');
+      expect(handle.truncated, isTrue);
+      expect(part.text, '789');
+      expect(part.cut, isTrue);
+    });
+
+    for (final maxBytes in [0, -1]) {
+      test('maxBytes = $maxBytes бросает ArgumentError', () {
+        final handle = FakeTerminalProcessHandle()..appendOutput('abc');
+
+        expect(() => handle.outputTail(maxBytes), throwsArgumentError);
+      });
+    }
   });
 }
