@@ -68,6 +68,10 @@ const projectionTable = <Type, String>{
   SubagentStarted: 'not sent: log subagent.start',
   SubagentProgress: 'not sent: the progress line is ToolCallProgress(agent)',
   SubagentFinished: 'not sent: its data go into ToolCallFinished(agent)',
+  // События фоновых задач (change `add-background-jobs`, D13.3, D18): только
+  // записи журнала `job`; клиент видит обычный `tool_call` вызова `exec`.
+  JobStarted: 'not sent: journal record job (running)',
+  JobSettled: 'not sent: journal record job (final)',
   SubagentActivity:
       'tool_call/tool_call_update of the call by the subagentToolCalls '
       'consent, a chained toolCallId; not sent without it',
@@ -122,7 +126,9 @@ List<acp.SessionUpdate> projectEvent(
   TurnEnded() ||
   SubagentStarted() ||
   SubagentProgress() ||
-  SubagentFinished() => const [],
+  SubagentFinished() ||
+  JobStarted() ||
+  JobSettled() => const [],
   SubagentActivity(:final event) =>
     subagentPrefix == null
         ? const []

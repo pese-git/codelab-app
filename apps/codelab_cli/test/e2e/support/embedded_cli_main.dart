@@ -16,7 +16,12 @@
 //   (обязательно);
 // * `CODELAB_E2E_PERMISSION_MODE` — режим разрешений сессии (необязательно);
 // * `CODELAB_E2E_MODELS` — модели каталога `provider/model` через запятую;
-// * `CODELAB_E2E_SESSIONS_DIR` — журнал сессий, иначе `$CODELAB_HOME/sessions`.
+// * `CODELAB_E2E_SESSIONS_DIR` — журнал сессий, иначе `$CODELAB_HOME/sessions`;
+// * `CODELAB_E2E_PROCESS_PROBE` — `1` включает настоящую пробу локального
+//   процесса (`localProcessProbe: true`): восстановление после сбоя проверяет
+//   живость `ownerPid` и `pid` фоновых задач (design.md change
+//   `add-background-jobs`, D17.1). Иначе проба выключена, исход `unknown` —
+//   умолчание остальных e2e не меняется.
 import 'dart:convert';
 import 'dart:io';
 
@@ -45,6 +50,7 @@ Future<void> main(List<String> args) async {
     permissionMode: environment['CODELAB_E2E_PERMISSION_MODE'],
     sessionsDir: environment['CODELAB_E2E_SESSIONS_DIR'] ?? '$home/sessions',
     models: models == null ? const [] : models.split(','),
+    localProcessProbe: environment['CODELAB_E2E_PROCESS_PROBE'] == '1',
   );
   // `exit`, а не `exitCode`: подписки на stdin и сигналы держали бы процесс
   // живым после завершения клиента (как в `bin/codelab.dart`).

@@ -72,6 +72,7 @@ import '../session/summary.dart';
 import '../session/tree.dart';
 import '../tools/agent_tool.dart';
 import '../jobs/job_manager.dart';
+import '../jobs/job_recovery.dart';
 import '../jobs/job_notice_text.dart';
 import '../jobs/job_types.dart' show JobId, JobNotice;
 import '../jobs/jobs_config.dart';
@@ -790,6 +791,29 @@ final class AgentRuntimeImpl implements AgentRuntime {
     List<McpServerConfig> mcpServers = const [],
   }) async {
     final start = _applied;
+    // D13.8, «Гонка `close()` и `loadSession`»: закрывающаяся сессия того же
+    // id считается открытой, пока `close()` не завершён, — журнал читается
+    // после её итоговых записей, и задачи закрываемой сессии не принимаются
+    // за сирот. Отдельного срока нет (Q16): сроки задаёт сам `close()`.
+    for (final closing in [
+      for (final s in _sessions)
+        if (s.id == id && s._closing != null) s._closing!,
+    ]) {
+      try {
+        await closing;
+      } on Object {
+        // Ошибка закрытия — дело вызвавшего `close()`; для нас важен конец.
+      }
+    }
+    // D13.8, «Гонка `close()` и `loadSession`»: ответ «в рантайме открыта
+    // другая сессия с тем же id» фиксируется СИНХРОННО сразу после ожидания и
+    // до чтения журнала — он описывает состояние не позже снимка. Ленивое
+    // вычисление после `_store.open` принимало задачи сессии, закрытой между
+    // чтением и проверкой, за сирот. Закрытая сессия (`_closeDone`) открытой
+    // не считается: её итог уже в журнале; начавшая закрываться после
+    // ожидания остаётся живым владельцем (безопасная сторона). Открываемой
+    // сессии в `_sessions` ещё нет, поэтому `identical` не нужен.
+    final ownerSessionOpen = _sessions.any((s) => s.id == id && !s._closeDone);
     final snapshot = await _store.open(id);
     final restored = buildLlmContext(snapshot);
     final resolved = await _canonicalCwd(cwd ?? snapshot.header.cwd);
@@ -842,6 +866,9 @@ final class AgentRuntimeImpl implements AgentRuntime {
     );
     try {
       await session._heal();
+      // Задачи, оставшиеся `running` после сбоя, — до выдачи сессии, а не
+      // лениво на первом `prompt()` (D13.5).
+      await session._recoverJobs(ownerSessionOpen: ownerSessionOpen);
       if (restored.model case final journal?
           when journal.provider != chosen.provider ||
               journal.modelId != chosen.id) {
@@ -1972,6 +1999,11 @@ final class AgentRuntimeImpl implements AgentRuntime {
             logger: BoundLogger(logger, {'session_id': id.value}),
             maxRunning: jobsConfig.maxRunning,
             bufferBytes: jobsConfig.bufferBytes,
+            // Журнал задач (D13.3): ожидаемый вызов через очередь агента, как у
+            // субагентов; `session` появится ниже, замыкание читает его позже.
+            sessionId: id,
+            probe: services.processProbe,
+            emit: (event) => session._agent.emit(event),
           )
         : null;
     if ((readOnlyRoots.isNotEmpty || jobsOn) &&
@@ -4672,8 +4704,19 @@ final class _Session implements AgentSession {
   @override
   bool get isClosed => _closed;
 
+  /// Закрытие, начатое первым вызовом [close]; `null` — не начато. Нужен
+  /// `loadSession` того же id (D13.8, «Гонка `close()` и `loadSession`»).
+  Future<void>? _closing;
+
+  /// `close()` завершён целиком (включая `jobs.closeAll()` и сброс писателя).
+  var _closeDone = false;
+
+  /// Идемпотентно: повторный вызов возвращает тот же `Future`.
   @override
-  Future<void> close() async {
+  Future<void> close() =>
+      _closing ??= _close().whenComplete(() => _closeDone = true);
+
+  Future<void> _close() async {
     _closed = true;
     _pendingMcp = null;
     _cancelBuiltin();
@@ -4751,6 +4794,99 @@ final class _Session implements AgentSession {
     for (final template in interruptedChildren) {
       await _healChild(template, healer: id, depth: 1, visited: visited);
     }
+  }
+
+  /// Восстановление фоновых задач после сбоя (`agent-sessions`
+  /// «Восстановление фоновых задач после сбоя»; design.md change
+  /// `add-background-jobs`, D13.5–D13.7): сироты опознаются и завершаются
+  /// пробой, для каждой дописывается `interrupted` с исходом, затем
+  /// ожидающие уведомления журнала встают в очередь менеджера (если он есть;
+  /// иначе остаются ожидающими в журнале до открытия с фоновым режимом).
+  /// Вызывается один раз из `loadSession` после [_heal].
+  ///
+  /// Задачи и уведомления живого владельца (`ownerPid`, D13.8) не трогаются:
+  /// лог `job.recovery action: owner_alive` без pid, записи нет.
+  Future<void> _recoverJobs({required bool ownerSessionOpen}) async {
+    final probe = _services.processProbe;
+    final owner = OwnerLiveness(
+      probe: probe,
+      ownerSessionOpen: () => ownerSessionOpen,
+      clock: _services.clock,
+    );
+    final result = await recoverOrphans(
+      snapshot: _writer.snapshot,
+      probe: probe,
+      owner: owner,
+      clock: _services.clock,
+      logger: _logger,
+    );
+    final recovered = result.jobs;
+    if (result.skipped > 0) {
+      // Один лог на открытие, без `job_id` и полей записей (D13.9, мера 8).
+      _logger.log(
+        LogLevel.warning,
+        'job.recovery_skipped',
+        fields: {
+          'session_id': id.value,
+          'skipped': result.skipped,
+          'limit': recoveryMaxRecords,
+          'owner_limit': recoveryMaxOwners,
+        },
+      );
+    }
+    for (final job in recovered) {
+      final outcome = job.outcome;
+      if (outcome == null) {
+        _logger.log(
+          LogLevel.info,
+          'job.recovery',
+          fields: {
+            'session_id': id.value,
+            'job_id': job.running.jobId,
+            'action': 'owner_alive',
+          },
+        );
+        continue;
+      }
+      await _writer.append(
+        (rid, parent, at) => interruptedRecord(
+          job.running,
+          outcome,
+          id: rid,
+          parentId: parent,
+          timestamp: at,
+          // Владелец уведомления — мы, если его примет наш менеджер (D13.8).
+          ownerPid: _jobs == null ? null : probe?.pid,
+          pidConfirmed: job.pidConfirmed,
+        ),
+        durable: true,
+      );
+      // Без команды, `cwd` и `pid` (D9, D13.6).
+      _logger.log(
+        LogLevel.info,
+        'job.recovery',
+        fields: {
+          'session_id': id.value,
+          'job_id': job.running.jobId,
+          'action': outcome.wire,
+        },
+      );
+    }
+    final jobs = _jobs;
+    if (jobs == null) return;
+    final snapshot = _writer.snapshot;
+    jobs.restoreFromJournal(
+      knownIds: knownJobIds(snapshot),
+      notices: await pendingJobNotices(
+        snapshot,
+        owner: owner,
+        // Записи этого открытия проверку владельца не проходят (D13.7).
+        recoveredJobIds: {
+          for (final job in recovered)
+            if (job.outcome != null) job.running.jobId,
+        },
+      ),
+    );
   }
 
   /// Предел глубины лечения: `subagents.max_depth` не больше 3 (D3), журнал

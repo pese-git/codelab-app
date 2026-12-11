@@ -4,6 +4,7 @@ import 'dart:io' as io;
 import 'dart:typed_data';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
+import 'package:meta/meta.dart';
 
 import '../env/host_variables.dart';
 import '../env/local_host_paths.dart';
@@ -108,7 +109,7 @@ final class StdioMcpTransportFactory implements McpTransportFactory {
 /// завершается нормально при любом конце — выход процесса, [close], слишком
 /// длинная строка.
 final class StdioProcessTransport implements McpTransport {
-  StdioProcessTransport._(this._process, this._server, this._logger) {
+  StdioProcessTransport._(this._process, this._server, this._logger, this._ps) {
     _incoming = StreamController<String>(
       onPause: () => _stdoutSubscription.pause(),
       onResume: () => _stdoutSubscription.resume(),
@@ -152,6 +153,7 @@ final class StdioProcessTransport implements McpTransport {
     required Map<String, String> hostEnvironment,
     required Logger logger,
     HostPaths? hostPaths,
+    @visibleForTesting String? ps,
   }) async {
     final workingDirectory = (hostPaths ?? localHostPaths).toHost(cwd);
     if (workingDirectory == null) {
@@ -180,12 +182,15 @@ final class StdioProcessTransport implements McpTransport {
       // значения, а их в логах быть не должно (D13).
       throw const McpTransportException('spawn failed: invalid arguments');
     }
-    return StdioProcessTransport._(process, server.name, logger);
+    return StdioProcessTransport._(process, server.name, logger, ps);
   }
 
   final io.Process _process;
   final String _server;
   final Logger _logger;
+
+  /// Путь к `ps` вместо найденного по умолчанию (шов тестов «без ps»).
+  final String? _ps;
 
   late final StreamController<String> _incoming;
   late final StreamSubscription<List<int>> _stdoutSubscription;
@@ -250,19 +255,39 @@ final class StdioProcessTransport implements McpTransport {
   @override
   Future<void> close() => _closing ??= _shutdown();
 
-  /// EOF → 2 с → `SIGTERM` дереву → 5 с → `SIGKILL` (D9, «Закрытие»).
+  /// EOF → 2 с → `SIGTERM` дереву → 5 с → `SIGKILL` (D9, «Закрытие»;
+  /// design.md change `add-background-jobs`, D13.9, мера 3).
+  ///
+  /// Без снимка таблицы процессов (нет `ps` из списка абсолютных путей,
+  /// ненулевой код, срок) закрытие не отменяется: EOF корню идёт всегда,
+  /// ошибки снимка и остановки ловятся (потомки не обойдены), корень
+  /// останавливает `terminateTree` по handle. [close] не бросает и доходит до
+  /// `_done`.
   Future<void> _shutdown() async {
     _closeRequested = true;
+    // Ошибка снимка или остановки — один лог на закрытие (D13.9, мера 6).
+    var walkFailed = false;
     // Потомков снимаем ДО закрытия stdin: если корень выйдет по EOF, они
     // отдадутся init, и найти их по дереву уже нельзя. `npx`-обёртка
     // порождает сервер, который может пережить корень.
-    final family = await descendantsOf(_process.pid);
+    List<int> family;
+    try {
+      family = await descendantsOf(_process.pid, ps: _ps);
+    } on Object {
+      walkFailed = true;
+      family = const [];
+    }
     // Не ждём закрытия: при полном канале и сервере, который не читает,
     // `close()` stdin зависло бы навсегда.
     _process.stdin.close().then<void>((_) {}, onError: (Object _) {});
     final exited = await _exitCode(_exitAfterEof);
     if (exited == null) {
-      await terminateTree(_process, grace: _exitAfterTerm);
+      try {
+        await terminateTree(_process, grace: _exitAfterTerm, ps: _ps);
+      } on Object {
+        // Корень остановлен по handle; не обойдены только потомки.
+        walkFailed = true;
+      }
       // `terminateTree` шлёт `SIGKILL` и не ждёт выхода.
       final killed = await _exitCode(_exitAfterKill);
       if (killed == null) {
@@ -272,7 +297,20 @@ final class StdioProcessTransport implements McpTransport {
       }
     }
     // Потомки, пережившие корень (проигнорировали EOF): SIGTERM, 5 с, SIGKILL.
-    await terminatePids(family, grace: _exitAfterTerm);
+    try {
+      await terminatePids(family, grace: _exitAfterTerm, ps: _ps);
+    } on Object {
+      // Проверка присутствия не удалась: потомки не подтверждены.
+      walkFailed = true;
+    }
+    if (walkFailed) {
+      // Только имя сервера, без текста ошибки: в нём мог бы быть путь `ps`.
+      _logger.log(
+        LogLevel.warning,
+        'mcp.server.tree_walk_failed',
+        fields: {'server': _server},
+      );
+    }
     await _done.future;
   }
 

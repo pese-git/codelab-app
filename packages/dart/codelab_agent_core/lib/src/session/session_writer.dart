@@ -1,4 +1,6 @@
 import '../commands/expand_command.dart' show CommandRef;
+import '../env/background_shell.dart' show BackgroundEnvKind;
+import '../jobs/job_types.dart';
 import '../llm/messages.dart';
 import '../loop/agent_events.dart';
 import '../subagents/subagent_report.dart' show failureWire;
@@ -82,10 +84,22 @@ final class SessionWriter {
   /// `add-agent-project-files`, D8).
   final _commands = Expando<CommandRef>();
   final _meta = <String, ToolMeta>{};
+
+  /// `JobStarted` задач этой сессии: итоговая запись `job` повторяет их
+  /// неизменяемые поля (`procStart`, `host`, `maxDurationMs`), которых нет в
+  /// снимке `JobSettled` (design.md change `add-background-jobs`, D13.4).
+  final _jobStarts = <String, JobStarted>{};
   final _finished = <String, ToolCallFinished>{};
 
   /// Ход, запись которого не удалась: до следующего `TurnStarted` писатель
   /// молчит, иначе в журнале появились бы записи с пропуском посередине.
+  ///
+  /// Предел для записей `job` (design.md change `add-background-jobs`, D13.3):
+  /// в этом окне они тоже пропускаются, задача работает, а её `running` или
+  /// итог в журнал не попадает. Пропуск не молчаливый: на каждое событие
+  /// `JobStarted`/`JobSettled` — лог `job.record_skipped`. Обход `_failed` для
+  /// `job` отвергнут: запись легла бы на лист после пропущенных сообщений
+  /// хода, а цепочка `parentId` описывает именно этот порядок.
   var _failed = false;
 
   SessionId get _id => _snapshot.header.id;
@@ -102,7 +116,24 @@ final class SessionWriter {
     if (event is TurnStarted) {
       _failed = false;
     }
+    // Запоминаем до проверки сбоя: итог задачи, начатой до сбоя записи, всё
+    // равно должен повторить неизменяемые поля `running` (D13.4).
+    if (event is JobStarted) {
+      _jobStarts[event.job.id] = event;
+    }
     if (_failed) {
+      final skipped = switch (event) {
+        JobStarted(:final job) || JobSettled(:final job) => job.id,
+        _ => null,
+      };
+      if (skipped != null) {
+        // Без команды и `cwd`: только корреляция (D9, D13.3).
+        _logger.log(
+          LogLevel.warning,
+          'job.record_skipped',
+          fields: {'session_id': _id.value, 'job_id': skipped},
+        );
+      }
       return;
     }
     switch (event) {
@@ -219,6 +250,37 @@ final class SessionWriter {
           ),
           durable: true,
         );
+      case JobStarted():
+        // `running` раньше результата `exec` (JOB-2): менеджер ждёт этот
+        // вызов до отдачи результата (D13.3).
+        await _write(
+          (id, parent, at) => _jobRecord(
+            id,
+            parent,
+            at,
+            event.job,
+            started: event,
+            status: JobState.running,
+            ownerPid: event.ownerPid,
+          ),
+          durable: true,
+        );
+      case JobSettled():
+        // Итог — раньше постановки уведомления; `notice: false` только у
+        // остановки моделью (D13.3, D13.4).
+        await _write(
+          (id, parent, at) => _jobRecord(
+            id,
+            parent,
+            at,
+            event.job,
+            started: _jobStarts.remove(event.job.id),
+            status: event.job.state,
+            notice: event.notice ? null : false,
+            ownerPid: event.ownerPid,
+          ),
+          durable: true,
+        );
       case SessionTitleChanged(:final title, :final source):
         // Автозаголовок не перезаписывает пользовательский (SESM-6): решение
         // принимается внутри очереди, по снимку после всех предыдущих записей,
@@ -242,6 +304,40 @@ final class SessionWriter {
         break;
     }
   }
+
+  /// Запись `job` по снимку [job] и неизменяемым полям [started] (D13.4).
+  JobRecord _jobRecord(
+    String id,
+    String? parent,
+    DateTime at,
+    JobSnapshot job, {
+    required JobStarted? started,
+    required JobState status,
+    bool? notice,
+    int? ownerPid,
+  }) => JobRecord(
+    id: id,
+    parentId: parent,
+    timestamp: at,
+    jobId: job.id,
+    toolCallId: job.toolCallId,
+    command: job.command,
+    cwd: job.cwd,
+    kind: job.kind.name,
+    status: status.wire,
+    exitCode: job.exitCode,
+    signal: job.signal,
+    killedBy: job.killedBy?.wire,
+    notice: notice,
+    recovery: job.recovery?.wire,
+    pid: job.kind == BackgroundEnvKind.local ? job.pid : null,
+    procStart: started?.processStart,
+    host: started?.host,
+    ownerPid: ownerPid,
+    startedAt: job.startedAt,
+    endedAt: job.endedAt,
+    maxDurationMs: started?.maxDuration.inMilliseconds ?? 0,
+  );
 
   /// Пишет запись сессии; ошибка хранилища уходит вызывающему, снимок при
   /// этом не меняется.

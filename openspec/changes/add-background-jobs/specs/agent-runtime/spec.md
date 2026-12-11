@@ -45,13 +45,14 @@
 ### Requirement: Фоновые команды сессии
 Сессия с фоновым режимом SHALL владеть одним `JobManager` (design.md change `add-background-jobs`, D4, D5, D8). Он создаётся при открытии сессии, передаётся инструментам через `ToolServices.jobs` и закрывается в `AgentSession.close()`. Других владельцев фоновых процессов в ядре НЕ SHALL быть.
 
-**Состояния задачи** (итерация 1): `running`, `exited`, `killed`, `timedOut`. Всё, кроме `running`, — терминальное и больше не меняется. Переход SHALL выполняться синхронно, до первого `await`: из гонки «выход процесса — `job_kill` — срок жизни — закрытие сессии» выигрывает первый переход, остальные видят терминальное состояние.
+**Состояния задачи** (итерация 1): `running`, `exited`, `killed`, `timedOut`; итерация 2 добавляет `interrupted` — его получает только задача, восстановленная из журнала после сбоя (требование `agent-sessions` «Восстановление фоновых задач после сбоя»). Всё, кроме `running`, — терминальное и больше не меняется. Переход SHALL выполняться синхронно, до первого `await`: из гонки «выход процесса — `job_kill` — срок жизни — закрытие сессии» выигрывает первый переход, остальные видят терминальное состояние.
 
 **Срок жизни**: по истечении `timeout` фоновой команды задача SHALL переходить в `timedOut`, а её дерево процессов — останавливаться. Таймер — от `Clock` хоста (PKG-6).
 
 **Закрытие**:
 - `AgentSession.close()` SHALL останавливать каждую `running`-задачу с причиной `sessionClose`. Задачи останавливаются параллельно, ожидание каждой — не дольше 5 с. Не остановившаяся в срок задача даёт лог `job.kill_timeout` уровня `warning`, её состояние всё равно `killed`.
 - Это закрытие SHALL выполняться и при удалении открытой сессии, при `AgentRuntime.dispose`, при остановке встроенного агента и ACP-сервера.
+- С итерации 2 остановка задач SHALL завершаться до сброса и закрытия писателя журнала: итоговые записи `job` со `killedBy: "session_close"` попадают в журнал, и уведомление о них доставляется при следующем открытии (design.md change `add-background-jobs`, D8, D13.3).
 - Работающие задачи НЕ SHALL делать сессию занятой для `deleteSession`.
 - `session/cancel` и любая другая отмена хода НЕ SHALL останавливать фоновые задачи.
 - `spawn`, завершившийся после начала закрытия, SHALL приводить к немедленной остановке процесса. Задача не регистрируется, а `exec` возвращает `Background commands are not available: the session is closing.` с outcome `failed`.
@@ -73,6 +74,10 @@
 - `job.exit_unknown` (warning) — `session_id`, `job_id`: ожидание выхода процесса завершилось ошибкой, задача считается `exited` без кода;
 - `job.output_error` (warning) — `session_id`, `job_id`: ошибка потока вывода процесса;
 - `job.release_failed` (warning) — `session_id`, `job_id`: `release()` процесса бросил ошибку, задача уже терминальна.
+- `job.recovery` (info, итерация 2) — `session_id`, `job_id`, `action` (`killed`, `left`, `gone`, `unknown` или `owner_alive` — задача или её уведомление оставлены живому агенту-владельцу, D13.8): исход восстановления задачи при открытии сессии; без команды, `cwd`, `pid` и `ownerPid` (design.md change `add-background-jobs`, D13.6). Сбой завершения сироты — `job.kill_failed` с `job_id`: повторная проверка после завершения нашла процесс с тем же временем старта или не смогла его проверить (D13.6); процесс, не опознанный по времени старта (нет `procStart`, нет `ps`, Windows), не завершается и `job.kill_failed` не даёт; цель, которую проба назвала защищённой (`protectedTarget`), даёт `action: unknown` без `job.kill_failed` (D13.9, мера 2);
+- `job.emit_failed` (warning, итерация 2) — `session_id`, `job_id`: событие задачи (`JobStarted`, `JobSettled`) бросил подписчик `Agent.emit`, отличный от писателя журнала; запуск и остановка не отменяются. Сбой хранилища при записи `job` этим логом НЕ SHALL сообщаться: его пишет писатель как `session.append.failed` и отдаёт `AgentError` с `cls: storage` (design.md change `add-background-jobs`, D13.3);
+- `job.record_skipped` (warning, итерация 2) — `session_id`, `job_id`: писатель журнала пропустил запись `job`, потому что после сбоя записи ждёт следующего `TurnStarted` (D13.3, предел).
+- `job.recovery_skipped` (warning, итерация 2) — `session_id`, `skipped`, `limit`, `owner_limit`: открытие сессии обработало не больше `limit` (64) записей `running` с неживым или непроверяемым владельцем и проверило не больше `owner_limit` (16) разных `ownerPid`, а `skipped` записей (сверх любого из пределов) оставило `running` до следующих открытий; один лог на открытие, без `job_id`, команды, `cwd`, `pid` и `ownerPid` (design.md change `add-background-jobs`, D13.8, D13.9, мера 8; решение Q18).
 
 Если `start` отказал после `spawn` (лимит или начатое закрытие, задачи ещё нет), `job.kill_timeout`, `job.kill_failed` и `job.release_failed` SHALL нести `tool_call_id` вызова `exec` вместо `job_id`. Текст ошибки в эти логи НЕ SHALL попадать: он может нести вывод процесса (D9).
 
@@ -123,6 +128,10 @@
 #### Scenario: Закрытие сессии не ставит уведомление
 - **WHEN** у сессии `running`-задача, и вызывается `close()`
 - **THEN** задача `killed` с `killedBy: sessionClose`, очередь уведомлений менеджера пуста (`job_manager_test.dart`)
+
+#### Scenario: Уведомление о закрытии при следующем открытии
+- **WHEN** (итерация 2) сессия с `running`-задачей закрывается, затем открывается `loadSession` и приходит `prompt()`
+- **THEN** в журнале итоговая запись `job` со `status: "killed"` и `killedBy: "session_close"` без `notice` стоит до конца закрытия; модель в этом ходе получает уведомление `The background command was stopped because the session was closed. Its output is no longer available.` ровно один раз (`job_recovery_test.dart`)
 
 #### Scenario: Гонка spawn и закрытия
 - **WHEN** фейковый `spawn` завершается после начала `close()` сессии

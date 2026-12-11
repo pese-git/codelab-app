@@ -165,10 +165,12 @@ EmbeddedAgentOpener localEmbeddedAgentOpener({
   // Ресурсы — только после успешной загрузки конфига и выбора хранилища.
   final owned = httpClient == null;
   final http = httpClient ?? web.Client();
+  // Логгер хоста — для `exec.tree_walk_failed` (D13.9, меры 3 и 6).
   final env = LocalExecutionEnv(
     cwd: cwd,
     hostPaths: style,
     hostEnvironment: environment,
+    logger: logger,
   );
   final loader = ProjectFilesLoader(
     home: home,
@@ -205,9 +207,12 @@ EmbeddedAgentOpener localEmbeddedAgentOpener({
         cwd: sessionCwd,
         hostPaths: style,
         hostEnvironment: environment,
+        logger: logger,
       ),
       sessions: journals,
       usageLedger: JsonlUsageLedgerStore(journals),
+      // Восстановление фоновых задач после сбоя (D13.1).
+      processProbe: LocalProcessProbe(),
       logProviderErrorBodies: logLlmErrorBodies,
       secrets: secrets,
       http: http,

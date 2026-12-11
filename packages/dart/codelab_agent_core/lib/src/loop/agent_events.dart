@@ -1,6 +1,7 @@
 import '../llm/errors.dart';
 import '../llm/messages.dart';
 import '../llm/model_ref.dart';
+import '../jobs/job_types.dart' show JobSnapshot;
 import '../llm/usage.dart';
 import '../permissions/modes.dart';
 import '../tools/agent_tool.dart';
@@ -325,6 +326,70 @@ final class SubagentFinished extends AgentEvent {
   /// Отчёт усечён по `report_max_bytes` или оборван лимитом ответа; писатель
   /// журнала сохраняет признак в итоговой записи `subagent` (D43 п. 5).
   final bool truncated;
+}
+
+/// Фоновая задача зарегистрирована в `JobManager`, результат `exec` ещё не
+/// отдан модели (`agent-core/17-9-background-commands.md` §17.9.10; design.md
+/// change `add-background-jobs`, D13.3).
+///
+/// Событие уровня сессии: писатель журнала пишет запись `job` со `status:
+/// running` (`durable`) раньше `ToolCallFinished(exec)` (JOB-2). Почему
+/// менеджер его *ждёт* (`await emit`), а не публикует в поток: иначе `start`
+/// не мог бы дождаться записи, и сбой процесса сразу после запуска оставил бы
+/// сироту без следа. [processStart] и [host] — от `ProcessProbe` (D13.2); без
+/// пробы пусты. Проекция ACP событие не отправляет (D18).
+final class JobStarted extends AgentEvent {
+  const JobStarted(
+    super.sessionId, {
+    required this.job,
+    required this.maxDuration,
+    this.processStart,
+    this.host,
+    this.ownerPid,
+  });
+
+  /// Снимок задачи в момент запуска (`state: running`).
+  final JobSnapshot job;
+
+  /// Срок жизни задачи (`maxDurationMs` записи).
+  final Duration maxDuration;
+
+  /// Время старта процесса от пробы, целые секунды UTC; `null` — нет пробы,
+  /// pid или время недоступно (`procStart` записи).
+  final DateTime? processStart;
+
+  /// Имя машины агента от пробы; `null` без пробы.
+  final String? host;
+
+  /// Pid процесса агента от пробы (`ownerPid` записи, D13.8, задача 2.4a);
+  /// `null` — нет пробы или она не проверяет жизнь процессов (Windows).
+  final int? ownerPid;
+}
+
+/// Фоновая задача перешла в терминальное состояние (D13.3): писатель
+/// пишет итоговую запись `job` (`durable`) раньше постановки уведомления в
+/// очередь менеджера, поэтому сбой между ними восстанавливается по записи
+/// (D13.7). Последняя запись с данным `jobId` выигрывает. Проекция ACP событие
+/// не отправляет (D18).
+final class JobSettled extends AgentEvent {
+  const JobSettled(
+    super.sessionId, {
+    required this.job,
+    required this.notice,
+    this.ownerPid,
+  });
+
+  /// Снимок задачи после перехода.
+  final JobSnapshot job;
+
+  /// `false` только для остановки моделью (`killedBy: model`): итог ей уже
+  /// сообщил `job_kill`; в журнал пишется `notice: false`.
+  final bool notice;
+
+  /// Pid процесса агента, только если уведомление встало в очередь его
+  /// менеджера (`exited`, `timed_out`): `ownerPid` итоговой записи (D13.8).
+  /// У остановки моделью и закрытия сессии — `null`: держать нечего.
+  final int? ownerPid;
 }
 
 /// Событие потомка, переизлучённое в поток родителя (SUB-24). Обёртка

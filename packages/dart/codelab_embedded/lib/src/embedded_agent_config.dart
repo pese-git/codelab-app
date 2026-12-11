@@ -71,6 +71,7 @@ final class EmbeddedHostServices {
     this.projectConfig,
     this.closeConfigSource,
     this.usageLedger,
+    this.processProbe,
     this.logProviderErrorBodies = false,
   });
 
@@ -100,6 +101,14 @@ final class EmbeddedHostServices {
   /// открывателя и тестов: отчёт `/usage` строится в памяти. Тип из ядра:
   /// основной барель остаётся web-безопасным.
   final UsageLedgerStore? usageLedger;
+
+  /// Проба процессов ОС для фоновых задач (change `add-background-jobs`,
+  /// D13.1): настольный открыватель передаёт `LocalProcessProbe()`; по ней
+  /// `JobManager` пишет `host` и время старта процесса в запись `job`, а
+  /// восстановление опознаёт и завершает сирот. `null` — у основного барела
+  /// (web) и сценарного открывателя без `localProcessProbe`: процессы не
+  /// проверяются. Тип из ядра: основной барель остаётся web-безопасным.
+  final ProcessProbe? processProbe;
 
   final SecretResolver secrets;
 

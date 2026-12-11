@@ -26,6 +26,7 @@
 | `test/web_smoke_test.dart` | то же, что компилирует `web-compile`, на Dart VM: основной барель собирает агента в памяти и закрывает его |
 | `test/io/local_opener_test.dart` | настольный открыватель: ключ из `secrets.yaml` и `CODELAB_SECRET_*`, невалидная конфигурация, конфигурация папки сессии, журнал JSONL, владение HTTP-клиентом, MCP из переданного окружения, чужой профиль |
 | `test/io/local_opener_skills_test.dart`, `test/io/scripted_opener_skills_test.dart` | навыки: чтение файла навыка, запись в каталог навыка запрещена, скрипт навыка, PERM-11 |
+| `test/scripted_opener_probe_test.dart` | проба процессов сценарного открывателя: без `localProcessProbe` `processProbe` в службах хоста равен `null`, с `localProcessProbe: true` — `LocalProcessProbe` (через шов `onAssembled`) |
 | `test/io/last_model_memory_test.dart` | память последней модели: у настольного открывателя есть, у сценарного нет |
 | `test/io/test_secret_store_process_test.dart` | `CODELAB_TEST_SECRET_STORE` действует только в сборке с `-DCODELAB_ALLOW_TEST_SECRETS=true` (отдельный процесс, зонд `test/io/support/secret_store_probe.dart`) |
 
@@ -49,6 +50,12 @@
 | отказ `serve` или шаг остановки | сборку с подменой — см. `test/lifecycle_test.dart` (`group('failure of the agent')`): ей нужны `assembleEmbeddedAgent` из `lib/src/assemble.dart` и параметр `serve` |
 
 Параметр `serve` у `assembleEmbeddedAgent` — тестовый шов: он запускает обслуживание соединения вместо `AcpAgentServer.serve`, чтобы воспроизвести ошибку, которую настоящий сервер извне не вызвать. Хосты его не задают. Из-за него `lifecycle_test.dart` импортирует `package:codelab_embedded/src/assemble.dart` напрямую — единственное исключение из правила «публичный API через барель».
+
+### Включить настоящую пробу процессов
+
+У `scriptedEmbeddedAgentOpener` параметр `localProcessProbe` по умолчанию `false`: в службах хоста `processProbe == null`, и восстановление фоновых задач после сбоя даёт исход `unknown`. Так сделано, потому что открыватель общий для фикстур и журналов сессий, а `pid` из фикстур нельзя проверять на настоящей машине: прогоны должны оставаться детерминированными.
+
+Передайте `localProcessProbe: true` только там, где тест гоняет настоящие процессы и восстановление: фоновая команда, сбой агента, повторное открытие сессии, в котором нужно опознать и завершить сироту или проверить живость владельца. Тогда открыватель кладёт в службы `LocalProcessProbe()`, как настольный. Пример — сквозной e2e CLI: тестовая точка входа включает параметр переменной `CODELAB_E2E_PROCESS_PROBE=1` ([тестирование CLI](../../../../apps/codelab_cli/doc/09-testing.md#восстановление-фоновых-команд-после-сбоя)). Проба на Windows сироту не опознаёт (время старта процесса не читается), поэтому такие тесты там пропускаются.
 
 ## Рецепты
 

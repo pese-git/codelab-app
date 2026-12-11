@@ -29,6 +29,8 @@ String kindOf(AgentEvent event) => switch (event) {
   SubagentProgress() => 'subagent.progress',
   SubagentFinished() => 'subagent.finish',
   SubagentActivity() => 'subagent.activity',
+  JobStarted() => 'job.start',
+  JobSettled() => 'job.settled',
 };
 
 void main() {
