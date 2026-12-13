@@ -741,6 +741,14 @@ terminal
 
 Уведомление `_codelab/session/usage` (change `add-usage-extension`, D14, D21 Т5, D22): клиентский слой `codelab_client_acp` пишет DEBUG `usage.received` — `session_id`, `seq`, `trigger` (только `step`, `turn` или `compaction`, любое другое значение — `other`; без токенов и денег; payload — только в трассировке `category=protocol`) и DEBUG `usage.dropped` — `reason` (уведомление без строкового `sessionId` отброшено до ядра клиента; без payload). Ядро клиента (`ClientWorkspace`, необязательный `Logger`) пишет DEBUG `usage.stale` — `session_id`, `seq`, `last_seq`, `connection_generation` (дубль или опоздание по правилу `seq`), DEBUG `usage.unknown_session` — `session_id`, `connection_generation` (снимок сессии, которой нет в рабочем пространстве) и WARNING `usage.decode_failed` — `session_id`, `field`, `reason`, `connection_generation`, не чаще раза на сессию и поле. Сумм, цен и текста уведомления в записях нет.
 
+Расширения фоновых задач `background` и `terminalEvents` (запланировано change [`stream-background-job-output`](../../openspec/changes/stream-background-job-output/design.md), D4, D14, D18; в коде событий ещё нет; кадры — `proposals/agent-core/13-acp-adapter.md` §13.12.1). ACP-проекция агента (`codelab_agent_acp`) пишет:
+
+* `acp.terminal.event_dropped` (debug) — `reason` (неизвестный `stream`, чужой `sessionId`, несовпавший `terminalId`, неверная форма), без `params`: уведомление `_codelab/terminal/output` или `/exit` клиента отброшено (§20);
+* `acp.terminal.stream_gap` (warning) — `offset` уведомления больше уже принятого: в вывод задачи добавлена строка о потере; корреляция — `session_id`, `job_id`;
+* `acp.background.kill` (info) — `session_id`, `job_id`, `state`: исход запроса клиента `_codelab/background/kill` (остановка задачи пользователем, §17–§18).
+
+**Правило «без текста вывода».** Ни эти записи, ни `job.*` ядра, ни диагностика клиента по уведомлениям `_codelab/background/*` и `_codelab/terminal/*` не содержат текста вывода процесса, команды и `cwd`. Вывод фоновой команды не маскируется на проводе и в UI (решение пользователя 2026-12-13, Q13), поэтому единственная защита журналов — не писать его вовсе: он может нести секреты, которые напечатал сам процесс. Отброшенные клиентом уведомления (неверная форма, незнакомая сессия, ключ не согласован) диагностируются так же — причина и корреляция без `text`; имена этих записей фиксирует реализация `codelab_client_acp` и `codelab_client_core` (задачи 1.11, 1.13 change) и дописывает сюда. Полные кадры `_codelab/background/*` видны только в трассировке протокола по политике payload §48а: в release полный payload не пишется. Поток вывода не журналируется покадрово на уровнях `debug` и `info` (§19).
+
 Путей, окружения, аргументов и `toString()` исключений в них нет (§43–§45).
 
 ---

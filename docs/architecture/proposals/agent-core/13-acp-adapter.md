@@ -976,8 +976,8 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 | `_meta.codelab.steerReturned` (после MVP) | ответ `session/prompt` (`data.codelab` при ошибке); `_meta.codelab.turnEnded` | принятые, но не доставленные steering-сообщения (§17.7.3.3) |
 | `data.codelab.reason`: `noActiveTurn`, `steerLimit`, `steerTooLarge`, `steeringDisabled`, `sessionBusy` (после MVP) | ошибка `-32602` на `_codelab/session/steer` | причина отказа steering (§17.7.2.2) |
 | capability `jobs: {"version": 1}` и `jobBoard` (после MVP, §17.9.11) | `agentCapabilities._meta.codelab`, `clientCapabilities._meta.codelab` в `initialize` | согласование доски фоновых команд |
-| `_codelab/jobs/update`, `/list`, `/output`, `/kill` (после MVP) | уведомление и методы | снимки задач, `pendingNotices` (сумма с субагентами), чтение вывода, остановка (`reason: "drain"` для headless) |
-| `_meta.codelab.job: {id, state, exitCode}` (после MVP) | `tool_call_update` вызова `exec` после завершения задачи, в том числе вне хода | итог фоновой команды на исходном вызове |
+| `_codelab/jobs/update`, `/list`, `/output`, `/kill` (после MVP) | уведомление и методы | снимки задач, `pendingNotices` (сумма с субагентами), чтение вывода, остановка (`reason: "drain"` для headless). **Согласование с `background` (change `stream-background-job-output`, D19, решение пользователя 2026-12-13, Q14):** одно действие — один метод. Change `add-subagent-board` при создании убирает `_codelab/jobs/kill` из этого резерва и останавливает задачи через `_codelab/background/kill` (§13.12.1; `reason: "drain"` добавляется туда позже необязательным параметром без смены `version`); хвост вывода доска берёт из `_codelab/background/output` или терминала клиента, `_codelab/jobs/output` остаётся в резерве только для чтения с произвольной позиции. Сам change доски `stream-background-job-output` не правит |
+| `_meta.codelab.job: {id, state, exitCode}` (после MVP) | `tool_call_update` вызова `exec` после завершения задачи, в том числе вне хода | итог фоновой команды на исходном вызове; итог для карточки `exec` раньше дают `_codelab/background/exit` и `state` в `_meta.codelab.background` реплея (§13.12.1), поэтому форму `_meta.codelab.job` доска пересматривает сама (change `stream-background-job-output`, D19) |
 | `_meta.codelab.sealOnClose: true` (после MVP, §8.5.1) | параметры `session/new`, `session/load` | headless-клиент: закрыть и запечатать сессию при отсоединении (S-15) |
 | `_meta.codelab.titleSource` (после MVP, §8.10.2) | элементы `session/list` | откуда заголовок; клиент `--session` не сопоставляет заголовки `derived` |
 | capability `sessionSearch: {"version": 1, "maxLimit", "scopes"}` (после MVP, §17.6.17) | `agentCapabilities._meta.codelab` в `initialize` | агент принимает `_codelab/session/search`; нет поля — клиент фильтрует только по заголовку и дате (D-17) |
@@ -993,8 +993,13 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 | capability `sessionActions: {"version": 1}` (change `add-session-management-actions`, D3) | `clientCapabilities._meta.codelab`, `agentCapabilities._meta.codelab` в `initialize` | by-id действия над сессией без её загрузки; агент эхом подтверждает ключ, **только если** клиент объявил его целым `version == 1` (строгое сравнение D9) **и** у агента включён `sessionPersistence` (без него нет `list`/`loadSession`, нечего действовать by-id; D3/D17). Одно согласование покрывает `_codelab/session/rename`, `_codelab/session/archive`, `_codelab/session/delete` и признак `archived` в `session/list`/`session_info_update`. Внутрисессионный ярлык `/rename` объявляется отдельно, обычной командой `available_commands` (§13.4), и **всегда** — он не зависит от `sessionActions`/`sessionPersistence` (живой ярлык над загруженной сессией, D17) |
 | `_codelab/session/rename`, `_codelab/session/archive`, `_codelab/session/delete` (change `add-session-management-actions`, D1, D2, D4; соответствие «Custom Requests» `15-Extensibility.md`: имя с `_`, params в `_meta`/без новых базовых полей) | методы клиент → агент; params сырым map в `codelab_agent_acp`/`codelab_client_acp` без типов в `codelab_acp_protocol` (образец `usageLedger`, D2); ответ — пустой результат | `rename {sessionId, cwd, title}` → `AgentRuntime.renameSession` (пустой `title` → `-32602`); `archive {sessionId, cwd, archived}` → `AgentRuntime.archiveSession` (запись `custom codelab.archived`); `delete {sessionId, cwd}` → `AgentRuntime.deleteSession`. Все три — без загрузки сессии (D14), допустимы во время хода, кроме `delete` занятой (`-32602` с `data.codelab.reason: "sessionBusy"`). Коды (матрица D5): не ULID `sessionId`/неабсолютный `cwd`/пустой `title` → `-32602`; `rename`/`archive` несуществующей сессии (валидный ULID, в хранилище нет) → `-32002`; `delete` несуществующей — пустой результат (идемпотентно, не `-32002`); отказ хранилища → `-32603`; расширение не согласовано → `-32601`. `cwd` проверяется на абсолютность, но ключом поиска не является (сессия находится по id). Как инструмент модели не доступны |
 | `_meta.codelab.archived` (change `add-session-management-actions`, D4, D20) | элементы `session/list`; `session_info_update` — **только** при согласованном `sessionActions` | `bool` из `summarize` (§8.10, custom `codelab.archived` latest-wins); без согласования поля нет и ответ прежний (`15-Extensibility.md`). Кадры заголовка и архива раздельны: `SessionTitleChanged`/реплей дают title-only `session_info_update` без этого ключа, `SessionArchivedChanged` — кадр с ключом без `title`. **Чтение клиентом различается по типу кадра (D20):** в элементе `session/list` (полный снимок) отсутствие ключа → `false`; в `session_info_update` (дельта) отсутствие ключа → «без изменений», иначе title-only кадр rename разархивировал бы сессию. Дельта-правило для ключа расширения `_meta.codelab.archived` задаёт `sessionActions` по аналогии с частичным обновлением ACP (`17-Schema.md` «All fields are optional…» — об объявленных `title`/`updatedAt`; для `_meta` ACP допущений не делает, `15-Extensibility.md`) |
-| **Резерв** (change `stream-background-job-output`, не реализовано; записан 2026-12-13): capability `terminalEvents: {"version": 1}`, `_meta.codelab.terminalEvents.stream` в `terminal/create`, пространство `_codelab/terminal/*` — уведомления `_codelab/terminal/output`, `_codelab/terminal/exit` | `clientCapabilities._meta.codelab`, `agentCapabilities._meta.codelab` в `initialize`; запрос `terminal/create` агента; уведомления **клиент → агент** | модель A: терминал клиента сообщает агенту вывод фоновой задачи (байтовый `offset`) и выход без опроса `terminal/output` (design.md change, D4); `pid` в ответе `terminal/create` версия 1 не несёт (решение Q11); пространство `_codelab/terminal/*` закреплено за направлением клиент → агент, терминал пользователя (PTY) его не использует |
-| **Резерв** (change `stream-background-job-output`, не реализовано; записан 2026-12-13): capability `background: {"version": 1}`, `_meta.codelab.background: {jobId, kind, state?}`, пространство `_codelab/background/*` — уведомления `_codelab/background/output`, `_codelab/background/exit`, метод `_codelab/background/kill` | `initialize`; `tool_call_update` и `tool_call` реплея вызова `exec`, запустившего задачу; уведомления **агент → клиент**; запрос **клиент → агент** | модель B: вывод и выход фоновой задачи на машине агента (`kind: local`; встроенный агент, `serve --local-exec`) для UI клиента, остановка задачи пользователем (`killedBy: user`) для задач обеих моделей (design.md change, D13–D15). Пересечение по смыслу с резервом доски `_codelab/jobs/kill`, `_codelab/jobs/output`, `_meta.codelab.job` (строки выше): одно действие — один метод (D19, решение пользователя 2026-12-13, Q14): доска останавливает задачи через `_codelab/background/kill`, а `_codelab/jobs/kill` нужно убрать из резерва `add-subagent-board` — корректировку вносит этот change доски при создании; строки резерва доски выше пока не меняются |
+| capability `background: {"version": 1}` (change `stream-background-job-output`, итерация 1, D14; **запланировано, в коде нет**) | `clientCapabilities._meta.codelab`, `agentCapabilities._meta.codelab` в `initialize` | модель B: клиент показывает вывод фоновых задач на машине агента и останавливает задачи пользователем; агент эхом подтверждает ключ, только если клиент объявил его целым `version == 1`. Подробно — §13.12.1 |
+| `_meta.codelab.background: {jobId, kind, state?}` (change `stream-background-job-output`, D14; запланировано) | финальный `tool_call_update` вызова `exec`, давшего `JobStarted` (`{jobId, kind}`); `tool_call` этого вызова при реплее `session/load` (ещё `state` последней записи `job`) — только при согласованном `background` | привязка карточки вызова `exec` к задаче: клиент выбирает источник вывода по `kind` и останавливает задачу по `jobId` (§13.12.1) |
+| `_codelab/background/output`, `_codelab/background/exit` (change `stream-background-job-output`, D14; запланировано) | уведомления **агент → клиент**, только задачи `kind: local`, только соединению, к которому сессия привязана | вывод (`offset` в байтах UTF-8, `text`) и итог фоновой задачи на машине агента (встроенный агент, `serve --local-exec`); объединение ≤ 1 уведомления в 50 мс и ≤ 64 КиБ, курсор по кольцу без очереди, догон после `session/load` (§13.12.1) |
+| `_codelab/background/kill` (change `stream-background-job-output`, D14; запланировано) | запрос **клиент → агент** `{sessionId, jobId}` → `{state}` | остановка задачи пользователем для задач обеих моделей (`JobKillReason.user`, `killedBy: "user"`, уведомление модели); ошибки `-32601`, `-32002`, `-32602` с `data.codelab.reason: "unknownJob"` (§13.12.1). Единственный метод остановки задачи пользователем, в том числе для будущей доски (D19, строка `_codelab/jobs/*` выше) |
+| capability `terminalEvents: {"version": 1}` (change `stream-background-job-output`, итерация 2, D4; запланировано, может быть отложено — Q12) | `clientCapabilities._meta.codelab` (только вместе с `terminal: true`), `agentCapabilities._meta.codelab` в `initialize` | модель A: терминал клиента сообщает агенту вывод и выход фоновой задачи без опроса `terminal/output` (§13.12.1) |
+| `_meta.codelab.terminalEvents: {"stream"}` (change `stream-background-job-output`, D4; запланировано) | запрос `terminal/create` фоновой задачи — только при согласованном `terminalEvents`; ответ `terminal/create` не меняется (`pid` версия 1 не несёт, решение Q11) | подписка на поток одного терминала; `stream` выдаёт агент и регистрирует до отправки запроса |
+| `_codelab/terminal/output`, `_codelab/terminal/exit` (change `stream-background-job-output`, D4; запланировано) | уведомления **клиент → агент**; пространство `_codelab/terminal/*` закреплено за этим направлением, терминал пользователя (PTY) его не использует | вывод терминала фоновой задачи (`offset`, `text`) и выход (`exitStatus` ACP, `outputBytes`); дубли и перекрытия отбрасываются по `offset`, пропуск — строка о потере (§13.12.1) |
 
 Агрегаты `_codelab/session/usage` считает `UsageAccounting` (`codelab_agent_acp/lib/src/usage_accounting.dart`)
 на сессию сервера: шаг — из `StepEnded`, итог хода — из `TurnEnded.usage`, сессия — засев свёрткой
@@ -1012,6 +1017,204 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 
 Вход по подписке (`authMethods` и `authenticate`, §13.3, §17.10.6) — стандартные поля ACP, не
 расширение. Хуки и плагины (§17.14) новых расширений протокола не вводят.
+
+### 13.12.1. Расширения фоновых задач: `background` и `terminalEvents`
+
+> **Статус: запланировано change `stream-background-job-output`, итерация 1** (`background`, модель B);
+> итерация 2 (`terminalEvents`, модель A) идёт второй и может быть отложена (решение пользователя
+> 2026-12-13, Q12). Сверено с кодом 2026-12-14: ни ключей, ни методов, ни `_meta` этого раздела в коде
+> нет. Источник решений — `openspec/changes/stream-background-job-output/design.md`, D4–D6, D12–D19.
+
+Оба расширения следуют `15-Extensibility.md`: имена методов с `_`, данные — в `_meta` типов ACP,
+поддержка объявляется в `_meta` capability-объектов, неизвестное уведомление получатель игнорирует.
+Новых методов и корневых полей самого ACP нет, `codelab_acp_protocol` не меняется: `_meta` у
+`CreateTerminalRequest`, `CreateTerminalResponse`, `ToolCall` и `ToolCallUpdate` уже есть, а
+`params` методов `_codelab/*` обе стороны разбирают сырыми map вне пакета протокола (образец
+`_codelab/session/usage`).
+
+**Две модели владения процессом** (D13). Модель выбирает не клиент, а место исполнения, которое
+задаёт хост (§17.9.8, D12):
+
+| | Модель A — терминал клиента | Модель B — процесс у агента |
+|---|---|---|
+| когда | `serve` без `--local-exec`, клиент объявил `terminal` | встроенный агент `embedded-*`; `serve --local-exec` |
+| `kind` задачи | `terminal` | `local` |
+| вывод агенту | `_codelab/terminal/*` (`terminalEvents`) или опрос `terminal/output` | пайпы процесса |
+| вывод в UI | свой терминал клиента по `terminalId` | `_codelab/background/output`, `/exit` |
+| остановка из UI | `_codelab/background/kill` (через агента) | `_codelab/background/kill` |
+| привязка к карточке | блок `terminal` в `content` и `_meta.codelab.background` | `_meta.codelab.background` |
+| ввод, resize, PTY | нет | нет |
+
+Остановка из UI идёт через агента и в модели A: если клиент убьёт свой терминал сам, агент увидит
+выход по сигналу, а не остановку пользователем — модель не получит уведомления `stopped by the user`,
+а журнал и `max_running` посчитают иначе. Путь остановки один: `JobManager.kill(id, JobKillReason.user)`.
+
+**Расширение `background` (модель B, итерация 1).**
+
+*Согласование.*
+
+* Клиент CodeLab объявляет `clientCapabilities._meta.codelab.background: {"version": 1}`, только если
+  его хост показывает вывод фоновых задач (desktop — карточка вызова `exec`; `apps/codelab_cli` ключ не
+  объявляет, решение Q10). От `clientCapabilities.terminal` объявление не зависит.
+* Агент отвечает `agentCapabilities._meta.codelab.background: {"version": 1}`, только если клиент
+  объявил ключ с `version`, равным целому JSON-числу `1` (не `1.0`, не `"1"`; правило D9 change
+  `add-subagents-and-tasks`). От режима фона сессий ответ не зависит: режим решается при открытии сессии.
+* Согласовано — только при ключе у обеих сторон. Без согласования агент не шлёт ни
+  `_codelab/background/*`, ни `_meta.codelab.background`, а на `_codelab/background/kill` отвечает
+  `-32601`.
+
+*Привязка к вызову.* При согласовании мост добавляет `_meta.codelab.background` к кадрам вызова
+`exec`, который действительно запустил задачу (мост узнаёт его по `JobStarted`, D15.5 change
+`add-background-jobs`), и только к ним:
+
+* живой финальный `tool_call_update` — `{"jobId": "<id>", "kind": "local" | "terminal"}`;
+* `tool_call` этого вызова при реплее `session/load` — то же и `"state"`: статус последней записи `job`
+  задачи (`running`, `exited`, `killed`, `timed_out`, `lost`, `interrupted`). Записи `job` по-прежнему
+  не дают отдельных кадров реплея (§17.9.10).
+
+У `kind: "terminal"` метка идёт рядом с блоком `terminal` в `content`: вывод клиент берёт из своего
+терминала, а `jobId` нужен для остановки.
+
+*Уведомления агент → клиент* (Custom Notifications, без `id`; только задачи `kind: local`; только
+соединению, к которому сессия сейчас привязана — `SessionBridge.sink`):
+
+```json
+{"jsonrpc":"2.0","method":"_codelab/background/output",
+ "params":{"sessionId":"…","toolCallId":"call_5","jobId":"job_k3f9a1c2","offset":0,"text":"…"}}
+{"jsonrpc":"2.0","method":"_codelab/background/exit",
+ "params":{"sessionId":"…","toolCallId":"call_5","jobId":"job_k3f9a1c2","state":"killed",
+           "killedBy":"user","exitCode":null,"signal":"SIGTERM","outputBytes":18342}}
+```
+
+* `offset` — позиция начала `text` в байтах UTF-8 вывода задачи: та же позиция, что у `JobManager`
+  (§17.9.4; D7 change `add-background-jobs`). `text` содержит только целые символы.
+* `state` — `exited`, `killed` или `timed_out` (у локальной задачи `lost` не бывает); `killedBy` —
+  при `killed`, значение как в записи `job` (§17.9.10); `exitCode`, `signal` — как в записи
+  `job`; `outputBytes` — полный объём вывода задачи.
+* **Порядок** держит одна исходящая очередь соединения (ACP-3): первое `output` задачи уходит после
+  кадра с её `_meta.codelab.background`; `exit` — после последнего `output` задачи и не раньше
+  итоговой записи `job` (`JobSettled`); `exit` уходит ровно один раз на соединение.
+* **Объединение и предел.** На задачу и соединение — не чаще одного `output` в 50 мс по `Clock` агента
+  и не больше 64 КиБ `text` в уведомлении. Пределы — константы версии 1, а не ключи конфигурации:
+  проектный слой недоверенной папки на них не влияет (D18).
+* **Курсор вместо очереди.** Отправитель на сессию (в `codelab_agent_acp`) держит только курсор
+  `sent` на задачу и по сигналу `SessionBackgroundJobs.outputChanged` читает срез
+  `slice(jobId, from: sent, maxBytes: 64 КиБ)` из кольца `JobManager` (§17.9.2.2). Если кольцо
+  вытеснило позицию `sent`, срез начинается с начала кольца: `offset` следующего `output` больше `sent`,
+  и клиент видит пропуск. Память агента не растёт сверх кольца `jobs.buffer_bytes`; `exit`
+  не отбрасывается никогда (`docs/architecture/streaming.md` §14).
+
+*Переподключение и догон* (`AGENTS.md` §9):
+
+* Поток — только наблюдение. Разрыв соединения задачу не трогает (модель B), курсоры соединения
+  выбрасываются.
+* После ответа на `session/load` (сессия привязана к этому соединению) агент для каждой задачи
+  сессии, которую держит `JobManager` (`kind: local`, работающей или завершённой в этом процессе),
+  шлёт вывод с начала кольца кусками по правилам выше, затем `exit`, если задача завершена. Клиент
+  сливает догон с принятым по `offset` без удвоения.
+* Задачи, известные только по журналу (завершены до перезапуска агента, `interrupted`), потока не
+  получают: их итог несёт `state` в `_meta.codelab.background` реплея.
+* После `session/new` догона нет: задач ещё нет.
+* Двойной подписки нет: у сессии один `sink`, при `reattach` курсоры строятся заново.
+* Встроенный агент: закрытие клиентского конца останавливает задачи прежним правилом локальной
+  задачи, и после закрытия ни одного `_codelab/background/*` не отправляется.
+
+*Запрос клиент → агент* `_codelab/background/kill`:
+
+```json
+{"jsonrpc":"2.0","id":17,"method":"_codelab/background/kill",
+ "params":{"sessionId":"…","jobId":"job_k3f9a1c2"}}
+{"jsonrpc":"2.0","id":17,"result":{"state":"killed"}}
+```
+
+* Работает для задач обеих моделей: `SessionBackgroundJobs.stopByUser(jobId)` →
+  `JobManager.kill(jobId, JobKillReason.user)` — дерево процессов у `local`, `terminal/kill` и ровно
+  один `terminal/release` у `terminal`. Итоговая запись `job` — `killedBy: "user"`, следующий ход
+  модели получает уведомление `The background command was stopped by the user.` (§17.9.6).
+* Ответ — после остановки, не дольше `killTimeout`: `{"state": "killed"}`. Уже завершённая задача —
+  её состояние без действий (идемпотентно). Гонка с `job_kill` модели и выходом процесса — побеждает
+  первый переход `JobManager`, второй получает итоговое состояние (`killedBy` остаётся прежним).
+* Допустим во время хода и вне его. Разрешения не спрашивает: действие пользователя сужает, а не
+  расширяет то, что делает агент. Решение по одному `jobId` к другому не применяется (§10 `AGENTS.md`).
+* Ошибки:
+
+| Случай | Ответ |
+|---|---|
+| расширение `background` не согласовано на этом соединении | `-32601` |
+| сессия не привязана к этому соединению (чужая или незагруженная) | `-32002` |
+| `jobId` не из задач сессии в памяти `JobManager` (в том числе задача только из журнала) | `-32602` с `data.codelab.reason: "unknownJob"` |
+| неверная форма параметров (`sessionId` или `jobId` не строка) | `-32602` без причины |
+
+* Лог `acp.background.kill` (info: `session_id`, `job_id`, `state`). Логи расширения не содержат
+  текста вывода, команды и `cwd`.
+
+*Безопасность* (D18): только просмотр и остановка — ввода (`stdin` фонового процесса закрыт, §17.9.3),
+resize и PTY нет, методов `_codelab/background/input|resize` версия 1 не вводит. Процесс идёт на
+allowlist окружения ENV-6, поэтому секретов агента вывести не может. Вывод не маскируется ни на
+проводе, ни в UI (решение пользователя 2026-12-13, Q13; R8-1) — это тот же вывод, что видит модель;
+клиент показывает его простым текстом без исполнения управляющих и escape-последовательностей.
+
+**Расширение `terminalEvents` (модель A, итерация 2).**
+
+*Согласование.* Клиент CodeLab объявляет `clientCapabilities._meta.codelab.terminalEvents:
+{"version": 1}`, только если поддерживает поток и объявляет `terminal: true`. Агент отвечает тем же
+ключом, только если клиент объявил его с целым `version == 1` и `terminal: true`. Согласовано — только
+при ключе у обеих сторон; иначе — запасной путь: опрос `terminal/output` (§17.9.8, D5).
+
+*Подписка.* Поток идёт только для запрошенных терминалов: обычный `exec` ждёт
+`terminal/wait_for_exit` и в потоке не нуждается. Агент кладёт в `terminal/create` фоновой задачи
+`_meta.codelab.terminalEvents: {"stream": "<id>"}`; `stream` выдаёт `IdGenerator` агента (PKG-6) и
+регистрирует в реестре соединения **до** отправки запроса — уведомление может обработаться раньше,
+чем продолжение `await` ответа запишет `terminalId`. Ответ `terminal/create` не меняется: `pid`
+версия 1 не несёт (решение Q11; можно добавить позже необязательным полем без смены `version`).
+
+*Уведомления клиент → агент:*
+
+```json
+{"jsonrpc":"2.0","method":"_codelab/terminal/output",
+ "params":{"sessionId":"…","terminalId":"…","stream":"…","offset":0,"text":"…"}}
+{"jsonrpc":"2.0","method":"_codelab/terminal/exit",
+ "params":{"sessionId":"…","terminalId":"…","stream":"…","outputBytes":1234,
+           "exitStatus":{"exitCode":0,"signal":null}}}
+```
+
+* `offset` — смещение начала `text` в байтах UTF-8 всего вывода процесса (stdout и stderr в порядке
+  поступления) с 0, до усечения `outputByteLimit`; незавершённая последовательность UTF-8
+  переносится в следующее уведомление. `exitStatus` — тип ACP `TerminalExitStatus` без изменений.
+* Клиент объединяет вывод терминала: не чаще одного `output` в 50 мс и не больше 64 КиБ `text`;
+  вывод потока не отбрасывает (буфер `outputByteLimit` для `terminal/output` живёт отдельно). Ответ
+  `terminal/create` уходит раньше первого уведомления, `exit` — после дочитывания вывода (не дольше
+  2 с) и после последнего `output`. После `exit`, ответа на `terminal/release` и разрыва соединения
+  уведомлений по терминалу нет.
+
+*Приём у агента.*
+
+* Реестр потоков `stream → процесс` — у `ClientRequests` соединения, очищается при `disconnected`.
+  Уведомление с неизвестным `stream`, чужим `sessionId`, `terminalId`, не совпавшим с ответом
+  `terminal/create`, или неверной формы (`offset` не целое ≥ 0, `text` больше 64 КиБ) игнорируется с
+  логом `acp.terminal.event_dropped` (debug, `reason`, без текста).
+* Процесс хранит `received`: `offset + bytes(text) <= received` — дубль, отбрасывается;
+  `offset < received` — перекрытие, принимается хвост после `received`; `offset > received` — пропуск
+  (на упорядоченном транспорте — ошибка клиента): в вывод задачи идёт строка
+  `[Note: some output was dropped by the client terminal before this point.]` (та же константа, что у
+  `TerminalMirror`, экспорт из бареля ядра), лог `acp.terminal.stream_gap` (warning, без текста), приём
+  продолжается.
+* `exit` применяется один раз; при `outputBytes > received` перед выходом добавляется та же строка о
+  потере; поздний `output` после `exit` отбрасывается.
+* Процесс с потоком — `BackgroundProcess.outputSource == stream` (§17.9.2.1): `JobManager` ведёт его
+  путём локальной задачи, без таймера и внеочередного опроса; остановка — `terminal/kill`, ожидание
+  `exit` в пределах `killTimeout`, ровно один `terminal/release`, финального `terminal/output` нет.
+* Разрыв соединения очищает реестр, задача переходит в `lost`, как с опросом. Новое соединение потоки
+  не наследует; повторного `terminal/create` для живой задачи не бывает.
+* При `AcpServerConfig.localEnv` (встроенный агент, `serve --local-exec`) ключ согласуется так же, но
+  `terminal/create` агент не отправляет; уведомление `_codelab/terminal/*` без запроса имеет неизвестный
+  `stream` и отбрасывается (D12).
+
+**Общее для обоих потоков.** Смещение — в байтах, а не номер сообщения: байтовая позиция совпадает с
+моделью позиций `JobManager` и даёт проверку и дублей, и перекрытий при объединении (у снимков
+`_codelab/session/usage` номер `seq` достаточен, потому что каждое сообщение — полное состояние, а
+здесь — приращение). Неизвестные поля уведомлений и `_meta.codelab.background` игнорируются; новые
+значения `state` клиент показывает как «завершено»; несовместимое изменение — новое значение `version`.
 
 ## 13.13. Последовательности
 

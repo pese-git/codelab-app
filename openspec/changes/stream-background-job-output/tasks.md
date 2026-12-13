@@ -14,15 +14,15 @@
 
 - [x] 0.1 Ответы пользователя на Q1–Q7 записаны в design.md, раздел «Решения по открытым вопросам» (2026-12-12); пересмотр 2026-12-13 (модель B) записан там же с пометками.
 - [x] 0.1a Решения пользователя 2026-12-13 по Q8–Q14 (снятие прежней итерации 2 Г, карточка `exec`, без SGR, без CLI, без `pid`, порядок B → A, один метод остановки с доской, без маскирования) записаны в design.md, раздел «Решения по открытым вопросам».
-- [ ] 0.2 Предусловие П1: итерация 3 `add-background-jobs` влита в `develop`, change `add-background-jobs` архивирован. Ветка — `feature/<change-id>` от актуального `develop`.
-- [ ] 0.3 `[agent]` Документы ядра (`codelab_agent_core/AGENTS.md`, «сначала документ»):
+- [x] 0.2 Предусловие П1: итерация 3 `add-background-jobs` влита в `develop`, change `add-background-jobs` архивирован. Ветка — `feature/<change-id>` от актуального `develop`.
+- [x] 0.3 `[agent]` Документы ядра (`codelab_agent_core/AGENTS.md`, «сначала документ»):
   - [x] резерв пространств `_codelab/terminal/*` (клиент → агент) и `_codelab/background/*`, ключей `terminalEvents`, `background` и поля `_meta.codelab.background` в §13.12 `agent-core/13-acp-adapter.md` (записан архитектором 2026-12-13);
-  - `agent-core/13-acp-adapter.md` §13.12 — полное описание обоих расширений (ключи, `_meta`, уведомления, `offset`, догон, `_codelab/background/kill` и коды ошибок); согласование с доской (D19, Q14): строка резерва отмечает, что `add-subagent-board` при создании убирает `_codelab/jobs/kill` и останавливает задачи через `_codelab/background/kill` (сам change доски этот change не правит);
-  - `agent-core/17-9-background-commands.md` — §17.9.2.1 (`outputSource`), §17.9.2.2 (`SessionBackgroundJobs`, `JobKillReason.user`), §17.9.8 (модели A и B, поток вместо опроса, опрос как запасной путь), §17.9.11 (проекция `_meta.codelab.background`, поток), раздел «Реализация в change», шапка статуса.
-- [ ] 0.4 `[agent]` `[client]` Документы границы:
-  - `docs/architecture/acp-boundary.md` — где разбираются `terminalEvents` и `background` на обеих сторонах;
-  - `docs/architecture/streaming.md` §8, §10, §12–§14 — смещения обоих потоков (дубли, перекрытие, пропуск, поздние события), догон после `session/load`, курсор по кольцу вместо очереди, клиентский буфер 1 МиБ;
-  - `docs/architecture/observability.md` — `acp.terminal.event_dropped`, `acp.terminal.stream_gap`, `acp.background.kill`; правило «без текста вывода».
+  - [x] `agent-core/13-acp-adapter.md` §13.12 — полное описание обоих расширений (ключи, `_meta`, уведомления, `offset`, догон, `_codelab/background/kill` и коды ошибок); согласование с доской (D19, Q14): строка резерва отмечает, что `add-subagent-board` при создании убирает `_codelab/jobs/kill` и останавливает задачи через `_codelab/background/kill` (сам change доски этот change не правит);
+  - [x] `agent-core/17-9-background-commands.md` — §17.9.2.1 (`outputSource`), §17.9.2.2 (`SessionBackgroundJobs`, `JobKillReason.user`), §17.9.8 (модели A и B, поток вместо опроса, опрос как запасной путь), §17.9.11 (проекция `_meta.codelab.background`, поток), раздел «Реализация в change», шапка статуса.
+- [x] 0.4 `[agent]` `[client]` Документы границы:
+  - [x] `docs/architecture/acp-boundary.md` — где разбираются `terminalEvents` и `background` на обеих сторонах;
+  - [x] `docs/architecture/streaming.md` §8, §10, §12–§14 — смещения обоих потоков (дубли, перекрытие, пропуск, поздние события), догон после `session/load`, курсор по кольцу вместо очереди, клиентский буфер 1 МиБ;
+  - [x] `docs/architecture/observability.md` — `acp.terminal.event_dropped`, `acp.terminal.stream_gap`, `acp.background.kill`; правило «без текста вывода».
 
 ## 1. Итерация 1 — модель B: вывод процесса агента в UI (`background`)
 
