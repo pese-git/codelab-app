@@ -37,6 +37,11 @@ void main() {
       ('jobs.max_running', SettingType.int, 4, 1, 16),
       ('jobs.max_duration', SettingType.duration, null, null, null),
       ('jobs.buffer_bytes', SettingType.int, 1048576, 65536, 16777216),
+      // 3.9: `jobs.poll_interval` — duration, умолчание `5s`. Границы
+      // `1s`..`60s` дескриптор не хранит (как у `config.poll_interval`: у
+      // длительностей реестра `min`/`max` пусты), они проверяются схемой
+      // (`config_jobs_test`) и названы в описании — тест ниже.
+      ('jobs.poll_interval', SettingType.duration, '5s', null, null),
     ];
 
     test('scope fileOnly с причиной, без перезапуска, раздел и подписи', () {
@@ -51,12 +56,18 @@ void main() {
         expect(d.restartRequired, isFalse, reason: key);
         expect(d.label, isNotEmpty, reason: key);
         expect(d.description, isNotEmpty, reason: key);
-        if (type != SettingType.duration) {
+        if (type != SettingType.duration || key == 'jobs.poll_interval') {
           expect(d.defaultValue, defaultValue, reason: key);
         }
         expect(d.min, min, reason: key);
         expect(d.max, max, reason: key);
       }
+    });
+
+    test('poll_interval: границы 1s..60s названы в описании', () {
+      final d = SettingsRegistry.lookup('jobs.poll_interval')!;
+
+      expect(d.description, allOf(contains('1s'), contains('60s')));
     });
 
     test('max_duration: умолчание 8h, дескриптор не противоречит схеме', () {

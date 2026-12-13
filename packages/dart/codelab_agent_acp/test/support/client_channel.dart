@@ -85,7 +85,28 @@ final class ClientChannel {
               sessionId: () => link.sessionId,
             ),
           );
+
+  /// Env с фоновой возможностью (`terminal/*` как `BackgroundShell`, change
+  /// `add-background-jobs`, D15.1) на тех же связи, часах и логгере.
+  AcpClientBackgroundEnvFactory get backgroundEnv =>
+      ({String cwd = '/work', AcpTimeouts timeouts = const AcpTimeouts()}) =>
+          AcpClientBackgroundEnv(
+            link: link,
+            cwd: cwd,
+            timeouts: timeouts,
+            clock: clock,
+            logger: logger,
+            paths: SessionPaths(
+              hostPaths: HostPaths.posix,
+              root: cwd,
+              logger: logger,
+              sessionId: () => link.sessionId,
+            ),
+          );
 }
+
+typedef AcpClientBackgroundEnvFactory =
+    AcpClientBackgroundEnv Function({String cwd, AcpTimeouts timeouts});
 
 typedef AcpClientExecutionEnvFactory =
     AcpClientExecutionEnv Function({String cwd, AcpTimeouts timeouts});

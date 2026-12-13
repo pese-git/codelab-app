@@ -281,12 +281,19 @@ final class ServerHarness {
   final List<List<String>> toolsSeen;
 
   /// Новое соединение к тому же серверу, уже после `initialize`.
-  Future<TestClient> connect() async {
+  ///
+  /// [clientCapabilities] — `clientCapabilities` этого соединения вместо
+  /// умолчания (fs и terminal): так тест подключает к открытой сессии клиента
+  /// без `terminal` (agent-acp-server «Клиент без terminal», `reattach`).
+  Future<TestClient> connect({Object? clientCapabilities}) async {
     final link = InProcessAcpLink();
     unawaited(server.serve(link.agent));
     final other = TestClient(link.client);
     await other.start();
-    await other.request('initialize', initializeParams());
+    await other.request(
+      'initialize',
+      initializeParams(clientCapabilities: clientCapabilities),
+    );
     return other;
   }
 

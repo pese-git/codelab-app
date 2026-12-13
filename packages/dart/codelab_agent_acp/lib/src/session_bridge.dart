@@ -760,6 +760,40 @@ final class SessionBridge {
   /// Итоги детей по `toolCallId` вызова `agent` до его `ToolCallFinished`.
   final _subagentDone = <String, SubagentFinished>{};
 
+  /// Терминалы, встроенные в вызовы верхнего уровня хода, по id вызова в
+  /// порядке встраивания, и вызовы, запустившие фоновую задачу
+  /// (design.md change `add-background-jobs`, D15.5): финальное
+  /// `tool_call_update` обязано повторить блоки терминала, иначе `content`
+  /// заменит их и клиент потеряет живой вывод.
+  ///
+  /// Фоновым вызов признаётся по событию ядра `JobStarted` (`job.toolCallId`),
+  /// а не по сырому `run_in_background` во входе: в сессии без фонового режима
+  /// `exec` с этим ключом выполняется обычным, и блока терминала в финальном
+  /// кадре быть не должно. Порядок надёжен: `ToolCallProgress` (во время
+  /// `spawn`) → `JobStarted` → `ToolCallFinished` идут одной очередью событий
+  /// агента. Потомки в учёте не участвуют: у дочерних сессий фона нет (JOB-10).
+  final _backgroundCalls = <String>{};
+  final _callTerminals = <String, List<String>>{};
+
+  void _rememberTerminals(String call, List<ToolCallContent> content) {
+    final known = _callTerminals[call] ??= [];
+    for (final item in content.whereType<ToolCallTerminal>()) {
+      if (!known.contains(item.terminalId)) {
+        known.add(item.terminalId);
+      }
+    }
+    if (known.isEmpty) {
+      _callTerminals.remove(call);
+    }
+  }
+
+  /// Терминалы фонового вызова к его финальному кадру; запись вызова
+  /// забывается, у непомеченного вызова список пуст (D15.5).
+  List<String> _takeTerminals(String call) {
+    final terminals = _callTerminals.remove(call) ?? const <String>[];
+    return _backgroundCalls.remove(call) ? terminals : const [];
+  }
+
   void _onEvent(AgentEvent event) {
     if (event is SubagentActivity) {
       _onActivity(event);
@@ -773,6 +807,9 @@ final class SessionBridge {
         if (tool == 'agent' || subagent != null) {
           _agentCalls.add(toolCallId);
         }
+      case JobStarted(:final job):
+        // Признак фонового вызова (D15.5); `JobStarted` не проецируется.
+        _backgroundCalls.add(job.toolCallId);
       case ToolCallFinished(:final toolCallId):
         // Висящие вызовы поддерева закрываются до итога самого вызова
         // `agent` (D21, D47 Т3).
@@ -805,6 +842,9 @@ final class SessionBridge {
                 subagentResult: event is ToolCallFinished
                     ? _subagentDone.remove(event.toolCallId)
                     : null,
+                embeddedTerminals: event is ToolCallFinished
+                    ? _takeTerminals(event.toolCallId)
+                    : const [],
               )) {
       if (maybeEcho && update is acp.ConfigOptionUpdate) {
         _heldConfigUpdates[event.changeId!] = update;
@@ -826,8 +866,9 @@ final class SessionBridge {
         if (_earlyInProgress.remove(toolCallId)) {
           _send(inProgressUpdate(toolCallId));
         }
-      case ToolCallProgress(:final content):
+      case ToolCallProgress(:final toolCallId, :final content):
         _terminalsShown(content);
+        _rememberTerminals(toolCallId, content);
       case ToolCallFinished(:final toolCallId):
         _announced.remove(toolCallId);
         if (_agentCalls.remove(toolCallId)) {
@@ -899,6 +940,8 @@ final class SessionBridge {
         }
         _awaitingTerminal.clear();
         _shownTerminals.clear();
+        _backgroundCalls.clear();
+        _callTerminals.clear();
         // `_closed` держится до начала следующего `prompt` (там он очищается):
         // поздний кадр закрытой цепочки отсекается и им, и признаком
         // `_turnEnded`.
@@ -963,6 +1006,7 @@ final class SessionBridge {
       return;
     }
     final consent = _consent;
+    // Фона у потомков нет (JOB-10): блоков терминала в их кадрах не бывает.
     void project({SubagentFinished? result}) {
       if (!consent) {
         return;

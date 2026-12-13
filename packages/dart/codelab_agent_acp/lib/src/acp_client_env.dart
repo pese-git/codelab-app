@@ -431,3 +431,274 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
     return '/${segments.join('/')}';
   }
 }
+
+/// Env клиента ACP с фоновыми командами: `terminal/*` как [BackgroundShell]
+/// (design.md change `add-background-jobs`, D3, D15, D15.1).
+///
+/// Почему отдельный тип, а не метод базового: `env is BackgroundShell` —
+/// единственный способ ядра узнать, что у сессии есть фоновый режим (D3), а
+/// клиент без `terminal` его иметь не должен (`10-Terminal.md`, «Checking
+/// Support»). Базовый [AcpClientExecutionEnv] остаётся env соединения без
+/// `terminal`; этот тип сервер выбирает при `session/new` и `session/load`
+/// сессии, не открытой в сервере, по `clientCapabilities.terminal` (D15.1).
+///
+/// Для чего: [spawn] создаёт терминал клиента (`terminal/create`) и отдаёт
+/// менеджеру задач [BackgroundProcess] — закрытый `_AcpTerminalProcess`.
+/// Терминал встраивается в вызов `exec` через `onTerminal`; ожидания выхода
+/// (`terminal/wait_for_exit`) нет — вывод и выход менеджер берёт опросом
+/// `terminal/output` (D15).
+///
+/// Как использовать: сервер создаёт его вместо [AcpClientExecutionEnv] и
+/// оборачивает как обычно (`ListingOverlayEnv`, `BoundedEnv`: обёртки
+/// реализуют порт, только если его реализует внутренний env, ENV-4). Если
+/// сессию позже подхватило соединение без `terminal` (`reattach` подменил
+/// `ClientLink.capabilities`), [spawn] отвечает `shellUnavailable` без запроса.
+final class AcpClientBackgroundEnv extends AcpClientExecutionEnv
+    implements BackgroundShell {
+  AcpClientBackgroundEnv({
+    required super.link,
+    required super.cwd,
+    required super.timeouts,
+    required super.clock,
+    required super.logger,
+    required super.paths,
+  });
+
+  @override
+  Future<Result<BackgroundProcess, ExecError>> spawn(
+    String command,
+    BackgroundExecOptions options,
+  ) async {
+    if (!_link.capabilities.terminal) {
+      return const Err(
+        ExecError(
+          ExecErrorCode.shellUnavailable,
+          message: 'the client does not support terminals',
+        ),
+      );
+    }
+    final cwdHost = _paths.tryPath(
+      _absolute(options.cwd),
+      'terminal/create.cwd',
+    );
+    if (cwdHost == null) {
+      return const Err(
+        ExecError(
+          ExecErrorCode.spawnFailed,
+          message: 'path is not representable on this host',
+        ),
+      );
+    }
+    // Запросы соединения, создавшего терминал, захватываются здесь: `reattach`
+    // подменит `_link.requests` запросами нового соединения, а терминал
+    // принадлежит старому, и `terminal/*` по нему новому клиенту — запрос по
+    // чужому `terminalId` (D15.1).
+    final requests = _link.requests;
+    final sessionId = acp.SessionId(_link.sessionId);
+    final acp.TerminalId terminal;
+    try {
+      final created = await requests.request(
+        acp.acpTerminalCreate,
+        acp.CreateTerminalRequest(
+          sessionId: sessionId,
+          command: '/bin/sh',
+          args: ['-c', command],
+          env: [
+            for (final MapEntry(:key, :value) in options.env.entries)
+              acp.EnvVariable(name: key, value: value),
+          ],
+          cwd: cwdHost,
+          outputByteLimit: options.outputByteLimit,
+        ),
+        prefix: 'term',
+        timeout: _timeouts.terminalCreate,
+      );
+      terminal = acp.acpTerminalCreate.decodeResult(created).terminalId;
+    } on ClientCallFailure catch (failure) {
+      return Err(
+        ExecError(
+          ExecErrorCode.spawnFailed,
+          message: AcpClientExecutionEnv._describe(failure),
+        ),
+      );
+    }
+    final process = _AcpTerminalProcess(
+      requests: requests,
+      sessionId: sessionId,
+      terminal: terminal,
+      timeouts: _timeouts,
+      logger: _logger,
+    );
+    // Встраивание в `tool_call` (`08-Tool Calls.md`, «Terminals»): клиент
+    // показывает живой вывод и после `terminal/release`. Ждать кадр моста, как
+    // `exec`, незачем: `wait_for_exit` у фона нет, а опрос не зависит от
+    // порядка кадров.
+    options.onTerminal?.call(terminal.value);
+    return Ok(process);
+  }
+}
+
+/// Процесс фоновой задачи в терминале клиента ACP (D15.2).
+///
+/// Почему закрытый класс: контракт — порт [BackgroundProcess]; менеджер задач
+/// не должен знать про `terminal/*`.
+///
+/// Для чего: [snapshot] — `terminal/output`, [kill] — `terminal/kill`,
+/// [release] — `terminal/release` ровно один раз; [exited] завершается только
+/// `ExecExit.lost()` при разрыве соединения, создавшего терминал (D15.4):
+/// выход самого процесса виден менеджеру в `TerminalSnapshot.exit`.
+///
+/// Как использовать: создаёт `AcpClientBackgroundEnv.spawn`; владелец —
+/// `JobManager`. После разрыва соединения процесс не шлёт запросов: клиент
+/// завершает терминалы при отключении (acp-terminal-client, «Завершение
+/// активных процессов при disconnect/dispose»), а новое соединение этот
+/// `terminalId` не знает (D15).
+final class _AcpTerminalProcess implements BackgroundProcess {
+  _AcpTerminalProcess({
+    required ClientRequests requests,
+    required acp.SessionId sessionId,
+    required acp.TerminalId terminal,
+    required AcpTimeouts timeouts,
+    required Logger logger,
+  }) : _requests = requests,
+       _sessionId = sessionId,
+       _terminal = terminal,
+       _timeouts = timeouts,
+       _logger = logger {
+    // Сигнал разрыва — сразу `lost`, не ждём опроса (D15.4).
+    unawaited(
+      _requests.disconnected.then((_) {
+        _lost = true;
+        // После `release` менеджер задачу уже закрыл: сигналить некому.
+        if (!_released && !_exited.isCompleted) {
+          _exited.complete(const ExecExit.lost());
+        }
+      }),
+    );
+  }
+
+  final ClientRequests _requests;
+  final acp.SessionId _sessionId;
+  final acp.TerminalId _terminal;
+  final AcpTimeouts _timeouts;
+  final Logger _logger;
+
+  final _exited = Completer<ExecExit>();
+
+  /// Соединение закрыто: запросов по терминалу больше нет.
+  bool _lost = false;
+  bool _released = false;
+  Future<void>? _killing;
+  Future<void>? _releasing;
+
+  /// Нет ни запроса, ни сигнала: соединение закрыто.
+  bool get _disconnected => _lost || _requests.isDisconnected;
+
+  @override
+  BackgroundEnvKind get kind => BackgroundEnvKind.terminal;
+
+  @override
+  int? get pid => null;
+
+  @override
+  String? get terminalId => _terminal.value;
+
+  /// Вывод терминала приходит опросом [snapshot], потока нет (D15.2).
+  @override
+  Stream<String> get chunks => const Stream.empty();
+
+  @override
+  Future<ExecExit> get exited => _exited.future;
+
+  @override
+  Future<Result<TerminalSnapshot, ExecError>> snapshot() async {
+    if (_disconnected) {
+      return const Err(
+        ExecError(ExecErrorCode.unknown, message: 'client connection lost'),
+      );
+    }
+    try {
+      final answer = acp.acpTerminalOutput.decodeResult(
+        await _requests.request(
+          acp.acpTerminalOutput,
+          acp.TerminalOutputRequest(
+            sessionId: _sessionId,
+            terminalId: _terminal,
+          ),
+          prefix: 'term',
+          timeout: _timeouts.terminalOutput,
+        ),
+      );
+      final status = answer.exitStatus;
+      return Ok(
+        TerminalSnapshot(
+          output: answer.output,
+          truncated: answer.truncated,
+          exit: status == null
+              ? null
+              : ExecExit(exitCode: status.exitCode, signal: status.signal),
+        ),
+      );
+    } on ClientCallFailure catch (failure) {
+      return Err(
+        ExecError(
+          ExecErrorCode.unknown,
+          message: AcpClientExecutionEnv._describe(failure),
+        ),
+      );
+    }
+  }
+
+  /// `terminal/kill`; сбой запроса — исключение: `JobManager` пишет
+  /// `job.kill_failed` и всё равно делает финальный опрос и `release` (D15.3).
+  @override
+  Future<void> kill() => _killing ??= _kill();
+
+  Future<void> _kill() async {
+    if (_disconnected) {
+      return;
+    }
+    await _requests.request(
+      acp.acpTerminalKill,
+      acp.KillTerminalCommandRequest(
+        sessionId: _sessionId,
+        terminalId: _terminal,
+      ),
+      prefix: 'term',
+      timeout: _timeouts.terminalKill,
+    );
+  }
+
+  /// `terminal/release` ровно один раз (JOB-8, ENV-7); после разрыва запроса
+  /// нет: освобождение терминала — забота клиента при отключении (D15.4).
+  @override
+  Future<void> release() => _releasing ??= _release();
+
+  Future<void> _release() async {
+    _released = true;
+    if (_disconnected) {
+      return;
+    }
+    try {
+      await _requests.request(
+        acp.acpTerminalRelease,
+        acp.ReleaseTerminalRequest(
+          sessionId: _sessionId,
+          terminalId: _terminal,
+        ),
+        prefix: 'term',
+        timeout: _timeouts.terminalRelease,
+      );
+    } on ClientCallFailure catch (failure) {
+      _logger.log(
+        LogLevel.warning,
+        'acp.terminal.release_failed',
+        fields: {
+          'session_id': _sessionId.value,
+          'terminal_id': _terminal.value,
+          'reason': AcpClientExecutionEnv._describe(failure),
+        },
+      );
+    }
+  }
+}

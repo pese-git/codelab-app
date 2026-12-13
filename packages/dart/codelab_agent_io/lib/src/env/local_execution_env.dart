@@ -517,10 +517,19 @@ final class _LocalBackgroundProcess implements BackgroundProcess {
   Future<void>? _draining;
 
   @override
+  BackgroundEnvKind get kind => BackgroundEnvKind.local;
+
+  @override
   int? get pid => _process.pid;
 
   @override
   String? get terminalId => null;
+
+  /// У локального процесса вывод идёт потоком [chunks]; менеджер `snapshot()`
+  /// не зовёт (design.md change `add-background-jobs`, D15.2).
+  @override
+  Future<Result<TerminalSnapshot, ExecError>> snapshot() async =>
+      const Err(ExecError(ExecErrorCode.unknown));
 
   @override
   Stream<String> get chunks => _chunks.stream;

@@ -23,6 +23,15 @@ final class PendingRequests {
   /// Соединение закрыто: новые запросы отправлять некуда.
   bool get isClosed => _closed != null;
 
+  final _closedSignal = Completer<void>();
+
+  /// Завершается один раз, при [failAll]: сигнал разрыва для тех, кто живёт
+  /// дольше одного запроса (фоновый процесс в терминале клиента, change
+  /// `add-background-jobs`, D15.4). Завершается значением, не ошибкой:
+  /// подписчик без обработчика ошибок не должен получить необработанное
+  /// исключение.
+  Future<void> get closed => _closedSignal.future;
+
   JsonRpcId nextId(String prefix) => JsonRpcId.string('$prefix-${++_counter}');
 
   /// Ожидание ответа на запрос [id]; завершается ответом клиента или
@@ -56,6 +65,9 @@ final class PendingRequests {
   /// ошибкой [error].
   void failAll(Object error) {
     _closed = error;
+    if (!_closedSignal.isCompleted) {
+      _closedSignal.complete();
+    }
     final all = [..._waiting.values];
     _waiting.clear();
     for (final completer in all) {

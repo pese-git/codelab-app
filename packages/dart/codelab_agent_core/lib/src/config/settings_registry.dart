@@ -681,6 +681,16 @@ final List<SettingDescriptor> _descriptors = List.unmodifiable([
     max: 16777216,
   ),
   _fileOnly(
+    'jobs.poll_interval',
+    SettingType.duration,
+    'Background jobs',
+    'Terminal poll interval',
+    'How often the output of a command running in the client terminal is '
+        'polled (1s to 60s).',
+    _jobsReason,
+    defaultValue: '5s',
+  ),
+  _fileOnly(
     'jobs.log_max_bytes',
     SettingType.int,
     'Background jobs',

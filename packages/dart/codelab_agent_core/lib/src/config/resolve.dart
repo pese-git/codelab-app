@@ -2017,6 +2017,20 @@ final class _Builder {
         duration = value;
       }
     }
+    var poll = defaults.pollInterval;
+    final pollValue = _dur(['jobs', 'poll_interval']);
+    if (pollValue != null) {
+      if (pollValue < const Duration(seconds: 1) ||
+          pollValue > const Duration(seconds: 60)) {
+        _bad(
+          ['jobs', 'poll_interval'],
+          'must be between 1s and 60s',
+          kind: ConfigIssueKind.value,
+        );
+      } else {
+        poll = pollValue;
+      }
+    }
     return JobsConfig(
       enabled: _bool(['jobs', 'enabled']) ?? defaults.enabled,
       maxRunning: bounded('max_running', 1, 16, defaults.maxRunning),
@@ -2027,6 +2041,7 @@ final class _Builder {
         16777216,
         defaults.bufferBytes,
       ),
+      pollInterval: poll,
     );
   }
 

@@ -456,6 +456,7 @@ final class _Connection {
     // Пропуски пишутся после создания: id сессии известен только теперь.
     _logMcpSkips(session.id.value, mapped.skips);
     wiring.link.sessionId = session.id.value;
+    _logBackgroundOff(session.id.value);
     wiring.bridge.attach(session);
     _server._sessions[session.id.value] = wiring.bridge;
     final sessionId = acp.SessionId(session.id.value);
@@ -470,6 +471,29 @@ final class _Connection {
       // (design.md change `add-agent-builtin-slash-commands`), затем шаблоны
       // (D9 change `add-agent-project-files`); без команд список пуст.
       after: () => _update(sessionId, wiring.bridge.availableCommandsUpdate),
+    );
+  }
+
+  /// Лог причины, по которой у сессии нет фонового режима (design.md change
+  /// `add-background-jobs`, D15, D15.1): клиент соединения не объявил
+  /// `terminal`.
+  ///
+  /// Почему здесь, а не в `_wire`: id сессии `session/new` известен только
+  /// после её создания, а лог несёт `session_id` (`AGENTS.md` §16). Пишется
+  /// ровно один раз на сессию — на её открытии, не при `reattach`. При
+  /// `localEnv` (встроенный агент, `--local-exec`) выбор env не делается, и
+  /// лога нет: фон там локальный (D15.1).
+  void _logBackgroundOff(String sessionId) {
+    if (_server.config.localEnv != null || _client!.terminal) {
+      return;
+    }
+    _logger.log(
+      LogLevel.info,
+      'acp.session.background_off',
+      fields: {
+        'session_id': sessionId,
+        'reason': 'client_terminal_not_declared',
+      },
     );
   }
 
@@ -591,6 +615,10 @@ final class _Connection {
   /// для `AcpPermissionGate`, а `clientEnv` не создаётся: отменять
   /// незавершённые запросы к клиенту нечему.
   ///
+  /// Без `localEnv` env сессии — `AcpClientBackgroundEnv`, если клиент
+  /// объявил `terminal`, иначе `AcpClientExecutionEnv` без фонового режима
+  /// (design.md change `add-background-jobs`, D15.1).
+  ///
   /// [cwd] — путь ядра (`/c/proj`), [driveLetter] — буква диска `cwd` запроса
   /// в её регистре (D14). Исходящие пути сессии — один [SessionPaths] на мост,
   /// шлюз и env: буква диска обновляется в одном месте.
@@ -634,14 +662,31 @@ final class _Connection {
       );
       return (link: link, bridge: bridge, ports: ports);
     }
-    final clientEnv = AcpClientExecutionEnv(
-      link: link,
-      cwd: cwd,
-      timeouts: _server.config.timeouts,
-      clock: _server.clock,
-      logger: _logger,
-      paths: paths,
-    );
+    // Фоновый режим — только при объявленном `terminal` (`10-Terminal.md`,
+    // «Checking Support»; design.md change `add-background-jobs`, D15, D15.1).
+    // Решение принимается здесь, при открытии сессии (`session/new` и
+    // `session/load` не открытой сессии), и в `AcpClientExecutionEnv` не
+    // прячется: иначе лог причины пришлось бы писать из конструктора env.
+    // `localListing` (`ListingOverlayEnv`) на возможность не влияет: обёртка
+    // реализует `BackgroundShell` вместе с внутренним env (D3).
+    final background = link.capabilities.terminal;
+    final clientEnv = background
+        ? AcpClientBackgroundEnv(
+            link: link,
+            cwd: cwd,
+            timeouts: _server.config.timeouts,
+            clock: _server.clock,
+            logger: _logger,
+            paths: paths,
+          )
+        : AcpClientExecutionEnv(
+            link: link,
+            cwd: cwd,
+            timeouts: _server.config.timeouts,
+            clock: _server.clock,
+            logger: _logger,
+            paths: paths,
+          );
     final listing = _server.config.localListing;
     final bridge = SessionBridge(
       owner: this,
@@ -751,6 +796,7 @@ final class _Connection {
       } on ProjectConfigException catch (error) {
         throw _projectConfigInvalid(error, cwd: request.cwd, sessionId: id);
       }
+      _logBackgroundOff(id);
       bridge = wiring.bridge..attach(session);
       // Засев суммы сессии журналом (D8): до реплея, пока событий хода нет.
       await bridge.seedUsage();
