@@ -3,6 +3,7 @@ import '../skills/skill_catalog.dart';
 import '../cancel/cancel_token.dart';
 import '../commands/slash_command.dart';
 import '../env/execution_env.dart';
+import '../jobs/session_background_jobs.dart';
 import '../llm/messages.dart';
 import '../llm/model_catalog.dart';
 import '../llm/model_ref.dart';
@@ -166,6 +167,12 @@ abstract interface class AgentSession {
   /// подключения не бросается: он пишется в лог, как при `createSession`.
   /// Вызов на закрытой сессии — [StateError].
   Future<void> setMcpServers(List<McpServerConfig> servers);
+
+  /// Фоновые задачи сессии для хоста: список, срез вывода, сигнал вывода и
+  /// остановка пользователем (design.md change `stream-background-job-output`,
+  /// D15). `null` — фонового режима нет (`jobs.enabled: false`, нет
+  /// `BackgroundShell` и т. п.).
+  SessionBackgroundJobs? get backgroundJobs;
 
   /// Список задач дерева сессии (`agent-core/17-16-task-list.md` §17.16).
   ///

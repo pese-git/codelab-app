@@ -125,7 +125,11 @@ final class JobOutputSink {
   /// Вывод с позиции [from]. Позиция внутри символа сдвигается вперёд до
   /// границы, позиция за [total] приводится к [total]; вытесненная часть —
   /// в [JobOutputSlice.gaps].
-  JobOutputSlice read(int from) {
+  ///
+  /// [maxBytes] ограничивает размер среза: текст режется целыми символами
+  /// UTF-8 (`from`/`to` остаются точными байтовыми позициями). Без [maxBytes]
+  /// отдаётся всё до [total].
+  JobOutputSlice read(int from, {int? maxBytes}) {
     final wanted = from < 0 ? 0 : from;
     if (wanted >= _total) {
       return JobOutputSlice(text: '', from: _total, to: _total, total: _total);
@@ -137,13 +141,31 @@ final class JobOutputSink {
     while (offset < bytes.length && (bytes[offset] & 0xC0) == 0x80) {
       offset++;
     }
+    var end = bytes.length;
+    if (maxBytes != null && offset + maxBytes < end) {
+      end = offset + (maxBytes < 0 ? 0 : maxBytes);
+      // Не рвём символ: отступаем к началу последнего неполного.
+      while (end > offset && (bytes[end] & 0xC0) == 0x80) {
+        end--;
+      }
+    }
+    final start = wanted > first ? first + offset : wanted;
     return JobOutputSlice(
-      text: utf8.decode(bytes.sublist(offset), allowMalformed: true),
-      from: wanted > first ? first + offset : wanted,
-      to: _total,
+      text: utf8.decode(bytes.sublist(offset, end), allowMalformed: true),
+      from: start,
+      to: end == bytes.length ? _total : start + (end - offset),
       total: _total,
       gaps: gaps,
     );
+  }
+
+  /// Срез для хоста: как [read] с [maxBytes], но вытесненная позиция не даёт
+  /// gap, а сдвигается к началу кольца ([availableFrom]) — [JobOutputSlice.from]
+  /// тогда больше [from]. Заметок о потере нет: пропуск виден по `from` (D15,
+  /// D17 change `stream-background-job-output`).
+  JobOutputSlice slice(int from, {required int maxBytes}) {
+    final first = availableFrom;
+    return read(from < first ? first : from, maxBytes: maxBytes);
   }
 
   /// Последние [lines] строк; сохранённый хвост длинного куска — одна строка.

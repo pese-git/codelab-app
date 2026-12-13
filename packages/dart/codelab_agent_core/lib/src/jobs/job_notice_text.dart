@@ -58,8 +58,9 @@ String _status(JobState state) => switch (state) {
   JobState.lost => 'lost',
 };
 
-/// Фразы статуса фиксированы §17.9.6; ветки `killed` итерации 1 в очередь не
-/// попадают (D8), но `switch` исчерпывающий, чтобы новое состояние не прошло.
+/// Фразы статуса фиксированы §17.9.6; `killed` по `job_kill` модели в очередь
+/// не попадает (D8), `killed/user` — попадает; `switch` исчерпывающий, чтобы
+/// новое состояние не прошло.
 String _statusPhrase(JobSnapshot job, String duration) => switch (job.state) {
   JobState.exited when job.signal != null =>
     'The background command was terminated by signal ${job.signal}.',
@@ -71,6 +72,9 @@ String _statusPhrase(JobSnapshot job, String duration) => switch (job.state) {
   JobState.killed => switch (job.killedBy) {
     JobKillReason.sessionClose =>
       'The background command was stopped because the session was closed.',
+    // Остановка пользователем: фраза строго по §17.9.6 (D7 change
+    // `stream-background-job-output`).
+    JobKillReason.user => 'The background command was stopped by the user.',
     _ => 'The background command was stopped.',
   },
   JobState.interrupted => _interruptedPhrase(job),

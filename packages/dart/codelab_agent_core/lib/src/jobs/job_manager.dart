@@ -114,6 +114,7 @@ final class JobManager {
   /// `jobId` журнала, которых новый id не должен повторить (D13.7).
   final _knownIds = <JobId>{};
   final _noticesChanged = StreamController<void>.broadcast();
+  final _outputChanged = StreamController<JobId>.broadcast();
   var _closing = false;
 
   /// Текст отказа в запуске до `spawn` или `null` (D4, фаза 1): закрытие
@@ -174,7 +175,10 @@ final class JobManager {
     job.sink = JobOutputSink(
       clock: _clock,
       bufferBytes: bufferBytes,
-      onFlush: () => _wake(job),
+      onFlush: () {
+        _wake(job);
+        if (!_outputChanged.isClosed) _outputChanged.add(job.id);
+      },
     );
     _jobs[job.id] = job;
     _order.add(job);
@@ -309,6 +313,28 @@ final class JobManager {
     );
   }
 
+  /// Срез вывода задачи [id] для хоста: не больше [maxBytes] байт целыми
+  /// символами UTF-8, начиная с позиции [from] (байты исходного потока).
+  ///
+  /// Почему отдельно от [read]: хост (адаптер ACP) читает вывод по своему
+  /// курсору, а курсор модели ([advanceCursor]) и ожидание `job_output` не
+  /// должны сдвигаться (design.md change `stream-background-job-output`,
+  /// D15). Метод синхронный и без опроса терминала: вывод уже в кольце.
+  ///
+  /// Если [from] вытеснен из кольца, срез начинается с его начала —
+  /// [JobOutputSlice.from] больше запрошенного; заметки о потере нет, пропуск
+  /// виден по `from` (D15, D17). Неизвестный [id] — `StateError`.
+  JobOutputSlice slice(JobId id, {required int from, required int maxBytes}) =>
+      _require(id).sink.slice(from, maxBytes: maxBytes);
+
+  /// Сигнал «в задачу пришёл вывод»: выдаёт её [JobId], без данных.
+  ///
+  /// Почему сигнал, а не поток данных: медленный потребитель не копит память
+  /// в ядре, кольцо уже ограничено `jobs.buffer_bytes`; хост по сигналу берёт
+  /// [slice] с своей позиции (тот же приём, что [noticesChanged] +
+  /// [pendingNotices], D15). Сигналов может быть меньше, чем кусков вывода.
+  Stream<JobId> get outputChanged => _outputChanged.stream;
+
   /// Сдвигает курсор модели вперёд до [to] (D7). Только растёт: меньшее
   /// значение игнорируется, поэтому параллельные `job_output` и явный
   /// `offset` назад не теряют вывод. Неизвестный id игнорируется.
@@ -363,6 +389,7 @@ final class JobManager {
     await Future.wait([for (final job in _order) job.done.future]);
     // Больше ни постановок, ни подтверждений: подписчики получают `done`.
     await _noticesChanged.close();
+    await _outputChanged.close();
   }
 
   /// Уведомления о завершении, ждущие записи в журнал: FIFO по `settledAt`,
@@ -525,6 +552,13 @@ final class JobManager {
     }
   }
 
+  /// Остановка ставит уведомление в очередь менеджера: по сроку и по просьбе
+  /// пользователя (D8, D7 `stream-background-job-output`). По `job_kill`
+  /// модели итог ей уже показан, по закрытию сессии доставлять некому.
+  bool _queuesNotice(_Job job) =>
+      job.killedBy == JobKillReason.timeout ||
+      job.killedBy == JobKillReason.user;
+
   /// Общий хвост остановки: сброс приёмника, итог в журнал, уведомление
   /// `timedOut`, `job.end`, `release()`.
   ///
@@ -539,13 +573,14 @@ final class JobManager {
     // (D8); в журнал это уходит как `notice: false`. По закрытию сессии
     // уведомление не ставится в очередь (её некому доставить), но запись
     // идёт без `notice: false` — его доставит восстановление (D13.7).
-    // `ownerPid` итога — только если уведомление встанет в очередь (D13.8).
+    // `ownerPid` итога — только если уведомление встанет в очередь (D13.8);
+    // остановка пользователем — как по сроку (D7 `stream-background-job-output`).
     await _settledEvent(
       job,
       notice: job.killedBy != JobKillReason.model,
-      queued: job.killedBy == JobKillReason.timeout,
+      queued: _queuesNotice(job),
     );
-    if (job.killedBy == JobKillReason.timeout) _enqueueNotice(job);
+    if (_queuesNotice(job)) _enqueueNotice(job);
     _logEnd(job);
     if (deadline != null) {
       await _releaseWithin(job, deadline);

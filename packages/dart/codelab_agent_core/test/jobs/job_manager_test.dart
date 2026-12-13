@@ -1232,6 +1232,8 @@ void main() {
       final process = FakeBackgroundProcess();
       final job = await startOk(process);
       process.emit('ёё'); // 4 байта: два символа по 2 байта
+      // Строка без перевода сбрасывается в кольцо после паузы (D7).
+      await clock.elapse(const Duration(milliseconds: 250));
       await pumpEventQueue();
 
       // 3 байта вмещают только один целый символ.
@@ -1253,6 +1255,8 @@ void main() {
       final process = FakeBackgroundProcess();
       final job = await startOk(process);
       process.emit('0123456789' * 4); // 40 байт в кольце на 16
+      // Строка без перевода сбрасывается в кольцо после паузы (D7).
+      await clock.elapse(const Duration(milliseconds: 250));
       await pumpEventQueue();
 
       final slice = jobs.slice(job.id, from: 0, maxBytes: 64);
