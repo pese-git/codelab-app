@@ -4697,6 +4697,9 @@ final class _Session implements AgentSession {
   }
 
   @override
+  List<JobRecord> get jobRecords => latestJobRecords(_writer.snapshot);
+
+  @override
   Iterable<AgentEvent> replay() =>
       buildReplay(_writer.snapshot, logger: _logger);
 

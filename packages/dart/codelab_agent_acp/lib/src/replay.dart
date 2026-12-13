@@ -1,6 +1,7 @@
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart' as acp;
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 
+import 'background_extension.dart' show withBackgroundMeta;
 import 'event_projection.dart';
 import 'session_paths.dart';
 import 'subagent_chain.dart';
@@ -30,9 +31,16 @@ import 'subagent_chain.dart';
 /// [paths] — исходящие пути сессии: `locations` и `Diff.path` в форме хоста с
 /// буквой диска `cwd` запроса `session/load` (design.md change
 /// `unify-host-paths`, D6, D14). `null` — пути как есть.
+///
+/// [backgrounds] — метки `_meta.codelab.background` (`{jobId, kind, state}`) по
+/// `toolCallId` вызова `exec`, запустившего фоновую задачу, из записей `job`
+/// журнала (design.md change `stream-background-job-output`, D14); мост
+/// передаёт их только клиенту с согласованным `background`. Метку получает
+/// только вызов верхнего уровня; пустая карта — кадры как раньше.
 List<acp.SessionUpdate> replayUpdates(
   Iterable<AgentEvent> events, {
   SessionPaths? paths,
+  Map<String, Map<String, Object?>> backgrounds = const {},
 }) {
   final started = <String, ToolCallStarted>{};
   // Итог ребёнка приходит до `ToolCallFinished(agent)` (SUB-10, D24).
@@ -126,7 +134,10 @@ List<acp.SessionUpdate> replayUpdates(
                   merged,
                   prefix,
                 ),
-                final merged => merged,
+                final merged => withBackgroundMeta(
+                  merged,
+                  backgrounds[toolCallId],
+                ),
               },
             ),
           ),

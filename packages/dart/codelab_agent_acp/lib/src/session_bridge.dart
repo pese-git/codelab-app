@@ -4,6 +4,7 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart' as acp;
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 
 import 'acp_client_env.dart';
+import 'background_extension.dart';
 import 'config_options.dart';
 import 'connection/acp_error.dart';
 import 'connection/client_requests.dart';
@@ -67,9 +68,11 @@ final class SessionBridge {
   /// Очередь соединения-владельца; меняется при переподключении.
   SessionUpdateSink sink;
 
-  /// Очередь соединения-владельца для `_codelab/session/usage`; меняется при
-  /// переподключении вместе с [sink] и глохнет в [detach]. Обязателен: хост без
-  /// расширений передаёт явную пустую функцию.
+  /// Очередь соединения-владельца для кадров вне `session/update`:
+  /// `_codelab/session/usage` и `_codelab/background/*` (design.md change
+  /// `stream-background-job-output`, D14); меняется при переподключении вместе
+  /// с [sink] и глохнет в [detach]. Обязателен: хост без расширений передаёт
+  /// явную пустую функцию.
   SessionFrameSink usageSink;
   final ClientLink _link;
 
@@ -596,7 +599,11 @@ final class SessionBridge {
       final plan = events.whereType<TaskListChanged>().lastOrNull;
       final title = events.whereType<SessionTitleChanged>().lastOrNull;
       final frames = [
-        ...replayUpdates(events, paths: paths),
+        ...replayUpdates(
+          events,
+          paths: paths,
+          backgrounds: _replayBackgrounds(),
+        ),
         if (plan != null)
           ...projectEvent(
             plan,
@@ -621,6 +628,23 @@ final class SessionBridge {
         _releaseReplayHeld();
       }
     }
+  }
+
+  /// Метки задач для реплея (D14): `toolCallId` вызова `exec` → `{jobId, kind,
+  /// state}` по последней записи `job` журнала. Только клиенту с согласием
+  /// `background`; без него карта пуста и журнал `job` не читается.
+  Map<String, Map<String, Object?>> _replayBackgrounds() {
+    if (!_backgroundAgreed) {
+      return const {};
+    }
+    return {
+      for (final record in session.jobRecords)
+        record.toolCallId: backgroundLabel(
+          jobId: record.jobId,
+          kind: record.kind,
+          state: record.status,
+        ),
+    };
   }
 
   /// Кадры живого хода, придержанные на время реплея дерева (D47 Т6).
@@ -649,6 +673,9 @@ final class SessionBridge {
     // События остаются в журнале, реплей отдаст их новому соединению.
     sink = (_) {};
     usageSink = (_) {};
+    // Поток вывода — только наблюдение: курсоры соединения выбрасываются,
+    // задачи не трогаются (D14).
+    _background?.reset();
     if (_turn == null) {
       return;
     }
@@ -684,6 +711,9 @@ final class SessionBridge {
     _link
       ..requests = requests
       ..capabilities = capabilities;
+    // Поток прежнего соединения не переносится: догон строит курсоры заново
+    // после ответа на `session/load` (D14, «Двойной подписки нет»).
+    _background?.reset();
     if (moved) {
       _turnMoved = true;
       _logger.log(
@@ -729,6 +759,9 @@ final class SessionBridge {
 
   Future<void> close() async {
     _grace?.cancel();
+    // Закрытие сессии останавливает задачи, и `JobSettled` не должен породить
+    // кадры в закрывающееся соединение.
+    _background?.dispose();
     await session.close();
     await _events?.cancel();
   }
@@ -742,6 +775,7 @@ final class SessionBridge {
   /// отменить таймер ожидания переподключения и подписку на события.
   Future<void> release() async {
     _grace?.cancel();
+    _background?.dispose();
     await _events?.cancel();
   }
 
@@ -774,6 +808,66 @@ final class SessionBridge {
   /// агента. Потомки в учёте не участвуют: у дочерних сессий фона нет (JOB-10).
   final _backgroundCalls = <String>{};
   final _callTerminals = <String, List<String>>{};
+
+  /// Задачи, запущенные вызовами этого хода, по `toolCallId`: из них строится
+  /// метка `_meta.codelab.background` финального кадра вызова (D14).
+  final _jobsByCall = <String, JobSnapshot>{};
+
+  /// Отправитель потока вывода задач `local` (D14); создаётся при первой
+  /// задаче или на догоне, а не при [attach]: у сессий без фона и у двойников
+  /// сессии `backgroundJobs` не читается.
+  BackgroundOutputSender? _background;
+
+  /// Согласие текущего соединения на расширение `background` (D14): читается
+  /// из `ClientLink.capabilities` в момент события, а не при создании моста.
+  bool get _backgroundAgreed => backgroundConsent(_link.capabilities);
+
+  BackgroundOutputSender? get _backgroundSender {
+    final existing = _background;
+    if (existing != null) {
+      return existing;
+    }
+    final jobs = session.backgroundJobs;
+    if (jobs == null) {
+      return null;
+    }
+    return _background = BackgroundOutputSender(
+      jobs: jobs,
+      clock: _clock,
+      sessionId: _id.value,
+      send: _sendBackground,
+      isActive: () => !_detached && _backgroundAgreed,
+    );
+  }
+
+  /// Догон вывода фоновых задач после ответа на `session/load` (D14): вызывает
+  /// соединение из `after` ответа, когда реплей и ответ уже в очереди. Клиенту
+  /// без согласия и отсоединённой сессии ничего не уходит.
+  void startBackgroundCatchUp() {
+    if (_detached || !_backgroundAgreed) {
+      return;
+    }
+    _backgroundSender?.catchUp();
+  }
+
+  /// Останавливает задачу [jobId] по просьбе пользователя (`_codelab/
+  /// background/kill`, D14): `JobKillReason.user` для задач обеих моделей.
+  ///
+  /// `jobId` не из задач сессии в памяти менеджера (в том числе известный
+  /// только по журналу) — `-32602` с `data.codelab.reason: "unknownJob"`.
+  /// Повтор и уже завершённая задача дают итоговый снимок без действий.
+  Future<JobSnapshot> stopBackgroundJob(String jobId) async {
+    final jobs = session.backgroundJobs;
+    if (jobs == null || jobs.list().every((job) => job.id != jobId)) {
+      throw const AcpRequestError.invalidParams(
+        'unknown background job',
+        data: {
+          'codelab': {'reason': 'unknownJob'},
+        },
+      );
+    }
+    return jobs.stopByUser(jobId);
+  }
 
   void _rememberTerminals(String call, List<ToolCallContent> content) {
     final known = _callTerminals[call] ??= [];
@@ -810,6 +904,11 @@ final class SessionBridge {
       case JobStarted(:final job):
         // Признак фонового вызова (D15.5); `JobStarted` не проецируется.
         _backgroundCalls.add(job.toolCallId);
+        _jobsByCall[job.toolCallId] = job;
+        _backgroundSender?.started(job);
+      case JobSettled(:final job):
+        // Итог задачи: `exit` потока уходит после её последнего `output`.
+        _background?.settled(job);
       case ToolCallFinished(:final toolCallId):
         // Висящие вызовы поддерева закрываются до итога самого вызова
         // `agent` (D21, D47 Т3).
@@ -820,6 +919,14 @@ final class SessionBridge {
     // принимает `_clientChange` по результату вызова ядра.
     final maybeEcho =
         event is ModeChanged && event.changeId != null && _clientChangeActive;
+    // Метка задачи на финальном кадре вызова, запустившего её (D14): только
+    // клиенту с согласием; согласие читается в момент события.
+    final labeledJob = event is ToolCallFinished
+        ? _jobsByCall.remove(event.toolCallId)
+        : null;
+    final label = labeledJob != null && _backgroundAgreed
+        ? backgroundLabel(jobId: labeledJob.id, kind: labeledJob.kind.name)
+        : null;
     // Итог ребёнка приходит до `ToolCallFinished(agent)` (SUB-10): запомнить
     // по вызову и выложить в финальном обновлении (D24).
     if (event is SubagentFinished) {
@@ -845,12 +952,18 @@ final class SessionBridge {
                 embeddedTerminals: event is ToolCallFinished
                     ? _takeTerminals(event.toolCallId)
                     : const [],
+                background: label,
               )) {
       if (maybeEcho && update is acp.ConfigOptionUpdate) {
         _heldConfigUpdates[event.changeId!] = update;
         continue;
       }
       _send(update);
+    }
+    if (label != null) {
+      // Кадр с меткой уже в очереди (или придержан реплеем в том же порядке):
+      // вывод задачи `local` идёт только после него (ACP-3, D14).
+      _background?.arm(labeledJob!.id);
     }
     switch (event) {
       case ModeChanged(:final changeId?) when maybeEcho:
@@ -942,6 +1055,7 @@ final class SessionBridge {
         _shownTerminals.clear();
         _backgroundCalls.clear();
         _callTerminals.clear();
+        _jobsByCall.clear();
         // `_closed` держится до начала следующего `prompt` (там он очищается):
         // поздний кадр закрытой цепочки отсекается и им, и признаком
         // `_turnEnded`.
@@ -1167,6 +1281,21 @@ final class SessionBridge {
         params: params,
       ),
     );
+  }
+
+  /// Ставит кадр потока `_codelab/background/*` тем же путём, что [_send]:
+  /// придерживается на время реплея (чтобы не опередить кадр с меткой вызова),
+  /// молчит после [detach]; согласие и привязка перечитываются при выпуске.
+  void _sendBackground(acp.JsonRpcMessage frame) {
+    if (_replayHeld case final held?) {
+      held.add(() {
+        if (!_detached && _backgroundAgreed) {
+          _sendBackground(frame);
+        }
+      });
+      return;
+    }
+    usageSink(frame);
   }
 
   void _sendFrame(acp.JsonRpcMessage frame) {

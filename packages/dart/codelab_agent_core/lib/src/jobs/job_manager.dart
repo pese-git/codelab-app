@@ -489,6 +489,7 @@ final class JobManager {
   /// уведомление, `job.end`, затем `release()`; `job.done` завершается всегда.
   Future<void> _completeExit(_Job job) async {
     try {
+      await _drainChunks(job);
       job.sink.finish();
       unawaited(job.chunks?.cancel());
       // Итог — в журнал раньше уведомления: сбой между ними восстанавливается
@@ -511,6 +512,24 @@ final class JobManager {
     } finally {
       job.done.complete();
     }
+  }
+
+  /// Отдаёт циклу событий один ход, чтобы доставить приёмнику чанки, уже
+  /// поставленные процессом в поток до выхода (design.md change
+  /// `stream-background-job-output`, D6, D14).
+  ///
+  /// Почему: процесс закрывает `chunks` раньше, чем завершает `exited`, но
+  /// события, поставленные в контроллер непосредственно перед закрытием,
+  /// доставляются микрозадачами и могут оказаться позади `exited`. Без хода
+  /// `finish()` приёмника и `chunks.cancel()` отбросили бы хвост вывода
+  /// быстро вышедшего процесса, а `exit` потока клиенту ушёл бы с неполным
+  /// выводом. Это не ожидание времени (PKG-6): ход цикла событий только
+  /// опустошает очередь микрозадач. Чанк, поставленный уже после выхода,
+  /// по-прежнему отбрасывается (`AGENTS.md` §9). У терминальной задачи
+  /// чанков нет (опрос, D15.3).
+  Future<void> _drainChunks(_Job job) async {
+    if (job.mirror != null) return;
+    await Future<void>.delayed(Duration.zero);
   }
 
   void _terminate(_Job job, JobKillReason reason) {

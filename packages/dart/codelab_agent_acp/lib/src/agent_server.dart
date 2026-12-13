@@ -6,6 +6,7 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 
 import 'acp_client_env.dart';
 import 'acp_permission_gate.dart';
+import 'background_extension.dart';
 import 'config_options.dart';
 import 'connection/acp_error.dart';
 import 'connection/client_requests.dart';
@@ -296,6 +297,7 @@ final class _Connection {
       // null (§13.7, шаг 6).
       acp.sessionCancelMethod => _cancelRequest(request.params),
       usageLedgerMethod => _usageLedger(request.params),
+      backgroundKillMethod => _backgroundKill(request.params),
       sessionRenameMethod ||
       sessionArchiveMethod ||
       sessionDeleteMethod => _sessionAction(request),
@@ -357,6 +359,7 @@ final class _Connection {
           _server._runtime.subagents,
           sessionActions:
               persistent && sessionActionsConsent(request.clientCapabilities),
+          background: backgroundConsent(request.clientCapabilities),
         ),
       ),
       agentInfo: _server.config.agentInfo,
@@ -381,6 +384,12 @@ final class _Connection {
   /// что объявил клиент, не зависит; согласие клиента мост читает отдельно
   /// (D47 Т3).
   ///
+  /// `background` — вывод фоновых задач клиенту и остановка пользователем
+  /// (change `stream-background-job-output`, D14): ключ идёт, только если
+  /// [background] истинно — клиент объявил его с целым `version: 1`; от режима
+  /// фона сессий и профиля ответ не зависит (режим решается при открытии
+  /// сессии). Иначе ключа нет, а `_codelab/background/kill` отвечает `-32601`.
+  ///
   /// `sessionActions` — действия над сессией по id (change
   /// `add-session-management-actions`, D3, D17): ключ идёт, только если
   /// [sessionActions] истинно — клиент объявил его с `version: 1` **и** у
@@ -390,6 +399,7 @@ final class _Connection {
     Map<String, Object?>? clientMeta,
     SubagentsInfo? subagents, {
     required bool sessionActions,
+    required bool background,
   }) {
     if (clientMeta?['codelab'] is! Map) {
       return null;
@@ -409,6 +419,7 @@ final class _Connection {
         // `usageLedger` ни на что не влияет.
         'usageLedger': {'version': 1},
         if (sessionActions) sessionActionsKey: {'version': 1},
+        if (background) backgroundKey: {'version': 1},
       },
     };
   }
@@ -432,6 +443,7 @@ final class _Connection {
     'tasks',
     'usage',
     sessionActionsKey,
+    backgroundKey,
   ];
 
   /// `session/new` (§13.4) в объёме этапа 4.
@@ -844,6 +856,20 @@ final class _Connection {
             bridge!.resume();
           }
         }
+        // Догон вывода фоновых задач — после ответа и реплея (D14); сбой
+        // догона не отнимает у клиента загруженную сессию.
+        try {
+          bridge!.startBackgroundCatchUp();
+        } on Object catch (error) {
+          _logger.log(
+            LogLevel.warning,
+            'acp.background.catch_up_failed',
+            fields: {
+              'session_id': id,
+              'error_class': error.runtimeType.toString(),
+            },
+          );
+        }
       },
     );
   }
@@ -1124,6 +1150,57 @@ final class _Connection {
       });
     }
     return const Reply(<String, Object?>{});
+  }
+
+  /// Запрос клиента `_codelab/background/kill` `{sessionId, jobId}` (change
+  /// `stream-background-job-output`, D13, D14; `15-Extensibility.md`,
+  /// «Custom Requests»): остановка фоновой задачи пользователем.
+  ///
+  /// Почему без разрешений: действие пользователя сужает, а не расширяет
+  /// работу агента; допустимо во время хода и вне его. Работает для задач
+  /// обеих моделей — `kind: local` (дерево процессов) и `kind: terminal`
+  /// (`terminal/kill` и один `terminal/release`): путь один,
+  /// `JobKillReason.user`. Ответ `{"state": "<wire>"}` — после остановки, не
+  /// дольше `killTimeout` ядра; уже завершённая задача даёт своё состояние.
+  ///
+  /// Коды: расширение не согласовано — `-32601`; `sessionId` или `jobId` не
+  /// строка — `-32602`; сессия неизвестна или привязана к другому соединению —
+  /// `-32002`; `jobId` не из задач сессии — `-32602` с
+  /// `data.codelab.reason: "unknownJob"`. Лог `acp.background.kill` — без
+  /// текста вывода, команды и `cwd`.
+  Future<Reply> _backgroundKill(Object? params) async {
+    final client = _client;
+    if (client == null || !backgroundConsent(client)) {
+      throw AcpRequestError.methodNotFound(
+        'Method not found: $backgroundKillMethod',
+      );
+    }
+    final map = params is Map ? params : const <Object?, Object?>{};
+    final sessionId = map['sessionId'];
+    final jobId = map['jobId'];
+    if (sessionId is! String) {
+      throw const AcpRequestError.invalidParams('sessionId must be a string');
+    }
+    if (jobId is! String) {
+      throw const AcpRequestError.invalidParams('jobId must be a string');
+    }
+    final bridge = _server._sessions[sessionId];
+    // Чужая сессия: остановить задачу может только соединение, к которому
+    // сессия привязана; её существование другому соединению не раскрывается.
+    if (bridge == null || !identical(bridge.owner, this) || bridge.detached) {
+      throw AcpRequestError.notFound('Session not found: $sessionId');
+    }
+    final job = await bridge.stopBackgroundJob(jobId);
+    _logger.log(
+      LogLevel.info,
+      'acp.background.kill',
+      fields: {
+        'session_id': sessionId,
+        'job_id': jobId,
+        'state': job.state.wire,
+      },
+    );
+    return Reply({'state': job.state.wire});
   }
 
   Future<Reply> _cancelRequest(Object? params) async {
