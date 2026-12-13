@@ -533,6 +533,70 @@ void main() {
     expect(record.toJson()['status'], 'lost');
     expect(record.toJson()['terminalId'], 'term_1');
   });
+
+  // Задача 1.3 change `stream-background-job-output` (D7, D15; agent-sessions
+  // «Остановка пользователем в журнале»). Красные до 1.4: нет
+  // `AgentSession.backgroundJobs` и `JobKillReason.user` (компиляция).
+  group('Остановка пользователем в журнале', () {
+    test('итоговая запись killed/user: без notice, с ownerPid пробы; '
+        'следующий prompt получает уведомление ровно один раз', () async {
+      final probe = FakeProcessProbe(
+        pid: 900,
+        alive: {1000: DateTime.utc(2026, 10, 21, 8, 2, 0)},
+      );
+      final rig = _ProbeRig(probe, [
+        bgStep('npm run dev'),
+        textStep('ok'),
+        textStep('next'),
+      ]);
+      await rig.open();
+      await rig.session.prompt([const TextContent('go')]);
+
+      await rig.session.backgroundJobs!.stopByUser(rig.jobs!.list().single.id);
+
+      final jobs = jobLinesOf(rig.journal);
+      expect(jobs.map((j) => j['status']), ['running', 'killed']);
+      expect(jobs.last['killedBy'], 'user');
+      expect(jobs.last.containsKey('notice'), isFalse);
+      expect(jobs.last['ownerPid'], 900);
+
+      await rig.session.prompt([const TextContent('дальше')]);
+      final notices = noticesIn(rig.contexts.last);
+      expect(notices, hasLength(1));
+      expect(
+        notices.single,
+        contains('The background command was stopped by the user.'),
+      );
+    });
+
+    test('запись с killedBy: "user" открывается разборщиком без потери и '
+        'пишется обратно как есть; причина распознаётся', () {
+      final lines = [
+        header(cwd: '/proj'),
+        user('u1', null),
+        jobLine(
+          'j1',
+          'u1',
+          jobId: 'job_k3f9a1c2',
+          status: 'killed',
+          killedBy: 'user',
+          ownerPid: 900,
+          endedAt: '2026-10-21T08:02:08.400Z',
+        ),
+      ];
+
+      final parsed = parseSessionLines(
+        journal(lines),
+        id: const SessionId('01JB8Q2W6R9T3M5K7N1P4X8Z0C'),
+      );
+
+      expect(parsed.snapshot.repair.isClean, isTrue);
+      final record = parsed.snapshot.records.whereType<JobRecord>().single;
+      expect(record.killedBy, 'user');
+      expect(record.toJson(), jsonDecode(lines[2]));
+      expect(JobKillReasonWire.fromWire(record.killedBy), JobKillReason.user);
+    });
+  });
 }
 
 /// Корневая сессия над настоящим `ExecTool` с пробой процессов.

@@ -5,6 +5,9 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/testing.dart';
 import 'package:test/test.dart';
 
+// Внутренний тип: в барель не экспортируется (D15.2), тест видит его по пути.
+import 'package:codelab_agent_core/src/jobs/job_notice_text.dart'
+    show formatJobNotice;
 import '../support/fake_background_shell.dart';
 import '../support/fake_process_probe.dart';
 
@@ -1205,6 +1208,134 @@ void main() {
       final end = logger.eventsOf('job.end').single;
       expect(end.fields['state'], 'killed');
       expect(end.fields['killed_by'], 'model');
+    });
+  });
+
+  // Итерация 1 change `stream-background-job-output` (D7, D15; agent-runtime
+  // «Доступ хоста к фоновым задачам сессии»; задача 1.1, красный тест до 1.2).
+  // Красные: нет `JobKillReason.user`, `JobManager.slice`, `outputChanged`.
+  group('срез и сигнал вывода для хоста (D15)', () {
+    test('slice отдаёт текст с позиции from, from и total в байтах', () async {
+      final process = FakeBackgroundProcess();
+      final job = await startOk(process);
+      process.emit('hello\nworld\n');
+      await pumpEventQueue();
+
+      final slice = jobs.slice(job.id, from: 6, maxBytes: 1024);
+
+      expect(slice.text, 'world\n');
+      expect(slice.from, 6);
+      expect(slice.total, 12);
+    });
+
+    test('slice режет по maxBytes целыми символами UTF-8', () async {
+      final process = FakeBackgroundProcess();
+      final job = await startOk(process);
+      process.emit('ёё'); // 4 байта: два символа по 2 байта
+      await pumpEventQueue();
+
+      // 3 байта вмещают только один целый символ.
+      final slice = jobs.slice(job.id, from: 0, maxBytes: 3);
+
+      expect(slice.text, 'ё');
+      expect(slice.from, 0);
+      expect(slice.total, 4);
+    });
+
+    test('вытесненная позиция: срез начинается с начала кольца, без заметки '
+        'о потере', () async {
+      jobs = JobManager(
+        clock: clock,
+        ids: SequentialIdGenerator(),
+        logger: logger,
+        bufferBytes: 16,
+      );
+      final process = FakeBackgroundProcess();
+      final job = await startOk(process);
+      process.emit('0123456789' * 4); // 40 байт в кольце на 16
+      await pumpEventQueue();
+
+      final slice = jobs.slice(job.id, from: 0, maxBytes: 64);
+
+      expect(slice.from, greaterThan(0));
+      expect(slice.total, 40);
+      expect(slice.text, isNotEmpty);
+      expect('0123456789' * 4, endsWith(slice.text));
+      expect(slice.text, isNot(contains('output')));
+    });
+
+    test(
+      'outputChanged выдаёт JobId при появлении вывода, без данных',
+      () async {
+        final process = FakeBackgroundProcess();
+        final job = await startOk(process);
+        final seen = <JobId>[];
+        final sub = jobs.outputChanged.listen(seen.add);
+
+        process.emit('hello\n');
+        await pumpEventQueue();
+        await sub.cancel();
+
+        expect(seen, isNotEmpty);
+        expect(seen.toSet(), {job.id});
+      },
+    );
+
+    test('slice и outputChanged не двигают курсор job_output модели', () async {
+      final process = FakeBackgroundProcess();
+      final job = await startOk(process);
+      process.emit('hello\nworld\n');
+      await pumpEventQueue();
+
+      jobs.slice(job.id, from: 6, maxBytes: 1024);
+      final read = await jobs.read(job.id);
+
+      expect(read.from, 0);
+      expect(read.text, 'hello\nworld\n');
+    });
+  });
+
+  group('остановка пользователем (D7, D15)', () {
+    test('kill(user): killed, killedBy user, процесс остановлен, одно '
+        'уведомление', () async {
+      final process = FakeBackgroundProcess();
+      final job = await startOk(process);
+
+      final after = await jobs.kill(job.id, JobKillReason.user);
+
+      expect(after.state, JobState.killed);
+      expect(after.killedBy, JobKillReason.user);
+      expect(process.killCalls, 1);
+      expect(jobs.pendingNoticeCount, 1);
+      expect(
+        formatJobNotice(jobs.pendingNotices.single),
+        contains('The background command was stopped by the user.'),
+      );
+    });
+
+    test('повторный kill(user): тот же снимок, без новых действий и '
+        'уведомлений', () async {
+      final process = FakeBackgroundProcess();
+      final job = await startOk(process);
+      final first = await jobs.kill(job.id, JobKillReason.user);
+
+      final second = await jobs.kill(job.id, JobKillReason.user);
+
+      expect(second.state, first.state);
+      expect(second.killedBy, JobKillReason.user);
+      expect(process.killCalls, 1);
+      expect(jobs.pendingNoticeCount, 1);
+    });
+
+    test('kill(user) не двигает курсор модели', () async {
+      final process = FakeBackgroundProcess();
+      final job = await startOk(process);
+      process.emit('hello\n');
+      await pumpEventQueue();
+
+      await jobs.kill(job.id, JobKillReason.user);
+
+      expect((await jobs.read(job.id)).from, 0);
     });
   });
 }
