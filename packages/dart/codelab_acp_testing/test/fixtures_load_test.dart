@@ -171,10 +171,13 @@ const _sessionActionsFixtures = {
 
 /// Фикстуры change `add-background-jobs` (задачи 1.23 и 3.1; agent-acp-server
 /// «Фоновый запуск во встроенном режиме» и «Внешний режим»): без расширений,
-/// обе роли.
+/// обе роли; `-stream` — change `stream-background-job-output` (расширение
+/// `background`).
 const _backgroundJobsFixtures = {
   'acp/tool-exec-background-local',
   'acp/tool-exec-background-terminal',
+  // change stream-background-job-output, задача 1.14 (D8, D14): поток вывода.
+  'acp/tool-exec-background-local-stream',
 };
 
 /// Блок `agentCapabilities._meta.codelab` ответа `initialize` фикстуры.

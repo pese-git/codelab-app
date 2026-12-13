@@ -1,0 +1,364 @@
+{
+  "id": "acp/tool-exec-background-local-stream",
+  "spec": [
+    "08-Tool Calls.md#creating",
+    "08-Tool Calls.md#updating",
+    "15-Extensibility.md#advertising-custom-capabilities",
+    "15-Extensibility.md#custom-requests",
+    "15-Extensibility.md#custom-notifications",
+    "15-Extensibility.md#the-_meta-field"
+  ],
+  "description": "Поток вывода фоновой задачи (change stream-background-job-output, задача 1.14, D8, D14; agent-acp-server, acp-protocol-client): клиент объявил clientCapabilities._meta.codelab.background, профиль embedded-cli, режим bypass. Модель вызывает exec с run_in_background: true; финальный tool_call_update несёт _meta.codelab.background {jobId, kind: local}, терминала клиента (terminal/*) нет. Агент шлёт уведомления _codelab/background/output с offset 0 и далее (7 байт UTF-8 на чанк), клиент останавливает задачу запросом _codelab/background/kill, получает {state: killed} и уведомление _codelab/background/exit (state killed, killedBy user). Следующий ход модели начинается с уведомления об остановке пользователем (JOB-11, кадров ленты оно не даёт). Исполнитель агентской роли (задача 1.15) подаёт заданные чанки через _FixtureBackgroundEnv; id задачи и 50 мс объединения детерминируют SequentialIdGenerator и FakeClock. Драйвер test-scenario пропускает фикстуру для codelab-agent и embedded (cli-scenario-driver). acp/tool-exec-background-local без background не меняется.",
+  "goals": [
+    "T-10"
+  ],
+  "extensions": [
+    "background"
+  ],
+  "setup": {
+    "cwd": "/work/demo",
+    "profile": "embedded-cli",
+    "mode": "bypass",
+    "clientCapabilities": {
+      "_meta": {
+        "codelab": {
+          "background": {
+            "version": 1
+          }
+        }
+      }
+    }
+  },
+  "llm": {
+    "model": {
+      "provider": "scripted",
+      "modelId": "scripted-1",
+      "contextWindow": 32768
+    },
+    "steps": [
+      {
+        "expect": {
+          "lastMessage": {
+            "role": "user",
+            "$textContains": "sleep"
+          }
+        },
+        "reply": [
+          {
+            "toolCall": {
+              "id": "call_1",
+              "name": "exec",
+              "arguments": {
+                "command": "sleep 30",
+                "run_in_background": true
+              }
+            }
+          }
+        ],
+        "stopReason": "toolUse"
+      },
+      {
+        "expect": {
+          "toolResult": {
+            "toolCallId": "call_1",
+            "isError": false
+          }
+        },
+        "reply": [
+          {
+            "text": "Процесс запущен в фоне."
+          }
+        ],
+        "stopReason": "stop"
+      },
+      {
+        "expect": {
+          "lastMessage": {
+            "role": "user",
+            "$textContains": "stopped by the user"
+          }
+        },
+        "reply": [
+          {
+            "text": "Задача остановлена вами."
+          }
+        ],
+        "stopReason": "stop"
+      }
+    ]
+  },
+  "frames": [
+    {
+      "dir": "c2a",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": {
+          "$capture": "promptId"
+        },
+        "method": "session/prompt",
+        "params": {
+          "sessionId": "${sessionId}",
+          "prompt": [
+            {
+              "type": "text",
+              "text": "Запусти sleep 30 в фоне"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_1",
+            "title": "Run in background: sleep 30",
+            "kind": "execute",
+            "status": "pending",
+            "rawInput": {
+              "command": "sleep 30",
+              "run_in_background": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_1",
+            "status": "in_progress"
+          }
+        }
+      },
+      "note": "режим bypass: без запроса разрешения; terminal/* нет — процесс запускает сам агент"
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_1",
+            "status": "completed",
+            "content": [
+              {
+                "type": "content",
+                "content": {
+                  "type": "text",
+                  "text": {
+                    "$contains": ": sleep 30. You will receive a notice when it exits."
+                  }
+                }
+              }
+            ],
+            "_meta": {
+              "codelab": {
+                "background": {
+                  "jobId": {
+                    "$capture": "jobId"
+                  },
+                  "kind": "local"
+                }
+              }
+            }
+          }
+        }
+      },
+      "note": "привязка вызова к задаче (D14): jobId захватывается и сверяется во всех кадрах потока; kind local — вывод идёт уведомлениями агента, а не терминалом клиента"
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {
+              "type": "text",
+              "text": {
+                "$any": true
+              }
+            }
+          }
+        }
+      },
+      "repeat": "+",
+      "match": {
+        "$text": "Процесс запущен в фоне."
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "session_info_update",
+            "title": {
+              "$any": "Fixture"
+            },
+            "updatedAt": "<ts>"
+          }
+        }
+      },
+      "note": "агент может назвать сессию после первого хода",
+      "optional": true
+    },
+    {
+      "dir": "a2c",
+      "note": "ответ последним кадром хода (ACP-3)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "${promptId}",
+        "result": {
+          "stopReason": "end_turn"
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "_codelab/background/output",
+        "params": {
+          "sessionId": "${sessionId}",
+          "toolCallId": "call_1",
+          "jobId": "${jobId}",
+          "offset": 0,
+          "text": "tick 1\n"
+        }
+      },
+      "note": "первый чанк после кадра привязки (D14, порядок); offset — байты UTF-8 с начала вывода задачи"
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "_codelab/background/output",
+        "params": {
+          "sessionId": "${sessionId}",
+          "toolCallId": "call_1",
+          "jobId": "${jobId}",
+          "offset": 7,
+          "text": "tick 2\n"
+        }
+      },
+      "note": "offset 7 = 7 байт предыдущего чанка: пропуска и перекрытия нет"
+    },
+    {
+      "dir": "c2a",
+      "note": "пользователь останавливает задачу из UI (D14, JobKillReason.user); поток идёт и вне хода",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": {
+          "$capture": "killId"
+        },
+        "method": "_codelab/background/kill",
+        "params": {
+          "sessionId": "${sessionId}",
+          "jobId": "${jobId}"
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "${killId}",
+        "result": {
+          "state": "killed"
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "note": "exit — после последнего output и итоговой записи job; outputBytes — полный объём вывода",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "_codelab/background/exit",
+        "params": {
+          "sessionId": "${sessionId}",
+          "toolCallId": "call_1",
+          "jobId": "${jobId}",
+          "state": "killed",
+          "killedBy": "user",
+          "exitCode": null,
+          "signal": "SIGTERM",
+          "outputBytes": 14
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": {
+          "$capture": "promptId2"
+        },
+        "method": "session/prompt",
+        "params": {
+          "sessionId": "${sessionId}",
+          "prompt": [
+            {
+              "type": "text",
+              "text": "Что с задачей?"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {
+              "type": "text",
+              "text": {
+                "$any": true
+              }
+            }
+          }
+        }
+      },
+      "repeat": "+",
+      "match": {
+        "$text": "Задача остановлена вами."
+      }
+    },
+    {
+      "dir": "a2c",
+      "note": "ответ последним кадром хода (ACP-3)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "${promptId2}",
+        "result": {
+          "stopReason": "end_turn"
+        }
+      }
+    }
+  ]
+}
