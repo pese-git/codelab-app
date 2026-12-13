@@ -607,12 +607,12 @@ web-инструменты: `enabled` (`false` — capability `network` off), `f
 | `jobs.max_running` | int | `4` | 1–16 | 1 | фиксируется при открытии сессии: действует для сессий, открытых после загрузки; реестр — `fileOnly` |
 | `jobs.max_duration` | duration | `"8h"` | 1m–168h | 1 | фиксируется при открытии сессии (описание `timeout` в схеме `exec`); идущие задачи сохраняют свой срок; `fileOnly` |
 | `jobs.buffer_bytes` | int | `1048576` | 65536–16777216 | 1 | фиксируется при открытии сессии; идущие задачи сохраняют свой буфер; `fileOnly` |
-| `jobs.poll_interval` | duration | `"5s"` | 1s–60s | 3 | внешний режим (опрос `terminal/output`, §17.9.8); до итерации 3 ключа в схеме нет |
+| `jobs.poll_interval` | duration | `"5s"` | 1s–60s | 3 | внешний режим (опрос `terminal/output`, §17.9.8); в схеме с задачи 3.4; недоверенный проект его не задаёт (`config.project.untrusted_key`), доверенный — задаёт; фиксируется при открытии сессии; `fileOnly` |
 | `jobs.log_max_bytes` | int | `16777216` | — | — | не применяется: ключ с `applied: false`, явное значение даёт `config.key.not_applied`. Журнала вывода в каталоге выноса в change нет (D1: §17.4 не реализован); вывод задачи хранится только в кольце `buffer_bytes` |
 
 Верхняя граница `jobs.max_duration` пишется `168h`: разборщик длительностей знает только `ms`, `s`, `m`,
 `h`, суффикса суток нет. Типизированный вид — `CoreConfig.jobs` типа `JobsConfig {enabled, maxRunning,
-maxDuration, bufferBytes}`, как `SubagentsConfig`. `jobs.enabled` после `reloadConfig` попадает в
+maxDuration, bufferBytes, pollInterval}`, как `SubagentsConfig`. `jobs.enabled` после `reloadConfig` попадает в
 `restartRequiredKeys`, а применённый снимок до перезапуска сохраняет прежнее значение.
 
 Значение вне диапазона или неверного типа даёт `ConfigIssue` с путём ключа, строкой и столбцом;

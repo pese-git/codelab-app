@@ -84,4 +84,37 @@ void main() {
     expect(notices.single.restored, isTrue);
     expect(notices.single.job.recovery, JobRecovery.killed);
   });
+
+  test('итоговая запись lost без доставленного job_notice: восстановление '
+      'даёт уведомление со статусом lost (D15.4, D13.7)', () async {
+    final text = journal([
+      header(cwd: '/proj'),
+      user('u1', null),
+      jobLine(
+        'j1',
+        'u1',
+        jobId: 'job_cccccccc',
+        status: 'lost',
+        kind: 'terminal',
+        pid: null,
+        terminalId: 'term_1',
+        endedAt: '2026-10-21T08:05:00.000Z',
+      ),
+    ]);
+
+    final notices = await pendingJobNotices(
+      parseSessionLines(text, id: sessionId).snapshot,
+      // Владельца нет: запись прошлого процесса, чьё уведомление не дошло.
+      owner: OwnerLiveness(
+        probe: FakeProcessProbe(pid: self),
+        ownerSessionOpen: () => false,
+        clock: FakeClock(start: DateTime.utc(2026, 10, 21, 8)),
+      ),
+      recoveredJobIds: const {},
+    );
+
+    expect(notices.single.id, 'job_cccccccc');
+    expect(notices.single.job.state, JobState.lost);
+    expect(notices.single.job.terminalId, 'term_1');
+  });
 }

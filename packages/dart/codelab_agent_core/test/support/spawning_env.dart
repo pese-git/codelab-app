@@ -39,6 +39,11 @@ final class SpawningEnv implements ExecutionEnv, BackgroundShell {
   /// Если задан, `spawn` возвращает эту ошибку вместо процесса.
   ExecError? spawnError;
 
+  /// Если задан, следующий `spawn` отдаёт этот процесс (например, терминал
+  /// клиента, `kind: terminal`) вместо `FakeBackgroundProcess`; в
+  /// [processes] он не попадает.
+  BackgroundProcess? nextProcess;
+
   Completer<void>? _hold;
   final _arrivals = <(int, Completer<void>)>[];
 
@@ -64,6 +69,11 @@ final class SpawningEnv implements ExecutionEnv, BackgroundShell {
     spawnCalls.add('$command @ ${options.cwd}');
     final error = spawnError;
     if (error != null) return Err(error);
+    final custom = nextProcess;
+    if (custom != null) {
+      nextProcess = null;
+      return Ok(custom);
+    }
     final process = FakeBackgroundProcess(
       pid: 1000 + processes.length,
       killHangs: hangingKills.contains(processes.length),

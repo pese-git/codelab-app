@@ -219,6 +219,7 @@ SKIP acp/prompt-update-plan (0.0s)
 - Без `--agent` выбирается встроенный агент, как во всём `codelab`. Внешний агент — `--agent stdio:…`, `ws://…` или id профиля.
 - `--junit <файл>` пишет отчёт JUnit XML. Путь проверяется до запуска агента: если записать нельзя, код `64`. Отчёт пишется и при `FAIL`.
 - Если не сыграна ни одна фикстура (все пропущены или фильтр пуст) — `codelab: no fixtures were played` и код `1`.
+- Встроенный агент и `codelab-agent` пропускают фикстуры с фоновой командой в терминале клиента (`exec` с `run_in_background: true` при профиле хоста `agent-serve`, например `acp/tool-exec-background-terminal`): причина `background commands through the client terminal depend on the harness clock and job ids`. Фикстура с профилем `embedded-cli` (`acp/tool-exec-background-local`) играется, агент-повторитель с `{fixture}` играет любую ([подробнее](06-test-scenario.md#какие-фикстуры-пропускаются)).
 
 В репозитории этот прогон запускает `fvm dart run melos run conformance:embedded`; с `CODELAB_TEST_REPORT_DIR` он пишет `scenario-embedded.xml`.
 

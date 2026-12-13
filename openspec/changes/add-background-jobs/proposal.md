@@ -62,7 +62,7 @@ Change реализует T-10 по `agent-core/17-9-background-commands.md` (St
 - Ввод в фоновый процесс: `stdin` закрыт, как у `exec` (T-11 — Won't).
 - Фоновые команды у субагентов. Перенос задач между процессами агента. Fork сессии с задачами.
 - T-32 (переменные сессии в окружении), T-33 (защита диска), T-34 (подсказка id).
-- Изменения в `codelab_acp_protocol`, `codelab_acp_transports`, `codelab_client_*`, `apps/codelab_cli`, `apps/codelab_desktop`.
+- Изменения в `codelab_acp_protocol`, `codelab_acp_transports` и в поведении клиентов при работе с агентом. Клиентская сторона получает только строку настройки `jobs.enabled` (1.31), проверку состояния новой фикстуры в тестах `codelab_client_acp` и правило пропуска драйвера `codelab test-scenario` (итерация 3, design.md D15.6).
 - Песочница записи ОС для фоновых процессов. Её добавит `add-exec-os-write-sandbox` или этот change, смотря что вольётся первым (design.md, «Пересечения», D14).
 
 ## Capabilities
@@ -82,6 +82,7 @@ Change реализует T-10 по `agent-core/17-9-background-commands.md` (St
 - `agent-acp-server`: проекция фоновой команды; фоновые команды через терминал клиента (итерация 3).
 - `agent-prompts`: секция `tools/exec_background`, описания `job_output`, `job_kill`, правка `tools/exec`.
 - `embedded-agent`: `dispose` встроенного агента останавливает процессы фоновых задач.
+- `cli-scenario-driver`: `codelab test-scenario` пропускает для `codelab-agent` и `embedded` фикстуры фона через терминал клиента (итерация 3, design.md D15.6).
 
 ## Impact
 
@@ -103,6 +104,8 @@ Change реализует T-10 по `agent-core/17-9-background-commands.md` (St
 - `codelab_agent_acp` `[agent]`: проекция заголовка и уведомлений; фоновый запуск через терминал клиента, только при `clientCapabilities.terminal: true` (итерация 3).
 - `codelab_embedded`, `apps/codelab_agent` `[agent]`: проверка, что `dispose` и выход останавливают задачи. Новой проводки нет: `LocalExecutionEnv` уже передаётся как `localEnv`.
 - `codelab_acp_testing` `[protocol]`: golden-фикстуры `acp/tool-exec-background-local` (итерация 1) и `acp/tool-exec-background-terminal` (итерация 3).
-- Клиенты, `codelab_ui`, `codelab_acp_protocol`, `codelab_acp_transports` не меняются: клиент видит обычные `tool_call`.
+- `codelab_client_acp` `[client]`: проверка состояния фикстуры `acp/tool-exec-background-terminal` в `conformance:client` (итерация 3), код не меняется.
+- `apps/codelab_cli` `[client]`: правило пропуска в `lib/src/scenario/agent_connector.dart` (итерация 3, D15.6).
+- `codelab_ui`, `codelab_acp_protocol`, `codelab_acp_transports` и клиентский код работы с агентом не меняются: клиент видит обычные `tool_call`.
 - Сторож, `pubspec.yaml`, граф пакетов в `README.md` не меняются.
 - Документы до кода: `agent-core/17-9-background-commands.md` (статус и отклонения этого change), `04-execution-env.md`, `06-tools.md` (§6.4, текст таймаута), `10-core-assembly-and-profiles.md`, `15-configuration.md`; `docs/architecture/proposals/delivery-roadmap.md` — перенос T-10 вперёд и доска задач в `add-subagent-board` (решения Q1, Q3).

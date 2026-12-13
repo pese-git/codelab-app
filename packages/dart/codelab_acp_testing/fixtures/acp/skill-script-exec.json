@@ -213,7 +213,8 @@
               "status": "pending",
               "rawInput": {
                 "command": "python3 scripts/extract.py",
-                "cwd": ".codelab/skills/pdf"
+                "cwd": ".codelab/skills/pdf",
+                "run_in_background": false
               }
             }
           },

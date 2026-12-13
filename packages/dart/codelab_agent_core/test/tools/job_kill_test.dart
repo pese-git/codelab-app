@@ -1,6 +1,7 @@
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:test/test.dart';
 
+import '../support/fake_terminal_process.dart';
 import '../support/spawning_env.dart';
 import 'executor_harness.dart';
 import 'job_tools_rig.dart';
@@ -74,6 +75,111 @@ void main() {
       'Background job ${j.id} is not running (state: exited 2).',
     );
     expect(p.killCalls, 0);
+  });
+
+  test('scenario "Выход до job_kill" (терминал): процесс вышел после '
+      'последнего опроса — is not running, kill() не вызван', () async {
+    final process = FakeTerminalProcess();
+    final started = await h.jobs!.start(
+      JobSpec(
+        toolCallId: 'launch',
+        command: 'flutter run',
+        cwd: '/proj',
+        maxDuration: const Duration(hours: 1),
+        // Как у `startJob`: доверенная задача, текст без ограды (JOB-6).
+        trust: ContentTrust.trusted,
+      ),
+      process,
+    );
+    final j = switch (started) {
+      Ok(:final value) => value,
+      Err(:final error) => fail('start refused: $error'),
+    };
+    // Выход виден только внеочередному опросу перед job_kill (D15.3).
+    process.exitStatus = const ExecExit(exitCode: 3);
+
+    final outcome = await h.run('job_kill', {'id': j.id});
+
+    expect(outcome.outcome, ToolOutcome.completed);
+    expect(
+      textOf(outcome),
+      'Background job ${j.id} is not running (state: exited 3).',
+    );
+    expect(process.killCalls, 0);
+    expect(h.jobs!.pendingNotices.map((n) => n.job.state), [JobState.exited]);
+  });
+
+  test('терминал потерян с соединением: is not running (state: lost), '
+      'kill() не вызван', () async {
+    final process = FakeTerminalProcess();
+    final started = await h.jobs!.start(
+      JobSpec(
+        toolCallId: 'launch',
+        command: 'flutter run',
+        cwd: '/proj',
+        maxDuration: const Duration(hours: 1),
+        trust: ContentTrust.trusted,
+      ),
+      process,
+    );
+    final j = switch (started) {
+      Ok(:final value) => value,
+      Err(:final error) => fail('start refused: $error'),
+    };
+    process.disconnect();
+    await pumpEventQueue();
+
+    final outcome = await h.run('job_kill', {'id': j.id});
+
+    expect(outcome.outcome, ToolOutcome.completed);
+    expect(
+      textOf(outcome),
+      'Background job ${j.id} is not running (state: lost).',
+    );
+    // Ни остановки, ни опроса, ни повторного освобождения этим вызовом
+    // (`release()` один раз — при переходе в `lost`).
+    expect(process.calls, ['release']);
+  });
+
+  test('терминальная задача: job_kill передаёт ctx.cancel в '
+      'JobManager.kill — отмена хода не оставляет задачу running '
+      '(3.7 (в), D15.3 «Ожидание внеочередного опроса»)', () async {
+    final process = FakeTerminalProcess()..manual = true;
+    final started = await h.jobs!.start(
+      JobSpec(
+        toolCallId: 'launch',
+        command: 'flutter run',
+        cwd: '/proj',
+        maxDuration: const Duration(hours: 1),
+        trust: ContentTrust.trusted,
+      ),
+      process,
+    );
+    final j = switch (started) {
+      Ok(:final value) => value,
+      Err(:final error) => fail('start refused: $error'),
+    };
+    final cancel = CancelTokenSource();
+
+    // Внеочередной опрос перед остановкой молчит (клиент завис).
+    final running = h.run('job_kill', {
+      'id': j.id,
+    }, invocation: h.invocation(cancel: cancel.token));
+    await pumpEventQueue();
+    expect(process.snapshotCalls, 1);
+    expect(h.jobs!.lookup(j.id)!.state, JobState.running);
+    cancel.cancel();
+    await pumpEventQueue();
+
+    // Отмена хода прервала ожидание опроса, остановка всё равно идёт.
+    expect(h.jobs!.lookup(j.id)!.state, JobState.killed);
+    expect(process.killCalls, 1);
+
+    // Финальный опрос молчит: остановка кончается сроком killTimeout.
+    await h.clock.elapse(const Duration(seconds: 5));
+    final outcome = await running.timeout(const Duration(seconds: 2));
+    expect(outcome.outcome, ToolOutcome.completed);
+    expect(textOf(outcome), startsWith('Stopped background job ${j.id}'));
   });
 
   test('a second job_kill of the same job says it is not running', () async {

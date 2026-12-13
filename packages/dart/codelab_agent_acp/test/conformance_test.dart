@@ -786,6 +786,13 @@ final class _FixtureProcess implements BackgroundProcess {
   final _exited = Completer<ExecExit>();
 
   @override
+  BackgroundEnvKind get kind => BackgroundEnvKind.local;
+
+  @override
+  Future<Result<TerminalSnapshot, ExecError>> snapshot() async =>
+      const Err(ExecError(ExecErrorCode.unknown));
+
+  @override
   int? get pid => 4242;
 
   @override

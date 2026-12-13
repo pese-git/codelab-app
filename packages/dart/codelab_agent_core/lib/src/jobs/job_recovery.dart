@@ -435,8 +435,9 @@ JobRecord interruptedRecord(
 ///
 /// Вызывается после записи `interrupted`, поэтому сюда попадают и задачи
 /// этого открытия, и итоговые записи прошлого процесса, чьё уведомление не
-/// дошло. Запись с неизвестным состоянием (например `lost` будущей итерации)
-/// пропускается: текст для неё ядру неизвестен. Уведомление записи с живым
+/// дошло. Запись с неизвестным состоянием (не из `JobState`) пропускается:
+/// текст для неё ядру неизвестен; `lost` (итерация 3, D15.4) известно и
+/// уведомление получает. Уведомление записи с живым
 /// владельцем ([owner], D13.8) лежит в очереди владельца и здесь не ставится.
 ///
 /// [recoveredJobIds] — `jobId` записей `interrupted`, дописанных ЭТИМ
@@ -500,6 +501,7 @@ JobNotice _noticeOf(JobRecord record, JobState state) {
       startedAt: record.startedAt,
       endedAt: record.endedAt,
       outputBytes: 0,
+      terminalId: record.terminalId,
       kind:
           BackgroundEnvKind.values.asNameMap()[record.kind] ??
           BackgroundEnvKind.local,

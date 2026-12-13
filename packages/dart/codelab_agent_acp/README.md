@@ -38,7 +38,7 @@ flowchart LR
 | `connection/` | Маршрутизатор входящих кадров, очередь исходящих, сопоставление запросов агента с ответами клиента |
 | `SessionBridge` | Мост одной сессии: подписка на события ядра, ход `session/prompt`, отмена, переподключение, реплей |
 | `event_projection.dart` | Перевод событий ядра в `session/update` и итога хода в `stopReason` |
-| `AcpClientExecutionEnv` | `ExecutionEnv` ядра поверх `fs/*` и `terminal/*` клиента |
+| `AcpClientExecutionEnv` | `ExecutionEnv` ядра поверх `fs/*` и `terminal/*` клиента; `AcpClientBackgroundEnv` — то же плюс фоновые команды в терминале клиента, если он объявил `terminal` |
 | `AcpPermissionGate` | `PermissionGate` ядра поверх `session/request_permission` |
 | `usage_accounting.dart` | Расширение `_codelab/session/usage` и `_codelab/session/usage/ledger` |
 | `session_actions.dart` | Имена методов `_codelab/session/rename`, `archive`, `delete` и согласие клиента на `sessionActions` |
@@ -65,7 +65,7 @@ flowchart LR
 |---|---|
 | `session/request_permission` | `AcpPermissionGate`: вопрос политики разрешений ядра. Любой сбой — отказ, не разрешение |
 | `fs/read_text_file`, `fs/write_text_file` | `AcpClientExecutionEnv`, только если клиент объявил `fs.readTextFile` / `fs.writeTextFile` |
-| `terminal/create`, `terminal/wait_for_exit`, `terminal/output`, `terminal/kill`, `terminal/release` | `AcpClientExecutionEnv` при выполнении команды, только если клиент объявил `terminal` |
+| `terminal/create`, `terminal/wait_for_exit`, `terminal/output`, `terminal/kill`, `terminal/release` | `AcpClientExecutionEnv` при выполнении команды и `AcpClientBackgroundEnv` при фоновой команде (без `wait_for_exit`), только если клиент объявил `terminal` |
 
 Если хост задал `AcpServerConfig.localEnv` (встроенный агент), файлы, команды и листинг выполняет сам хост, а `fs/*` и `terminal/*` клиенту не уходят. `session/request_permission` остаётся.
 
