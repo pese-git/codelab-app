@@ -950,8 +950,8 @@ Shell, вернувшийся из асинхронного старта пос�
                 ├──► EmbeddedTransportResolver.close()   (отмена ходов, exec, MCP)
                 │      → SecretMigrationOffer.close()
                 └──► начальный транспорт → AcpClientApplication.dispose(closeTimeout: 2 с)
-                       ├─ terminal/*: SIGTERM → 2 с → SIGKILL
-                       └─ stdio-агент: EOF → 2 с → SIGTERM → 2 с → SIGKILL
+                       ├─ terminal/*: снимок дерева → SIGTERM дереву → 2 с → SIGKILL выжившим
+                       └─ stdio-агент: снимок дерева → EOF → 2 с → SIGTERM дереву → 2 с → SIGKILL
       │
       ▼  все ветки, не дольше 5 с от запроса  ── app.exit_closed | app.exit_timeout {pending}
 сброс журнала ≤ 500 мс
@@ -979,7 +979,7 @@ AppExitResponse.exit
 Политика CodeLab desktop (change [`add-client-process-shutdown-on-exit`](../../openspec/changes/archive/2026-11-13-add-client-process-shutdown-on-exit/design.md), D2–D4):
 
 * общий предел выхода — 5 с от запроса ОС, держит его один владелец — `AppExitHandler`; по истечении ответ всё равно `exit`, отмены выхода нет;
-* второго реестра процессов для «добить оставшихся» нет: каждый владелец сам эскалирует до принудительного завершения в пределах своего бюджета, а бюджеты подобраны так, чтобы уложиться в общий предел. Это работает, только если шаг, посылающий сигналы, начинается рано: шаг, не начатый к пределу, не послал ничего. Поэтому шаги с сигналами не ставятся в очередь за долгими шагами без сигналов (встроенный агент), а `pending` в `app.exit_timeout` перечисляет и не начатые шаги (D10, D11 change) (`StdioAcpTransport.close`: `timeout` → `SIGTERM` → 2 с → `SIGKILL`; `IoTerminalProcessRunner.kill()`: `SIGTERM` → 2 с → `SIGKILL`; терминал пользователя: `hangUp` → 3 с → `kill`; `exec` агента: `terminateTree`, 2 с);
+* второго реестра процессов для «добить оставшихся» нет: каждый владелец сам эскалирует до принудительного завершения в пределах своего бюджета, а бюджеты подобраны так, чтобы уложиться в общий предел. Это работает, только если шаг, посылающий сигналы, начинается рано: шаг, не начатый к пределу, не послал ничего. Поэтому шаги с сигналами не ставятся в очередь за долгими шагами без сигналов (встроенный агент), а `pending` в `app.exit_timeout` перечисляет и не начатые шаги (D10, D11 change) (`StdioAcpTransport.close`: `timeout` → `SIGTERM` → 2 с → `SIGKILL`; `IoTerminalProcessRunner.kill()`: `SIGTERM` → 2 с → `SIGKILL`; терминал пользователя: `hangUp` → 3 с → `kill`; `exec` агента: `terminateTree`, 2 с). Сигналы `terminal/*` и stdio-агента получает всё дерево процессов (`ProcessTree`, change [`add-client-process-tree-termination`](../../openspec/changes/add-client-process-tree-termination/design.md)). Каждый вызов `ps` ограничен 500 мс, после первого зависания в этой операции он больше не вызывается. Поэтому худший случай — `kill()` ≤ 2,5 с, `close(timeout: 2 с)` ≤ 4,5 с, в пределах 5 с выхода (D4 change);
 * ожидание выхода процесса без предела ЗАПРЕЩЕНО ни на одном шаге закрытия;
 * повторное закрытие владельца ждёт идущее (мемоизированный `Future`), а не возвращается сразу: иначе вызывающий с более коротким пределом считает ресурс закрытым, пока тот ещё ждёт. У `StdioAcpTransport.close` более ранний предел повторного вызова сокращает ожидание EOF (D13 change);
 * шаги закрытия изолированы: сбой одного (`app.shutdown_step_failed`) не отменяет следующие;

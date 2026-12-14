@@ -1862,6 +1862,15 @@ apps/codelab_agent ──────── пакеты агента напря
 
 Клиент по-прежнему говорит с агентом только по ACP: встроенный агент отличается от внешнего лишь транспортом (`InProcessAcpLink` вместо stdio или WebSocket), а не контрактом. Поэтому клиентский код не ветвится по виду агента (`docs/architecture/acp-boundary.md`).
 
+### Пакет без стороны `codelab_process`
+
+`codelab_process` — завершение дерева дочерних процессов (`ProcessTree`: снимок `ps`, `SIGTERM` дереву, общий срок, `SIGKILL` выжившим; `taskkill /T /F` на Windows) для обеих сторон (change [`add-client-process-tree-termination`](../../openspec/changes/add-client-process-tree-termination/design.md), D1, D10). Это лист графа:
+* чистый Dart с `dart:io`, без Flutter, зависит только от `meta` и не знает ни одного пакета `codelab_*`;
+* от него зависят только `codelab_acp_transports` (импорт только в `lib/src/io/`), `codelab_client_io` и `codelab_agent_io` — обратный allowlist сторожа;
+* `package:codelab_process/` входит в `webUnsafe`, поэтому web-безопасные пакеты и основные барели его не видят.
+
+Пакет без стороны, а не `codelab_acp_*` или `codelab_agent_*`: `codelab_agent_io` запрещён импорт `package:codelab_acp_`, а клиентам — `package:codelab_agent_` (ADR-0002).
+
 ### Где проверяется
 
 * границы импортов и allowlist зависимостей — `melos run guard` (`packages/dart/codelab_architecture_tests`, правила в `test/support/rules.dart`);

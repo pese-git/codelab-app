@@ -505,6 +505,7 @@ packages/
 │   ├── codelab_client_acp/
 │   ├── codelab_client_core/
 │   ├── codelab_client_io/
+│   ├── codelab_process/        # завершение дерева процессов, общий с агентом (без стороны)
 │   └── codelab_acp_testing/
 │
 └── flutter/
