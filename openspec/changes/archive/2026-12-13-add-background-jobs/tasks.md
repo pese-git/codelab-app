@@ -249,12 +249,12 @@
 
 ## 4. Документация и закрытие
 
-- [ ] 4.1 `[agent]` (`docs-writer`) Документация пакетов по стандарту `.claude/skills/codelab-docs/SKILL.md`, в PR итерации, которая меняет описанное:
+- [x] 4.1 `[agent]` (`docs-writer`) Документация пакетов по стандарту `.claude/skills/codelab-docs/SKILL.md`, в PR итерации, которая меняет описанное:
   - `codelab_agent_core/doc/06-tools.md` (`exec`, `job_output`, `job_kill`, текст таймаута), `07-permissions.md`, `09-config-prompts-commands.md` (раздел `jobs`), `10-observability-and-errors.md` (`job.*`; строка `job.kill_failed` — слот держится до выхода процесса, а не освобождается как при `job.kill_timeout`, D4), `08-sessions-and-compaction.md` (записи `job`, итерация 2, поле `ownerPid` и правило живого владельца — D13.8), `algorithms/execution-sides.md` (фон во встроенном и внешнем режиме), `13-troubleshooting.md` («команда остановлена по таймауту», «процесс остался после сбоя», «сессия открыта в двух процессах: задачи и уведомления остаются у первого; переиспользованный pid владельца задерживает восстановление» — D13.8);
   - `codelab_agent_io/doc/` — фоновый запуск и проба процессов;
   - `codelab_agent_acp/doc/03-projection-and-client-requests.md` — проекция и терминал задачи, клиент без `terminal` (итерация 3); `02-session-bridge.md` — задачи при отсоединении;
   - `apps/codelab_cli/doc/06-test-scenario.md`, `doc/user/10-test-scenario.md`, `doc/operations.md` — пропуск фикстур фона через терминал клиента для `codelab-agent` и `embedded` (итерация 3, D15.6);
-  - `apps/codelab_agent/doc/operations.md`, `troubleshooting.md` — фоновые задачи в `serve --ws --local-exec` после отключения клиента и в `serve` без `--local-exec`;
+  - `apps/codelab_agent/doc/operations.md`, `troubleshooting.md` — фоновые задачи в `serve --ws --local-exec` после отключения клиента и в `serve` без `--local-exec` (флага в бинаре нет, `add-agent-remote-exec` не реализован: документы описывают терминал клиента, `lost` при разрыве и отсутствие флага);
   - `docs/user/configuration.md` — раздел `jobs`.
 - [x] 4.2 `[agent]` Сверка документов ядра и кода после каждой итерации (`AGENTS.md` ядра §3 (е)): статус в шапке `17-9-background-commands.md`.
-- [ ] 4.3 `openspec validate add-background-jobs --strict` зелёный после любых правок спецификаций; архивирование — только по явной просьбе пользователя.
+- [x] 4.3 `openspec validate add-background-jobs --strict` зелёный после любых правок спецификаций; архивирование — только по явной просьбе пользователя.

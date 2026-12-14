@@ -19,6 +19,7 @@
      - режим — `setup.mode`;
      - журнал сессий и `CODELAB_HOME` — во временной папке фикстуры, которая удаляется после неё вместе с `dispose` агента (design.md change `add-embedded-agent-mode`, D8).
    - **Пропуски `codelab-agent` и `embedded`.** Фикстура с `setup.sessions`, `setup.config`, `setup.web` или профилем вне множества, которое поддерживает агент, SHALL пропускаться с причиной. Для `codelab-agent` это множество — `agent-serve`, для `embedded` — `agent-serve` и `embedded-cli`.
+   - **Фон через терминал клиента.** Для `codelab-agent` и `embedded` фикстура, у которой профиль хоста — `agent-serve` (явно или по умолчанию), а сценарий модели вызывает `exec` с `run_in_background: true`, SHALL пропускаться с причиной `background commands through the client terminal depend on the harness clock and job ids`: сценарий адресует задачу id, который эти агенты берут у случайного генератора, а опрос `terminal/output` идёт по их системным часам (design.md change `add-background-jobs`, D15.6). Такую фикстуру играет агентский прогон `conformance:agent`. Фикстура фонового запуска с профилем `embedded-cli` под правило не попадает.
    - **Сторонний агент.** Для другого агента без `{fixture}` фикстура с блоком `llm` SHALL пропускаться с причиной.
    - **`setup.mcp`.** Фикстура с непустым `setup.mcp` SHALL пропускаться для любого агента, который не получает фикстуру через `{fixture}` (`codelab-agent`, `embedded`, сторонний агент, профиль `ws:`), с причиной `setup.mcp cannot be passed to the agent process`: fake MCP-серверы живут в памяти агентского прогона и агенту не передаются (design.md change `add-agent-mcp-client`, D15). Агент-повторитель с `{fixture}` такую фикстуру играет;
 3. проигрывать кадры клиента и сравнивать нормализованные кадры агента по правилам корпуса; при первом расхождении — `FAIL` с диффом ожидаемого и фактического кадра.
@@ -68,6 +69,10 @@
 #### Scenario: Повторитель играет фикстуру с MCP
 - **WHEN** профиль — агент-повторитель с `{fixture}` в аргументах, а у фикстуры непустой `setup.mcp`
 - **THEN** фикстура проигрывается, а не пропускается
+
+#### Scenario: Фоновая фикстура через терминал клиента
+- **WHEN** `test-scenario` проигрывает `acp/tool-exec-background-terminal` (профиль хоста `agent-serve`, сценарий вызывает `exec` с `run_in_background: true`) против `embedded` или профиля `stdio:` с командой `codelab-agent`
+- **THEN** строка фикстуры — `SKIP` с причиной `background commands through the client terminal depend on the harness clock and job ids`, агент не запускается; `acp/tool-exec-background-local` (профиль `embedded-cli`) против `embedded` проигрывается
 
 ### Requirement: Вывод и коды выхода test-scenario
 Драйвер SHALL печатать в stdout строку `PASS|FAIL|SKIP <id> (<время>)` на фикстуру в порядке id, дифф `FAIL` — под строкой фикстуры, и итог `<passed> passed, <failed> failed, <skipped> skipped`. Код выхода SHALL быть:
@@ -144,3 +149,4 @@
 #### Scenario: Экранирование
 - **WHEN** причина пропуска или дифф содержит `<`, `&` и управляющий символ `U+0001`
 - **THEN** файл — корректный XML: `<` и `&` экранированы, `U+0001` заменён на `U+FFFD`
+
