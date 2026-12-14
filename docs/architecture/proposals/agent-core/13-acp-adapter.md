@@ -995,7 +995,7 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 | `_meta.codelab.archived` (change `add-session-management-actions`, D4, D20) | элементы `session/list`; `session_info_update` — **только** при согласованном `sessionActions` | `bool` из `summarize` (§8.10, custom `codelab.archived` latest-wins); без согласования поля нет и ответ прежний (`15-Extensibility.md`). Кадры заголовка и архива раздельны: `SessionTitleChanged`/реплей дают title-only `session_info_update` без этого ключа, `SessionArchivedChanged` — кадр с ключом без `title`. **Чтение клиентом различается по типу кадра (D20):** в элементе `session/list` (полный снимок) отсутствие ключа → `false`; в `session_info_update` (дельта) отсутствие ключа → «без изменений», иначе title-only кадр rename разархивировал бы сессию. Дельта-правило для ключа расширения `_meta.codelab.archived` задаёт `sessionActions` по аналогии с частичным обновлением ACP (`17-Schema.md` «All fields are optional…» — об объявленных `title`/`updatedAt`; для `_meta` ACP допущений не делает, `15-Extensibility.md`) |
 | capability `background: {"version": 1}` (change `stream-background-job-output`, итерация 1, D14; **запланировано, в коде нет**) | `clientCapabilities._meta.codelab`, `agentCapabilities._meta.codelab` в `initialize` | модель B: клиент показывает вывод фоновых задач на машине агента и останавливает задачи пользователем; агент эхом подтверждает ключ, только если клиент объявил его целым `version == 1`. Подробно — §13.12.1 |
 | `_meta.codelab.background: {jobId, kind, state?}` (change `stream-background-job-output`, D14; запланировано) | финальный `tool_call_update` вызова `exec`, давшего `JobStarted` (`{jobId, kind}`); `tool_call` этого вызова при реплее `session/load` (ещё `state` последней записи `job`) — только при согласованном `background` | привязка карточки вызова `exec` к задаче: клиент выбирает источник вывода по `kind` и останавливает задачу по `jobId` (§13.12.1) |
-| `_codelab/background/output`, `_codelab/background/exit` (change `stream-background-job-output`, D14; запланировано) | уведомления **агент → клиент**, только задачи `kind: local`, только соединению, к которому сессия привязана | вывод (`offset` в байтах UTF-8, `text`) и итог фоновой задачи на машине агента (встроенный агент, `serve --local-exec`); объединение ≤ 1 уведомления в 50 мс и ≤ 64 КиБ, курсор по кольцу без очереди, догон после `session/load` (§13.12.1) |
+| `_codelab/background/output`, `_codelab/background/exit` (change `stream-background-job-output`, D14; запланировано) | уведомления **агент → клиент**, только задачи `kind: local`, только соединению, к которому сессия привязана | вывод (`offset` в байтах UTF-8, `text`) и итог фоновой задачи на машине агента (`serve --local-exec`, встроенный агент с локальным исполнением); объединение ≤ 1 уведомления в 50 мс и ≤ 64 КиБ, курсор по кольцу без очереди, догон после `session/load` (§13.12.1) |
 | `_codelab/background/kill` (change `stream-background-job-output`, D14; запланировано) | запрос **клиент → агент** `{sessionId, jobId}` → `{state}` | остановка задачи пользователем для задач обеих моделей (`JobKillReason.user`, `killedBy: "user"`, уведомление модели); ошибки `-32601`, `-32002`, `-32602` с `data.codelab.reason: "unknownJob"` (§13.12.1). Единственный метод остановки задачи пользователем, в том числе для будущей доски (D19, строка `_codelab/jobs/*` выше) |
 | capability `terminalEvents: {"version": 1}` (change `stream-background-job-output`, итерация 2, D4; запланировано, может быть отложено — Q12) | `clientCapabilities._meta.codelab` (только вместе с `terminal: true`), `agentCapabilities._meta.codelab` в `initialize` | модель A: терминал клиента сообщает агенту вывод и выход фоновой задачи без опроса `terminal/output` (§13.12.1) |
 | `_meta.codelab.terminalEvents: {"stream"}` (change `stream-background-job-output`, D4; запланировано) | запрос `terminal/create` фоновой задачи — только при согласованном `terminalEvents`; ответ `terminal/create` не меняется (`pid` версия 1 не несёт, решение Q11) | подписка на поток одного терминала; `stream` выдаёт агент и регистрирует до отправки запроса |
@@ -1022,8 +1022,13 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 
 > **Статус: запланировано change `stream-background-job-output`, итерация 1** (`background`, модель B);
 > итерация 2 (`terminalEvents`, модель A) идёт второй и может быть отложена (решение пользователя
-> 2026-12-13, Q12). Сверено с кодом 2026-12-14: ни ключей, ни методов, ни `_meta` этого раздела в коде
-> нет. Источник решений — `openspec/changes/stream-background-job-output/design.md`, D4–D6, D12–D19.
+> 2026-12-13, Q12). Сверено с кодом `develop` 2026-12-14: ни ключей, ни методов, ни `_meta` этого раздела
+> там нет. Источник решений — `openspec/changes/stream-background-job-output/design.md`, D4–D6, D12–D21.
+> **Пересмотрено 2026-12-14 (решения пользователя Q15–Q18):** встроенный агент с `execThroughClient`
+> исполняет `exec` через `terminal/*` клиента (change `show-embedded-exec-output`, SEEO) — это модель A;
+> показ вывода терминала клиента — change `show-terminal-output-in-tool-call` (STO); ветка этого
+> change перебазируется на STO. Реализация итерации 1 в ветке `feature/stream-background-job-output`
+> частично есть (ядро, ACP-сервер), в `develop` — нет.
 
 Оба расширения следуют `15-Extensibility.md`: имена методов с `_`, данные — в `_meta` типов ACP,
 поддержка объявляется в `_meta` capability-объектов, неизвестное уведомление получатель игнорирует.
@@ -1037,10 +1042,10 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 
 | | Модель A — терминал клиента | Модель B — процесс у агента |
 |---|---|---|
-| когда | `serve` без `--local-exec`, клиент объявил `terminal` | встроенный агент `embedded-*`; `serve --local-exec` |
+| когда | `serve` без `--local-exec`, клиент объявил `terminal`; встроенный агент `embedded-*` с `execThroughClient` и `terminal` клиента (SEEO) | `serve --local-exec`; встроенный агент с локальным исполнением (без `execThroughClient`, клиент без `terminal`, `exec_sandbox: required`) |
 | `kind` задачи | `terminal` | `local` |
 | вывод агенту | `_codelab/terminal/*` (`terminalEvents`) или опрос `terminal/output` | пайпы процесса |
-| вывод в UI | свой терминал клиента по `terminalId` | `_codelab/background/output`, `/exit` |
+| вывод в UI | снимок терминала клиента (STO, `ToolCallView.terminals`) | `_codelab/background/output`, `/exit` → `ToolCallView.backgroundOutput` |
 | остановка из UI | `_codelab/background/kill` (через агента) | `_codelab/background/kill` |
 | привязка к карточке | блок `terminal` в `content` и `_meta.codelab.background` | `_meta.codelab.background` |
 | ввод, resize, PTY | нет | нет |
@@ -1072,8 +1077,9 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
   задачи (`running`, `exited`, `killed`, `timed_out`, `lost`, `interrupted`). Записи `job` по-прежнему
   не дают отдельных кадров реплея (§17.9.10).
 
-У `kind: "terminal"` метка идёт рядом с блоком `terminal` в `content`: вывод клиент берёт из своего
-терминала, а `jobId` нужен для остановки.
+У `kind: "terminal"` метка идёт рядом с блоком `terminal` в `content`: вывод клиент показывает снимком
+своего терминала (STO), а `jobId` нужен для остановки. Так же для встроенного агента по SEEO: мост
+узнаёт вызов по `JobStarted`, отдельной проводки не нужно.
 
 *Уведомления агент → клиент* (Custom Notifications, без `id`; только задачи `kind: local`; только
 соединению, к которому сессия сейчас привязана — `SessionBridge.sink`):
@@ -1181,8 +1187,10 @@ allowlist окружения ENV-6, поэтому секретов агента
 * `offset` — смещение начала `text` в байтах UTF-8 всего вывода процесса (stdout и stderr в порядке
   поступления) с 0, до усечения `outputByteLimit`; незавершённая последовательность UTF-8
   переносится в следующее уведомление. `exitStatus` — тип ACP `TerminalExitStatus` без изменений.
-* Клиент объединяет вывод терминала: не чаще одного `output` в 50 мс и не больше 64 КиБ `text`;
-  вывод потока не отбрасывает (буфер `outputByteLimit` для `terminal/output` живёт отдельно). Ответ
+* Клиент объединяет вывод терминала: не чаще одного `output` в 50 мс и не больше 64 КиБ `text`.
+  Отправитель держит только курсор и читает буфер адаптера (`TerminalProcessHandle.outputSince`) по
+  сигналу `changes` (порт STO); если буфер `outputByteLimit` вытеснил ещё не отправленное, `offset`
+  следующего `output` больше курсора, и агент видит пропуск (пересмотрено 2026-12-14, D4). Ответ
   `terminal/create` уходит раньше первого уведомления, `exit` — после дочитывания вывода (не дольше
   2 с) и после последнего `output`. После `exit`, ответа на `terminal/release` и разрыва соединения
   уведомлений по терминалу нет.
@@ -1195,7 +1203,7 @@ allowlist окружения ENV-6, поэтому секретов агента
   логом `acp.terminal.event_dropped` (debug, `reason`, без текста).
 * Процесс хранит `received`: `offset + bytes(text) <= received` — дубль, отбрасывается;
   `offset < received` — перекрытие, принимается хвост после `received`; `offset > received` — пропуск
-  (на упорядоченном транспорте — ошибка клиента): в вывод задачи идёт строка
+  (вытеснение буфера терминала клиента или ошибка клиента): в вывод задачи идёт строка
   `[Note: some output was dropped by the client terminal before this point.]` (та же константа, что у
   `TerminalMirror`, экспорт из бареля ядра), лог `acp.terminal.stream_gap` (warning, без текста), приём
   продолжается.
