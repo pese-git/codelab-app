@@ -748,6 +748,12 @@ terminal
 
 Уведомление `_codelab/session/usage` (change `add-usage-extension`, D14, D21 Т5, D22): клиентский слой `codelab_client_acp` пишет DEBUG `usage.received` — `session_id`, `seq`, `trigger` (только `step`, `turn` или `compaction`, любое другое значение — `other`; без токенов и денег; payload — только в трассировке `category=protocol`) и DEBUG `usage.dropped` — `reason` (уведомление без строкового `sessionId` отброшено до ядра клиента; без payload). Ядро клиента (`ClientWorkspace`, необязательный `Logger`) пишет DEBUG `usage.stale` — `session_id`, `seq`, `last_seq`, `connection_generation` (дубль или опоздание по правилу `seq`), DEBUG `usage.unknown_session` — `session_id`, `connection_generation` (снимок сессии, которой нет в рабочем пространстве) и WARNING `usage.decode_failed` — `session_id`, `field`, `reason`, `connection_generation`, не чаще раза на сессию и поле. Сумм, цен и текста уведомления в записях нет.
 
+Завершение дерева процессов (change [`add-client-process-tree-termination`](../../openspec/changes/add-client-process-tree-termination/design.md), D8):
+* `terminal_process_tree_terminated` (компонент `client`) — пишет адаптер `IoTerminalProcessRunner` после `kill()`, отправившего сигналы;
+* `stdio_agent_tree_terminated` (компонент `transport`) — пишет composition root через обратный вызов `StdioAcpTransport(onTreeTerminated:)`, если при закрытии были сигналы агенту или его потомкам либо снимок не получен (`snapshot: failed`: потомки агента могли остаться без сигналов).
+
+Поля обоих событий — `descendants` (потомков в снимке), `killed` (получили `SIGKILL`) и `snapshot` (`ok` | `failed` | `unsupported`). Уровень `info`, при `snapshot: failed` — `warning`. Pid, команд, аргументов, `cwd`, окружения и текста ошибки `ps` в событиях нет. `codelab_process` журнал не пишет: порта логгера у пакета нет, итог возвращается значением. Транспорт отдаёт его обратным вызовом, потому что его события при `close` уже не слушаются. Агент итог завершения дерева пока не пишет.
+
 Расширения фоновых задач `background` и `terminalEvents` (change [`stream-background-job-output`](../../openspec/changes/stream-background-job-output/design.md), D4, D14, D18; кадры — `proposals/agent-core/13-acp-adapter.md` §13.12.1).
 
 Расширение `background` (итерация 1 change, реализовано). ACP-проекция агента (`codelab_agent_acp`, `agent_server.dart`) пишет:
@@ -869,7 +875,7 @@ shutdown_completed
 
 Это помогает находить ресурсы, оставшиеся без владельца.
 
-В CodeLab desktop эту роль играют `app.exit_requested` (shutdown_started), `terminal.close_all` и `terminal_processes_killed` (процессы закрыты), `embedded.close_timeout` и `app.exit_closed` / `app.exit_timeout {pending}` (shutdown_completed или что не успело); см. события компонента `app` выше.
+В CodeLab desktop эту роль играют `app.exit_requested` (shutdown_started), `terminal.close_all`, `terminal_processes_killed`, `terminal_process_tree_terminated` и `stdio_agent_tree_terminated` (процессы и их потомки закрыты), `embedded.close_timeout` и `app.exit_closed` / `app.exit_timeout {pending}` (shutdown_completed или что не успело); см. события компонента `app` выше.
 
 ---
 

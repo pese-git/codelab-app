@@ -56,7 +56,7 @@ flowchart TB
 | Пакет | Разрешённые `dependencies` |
 |---|---|
 | `codelab_agent_core` | `http`, `meta`, `collection`, `async`, `crypto` (SHA-256: суффикс имени MCP-инструмента §6.4, ключ картинки C-16 §17.11.2.2, PKCE §17.10.6, снимок запроса §17.10.10; официальный пакет dart-lang на чистом Dart, работает в web), `path` (только модуль перевода путей хоста `HostPaths`, §4.4.1; design.md change `unify-host-paths`, D2: пакет dart-lang без своих зависимостей и без `dart:io`, web-безопасен, уже в транзитивном замыкании ядра через `http` → `http_parser` → `source_span`) |
-| `codelab_agent_io` | `codelab_agent_core`, `path`, `meta`, `async`, `yaml` (разбор конфига и frontmatter определений агентов и skills с позициями ошибок, §15, §15.8), `yaml_edit` (запись конфига с сохранением форматирования, §17.5.5; в `pubspec.yaml` появляется вместе с первой записью, change 8.10). `toml` в allowlist нет: `codelab.toml` не читается (§15.7, решение пользователя 2026-10-29) |
+| `codelab_agent_io` | `codelab_agent_core`, `codelab_process` (завершение дерева процессов `exec`, фоновых задач и MCP stdio, пакет без стороны; change `add-client-process-tree-termination`, D9, D10), `path`, `meta`, `async`, `yaml` (разбор конфига и frontmatter определений агентов и skills с позициями ошибок, §15, §15.8), `yaml_edit` (запись конфига с сохранением форматирования, §17.5.5; в `pubspec.yaml` появляется вместе с первой записью, change 8.10). `toml` в allowlist нет: `codelab.toml` не читается (§15.7, решение пользователя 2026-10-29) |
 | `codelab_agent_mcp` | `codelab_agent_core`, `http`, `meta`, `async` |
 | `codelab_agent_lsp` (после MVP, §17.8.2) | `codelab_agent_core`, `meta`, `async` |
 | `codelab_agent_a2a` (после MVP, §17.15.2) | `codelab_agent_core`, `http`, `meta`, `async` |
