@@ -72,6 +72,10 @@ abstract interface class ClientWorkspace {
     /// `AcpClientApplication`; секретов, сумм и текста уведомлений в записях
     /// нет.
     Logger? logger,
+
+    /// Окно публикации вывода фоновых задач (D17, Q22): по умолчанию то же,
+    /// что окно STO (`AcpClientApplication.defaultTerminalOutputInterval`).
+    Duration? backgroundOutputInterval,
   }) = DefaultClientWorkspace;
 
   WorkspaceState get current;
@@ -397,7 +401,11 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     SessionOperationsResolver? sessionOperations,
     DateTime Function()? clock,
     Logger? logger,
+    Duration? backgroundOutputInterval,
   }) : clock = clock ?? DateTime.now,
+       _backgroundOutputInterval =
+           backgroundOutputInterval ??
+           AcpClientApplication.defaultTerminalOutputInterval,
        _organizationStore = organization,
        _operationsResolver =
            sessionOperations ?? const AcpSessionOperationsResolver(),
@@ -556,9 +564,24 @@ final class DefaultClientWorkspace implements ClientWorkspace {
   /// при сбое загрузки отбрасываются.
   final _pendingBackground = <SessionId, List<BackgroundEvent>>{};
 
-  /// Предел [_pendingBackground] на сессию: загрузка короткая, а вывод
-  /// недоверенный (D18).
-  static const _maxPendingBackground = 1024;
+  /// Окно публикации вывода фоновых задач сессий (D17, Q22).
+  final Duration _backgroundOutputInterval;
+
+  /// Объём ожидающего догона по сессиям (сумма байт текста и условная цена
+  /// события), параллельно [_pendingBackground].
+  final _pendingBackgroundBytes = <SessionId, int>{};
+
+  /// Предел [_pendingBackground] на сессию по объёму, а не по числу событий:
+  /// загрузка короткая, а вывод недоверенный (D18), и 1024 события по 64 КиБ
+  /// дали бы 64 МиБ на загружаемую сессию. 2 МиБ с запасом покрывают кольцо
+  /// агента за короткое окно загрузки; лишнее отбрасывается с
+  /// `background.dropped` (`reason: pending_overflow`), а недостающее
+  /// показывается как пропуск по `offset` (`truncated`).
+  static const _maxPendingBackgroundBytes = 2 * 1024 * 1024;
+
+  /// Условная цена события без текста (`exit`) в [_pendingBackgroundBytes]:
+  /// поток `exit` тоже не может расти без предела.
+  static const _pendingEventCost = 512;
   final Logger _logger;
   static const _usageDecoder = UsageDecoder();
 
@@ -1238,6 +1261,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       // Сессия не зарегистрирована (сбой загрузки): ожидавший снимок
       // отбрасывается, состояние рабочего пространства не меняется (D10).
       _pendingBackground.remove(id);
+      _pendingBackgroundBytes.remove(id);
       final dropped = _pendingUsage.remove(id);
       if (dropped != null) {
         _logger
@@ -1607,6 +1631,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     _loading.remove(id);
     _pendingUsage.remove(id);
     _pendingBackground.remove(id);
+    _pendingBackgroundBytes.remove(id);
     _ledgerFlights.remove(id);
     _agentArchived.remove(id);
     // Запись организации (закрепление, `archivedLocal`, снимок) стирается:
@@ -2062,7 +2087,13 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     if (handle == null) {
       if (_reloading.contains(sessionId)) {
         final waiting = _pendingBackground.putIfAbsent(sessionId, () => []);
-        if (waiting.length < _maxPendingBackground) {
+        final cost = switch (event) {
+          BackgroundOutputEvent(:final bytes) => bytes + _pendingEventCost,
+          BackgroundExitEvent() => _pendingEventCost,
+        };
+        final used = _pendingBackgroundBytes[sessionId] ?? 0;
+        if (used + cost <= _maxPendingBackgroundBytes) {
+          _pendingBackgroundBytes[sessionId] = used + cost;
           waiting.add(event);
         } else {
           sessionLog.debug(
@@ -2238,6 +2269,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       usageDeclared: () => _usageDeclared,
       ledgerDeclared: () => _ledgerDeclared,
       backgroundNegotiated: () => _backend.backgroundNegotiated,
+      backgroundOutputInterval: _backgroundOutputInterval,
     );
     _handles[session.id] = handle;
     _order.insert(0, session.id);
@@ -2249,6 +2281,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     }
     // Догон вывода фоновых задач, пришедший до регистрации сессии (D14).
     final pendingBackground = _pendingBackground.remove(session.id);
+    _pendingBackgroundBytes.remove(session.id);
     if (pendingBackground != null) {
       for (final event in pendingBackground) {
         _deliverBackground(
@@ -2514,6 +2547,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     required bool Function() usageDeclared,
     required bool Function() ledgerDeclared,
     required bool Function() backgroundNegotiated,
+    required Duration backgroundOutputInterval,
   }) : id = session.id,
        cwd = session.cwd,
        _session = session,
@@ -2526,6 +2560,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
        _clock = clock,
        _usageDeclared = usageDeclared,
        _ledgerDeclared = ledgerDeclared,
+       _backgroundWindowLength = backgroundOutputInterval,
        _background = BackgroundOutputs(negotiated: backgroundNegotiated),
        _usage = UsageFold.initial(declared: usageDeclared()) {
     _project(session);
@@ -2591,8 +2626,9 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
   Timer? _backgroundWindow;
   var _closed = false;
 
-  /// Длина окна публикации вывода фоновых задач (число STO, Q22).
-  static const _backgroundWindowLength = Duration(milliseconds: 100);
+  /// Длина окна публикации вывода фоновых задач (по умолчанию число STO,
+  /// Q22; задаёт `ClientWorkspace(backgroundOutputInterval:)`).
+  final Duration _backgroundWindowLength;
 
   /// Номер «эпохи» журнала: растёт при сбросе (смена соединения,
   /// `session/load`). Ответ запроса, отправленного в прежней эпохе, не

@@ -82,15 +82,13 @@ final class BackgroundOutputBuffer {
     return BackgroundApply.applied;
   }
 
-  /// Применяет итог. [outputBytes] больше принятого означает потерянный
-  /// хвост: объём не сошёлся, значит часть вывода не показана.
+  /// Применяет итог. [outputBytes] только диагностика агента: `truncated`
+  /// ставят пропуск по `offset` и обрезка хвоста, а расхождение объёма не
+  /// ставит (спецификация «Вывод фоновых задач в клиенте» этого не требует;
+  /// пропущенный по `offset` вывод уже виден как `truncated`).
   BackgroundApply applyExit(BackgroundExit value, {int? outputBytes}) {
     if (exit != null) {
       return BackgroundApply.afterExit;
-    }
-    if (outputBytes != null && outputBytes > received) {
-      _truncated = true;
-      received = outputBytes;
     }
     exit = value;
     touched = true;

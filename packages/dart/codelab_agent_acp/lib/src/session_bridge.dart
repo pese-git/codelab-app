@@ -637,7 +637,7 @@ final class SessionBridge {
     if (!_backgroundAgreed) {
       return const {};
     }
-    return {
+    final labels = {
       for (final record in session.jobRecords)
         record.toolCallId: backgroundLabel(
           jobId: record.jobId,
@@ -645,7 +645,14 @@ final class SessionBridge {
           state: record.status,
         ),
     };
+    // Запоминаем, чьи метки отданы этому соединению: по ним догон решает, чей
+    // вывод уже можно слать (см. [startBackgroundCatchUp]).
+    _replayedLabelCalls = labels.keys.toSet();
+    return labels;
   }
+
+  /// `toolCallId` вызовов, метку которых последний реплей отдал клиенту.
+  Set<String> _replayedLabelCalls = const {};
 
   /// Кадры живого хода, придержанные на время реплея дерева (D47 Т6).
   ///
@@ -843,11 +850,18 @@ final class SessionBridge {
   /// Догон вывода фоновых задач после ответа на `session/load` (D14): вызывает
   /// соединение из `after` ответа, когда реплей и ответ уже в очереди. Клиенту
   /// без согласия и отсоединённой сессии ничего не уходит.
-  void startBackgroundCatchUp() {
+  ///
+  /// Возвращает число задач в догоне. Задача, запущенная при соединении без
+  /// согласия (метка тогда не уходила), вооружается по записи журнала: реплей
+  /// этого соединения отдал её метку ([_replayedLabelCalls]), значит клиент
+  /// сопоставит `output` с вызовом. Выбрано вместо «вооружать всё local»:
+  /// задача без записи `job` меткой не снабжена, и вывод без метки нарушил бы
+  /// ACP-3.
+  int startBackgroundCatchUp() {
     if (_detached || !_backgroundAgreed) {
-      return;
+      return 0;
     }
-    _backgroundSender?.catchUp();
+    return _backgroundSender?.catchUp(replayedCalls: _replayedLabelCalls) ?? 0;
   }
 
   /// Останавливает задачу [jobId] по просьбе пользователя (`_codelab/

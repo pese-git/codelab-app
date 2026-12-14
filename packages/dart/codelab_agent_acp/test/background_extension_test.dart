@@ -479,5 +479,30 @@ void main() {
       expect(env.process.killCalls, 0);
       expect(env.process.isRunning, isTrue);
     });
+
+    test('соединение владеет сессиями X и Y: kill с sessionId Y и jobId из X — '
+        '-32602 unknownJob, задача X жива', () async {
+      final env = ControlledBackgroundEnv();
+      h = await ServerHarness.start(
+        localEnv: (_) => env,
+        steps: [startStep(), textStep('Started.')],
+      );
+      final (client, _) = await connectStamped(h);
+      final sessionX = await newBypassSession(client);
+      final jobX = await startJobOn(client, sessionX);
+      final sessionY = await newBypassSession(client);
+
+      final response = await client.request(killMethod, {
+        'sessionId': sessionY,
+        'jobId': jobX,
+      });
+
+      expect(response.errorCode, -32602);
+      expect(response.error!.data, {
+        'codelab': {'reason': 'unknownJob'},
+      });
+      expect(env.process.killCalls, 0);
+      expect(env.process.isRunning, isTrue);
+    });
   });
 }

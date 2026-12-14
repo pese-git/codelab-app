@@ -859,7 +859,14 @@ final class _Connection {
         // Догон вывода фоновых задач — после ответа и реплея (D14); сбой
         // догона не отнимает у клиента загруженную сессию.
         try {
-          bridge!.startBackgroundCatchUp();
+          final jobs = bridge!.startBackgroundCatchUp();
+          if (jobs > 0) {
+            _logger.log(
+              LogLevel.info,
+              'acp.background.catch_up',
+              fields: {'session_id': id, 'jobs': jobs},
+            );
+          }
         } on Object catch (error) {
           _logger.log(
             LogLevel.warning,
@@ -1171,6 +1178,7 @@ final class _Connection {
   Future<Reply> _backgroundKill(Object? params) async {
     final client = _client;
     if (client == null || !backgroundConsent(client)) {
+      _logKillRejected('not_negotiated');
       throw AcpRequestError.methodNotFound(
         'Method not found: $backgroundKillMethod',
       );
@@ -1188,9 +1196,18 @@ final class _Connection {
     // Чужая сессия: остановить задачу может только соединение, к которому
     // сессия привязана; её существование другому соединению не раскрывается.
     if (bridge == null || !identical(bridge.owner, this) || bridge.detached) {
+      _logKillRejected('session_not_found', sessionId: sessionId, jobId: jobId);
       throw AcpRequestError.notFound('Session not found: $sessionId');
     }
-    final job = await bridge.stopBackgroundJob(jobId);
+    final JobSnapshot job;
+    try {
+      job = await bridge.stopBackgroundJob(jobId);
+    } on AcpRequestError {
+      // Единственный отказ моста — `unknownJob`; другие ошибки остановки
+      // уходят в общий роутер (`acp.handler.failed`).
+      _logKillRejected('unknown_job', sessionId: sessionId, jobId: jobId);
+      rethrow;
+    }
     _logger.log(
       LogLevel.info,
       'acp.background.kill',
@@ -1201,10 +1218,22 @@ final class _Connection {
       },
     );
     // Ответ уходит раньше `exit` задачи (agent-acp-server «Остановка»):
-    // удержание снимается событием позже микрозадач, в которых ответ ставится
-    // в исходящую очередь соединения.
-    unawaited(Future<void>(bridge.releaseBackgroundExit));
-    return Reply({'state': job.state.wire});
+    // удержание снимает `after` роутера, когда ответ уже в очереди (так же,
+    // как догон `session/load`).
+    return Reply({
+      'state': job.state.wire,
+    }, after: bridge.releaseBackgroundExit);
+  }
+
+  /// Отказ `_codelab/background/kill`: `acp.background.kill_rejected` с
+  /// `reason` (`not_negotiated`, `session_not_found`, `unknown_job`) и
+  /// корреляторами; текст вывода, команда и `cwd` не пишутся (`AGENTS.md` §16).
+  void _logKillRejected(String reason, {String? sessionId, String? jobId}) {
+    _logger.log(
+      LogLevel.warning,
+      'acp.background.kill_rejected',
+      fields: {'reason': reason, 'session_id': ?sessionId, 'job_id': ?jobId},
+    );
   }
 
   Future<Reply> _cancelRequest(Object? params) async {

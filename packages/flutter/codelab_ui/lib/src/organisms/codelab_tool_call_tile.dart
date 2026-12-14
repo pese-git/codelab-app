@@ -204,12 +204,13 @@ class _CodeLabToolCallTileState extends State<CodeLabToolCallTile> {
             const SizedBox(width: 12),
           ],
           if (row.stopLabel case final label? when row.onStop != null) ...[
-            Button(
+            CodeLabButton(
               key: CodeLabToolCallTile.stopButtonKey,
+              label: label,
+              emphasis: CodeLabButtonEmphasis.subtle,
               // Неактивна до ответа агента: повторное нажатие не шлёт второй
               // запрос (spec agent-workbench-ui, «Остановка пользователем»).
               onPressed: row.stopping ? null : row.onStop,
-              child: Text(label),
             ),
             const SizedBox(width: 8),
           ],

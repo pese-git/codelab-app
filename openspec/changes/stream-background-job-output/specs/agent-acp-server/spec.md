@@ -77,10 +77,10 @@
 - `_codelab/background/exit` с `sessionId`, `toolCallId`, `jobId`, `state` (`exited`, `killed`, `timed_out`), `killedBy` (при `killed`), `exitCode`, `signal` и `outputBytes`;
 - первое `output` задачи SHALL уходить после кадра с её `_meta.codelab.background`; `exit` — после последнего `output` задачи и после итоговой записи `job`; `exit` SHALL отправляться ровно один раз на соединение;
 - на задачу и соединение — не чаще одного `output` в 50 мс по `Clock` агента и не больше 64 КиБ `text` в уведомлении. Отправитель SHALL читать вывод из кольца задачи по курсору, не копя данные; если кольцо вытеснило позицию курсора, следующий `output` начинается с начала кольца (`offset` больше уже отправленного);
-- после ответа на `session/load` сервер SHALL отправить этому соединению для каждой задачи сессии, которую держит `JobManager` (`kind: local`), вывод с начала кольца и затем `exit`, если задача завершена. Задачи, известные только по журналу, потока НЕ SHALL получать;
+- после ответа на `session/load` сервер SHALL отправить этому соединению для каждой задачи сессии, которую держит `JobManager` (`kind: local`), вывод с начала кольца и затем `exit`, если задача завершена; это касается и задачи, запущенной при соединении без согласия `background`, если реплей этого `session/load` отдал её метку. Задачи, известные только по журналу, потока НЕ SHALL получать;
 - разрыв соединения задачи НЕ SHALL трогать; курсоры соединения выбрасываются.
 
-**Остановка.** Запрос `_codelab/background/kill` с `sessionId` и `jobId` SHALL останавливать задачу сессии любой модели (`kind: local` и `terminal`) с причиной `user` и отвечать `{"state": "<wire>"}` после остановки, не дольше `killTimeout`. Уже завершённая задача SHALL давать её состояние без действий. Сессия, не привязанная к этому соединению, — ошибка `-32002`; `jobId` не из задач сессии — `-32602` с `data.codelab.reason: "unknownJob"`. Запрос НЕ SHALL спрашивать разрешения и допустим во время хода и вне его. Сервер SHALL писать лог `acp.background.kill` (info: `session_id`, `job_id`, `state`).
+**Остановка.** Запрос `_codelab/background/kill` с `sessionId` и `jobId` SHALL останавливать задачу сессии любой модели (`kind: local` и `terminal`) с причиной `user` и отвечать `{"state": "<wire>"}` после остановки, не дольше `killTimeout`. Уже завершённая задача SHALL давать её состояние без действий. Сессия, не привязанная к этому соединению, — ошибка `-32002`; `jobId` не из задач сессии — `-32602` с `data.codelab.reason: "unknownJob"`. Запрос НЕ SHALL спрашивать разрешения и допустим во время хода и вне его. Сервер SHALL писать лог `acp.background.kill` (info: `session_id`, `job_id`, `state`), а при отказе — `acp.background.kill_rejected` (warning: `reason` — `not_negotiated`, `session_not_found` или `unknown_job`; `session_id` и `job_id` — кроме `not_negotiated`).
 
 Логи расширения НЕ SHALL содержать текст вывода, команду и `cwd`.
 
@@ -107,6 +107,10 @@
 #### Scenario: Догон после session/load
 - **WHEN** сервер с `localEnv` и `detachGrace` = 0, соединение A с `background` запускает фоновую задачу, процесс напечатал `abc\n` и работает, A закрывается; соединение B с `background` выполняет `session/load` этой сессии
 - **THEN** реплей содержит `tool_call` вызова с `_meta.codelab.background` и `state: "running"`; после ответа на `session/load` B получает `_codelab/background/output` с `offset` 0 и `abc\n`, затем живой вывод; A после закрытия не получает ничего (`codelab_agent_acp`, `server_harness`)
+
+#### Scenario: Догон задачи, запущенной без согласия
+- **WHEN** сервер с `localEnv` и `detachGrace` = 0, соединение A без `background` запускает фоновую задачу, процесс напечатал `abc\n` и работает, A закрывается; соединение B с `background` выполняет `session/load` этой сессии, затем процесс выходит
+- **THEN** реплей содержит `tool_call` вызова с `_meta.codelab.background` и её `jobId`; после ответа на `session/load` B получает `_codelab/background/output` с `abc\n`, затем одно `_codelab/background/exit` этой задачи (`codelab_agent_acp`, `background_extension_load_test.dart`)
 
 #### Scenario: Остановка пользователем
 - **WHEN** расширение согласовано, задача `kind: local` работает, клиент отправляет `_codelab/background/kill` с её `jobId`

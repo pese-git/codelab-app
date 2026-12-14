@@ -340,7 +340,12 @@ final class ActiveSessionCubit extends ShellPartCubit<ActiveSessionState> {
         view != null &&
         view.canRetry &&
         _workspace.current.connection is Connected;
-    _backgroundSignature = _backgroundSignatureOf(view?.transcript ?? const []);
+    _liveJobs = _liveJobsOf(view?.transcript ?? const []);
+    // Остановка завершена, когда вызов перестал быть останавливаемым (пришёл
+    // `exit`): до этого кнопка остаётся неактивной (NIT ревью, D21).
+    _stoppingJobs.removeWhere(
+      (key) => key.$1 == session.id.value && !_liveJobs.containsKey(key.$2),
+    );
     return transcriptRowsOf(
       view?.transcript ?? const [],
       cwd: session.cwd,
@@ -358,31 +363,67 @@ final class ActiveSessionCubit extends ShellPartCubit<ActiveSessionState> {
     );
   }
 
-  /// Состояние вывода фоновых задач и доступности «Stop» в ленте, по которому
+  /// Вывод останавливаемых фоновых задач ленты по `toolCallId`, по которому
   /// строки собраны в последний раз ([_rowsOf]).
   ///
   /// Почему: вывод фоновых задач публикуется ядром ревизией `SessionView`
-  /// (D17), но не событием `sessionChanges`, от которого пересобирается лента.
-  /// Без сравнения строка вызова не обновилась бы, пока нет `session/update`.
-  List<Object?> _backgroundSignature = const [];
+  /// (D17), но не событием `sessionChanges`, от которого пересобирается лента;
+  /// вывод идёт до 10 раз в секунду, поэтому сравнение не должно обходить
+  /// всю ленту. Храним только живые задачи (`canStopBackground`): у завершённых
+  /// вывод не меняется, а их выход виден как исчезновение из карты. Новая
+  /// метка приходит с `session/update`, который пересобирает ленту сам.
+  Map<String, Object?> _liveJobs = const {};
 
-  /// Пары `(backgroundOutput, canStopBackground)` вызовов дерева [items] в
-  /// порядке обхода; сравнивается по значению (freezed).
-  static List<Object?> _backgroundSignatureOf(List<TranscriptItem> items) => [
-    for (final item in items)
-      if (item is ToolCallItem) ...[
-        item.details?.backgroundOutput,
-        item.details?.canStopBackground,
-        ..._backgroundSignatureOf(item.children),
-      ],
-  ];
-
-  static bool _sameSignature(List<Object?> a, List<Object?> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
+  /// Живые фоновые задачи дерева [items]: `toolCallId` → вывод.
+  static Map<String, Object?> _liveJobsOf(List<TranscriptItem> items) {
+    final jobs = <String, Object?>{};
+    void visit(List<TranscriptItem> level) {
+      for (final item in level) {
+        if (item is! ToolCallItem) continue;
+        final details = item.details;
+        if (details != null && details.canStopBackground) {
+          jobs[item.toolCallId.value] = details.backgroundOutput;
+        }
+        visit(item.children);
+      }
     }
-    return true;
+
+    visit(items);
+    return jobs;
+  }
+
+  /// Изменились ли живые задачи [_liveJobs] в [items].
+  ///
+  /// Обход идёт с конца ленты и прекращается, когда найдены все известные
+  /// задачи: живая задача — как правило, у последних вызовов, поэтому на
+  /// каждой публикации вывода дерево целиком не проходится. Задача, которой
+  /// не нашли, или та, что перестала быть останавливаемой, — изменение.
+  bool _liveJobsChanged(List<TranscriptItem> items) {
+    if (_liveJobs.isEmpty) return false;
+    var found = 0;
+    var changed = false;
+    bool visit(List<TranscriptItem> level) {
+      for (var i = level.length - 1; i >= 0; i--) {
+        final item = level[i];
+        if (item is! ToolCallItem) continue;
+        if (visit(item.children)) return true;
+        final key = item.toolCallId.value;
+        if (!_liveJobs.containsKey(key)) continue;
+        found++;
+        final details = item.details;
+        if (details == null ||
+            !details.canStopBackground ||
+            details.backgroundOutput != _liveJobs[key]) {
+          changed = true;
+          return true;
+        }
+        if (found == _liveJobs.length) return true;
+      }
+      return false;
+    }
+
+    visit(items);
+    return changed || found != _liveJobs.length;
   }
 
   /// Вызовы, для которых запрос остановки фоновой задачи ушёл, а ответа ещё
@@ -409,7 +450,12 @@ final class ActiveSessionCubit extends ShellPartCubit<ActiveSessionState> {
     _republishRows(sessionId);
     try {
       await _workspace.stopBackgroundJob(SessionId(sessionId), toolCallId);
+      // Успех: кнопка остаётся неактивной до `exit` — `_rowsOf` снимает признак,
+      // когда задача перестала быть останавливаемой (иначе между ответом на
+      // kill и `exit` кнопка мигнула бы активной).
     } on Object catch (error) {
+      // Ошибка: строка не менялась, кнопка снова активна.
+      _stoppingJobs.remove(key);
       // Текст ошибки агента может нести пути: пишем только класс и id вызова
       // (`observability.md`), подробности уже в журнале ядра клиента.
       _diagnostics.record(
@@ -418,11 +464,9 @@ final class ActiveSessionCubit extends ShellPartCubit<ActiveSessionState> {
         severity: DiagnosticSeverity.warning,
         source: 'background',
       );
-    } finally {
-      _stoppingJobs.remove(key);
-      if (!isClosed) {
-        _republishRows(sessionId);
-      }
+    }
+    if (!isClosed) {
+      _republishRows(sessionId);
     }
   }
 
@@ -1099,10 +1143,7 @@ final class ActiveSessionCubit extends ShellPartCubit<ActiveSessionState> {
     final rows =
         shown != null &&
             shown.id.value == sessionId &&
-            !_sameSignature(
-              _backgroundSignature,
-              _backgroundSignatureOf(view.transcript),
-            )
+            _liveJobsChanged(view.transcript)
         ? _rowsOf(shown, view)
         : null;
     if (rows != null ||

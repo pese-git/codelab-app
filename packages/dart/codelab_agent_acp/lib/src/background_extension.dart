@@ -193,9 +193,17 @@ final class BackgroundOutputSender {
   /// вывод задач `local`, которые держит `JobManager`, уходит с начала кольца
   /// кусками, затем `exit` завершённых. Клиент сливает догон с уже принятым
   /// по `offset`. Задачи, чей кадр с меткой ещё не уходил, ждут своего [arm].
-  void catchUp() {
+  ///
+  /// [replayedCalls] — `toolCallId` вызовов, метку которых реплей этого
+  /// соединения уже поставил в очередь. Такая задача разрешена, даже если на
+  /// прежнем соединении метка не уходила (клиент без согласия): новый клиент
+  /// метку получил, поэтому порядок «метка → output» (ACP-3) соблюдён, а без
+  /// этого её `output` и `exit` не пришли бы никогда (agent-acp-server,
+  /// «Догон после session/load»). Возвращает число задач, взятых в догон.
+  int catchUp({Set<String> replayedCalls = const {}}) {
+    var count = 0;
     if (_disposed) {
-      return;
+      return 0;
     }
     _ensureSubscribed();
     for (final job in _jobs.list()) {
@@ -208,9 +216,13 @@ final class BackgroundOutputSender {
         job.id,
         () => _JobStream(job.id, job.toolCallId)..labeled = true,
       );
+      if (replayedCalls.contains(stream.toolCallId)) {
+        stream.labeled = true;
+      }
       if (!stream.labeled) {
         continue;
       }
+      count++;
       stream
         ..cancelTimer()
         ..cursor = 0
@@ -219,6 +231,7 @@ final class BackgroundOutputSender {
         ..armed = true;
       _pump(stream);
     }
+    return count;
   }
 
   /// Соединение закрыто или сессию забрало другое: курсоры выбрасываются,

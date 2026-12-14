@@ -215,6 +215,10 @@ void main() {
       await pumpEventQueue();
       process.finish(exitCode: 0);
       await pumpEventQueue();
+      // Поток не закрыт: менеджер ждёт хвост не дольше killTimeout по Clock
+      // (D6); после срока позднее — отбрасывается.
+      await clock.elapse(const Duration(seconds: 5));
+      await pumpEventQueue();
 
       process.emit('late\n');
       await pumpEventQueue();
@@ -223,6 +227,42 @@ void main() {
       expect(read.text, 'first\n');
       expect(read.total, 6);
       expect(jobs.lookup(job.id)!.outputBytes, 6);
+    });
+  });
+
+  group('дочитывание chunks (D6)', () {
+    test('хвост, пришедший через несколько ходов после exited, не теряется '
+        'при выходе', () async {
+      final process = _LateProcess();
+      final job =
+          (await jobs.start(spec(), process) as Ok<JobSnapshot, String>).value;
+      process.emit('head\n');
+      process.finish(exitCode: 0);
+      // Несколько ходов цикла событий: старая эвристика одного хода уже
+      // закрыла бы приёмник.
+      for (var i = 0; i < 5; i++) {
+        await pumpEventQueue(times: 1);
+      }
+      process.emit('tail\n');
+      await process.closeChunks();
+      await pumpEventQueue();
+
+      expect((await jobs.read(job.id)).text, 'head\ntail\n');
+    });
+
+    test('хвост не теряется при kill', () async {
+      final process = _LateProcess();
+      final job =
+          (await jobs.start(spec(), process) as Ok<JobSnapshot, String>).value;
+      final killing = jobs.kill(job.id, JobKillReason.model);
+      for (var i = 0; i < 5; i++) {
+        await pumpEventQueue(times: 1);
+      }
+      process.emit('tail\n');
+      await process.closeChunks();
+      await killing;
+
+      expect((await jobs.read(job.id)).text, 'tail\n');
     });
   });
 
@@ -1390,6 +1430,9 @@ final class _LateProcess implements BackgroundProcess {
   Future<ExecExit> get exited => _exited.future;
 
   void emit(String chunk) => _chunks.add(chunk);
+
+  /// Закрывает поток чанков (после `exited`, если тест так хочет).
+  Future<void> closeChunks() => _chunks.close();
 
   void finish({required int exitCode}) =>
       _exited.complete(ExecExit(exitCode: exitCode));

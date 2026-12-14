@@ -182,6 +182,12 @@ void main() {
     h.agent.emitInbound(
       JsonRpcMessage.response(id: request.id, result: {'state': 'killed'}),
     );
+    await driveInFakeZone(tester, () => h.settle());
+    await _afterPublish(tester);
+    // Между ответом на kill и `exit` кнопка остаётся неактивной.
+    expect(_call(h).stopping, isTrue);
+    expect(_call(h).onStop, isNotNull);
+
     _exit(h, signal: 'SIGTERM');
     await _afterPublish(tester);
 
@@ -191,6 +197,32 @@ void main() {
     expect(_lines(row), ['tick 1']);
     expect(row.stopLabel, isNull);
     expect(row.onStop, isNull);
+  });
+
+  testWidgets('unchanged output does not rebuild the rows, a changed one '
+      'does', (tester) async {
+    final h = harness();
+    await driveInFakeZone(tester, () => _scene(h));
+    _output(h, 'tick 1\n');
+    await _afterPublish(tester);
+
+    var rebuilds = 0;
+    final sub = h.cubit.stream.listen((s) {
+      if (s.transcriptRows.isNotEmpty) rebuilds++;
+    });
+    addTearDown(sub.cancel);
+    final before = h.cubit.state.transcriptRows;
+
+    // Повтор того же куска не меняет вывод: ленту не пересобираем.
+    _output(h, 'tick 1\n');
+    await _afterPublish(tester);
+    expect(identical(h.cubit.state.transcriptRows, before), isTrue);
+
+    _output(h, 'tick 2\n', offset: 7);
+    await _afterPublish(tester);
+    expect(identical(h.cubit.state.transcriptRows, before), isFalse);
+    expect(_lines(_call(h)), ['tick 1', 'tick 2']);
+    expect(rebuilds, greaterThan(0));
   });
 
   testWidgets('a failed stop keeps the row, re-enables the button and is '

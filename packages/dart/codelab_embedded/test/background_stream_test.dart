@@ -20,8 +20,9 @@ import 'support/acp_client.dart';
 /// Почему в `codelab_embedded`: проверяется сквозное поведение встроенного
 /// агента — настоящий `LocalExecutionEnv` (так собирает сценарный открыватель,
 /// как `lib/io.dart`) и настоящие процессы `sh -c …` — поверх пары
-/// `InProcessAcpLink`. Код пакета не меняется: тесты красные, пока
-/// `codelab_agent_acp` и ядро не реализуют `background` (задачи 1.6, 1.8).
+/// `InProcessAcpLink`. Код пакета не меняется: `background` реализуют
+/// `codelab_agent_acp` и ядро (задачи 1.6, 1.8), тесты закрепляют его сквозное
+/// поведение.
 ///
 /// Как устроены тесты: клиент объявляет `terminal` и
 /// `_meta.codelab.background`; модель — сценарий `embedded-cli` в режиме

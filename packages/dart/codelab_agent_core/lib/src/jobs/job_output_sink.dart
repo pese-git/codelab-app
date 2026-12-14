@@ -136,27 +136,63 @@ final class JobOutputSink {
     }
     final first = availableFrom;
     final gaps = <(int, int)>[if (wanted < first) (wanted, first)];
-    final bytes = _join(0);
-    var offset = wanted > first ? wanted - first : 0;
+    // O(maxBytes), а не O(кольцо): склеиваем только куски, нужные срезу,
+    // начиная с куска, где лежит позиция (D15; опрос хоста каждые 50 мс не
+    // должен копировать до 1 МиБ). Куски идут подряд без пропусков, поэтому
+    // кусок ищется бинарным поиском по `start`.
+    final fromAbs = wanted > first ? wanted : first;
+    var index = _pieceIndexAt(fromAbs);
+    final base = _pieces[index].start;
+    // +4: запас на чтение продолжения последнего символа UTF-8 за границей.
+    final need = maxBytes == null
+        ? null
+        : (fromAbs - base) + (maxBytes < 0 ? 0 : maxBytes) + 4;
+    final builder = BytesBuilder(copy: false);
+    var length = 0;
+    while (index < _pieces.length && (need == null || length < need)) {
+      final piece = _pieces[index++].bytes;
+      builder.add(piece);
+      length += piece.length;
+    }
+    final bytes = builder.takeBytes();
+    final reachedEnd = index >= _pieces.length;
+    var offset = fromAbs - base;
     while (offset < bytes.length && (bytes[offset] & 0xC0) == 0x80) {
       offset++;
     }
     var end = bytes.length;
+    var toEnd = reachedEnd;
     if (maxBytes != null && offset + maxBytes < end) {
       end = offset + (maxBytes < 0 ? 0 : maxBytes);
+      toEnd = false;
       // Не рвём символ: отступаем к началу последнего неполного.
       while (end > offset && (bytes[end] & 0xC0) == 0x80) {
         end--;
       }
     }
-    final start = wanted > first ? first + offset : wanted;
+    final start = base + offset;
     return JobOutputSlice(
       text: utf8.decode(bytes.sublist(offset, end), allowMalformed: true),
-      from: start,
-      to: end == bytes.length ? _total : start + (end - offset),
+      from: wanted < first ? wanted : start,
+      to: toEnd ? _total : start + (end - offset),
       total: _total,
       gaps: gaps,
     );
+  }
+
+  /// Индекс куска, содержащего абсолютную позицию [position] (бинарный поиск).
+  int _pieceIndexAt(int position) {
+    var lo = 0;
+    var hi = _pieces.length - 1;
+    while (lo < hi) {
+      final mid = (lo + hi + 1) >> 1;
+      if (_pieces[mid].start <= position) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return lo;
   }
 
   /// Срез для хоста: как [read] с [maxBytes], но вытесненная позиция не даёт

@@ -14,7 +14,7 @@ const backgroundKillMethod = '_codelab/background/kill';
 /// сыром виде.
 ///
 /// Почему: разбор формы и проверку размеров ведёт одна реализация в ядре
-/// клиента (`BackgroundOutputDecoder`, `codelab_client_core`, D17, D18), а
+/// клиента (`BackgroundEventDecoder`, `codelab_client_core`, D17, D18), а
 /// этот слой только маршрутизирует кадр после согласования расширения и
 /// ничего в нём не интерпретирует (образец — `UsageNotification`); поэтому
 /// [params] остаются сырыми, включая неизвестные поля (forward

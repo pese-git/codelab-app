@@ -148,6 +148,46 @@ void main() {
     });
   });
 
+  group('догон после соединения без согласия', () {
+    test('A без background запустил задачу, B с background загрузил сессию: '
+        'реплей несёт метку, затем приходят output и exit', () async {
+      final env = ControlledBackgroundEnv();
+      h = await ServerHarness.start(
+        localEnv: (_) => env,
+        detachGrace: Duration.zero,
+        steps: [startStep(), textStep('Started.')],
+      );
+      // Метка не ушла: соединение A не согласовало расширение.
+      final (a, _) = await connectStamped(h, capabilities: plainCaps);
+      final sessionId = await newBypassSession(a);
+      final jobId = await startJobOn(a, sessionId);
+      env.process.emit('abc\n');
+      await pumpEventQueue();
+      await a.transport.close();
+      await pumpEventQueue();
+
+      final (b, _) = await connectStamped(h);
+      final response = await load(b, sessionId);
+      expect(response.error, isNull);
+      final replay = b.received.take(b.received.indexOf(response));
+      final created = TestClient.updates(replay).singleWhere(
+        (u) => u['sessionUpdate'] == 'tool_call' && u['toolCallId'] == 'call_1',
+      );
+      expect(backgroundMeta(created)?['jobId'], jobId);
+      await advanceUntil(
+        h,
+        () => notificationsOf(b.received, outputMethod).isNotEmpty,
+      );
+      env.process.exit(0);
+      await advanceUntil(
+        h,
+        () => notificationsOf(b.received, exitMethod).isNotEmpty,
+      );
+      expect(notificationsOf(b.received, outputMethod).first['text'], 'abc\n');
+      expect(notificationsOf(b.received, exitMethod).single['jobId'], jobId);
+    });
+  });
+
   group('метка задачи при реплее', () {
     const at = '2026-10-21T08:00:00.000Z';
     const sessionId = '01JB8Q2W6R9T3M5K7N1P4X8Z0D';

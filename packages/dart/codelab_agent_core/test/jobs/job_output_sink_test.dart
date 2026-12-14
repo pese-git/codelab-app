@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 // Приёмник внутренний и в барель не экспортируется (D4).
 import 'package:codelab_agent_core/src/jobs/job_output_sink.dart';
@@ -349,6 +350,32 @@ void main() {
       expect(slice.from, 2);
       expect(slice.to, 2);
       expect(slice.text, isEmpty);
+    });
+
+    test('срез в середине кольца: из нужных кусков, граница UTF-8 цела', () {
+      final sink = sink0();
+      // Строки разной длины: «щ» — два байта, чтобы граница среза попала
+      // внутрь символа.
+      final lines = [for (var i = 0; i < 40; i++) 'щ$i-line\n'];
+      lines.forEach(sink.add);
+      final all = utf8.encode(lines.join());
+
+      // Читаем по 7 байт подряд: склейка срезов должна дать исходный вывод.
+      final out = BytesBuilder();
+      var pos = 0;
+      while (pos < sink.total) {
+        final slice = sink.slice(pos, maxBytes: 7);
+        expect(slice.from, pos);
+        expect(slice.to, greaterThan(pos));
+        expect(utf8.encode(slice.text).length, slice.to - slice.from);
+        out.add(utf8.encode(slice.text));
+        pos = slice.to;
+      }
+      expect(out.takeBytes(), all);
+
+      // Срез строго из середины: позиция внутри «щ» сдвигается вперёд.
+      final mid = sink.slice(all.indexOf(0xD1, 50) + 1, maxBytes: 5);
+      expect(mid.text, isNot(contains('\uFFFD')));
     });
   });
 }

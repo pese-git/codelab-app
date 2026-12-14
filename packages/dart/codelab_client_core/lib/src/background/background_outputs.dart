@@ -21,8 +21,11 @@ enum BackgroundDelivery {
   unknownJob,
 }
 
-/// Предел представлений завершённых задач на сессию (D17, число STO).
-const maxFinishedBackgroundJobs = 32;
+/// Предел представлений завершённых задач на сессию (D17, Q22): то же число,
+/// что у терминалов STO, — одна константа в клиентском ядре
+/// (`AcpClientApplication.maxReleasedTerminalOutputs`), а не вторая копия.
+const maxFinishedBackgroundJobs =
+    AcpClientApplication.maxReleasedTerminalOutputs;
 
 /// Состояние вывода фоновых задач модели B одной сессии.
 ///
@@ -59,8 +62,23 @@ final class BackgroundOutputs {
   final _entries = <String, _Entry>{};
 
   /// `jobId` вытесненных задач: их вызовы показываются как `unavailable`, а
-  /// уведомления не принимаются и запись не создаётся заново.
+  /// уведомления не принимаются и запись не создаётся заново. Хранятся, пока
+  /// их вызовы есть в сессии ([_anchored]); [sync] чистит остальные, чтобы
+  /// набор не рос без предела.
   final _evicted = <String>{};
+
+  /// Метки вызовов хода (`jobId` → `state` реплея) по идентичности объекта
+  /// хода: как `_terminalIdsOf` проектора, ход перечитывается, только когда
+  /// сменился его объект, а не на каждый `session/update` (`streaming.md`
+  /// §12, ревью change `stream-background-job-output`).
+  final _turnLabels = Expando<Map<String, String?>>();
+
+  /// Ходы, по которым [sync] отработал в прошлый раз.
+  var _seenTurns = const <PromptTurn>[];
+
+  /// Сколько раз ход перечитывался целиком; счётчик для теста
+  /// инкрементальности, в логику не входит.
+  int turnScans = 0;
 
   /// Порядок выхода завершённых задач (для вытеснения самой ранней).
   final _finished = <String>[];
@@ -101,19 +119,24 @@ final class BackgroundOutputs {
   /// реплея `session/load` вызова может не оказаться (агент перезапущен), и
   /// тогда прежний вывод остаётся, но новый для этой задачи не принимается.
   void sync(AcpSession session) {
+    final turns = session.turns;
+    if (_sameTurns(turns)) {
+      return; // ни один ход не менялся: метки и набор задач прежние
+    }
+    _seenTurns = List.of(turns);
     final seen = <String, String?>{};
-    for (final turn in session.turns) {
-      for (final record in turn.toolCalls.values) {
-        final meta = record.backgroundMeta;
-        final jobId = meta?['jobId'];
-        if (meta?['kind'] != 'local' || jobId is! String || jobId.isEmpty) {
-          continue;
-        }
-        final state = meta?['state'];
-        seen[jobId] = state is String && state.isNotEmpty ? state : seen[jobId];
+    for (final turn in turns) {
+      final labels = _turnLabels[turn] ??= _scanTurn(turn);
+      for (final MapEntry(key: jobId, value: state) in labels.entries) {
+        seen[jobId] = state ?? seen[jobId];
       }
     }
     _anchored = seen.keys.toSet();
+    final evictedBefore = _evicted.length;
+    _evicted.removeWhere((jobId) => !_anchored.contains(jobId));
+    if (_evicted.length != evictedBefore) {
+      _structureChanged = true;
+    }
     for (final MapEntry(key: jobId, value: state) in seen.entries) {
       if (_evicted.contains(jobId)) {
         continue;
@@ -125,6 +148,37 @@ final class BackgroundOutputs {
         _structureChanged = true; // новая запись или смена метки реплея
       }
     }
+  }
+
+  bool _sameTurns(List<PromptTurn> turns) {
+    if (turns.length != _seenTurns.length) {
+      return false;
+    }
+    for (var i = 0; i < turns.length; i++) {
+      if (!identical(turns[i], _seenTurns[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Метки `kind: "local"` вызовов хода: `jobId` → `state` (последнее
+  /// непустое значение).
+  Map<String, String?> _scanTurn(PromptTurn turn) {
+    turnScans++;
+    final labels = <String, String?>{};
+    for (final record in turn.toolCalls.values) {
+      final meta = record.backgroundMeta;
+      final jobId = meta?['jobId'];
+      if (meta?['kind'] != 'local' || jobId is! String || jobId.isEmpty) {
+        continue;
+      }
+      final state = meta?['state'];
+      labels[jobId] = state is String && state.isNotEmpty
+          ? state
+          : labels[jobId];
+    }
+    return labels;
   }
 
   /// Применяет кусок вывода к задаче [BackgroundOutputEvent.jobId].

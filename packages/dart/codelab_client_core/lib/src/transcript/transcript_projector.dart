@@ -273,9 +273,14 @@ final class _TurnProjection {
   var _terminalIds = const <TerminalId>{};
   var _terminalSnapshots = const <TerminalId, TerminalOutput?>{};
 
-  /// Вход по фоновым задачам, по которому ход проецировался в прошлый раз
-  /// (сравнение по идентичности: владелец заменяет объект при изменении).
-  var _background = BackgroundProjection.none;
+  /// `jobId` меток фоновых задач в вызовах хода и то, что проектор видел по
+  /// ним в прошлый раз: согласование и представления этих задач. Ход
+  /// перепроецируется, только если изменилось именно это; новый объект
+  /// `BackgroundProjection` из-за вывода чужой задачи ход не трогает
+  /// (`streaming.md` §12, ревью change `stream-background-job-output`).
+  var _jobIds = const <String>{};
+  var _seenNegotiated = false;
+  var _seenJobs = const <String, LocalBackgroundView?>{};
 
   bool apply(
     PromptTurn turn,
@@ -288,12 +293,18 @@ final class _TurnProjection {
     // фрагмент потокового текста чужого хода обход вызовов не нужен.
     final ids = sameTurn ? _terminalIds : _terminalIdsOf(turn);
     final snapshots = {for (final id in ids) id: terminals[id]};
+    final jobIds = sameTurn ? _jobIds : _backgroundJobIdsOf(turn);
+    final jobs = {for (final id in jobIds) id: background.jobs[id]};
     if (sameTurn &&
-        identical(background, _background) &&
+        // Согласование влияет только на вызовы с меткой (`_backgroundOf`).
+        (jobIds.isEmpty || background.negotiated == _seenNegotiated) &&
+        _sameJobs(jobs, _seenJobs) &&
         _sameSnapshots(snapshots, _terminalSnapshots)) {
       return false;
     }
-    _background = background;
+    _jobIds = jobIds;
+    _seenNegotiated = background.negotiated;
+    _seenJobs = jobs;
     _terminalIds = ids;
     _terminalSnapshots = snapshots;
     if (turn.updates.length < _processed) {
@@ -955,6 +966,35 @@ Set<TerminalId> _terminalIdsOf(PromptTurn turn) => {
       if (block case ToolCallTerminal(:final terminalId))
         TerminalId(terminalId),
 };
+
+/// `jobId` меток `_meta.codelab.background` вызовов хода (любого `kind`).
+Set<String> _backgroundJobIdsOf(PromptTurn turn) => {
+  // Те же вызовы, что у [_terminalIdsOf]: вызов без `tool_call` живёт только
+  // в записи одобрения, но проецируется с тем же `_backgroundOf`.
+  for (final record in [
+    ...turn.toolCalls.values,
+    for (final approval in turn.approvals.values) approval.toolCall,
+  ])
+    if (record.backgroundMeta?['jobId'] case final String jobId
+        when jobId.isNotEmpty)
+      jobId,
+};
+
+/// Представления задач равны по значению (`LocalBackgroundView.==`).
+bool _sameJobs(
+  Map<String, LocalBackgroundView?> a,
+  Map<String, LocalBackgroundView?> b,
+) {
+  if (a.length != b.length) {
+    return false;
+  }
+  for (final MapEntry(:key, :value) in a.entries) {
+    if (!b.containsKey(key) || b[key] != value) {
+      return false;
+    }
+  }
+  return true;
+}
 
 bool _sameSnapshots(
   Map<TerminalId, TerminalOutput?> a,
