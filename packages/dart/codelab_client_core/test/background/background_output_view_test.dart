@@ -19,6 +19,7 @@
 //
 // Порядок кадров задан прямыми `emitInbound`; время — `ManualTimers`.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
@@ -351,8 +352,10 @@ void main() {
       s.agent.output(offset: 12, text: 'y' * (64 * 1024));
       await s.settle();
 
-      expect(s.text(), startsWith('hello\nworld\n'));
-      expect(s.text().length, 12 + 64 * 1024);
+      // Уведомление принято целиком, а показ ограничен хвостом 65 536
+      // символов (D17): «hello\nworld\n» вытеснены, хвост — по границе
+      // строки (символ перед ним `\n`), `truncated: true`.
+      expect(s.output(), _available('y' * (64 * 1024), truncated: true));
     });
   });
 
@@ -425,7 +428,11 @@ void main() {
         s.agent.restartAgent();
         final load = s.agent.next(sessionLoadMethod);
         final reconnecting = s.workspace.reconnect();
-        s.agent.respond(await load, const <String, Object?>{});
+        final request = await load;
+        // Реплей истории: без него вызова нет в транскрипте, а
+        // `ToolCallView` — единственный путь вывода (D17).
+        s.agent.update('s1', replayCall('call_5', jobId: 'job_1'));
+        s.agent.respond(request, const <String, Object?>{});
         await reconnecting;
         await s.settle();
         final revision = s.session.current.revision;
@@ -540,6 +547,10 @@ void main() {
       (s) async {
         s.startLocalJob();
         final other = await s.agent.newSession('s2');
+        // Вызовы принимает только идущий ход.
+        final prompt = s.agent.next(sessionPromptMethod);
+        unawaited(other.send('go').then<void>((_) {}, onError: (Object _) {}));
+        await prompt;
         s.agent.update('s2', execCall('call_5'));
         s.agent.update('s2', execDone('call_5', jobId: 'job_1'));
 

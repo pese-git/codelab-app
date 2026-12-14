@@ -205,20 +205,6 @@ final class CountingSnapshotStore implements WorkspaceSnapshotStore {
   Future<void> clear() async {}
 }
 
-/// ЗАГЛУШКА сигнатуры (задача 1.12a; настоящий метод вводит 1.13a):
-/// `ClientWorkspace.stopBackgroundJob(sessionId, toolCallId)` — по spec
-/// acp-client-kit «Вывод фоновых задач в клиенте». Расширение, а не член
-/// интерфейса, чтобы не ломать двойники `ClientWorkspace` в app; после
-/// 1.13a член интерфейса его перекрывает, и расширение удаляется.
-extension StopBackgroundJobStub on ClientWorkspace {
-  Future<void> stopBackgroundJob(
-    SessionId sessionId,
-    ToolCallId toolCallId,
-  ) => throw UnimplementedError(
-    'ClientWorkspace.stopBackgroundJob(sessionId, toolCallId) — задача 1.13a',
-  );
-}
-
 /// Рабочее пространство, подключённое к агенту на [transport].
 final class BackgroundAgent {
   /// [capabilities] — что агент объявит в `initialize`; [host] — флаг хоста

@@ -3,7 +3,6 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 
 import '../connection/connection_profile.dart';
-import '../background/background_output_models.dart';
 import '../connection/connection_view.dart';
 import '../queue/prompt_queue.dart';
 import '../session/session_views.dart';
@@ -174,14 +173,6 @@ abstract class SessionView with _$SessionView {
     /// агента или клиента, поэтому без `Ready` архив невозможен и признак
     /// ложен. Выводит рабочее пространство, как и [canRename].
     @Default(false) bool canArchive,
-
-    /// Вывод фоновых задач по `toolCallId` вызова `exec`, запустившего задачу
-    /// (change `stream-background-job-output`, D14, D17): карточка находит
-    /// своё представление по id вызова и `_meta` не разбирает. Вызова без
-    /// источника вывода в карте нет. Как и [usage], не выводится из
-    /// `AcpSession`: ведёт `BackgroundOutputs` сессии по уведомлениям агента.
-    @Default(<ToolCallId, BackgroundOutputView>{})
-    Map<ToolCallId, BackgroundOutputView> backgroundOutputs,
   }) = _SessionView;
 
   /// Удаление доступно при подтверждённом `sessionActions`, пока в сессии не

@@ -4,6 +4,8 @@ import 'package:codelab_client_acp/codelab_client_acp.dart';
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 
 import '../backend/agent_backend.dart';
+import '../background/background_events.dart';
+import '../background/background_outputs.dart';
 import '../connection/connection_profile.dart';
 import '../connection/connection_view.dart';
 import '../connection/transport_resolver.dart';
@@ -19,8 +21,6 @@ import '../session/session_views.dart';
 import '../session/subagent_rows.dart';
 import '../transcript/transcript_item.dart';
 import '../transcript/transcript_projector.dart';
-import '../background/background_events.dart';
-import '../background/background_outputs.dart';
 import '../usage/usage_decoder.dart';
 import '../usage/usage_fold.dart';
 import '../usage/usage_ledger_decoder.dart';
@@ -290,6 +290,18 @@ abstract interface class ClientWorkspace {
   /// загрузки сессии. Ошибки агента не бросаются: они — состояние `failed`.
   Future<void> refreshUsageLedger(SessionId id, {bool rebuild = false});
 
+  /// Останавливает фоновую задачу вызова [toolCallId] сессии [sessionId] по
+  /// просьбе пользователя: `_codelab/background/kill` с `jobId` из метки
+  /// вызова (change `stream-background-job-output`, D13, D14).
+  ///
+  /// Почему здесь, а не только на [SessionHandle]: хосту достаточно
+  /// `ToolCallView.canStopBackground` и пары id строки вызова; `jobId` UI не
+  /// знает. Запрос уходит только при `canStopBackground == true`; для
+  /// неизвестной сессии или вызова, которому остановка недоступна, —
+  /// [ClientWorkspaceException] без запроса. Ошибка агента —
+  /// `BackgroundKillException` (диагностика пишется).
+  Future<void> stopBackgroundJob(SessionId sessionId, ToolCallId toolCallId);
+
   /// Исходы ходов всех сессий — и отправленных хостом, и ушедших из
   /// очереди сами; доставляются синхронно.
   Stream<PromptOutcome> get promptOutcomes;
@@ -368,7 +380,7 @@ abstract interface class SessionHandle {
   /// пользователя: `_codelab/background/kill` (change
   /// `stream-background-job-output`, D13, D14).
   ///
-  /// Только при `SessionView.backgroundOutputs[toolCallId]?.canStop`; иначе
+  /// Только при `ToolCallView.canStopBackground` вызова; иначе
   /// [ClientWorkspaceException] без запроса. Результат на представление не
   /// влияет напрямую: завершение показывает `_codelab/background/exit`.
   /// Ошибка агента — `BackgroundKillException` (диагностика пишется).
@@ -933,6 +945,17 @@ final class DefaultClientWorkspace implements ClientWorkspace {
 
   @override
   SessionHandle? session(SessionId id) => _handles[id];
+
+  @override
+  Future<void> stopBackgroundJob(SessionId sessionId, ToolCallId toolCallId) {
+    final handle = _handles[sessionId];
+    if (handle == null) {
+      return Future.error(
+        ClientWorkspaceException('Unknown session ${sessionId.value}.'),
+      );
+    }
+    return handle.stopBackgroundJob(toolCallId);
+  }
 
   @override
   Future<void> refreshUsageLedger(SessionId id, {bool rebuild = false}) {
@@ -2505,7 +2528,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
        _ledgerDeclared = ledgerDeclared,
        _background = BackgroundOutputs(negotiated: backgroundNegotiated),
        _usage = UsageFold.initial(declared: usageDeclared()) {
-    _projector.apply(session);
+    _project(session);
     _current = _sessionFields(
       SessionView(
         revision: 0,
@@ -2558,9 +2581,18 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
   /// Объявил ли агент текущего соединения `usageLedger` (D7, D10).
   final bool Function() _ledgerDeclared;
 
-  /// Представления вывода фоновых задач сессии (D14, D17): владелец состояния
-  /// и его буферов; живёт, пока жива сессия в клиенте.
+  /// Состояние вывода фоновых задач сессии (D14, D17): владелец буферов;
+  /// живёт, пока жива сессия в клиенте, и удаляется вместе с ней.
   final BackgroundOutputs _background;
+
+  /// Окно публикации вывода фоновых задач (D17, правило STO D5): первое
+  /// после паузы — сразу, остальные склеиваются до конца окна; `null` —
+  /// окно закрыто. Отменяется в [close].
+  Timer? _backgroundWindow;
+  var _closed = false;
+
+  /// Длина окна публикации вывода фоновых задач (число STO, Q22).
+  static const _backgroundWindowLength = Duration(milliseconds: 100);
 
   /// Номер «эпохи» журнала: растёт при сбросе (смена соединения,
   /// `session/load`). Ответ запроса, отправленного в прежней эпохе, не
@@ -2877,13 +2909,23 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
       return;
     }
     _session = session;
-    _projector.apply(session);
+    _project(session);
     _publish(
       _sessionFields(
         _current.copyWith(revision: _current.revision + 1),
         session,
       ),
     );
+  }
+
+  /// Проецирует [session] в транскрипт вместе с выводом фоновых задач.
+  ///
+  /// Задачи синхронизируются с вызовами до проекции: проектор строит
+  /// `ToolCallView.backgroundOutput` из опубликованного состояния (D17), а
+  /// буферы существующих задач реплей `session/load` не трогает.
+  void _project(AcpSession session) {
+    _background.sync(session);
+    _projector.apply(session, background: _background.projection);
   }
 
   /// Снимок после `session/load`: проекция транскрипта строится заново,
@@ -2897,7 +2939,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     }
     _projector.reset();
     _session = session;
-    _projector.apply(session);
+    _project(session);
     // Расход и журнал сброшены в начале загрузки ([beginLoad], D10): снимок
     // `load` мог прийти и быть применён до этого обновления.
     _publish(
@@ -2954,43 +2996,77 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     );
   }
 
-  /// Применяет уведомление вывода фоновой задачи (D14, D17); ревизия растёт
-  /// только при [BackgroundDelivery.applied] (повтор состояние не меняет).
+  /// Применяет уведомление вывода фоновой задачи (D14, D17).
+  ///
+  /// Публикация — по правилу STO (D5): первое изменение после паузы уходит
+  /// сразу и открывает окно, остальные публикуются одним разом в конце окна;
+  /// `exit` — без ожидания окна. Публикация меняет только `revision` и
+  /// транскрипт: статус, непрочитанность и снимок восстановления не
+  /// затрагиваются, потому что вывод не идёт через `sessionChanges`.
   BackgroundDelivery applyBackground(BackgroundEvent event) {
+    if (_closed) {
+      return BackgroundDelivery.unknownJob;
+    }
     final result = switch (event) {
       BackgroundOutputEvent() => _background.applyOutput(event),
       BackgroundExitEvent() => _background.applyExit(event),
     };
-    if (result == BackgroundDelivery.applied) {
-      _publish(
-        _current.copyWith(
-          revision: _current.revision + 1,
-          backgroundOutputs: _background.views,
-        ),
-      );
+    if (result != BackgroundDelivery.applied) {
+      return result;
+    }
+    if (event is BackgroundExitEvent) {
+      _publishBackground();
+    } else if (_backgroundWindow == null) {
+      _publishBackground();
+      _openBackgroundWindow();
     }
     return result;
   }
 
-  /// Согласование `background` изменилось с новым соединением: пересобирает
-  /// представления; ревизия растёт, только если вид изменился.
+  void _openBackgroundWindow() {
+    _backgroundWindow = Timer(_backgroundWindowLength, () {
+      _backgroundWindow = null;
+      if (_closed || !_background.hasPending) {
+        return;
+      }
+      _publishBackground();
+      // Публикация сама открывает следующее окно: не чаще раза за окно.
+      _openBackgroundWindow();
+    });
+  }
+
+  void _publishBackground() {
+    if (!_background.publish()) {
+      return;
+    }
+    _projector.apply(_session, background: _background.projection);
+    _publish(
+      _sessionFields(
+        _current.copyWith(revision: _current.revision + 1),
+        _session,
+      ),
+    );
+  }
+
+  /// Согласование `background` изменилось с новым соединением: проекция
+  /// пересобирается; ревизия растёт, только если вид изменился.
   void refreshBackground() {
-    _background.invalidate();
-    final views = _background.views;
-    if (views == _current.backgroundOutputs) {
+    final before = _projector.items;
+    _projector.apply(_session, background: _background.projection);
+    if (identical(before, _projector.items)) {
       return;
     }
     _publish(
-      _current.copyWith(
-        revision: _current.revision + 1,
-        backgroundOutputs: views,
+      _sessionFields(
+        _current.copyWith(revision: _current.revision + 1),
+        _session,
       ),
     );
   }
 
   @override
   Future<void> stopBackgroundJob(ToolCallId toolCallId) async {
-    final jobId = _background.stopJobIdOf(toolCallId);
+    final jobId = _stoppableJobOf(toolCallId);
     if (jobId == null) {
       throw ClientWorkspaceException(
         'Background job of call ${toolCallId.value} cannot be stopped.',
@@ -3016,6 +3092,45 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
       'background',
       'Stopped background job $jobId (state: ${reply.state}).',
     );
+  }
+
+  /// `jobId` метки вызова [toolCallId], если `ToolCallView.canStopBackground`
+  /// вызова истинно; иначе `null`.
+  ///
+  /// Почему по опубликованному виду: остановка предлагается тем же
+  /// значением, что видит пользователь, — проверка не расходится с кнопкой
+  /// (D17). Берётся последний вызов с таким id: после reconnect id
+  /// нумеруются заново.
+  String? _stoppableJobOf(ToolCallId toolCallId) {
+    final view = _callViewOf(_current.transcript, toolCallId);
+    if (view == null || !view.canStopBackground) {
+      return null;
+    }
+    for (final turn in _session.turns.reversed) {
+      final jobId = turn.toolCalls[toolCallId]?.backgroundMeta?['jobId'];
+      if (jobId is String && jobId.isNotEmpty) {
+        return jobId;
+      }
+    }
+    return null;
+  }
+
+  /// Представление последнего вызова [toolCallId], в том числе вложенного в
+  /// дерево вызовов потомков.
+  ToolCallView? _callViewOf(List<TranscriptItem> items, ToolCallId toolCallId) {
+    for (final item in items.reversed) {
+      if (item is! ToolCallItem) {
+        continue;
+      }
+      final nested = _callViewOf(item.children, toolCallId);
+      if (nested != null) {
+        return nested;
+      }
+      if (item.toolCallId == toolCallId) {
+        return item.details;
+      }
+    }
+    return null;
   }
 
   /// Применяет [snapshot] соединения поколения [generation]; `false` —
@@ -3050,9 +3165,6 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
 
   /// Поля представления, которые выводятся из снимка сессии ядра.
   SessionView _sessionFields(SessionView view, AcpSession session) {
-    // Записи вывода создаются по меткам кадров вызовов (D17); буферы
-    // существующих записей не трогаются и переживают реплей `session/load`.
-    _background.sync(session);
     final status = _link == _Link.detached
         ? SessionStatusView.detached
         : SessionStatusView.of(session.status);
@@ -3083,7 +3195,6 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
       pendingApprovals: pendingApprovalViews(session),
       approvalWaits: approvalWaitViews(session),
       plan: plan,
-      backgroundOutputs: _background.views,
     );
   }
 
@@ -3150,7 +3261,14 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     }
   }
 
-  Future<void> close() => _views.close();
+  /// Закрывает сессию в клиенте: отменяет окно публикации вывода фоновых
+  /// задач (владелец таймера — эта сессия, `AGENTS.md` §9) и поток видов.
+  Future<void> close() {
+    _closed = true;
+    _backgroundWindow?.cancel();
+    _backgroundWindow = null;
+    return _views.close();
+  }
 }
 
 /// Поздний ответ `session/load` устарел: сессию удалили (tombstone) или

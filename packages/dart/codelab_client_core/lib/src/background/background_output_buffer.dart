@@ -1,7 +1,8 @@
-import 'dart:convert';
+import 'package:codelab_client_acp/codelab_client_acp.dart'
+    show terminalOutputTail, terminalOutputTailLimit;
 
-import 'background_output_models.dart';
-import 'terminal_text_sanitizer.dart';
+import '../transcript/terminal_text.dart';
+import '../transcript/transcript_item.dart';
 
 /// Исход применения уведомления к буферу вывода.
 enum BackgroundApply {
@@ -15,44 +16,46 @@ enum BackgroundApply {
   afterExit,
 }
 
-/// Буфер вывода одной фоновой задачи: идемпотентность по байтовому `offset`
-/// и ограниченный объём.
+/// Итог фоновой задачи, принятый из `_codelab/background/exit`.
+final class BackgroundExit {
+  const BackgroundExit({this.exitCode, this.signal});
+
+  final int? exitCode;
+  final String? signal;
+}
+
+/// Буфер вывода одной фоновой задачи: идемпотентность по байтовому `offset`,
+/// потоковая очистка и хвост STO.
 ///
-/// Почему: уведомления `_codelab/background/output` могут повторяться
-/// (догон после `session/load`), перекрываться (разное объединение кусков)
-/// и теряться (кольцо агента вытеснило начало). Состояние не должно
-/// удваивать текст и обязано показать пропуск (design.md change
-/// `stream-background-job-output`, D14, D17; `streaming.md` §8, §12–§14).
+/// Почему: уведомления `_codelab/background/output` могут повторяться (догон
+/// после `session/load`), перекрываться (разное объединение кусков) и
+/// теряться (кольцо агента вытеснило начало). Состояние не должно удваивать
+/// текст и обязано показать пропуск (design.md change
+/// `stream-background-job-output`, D17, D20; `streaming.md` §8, §12–§14).
 ///
-/// Для чего: хранит принятые байты по исходной позиции ([received]),
-/// очищенный текст (`TerminalTextSanitizer`, D18), элемент «вывод пропущен»
-/// и итог. Последние [maxBytes] текста; отрезанное начало заменяется тем же
-/// элементом пропуска. Маскирования секретов нет (Q13), а смещения
-/// считаются по исходным байтам, не по очищенному тексту.
+/// Для чего: хранит позицию [received] в исходных байтах (смещения считаются
+/// по ним, а не по очищенному тексту), очищенный текст в [TerminalTextStream]
+/// (правила STO, одна реализация) и признак [truncated]. Хвост отдаётся теми
+/// же числами и выравниванием, что у снимков терминалов
+/// ([terminalOutputTailLimit], [terminalOutputTail]). Пропуск по `offset`
+/// сбрасывает текст и состояние разбора и ставит [truncated] — отдельного
+/// маркера в тексте нет (Q19). Маскирования секретов нет (Q13).
 ///
 /// Как использовать: один экземпляр на задачу и сессию, владелец —
-/// `BackgroundOutputs` (то есть `SessionHandle`). [applyOutput] и
-/// [applyExit] возвращают исход; ревизию и публикацию ведёт владелец.
+/// `BackgroundOutputs`. [applyOutput] и [applyExit] возвращают исход;
+/// публикацией управляет владелец, а [view] строит значение для проектора.
 final class BackgroundOutputBuffer {
-  /// Предел хранимого текста на задачу (D17): последний 1 МиБ.
-  static const maxBytes = 1024 * 1024;
-
-  /// Малые соседние куски склеиваются, чтобы число сегментов не росло
-  /// с числом уведомлений.
-  static const _mergeBelowChars = 8192;
-
-  final _segments = <BackgroundOutputSegment>[];
-  final _sanitizer = TerminalTextSanitizer();
-  var _bytes = 0;
+  final _stream = TerminalTextStream(storeLimit: terminalOutputTailLimit);
+  var _truncated = false;
 
   /// Сколько байт исходного потока принято: следующий ожидаемый `offset`.
   int received = 0;
 
   /// Итог задачи; `null` — работает. Применяется один раз.
-  BackgroundExitView? exit;
+  BackgroundExit? exit;
 
-  /// Сегменты по порядку (копия, безопасная для публикации).
-  List<BackgroundOutputSegment> get segments => List.of(_segments);
+  /// Принят хотя бы один `output` или итог.
+  bool touched = false;
 
   /// Применяет кусок [text] длиной [bytes] байт, начинающийся с [offset].
   BackgroundApply applyOutput(int offset, String text, int bytes) {
@@ -66,31 +69,44 @@ final class BackgroundOutputBuffer {
     var tail = text;
     if (offset > received) {
       // Пропуск: на упорядоченном транспорте без потерь его не бывает, но
-      // кольцо агента вытесняет начало (D14). Потерянные байты могли быть
-      // серединой escape-последовательности.
-      _addGap();
-      _sanitizer.reset();
+      // кольцо агента вытесняет начало (D14). Принятый текст отбрасывается, а
+      // потерянные байты могли быть серединой escape-последовательности.
+      _stream.reset();
+      _truncated = true;
     } else if (offset < received) {
       tail = _skipBytes(text, received - offset);
     }
-    _append(_sanitizer.clean(tail));
+    _stream.add(tail);
     received = end;
+    touched = true;
     return BackgroundApply.applied;
   }
 
   /// Применяет итог. [outputBytes] больше принятого означает потерянный
-  /// хвост — перед итогом ставится пропуск.
-  BackgroundApply applyExit(BackgroundExitView view, {int? outputBytes}) {
+  /// хвост: объём не сошёлся, значит часть вывода не показана.
+  BackgroundApply applyExit(BackgroundExit value, {int? outputBytes}) {
     if (exit != null) {
       return BackgroundApply.afterExit;
     }
     if (outputBytes != null && outputBytes > received) {
-      _addGap();
+      _truncated = true;
       received = outputBytes;
     }
-    exit = view;
+    exit = value;
+    touched = true;
     return BackgroundApply.applied;
   }
+
+  /// Текст и признак усечения для публикации.
+  ({String text, bool truncated}) get snapshot {
+    final tail = terminalOutputTail(_stream.text);
+    return (text: tail.text, truncated: _truncated || _stream.cut || tail.cut);
+  }
+
+  /// Статус показа по итогу или, пока его нет, по состоянию метки реплея.
+  static TerminalStatusView statusOf(BackgroundExit? exit) => exit == null
+      ? const TerminalStatusView.running()
+      : TerminalStatusView.exited(exitCode: exit.exitCode, signal: exit.signal);
 
   /// [text] без первых [skip] байт; символ, начало которого раньше границы,
   /// отбрасывается целиком (агент шлёт целые символы, поэтому такое бывает
@@ -112,70 +128,5 @@ final class BackgroundOutputBuffer {
       position += length;
     }
     return out.toString();
-  }
-
-  void _addGap() {
-    if (_segments.isEmpty || _segments.last is! BackgroundGapSegment) {
-      _segments.add(const BackgroundGapSegment());
-    }
-  }
-
-  void _append(String cleaned) {
-    if (cleaned.isEmpty) {
-      return;
-    }
-    _bytes += utf8.encode(cleaned).length;
-    final last = _segments.isEmpty ? null : _segments.last;
-    if (last is BackgroundTextSegment && last.text.length < _mergeBelowChars) {
-      _segments[_segments.length - 1] = BackgroundTextSegment(
-        last.text + cleaned,
-      );
-    } else {
-      _segments.add(BackgroundTextSegment(cleaned));
-    }
-    _trim();
-  }
-
-  /// Отрезает начало, пока текста больше [maxBytes]; на его месте остаётся
-  /// элемент пропуска.
-  void _trim() {
-    var excess = _bytes - maxBytes;
-    if (excess <= 0) {
-      return;
-    }
-    while (excess > 0 && _segments.isNotEmpty) {
-      final first = _segments.first;
-      if (first is BackgroundGapSegment) {
-        _segments.removeAt(0);
-        continue;
-      }
-      final text = (first as BackgroundTextSegment).text;
-      final size = utf8.encode(text).length;
-      if (size <= excess) {
-        _segments.removeAt(0);
-        _bytes -= size;
-        excess -= size;
-        continue;
-      }
-      var cut = 0;
-      var dropped = 0;
-      for (final rune in text.runes) {
-        if (dropped >= excess) {
-          break;
-        }
-        dropped += rune <= 0x7F
-            ? 1
-            : rune <= 0x7FF
-            ? 2
-            : rune <= 0xFFFF
-            ? 3
-            : 4;
-        cut += rune > 0xFFFF ? 2 : 1;
-      }
-      _segments[0] = BackgroundTextSegment(text.substring(cut));
-      _bytes -= dropped;
-      excess -= dropped;
-    }
-    _segments.insert(0, const BackgroundGapSegment());
   }
 }
