@@ -242,7 +242,7 @@ sequenceDiagram
 | Поле | Смысл |
 |---|---|
 | `jobId`, `toolCallId`, `command`, `cwd`, `kind`, `startedAt`, `maxDurationMs` | неизменяемые данные задачи; итог и `interrupted` повторяют их, чтобы последняя запись была самодостаточной. `command` и `cwd` лежат как есть, без маскирования: та же команда есть в аргументах вызова `exec` |
-| `exitCode`, `signal`, `killedBy` (`model`, `session_close`, `timeout`), `endedAt` | итог |
+| `exitCode`, `signal`, `killedBy` (`model`, `session_close`, `timeout`, `user`), `endedAt` | итог |
 | `notice` | пишется только `false`: остановка моделью, уведомления не будет |
 | `recovery` | только у `interrupted`: `killed`, `left`, `gone`, `unknown` |
 | `pidConfirmed` | только у `interrupted` с `recovery: left`, пишется только `true`: время старта процесса подтверждено пробой этого открытия, и уведомление называет `pid`. Без поля `pid` в уведомление не попадает |
