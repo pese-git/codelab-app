@@ -46,7 +46,7 @@ jobs:
       matrix: ${{ steps.scope.outputs.matrix }}
       site: ${{ steps.scope.outputs.site }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Вся история нужна для `git diff origin/<base>...HEAD`; объекты
           # скачаны на checkout, а `persist-credentials: false` убирает только
@@ -81,7 +81,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.scope.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/prepare
@@ -120,7 +120,7 @@ jobs:
           CODELAB_REPORT_LEAKS_DIR: ${{ github.workspace }}/parity-results
         run: fvm dart test packages/dart/codelab_architecture_tests/test/report_leaks_test.dart
       - if: always() && steps.leaks.outcome == 'success'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: parity-results-${{ matrix.job }}
           path: parity-results
@@ -148,10 +148,10 @@ jobs:
       ASTRO_TELEMETRY_DISABLED: "1"
       SITE_BASE: /codelab-app/
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: site/.nvmrc
           cache: npm
@@ -171,11 +171,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/prepare
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: parity-results-*
           merge-multiple: true
@@ -226,7 +226,7 @@ jobs:
           CODELAB_REPORT_LEAKS_DIR: ${{ github.workspace }}/parity-results
         run: fvm dart test packages/dart/codelab_architecture_tests/test/report_leaks_test.dart
       - if: always() && steps.leaks.outcome == 'success'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: parity-results
           path: parity-results
