@@ -53,7 +53,7 @@ CodeLab SHALL проверять границы пакетов тестами `p
 - **`codelab_acp_transports`**: `webUnsafe` во всём `lib/`, кроме `lib/io.dart` и `lib/src/io/` (запечатаны).
 - **`codelab_client_acp` и `codelab_client_core`**: `webUnsafe` и пакеты языка интерфейса `package:intl/`, `package:flutter_localizations/` (требование «Ядро клиента не зависит от языка интерфейса»).
 - **`codelab_client_io`**: `package:flutter/`.
-- **`codelab_process`** (пакет без стороны, design.md change `add-client-process-tree-termination`, D1, D10): `package:flutter/`, `package:codelab_` — лист графа не знает ни одной стороны и ни одного пакета monorepo.
+- **`codelab_process`** (пакет без стороны, design.md change `add-client-process-tree-termination`, D1, D10): `package:flutter/`, `package:codelab_` — лист графа не знает ни одной стороны и ни одного пакета monorepo; запрет охватывает и самоимпорт `package:codelab_process/`, поэтому внутри `lib/` пакета импорты относительные.
 - **`codelab_agent_io`**: `package:flutter/`, `package:codelab_acp_`, `package:codelab_client_`. Сценарный слой `lib/testing.dart` и `lib/src/scripted/` запечатан: остальной `lib/` на него не ссылается.
 - **`codelab_agent_acp`**: `webUnsafe` (PKG-3).
 - **`codelab_agent_mcp`**: `webUnsafe`, `package:codelab_acp_`, `package:codelab_client_`, `package:codelab_agent_io/` (PKG-3; design.md change `add-agent-mcp-client`, D14).
@@ -83,7 +83,7 @@ CodeLab SHALL проверять границы пакетов тестами `p
 - **Кит `codelab_ui`**: `package:gpt_markdown/` и `package:val_highlight/` — только `lib/src/rendering/`; транзитивные пакеты markdown (как у desktop) и `package:desktop_drop/` — нигде.
 
 Allowlist `dependencies` (`pubspec_allowlist_test.dart`, константы `*Allowlist`). `dependencies` пакета SHALL быть подмножеством его allowlist:
-- `codelab_agent_core` — `{http, meta, collection, async, crypto}` (PKG-2);
+- `codelab_agent_core` — `{http, meta, collection, async, crypto, path}` (PKG-2; `path` импортируется только из `lib/src/env/host_paths.dart`, design.md change `unify-host-paths`, D2);
 - `codelab_agent_io` — `{codelab_agent_core, codelab_process, path, meta, async, yaml, yaml_edit}` (`codelab_process` — завершение дерева процессов `exec`, фоновых задач и MCP stdio, design.md change `add-client-process-tree-termination`, D9, D10);
 - `codelab_agent_acp` — `{codelab_agent_core, codelab_acp_protocol, codelab_acp_transports, meta, async}`;
 - `codelab_agent_mcp` — `{codelab_agent_core, http, meta, async}`;

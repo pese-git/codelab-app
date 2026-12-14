@@ -743,7 +743,7 @@ terminal
 
 Завершение дерева процессов (change [`add-client-process-tree-termination`](../../openspec/changes/add-client-process-tree-termination/design.md), D8):
 * `terminal_process_tree_terminated` (компонент `client`) — пишет адаптер `IoTerminalProcessRunner` после `kill()`, отправившего сигналы;
-* `stdio_agent_tree_terminated` (компонент `transport`) — пишет composition root через обратный вызов `StdioAcpTransport(onTreeTerminated:)`, если при закрытии были сигналы агенту или его потомкам.
+* `stdio_agent_tree_terminated` (компонент `transport`) — пишет composition root через обратный вызов `StdioAcpTransport(onTreeTerminated:)`, если при закрытии были сигналы агенту или его потомкам либо снимок не получен (`snapshot: failed`: потомки агента могли остаться без сигналов).
 
 Поля обоих событий — `descendants` (потомков в снимке), `killed` (получили `SIGKILL`) и `snapshot` (`ok` | `failed` | `unsupported`). Уровень `info`, при `snapshot: failed` — `warning`. Pid, команд, аргументов, `cwd`, окружения и текста ошибки `ps` в событиях нет. `codelab_process` журнал не пишет: порта логгера у пакета нет, итог возвращается значением. Транспорт отдаёт его обратным вызовом, потому что его события при `close` уже не слушаются. Агент итог завершения дерева пока не пишет.
 
