@@ -1,13 +1,14 @@
-// Обвязка тестов вывода фоновых задач (задача 1.12 change
-// `stream-background-job-output`; design.md D14, D17): рабочее пространство
-// на `FakeAcpTransport`, в котором тест играет агента, с флагом хоста
-// `showBackgroundOutput` и общим журналом ядра клиента и kit.
+// Обвязка тестов вывода фоновых задач в клиентском ядре (задача 1.12a change
+// `stream-background-job-output`, редакция 2026-12-14; design.md D17, D20):
+// рабочее пространство на `FakeAcpTransport`, в котором тест играет агента, с
+// флагом хоста `showBackgroundOutput`, общим журналом ядра клиента и kit,
+// необязательным счётчиком записей снимка восстановления и поддельным
+// раннером процессов терминала клиента (снимки STO для `kind: terminal`).
 //
-// Почему не `KitAgent`/`UsageAgent`: им нужен параметр
-// `AcpClientApplication(showBackgroundOutput:)` (задача 1.11), а добавление
-// его туда сделало бы красными чужие тесты. Собственная обвязка держит
-// красными только тесты этого change. Гонок и таймеров нет: порядок кадров
-// задаёт сам тест прямыми `emitInbound`.
+// Время: окно публикации 100 мс (Q22) тест ведёт через `ManualTimers`:
+// `BackgroundAgent` создаётся внутри `timers.run`, а `settle()` сдвигает
+// время на окно. `Future.delayed` не используется (`testing.md` §20). Порядок
+// кадров задаёт сам тест прямыми `emitInbound`.
 
 import 'dart:async';
 
@@ -15,7 +16,9 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
 import 'package:codelab_client_acp/codelab_client_acp.dart';
 import 'package:codelab_client_core/codelab_client_core.dart';
+import 'package:test/test.dart' show pumpEventQueue;
 
+import 'manual_timers.dart';
 import 'usage_agent.dart' show RecordingLogger;
 
 /// Маркер секрета в выводе процесса: показ не маскирует его (Q13), а журнал
@@ -184,6 +187,38 @@ final class _NoCancelSubscription
   Future<E> asFuture<E>([E? futureValue]) => _inner.asFuture(futureValue);
 }
 
+/// Окно публикации вывода фоновых задач (Q22; константа STO, D5).
+const publishWindow = Duration(milliseconds: 100);
+
+/// Хранилище снимка восстановления, считающее записи («вывод фоновой задачи
+/// не пишет снимок», D17).
+final class CountingSnapshotStore implements WorkspaceSnapshotStore {
+  var writes = 0;
+
+  @override
+  Future<String?> read() async => null;
+
+  @override
+  Future<void> write(String snapshot) async => writes++;
+
+  @override
+  Future<void> clear() async {}
+}
+
+/// ЗАГЛУШКА сигнатуры (задача 1.12a; настоящий метод вводит 1.13a):
+/// `ClientWorkspace.stopBackgroundJob(sessionId, toolCallId)` — по spec
+/// acp-client-kit «Вывод фоновых задач в клиенте». Расширение, а не член
+/// интерфейса, чтобы не ломать двойники `ClientWorkspace` в app; после
+/// 1.13a член интерфейса его перекрывает, и расширение удаляется.
+extension StopBackgroundJobStub on ClientWorkspace {
+  Future<void> stopBackgroundJob(
+    SessionId sessionId,
+    ToolCallId toolCallId,
+  ) => throw UnimplementedError(
+    'ClientWorkspace.stopBackgroundJob(sessionId, toolCallId) — задача 1.13a',
+  );
+}
+
 /// Рабочее пространство, подключённое к агенту на [transport].
 final class BackgroundAgent {
   /// [capabilities] — что агент объявит в `initialize`; [host] — флаг хоста
@@ -193,25 +228,52 @@ final class BackgroundAgent {
   /// [lateTransports] — резолвер отдаёт ядру клиента [LateTransport] поверх
   /// текущего [transport]; обёртки копятся в [opened] (сценарий «поздний
   /// кадр прежнего соединения»).
+  ///
+  /// [timers] — ручное время зоны, в которой создан агент; [snapshots] —
+  /// хранилище снимка восстановления (включает `restoreProject`);
+  /// [terminalRunner] — раннер процессов терминала клиента для сценариев
+  /// `kind: terminal`.
   BackgroundAgent({
+    required ManualTimers timers,
     AgentCapabilities capabilities = backgroundCapabilities,
     bool host = true,
     bool lateTransports = false,
-  }) : this._(RecordingLogger(), capabilities, host, lateTransports);
+    CountingSnapshotStore? snapshots,
+    FakeTerminalProcessRunner? terminalRunner,
+  }) : this._(
+         RecordingLogger(),
+         timers,
+         capabilities,
+         host,
+         lateTransports,
+         snapshots,
+         terminalRunner,
+       );
 
   BackgroundAgent._(
     RecordingLogger log,
+    this.timers,
     AgentCapabilities capabilities,
     bool host,
     this.lateTransports,
+    this.snapshots,
+    this.terminalRunner,
   ) : logger = log,
       application = AcpClientApplication(
         transport: FakeAcpTransport(),
         showBackgroundOutput: host,
         logger: log,
+        terminalProcessRunner: terminalRunner,
+        // Окно STO нулевое: оно проверяется своими тестами, а здесь
+        // время ведёт только окно фоновых задач.
+        terminalOutputInterval: Duration.zero,
       ) {
     transport.initializeAgentCapabilities = capabilities;
   }
+
+  final ManualTimers timers;
+  final CountingSnapshotStore? snapshots;
+  final FakeTerminalProcessRunner? terminalRunner;
 
   /// Ядро клиента; его журнал и журнал kit — один и тот же [logger].
   final AcpClientApplication application;
@@ -239,6 +301,7 @@ final class BackgroundAgent {
   late final ClientWorkspace workspace = ClientWorkspace(
     backend: AcpClientBackend(application),
     resolvers: [ConfigTransportResolver(stdio: (_) => _open())],
+    snapshots: snapshots,
     logger: logger,
   );
 
@@ -249,10 +312,23 @@ final class BackgroundAgent {
       transport = FakeAcpTransport()
         ..initializeAgentCapabilities = capabilities;
 
-  Future<void> start() => workspace.connect(
-    const StdioProfile(id: 'agent', label: 'Agent', command: 'agent'),
-    projectDirectory: '/work',
-  );
+  Future<void> start() async {
+    if (snapshots != null) {
+      await workspace.restoreProject();
+    }
+    await workspace.connect(
+      const StdioProfile(id: 'agent', label: 'Agent', command: 'agent'),
+      projectDirectory: '/work',
+    );
+  }
+
+  /// Сдвигает время на окно публикации и даёт дойти микрозадачам: после
+  /// вызова все отложенные публикации вывода выполнены.
+  Future<void> settle() async {
+    await pumpEventQueue();
+    timers.elapse(publishWindow);
+    await pumpEventQueue();
+  }
 
   Future<SessionHandle> newSession(String id) async {
     final request = next(sessionNewMethod);
@@ -311,6 +387,7 @@ final class BackgroundAgent {
     String jobId = 'job_1',
     String state = 'exited',
     int? exitCode = 0,
+    String? signal,
     int outputBytes = 0,
   }) => transport.emitInbound(
     JsonRpcMessage.notification(
@@ -321,7 +398,7 @@ final class BackgroundAgent {
         'jobId': jobId,
         'state': state,
         'exitCode': exitCode,
-        'signal': null,
+        'signal': signal,
         'outputBytes': outputBytes,
       },
     ),

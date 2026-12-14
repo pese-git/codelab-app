@@ -240,6 +240,17 @@ abstract class ToolCallView with _$ToolCallView {
     /// `show-terminal-output-in-tool-call`, D2). Пуст, если `content` заменён
     /// без блока терминала. Не влияет на [textOutput].
     @Default(<TerminalOutputView>[]) List<TerminalOutputView> terminals,
+
+    /// ЗАГЛУШКА (задача 1.12a change `stream-background-job-output`, D17):
+    /// вывод фоновой задачи модели B из `_meta.codelab.background` с
+    /// `kind: "local"`; `null` — вывода нет. Всегда `null`, пока проектор не
+    /// реализован (1.13a).
+    BackgroundJobOutputView? backgroundOutput,
+
+    /// ЗАГЛУШКА (1.12a, D17): можно ли остановить фоновую задачу вызова
+    /// через `ClientWorkspace.stopBackgroundJob`. Всегда `false`, пока
+    /// проектор не реализован (1.13a).
+    @Default(false) bool canStopBackground,
   }) = _ToolCallView;
 }
 
@@ -268,6 +279,22 @@ sealed class TerminalOutputView with _$TerminalOutputView {
 
   const factory TerminalOutputView.unavailable({required String terminalId}) =
       TerminalOutputViewUnavailable;
+}
+
+/// ЗАГЛУШКА (задача 1.12a change `stream-background-job-output`, D17):
+/// вывод фоновой задачи модели B для строки вызова — та же форма, что у
+/// [TerminalOutputView], без `terminalId`. Поведения нет до 1.13a; имя
+/// рабочее (`BackgroundOutputView` занят прежней формой WIP-коммита).
+@freezed
+sealed class BackgroundJobOutputView with _$BackgroundJobOutputView {
+  const factory BackgroundJobOutputView.available({
+    required String text,
+    required bool truncated,
+    required TerminalStatusView status,
+  }) = BackgroundJobOutputViewAvailable;
+
+  const factory BackgroundJobOutputView.unavailable() =
+      BackgroundJobOutputViewUnavailable;
 }
 
 /// Состояние процесса терминала для отображения (D7).
