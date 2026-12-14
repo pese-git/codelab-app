@@ -2,8 +2,8 @@
 
 ### Requirement: Вывод терминала в элементе вызова
 `ToolCallView` SHALL нести `terminals` — список `TerminalOutputView` по блокам `terminal` текущего `content` вызова в порядке блоков, без повторов одного `terminalId` (design.md change `show-terminal-output-in-tool-call`, D2, D7). Для каждого блока:
-- снимок терминала с этим `terminalId` есть в `AcpSession.terminals` сессии и привязан к этому вызову (acp-terminal-client «Привязка снимка терминала к вызову») — `TerminalOutputView.available` с очищенным текстом (требование «Очистка текста терминала»), признаком `truncated` и статусом `running` или `exited` (`exitCode`, `signal`);
-- иначе — `TerminalOutputView.unavailable` с `terminalId`.
+- снимок терминала с этим `terminalId` есть в `AcpSession.terminals` сессии и привязан к этому вызову в том же ходе, в котором строится элемент вызова (acp-terminal-client «Привязка снимка терминала к вызову») — `TerminalOutputView.available` с очищенным текстом (требование «Очистка текста терминала»), признаком `truncated` и статусом `running` или `exited` (`exitCode`, `signal`);
+- иначе (снимка нет, он не привязан или привязан тем же `toolCallId` в другом ходе) — `TerminalOutputView.unavailable` с `terminalId`.
 
 Список SHALL строиться только по текущему `content`: если поздний `tool_call_update` заменил `content` без блока терминала, `terminals` SHALL быть пустым (ACP `ToolCallUpdate.content` заменяет коллекцию, `17-Schema.md`). `textOutput` SHALL оставаться прежним.
 
@@ -24,6 +24,10 @@
 #### Scenario: Терминал недоступен
 - **WHEN** сессия загружена через `session/load`, и реплей содержит вызов с блоком `terminal`
 - **THEN** `ToolCallView.terminals` этого вызова содержит `TerminalOutputView.unavailable` с `terminalId` блока, и проекция не падает
+
+#### Scenario: Тот же toolCallId в другом ходе
+- **WHEN** в транскрипте сессии есть ход реплея с вызовом `call_0` и блоком `term-3` и новый ход с вызовом `call_0` и блоком `term-3`, а снимок `term-3` привязан живым кадром нового хода
+- **THEN** `ToolCallView.terminals` вызова `call_0` нового хода содержит `available`, а вызова `call_0` хода реплея — `unavailable`
 
 #### Scenario: Свойство на изменениях терминала
 - **WHEN** выполняется `transcript_projector_test.dart` на последовательности снимков, где между изменениями ходов меняется только вывод терминалов
