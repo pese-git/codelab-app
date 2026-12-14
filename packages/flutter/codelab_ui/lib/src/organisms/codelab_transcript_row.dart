@@ -93,6 +93,9 @@ final class CodeLabToolCallRow extends CodeLabTranscriptRow {
     this.children = const [],
     this.awaitsRootDecision = false,
     this.terminals = const [],
+    this.stopLabel,
+    this.onStop,
+    this.stopping = false,
   });
 
   @override
@@ -128,6 +131,20 @@ final class CodeLabToolCallRow extends CodeLabTranscriptRow {
   /// `show-terminal-output-in-tool-call`): по блоку на терминал, в порядке
   /// списка; у остальных вызовов пусто.
   final List<CodeLabToolCallTerminal> terminals;
+
+  /// Подпись кнопки остановки фоновой задачи вызова («Stop», уже переведена
+  /// app). Действие относится к строке, а не к блоку терминала (design D21
+  /// change `stream-background-job-output`): у вызова блоков может быть
+  /// несколько, а остановка — одна. Кнопка видна, только если заданы и
+  /// [stopLabel], и [onStop]; доступность («задачу можно остановить»)
+  /// решает app, кит её не вычисляет (§10 `AGENTS.md`).
+  final String? stopLabel;
+
+  /// Нажатие «Stop»; `null` — действия нет, кнопки нет.
+  final VoidCallback? onStop;
+
+  /// Запрос остановки отправлен, ответа ещё нет: кнопка видна, но неактивна.
+  final bool stopping;
 
   /// Потомок под этой строкой ждёт решения: строка не крутит индикатор
   /// работы, решение принимается в блоке под ней.

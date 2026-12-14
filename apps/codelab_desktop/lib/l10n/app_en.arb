@@ -1014,6 +1014,10 @@
   "@toolCallTerminalOutputOmitted": {
     "description": "Пометка блока терминала в строке вызова: начало вывода обрезано по пределу."
   },
+  "toolCallStopBackground": "Stop",
+  "@toolCallStopBackground": {
+    "description": "Кнопка в строке вызова: остановить фоновую задачу вызова (change stream-background-job-output, D21)."
+  },
   "terminalFailureShellNotFound": "Shell not found",
   "@terminalFailureShellNotFound": {
     "description": "Тег вкладки терминала: исполняемого файла оболочки нет."

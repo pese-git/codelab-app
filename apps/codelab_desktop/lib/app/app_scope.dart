@@ -1848,6 +1848,11 @@ abstract class CodeLabProtocolApplicationModuleContract extends Module {
     textFileReader: textFileReader,
     textFileWriter: textFileWriter,
     terminalProcessRunner: terminalProcessRunner,
+    // Только app показывает вывод фоновых задач агента и кнопку «Stop» в
+    // строке вызова (change `stream-background-job-output`, D14, D21): флаг
+    // хоста включает объявление `_meta.codelab.background`. CLI его не
+    // включает (Q10).
+    showBackgroundOutput: true,
   );
 }
 

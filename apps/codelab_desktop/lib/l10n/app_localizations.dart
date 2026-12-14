@@ -1238,6 +1238,12 @@ abstract class AppLocalizations {
   /// **'Earlier output omitted'**
   String get toolCallTerminalOutputOmitted;
 
+  /// Кнопка в строке вызова: остановить фоновую задачу вызова (change stream-background-job-output, D21).
+  ///
+  /// In en, this message translates to:
+  /// **'Stop'**
+  String get toolCallStopBackground;
+
   /// Тег вкладки терминала: исполняемого файла оболочки нет.
   ///
   /// In en, this message translates to:

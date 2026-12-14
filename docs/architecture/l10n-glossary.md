@@ -305,6 +305,7 @@
 | Terminated by {signal} | Завершён сигналом {signal} | блок терминала в строке вызова (`toolCallTerminalTerminatedBy`); имя сигнала (`SIGTERM`) не переводится (§2) |
 | Output unavailable | Вывод недоступен | блок терминала в строке вызова (`toolCallTerminalUnavailable`): снимка вывода у клиента нет — загруженная сессия или снимок вытеснен |
 | Earlier output omitted | Начало вывода опущено | пометка блока терминала в строке вызова (`toolCallTerminalOutputOmitted`): начало вывода обрезано пределом |
+| Stop | Остановить | кнопка в строке вызова (`toolCallStopBackground`, change `stream-background-job-output`, D21): остановить фоновую задачу вызова; видна, пока клиентское ядро сообщает `canStopBackground` |
 | Shell not found | Оболочка не найдена | shell — «оболочка», как риск «Shell» (§5) |
 | Refresh | Обновить | |
 | KB / MB | КБ / МБ | размер файла в просмотре; это не числа usage (§2), единицы переводятся; байты — «Б» (итерация 5) |
