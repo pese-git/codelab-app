@@ -520,6 +520,9 @@ final class _LocalBackgroundProcess implements BackgroundProcess {
   BackgroundEnvKind get kind => BackgroundEnvKind.local;
 
   @override
+  BackgroundOutputSource get outputSource => BackgroundOutputSource.stream;
+
+  @override
   int? get pid => _process.pid;
 
   @override

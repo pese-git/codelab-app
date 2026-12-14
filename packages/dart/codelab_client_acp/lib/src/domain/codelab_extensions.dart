@@ -47,8 +47,14 @@ const Map<String, Object?> codelabClientExtensionsMeta = {
 ///
 /// Как использовать: [showBackgroundOutput] `false` возвращает
 /// [codelabClientExtensionsMeta] как есть.
+///
+/// [terminal] — соединение объявляет `clientCapabilities.terminal: true`;
+/// только тогда клиент объявляет `terminalEvents` (change
+/// `stream-background-job-output`, D4). ЗАГЛУШКА красных тестов (задача 2.2):
+/// параметр пока ничего не меняет.
 Map<String, Object?> codelabClientExtensionsMetaFor({
   required bool showBackgroundOutput,
+  bool terminal = false,
 }) {
   if (!showBackgroundOutput) {
     return codelabClientExtensionsMeta;
@@ -83,6 +89,7 @@ final class CodelabExtensions {
     this.usageLedger = false,
     this.sessionActions = false,
     this.background = false,
+    this.terminalEvents = false,
     this.subagentsMaxDepth,
   });
 
@@ -146,6 +153,12 @@ final class CodelabExtensions {
   /// только по флагу хоста (`showBackgroundOutput`), и приложение требует
   /// обеих сторон. Та же оговорка про `1.0` на web, что и у остальных ключей.
   final bool background;
+
+  /// Агент подтвердил `terminalEvents: {"version": 1}` (change
+  /// `stream-background-job-output`, D4): клиент по запросу агента шлёт
+  /// `_codelab/terminal/output|exit`. ЗАГЛУШКА красных тестов (задача 2.2):
+  /// разбор ключа ещё не реализован, поле всегда `false`.
+  final bool terminalEvents;
 
   /// `subagents.maxDepth`; `null` — не объявлено или неверной формы.
   final int? subagentsMaxDepth;

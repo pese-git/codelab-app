@@ -848,6 +848,9 @@ final class _FixtureProcess implements BackgroundProcess {
   BackgroundEnvKind get kind => BackgroundEnvKind.local;
 
   @override
+  BackgroundOutputSource get outputSource => BackgroundOutputSource.stream;
+
+  @override
   Future<Result<TerminalSnapshot, ExecError>> snapshot() async =>
       const Err(ExecError(ExecErrorCode.unknown));
 

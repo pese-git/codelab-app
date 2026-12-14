@@ -125,6 +125,14 @@ final class AcpClientApplication {
     /// `show-terminal-output-in-tool-call`); тесты задают `Duration.zero` или
     /// очень большое окно, чтобы порядок событий не зависел от времени.
     Duration terminalOutputInterval = defaultTerminalOutputInterval,
+
+    /// Фабрика таймера окна объединения потока `_codelab/terminal/output`
+    /// (change `stream-background-job-output`, D4, `defaultTerminalStreamInterval`
+    /// = 50 мс). Тесты подставляют ручной таймер вместо реального времени
+    /// («часы теста»). ЗАГЛУШКА красных тестов (задача 2.4): пока не
+    /// используется.
+    Timer Function(Duration interval, void Function() callback)?
+    terminalStreamTimer,
   }) : _transport = transport,
        _terminalOutputInterval = terminalOutputInterval,
        _basePayloadPolicy = protocolPayloads,
@@ -197,6 +205,15 @@ final class AcpClientApplication {
   /// Окно склейки публикаций вывода терминала по умолчанию (`streaming.md`
   /// §15, как `ProtocolPaneCubit.publishInterval`).
   static const defaultTerminalOutputInterval = Duration(milliseconds: 100);
+
+  /// Окно объединения уведомлений `_codelab/terminal/output` одного
+  /// терминала: не чаще одного в 50 мс (D4 change
+  /// `stream-background-job-output`).
+  static const defaultTerminalStreamInterval = Duration(milliseconds: 50);
+
+  /// Предел `text` одного уведомления потока терминала и одного чтения
+  /// `outputSince`: 64 КиБ (D4).
+  static const terminalStreamMaxBytes = 65536;
 
   /// Предел снимков освобождённых терминалов на сессию (D6).
   static const maxReleasedTerminalOutputs = 32;
@@ -1081,6 +1098,7 @@ final class AcpClientApplication {
             terminal: _terminalProcessRunner != null,
             meta: codelabClientExtensionsMetaFor(
               showBackgroundOutput: _showBackgroundOutput,
+              terminal: _terminalProcessRunner != null,
             ),
           ),
         ),

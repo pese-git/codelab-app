@@ -1414,6 +1414,9 @@ final class _LateProcess implements BackgroundProcess {
   BackgroundEnvKind get kind => BackgroundEnvKind.local;
 
   @override
+  BackgroundOutputSource get outputSource => BackgroundOutputSource.stream;
+
+  @override
   int? get pid => 1;
 
   @override

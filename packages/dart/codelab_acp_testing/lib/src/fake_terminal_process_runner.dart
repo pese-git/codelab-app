@@ -115,6 +115,18 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
     );
   }
 
+  /// Чтение вывода с байтовой позиции [offset] (`stream-background-job-output`
+  /// D4, spec `acp-terminal-client` «Чтение вывода terminal-процесса с
+  /// позиции»).
+  ///
+  /// Заглушка красного теста (задача 2.2a): настоящая реализация — задача
+  /// 2.2a в той же задаче порта, пока метод не объявлен в
+  /// `TerminalProcessHandle`, поэтому без `@override`.
+  @override
+  ({int from, String text, int total}) outputSince(int offset, int maxBytes) {
+    throw UnimplementedError('outputSince: задача 2.2a');
+  }
+
   /// Сигнал «вывод дописан или процесс вышел» без данных (`design.md` D3).
   ///
   /// Broadcast; после [exit] закрыт, поздний подписчик сразу получает `done`.

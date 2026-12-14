@@ -118,6 +118,14 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
     allowMalformed: true,
   );
 
+  /// ЗАГЛУШКА красных тестов (задача 2.2a, change
+  /// `stream-background-job-output`, D4): чтение с позиции на хранении
+  /// кусками появится в реализации.
+  @override
+  ({int from, String text, int total}) outputSince(int offset, int maxBytes) {
+    throw UnimplementedError('outputSince: задача 2.2a');
+  }
+
   @override
   ({String text, bool cut}) outputTail(int maxBytes) {
     if (maxBytes < 1) {

@@ -91,6 +91,79 @@ void main() {
     });
   });
 
+  /// Чтение с позиции (change `stream-background-job-output`, D4, задача
+  /// 2.2a; spec `acp-terminal-client` «Чтение вывода terminal-процесса с
+  /// позиции»): фейк держит тот же контракт, что `IoTerminalProcessRunner`.
+  group('FakeTerminalProcessHandle.outputSince', () {
+    test('чтение подряд: from — offset, total — полный объём', () {
+      final handle = FakeTerminalProcessHandle()
+        ..appendOutput('hello\nworld\n');
+
+      final read = handle.outputSince(6, 1024);
+
+      expect(read.from, 6);
+      expect(read.text, 'world\n');
+      expect(read.total, 12);
+    });
+
+    test('вытеснение outputByteLimit: from не раньше начала буфера, total '
+        'считает всё', () {
+      final handle = FakeTerminalProcessHandle(outputByteLimit: 64);
+      for (var i = 0; i < 20; i++) {
+        handle.appendOutput('0123456789');
+      }
+
+      final read = handle.outputSince(0, 1024);
+
+      expect(read.from, greaterThanOrEqualTo(136));
+      expect(handle.output.endsWith(read.text), isTrue);
+      expect(read.text, isNotEmpty);
+      expect(read.from + utf8.encode(read.text).length, 200);
+      expect(read.total, 200);
+    });
+
+    test('граница символа: from выравнивается вперёд, текст — целые '
+        'символы', () {
+      final handle = FakeTerminalProcessHandle()..appendOutput('ёж');
+
+      final fromMiddle = handle.outputSince(1, 1024);
+      final shortLimit = handle.outputSince(0, 3);
+
+      expect(fromMiddle.from, 2);
+      expect(fromMiddle.text, 'ж');
+      expect(shortLimit.from, 0);
+      expect(shortLimit.text, 'ё');
+      expect(fromMiddle.total, 4);
+    });
+
+    test('не больше maxBytes байт', () {
+      final handle = FakeTerminalProcessHandle()..appendOutput('0123456789');
+
+      final read = handle.outputSince(2, 4);
+
+      expect(read.from, 2);
+      expect(read.text, '2345');
+      expect(read.total, 10);
+    });
+
+    test('чтение не меняет output, outputTail и truncated', () {
+      final handle = FakeTerminalProcessHandle(outputByteLimit: 8)
+        ..appendOutput('0123456789');
+      final before = (handle.output, handle.outputTail(100), handle.truncated);
+
+      handle.outputSince(0, 4);
+
+      expect((handle.output, handle.outputTail(100), handle.truncated), before);
+    });
+
+    test('offset < 0 или maxBytes < 1 — ArgumentError', () {
+      final handle = FakeTerminalProcessHandle()..appendOutput('a');
+
+      expect(() => handle.outputSince(-1, 10), throwsArgumentError);
+      expect(() => handle.outputSince(0, 0), throwsArgumentError);
+    });
+  });
+
   /// Ограниченное чтение хвоста (design.md D3, spec acp-terminal-client
   /// «Ограниченное чтение хвоста вывода terminal-процесса»): фейк обязан
   /// держать тот же контракт, что настоящий адаптер.

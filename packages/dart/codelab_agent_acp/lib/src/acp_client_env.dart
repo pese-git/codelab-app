@@ -598,6 +598,9 @@ final class _AcpTerminalProcess implements BackgroundProcess {
   BackgroundEnvKind get kind => BackgroundEnvKind.terminal;
 
   @override
+  BackgroundOutputSource get outputSource => BackgroundOutputSource.poll;
+
+  @override
   int? get pid => null;
 
   @override

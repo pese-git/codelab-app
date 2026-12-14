@@ -25,6 +25,11 @@ final class _GatedHandle implements TerminalProcessHandle {
   @override
   ({String text, bool cut}) outputTail(int maxBytes) => (text: '', cut: false);
 
+  /// Фейк без потока терминала: `outputSince` не читается (задача 2.2a).
+  @override
+  ({int from, String text, int total}) outputSince(int offset, int maxBytes) =>
+      (from: offset, text: '', total: 0);
+
   @override
   bool get truncated => false;
 

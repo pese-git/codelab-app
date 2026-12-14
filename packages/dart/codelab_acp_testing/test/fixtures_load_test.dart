@@ -178,6 +178,9 @@ const _backgroundJobsFixtures = {
   'acp/tool-exec-background-terminal',
   // change stream-background-job-output, задача 1.14 (D8, D14): поток вывода.
   'acp/tool-exec-background-local-stream',
+  // change stream-background-job-output, задача 2.11 (D4, D8): поток
+  // терминала клиента (модель A), расширение `terminalEvents`.
+  'acp/tool-exec-background-terminal-stream',
 };
 
 /// Блок `agentCapabilities._meta.codelab` ответа `initialize` фикстуры.
@@ -448,7 +451,7 @@ void main() {
     // меняется (клиент `usageLedger` не объявляет).
     expect(
       fixture.extensions,
-      containsAll(['capabilities', 'usage', 'usageLedger']),
+      containsAll(['capabilities', 'usage', 'usageLedger', 'terminalEvents']),
     );
     expect(_agentCodelabBlock(fixture), {
       'subagents': {'version': 1, 'maxDepth': 3},
@@ -459,6 +462,9 @@ void main() {
       // change `add-session-management-actions`, задача 9.1 (D3): агент
       // эхом подтверждает объявленный клиентом sessionActions.
       'sessionActions': {'version': 1},
+      // change `stream-background-job-output`, задача 2.11 (D4): агент
+      // эхом подтверждает объявленный клиентом terminalEvents.
+      'terminalEvents': {'version': 1},
     });
     final request = fixture.frames
         .where((f) => f.direction == FrameDirection.c2a)
@@ -473,7 +479,46 @@ void main() {
       'usage': {'version': 1},
       // Клиент CodeLab объявляет sessionActions (задача 9.1, D3).
       'sessionActions': {'version': 1},
+      // Клиент с терминалом объявляет terminalEvents (change
+      // `stream-background-job-output`, задача 2.11, D4).
+      'terminalEvents': {'version': 1},
     });
+  });
+
+  // change `stream-background-job-output`, задача 2.11 (D4, D8; FIX-4):
+  // фикстура потока терминала — метка `terminalEvents`, обе роли, согласие
+  // клиента в `setup.clientCapabilities`, профиль `agent-serve`, вместо
+  // опроса — уведомления потока; запасная фикстура опроса не меняется.
+  test('tool-exec-background-terminal-stream declares terminalEvents', () {
+    final fixture = corpus.singleWhere(
+      (f) => f.id == 'acp/tool-exec-background-terminal-stream',
+    );
+    expect(fixture.extensions, ['terminalEvents']);
+    expect(fixture.roles, {FixtureRole.agent, FixtureRole.client});
+    expect(fixture.setup.profile, 'agent-serve');
+    expect(
+      fixture.spec.any((s) => s.startsWith('15-Extensibility.md')),
+      isTrue,
+    );
+    final caps = fixture.setup.clientCapabilities as Map;
+    expect(caps['terminal'], isTrue);
+    expect(((caps['_meta'] as Map)['codelab'] as Map)['terminalEvents'], {
+      'version': 1,
+    });
+    final methods = [
+      for (final f in fixture.frames)
+        if (f.frame?['method'] case final String m) m,
+    ];
+    // Источник вывода — поток: ни одного опроса `terminal/output`.
+    expect(methods, isNot(contains('terminal/output')));
+    expect(methods.where((m) => m == 'terminal/release'), hasLength(1));
+    expect(methods, contains('_codelab/terminal/output'));
+    // Запасной путь без terminalEvents не меняется.
+    final fallback = corpus.singleWhere(
+      (f) => f.id == 'acp/tool-exec-background-terminal',
+    );
+    expect(fallback.extensions, isEmpty);
+    expect(fallback.setup.clientCapabilities, isNull);
   });
 
   /// `tool_call` и `tool_call_update` кадров [frames] по порядку; обёртка

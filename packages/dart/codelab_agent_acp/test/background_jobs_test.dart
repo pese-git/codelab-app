@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart'
-    show JsonRpcResponse;
+    show JsonRpcRequest, JsonRpcResponse;
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/testing.dart';
 import 'package:test/test.dart';
@@ -114,6 +114,96 @@ void main() {
     },
   );
 
+  group('server with localEnv, clients that negotiated terminalEvents '
+      '(serve --ws --local-exec)', () {
+    // Характеризационный тест (change `stream-background-job-output`,
+    // задача 2.10a; agent-acp-server «Удалённый агент с локальным
+    // исполнением по WebSocket», design.md D12). До задачи 2.10 он зелёный:
+    // ключ `terminalEvents` сервер ещё не знает. После 2.10 он ловит утечку
+    // фона `serve --local-exec` на машину клиента: согласование ключа не
+    // зависит от env сессии, а `localEnv` без `shellThroughClient` не шлёт
+    // клиенту ни одного `terminal/*`.
+    const terminalEventsCaps = <String, Object?>{
+      'fs': {'readTextFile': true, 'writeTextFile': true},
+      'terminal': true,
+      '_meta': {
+        'codelab': {
+          'terminalEvents': {'version': 1},
+        },
+      },
+    };
+
+    List<String> clientRequests(TestClient client) => [
+      for (final frame in client.received)
+        if (frame is JsonRpcRequest &&
+            (frame.method.startsWith('terminal/') ||
+                frame.method.startsWith('fs/')))
+          frame.method,
+    ];
+
+    test('the job runs through localEnv as kind local; neither A nor B gets a '
+        'terminal/* request; the process survives A and stops at shutdown; '
+        'B sees it running', () async {
+      final env = _BackgroundEnv();
+      h = await ServerHarness.start(
+        localEnv: (_) => env,
+        detachGrace: Duration.zero,
+        steps: [
+          toolStep('call_1', 'exec', {
+            'command': 'dev-server',
+            'run_in_background': true,
+          }),
+          text('Started.'),
+          toolStep('call_2', 'job_output', <String, Object?>{}),
+          text('Listed.'),
+        ],
+      );
+      await h.initialize(clientCapabilities: terminalEventsCaps);
+      final sessionId = await h.newSession();
+      await h.client.request('session/set_mode', {
+        'sessionId': sessionId,
+        'modeId': 'bypass',
+      });
+
+      final first = await h.prompt(sessionId, 'Start the server');
+
+      expect(first.resultMap, {'stopReason': 'end_turn'});
+      expect(env.spawnCalls, ['dev-server']);
+      final process = env.processes.single;
+      final journal = await h.store.open(SessionId(sessionId));
+      final jobs = journal.records.whereType<JobRecord>().toList();
+      expect(jobs, isNotEmpty);
+      expect(jobs.first.kind, 'local');
+
+      await h.client.transport.close();
+      await pumpEventQueue();
+      expect(process.isRunning, isTrue);
+      expect(process.killCalls, 0);
+
+      final other = await h.connect(clientCapabilities: terminalEventsCaps);
+      expect((await load(other, sessionId)).error, isNull);
+      final second = await other.request('session/prompt', {
+        'sessionId': sessionId,
+        'prompt': [
+          {'type': 'text', 'text': 'What is running?'},
+        ],
+      });
+
+      expect(second.resultMap, {'stopReason': 'end_turn'});
+      final listing = TestClient.updates(other.received).lastWhere(
+        (u) => u['toolCallId'] == 'call_2' && u['status'] == 'completed',
+      );
+      expect('${listing['content']}', contains('running'));
+      expect(clientRequests(h.client), isEmpty);
+      expect(clientRequests(other), isEmpty);
+      expect(process.killCalls, 0);
+
+      await h.server.shutdown(grace: Duration.zero);
+      expect(process.isRunning, isFalse);
+      expect(process.killCalls, 1);
+    });
+  });
+
   group('server with localListing, a client without terminal and without '
       'localEnv (serve --stdio)', () {
     test('the step schema has no run_in_background, no job tools, the log is '
@@ -176,6 +266,9 @@ final class _FakeProcess implements BackgroundProcess {
 
   @override
   BackgroundEnvKind get kind => BackgroundEnvKind.local;
+
+  @override
+  BackgroundOutputSource get outputSource => BackgroundOutputSource.stream;
 
   @override
   Future<Result<TerminalSnapshot, ExecError>> snapshot() async =>
