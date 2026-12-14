@@ -747,6 +747,22 @@ class AppLocalizationsRu extends AppLocalizations {
   }
 
   @override
+  String toolCallTerminalExitedWithCode(int code) {
+    return 'Завершён с кодом $code';
+  }
+
+  @override
+  String toolCallTerminalTerminatedBy(String signal) {
+    return 'Завершён сигналом $signal';
+  }
+
+  @override
+  String get toolCallTerminalUnavailable => 'Вывод недоступен';
+
+  @override
+  String get toolCallTerminalOutputOmitted => 'Начало вывода опущено';
+
+  @override
   String get terminalFailureShellNotFound => 'Оболочка не найдена';
 
   @override

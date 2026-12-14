@@ -246,7 +246,7 @@ flowchart TD
 
 ### `FakeTerminalProcessRunner`
 
-Замена запуска процессов для `terminal/*` клиента: процесс не стартует. `started` хранит вызовы `start`, `handles` — выданные дескрипторы, `nextStartFailure` задаёт сбой следующего запуска. Дескриптор `FakeTerminalProcessHandle` ведёт тест: `appendOutput(text)` добавляет вывод (при `outputByteLimit` отбрасывает начало и ставит `truncated`; считает символы, а не байты), `exit(exitCode: …, signal: …)` завершает процесс, `kill()` завершает его сигналом `SIGTERM` и считается в `killCallCount`.
+Замена запуска процессов для `terminal/*` клиента: процесс не стартует. `started` хранит вызовы `start`, `handles` — выданные дескрипторы, `nextStartFailure` задаёт сбой следующего запуска. Дескриптор `FakeTerminalProcessHandle` ведёт тест: `appendOutput(text)` добавляет вывод (при `outputByteLimit` отбрасывает начало и ставит `truncated`; считает символы, а не байты), `exit(exitCode: …, signal: …)` завершает процесс, `kill()` завершает его сигналом `SIGTERM` и считается в `killCallCount`. `outputTail(maxBytes)` повторяет контракт порта: берёт не больше `maxBytes` последних байт накопленного текста, сдвигает начало к границе символа UTF-8 и возвращает `cut: true`, если начало не вошло; для `maxBytes < 1` бросает `ArgumentError`. Поток `changes` повторяет контракт порта: `appendOutput` и `exit` шлют сигнал без данных, а `exit` после сигнала закрывает поток; поток broadcast, поздний подписчик сразу получает `done`. Благодаря ему тест проверяет живое обновление вывода терминала в ядре клиента.
 
 Для фикстур вместо него работает `FixtureTerminalProcessRunner`, который строит дескрипторы по `setup.terminal`.
 

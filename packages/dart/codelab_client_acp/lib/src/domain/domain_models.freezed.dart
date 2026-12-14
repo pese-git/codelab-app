@@ -2415,7 +2415,10 @@ mixin _$AcpSession {
 /// Session-scoped rather than turn-scoped — per ACP
 /// (`docs/protocols/acp/protocol/14-Slash Commands.md`), agents may send this "at
 /// any time during a session", including before any prompt turn exists.
- List<AvailableCommand> get availableCommands; DateTime? get createdAt; DateTime? get updatedAt;
+ List<AvailableCommand> get availableCommands;/// Снимки вывода встроенных терминалов сессии (D1 change
+/// `show-terminal-output-in-tool-call`). Не выводятся из ходов и не
+/// меняют их; ведёт и заменяет только `AcpClientApplication`.
+ Map<TerminalId, TerminalOutput> get terminals; DateTime? get createdAt; DateTime? get updatedAt;
 /// Create a copy of AcpSession
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -2426,16 +2429,16 @@ $AcpSessionCopyWith<AcpSession> get copyWith => _$AcpSessionCopyWithImpl<AcpSess
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpSession&&(identical(other.id, id) || other.id == id)&&(identical(other.cwd, cwd) || other.cwd == cwd)&&(identical(other.title, title) || other.title == title)&&(identical(other.archived, archived) || other.archived == archived)&&(identical(other.status, status) || other.status == status)&&const DeepCollectionEquality().equals(other.turns, turns)&&(identical(other.modes, modes) || other.modes == modes)&&const DeepCollectionEquality().equals(other.configOptions, configOptions)&&const DeepCollectionEquality().equals(other.availableCommands, availableCommands)&&(identical(other.createdAt, createdAt) || other.createdAt == createdAt)&&(identical(other.updatedAt, updatedAt) || other.updatedAt == updatedAt));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpSession&&(identical(other.id, id) || other.id == id)&&(identical(other.cwd, cwd) || other.cwd == cwd)&&(identical(other.title, title) || other.title == title)&&(identical(other.archived, archived) || other.archived == archived)&&(identical(other.status, status) || other.status == status)&&const DeepCollectionEquality().equals(other.turns, turns)&&(identical(other.modes, modes) || other.modes == modes)&&const DeepCollectionEquality().equals(other.configOptions, configOptions)&&const DeepCollectionEquality().equals(other.availableCommands, availableCommands)&&const DeepCollectionEquality().equals(other.terminals, terminals)&&(identical(other.createdAt, createdAt) || other.createdAt == createdAt)&&(identical(other.updatedAt, updatedAt) || other.updatedAt == updatedAt));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,id,cwd,title,archived,status,const DeepCollectionEquality().hash(turns),modes,const DeepCollectionEquality().hash(configOptions),const DeepCollectionEquality().hash(availableCommands),createdAt,updatedAt);
+int get hashCode => Object.hash(runtimeType,id,cwd,title,archived,status,const DeepCollectionEquality().hash(turns),modes,const DeepCollectionEquality().hash(configOptions),const DeepCollectionEquality().hash(availableCommands),const DeepCollectionEquality().hash(terminals),createdAt,updatedAt);
 
 @override
 String toString() {
-  return 'AcpSession(id: $id, cwd: $cwd, title: $title, archived: $archived, status: $status, turns: $turns, modes: $modes, configOptions: $configOptions, availableCommands: $availableCommands, createdAt: $createdAt, updatedAt: $updatedAt)';
+  return 'AcpSession(id: $id, cwd: $cwd, title: $title, archived: $archived, status: $status, turns: $turns, modes: $modes, configOptions: $configOptions, availableCommands: $availableCommands, terminals: $terminals, createdAt: $createdAt, updatedAt: $updatedAt)';
 }
 
 
@@ -2446,7 +2449,7 @@ abstract mixin class $AcpSessionCopyWith<$Res>  {
   factory $AcpSessionCopyWith(AcpSession value, $Res Function(AcpSession) _then) = _$AcpSessionCopyWithImpl;
 @useResult
 $Res call({
- SessionId id, String cwd, String? title, bool? archived, SessionLifecycleStatus status, List<PromptTurn> turns, SessionModeState? modes, List<SessionConfigOption>? configOptions, List<AvailableCommand> availableCommands, DateTime? createdAt, DateTime? updatedAt
+ SessionId id, String cwd, String? title, bool? archived, SessionLifecycleStatus status, List<PromptTurn> turns, SessionModeState? modes, List<SessionConfigOption>? configOptions, List<AvailableCommand> availableCommands, Map<TerminalId, TerminalOutput> terminals, DateTime? createdAt, DateTime? updatedAt
 });
 
 
@@ -2463,7 +2466,7 @@ class _$AcpSessionCopyWithImpl<$Res>
 
 /// Create a copy of AcpSession
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? cwd = null,Object? title = freezed,Object? archived = freezed,Object? status = null,Object? turns = null,Object? modes = freezed,Object? configOptions = freezed,Object? availableCommands = null,Object? createdAt = freezed,Object? updatedAt = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? cwd = null,Object? title = freezed,Object? archived = freezed,Object? status = null,Object? turns = null,Object? modes = freezed,Object? configOptions = freezed,Object? availableCommands = null,Object? terminals = null,Object? createdAt = freezed,Object? updatedAt = freezed,}) {
   return _then(_self.copyWith(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as SessionId,cwd: null == cwd ? _self.cwd : cwd // ignore: cast_nullable_to_non_nullable
@@ -2474,7 +2477,8 @@ as SessionLifecycleStatus,turns: null == turns ? _self.turns : turns // ignore: 
 as List<PromptTurn>,modes: freezed == modes ? _self.modes : modes // ignore: cast_nullable_to_non_nullable
 as SessionModeState?,configOptions: freezed == configOptions ? _self.configOptions : configOptions // ignore: cast_nullable_to_non_nullable
 as List<SessionConfigOption>?,availableCommands: null == availableCommands ? _self.availableCommands : availableCommands // ignore: cast_nullable_to_non_nullable
-as List<AvailableCommand>,createdAt: freezed == createdAt ? _self.createdAt : createdAt // ignore: cast_nullable_to_non_nullable
+as List<AvailableCommand>,terminals: null == terminals ? _self.terminals : terminals // ignore: cast_nullable_to_non_nullable
+as Map<TerminalId, TerminalOutput>,createdAt: freezed == createdAt ? _self.createdAt : createdAt // ignore: cast_nullable_to_non_nullable
 as DateTime?,updatedAt: freezed == updatedAt ? _self.updatedAt : updatedAt // ignore: cast_nullable_to_non_nullable
 as DateTime?,
   ));
@@ -2579,10 +2583,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( SessionId id,  String cwd,  String? title,  bool? archived,  SessionLifecycleStatus status,  List<PromptTurn> turns,  SessionModeState? modes,  List<SessionConfigOption>? configOptions,  List<AvailableCommand> availableCommands,  DateTime? createdAt,  DateTime? updatedAt)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( SessionId id,  String cwd,  String? title,  bool? archived,  SessionLifecycleStatus status,  List<PromptTurn> turns,  SessionModeState? modes,  List<SessionConfigOption>? configOptions,  List<AvailableCommand> availableCommands,  Map<TerminalId, TerminalOutput> terminals,  DateTime? createdAt,  DateTime? updatedAt)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AcpSession() when $default != null:
-return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that.turns,_that.modes,_that.configOptions,_that.availableCommands,_that.createdAt,_that.updatedAt);case _:
+return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that.turns,_that.modes,_that.configOptions,_that.availableCommands,_that.terminals,_that.createdAt,_that.updatedAt);case _:
   return orElse();
 
 }
@@ -2600,10 +2604,10 @@ return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( SessionId id,  String cwd,  String? title,  bool? archived,  SessionLifecycleStatus status,  List<PromptTurn> turns,  SessionModeState? modes,  List<SessionConfigOption>? configOptions,  List<AvailableCommand> availableCommands,  DateTime? createdAt,  DateTime? updatedAt)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( SessionId id,  String cwd,  String? title,  bool? archived,  SessionLifecycleStatus status,  List<PromptTurn> turns,  SessionModeState? modes,  List<SessionConfigOption>? configOptions,  List<AvailableCommand> availableCommands,  Map<TerminalId, TerminalOutput> terminals,  DateTime? createdAt,  DateTime? updatedAt)  $default,) {final _that = this;
 switch (_that) {
 case _AcpSession():
-return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that.turns,_that.modes,_that.configOptions,_that.availableCommands,_that.createdAt,_that.updatedAt);}
+return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that.turns,_that.modes,_that.configOptions,_that.availableCommands,_that.terminals,_that.createdAt,_that.updatedAt);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -2617,10 +2621,10 @@ return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( SessionId id,  String cwd,  String? title,  bool? archived,  SessionLifecycleStatus status,  List<PromptTurn> turns,  SessionModeState? modes,  List<SessionConfigOption>? configOptions,  List<AvailableCommand> availableCommands,  DateTime? createdAt,  DateTime? updatedAt)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( SessionId id,  String cwd,  String? title,  bool? archived,  SessionLifecycleStatus status,  List<PromptTurn> turns,  SessionModeState? modes,  List<SessionConfigOption>? configOptions,  List<AvailableCommand> availableCommands,  Map<TerminalId, TerminalOutput> terminals,  DateTime? createdAt,  DateTime? updatedAt)?  $default,) {final _that = this;
 switch (_that) {
 case _AcpSession() when $default != null:
-return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that.turns,_that.modes,_that.configOptions,_that.availableCommands,_that.createdAt,_that.updatedAt);case _:
+return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that.turns,_that.modes,_that.configOptions,_that.availableCommands,_that.terminals,_that.createdAt,_that.updatedAt);case _:
   return null;
 
 }
@@ -2632,7 +2636,7 @@ return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that
 
 
 class _AcpSession extends AcpSession {
-  const _AcpSession({required this.id, required this.cwd, this.title, this.archived, this.status = SessionLifecycleStatus.idle, final  List<PromptTurn> turns = const [], this.modes, final  List<SessionConfigOption>? configOptions, final  List<AvailableCommand> availableCommands = const [], this.createdAt, this.updatedAt}): _turns = turns,_configOptions = configOptions,_availableCommands = availableCommands,super._();
+  const _AcpSession({required this.id, required this.cwd, this.title, this.archived, this.status = SessionLifecycleStatus.idle, final  List<PromptTurn> turns = const [], this.modes, final  List<SessionConfigOption>? configOptions, final  List<AvailableCommand> availableCommands = const [], final  Map<TerminalId, TerminalOutput> terminals = const {}, this.createdAt, this.updatedAt}): _turns = turns,_configOptions = configOptions,_availableCommands = availableCommands,_terminals = terminals,super._();
   
 
 @override final  SessionId id;
@@ -2676,6 +2680,19 @@ class _AcpSession extends AcpSession {
   return EqualUnmodifiableListView(_availableCommands);
 }
 
+/// Снимки вывода встроенных терминалов сессии (D1 change
+/// `show-terminal-output-in-tool-call`). Не выводятся из ходов и не
+/// меняют их; ведёт и заменяет только `AcpClientApplication`.
+ final  Map<TerminalId, TerminalOutput> _terminals;
+/// Снимки вывода встроенных терминалов сессии (D1 change
+/// `show-terminal-output-in-tool-call`). Не выводятся из ходов и не
+/// меняют их; ведёт и заменяет только `AcpClientApplication`.
+@override@JsonKey() Map<TerminalId, TerminalOutput> get terminals {
+  if (_terminals is EqualUnmodifiableMapView) return _terminals;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableMapView(_terminals);
+}
+
 @override final  DateTime? createdAt;
 @override final  DateTime? updatedAt;
 
@@ -2689,16 +2706,16 @@ _$AcpSessionCopyWith<_AcpSession> get copyWith => __$AcpSessionCopyWithImpl<_Acp
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpSession&&(identical(other.id, id) || other.id == id)&&(identical(other.cwd, cwd) || other.cwd == cwd)&&(identical(other.title, title) || other.title == title)&&(identical(other.archived, archived) || other.archived == archived)&&(identical(other.status, status) || other.status == status)&&const DeepCollectionEquality().equals(other._turns, _turns)&&(identical(other.modes, modes) || other.modes == modes)&&const DeepCollectionEquality().equals(other._configOptions, _configOptions)&&const DeepCollectionEquality().equals(other._availableCommands, _availableCommands)&&(identical(other.createdAt, createdAt) || other.createdAt == createdAt)&&(identical(other.updatedAt, updatedAt) || other.updatedAt == updatedAt));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpSession&&(identical(other.id, id) || other.id == id)&&(identical(other.cwd, cwd) || other.cwd == cwd)&&(identical(other.title, title) || other.title == title)&&(identical(other.archived, archived) || other.archived == archived)&&(identical(other.status, status) || other.status == status)&&const DeepCollectionEquality().equals(other._turns, _turns)&&(identical(other.modes, modes) || other.modes == modes)&&const DeepCollectionEquality().equals(other._configOptions, _configOptions)&&const DeepCollectionEquality().equals(other._availableCommands, _availableCommands)&&const DeepCollectionEquality().equals(other._terminals, _terminals)&&(identical(other.createdAt, createdAt) || other.createdAt == createdAt)&&(identical(other.updatedAt, updatedAt) || other.updatedAt == updatedAt));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,id,cwd,title,archived,status,const DeepCollectionEquality().hash(_turns),modes,const DeepCollectionEquality().hash(_configOptions),const DeepCollectionEquality().hash(_availableCommands),createdAt,updatedAt);
+int get hashCode => Object.hash(runtimeType,id,cwd,title,archived,status,const DeepCollectionEquality().hash(_turns),modes,const DeepCollectionEquality().hash(_configOptions),const DeepCollectionEquality().hash(_availableCommands),const DeepCollectionEquality().hash(_terminals),createdAt,updatedAt);
 
 @override
 String toString() {
-  return 'AcpSession(id: $id, cwd: $cwd, title: $title, archived: $archived, status: $status, turns: $turns, modes: $modes, configOptions: $configOptions, availableCommands: $availableCommands, createdAt: $createdAt, updatedAt: $updatedAt)';
+  return 'AcpSession(id: $id, cwd: $cwd, title: $title, archived: $archived, status: $status, turns: $turns, modes: $modes, configOptions: $configOptions, availableCommands: $availableCommands, terminals: $terminals, createdAt: $createdAt, updatedAt: $updatedAt)';
 }
 
 
@@ -2709,7 +2726,7 @@ abstract mixin class _$AcpSessionCopyWith<$Res> implements $AcpSessionCopyWith<$
   factory _$AcpSessionCopyWith(_AcpSession value, $Res Function(_AcpSession) _then) = __$AcpSessionCopyWithImpl;
 @override @useResult
 $Res call({
- SessionId id, String cwd, String? title, bool? archived, SessionLifecycleStatus status, List<PromptTurn> turns, SessionModeState? modes, List<SessionConfigOption>? configOptions, List<AvailableCommand> availableCommands, DateTime? createdAt, DateTime? updatedAt
+ SessionId id, String cwd, String? title, bool? archived, SessionLifecycleStatus status, List<PromptTurn> turns, SessionModeState? modes, List<SessionConfigOption>? configOptions, List<AvailableCommand> availableCommands, Map<TerminalId, TerminalOutput> terminals, DateTime? createdAt, DateTime? updatedAt
 });
 
 
@@ -2726,7 +2743,7 @@ class __$AcpSessionCopyWithImpl<$Res>
 
 /// Create a copy of AcpSession
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? cwd = null,Object? title = freezed,Object? archived = freezed,Object? status = null,Object? turns = null,Object? modes = freezed,Object? configOptions = freezed,Object? availableCommands = null,Object? createdAt = freezed,Object? updatedAt = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? cwd = null,Object? title = freezed,Object? archived = freezed,Object? status = null,Object? turns = null,Object? modes = freezed,Object? configOptions = freezed,Object? availableCommands = null,Object? terminals = null,Object? createdAt = freezed,Object? updatedAt = freezed,}) {
   return _then(_AcpSession(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as SessionId,cwd: null == cwd ? _self.cwd : cwd // ignore: cast_nullable_to_non_nullable
@@ -2737,7 +2754,8 @@ as SessionLifecycleStatus,turns: null == turns ? _self._turns : turns // ignore:
 as List<PromptTurn>,modes: freezed == modes ? _self.modes : modes // ignore: cast_nullable_to_non_nullable
 as SessionModeState?,configOptions: freezed == configOptions ? _self._configOptions : configOptions // ignore: cast_nullable_to_non_nullable
 as List<SessionConfigOption>?,availableCommands: null == availableCommands ? _self._availableCommands : availableCommands // ignore: cast_nullable_to_non_nullable
-as List<AvailableCommand>,createdAt: freezed == createdAt ? _self.createdAt : createdAt // ignore: cast_nullable_to_non_nullable
+as List<AvailableCommand>,terminals: null == terminals ? _self._terminals : terminals // ignore: cast_nullable_to_non_nullable
+as Map<TerminalId, TerminalOutput>,createdAt: freezed == createdAt ? _self.createdAt : createdAt // ignore: cast_nullable_to_non_nullable
 as DateTime?,updatedAt: freezed == updatedAt ? _self.updatedAt : updatedAt // ignore: cast_nullable_to_non_nullable
 as DateTime?,
   ));
