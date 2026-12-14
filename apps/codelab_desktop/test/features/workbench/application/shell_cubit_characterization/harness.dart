@@ -61,6 +61,7 @@ final class ShellHarness {
     bool? debugBuild,
     SessionOrganizationStore? sessionOrganizationStore,
     SystemSleepBlocker? systemSleepBlocker,
+    TerminalProcessRunner? terminalProcessRunner,
   }) : agent = agent ?? FakeAcpTransport() {
     // Проект выбран с самого начала: без него агент не стартует и сессию
     // создать нельзя (require-project-folder/design.md, D1, D20). Тесты,
@@ -82,6 +83,7 @@ final class ShellHarness {
       debugBuild: debugBuild,
       sessionOrganizationStore: sessionOrganizationStore,
       systemSleepBlocker: systemSleepBlocker,
+      terminalProcessRunner: terminalProcessRunner,
     );
   }
 

@@ -52,12 +52,51 @@ abstract interface class TerminalProcessHandle {
   /// Whether [output] has been truncated to fit `outputByteLimit`.
   bool get truncated;
 
+  /// Последние не более [maxBytes] байт текущего буфера вывода, декодированные
+  /// в текст, и признак того, что начало буфера в результат не вошло.
+  ///
+  /// Почему: снимок вывода для отображения читается на каждое окно склейки
+  /// (D5 change `show-terminal-output-in-tool-call`); при агенте без
+  /// `outputByteLimit` (ACP это допускает) и непрерывном выводе чтение полного
+  /// [output] — копия и декодирование всего буфера, O(N) в изоляте UI каждые
+  /// 100 мс (замечание ревью, пересмотр Q4, D3).
+  ///
+  /// Для чего: ядро клиента строит снимок из хвоста ограниченного размера
+  /// (`terminalOutputReadLimit`), а полный [output] остаётся для
+  /// `terminal/output`. `cut` — «начало текущего буфера не вошло в [text]»;
+  /// это не [truncated] (тот говорит об обрезке по `outputByteLimit`).
+  ///
+  /// Как использовать: [maxBytes] — предел в байтах UTF-8, `maxBytes < 1`
+  /// даёт [ArgumentError]. Начало хвоста выровнено вперёд до границы символа
+  /// UTF-8, поэтому [text] не длиннее [maxBytes] байт и не начинается с
+  /// U+FFFD; буфер не длиннее [maxBytes] даёт тот же текст, что [output], и
+  /// `cut: false`. Метод не меняет буфер, [output] и [truncated]. Реализация
+  /// читает хвост за время, пропорциональное [maxBytes], а не размеру буфера.
+  ({String text, bool cut}) outputTail(int maxBytes);
+
   /// The process's current state — `running`, or `exited` with whatever
   /// exit code/signal the OS reported (including after a [kill]).
   TerminalProcessState get state;
 
   /// Resolves once the process exits — immediately if it already has.
   Future<TerminalProcessState> waitForExit();
+
+  /// Сигнал «вывод дописан или процесс вышел» — без данных.
+  ///
+  /// Почему: ядру клиента нужно показывать вывод терминала вживую, а опрос
+  /// `output` по таймеру тратит ресурсы и запаздывает; адаптер знает момент
+  /// изменения точнее (D3 change `show-terminal-output-in-tool-call`).
+  ///
+  /// Для чего: подписчик по сигналу читает [outputTail], [truncated] и [state]
+  /// того же объекта (полный [output] — только для `terminal/output`, D3),
+  /// поэтому логика обрезки остаётся у адаптера, а у ядра один источник
+  /// правды. Склейку частых сигналов делает ядро (D5), не адаптер.
+  ///
+  /// Как использовать: поток broadcast. Сигнал даётся на каждую порцию
+  /// stdout/stderr и на выход процесса. Поток закрывается только после выхода
+  /// и дочитывания вывода: к последнему сигналу [state] уже `exited`, а
+  /// подписка после закрытия сразу получает `done` без сигналов.
+  Stream<void> get changes;
 
   /// Завершает процесс: `SIGTERM`, а если он не вышел — принудительно
   /// (`SIGKILL`); `Future` завершается не позже чем через ~2 с после вызова
