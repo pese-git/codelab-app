@@ -747,6 +747,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get toolCallTerminalOutputOmitted => 'Earlier output omitted';
 
   @override
+  String get toolCallStopBackground => 'Stop';
+
+  @override
   String get terminalFailureShellNotFound => 'Shell not found';
 
   @override

@@ -48,6 +48,10 @@ class CodeLabToolCallTile extends StatefulWidget {
 
   static const headerKey = ValueKey('tool-call-header');
   static const statusTagKey = ValueKey('tool-call-status');
+
+  /// Кнопка «Stop» фоновой задачи в шапке строки (design D21 change
+  /// `stream-background-job-output`).
+  static const stopButtonKey = ValueKey('tool-call-stop');
   static const showFullCommandKey = ValueKey('tool-call-show-full-command');
 
   /// Прокручиваемый блок текста терминала в раскрытой строке (D9).
@@ -198,6 +202,17 @@ class _CodeLabToolCallTileState extends State<CodeLabToolCallTile> {
           if (row.subagent?.stats case final stats?) ...[
             CodeLabText(stats, role: CodeLabTextRole.mono),
             const SizedBox(width: 12),
+          ],
+          if (row.stopLabel case final label? when row.onStop != null) ...[
+            CodeLabButton(
+              key: CodeLabToolCallTile.stopButtonKey,
+              label: label,
+              emphasis: CodeLabButtonEmphasis.subtle,
+              // Неактивна до ответа агента: повторное нажатие не шлёт второй
+              // запрос (spec agent-workbench-ui, «Остановка пользователем»).
+              onPressed: row.stopping ? null : row.onStop,
+            ),
+            const SizedBox(width: 8),
           ],
           if (!_hidesStatusTag(pending != null))
             CodeLabBadge(

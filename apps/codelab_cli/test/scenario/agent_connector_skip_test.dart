@@ -22,6 +22,7 @@ ScenarioAgent _agent(String command, [List<String> args = const []]) =>
 void main() {
   secretTokenTests();
   backgroundTerminalTests();
+  backgroundStreamTests();
   final withMcp = _fixture('acp/mcp-stdio-tool-call');
 
   test('fixture setup.mcp is non-empty (guard for the tests below)', () {
@@ -263,6 +264,52 @@ void backgroundTerminalTests() {
       for (final agent in agents.values) {
         expect(agent.skipReason(plain), isNull);
       }
+    });
+  });
+}
+
+const _streamReason =
+    'background output stream depends on the harness clock and job ids';
+
+/// Сценарий `cli-scenario-driver` «Фоновая фикстура с потоком background»
+/// (change `stream-background-job-output`, D8, задача 1.16).
+void backgroundStreamTests() {
+  group('background output stream (D8)', () {
+    const embedded = EmbeddedProfile(
+      id: 'embedded',
+      label: 'Embedded agent',
+      hostProfile: 'embedded-cli',
+    );
+    final agents = <String, ScenarioAgent>{
+      'embedded': ScenarioAgent(embedded, environment: const {}),
+      'codelab-agent': _agent('codelab-agent', ['serve', '--stdio']),
+    };
+
+    for (final MapEntry(key: name, value: agent) in agents.entries) {
+      test('$name skips acp/tool-exec-background-local-stream', () {
+        final fixture = _fixture('acp/tool-exec-background-local-stream');
+        expect(fixture.setup.profile, 'embedded-cli');
+        expect(agent.skipReason(fixture), _streamReason);
+      });
+    }
+
+    test('embedded plays acp/tool-exec-background-local (no background '
+        'declared by the client)', () {
+      expect(
+        agents['embedded']!.skipReason(
+          _fixture('acp/tool-exec-background-local'),
+        ),
+        isNull,
+      );
+    });
+
+    test('a replay agent taking {fixture} plays the stream fixture', () {
+      expect(
+        _agent('replay', [
+          '{fixture}',
+        ]).skipReason(_fixture('acp/tool-exec-background-local-stream')),
+        isNull,
+      );
     });
   });
 }

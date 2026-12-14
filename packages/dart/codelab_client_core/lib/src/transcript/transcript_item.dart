@@ -240,6 +240,20 @@ abstract class ToolCallView with _$ToolCallView {
     /// `show-terminal-output-in-tool-call`, D2). Пуст, если `content` заменён
     /// без блока терминала. Не влияет на [textOutput].
     @Default(<TerminalOutputView>[]) List<TerminalOutputView> terminals,
+
+    /// Вывод фоновой задачи на машине агента (модель B): кадры вызова несут
+    /// `_meta.codelab.background` с `kind: "local"`, а расширение `background`
+    /// согласовано (change `stream-background-job-output`, D17). `null` —
+    /// вывода нет: метки нет, `kind` другой (терминал клиента показывает
+    /// [terminals]) или расширение не согласовано.
+    BackgroundJobOutputView? backgroundOutput,
+
+    /// Можно ли остановить фоновую задачу вызова через
+    /// `ClientWorkspace.stopBackgroundJob` (D13, D17): `background`
+    /// согласован, вызов несёт метку с `jobId`, а задача клиенту не известна
+    /// как завершённая. Только блок `terminal` без метки остановки не
+    /// даёт — убийство терминала в обход агента запрещено.
+    @Default(false) bool canStopBackground,
   }) = _ToolCallView;
 }
 
@@ -268,6 +282,35 @@ sealed class TerminalOutputView with _$TerminalOutputView {
 
   const factory TerminalOutputView.unavailable({required String terminalId}) =
       TerminalOutputViewUnavailable;
+}
+
+/// Вывод фоновой задачи модели B для строки вызова.
+///
+/// Почему: процесс задачи у агента, терминала клиента у него нет, поэтому
+/// форма `TerminalOutputView` без `terminalId` (подставлять `jobId` в поле с
+/// семантикой ACP нельзя, `AGENTS.md` §7). Отдельное публичное поле вывода в
+/// `SessionView` не вводится: UI получает его только через `ToolCallView`
+/// (design.md change `stream-background-job-output`, D17, D21).
+///
+/// Для чего: [BackgroundJobOutputView.available] — очищенный хвост вывода
+/// (правила `terminalDisplayText`, до 65 536 символов), `truncated` (начало
+/// отброшено пределом или пропуском вывода) и статус процесса;
+/// [BackgroundJobOutputView.unavailable] — вывода нет и не будет (задача из
+/// журнала `session/load` со `state`, отличным от `running`, либо вытеснена
+/// пределом завершённых задач).
+///
+/// Как использовать: хост отображает через `switch` той же карточкой, что и
+/// `TerminalOutputView`; текст не маскируется (решение Q13).
+@freezed
+sealed class BackgroundJobOutputView with _$BackgroundJobOutputView {
+  const factory BackgroundJobOutputView.available({
+    required String text,
+    required bool truncated,
+    required TerminalStatusView status,
+  }) = BackgroundJobOutputViewAvailable;
+
+  const factory BackgroundJobOutputView.unavailable() =
+      BackgroundJobOutputViewUnavailable;
 }
 
 /// Состояние процесса терминала для отображения (D7).

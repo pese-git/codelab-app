@@ -190,6 +190,7 @@
   "toolCallTerminalTerminatedBy": "Завершён сигналом {signal}",
   "toolCallTerminalUnavailable": "Вывод недоступен",
   "toolCallTerminalOutputOmitted": "Начало вывода опущено",
+  "toolCallStopBackground": "Остановить",
   "terminalFailureShellNotFound": "Оболочка не найдена",
   "terminalFailureFolderNotFound": "Папка не найдена",
   "terminalFailureUnavailable": "Терминал недоступен",

@@ -42,6 +42,7 @@ flowchart LR
 | `AcpPermissionGate` | `PermissionGate` ядра поверх `session/request_permission` |
 | `usage_accounting.dart` | Расширение `_codelab/session/usage` и `_codelab/session/usage/ledger` |
 | `session_actions.dart` | Имена методов `_codelab/session/rename`, `archive`, `delete` и согласие клиента на `sessionActions` |
+| `background_extension.dart` | Расширение `background`: уведомления `_codelab/background/output` и `exit`, запрос `_codelab/background/kill`, метка задачи в `_meta.codelab.background`, отправитель потока `BackgroundOutputSender` |
 
 ## Что сервер обслуживает
 
@@ -57,6 +58,7 @@ flowchart LR
 | `session/cancel` | Уведомление; отменяет идущий ход. Присланный запросом получает ответ `null` |
 | `session/set_mode`, `session/set_config_option` | Смена режима, модели, уровня рассуждений, агента (`mode`, `model`, `effort` и опция агента) |
 | `_codelab/session/usage/ledger` | Расширение CodeLab: история usage сессии |
+| `_codelab/background/kill` | Расширение CodeLab `background`: остановка фоновой задачи пользователем по `{sessionId, jobId}`; ответ `{state}`. Принимается, только если клиент согласовал `_meta.codelab.background` (`version: 1`); иначе — `-32601`. Подробности — [глава 3](doc/03-projection-and-client-requests.md#расширение-background-вывод-и-остановка-фоновых-задач) |
 | `_codelab/session/rename`, `_codelab/session/archive`, `_codelab/session/delete` | Расширения CodeLab: переименование, архивирование и удаление сессии по `sessionId` без её загрузки. Объявляются и принимаются, только если клиент согласовал `_meta.codelab.sessionActions` (`version: 1`) и у агента включено сохранение сессий; иначе — `-32601`. Успех — пустой результат; `session/list` и `session_info_update` несут `archived` в `_meta.codelab` только таким клиентам |
 
 Запросы агента к клиенту (все — через `ClientRequests`; таймауты `AcpTimeouts` есть у `fs/*`, `terminal/create`, `terminal/output`, `terminal/kill` и `terminal/release`, а `session/request_permission` и `terminal/wait_for_exit` таймаута не имеют — их прерывает отмена):
@@ -70,6 +72,8 @@ flowchart LR
 Если хост задал `AcpServerConfig.localEnv` (встроенный агент), файлы, команды и листинг выполняет сам хост, а `fs/*` и `terminal/*` клиенту не уходят. `session/request_permission` остаётся.
 
 Расширения сверх ACP живут в `_meta.codelab.*` и методах `_codelab/*`. Блок `agentCapabilities._meta.codelab` в `initialize` уходит только клиенту, приславшему `clientCapabilities._meta.codelab`. Каждое расширение вводит отдельный OpenSpec change (`AGENTS.md` пакета, §2).
+
+Уведомления агента сверх `session/update`: `_codelab/session/usage` и, клиенту с согласием `background`, `_codelab/background/output` и `_codelab/background/exit` — вывод и итог фоновой задачи, которую агент запустил сам (`kind: local`). Вывод терминальных задач (команда идёт в терминале клиента) агент по этому каналу не шлёт: клиент берёт его из своего терминала.
 
 ## Как использовать
 

@@ -79,7 +79,9 @@ export 'src/llm/decorators/watchdog.dart';
 // Фоновые задачи сессии (change `add-background-jobs`, D4). Приёмник вывода
 // `JobOutputSink` внутренний и не экспортируется.
 export 'src/jobs/job_manager.dart' show JobManager;
+export 'src/jobs/job_output_sink.dart' show JobOutputSlice;
 export 'src/jobs/job_types.dart';
+export 'src/jobs/session_background_jobs.dart' show SessionBackgroundJobs;
 export 'src/jobs/jobs_config.dart' show JobsConfig;
 export 'src/llm/builtin_models.dart'
     show builtinModelInfo, safeDefaultContextWindow;

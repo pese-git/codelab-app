@@ -62,7 +62,7 @@ extension JobStateWire on JobState {
   }
 }
 
-/// Имя причины остановки в записи `job`: `model`, `session_close`, `timeout`.
+/// Имя причины остановки в записи `job`: `model`, `session_close`, `timeout`, `user`.
 extension JobKillReasonWire on JobKillReason {
   String get wire => switch (this) {
     JobKillReason.sessionClose => 'session_close',
@@ -111,8 +111,9 @@ enum JobRecovery {
   }
 }
 
-/// Кто остановил задачу (D4). `user` и `drain` приходят вместе с доской задач
-/// и `codelab -p` (вне этого change).
+/// Кто остановил задачу (D4; `stream-background-job-output`, D7, D15).
+///
+/// `drain` приходит вместе с `codelab -p` (вне этого change).
 enum JobKillReason {
   /// Модель вызвала `job_kill`: уведомления не будет.
   model,
@@ -122,6 +123,14 @@ enum JobKillReason {
 
   /// Истёк срок жизни `jobs.max_duration`.
   timeout,
+
+  /// Остановил пользователь через хост (`SessionBackgroundJobs.stopByUser`).
+  ///
+  /// В отличие от [model] модель узнаёт об этом уведомлением (§17.9.6), а
+  /// итоговая запись журнала идёт с `killedBy: "user"` и `ownerPid` без
+  /// `notice: false`, как у [timeout] (design.md change
+  /// `stream-background-job-output`, D7).
+  user,
 }
 
 /// Параметры запуска задачи в `JobManager.start`.

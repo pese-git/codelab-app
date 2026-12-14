@@ -256,6 +256,35 @@ sequenceDiagram
 
 **Финальное обновление вызова.** Фоновый `exec` завершается `tool_call_update` с блоками `terminal` первыми, затем с текстом результата запуска: иначе `content` заменит коллекцию, и клиент потеряет живой вывод. Мост запоминает терминалы вызовов верхнего уровня и передаёт их проекции (`embeddedTerminals`) только для вызова, запустившего задачу: фоновым вызов считается по событию `JobStarted`, а не по `rawInput`. `exec` с `run_in_background` в сессии без фона и отклонённые запуски получают обычный финальный кадр.
 
+## Расширение background: вывод и остановка фоновых задач
+
+Расширение CodeLab `background` (change `stream-background-job-output`, D13, D14; код — [`background_extension.dart`](../lib/src/background_extension.dart)) решает две задачи: клиент видит вывод фоновой задачи, которую запустил сам агент (`kind: local`, встроенный агент или `codelab-agent` с локальным исполнением), и пользователь может её остановить. Задачи в терминале клиента (`kind: terminal`) в этой части не участвуют: их вывод клиент берёт из собственного терминала, поток `_codelab/background/output` для них не идёт.
+
+**Согласование.** Клиент объявляет `clientCapabilities._meta.codelab.background` с целым `version: 1`; агент отвечает тем же ключом в `agentCapabilities._meta.codelab`. Ответ не зависит от режима фона сессии. Согласие читается в момент каждого события (`SessionBridge._backgroundAgreed`). Без согласия ни меток, ни потока нет, а `_codelab/background/kill` отвечает `-32601`.
+
+| Кадр | Направление | Когда и что несёт |
+|---|---|---|
+| `_meta.codelab.background` в `tool_call_update` | агент → клиент | Финальный кадр вызова `exec`, запустившего задачу: `{jobId, kind}`. В реплее `session/load` метка идёт со статусом последней записи `job` журнала: `{jobId, kind, state}`. Метку получает только вызов верхнего уровня |
+| `_codelab/background/output` | агент → клиент (уведомление) | `{sessionId, toolCallId, jobId, offset, text}`: кусок вывода. `offset` — позиция первого байта куска в потоке задачи (байты UTF-8); если начало вывода вытеснено из кольца `jobs.buffer_bytes`, `offset` больше ожидаемого, и клиент видит пропуск. Не чаще одного кадра на задачу за 50 мс, не больше 64 КиБ текста в кадре |
+| `_codelab/background/exit` | агент → клиент (уведомление) | `{sessionId, toolCallId, jobId, state, killedBy?, exitCode, signal, outputBytes}`: итог задачи. `killedBy` есть только у `state: killed`. Уходит один раз, после последнего `output` и после итога `JobSettled`; не отбрасывается |
+| `_codelab/background/kill` | клиент → агент (запрос) | `{sessionId, jobId}`; ответ `{state}` приходит после остановки, не дольше `killTimeout` ядра. Уже завершённая задача даёт своё состояние, повтор безопасен |
+
+Порядок. Поток для задачи начинается только после того, как кадр с меткой вызова поставлен в очередь соединения (`BackgroundOutputSender.arm`); одна очередь исходящих кадров гарантирует «метка, затем `output`». Кадры потока на время реплея придерживаются так же, как `session/update`. `exit` остановленной задачи уходит после ответа на `_codelab/background/kill` (`holdExit` / `releaseExit`).
+
+Объём памяти. Отправитель не копит данные: он хранит позицию на задачу и по сигналу ядра `SessionBackgroundJobs.outputChanged` читает срез из кольца задачи. Вывод не маскируется: клиент получает текст так, как его напечатал процесс.
+
+Переподключение. При `detach` и `reattach` позиции потока сбрасываются (`BackgroundOutputSender.reset`), задачи при этом не затрагиваются. После ответа на `session/load` мост запускает догон (`startBackgroundCatchUp`): весь вывод задач `local`, которые ещё держит менеджер, уходит заново с начала кольца, затем `exit` завершённых. Клиент сливает догон с уже принятым по `offset`. Сбой догона пишется `acp.background.catch_up_failed` (`warning`) и сессию не отнимает.
+
+Остановка пользователем. `_backgroundKill` не вызывает шлюз разрешений: действие пользователя сужает работу агента, а не расширяет. Запрос работает для задач обеих моделей и идёт одним путём — `SessionBackgroundJobs.stopByUser` (`JobKillReason.user`): у `kind: local` ядро останавливает дерево процессов, у `kind: terminal` выполняются `terminal/kill` и один `terminal/release` ([выше](#фоновые-команды-в-терминале-клиента)). Модель узнаёт об остановке уведомлением `The background command was stopped by the user.`, в журнал уходит запись с `killedBy: "user"`. Остановка терминальной задачи убивает только корневой процесс терминала клиента: потомки команды могут остаться (ограничение закрывает отдельный change `add-client-process-tree-termination`).
+
+| Код | Причина |
+|---|---|
+| `-32601` | клиент не согласовал `background` |
+| `-32602` | `sessionId` или `jobId` не строка; `jobId` не из задач сессии в памяти менеджера (в том числе известный только по журналу) — с `data.codelab.reason: "unknownJob"` |
+| `-32002` | сессия неизвестна или привязана к другому соединению |
+
+Лог остановки — `acp.background.kill` (`session_id`, `job_id`, `state`); текст вывода, команда и `cwd` в него не попадают. Тесты: `test/background_extension_test.dart` и соседние `test/background_*`.
+
 ## Нормы и спецификации
 
 | Что | Где |
@@ -266,6 +295,7 @@ sequenceDiagram
 | разрешения | [`agent-permissions`](../../../../openspec/specs/agent-permissions/spec.md), [`docs/architecture/permissions.md`](../../../../docs/architecture/permissions.md) |
 | субагенты | [`agent-subagents`](../../../../openspec/specs/agent-subagents/spec.md) |
 | исключение ACP `fs/*` и `terminal/*` из клиентского approval | корневой [`AGENTS.md`](../../../../AGENTS.md), раздел 10 |
+| расширение `background`: вывод и остановка фоновых задач | [`agent-acp-server`](../../../../openspec/specs/agent-acp-server/spec.md) (после архивации change `stream-background-job-output`), [раздел выше](#расширение-background-вывод-и-остановка-фоновых-задач) |
 | уведомление `_codelab/session/usage` и запрос журнала | [алгоритм учёта usage](../../codelab_agent_core/doc/algorithms/usage.md), [`agent-acp-server`](../../../../openspec/specs/agent-acp-server/spec.md) |
 
 Дальше: [тестирование](04-testing.md).

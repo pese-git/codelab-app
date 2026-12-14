@@ -94,6 +94,11 @@ final class ScenarioAgent {
         _usesClientTerminalBackground(fixture)) {
       return backgroundTerminalSkipReason;
     }
+    // Поток вывода `background` (change `stream-background-job-output`, D8):
+    // клиент фикстуры объявляет расширение, а модель гонит фоновый `exec`.
+    if ((isEmbedded || isCodelabAgent) && _usesBackgroundStream(fixture)) {
+      return backgroundStreamSkipReason;
+    }
     if (isEmbedded) {
       // Как у `codelab-agent`: эти входы сценарный открыватель не принимает,
       // поддержка «в процессе» — расширение вне этого change (D8).
@@ -128,6 +133,29 @@ final class ScenarioAgent {
         : 'third-party agent: llm script cannot be passed';
   }
 
+  /// Причина пропуска фикстуры с потоком `background` (D8).
+  static const backgroundStreamSkipReason =
+      'background output stream depends on the harness clock and job ids';
+
+  /// Фикстура объявляет клиентом `background` и сценарий модели вызывает
+  /// `exec` с `run_in_background: true`.
+  ///
+  /// Почему пропуск, а не прогон (design.md change
+  /// `stream-background-job-output`, D8): разбиение вывода на уведомления
+  /// (объединение по 50 мс) и `jobId` зависят от часов и генератора id, а у
+  /// бинаря и сценарного открывателя это системные часы и случайные id;
+  /// настоящий процесс дал бы другое разбиение. Фикстуру играют
+  /// `conformance:agent` (`FakeClock`, `SequentialIdGenerator`) и
+  /// `conformance:client`. `acp/tool-exec-background-local` (клиент без
+  /// `background`) под правило не попадает и проигрывается.
+  static bool _usesBackgroundStream(AcpFixture fixture) {
+    final meta = fixture.setup.clientCapabilities?['_meta'];
+    final codelab = meta is Map ? meta['codelab'] : null;
+    return codelab is Map &&
+        codelab['background'] != null &&
+        _runsBackgroundExec(fixture);
+  }
+
   /// Причина пропуска фоновой команды через терминал клиента (D15.6).
   static const backgroundTerminalSkipReason =
       'background commands through the client terminal depend on the harness '
@@ -148,6 +176,11 @@ final class ScenarioAgent {
     if ((fixture.setup.profile ?? 'agent-serve') != 'agent-serve') {
       return false;
     }
+    return _runsBackgroundExec(fixture);
+  }
+
+  /// Сценарий модели вызывает `exec` с `run_in_background: true`.
+  static bool _runsBackgroundExec(AcpFixture fixture) {
     final steps = fixture.llm?.json['steps'];
     if (steps is! List) {
       return false;

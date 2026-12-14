@@ -2,6 +2,7 @@ import 'package:codelab_client_acp/codelab_client_acp.dart';
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 
 import '../session/session_views.dart';
+import 'background_projection.dart';
 import 'subagent_views.dart';
 import 'task_ops.dart';
 import 'terminal_text.dart';
@@ -42,7 +43,14 @@ final class TranscriptProjector {
   }
 
   /// Применяет снимок сессии; `true` — транскрипт изменился.
-  bool apply(AcpSession session) {
+  ///
+  /// [background] — вывод фоновых задач модели B (change
+  /// `stream-background-job-output`, D17); сменившийся объект перепроецирует
+  /// вызовы, как смена снимка терминала.
+  bool apply(
+    AcpSession session, {
+    BackgroundProjection background = BackgroundProjection.none,
+  }) {
     var changed = false;
     final turns = session.turns;
     if (turns.length < _turns.length) {
@@ -64,7 +72,9 @@ final class TranscriptProjector {
       if (index == _turns.length) {
         _turns.add(_TurnProjection(turn.id));
       }
-      changed = _turns[index].apply(turn, prior, session.terminals) || changed;
+      changed =
+          _turns[index].apply(turn, prior, session.terminals, background) ||
+          changed;
       prior = _turns[index].lastPlan ?? prior;
     }
     if (!changed) {
@@ -128,11 +138,14 @@ List<ApprovalWaitView> approvalWaitViews(AcpSession session) {
 ///
 /// Для чего: тест свойства «инкрементальная проекция == пересчёт» и разовый
 /// показ сессии без истории изменений.
-List<TranscriptItem> projectTranscript(AcpSession session) {
+List<TranscriptItem> projectTranscript(
+  AcpSession session, {
+  BackgroundProjection background = BackgroundProjection.none,
+}) {
   final items = <TranscriptItem>[];
   List<PlanEntry>? prior;
   for (final turn in session.turns) {
-    items.addAll(_rebuildTurn(turn, prior, session.terminals));
+    items.addAll(_rebuildTurn(turn, prior, session.terminals, background));
     prior = lastPlanOf(turn, prior);
   }
   return items;
@@ -142,6 +155,7 @@ List<TranscriptItem> _rebuildTurn(
   PromptTurn turn,
   List<PlanEntry>? prior,
   Map<TerminalId, TerminalOutput> terminals,
+  BackgroundProjection background,
 ) {
   final items = <TranscriptItem>[];
   final user = _userItem(turn);
@@ -172,7 +186,14 @@ List<TranscriptItem> _rebuildTurn(
         flush();
         if (seen.add(toolCall.toolCallId)) {
           agent.add(
-            _toolItem(turn, toolCall.toolCallId, focused, announced, terminals),
+            _toolItem(
+              turn,
+              toolCall.toolCallId,
+              focused,
+              announced,
+              terminals,
+              background,
+            ),
           );
         }
       case ToolCallUpdateSessionUpdate():
@@ -197,7 +218,14 @@ List<TranscriptItem> _rebuildTurn(
   flush();
   final body = [...buildToolCallTree(agent, taskOperationsOf(turn, prior))];
   body.addAll(
-    _unannouncedApprovalItems(turn, seen, focused, announced, terminals),
+    _unannouncedApprovalItems(
+      turn,
+      seen,
+      focused,
+      announced,
+      terminals,
+      background,
+    ),
   );
 
   items
@@ -245,19 +273,38 @@ final class _TurnProjection {
   var _terminalIds = const <TerminalId>{};
   var _terminalSnapshots = const <TerminalId, TerminalOutput?>{};
 
+  /// `jobId` меток фоновых задач в вызовах хода и то, что проектор видел по
+  /// ним в прошлый раз: согласование и представления этих задач. Ход
+  /// перепроецируется, только если изменилось именно это; новый объект
+  /// `BackgroundProjection` из-за вывода чужой задачи ход не трогает
+  /// (`streaming.md` §12, ревью change `stream-background-job-output`).
+  var _jobIds = const <String>{};
+  var _seenNegotiated = false;
+  var _seenJobs = const <String, LocalBackgroundView?>{};
+
   bool apply(
     PromptTurn turn,
     List<PlanEntry>? prior,
     Map<TerminalId, TerminalOutput> terminals,
+    BackgroundProjection background,
   ) {
     final sameTurn = identical(turn, _turn);
     // Ссылки на терминалы читаются только при смене объекта хода: на каждый
     // фрагмент потокового текста чужого хода обход вызовов не нужен.
     final ids = sameTurn ? _terminalIds : _terminalIdsOf(turn);
     final snapshots = {for (final id in ids) id: terminals[id]};
-    if (sameTurn && _sameSnapshots(snapshots, _terminalSnapshots)) {
+    final jobIds = sameTurn ? _jobIds : _backgroundJobIdsOf(turn);
+    final jobs = {for (final id in jobIds) id: background.jobs[id]};
+    if (sameTurn &&
+        // Согласование влияет только на вызовы с меткой (`_backgroundOf`).
+        (jobIds.isEmpty || background.negotiated == _seenNegotiated) &&
+        _sameJobs(jobs, _seenJobs) &&
+        _sameSnapshots(snapshots, _terminalSnapshots)) {
       return false;
     }
+    _jobIds = jobIds;
+    _seenNegotiated = background.negotiated;
+    _seenJobs = jobs;
     _terminalIds = ids;
     _terminalSnapshots = snapshots;
     if (turn.updates.length < _processed) {
@@ -278,7 +325,14 @@ final class _TurnProjection {
     final announced = _toolPositions.keys.toSet();
     for (final MapEntry(key: toolCallId, value: position)
         in _toolPositions.entries) {
-      final next = _toolItem(turn, toolCallId, focused, announced, terminals);
+      final next = _toolItem(
+        turn,
+        toolCallId,
+        focused,
+        announced,
+        terminals,
+        background,
+      );
       if (next != _body[position]) {
         _body[position] = next;
       }
@@ -290,6 +344,7 @@ final class _TurnProjection {
       focused,
       announced,
       terminals,
+      background,
     );
     final hasAgentItems = _body.isNotEmpty || unannounced.isNotEmpty;
     // Дерево вызовов потомков строится из плоского `_body` на каждом
@@ -444,6 +499,7 @@ TranscriptItem _toolItem(
   ApprovalRequestId? focused,
   Set<ToolCallId> announced,
   Map<TerminalId, TerminalOutput> terminals,
+  BackgroundProjection background,
 ) {
   final record = turn.toolCalls[toolCallId];
   return TranscriptItem.toolCall(
@@ -452,7 +508,12 @@ TranscriptItem _toolItem(
     title: record?.title ?? toolCallId.value,
     details: record == null
         ? null
-        : _callView(record, turn.id, terminals: terminals),
+        : _callView(
+            record,
+            turn.id,
+            terminals: terminals,
+            background: background,
+          ),
     approval: _approvalView(turn, _approvalFor(turn, toolCallId), focused),
     childApprovals: [
       for (final approval in turn.approvals.values)
@@ -607,6 +668,7 @@ List<TranscriptItem> _unannouncedApprovalItems(
   ApprovalRequestId? focused,
   Set<ToolCallId> announced,
   Map<TerminalId, TerminalOutput> terminals,
+  BackgroundProjection background,
 ) {
   bool own(ApprovalRequest a) => _hostRowOf(turn, a, announced) == null;
   return [
@@ -623,6 +685,7 @@ List<TranscriptItem> _unannouncedApprovalItems(
           )!,
           focused,
           terminals,
+          background,
         ),
   ];
 }
@@ -632,6 +695,7 @@ TranscriptItem _unannouncedItem(
   ApprovalRequest approval,
   ApprovalRequestId? focused,
   Map<TerminalId, TerminalOutput> terminals,
+  BackgroundProjection background,
 ) => TranscriptItem.toolCall(
   id: _toolItemId(turn.id, approval.toolCall.id),
   toolCallId: approval.toolCall.id,
@@ -641,6 +705,7 @@ TranscriptItem _unannouncedItem(
     turn.id,
     subagent: _requesterOf(turn, approval),
     terminals: terminals,
+    background: background,
   ),
   approval: _approvalView(turn, approval, focused),
 );
@@ -768,34 +833,77 @@ ToolCallView _callView(
   PromptTurnId turnId, {
   SubagentRequester? subagent,
   Map<TerminalId, TerminalOutput> terminals = const {},
-}) => ToolCallView(
-  kind: record.kind,
-  status: switch (record.status) {
-    _ when record.cancelledByClient => ToolCallStatusView.cancelled,
-    // Агент сообщил исход: `failed` + `outcome: cancelled` — отмена для
-    // любого вызова; прочие значения остаются `failed` (D41 п. 1).
-    ToolCallStatus.failed when record.outcome == 'cancelled' =>
-      ToolCallStatusView.cancelled,
-    ToolCallStatus.pending => ToolCallStatusView.queued,
-    ToolCallStatus.inProgress => ToolCallStatusView.running,
-    ToolCallStatus.completed => ToolCallStatusView.succeeded,
-    ToolCallStatus.failed => ToolCallStatusView.failed,
-  },
-  command: _command(record),
-  rawInput: record.rawInput,
-  paths: [for (final location in record.locations) location.path],
-  textOutput: [
-    for (final item in record.content)
-      if (item case ToolCallContentBlock(content: TextContent(:final text)))
-        text,
-  ],
-  subagentCall: parseSubagentCall(record.subagentMeta),
-  subagentSummary: parseSubagentSummary(record.subagentMeta),
-  subagentFailure: parseSubagentFailure(record.subagentMeta),
-  subagent: subagent,
-  parentToolCallId: record.parentToolCallId,
-  terminals: _terminalViews(record, turnId, terminals),
-);
+  BackgroundProjection background = BackgroundProjection.none,
+}) {
+  final terminalViews = _terminalViews(record, turnId, terminals);
+  final job = _backgroundOf(record, terminalViews, background);
+  return ToolCallView(
+    kind: record.kind,
+    status: switch (record.status) {
+      _ when record.cancelledByClient => ToolCallStatusView.cancelled,
+      // Агент сообщил исход: `failed` + `outcome: cancelled` — отмена для
+      // любого вызова; прочие значения остаются `failed` (D41 п. 1).
+      ToolCallStatus.failed when record.outcome == 'cancelled' =>
+        ToolCallStatusView.cancelled,
+      ToolCallStatus.pending => ToolCallStatusView.queued,
+      ToolCallStatus.inProgress => ToolCallStatusView.running,
+      ToolCallStatus.completed => ToolCallStatusView.succeeded,
+      ToolCallStatus.failed => ToolCallStatusView.failed,
+    },
+    command: _command(record),
+    rawInput: record.rawInput,
+    paths: [for (final location in record.locations) location.path],
+    textOutput: [
+      for (final item in record.content)
+        if (item case ToolCallContentBlock(content: TextContent(:final text)))
+          text,
+    ],
+    subagentCall: parseSubagentCall(record.subagentMeta),
+    subagentSummary: parseSubagentSummary(record.subagentMeta),
+    subagentFailure: parseSubagentFailure(record.subagentMeta),
+    subagent: subagent,
+    parentToolCallId: record.parentToolCallId,
+    terminals: terminalViews,
+    backgroundOutput: job.output,
+    canStopBackground: job.canStop,
+  );
+}
+
+/// Вывод и возможность остановки фоновой задачи вызова (D17):
+/// - `kind: "local"` — представление потока агента по `jobId`;
+/// - `kind: "terminal"` — вывод показывает снимок STO ([terminals]), а здесь
+///   только остановка: пока снимок не `exited` или, без снимка, `state`
+///   реплея `running`/нет;
+/// - прочее (нет метки, нет `jobId`) — ни вывода, ни остановки.
+/// Без согласованного `background` остановки нет ни у одной модели, а поток
+/// агента не показывается.
+({BackgroundJobOutputView? output, bool canStop}) _backgroundOf(
+  ToolCallRecord record,
+  List<TerminalOutputView> terminals,
+  BackgroundProjection background,
+) {
+  const none = (output: null, canStop: false);
+  final meta = record.backgroundMeta;
+  final jobId = meta?['jobId'];
+  if (!background.negotiated || jobId is! String || jobId.isEmpty) {
+    return none;
+  }
+  switch (meta?['kind']) {
+    case 'local':
+      final job = background.jobs[jobId];
+      return job == null ? none : (output: job.output, canStop: job.canStop);
+    case 'terminal':
+      final snapshot = terminals
+          .whereType<TerminalOutputViewAvailable>()
+          .firstOrNull;
+      final state = meta?['state'];
+      final finished = snapshot != null
+          ? snapshot.status is TerminalStatusViewExited
+          : state is String && state.isNotEmpty && state != 'running';
+      return (output: null, canStop: !finished);
+  }
+  return none;
+}
 
 /// Очищенное представление снимка по идентичности объекта снимка.
 ///
@@ -858,6 +966,35 @@ Set<TerminalId> _terminalIdsOf(PromptTurn turn) => {
       if (block case ToolCallTerminal(:final terminalId))
         TerminalId(terminalId),
 };
+
+/// `jobId` меток `_meta.codelab.background` вызовов хода (любого `kind`).
+Set<String> _backgroundJobIdsOf(PromptTurn turn) => {
+  // Те же вызовы, что у [_terminalIdsOf]: вызов без `tool_call` живёт только
+  // в записи одобрения, но проецируется с тем же `_backgroundOf`.
+  for (final record in [
+    ...turn.toolCalls.values,
+    for (final approval in turn.approvals.values) approval.toolCall,
+  ])
+    if (record.backgroundMeta?['jobId'] case final String jobId
+        when jobId.isNotEmpty)
+      jobId,
+};
+
+/// Представления задач равны по значению (`LocalBackgroundView.==`).
+bool _sameJobs(
+  Map<String, LocalBackgroundView?> a,
+  Map<String, LocalBackgroundView?> b,
+) {
+  if (a.length != b.length) {
+    return false;
+  }
+  for (final MapEntry(:key, :value) in a.entries) {
+    if (!b.containsKey(key) || b[key] != value) {
+      return false;
+    }
+  }
+  return true;
+}
 
 bool _sameSnapshots(
   Map<TerminalId, TerminalOutput?> a,

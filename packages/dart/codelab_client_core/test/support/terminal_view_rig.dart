@@ -63,7 +63,13 @@ final class TerminalViewRig {
           as JsonRpcRequest;
 
   /// Живой кадр `tool_call` с блоками [content].
-  void toolCall(String id, List<ToolCallContent> content) => _frame(
+  ///
+  /// [meta] — `_meta` кадра (метка `codelab.background` фоновых задач).
+  void toolCall(
+    String id,
+    List<ToolCallContent> content, {
+    Map<String, Object?>? meta,
+  }) => _frame(
     SessionUpdate.toolCall(
       toolCall: ToolCall(
         toolCallId: ToolCallId(id),
@@ -71,6 +77,7 @@ final class TerminalViewRig {
         kind: ToolKind.execute,
         status: ToolCallStatus.inProgress,
         content: content,
+        meta: meta,
       ),
     ),
   );

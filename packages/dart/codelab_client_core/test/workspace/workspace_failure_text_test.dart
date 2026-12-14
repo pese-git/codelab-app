@@ -425,6 +425,13 @@ final class _Backend implements AgentBackend {
   Stream<UsageNotification> get usageNotifications => _inner.usageNotifications;
 
   @override
+  Stream<BackgroundNotification> get backgroundNotifications =>
+      _inner.backgroundNotifications;
+
+  @override
+  bool get backgroundNegotiated => _inner.backgroundNegotiated;
+
+  @override
   Stream<ProtocolFrame> get protocolFrames => _inner.protocolFrames;
 
   @override
@@ -491,6 +498,12 @@ final class _Backend implements AgentBackend {
     required SessionId sessionId,
     required String cwd,
   }) => _inner.requestDeleteSession(sessionId: sessionId, cwd: cwd);
+
+  @override
+  Future<BackgroundKillReply> requestKillBackgroundJob({
+    required SessionId sessionId,
+    required String jobId,
+  }) => _inner.requestKillBackgroundJob(sessionId: sessionId, jobId: jobId);
 
   @override
   Future<ApprovalRequest> respondToPermission(

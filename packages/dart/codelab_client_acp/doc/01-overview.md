@@ -108,6 +108,7 @@ flowchart TD
 | `sessionChanges` | новый `AcpSession` на каждое изменение сессии. Поток синхронный |
 | `connectionState`, `connectionStateChanges` | текущее `ClientConnectionState` и поток его смен. Синхронный |
 | `usageNotifications` | сырые снимки расхода `_codelab/session/usage` вместе с поколением. Синхронный |
+| `backgroundNotifications` | сырые уведомления `_codelab/background/output` и `exit` вместе с поколением; кадры идут, только если расширение `background` согласовано (`backgroundNegotiated`). Синхронный |
 | `protocolFrames` | `ProtocolFrame` на каждое отправленное и принятое сообщение текущего поколения. Асинхронный |
 | `diagnostics`, `diagnosticChanges` | буфер последних 500 записей и поток новых. Синхронный |
 | `sessions`, `sessionById(id)` | текущие снимки сессий |

@@ -15,7 +15,7 @@
 | `CodeLabUserRow` | сообщение пользователя | пузырь справа (`_UserBubble`) |
 | `CodeLabAgentTextRow` | ответ агента, markdown | `CodeLabMarkdown` |
 | `CodeLabThoughtRow` | мысли модели, текст без markdown | `CodeLabThoughtBlock` |
-| `CodeLabToolCallRow` | вызов инструмента, вывод, вывод терминалов (`terminals`: данные `CodeLabToolCallTerminal` — `title`, `note`, `lines`, `running`), одобрение, потомки субагента | `CodeLabToolCallTile` |
+| `CodeLabToolCallRow` | вызов инструмента, вывод, вывод терминалов (`terminals`: данные `CodeLabToolCallTerminal` — `title`, `note`, `lines`, `running`), действие «остановить» (`stopLabel`, `onStop`, `stopping`: кнопка в шапке, доступность решает приложение), одобрение, потомки субагента | `CodeLabToolCallTile` |
 | `CodeLabNoticeRow` | заметка: сбой хода, потеря соединения, пустой ход | `CodeLabTranscriptNotice` |
 | `CodeLabTaskOpsRow` | тихая строка операций со списком задач | `CodeLabTaskOpsLine` |
 

@@ -114,6 +114,7 @@ final class JobManager {
   /// `jobId` журнала, которых новый id не должен повторить (D13.7).
   final _knownIds = <JobId>{};
   final _noticesChanged = StreamController<void>.broadcast();
+  final _outputChanged = StreamController<JobId>.broadcast();
   var _closing = false;
 
   /// Текст отказа в запуске до `spawn` или `null` (D4, фаза 1): закрытие
@@ -174,7 +175,10 @@ final class JobManager {
     job.sink = JobOutputSink(
       clock: _clock,
       bufferBytes: bufferBytes,
-      onFlush: () => _wake(job),
+      onFlush: () {
+        _wake(job);
+        if (!_outputChanged.isClosed) _outputChanged.add(job.id);
+      },
     );
     _jobs[job.id] = job;
     _order.add(job);
@@ -187,6 +191,9 @@ final class JobManager {
         'job.output_error',
         fields: {'job_id': job.id},
       ),
+      onDone: () {
+        if (!job.chunksDone.isCompleted) job.chunksDone.complete();
+      },
     );
     job.lifetime = _clock.timer(spec.maxDuration, () {
       if (job.state == JobState.running) _terminate(job, JobKillReason.timeout);
@@ -309,6 +316,28 @@ final class JobManager {
     );
   }
 
+  /// Срез вывода задачи [id] для хоста: не больше [maxBytes] байт целыми
+  /// символами UTF-8, начиная с позиции [from] (байты исходного потока).
+  ///
+  /// Почему отдельно от [read]: хост (адаптер ACP) читает вывод по своему
+  /// курсору, а курсор модели ([advanceCursor]) и ожидание `job_output` не
+  /// должны сдвигаться (design.md change `stream-background-job-output`,
+  /// D15). Метод синхронный и без опроса терминала: вывод уже в кольце.
+  ///
+  /// Если [from] вытеснен из кольца, срез начинается с его начала —
+  /// [JobOutputSlice.from] больше запрошенного; заметки о потере нет, пропуск
+  /// виден по `from` (D15, D17). Неизвестный [id] — `StateError`.
+  JobOutputSlice slice(JobId id, {required int from, required int maxBytes}) =>
+      _require(id).sink.slice(from, maxBytes: maxBytes);
+
+  /// Сигнал «в задачу пришёл вывод»: выдаёт её [JobId], без данных.
+  ///
+  /// Почему сигнал, а не поток данных: медленный потребитель не копит память
+  /// в ядре, кольцо уже ограничено `jobs.buffer_bytes`; хост по сигналу берёт
+  /// [slice] с своей позиции (тот же приём, что [noticesChanged] +
+  /// [pendingNotices], D15). Сигналов может быть меньше, чем кусков вывода.
+  Stream<JobId> get outputChanged => _outputChanged.stream;
+
   /// Сдвигает курсор модели вперёд до [to] (D7). Только растёт: меньшее
   /// значение игнорируется, поэтому параллельные `job_output` и явный
   /// `offset` назад не теряют вывод. Неизвестный id игнорируется.
@@ -363,6 +392,7 @@ final class JobManager {
     await Future.wait([for (final job in _order) job.done.future]);
     // Больше ни постановок, ни подтверждений: подписчики получают `done`.
     await _noticesChanged.close();
+    await _outputChanged.close();
   }
 
   /// Уведомления о завершении, ждущие записи в журнал: FIFO по `settledAt`,
@@ -462,6 +492,7 @@ final class JobManager {
   /// уведомление, `job.end`, затем `release()`; `job.done` завершается всегда.
   Future<void> _completeExit(_Job job) async {
     try {
+      await _drainChunks(job);
       job.sink.finish();
       unawaited(job.chunks?.cancel());
       // Итог — в журнал раньше уведомления: сбой между ними восстанавливается
@@ -486,6 +517,28 @@ final class JobManager {
     }
   }
 
+  /// Дочитывает `chunks` до конца, но не дольше [killTimeout] по `Clock`
+  /// (design.md change `stream-background-job-output`, D6, D14).
+  ///
+  /// Почему: процесс закрывает `chunks` раньше, чем завершает `exited`, но
+  /// закрытие потока может прийти через несколько ходов цикла событий после
+  /// `exited` (процессы-обёртки, `BackgroundProcess` итерации 2). Без ожидания
+  /// `finish()` приёмника и `chunks.cancel()` отбросили бы хвост вывода, а
+  /// `exit` потока клиенту ушёл бы с неполным выводом. Ожидание — завершение
+  /// `Completer` в `onDone` подписки, а не пауза «на удачу»; срок идёт
+  /// через `Clock` (PKG-6), чтобы молчащий поток не держал `kill` и
+  /// `closeAll`. Чанк, поставленный после закрытия, не приходит вовсе
+  /// (`AGENTS.md` §9). У терминальной задачи чанков нет (опрос, D15.3).
+  Future<void> _drainChunks(_Job job) async {
+    if (job.mirror != null || job.chunksDone.isCompleted) return;
+    final deadline = _Deadline(_clock, killTimeout);
+    try {
+      await Future.any<void>([job.chunksDone.future, deadline.expired]);
+    } finally {
+      deadline.cancel();
+    }
+  }
+
   void _terminate(_Job job, JobKillReason reason) {
     _settle(
       job,
@@ -499,7 +552,7 @@ final class JobManager {
     try {
       job.signalsMaybeUnsent = await _killBounded(job.process, {
         'job_id': job.id,
-      });
+      }, onTimeout: () => job.killTimedOut = true);
       await _finishStop(job);
     } finally {
       // Любой сбой выше не должен подвесить `kill` и `closeAll` (D4).
@@ -525,6 +578,13 @@ final class JobManager {
     }
   }
 
+  /// Остановка ставит уведомление в очередь менеджера: по сроку и по просьбе
+  /// пользователя (D8, D7 `stream-background-job-output`). По `job_kill`
+  /// модели итог ей уже показан, по закрытию сессии доставлять некому.
+  bool _queuesNotice(_Job job) =>
+      job.killedBy == JobKillReason.timeout ||
+      job.killedBy == JobKillReason.user;
+
   /// Общий хвост остановки: сброс приёмника, итог в журнал, уведомление
   /// `timedOut`, `job.end`, `release()`.
   ///
@@ -533,19 +593,23 @@ final class JobManager {
   Future<void> _finishStop(_Job job, {Future<void>? deadline}) async {
     // Закрыто для финальных опросов: поздний ответ уже ничего не меняет.
     job.pollClosed = true;
+    // Сигнал мог не уйти (`kill()` бросил) или `kill()` не уложился в срок:
+    // процесс жив, поток не закроется — ждать хвост нечего, срок не сжигаем.
+    if (!job.signalsMaybeUnsent && !job.killTimedOut) await _drainChunks(job);
     job.sink.finish();
     unawaited(job.chunks?.cancel());
     // Уведомления по `job_kill` модели нет: итог ей уже сообщил `job_kill`
     // (D8); в журнал это уходит как `notice: false`. По закрытию сессии
     // уведомление не ставится в очередь (её некому доставить), но запись
     // идёт без `notice: false` — его доставит восстановление (D13.7).
-    // `ownerPid` итога — только если уведомление встанет в очередь (D13.8).
+    // `ownerPid` итога — только если уведомление встанет в очередь (D13.8);
+    // остановка пользователем — как по сроку (D7 `stream-background-job-output`).
     await _settledEvent(
       job,
       notice: job.killedBy != JobKillReason.model,
-      queued: job.killedBy == JobKillReason.timeout,
+      queued: _queuesNotice(job),
     );
-    if (job.killedBy == JobKillReason.timeout) _enqueueNotice(job);
+    if (_queuesNotice(job)) _enqueueNotice(job);
     _logEnd(job);
     if (deadline != null) {
       await _releaseWithin(job, deadline);
@@ -788,8 +852,9 @@ final class JobManager {
   /// уже отправлены, слот освобождается.
   Future<bool> _killBounded(
     BackgroundProcess process,
-    Map<String, Object?> fields,
-  ) async {
+    Map<String, Object?> fields, {
+    void Function()? onTimeout,
+  }) async {
     final expired = Completer<void>();
     final timer = _clock.timer(killTimeout, () {
       if (!expired.isCompleted) expired.complete();
@@ -808,6 +873,7 @@ final class JobManager {
       _logger.log(LogLevel.warning, 'job.kill_failed', fields: fields);
     } else if (timedOut) {
       _logger.log(LogLevel.warning, 'job.kill_timeout', fields: fields);
+      onTimeout?.call();
     }
     return failed;
   }
@@ -940,6 +1006,9 @@ final class _Job {
   final DateTime startedAt;
   late final JobOutputSink sink;
   StreamSubscription<String>? chunks;
+
+  /// Завершается, когда поток `chunks` закрыт (`onDone`): хвост доставлен.
+  final chunksDone = Completer<void>();
   ClockTimer? lifetime;
   var state = JobState.running;
   int? exitCode;
@@ -968,6 +1037,10 @@ final class _Job {
   /// Остановка закончена: опросов больше не будет, поздние ответы не
   /// применяются (D15.3, «Поздние ответы»).
   var pollClosed = false;
+
+  /// `kill()` не вернулся за `killTimeout`: процесс может быть жив, поток
+  /// `chunks` не дожидаемся.
+  var killTimedOut = false;
 
   /// `kill()` бросил: сигнал мог не уйти, процесс мог остаться жить.
   var signalsMaybeUnsent = false;

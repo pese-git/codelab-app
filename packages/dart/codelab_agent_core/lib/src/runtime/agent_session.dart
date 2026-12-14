@@ -3,6 +3,7 @@ import '../skills/skill_catalog.dart';
 import '../cancel/cancel_token.dart';
 import '../commands/slash_command.dart';
 import '../env/execution_env.dart';
+import '../jobs/session_background_jobs.dart';
 import '../llm/messages.dart';
 import '../llm/model_catalog.dart';
 import '../llm/model_ref.dart';
@@ -13,6 +14,7 @@ import '../loop/turn_budget.dart';
 import '../mcp/mcp_server_config.dart';
 import '../permissions/gate.dart';
 import '../permissions/modes.dart';
+import '../session/records.dart' show JobRecord;
 import '../tools/tasks/task_list.dart';
 import '../usage/usage_ledger_report.dart';
 import '../util/logger.dart';
@@ -166,6 +168,22 @@ abstract interface class AgentSession {
   /// подключения не бросается: он пишется в лог, как при `createSession`.
   /// Вызов на закрытой сессии — [StateError].
   Future<void> setMcpServers(List<McpServerConfig> servers);
+
+  /// Фоновые задачи сессии для хоста: список, срез вывода, сигнал вывода и
+  /// остановка пользователем (design.md change `stream-background-job-output`,
+  /// D15). `null` — фонового режима нет (`jobs.enabled: false`, нет
+  /// `BackgroundShell` и т. п.).
+  SessionBackgroundJobs? get backgroundJobs;
+
+  /// Последние записи `job` журнала по `jobId` — по всем веткам, в порядке
+  /// последней записи (design.md change `stream-background-job-output`, D14).
+  ///
+  /// Почему отдельно от [backgroundJobs]: метка `_meta.codelab.background` с
+  /// `state` в реплее `session/load` берётся из журнала, а в памяти менеджера
+  /// нет задач, завершённых до перезапуска агента. Для чего: хост (адаптер
+  /// ACP) сопоставляет записи с вызовами по `JobRecord.toolCallId`. Читает
+  /// снимок журнала синхронно; записи не меняются.
+  List<JobRecord> get jobRecords;
 
   /// Список задач дерева сессии (`agent-core/17-16-task-list.md` §17.16).
   ///

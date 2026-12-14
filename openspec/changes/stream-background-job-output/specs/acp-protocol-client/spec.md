@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Объявление terminalEvents
-Если клиент поддерживает `terminal/*` (`clientCapabilities.terminal: true`) и поток терминала (capability `acp-terminal-client`, «Поток вывода и выхода терминала по запросу агента»), CodeLab SHALL добавлять в `InitializeRequest.clientCapabilities._meta.codelab` ключ `terminalEvents: {"version": 1}` (design.md change `stream-background-job-output`, D4). Требование дополняет «Объявление расширений CodeLab при initialize»: после этого change каждое объявление клиента в его сценариях дополнительно содержит `"terminalEvents": {"version": 1}`, если клиент объявляет `terminal`, а остальное в них не меняется. Без `terminal` ключ НЕ SHALL объявляться.
+Если соединение объявляет `terminal/*` (`clientCapabilities.terminal: true` — при раннере терминалов этого соединения, в том числе раннере моста встроенного агента; требование «Раннер терминалов на соединение» change `show-embedded-exec-output`) и клиент поддерживает поток терминала (capability `acp-terminal-client`, «Поток вывода и выхода терминала по запросу агента»), CodeLab SHALL добавлять в `InitializeRequest.clientCapabilities._meta.codelab` ключ `terminalEvents: {"version": 1}` (design.md change `stream-background-job-output`, D4). Требование дополняет «Объявление расширений CodeLab при initialize»: после этого change каждое объявление клиента в его сценариях дополнительно содержит `"terminalEvents": {"version": 1}`, если клиент объявляет `terminal`, а остальное в них не меняется. Без `terminal` ключ НЕ SHALL объявляться.
 
 Расширение SHALL считаться согласованным, только если `agentCapabilities._meta.codelab.terminalEvents` — объект с `version`, равным целому JSON-числу `1`. Разбор — терпимый, как у остальных ключей: отсутствие, другая версия или неверная форма означают «не согласовано» без отказа `initialize`. Согласованность SHALL быть доступна как возможность соединения (`CodelabExtensions.terminalEvents`).
 
@@ -23,7 +23,7 @@ CodeLab SHALL объявлять `clientCapabilities._meta.codelab.background: {
 При согласовании `AcpClientApplication` SHALL:
 - принимать уведомления `_codelab/background/output` и `_codelab/background/exit` и публиковать их клиентскому ядру сырыми `params` с поколением соединения (образец `UsageNotification`); разбор и проверку формы выполняет клиентское ядро (`acp-client-kit`, «Вывод фоновых задач в клиенте»);
 - сохранять `_meta.codelab.background` кадров вызова в записи вызова;
-- давать use case остановки задачи — запрос `_codelab/background/kill` с `sessionId` и `jobId` — и возвращать `state` из ответа или типизированную ошибку.
+- давать use case остановки задачи — запрос `_codelab/background/kill` с `sessionId` и `jobId` — и возвращать `state` из ответа или типизированную ошибку. Use case работает для меток обеих моделей (`kind: "local"` и `kind: "terminal"`); свой терминал клиента он НЕ SHALL завершать.
 
 Без согласования уведомления `_codelab/background/*` SHALL игнорироваться с диагностикой без текста, а остановка НЕ SHALL отправляться. Уведомления прежнего поколения соединения SHALL отсеиваться, как остальные входящие кадры.
 

@@ -145,6 +145,7 @@ second=ClientConnectionReady
 | `listSessions` | `session/list` | без `sessionCapabilities.list` в ответе `initialize` запрос не уходит, бросается `AcpClientApplicationException` |
 | `setSessionConfigOption` | `session/set_config_option` | заменяет `configOptions` сессии ответом |
 | `requestUsageLedger` | `_codelab/session/usage/ledger` | расширение CodeLab; без объявленного агентом `usageLedger` запрос не уходит |
+| `requestKillBackgroundJob` | `_codelab/background/kill` | расширение CodeLab `background`: клиент объявляет его в `initialize`, только если хост включил `showBackgroundOutput` (CLI не включает); агент подтверждает ключом. Без согласования запрос не уходит. Ответ — `BackgroundKillReply {state, generation}`; отказ агента — `BackgroundKillException` с кодом и `data.codelab.reason` (`unknownJob`) |
 | `requestRenameSession`, `requestArchiveSession`, `requestDeleteSession` | `_codelab/session/rename`, `archive`, `delete` | расширение CodeLab `sessionActions`: клиент объявляет его в `initialize`, агент подтверждает эхом (`CodelabExtensions.sessionActions`); без подтверждения кадр не уходит. Работают по `sessionId` и `cwd` без `session/load`, результат пустой, в ответе — поколение отправки (`SessionActionReply`). Отказ агента — `SessionActionException` (код JSON-RPC и `data.codelab.reason`, у занятой сессии `isBusy`) |
 
 Каждый запрос, кроме `session/prompt`, снимается таймером `requestTimeout` (60 с по умолчанию): `AcpRequestTimeoutException`. Поздний ответ на снятый запрос состояние не меняет, а пишет в журнал `response_ignored`.

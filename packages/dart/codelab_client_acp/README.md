@@ -50,6 +50,7 @@ flowchart LR
 | `resolveWithinWorkingDirectory` | Проверка, что путь лежит внутри рабочей папки сессии |
 | `SecretRedactor`, `Logger`, `StructuredLogLogger` | Маскирование секретов и журнал на `structured_log` |
 | `CodelabExtensions`, `UsageNotification`, `UsageLedgerReply` | Расширения CodeLab поверх ACP (`_codelab/*`) |
+| `BackgroundNotification`, `BackgroundKillReply`, `BackgroundKillException` | Расширение `background`: сырые уведомления вывода фоновых задач агента и запрос остановки; разбор и состояние ведёт `codelab_client_core` |
 
 Публичное API экспортирует `lib/codelab_client_acp.dart`. Барель также реэкспортирует `AcpTransport`, `AcpTransportState`, `AcpTransportException`, `AcpTransportErrorCode` и `acpTransportsPackageName` из `codelab_acp_transports`, а из `codelab_acp_protocol` — `acpProtocolPackageName`. Других барелей нет.
 

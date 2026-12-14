@@ -401,4 +401,36 @@ void main() {
       expect(rig.jobs!.pendingNoticeCount, 0);
     });
   });
+
+  // Задача 1.1 change `stream-background-job-output` (D7, D15): остановка
+  // пользователем — в отличие от `job_kill` — ставит уведомление. Красный:
+  // нет `AgentSession.backgroundJobs` и `JobKillReason.user`.
+  group('остановка пользователем даёт уведомление', () {
+    test('stopByUser в ходе: на границе шага модель получает job-notice '
+        'killed со словами про пользователя, один раз', () async {
+      final rig = JobRig(
+        steps: [
+          bgStep('npm run dev'),
+          probeStep(delayMs: 1000),
+          textStep('ok'),
+        ],
+      );
+      await rig.open();
+      final turn = rig.run('go');
+      await rig.untilRequests(2);
+
+      await rig.session.backgroundJobs!.stopByUser(rig.jobs!.list().single.id);
+      await rig.clock.elapse(const Duration(seconds: 1));
+      await turn;
+
+      final notices = noticesIn(rig.contexts[2]);
+      expect(notices, hasLength(1));
+      expect(notices.single, contains('status="killed"'));
+      expect(
+        notices.single,
+        contains('The background command was stopped by the user.'),
+      );
+      expect(rig.noticeRecords, 1);
+    });
+  });
 }

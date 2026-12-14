@@ -16,6 +16,7 @@ import '../domain/terminal_access.dart';
 import '../domain/terminal_output.dart';
 import '../infrastructure/structured_log_logger.dart';
 import 'application_models.dart';
+import 'background_extension.dart';
 import 'failure_metadata.dart';
 import 'protocol_frame.dart';
 import 'protocol_frame_recorder.dart';
@@ -104,6 +105,11 @@ final class AcpClientApplication {
     TextFileReader? textFileReader,
     TextFileWriter? textFileWriter,
     TerminalProcessRunner? terminalProcessRunner,
+
+    /// Флаг хоста: показывает ли он вывод фоновых задач агента (change
+    /// `stream-background-job-output`, D14, D17). Только при `true` клиент
+    /// объявляет `_meta.codelab.background`; CLI флаг не включает (Q10).
+    bool showBackgroundOutput = false,
     Duration requestTimeout = defaultRequestTimeout,
     Logger? logger,
 
@@ -129,6 +135,7 @@ final class AcpClientApplication {
        _textFileReader = textFileReader,
        _textFileWriter = textFileWriter,
        _terminalProcessRunner = terminalProcessRunner,
+       _showBackgroundOutput = showBackgroundOutput,
        _rawLogger = logger ?? StructuredLogLogger('codelab_client_acp') {
     _bindTransport();
   }
@@ -162,6 +169,11 @@ final class AcpClientApplication {
   /// protocol error rather than acted on. Same reasoning as
   /// [_textFileReader]/[_textFileWriter].
   final TerminalProcessRunner? _terminalProcessRunner;
+
+  /// Хост объявил показ вывода фоновых задач (`showBackgroundOutput`);
+  /// расширение `background` согласовано, только если и агент ответил
+  /// ключом ([_backgroundNegotiated]).
+  final bool _showBackgroundOutput;
 
   /// Session-scoped registry of terminal processes started via
   /// `terminal/create`, keyed first by the owning [SessionId] then by
@@ -283,6 +295,13 @@ final class AcpClientApplication {
   final _usageController = StreamController<UsageNotification>.broadcast(
     sync: true,
   );
+
+  /// Уведомления `_codelab/background/output|exit` при согласованном
+  /// расширении (D14, D17); владелец — ядро клиента, закрывается в
+  /// [dispose]. `sync: true`, как у [usageNotifications]: порядок доставки
+  /// совпадает с порядком кадров, а `offset` проверяет потребитель.
+  final _backgroundController =
+      StreamController<BackgroundNotification>.broadcast(sync: true);
   final _diagnosticController = StreamController<DiagnosticEntry>.broadcast(
     sync: true,
   );
@@ -346,6 +365,28 @@ final class AcpClientApplication {
   /// Кадры прежнего транспорта сюда не попадают — их отбрасывает
   /// `_bindTransport` до маршрутизации.
   Stream<UsageNotification> get usageNotifications => _usageController.stream;
+
+  /// Принятые уведомления `_codelab/background/output|exit` с сырыми
+  /// `params` и поколением соединения (change `stream-background-job-output`,
+  /// D14, D17).
+  ///
+  /// Почему отдельный поток: вывод фоновой задачи не участвует в автомате
+  /// хода, а форму и идемпотентность по `offset` проверяет одна реализация в
+  /// ядре клиента. Без согласования расширения (оба — клиент и агент) кадры
+  /// сюда не попадают; кадры прежнего транспорта отбрасывает `_bindTransport`.
+  Stream<BackgroundNotification> get backgroundNotifications =>
+      _backgroundController.stream;
+
+  /// Расширение `background` согласовано: хост его объявил и агент ответил
+  /// ключом с версией 1 (D14). Иначе `false`, в том числе без соединения.
+  bool get backgroundNegotiated => _backgroundNegotiated;
+
+  bool get _backgroundNegotiated {
+    final state = _connectionState;
+    return _showBackgroundOutput &&
+        state is ClientConnectionReady &&
+        state.codelabExtensions.background;
+  }
 
   /// Кадры ACP: по одному на каждое сообщение, отданное транспорту, и на
   /// каждое входящее сообщение текущего поколения (spec acp-protocol-client
@@ -659,6 +700,54 @@ final class AcpClientApplication {
       _dropSessionTerminalOutputs(sessionId);
     }
     return reply;
+  }
+
+  /// Останавливает фоновую задачу пользователем: `_codelab/background/kill`
+  /// (change `stream-background-job-output`, D13, D14).
+  ///
+  /// Только при согласованном `background` ([backgroundNegotiated]), иначе
+  /// [AcpClientApplicationException] без кадра. Ответ — итоговое состояние
+  /// задачи ([BackgroundKillReply.state]); повторная остановка уже
+  /// завершённой задачи идемпотентна на стороне агента. Ошибка агента
+  /// (`-32602` с `unknownJob` или без причины, `-32002`, `-32601`) —
+  /// [BackgroundKillException], соединение остаётся живым.
+  ///
+  /// Поколение берётся ДО отправки (`AGENTS.md` §9): потребитель отличает
+  /// ответ старого соединения; ожидающий запрос при замене транспорта
+  /// завершается ошибкой.
+  Future<BackgroundKillReply> requestKillBackgroundJob({
+    required SessionId sessionId,
+    required String jobId,
+  }) async {
+    if (!_backgroundNegotiated) {
+      throw const AcpClientApplicationException(
+        'The ACP agent does not support _codelab/background/kill.',
+      );
+    }
+    final generation = _generation;
+    final Map<String, Object?> result;
+    try {
+      result = await _sendRawRequest(
+        method: backgroundKillMethod,
+        params: <String, Object?>{'sessionId': sessionId.value, 'jobId': jobId},
+      );
+    } on AcpClientApplicationException catch (error) {
+      final cause = error.cause;
+      if (cause is JsonRpcError) {
+        throw BackgroundKillException(
+          code: cause.code,
+          message: cause.message,
+          reason: sessionActionReasonOf(cause),
+          cause: cause,
+        );
+      }
+      rethrow;
+    }
+    final state = result['state'];
+    return BackgroundKillReply(
+      state: state is String ? state : '',
+      generation: generation,
+    );
   }
 
   /// Общий путь трёх by-id запросов `sessionActions`.
@@ -990,7 +1079,9 @@ final class AcpClientApplication {
               writeTextFile: _textFileWriter != null,
             ),
             terminal: _terminalProcessRunner != null,
-            meta: codelabClientExtensionsMeta,
+            meta: codelabClientExtensionsMetaFor(
+              showBackgroundOutput: _showBackgroundOutput,
+            ),
           ),
         ),
       );
@@ -1326,6 +1417,7 @@ final class AcpClientApplication {
     await _diagnosticController.close();
     await _sessionController.close();
     await _usageController.close();
+    await _backgroundController.close();
     await _frameController.close();
     await _connectionStateController.close();
   }
@@ -1637,6 +1729,11 @@ final class AcpClientApplication {
         _handleSessionUpdate(message);
       case JsonRpcNotification(method: usageNotificationMethod):
         _handleUsageNotification(message);
+      case JsonRpcNotification(
+        method: backgroundOutputNotificationMethod ||
+            backgroundExitNotificationMethod,
+      ):
+        _handleBackgroundNotification(message);
       case JsonRpcNotification():
         // A notification gets no reply, so an unknown one (e.g. a custom
         // `_vendor/...` extension) is simply not our concern.
@@ -3263,6 +3360,41 @@ final class AcpClientApplication {
       _usageController.add(
         UsageNotification(
           sessionId: SessionId(sessionId),
+          params: Map<String, Object?>.from(params),
+          generation: _generation,
+        ),
+      );
+    }
+  }
+
+  /// Маршрут `_codelab/background/output|exit` (D14, D17): после
+  /// согласования отдаёт подписчику сырые `params` с поколением, ничего не
+  /// разбирая и не отвечая (у уведомления нет id).
+  ///
+  /// Без согласования или без объекта `params` кадр отбрасывается DEBUG-записью
+  /// `background.dropped` с причиной, но без текста вывода (`AGENTS.md` §16,
+  /// D18); полный payload — только в трассировке протокола.
+  void _handleBackgroundNotification(JsonRpcNotification notification) {
+    final params = notification.params;
+    final reason = !_backgroundNegotiated
+        ? 'not_negotiated'
+        : params is! Map
+        ? 'malformed'
+        : null;
+    final log = _logger
+        .bind({logComponentKey: protocolComponent})
+        .withCorrelation(connectionGeneration: _generation);
+    if (reason != null || params is! Map) {
+      log.debug(
+        'background.dropped',
+        context: {'method': notification.method, 'reason': reason},
+      );
+      return;
+    }
+    if (!_backgroundController.isClosed) {
+      _backgroundController.add(
+        BackgroundNotification(
+          method: notification.method,
           params: Map<String, Object?>.from(params),
           generation: _generation,
         ),

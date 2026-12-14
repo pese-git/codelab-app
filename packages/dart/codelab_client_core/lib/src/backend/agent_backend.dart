@@ -26,6 +26,17 @@ abstract interface class AgentBackend {
   /// транспорта реализация отбрасывает сама, как и для остальных потоков.
   Stream<UsageNotification> get usageNotifications;
 
+  /// Уведомления `_codelab/background/output|exit` текущих соединений при
+  /// согласованном расширении: сырые `params` и поколение (change
+  /// `stream-background-job-output`, D14, D17). Кадры прежнего транспорта и
+  /// кадры без согласования реализация отбрасывает сама.
+  Stream<BackgroundNotification> get backgroundNotifications;
+
+  /// Расширение `background` согласовано на текущем соединении: хост его
+  /// объявил (`showBackgroundOutput`) и агент ответил ключом (D14). От этого
+  /// зависит, показывается ли поток агента и доступна ли остановка.
+  bool get backgroundNegotiated;
+
   /// Кадры ACP текущих соединений (change `redesign-protocol-pane`, D2, D5);
   /// кадры прежнего транспорта реализация отбрасывает сама. Поток закрывается
   /// владельцем ядра.
@@ -113,6 +124,15 @@ abstract interface class AgentBackend {
     required SessionId sessionId,
     required String cwd,
   });
+
+  /// `_codelab/background/kill`: остановка фоновой задачи пользователем
+  /// (change `stream-background-job-output`, D13, D14); только при
+  /// согласованном `background`, иначе исключение без кадра. Ошибка агента —
+  /// `BackgroundKillException`.
+  Future<BackgroundKillReply> requestKillBackgroundJob({
+    required SessionId sessionId,
+    required String jobId,
+  });
 }
 
 /// [AgentBackend] поверх `AcpClientApplication`.
@@ -140,6 +160,13 @@ final class AcpClientBackend implements AgentBackend {
   @override
   Stream<UsageNotification> get usageNotifications =>
       _application.usageNotifications;
+
+  @override
+  Stream<BackgroundNotification> get backgroundNotifications =>
+      _application.backgroundNotifications;
+
+  @override
+  bool get backgroundNegotiated => _application.backgroundNegotiated;
 
   @override
   Stream<ProtocolFrame> get protocolFrames => _application.protocolFrames;
@@ -230,4 +257,11 @@ final class AcpClientBackend implements AgentBackend {
     required SessionId sessionId,
     required String cwd,
   }) => _application.requestDeleteSession(sessionId: sessionId, cwd: cwd);
+
+  @override
+  Future<BackgroundKillReply> requestKillBackgroundJob({
+    required SessionId sessionId,
+    required String jobId,
+  }) =>
+      _application.requestKillBackgroundJob(sessionId: sessionId, jobId: jobId);
 }

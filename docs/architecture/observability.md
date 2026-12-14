@@ -748,6 +748,37 @@ terminal
 
 Уведомление `_codelab/session/usage` (change `add-usage-extension`, D14, D21 Т5, D22): клиентский слой `codelab_client_acp` пишет DEBUG `usage.received` — `session_id`, `seq`, `trigger` (только `step`, `turn` или `compaction`, любое другое значение — `other`; без токенов и денег; payload — только в трассировке `category=protocol`) и DEBUG `usage.dropped` — `reason` (уведомление без строкового `sessionId` отброшено до ядра клиента; без payload). Ядро клиента (`ClientWorkspace`, необязательный `Logger`) пишет DEBUG `usage.stale` — `session_id`, `seq`, `last_seq`, `connection_generation` (дубль или опоздание по правилу `seq`), DEBUG `usage.unknown_session` — `session_id`, `connection_generation` (снимок сессии, которой нет в рабочем пространстве) и WARNING `usage.decode_failed` — `session_id`, `field`, `reason`, `connection_generation`, не чаще раза на сессию и поле. Сумм, цен и текста уведомления в записях нет.
 
+Расширения фоновых задач `background` и `terminalEvents` (change [`stream-background-job-output`](../../openspec/changes/stream-background-job-output/design.md), D4, D14, D18; кадры — `proposals/agent-core/13-acp-adapter.md` §13.12.1).
+
+Расширение `background` (итерация 1 change, реализовано). ACP-проекция агента (`codelab_agent_acp`, `agent_server.dart`) пишет:
+
+* `acp.background.kill` (info) — `session_id`, `job_id`, `state` (wire-значение состояния задачи после остановки): исход успешного запроса клиента `_codelab/background/kill` (остановка задачи пользователем, §17–§18); запись делается после остановки и до ответа; `exit` задачи уходит клиенту после ответа (`Reply.after`);
+* `acp.background.kill_rejected` (warning) — `reason` и корреляция: отказ запроса `_codelab/background/kill`. Причины:
+  * `not_negotiated` — расширение `background` не согласовано в этом соединении, ответ `-32601`; `session_id` и `job_id` не пишутся (параметры ещё не разобраны);
+  * `session_not_found` — сессии нет, она отвязана или привязана к другому соединению, ответ `-32002`; `session_id`, `job_id`;
+  * `unknown_job` — `jobId` не из задач сессии, ответ `-32602` с `data.codelab.reason: "unknownJob"`; `session_id`, `job_id`.
+
+  Отказы по форме параметров (`sessionId` или `jobId` не строка, `-32602`) не журналируются: это ошибка клиента, видная в ответе и трассировке протокола;
+* `acp.background.catch_up` (info) — `session_id`, `jobs` (число задач, по которым запущен догон вывода): после ответа и реплея `session/load`; пишется только при `jobs > 0`;
+* `acp.background.catch_up_failed` (warning) — `session_id`, `error_class` (имя типа исключения): запуск догона вывода фоновых задач после ответа и реплея `session/load` бросил; загруженная сессия у клиента остаётся.
+
+Протокольный клиент (`codelab_client_acp`, `AcpClientApplication`, компонент `protocol`, корреляция `connection_generation`) пишет debug `background.dropped` — `method` (`_codelab/background/output` или `/exit`) и `reason`: `not_negotiated` (расширение не согласовано в этом соединении) или `malformed` (`params` не объект). Такой кадр не доходит до ядра клиента.
+
+Ядро клиента (`codelab_client_core`, `ClientWorkspace`, корреляция `connection_generation`, после разбора — и `session_id`) пишет debug `background.dropped` с `reason`:
+
+* `stale_generation` — уведомление прежнего соединения;
+* причины разбора формы (декодер `BackgroundEventDecoder`, до `session_id`): `missing_session_id`, `missing_job_id`, `bad_offset` (не целое или отрицательное), `bad_text`, `text_too_large` (текст больше предела кадра в байтах UTF-8), `bad_state` (у `exit`), `unknown_method`;
+* `pending_overflow` — с `session_id`: сессия перезагружается (`session/load`), а очередь ожидающих уведомлений сессии исчерпала предел по объёму — 2 МиБ на загружаемую сессию; цена события — байты текста плюс 512 (у `exit` — 512). Отброшенное клиент показывает пропуском по `offset` (`truncated`);
+* `unknown_session` — с `session_id`: сессии нет в рабочем пространстве и она не перезагружается;
+* `duplicate`, `after_exit`, `unknown_job` — с `session_id` и `job_id`: кадр не применён к состоянию задачи (дубль по `offset`, вывод после `exit`, неизвестная задача).
+
+События расширения `terminalEvents` (итерация 2 change, в коде ещё нет) — запланировано, ACP-проекция агента будет писать:
+
+* `acp.terminal.event_dropped` (debug) — `reason` (неизвестный `stream`, чужой `sessionId`, несовпавший `terminalId`, неверная форма), без `params`: уведомление `_codelab/terminal/output` или `/exit` клиента отброшено (§20);
+* `acp.terminal.stream_gap` (warning) — `offset` уведомления больше уже принятого: в вывод задачи добавлена строка о потере; корреляция — `session_id`, `job_id`.
+
+**Правило «без текста вывода».** Ни эти записи, ни `job.*` ядра, ни диагностика клиента по уведомлениям `_codelab/background/*` и `_codelab/terminal/*` не содержат текста вывода процесса, команды и `cwd`. Вывод фоновой команды не маскируется на проводе и в UI (решение пользователя 2026-12-13, Q13), поэтому единственная защита журналов — не писать его вовсе: он может нести секреты, которые напечатал сам процесс. Отброшенные клиентом уведомления диагностируются так же — коды причин и корреляция без `text`. Полные кадры `_codelab/background/*` видны только в трассировке протокола по политике payload §48а: в release полный payload не пишется. Поток вывода не журналируется покадрово на уровнях `debug` и `info` (§19).
+
 Путей, окружения, аргументов и `toString()` исключений в них нет (§43–§45).
 
 ---

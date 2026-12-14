@@ -763,6 +763,9 @@ class AppLocalizationsRu extends AppLocalizations {
   String get toolCallTerminalOutputOmitted => 'Начало вывода опущено';
 
   @override
+  String get toolCallStopBackground => 'Остановить';
+
+  @override
   String get terminalFailureShellNotFound => 'Оболочка не найдена';
 
   @override

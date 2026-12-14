@@ -340,6 +340,12 @@ final class ActiveSessionCubit extends ShellPartCubit<ActiveSessionState> {
         view != null &&
         view.canRetry &&
         _workspace.current.connection is Connected;
+    _liveJobs = _liveJobsOf(view?.transcript ?? const []);
+    // Остановка завершена, когда вызов перестал быть останавливаемым (пришёл
+    // `exit`): до этого кнопка остаётся неактивной (NIT ревью, D21).
+    _stoppingJobs.removeWhere(
+      (key) => key.$1 == session.id.value && !_liveJobs.containsKey(key.$2),
+    );
     return transcriptRowsOf(
       view?.transcript ?? const [],
       cwd: session.cwd,
@@ -348,6 +354,136 @@ final class ActiveSessionCubit extends ShellPartCubit<ActiveSessionState> {
       onApprovalSelected: _onApprovalSelected,
       onRetry: canRetry ? () => unawaited(retryTurn()) : null,
       l10n: _l10n,
+      // Сессия фиксируется при сборке строки: нажатие остановит задачу
+      // именно этой ленты, даже если пользователь успел переключиться.
+      onStopBackground: (toolCallId) =>
+          unawaited(stopBackgroundJob(session.id.value, toolCallId)),
+      isStoppingBackground: (toolCallId) =>
+          _stoppingJobs.contains((session.id.value, toolCallId.value)),
+    );
+  }
+
+  /// Вывод останавливаемых фоновых задач ленты по `toolCallId`, по которому
+  /// строки собраны в последний раз ([_rowsOf]).
+  ///
+  /// Почему: вывод фоновых задач публикуется ядром ревизией `SessionView`
+  /// (D17), но не событием `sessionChanges`, от которого пересобирается лента;
+  /// вывод идёт до 10 раз в секунду, поэтому сравнение не должно обходить
+  /// всю ленту. Храним только живые задачи (`canStopBackground`): у завершённых
+  /// вывод не меняется, а их выход виден как исчезновение из карты. Новая
+  /// метка приходит с `session/update`, который пересобирает ленту сам.
+  Map<String, Object?> _liveJobs = const {};
+
+  /// Живые фоновые задачи дерева [items]: `toolCallId` → вывод.
+  static Map<String, Object?> _liveJobsOf(List<TranscriptItem> items) {
+    final jobs = <String, Object?>{};
+    void visit(List<TranscriptItem> level) {
+      for (final item in level) {
+        if (item is! ToolCallItem) continue;
+        final details = item.details;
+        if (details != null && details.canStopBackground) {
+          jobs[item.toolCallId.value] = details.backgroundOutput;
+        }
+        visit(item.children);
+      }
+    }
+
+    visit(items);
+    return jobs;
+  }
+
+  /// Изменились ли живые задачи [_liveJobs] в [items].
+  ///
+  /// Обход идёт с конца ленты и прекращается, когда найдены все известные
+  /// задачи: живая задача — как правило, у последних вызовов, поэтому на
+  /// каждой публикации вывода дерево целиком не проходится. Задача, которой
+  /// не нашли, или та, что перестала быть останавливаемой, — изменение.
+  bool _liveJobsChanged(List<TranscriptItem> items) {
+    if (_liveJobs.isEmpty) return false;
+    var found = 0;
+    var changed = false;
+    bool visit(List<TranscriptItem> level) {
+      for (var i = level.length - 1; i >= 0; i--) {
+        final item = level[i];
+        if (item is! ToolCallItem) continue;
+        if (visit(item.children)) return true;
+        final key = item.toolCallId.value;
+        if (!_liveJobs.containsKey(key)) continue;
+        found++;
+        final details = item.details;
+        if (details == null ||
+            !details.canStopBackground ||
+            details.backgroundOutput != _liveJobs[key]) {
+          changed = true;
+          return true;
+        }
+        if (found == _liveJobs.length) return true;
+      }
+      return false;
+    }
+
+    visit(items);
+    return changed || found != _liveJobs.length;
+  }
+
+  /// Вызовы, для которых запрос остановки фоновой задачи ушёл, а ответа ещё
+  /// нет: кнопка «Stop» неактивна, повторное нажатие не шлёт второй запрос
+  /// (spec `agent-workbench-ui` «Остановка пользователем», D21).
+  final _stoppingJobs = <(String, String)>{};
+
+  /// Останавливает фоновую задачу вызова [toolCallId] сессии [sessionId] по
+  /// нажатию «Stop» (change `stream-background-job-output`, D13, D21).
+  ///
+  /// Доступность решает ядро клиента (`ToolCallView.canStopBackground`):
+  /// здесь только вызов `ClientWorkspace.stopBackgroundJob`. Итог — выход
+  /// процесса — приходит уведомлением `exit` и меняет строку сам. Ошибка
+  /// остановки (`-32602 unknownJob`, разрыв) строку не меняет и пишется в
+  /// диагностику, как прочие сбои действий рабочего места (§12 `AGENTS.md`).
+  Future<void> stopBackgroundJob(
+    String sessionId,
+    ToolCallId toolCallId,
+  ) async {
+    final key = (sessionId, toolCallId.value);
+    if (!_stoppingJobs.add(key)) {
+      return;
+    }
+    _republishRows(sessionId);
+    try {
+      await _workspace.stopBackgroundJob(SessionId(sessionId), toolCallId);
+      // Успех: кнопка остаётся неактивной до `exit` — `_rowsOf` снимает признак,
+      // когда задача перестала быть останавливаемой (иначе между ответом на
+      // kill и `exit` кнопка мигнула бы активной).
+    } on Object catch (error) {
+      // Ошибка: строка не менялась, кнопка снова активна.
+      _stoppingJobs.remove(key);
+      // Текст ошибки агента может нести пути: пишем только класс и id вызова
+      // (`observability.md`), подробности уже в журнале ядра клиента.
+      _diagnostics.record(
+        'Failed to stop the background job of call ${toolCallId.value}: '
+        '${error.runtimeType}',
+        severity: DiagnosticSeverity.warning,
+        source: 'background',
+      );
+    }
+    if (!isClosed) {
+      _republishRows(sessionId);
+    }
+  }
+
+  /// Пересобирает ленту показываемой сессии [sessionId] из последнего
+  /// `SessionView`: признак «остановка идёт» живёт в Cubit, а не в ядре.
+  void _republishRows(String sessionId) {
+    if (isClosed || state.sessionId != sessionId) {
+      return;
+    }
+    final shown = _shown;
+    if (shown == null || shown.id.value != sessionId) {
+      return;
+    }
+    emit(
+      state._copyWith(
+        transcriptRows: _rowsOf(shown, _handle(sessionId)?.current),
+      ),
     );
   }
 
@@ -1001,8 +1137,21 @@ final class ActiveSessionCubit extends ShellPartCubit<ActiveSessionState> {
     activation.observe(view);
     final data = sessionStatusDataOf(view, l10n: _l10n);
     final usage = _usageOf(sessionId, view, _shown?.cwd ?? '');
-    if (data != state.statusBar || !identical(usage, state.usage)) {
-      emit(state._copyWith(statusBar: data, usage: usage));
+    // Вывод фоновой задачи или `canStopBackground` изменились без
+    // `session/update`: строки вызовов пересобираются из этого же вида.
+    final shown = _shown;
+    final rows =
+        shown != null &&
+            shown.id.value == sessionId &&
+            _liveJobsChanged(view.transcript)
+        ? _rowsOf(shown, view)
+        : null;
+    if (rows != null ||
+        data != state.statusBar ||
+        !identical(usage, state.usage)) {
+      emit(
+        state._copyWith(statusBar: data, usage: usage, transcriptRows: rows),
+      );
     }
     _refreshLedgerIfNeeded(sessionId, view, reason: 'seq', deferred: true);
   }

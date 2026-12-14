@@ -517,6 +517,7 @@ final class _FakeBackend implements AgentBackend {
   final _connection = StreamController<ClientConnectionState>.broadcast();
   final _sessions = StreamController<AcpSession>.broadcast();
   final _usage = StreamController<UsageNotification>.broadcast();
+  final _background = StreamController<BackgroundNotification>.broadcast();
 
   @override
   Stream<ProtocolFrame> get protocolFrames => frames.stream;
@@ -532,6 +533,13 @@ final class _FakeBackend implements AgentBackend {
 
   @override
   Stream<UsageNotification> get usageNotifications => _usage.stream;
+
+  @override
+  Stream<BackgroundNotification> get backgroundNotifications =>
+      _background.stream;
+
+  @override
+  bool get backgroundNegotiated => false;
 
   @override
   int get generation => 0;
