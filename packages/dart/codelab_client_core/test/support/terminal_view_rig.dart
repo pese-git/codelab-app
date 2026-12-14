@@ -175,7 +175,8 @@ ToolCallItem toolItem(List<TranscriptItem> items, String toolCallId) => items
     .whereType<ToolCallItem>()
     .singleWhere((item) => item.toolCallId == ToolCallId(toolCallId));
 
-/// Снимок терминала [id], привязанный к [shownIn].
+/// Снимок терминала [id], привязанный к вызовам [shownIn] хода [turnId]
+/// (по умолчанию первый ход стенда, `turn-1`; D4).
 TerminalOutput snapshot(
   String id, {
   String text = '',
@@ -183,11 +184,12 @@ TerminalOutput snapshot(
   TerminalProcessState state = const TerminalProcessState.running(),
   bool released = false,
   Set<String> shownIn = const {},
+  String turnId = 'turn-1',
 }) => TerminalOutput(
   terminalId: TerminalId(id),
   text: text,
   truncated: truncated,
   state: state,
   released: released,
-  shownIn: {for (final call in shownIn) ToolCallId(call)},
+  shownIn: {for (final call in shownIn) ToolCallId(call): PromptTurnId(turnId)},
 );

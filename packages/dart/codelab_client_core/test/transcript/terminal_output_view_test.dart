@@ -261,4 +261,50 @@ void main() {
       ),
     );
   });
+
+  test('a snapshot bound to the same toolCallId in another turn is '
+      'unavailable here (replay after reconnect, D4)', () async {
+    rig.toolCall('call_0', [_terminal('t3')]);
+    await rig.nextTurn();
+    rig.toolCall('call_0', [_terminal('t3')]);
+
+    // Живой кадр нового хода (`turn-2`) привязал снимок нового процесса.
+    final items = projectTranscript(
+      rig.withTerminals([
+        snapshot('t3', text: 'new', shownIn: {'call_0'}, turnId: 'turn-2'),
+      ]),
+    );
+
+    final first = items.whereType<ToolCallItem>().first.details!;
+    final second = items.whereType<ToolCallItem>().last.details!;
+    expect(first.terminals, [
+      const TerminalOutputView.unavailable(terminalId: 't3'),
+    ]);
+    expect(second.terminals.single, isA<TerminalOutputViewAvailable>());
+  });
+
+  test('an unchanged snapshot gives the identical cleaned text on '
+      'repeated projections (D8: no re-cleaning per chunk)', () {
+    rig.toolCall('call_1', [_terminal('t1')]);
+    // `\r` заставляет очистку строить новую строку: без кеша
+    // `identical` не выполнится.
+    final s = snapshot('t1', text: 'a\rb\n', shownIn: {'call_1'});
+
+    TerminalOutputView project() => toolItem(
+      projectTranscript(rig.withTerminals([s])),
+      'call_1',
+    ).details!.terminals.single;
+
+    final first = project();
+    final second = project();
+
+    expect(first, isA<TerminalOutputViewAvailable>());
+    expect(
+      identical(
+        (first as TerminalOutputViewAvailable).text,
+        (second as TerminalOutputViewAvailable).text,
+      ),
+      isTrue,
+    );
+  });
 }

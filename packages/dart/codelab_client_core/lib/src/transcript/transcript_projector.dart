@@ -450,7 +450,9 @@ TranscriptItem _toolItem(
     id: _toolItemId(turn.id, toolCallId),
     toolCallId: toolCallId,
     title: record?.title ?? toolCallId.value,
-    details: record == null ? null : _callView(record, terminals: terminals),
+    details: record == null
+        ? null
+        : _callView(record, turn.id, terminals: terminals),
     approval: _approvalView(turn, _approvalFor(turn, toolCallId), focused),
     childApprovals: [
       for (final approval in turn.approvals.values)
@@ -636,6 +638,7 @@ TranscriptItem _unannouncedItem(
   title: approval.toolCall.title,
   details: _callView(
     _cancelledWithTurn(turn, approval),
+    turn.id,
     subagent: _requesterOf(turn, approval),
     terminals: terminals,
   ),
@@ -761,7 +764,8 @@ String? _stoppedNoticeText(PromptTurn turn) => switch (turn.stopReason) {
 };
 
 ToolCallView _callView(
-  ToolCallRecord record, {
+  ToolCallRecord record,
+  PromptTurnId turnId, {
   SubagentRequester? subagent,
   Map<TerminalId, TerminalOutput> terminals = const {},
 }) => ToolCallView(
@@ -790,15 +794,39 @@ ToolCallView _callView(
   subagentFailure: parseSubagentFailure(record.subagentMeta),
   subagent: subagent,
   parentToolCallId: record.parentToolCallId,
-  terminals: _terminalViews(record, terminals),
+  terminals: _terminalViews(record, turnId, terminals),
 );
+
+/// Очищенное представление снимка по идентичности объекта снимка.
+///
+/// Почему: `apply` перепроецирует вызовы хода на каждый фрагмент потокового
+/// текста, а очистка (`terminalDisplayText`) обходит хвост до 64 Ki символов.
+/// Снимок публикуется не чаще окна склейки (D5), поэтому очищать его нужно
+/// один раз на объект, а не на каждый фрагмент (D8; `streaming.md` §15).
+/// `Expando` не удерживает снимок: запись уходит вместе с ним. Привязка к
+/// вызову (`shownIn`) в кеш не входит и проверяется снаружи (D4).
+final _cleanedTerminals = Expando<TerminalOutputViewAvailable>();
+
+TerminalOutputViewAvailable _cleanedTerminal(TerminalOutput snapshot) =>
+    _cleanedTerminals[snapshot] ??= TerminalOutputViewAvailable(
+      terminalId: snapshot.terminalId.value,
+      text: terminalDisplayText(snapshot.text),
+      truncated: snapshot.truncated,
+      status: switch (snapshot.state) {
+        TerminalProcessRunning() => const TerminalStatusView.running(),
+        TerminalProcessExited(:final exitCode, :final signal) =>
+          TerminalStatusView.exited(exitCode: exitCode, signal: signal),
+      },
+    );
 
 /// Терминалы вызова по блокам текущего `content`: порядок блоков, один элемент
 /// на `terminalId`. Снимок показывается, только если он привязан к этому
-/// вызову (`shownIn`, D4): снимок, встроенный другим вызовом или не
-/// привязанный реплеем `session/load`, даёт `unavailable`.
+/// вызову в этом ходе (`shownIn`, D4): снимок, встроенный другим вызовом или
+/// другим ходом (повтор `toolCallId` и `terminalId` в реплее после reconnect)
+/// либо не привязанный реплеем `session/load`, даёт `unavailable`.
 List<TerminalOutputView> _terminalViews(
   ToolCallRecord record,
+  PromptTurnId turnId,
   Map<TerminalId, TerminalOutput> terminals,
 ) {
   final seen = <String>{};
@@ -807,21 +835,8 @@ List<TerminalOutputView> _terminalViews(
       if (block case ToolCallTerminal(:final terminalId))
         if (seen.add(terminalId))
           switch (terminals[TerminalId(terminalId)]) {
-            final snapshot? when snapshot.shownIn.contains(record.id) =>
-              TerminalOutputView.available(
-                terminalId: terminalId,
-                text: terminalDisplayText(snapshot.text),
-                truncated: snapshot.truncated,
-                status: switch (snapshot.state) {
-                  TerminalProcessRunning() =>
-                    const TerminalStatusView.running(),
-                  TerminalProcessExited(:final exitCode, :final signal) =>
-                    TerminalStatusView.exited(
-                      exitCode: exitCode,
-                      signal: signal,
-                    ),
-                },
-              ),
+            final snapshot? when snapshot.shownIn[record.id] == turnId =>
+              _cleanedTerminal(snapshot),
             _ => TerminalOutputView.unavailable(terminalId: terminalId),
           },
   ];

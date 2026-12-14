@@ -47,13 +47,16 @@ void main() {
     await h.createTerminal(1);
     await h.embed('call_1', 'term-1');
 
-    expect(h.session.terminals[_term1]!.shownIn, {const ToolCallId('call_1')});
+    final turnId = h.session.activeTurn!.id;
+    expect(h.session.terminals[_term1]!.shownIn, {
+      const ToolCallId('call_1'): turnId,
+    });
 
     // Второй вызов с тем же терминалом — привязка добавляется, а не заменяется.
     await h.embed('call_2', 'term-1', asUpdate: true);
     expect(h.session.terminals[_term1]!.shownIn, {
-      const ToolCallId('call_1'),
-      const ToolCallId('call_2'),
+      const ToolCallId('call_1'): turnId,
+      const ToolCallId('call_2'): turnId,
     });
   });
 
@@ -112,7 +115,7 @@ void main() {
       expect(snapshot.text, 'hi\n');
       expect(snapshot.state, const TerminalProcessState.exited(exitCode: 0));
       expect(snapshot.released, isTrue);
-      expect(snapshot.shownIn, {const ToolCallId('call_1')});
+      expect(snapshot.shownIn.keys, {const ToolCallId('call_1')});
     },
   );
 

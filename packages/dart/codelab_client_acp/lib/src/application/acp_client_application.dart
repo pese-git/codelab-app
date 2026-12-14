@@ -2689,7 +2689,11 @@ final class AcpClientApplication {
       ).stateOrThrow;
       // Только живой кадр привязывает снимок к вызову (D4): реплей ушёл в
       // буфер выше.
-      _bindTerminalOutputs(sessionNotification.sessionId, update);
+      _bindTerminalOutputs(
+        sessionNotification.sessionId,
+        update,
+        next.activeTurn?.id,
+      );
       _storeSession(next);
     } on Object catch (error) {
       _recordDiagnostic(
@@ -3400,7 +3404,19 @@ final class AcpClientApplication {
   /// D4: блок `terminal` живого кадра привязывает снимок к вызову; блок с
   /// неизвестным `terminalId` снимка не создаёт и пишется как
   /// `terminal.output.unbound` без `terminalId` (D12).
-  void _bindTerminalOutputs(SessionId sessionId, SessionUpdate update) {
+  ///
+  /// [turnId] — ход живого кадра: привязка хранит пару (вызов, ход), чтобы
+  /// повтор `toolCallId` и `terminalId` после reconnect и реплея не показал
+  /// вывод нового процесса в строке реплея. Без активного хода кадр
+  /// состояние не меняет, и привязывать нечего.
+  void _bindTerminalOutputs(
+    SessionId sessionId,
+    SessionUpdate update,
+    PromptTurnId? turnId,
+  ) {
+    if (turnId == null) {
+      return;
+    }
     final (
       ToolCallId toolCallId,
       List<ToolCallContent>? content,
@@ -3431,9 +3447,9 @@ final class AcpClientApplication {
             .debug('terminal.output.unbound');
         continue;
       }
-      if (!entry.snapshot.shownIn.contains(toolCallId)) {
+      if (entry.snapshot.shownIn[toolCallId] != turnId) {
         entry.snapshot = entry.snapshot.copyWith(
-          shownIn: {...entry.snapshot.shownIn, toolCallId},
+          shownIn: {...entry.snapshot.shownIn, toolCallId: turnId},
         );
       }
     }

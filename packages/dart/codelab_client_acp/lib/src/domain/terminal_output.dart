@@ -1,6 +1,7 @@
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 
+import 'domain_models.dart';
 import 'terminal_access.dart';
 
 part 'terminal_output.freezed.dart';
@@ -55,9 +56,17 @@ sealed class TerminalOutput with _$TerminalOutput {
     /// `terminal/release` выполнен; снимок остаётся с последним выводом.
     @Default(false) bool released,
 
-    /// Вызовы, чьи живые кадры встроили этот терминал (D4). Реплей
-    /// `session/load` не привязывает.
-    @Default({}) Set<ToolCallId> shownIn,
+    /// Вызовы, чьи живые кадры встроили этот терминал (D4), и ход каждого
+    /// такого кадра. Реплей `session/load` не привязывает.
+    ///
+    /// Почему пара (вызов, ход), а не один `toolCallId`: `terminalId` и
+    /// `toolCallId` не уникальны во времени — после reconnect id нумеруются
+    /// заново, и реплей `session/load` несёт `call_0` с `term-3` из прошлого
+    /// соединения; новый процесс с тем же `term-3` и живой кадр нового хода с
+    /// тем же `call_0` иначе показали бы свой вывод в строке реплея. Id хода
+    /// уникален в экземпляре приложения (счётчик `turn-N`), поэтому проектор
+    /// показывает снимок только в строке этого хода.
+    @Default({}) Map<ToolCallId, PromptTurnId> shownIn,
   }) = _TerminalOutput;
 }
 

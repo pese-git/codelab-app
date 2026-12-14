@@ -44,8 +44,62 @@ void main() {
     await h.embed('call_9', 'term-3');
 
     expect(h.session.terminals[const TerminalId('term-3')]!.shownIn, {
-      const ToolCallId('call_9'),
+      const ToolCallId('call_9'): h.session.activeTurn!.id,
     });
+  });
+
+  test('a repeated toolCallId and terminalId after reconnect and replay is '
+      'bound to the live turn, not to the replayed one (D4)', () async {
+    final runner = FakeTerminalProcessRunner();
+    h = await TerminalHarness.start(runner: runner);
+    await h.loadSession([
+      const SessionUpdate.toolCall(
+        toolCall: ToolCall(
+          toolCallId: ToolCallId('call_0'),
+          title: 'exec',
+          status: ToolCallStatus.completed,
+          content: [ToolCallContent.terminal(terminalId: 'term-3')],
+        ),
+      ),
+    ]);
+    // Реплей идёт в ход, созданный загрузкой: его id нужен для сверки.
+    final replayTurnIds = {for (final t in h.session.turns) t.id};
+    await h.startTurn();
+    await h.createTerminal(3);
+    // Живой кадр нового хода: тот же `call_0` и тот же `term-3`.
+    await h.embed('call_0', 'term-3');
+
+    final bound = h.session.terminals[const TerminalId('term-3')]!.shownIn;
+    final liveTurn = h.session.activeTurn!.id;
+    expect(bound, {const ToolCallId('call_0'): liveTurn});
+    expect(replayTurnIds, isNot(contains(liveTurn)));
+  });
+
+  test('a terminal block in a frame of session B does not bind the process '
+      'of session A', () async {
+    h = await TerminalHarness.start();
+    await h.startTurn();
+    await h.createTerminal(1);
+
+    // Кадр другой сессии с блоком `terminal` id процесса сессии `session-1`.
+    h.fake.emitInbound(
+      JsonRpcMessage.notification(
+        method: sessionUpdateMethod,
+        params: SessionNotification(
+          sessionId: const SessionId('session-B'),
+          update: const SessionUpdate.toolCall(
+            toolCall: ToolCall(
+              toolCallId: ToolCallId('call_b'),
+              title: 'exec',
+              content: [ToolCallContent.terminal(terminalId: 'term-1')],
+            ),
+          ),
+        ).toJson(),
+      ),
+    );
+    await pump();
+
+    expect(h.session.terminals[_term1]!.shownIn, isEmpty);
   });
 
   test('a block with an unknown terminalId creates no snapshot and logs '

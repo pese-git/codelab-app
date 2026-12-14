@@ -138,18 +138,18 @@ void main() {
 
     applyAndCompare([
       snapshot('t1', text: 'one', shownIn: {'call_1'}),
-      snapshot('t2', text: 'two', shownIn: {'call_2'}),
+      snapshot('t2', text: 'two', shownIn: {'call_2'}, turnId: 'turn-2'),
     ], 'two turns');
     applyAndCompare([
       snapshot('t1', text: 'one', shownIn: {'call_1'}),
-      snapshot('t2', text: 'two!', shownIn: {'call_2'}),
-      snapshot('t3', text: 'three', shownIn: {'call_2'}),
+      snapshot('t2', text: 'two!', shownIn: {'call_2'}, turnId: 'turn-2'),
+      snapshot('t3', text: 'three', shownIn: {'call_2'}, turnId: 'turn-2'),
     ], 'only the second turn terminals changed');
 
     rig.toolCallUpdate('call_2', content: [_text('done')]);
     applyAndCompare([
       snapshot('t1', text: 'one', shownIn: {'call_1'}),
-      snapshot('t2', text: 'two!!', shownIn: {'call_2'}),
+      snapshot('t2', text: 'two!!', shownIn: {'call_2'}, turnId: 'turn-2'),
     ], 'terminal block removed by a content replacement');
   });
 
@@ -161,7 +161,7 @@ void main() {
 
     projector.apply(
       rig.withTerminals([
-        snapshot('t2', text: 'a', shownIn: {'call_2'}),
+        snapshot('t2', text: 'a', shownIn: {'call_2'}, turnId: 'turn-2'),
       ]),
     );
     final plain = toolItem(projector.items, 'call_1');
@@ -169,7 +169,7 @@ void main() {
 
     final changed = projector.apply(
       rig.withTerminals([
-        snapshot('t2', text: 'ab', shownIn: {'call_2'}),
+        snapshot('t2', text: 'ab', shownIn: {'call_2'}, turnId: 'turn-2'),
       ]),
     );
 
