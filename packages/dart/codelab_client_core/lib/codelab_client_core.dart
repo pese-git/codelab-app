@@ -13,6 +13,7 @@
 library;
 
 export 'src/backend/agent_backend.dart';
+export 'src/background/background_output_models.dart';
 export 'src/commands/command_catalog.dart';
 export 'src/connection/connection_profile.dart';
 export 'src/connection/connection_view.dart';

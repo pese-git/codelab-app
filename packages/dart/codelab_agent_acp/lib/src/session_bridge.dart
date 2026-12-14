@@ -866,8 +866,19 @@ final class SessionBridge {
         },
       );
     }
-    return jobs.stopByUser(jobId);
+    // `exit` остановленной задачи уходит после ответа на запрос: удержание
+    // снимает [releaseBackgroundExit] после того, как ответ поставлен в очередь.
+    _background?.holdExit();
+    try {
+      return await jobs.stopByUser(jobId);
+    } on Object {
+      releaseBackgroundExit();
+      rethrow;
+    }
   }
+
+  /// Снимает удержание `exit`, взятое [stopBackgroundJob].
+  void releaseBackgroundExit() => _background?.releaseExit();
 
   void _rememberTerminals(String call, List<ToolCallContent> content) {
     final known = _callTerminals[call] ??= [];

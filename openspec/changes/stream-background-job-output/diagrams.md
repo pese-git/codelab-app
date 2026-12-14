@@ -1,6 +1,6 @@
 # Схемы change `stream-background-job-output`
 
-Иллюстрация к `design.md` (модели A и B; решения Q1–Q7 от 2026-12-12, модель B и Q8–Q14 — решение пользователя 2026-12-13: итерация 1 — модель B, итерация 2 — модель A; Q15–Q18 — 2026-12-14: встроенный агент через терминал клиента — change `show-embedded-exec-output` (SEEO), показ терминала клиента — change `show-terminal-output-in-tool-call` (STO), Q8 снят). Источник истины — `design.md`, `proposal.md` и дельты спецификаций; при расхождении прав `design.md`. Пометка «план» — то, чего в коде ещё нет: расширения `terminalEvents` и `background`, `AgentSession.backgroundJobs`, представление вывода в клиенте, пакет `codelab_process_io` (отдельный change П3). Итерации 1–3 `add-background-jobs` (локальный режим, журнал, терминал клиента с опросом) — в коде или в ветке итерации 3.
+Иллюстрация к `design.md` (модели A и B; решения Q1–Q7 от 2026-12-12, модель B и Q8–Q14 — решение пользователя 2026-12-13: итерация 1 — модель B, итерация 2 — модель A; Q15–Q18 — 2026-12-14: встроенный агент через терминал клиента — change `show-embedded-exec-output` (SEEO), показ терминала клиента — change `show-terminal-output-in-tool-call` (STO), Q8 снят). Источник истины — `design.md`, `proposal.md` и дельты спецификаций; при расхождении прав `design.md`. Пометка «план» — то, чего в коде ещё нет: расширения `terminalEvents` и `background`, `AgentSession.backgroundJobs`, представление вывода в клиенте, пакет `codelab_process` (отдельный change П3 `add-client-process-tree-termination`, не влит). Итерации 1–3 `add-background-jobs` (локальный режим, журнал, терминал клиента с опросом) — в коде или в ветке итерации 3.
 
 ## 1. Где идёт процесс и откуда UI берёт вывод
 
@@ -227,7 +227,7 @@ flowchart TB
     TEST -.dev.-> CACP
 ```
 
-Новых пакетов и рёбер нет: правила сторожа и граф `README.md` не меняются (D11). Пакет `codelab_process_io` вводит отдельный change П3 и для этого change не нужен.
+Новых пакетов и рёбер нет: правила сторожа и граф `README.md` не меняются (D11). Пакет `codelab_process` вводит отдельный change П3 `add-client-process-tree-termination` и для этого change не нужен.
 
 ## 10. Модель A: путь одной фоновой команды по пакетам
 

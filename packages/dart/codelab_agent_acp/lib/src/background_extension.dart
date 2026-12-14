@@ -143,6 +143,28 @@ final class BackgroundOutputSender {
     _ensureSubscribed();
   }
 
+  var _exitHolds = 0;
+
+  /// Удерживает `_codelab/background/exit` до [releaseExit]: ответ на
+  /// `_codelab/background/kill` должен уйти раньше `exit` остановленной им
+  /// задачи (agent-acp-server «Остановка»: «ответ ... затем exit»). `output`
+  /// удержание не касается.
+  void holdExit() => _exitHolds++;
+
+  /// Снимает одно удержание [holdExit]; когда оно последнее, отложенные `exit`
+  /// уходят.
+  void releaseExit() {
+    if (_exitHolds > 0) {
+      _exitHolds--;
+    }
+    if (_exitHolds > 0 || _disposed) {
+      return;
+    }
+    for (final stream in _streams.values.toList()) {
+      _pump(stream);
+    }
+  }
+
   /// Кадр с меткой вызова задачи [jobId] уже в очереди: вывод может идти
   /// (порядок «метка → output» держит одна очередь соединения, ACP-3).
   void arm(JobId jobId) {
@@ -272,7 +294,7 @@ final class BackgroundOutputSender {
       }
     }
     final done = stream.settled;
-    if (done != null && stream.cursor >= slice.total) {
+    if (done != null && stream.cursor >= slice.total && _exitHolds == 0) {
       stream.exitSent = true;
       _send(
         acp.JsonRpcMessage.notification(

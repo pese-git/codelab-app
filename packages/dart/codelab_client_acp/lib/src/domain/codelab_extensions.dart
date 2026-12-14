@@ -21,6 +21,12 @@ const _supportedExtensionVersion = 1;
 /// `add-session-management-actions`, D3: агент подтверждает его эхом и
 /// только тогда отдаёт `archived` в `session/list` и `session_info_update`).
 ///
+/// Ключ `background` (вывод фоновых задач агента, change
+/// `stream-background-job-output`, D14, D17) в эту константу НЕ входит:
+/// клиент объявляет его только по флагу хоста `showBackgroundOutput`, потому
+/// что хост без показа вывода (терминальный клиент, Q10) не должен получать
+/// поток. Ключ добавляет [codelabClientExtensionsMetaFor].
+///
 /// Для чего: `initialize` кладёт его в `ClientCapabilities.meta`; агент
 /// отвечает блоком объявлений, только если этот объект пришёл. Других
 /// полей вне `_meta` для этого нет.
@@ -33,6 +39,27 @@ const Map<String, Object?> codelabClientExtensionsMeta = {
     'sessionActions': {'version': _supportedExtensionVersion},
   },
 };
+
+/// Блок `clientCapabilities._meta` для `initialize` с учётом флага хоста.
+///
+/// Почему: `background` объявляется только тем хостом, который показывает
+/// вывод (D17); остальные ключи общие для всех клиентов.
+///
+/// Как использовать: [showBackgroundOutput] `false` возвращает
+/// [codelabClientExtensionsMeta] как есть.
+Map<String, Object?> codelabClientExtensionsMetaFor({
+  required bool showBackgroundOutput,
+}) {
+  if (!showBackgroundOutput) {
+    return codelabClientExtensionsMeta;
+  }
+  return {
+    'codelab': {
+      ...(codelabClientExtensionsMeta['codelab']! as Map<String, Object?>),
+      'background': {'version': _supportedExtensionVersion},
+    },
+  };
+}
 
 /// Расширения CodeLab, согласованные при `initialize`.
 ///
@@ -55,6 +82,7 @@ final class CodelabExtensions {
     this.usage = false,
     this.usageLedger = false,
     this.sessionActions = false,
+    this.background = false,
     this.subagentsMaxDepth,
   });
 
@@ -87,6 +115,7 @@ final class CodelabExtensions {
       usage: known('usage') != null,
       usageLedger: known('usageLedger') != null,
       sessionActions: known('sessionActions') != null,
+      background: known('background') != null,
       subagentsMaxDepth: maxDepth is int && maxDepth > 0 ? maxDepth : null,
     );
   }
@@ -109,6 +138,14 @@ final class CodelabExtensions {
   /// `archive`, `delete`, а `archived` приходит от агента. Одно согласование
   /// на весь набор; клиент ключ объявляет сам.
   final bool sessionActions;
+
+  /// Агент подтвердил `background: {"version": 1}` (change
+  /// `stream-background-job-output`, D14): он шлёт `_codelab/background/*` и
+  /// `_meta.codelab.background` и принимает `_codelab/background/kill`.
+  /// Само по себе согласие агента ничего не включает: клиент объявляет ключ
+  /// только по флагу хоста (`showBackgroundOutput`), и приложение требует
+  /// обеих сторон. Та же оговорка про `1.0` на web, что и у остальных ключей.
+  final bool background;
 
   /// `subagents.maxDepth`; `null` — не объявлено или неверной формы.
   final int? subagentsMaxDepth;

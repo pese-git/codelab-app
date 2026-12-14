@@ -8,7 +8,7 @@
     "15-Extensibility.md#custom-notifications",
     "15-Extensibility.md#the-_meta-field"
   ],
-  "description": "Поток вывода фоновой задачи (change stream-background-job-output, задача 1.14, D8, D14; agent-acp-server, acp-protocol-client): клиент объявил clientCapabilities._meta.codelab.background, профиль embedded-cli, режим bypass. Модель вызывает exec с run_in_background: true; финальный tool_call_update несёт _meta.codelab.background {jobId, kind: local}, терминала клиента (terminal/*) нет. Агент шлёт уведомления _codelab/background/output с offset 0 и далее (7 байт UTF-8 на чанк), клиент останавливает задачу запросом _codelab/background/kill, получает {state: killed} и уведомление _codelab/background/exit (state killed, killedBy user). Следующий ход модели начинается с уведомления об остановке пользователем (JOB-11, кадров ленты оно не даёт). Исполнитель агентской роли (задача 1.15) подаёт заданные чанки через _FixtureBackgroundEnv; id задачи и 50 мс объединения детерминируют SequentialIdGenerator и FakeClock. Драйвер test-scenario пропускает фикстуру для codelab-agent и embedded (cli-scenario-driver). acp/tool-exec-background-local без background не меняется.",
+  "description": "Поток вывода фоновой задачи (change stream-background-job-output, задача 1.14, D8, D14; agent-acp-server, acp-protocol-client): клиент объявил clientCapabilities._meta.codelab.background, профиль embedded-cli, режим bypass. Модель вызывает exec с run_in_background: true; финальный tool_call_update несёт _meta.codelab.background {jobId, kind: local}, терминала клиента (terminal/*) нет. Агент шлёт уведомления _codelab/background/output с offset 0 и далее (7 байт UTF-8 на чанк), клиент останавливает задачу запросом _codelab/background/kill, получает {state: killed} и уведомление _codelab/background/exit (state killed, killedBy user). Следующий ход модели получает уведомление об остановке пользователем (JOB-11) отдельным сообщением перед словами пользователя; кадров ленты оно не даёт, его текст проверяет агентский драйвер по запросам модели. Исполнитель агентской роли (задача 1.15) подаёт заданные чанки через _FixtureBackgroundEnv; id задачи и 50 мс объединения детерминируют SequentialIdGenerator и FakeClock. Драйвер test-scenario пропускает фикстуру для codelab-agent и embedded (cli-scenario-driver). acp/tool-exec-background-local без background не меняется.",
   "goals": [
     "T-10"
   ],
@@ -75,7 +75,7 @@
         "expect": {
           "lastMessage": {
             "role": "user",
-            "$textContains": "stopped by the user"
+            "$textContains": "Что с задачей?"
           }
         },
         "reply": [

@@ -219,6 +219,14 @@ sealed class ToolCallRecord with _$ToolCallRecord {
     /// `add-subagents-and-tasks`, D21, D47 Т9); `null` — вызов корня.
     /// Поздний кадр без поля родителя не стирает его (как `outcome`).
     String? parentToolCallId,
+
+    /// `_meta.codelab.background` вызова `exec`, запустившего фоновую задачу:
+    /// `{jobId, kind}`, в реплее `session/load` ещё и `state` (change
+    /// `stream-background-job-output`, D14, D17). Значения не проверяются:
+    /// терпимый разбор — у kit (`codelab_client_core`). Поздний кадр без
+    /// метки её не стирает (как `outcome`); `null` — вызов без метки
+    /// (агент без расширения или обычный вызов).
+    Map<String, Object?>? backgroundMeta,
   }) = _ToolCallRecord;
 
   factory ToolCallRecord.fromToolCall(
@@ -240,6 +248,7 @@ sealed class ToolCallRecord with _$ToolCallRecord {
           ? null
           : outcomeOf(toolCall.meta),
       parentToolCallId: parentToolCallIdOf(toolCall.meta),
+      backgroundMeta: backgroundMetaOf(toolCall.meta),
     );
   }
 }
@@ -250,6 +259,15 @@ Map<String, Object?>? subagentMetaOf(Map<String, Object?>? meta) {
   final codelab = meta?['codelab'];
   final subagent = codelab is Map ? codelab['subagent'] : null;
   return subagent is Map ? subagent.cast<String, Object?>() : null;
+}
+
+/// `_meta.codelab.background` кадра вызова как есть; `null` при любой
+/// неверной форме (терпимый разбор, как у [subagentMetaOf]: отказа обработки
+/// обновления нет). Форму `jobId`, `kind`, `state` проверяет клиентское ядро.
+Map<String, Object?>? backgroundMetaOf(Map<String, Object?>? meta) {
+  final codelab = meta?['codelab'];
+  final background = codelab is Map ? codelab['background'] : null;
+  return background is Map ? background.cast<String, Object?>() : null;
 }
 
 /// `_meta.codelab.outcome` кадра; `null` при отсутствии или неверной форме

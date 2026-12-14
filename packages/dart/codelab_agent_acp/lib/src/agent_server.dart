@@ -1200,6 +1200,10 @@ final class _Connection {
         'state': job.state.wire,
       },
     );
+    // Ответ уходит раньше `exit` задачи (agent-acp-server «Остановка»):
+    // удержание снимается событием позже микрозадач, в которых ответ ставится
+    // в исходящую очередь соединения.
+    unawaited(Future<void>(bridge.releaseBackgroundExit));
     return Reply({'state': job.state.wire});
   }
 

@@ -9,6 +9,8 @@
 // красными только тесты этого change. Гонок и таймеров нет: порядок кадров
 // задаёт сам тест прямыми `emitInbound`.
 
+import 'dart:async';
+
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
 import 'package:codelab_client_acp/codelab_client_acp.dart';
@@ -98,20 +100,110 @@ Map<String, Object?> replayCall(
   },
 };
 
+/// Транспорт «прежнего соединения»: подписка на `inbound` не снимается при
+/// замене, а `close` ничего не закрывает, поэтому кадр доходит до ядра позже
+/// замены — модель позднего события (`streaming.md` §9). Обычный
+/// `FakeAcpTransport` после замены закрыт и на `emitInbound` бросает. Тот же
+/// приём, что в `codelab_client_acp/test/application/background_extension_test.dart`.
+final class LateTransport implements AcpTransport {
+  LateTransport(this.inner);
+
+  final FakeAcpTransport inner;
+
+  @override
+  Stream<JsonRpcMessage> get inbound => _NoCancelStream(inner.inbound);
+
+  @override
+  Stream<AcpTransportEvent> get events => inner.events;
+
+  @override
+  AcpTransportState get state => inner.state;
+
+  @override
+  Future<void> start() => inner.start();
+
+  @override
+  Future<void> send(JsonRpcMessage message) => inner.send(message);
+
+  @override
+  Future<void> close({Duration? timeout}) async {}
+
+  void emitInbound(JsonRpcMessage message) => inner.emitInbound(message);
+}
+
+final class _NoCancelStream extends Stream<JsonRpcMessage> {
+  _NoCancelStream(this._source);
+
+  final Stream<JsonRpcMessage> _source;
+
+  @override
+  StreamSubscription<JsonRpcMessage> listen(
+    void Function(JsonRpcMessage event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => _NoCancelSubscription(
+    _source.listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    ),
+  );
+}
+
+final class _NoCancelSubscription
+    implements StreamSubscription<JsonRpcMessage> {
+  _NoCancelSubscription(this._inner);
+
+  final StreamSubscription<JsonRpcMessage> _inner;
+
+  @override
+  Future<void> cancel() => Future<void>.value();
+
+  @override
+  void onData(void Function(JsonRpcMessage data)? handleData) =>
+      _inner.onData(handleData);
+
+  @override
+  void onError(Function? handleError) => _inner.onError(handleError);
+
+  @override
+  void onDone(void Function()? handleDone) => _inner.onDone(handleDone);
+
+  @override
+  void pause([Future<void>? resumeSignal]) => _inner.pause(resumeSignal);
+
+  @override
+  void resume() => _inner.resume();
+
+  @override
+  bool get isPaused => _inner.isPaused;
+
+  @override
+  Future<E> asFuture<E>([E? futureValue]) => _inner.asFuture(futureValue);
+}
+
 /// Рабочее пространство, подключённое к агенту на [transport].
 final class BackgroundAgent {
   /// [capabilities] — что агент объявит в `initialize`; [host] — флаг хоста
   /// `showBackgroundOutput` (по умолчанию включён: это единственное, чем
   /// отличается app от CLI, Q10).
+  ///
+  /// [lateTransports] — резолвер отдаёт ядру клиента [LateTransport] поверх
+  /// текущего [transport]; обёртки копятся в [opened] (сценарий «поздний
+  /// кадр прежнего соединения»).
   BackgroundAgent({
     AgentCapabilities capabilities = backgroundCapabilities,
     bool host = true,
-  }) : this._(RecordingLogger(), capabilities, host);
+    bool lateTransports = false,
+  }) : this._(RecordingLogger(), capabilities, host, lateTransports);
 
   BackgroundAgent._(
     RecordingLogger log,
     AgentCapabilities capabilities,
     bool host,
+    this.lateTransports,
   ) : logger = log,
       application = AcpClientApplication(
         transport: FakeAcpTransport(),
@@ -130,9 +222,23 @@ final class BackgroundAgent {
   /// открытии, поэтому [restartAgent] подменяет агента для `reconnect`.
   var transport = FakeAcpTransport();
 
+  final bool lateTransports;
+
+  /// Обёртки, отданные ядру клиента, по порядку открытия.
+  final opened = <LateTransport>[];
+
+  AcpTransport _open() {
+    if (!lateTransports) {
+      return transport;
+    }
+    final late = LateTransport(transport);
+    opened.add(late);
+    return late;
+  }
+
   late final ClientWorkspace workspace = ClientWorkspace(
     backend: AcpClientBackend(application),
-    resolvers: [ConfigTransportResolver(stdio: (_) => transport)],
+    resolvers: [ConfigTransportResolver(stdio: (_) => _open())],
     logger: logger,
   );
 

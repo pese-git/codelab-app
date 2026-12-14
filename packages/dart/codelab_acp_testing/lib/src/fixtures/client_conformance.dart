@@ -565,14 +565,20 @@ List<FixtureFrame> _handshake(AcpFixture fixture) {
           // `add-session-management-actions`, D3; acp-golden-fixtures
           // «Клиентский прогон журнала», «Клиентский прогон действий над
           // сессией»).
+          // `background` (change `stream-background-job-output`, D14): агент
+          // отвечает ключом, объявленным клиентом, без чего клиент не шлёт
+          // `_codelab/background/kill` и не принимает поток.
           if (fixture.extensions.contains('usageLedger') ||
-              fixture.extensions.contains('sessionActions'))
+              fixture.extensions.contains('sessionActions') ||
+              fixture.extensions.contains('background'))
             '_meta': {
               'codelab': {
                 if (fixture.extensions.contains('usageLedger'))
                   'usageLedger': {'version': 1},
                 if (fixture.extensions.contains('sessionActions'))
                   'sessionActions': {'version': 1},
+                if (fixture.extensions.contains('background'))
+                  'background': {'version': 1},
               },
             },
         },

@@ -271,7 +271,17 @@ Future<AgentUnderTest> startAgent(
       // Процесс — детерминированная пустышка: работает до `kill()`, реальная
       // оболочка не нужна (`tool-exec-background-local`).
       localEnv: setup.profile.startsWith('embedded-')
-          ? (cwd) => _FixtureBackgroundEnv(LocalExecutionEnv(cwd: cwd))
+          ? (cwd) => _FixtureBackgroundEnv(
+              LocalExecutionEnv(cwd: cwd),
+              // Фикстура `tool-exec-background-local-stream`: процесс
+              // выдаёт заданные чанки (D8, D14 change
+              // `stream-background-job-output`).
+              chunks:
+                  setup.fixture.id == 'acp/tool-exec-background-local-stream'
+                  ? const ['tick 1\n', 'tick 2\n']
+                  : const [],
+              clock: clock,
+            )
           : null,
       localListing: (cwd) => LocalExecutionEnv(cwd: cwd),
       // Рабочая папка прогона — настоящий каталог ОС (C:\... на Windows).
@@ -281,7 +291,7 @@ Future<AgentUnderTest> startAgent(
     clock: clock,
   );
   unawaited(server.serve(transport));
-  return _ServedAgent(server, model, mcp, home, sessionsDir);
+  return _ServedAgent(server, model, mcp, home, sessionsDir, setup.fixture.id);
 }
 
 final class _ServedAgent implements AgentUnderTest {
@@ -291,7 +301,11 @@ final class _ServedAgent implements AgentUnderTest {
     this._mcp,
     this._home,
     this._sessionsDir,
+    this._fixtureId,
   );
+
+  /// Идентификатор проигрываемой фикстуры.
+  final String _fixtureId;
 
   final AcpAgentServer _server;
   final ScriptedStreamFunction _model;
@@ -304,6 +318,16 @@ final class _ServedAgent implements AgentUnderTest {
   @override
   void verify() {
     _model.verify();
+    // Фикстура `tool-exec-background-local-stream`: уведомление об остановке
+    // пользователем (JOB-11) идёт отдельным сообщением перед словами
+    // пользователя, поэтому `lastMessage` шага его не видит — запросы модели
+    // проверяются напрямую.
+    if (_fixtureId == 'acp/tool-exec-background-local-stream') {
+      expect(
+        jsonEncode(_model.requests.last.messages),
+        contains('stopped by the user'),
+      );
+    }
     _mcp.verify();
   }
 
@@ -742,9 +766,20 @@ final class _ConfigServerRouting implements McpTransportFactory {
 /// `add-background-jobs`, D3, D19; фикстура `acp/tool-exec-background-local`).
 final class _FixtureBackgroundEnv
     implements ExecutionEnv, DirectoryListing, BackgroundShell {
-  _FixtureBackgroundEnv(this._inner);
+  _FixtureBackgroundEnv(
+    this._inner, {
+    this.chunks = const [],
+    required this.clock,
+  });
 
   final LocalExecutionEnv _inner;
+
+  /// Чанки вывода, которые процесс-пустышка отдаёт после запуска.
+  final List<String> chunks;
+
+  /// Часы прогона: продвигаются между чанками, чтобы окно объединения
+  /// вывода (50 мс, D14) не склеило чанки в один кадр.
+  final FakeClock clock;
 
   @override
   String get cwd => _inner.cwd;
@@ -753,7 +788,7 @@ final class _FixtureBackgroundEnv
   Future<Result<BackgroundProcess, ExecError>> spawn(
     String command,
     BackgroundExecOptions options,
-  ) async => Ok(_FixtureProcess());
+  ) async => Ok(_FixtureProcess(chunks, clock));
 
   @override
   Future<Result<String, FileError>> readText(
@@ -782,6 +817,30 @@ final class _FixtureBackgroundEnv
 
 /// Процесс-пустышка: не выходит сам, `kill()` завершает его сигналом.
 final class _FixtureProcess implements BackgroundProcess {
+  _FixtureProcess(List<String> chunks, FakeClock clock) {
+    if (chunks.isNotEmpty) {
+      unawaited(_emit(chunks, clock));
+    }
+  }
+
+  /// Чанки идут после реальной паузы: ход со скриптовой моделью к этому
+  /// времени уже завершён, поэтому `output` следует за ответом на
+  /// `session/prompt`, как в фикстуре. Между чанками — пауза, за которую
+  /// предыдущий уже отправлен, и сдвиг часов на окно объединения (50 мс,
+  /// D14): кадры `output` детерминированы — по одному на чанк, `offset` растёт
+  /// на 7 байт.
+  Future<void> _emit(List<String> chunks, FakeClock clock) async {
+    for (var i = 0; i < chunks.length; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      if (_chunks.isClosed) {
+        return;
+      }
+      _chunks.add(chunks[i]);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await clock.elapse(const Duration(milliseconds: 50));
+    }
+  }
+
   final _chunks = StreamController<String>();
   final _exited = Completer<ExecExit>();
 

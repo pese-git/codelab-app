@@ -82,8 +82,13 @@ void main() {
   Future<void> open({
     AgentCapabilities capabilities = backgroundCapabilities,
     bool host = true,
+    bool lateTransports = false,
   }) async {
-    agent = BackgroundAgent(capabilities: capabilities, host: host);
+    agent = BackgroundAgent(
+      capabilities: capabilities,
+      host: host,
+      lateTransports: lateTransports,
+    );
     await agent.start();
     session = await agent.newSession('s1');
     final prompt = agent.next(sessionPromptMethod);
@@ -337,7 +342,10 @@ void main() {
 
   group('Догон после переподключения', () {
     setUp(() async {
-      await open(capabilities: backgroundLoadCapabilities);
+      await open(
+        capabilities: backgroundLoadCapabilities,
+        lateTransports: true,
+      );
       startLocalJob();
       // Клиент принял 6 байт вывода `job_1`.
       agent.output(offset: 0, text: 'hello\n');
@@ -381,7 +389,7 @@ void main() {
 
     test('уведомление прежнего соединения после замены транспорта не '
         'меняет представление (§9)', () async {
-      final previous = agent.transport;
+      final previous = agent.opened.single;
       agent.restartAgent();
       final load = agent.next(sessionLoadMethod);
       final reconnecting = agent.workspace.reconnect();

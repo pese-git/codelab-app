@@ -3,6 +3,7 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 
 import '../fake_acp_transport.dart';
 import 'client_conformance.dart';
+import 'fixture.dart';
 
 /// Пользователь клиента для прогона фикстур: выполняет действия, которые
 /// порождают `c2a`-кадры фикстуры.
@@ -36,7 +37,21 @@ final class ClientFixtureUser {
         textFileReader: env.fileSystem,
         textFileWriter: env.fileSystem,
         terminalProcessRunner: env.terminal,
+        // Хост, показывающий вывод фоновых задач, объявляет `background`;
+        // фикстура задаёт это в `setup.clientCapabilities._meta.codelab`
+        // (change `stream-background-job-output`, D8, D17).
+        showBackgroundOutput: _declaresBackground(env.fixture),
       );
+
+  static bool _declaresBackground(AcpFixture fixture) {
+    final meta = fixture.setup.clientCapabilities?['_meta'];
+    final codelab = meta is Map ? meta['codelab'] : null;
+    return codelab is Map && codelab['background'] != null;
+  }
+
+  /// Итоги `_codelab/background/kill` по порядку: ответ агента или ошибка
+  /// (исход сценария, а не сбой драйвера).
+  final backgroundKillResults = <Object>[];
 
   final ClientFixtureEnvironment env;
   final AcpClientApplication app;
@@ -171,6 +186,22 @@ final class ClientFixtureUser {
                 onError: usageLedgerErrors.add,
               ),
         );
+      case '_codelab/background/kill':
+        // Остановка из UI: `jobId` берётся из метки вызова, которую клиент
+        // принял из кадров агента (D14), а не из кадра фикстуры.
+        final params = expected['params']! as Map<String, Object?>;
+        final sessionId = SessionId(params['sessionId']! as String);
+        step.track(
+          app
+              .requestKillBackgroundJob(
+                sessionId: sessionId,
+                jobId: _backgroundJobId(sessionId),
+              )
+              .then<void>(
+                backgroundKillResults.add,
+                onError: backgroundKillResults.add,
+              ),
+        );
       case 'session/cancel':
         step.track(app.cancelTurn(CancelTurnCommand(sessionId: _session.id)));
       case 'session/set_config_option':
@@ -225,6 +256,19 @@ final class ClientFixtureUser {
           sessionActionResults.add(error);
         },
       );
+
+  String _backgroundJobId(SessionId sessionId) {
+    final session = app.sessions.singleWhere((s) => s.id == sessionId);
+    for (final turn in session.turns) {
+      for (final record in turn.toolCalls.values) {
+        final job = record.backgroundMeta?['jobId'];
+        if (job is String) {
+          return job;
+        }
+      }
+    }
+    throw StateError('no background job in session ${sessionId.value}');
+  }
 
   AcpSession get _session => app.sessions.single;
 

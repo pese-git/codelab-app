@@ -19,6 +19,8 @@ import '../session/session_views.dart';
 import '../session/subagent_rows.dart';
 import '../transcript/transcript_item.dart';
 import '../transcript/transcript_projector.dart';
+import '../background/background_events.dart';
+import '../background/background_outputs.dart';
 import '../usage/usage_decoder.dart';
 import '../usage/usage_fold.dart';
 import '../usage/usage_ledger_decoder.dart';
@@ -361,6 +363,16 @@ abstract interface class SessionHandle {
   /// no-op. Показываемое значение приходит из ответа агента, а не
   /// выставляется заранее. Ошибка — диагностика и исключение вызывающему.
   Future<void> setConfigOption(String configId, String valueId);
+
+  /// Останавливает фоновую задачу вызова [toolCallId] по просьбе
+  /// пользователя: `_codelab/background/kill` (change
+  /// `stream-background-job-output`, D13, D14).
+  ///
+  /// Только при `SessionView.backgroundOutputs[toolCallId]?.canStop`; иначе
+  /// [ClientWorkspaceException] без запроса. Результат на представление не
+  /// влияет напрямую: завершение показывает `_codelab/background/exit`.
+  /// Ошибка агента — `BackgroundKillException` (диагностика пишется).
+  Future<void> stopBackgroundJob(ToolCallId toolCallId);
 }
 
 /// Реализация [ClientWorkspace] по умолчанию.
@@ -390,6 +402,9 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     );
     _sessionSubscription = backend.sessionChanges.listen(_handleSession);
     _usageSubscription = backend.usageNotifications.listen(_handleUsage);
+    _backgroundSubscription = backend.backgroundNotifications.listen(
+      _handleBackground,
+    );
     protocolFrames = ProtocolFrameLog(backend: backend, logger: _logger);
   }
 
@@ -516,6 +531,22 @@ final class DefaultClientWorkspace implements ClientWorkspace {
   /// Подписка на `_codelab/session/usage`: владелец — рабочее пространство,
   /// `dispose` её отменяет (`AGENTS.md` §9).
   late final StreamSubscription<UsageNotification> _usageSubscription;
+
+  /// Подписка на `_codelab/background/output|exit` (D14, D17): владелец —
+  /// рабочее пространство, отменяется в [dispose].
+  late final StreamSubscription<BackgroundNotification> _backgroundSubscription;
+
+  static const _backgroundDecoder = BackgroundEventDecoder();
+
+  /// Уведомления вывода фоновых задач сессии, которую ещё грузят и которой
+  /// нет в рабочем пространстве: догон агента приходит сразу за ответом
+  /// `session/load`, раньше регистрации сессии. Применяются в [_track];
+  /// при сбое загрузки отбрасываются.
+  final _pendingBackground = <SessionId, List<BackgroundEvent>>{};
+
+  /// Предел [_pendingBackground] на сессию: загрузка короткая, а вывод
+  /// недоверенный (D18).
+  static const _maxPendingBackground = 1024;
   final Logger _logger;
   static const _usageDecoder = UsageDecoder();
 
@@ -1183,6 +1214,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       _reloading.remove(id);
       // Сессия не зарегистрирована (сбой загрузки): ожидавший снимок
       // отбрасывается, состояние рабочего пространства не меняется (D10).
+      _pendingBackground.remove(id);
       final dropped = _pendingUsage.remove(id);
       if (dropped != null) {
         _logger
@@ -1551,6 +1583,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     _unread.remove(id);
     _loading.remove(id);
     _pendingUsage.remove(id);
+    _pendingBackground.remove(id);
     _ledgerFlights.remove(id);
     _agentArchived.remove(id);
     // Запись организации (закрепление, `archivedLocal`, снимок) стирается:
@@ -1811,6 +1844,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     await _connectionSubscription.cancel();
     await _sessionSubscription.cancel();
     await _usageSubscription.cancel();
+    await _backgroundSubscription.cancel();
     await protocolFrames.dispose();
     for (final handle in _handles.values) {
       await handle.close();
@@ -1966,7 +2000,85 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     _ledgerWarned.clear();
     for (final handle in _handles.values) {
       handle.resetUsage();
+      // Согласование `background` — свойство соединения: представления
+      // пересобираются по новому (D14). Принятый вывод сохраняется.
+      handle.refreshBackground();
     }
+  }
+
+  /// Уведомление `_codelab/background/output|exit` (D14, D17, D18): проверка
+  /// формы, поколения и сессии, затем идемпотентное применение по `offset`.
+  ///
+  /// Во всех записях — только коды причин и счётчики, без текста вывода
+  /// (`AGENTS.md` §16, D18).
+  void _handleBackground(BackgroundNotification notification) {
+    final log = _logger.withCorrelation(
+      connectionGeneration: notification.generation,
+    );
+    // Кадры прежнего соединения ядро клиента отсеивает до маршрутизации;
+    // здесь страховка от уведомления, пережившего замену транспорта.
+    if (notification.generation != _backend.generation) {
+      log.debug('background.dropped', context: {'reason': 'stale_generation'});
+      return;
+    }
+    final event = _backgroundDecoder.decode(
+      notification.method,
+      notification.params,
+      onReject: (reason) =>
+          log.debug('background.dropped', context: {'reason': reason}),
+    );
+    if (event == null) {
+      return;
+    }
+    final sessionId = SessionId(event.sessionId);
+    final sessionLog = log.withCorrelation(
+      sessionId: event.sessionId,
+      connectionGeneration: notification.generation,
+    );
+    final handle = _handles[sessionId];
+    if (handle == null) {
+      if (_reloading.contains(sessionId)) {
+        final waiting = _pendingBackground.putIfAbsent(sessionId, () => []);
+        if (waiting.length < _maxPendingBackground) {
+          waiting.add(event);
+        } else {
+          sessionLog.debug(
+            'background.dropped',
+            context: {'reason': 'pending_overflow'},
+          );
+        }
+        return;
+      }
+      sessionLog.debug(
+        'background.dropped',
+        context: {'reason': 'unknown_session'},
+      );
+      return;
+    }
+    _deliverBackground(handle, event, sessionLog);
+  }
+
+  void _deliverBackground(
+    _SessionHandle handle,
+    BackgroundEvent event,
+    Logger log,
+  ) {
+    final result = handle.applyBackground(event);
+    if (result == BackgroundDelivery.applied) {
+      return;
+    }
+    log.debug(
+      'background.dropped',
+      context: {
+        'reason': switch (result) {
+          BackgroundDelivery.duplicate => 'duplicate',
+          BackgroundDelivery.afterExit => 'after_exit',
+          BackgroundDelivery.unknownJob => 'unknown_job',
+          BackgroundDelivery.applied => 'applied',
+        },
+        'job_id': event.jobId,
+      },
+    );
   }
 
   /// Снимок `_codelab/session/usage` (D7, D14, D21 Т4, Т5): разбор, свёртка
@@ -2102,6 +2214,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       clock: clock,
       usageDeclared: () => _usageDeclared,
       ledgerDeclared: () => _ledgerDeclared,
+      backgroundNegotiated: () => _backend.backgroundNegotiated,
     );
     _handles[session.id] = handle;
     _order.insert(0, session.id);
@@ -2110,6 +2223,17 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     final waiting = _pendingUsage.remove(session.id);
     if (waiting != null) {
       handle.applyUsage(waiting.snapshot, generation: waiting.generation);
+    }
+    // Догон вывода фоновых задач, пришедший до регистрации сессии (D14).
+    final pendingBackground = _pendingBackground.remove(session.id);
+    if (pendingBackground != null) {
+      for (final event in pendingBackground) {
+        _deliverBackground(
+          handle,
+          event,
+          _logger.withCorrelation(sessionId: session.id.value),
+        );
+      }
     }
     return handle;
   }
@@ -2366,6 +2490,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     required DateTime Function() clock,
     required bool Function() usageDeclared,
     required bool Function() ledgerDeclared,
+    required bool Function() backgroundNegotiated,
   }) : id = session.id,
        cwd = session.cwd,
        _session = session,
@@ -2378,6 +2503,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
        _clock = clock,
        _usageDeclared = usageDeclared,
        _ledgerDeclared = ledgerDeclared,
+       _background = BackgroundOutputs(negotiated: backgroundNegotiated),
        _usage = UsageFold.initial(declared: usageDeclared()) {
     _projector.apply(session);
     _current = _sessionFields(
@@ -2431,6 +2557,10 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
 
   /// Объявил ли агент текущего соединения `usageLedger` (D7, D10).
   final bool Function() _ledgerDeclared;
+
+  /// Представления вывода фоновых задач сессии (D14, D17): владелец состояния
+  /// и его буферов; живёт, пока жива сессия в клиенте.
+  final BackgroundOutputs _background;
 
   /// Номер «эпохи» журнала: растёт при сбросе (смена соединения,
   /// `session/load`). Ответ запроса, отправленного в прежней эпохе, не
@@ -2824,6 +2954,70 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     );
   }
 
+  /// Применяет уведомление вывода фоновой задачи (D14, D17); ревизия растёт
+  /// только при [BackgroundDelivery.applied] (повтор состояние не меняет).
+  BackgroundDelivery applyBackground(BackgroundEvent event) {
+    final result = switch (event) {
+      BackgroundOutputEvent() => _background.applyOutput(event),
+      BackgroundExitEvent() => _background.applyExit(event),
+    };
+    if (result == BackgroundDelivery.applied) {
+      _publish(
+        _current.copyWith(
+          revision: _current.revision + 1,
+          backgroundOutputs: _background.views,
+        ),
+      );
+    }
+    return result;
+  }
+
+  /// Согласование `background` изменилось с новым соединением: пересобирает
+  /// представления; ревизия растёт, только если вид изменился.
+  void refreshBackground() {
+    _background.invalidate();
+    final views = _background.views;
+    if (views == _current.backgroundOutputs) {
+      return;
+    }
+    _publish(
+      _current.copyWith(
+        revision: _current.revision + 1,
+        backgroundOutputs: views,
+      ),
+    );
+  }
+
+  @override
+  Future<void> stopBackgroundJob(ToolCallId toolCallId) async {
+    final jobId = _background.stopJobIdOf(toolCallId);
+    if (jobId == null) {
+      throw ClientWorkspaceException(
+        'Background job of call ${toolCallId.value} cannot be stopped.',
+      );
+    }
+    final BackgroundKillReply reply;
+    try {
+      reply = await _backend.requestKillBackgroundJob(
+        sessionId: id,
+        jobId: jobId,
+      );
+    } on Object catch (error) {
+      _error(
+        'background',
+        'Failed to stop background job $jobId: ${_failureText(error)}',
+      );
+      rethrow;
+    }
+    // Итог остановки приходит уведомлением `exit` (D14); ответ нового
+    // соединения на запрос старого сюда не доходит: ожидающий запрос
+    // завершается ошибкой при замене транспорта.
+    _info(
+      'background',
+      'Stopped background job $jobId (state: ${reply.state}).',
+    );
+  }
+
   /// Применяет [snapshot] соединения поколения [generation]; `false` —
   /// дубль или опоздание, ревизия не растёт (D7, VIEW-6).
   bool applyUsage(UsageSnapshot snapshot, {required int generation}) {
@@ -2856,6 +3050,9 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
 
   /// Поля представления, которые выводятся из снимка сессии ядра.
   SessionView _sessionFields(SessionView view, AcpSession session) {
+    // Записи вывода создаются по меткам кадров вызовов (D17); буферы
+    // существующих записей не трогаются и переживают реплей `session/load`.
+    _background.sync(session);
     final status = _link == _Link.detached
         ? SessionStatusView.detached
         : SessionStatusView.of(session.status);
@@ -2886,6 +3083,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
       pendingApprovals: pendingApprovalViews(session),
       approvalWaits: approvalWaitViews(session),
       plan: plan,
+      backgroundOutputs: _background.views,
     );
   }
 
