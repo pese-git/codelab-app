@@ -229,6 +229,15 @@ Widget codelabTranscriptPanelPreview() {
             status: CodeLabToolCallStatus.running,
             label: 'Run',
             detail: 'fvm dart analyze packages/flutter/codelab_ui',
+            stopLabel: 'Stop',
+            onStop: _previewNoop,
+            terminals: [
+              CodeLabToolCallTerminal(
+                title: 'Running',
+                running: true,
+                lines: ['Analyzing codelab_ui...', 'No issues found!'],
+              ),
+            ],
           ),
           CodeLabNoticeRow(
             id: 'notice-1',
@@ -1569,3 +1578,6 @@ class _PreviewPlanList extends StatelessWidget {
   Widget build(BuildContext context) =>
       CodeLabProgressChecklist.list(entries: _previewPlan);
 }
+
+/// Заглушка действия «Stop» для превью: кит не выполняет остановку.
+void _previewNoop() {}

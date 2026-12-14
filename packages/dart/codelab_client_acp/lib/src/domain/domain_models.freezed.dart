@@ -2036,7 +2036,13 @@ mixin _$ToolCallRecord {
 /// id вызова родителя на проводе (design.md change
 /// `add-subagents-and-tasks`, D21, D47 Т9); `null` — вызов корня.
 /// Поздний кадр без поля родителя не стирает его (как `outcome`).
- String? get parentToolCallId;
+ String? get parentToolCallId;/// `_meta.codelab.background` вызова `exec`, запустившего фоновую задачу:
+/// `{jobId, kind}`, в реплее `session/load` ещё и `state` (change
+/// `stream-background-job-output`, D14, D17). Значения не проверяются:
+/// терпимый разбор — у kit (`codelab_client_core`). Поздний кадр без
+/// метки её не стирает (как `outcome`); `null` — вызов без метки
+/// (агент без расширения или обычный вызов).
+ Map<String, Object?>? get backgroundMeta;
 /// Create a copy of ToolCallRecord
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -2047,16 +2053,16 @@ $ToolCallRecordCopyWith<ToolCallRecord> get copyWith => _$ToolCallRecordCopyWith
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is ToolCallRecord&&(identical(other.id, id) || other.id == id)&&(identical(other.title, title) || other.title == title)&&(identical(other.kind, kind) || other.kind == kind)&&(identical(other.status, status) || other.status == status)&&(identical(other.riskLevel, riskLevel) || other.riskLevel == riskLevel)&&const DeepCollectionEquality().equals(other.content, content)&&const DeepCollectionEquality().equals(other.locations, locations)&&const DeepCollectionEquality().equals(other.rawInput, rawInput)&&const DeepCollectionEquality().equals(other.rawOutput, rawOutput)&&(identical(other.cancelledByClient, cancelledByClient) || other.cancelledByClient == cancelledByClient)&&(identical(other.startedAt, startedAt) || other.startedAt == startedAt)&&(identical(other.completedAt, completedAt) || other.completedAt == completedAt)&&const DeepCollectionEquality().equals(other.subagentMeta, subagentMeta)&&(identical(other.outcome, outcome) || other.outcome == outcome)&&(identical(other.parentToolCallId, parentToolCallId) || other.parentToolCallId == parentToolCallId));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is ToolCallRecord&&(identical(other.id, id) || other.id == id)&&(identical(other.title, title) || other.title == title)&&(identical(other.kind, kind) || other.kind == kind)&&(identical(other.status, status) || other.status == status)&&(identical(other.riskLevel, riskLevel) || other.riskLevel == riskLevel)&&const DeepCollectionEquality().equals(other.content, content)&&const DeepCollectionEquality().equals(other.locations, locations)&&const DeepCollectionEquality().equals(other.rawInput, rawInput)&&const DeepCollectionEquality().equals(other.rawOutput, rawOutput)&&(identical(other.cancelledByClient, cancelledByClient) || other.cancelledByClient == cancelledByClient)&&(identical(other.startedAt, startedAt) || other.startedAt == startedAt)&&(identical(other.completedAt, completedAt) || other.completedAt == completedAt)&&const DeepCollectionEquality().equals(other.subagentMeta, subagentMeta)&&(identical(other.outcome, outcome) || other.outcome == outcome)&&(identical(other.parentToolCallId, parentToolCallId) || other.parentToolCallId == parentToolCallId)&&const DeepCollectionEquality().equals(other.backgroundMeta, backgroundMeta));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,id,title,kind,status,riskLevel,const DeepCollectionEquality().hash(content),const DeepCollectionEquality().hash(locations),const DeepCollectionEquality().hash(rawInput),const DeepCollectionEquality().hash(rawOutput),cancelledByClient,startedAt,completedAt,const DeepCollectionEquality().hash(subagentMeta),outcome,parentToolCallId);
+int get hashCode => Object.hash(runtimeType,id,title,kind,status,riskLevel,const DeepCollectionEquality().hash(content),const DeepCollectionEquality().hash(locations),const DeepCollectionEquality().hash(rawInput),const DeepCollectionEquality().hash(rawOutput),cancelledByClient,startedAt,completedAt,const DeepCollectionEquality().hash(subagentMeta),outcome,parentToolCallId,const DeepCollectionEquality().hash(backgroundMeta));
 
 @override
 String toString() {
-  return 'ToolCallRecord(id: $id, title: $title, kind: $kind, status: $status, riskLevel: $riskLevel, content: $content, locations: $locations, rawInput: $rawInput, rawOutput: $rawOutput, cancelledByClient: $cancelledByClient, startedAt: $startedAt, completedAt: $completedAt, subagentMeta: $subagentMeta, outcome: $outcome, parentToolCallId: $parentToolCallId)';
+  return 'ToolCallRecord(id: $id, title: $title, kind: $kind, status: $status, riskLevel: $riskLevel, content: $content, locations: $locations, rawInput: $rawInput, rawOutput: $rawOutput, cancelledByClient: $cancelledByClient, startedAt: $startedAt, completedAt: $completedAt, subagentMeta: $subagentMeta, outcome: $outcome, parentToolCallId: $parentToolCallId, backgroundMeta: $backgroundMeta)';
 }
 
 
@@ -2067,7 +2073,7 @@ abstract mixin class $ToolCallRecordCopyWith<$Res>  {
   factory $ToolCallRecordCopyWith(ToolCallRecord value, $Res Function(ToolCallRecord) _then) = _$ToolCallRecordCopyWithImpl;
 @useResult
 $Res call({
- ToolCallId id, String title, ToolKind kind, ToolCallStatus status, ApprovalRiskLevel riskLevel, List<ToolCallContent> content, List<ToolCallLocation> locations, Map<String, Object?>? rawInput, Map<String, Object?>? rawOutput, bool cancelledByClient, DateTime? startedAt, DateTime? completedAt, Map<String, Object?>? subagentMeta, String? outcome, String? parentToolCallId
+ ToolCallId id, String title, ToolKind kind, ToolCallStatus status, ApprovalRiskLevel riskLevel, List<ToolCallContent> content, List<ToolCallLocation> locations, Map<String, Object?>? rawInput, Map<String, Object?>? rawOutput, bool cancelledByClient, DateTime? startedAt, DateTime? completedAt, Map<String, Object?>? subagentMeta, String? outcome, String? parentToolCallId, Map<String, Object?>? backgroundMeta
 });
 
 
@@ -2084,7 +2090,7 @@ class _$ToolCallRecordCopyWithImpl<$Res>
 
 /// Create a copy of ToolCallRecord
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? title = null,Object? kind = null,Object? status = null,Object? riskLevel = null,Object? content = null,Object? locations = null,Object? rawInput = freezed,Object? rawOutput = freezed,Object? cancelledByClient = null,Object? startedAt = freezed,Object? completedAt = freezed,Object? subagentMeta = freezed,Object? outcome = freezed,Object? parentToolCallId = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? title = null,Object? kind = null,Object? status = null,Object? riskLevel = null,Object? content = null,Object? locations = null,Object? rawInput = freezed,Object? rawOutput = freezed,Object? cancelledByClient = null,Object? startedAt = freezed,Object? completedAt = freezed,Object? subagentMeta = freezed,Object? outcome = freezed,Object? parentToolCallId = freezed,Object? backgroundMeta = freezed,}) {
   return _then(_self.copyWith(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as ToolCallId,title: null == title ? _self.title : title // ignore: cast_nullable_to_non_nullable
@@ -2101,7 +2107,8 @@ as DateTime?,completedAt: freezed == completedAt ? _self.completedAt : completed
 as DateTime?,subagentMeta: freezed == subagentMeta ? _self.subagentMeta : subagentMeta // ignore: cast_nullable_to_non_nullable
 as Map<String, Object?>?,outcome: freezed == outcome ? _self.outcome : outcome // ignore: cast_nullable_to_non_nullable
 as String?,parentToolCallId: freezed == parentToolCallId ? _self.parentToolCallId : parentToolCallId // ignore: cast_nullable_to_non_nullable
-as String?,
+as String?,backgroundMeta: freezed == backgroundMeta ? _self.backgroundMeta : backgroundMeta // ignore: cast_nullable_to_non_nullable
+as Map<String, Object?>?,
   ));
 }
 /// Create a copy of ToolCallRecord
@@ -2192,10 +2199,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( ToolCallId id,  String title,  ToolKind kind,  ToolCallStatus status,  ApprovalRiskLevel riskLevel,  List<ToolCallContent> content,  List<ToolCallLocation> locations,  Map<String, Object?>? rawInput,  Map<String, Object?>? rawOutput,  bool cancelledByClient,  DateTime? startedAt,  DateTime? completedAt,  Map<String, Object?>? subagentMeta,  String? outcome,  String? parentToolCallId)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( ToolCallId id,  String title,  ToolKind kind,  ToolCallStatus status,  ApprovalRiskLevel riskLevel,  List<ToolCallContent> content,  List<ToolCallLocation> locations,  Map<String, Object?>? rawInput,  Map<String, Object?>? rawOutput,  bool cancelledByClient,  DateTime? startedAt,  DateTime? completedAt,  Map<String, Object?>? subagentMeta,  String? outcome,  String? parentToolCallId,  Map<String, Object?>? backgroundMeta)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _ToolCallRecord() when $default != null:
-return $default(_that.id,_that.title,_that.kind,_that.status,_that.riskLevel,_that.content,_that.locations,_that.rawInput,_that.rawOutput,_that.cancelledByClient,_that.startedAt,_that.completedAt,_that.subagentMeta,_that.outcome,_that.parentToolCallId);case _:
+return $default(_that.id,_that.title,_that.kind,_that.status,_that.riskLevel,_that.content,_that.locations,_that.rawInput,_that.rawOutput,_that.cancelledByClient,_that.startedAt,_that.completedAt,_that.subagentMeta,_that.outcome,_that.parentToolCallId,_that.backgroundMeta);case _:
   return orElse();
 
 }
@@ -2213,10 +2220,10 @@ return $default(_that.id,_that.title,_that.kind,_that.status,_that.riskLevel,_th
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( ToolCallId id,  String title,  ToolKind kind,  ToolCallStatus status,  ApprovalRiskLevel riskLevel,  List<ToolCallContent> content,  List<ToolCallLocation> locations,  Map<String, Object?>? rawInput,  Map<String, Object?>? rawOutput,  bool cancelledByClient,  DateTime? startedAt,  DateTime? completedAt,  Map<String, Object?>? subagentMeta,  String? outcome,  String? parentToolCallId)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( ToolCallId id,  String title,  ToolKind kind,  ToolCallStatus status,  ApprovalRiskLevel riskLevel,  List<ToolCallContent> content,  List<ToolCallLocation> locations,  Map<String, Object?>? rawInput,  Map<String, Object?>? rawOutput,  bool cancelledByClient,  DateTime? startedAt,  DateTime? completedAt,  Map<String, Object?>? subagentMeta,  String? outcome,  String? parentToolCallId,  Map<String, Object?>? backgroundMeta)  $default,) {final _that = this;
 switch (_that) {
 case _ToolCallRecord():
-return $default(_that.id,_that.title,_that.kind,_that.status,_that.riskLevel,_that.content,_that.locations,_that.rawInput,_that.rawOutput,_that.cancelledByClient,_that.startedAt,_that.completedAt,_that.subagentMeta,_that.outcome,_that.parentToolCallId);}
+return $default(_that.id,_that.title,_that.kind,_that.status,_that.riskLevel,_that.content,_that.locations,_that.rawInput,_that.rawOutput,_that.cancelledByClient,_that.startedAt,_that.completedAt,_that.subagentMeta,_that.outcome,_that.parentToolCallId,_that.backgroundMeta);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -2230,10 +2237,10 @@ return $default(_that.id,_that.title,_that.kind,_that.status,_that.riskLevel,_th
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( ToolCallId id,  String title,  ToolKind kind,  ToolCallStatus status,  ApprovalRiskLevel riskLevel,  List<ToolCallContent> content,  List<ToolCallLocation> locations,  Map<String, Object?>? rawInput,  Map<String, Object?>? rawOutput,  bool cancelledByClient,  DateTime? startedAt,  DateTime? completedAt,  Map<String, Object?>? subagentMeta,  String? outcome,  String? parentToolCallId)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( ToolCallId id,  String title,  ToolKind kind,  ToolCallStatus status,  ApprovalRiskLevel riskLevel,  List<ToolCallContent> content,  List<ToolCallLocation> locations,  Map<String, Object?>? rawInput,  Map<String, Object?>? rawOutput,  bool cancelledByClient,  DateTime? startedAt,  DateTime? completedAt,  Map<String, Object?>? subagentMeta,  String? outcome,  String? parentToolCallId,  Map<String, Object?>? backgroundMeta)?  $default,) {final _that = this;
 switch (_that) {
 case _ToolCallRecord() when $default != null:
-return $default(_that.id,_that.title,_that.kind,_that.status,_that.riskLevel,_that.content,_that.locations,_that.rawInput,_that.rawOutput,_that.cancelledByClient,_that.startedAt,_that.completedAt,_that.subagentMeta,_that.outcome,_that.parentToolCallId);case _:
+return $default(_that.id,_that.title,_that.kind,_that.status,_that.riskLevel,_that.content,_that.locations,_that.rawInput,_that.rawOutput,_that.cancelledByClient,_that.startedAt,_that.completedAt,_that.subagentMeta,_that.outcome,_that.parentToolCallId,_that.backgroundMeta);case _:
   return null;
 
 }
@@ -2245,7 +2252,7 @@ return $default(_that.id,_that.title,_that.kind,_that.status,_that.riskLevel,_th
 
 
 class _ToolCallRecord extends ToolCallRecord {
-  const _ToolCallRecord({required this.id, required this.title, this.kind = ToolKind.other, this.status = ToolCallStatus.pending, this.riskLevel = ApprovalRiskLevel.unknown, final  List<ToolCallContent> content = const [], final  List<ToolCallLocation> locations = const [], final  Map<String, Object?>? rawInput, final  Map<String, Object?>? rawOutput, this.cancelledByClient = false, this.startedAt, this.completedAt, final  Map<String, Object?>? subagentMeta, this.outcome, this.parentToolCallId}): _content = content,_locations = locations,_rawInput = rawInput,_rawOutput = rawOutput,_subagentMeta = subagentMeta,super._();
+  const _ToolCallRecord({required this.id, required this.title, this.kind = ToolKind.other, this.status = ToolCallStatus.pending, this.riskLevel = ApprovalRiskLevel.unknown, final  List<ToolCallContent> content = const [], final  List<ToolCallLocation> locations = const [], final  Map<String, Object?>? rawInput, final  Map<String, Object?>? rawOutput, this.cancelledByClient = false, this.startedAt, this.completedAt, final  Map<String, Object?>? subagentMeta, this.outcome, this.parentToolCallId, final  Map<String, Object?>? backgroundMeta}): _content = content,_locations = locations,_rawInput = rawInput,_rawOutput = rawOutput,_subagentMeta = subagentMeta,_backgroundMeta = backgroundMeta,super._();
   
 
 @override final  ToolCallId id;
@@ -2323,6 +2330,27 @@ class _ToolCallRecord extends ToolCallRecord {
 /// `add-subagents-and-tasks`, D21, D47 Т9); `null` — вызов корня.
 /// Поздний кадр без поля родителя не стирает его (как `outcome`).
 @override final  String? parentToolCallId;
+/// `_meta.codelab.background` вызова `exec`, запустившего фоновую задачу:
+/// `{jobId, kind}`, в реплее `session/load` ещё и `state` (change
+/// `stream-background-job-output`, D14, D17). Значения не проверяются:
+/// терпимый разбор — у kit (`codelab_client_core`). Поздний кадр без
+/// метки её не стирает (как `outcome`); `null` — вызов без метки
+/// (агент без расширения или обычный вызов).
+ final  Map<String, Object?>? _backgroundMeta;
+/// `_meta.codelab.background` вызова `exec`, запустившего фоновую задачу:
+/// `{jobId, kind}`, в реплее `session/load` ещё и `state` (change
+/// `stream-background-job-output`, D14, D17). Значения не проверяются:
+/// терпимый разбор — у kit (`codelab_client_core`). Поздний кадр без
+/// метки её не стирает (как `outcome`); `null` — вызов без метки
+/// (агент без расширения или обычный вызов).
+@override Map<String, Object?>? get backgroundMeta {
+  final value = _backgroundMeta;
+  if (value == null) return null;
+  if (_backgroundMeta is EqualUnmodifiableMapView) return _backgroundMeta;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableMapView(value);
+}
+
 
 /// Create a copy of ToolCallRecord
 /// with the given fields replaced by the non-null parameter values.
@@ -2334,16 +2362,16 @@ _$ToolCallRecordCopyWith<_ToolCallRecord> get copyWith => __$ToolCallRecordCopyW
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is _ToolCallRecord&&(identical(other.id, id) || other.id == id)&&(identical(other.title, title) || other.title == title)&&(identical(other.kind, kind) || other.kind == kind)&&(identical(other.status, status) || other.status == status)&&(identical(other.riskLevel, riskLevel) || other.riskLevel == riskLevel)&&const DeepCollectionEquality().equals(other._content, _content)&&const DeepCollectionEquality().equals(other._locations, _locations)&&const DeepCollectionEquality().equals(other._rawInput, _rawInput)&&const DeepCollectionEquality().equals(other._rawOutput, _rawOutput)&&(identical(other.cancelledByClient, cancelledByClient) || other.cancelledByClient == cancelledByClient)&&(identical(other.startedAt, startedAt) || other.startedAt == startedAt)&&(identical(other.completedAt, completedAt) || other.completedAt == completedAt)&&const DeepCollectionEquality().equals(other._subagentMeta, _subagentMeta)&&(identical(other.outcome, outcome) || other.outcome == outcome)&&(identical(other.parentToolCallId, parentToolCallId) || other.parentToolCallId == parentToolCallId));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is _ToolCallRecord&&(identical(other.id, id) || other.id == id)&&(identical(other.title, title) || other.title == title)&&(identical(other.kind, kind) || other.kind == kind)&&(identical(other.status, status) || other.status == status)&&(identical(other.riskLevel, riskLevel) || other.riskLevel == riskLevel)&&const DeepCollectionEquality().equals(other._content, _content)&&const DeepCollectionEquality().equals(other._locations, _locations)&&const DeepCollectionEquality().equals(other._rawInput, _rawInput)&&const DeepCollectionEquality().equals(other._rawOutput, _rawOutput)&&(identical(other.cancelledByClient, cancelledByClient) || other.cancelledByClient == cancelledByClient)&&(identical(other.startedAt, startedAt) || other.startedAt == startedAt)&&(identical(other.completedAt, completedAt) || other.completedAt == completedAt)&&const DeepCollectionEquality().equals(other._subagentMeta, _subagentMeta)&&(identical(other.outcome, outcome) || other.outcome == outcome)&&(identical(other.parentToolCallId, parentToolCallId) || other.parentToolCallId == parentToolCallId)&&const DeepCollectionEquality().equals(other._backgroundMeta, _backgroundMeta));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,id,title,kind,status,riskLevel,const DeepCollectionEquality().hash(_content),const DeepCollectionEquality().hash(_locations),const DeepCollectionEquality().hash(_rawInput),const DeepCollectionEquality().hash(_rawOutput),cancelledByClient,startedAt,completedAt,const DeepCollectionEquality().hash(_subagentMeta),outcome,parentToolCallId);
+int get hashCode => Object.hash(runtimeType,id,title,kind,status,riskLevel,const DeepCollectionEquality().hash(_content),const DeepCollectionEquality().hash(_locations),const DeepCollectionEquality().hash(_rawInput),const DeepCollectionEquality().hash(_rawOutput),cancelledByClient,startedAt,completedAt,const DeepCollectionEquality().hash(_subagentMeta),outcome,parentToolCallId,const DeepCollectionEquality().hash(_backgroundMeta));
 
 @override
 String toString() {
-  return 'ToolCallRecord(id: $id, title: $title, kind: $kind, status: $status, riskLevel: $riskLevel, content: $content, locations: $locations, rawInput: $rawInput, rawOutput: $rawOutput, cancelledByClient: $cancelledByClient, startedAt: $startedAt, completedAt: $completedAt, subagentMeta: $subagentMeta, outcome: $outcome, parentToolCallId: $parentToolCallId)';
+  return 'ToolCallRecord(id: $id, title: $title, kind: $kind, status: $status, riskLevel: $riskLevel, content: $content, locations: $locations, rawInput: $rawInput, rawOutput: $rawOutput, cancelledByClient: $cancelledByClient, startedAt: $startedAt, completedAt: $completedAt, subagentMeta: $subagentMeta, outcome: $outcome, parentToolCallId: $parentToolCallId, backgroundMeta: $backgroundMeta)';
 }
 
 
@@ -2354,7 +2382,7 @@ abstract mixin class _$ToolCallRecordCopyWith<$Res> implements $ToolCallRecordCo
   factory _$ToolCallRecordCopyWith(_ToolCallRecord value, $Res Function(_ToolCallRecord) _then) = __$ToolCallRecordCopyWithImpl;
 @override @useResult
 $Res call({
- ToolCallId id, String title, ToolKind kind, ToolCallStatus status, ApprovalRiskLevel riskLevel, List<ToolCallContent> content, List<ToolCallLocation> locations, Map<String, Object?>? rawInput, Map<String, Object?>? rawOutput, bool cancelledByClient, DateTime? startedAt, DateTime? completedAt, Map<String, Object?>? subagentMeta, String? outcome, String? parentToolCallId
+ ToolCallId id, String title, ToolKind kind, ToolCallStatus status, ApprovalRiskLevel riskLevel, List<ToolCallContent> content, List<ToolCallLocation> locations, Map<String, Object?>? rawInput, Map<String, Object?>? rawOutput, bool cancelledByClient, DateTime? startedAt, DateTime? completedAt, Map<String, Object?>? subagentMeta, String? outcome, String? parentToolCallId, Map<String, Object?>? backgroundMeta
 });
 
 
@@ -2371,7 +2399,7 @@ class __$ToolCallRecordCopyWithImpl<$Res>
 
 /// Create a copy of ToolCallRecord
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? title = null,Object? kind = null,Object? status = null,Object? riskLevel = null,Object? content = null,Object? locations = null,Object? rawInput = freezed,Object? rawOutput = freezed,Object? cancelledByClient = null,Object? startedAt = freezed,Object? completedAt = freezed,Object? subagentMeta = freezed,Object? outcome = freezed,Object? parentToolCallId = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? title = null,Object? kind = null,Object? status = null,Object? riskLevel = null,Object? content = null,Object? locations = null,Object? rawInput = freezed,Object? rawOutput = freezed,Object? cancelledByClient = null,Object? startedAt = freezed,Object? completedAt = freezed,Object? subagentMeta = freezed,Object? outcome = freezed,Object? parentToolCallId = freezed,Object? backgroundMeta = freezed,}) {
   return _then(_ToolCallRecord(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as ToolCallId,title: null == title ? _self.title : title // ignore: cast_nullable_to_non_nullable
@@ -2388,7 +2416,8 @@ as DateTime?,completedAt: freezed == completedAt ? _self.completedAt : completed
 as DateTime?,subagentMeta: freezed == subagentMeta ? _self._subagentMeta : subagentMeta // ignore: cast_nullable_to_non_nullable
 as Map<String, Object?>?,outcome: freezed == outcome ? _self.outcome : outcome // ignore: cast_nullable_to_non_nullable
 as String?,parentToolCallId: freezed == parentToolCallId ? _self.parentToolCallId : parentToolCallId // ignore: cast_nullable_to_non_nullable
-as String?,
+as String?,backgroundMeta: freezed == backgroundMeta ? _self._backgroundMeta : backgroundMeta // ignore: cast_nullable_to_non_nullable
+as Map<String, Object?>?,
   ));
 }
 
@@ -2415,7 +2444,10 @@ mixin _$AcpSession {
 /// Session-scoped rather than turn-scoped — per ACP
 /// (`docs/protocols/acp/protocol/14-Slash Commands.md`), agents may send this "at
 /// any time during a session", including before any prompt turn exists.
- List<AvailableCommand> get availableCommands; DateTime? get createdAt; DateTime? get updatedAt;
+ List<AvailableCommand> get availableCommands;/// Снимки вывода встроенных терминалов сессии (D1 change
+/// `show-terminal-output-in-tool-call`). Не выводятся из ходов и не
+/// меняют их; ведёт и заменяет только `AcpClientApplication`.
+ Map<TerminalId, TerminalOutput> get terminals; DateTime? get createdAt; DateTime? get updatedAt;
 /// Create a copy of AcpSession
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -2426,16 +2458,16 @@ $AcpSessionCopyWith<AcpSession> get copyWith => _$AcpSessionCopyWithImpl<AcpSess
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpSession&&(identical(other.id, id) || other.id == id)&&(identical(other.cwd, cwd) || other.cwd == cwd)&&(identical(other.title, title) || other.title == title)&&(identical(other.archived, archived) || other.archived == archived)&&(identical(other.status, status) || other.status == status)&&const DeepCollectionEquality().equals(other.turns, turns)&&(identical(other.modes, modes) || other.modes == modes)&&const DeepCollectionEquality().equals(other.configOptions, configOptions)&&const DeepCollectionEquality().equals(other.availableCommands, availableCommands)&&(identical(other.createdAt, createdAt) || other.createdAt == createdAt)&&(identical(other.updatedAt, updatedAt) || other.updatedAt == updatedAt));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpSession&&(identical(other.id, id) || other.id == id)&&(identical(other.cwd, cwd) || other.cwd == cwd)&&(identical(other.title, title) || other.title == title)&&(identical(other.archived, archived) || other.archived == archived)&&(identical(other.status, status) || other.status == status)&&const DeepCollectionEquality().equals(other.turns, turns)&&(identical(other.modes, modes) || other.modes == modes)&&const DeepCollectionEquality().equals(other.configOptions, configOptions)&&const DeepCollectionEquality().equals(other.availableCommands, availableCommands)&&const DeepCollectionEquality().equals(other.terminals, terminals)&&(identical(other.createdAt, createdAt) || other.createdAt == createdAt)&&(identical(other.updatedAt, updatedAt) || other.updatedAt == updatedAt));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,id,cwd,title,archived,status,const DeepCollectionEquality().hash(turns),modes,const DeepCollectionEquality().hash(configOptions),const DeepCollectionEquality().hash(availableCommands),createdAt,updatedAt);
+int get hashCode => Object.hash(runtimeType,id,cwd,title,archived,status,const DeepCollectionEquality().hash(turns),modes,const DeepCollectionEquality().hash(configOptions),const DeepCollectionEquality().hash(availableCommands),const DeepCollectionEquality().hash(terminals),createdAt,updatedAt);
 
 @override
 String toString() {
-  return 'AcpSession(id: $id, cwd: $cwd, title: $title, archived: $archived, status: $status, turns: $turns, modes: $modes, configOptions: $configOptions, availableCommands: $availableCommands, createdAt: $createdAt, updatedAt: $updatedAt)';
+  return 'AcpSession(id: $id, cwd: $cwd, title: $title, archived: $archived, status: $status, turns: $turns, modes: $modes, configOptions: $configOptions, availableCommands: $availableCommands, terminals: $terminals, createdAt: $createdAt, updatedAt: $updatedAt)';
 }
 
 
@@ -2446,7 +2478,7 @@ abstract mixin class $AcpSessionCopyWith<$Res>  {
   factory $AcpSessionCopyWith(AcpSession value, $Res Function(AcpSession) _then) = _$AcpSessionCopyWithImpl;
 @useResult
 $Res call({
- SessionId id, String cwd, String? title, bool? archived, SessionLifecycleStatus status, List<PromptTurn> turns, SessionModeState? modes, List<SessionConfigOption>? configOptions, List<AvailableCommand> availableCommands, DateTime? createdAt, DateTime? updatedAt
+ SessionId id, String cwd, String? title, bool? archived, SessionLifecycleStatus status, List<PromptTurn> turns, SessionModeState? modes, List<SessionConfigOption>? configOptions, List<AvailableCommand> availableCommands, Map<TerminalId, TerminalOutput> terminals, DateTime? createdAt, DateTime? updatedAt
 });
 
 
@@ -2463,7 +2495,7 @@ class _$AcpSessionCopyWithImpl<$Res>
 
 /// Create a copy of AcpSession
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? cwd = null,Object? title = freezed,Object? archived = freezed,Object? status = null,Object? turns = null,Object? modes = freezed,Object? configOptions = freezed,Object? availableCommands = null,Object? createdAt = freezed,Object? updatedAt = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? cwd = null,Object? title = freezed,Object? archived = freezed,Object? status = null,Object? turns = null,Object? modes = freezed,Object? configOptions = freezed,Object? availableCommands = null,Object? terminals = null,Object? createdAt = freezed,Object? updatedAt = freezed,}) {
   return _then(_self.copyWith(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as SessionId,cwd: null == cwd ? _self.cwd : cwd // ignore: cast_nullable_to_non_nullable
@@ -2474,7 +2506,8 @@ as SessionLifecycleStatus,turns: null == turns ? _self.turns : turns // ignore: 
 as List<PromptTurn>,modes: freezed == modes ? _self.modes : modes // ignore: cast_nullable_to_non_nullable
 as SessionModeState?,configOptions: freezed == configOptions ? _self.configOptions : configOptions // ignore: cast_nullable_to_non_nullable
 as List<SessionConfigOption>?,availableCommands: null == availableCommands ? _self.availableCommands : availableCommands // ignore: cast_nullable_to_non_nullable
-as List<AvailableCommand>,createdAt: freezed == createdAt ? _self.createdAt : createdAt // ignore: cast_nullable_to_non_nullable
+as List<AvailableCommand>,terminals: null == terminals ? _self.terminals : terminals // ignore: cast_nullable_to_non_nullable
+as Map<TerminalId, TerminalOutput>,createdAt: freezed == createdAt ? _self.createdAt : createdAt // ignore: cast_nullable_to_non_nullable
 as DateTime?,updatedAt: freezed == updatedAt ? _self.updatedAt : updatedAt // ignore: cast_nullable_to_non_nullable
 as DateTime?,
   ));
@@ -2579,10 +2612,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( SessionId id,  String cwd,  String? title,  bool? archived,  SessionLifecycleStatus status,  List<PromptTurn> turns,  SessionModeState? modes,  List<SessionConfigOption>? configOptions,  List<AvailableCommand> availableCommands,  DateTime? createdAt,  DateTime? updatedAt)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( SessionId id,  String cwd,  String? title,  bool? archived,  SessionLifecycleStatus status,  List<PromptTurn> turns,  SessionModeState? modes,  List<SessionConfigOption>? configOptions,  List<AvailableCommand> availableCommands,  Map<TerminalId, TerminalOutput> terminals,  DateTime? createdAt,  DateTime? updatedAt)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AcpSession() when $default != null:
-return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that.turns,_that.modes,_that.configOptions,_that.availableCommands,_that.createdAt,_that.updatedAt);case _:
+return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that.turns,_that.modes,_that.configOptions,_that.availableCommands,_that.terminals,_that.createdAt,_that.updatedAt);case _:
   return orElse();
 
 }
@@ -2600,10 +2633,10 @@ return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( SessionId id,  String cwd,  String? title,  bool? archived,  SessionLifecycleStatus status,  List<PromptTurn> turns,  SessionModeState? modes,  List<SessionConfigOption>? configOptions,  List<AvailableCommand> availableCommands,  DateTime? createdAt,  DateTime? updatedAt)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( SessionId id,  String cwd,  String? title,  bool? archived,  SessionLifecycleStatus status,  List<PromptTurn> turns,  SessionModeState? modes,  List<SessionConfigOption>? configOptions,  List<AvailableCommand> availableCommands,  Map<TerminalId, TerminalOutput> terminals,  DateTime? createdAt,  DateTime? updatedAt)  $default,) {final _that = this;
 switch (_that) {
 case _AcpSession():
-return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that.turns,_that.modes,_that.configOptions,_that.availableCommands,_that.createdAt,_that.updatedAt);}
+return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that.turns,_that.modes,_that.configOptions,_that.availableCommands,_that.terminals,_that.createdAt,_that.updatedAt);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -2617,10 +2650,10 @@ return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( SessionId id,  String cwd,  String? title,  bool? archived,  SessionLifecycleStatus status,  List<PromptTurn> turns,  SessionModeState? modes,  List<SessionConfigOption>? configOptions,  List<AvailableCommand> availableCommands,  DateTime? createdAt,  DateTime? updatedAt)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( SessionId id,  String cwd,  String? title,  bool? archived,  SessionLifecycleStatus status,  List<PromptTurn> turns,  SessionModeState? modes,  List<SessionConfigOption>? configOptions,  List<AvailableCommand> availableCommands,  Map<TerminalId, TerminalOutput> terminals,  DateTime? createdAt,  DateTime? updatedAt)?  $default,) {final _that = this;
 switch (_that) {
 case _AcpSession() when $default != null:
-return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that.turns,_that.modes,_that.configOptions,_that.availableCommands,_that.createdAt,_that.updatedAt);case _:
+return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that.turns,_that.modes,_that.configOptions,_that.availableCommands,_that.terminals,_that.createdAt,_that.updatedAt);case _:
   return null;
 
 }
@@ -2632,7 +2665,7 @@ return $default(_that.id,_that.cwd,_that.title,_that.archived,_that.status,_that
 
 
 class _AcpSession extends AcpSession {
-  const _AcpSession({required this.id, required this.cwd, this.title, this.archived, this.status = SessionLifecycleStatus.idle, final  List<PromptTurn> turns = const [], this.modes, final  List<SessionConfigOption>? configOptions, final  List<AvailableCommand> availableCommands = const [], this.createdAt, this.updatedAt}): _turns = turns,_configOptions = configOptions,_availableCommands = availableCommands,super._();
+  const _AcpSession({required this.id, required this.cwd, this.title, this.archived, this.status = SessionLifecycleStatus.idle, final  List<PromptTurn> turns = const [], this.modes, final  List<SessionConfigOption>? configOptions, final  List<AvailableCommand> availableCommands = const [], final  Map<TerminalId, TerminalOutput> terminals = const {}, this.createdAt, this.updatedAt}): _turns = turns,_configOptions = configOptions,_availableCommands = availableCommands,_terminals = terminals,super._();
   
 
 @override final  SessionId id;
@@ -2676,6 +2709,19 @@ class _AcpSession extends AcpSession {
   return EqualUnmodifiableListView(_availableCommands);
 }
 
+/// Снимки вывода встроенных терминалов сессии (D1 change
+/// `show-terminal-output-in-tool-call`). Не выводятся из ходов и не
+/// меняют их; ведёт и заменяет только `AcpClientApplication`.
+ final  Map<TerminalId, TerminalOutput> _terminals;
+/// Снимки вывода встроенных терминалов сессии (D1 change
+/// `show-terminal-output-in-tool-call`). Не выводятся из ходов и не
+/// меняют их; ведёт и заменяет только `AcpClientApplication`.
+@override@JsonKey() Map<TerminalId, TerminalOutput> get terminals {
+  if (_terminals is EqualUnmodifiableMapView) return _terminals;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableMapView(_terminals);
+}
+
 @override final  DateTime? createdAt;
 @override final  DateTime? updatedAt;
 
@@ -2689,16 +2735,16 @@ _$AcpSessionCopyWith<_AcpSession> get copyWith => __$AcpSessionCopyWithImpl<_Acp
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpSession&&(identical(other.id, id) || other.id == id)&&(identical(other.cwd, cwd) || other.cwd == cwd)&&(identical(other.title, title) || other.title == title)&&(identical(other.archived, archived) || other.archived == archived)&&(identical(other.status, status) || other.status == status)&&const DeepCollectionEquality().equals(other._turns, _turns)&&(identical(other.modes, modes) || other.modes == modes)&&const DeepCollectionEquality().equals(other._configOptions, _configOptions)&&const DeepCollectionEquality().equals(other._availableCommands, _availableCommands)&&(identical(other.createdAt, createdAt) || other.createdAt == createdAt)&&(identical(other.updatedAt, updatedAt) || other.updatedAt == updatedAt));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpSession&&(identical(other.id, id) || other.id == id)&&(identical(other.cwd, cwd) || other.cwd == cwd)&&(identical(other.title, title) || other.title == title)&&(identical(other.archived, archived) || other.archived == archived)&&(identical(other.status, status) || other.status == status)&&const DeepCollectionEquality().equals(other._turns, _turns)&&(identical(other.modes, modes) || other.modes == modes)&&const DeepCollectionEquality().equals(other._configOptions, _configOptions)&&const DeepCollectionEquality().equals(other._availableCommands, _availableCommands)&&const DeepCollectionEquality().equals(other._terminals, _terminals)&&(identical(other.createdAt, createdAt) || other.createdAt == createdAt)&&(identical(other.updatedAt, updatedAt) || other.updatedAt == updatedAt));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,id,cwd,title,archived,status,const DeepCollectionEquality().hash(_turns),modes,const DeepCollectionEquality().hash(_configOptions),const DeepCollectionEquality().hash(_availableCommands),createdAt,updatedAt);
+int get hashCode => Object.hash(runtimeType,id,cwd,title,archived,status,const DeepCollectionEquality().hash(_turns),modes,const DeepCollectionEquality().hash(_configOptions),const DeepCollectionEquality().hash(_availableCommands),const DeepCollectionEquality().hash(_terminals),createdAt,updatedAt);
 
 @override
 String toString() {
-  return 'AcpSession(id: $id, cwd: $cwd, title: $title, archived: $archived, status: $status, turns: $turns, modes: $modes, configOptions: $configOptions, availableCommands: $availableCommands, createdAt: $createdAt, updatedAt: $updatedAt)';
+  return 'AcpSession(id: $id, cwd: $cwd, title: $title, archived: $archived, status: $status, turns: $turns, modes: $modes, configOptions: $configOptions, availableCommands: $availableCommands, terminals: $terminals, createdAt: $createdAt, updatedAt: $updatedAt)';
 }
 
 
@@ -2709,7 +2755,7 @@ abstract mixin class _$AcpSessionCopyWith<$Res> implements $AcpSessionCopyWith<$
   factory _$AcpSessionCopyWith(_AcpSession value, $Res Function(_AcpSession) _then) = __$AcpSessionCopyWithImpl;
 @override @useResult
 $Res call({
- SessionId id, String cwd, String? title, bool? archived, SessionLifecycleStatus status, List<PromptTurn> turns, SessionModeState? modes, List<SessionConfigOption>? configOptions, List<AvailableCommand> availableCommands, DateTime? createdAt, DateTime? updatedAt
+ SessionId id, String cwd, String? title, bool? archived, SessionLifecycleStatus status, List<PromptTurn> turns, SessionModeState? modes, List<SessionConfigOption>? configOptions, List<AvailableCommand> availableCommands, Map<TerminalId, TerminalOutput> terminals, DateTime? createdAt, DateTime? updatedAt
 });
 
 
@@ -2726,7 +2772,7 @@ class __$AcpSessionCopyWithImpl<$Res>
 
 /// Create a copy of AcpSession
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? cwd = null,Object? title = freezed,Object? archived = freezed,Object? status = null,Object? turns = null,Object? modes = freezed,Object? configOptions = freezed,Object? availableCommands = null,Object? createdAt = freezed,Object? updatedAt = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? cwd = null,Object? title = freezed,Object? archived = freezed,Object? status = null,Object? turns = null,Object? modes = freezed,Object? configOptions = freezed,Object? availableCommands = null,Object? terminals = null,Object? createdAt = freezed,Object? updatedAt = freezed,}) {
   return _then(_AcpSession(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as SessionId,cwd: null == cwd ? _self.cwd : cwd // ignore: cast_nullable_to_non_nullable
@@ -2737,7 +2783,8 @@ as SessionLifecycleStatus,turns: null == turns ? _self._turns : turns // ignore:
 as List<PromptTurn>,modes: freezed == modes ? _self.modes : modes // ignore: cast_nullable_to_non_nullable
 as SessionModeState?,configOptions: freezed == configOptions ? _self._configOptions : configOptions // ignore: cast_nullable_to_non_nullable
 as List<SessionConfigOption>?,availableCommands: null == availableCommands ? _self._availableCommands : availableCommands // ignore: cast_nullable_to_non_nullable
-as List<AvailableCommand>,createdAt: freezed == createdAt ? _self.createdAt : createdAt // ignore: cast_nullable_to_non_nullable
+as List<AvailableCommand>,terminals: null == terminals ? _self._terminals : terminals // ignore: cast_nullable_to_non_nullable
+as Map<TerminalId, TerminalOutput>,createdAt: freezed == createdAt ? _self.createdAt : createdAt // ignore: cast_nullable_to_non_nullable
 as DateTime?,updatedAt: freezed == updatedAt ? _self.updatedAt : updatedAt // ignore: cast_nullable_to_non_nullable
 as DateTime?,
   ));

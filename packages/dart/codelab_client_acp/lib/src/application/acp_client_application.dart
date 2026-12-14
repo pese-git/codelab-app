@@ -13,8 +13,10 @@ import '../domain/prompt_failure.dart';
 import '../domain/secret_redaction.dart';
 import '../domain/state_machines.dart';
 import '../domain/terminal_access.dart';
+import '../domain/terminal_output.dart';
 import '../infrastructure/structured_log_logger.dart';
 import 'application_models.dart';
+import 'background_extension.dart';
 import 'failure_metadata.dart';
 import 'protocol_frame.dart';
 import 'protocol_frame_recorder.dart';
@@ -103,6 +105,11 @@ final class AcpClientApplication {
     TextFileReader? textFileReader,
     TextFileWriter? textFileWriter,
     TerminalProcessRunner? terminalProcessRunner,
+
+    /// Флаг хоста: показывает ли он вывод фоновых задач агента (change
+    /// `stream-background-job-output`, D14, D17). Только при `true` клиент
+    /// объявляет `_meta.codelab.background`; CLI флаг не включает (Q10).
+    bool showBackgroundOutput = false,
     Duration requestTimeout = defaultRequestTimeout,
     Logger? logger,
 
@@ -113,7 +120,13 @@ final class AcpClientApplication {
 
     /// Часы для `ProtocolFrame.time`; по умолчанию `DateTime.now`.
     DateTime Function()? clock,
+
+    /// Окно склейки публикаций вывода терминала на сессию (D5 change
+    /// `show-terminal-output-in-tool-call`); тесты задают `Duration.zero` или
+    /// очень большое окно, чтобы порядок событий не зависел от времени.
+    Duration terminalOutputInterval = defaultTerminalOutputInterval,
   }) : _transport = transport,
+       _terminalOutputInterval = terminalOutputInterval,
        _basePayloadPolicy = protocolPayloads,
        _frameRecorder = ProtocolFrameRecorder(clock: clock ?? DateTime.now),
        _requestTimeout = requestTimeout,
@@ -122,6 +135,7 @@ final class AcpClientApplication {
        _textFileReader = textFileReader,
        _textFileWriter = textFileWriter,
        _terminalProcessRunner = terminalProcessRunner,
+       _showBackgroundOutput = showBackgroundOutput,
        _rawLogger = logger ?? StructuredLogLogger('codelab_client_acp') {
     _bindTransport();
   }
@@ -156,6 +170,11 @@ final class AcpClientApplication {
   /// [_textFileReader]/[_textFileWriter].
   final TerminalProcessRunner? _terminalProcessRunner;
 
+  /// Хост объявил показ вывода фоновых задач (`showBackgroundOutput`);
+  /// расширение `background` согласовано, только если и агент ответил
+  /// ключом ([_backgroundNegotiated]).
+  final bool _showBackgroundOutput;
+
   /// Session-scoped registry of terminal processes started via
   /// `terminal/create`, keyed first by the owning [SessionId] then by
   /// [TerminalId] — see `add-acp-terminal-client-support/design.md`,
@@ -163,6 +182,24 @@ final class AcpClientApplication {
   /// indistinguishable from one that was never created or already released
   /// via `terminal/release` (both surface as [UnknownTerminalFailure]).
   final _terminals = <SessionId, Map<TerminalId, TerminalProcessHandle>>{};
+
+  /// Снимки вывода терминалов по сессиям (D1): отдельно от [_terminals],
+  /// потому что переживают `terminal/release`. Единственный владелец —
+  /// это приложение; в [AcpSession.terminals] их подставляет [_storeSession].
+  final _terminalOutputs = <SessionId, Map<TerminalId, _TerminalOutputEntry>>{};
+
+  /// Таймеры окна склейки (D5): по одному на сессию; ключ есть, пока окно
+  /// открыто.
+  final _terminalWindows = <SessionId, Timer>{};
+  final Duration _terminalOutputInterval;
+  var _terminalReleaseSeq = 0;
+
+  /// Окно склейки публикаций вывода терминала по умолчанию (`streaming.md`
+  /// §15, как `ProtocolPaneCubit.publishInterval`).
+  static const defaultTerminalOutputInterval = Duration(milliseconds: 100);
+
+  /// Предел снимков освобождённых терминалов на сессию (D6).
+  static const maxReleasedTerminalOutputs = 32;
   final _pendingRequests = <JsonRpcId, _PendingAcpRequest>{};
   final _pendingPermissionRequests =
       <ApprovalRequestId, _PendingPermissionRequest>{};
@@ -258,6 +295,13 @@ final class AcpClientApplication {
   final _usageController = StreamController<UsageNotification>.broadcast(
     sync: true,
   );
+
+  /// Уведомления `_codelab/background/output|exit` при согласованном
+  /// расширении (D14, D17); владелец — ядро клиента, закрывается в
+  /// [dispose]. `sync: true`, как у [usageNotifications]: порядок доставки
+  /// совпадает с порядком кадров, а `offset` проверяет потребитель.
+  final _backgroundController =
+      StreamController<BackgroundNotification>.broadcast(sync: true);
   final _diagnosticController = StreamController<DiagnosticEntry>.broadcast(
     sync: true,
   );
@@ -321,6 +365,28 @@ final class AcpClientApplication {
   /// Кадры прежнего транспорта сюда не попадают — их отбрасывает
   /// `_bindTransport` до маршрутизации.
   Stream<UsageNotification> get usageNotifications => _usageController.stream;
+
+  /// Принятые уведомления `_codelab/background/output|exit` с сырыми
+  /// `params` и поколением соединения (change `stream-background-job-output`,
+  /// D14, D17).
+  ///
+  /// Почему отдельный поток: вывод фоновой задачи не участвует в автомате
+  /// хода, а форму и идемпотентность по `offset` проверяет одна реализация в
+  /// ядре клиента. Без согласования расширения (оба — клиент и агент) кадры
+  /// сюда не попадают; кадры прежнего транспорта отбрасывает `_bindTransport`.
+  Stream<BackgroundNotification> get backgroundNotifications =>
+      _backgroundController.stream;
+
+  /// Расширение `background` согласовано: хост его объявил и агент ответил
+  /// ключом с версией 1 (D14). Иначе `false`, в том числе без соединения.
+  bool get backgroundNegotiated => _backgroundNegotiated;
+
+  bool get _backgroundNegotiated {
+    final state = _connectionState;
+    return _showBackgroundOutput &&
+        state is ClientConnectionReady &&
+        state.codelabExtensions.background;
+  }
 
   /// Кадры ACP: по одному на каждое сообщение, отданное транспорту, и на
   /// каждое входящее сообщение текущего поколения (spec acp-protocol-client
@@ -493,6 +559,7 @@ final class AcpClientApplication {
         ? _markInterruptedTurn(merged)
         : merged;
 
+    _applySessionLoadToTerminalOutputs(command.sessionId);
     _storeSession(session);
     return session;
   }
@@ -619,10 +686,69 @@ final class AcpClientApplication {
   Future<SessionActionReply> requestDeleteSession({
     required SessionId sessionId,
     required String cwd,
-  }) => _sessionAction(sessionDeleteMethod, {
-    'sessionId': sessionId.value,
-    'cwd': cwd,
-  });
+  }) async {
+    final reply = await _sessionAction(sessionDeleteMethod, {
+      'sessionId': sessionId.value,
+      'cwd': cwd,
+    });
+    // Удалённая сессия снимки терминалов не хранит (D6 change
+    // `show-terminal-output-in-tool-call`). Проверка поколения защитная: ответ
+    // прежнего соединения до сюда не доходит (ожидающий запрос завершается
+    // ошибкой при замене транспорта), поэтому отдельного теста у неё нет
+    // (TEST-005 принят без теста); `AGENTS.md` §9.
+    if (reply.generation == _generation) {
+      _dropSessionTerminalOutputs(sessionId);
+    }
+    return reply;
+  }
+
+  /// Останавливает фоновую задачу пользователем: `_codelab/background/kill`
+  /// (change `stream-background-job-output`, D13, D14).
+  ///
+  /// Только при согласованном `background` ([backgroundNegotiated]), иначе
+  /// [AcpClientApplicationException] без кадра. Ответ — итоговое состояние
+  /// задачи ([BackgroundKillReply.state]); повторная остановка уже
+  /// завершённой задачи идемпотентна на стороне агента. Ошибка агента
+  /// (`-32602` с `unknownJob` или без причины, `-32002`, `-32601`) —
+  /// [BackgroundKillException], соединение остаётся живым.
+  ///
+  /// Поколение берётся ДО отправки (`AGENTS.md` §9): потребитель отличает
+  /// ответ старого соединения; ожидающий запрос при замене транспорта
+  /// завершается ошибкой.
+  Future<BackgroundKillReply> requestKillBackgroundJob({
+    required SessionId sessionId,
+    required String jobId,
+  }) async {
+    if (!_backgroundNegotiated) {
+      throw const AcpClientApplicationException(
+        'The ACP agent does not support _codelab/background/kill.',
+      );
+    }
+    final generation = _generation;
+    final Map<String, Object?> result;
+    try {
+      result = await _sendRawRequest(
+        method: backgroundKillMethod,
+        params: <String, Object?>{'sessionId': sessionId.value, 'jobId': jobId},
+      );
+    } on AcpClientApplicationException catch (error) {
+      final cause = error.cause;
+      if (cause is JsonRpcError) {
+        throw BackgroundKillException(
+          code: cause.code,
+          message: cause.message,
+          reason: sessionActionReasonOf(cause),
+          cause: cause,
+        );
+      }
+      rethrow;
+    }
+    final state = result['state'];
+    return BackgroundKillReply(
+      state: state is String ? state : '',
+      generation: generation,
+    );
+  }
 
   /// Общий путь трёх by-id запросов `sessionActions`.
   ///
@@ -907,6 +1033,9 @@ final class AcpClientApplication {
     // Продолжение после `await _replaceTransport` могло выполниться уже после
     // вытеснения: до первого перехода проверяем поколение.
     _requireCurrentGeneration(generation);
+    // Новое соединение: `terminalId` нового агента совпадут со старыми, поэтому
+    // снимки прежнего соединения удаляются до любых событий нового (D6).
+    _resetTerminalOutputs(reason: 'connection_changed');
     if (_connectionState is! ClientConnectionDisconnected) {
       _transitionConnection(const ConnectionStateEvent.disconnect());
     }
@@ -950,7 +1079,9 @@ final class AcpClientApplication {
               writeTextFile: _textFileWriter != null,
             ),
             terminal: _terminalProcessRunner != null,
-            meta: codelabClientExtensionsMeta,
+            meta: codelabClientExtensionsMetaFor(
+              showBackgroundOutput: _showBackgroundOutput,
+            ),
           ),
         ),
       );
@@ -1266,6 +1397,10 @@ final class AcpClientApplication {
   }
 
   Future<void> _dispose(Duration? closeTimeout) async {
+    // Синхронно, до первого `await`: выход процессов при завершении ниже не
+    // должен ничего публиковать (D5, acp-terminal-client «Dispose во время
+    // окна»).
+    _resetTerminalOutputs(reason: 'dispose', publish: false, log: false);
     await _inboundSubscription.cancel();
     await _eventSubscription.cancel();
     _failPendingRequests(
@@ -1282,6 +1417,7 @@ final class AcpClientApplication {
     await _diagnosticController.close();
     await _sessionController.close();
     await _usageController.close();
+    await _backgroundController.close();
     await _frameController.close();
     await _connectionStateController.close();
   }
@@ -1593,6 +1729,11 @@ final class AcpClientApplication {
         _handleSessionUpdate(message);
       case JsonRpcNotification(method: usageNotificationMethod):
         _handleUsageNotification(message);
+      case JsonRpcNotification(
+        method: backgroundOutputNotificationMethod ||
+            backgroundExitNotificationMethod,
+      ):
+        _handleBackgroundNotification(message);
       case JsonRpcNotification():
         // A notification gets no reply, so an unknown one (e.g. a custom
         // `_vendor/...` extension) is simply not our concern.
@@ -2055,6 +2196,7 @@ final class AcpClientApplication {
         }
         terminalId = _newTerminalId(request.id);
         (_terminals[createRequest.sessionId] ??= {})[terminalId] = handle;
+        _registerTerminalOutput(createRequest.sessionId, terminalId, handle);
       } finally {
         startSettled.complete();
         _pendingTerminalStarts.remove(startSettled.future);
@@ -2388,6 +2530,11 @@ final class AcpClientApplication {
       if (identical(sessionTerminals?[releaseRequest.terminalId], handle)) {
         sessionTerminals!.remove(releaseRequest.terminalId);
       }
+      _markTerminalOutputReleased(
+        releaseRequest.sessionId,
+        releaseRequest.terminalId,
+        handle,
+      );
 
       await _sendTerminalResponse(
         generation,
@@ -2637,6 +2784,13 @@ final class AcpClientApplication {
         update,
         toolKindUnrecognized: toolKindUnrecognized,
       ).stateOrThrow;
+      // Только живой кадр привязывает снимок к вызову (D4): реплей ушёл в
+      // буфер выше.
+      _bindTerminalOutputs(
+        sessionNotification.sessionId,
+        update,
+        next.activeTurn?.id,
+      );
       _storeSession(next);
     } on Object catch (error) {
       _recordDiagnostic(
@@ -3213,12 +3367,381 @@ final class AcpClientApplication {
     }
   }
 
+  /// Маршрут `_codelab/background/output|exit` (D14, D17): после
+  /// согласования отдаёт подписчику сырые `params` с поколением, ничего не
+  /// разбирая и не отвечая (у уведомления нет id).
+  ///
+  /// Без согласования или без объекта `params` кадр отбрасывается DEBUG-записью
+  /// `background.dropped` с причиной, но без текста вывода (`AGENTS.md` §16,
+  /// D18); полный payload — только в трассировке протокола.
+  void _handleBackgroundNotification(JsonRpcNotification notification) {
+    final params = notification.params;
+    final reason = !_backgroundNegotiated
+        ? 'not_negotiated'
+        : params is! Map
+        ? 'malformed'
+        : null;
+    final log = _logger
+        .bind({logComponentKey: protocolComponent})
+        .withCorrelation(connectionGeneration: _generation);
+    if (reason != null || params is! Map) {
+      log.debug(
+        'background.dropped',
+        context: {'method': notification.method, 'reason': reason},
+      );
+      return;
+    }
+    if (!_backgroundController.isClosed) {
+      _backgroundController.add(
+        BackgroundNotification(
+          method: notification.method,
+          params: Map<String, Object?>.from(params),
+          generation: _generation,
+        ),
+      );
+    }
+  }
+
   void _storeSession(AcpSession session) {
+    // Снимки терминалов подставляются здесь, а не копируются вызывающими:
+    // сессия, прочитанная до `await`, не должна затереть свежие снимки (D1).
+    final entries = _terminalOutputs[session.id];
+    if (entries != null && entries.isNotEmpty || session.terminals.isNotEmpty) {
+      session = session.copyWith(
+        terminals: {
+          if (entries != null)
+            for (final entry in entries.entries)
+              entry.key: entry.value.snapshot,
+        },
+      );
+    }
     _sessions[session.id] = session;
     if (!_sessionController.isClosed) {
       _sessionController.add(session);
     }
   }
+
+  // --- Снимки вывода терминалов (change `show-terminal-output-in-tool-call`)
+
+  /// Создаёт снимок при регистрации процесса и подписывается на его
+  /// [TerminalProcessHandle.changes] (D1, D5). Владелец подписки — это
+  /// приложение: она живёт до закрытия потока, удаления снимка или `dispose`
+  /// (`AGENTS.md` §9). Создание публикуется сразу и окно склейки не открывает.
+  void _registerTerminalOutput(
+    SessionId sessionId,
+    TerminalId terminalId,
+    TerminalProcessHandle handle,
+  ) {
+    final entry = _TerminalOutputEntry(
+      handle,
+      TerminalOutput(terminalId: terminalId),
+    );
+    _refreshTerminalOutput(entry);
+    final entries = _terminalOutputs[sessionId] ??= {};
+    unawaited(entries[terminalId]?.subscription?.cancel());
+    entries[terminalId] = entry;
+    void onSignal([Object? _]) => _onTerminalSignal(sessionId, entry);
+    entry.subscription = handle.changes.listen(onSignal, onDone: onSignal);
+    _publishSessionTerminals(sessionId);
+  }
+
+  /// Владелец снимка (D5): запись в реестре сессии — именно этот объект.
+  /// Событие процесса прежнего соединения или удалённого снимка не проходит:
+  /// после нового `connect` реестр очищен, а снимок с тем же `terminalId`
+  /// принадлежит другому процессу (`AGENTS.md` §9).
+  bool _ownsTerminalOutput(SessionId sessionId, _TerminalOutputEntry entry) =>
+      !_disposed &&
+      identical(_terminalOutputs[sessionId]?[entry.snapshot.terminalId], entry);
+
+  void _onTerminalSignal(SessionId sessionId, _TerminalOutputEntry entry) {
+    if (!_ownsTerminalOutput(sessionId, entry)) {
+      return;
+    }
+    entry.dirty = true;
+    final exited =
+        entry.handle.state is TerminalProcessExited &&
+        entry.snapshot.state is! TerminalProcessExited;
+    if (exited) {
+      // Выход — редкое событие, статус важен: без ожидания окна (D5).
+      _flushTerminalOutputs(sessionId);
+      return;
+    }
+    if (_terminalWindows.containsKey(sessionId)) {
+      return; // внутри окна: опубликует таймер в конце окна
+    }
+    _flushTerminalOutputs(sessionId);
+    _openTerminalWindow(sessionId);
+  }
+
+  void _openTerminalWindow(SessionId sessionId) {
+    _terminalWindows[sessionId] = Timer(_terminalOutputInterval, () {
+      _terminalWindows.remove(sessionId);
+      if (_disposed) {
+        return;
+      }
+      final dirty =
+          _terminalOutputs[sessionId]?.values.any((e) => e.dirty) ?? false;
+      if (dirty) {
+        _flushTerminalOutputs(sessionId);
+        // Публикация сама открывает следующее окно: не чаще раза за окно.
+        _openTerminalWindow(sessionId);
+      }
+    });
+  }
+
+  /// Обновляет снимки всех «грязных» терминалов сессии из их процессов и
+  /// публикует сессию одним разом; в публикацию попадает последнее состояние.
+  void _flushTerminalOutputs(SessionId sessionId) {
+    var changed = false;
+    final entries = _terminalOutputs[sessionId]?.values;
+    for (final entry in entries ?? const <_TerminalOutputEntry>[]) {
+      if (entry.dirty) {
+        changed = _refreshTerminalOutput(entry) || changed;
+      }
+    }
+    if (changed) {
+      _publishSessionTerminals(sessionId);
+    }
+  }
+
+  /// Перечитывает снимок из процесса; объект заменяется, только если что-то
+  /// изменилось (идентичность — признак для инкрементальной проекции, D2).
+  bool _refreshTerminalOutput(_TerminalOutputEntry entry) {
+    entry.dirty = false;
+    // Снимок строится из ограниченного хвоста, а не из полного `output`: при
+    // агенте без `outputByteLimit` чтение всего буфера на каждое окно — O(N)
+    // (design.md D5, D6, раздел 9). `cut` порта и `cut` выравнивания по строке
+    // оба означают «начало вывода не показано».
+    final read = entry.handle.outputTail(terminalOutputReadLimit);
+    final tail = terminalOutputTail(read.text);
+    final next = entry.snapshot.copyWith(
+      text: tail.text,
+      truncated: entry.handle.truncated || read.cut || tail.cut,
+      state: entry.handle.state,
+    );
+    if (next == entry.snapshot) {
+      return false;
+    }
+    entry.snapshot = next;
+    return true;
+  }
+
+  void _publishSessionTerminals(SessionId sessionId) {
+    final session = _sessions[sessionId];
+    if (session != null) {
+      _storeSession(session);
+    }
+  }
+
+  /// D4: блок `terminal` живого кадра привязывает снимок к вызову; блок с
+  /// неизвестным `terminalId` снимка не создаёт и пишется как
+  /// `terminal.output.unbound` без `terminalId` (D12).
+  ///
+  /// [turnId] — ход живого кадра: привязка хранит пару (вызов, ход), чтобы
+  /// повтор `toolCallId` и `terminalId` после reconnect и реплея не показал
+  /// вывод нового процесса в строке реплея. Без активного хода кадр
+  /// состояние не меняет, и привязывать нечего.
+  void _bindTerminalOutputs(
+    SessionId sessionId,
+    SessionUpdate update,
+    PromptTurnId? turnId,
+  ) {
+    if (turnId == null) {
+      return;
+    }
+    final (
+      ToolCallId toolCallId,
+      List<ToolCallContent>? content,
+    ) = switch (update) {
+      ToolCallSessionUpdate(:final toolCall) => (
+        toolCall.toolCallId,
+        toolCall.content,
+      ),
+      ToolCallUpdateSessionUpdate(:final toolCallUpdate) => (
+        toolCallUpdate.toolCallId,
+        toolCallUpdate.content,
+      ),
+      _ => (const ToolCallId(''), null),
+    };
+    if (content == null) {
+      return;
+    }
+    for (final block in content.whereType<ToolCallTerminal>()) {
+      final entry = _terminalOutputs[sessionId]?[TerminalId(block.terminalId)];
+      if (entry == null) {
+        _logger
+            .bind({logComponentKey: clientComponent})
+            .withCorrelation(
+              connectionGeneration: _generation,
+              sessionId: sessionId.value,
+              toolCallId: toolCallId.value,
+            )
+            .debug('terminal.output.unbound');
+        continue;
+      }
+      if (entry.snapshot.shownIn[toolCallId] != turnId) {
+        entry.snapshot = entry.snapshot.copyWith(
+          shownIn: {...entry.snapshot.shownIn, toolCallId: turnId},
+        );
+      }
+    }
+  }
+
+  /// `terminal/release`: снимок остаётся с последним выводом и `released`;
+  /// сверх 32 освобождённых удаляется самый ранний (D6). Если процесс ещё не
+  /// вышел, подписка живёт дальше и статус выхода придёт следующей публикацией
+  /// (D5: снимок не застревает в `running`).
+  void _markTerminalOutputReleased(
+    SessionId sessionId,
+    TerminalId terminalId,
+    TerminalProcessHandle handle,
+  ) {
+    final entries = _terminalOutputs[sessionId];
+    final entry = entries?[terminalId];
+    if (entries == null || entry == null || !identical(entry.handle, handle)) {
+      return; // снимок уже удалён или принадлежит другому процессу
+    }
+    if (_disposed) {
+      return;
+    }
+    _refreshTerminalOutput(entry);
+    entry.snapshot = entry.snapshot.copyWith(released: true);
+    entry.releaseSeq = _terminalReleaseSeq++;
+
+    final released =
+        entries.entries.where((e) => e.value.releaseSeq != null).toList()
+          ..sort((a, b) => a.value.releaseSeq!.compareTo(b.value.releaseSeq!));
+    final overflow = released.length - maxReleasedTerminalOutputs;
+    if (overflow > 0) {
+      for (final victim in released.take(overflow)) {
+        unawaited(victim.value.subscription?.cancel());
+        entries.remove(victim.key);
+      }
+      _logTerminalOutputsDropped(
+        count: overflow,
+        reason: 'limit',
+        sessionId: sessionId,
+      );
+    }
+    _publishSessionTerminals(sessionId);
+  }
+
+  /// `session/load` (D6): транскрипт заменён реплеем, а реплей не привязывает
+  /// снимки, поэтому освобождённые удаляются, у живых снимается привязка.
+  void _applySessionLoadToTerminalOutputs(SessionId sessionId) {
+    final entries = _terminalOutputs[sessionId];
+    if (entries == null) {
+      return;
+    }
+    var dropped = 0;
+    for (final key in entries.keys.toList()) {
+      final entry = entries[key]!;
+      if (entry.releaseSeq != null) {
+        unawaited(entry.subscription?.cancel());
+        entries.remove(key);
+        dropped++;
+      } else if (entry.snapshot.shownIn.isNotEmpty) {
+        entry.snapshot = entry.snapshot.copyWith(shownIn: const {});
+      }
+    }
+    if (dropped > 0) {
+      _logTerminalOutputsDropped(
+        count: dropped,
+        reason: 'session_load',
+        sessionId: sessionId,
+      );
+    }
+  }
+
+  /// Удаление сессии (D6): снимки сессии, их подписки и таймер окна
+  /// удаляются, запись `_sessions` обновляется без снимков, но НЕ публикуется
+  /// в `sessionChanges`: подписчик не должен получить кадр уже удалённой
+  /// сессии (замечание ревью). Запись журнала не пишется: D12 причины для
+  /// удаления не задаёт.
+  void _dropSessionTerminalOutputs(SessionId sessionId) {
+    _terminalWindows.remove(sessionId)?.cancel();
+    final entries = _terminalOutputs.remove(sessionId);
+    if (entries == null || entries.isEmpty) {
+      return;
+    }
+    for (final entry in entries.values) {
+      unawaited(entry.subscription?.cancel());
+    }
+    final session = _sessions[sessionId];
+    if (session != null && session.terminals.isNotEmpty) {
+      _sessions[sessionId] = session.copyWith(terminals: const {});
+    }
+  }
+
+  /// Удаляет все снимки, подписки и таймеры окон: новое соединение (D6) и
+  /// `dispose`. Публикует затронутые сессии, если не `dispose`.
+  void _resetTerminalOutputs({
+    required String reason,
+    bool publish = true,
+    bool log = true,
+  }) {
+    for (final timer in _terminalWindows.values) {
+      timer.cancel();
+    }
+    _terminalWindows.clear();
+    var count = 0;
+    final affected = <SessionId>[];
+    for (final MapEntry(key: sessionId, value: entries)
+        in _terminalOutputs.entries) {
+      if (entries.isEmpty) {
+        continue;
+      }
+      affected.add(sessionId);
+      for (final entry in entries.values) {
+        unawaited(entry.subscription?.cancel());
+        count++;
+      }
+    }
+    _terminalOutputs.clear();
+    if (count == 0) {
+      return;
+    }
+    if (log) {
+      _logTerminalOutputsDropped(count: count, reason: reason);
+    }
+    if (publish) {
+      affected.forEach(_publishSessionTerminals);
+    }
+  }
+
+  /// `terminal.output.dropped` (debug, D12): число снимков и причина, без
+  /// `terminalId` и текста; `session_id` — кроме смены соединения.
+  void _logTerminalOutputsDropped({
+    required int count,
+    required String reason,
+    SessionId? sessionId,
+  }) {
+    _logger
+        .bind({logComponentKey: clientComponent})
+        .withCorrelation(
+          connectionGeneration: _generation,
+          sessionId: sessionId?.value,
+        )
+        .debug(
+          'terminal.output.dropped',
+          context: {'count': count, 'reason': reason},
+        );
+  }
+}
+
+/// Запись реестра снимков: процесс-владелец, текущий снимок и подписка.
+///
+/// [releaseSeq] — порядок освобождения (вытеснение самого раннего, D6);
+/// `null` у неосвобождённых. [dirty] — вывод изменился после последней
+/// публикации (склейка, D5).
+final class _TerminalOutputEntry {
+  _TerminalOutputEntry(this.handle, this.snapshot);
+
+  final TerminalProcessHandle handle;
+  TerminalOutput snapshot;
+  StreamSubscription<void>? subscription;
+  int? releaseSeq;
+  var dirty = false;
 }
 
 final class _PendingAcpRequest {

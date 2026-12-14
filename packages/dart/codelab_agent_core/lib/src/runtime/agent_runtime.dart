@@ -75,6 +75,7 @@ import '../jobs/job_manager.dart';
 import '../jobs/job_recovery.dart';
 import '../jobs/job_notice_text.dart';
 import '../jobs/job_types.dart' show JobId, JobNotice;
+import '../jobs/session_background_jobs.dart';
 import '../jobs/jobs_config.dart';
 import '../tools/builtin/exec.dart';
 import '../tools/builtin/job_kill.dart';
@@ -3487,6 +3488,11 @@ final class _Session implements AgentSession {
   /// Фоновые задачи сессии; `null` — фонового режима нет (D3, D12).
   final JobManager? _jobs;
 
+  @override
+  late final SessionBackgroundJobs? backgroundJobs = _jobs == null
+      ? null
+      : SessionBackgroundJobs(_jobs);
+
   /// Подписка на `JobManager.noticesChanged`; снимается в `close()`.
   StreamSubscription<void>? _noticeSubscription;
 
@@ -4689,6 +4695,9 @@ final class _Session implements AgentSession {
       ..tools = _visibleTools()
       ..systemPrompt = _compose(cwd, _mode, definition);
   }
+
+  @override
+  List<JobRecord> get jobRecords => latestJobRecords(_writer.snapshot);
 
   @override
   Iterable<AgentEvent> replay() =>

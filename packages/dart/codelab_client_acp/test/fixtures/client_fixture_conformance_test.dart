@@ -22,6 +22,12 @@ void main() {
         _usageDelivered[user] = delivered;
         final subscription = user.app.usageNotifications.listen(delivered.add);
         addTearDown(subscription.cancel);
+        final background = <BackgroundNotification>[];
+        _backgroundDelivered[user] = background;
+        final backgroundSubscription = user.app.backgroundNotifications.listen(
+          background.add,
+        );
+        addTearDown(backgroundSubscription.cancel);
         return user.app;
       }, onBeforeExpect: (step) => user.act(step));
       if (result.skipped) {
@@ -52,6 +58,12 @@ List<({Map<String, Object?> params, int generation})> _usageOf(
       generation: (item as dynamic).generation as int,
     ),
 ];
+
+/// Уведомления `_codelab/background/*`, доставленные ядром клиента за прогон
+/// фикстуры (change `stream-background-job-output`, 1.15).
+final _backgroundDelivered = Expando<List<BackgroundNotification>>(
+  'background notifications',
+);
 
 typedef _StateCheck =
     void Function(
@@ -143,6 +155,13 @@ final _stateChecks = <String, _StateCheck>{
     expect(_lastTurn(user).status, PromptTurnStatus.completed);
     expect(_toolCall(user, 'call_1').status, ToolCallStatus.completed);
     expect(result.environment!.terminal.started.single.args, ['-c', 'echo hi']);
+    // Тест-страж (change `show-terminal-output-in-tool-call`, 2.7):
+    // снимок терминала остаётся после `terminal/release` и привязан к `call_1`.
+    final snapshot = user.app.sessions.single.terminals.values.single;
+    expect(snapshot.text, 'hi\n');
+    expect(snapshot.state, const TerminalProcessState.exited(exitCode: 0));
+    expect(snapshot.released, isTrue);
+    expect(snapshot.shownIn.keys, {const ToolCallId('call_1')});
   },
   // Фоновый запуск во встроенном режиме (change `add-background-jobs`, 1.23):
   // клиент не запускает терминал, вызов завершён, пока процесс работает.
@@ -150,6 +169,36 @@ final _stateChecks = <String, _StateCheck>{
     expect(_lastTurn(user).status, PromptTurnStatus.completed);
     expect(_toolCall(user, 'call_1').status, ToolCallStatus.completed);
     expect(result.environment!.terminal.started, isEmpty);
+  },
+  // Поток вывода фоновой задачи (change `stream-background-job-output`, 1.15;
+  // D14, D17): клиент объявил `background`, принял метку вызова и два
+  // уведомления `output`, остановил задачу запросом `kill` и принял `exit`.
+  'acp/tool-exec-background-local-stream': (user, result) {
+    final session = user.app.sessions.single;
+    expect(session.turns, hasLength(2));
+    expect(
+      session.turns.every((t) => t.status == PromptTurnStatus.completed),
+      isTrue,
+    );
+    // Вызов `call_1` — в первом ходе, второй ход его не повторяет.
+    final record = session.turns.first.toolCalls[const ToolCallId('call_1')]!;
+    expect(record.backgroundMeta?['kind'], 'local');
+    expect(record.backgroundMeta?['jobId'], isA<String>());
+    expect(result.environment!.terminal.started, isEmpty);
+    final delivered = _backgroundDelivered[user]!;
+    expect(delivered.map((n) => n.method), [
+      '_codelab/background/output',
+      '_codelab/background/output',
+      '_codelab/background/exit',
+    ]);
+    expect(delivered.map((n) => n.params['jobId']).toSet(), {
+      record.backgroundMeta!['jobId'],
+    });
+    expect(delivered.map((n) => n.generation).toSet(), hasLength(1));
+    expect(user.backgroundKillResults, hasLength(1));
+    final reply = user.backgroundKillResults.single as BackgroundKillReply;
+    expect(reply.state, 'killed');
+    expect(delivered.last.params['killedBy'], 'user');
   },
   // Фоновый запуск через терминал клиента (change `add-background-jobs`, 3.1):
   // клиент запускает один терминал и держит процесс до `terminal/kill`.
@@ -160,6 +209,23 @@ final _stateChecks = <String, _StateCheck>{
       '-c',
       'sleep 600',
     ]);
+    // Вывод остаётся виден после завершения вызова (change
+    // `show-terminal-output-in-tool-call`, 3.9; D10): финальный кадр `call_1`
+    // несёт `[terminal, text]`, снимок привязан к `call_1`, а после
+    // `job_kill` (`terminal/kill` → `terminal/release`) — `released` со
+    // статусом выхода фейка.
+    expect(_toolCall(user, 'call_1').content, [
+      isA<ToolCallTerminal>(),
+      isA<ToolCallContentBlock>(),
+    ]);
+    final snapshot = user.app.sessions.single.terminals.values.single;
+    expect(snapshot.shownIn.keys, {const ToolCallId('call_1')});
+    expect(snapshot.text, 'ready\n');
+    expect(snapshot.released, isTrue);
+    expect(
+      snapshot.state,
+      const TerminalProcessState.exited(signal: 'SIGTERM'),
+    );
   },
   'acp/prompt-update-plan': (user, _) {
     final turn = _lastTurn(user);

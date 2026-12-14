@@ -35,4 +35,30 @@ void main() {
       ),
     );
   });
+
+  // Задача 1.1 change `stream-background-job-output` (D7; §17.9.6).
+  // Красный: нет `JobKillReason.user`.
+  test('уведомление killed/user: фраза строго по §17.9.6', () {
+    final now = DateTime.utc(2026, 12, 14, 10);
+    final job = JobSnapshot(
+      id: 'job_00000001',
+      toolCallId: 'call-1',
+      command: 'npm run dev',
+      cwd: '/proj',
+      pid: 1000,
+      trust: ContentTrust.untrusted,
+      state: JobState.killed,
+      startedAt: now,
+      endedAt: now.add(const Duration(minutes: 1)),
+      outputBytes: 0,
+      killedBy: JobKillReason.user,
+    );
+
+    final text = formatJobNotice(
+      JobNotice(id: job.id, job: job, tail: '', settledAt: job.endedAt!),
+    );
+
+    expect(text, contains('status="killed"'));
+    expect(text, contains('The background command was stopped by the user.'));
+  });
 }

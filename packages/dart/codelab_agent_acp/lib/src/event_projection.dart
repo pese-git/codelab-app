@@ -2,6 +2,7 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart' as acp;
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 
 import 'connection/acp_error.dart';
+import 'background_extension.dart' show withBackgroundMeta;
 import 'session_paths.dart';
 import 'subagent_chain.dart';
 
@@ -108,6 +109,11 @@ const projectionTable = <Type, String>{
 /// запустивший фоновую задачу (мост узнаёт его по `JobStarted`, D15.5), в
 /// порядке встраивания; мост запоминает их по `ToolCallProgress` и передаёт с `ToolCallFinished` этого вызова (D15.5).
 /// Пустой список — вызов не запускал фон или терминала нет: кадр как раньше.
+///
+/// [background] — метка `_meta.codelab.background` (`{jobId, kind}`) финального
+/// кадра вызова, запустившего фоновую задачу; мост передаёт её только клиенту
+/// с согласованным расширением `background` (design.md change
+/// `stream-background-job-output`, D14). `null` — кадр как раньше.
 List<acp.SessionUpdate> projectEvent(
   AgentEvent event, {
   required List<acp.SessionConfigOption> Function() configOptions,
@@ -116,6 +122,7 @@ List<acp.SessionUpdate> projectEvent(
   String? subagentPrefix,
   SessionPaths? paths,
   List<String> embeddedTerminals = const [],
+  Map<String, Object?>? background,
 }) => switch (event) {
   TurnStarted() ||
   StepStarted() ||
@@ -177,7 +184,7 @@ List<acp.SessionUpdate> projectEvent(
     ),
   ],
   ToolCallFinished() => [
-    _finished(event, subagentResult, paths, embeddedTerminals),
+    _finished(event, subagentResult, paths, embeddedTerminals, background),
   ],
   TaskListChanged(:final items, :final change) => [
     acp.SessionUpdate.plan(
@@ -425,6 +432,7 @@ acp.SessionUpdate _finished(
   SubagentFinished? subagentResult,
   SessionPaths? paths,
   List<String> embeddedTerminals,
+  Map<String, Object?>? background,
 ) => acp.SessionUpdate.toolCallUpdate(
   toolCallUpdate: acp.ToolCallUpdate(
     toolCallId: acp.ToolCallId(event.toolCallId),
@@ -454,7 +462,10 @@ acp.SessionUpdate _finished(
               paths: paths,
             ),
           ],
-    meta: finishedMeta(event, subagentResult: subagentResult),
+    meta: withBackgroundMeta(
+      finishedMeta(event, subagentResult: subagentResult),
+      background,
+    ),
   ),
 );
 

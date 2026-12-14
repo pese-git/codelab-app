@@ -731,6 +731,25 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String toolCallTerminalExitedWithCode(int code) {
+    return 'Exited with code $code';
+  }
+
+  @override
+  String toolCallTerminalTerminatedBy(String signal) {
+    return 'Terminated by $signal';
+  }
+
+  @override
+  String get toolCallTerminalUnavailable => 'Output unavailable';
+
+  @override
+  String get toolCallTerminalOutputOmitted => 'Earlier output omitted';
+
+  @override
+  String get toolCallStopBackground => 'Stop';
+
+  @override
   String get terminalFailureShellNotFound => 'Shell not found';
 
   @override

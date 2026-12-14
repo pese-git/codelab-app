@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:codelab_client_acp/codelab_client_acp.dart';
 
@@ -57,12 +58,21 @@ final class FakeTerminalProcessRunner implements TerminalProcessRunner {
   }
 }
 
+/// Управляемый вручную handle процесса для тестов `terminal/*`.
+///
+/// Почему: ядру клиента нужен тот же сигнал [changes], что даёт настоящий
+/// адаптер порта (`design.md` D3, D5), иначе живое обновление вывода
+/// терминала в тестах не проверить.
+///
+/// Как использовать: тест вызывает [appendOutput] и [exit]; каждый вызов
+/// шлёт сигнал, а [exit] после сигнала закрывает поток.
 final class FakeTerminalProcessHandle implements TerminalProcessHandle {
   FakeTerminalProcessHandle({this.outputByteLimit});
 
   final int? outputByteLimit;
   final _exitCompleter = Completer<TerminalProcessState>();
   final _buffer = StringBuffer();
+  final _changes = StreamController<void>.broadcast();
 
   var _truncated = false;
   var killCallCount = 0;
@@ -73,6 +83,43 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
 
   @override
   bool get truncated => _truncated;
+
+  /// Хвост буфера не больше [maxBytes] байт UTF-8 (`design.md` D3).
+  ///
+  /// Почему: ядро клиента читает снимок вывода ограниченным хвостом, а не
+  /// всем буфером; фейк обязан держать тот же контракт, что настоящий адаптер.
+  ///
+  /// Для чего: начало сдвигается вперёд до границы символа (байты
+  /// продолжения `10xxxxxx` пропускаются), поэтому результат может быть
+  /// короче [maxBytes]; `cut` — «начало буфера в результат не вошло» и от
+  /// [truncated] не зависит. Чтение не меняет буфер. Тестовому двойнику
+  /// допустимо кодировать буфер целиком (O(N)).
+  ///
+  /// Как использовать: `maxBytes < 1` — [ArgumentError].
+  @override
+  ({String text, bool cut}) outputTail(int maxBytes) {
+    if (maxBytes < 1) {
+      throw ArgumentError.value(maxBytes, 'maxBytes', 'must be >= 1');
+    }
+    final bytes = utf8.encode(_buffer.toString());
+    if (bytes.length <= maxBytes) {
+      return (text: utf8.decode(bytes, allowMalformed: true), cut: false);
+    }
+    var start = bytes.length - maxBytes;
+    while (start < bytes.length && (bytes[start] & 0xC0) == 0x80) {
+      start++;
+    }
+    return (
+      text: utf8.decode(bytes.sublist(start), allowMalformed: true),
+      cut: true,
+    );
+  }
+
+  /// Сигнал «вывод дописан или процесс вышел» без данных (`design.md` D3).
+  ///
+  /// Broadcast; после [exit] закрыт, поздний подписчик сразу получает `done`.
+  @override
+  Stream<void> get changes => _changes.stream;
 
   @override
   TerminalProcessState get state => _state;
@@ -95,6 +142,7 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
   /// is not simulated here; tests append plain ASCII).
   void appendOutput(String text) {
     _buffer.write(text);
+    _signalChange();
     final limit = outputByteLimit;
     if (limit == null) {
       return;
@@ -109,6 +157,12 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
     }
   }
 
+  void _signalChange() {
+    if (!_changes.isClosed) {
+      _changes.add(null);
+    }
+  }
+
   /// Marks the process as exited, resolving [waitForExit] and any pending
   /// `terminal/wait_for_exit` call. A no-op if already exited.
   void exit({int? exitCode, String? signal}) {
@@ -119,5 +173,7 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
     if (!_exitCompleter.isCompleted) {
       _exitCompleter.complete(_state);
     }
+    _signalChange();
+    unawaited(_changes.close());
   }
 }

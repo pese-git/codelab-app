@@ -30,6 +30,7 @@
 | `subagent_chain.dart` | цепочки `toolCallId` вызовов потомков, согласие клиента | 65 |
 | `usage_accounting.dart` | расширение CodeLab `_codelab/session/usage` и `_codelab/session/usage/ledger` | 938 |
 | `session_actions.dart` | имена методов `_codelab/session/rename`, `archive`, `delete`, согласие клиента `sessionActionsConsent` | 36 |
+| `background_extension.dart` | расширение CodeLab `background`: имена `_codelab/background/output`, `exit`, `kill`, `backgroundConsent`, `backgroundLabel`, `withBackgroundMeta`, `BackgroundOutputSender` | 356 |
 | `connection/inbound_router.dart` | `InboundRouter`: чтение кадров, ответы на запросы | 160 |
 | `connection/outbound_queue.dart` | `OutboundQueue`: единая очередь исходящих кадров | 104 |
 | `connection/pending_requests.dart` | `PendingRequests`: ожидание ответов клиента | 77 |
@@ -98,6 +99,7 @@ flowchart TD
 | `session/set_mode` | `_setMode` | `SessionBridge.setMode` → `AgentSession.setMode` |
 | `session/set_config_option` | `_setConfigOption` | `setMode`, `setModel`, `setEffort` или `setAgent` моста — по `configId` |
 | `_codelab/session/usage/ledger` | `_usageLedger` | `SessionBridge.usageLedgerResult` → `AgentSession.usageLedger(rebuild:)` |
+| `_codelab/background/kill` | `_backgroundKill` | `SessionBridge.stopBackgroundJob` → `SessionBackgroundJobs.stopByUser` (`JobKillReason.user`) |
 | `_codelab/session/rename`, `_codelab/session/archive`, `_codelab/session/delete` | `_sessionAction` | `AgentRuntime.renameSession` / `archiveSession` / `deleteSession` по id, без моста сессии; после `delete` — `SessionBridge.release` |
 | любой другой | — | `-32601 Method not found: <метод>` |
 
@@ -135,9 +137,9 @@ flowchart TD
 | `authMethods` | пусто: методов аутентификации у агента нет, `authenticate` получает `-32601` (`robustness/bad_frames_test.dart`) |
 | `_meta.codelab` | см. ниже |
 
-Блок `_meta.codelab` (`_codelabExtensions`) уходит, только если клиент прислал объект `clientCapabilities._meta.codelab` (пусть пустой): сторонний клиент получает ровно поля стандарта (ACP-2). В блоке: `tasks`, `usage` и `usageLedger` — всегда; `sessionActions` — только если клиент объявил его с `version: 1` и у агента включено `sessionPersistence`; `subagents` (с `maxDepth`) и `subagentToolCalls` — только если ядро включило субагентов (`AgentRuntime.subagents != null`). Геттер читается в момент `initialize`, поэтому перезагрузка конфигурации меняет блок для следующих соединений.
+Блок `_meta.codelab` (`_codelabExtensions`) уходит, только если клиент прислал объект `clientCapabilities._meta.codelab` (пусть пустой): сторонний клиент получает ровно поля стандарта (ACP-2). В блоке: `tasks`, `usage` и `usageLedger` — всегда; `sessionActions` — только если клиент объявил его с `version: 1` и у агента включено `sessionPersistence`; `background` — только если клиент объявил его с `version: 1`; `subagents` (с `maxDepth`) и `subagentToolCalls` — только если ядро включило субагентов (`AgentRuntime.subagents != null`). Геттер читается в момент `initialize`, поэтому перезагрузка конфигурации меняет блок для следующих соединений.
 
-Согласие клиента — отдельное правило. `codelabKeyAgreed(meta, key)` (`usage_accounting.dart`) считает ключ согласованным, только если значение — объект с целым `version: 1`; `2`, `'1'`, `1.5` и не-объект — согласия нет. Мост читает согласие из `ClientLink.capabilities` в момент каждого события, а не при создании: после переподключения объявление клиента может смениться. Какие ключи согласованы, видно в логе `acp.extensions.negotiated {keys: […]}` (уровень debug; проверяются `subagents`, `subagentToolCalls`, `tasks`, `usage`).
+Согласие клиента — отдельное правило. `codelabKeyAgreed(meta, key)` (`usage_accounting.dart`) считает ключ согласованным, только если значение — объект с целым `version: 1`; `2`, `'1'`, `1.5` и не-объект — согласия нет. Мост читает согласие из `ClientLink.capabilities` в момент каждого события, а не при создании: после переподключения объявление клиента может смениться. Какие ключи согласованы, видно в логе `acp.extensions.negotiated {keys: […]}` (уровень debug; проверяются `subagents`, `subagentToolCalls`, `tasks`, `usage`, `sessionActions`, `background`).
 
 ## Остальные методы
 
@@ -162,6 +164,8 @@ flowchart TD
 
 **`_codelab/session/usage/ledger`** — расширение CodeLab (имя с `_`, `15-Extensibility.md`): запрос журнала usage сессии. Параметры `sessionId` (строка) и необязательный `rebuild` (булево) проверяются вручную, потому что кодека в протоколе нет. Сбой построения — `-32603 usage ledger failed` с `data.codelab.reason: "usageLedgerFailed"` и записью `acp.usage.ledger_failed`.
 
+**`_codelab/background/kill`** — расширение CodeLab «вывод и остановка фоновых задач» (change `stream-background-job-output`, D13, D14). Параметры — сырой объект `{sessionId, jobId}`; ответ `{state}` (имя состояния задачи на проводе). Полное описание — [глава 3](03-projection-and-client-requests.md#расширение-background-вывод-и-остановка-фоновых-задач).
+
 ## Коды ошибок JSON-RPC
 
 Обработчик бросает `AcpRequestError(code, message, data:)`; `InboundRouter._answer` превращает его в ответ. Свои коды в диапазоне `-32000…-32099` пакет не вводит: причину уточняет `data.codelab.reason`. Константы кодов — в `codelab_acp_protocol` (`json_rpc/protocol_error.dart`).
@@ -176,11 +180,13 @@ flowchart TD
 | `-32602` | относительный `cwd`, пустой промпт, `audio`, неизвестный режим или значение опции, неверный курсор | тексты — в таблицах выше |
 | `-32602` | ход уже идёт | `a turn is already running`, `data.codelab.reason: "turnActive"` |
 | `-32602` | сессия занята другим соединением | `the session is busy in another connection`, `reason: "sessionBusy"` |
+| `-32601` | `_codelab/background/kill` без согласия клиента на `background` | `Method not found: _codelab/background/kill` |
+| `-32602` | `_codelab/background/kill`: `sessionId` или `jobId` не строка; `jobId` не из задач сессии | `sessionId must be a string`, `jobId must be a string`; `unknown background job` с `data.codelab.reason: "unknownJob"` |
 | `-32602` | `_codelab/session/delete` занятой сессии | `the session is busy: cancel the turn first`, `reason: "sessionBusy"` |
 | `-32602` | `cwd` не существует (при локальном листинге) | `cwd does not exist: <путь>` |
 | `-32602` | `cwd` не переводится в путь ядра на этом хосте | `cwd is not supported: UNC and device paths` или `cwd is not supported: invalid Windows path segment`; не абсолютный путь — `cwd must be an absolute path`; событие `acp.cwd.rejected` |
 | `-32602` | `cwd` существует, но `realpath` не удался | `cwd is not supported: cannot resolve real path`, событие `acp.cwd.rejected` с `reason: realpath` |
-| `-32002` | неизвестный `sessionId` | `Session not found: <id>` |
+| `-32002` | неизвестный `sessionId` (для `_codelab/background/kill` — и сессия другого соединения) | `Session not found: <id>` |
 | `-32603` | сервер останавливается | `shutting down` |
 | `-32603` | ход завершился причиной `failed` | `Turn failed: <сообщение>`, `data.codelab: {errorClass, message, retryable}` |
 | `-32603` | ошибка конфигурации папки | сообщение `ProjectConfigException`, `reason: "projectConfigInvalid"` |

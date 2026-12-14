@@ -125,25 +125,83 @@ final class JobOutputSink {
   /// Вывод с позиции [from]. Позиция внутри символа сдвигается вперёд до
   /// границы, позиция за [total] приводится к [total]; вытесненная часть —
   /// в [JobOutputSlice.gaps].
-  JobOutputSlice read(int from) {
+  ///
+  /// [maxBytes] ограничивает размер среза: текст режется целыми символами
+  /// UTF-8 (`from`/`to` остаются точными байтовыми позициями). Без [maxBytes]
+  /// отдаётся всё до [total].
+  JobOutputSlice read(int from, {int? maxBytes}) {
     final wanted = from < 0 ? 0 : from;
     if (wanted >= _total) {
       return JobOutputSlice(text: '', from: _total, to: _total, total: _total);
     }
     final first = availableFrom;
     final gaps = <(int, int)>[if (wanted < first) (wanted, first)];
-    final bytes = _join(0);
-    var offset = wanted > first ? wanted - first : 0;
+    // O(maxBytes), а не O(кольцо): склеиваем только куски, нужные срезу,
+    // начиная с куска, где лежит позиция (D15; опрос хоста каждые 50 мс не
+    // должен копировать до 1 МиБ). Куски идут подряд без пропусков, поэтому
+    // кусок ищется бинарным поиском по `start`.
+    final fromAbs = wanted > first ? wanted : first;
+    var index = _pieceIndexAt(fromAbs);
+    final base = _pieces[index].start;
+    // +4: запас на чтение продолжения последнего символа UTF-8 за границей.
+    final need = maxBytes == null
+        ? null
+        : (fromAbs - base) + (maxBytes < 0 ? 0 : maxBytes) + 4;
+    final builder = BytesBuilder(copy: false);
+    var length = 0;
+    while (index < _pieces.length && (need == null || length < need)) {
+      final piece = _pieces[index++].bytes;
+      builder.add(piece);
+      length += piece.length;
+    }
+    final bytes = builder.takeBytes();
+    final reachedEnd = index >= _pieces.length;
+    var offset = fromAbs - base;
     while (offset < bytes.length && (bytes[offset] & 0xC0) == 0x80) {
       offset++;
     }
+    var end = bytes.length;
+    var toEnd = reachedEnd;
+    if (maxBytes != null && offset + maxBytes < end) {
+      end = offset + (maxBytes < 0 ? 0 : maxBytes);
+      toEnd = false;
+      // Не рвём символ: отступаем к началу последнего неполного.
+      while (end > offset && (bytes[end] & 0xC0) == 0x80) {
+        end--;
+      }
+    }
+    final start = base + offset;
     return JobOutputSlice(
-      text: utf8.decode(bytes.sublist(offset), allowMalformed: true),
-      from: wanted > first ? first + offset : wanted,
-      to: _total,
+      text: utf8.decode(bytes.sublist(offset, end), allowMalformed: true),
+      from: wanted < first ? wanted : start,
+      to: toEnd ? _total : start + (end - offset),
       total: _total,
       gaps: gaps,
     );
+  }
+
+  /// Индекс куска, содержащего абсолютную позицию [position] (бинарный поиск).
+  int _pieceIndexAt(int position) {
+    var lo = 0;
+    var hi = _pieces.length - 1;
+    while (lo < hi) {
+      final mid = (lo + hi + 1) >> 1;
+      if (_pieces[mid].start <= position) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return lo;
+  }
+
+  /// Срез для хоста: как [read] с [maxBytes], но вытесненная позиция не даёт
+  /// gap, а сдвигается к началу кольца ([availableFrom]) — [JobOutputSlice.from]
+  /// тогда больше [from]. Заметок о потере нет: пропуск виден по `from` (D15,
+  /// D17 change `stream-background-job-output`).
+  JobOutputSlice slice(int from, {required int maxBytes}) {
+    final first = availableFrom;
+    return read(from < first ? first : from, maxBytes: maxBytes);
   }
 
   /// Последние [lines] строк; сохранённый хвост длинного куска — одна строка.

@@ -27,7 +27,7 @@ flowchart LR
 | Часть | Для чего | Порт |
 |---|---|---|
 | `IoTextFileIo` | чтение и запись текстовых файлов для `fs/read_text_file` и `fs/write_text_file` | `TextFileReader`, `TextFileWriter` (`codelab_client_acp`) |
-| `IoTerminalProcessRunner` | запуск процессов для `terminal/*`, сбор вывода, `SIGTERM` и `SIGKILL` | `TerminalProcessRunner` (`codelab_client_acp`) |
+| `IoTerminalProcessRunner` | запуск процессов для `terminal/*`, сбор вывода, хвост вывода `outputTail`, сигнал `changes` об изменении вывода и выходе, `SIGTERM` и `SIGKILL` | `TerminalProcessRunner` (`codelab_client_acp`) |
 | `ioTransportResolver` | профиль подключения превращается в stdio- или WebSocket-транспорт | `TransportResolver` (`codelab_client_core`) |
 | `IoProjectFiles` | дерево и просмотр файлов проекта | `ProjectFiles` (`codelab_client_core`) |
 | `JsonFileProfileStore` | профили подключения в `profiles.json` | `ProfileStore` (`codelab_client_core`) |

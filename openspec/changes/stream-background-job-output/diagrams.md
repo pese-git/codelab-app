@@ -1,6 +1,6 @@
 # Схемы change `stream-background-job-output`
 
-Иллюстрация к `design.md` (модели A и B; решения Q1–Q7 от 2026-12-12, модель B и Q8–Q14 — решение пользователя 2026-12-13: итерация 1 — модель B, итерация 2 — модель A; прежняя итерация 2 варианта Г снята). Источник истины — `design.md`, `proposal.md` и дельты спецификаций; при расхождении прав `design.md`. Пометка «план» — то, чего в коде ещё нет: расширения `terminalEvents` и `background`, `AgentSession.backgroundJobs`, представление вывода в клиенте, пакет `codelab_process_io` (отдельный change П3). Итерации 1–3 `add-background-jobs` (локальный режим, журнал, терминал клиента с опросом) — в коде или в ветке итерации 3.
+Иллюстрация к `design.md` (модели A и B; решения Q1–Q7 от 2026-12-12, модель B и Q8–Q14 — решение пользователя 2026-12-13: итерация 1 — модель B, итерация 2 — модель A; Q15–Q18 — 2026-12-14: встроенный агент через терминал клиента — change `show-embedded-exec-output` (SEEO), показ терминала клиента — change `show-terminal-output-in-tool-call` (STO), Q8 снят). Источник истины — `design.md`, `proposal.md` и дельты спецификаций; при расхождении прав `design.md`. Пометка «план» — то, чего в коде ещё нет: расширения `terminalEvents` и `background`, `AgentSession.backgroundJobs`, представление вывода в клиенте, пакет `codelab_process` (отдельный change П3 `add-client-process-tree-termination`, не влит). Итерации 1–3 `add-background-jobs` (локальный режим, журнал, терминал клиента с опросом) — в коде или в ветке итерации 3.
 
 ## 1. Где идёт процесс и откуда UI берёт вывод
 
@@ -9,7 +9,9 @@
 ```mermaid
 flowchart TD
     A[session/new или session/load] --> B{Как запущен агент?}
-    B -->|embedded-*| L[Модель B: процесс у агента<br/>LocalExecutionEnv, kind local<br/>ENV-6, дерево, ProcessProbe]
+    B -->|embedded-*| X{SEEO: execThroughClient,<br/>terminal клиента и песочница не обязательна?}
+    X -->|да| T
+    X -->|нет| L[Модель B: процесс у агента<br/>LocalExecutionEnv, kind local<br/>ENV-6, дерево, ProcessProbe]
     B -->|serve --local-exec| L
     B -->|serve без --local-exec| D{Клиент объявил terminal?}
     D -->|нет| N[Фона нет<br/>acp.session.background_off]
@@ -18,9 +20,9 @@ flowchart TD
     E -->|да| S[Агенту: поток _codelab/terminal/*<br/>outputSource = stream]
     E -->|нет| P[Агенту: опрос terminal/output<br/>outputSource = poll]
     L --> LB{background согласован?}
-    LB -->|да| UB[UI: поток _codelab/background/*<br/>остановка _codelab/background/kill]
+    LB -->|да| UB[UI: поток _codelab/background/* → ToolCallView.backgroundOutput<br/>остановка _codelab/background/kill]
     LB -->|нет| UN[UI: живого вывода нет<br/>только job_output модели]
-    T --> TU[UI: свой терминал клиента по terminalId<br/>остановка — _codelab/background/kill,<br/>если background согласован]
+    T --> TU[UI: снимок терминала STO → ToolCallView.terminals<br/>остановка — _codelab/background/kill,<br/>если background согласован]
 ```
 
 ## 2. Модель A: поток терминала клиента (`terminalEvents`, итерация 2, план)
@@ -77,15 +79,15 @@ sequenceDiagram
     J->>J: LocalExecutionEnv.spawn, kind local
     J-->>B: JobStarted
     B->>C: tool_call_update completed<br/>_meta.codelab.background {jobId, kind: local}
-    C->>U: карточка вызова exec (связь по jobId) с живым выводом
+    C->>U: ToolCallView вызова exec: backgroundOutput, canStopBackground
     loop пока процесс пишет
         J-->>B: outputChanged(jobId)
         B->>J: slice(jobId, from: sent, maxBytes: 64 КиБ)
         B->>C: _codelab/background/output (offset, text), не чаще 50 мс
-        C->>C: идемпотентность по offset, простой текст
-        C->>U: текст
+        C->>C: идемпотентность по offset, очистка по правилу STO,<br/>публикация не чаще 100 мс
+        C->>U: CodeLabToolCallTerminal (блок STO)
     end
-    opt пользователь нажал «Остановить»
+    opt пользователь нажал «Stop»
         U->>C: остановить jobId
         C->>B: _codelab/background/kill {sessionId, jobId}
         B->>J: stopByUser(jobId) → дерево процессов
@@ -111,7 +113,7 @@ sequenceDiagram
     S-->>B: ответ session/load
     S->>B: догон: output с начала кольца (offset ≥ 0)
     S->>B: живой output
-    Note over B: клиент сливает догон с принятым по offset,<br/>пропуск — элемент «вывод пропущен»
+    Note over B: клиент сливает догон с принятым по offset,<br/>пропуск — «Earlier output omitted» (truncated)
 ```
 
 ## 6. Остановка задачи (`job_kill`, UI, срок жизни, закрытие сессии)
@@ -141,9 +143,9 @@ sequenceDiagram
 ```mermaid
 flowchart TD
     X[Событие] --> A{Что произошло?}
-    A -->|Модель A: клиент отсоединился| B[Реестр потоков очищен<br/>задачи сразу lost<br/>клиент завершает терминалы]
+    A -->|Модель A: клиент отсоединился, в том числе встроенный агент по SEEO| B[Реестр потоков очищен<br/>задачи сразу lost<br/>клиент завершает терминалы]
     A -->|Модель B: клиент отсоединился, serve --ws --local-exec| BB[Задачи работают<br/>курсоры потока выброшены<br/>session/load → догон]
-    A -->|Модель B: встроенный агент, закрыт клиентский конец| BE[Задачи остановлены как локальные<br/>поток не отправляется]
+    A -->|Модель B: встроенный агент с локальным исполнением, закрыт клиентский конец| BE[Задачи остановлены как локальные<br/>поток не отправляется]
     A -->|Сбой процесса агента или app| D[Сироты kind local<br/>восстановление по pid, host, времени старта]
     A -->|Сбой клиента, модель A| E[pid клиента не пишется<br/>исход unknown, процесс не трогается]
     B --> F[Уведомление lost в следующем ходе]
@@ -165,9 +167,9 @@ flowchart LR
     BP -->|terminal, stream| TS[терминал клиента<br/>+ _codelab/terminal/*]
     BP -->|terminal, poll| TP[терминал клиента<br/>+ terminal/output по таймеру]
     SBJ -->|только kind local| BS[_codelab/background/output, /exit<br/>в UI клиента]
-    LP --> H1[embedded-*<br/>serve --local-exec]
-    TS --> H2[serve без --local-exec<br/>клиент с terminalEvents]
-    TP --> H3[serve, клиент без расширения]
+    LP --> H1[serve --local-exec<br/>embedded-* локально]
+    TS --> H2[serve без --local-exec или embedded-* по SEEO<br/>клиент с terminalEvents]
+    TP --> H3[то же, клиент без расширения]
 ```
 
 ## 9. Границы пакетов: кто за что отвечает
@@ -175,13 +177,13 @@ flowchart LR
 ```mermaid
 flowchart TB
     subgraph APPS[Приложения: composition root]
-        DESK[apps/codelab_desktop<br/>карточка exec: живой вывод и «Остановить» (Q9)<br/>флаг хоста background]
+        DESK[apps/codelab_desktop<br/>маппер backgroundOutput → CodeLabToolCallTerminal, кнопка Stop<br/>флаг хоста background]
         CLI[apps/codelab_cli<br/>test-scenario: правила пропуска<br/>background не объявляет — Q10]
         AGENTBIN[apps/codelab_agent<br/>serve --stdio / --ws / --local-exec]
     end
 
     subgraph BRIDGE[Мосты]
-        EMB[codelab_embedded<br/>сборка встроенного агента, localEnv<br/>кода не меняет]
+        EMB[codelab_embedded<br/>сборка встроенного агента; execThroughClient — SEEO<br/>этот change кода не меняет]
     end
 
     subgraph AGENT[Сторона агента]
@@ -196,9 +198,10 @@ flowchart TB
     end
 
     subgraph CLIENT[Сторона клиента]
-        CACP[codelab_client_acp<br/>объявление terminalEvents и background план<br/>отправка _codelab/terminal/* план<br/>маршрутизация _codelab/background/*, kill план]
-        CCORE[codelab_client_core<br/>представление вывода фоновой задачи план:<br/>источник, offset, буфер 1 МиБ, без маскирования]
-        CIO[codelab_client_io<br/>IoTerminalProcessRunner: поток байт план]
+        CACP[codelab_client_acp<br/>объявление terminalEvents и background план<br/>отправка _codelab/terminal/* на changes и outputSince план<br/>маршрутизация _codelab/background/*, kill план]
+        CCORE[codelab_client_core<br/>ClientWorkspace: вывод модели B план;<br/>ToolCallView.backgroundOutput, canStopBackground рядом с terminals STO]
+        CIO[codelab_client_io<br/>IoTerminalProcessRunner.outputSince план]
+        UIK[codelab_ui<br/>CodeLabToolCallTerminal STO, действие Stop план]
     end
 
     TEST[codelab_acp_testing<br/>фикстуры tool-exec-background-*]
@@ -219,11 +222,12 @@ flowchart TB
     CCORE --> CACP
     DESK --> CIO
     CLI --> CIO
+    DESK --> UIK
     TEST -.dev.-> AACP
     TEST -.dev.-> CACP
 ```
 
-Новых пакетов и рёбер нет: правила сторожа и граф `README.md` не меняются (D11). Пакет `codelab_process_io` вводит отдельный change П3 и для этого change не нужен.
+Новых пакетов и рёбер нет: правила сторожа и граф `README.md` не меняются (D11). Пакет `codelab_process` вводит отдельный change П3 `add-client-process-tree-termination` и для этого change не нужен.
 
 ## 10. Модель A: путь одной фоновой команды по пакетам
 
@@ -241,7 +245,7 @@ sequenceDiagram
     CACP-->>PROTO: terminalId
     PROTO-->>AACP: terminalId
     AACP-->>CORE: BackgroundProcess (kind: terminal)
-    Note over CORE,CIO: вывод агенту — опрос terminal/output (сейчас)<br/>или _codelab/terminal/* (план);<br/>вывод в UI — поток байт CIO в client_core (план)
+    Note over CORE,CIO: вывод агенту — опрос terminal/output (сейчас)<br/>или _codelab/terminal/* по changes и outputSince (план);<br/>вывод в UI — снимок терминала STO
     CORE->>AACP: kill / release
     AACP->>PROTO: terminal/kill, terminal/release
     PROTO->>CACP: terminal/kill, terminal/release
@@ -263,13 +267,15 @@ sequenceDiagram
     AACP->>CORE: slice(jobId, from, maxBytes)
     AACP->>CACP: _codelab/background/output
     CACP->>CCORE: сырые params + поколение
-    CCORE->>UI: простой текст, пропуски, состояние
-    UI->>CCORE: «Остановить»
+    CCORE->>UI: ToolCallView.backgroundOutput, canStopBackground
+    UI->>CCORE: «Stop»
     CCORE->>CACP: use case остановки
     CACP->>AACP: _codelab/background/kill
     AACP->>CORE: stopByUser(jobId)
     CORE->>AIO: kill() — дерево процессов
 ```
+
+На шагах `CCORE->>UI` клиентское ядро публикует `ToolCallView.backgroundOutput` и `canStopBackground`, а desktop рисует их блоком `CodeLabToolCallTerminal` STO и кнопкой «Stop» строки вызова (D17, D21).
 
 ## 12. Удалённый агент: где исполняется фон и как вывод попадает в UI (D12)
 
@@ -284,7 +290,7 @@ flowchart TD
     C -->|нет| N[Фона нет<br/>acp.session.background_off]
     L --> LU[UI: _codelab/background/* при согласовании<br/>по --ws и по --stdio]
     L --> LOFF[--ws, отключение: ход отменён, сессия открыта,<br/>задачи работают; session/load — реплей и догон]
-    T --> TU[UI: свой терминал клиента]
+    T --> TU[UI: снимок терминала STO]
     T --> TOFF[Отключение: задачи lost; сбой клиента — unknown]
 ```
 

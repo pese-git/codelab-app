@@ -739,6 +739,13 @@ terminal
 
 События `app.exit_*` и `app.shutdown_step_failed` — change [`add-client-process-shutdown-on-exit`](../../openspec/changes/archive/2026-11-13-add-client-process-shutdown-on-exit/design.md), D6. Протокольный клиент (`AcpClientApplication`) пишет `terminal_processes_killed` — `count`, `reason` (`connection_closed` | `dispose`), без команд, путей и идентификаторов терминалов; событие пишется после отправки сигналов, сбой журнала не мешает завершению процессов. Ответ на `terminal/*`, не отправленный из-за смены соединения или закрытия ядра, виден как `event_ignored {reason: stale_generation, kind}` (`kind`: `terminal_create_result` или `terminal_response`; §20, D15 change).
 
+Снимки вывода встроенного терминала в строке вызова (change [`show-terminal-output-in-tool-call`](../../openspec/changes/show-terminal-output-in-tool-call/design.md), D12): `AcpClientApplication` (компонент `client`) пишет два события уровня debug через `withCorrelation` (`connection_generation` и, где есть, `session_id`, `tool_call_id`, §4):
+
+* `terminal.output.unbound` — живой кадр `tool_call`/`tool_call_update` встроил блок `terminal` с `terminalId`, которого нет среди снимков сессии (сторонний агент или гонка); корреляция — `session_id`, `tool_call_id`; снимок не создаётся;
+* `terminal.output.dropped` — снимки удалены: `count`, `reason` — `limit` (сверх 32 освобождённых, `streaming.md` §13), `session_load` (освобождённые снимки при `session/load`) или `connection_changed` (новое соединение удалило все снимки); `session_id` — у `limit` и `session_load`, у `connection_changed` его нет. Удаление в `dispose` не журналируется.
+
+`terminalId`, текста вывода, команд и путей в этих записях нет ни в debug, ни в release: вывод команды может содержать секреты, и маскированию по схеме (§14) он не поддаётся. Запись о старте процесса `terminal/create` не меняется; публикации склейки (`streaming.md` §15) не журналируются — их десятки в секунду.
+
 Уведомление `_codelab/session/usage` (change `add-usage-extension`, D14, D21 Т5, D22): клиентский слой `codelab_client_acp` пишет DEBUG `usage.received` — `session_id`, `seq`, `trigger` (только `step`, `turn` или `compaction`, любое другое значение — `other`; без токенов и денег; payload — только в трассировке `category=protocol`) и DEBUG `usage.dropped` — `reason` (уведомление без строкового `sessionId` отброшено до ядра клиента; без payload). Ядро клиента (`ClientWorkspace`, необязательный `Logger`) пишет DEBUG `usage.stale` — `session_id`, `seq`, `last_seq`, `connection_generation` (дубль или опоздание по правилу `seq`), DEBUG `usage.unknown_session` — `session_id`, `connection_generation` (снимок сессии, которой нет в рабочем пространстве) и WARNING `usage.decode_failed` — `session_id`, `field`, `reason`, `connection_generation`, не чаще раза на сессию и поле. Сумм, цен и текста уведомления в записях нет.
 
 Завершение дерева процессов (change [`add-client-process-tree-termination`](../../openspec/changes/add-client-process-tree-termination/design.md), D8):
@@ -746,6 +753,37 @@ terminal
 * `stdio_agent_tree_terminated` (компонент `transport`) — пишет composition root через обратный вызов `StdioAcpTransport(onTreeTerminated:)`, если при закрытии были сигналы агенту или его потомкам либо снимок не получен (`snapshot: failed`: потомки агента могли остаться без сигналов).
 
 Поля обоих событий — `descendants` (потомков в снимке), `killed` (получили `SIGKILL`) и `snapshot` (`ok` | `failed` | `unsupported`). Уровень `info`, при `snapshot: failed` — `warning`. Pid, команд, аргументов, `cwd`, окружения и текста ошибки `ps` в событиях нет. `codelab_process` журнал не пишет: порта логгера у пакета нет, итог возвращается значением. Транспорт отдаёт его обратным вызовом, потому что его события при `close` уже не слушаются. Агент итог завершения дерева пока не пишет.
+
+Расширения фоновых задач `background` и `terminalEvents` (change [`stream-background-job-output`](../../openspec/changes/stream-background-job-output/design.md), D4, D14, D18; кадры — `proposals/agent-core/13-acp-adapter.md` §13.12.1).
+
+Расширение `background` (итерация 1 change, реализовано). ACP-проекция агента (`codelab_agent_acp`, `agent_server.dart`) пишет:
+
+* `acp.background.kill` (info) — `session_id`, `job_id`, `state` (wire-значение состояния задачи после остановки): исход успешного запроса клиента `_codelab/background/kill` (остановка задачи пользователем, §17–§18); запись делается после остановки и до ответа; `exit` задачи уходит клиенту после ответа (`Reply.after`);
+* `acp.background.kill_rejected` (warning) — `reason` и корреляция: отказ запроса `_codelab/background/kill`. Причины:
+  * `not_negotiated` — расширение `background` не согласовано в этом соединении, ответ `-32601`; `session_id` и `job_id` не пишутся (параметры ещё не разобраны);
+  * `session_not_found` — сессии нет, она отвязана или привязана к другому соединению, ответ `-32002`; `session_id`, `job_id`;
+  * `unknown_job` — `jobId` не из задач сессии, ответ `-32602` с `data.codelab.reason: "unknownJob"`; `session_id`, `job_id`.
+
+  Отказы по форме параметров (`sessionId` или `jobId` не строка, `-32602`) не журналируются: это ошибка клиента, видная в ответе и трассировке протокола;
+* `acp.background.catch_up` (info) — `session_id`, `jobs` (число задач, по которым запущен догон вывода): после ответа и реплея `session/load`; пишется только при `jobs > 0`;
+* `acp.background.catch_up_failed` (warning) — `session_id`, `error_class` (имя типа исключения): запуск догона вывода фоновых задач после ответа и реплея `session/load` бросил; загруженная сессия у клиента остаётся.
+
+Протокольный клиент (`codelab_client_acp`, `AcpClientApplication`, компонент `protocol`, корреляция `connection_generation`) пишет debug `background.dropped` — `method` (`_codelab/background/output` или `/exit`) и `reason`: `not_negotiated` (расширение не согласовано в этом соединении) или `malformed` (`params` не объект). Такой кадр не доходит до ядра клиента.
+
+Ядро клиента (`codelab_client_core`, `ClientWorkspace`, корреляция `connection_generation`, после разбора — и `session_id`) пишет debug `background.dropped` с `reason`:
+
+* `stale_generation` — уведомление прежнего соединения;
+* причины разбора формы (декодер `BackgroundEventDecoder`, до `session_id`): `missing_session_id`, `missing_job_id`, `bad_offset` (не целое или отрицательное), `bad_text`, `text_too_large` (текст больше предела кадра в байтах UTF-8), `bad_state` (у `exit`), `unknown_method`;
+* `pending_overflow` — с `session_id`: сессия перезагружается (`session/load`), а очередь ожидающих уведомлений сессии исчерпала предел по объёму — 2 МиБ на загружаемую сессию; цена события — байты текста плюс 512 (у `exit` — 512). Отброшенное клиент показывает пропуском по `offset` (`truncated`);
+* `unknown_session` — с `session_id`: сессии нет в рабочем пространстве и она не перезагружается;
+* `duplicate`, `after_exit`, `unknown_job` — с `session_id` и `job_id`: кадр не применён к состоянию задачи (дубль по `offset`, вывод после `exit`, неизвестная задача).
+
+События расширения `terminalEvents` (итерация 2 change, в коде ещё нет) — запланировано, ACP-проекция агента будет писать:
+
+* `acp.terminal.event_dropped` (debug) — `reason` (неизвестный `stream`, чужой `sessionId`, несовпавший `terminalId`, неверная форма), без `params`: уведомление `_codelab/terminal/output` или `/exit` клиента отброшено (§20);
+* `acp.terminal.stream_gap` (warning) — `offset` уведомления больше уже принятого: в вывод задачи добавлена строка о потере; корреляция — `session_id`, `job_id`.
+
+**Правило «без текста вывода».** Ни эти записи, ни `job.*` ядра, ни диагностика клиента по уведомлениям `_codelab/background/*` и `_codelab/terminal/*` не содержат текста вывода процесса, команды и `cwd`. Вывод фоновой команды не маскируется на проводе и в UI (решение пользователя 2026-12-13, Q13), поэтому единственная защита журналов — не писать его вовсе: он может нести секреты, которые напечатал сам процесс. Отброшенные клиентом уведомления диагностируются так же — коды причин и корреляция без `text`. Полные кадры `_codelab/background/*` видны только в трассировке протокола по политике payload §48а: в release полный payload не пишется. Поток вывода не журналируется покадрово на уровнях `debug` и `info` (§19).
 
 Путей, окружения, аргументов и `toString()` исключений в них нет (§43–§45).
 

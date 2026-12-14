@@ -234,7 +234,96 @@ abstract class ToolCallView with _$ToolCallView {
     /// `_meta.codelab.parentToolCallId` кадров вызова (D21, D47 Т9); `null` —
     /// вызов корня.
     String? parentToolCallId,
+
+    /// Вывод терминалов, встроенных в вызов блоками `terminal` текущего
+    /// `content`, в порядке блоков и без повторов (change
+    /// `show-terminal-output-in-tool-call`, D2). Пуст, если `content` заменён
+    /// без блока терминала. Не влияет на [textOutput].
+    @Default(<TerminalOutputView>[]) List<TerminalOutputView> terminals,
+
+    /// Вывод фоновой задачи на машине агента (модель B): кадры вызова несут
+    /// `_meta.codelab.background` с `kind: "local"`, а расширение `background`
+    /// согласовано (change `stream-background-job-output`, D17). `null` —
+    /// вывода нет: метки нет, `kind` другой (терминал клиента показывает
+    /// [terminals]) или расширение не согласовано.
+    BackgroundJobOutputView? backgroundOutput,
+
+    /// Можно ли остановить фоновую задачу вызова через
+    /// `ClientWorkspace.stopBackgroundJob` (D13, D17): `background`
+    /// согласован, вызов несёт метку с `jobId`, а задача клиенту не известна
+    /// как завершённая. Только блок `terminal` без метки остановки не
+    /// даёт — убийство терминала в обход агента запрещено.
+    @Default(false) bool canStopBackground,
   }) = _ToolCallView;
+}
+
+/// Вывод встроенного терминала для строки вызова.
+///
+/// Почему: join «блок `terminal` вызова + снимок ядра клиента» должен быть один
+/// на app и CLI, а решение «вывод недоступен» не должно приниматься в виджете
+/// (D2, `codelab_ui` AGENTS.md §2).
+///
+/// Для чего: `ToolCallView.terminals`. [TerminalOutputView.available] — снимок
+/// есть и привязан к этому вызову (D4), текст уже очищен `terminalDisplayText`
+/// (D8). [TerminalOutputView.unavailable] — снимка нет, он вытеснен или не
+/// привязан к вызову (реплей `session/load`).
+///
+/// Как использовать: хост отображает через `switch`; освобождение терминала
+/// (`released`) в представление не выносится — для показа важен только статус
+/// процесса (D2).
+@freezed
+sealed class TerminalOutputView with _$TerminalOutputView {
+  const factory TerminalOutputView.available({
+    required String terminalId,
+    required String text,
+    required bool truncated,
+    required TerminalStatusView status,
+  }) = TerminalOutputViewAvailable;
+
+  const factory TerminalOutputView.unavailable({required String terminalId}) =
+      TerminalOutputViewUnavailable;
+}
+
+/// Вывод фоновой задачи модели B для строки вызова.
+///
+/// Почему: процесс задачи у агента, терминала клиента у него нет, поэтому
+/// форма `TerminalOutputView` без `terminalId` (подставлять `jobId` в поле с
+/// семантикой ACP нельзя, `AGENTS.md` §7). Отдельное публичное поле вывода в
+/// `SessionView` не вводится: UI получает его только через `ToolCallView`
+/// (design.md change `stream-background-job-output`, D17, D21).
+///
+/// Для чего: [BackgroundJobOutputView.available] — очищенный хвост вывода
+/// (правила `terminalDisplayText`, до 65 536 символов), `truncated` (начало
+/// отброшено пределом или пропуском вывода) и статус процесса;
+/// [BackgroundJobOutputView.unavailable] — вывода нет и не будет (задача из
+/// журнала `session/load` со `state`, отличным от `running`, либо вытеснена
+/// пределом завершённых задач).
+///
+/// Как использовать: хост отображает через `switch` той же карточкой, что и
+/// `TerminalOutputView`; текст не маскируется (решение Q13).
+@freezed
+sealed class BackgroundJobOutputView with _$BackgroundJobOutputView {
+  const factory BackgroundJobOutputView.available({
+    required String text,
+    required bool truncated,
+    required TerminalStatusView status,
+  }) = BackgroundJobOutputViewAvailable;
+
+  const factory BackgroundJobOutputView.unavailable() =
+      BackgroundJobOutputViewUnavailable;
+}
+
+/// Состояние процесса терминала для отображения (D7).
+///
+/// Без «освобождён» и «убит клиентом»: статус выхода сообщает ОС
+/// (acp-terminal-client «Принудительное завершение terminal-процесса»); при
+/// гибели по сигналу [exited] несёт [signal], а не код.
+@freezed
+sealed class TerminalStatusView with _$TerminalStatusView {
+  const factory TerminalStatusView.running() = TerminalStatusViewRunning;
+
+  const factory TerminalStatusView.exited({int? exitCode, String? signal}) =
+      TerminalStatusViewExited;
 }
 
 /// Статус вызова для отображения.
