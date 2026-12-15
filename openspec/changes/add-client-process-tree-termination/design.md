@@ -1,6 +1,6 @@
 ## Context
 
-**Что есть после `add-client-process-shutdown-on-exit` (архив 2026-11-13) и `add-background-jobs` (архив 2026-12-13).** Change готовился от `develop` 99f1e195 и сверен с `develop` после влития `add-background-jobs` и `stream-background-job-output`.
+**Что есть после `add-client-process-shutdown-on-exit` (архив 2026-11-13) и `add-background-jobs` (архив 2026-12-13).** Change готовился от `develop` 99f1e195 и сверен с `develop` после влития `add-background-jobs` и `stream-background-job-output` (архив 2026-12-16, `openspec/changes/archive/2026-12-16-stream-background-job-output/`).
 
 | Владелец | Код | Завершение сейчас | Кто получает сигнал |
 |---|---|---|---|
