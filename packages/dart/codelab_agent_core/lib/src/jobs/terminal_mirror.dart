@@ -1,5 +1,17 @@
 import '../env/background_shell.dart' show TerminalSnapshot;
 
+/// Текст заметки о потере вывода терминала клиента (строка для модели).
+///
+/// Почему отдельная константа: заметку на месте потери ставят два пути —
+/// опрос ([TerminalMirror]) и поток `terminalEvents`, который принимает
+/// `codelab_agent_acp` (design.md change `stream-background-job-output`, D4:
+/// «константа ядра экспортируется из бареля»); текст для модели живёт в ядре
+/// (D15.2 (в) `add-background-jobs`). Как использовать: приёмник потока
+/// добавляет её в вывод задачи на пропуске смещения.
+const terminalGapNote =
+    '[Note: some output was dropped by the client terminal before this '
+    'point.]\n';
+
 /// Зеркало вывода терминала клиента: вычисляет приращение между опросами.
 ///
 /// Почему: `terminal/output` возвращает весь текущий вывод клиента (хвост не
@@ -23,9 +35,7 @@ final class TerminalMirror {
 
   /// Заметка на месте вывода, который клиент отбросил до опроса (D15.3):
   /// потеря установлена (`anchor_missing`).
-  static const gapNote =
-      '[Note: some output was dropped by the client terminal before this '
-      'point.]\n';
+  static const gapNote = terminalGapNote;
 
   /// Заметка неоднозначного якоря (`anchor_ambiguous`): потеря возможна, но
   /// не установлена — отличается словом `may` (D15.3, «Якорь», п. 5).

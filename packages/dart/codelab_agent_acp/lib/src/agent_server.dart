@@ -17,6 +17,7 @@ import 'prompt_content.dart';
 import 'session_bridge.dart';
 import 'session_actions.dart';
 import 'session_paths.dart';
+import 'terminal_events.dart';
 import 'usage_accounting.dart';
 
 /// Таймауты запросов агента к клиенту (§13.9).
@@ -231,6 +232,7 @@ final class _Connection {
       outbound: _outbound,
       pending: _pending,
       clock: _server.clock,
+      logger: _server._logger,
     );
     _router = InboundRouter(
       transport: _transport,
@@ -309,6 +311,12 @@ final class _Connection {
     switch (notification.method) {
       case acp.sessionCancelMethod:
         _cancel(notification.params);
+      // Расширение `terminalEvents` (D4): поток вывода терминала клиента.
+      // Данные клиента — недоверенный ввод, разбирает реестр потоков.
+      case terminalOutputMethod:
+        _requests.streams.deliver(notification.params, isExit: false);
+      case terminalExitMethod:
+        _requests.streams.deliver(notification.params, isExit: true);
       default:
         _logger.log(
           LogLevel.info,
@@ -360,6 +368,7 @@ final class _Connection {
           sessionActions:
               persistent && sessionActionsConsent(request.clientCapabilities),
           background: backgroundConsent(request.clientCapabilities),
+          terminalEvents: terminalEventsConsent(request.clientCapabilities),
         ),
       ),
       agentInfo: _server.config.agentInfo,
@@ -390,6 +399,11 @@ final class _Connection {
   /// фона сессий и профиля ответ не зависит (режим решается при открытии
   /// сессии). Иначе ключа нет, а `_codelab/background/kill` отвечает `-32601`.
   ///
+  /// `terminalEvents` — поток вывода терминала клиента (change
+  /// `stream-background-job-output`, D4): ключ идёт, только если
+  /// [terminalEvents] истинно — клиент объявил `terminal: true` и ключ с целым
+  /// `version: 1`; иначе ключа нет и фон идёт опросом (D5).
+  ///
   /// `sessionActions` — действия над сессией по id (change
   /// `add-session-management-actions`, D3, D17): ключ идёт, только если
   /// [sessionActions] истинно — клиент объявил его с `version: 1` **и** у
@@ -400,6 +414,7 @@ final class _Connection {
     SubagentsInfo? subagents, {
     required bool sessionActions,
     required bool background,
+    required bool terminalEvents,
   }) {
     if (clientMeta?['codelab'] is! Map) {
       return null;
@@ -420,6 +435,7 @@ final class _Connection {
         'usageLedger': {'version': 1},
         if (sessionActions) sessionActionsKey: {'version': 1},
         if (background) backgroundKey: {'version': 1},
+        if (terminalEvents) terminalEventsKey: {'version': 1},
       },
     };
   }
@@ -444,6 +460,7 @@ final class _Connection {
     'usage',
     sessionActionsKey,
     backgroundKey,
+    terminalEventsKey,
   ];
 
   /// `session/new` (§13.4) в объёме этапа 4.

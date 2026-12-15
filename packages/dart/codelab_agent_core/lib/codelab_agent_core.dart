@@ -81,6 +81,7 @@ export 'src/llm/decorators/watchdog.dart';
 export 'src/jobs/job_manager.dart' show JobManager;
 export 'src/jobs/job_output_sink.dart' show JobOutputSlice;
 export 'src/jobs/job_types.dart';
+export 'src/jobs/terminal_mirror.dart' show terminalGapNote;
 export 'src/jobs/session_background_jobs.dart' show SessionBackgroundJobs;
 export 'src/jobs/jobs_config.dart' show JobsConfig;
 export 'src/llm/builtin_models.dart'

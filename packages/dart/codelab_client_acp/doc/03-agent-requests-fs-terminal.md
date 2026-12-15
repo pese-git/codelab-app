@@ -207,6 +207,40 @@ C→A {"jsonrpc":"2.0","id":16,"error":{"code":-32602,"message":"Invalid params"
 
 В тесте окно склейки убирают параметром `terminalOutputInterval: Duration.zero`.
 
+### Поток вывода для агента (`terminalEvents`)
+
+Расширение CodeLab `terminalEvents` (change `stream-background-job-output`, D4) избавляет агента от опроса `terminal/output`: клиент сам присылает приращения вывода и выход процесса. Расширение работает, только если выполнены три условия сразу: у клиента есть `TerminalProcessRunner` (тогда `initialize` объявляет `terminal: true` и ключ `_meta.codelab.terminalEvents` с `version: 1`, `codelabClientExtensionsMetaFor(terminal: true)`; `showBackgroundOutput` на него не влияет), агент подтвердил ключ в ответе `initialize` (`CodelabExtensions.terminalEvents`) и `terminal/create` несёт `_meta.codelab.terminalEvents.stream` — непустую строку с именем потока. Иначе поток не включается, а терминал работает по прежним правилам.
+
+```mermaid
+sequenceDiagram
+  participant agent as Агент
+  participant core as Ядро клиента
+  participant runner as Порт процессов
+  agent->>core: terminal/create (stream)
+  core->>runner: start
+  core-->>agent: terminalId
+  core->>runner: outputSince(курсор, 64 КиБ)
+  core-)agent: _codelab/terminal/output {offset, text}
+  Note over core: окно 50 мс: следующий output по таймеру
+  core->>runner: outputSince(курсор, 64 КиБ)
+  core-)agent: _codelab/terminal/output
+  runner-->>core: процесс вышел, вывод дочитан
+  core-)agent: _codelab/terminal/exit {outputBytes, exitStatus}
+```
+
+Как работает отправитель (в `acp_client_application.dart`, запись реестра снимков `_TerminalOutputEntry`):
+
+- **Один владелец сигналов.** Отдельной подписки на `changes` нет: поток живёт на той же подписке, что и снимок вывода для отображения, поэтому `reconnect`, `release` и `dispose` отменяют обе вместе.
+- **Курсор.** Запись хранит `sent` — абсолютную позицию первого неотправленного байта. Копии вывода у отправителя нет: каждый шаг читает `handle.outputSince(sent, terminalStreamMaxBytes)` (не больше 65 536 байт) и шлёт один `output` с `offset` и `text`. Курсор сдвигается на длину отправленного текста в байтах UTF-8.
+- **Окно объединения.** После отправленного куска открывается окно `defaultTerminalStreamInterval` (50 мс): сигналы внутри него ничего не шлют, а таймер конца окна перечитывает вывод сам. Фабрика таймера — параметр конструктора `terminalStreamTimer` (по умолчанию `Timer.new`; тесты подставляют ручной таймер).
+- **Порядок «ответ, output, exit».** Поток включается после того, как ответ на `terminal/create` передан транспорту; от регистрации терминала до этой точки нет `await`, поэтому сигнал процесса не обгоняет ответ. Вывод, накопленный до ответа, уходит первым шагом.
+- **Выход.** Когда процесс вышел и весь вывод дочитан, уходит один `exit`: `outputBytes` — полный объём вывода, `exitStatus` — код или сигнал. После него поток закрыт.
+- **Пропуск.** Если буфер `outputByteLimit` вытеснил неотправленное, `outputSince` начинает с начала буфера, и `offset` оказывается больше курсора: агент видит пропуск и сам ставит заметку о потере.
+- **Закрытие.** `terminal/release`, вытеснение освобождённого снимка, `session/load`, удаление сессии, новое соединение и `dispose` закрывают поток и снимают таймер. Сигнал прежнего соединения (другое поколение) или закрытого ядра отбрасывается.
+- **Сбой отправки** не роняет обработку сигнала процесса: пишется диагностика `error` (`application.terminal`, `Failed to send _codelab/terminal/output.` без текста вывода).
+
+Метод ядра `terminal/output` остаётся доступным и при потоке: агент может запросить его в любой момент.
+
 ### Завершение процессов и гонки
 
 Процесс не должен пережить соединение или закрытие приложения. Ядро завершает все процессы реестра в двух случаях:
@@ -230,6 +264,7 @@ C→A {"jsonrpc":"2.0","id":16,"error":{"code":-32602,"message":"Invalid params"
 - `state` — `running` или `exited`; при выходе по сигналу `exitCode` равен `null`, а `signal` — имя (`SIGTERM`) или `SIG<n>`;
 - `changes` — поток-сигнал «вывод дописан или процесс вышел» без данных: broadcast, сигнал на каждую порцию stdout/stderr и на выход. Поток закрывается только после выхода процесса и дочитывания вывода, к последнему сигналу `state` уже `exited`; подписчик, пришедший позже, сразу получает `done`. Подписчик по сигналу читает `outputTail`, `truncated` и `state` того же handle, поэтому обрезка остаётся у адаптера;
 - `outputTail(maxBytes)` возвращает запись `({String text, bool cut})`: не больше `maxBytes` последних байт текущего буфера (уже обрезанного по `outputByteLimit`), декодированных как `output`. Если начало попало на байт продолжения UTF-8, оно сдвигается вперёд до границы символа, поэтому байт может быть чуть меньше `maxBytes`. `cut` равен `true`, когда начало буфера в результат не вошло; буфер не длиннее `maxBytes` даёт `output` и `cut: false`. `cut` не заменяет `truncated`: `truncated` говорит, что адаптер сам отбросил начало (`terminal/output`), `cut` — что это чтение не взяло начало. `maxBytes < 1` — `ArgumentError`. Стоимость адаптера должна зависеть от `maxBytes`, а не от размера буфера, а чтение не меняет буфер. Полный `output` нужен только для `terminal/output`;
+- `outputSince(offset, maxBytes)` возвращает запись `({int from, String text, int total})` — чтение вывода с абсолютной байтовой позиции, нужное потоку `terminalEvents`. `total` — полный объём вывода в байтах UTF-8, он не уменьшается при усечении по `outputByteLimit`. `from` — запрошенный `offset`, а если эти байты уже вытеснены, начало буфера; позиция выравнивается вперёд до границы символа. `text` — целые символы, не больше `maxBytes` байт; незавершённая на конце последовательность в него не входит и придёт со следующим чтением. `offset` за концом даёт `text: ''` и `from == total`. `offset < 0` или `maxBytes < 1` — `ArgumentError`. Чтение не меняет буфер, `output` и `truncated`; стоимость адаптера должна зависеть от `maxBytes`, а не от размера буфера;
 - `waitForExit()` завершается после выхода, сразу — если процесс уже вышел;
 - `kill()` посылает `SIGTERM`, а если процесс не вышел, `SIGKILL`; `Future` завершается не позже чем через ~2 с; для вышедшего процесса — пустая операция; параллельные вызовы делят одно завершение;
 - не стартовавший процесс — `TerminalStartFailure`, а не общее исключение.
@@ -247,6 +282,7 @@ C→A {"jsonrpc":"2.0","id":16,"error":{"code":-32602,"message":"Invalid params"
 | отказ по рабочей папке | `warning` | id запроса |
 | сбой обработчика | `error` | причина по политике payload |
 | массовое завершение процессов | `info` | число и причина `connection_closed` или `dispose` |
+| сбой отправки `_codelab/terminal/output` или `exit` | `error` | метод; текст вывода не пишется |
 
 Запись `terminal/create` содержит команду и аргументы: это сознательно: одобрения нет, и журнал — единственный след для разбора (рекомендация раздела Risks в `design.md` `add-acp-terminal-client-support`, [`AGENTS.md`](../../../../AGENTS.md) §16). Запись проходит маскирование `SecretRedactor`. Содержимое файлов в журнал не попадает; сырые данные в диагностику идут только при политике `full` (см. [обзор](01-overview.md#наблюдаемость-кадры-диагностика-журнал)).
 

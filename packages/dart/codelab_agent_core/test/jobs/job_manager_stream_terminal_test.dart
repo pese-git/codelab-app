@@ -187,6 +187,80 @@ void main() {
     });
   });
 
+  group('остановка: один общий срок и итог после ожидания (D6)', () {
+    test('signal из exit после kill() попадает в JobSettled (итог пишется '
+        'после ожидания)', () async {
+      final settled = <JobSettled>[];
+      final jobs = JobManager(
+        clock: clock,
+        ids: SequentialIdGenerator(),
+        logger: logger,
+        pollInterval: poll,
+        killTimeout: killTimeout,
+        sessionId: SessionId('s-1'),
+        emit: (event) async {
+          if (event is JobSettled) settled.add(event);
+        },
+      );
+      final process = FakeStreamTerminalProcess(exitsOnKill: false);
+      final job = await startOk(jobs, process);
+
+      final stopping = jobs.kill(job.id, JobKillReason.user);
+      await pumpEventQueue();
+      process.emit('last\n');
+      process.exit(exitCode: null, signal: 'SIGTERM');
+      await stopping;
+
+      expect(settled.single.job.signal, 'SIGTERM');
+      expect(settled.single.job.outputBytes, 5);
+      expect(process.calls, ['kill', 'release']);
+    });
+
+    test('kill + exited + release вместе не дольше одного killTimeout: '
+        'release, который не отвечает, срок не продлевает', () async {
+      final jobs = manager();
+      final process = FakeStreamTerminalProcess(
+        exitsOnKill: false,
+        releaseHangs: true,
+      );
+      final job = await startOk(jobs, process);
+
+      var finished = false;
+      final stopping = jobs.kill(job.id, JobKillReason.model).whenComplete(() {
+        finished = true;
+      });
+      await pumpEventQueue();
+      await clock.elapse(killTimeout - const Duration(seconds: 1));
+      await pumpEventQueue();
+      expect(finished, isFalse);
+
+      // Ожидание exit истекло вместе со сроком; release уже идёт и не ждётся.
+      await clock.elapse(const Duration(seconds: 1));
+      final stopped = await stopping;
+
+      expect(stopped.state, JobState.killed);
+      expect(process.calls, ['kill', 'release']);
+      expect(logger.eventsOf('job.kill_timeout'), hasLength(1));
+    });
+
+    test('kill() бросил: exited не ждётся, сразу один release, '
+        'job.kill_failed', () async {
+      final jobs = manager();
+      final process = FakeStreamTerminalProcess(
+        exitsOnKill: false,
+        killThrows: true,
+      );
+      final job = await startOk(jobs, process);
+
+      final stopped = await jobs.kill(job.id, JobKillReason.model);
+
+      expect(stopped.state, JobState.killed);
+      expect(process.calls, ['kill', 'release']);
+      expect(logger.eventsOf('job.kill_failed'), hasLength(1));
+      expect(logger.eventsOf('job.kill_timeout'), isEmpty);
+    });
+  });
+
   group('разрыв соединения (D6)', () {
     test('exited = ExecExit.lost() даёт lost без запросов к терминалу: ни '
         'snapshot(), ни kill()', () async {

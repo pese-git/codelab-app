@@ -75,6 +75,9 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
   final _changes = StreamController<void>.broadcast();
 
   var _truncated = false;
+
+  /// Полный объём записанного вывода в байтах UTF-8, без учёта усечения.
+  var _totalBytes = 0;
   var killCallCount = 0;
   TerminalProcessState _state = const TerminalProcessState.running();
 
@@ -119,12 +122,49 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
   /// D4, spec `acp-terminal-client` «Чтение вывода terminal-процесса с
   /// позиции»).
   ///
-  /// Заглушка красного теста (задача 2.2a): настоящая реализация — задача
-  /// 2.2a в той же задаче порта, пока метод не объявлен в
-  /// `TerminalProcessHandle`, поэтому без `@override`.
+  /// Почему: фейк обязан держать тот же контракт, что `IoTerminalProcessRunner`,
+  /// иначе поток `_codelab/terminal/output` в тестах ядра клиента ведёт себя
+  /// не так, как в проде.
+  ///
+  /// Для чего: `total` — полный объём вывода в байтах UTF-8, считается отдельно
+  /// от буфера и не уменьшается при усечении `outputByteLimit`; `from` — [offset],
+  /// если байт ещё в буфере, иначе начало буфера; оба выравниваются вперёд до
+  /// границы символа; `text` — целые символы, не больше [maxBytes] байт.
+  /// Чтение не меняет буфер. Тестовому двойнику допустимо кодировать буфер
+  /// целиком (O(N)).
+  ///
+  /// Как использовать: `offset < 0` или `maxBytes < 1` — [ArgumentError].
   @override
   ({int from, String text, int total}) outputSince(int offset, int maxBytes) {
-    throw UnimplementedError('outputSince: задача 2.2a');
+    if (offset < 0) {
+      throw ArgumentError.value(offset, 'offset', 'must be >= 0');
+    }
+    if (maxBytes < 1) {
+      throw ArgumentError.value(maxBytes, 'maxBytes', 'must be >= 1');
+    }
+    final bytes = utf8.encode(_buffer.toString());
+    final bufferStart = _totalBytes - bytes.length;
+    var index = offset <= bufferStart ? 0 : offset - bufferStart;
+    if (index > bytes.length) {
+      index = bytes.length;
+    }
+    // Байты продолжения `10xxxxxx` не начинают символ — пропускаем вперёд.
+    while (index < bytes.length && (bytes[index] & 0xC0) == 0x80) {
+      index++;
+    }
+    var end = index + maxBytes;
+    if (end > bytes.length) {
+      end = bytes.length;
+    }
+    // Конец не должен резать символ: откатываемся к его началу.
+    while (end > index && end < bytes.length && (bytes[end] & 0xC0) == 0x80) {
+      end--;
+    }
+    return (
+      from: bufferStart + index,
+      text: utf8.decode(bytes.sublist(index, end), allowMalformed: true),
+      total: _totalBytes,
+    );
   }
 
   /// Сигнал «вывод дописан или процесс вышел» без данных (`design.md` D3).
@@ -154,6 +194,7 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
   /// is not simulated here; tests append plain ASCII).
   void appendOutput(String text) {
     _buffer.write(text);
+    _totalBytes += utf8.encode(text).length;
     _signalChange();
     final limit = outputByteLimit;
     if (limit == null) {

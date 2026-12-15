@@ -80,6 +80,15 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
   final _chunks = <List<int>>[];
   var _head = 0;
 
+  /// Абсолютная позиция (в байтах всего вывода) первого байта каждого куска
+  /// из [_chunks]; параллельный список. Нужен [outputSince]: двоичный поиск
+  /// куска по позиции даёт чтение за O(log n + maxBytes), а не обход буфера.
+  final _starts = <int>[];
+
+  /// Полный объём вывода в байтах без учёта вытеснения по `outputByteLimit`;
+  /// позиция начала живого буфера — `_total - _size`.
+  var _total = 0;
+
   /// Суммарный размер живых кусков в байтах.
   var _size = 0;
   late final StreamSubscription<List<int>> _stdoutSubscription;
@@ -118,12 +127,93 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
     allowMalformed: true,
   );
 
-  /// ЗАГЛУШКА красных тестов (задача 2.2a, change
-  /// `stream-background-job-output`, D4): чтение с позиции на хранении
-  /// кусками появится в реализации.
+  /// Вывод с абсолютной байтовой позиции [offset] (порт `outputSince`, change
+  /// `stream-background-job-output`, D4; spec `acp-terminal-client` «Чтение
+  /// вывода terminal-процесса с позиции»).
+  ///
+  /// Почему здесь: поток `_codelab/terminal/output` читает приращения с
+  /// курсора и не хранит вторую копию вывода, а хранение кусками уже есть у
+  /// [outputTail]. Время — O(log n + maxBytes): кусок с позицией ищется
+  /// двоичным поиском по [_starts], копируются только нужные [maxBytes].
+  ///
+  /// Контракт: если [offset] раньше начала буфера (вывод вытеснен), чтение
+  /// идёт с начала буфера; позиция выравнивается вперёд до границы символа
+  /// UTF-8; текст обрезается по [maxBytes] и по незавершённой на конце
+  /// последовательности (она войдёт в следующее чтение, когда допишется).
+  /// Буфер, [output], [outputTail] и [truncated] не меняются.
   @override
   ({int from, String text, int total}) outputSince(int offset, int maxBytes) {
-    throw UnimplementedError('outputSince: задача 2.2a');
+    if (offset < 0) {
+      throw ArgumentError.value(offset, 'offset', 'must be >= 0');
+    }
+    if (maxBytes < 1) {
+      throw ArgumentError.value(maxBytes, 'maxBytes', 'must be >= 1');
+    }
+    final total = _total;
+    final bufferStart = total - _size;
+    var from = offset < bufferStart ? bufferStart : offset;
+    if (from >= total) {
+      return (from: total, text: '', total: total);
+    }
+    final length = maxBytes < total - from ? maxBytes : total - from;
+
+    // Последний живой кусок, начавшийся не позже `from`.
+    var low = _head;
+    var high = _chunks.length - 1;
+    while (low < high) {
+      final mid = (low + high + 1) >> 1;
+      if (_starts[mid] <= from) {
+        low = mid;
+      } else {
+        high = mid - 1;
+      }
+    }
+    final bytes = Uint8List(length);
+    var filled = 0;
+    for (var i = low; i < _chunks.length && filled < length; i++) {
+      final chunk = _chunks[i];
+      final begin = i == low ? from - _starts[i] : 0;
+      final count = chunk.length - begin < length - filled
+          ? chunk.length - begin
+          : length - filled;
+      bytes.setRange(filled, filled + count, chunk, begin);
+      filled += count;
+    }
+
+    // Левый край: байты продолжения пропускаются, символ читается целиком
+    // со своего начала (позиция `from` сдвигается вместе с ними).
+    var start = 0;
+    while (start < length && (bytes[start] & 0xC0) == 0x80) {
+      start++;
+    }
+    from += start;
+    // Правый край: незавершённая последовательность в текст не входит.
+    var end = length;
+    var lead = end - 1;
+    while (lead >= start && (bytes[lead] & 0xC0) == 0x80) {
+      lead--;
+    }
+    if (lead >= start) {
+      final byte = bytes[lead];
+      final need = byte >= 0xF0
+          ? 4
+          : byte >= 0xE0
+          ? 3
+          : byte >= 0xC0
+          ? 2
+          : 1;
+      if (lead + need > end) {
+        end = lead;
+      }
+    }
+    return (
+      from: from,
+      text: utf8.decode(
+        Uint8List.sublistView(bytes, start, end),
+        allowMalformed: true,
+      ),
+      total: total,
+    );
   }
 
   @override
@@ -229,6 +319,8 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
   /// Добавляет [chunk] в буфер и обрезает начало по `outputByteLimit`.
   void _storeChunk(List<int> chunk) {
     _chunks.add(chunk);
+    _starts.add(_total);
+    _total += chunk.length;
     _size += chunk.length;
     final limit = outputByteLimit;
     if (limit == null || _size <= limit) {
@@ -245,6 +337,7 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
     }
     if (drop > 0) {
       _chunks[_head] = _chunks[_head].sublist(drop);
+      _starts[_head] += drop;
       _size -= drop;
     }
     // Сдвигаем начало вперёд за байты продолжения UTF-8 (`10xxxxxx`), чтобы
@@ -265,12 +358,14 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
         _dropHeadChunk();
       } else {
         _chunks[_head] = first.sublist(skip);
+        _starts[_head] += skip;
         break;
       }
     }
     // Освобождаем отброшенные куски, когда их накопилось много.
     if (_head > 64 && _head * 2 > _chunks.length) {
       _chunks.removeRange(0, _head);
+      _starts.removeRange(0, _head);
       _head = 0;
     }
     _truncated = true;

@@ -23,18 +23,19 @@
 | `event_projection.dart` | `projectEvent`, `projectionTable`, `turnResponse`: чистые функции без состояния | 604 |
 | `replay.dart` | `replayUpdates`: история сессии для `session/load` | 163 |
 | `acp_permission_gate.dart` | `AcpPermissionGate`: `PermissionGate` ядра поверх `session/request_permission` | 232 |
-| `acp_client_env.dart` | `AcpClientExecutionEnv`: `ExecutionEnv` ядра поверх `fs/*` и `terminal/*`; `AcpClientBackgroundEnv` (порт `BackgroundShell`, фон в терминале клиента) и закрытый `_AcpTerminalProcess` | 704 |
+| `acp_client_env.dart` | `AcpClientExecutionEnv`: `ExecutionEnv` ядра поверх `fs/*` и `terminal/*`; `AcpClientBackgroundEnv` (порт `BackgroundShell`, фон в терминале клиента) и закрытый `_AcpTerminalProcess` | 772 |
 | `session_paths.dart` | `SessionPaths`: исходящий путь сессии (путь ядра → путь хоста для клиента), буква диска `cwd` запроса | 97 |
 | `config_options.dart` | режимы и `configOptions` сессии | 163 |
 | `prompt_content.dart` | блоки `prompt` ACP в блоки ядра | 56 |
 | `subagent_chain.dart` | цепочки `toolCallId` вызовов потомков, согласие клиента | 65 |
 | `usage_accounting.dart` | расширение CodeLab `_codelab/session/usage` и `_codelab/session/usage/ledger` | 938 |
 | `session_actions.dart` | имена методов `_codelab/session/rename`, `archive`, `delete`, согласие клиента `sessionActionsConsent` | 36 |
+| `terminal_events.dart` | расширение CodeLab `terminalEvents`: имена `_codelab/terminal/output` и `exit`, `terminalEventsConsent`, `TerminalStreams` (реестр потоков соединения), `TerminalOutputStream` (приёмник одного потока) | 327 |
 | `background_extension.dart` | расширение CodeLab `background`: имена `_codelab/background/output`, `exit`, `kill`, `backgroundConsent`, `backgroundLabel`, `withBackgroundMeta`, `BackgroundOutputSender` | 356 |
 | `connection/inbound_router.dart` | `InboundRouter`: чтение кадров, ответы на запросы | 160 |
 | `connection/outbound_queue.dart` | `OutboundQueue`: единая очередь исходящих кадров | 104 |
 | `connection/pending_requests.dart` | `PendingRequests`: ожидание ответов клиента | 77 |
-| `connection/client_requests.dart` | `ClientRequests`, `ClientLink`, виды отказа клиента | 158 |
+| `connection/client_requests.dart` | `ClientRequests` (с реестром потоков `streams`), `ClientLink`, виды отказа клиента | 169 |
 | `connection/acp_error.dart` | `AcpRequestError`: ошибка обработчика с кодом JSON-RPC | 41 |
 
 Зависимости между файлами идут в одну сторону: `agent_server.dart` собирает всё остальное; мост использует проекцию, реплей и учёт usage; шлюз и окружение используют `ClientLink` и `ClientRequests` и ничего не знают о мосте, кроме трёх функций, которые им передают (`announced`, `terminalShown`, `waitForReconnect`).
@@ -95,6 +96,7 @@ flowchart TD
 | `session/list` | `_sessionList` | `AgentRuntime.listSessions(cwd:, cursor:)` |
 | `session/prompt` | `_sessionPrompt` | `promptContent`, `SessionBridge.prompt` → `AgentSession.prompt(content, cancel:)` |
 | `session/cancel` (уведомление) | `_onNotification` → `_cancel` | `SessionBridge.cancel` → `AgentSession.cancel()` |
+| `_codelab/terminal/output`, `_codelab/terminal/exit` (уведомления) | `_onNotification` | `ClientRequests.streams.deliver` → `TerminalOutputStream` фоновой задачи ([глава 3](03-projection-and-client-requests.md#расширение-terminalevents-поток-вывода-терминала-клиента)) |
 | `session/cancel` (пришёл запросом) | `_cancelRequest` | то же, затем ответ `null` |
 | `session/set_mode` | `_setMode` | `SessionBridge.setMode` → `AgentSession.setMode` |
 | `session/set_config_option` | `_setConfigOption` | `setMode`, `setModel`, `setEffort` или `setAgent` моста — по `configId` |
@@ -137,9 +139,9 @@ flowchart TD
 | `authMethods` | пусто: методов аутентификации у агента нет, `authenticate` получает `-32601` (`robustness/bad_frames_test.dart`) |
 | `_meta.codelab` | см. ниже |
 
-Блок `_meta.codelab` (`_codelabExtensions`) уходит, только если клиент прислал объект `clientCapabilities._meta.codelab` (пусть пустой): сторонний клиент получает ровно поля стандарта (ACP-2). В блоке: `tasks`, `usage` и `usageLedger` — всегда; `sessionActions` — только если клиент объявил его с `version: 1` и у агента включено `sessionPersistence`; `background` — только если клиент объявил его с `version: 1`; `subagents` (с `maxDepth`) и `subagentToolCalls` — только если ядро включило субагентов (`AgentRuntime.subagents != null`). Геттер читается в момент `initialize`, поэтому перезагрузка конфигурации меняет блок для следующих соединений.
+Блок `_meta.codelab` (`_codelabExtensions`) уходит, только если клиент прислал объект `clientCapabilities._meta.codelab` (пусть пустой): сторонний клиент получает ровно поля стандарта (ACP-2). В блоке: `tasks`, `usage` и `usageLedger` — всегда; `sessionActions` — только если клиент объявил его с `version: 1` и у агента включено `sessionPersistence`; `background` — только если клиент объявил его с `version: 1`; `terminalEvents` — только если клиент объявил `terminal: true` и ключ с `version: 1`; `subagents` (с `maxDepth`) и `subagentToolCalls` — только если ядро включило субагентов (`AgentRuntime.subagents != null`). Геттер читается в момент `initialize`, поэтому перезагрузка конфигурации меняет блок для следующих соединений.
 
-Согласие клиента — отдельное правило. `codelabKeyAgreed(meta, key)` (`usage_accounting.dart`) считает ключ согласованным, только если значение — объект с целым `version: 1`; `2`, `'1'`, `1.5` и не-объект — согласия нет. Мост читает согласие из `ClientLink.capabilities` в момент каждого события, а не при создании: после переподключения объявление клиента может смениться. Какие ключи согласованы, видно в логе `acp.extensions.negotiated {keys: […]}` (уровень debug; проверяются `subagents`, `subagentToolCalls`, `tasks`, `usage`, `sessionActions`, `background`).
+Согласие клиента — отдельное правило. `codelabKeyAgreed(meta, key)` (`usage_accounting.dart`) считает ключ согласованным, только если значение — объект с целым `version: 1`; `2`, `'1'`, `1.5` и не-объект — согласия нет. Мост читает согласие из `ClientLink.capabilities` в момент каждого события, а не при создании: после переподключения объявление клиента может смениться. Какие ключи согласованы, видно в логе `acp.extensions.negotiated {keys: […]}` (уровень debug; проверяются `subagents`, `subagentToolCalls`, `tasks`, `usage`, `sessionActions`, `background`, `terminalEvents`).
 
 ## Остальные методы
 

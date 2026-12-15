@@ -26,8 +26,10 @@ enum BackgroundEnvKind {
 /// процесс, а без него — только опросом `terminal/output` (design.md change
 /// `stream-background-job-output`, D6).
 ///
-/// СТАБ красного теста (задача 2.7): значение пока ничего не меняет в
-/// `JobManager`; выбор пути по нему — задача 2.8.
+/// Как использовать: процесс сообщает значение через
+/// [BackgroundProcess.outputSource]; `JobManager` при `stream` не заводит
+/// зеркало и таймер опроса, при `poll` — ведёт опрос (D5, D6). У локального
+/// процесса значение всегда `stream`.
 enum BackgroundOutputSource {
   /// Вывод — [BackgroundProcess.chunks], выход — [BackgroundProcess.exited];
   /// таймера опроса и внеочередного `snapshot()` нет.

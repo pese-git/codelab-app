@@ -997,9 +997,9 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 | `_meta.codelab.background: {jobId, kind, state?}` (change `stream-background-job-output`, D14; запланировано) | финальный `tool_call_update` вызова `exec`, давшего `JobStarted` (`{jobId, kind}`); `tool_call` этого вызова при реплее `session/load` (ещё `state` последней записи `job`) — только при согласованном `background` | привязка карточки вызова `exec` к задаче: клиент выбирает источник вывода по `kind` и останавливает задачу по `jobId` (§13.12.1) |
 | `_codelab/background/output`, `_codelab/background/exit` (change `stream-background-job-output`, D14; запланировано) | уведомления **агент → клиент**, только задачи `kind: local`, только соединению, к которому сессия привязана | вывод (`offset` в байтах UTF-8, `text`) и итог фоновой задачи на машине агента (`serve --local-exec`, встроенный агент с локальным исполнением); объединение ≤ 1 уведомления в 50 мс и ≤ 64 КиБ, курсор по кольцу без очереди, догон после `session/load` (§13.12.1) |
 | `_codelab/background/kill` (change `stream-background-job-output`, D14; запланировано) | запрос **клиент → агент** `{sessionId, jobId}` → `{state}` | остановка задачи пользователем для задач обеих моделей (`JobKillReason.user`, `killedBy: "user"`, уведомление модели); ошибки `-32601`, `-32002`, `-32602` с `data.codelab.reason: "unknownJob"` (§13.12.1). Единственный метод остановки задачи пользователем, в том числе для будущей доски (D19, строка `_codelab/jobs/*` выше) |
-| capability `terminalEvents: {"version": 1}` (change `stream-background-job-output`, итерация 2, D4; запланировано, может быть отложено — Q12) | `clientCapabilities._meta.codelab` (только вместе с `terminal: true`), `agentCapabilities._meta.codelab` в `initialize` | модель A: терминал клиента сообщает агенту вывод и выход фоновой задачи без опроса `terminal/output` (§13.12.1) |
-| `_meta.codelab.terminalEvents: {"stream"}` (change `stream-background-job-output`, D4; запланировано) | запрос `terminal/create` фоновой задачи — только при согласованном `terminalEvents`; ответ `terminal/create` не меняется (`pid` версия 1 не несёт, решение Q11) | подписка на поток одного терминала; `stream` выдаёт агент и регистрирует до отправки запроса |
-| `_codelab/terminal/output`, `_codelab/terminal/exit` (change `stream-background-job-output`, D4; запланировано) | уведомления **клиент → агент**; пространство `_codelab/terminal/*` закреплено за этим направлением, терминал пользователя (PTY) его не использует | вывод терминала фоновой задачи (`offset`, `text`) и выход (`exitStatus` ACP, `outputBytes`); дубли и перекрытия отбрасываются по `offset`, пропуск — строка о потере (§13.12.1) |
+| capability `terminalEvents: {"version": 1}` (change `stream-background-job-output`, итерация 2, D4; реализовано итерацией 2 в ветке `feature/stream-background-job-output-terminal`, в `develop` ещё не влито; исправления ревью — задача 2.10e) | `clientCapabilities._meta.codelab` (только вместе с `terminal: true`), `agentCapabilities._meta.codelab` в `initialize` | модель A: терминал клиента сообщает агенту вывод и выход фоновой задачи без опроса `terminal/output` (§13.12.1) |
+| `_meta.codelab.terminalEvents: {"stream"}` (change `stream-background-job-output`, D4; реализовано итерацией 2) | запрос `terminal/create` фоновой задачи — только при согласованном `terminalEvents`; ответ `terminal/create` не меняется (`pid` версия 1 не несёт, решение Q11) | подписка на поток одного терминала; `stream` выдаёт реестр потоков соединения счётчиком `ts-<n>` и регистрирует до отправки запроса; при неуспехе `terminal/create` поток снимается с реестра |
+| `_codelab/terminal/output`, `_codelab/terminal/exit` (change `stream-background-job-output`, D4; реализовано итерацией 2) | уведомления **клиент → агент**; пространство `_codelab/terminal/*` закреплено за этим направлением, терминал пользователя (PTY) его не использует | вывод терминала фоновой задачи (`offset` в байтах нормализованного UTF-8 вывода, `text`) и выход (`exitStatus` ACP, `outputBytes`); дубли и перекрытия отбрасываются по `offset`, пропуск — строка о потере; форма, длины и очередь до привязки ограничены (§13.12.1) |
 
 Агрегаты `_codelab/session/usage` считает `UsageAccounting` (`codelab_agent_acp/lib/src/usage_accounting.dart`)
 на сессию сервера: шаг — из `StepEnded`, итог хода — из `TurnEnded.usage`, сессия — засев свёрткой
@@ -1029,6 +1029,11 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 > показ вывода терминала клиента — change `show-terminal-output-in-tool-call` (STO); ветка этого
 > change перебазируется на STO. Реализация итерации 1 в ветке `feature/stream-background-job-output`
 > частично есть (ядро, ACP-сервер), в `develop` — нет.
+> **Обновлено 2026-12-15:** итерация 2 (`terminalEvents`) реализована в ветке
+> `feature/stream-background-job-output-terminal` (`terminal_events.dart`, `acp_client_env.dart`,
+> `client_requests.dart` в `codelab_agent_acp`; отправитель в `AcpClientApplication`;
+> `IoTerminalProcessRunner.outputSince`), в `develop` ещё не влита; исправления ревью итерации 2
+> (нормализованные позиции, пределы формы и очереди, журнал пропусков) — задача 2.10e change.
 
 Оба расширения следуют `15-Extensibility.md`: имена методов с `_`, данные — в `_meta` типов ACP,
 поддержка объявляется в `_meta` capability-объектов, неизвестное уведомление получатель игнорирует.
@@ -1169,8 +1174,9 @@ allowlist окружения ENV-6, поэтому секретов агента
 
 *Подписка.* Поток идёт только для запрошенных терминалов: обычный `exec` ждёт
 `terminal/wait_for_exit` и в потоке не нуждается. Агент кладёт в `terminal/create` фоновой задачи
-`_meta.codelab.terminalEvents: {"stream": "<id>"}`; `stream` выдаёт `IdGenerator` агента (PKG-6) и
-регистрирует в реестре соединения **до** отправки запроса — уведомление может обработаться раньше,
+`_meta.codelab.terminalEvents: {"stream": "<id>"}`; `stream` выдаёт реестр потоков соединения счётчиком
+`ts-<n>` (не `IdGenerator`: PKG-6 — инвариант ядра, а уникальность нужна только внутри реестра соединения;
+подделка ничего не даёт — проверяются ещё `sessionId` и `terminalId`; D4) и регистрирует **до** отправки запроса — уведомление может обработаться раньше,
 чем продолжение `await` ответа запишет `terminalId`. Ответ `terminal/create` не меняется: `pid`
 версия 1 не несёт (решение Q11; можно добавить позже необязательным полем без смены `version`).
 
@@ -1184,9 +1190,12 @@ allowlist окружения ENV-6, поэтому секретов агента
            "exitStatus":{"exitCode":0,"signal":null}}}
 ```
 
-* `offset` — смещение начала `text` в байтах UTF-8 всего вывода процесса (stdout и stderr в порядке
-  поступления) с 0, до усечения `outputByteLimit`; незавершённая последовательность UTF-8
-  переносится в следующее уведомление. `exitStatus` — тип ACP `TerminalExitStatus` без изменений.
+* `offset` — смещение начала `text` в байтах UTF-8 **нормализованного** вывода процесса (stdout и stderr
+  в порядке поступления; адаптер терминала клиента заменяет неверные последовательности каждого пайпа на
+  U+FFFD при записи в буфер) с 0, до усечения `outputByteLimit`; незавершённая последовательность UTF-8
+  переносится в следующее уведомление. Конец уведомления — `offset + bytes(text)`; `outputBytes` — в той же
+  системе позиций (исправление ревью итерации 2, D4: позиции по исходным байтам при `text` с U+FFFD
+  уводили курсор вперёд и молча теряли вывод). `exitStatus` — тип ACP `TerminalExitStatus` без изменений.
 * Клиент объединяет вывод терминала: не чаще одного `output` в 50 мс и не больше 64 КиБ `text`.
   Отправитель держит только курсор и читает буфер адаптера (`TerminalProcessHandle.outputSince`) по
   сигналу `changes` (порт STO); если буфер `outputByteLimit` вытеснил ещё не отправленное, `offset`
@@ -1199,14 +1208,19 @@ allowlist окружения ENV-6, поэтому секретов агента
 
 * Реестр потоков `stream → процесс` — у `ClientRequests` соединения, очищается при `disconnected`.
   Уведомление с неизвестным `stream`, чужим `sessionId`, `terminalId`, не совпавшим с ответом
-  `terminal/create`, или неверной формы (`offset` не целое ≥ 0, `text` больше 64 КиБ) игнорируется с
-  логом `acp.terminal.event_dropped` (debug, `reason`, без текста).
+  `terminal/create`, или неверной формы игнорируется с логом `acp.terminal.event_dropped` (debug,
+  `reason`, без текста; значение `stream` — только для потока из реестра). Форма проверяется до поиска
+  в реестре и до очереди: `stream` ≤ 64 символов, `sessionId` и `terminalId` ≤ 256, `signal` ≤ 32,
+  `offset` и `outputBytes` — целые от 0 до 2^53 − 1, `text` ≤ 64 КиБ UTF-8. Очередь до обработки ответа
+  `terminal/create` — ≤ 256 уведомлений и ≤ 256 КиБ (байты `text` + 512), `terminalId` сверяется при
+  привязке; `offset > received + 2^32` отбрасывается (`offset_jump`).
 * Процесс хранит `received`: `offset + bytes(text) <= received` — дубль, отбрасывается;
   `offset < received` — перекрытие, принимается хвост после `received`; `offset > received` — пропуск
   (вытеснение буфера терминала клиента или ошибка клиента): в вывод задачи идёт строка
   `[Note: some output was dropped by the client terminal before this point.]` (та же константа, что у
-  `TerminalMirror`, экспорт из бареля ядра), лог `acp.terminal.stream_gap` (warning, без текста), приём
-  продолжается.
+  `TerminalMirror`, экспорт из бареля ядра), приём продолжается. Журнал: первый пропуск потока —
+  `acp.terminal.stream_gap` (warning, без текста), остальные считаются и при закрытии потока дают одну
+  запись `acp.terminal.stream_gaps` (`gaps`, `dropped_bytes`).
 * `exit` применяется один раз; при `outputBytes > received` перед выходом добавляется та же строка о
   потере; поздний `output` после `exit` отбрасывается.
 * Процесс с потоком — `BackgroundProcess.outputSource == stream` (§17.9.2.1): `JobManager` ведёт его

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart' as acp;
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 
+import '../terminal_events.dart';
 import 'outbound_queue.dart';
 import 'pending_requests.dart';
 
@@ -25,13 +26,23 @@ final class ClientRequests {
     required OutboundQueue outbound,
     required PendingRequests pending,
     required Clock clock,
+    Logger? logger,
   }) : _outbound = outbound,
        _pending = pending,
-       _clock = clock;
+       _clock = clock,
+       streams = TerminalStreams(logger: logger) {
+    // Потоки `terminalEvents` не переживают соединение (design.md change
+    // `stream-background-job-output`, D4): новое соединение их не наследует.
+    unawaited(_pending.closed.then((_) => streams.clear()));
+  }
 
   final OutboundQueue _outbound;
   final PendingRequests _pending;
   final Clock _clock;
+
+  /// Реестр потоков `terminalEvents` этого соединения (D4): `stream` →
+  /// приёмник фоновой задачи; очищается при закрытии соединения.
+  final TerminalStreams streams;
 
   /// Завершается, когда соединение этих запросов закрыто.
   ///

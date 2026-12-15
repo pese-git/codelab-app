@@ -227,6 +227,26 @@ final _stateChecks = <String, _StateCheck>{
       const TerminalProcessState.exited(signal: 'SIGTERM'),
     );
   },
+  // Поток вывода фоновой задачи через терминал клиента (change
+  // `stream-background-job-output`, 2.13; D4): состояние клиента то же, что у
+  // запасного пути с опросом; сами уведомления `_codelab/terminal/*` и их
+  // порядок относительно ответов проверяет прогон кадров фикстуры.
+  'acp/tool-exec-background-terminal-stream': (user, result) {
+    expect(_lastTurn(user).status, PromptTurnStatus.completed);
+    expect(_toolCall(user, 'call_1').status, ToolCallStatus.completed);
+    expect(result.environment!.terminal.started.single.args, [
+      '-c',
+      'sleep 600',
+    ]);
+    final snapshot = user.app.sessions.single.terminals.values.single;
+    expect(snapshot.shownIn.keys, {const ToolCallId('call_1')});
+    expect(snapshot.text, 'ready\n');
+    expect(snapshot.released, isTrue);
+    expect(
+      snapshot.state,
+      const TerminalProcessState.exited(signal: 'SIGTERM'),
+    );
+  },
   'acp/prompt-update-plan': (user, _) {
     final turn = _lastTurn(user);
     expect(turn.status, PromptTurnStatus.completed);

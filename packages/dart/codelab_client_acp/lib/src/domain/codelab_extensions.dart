@@ -50,19 +50,22 @@ const Map<String, Object?> codelabClientExtensionsMeta = {
 ///
 /// [terminal] — соединение объявляет `clientCapabilities.terminal: true`;
 /// только тогда клиент объявляет `terminalEvents` (change
-/// `stream-background-job-output`, D4). ЗАГЛУШКА красных тестов (задача 2.2):
-/// параметр пока ничего не меняет.
+/// `stream-background-job-output`, D4). Ключ не входит в
+/// [codelabClientExtensionsMeta]: он зависит от соединения, а не от хоста, и
+/// не зависит от [showBackgroundOutput] (оба ключа объявляются независимо).
 Map<String, Object?> codelabClientExtensionsMetaFor({
   required bool showBackgroundOutput,
   bool terminal = false,
 }) {
-  if (!showBackgroundOutput) {
+  if (!showBackgroundOutput && !terminal) {
     return codelabClientExtensionsMeta;
   }
   return {
     'codelab': {
       ...(codelabClientExtensionsMeta['codelab']! as Map<String, Object?>),
-      'background': {'version': _supportedExtensionVersion},
+      if (showBackgroundOutput)
+        'background': {'version': _supportedExtensionVersion},
+      if (terminal) 'terminalEvents': {'version': _supportedExtensionVersion},
     },
   };
 }
@@ -123,6 +126,7 @@ final class CodelabExtensions {
       usageLedger: known('usageLedger') != null,
       sessionActions: known('sessionActions') != null,
       background: known('background') != null,
+      terminalEvents: known('terminalEvents') != null,
       subagentsMaxDepth: maxDepth is int && maxDepth > 0 ? maxDepth : null,
     );
   }
@@ -156,8 +160,8 @@ final class CodelabExtensions {
 
   /// Агент подтвердил `terminalEvents: {"version": 1}` (change
   /// `stream-background-job-output`, D4): клиент по запросу агента шлёт
-  /// `_codelab/terminal/output|exit`. ЗАГЛУШКА красных тестов (задача 2.2):
-  /// разбор ключа ещё не реализован, поле всегда `false`.
+  /// `_codelab/terminal/output|exit`. Клиент объявляет ключ сам, только при
+  /// `terminal: true`; та же оговорка про `1.0` на web, что и у остальных.
   final bool terminalEvents;
 
   /// `subagents.maxDepth`; `null` — не объявлено или неверной формы.

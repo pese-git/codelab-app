@@ -53,17 +53,52 @@ void main() {
   };
   final terminalEventsCaps = capsWithTerminalEvents({'version': 1});
 
+  /// Принято клиентом по `output`: `outputBytes` его `exit` (D6).
+  var acceptedBytes = 0;
+
   /// Терминал клиента: `term_1`; опрос `terminal/output` отвечает пусто, чтобы
   /// нарушение пути потока (запрос) не подвешивало тест, а ловилось по кадрам.
-  void serveTerminals(TestClient client, {FutureOr<void> Function()? onKill}) {
+  ///
+  /// `terminal/kill` ведёт себя как клиент CodeLab: отвечает, а `exit`
+  /// (`SIGTERM`, `outputBytes` — принятое) шлёт ПОСЛЕ ответа (D6, «Ответ
+  /// `terminal/kill` — не выход»); так `h.dispose()` с работающей задачей не
+  /// висит на `FakeClock`. [exitOnKill] `false` — молчащий клиент (тест сам
+  /// двигает часы); [onKill] заменяет поведение по умолчанию и работает до
+  /// ответа.
+  void serveTerminals(
+    TestClient client, {
+    FutureOr<void> Function()? onKill,
+    bool exitOnKill = true,
+  }) {
+    acceptedBytes = 0;
     client.handlers['terminal/create'] = (_) => {'terminalId': 'term_1'};
     client.handlers['terminal/output'] = (_) => {
       'output': '',
       'truncated': false,
     };
     client.handlers['terminal/wait_for_exit'] = (_) => {'exitCode': 0};
-    client.handlers['terminal/kill'] = (_) async {
+    client.handlers['terminal/kill'] = (request) async {
       await onKill?.call();
+      if (onKill == null && exitOnKill) {
+        final sessionId = (request.params! as Map)['sessionId'];
+        final stream = _streamOfCreate(
+          client.received.whereType<JsonRpcRequest>().lastWhere(
+            (r) => r.method == 'terminal/create',
+          ),
+        );
+        // Событие очереди, а не микрозадача: уходит после ответа на kill.
+        unawaited(
+          Future<void>(
+            () => client.notify(exitMethod, {
+              'sessionId': sessionId,
+              'terminalId': 'term_1',
+              'stream': stream,
+              'outputBytes': acceptedBytes,
+              'exitStatus': {'signal': 'SIGTERM'},
+            }),
+          ),
+        );
+      }
       return <String, Object?>{};
     };
     client.handlers['terminal/release'] = (_) => <String, Object?>{};
@@ -102,6 +137,7 @@ void main() {
     required String text,
     String terminalId = 'term_1',
   }) async {
+    acceptedBytes = offset + utf8.encode(text).length;
     await client.notify(outputMethod, {
       'sessionId': sessionId,
       'terminalId': terminalId,
@@ -161,6 +197,7 @@ void main() {
   /// `sessionId` и `stream` из `terminal/create`.
   Future<(TestClient, String, String)> startJob({
     bool withKill = false,
+    bool exitOnKill = true,
     FutureOr<void> Function(String stream, String sessionId)? onKill,
   }) async {
     h = await ServerHarness.start(
@@ -175,6 +212,7 @@ void main() {
     });
     serveTerminals(
       h.client,
+      exitOnKill: exitOnKill,
       onKill: onKill == null
           ? null
           : () => onKill(streamOf(h.client), sessionId),
@@ -572,6 +610,98 @@ void main() {
         'terminal/kill',
         'terminal/release',
       ]);
+    });
+
+    test('хвост после ответа на terminal/kill: output и exit приняты, часы не '
+        'двигаются, release после exit, запись job с signal SIGTERM и всем '
+        'выводом', () async {
+      final (client, sessionId, stream) = await startJob(
+        withKill: true,
+        exitOnKill: false,
+      );
+      await sendOutput(
+        client,
+        sessionId: sessionId,
+        stream: stream,
+        offset: 0,
+        text: 'hello\n',
+      );
+
+      final prompting = promptOn(client, sessionId, 'Stop it');
+      await pumpEventQueue();
+      // Клиент ответил на kill (обработчик вернулся), хвост и exit — после.
+      expect(terminalRequests(client), ['terminal/create', 'terminal/kill']);
+      await sendOutput(
+        client,
+        sessionId: sessionId,
+        stream: stream,
+        offset: 6,
+        text: 'bye\n',
+      );
+      await sendExit(
+        client,
+        sessionId: sessionId,
+        stream: stream,
+        outputBytes: 10,
+        exitStatus: {'signal': 'SIGTERM'},
+      );
+      expect((await prompting).resultMap, {'stopReason': 'end_turn'});
+
+      expect(terminalRequests(client), [
+        'terminal/create',
+        'terminal/kill',
+        'terminal/release',
+      ]);
+      final journal = await h.store.open(SessionId(sessionId));
+      final settled = journal.records
+          .whereType<JobRecord>()
+          .where((r) => r.status == 'killed')
+          .single;
+      expect(settled.signal, 'SIGTERM');
+      expect(h.logger.eventsOf('acp.terminal.event_dropped'), isEmpty);
+      expect(h.logger.eventsOf('job.kill_timeout'), isEmpty);
+    });
+
+    test('клиент не прислал exit после kill: до killTimeout нет release и '
+        'ответа job_kill, после — один release и job.kill_timeout; поздние '
+        'output и exit отброшены', () async {
+      final (client, sessionId, stream) = await startJob(
+        withKill: true,
+        exitOnKill: false,
+      );
+
+      final prompting = promptOn(client, sessionId, 'Stop it');
+      var answered = false;
+      unawaited(prompting.whenComplete(() => answered = true));
+      await pumpEventQueue();
+      await h.clock.elapse(const Duration(seconds: 4));
+      await pumpEventQueue();
+      expect(answered, isFalse);
+      expect(terminalRequests(client), isNot(contains('terminal/release')));
+
+      await h.clock.elapse(const Duration(seconds: 1));
+      await pumpEventQueue();
+      expect((await prompting).resultMap, {'stopReason': 'end_turn'});
+
+      expect(
+        terminalRequests(client).where((m) => m == 'terminal/release'),
+        hasLength(1),
+      );
+      expect(h.logger.eventsOf('job.kill_timeout'), hasLength(1));
+      await sendOutput(
+        client,
+        sessionId: sessionId,
+        stream: stream,
+        offset: 0,
+        text: 'late\n',
+      );
+      await sendExit(
+        client,
+        sessionId: sessionId,
+        stream: stream,
+        outputBytes: 5,
+      );
+      expect(h.logger.eventsOf('acp.terminal.event_dropped'), hasLength(2));
     });
 
     test('разрыв соединения: задача lost, потоки соединения очищены '

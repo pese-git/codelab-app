@@ -21,6 +21,8 @@ final class FakeStreamTerminalProcess implements BackgroundProcess {
   FakeStreamTerminalProcess({
     this.terminalId = 'term-1',
     this.exitsOnKill = true,
+    this.killThrows = false,
+    this.releaseHangs = false,
   });
 
   @override
@@ -28,6 +30,12 @@ final class FakeStreamTerminalProcess implements BackgroundProcess {
 
   /// Клиент завершает процесс в ответ на `kill()`.
   final bool exitsOnKill;
+
+  /// `kill()` бросает: сигнал мог не уйти, `exit` ждать нечего (D6).
+  final bool killThrows;
+
+  /// `release()` не отвечает: срок остановки не должен продлеваться (D6).
+  final bool releaseHangs;
 
   @override
   BackgroundEnvKind get kind => BackgroundEnvKind.terminal;
@@ -80,11 +88,13 @@ final class FakeStreamTerminalProcess implements BackgroundProcess {
   @override
   Future<void> kill() async {
     calls.add('kill');
+    if (killThrows) throw StateError('kill failed');
     if (exitsOnKill) exit(exitCode: null, signal: 'SIGTERM');
   }
 
   @override
   Future<void> release() async {
     calls.add('release');
+    if (releaseHangs) await Completer<void>().future;
   }
 }
