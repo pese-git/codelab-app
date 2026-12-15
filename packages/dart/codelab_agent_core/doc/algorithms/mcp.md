@@ -820,7 +820,7 @@ await закрыть клиентов параллельно; _changes.close()
 подписка идёт на stdio → notifications/cancelled {requestId подписки}
 ожидающие запросы → Disconnected('client closed'); отписаться от потоков
 await transport.close()
-// stdio: закрыть stdin (EOF), ждать 2 с; SIGTERM дереву, ждать 5 с; SIGKILL, ждать 2 с
+// stdio: снимок потомков; закрыть stdin (EOF), ждать 2 с; SIGTERM корню и потомкам, общий срок 5 с; SIGKILL выжившим, ждать код выхода до 2 с (не дольше 9 с от начала закрытия)
 ```
 
 `AgentRuntime.dispose()` отменяет общий токен `shutdown`, родительский для токена каждой сессии, — поэтому подключение, начатое во время `dispose()`, тоже прерывается. Транспорты закрываются после простоя хода: идущий вызов успевает получить отмену, а не обрыв. После `close()` процессов stdio не остаётся.
@@ -1090,7 +1090,7 @@ docs      session  stdio      connected  1      -
 | Задержка повтора | `min(30 с, 2^n с × (1 + 0,2·r))` | `connector.dart: _maxRetryDelay`, `_fail` |
 | Стабильное соединение | 10 с | `_stableConnection` |
 | Длина `lastError` | 200 рун | `_lastErrorLimit` |
-| Закрытие stdio-процесса | EOF, 2 с, `SIGTERM`, 5 с, `SIGKILL`, 2 с | `stdio_process_transport.dart` |
+| Закрытие stdio-процесса | снимок потомков, EOF, 2 с, `SIGTERM` дереву, общий срок 5 с, `SIGKILL`, код выхода до 2 с; всё не дольше 9 с | `stdio_process_transport.dart` |
 | Предел строки stdio | 16 МиБ | `_maxLineBytes` |
 | Версии протокола | modern `2026-07-28`; legacy `2025-11-25`, принимаются `2025-06-18`, `2025-03-26` | `protocol.dart` |
 

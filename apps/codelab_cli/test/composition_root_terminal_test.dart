@@ -170,6 +170,67 @@ agent:
       reason: 'потомок $childPid ещё жив',
     );
   }, skip: Platform.isWindows ? _posixOnly : false);
+
+  test('the client runner of the CLI gets the CLI logger: with --verbose the '
+      'tree stop is in stderr without pid, command and cwd (D8)', () async {
+    final stderr = StringBuffer();
+    final runtime = buildCliRuntime(
+      environment: environment(),
+      stderr: stderr,
+      verbose: true,
+    );
+    addTearDown(runtime.dispose);
+    final transport = FakeAcpTransport();
+    // Раннер без `terminal:` — тот, что composition root передал приложению.
+    await runtime.application.connect(transport);
+    transport.drainSentMessages();
+    final sessionId = await _newSession(
+      runtime.application,
+      transport,
+      tmp.path,
+    );
+    transport.drainSentMessages();
+    final rpc = _Rpc(transport);
+
+    final created = await rpc.call(
+      terminalCreateMethod,
+      CreateTerminalRequest(
+        sessionId: sessionId,
+        command: '/bin/sh',
+        // Без `exec`: `sh -c 'sleep 600'` заменил бы корень на `sleep`, потомков
+        // не было бы, и событие остановки дерева не пишется (нет сигналов).
+        args: const ['-c', 'sleep 600 & wait'],
+        cwd: tmp.path,
+      ).toJson(),
+    );
+    final terminalId = CreateTerminalResponse.fromJson(
+      created.result,
+    ).terminalId;
+    await rpc.call(
+      terminalKillMethod,
+      KillTerminalCommandRequest(
+        sessionId: sessionId,
+        terminalId: terminalId,
+      ).toJson(),
+    );
+    await rpc.call(
+      terminalWaitForExitMethod,
+      WaitForTerminalExitRequest(
+        sessionId: sessionId,
+        terminalId: terminalId,
+      ).toJson(),
+    );
+
+    // Само приложение логирует `command` и `cwd` в других событиях; проверяем
+    // только строку события остановки дерева.
+    final line = stderr
+        .toString()
+        .split('\n')
+        .singleWhere((l) => l.contains('terminal_process_tree_terminated'));
+    expect(line, isNot(contains('sleep')));
+    expect(line, isNot(contains(tmp.path)));
+    expect(line, isNot(contains('/bin/sh')));
+  }, skip: Platform.isWindows ? _posixOnly : false);
 }
 
 /// Ждёт исчезновения [pid] не дольше срока (ENV-5) без `Future.delayed`:

@@ -3,6 +3,12 @@
 library;
 
 /// URI prefixes that break web compilation or pull in Flutter.
+///
+/// `package:codelab_process/` — пакет завершения дерева процессов: `dart:io`
+/// по назначению (процессы ОС), поэтому он запрещён всем web-безопасным
+/// пакетам и основным барелям мостов и транспорта; у `codelab_acp_transports`
+/// его видят только `lib/io.dart` и `lib/src/io/` (design.md change
+/// `add-client-process-tree-termination`, D10).
 const webUnsafe = [
   'dart:io',
   'dart:isolate',
@@ -12,6 +18,7 @@ const webUnsafe = [
   'package:web/',
   'package:flutter/',
   'package:codelab_acp_transports/io.dart',
+  'package:codelab_process/',
 ];
 
 final class PackageRule {
@@ -168,6 +175,14 @@ const rules = [
   // ACP-сервер агента обслуживает любой транспорт: транспорты и локальный
   // листинг передаёт хост (PKG-3).
   PackageRule('packages/dart/codelab_agent_acp', forbidden: webUnsafe),
+  // Пакет завершения дерева процессов — лист графа без стороны (ADR-0002;
+  // design.md change `add-client-process-tree-termination`, D10): не знает ни
+  // Flutter, ни одного пакета `codelab_*`. Самоимпорт `package:codelab_process/`
+  // тоже запрещён: внутри `lib/` импорты относительные. `dart:io` разрешён.
+  PackageRule(
+    'packages/dart/codelab_process',
+    forbidden: ['package:flutter/', 'package:codelab_'],
+  ),
   PackageRule('apps/codelab_desktop', forbidden: ['package:codelab_agent_']),
   // Onboarding app — только application и presentation: файлы и хранилище он
   // получает портами (change `add-app-onboarding`, D15; SETUP-9).

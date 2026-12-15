@@ -5,6 +5,7 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/testing.dart';
 import 'package:codelab_agent_io/src/mcp/stdio_process_transport.dart'
     show StdioProcessTransport;
+import 'package:codelab_process/codelab_process.dart';
 import 'package:test/test.dart';
 
 /// stdio-транспорт MCP без `ps` (agent-execution-env «Остановка своего
@@ -17,7 +18,7 @@ import 'package:test/test.dart';
 /// не бросает исключение и доходит до `done`.
 ///
 /// Как использовать: путь `ps` подменяется `@visibleForTesting` параметром
-/// `StdioProcessTransport.start(ps: …)`; публичная фабрика и её `open` не
+/// `StdioProcessTransport.start(processTree: …)`; публичная фабрика и её `open` не
 /// меняются. Отдельный файл, а не `stdio_process_transport_test.dart`: тот
 /// не зависит от шва. Процессы — настоящие, оболочка `/bin/sh`; на Windows
 /// тесты пропускаются.
@@ -43,7 +44,7 @@ void main() {
       cwd: tmp.resolveSymbolicLinksSync(),
       hostEnvironment: Platform.environment,
       logger: logger,
-      ps: '/nonexistent/ps',
+      processTree: ProcessTree.withSeams(psPaths: const ['/nonexistent/ps']),
     );
     // Страховка: транспорт закрывается и после упавшего теста.
     addTearDown(() => transport.close().catchError((Object _) {}));

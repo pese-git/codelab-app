@@ -26,6 +26,7 @@ workspace:
   - packages/dart/codelab_agent_mcp
   - packages/dart/codelab_architecture_tests
   - packages/dart/codelab_embedded
+  - packages/dart/codelab_process
   - packages/dart/codelab_setup
   - packages/flutter/codelab_ui
 

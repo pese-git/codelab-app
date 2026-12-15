@@ -3,10 +3,10 @@ import 'dart:io' as io;
 
 import 'package:codelab_agent_core/codelab_agent_core.dart'
     show Err, HostPaths, LogLevel, Logger, Ok;
+import 'package:codelab_process/codelab_process.dart';
 import 'package:meta/meta.dart';
 
 import 'child_process.dart';
-import 'process_tree.dart';
 
 /// Процесс, запущенный хостом по запросу клиента (`terminal/create`).
 ///
@@ -18,14 +18,14 @@ import 'process_tree.dart';
 /// Как использовать: читать [stdout] и [stderr] (однократно, одноподписочные
 /// потоки), ждать [exitCode]; [kill] останавливает дерево и идемпотентен.
 final class HostProcess {
-  HostProcess._(this._process, this._logger, this._ps);
+  HostProcess._(this._process, this._logger, this._tree);
 
   final io.Process _process;
   final Logger? _logger;
 
-  /// Путь к `ps` вместо найденного: шов тестов «без ps» (как у
-  /// `LocalExecutionEnv`).
-  final String? _ps;
+  /// Завершение дерева (`codelab_process`); шов тестов «без ps» — как у
+  /// `LocalExecutionEnv`.
+  final ProcessTree _tree;
   Future<void>? _killing;
 
   /// Стандартный вывод процесса.
@@ -46,19 +46,18 @@ final class HostProcess {
   /// Идентификатор процесса ОС.
   int get pid => _process.pid;
 
-  /// Останавливает дерево процессов: SIGTERM, затем SIGKILL (ENV-5).
+  /// Останавливает дерево процессов: SIGTERM, общий срок 2 с, затем SIGKILL
+  /// (ENV-5; design.md change `add-client-process-tree-termination`, D9).
   ///
-  /// Ошибка снимка дерева (нет `ps`) не пробрасывается: корень остановлен по
-  /// handle, а вызывающему (раннеру клиента) нечем её обработать; она
-  /// пишется в логгер хоста событием `exec.tree_walk_failed`.
+  /// Ошибка снимка дерева (нет `ps`, предел 500 мс) не пробрасывается: корень
+  /// остановлен по handle, а вызывающему (раннеру клиента) нечем её
+  /// обработать; она пишется в логгер хоста событием `exec.tree_walk_failed`
+  /// без полей и текста ошибки (в них мог бы оказаться путь `ps`) — как у
+  /// `LocalExecutionEnv` (D9 add-background-jobs; show-embedded-exec-output,
+  /// D14). Время — не больше ~2,5 с.
   Future<void> kill() => _killing ??= () async {
-    try {
-      await terminateTree(_process, ps: _ps);
-    } on Exception {
-      // Потомки не обойдены, корень остановлен. Событие без полей, текста
-      // ошибки и стека (в них мог бы оказаться путь `ps`) — как у
-      // `LocalExecutionEnv` (D9 add-background-jobs; show-embedded-exec-output,
-      // D14). Ловим только `Exception`: ошибки программирования не глотаем.
+    final termination = await _tree.terminate(_process);
+    if (termination.snapshot == ProcessTreeStatus.failed) {
       _logger?.log(LogLevel.warning, 'exec.tree_walk_failed');
     }
   }();
@@ -69,7 +68,7 @@ final class HostProcess {
 /// закрытый `stdin`.
 ///
 /// Почему: код окружения и остановки дерева общий с `LocalExecutionEnv`
-/// (`child_process.dart`, `terminateTree`); запуск через `spawn` обернул бы
+/// (`child_process.dart`, `ProcessTree.terminate`); запуск через `spawn` обернул бы
 /// команду в оболочку второй раз и изменил бы экранирование (D4).
 ///
 /// Для чего: основа `hostProcessLauncher` моста `codelab_embedded`. Своей
@@ -83,7 +82,7 @@ final class HostProcess {
 /// `ProcessException`.
 ///
 /// [logger] — логгер хоста для `exec.tree_walk_failed` при остановке без
-/// снимка дерева; `null` — событие не пишется. [ps] — шов тестов.
+/// снимка дерева; `null` — событие не пишется. [processTree] — шов тестов.
 Future<HostProcess> startHostProcess({
   required String command,
   List<String> args = const [],
@@ -92,7 +91,7 @@ Future<HostProcess> startHostProcess({
   required HostPaths hostPaths,
   required Map<String, String> environment,
   Logger? logger,
-  @visibleForTesting String? ps,
+  @visibleForTesting ProcessTree processTree = const ProcessTree(),
 }) async {
   final dir = hostWorkingDirectory(cwd, hostPaths);
   if (dir == null || !await io.Directory(dir).exists()) {
@@ -108,7 +107,7 @@ Future<HostProcess> startHostProcess({
     dir: dir,
     environment: childEnvironment(environment, env),
   );
-  return HostProcess._(process, logger, ps);
+  return HostProcess._(process, logger, processTree);
 }
 
 /// Каталог запуска по `cwd` запроса `terminal/create` или `null`, если путь

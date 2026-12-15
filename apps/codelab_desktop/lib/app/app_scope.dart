@@ -12,6 +12,7 @@ import 'package:codelab_client_io/codelab_client_io.dart'
         JsonFileRecentProjectsStore,
         JsonFileSessionOrganizationStore,
         IoTerminalProcessRunner,
+        stdioTreeLogger,
         IoProjectFiles,
         IoTextFileIo,
         ioDirectoryExists;
@@ -239,7 +240,12 @@ Scope createCodeLabRootScope({
   // Часы задержек ответа сочетанием на одобрение (D14): шов тестов, без него
   // `DateTime.now`.
   DateTime Function()? clock,
+  // Журнал завершения дерева процессов (`add-client-process-tree-termination`,
+  // D8): раннер `terminal/*` и stdio-транспорты пишут в него итог остановки.
+  // Шов тестов; без него — логгер приложения `codelab_desktop.process`.
+  Logger? processLogger,
 }) {
+  final treeLogger = processLogger ?? _processLogger();
   // Одно окружение на открыватель встроенного агента, профили и токены:
   // `CODELAB_HOME` и переменные читаются из одного места (design.md change
   // `add-app-settings-shell`, D7, D15).
@@ -259,8 +265,11 @@ Scope createCodeLabRootScope({
         exportSaver: protocolExportSaver,
       ),
       CodeLabTransportRuntimeModule(
-        transportFactory: transportFactory ?? _createDefaultTransport,
-        stdioTransportFactory: stdioTransportFactory ?? _createStdioTransport,
+        transportFactory:
+            transportFactory ?? () => _createDefaultTransport(treeLogger),
+        stdioTransportFactory:
+            stdioTransportFactory ??
+            (config) => _createStdioTransport(config, treeLogger),
         webSocketTransportFactory:
             webSocketTransportFactory ?? _createWebSocketTransport,
       ),
@@ -292,6 +301,7 @@ Scope createCodeLabRootScope({
         localPathKind: localPathKind ?? ioLocalPathKind,
         userShellLauncher: userShellLauncher,
         terminalProcessRunner: terminalProcessRunner,
+        processLogger: treeLogger,
         externalLinkOpener: externalLinkOpener,
         localFolderOpener: localFolderOpener,
         projectFolderPicker: projectFolderPicker,
@@ -948,6 +958,7 @@ final class CodeLabPlatformModule extends Module {
     required this.localPathKind,
     UserShellLauncher? userShellLauncher,
     TerminalProcessRunner? terminalProcessRunner,
+    required Logger processLogger,
     ExternalLinkOpener? externalLinkOpener,
     LocalFolderOpener? localFolderOpener,
     this.projectFolderPicker,
@@ -968,6 +979,7 @@ final class CodeLabPlatformModule extends Module {
        _startupPreferences = startupPreferences,
        _userShellLauncher = userShellLauncher,
        _terminalProcessRunner = terminalProcessRunner,
+       _processLogger = processLogger,
        _externalLinkOpener = externalLinkOpener,
        _localFolderOpener = localFolderOpener;
 
@@ -1004,6 +1016,10 @@ final class CodeLabPlatformModule extends Module {
   /// (`createCodeLabRootScope(terminalProcessRunner:)`): без него — адаптер
   /// `IoTerminalProcessRunner`.
   final TerminalProcessRunner? _terminalProcessRunner;
+
+  /// Журнал завершения дерева процессов для `IoTerminalProcessRunner`
+  /// (D8 change `add-client-process-tree-termination`).
+  final Logger _processLogger;
 
   /// Порт открытия адреса во внешнем приложении; шов тестов
   /// (`createCodeLabRootScope(externalLinkOpener:)`, D11): без него — адаптер
@@ -1124,7 +1140,7 @@ final class CodeLabPlatformModule extends Module {
       const SharedPreferencesWorkspaceSnapshotStore(),
     );
     bind<TerminalProcessRunner>().toInstance(
-      _terminalProcessRunner ?? const IoTerminalProcessRunner(),
+      _terminalProcessRunner ?? IoTerminalProcessRunner(logger: _processLogger),
     );
     // Терминал пользователя (не путать с ACP `terminal/*` агента): процессы
     // запускает только этот порт (D2).
@@ -1818,6 +1834,17 @@ Logger _recentProjectsLogger() =>
       logCategoryKey: applicationLogCategory,
       logComponentKey: 'recent_projects',
     });
+
+/// Логгер завершения дерева процессов (раннер `terminal/*`, stdio-агенты):
+/// базовый компонент `process`.
+///
+/// Почему оговорка: `IoTerminalProcessRunner` перебивает компонент на `client`,
+/// а `stdioTreeLogger` — на `transport` (`logComponentKey` в `codelab_client_io`),
+/// поэтому в журнал события попадают именно с ними, а `process` остаётся
+/// значением по умолчанию для событий без собственной привязки.
+Logger _processLogger() => StructuredLogLogger(
+  'codelab_desktop.process',
+).bind({logCategoryKey: applicationLogCategory, logComponentKey: 'process'});
 
 Logger _settingsLogger() => StructuredLogLogger(
   'codelab_desktop.settings',
@@ -2552,11 +2579,19 @@ ProjectFilesCubit Function()? _projectFilesCubitOf(Scope scope) {
   return () => holder.cubit;
 }
 
-AcpTransport _createDefaultTransport() =>
-    StdioAcpTransport(codelabAgentStdioProfile.toTransportConfig());
+/// Stdio-транспорты получают `onTreeTerminated` из `stdioTreeLogger`: итог
+/// завершения дерева агента попадает в журнал клиента (D8 change
+/// `add-client-process-tree-termination`); тип итога принадлежит
+/// `codelab_process`, прямая зависимость app от него не нужна (D10).
+AcpTransport _createDefaultTransport(Logger logger) => StdioAcpTransport(
+  codelabAgentStdioProfile.toTransportConfig(),
+  onTreeTerminated: stdioTreeLogger(logger),
+);
 
-AcpTransport _createStdioTransport(StdioAcpTransportConfig config) =>
-    StdioAcpTransport(config);
+AcpTransport _createStdioTransport(
+  StdioAcpTransportConfig config,
+  Logger logger,
+) => StdioAcpTransport(config, onTreeTerminated: stdioTreeLogger(logger));
 
 AcpTransport _createWebSocketTransport(WebSocketAcpTransportConfig config) =>
     WebSocketAcpTransport(config);

@@ -136,7 +136,10 @@ CliRuntime buildCliRuntime({
     clientInfo: const Implementation(name: 'codelab-cli', version: cliVersion),
     textFileReader: textFileIo,
     textFileWriter: textFileIo,
-    terminalProcessRunner: const IoTerminalProcessRunner(),
+    // Логгер CLI доходит до остановки дерева процессов терминалов: при
+    // `--verbose` событие `terminal_process_tree_terminated` видно в stderr
+    // (без pid и аргументов; D8 change `add-client-process-tree-termination`).
+    terminalProcessRunner: IoTerminalProcessRunner(logger: clientLogger),
     logger: clientLogger,
     // Политика payload — решение хоста (design.md change
     // `redesign-protocol-pane`, D3): `--verbose` — явное согласие на полные
@@ -187,8 +190,11 @@ CliRuntime buildCliRuntime({
   final workspace = ClientWorkspace(
     backend: AcpClientBackend(application),
     resolvers: [
+      // Тот же логгер: `close` stdio-транспорта пишет
+      // `stdio_agent_tree_terminated` (D8).
       ioTransportResolver(
         secrets: ProfileSecretSource(environment, stored: profileSecrets),
+        logger: clientLogger,
       ),
       resolver,
     ],

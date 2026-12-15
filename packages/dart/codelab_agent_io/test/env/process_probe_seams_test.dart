@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:codelab_agent_core/codelab_agent_core.dart'
+    show TreeTermination;
 import 'package:codelab_agent_io/src/env/process_probe.dart'
     show LocalProcessProbe, parseLstart;
 import 'package:codelab_agent_io/src/env/process_tree.dart'
-    show descendantsOf, killSearchPaths, processParents, terminatePids;
+    show killSearchPaths, processParents, terminatePids;
 import 'package:test/test.dart';
 
 import '../support/tool_scripts.dart';
@@ -16,7 +18,7 @@ import '../support/tool_scripts.dart';
 /// Почему отдельный файл: тесты нуждаются в API `src/`, которого нет в
 /// публичном баррели, и подменяют внешние программы: `LocalProcessProbe
 /// .withToolPaths` принимает списки путей `ps` и `kill`, а `processParents`,
-/// `descendantsOf` и `terminatePids` — путь `ps`. Так «нет `ps`», «`ps` с
+/// и `terminatePids` — путь `ps`. Так «нет `ps`», «`ps` с
 /// ненулевым кодом» и «зависший `ps`» воспроизводятся без `PATH` и без
 /// глобального состояния; публичный `LocalProcessProbe()` остаётся без
 /// аргументов.
@@ -129,16 +131,6 @@ void main() {
 
       await expectLater(
         processParents(ps: ps),
-        throwsA(isA<ProcessException>()),
-      );
-    }, skip: skip);
-
-    test('descendantsOf с ps, выходящим с ненулевым кодом, бросает '
-        'ProcessException', () async {
-      final ps = writeScript(tmp, 'ps', 'echo "1 0"\nexit 1');
-
-      await expectLater(
-        descendantsOf(pid, ps: ps),
         throwsA(isA<ProcessException>()),
       );
     }, skip: skip);
@@ -270,6 +262,75 @@ void main() {
       expect(exited, isFalse);
       await expectHungToolStopped();
     }, skip: skip);
+  });
+
+  // agent-execution-env «Проба процессов ОС», сценарий «taskkill пробы по
+  // абсолютному пути» (design.md change `add-client-process-tree-termination`,
+  // D6, задача 5.4). Шов платформы и окружения — внутренний API `src/`;
+  // публичный `LocalProcessProbe()` остаётся без аргументов. Идёт и на
+  // Windows-хосте, и на POSIX: платформа задаётся швом.
+  group('taskkill пробы на Windows (шов платформы)', () {
+    LocalProcessProbe probe(
+      Map<String, String> environment,
+      List<(String, List<String>)> launched, {
+      bool exists = true,
+    }) => LocalProcessProbe.withPlatform(
+      isWindows: true,
+      environment: environment,
+      fileExists: (_) => exists,
+      runTaskkill: (executable, arguments) async {
+        launched.add((executable, arguments));
+        return ProcessResult(0, 0, '', '');
+      },
+    );
+
+    test('SystemRoot = C:\\Windows: запускается '
+        'C:\\Windows\\System32\\taskkill.exe', () async {
+      final launched = <(String, List<String>)>[];
+
+      final result = await probe({
+        'SystemRoot': r'C:\Windows',
+      }, launched).terminateTree(4242);
+
+      expect(result, TreeTermination.attempted);
+      expect(launched, hasLength(1));
+      expect(launched.single.$1, r'C:\Windows\System32\taskkill.exe');
+      expect(launched.single.$2, ['/T', '/F', '/PID', '4242']);
+    });
+
+    for (final entry in <String, Map<String, String>>{
+      'пустой SystemRoot': {'SystemRoot': ''},
+      'SystemRoot не задан': {},
+      'относительный SystemRoot': {'SystemRoot': r'Windows'},
+      'SystemRoot с ..': {'SystemRoot': r'C:\Windows\..\evil'},
+    }.entries) {
+      test('${entry.key}: ничего не запускается, вызов завершается '
+          'ошибкой', () async {
+        final launched = <(String, List<String>)>[];
+
+        await expectLater(
+          probe(entry.value, launched).terminateTree(4242),
+          throwsA(anything),
+        );
+
+        expect(launched, isEmpty);
+      });
+    }
+
+    test('файла taskkill.exe нет: ничего не запускается, ошибка', () async {
+      final launched = <(String, List<String>)>[];
+
+      await expectLater(
+        probe(
+          {'SystemRoot': r'C:\Windows'},
+          launched,
+          exists: false,
+        ).terminateTree(4242),
+        throwsA(anything),
+      );
+
+      expect(launched, isEmpty);
+    });
   });
 
   group('Разбор lstart', () {

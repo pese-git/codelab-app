@@ -95,7 +95,7 @@ flowchart TD
 | `cli/` | около 3800 | `config_commands.dart`, `provider_commands.dart`, `mcp_server_commands.dart`, `secret_commands.dart`, `config_edit_runner.dart`, `config_output.dart` (маскирование вывода), `secret_input.dart`, `exit_codes.dart` |
 | `project/` | около 1900 | `project_files_loader.dart` (читает файлы), `skill_roots.dart` (корни навыков), `frontmatter.dart`, `project_extensions.dart`, `project_trust.dart`, `load_agent_definitions.dart` |
 | `session/` | около 900 | `jsonl_session_store.dart`, `jsonl_usage_ledger_store.dart`, `write_queue.dart`, `host_sessions.dart` |
-| `env/` | около 660 | `local_execution_env.dart`, `local_host_paths.dart`, `working_directory.dart`, `process_tree.dart`, `output_buffer.dart`, `host_variables.dart` |
+| `env/` | около 660 | `local_execution_env.dart`, `local_host_paths.dart`, `working_directory.dart`, `process_tree.dart` (помощники пробы), `tree_walk_failed.dart`, `output_buffer.dart`, `host_variables.dart` |
 | `mcp/` | 380 | `stdio_process_transport.dart` |
 | `state/` | 150 | `last_model_file.dart` |
 | `scripted/`, `testing/` | около 350 | сценарий модели (`LlmScript`, `withScriptedProviders`, `CwdTrackingStore`) и `rewriteUntil` |
@@ -116,6 +116,7 @@ flowchart TD
 | Пакет | Для чего |
 |---|---|
 | `codelab_agent_core` | порты, типы конфигурации, `Result`, `Logger` |
+| `codelab_process` | завершение дерева процессов (`ProcessTree`): `exec`, фоновые задачи, `HostProcess`, stdio MCP. Общий пакет клиента и агента без стороны; [README](../../codelab_process/README.md) |
 | `yaml` | разбор `config.yaml` и frontmatter с позициями |
 | `yaml_edit` | правка `config.yaml` с сохранением комментариев |
 | `meta` | аннотации (`@visibleForTesting`, `@internal`) |

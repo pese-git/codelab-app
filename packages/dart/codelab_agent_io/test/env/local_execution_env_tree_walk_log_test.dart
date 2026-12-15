@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/testing.dart';
 import 'package:codelab_agent_io/codelab_agent_io.dart';
+import 'package:codelab_agent_io/src/env/tree_walk_failed.dart';
+import 'package:codelab_process/codelab_process.dart';
 import 'package:test/test.dart';
 
 import '../support/tool_scripts.dart';
@@ -15,7 +17,7 @@ import '../support/tool_scripts.dart';
 /// параметра `LocalExecutionEnv(logger:)`, и без него не компилируется весь
 /// файл. Остальные файлы окружения параметра не используют.
 ///
-/// Что проверяется: без `ps` (`@visibleForTesting` параметр `ps`) остановка
+/// Что проверяется: без `ps` (`@visibleForTesting` параметр `processTree`) остановка
 /// корня по handle по-прежнему работает, а ошибка снимка не теряется
 /// молча — пишется предупреждение `exec.tree_walk_failed` без полей и без
 /// текста ошибки (в нём мог бы оказаться путь `ps` или текст ОС). Случай «без
@@ -54,7 +56,7 @@ void main() {
     final logger = RecordingLogger();
     final env = LocalExecutionEnv(
       cwd: cwd,
-      ps: '/nonexistent/ps',
+      processTree: ProcessTree.withSeams(psPaths: const ['/nonexistent/ps']),
       logger: logger,
     );
 
@@ -79,7 +81,7 @@ void main() {
     final logger = RecordingLogger();
     final env = LocalExecutionEnv(
       cwd: cwd,
-      ps: '/nonexistent/ps',
+      processTree: ProcessTree.withSeams(psPaths: const ['/nonexistent/ps']),
       logger: logger,
     );
     final spawned = await env.spawn(
@@ -94,7 +96,7 @@ void main() {
     addTearDown(() => Process.killPid(pid, ProcessSignal.sigkill));
     final sub = process.chunks.listen((_) {});
 
-    await expectLater(process.kill(), throwsA(isA<ProcessException>()));
+    await expectLater(process.kill(), throwsA(isA<TreeWalkFailed>()));
 
     await process.exited.timeout(const Duration(seconds: 5));
     expectBareWarning(logger);

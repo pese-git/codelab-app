@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
+import 'package_naming_test.dart' show packageName, workspaceMembers;
 import 'support/repo_root.dart';
 
 /// Зависимости, которые вправе объявлять ядро агента (PKG-2,
@@ -15,6 +16,9 @@ const coreAllowlist = {'http', 'meta', 'collection', 'async', 'crypto', 'path'};
 /// §1.2).
 const ioAllowlist = {
   'codelab_agent_core',
+  // Завершение дерева процессов (change `add-client-process-tree-termination`,
+  // D10); расширение allowlist агентского пакета — через этот OpenSpec change.
+  'codelab_process',
   'path',
   'meta',
   'async',
@@ -72,12 +76,45 @@ const kitAllowlist = {
 /// no Flutter.
 const clientIoAllowlist = {
   'codelab_client_core',
+  // Завершение дерева процессов терминала и stdio-агента (change
+  // `add-client-process-tree-termination`, D10).
+  'codelab_process',
   'codelab_client_acp',
   'codelab_acp_protocol',
   'codelab_acp_transports',
   'path',
   'meta',
 };
+
+/// Допустимые зависимости пакета завершения дерева процессов `codelab_process`
+/// (workspace-architecture «Автоматический сторож границ пакетов»; design.md
+/// change `add-client-process-tree-termination`, D10): только `meta`. Пакет —
+/// лист графа без стороны, ни одного пакета `codelab_*` в зависимостях нет.
+const processAllowlist = {'meta'};
+
+/// Пакеты, которым разрешено зависеть от `codelab_process` (обратный
+/// allowlist, D10).
+///
+/// Почему отдельно от прямых allowlist: у `codelab_acp_transports`,
+/// `codelab_acp_protocol`, `codelab_acp_testing`, `codelab_ui` своего allowlist
+/// в сторже нет, и вопрос «кто может» закрывает только это множество. Для
+/// приложений, мостов и ядра агента оно дублирует их allowlist.
+///
+/// Как использовать: [processDependencyViolations] сверяет `dependencies`
+/// пакета с этим множеством; тест проходит по всем членам workspace.
+const processDependents = {
+  'codelab_acp_transports',
+  'codelab_client_io',
+  'codelab_agent_io',
+};
+
+/// `{codelab_process}`, если пакет [name] со `pubspec.yaml` [pubspec] зависит
+/// от `codelab_process`, не входя в [processDependents]; иначе пусто.
+Set<String> processDependencyViolations(String name, String pubspec) =>
+    !processDependents.contains(name) &&
+        dependencyKeys(pubspec).contains('codelab_process')
+    ? {'codelab_process'}
+    : const {};
 
 /// Допустимые зависимости терминального клиента (workspace-architecture
 /// «Автоматический сторож границ пакетов»; design.md change `add-codelab-cli`,
@@ -497,5 +534,67 @@ dependencies: # allowlist
     ).readAsStringSync();
 
     expect(dependencyKeys(pubspec), contains('codelab_setup'));
+  });
+
+  test('codelab_process depends only on its allowlist (D10)', () {
+    final pubspec = File(
+      p.join(root, 'packages/dart/codelab_process/pubspec.yaml'),
+    ).readAsStringSync();
+
+    final extra = dependencyKeys(pubspec).difference(processAllowlist);
+
+    expect(extra, isEmpty, reason: 'not in allowlist: ${extra.join(', ')}');
+  });
+
+  test('reports a monorepo package in the dependencies of codelab_process', () {
+    const pubspec = '''
+name: codelab_process
+dependencies: # allowlist
+  meta: ^1.16.0
+  codelab_client_acp:
+    path: ../codelab_client_acp
+''';
+
+    expect(dependencyKeys(pubspec).difference(processAllowlist), {
+      'codelab_client_acp',
+    });
+  });
+
+  test('the IO adapters may depend on codelab_process (D10)', () {
+    expect(clientIoAllowlist, contains('codelab_process'));
+    expect(ioAllowlist, contains('codelab_process'));
+  });
+
+  test('only the allowed packages depend on codelab_process (D10)', () {
+    final offenders = <String>[];
+    for (final member in workspaceMembers(root)) {
+      final pubspec = File(
+        p.join(root, member, 'pubspec.yaml'),
+      ).readAsStringSync();
+      final name = packageName(root, member);
+      if (processDependencyViolations(name, pubspec).isNotEmpty) {
+        offenders.add(name);
+      }
+    }
+
+    expect(offenders, isEmpty, reason: offenders.join(', '));
+  });
+
+  test('reports codelab_process outside the reverse allowlist', () {
+    const dependent = '''
+dependencies: # allowlist
+  codelab_process:
+    path: ../codelab_process
+''';
+
+    expect(processDependencyViolations('codelab_desktop', dependent), {
+      'codelab_process',
+    });
+    expect(processDependencyViolations('codelab_client_core', dependent), {
+      'codelab_process',
+    });
+    for (final allowed in processDependents) {
+      expect(processDependencyViolations(allowed, dependent), isEmpty);
+    }
   });
 }

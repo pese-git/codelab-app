@@ -16,6 +16,9 @@ dependencies:
     path: ../codelab_client_acp
   codelab_client_core:
     path: ../codelab_client_core
+  codelab_process:
+    path: ../codelab_process
+  meta: ^1.16.0
   path: ^1.9.0
 
 dev_dependencies:

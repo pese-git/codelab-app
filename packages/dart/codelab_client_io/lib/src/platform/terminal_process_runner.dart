@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:codelab_client_acp/codelab_client_acp.dart';
+import 'package:codelab_process/codelab_process.dart';
+import 'package:meta/meta.dart';
 
 /// Реализация клиентского порта ACP `terminal/*` на `dart:io`.
 ///
@@ -20,11 +22,28 @@ import 'package:codelab_client_acp/codelab_client_acp.dart';
 /// `show-embedded-exec-output`): раннер встроенного профиля запускает
 /// команду запуском моста, а буфер, `outputByteLimit`, `outputTail`,
 /// `changes` и `kill` остаются одной реализацией. Без `start` — `Process.start`.
+///
+/// Остановка запуска по умолчанию завершает дерево процессов команды
+/// (`ProcessTree` из `codelab_process`, D2/D3/D7 change
+/// `add-client-process-tree-termination`). [logger] необязателен: с ним после
+/// каждой остановки пишется `terminal_process_tree_terminated` без pid,
+/// команды, аргументов и `cwd` (D8); без него адаптер молчит, поведение то же.
+/// Для внедрённого `start` остановку и её журнал ведёт сам запуск.
 final class IoTerminalProcessRunner implements TerminalProcessRunner {
-  const IoTerminalProcessRunner({TerminalProcessStart? start})
-    : _start = start ?? _startProcess;
+  /// [processTree] — шов тестов (сценарий `snapshot: failed` нельзя получить
+  /// на настоящей таблице процессов); в продакшене не передаётся, поэтому
+  /// параметр помечен `@visibleForTesting`.
+  const IoTerminalProcessRunner({
+    TerminalProcessStart? start,
+    Logger? logger,
+    @visibleForTesting ProcessTree processTree = const ProcessTree(),
+  }) : _startOverride = start,
+       _logger = logger,
+       _processTree = processTree;
 
-  final TerminalProcessStart _start;
+  final TerminalProcessStart? _startOverride;
+  final Logger? _logger;
+  final ProcessTree _processTree;
 
   @override
   Future<TerminalProcessHandle> start({
@@ -35,7 +54,8 @@ final class IoTerminalProcessRunner implements TerminalProcessRunner {
     int? outputByteLimit,
   }) async {
     try {
-      final process = await _start(
+      final startProcess = _startOverride ?? _defaultStart;
+      final process = await startProcess(
         command: command,
         args: args,
         env: env,
@@ -52,6 +72,23 @@ final class IoTerminalProcessRunner implements TerminalProcessRunner {
       );
     }
   }
+
+  /// Запуск по умолчанию: `Process.start` с остановкой дерева и журналом.
+  Future<TerminalProcessIo> _defaultStart({
+    required String command,
+    required List<String> args,
+    required Map<String, String> env,
+    required String cwd,
+  }) async => _DartProcessIo(
+    await Process.start(
+      command,
+      args,
+      workingDirectory: cwd,
+      environment: env.isEmpty ? null : env,
+    ),
+    tree: _processTree,
+    logger: _logger,
+  );
 }
 
 /// Запущенный процесс в виде, который нужен буферу раннера: потоки вывода,
@@ -62,8 +99,9 @@ final class IoTerminalProcessRunner implements TerminalProcessRunner {
 /// их (D7 change `show-embedded-exec-output`).
 ///
 /// Как использовать: возвращается из [TerminalProcessStart]. [kill]
-/// завершает процесс сам (для `Process.start` — `SIGTERM`, через ~2 с
-/// `SIGKILL`) и возвращается после выхода либо вскоре после эскалации.
+/// завершает процесс сам (для `Process.start` — дерево процессов:
+/// `SIGTERM`, через ~2 с `SIGKILL`) и возвращается после выхода либо вскоре
+/// после эскалации.
 abstract interface class TerminalProcessIo {
   /// Поток байт stdout; подписка одна, слушает её буфер раннера (вывод
   /// stdout и stderr склеивается в один буфер терминала, spec
@@ -84,10 +122,9 @@ abstract interface class TerminalProcessIo {
   /// Завершает процесс: `SIGTERM`, затем принудительно.
   ///
   /// Срок `Future` задаёт запуск (D14 change `show-embedded-exec-output`):
-  /// запуск по умолчанию (`Process.start`) — не позже ~2 с, сигнал получает
-  /// только корень; раннер хоста моста останавливает дерево процессов агента —
-  /// обычно ~2 с, при зависшей утилите снимка дерева до ~6 с. Change
-  /// `add-client-process-tree-termination` сводит оба срока к «не позже ~3 с».
+  /// оба запуска — запуск по умолчанию (`Process.start`) и раннер хоста
+  /// моста — завершают дерево процессов и укладываются не позже ~3 с (сигнал
+  /// получают корень и потомки; change `add-client-process-tree-termination`).
   /// Срок не обрезается по таймеру: обрезка оставила бы остановку без
   /// владельца (§12). Требование — spec `acp-terminal-client` «Принудительное
   /// завершение terminal-процесса». Для вышедшего процесса — no-op.
@@ -104,25 +141,13 @@ typedef TerminalProcessStart =
       required String cwd,
     });
 
-Future<TerminalProcessIo> _startProcess({
-  required String command,
-  required List<String> args,
-  required Map<String, String> env,
-  required String cwd,
-}) async => _DartProcessIo(
-  await Process.start(
-    command,
-    args,
-    workingDirectory: cwd,
-    environment: env.isEmpty ? null : env,
-  ),
-);
-
 /// `Process` из `dart:io` как [TerminalProcessIo].
 final class _DartProcessIo implements TerminalProcessIo {
-  _DartProcessIo(this._process);
+  _DartProcessIo(this._process, {required this.tree, this.logger});
 
   final Process _process;
+  final ProcessTree tree;
+  final Logger? logger;
 
   @override
   Stream<List<int>> get stdout => _process.stdout;
@@ -133,23 +158,49 @@ final class _DartProcessIo implements TerminalProcessIo {
   @override
   Future<int> get exit => _process.exitCode;
 
-  /// Сколько ждать выхода после `SIGTERM`, прежде чем послать `SIGKILL`.
+  /// Завершает дерево процессов команды: один проход `SIGTERM` корню и
+  /// потомкам, общий срок 2 с, затем `SIGKILL` выжившим (D2 change
+  /// `add-client-process-tree-termination`).
   ///
-  /// Процесс, игнорирующий `SIGTERM` (`trap '' TERM`), иначе пережил бы и
-  /// `terminal/kill`, и выход из приложения (D4 change
-  /// `add-client-process-shutdown-on-exit`).
-  static const _termGracePeriod = Duration(seconds: 2);
-
-  /// `SIGTERM`, через [_termGracePeriod] — `SIGKILL`; сигнал получает только
-  /// сам процесс команды, не его потомки (Q2 change `add-client-process-shutdown-on-exit`;
-  /// дерево — change `add-client-process-tree-termination`).
+  /// Почему дерево: процесс, игнорирующий `SIGTERM` (`trap '' TERM`), и его
+  /// потомки иначе пережили бы и `terminal/kill`, и выход из приложения
+  /// (D4 change `add-client-process-shutdown-on-exit`); `npm run dev` или
+  /// `sh -c "server & wait"` оставили бы внуков у init. Снимок берётся в
+  /// начале, пока корень жив (D3). Исключений нет (D5): отказ таблицы —
+  /// `snapshot: failed`, корень всё равно завершён. Итог уходит в журнал
+  /// (D8) без идентифицирующих данных; сбой логгера не мешает завершению.
+  /// Событие — о завершении, отправившем сигналы: без потомков и без `SIGKILL`
+  /// (корень вышел сам между проверкой и чтением) записи нет, кроме
+  /// `snapshot: failed` — отказ таблицы виден всегда.
   @override
   Future<void> kill() async {
-    _process.kill(ProcessSignal.sigterm);
+    final result = await tree.terminate(_process);
+    _logResult(result);
+  }
+
+  void _logResult(ProcessTreeTermination result) {
+    final log = logger;
+    if (log == null) return;
+    if (result.descendants == 0 &&
+        result.killed == 0 &&
+        result.snapshot != ProcessTreeStatus.failed) {
+      return;
+    }
     try {
-      await _process.exitCode.timeout(_termGracePeriod);
-    } on TimeoutException {
-      _process.kill(ProcessSignal.sigkill);
+      final bound = log.bind({logComponentKey: clientComponent});
+      final context = {
+        'descendants': result.descendants,
+        'killed': result.killed,
+        'snapshot': result.snapshot.name,
+      };
+      if (result.snapshot == ProcessTreeStatus.failed) {
+        bound.warning('terminal_process_tree_terminated', context: context);
+      } else {
+        bound.info('terminal_process_tree_terminated', context: context);
+      }
+    } on Object {
+      // Писать о сбое журнала некуда: процессы уже остановлены, `kill()` не
+      // должен падать из-за логгера (как `terminal_processes_killed`).
     }
   }
 }
@@ -408,13 +459,12 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
   /// задаёт именно он, а не этот класс (D7/D14 change
   /// `show-embedded-exec-output`).
   ///
-  /// Для запуска по умолчанию (`Process.start`) — `SIGTERM`, через ~2 с
-  /// `SIGKILL`; Future завершается после выхода процесса либо сразу после
-  /// `SIGKILL` (не позже ~2 с), код выхода после `SIGKILL` ждать не нужно.
-  /// Сигнал получает только сам процесс команды, не его потомки (Q2 change
-  /// `add-client-process-shutdown-on-exit`). Для раннера хоста
-  /// (`hostProcessLauncher`) `TerminalProcessIo.kill()` останавливает дерево
-  /// процессов, а срок может достигать ~6 с. Для вышедшего процесса — no-op;
+  /// Для запуска по умолчанию (`Process.start`) — процесс команды и его
+  /// потомки: `SIGTERM`, через общий срок 2 с `SIGKILL` выжившим (D2/D3/D7
+  /// change `add-client-process-tree-termination`); Future завершается
+  /// не позже ~3 с. Для раннера хоста (`hostProcessLauncher`)
+  /// `TerminalProcessIo.kill()` тоже останавливает дерево процессов не позже
+  /// ~3 с. Для вышедшего процесса — no-op, снимок таблицы не берётся;
   /// параллельные вызовы делят одно завершение.
   @override
   Future<void> kill() {
