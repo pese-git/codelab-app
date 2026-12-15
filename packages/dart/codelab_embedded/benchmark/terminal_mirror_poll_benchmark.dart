@@ -23,9 +23,21 @@
 // накопления буфера и сборки ответа у настоящего раннера может отличаться;
 // число замеряет агентскую сторону опроса, проводку пары и заглушку клиента.
 //
+// Режимы (`--mode=`):
+//   poll   (по умолчанию) — запасной путь: клиент без `terminalEvents`, агент
+//          опрашивает `terminal/output` (замер SEEO 5.5, Q8);
+//   stream — рабочая пара: клиент объявляет `_meta.codelab.terminalEvents`
+//          (`version: 1`), агент просит поток в `terminal/create`
+//          (`outputSource: stream`), опроса `terminal/output` нет. Заглушка
+//          клиента шлёт `_codelab/terminal/output` не чаще раза в 50 мс по
+//          64 КиБ с курсора (как `_terminalStreamStep` у
+//          `AcpClientApplication`; change `stream-background-job-output`,
+//          D4, задача 2.15). Окно замера — `polls * 5` секунд после первого
+//          уведомления, чтобы числа сравнимы с режимом poll.
+//
 // Как использовать (критерий — AOT, как релиз Flutter):
 //   fvm dart compile exe packages/dart/codelab_embedded/benchmark/terminal_mirror_poll_benchmark.dart -o <out>
-//   <out> [--polls=3]
+//   <out> [--polls=3] [--mode=poll|stream]
 // либо `fvm dart run .../terminal_mirror_poll_benchmark.dart` (JIT, справочно).
 // Занимает около `polls * 5` секунд. Только POSIX (`yes`, `sh`).
 import 'dart:async';
@@ -57,6 +69,18 @@ Future<void> main(List<String> args) async {
     exitCode = 64;
     return;
   }
+  final modeArg =
+      args
+          .where((a) => a.startsWith('--mode='))
+          .map((a) => a.substring('--mode='.length))
+          .firstOrNull ??
+      'poll';
+  if (modeArg != 'poll' && modeArg != 'stream') {
+    stderr.writeln('--mode must be poll or stream');
+    exitCode = 64;
+    return;
+  }
+  final stream = modeArg == 'stream';
   final temp = Directory.systemTemp.createTempSync('codelab_mirror_poll_');
   EmbeddedAgent? agent;
   _Client? client;
@@ -98,6 +122,7 @@ Future<void> main(List<String> args) async {
         environment: Platform.environment,
         hostPaths: localHostPaths,
       ),
+      stream: stream,
     );
     await client.start();
 
@@ -126,6 +151,13 @@ Future<void> main(List<String> args) async {
       'clientCapabilities': {
         'fs': {'readTextFile': true, 'writeTextFile': true},
         'terminal': true,
+        // Согласие на поток (D4): без него агент идёт опросом.
+        if (stream)
+          '_meta': {
+            'codelab': {
+              'terminalEvents': {'version': 1},
+            },
+          },
       },
     });
     final created = await client.call('session/new', {
@@ -139,8 +171,15 @@ Future<void> main(List<String> args) async {
         {'type': 'text', 'text': 'go'},
       ],
     });
-    // Ждём `polls` опросов зеркала; ожидание — событием, не паузой.
-    await client.waitForPolls(polls).timeout(const Duration(seconds: 60));
+    if (stream) {
+      // Первое уведомление — событием; затем окно замера длиной `polls * 5` с
+      // (это интервал замера, а не синхронизация).
+      await client.waitForNotifications(1).timeout(const Duration(seconds: 30));
+      await Future<void>.delayed(Duration(seconds: polls * 5));
+    } else {
+      // Ждём `polls` опросов зеркала; ожидание — событием, не паузой.
+      await client.waitForPolls(polls).timeout(const Duration(seconds: 60));
+    }
     // Таймеры, задержанные последним опросом, срабатывают уже после ответа:
     // даём им 100 мс, иначе задержка последнего опроса не попадёт в числа.
     await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -160,13 +199,63 @@ Future<void> main(List<String> args) async {
         'build: ${const bool.fromEnvironment('dart.vm.product') ? 'AOT (product)' : 'JIT'}',
       )
       ..writeln('os: ${Platform.operatingSystem} ${Platform.version}')
-      ..writeln('buffer_bytes: $_bufferBytes, polls: ${client.pollCount}')
+      ..writeln('mode: $modeArg')
+      ..writeln(
+        'buffer_bytes: $_bufferBytes, polls: ${client.pollCount}, '
+        'stream notifications: ${client.notifications.length}',
+      )
       ..writeln('idle p50 (baseline): ${f(ms(at(idle, 0.5)))} ms')
       ..writeln('timer samples in window: ${window.length}')
       ..writeln(
         'window p50: ${f(ms(at(window, 0.5)))} ms, '
         'p99: ${f(ms(at(window, 0.99)))} ms, max: ${f(ms(window.last))} ms',
+      )
+      ..writeln(
+        'samples later than 16 ms: ${window.where((v) => v > 16000).length}',
       );
+    if (stream) {
+      final work = [for (final n in client.notifications) n.to - n.from]
+        ..sort();
+      final sent = client.notifications.fold<int>(0, (a, n) => a + n.bytes);
+      final around = [
+        for (final n in client.notifications)
+          [
+            for (final s in lateness)
+              if (s.$1 >= n.from && s.$1 <= n.to + 5000) s.$2,
+          ].fold<int>(0, (a, b) => a > b ? a : b),
+      ]..sort();
+      stdout
+        ..writeln('stream bytes sent: $sent')
+        ..writeln(
+          'stub tick (read+send): p50 ${f(ms(at(work, 0.5)))} ms, '
+          'p99 ${f(ms(at(work, 0.99)))} ms, max ${f(ms(work.last))} ms',
+        )
+        ..writeln(
+          'max timer lateness around tick: p50 ${f(ms(at(around, 0.5)))} ms, '
+          'p99 ${f(ms(at(around, 0.99)))} ms, max ${f(ms(around.last))} ms',
+        );
+      // Откуда задержки: для каждой остановки цикла >16 мс — сколько прошло
+      // от конца ближайшего прежнего тика заглушки до её начала. Малое число
+      // — остановка вызвана обработкой уведомления агентом, большое — чем-то
+      // не связанным с тиками (чтение вывода процесса и т. п.).
+      final since = <int>[];
+      for (final s in lateness) {
+        if (s.$2 <= 16000 || s.$1 < windowStart || s.$1 > windowEnd) continue;
+        final begin = s.$1 - s.$2;
+        final prev = client.notifications
+            .where((n) => n.to <= begin)
+            .map((n) => begin - n.to)
+            .fold<int>(1 << 60, (a, b) => a < b ? a : b);
+        since.add(prev);
+      }
+      since.sort();
+      if (since.isNotEmpty) {
+        stdout.writeln(
+          'stalls >16 ms: ${since.length}, start after last tick: '
+          'p50 ${f(ms(at(since, 0.5)))} ms, max ${f(ms(since.last))} ms',
+        );
+      }
+    }
     for (var i = 0; i < client.polls.length; i++) {
       final p = client.polls[i];
       // Худшая задержка таймера, попавшая в окно опроса (запрос -> ответ + 50 мс).
@@ -192,17 +281,32 @@ Future<void> main(List<String> args) async {
 /// Кадровый клиент: `terminal/*` обслуживает настоящим процессом хоста и
 /// буфером последних [_bufferBytes] байт.
 final class _Client {
-  _Client(this._transport, this._launcher) {
+  _Client(this._transport, this._launcher, {required this.stream}) {
     _transport.inbound.listen(_onMessage);
   }
 
   final AcpTransport _transport;
   final EmbeddedProcessLauncher _launcher;
+
+  /// Режим `stream`: вместо ответов на опрос шлём `_codelab/terminal/output`.
+  final bool stream;
   final _pending = <JsonRpcId, Completer<JsonRpcResponse>>{};
   var _next = 0;
   EmbeddedProcess? _process;
   final _chunks = <List<int>>[];
   var _held = 0;
+
+  /// Сколько байт вывода получено всего и сколько уже отправлено потоком;
+  /// `_chunks` держит хвост не больше [_bufferBytes] (позиции — в байтах).
+  var _total = 0;
+  var _sent = 0;
+  String? _streamName;
+  String? _sessionId;
+  Timer? _tick;
+  final _notifyWaiters = <(int, Completer<void>)>[];
+
+  /// Уведомления потока: границы по часам замера (работа тика) и размер.
+  final notifications = <({int from, int to, int bytes})>[];
   final _pollWaiters = <(int, Completer<void>)>[];
 
   /// Опросы `terminal/output`: границы по часам замера и размер ответа.
@@ -220,7 +324,67 @@ final class _Client {
     return done.future;
   }
 
-  Future<void> stopProcess() async => _process?.kill();
+  Future<void> waitForNotifications(int count) {
+    if (notifications.length >= count) return Future.value();
+    final done = Completer<void>();
+    _notifyWaiters.add((count, done));
+    return done.future;
+  }
+
+  Future<void> stopProcess() async {
+    _tick?.cancel();
+    await _process?.kill();
+  }
+
+  /// Один тик потока: до 64 КиБ с курсора, как `_terminalStreamStep` клиента
+  /// (при вытеснении буфера курсор прыгает вперёд — это пропуск `offset`).
+  ///
+  /// Нагрузка ASCII; разрез многобайтового символа на границе 64 КиБ и потеря
+  /// ошибки отправки (unawaited) не обрабатываются.
+  void _streamStep() {
+    final name = _streamName;
+    if (name == null) return;
+    final from = _clock.elapsedMicroseconds;
+    final held = _total - _held;
+    var cursor = _sent < held ? held : _sent;
+    final startOffset = cursor;
+    final out = <int>[];
+    var pos = held;
+    for (final c in _chunks) {
+      final end = pos + c.length;
+      if (end > cursor && out.length < 65536) {
+        final skip = cursor > pos ? cursor - pos : 0;
+        final take = (c.length - skip).clamp(0, 65536 - out.length);
+        out.addAll(c.sublist(skip, skip + take));
+        cursor += take;
+      }
+      pos = end;
+    }
+    if (out.isEmpty) return;
+    _sent = cursor;
+    unawaited(
+      _transport.send(
+        JsonRpcMessage.notification(
+          method: '_codelab/terminal/output',
+          params: {
+            'sessionId': _sessionId,
+            'terminalId': 'term_1',
+            'stream': name,
+            'offset': startOffset,
+            'text': utf8.decode(out, allowMalformed: true),
+          },
+        ),
+      ),
+    );
+    notifications.add((
+      from: from,
+      to: _clock.elapsedMicroseconds,
+      bytes: out.length,
+    ));
+    for (final (count, done) in List.of(_notifyWaiters)) {
+      if (notifications.length >= count && !done.isCompleted) done.complete();
+    }
+  }
 
   Future<Map<String, Object?>> call(String method, Object? params) async {
     final id = JsonRpcId.integer(_next++);
@@ -248,6 +412,7 @@ final class _Client {
   void _hold(List<int> data) {
     _chunks.add(data);
     _held += data.length;
+    _total += data.length;
     while (_held > _bufferBytes && _chunks.length > 1) {
       _held -= _chunks.removeAt(0).length;
     }
@@ -266,6 +431,21 @@ final class _Client {
         process.stdout.listen(_hold);
         process.stderr.listen((_) {});
         result = {'terminalId': 'term_1'};
+        if (stream) {
+          final meta = params['_meta'];
+          final codelab = meta is Map ? meta['codelab'] : null;
+          final events = codelab is Map ? codelab['terminalEvents'] : null;
+          _streamName = events is Map ? events['stream'] as String? : null;
+          _sessionId = params['sessionId'] as String?;
+          if (_streamName == null) {
+            throw StateError('stream mode: agent did not request a stream');
+          }
+          // Окно 50 мс — `defaultTerminalStreamInterval` клиента.
+          _tick = Timer.periodic(
+            const Duration(milliseconds: 50),
+            (_) => _streamStep(),
+          );
+        }
       case 'terminal/output':
         final from = _clock.elapsedMicroseconds;
         final bytes = [for (final c in _chunks) ...c];

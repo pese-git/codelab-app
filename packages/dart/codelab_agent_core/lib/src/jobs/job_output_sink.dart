@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -70,7 +71,14 @@ final class JobOutputSink {
   final int _bufferBytes;
   final void Function()? _onFlush;
 
-  final _pieces = <_Piece>[];
+  // Кольцо кусков: вытеснение с головы должно быть O(1). `List.removeAt(0)`
+  // сдвигал все куски на каждую строку: до ~500 тыс. кусков при строках
+  // `yes` (по 2 байта) в буфере 1 МиБ. Причина остановок цикла событий на
+  // 100-350 мс подтверждена профилем задачи 2.16 (микробенчмарк:
+  // `removeAt(0)`) change `stream-background-job-output`. `ListQueue` -
+  // круговой буфер с доступом по индексу за O(1), бинарный поиск `read`
+  // остаётся прежним.
+  final _pieces = ListQueue<_Piece>();
   var _stored = 0;
   var _total = 0;
   var _pending = '';
@@ -142,7 +150,7 @@ final class JobOutputSink {
     // кусок ищется бинарным поиском по `start`.
     final fromAbs = wanted > first ? wanted : first;
     var index = _pieceIndexAt(fromAbs);
-    final base = _pieces[index].start;
+    final base = _pieces.elementAt(index).start;
     // +4: запас на чтение продолжения последнего символа UTF-8 за границей.
     final need = maxBytes == null
         ? null
@@ -150,7 +158,7 @@ final class JobOutputSink {
     final builder = BytesBuilder(copy: false);
     var length = 0;
     while (index < _pieces.length && (need == null || length < need)) {
-      final piece = _pieces[index++].bytes;
+      final piece = _pieces.elementAt(index++).bytes;
       builder.add(piece);
       length += piece.length;
     }
@@ -186,7 +194,7 @@ final class JobOutputSink {
     var hi = _pieces.length - 1;
     while (lo < hi) {
       final mid = (lo + hi + 1) >> 1;
-      if (_pieces[mid].start <= position) {
+      if (_pieces.elementAt(mid).start <= position) {
         lo = mid;
       } else {
         hi = mid - 1;
@@ -215,19 +223,19 @@ final class JobOutputSink {
     final bytes = _join(index);
     return JobOutputSlice(
       text: utf8.decode(bytes, allowMalformed: true),
-      from: index < _pieces.length ? _pieces[index].start : _total,
+      from: index < _pieces.length ? _pieces.elementAt(index).start : _total,
       to: _total,
       total: _total,
     );
   }
 
   bool _startsLine(int index) =>
-      index == 0 || _pieces[index - 1].endsWithNewline;
+      index == 0 || _pieces.elementAt(index - 1).endsWithNewline;
 
   Uint8List _join(int fromIndex) {
     final builder = BytesBuilder(copy: false);
     for (var i = fromIndex; i < _pieces.length; i++) {
-      builder.add(_pieces[i].bytes);
+      builder.add(_pieces.elementAt(i).bytes);
     }
     return builder.takeBytes();
   }
@@ -284,7 +292,7 @@ final class JobOutputSink {
       final first = _pieces.first;
       final excess = _stored - _bufferBytes;
       if (first.bytes.length <= excess || !first.oversized) {
-        _pieces.removeAt(0);
+        _pieces.removeFirst();
         _stored -= first.bytes.length;
         continue;
       }
@@ -293,12 +301,16 @@ final class JobOutputSink {
         cut++;
       }
       _stored -= cut;
-      _pieces[0] = _Piece(
-        start: first.start + cut,
-        bytes: Uint8List.sublistView(first.bytes, cut),
-        endsWithNewline: first.endsWithNewline,
-        oversized: true,
-      );
+      _pieces
+        ..removeFirst()
+        ..addFirst(
+          _Piece(
+            start: first.start + cut,
+            bytes: Uint8List.sublistView(first.bytes, cut),
+            endsWithNewline: first.endsWithNewline,
+            oversized: true,
+          ),
+        );
     }
   }
 }
