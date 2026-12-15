@@ -236,7 +236,7 @@ UI НЕ ДОЛЖЕН сам переставлять протокольные с
 
 Время жизни у всех трёх ограничено запросом или первой подпиской, лимита размера нет (см. §13).
 
-Снимки вывода встроенного терминала (`_terminalOutputs`, change [`show-terminal-output-in-tool-call`](../../openspec/changes/show-terminal-output-in-tool-call/design.md), D1, D5, D6) — буфер отображения, а не протокольное состояние:
+Снимки вывода встроенного терминала (`_terminalOutputs`, change [`show-terminal-output-in-tool-call`](../../openspec/changes/archive/2026-12-15-show-terminal-output-in-tool-call/design.md), D1, D5, D6) — буфер отображения, а не протокольное состояние:
 
 * владелец — `AcpClientApplication`; реестр `_terminalOutputs` (сессия → `terminalId` → снимок `TerminalOutput` с процессом-владельцем и подпиской на `TerminalProcessHandle.changes`) хранится отдельно от реестра процессов `_terminals`, потому что переживает `terminal/release`. Хосты видят снимки только в `AcpSession.terminals`: их подставляет `_storeSession`, поэтому сессия, прочитанная до `await`, не затирает свежие снимки;
 * время жизни: снимок создаётся в `terminal/create`, привязывается к паре «вызов + ход» блоком `terminal` живого кадра (D4: после reconnect агент МОЖЕТ повторить `toolCallId` и `terminalId`, и строка реплея с тем же `toolCallId` снимок не показывает), обновляется по сигналу процесса и после `terminal/release` остаётся с последним выводом и `released`. Подписка живёт до закрытия `changes`, удаления снимка или `dispose`; если при release процесс ещё не вышел, статус выхода приходит следующей публикацией. Сигнал процесса меняет снимок, только если в реестре лежит тот же объект-владелец (§7): событие удалённого снимка или прежнего соединения отбрасывается;

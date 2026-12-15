@@ -2,9 +2,9 @@
 
 > Часть [архитектуры ядра агента CodeLab](../agent-core-architecture.md). Status: Accepted. Общие соглашения, термины и порядок чтения — в оглавлении.
 >
-> **Статус реализации (сверено 2026-12-14 с кодом `develop`: итерации 1–3 change `add-background-jobs` влиты — PR #621, #622, #627; change архивирован 2026-12-13, `openspec/changes/archive/2026-12-13-add-background-jobs/`).**
+> **Статус реализации (сверено 2026-12-15 с кодом `develop` на `91c29b22`: итерации 1–3 change `add-background-jobs` влиты — PR #621, #622, #627, change архивирован 2026-12-13, `openspec/changes/archive/2026-12-13-add-background-jobs/`; итерации 1 и 2 change `stream-background-job-output` влиты — PR #632, #633, change не архивирован).**
 >
-> **Запланировано change `stream-background-job-output`, итерация 1** (модель B; `openspec/changes/stream-background-job-output/`): расширение `background` — `_meta.codelab.background` на кадрах вызова `exec`, уведомления `_codelab/background/output|exit`, догон после `session/load`, запрос `_codelab/background/kill` (§13.12.1); доступ хоста `AgentSession.backgroundJobs` → `SessionBackgroundJobs` и `JobKillReason.user` с уведомлением `stopped by the user` (§17.9.2.2); представление вывода в клиенте. Итерация 2 (модель A, `terminalEvents`, `BackgroundProcess.outputSource`, §17.9.2.1, §17.9.8) — после неё, может быть отложена (решение пользователя 2026-12-13, Q12). В коде ни одной из этих частей нет: `JobKillReason` — `model`, `sessionClose`, `timeout`; `BackgroundProcess` без `outputSource`; хост не получает `JobManager` сессии: его держит сессия и отдаёт только инструментам через `ToolServices.jobs`. Объём и отклонения — раздел «Реализация в change `stream-background-job-output`» ниже.
+> **Реализовано change `stream-background-job-output`** (`openspec/changes/stream-background-job-output/`): итерация 1 (модель B, PR #632) — расширение `background`: `_meta.codelab.background` на кадрах вызова `exec`, уведомления `_codelab/background/output|exit`, догон после `session/load`, запрос `_codelab/background/kill` (§13.12.1; `codelab_agent_acp/lib/src/background_extension.dart`, `agent_server.dart`); доступ хоста `AgentSession.backgroundJobs` → `SessionBackgroundJobs` (`list`, `slice`, `outputChanged`, `stopByUser`; `codelab_agent_core/lib/src/jobs/session_background_jobs.dart`) и `JobKillReason.user` с уведомлением `The background command was stopped by the user.` (§17.9.2.2); представление вывода и остановка в клиенте. Итерация 2 (модель A, PR #633) — `terminalEvents`: `BackgroundOutputSource` и `BackgroundProcess.outputSource` (`env/background_shell.dart`), путь `stream` в `JobManager`, приём `_codelab/terminal/*` (`codelab_agent_acp/lib/src/terminal_events.dart`), отправитель потока и `TerminalProcessHandle.outputSince` на стороне клиента (§17.9.2.1, §17.9.8). Не реализовано: встроенный агент через терминал клиента с остановкой и потоком (задачи 1.9a, 2.10c change) — ждёт change `show-embedded-exec-output`, в `develop` кода `execThroughClient` нет. Объём и отклонения — раздел «Реализация в change `stream-background-job-output`» ниже.
 >
 > Реализовано change `add-background-jobs`: итерация 1 (влита в `develop`, PR #621, `b54de09e`) — `JobManager` (`codelab_agent_core/lib/src/jobs/`), `exec run_in_background`, инструменты `job_output` и `job_kill`, уведомления в процессе, ключ `jobs.enabled` на странице General приложения; итерация 2 — записи `job` в журнале (`JobRecord` в `records.dart`; события `JobStarted`/`JobSettled` менеджера), порт `ProcessProbe` и `LocalProcessProbe` (`codelab_agent_io`) в хостах `codelab_embedded` и `apps/codelab_agent`, восстановление сирот при открытии сессии (`job_recovery.dart`: исходы `killed`/`gone`/`left`/`unknown`, живой владелец — запись не трогается, лог `owner_alive`), уведомление ровно один раз после сбоя, пределы 64 записи и 16 владельцев на открытие, сквозной e2e CLI (D17.1); итерация 3 — внешний режим через `terminal/*` клиента (`AcpClientBackgroundEnv` и `_AcpTerminalProcess` в `codelab_agent_acp/lib/src/acp_client_env.dart`, выбор при `session/new` и `session/load` по `clientCapabilities.terminal`, иначе лог `acp.session.background_off`), порт `BackgroundProcess` с `kind`, `snapshot()` → `TerminalSnapshot` и `ExecExit.lost()` (`env/background_shell.dart`), зеркало `TerminalMirror` с линейным поиском якоря и логом `job.output_gap` (`cause`), опрос `JobManager(pollInterval:)` из `jobs.poll_interval`, состояние `lost`, остановка `kill → финальный опрос → release` в одном `killTimeout` (D15.3), блоки терминала в финальном `tool_call_update` только у вызова с `JobStarted` (D15.5), transport `backgroundJobs` у `agent-serve` — `{acp-terminal, local}` (`host/host_profile.dart`). Не реализовано: `serve --local-exec` (перенесён в задачу 5.5 change `add-agent-remote-exec`); вне change — `log`, `yielded`, `logPath` (`jobs.log_max_bytes` с `applied: false`). Объём change и отклонения — раздел «Реализация в change `add-background-jobs`» ниже. После каждой итерации эта шапка сверяется с кодом (задача 4.2 change, `codelab_agent_core/AGENTS.md` §3 (е)).
 >
@@ -59,7 +59,7 @@
 
 Состояния задачи по итерациям: `running → exited | killed | timedOut` (1), плюс `interrupted` (2),
 плюс `lost` (3). Причины `killedBy` в change — `model`, `sessionClose`, `timeout`; `user`
-запланирован change `stream-background-job-output` (остановка из UI, `_codelab/background/kill`;
+добавлен change `stream-background-job-output` (остановка из UI, `_codelab/background/kill`;
 раздел ниже), `drain` приходит с доской. Задача `interrupted` существует только в журнале и в восстановленном
 уведомлении: `JobManager` её не держит, поэтому в списке `job_output` её нет, а её `id` у `job_output`
 и `job_kill` даёт `Unknown background job: …` (D13.7); `lost` в списке и заголовках есть (§17.9.2.3).
@@ -173,12 +173,12 @@ steering, §17.7.3.5), S-13 (восстановление после сбоя). 
 
 ## Реализация в change `stream-background-job-output`
 
-> **Статус: запланировано; в `develop` кода нет** (сверено 2026-12-14). В ветке change
-> `feature/stream-background-job-output` реализованы ядро (задачи 1.1–1.4) и ACP-сервер (1.5–1.8)
-> итерации 1; клиентская часть переделывается после перебазирования на change
-> `show-terminal-output-in-tool-call` (решения пользователя 2026-12-14, Q15–Q18). Ниже — то, что change
+> **Статус: итерации 1 и 2 реализованы, влиты в `develop`** (PR #632, #633; сверено 2026-12-15).
+> Клиентская часть построена поверх change `show-terminal-output-in-tool-call` (архивирован
+> 2026-12-15, `openspec/changes/archive/2026-12-15-show-terminal-output-in-tool-call/`). Открыто то,
+> что ждёт change `show-embedded-exec-output` (задачи 1.9a, 2.10c, 2.15). Ниже — то, что change
 > `stream-background-job-output` (`openspec/changes/stream-background-job-output/design.md`,
-> D1–D19) добавит к результату `add-background-jobs`. Где раздел расходится с целевыми §17.9.1–§17.9.16,
+> D1–D21) добавляет к результату `add-background-jobs`. Где раздел расходится с целевыми §17.9.1–§17.9.16,
 > для этого change действует он; после каждой итерации он и шапка сверяются с кодом (задача 3.2
 > change, `codelab_agent_core/AGENTS.md` §3 (е)).
 
@@ -325,8 +325,8 @@ final class TerminalSnapshot { final String output; final bool truncated; final 
 `agent-serve` с флагом `--local-exec` (`exec.local_fallback`) фоновые команды исполняются
 локально, как и обычные.
 
-**Источник вывода `outputSource`** (запланировано change `stream-background-job-output`,
-итерация 2, D6; в коде порта признака нет). `JobManager` выбирает путь вывода не по `kind` (где
+**Источник вывода `outputSource`** (change `stream-background-job-output`,
+итерация 2, D6; реализовано — `BackgroundOutputSource` в `env/background_shell.dart`). `JobManager` выбирает путь вывода не по `kind` (где
 исполняется процесс — это нужно журналу и тексту уведомления), а по тому, как приходят данные:
 
 | | `local` | `terminal`, `stream` (`terminalEvents` согласован) | `terminal`, `poll` (запасной путь) |
@@ -426,12 +426,12 @@ final class JobNoticeOrigin extends MessageOrigin { final JobId id; const JobNot
 `JobStarted`/`JobSettled` — с итерации 2, `kind` — с итерации 3 (раздел «Реализация в change
 `add-background-jobs`», «API `JobManager` в change»).
 
-**Доступ хоста к задачам сессии `SessionBackgroundJobs`** (запланировано change
-`stream-background-job-output`, итерация 1, D15; в коде нет). `JobManager` закрыт в сессии: его
+**Доступ хоста к задачам сессии `SessionBackgroundJobs`** (change
+`stream-background-job-output`, итерация 1, D15; реализовано — `jobs/session_background_jobs.dart`). `JobManager` закрыт в сессии: его
 держит `AgentSession` и отдаёт только инструментам через `ToolServices.jobs`. ACP-адаптеру для
 вывода в UI нужны список задач, чтение вывода с позиции, сигнал «вывод изменился» и остановка
 пользователем — но не владение (`start`, `restoreFromJournal`, `acknowledgeNotice`). Поэтому хост
-получает тонкую обёртку (рабочие имена; экспорт из бареля ядра):
+получает тонкую обёртку (имена совпадают с кодом на 2026-12-15; экспорт из бареля ядра):
 
 ```dart
 final class SessionBackgroundJobs {                   // обёртка над JobManager сессии
@@ -678,7 +678,7 @@ job_kill(id):
 |---|---|---|---|
 | процесс вышел сам (любой код, сигнал не от агента) | `exited` | — | да |
 | `job_kill` | `killed` | `model` | нет |
-| `_codelab/background/kill` из UI клиента (запланировано change `stream-background-job-output`, §13.12.1), `/tasks cancel` | `killed` | `user` | да |
+| `_codelab/background/kill` из UI клиента (change `stream-background-job-output`, итерация 1, §13.12.1), `/tasks cancel` | `killed` | `user` | да |
 | остановка из drain `codelab -p` (§17.3.9, шаг 8) — `_codelab/background/kill` с `reason: "drain"` (D19 change `stream-background-job-output`; было `_codelab/jobs/kill`) | `killed` | `drain` | да: запись пишется до закрытия и запечатывания, уведомление доставляется при `--resume` |
 | закрытие сессии, выход процесса (§17.9.9) | `killed` | `sessionClose` | да, если сессия не запечатана; доставляется при следующем открытии |
 | истёк `maxDuration` | `timedOut` | `timeout` | да |
@@ -856,8 +856,9 @@ dev-сервера не держится: часть клиентов огран
 только у вызова, который действительно запустил задачу (мост узнаёт это по `JobStarted`), а не у
 любого `exec` с `run_in_background: true` в аргументах (design.md D15.3, D15.5).
 
-**Модели A и B: поток вместо опроса** (запланировано change `stream-background-job-output`,
-D12–D14; в коде нет). Режимы таблицы выше — две модели владения процессом с разными путями вывода
+**Модели A и B: поток вместо опроса** (change `stream-background-job-output`,
+D12–D14; модель B — итерация 1, модель A — итерация 2, обе реализованы; встроенный агент через
+терминал клиента ждёт change `show-embedded-exec-output`). Режимы таблицы выше — две модели владения процессом с разными путями вывода
 агенту и в UI клиента; полная таблица и форма кадров — §13.12.1.
 
 | Запуск агента | Модель | `kind`, env | Вывод агенту | Вывод в UI клиента | Отключение клиента |
@@ -1013,8 +1014,8 @@ notice: false}` для каждой скопированной задачи бе
 | `job_output`, `job_kill` | `tool_call` … `tool_call_update` | обычные вызовы: `kind` `read` / `other` (не `think`: остановка процесса — не рассуждение; design.md change `add-background-jobs`, D1), `title` `Read output of <id>` (без `id` — `List background jobs`) / `Stop background job <id>` |
 | уступка (§17.9.7) | `tool_call_update` | `status: "completed"`, текст §17.7.3.5; терминал остаётся в `content` |
 
-**Расширение `background`: вывод задачи в карточке `exec`** (запланировано change
-`stream-background-job-output`, итерация 1, D14, D17; в коде нет; форма кадров, ошибки и догон —
+**Расширение `background`: вывод задачи в карточке `exec`** (change
+`stream-background-job-output`, итерация 1, D14, D17; реализовано; форма кадров, ошибки и догон —
 §13.12.1). Согласование — `clientCapabilities._meta.codelab.background` и ответ агента тем же ключом
 `{"version": 1}`. Только при согласовании:
 
