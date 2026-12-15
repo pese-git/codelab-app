@@ -1,6 +1,7 @@
 @TestOn('vm')
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
@@ -87,6 +88,7 @@ void main() {
     bool? throughClient,
     bool terminal = true,
     bool bypass = true,
+    bool background = false,
   }) async {
     // Без `bypass` — рабочий режим по умолчанию: агент спрашивает разрешение
     // (PERM-1, permissions.md §2 «Встроенный агент и `terminal/*`»).
@@ -101,6 +103,7 @@ void main() {
         : scriptedEmbeddedAgentOpener(
             llm: {'steps': steps},
             codelabHome: '${temp.path}/home',
+            sessionsDir: '${temp.path}/home/sessions',
             permissionMode: mode,
             logger: logger,
             execThroughClient: throughClient,
@@ -113,6 +116,13 @@ void main() {
       'clientCapabilities': {
         'fs': {'readTextFile': true, 'writeTextFile': true},
         if (terminal) 'terminal': true,
+        // Расширение `background` (change `stream-background-job-output`).
+        if (background)
+          '_meta': {
+            'codelab': {
+              'background': {'version': 1},
+            },
+          },
       },
     });
     serveTerminals(client!);
@@ -304,4 +314,70 @@ void main() {
     '(Песочница auto — через клиента, D12)',
     runThroughClient,
   );
+
+  // СТРАЖ 1.9a (change `stream-background-job-output`, embedded-agent «Фоновая
+  // задача через терминал клиента»): модель B встроенного агента — вывод и
+  // остановку ведёт клиент через `terminal/*`, агент не шлёт свой поток.
+  test('STRAZH (1.9a): a background job through the client has kind terminal, '
+      'no _codelab/background/output|exit, kill gives terminal/kill and one '
+      'terminal/release, killedBy user', () async {
+    final sessionId = await open(
+      [
+        toolStep('call_bg', 'exec', {
+          'command': 'sleep 600',
+          'run_in_background': true,
+        }),
+        text('Started'),
+      ],
+      throughClient: true,
+      background: true,
+    );
+    client!.handlers['terminal/output'] = (_) => {
+      'output': 'ready\n',
+      'truncated': false,
+    };
+
+    expect(await client!.prompt(sessionId, 'Start it'), 'end_turn');
+
+    final done = client!.lastUpdateOf('call_bg');
+    expect((done['content']! as List).first, {
+      'type': 'terminal',
+      'terminalId': 'term_1',
+    });
+    final meta = ((done['_meta']! as Map)['codelab']! as Map)['background'];
+    expect(meta, containsPair('kind', 'terminal'));
+    final jobId = (meta! as Map)['jobId']! as String;
+
+    final answer = await client!.call('_codelab/background/kill', {
+      'sessionId': sessionId,
+      'jobId': jobId,
+    });
+
+    expect(answer, {'state': 'killed'});
+    expect(methodsWithPrefix('terminal/kill'), hasLength(1));
+    expect(methodsWithPrefix('terminal/release'), hasLength(1));
+    // Итоговая запись `job` пишется при остановке (agent-sessions «Записи job»).
+    final jobLines = [
+      for (final file
+          in Directory('${temp.path}/home/sessions')
+              .listSync(recursive: true)
+              .whereType<File>()
+              .where((f) => f.path.endsWith('.jsonl')))
+        for (final line in file.readAsLinesSync())
+          if (line.contains('"type":"job"'))
+            jsonDecode(line) as Map<String, Object?>,
+    ];
+    expect(jobLines.last['killedBy'], 'user');
+    // Проверка после прокачки очереди событий: уведомление, посланное позже
+    // ответа на kill, не должно проскочить мимо проверки.
+    await pumpEventQueue();
+    expect(
+      client!.received.whereType<JsonRpcNotification>().where(
+        (n) =>
+            n.method == '_codelab/background/output' ||
+            n.method == '_codelab/background/exit',
+      ),
+      isEmpty,
+    );
+  });
 }

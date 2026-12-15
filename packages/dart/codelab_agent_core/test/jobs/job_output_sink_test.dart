@@ -378,4 +378,73 @@ void main() {
       expect(mid.text, isNot(contains('\uFFFD')));
     });
   });
+
+  group('большое число мелких кусков (задача 2.16 change '
+      'stream-background-job-output)', () {
+    test('вытеснение с головы не растёт с числом кусков в кольце', () {
+      // Строки по 2 байта (`y\n`, как `yes`): кольцо 256 КиБ держит ~131 тыс.
+      // кусков, кольцо 16 КиБ - ~8 тыс. При одном и том же числе строк N
+      // вытеснение `removeAt(0)` стоит O(кусков в кольце), то есть время
+      // растёт примерно в 16 раз; `ListQueue` даёт O(1) и отношение ~1.
+      // Сравниваем отношение времён (минимум из нескольких прогонов), а не
+      // абсолютное время: тест не зависит от скорости машины.
+      const measured = 40000;
+      final batch = 'y\n' * 8;
+
+      int run(int bufferBytes) {
+        final sink = sink0(bufferBytes: bufferBytes);
+        // Сначала заполняем кольцо (без замера): в замер должны попасть
+        // только вытеснения при полном кольце, одинаковые по числу в обоих
+        // прогонах.
+        final fill = bufferBytes ~/ 2 ~/ 8 + 1;
+        for (var i = 0; i < fill; i++) {
+          sink.add(batch);
+        }
+        final before = sink.total;
+        final watch = Stopwatch()..start();
+        for (var i = 0; i < measured ~/ 8; i++) {
+          sink.add(batch);
+        }
+        watch.stop();
+        expect(sink.total - before, measured * 2);
+        return watch.elapsedMicroseconds;
+      }
+
+      int best(int bufferBytes, int repeats) {
+        var min = run(bufferBytes);
+        for (var i = 1; i < repeats; i++) {
+          final t = run(bufferBytes);
+          if (t < min) min = t;
+        }
+        return min;
+      }
+
+      final small = best(16 << 10, 3);
+      final large = best(256 << 10, 2);
+
+      expect(
+        large / small,
+        lessThan(4),
+        reason:
+            'вытеснение с головы должно быть O(1) на кусок: '
+            '16 КиБ=$small мкс, 256 КиБ=$large мкс',
+      );
+    });
+
+    test('границы и содержимое кольца после массового вытеснения', () {
+      final sink = sink0(bufferBytes: 330);
+      for (var i = 0; i < 1000; i++) {
+        sink.add('${i.toString().padLeft(8, '0')}xxxxxxxxxxxxxxxxxxxxxxxx\n');
+      }
+
+      // Строка по 33 байта: в 330 байт помещается 10 целых строк.
+      expect(sink.total, 33000);
+      expect(sink.availableFrom, 33000 - 10 * 33);
+      final all = sink.read(0);
+      expect(all.gaps, [(0, 33000 - 10 * 33)]);
+      expect(all.text.split('\n').where((l) => l.isNotEmpty).length, 10);
+      expect(all.text, startsWith('00000990'));
+      expect(sink.tail(2).text, startsWith('00000998'));
+    });
+  });
 }

@@ -227,6 +227,96 @@ void main() {
       },
     );
 
+    test('клиент с terminalEvents: terminal/create фона несёт stream, ни '
+        'одного terminal/output, задача завершается по exit потока '
+        '(2.10c, agent-acp-server «Shell через клиента с потоком»)', () async {
+      final env = _ExecEnv(files);
+      final sessionId = await open(
+        env: env,
+        clientCapabilities: const {
+          'fs': {'readTextFile': true, 'writeTextFile': true},
+          'terminal': true,
+          '_meta': {
+            'codelab': {
+              'terminalEvents': {'version': 1},
+            },
+          },
+        },
+        steps: [
+          toolStep('call_1', 'exec', {
+            'command': 'sleep 600',
+            'run_in_background': true,
+          }),
+          text('Started.'),
+        ],
+      );
+
+      await h.prompt(sessionId, 'Start it');
+
+      final create = h.client.received.whereType<JsonRpcRequest>().lastWhere(
+        (r) => r.method == 'terminal/create',
+      );
+      final subscription =
+          (((create.params! as Map)['_meta'] as Map?)?['codelab']
+                  as Map?)?['terminalEvents']
+              as Map?;
+      final stream = subscription?['stream'];
+      expect(
+        stream,
+        isA<String>(),
+        reason:
+            'terminal/create должен нести _meta.codelab.terminalEvents.stream',
+      );
+      expect(env.spawned, isEmpty, reason: 'локальный spawn не вызывается');
+
+      // Часы харнесса — FakeClock: без сдвига таймер опроса (`pollInterval`
+      // 5 с) не сработал бы и на пути poll, и проверка «нет terminal/output»
+      // была бы пустой. Сдвигаем с запасом ДО exit: на пути poll опрос
+      // обязан был бы уйти клиенту.
+      await h.clock.elapse(const Duration(seconds: 6));
+      await pumpEventQueue();
+      expect(
+        terminalRequests(h.client),
+        isNot(contains('terminal/output')),
+        reason: 'задача с outputSource: stream не опрашивает вывод',
+      );
+
+      // Завершаем задачу событием потока и ждём доставки уведомления.
+      await h.client.notify('_codelab/terminal/exit', {
+        'sessionId': sessionId,
+        'terminalId': 'term_1',
+        'stream': stream,
+        'outputBytes': 0,
+        'exitStatus': {'exitCode': 0},
+      });
+      await pumpEventQueue();
+
+      final ends = h.logger.eventsOf('job.end').map((r) => r.fields).toList();
+      expect(ends, hasLength(1), reason: 'задача завершена по exit потока');
+      expect(ends.single['state'], 'exited');
+      expect(ends.single['exit_code'], 0);
+
+      await h.dispose();
+      opened = false;
+
+      final methods = agentRequests(h.client);
+      expect(
+        methods,
+        isNot(contains('terminal/output')),
+        reason: 'ни до, ни после exit опроса вывода нет',
+      );
+      expect(
+        methods,
+        isNot(contains('terminal/kill')),
+        reason: 'завершённая задача не убивается при закрытии',
+      );
+      expect(
+        methods.where((m) => m.startsWith('fs/')),
+        isEmpty,
+        reason: 'файлы локальны, fs/* не нужен',
+      );
+    });
+
     test('cwd of the command outside the root is outsideWorkspace before '
         'any terminal/create', () async {
       final env = _ExecEnv(files);
