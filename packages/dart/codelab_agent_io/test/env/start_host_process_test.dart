@@ -63,22 +63,24 @@ void main() {
     );
 
     final out = await readAll(process.stdout);
-    final exit = await process.exit;
+    final exitCode = await process.exitCode;
 
     expect(out.trim().split('\n'), ['none', 'bar']);
-    expect(exit.exitCode, 0);
+    expect(exitCode, 0);
   }, skip: skip);
 
   test('stdin is closed: cat reads EOF and exits', () async {
     final process = await start('cat', const []);
 
-    final exit = await process.exit.timeout(const Duration(seconds: 10));
+    final exitCode = await process.exitCode.timeout(
+      const Duration(seconds: 10),
+    );
 
-    expect(exit.exitCode, 0);
+    expect(exitCode, 0);
   }, skip: skip);
 
   test('kill() stops the whole tree within the ENV-5 deadline, exit reports '
-      'the signal', () async {
+      'the raw negative code', () async {
     final pidFile = File('${tmp.path}/child.pid');
     // Дочерний `sleep 600` в фоне оболочки: его pid пишется в файл, сама
     // оболочка ждёт — дерево из двух процессов.
@@ -91,14 +93,36 @@ void main() {
     expect(_alive(childPid), isTrue);
 
     await process.kill().timeout(const Duration(seconds: 10));
-    final exit = await process.exit.timeout(const Duration(seconds: 10));
+    final exitCode = await process.exitCode.timeout(
+      const Duration(seconds: 10),
+    );
 
-    expect(exit.signal, isNotNull, reason: 'завершён сигналом, не кодом');
+    // Сырой код `Process.exitCode` (design.md D4, «Форма выхода»): на POSIX
+    // отрицательный — номер сигнала (-15 или -9); перевода в имя сигнала нет.
+    expect(exitCode, lessThan(0), reason: 'завершён сигналом, не кодом');
     expect(
       await _diesSoon(childPid),
       isTrue,
       reason: 'потомок остановлен с деревом',
     );
+  }, skip: skip);
+
+  test('a relative cwd is refused with ProcessException and no process is '
+      'started', () async {
+    final marker = File('${tmp.path}/started');
+
+    await expectLater(
+      startHostProcess(
+        command: 'sh',
+        args: ['-c', 'touch "${marker.path}"'],
+        cwd: 'relative/dir',
+        hostPaths: localHostPaths,
+        environment: hostEnvironment(),
+      ),
+      throwsA(isA<ProcessException>()),
+    );
+
+    expect(marker.existsSync(), isFalse, reason: 'процесс не создан');
   }, skip: skip);
 
   test('command and args run with no extra shell: args [-c, '
@@ -108,14 +132,19 @@ void main() {
     final out = await readAll(process.stdout);
 
     expect(out.trim(), 'zero-arg');
-    expect((await process.exit).exitCode, 0);
+    expect(await process.exitCode, 0);
   }, skip: skip);
 }
 
 /// Читает pid из файла, как только он появится: опрос через цикл событий,
 /// без таймера (файл пишет дочерняя оболочка сразу после запуска).
 Future<int> _waitForPid(File file) async {
+  // Явный срок: без него потерянный pid-файл завис бы до таймаута раннера.
+  final watch = Stopwatch()..start();
   while (true) {
+    if (watch.elapsed > const Duration(seconds: 10)) {
+      throw TimeoutException('pid file did not appear', watch.elapsed);
+    }
     if (file.existsSync()) {
       final text = file.readAsStringSync().trim();
       if (text.isNotEmpty) return int.parse(text);

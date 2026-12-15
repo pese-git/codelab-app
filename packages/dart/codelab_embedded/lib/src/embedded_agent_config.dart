@@ -15,12 +15,16 @@ import 'package:http/http.dart' as web;
 /// (`AcpServerConfig.hostPaths`): настольные открыватели кладут сюда тот же
 /// экземпляр `localHostPaths`, что и в базовое окружение и фабрику `localEnv`
 /// (design.md change `unify-host-paths`, D7 «Один стиль на хост»).
+///
+/// [execThroughClient] включает вывод команд встроенного агента в терминале
+/// клиента (design.md change `show-embedded-exec-output`, D3).
 final class EmbeddedAgentConfig {
   const EmbeddedAgentConfig({
     required this.hostProfile,
     required this.core,
     required this.host,
     this.hostPaths = HostPaths.posix,
+    this.execThroughClient = false,
   });
 
   /// `embedded-app-desktop` или `embedded-cli` (`mobile` и `web` — этап 10).
@@ -36,6 +40,19 @@ final class EmbeddedAgentConfig {
   /// основной барель web-безопасен и ОС не угадывает (PKG-6); Windows задаёт
   /// только настольный открыватель.
   final HostPaths hostPaths;
+
+  /// Исполнять `exec` и фон через `terminal/*` клиента, файлы — локально.
+  ///
+  /// Почему флаг, а не всегда: корректность зависит от клиентской половины
+  /// (раннер терминалов моста с окружением по ENV-6): если клиент объявит
+  /// `terminal` с раннером, наследующим окружение приложения, путь станет
+  /// небезопасным. Включение — согласованное решение composition root,
+  /// который проводит обе половины (D3). По умолчанию `false`: фикстуры и
+  /// сценарии прежние.
+  ///
+  /// Для чего: `assembleEmbeddedAgent` передаёт значение в
+  /// `AcpServerConfig.shellThroughClient` профилей `embedded-*`.
+  final bool execThroughClient;
 }
 
 /// Ресурсы хоста встроенного агента; создаёт `io.dart` (настольные хосты) или

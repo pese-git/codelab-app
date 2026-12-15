@@ -1,4 +1,5 @@
 import 'package:codelab_acp_transports/codelab_acp_transports.dart';
+import 'package:codelab_client_acp/codelab_client_acp.dart';
 
 import '../workspace/client_workspace_exception.dart';
 import 'connection_profile.dart';
@@ -30,6 +31,36 @@ abstract interface class TransportResolver {
     ConnectionProfile profile, {
     required String projectDirectory,
   });
+}
+
+/// Необязательная способность [TransportResolver]: отдать раннер терминалов
+/// профиля.
+///
+/// Почему: встроенный агент должен исполнять `terminal/create` раннером моста
+/// (правила `LocalExecutionEnv`, ENV-6), а не раннером приложения с окружением
+/// приложения; kit раннеров не создаёт и платформы не знает (D6 change
+/// `show-embedded-exec-output`, spec `acp-client-kit` «Раннер терминалов
+/// профиля»).
+///
+/// Для чего: `ClientWorkspace` проверяет резолвер через `is` (обязательный
+/// член сломал бы существующих реализаторов) и передаёт раннер в
+/// `connect`/`reconnect` бэкенда. Правило профиля [EmbeddedProfile]: раннер
+/// от источника либо `terminal: false`; раннер приложения встроенному агенту
+/// не подставляется ни при `null`, ни при резолвере без этого интерфейса.
+/// Для внешних профилей `null` — раннер приложения, как раньше.
+///
+/// Как использовать: резолвер встроенного агента реализует интерфейс и
+/// возвращает `IoTerminalProcessRunner(start: …)` поверх запуска моста.
+abstract interface class TerminalRunnerSource {
+  /// Раннер терминалов для соединения [profile] или `null`.
+  ///
+  /// Контракт `null`: у профиля нет своего раннера. Для [EmbeddedProfile] это
+  /// `NoTerminalRunner` (`terminal: false`, встроенный агент исполняет команды
+  /// сам); для остальных профилей — раннер приложения. Вызывается на каждый
+  /// `connect` и `reconnect`; исключение превращается в ошибку подключения
+  /// (публикуется как `ConnectionView.failed`). Раннер живёт ровно поколение
+  /// соединения (D6 change `show-embedded-exec-output`).
+  TerminalProcessRunner? terminalRunnerFor(ConnectionProfile profile);
 }
 
 /// Фабрика stdio-транспорта по его конфигурации.

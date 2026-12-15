@@ -71,8 +71,7 @@ final class _FakeProcess implements EmbeddedProcess {
   Stream<List<int>> get stderr => const Stream.empty();
 
   @override
-  Future<({int? exitCode, String? signal})> get exit async =>
-      (exitCode: 0, signal: null);
+  Future<int> get exitCode async => 0;
 
   @override
   Future<void> kill() async {}
@@ -134,7 +133,7 @@ Future<EmbeddedWebSmokeReport> runEmbeddedWebSmoke() async {
     ),
   );
   final process = await _FakeLauncher().start(command: 'true', cwd: '/web');
-  await process.exit;
+  await process.exitCode;
   final plan = logger.eventsOf('host.plan').single.fields;
   final report = EmbeddedWebSmokeReport(
     profile: plan['profile']! as String,

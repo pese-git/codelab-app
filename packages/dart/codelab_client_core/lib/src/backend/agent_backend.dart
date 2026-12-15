@@ -69,7 +69,13 @@ abstract interface class AgentBackend {
   /// `add-session-management-actions`, D12).
   ClientConnectionState get connectionState;
 
-  Future<ClientConnectionState> connect(AcpTransport transport);
+  /// [terminal] — чей раннер исполняет `terminal/*` на время соединения:
+  /// раннер приложения (по умолчанию), свой раннер соединения или без
+  /// терминалов (`terminal: false`); D6 change `show-embedded-exec-output`.
+  Future<ClientConnectionState> connect(
+    AcpTransport transport, {
+    TerminalRunnerChoice terminal = const ApplicationTerminalRunner(),
+  });
 
   Future<ClientConnectionState> reconnect(ReconnectCommand command);
 
@@ -187,8 +193,10 @@ final class AcpClientBackend implements AgentBackend {
   ClientConnectionState get connectionState => _application.connectionState;
 
   @override
-  Future<ClientConnectionState> connect(AcpTransport transport) =>
-      _application.connect(transport);
+  Future<ClientConnectionState> connect(
+    AcpTransport transport, {
+    TerminalRunnerChoice terminal = const ApplicationTerminalRunner(),
+  }) => _application.connect(transport, terminal: terminal);
 
   @override
   Future<ClientConnectionState> reconnect(ReconnectCommand command) =>

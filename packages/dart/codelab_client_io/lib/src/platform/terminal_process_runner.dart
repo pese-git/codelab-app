@@ -15,8 +15,16 @@ import 'package:codelab_client_acp/codelab_client_acp.dart';
 /// `AcpClientApplication(terminalProcessRunner:)`. Вывод stdout и stderr
 /// копится вместе и при `outputByteLimit` обрезается с начала по границе
 /// символа UTF-8; не запустившийся процесс — `TerminalStartFailure`.
+///
+/// Запуск процесса внедряется параметром `start` (D7 change
+/// `show-embedded-exec-output`): раннер встроенного профиля запускает
+/// команду запуском моста, а буфер, `outputByteLimit`, `outputTail`,
+/// `changes` и `kill` остаются одной реализацией. Без `start` — `Process.start`.
 final class IoTerminalProcessRunner implements TerminalProcessRunner {
-  const IoTerminalProcessRunner();
+  const IoTerminalProcessRunner({TerminalProcessStart? start})
+    : _start = start ?? _startProcess;
+
+  final TerminalProcessStart _start;
 
   @override
   Future<TerminalProcessHandle> start({
@@ -27,11 +35,11 @@ final class IoTerminalProcessRunner implements TerminalProcessRunner {
     int? outputByteLimit,
   }) async {
     try {
-      final process = await Process.start(
-        command,
-        args,
-        workingDirectory: cwd,
-        environment: env.isEmpty ? null : env,
+      final process = await _start(
+        command: command,
+        args: args,
+        env: env,
+        cwd: cwd,
       );
       return _IoTerminalProcessHandle(
         process,
@@ -42,6 +50,106 @@ final class IoTerminalProcessRunner implements TerminalProcessRunner {
         'Failed to start "$command": ${error is ProcessException ? error.message : error}',
         cause: error,
       );
+    }
+  }
+}
+
+/// Запущенный процесс в виде, который нужен буферу раннера: потоки вывода,
+/// код выхода и завершение.
+///
+/// Почему: буфер, обрезка по границе UTF-8 и хвост не должны зависеть от
+/// `dart:io` `Process`, иначе мост (`EmbeddedProcess`) пришлось бы дублировать
+/// их (D7 change `show-embedded-exec-output`).
+///
+/// Как использовать: возвращается из [TerminalProcessStart]. [kill]
+/// завершает процесс сам (для `Process.start` — `SIGTERM`, через ~2 с
+/// `SIGKILL`) и возвращается после выхода либо вскоре после эскалации.
+abstract interface class TerminalProcessIo {
+  /// Поток байт stdout; подписка одна, слушает её буфер раннера (вывод
+  /// stdout и stderr склеивается в один буфер терминала, spec
+  /// `acp-terminal-client`). Поток закрывается, когда процесс закрыл пайп.
+  Stream<List<int>> get stdout;
+
+  /// Поток байт stderr; те же правила, что у [stdout]: одна подписка буфера
+  /// раннера, закрытие — по закрытию пайпа.
+  Stream<List<int>> get stderr;
+
+  /// Код выхода процесса.
+  ///
+  /// Для процесса, убитого сигналом, адаптер отдаёт то, что сообщила ОС;
+  /// раннер сам сводит это к `exitCode`/`signal` ACP (D4 change
+  /// `show-embedded-exec-output`).
+  Future<int> get exit;
+
+  /// Завершает процесс: `SIGTERM`, затем принудительно.
+  ///
+  /// Срок `Future` задаёт запуск (D14 change `show-embedded-exec-output`):
+  /// запуск по умолчанию (`Process.start`) — не позже ~2 с, сигнал получает
+  /// только корень; раннер хоста моста останавливает дерево процессов агента —
+  /// обычно ~2 с, при зависшей утилите снимка дерева до ~6 с. Change
+  /// `add-client-process-tree-termination` сводит оба срока к «не позже ~3 с».
+  /// Срок не обрезается по таймеру: обрезка оставила бы остановку без
+  /// владельца (§12). Требование — spec `acp-terminal-client` «Принудительное
+  /// завершение terminal-процесса». Для вышедшего процесса — no-op.
+  Future<void> kill();
+}
+
+/// Запуск процесса для [IoTerminalProcessRunner]; ошибка запуска оборачивается
+/// раннером в `TerminalStartFailure`.
+typedef TerminalProcessStart =
+    Future<TerminalProcessIo> Function({
+      required String command,
+      required List<String> args,
+      required Map<String, String> env,
+      required String cwd,
+    });
+
+Future<TerminalProcessIo> _startProcess({
+  required String command,
+  required List<String> args,
+  required Map<String, String> env,
+  required String cwd,
+}) async => _DartProcessIo(
+  await Process.start(
+    command,
+    args,
+    workingDirectory: cwd,
+    environment: env.isEmpty ? null : env,
+  ),
+);
+
+/// `Process` из `dart:io` как [TerminalProcessIo].
+final class _DartProcessIo implements TerminalProcessIo {
+  _DartProcessIo(this._process);
+
+  final Process _process;
+
+  @override
+  Stream<List<int>> get stdout => _process.stdout;
+
+  @override
+  Stream<List<int>> get stderr => _process.stderr;
+
+  @override
+  Future<int> get exit => _process.exitCode;
+
+  /// Сколько ждать выхода после `SIGTERM`, прежде чем послать `SIGKILL`.
+  ///
+  /// Процесс, игнорирующий `SIGTERM` (`trap '' TERM`), иначе пережил бы и
+  /// `terminal/kill`, и выход из приложения (D4 change
+  /// `add-client-process-shutdown-on-exit`).
+  static const _termGracePeriod = Duration(seconds: 2);
+
+  /// `SIGTERM`, через [_termGracePeriod] — `SIGKILL`; сигнал получает только
+  /// сам процесс команды, не его потомки (Q2 change `add-client-process-shutdown-on-exit`;
+  /// дерево — change `add-client-process-tree-termination`).
+  @override
+  Future<void> kill() async {
+    _process.kill(ProcessSignal.sigterm);
+    try {
+      await _process.exitCode.timeout(_termGracePeriod);
+    } on TimeoutException {
+      _process.kill(ProcessSignal.sigkill);
     }
   }
 }
@@ -62,7 +170,7 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
         _stderrDone.complete();
       },
     );
-    unawaited(_process.exitCode.then(_handleExit));
+    unawaited(_process.exit.then(_handleExit));
   }
 
   /// Сколько ждать конца stdout и stderr после выхода процесса.
@@ -73,7 +181,7 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
   /// чтобы `terminal/wait_for_exit` не зависал.
   static const _outputDrainTimeout = Duration(seconds: 2);
 
-  final Process _process;
+  final TerminalProcessIo _process;
   final int? outputByteLimit;
 
   /// Потоковые декодеры пайпов: у stdout и stderr свой (spec
@@ -296,19 +404,17 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
   @override
   Stream<void> get changes => _changes.stream;
 
-  /// Сколько ждать выхода после `SIGTERM`, прежде чем послать `SIGKILL`.
+  /// Делегирует остановку [TerminalProcessIo.kill]: срок и охват сигнала
+  /// задаёт именно он, а не этот класс (D7/D14 change
+  /// `show-embedded-exec-output`).
   ///
-  /// Процесс, игнорирующий `SIGTERM` (`trap '' TERM`), иначе пережил бы и
-  /// `terminal/kill`, и выход из приложения (D4 change
-  /// `add-client-process-shutdown-on-exit`).
-  static const _termGracePeriod = Duration(seconds: 2);
-
-  /// `SIGTERM`, через [_termGracePeriod] — `SIGKILL`.
-  ///
-  /// Future завершается после выхода процесса либо сразу после отправки
-  /// `SIGKILL` (не позже ~2 s): ждать код выхода после `SIGKILL` не нужно,
-  /// сигнал неперехватываем. Сигнал получает только сам процесс команды,
-  /// не его потомки (design.md, Q2). Для вышедшего процесса — no-op;
+  /// Для запуска по умолчанию (`Process.start`) — `SIGTERM`, через ~2 с
+  /// `SIGKILL`; Future завершается после выхода процесса либо сразу после
+  /// `SIGKILL` (не позже ~2 с), код выхода после `SIGKILL` ждать не нужно.
+  /// Сигнал получает только сам процесс команды, не его потомки (Q2 change
+  /// `add-client-process-shutdown-on-exit`). Для раннера хоста
+  /// (`hostProcessLauncher`) `TerminalProcessIo.kill()` останавливает дерево
+  /// процессов, а срок может достигать ~6 с. Для вышедшего процесса — no-op;
   /// параллельные вызовы делят одно завершение.
   @override
   Future<void> kill() {
@@ -318,16 +424,7 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
     return _killing ??= _terminate();
   }
 
-  Future<void> _terminate() async {
-    _process.kill(ProcessSignal.sigterm);
-    try {
-      await _process.exitCode.timeout(_termGracePeriod);
-    } on TimeoutException {
-      if (!_exitCodeReceived) {
-        _process.kill(ProcessSignal.sigkill);
-      }
-    }
-  }
+  Future<void> _terminate() => _process.kill();
 
   void _appendOutput(_PipeDecoder decoder, List<int> chunk) {
     // Сигнал только если буфер вырос: чанк с половиной символа остаётся в

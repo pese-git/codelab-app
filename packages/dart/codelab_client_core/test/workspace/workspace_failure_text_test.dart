@@ -447,8 +447,10 @@ final class _Backend implements AgentBackend {
   ClientConnectionState get connectionState => _inner.connectionState;
 
   @override
-  Future<ClientConnectionState> connect(AcpTransport transport) =>
-      _inner.connect(transport);
+  Future<ClientConnectionState> connect(
+    AcpTransport transport, {
+    TerminalRunnerChoice terminal = const ApplicationTerminalRunner(),
+  }) => _inner.connect(transport, terminal: terminal);
 
   @override
   Future<ClientConnectionState> reconnect(ReconnectCommand command) =>

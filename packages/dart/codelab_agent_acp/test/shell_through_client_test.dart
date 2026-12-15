@@ -1,8 +1,12 @@
+import 'dart:io';
+
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart'
     show JsonRpcRequest;
 import 'package:codelab_agent_acp/codelab_agent_acp.dart';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/testing.dart';
+import 'package:codelab_agent_io/codelab_agent_io.dart'
+    show LocalExecutionEnv, ProjectFilesLoader;
 import 'package:test/test.dart';
 
 import 'support/server_harness.dart';
@@ -73,13 +77,14 @@ void main() {
   /// функцией D12.
   AcpServerConfig Function(AcpServerConfig) shellConfig({
     bool Function(String cwd)? requireLocalShell,
+    bool shellThroughClient = true,
   }) =>
       (base) => AcpServerConfig(
         agentInfo: base.agentInfo,
         detachGrace: base.detachGrace,
         localEnv: base.localEnv,
         hostPaths: base.hostPaths,
-        shellThroughClient: true,
+        shellThroughClient: shellThroughClient,
         requireLocalShell: requireLocalShell,
       );
 
@@ -125,12 +130,20 @@ void main() {
     required _ExecEnv env,
     Object? clientCapabilities,
     bool Function(String cwd)? requireLocalShell,
+    bool shellThroughClient = true,
+    HostPaths hostPaths = HostPaths.posix,
     String cwd = '/work/demo',
+    AgentRuntime Function(AgentRuntime inner)? wrapRuntime,
   }) async {
     h = await ServerHarness.start(
       localEnv: (_) => env,
+      wrapRuntime: wrapRuntime,
+      hostPaths: hostPaths,
       provider: scripted(steps),
-      configure: shellConfig(requireLocalShell: requireLocalShell),
+      configure: shellConfig(
+        requireLocalShell: requireLocalShell,
+        shellThroughClient: shellThroughClient,
+      ),
     );
     await h.initialize(clientCapabilities: clientCapabilities);
     final sessionId = await h.newSession(cwd: cwd);
@@ -262,6 +275,232 @@ void main() {
       expect(logs, hasLength(1));
       expect(logs.single['exec'], 'local');
       expect(logs.single['reason'], 'client_no_terminal');
+    });
+  });
+
+  group('набор возможностей составного env', () {
+    // Фабрика выбирает вариант по тому, что реализует локальный env: env
+    // хоста с одним листингом (без `BinaryFiles` и `PathResolver`) даёт
+    // обёртку с листингом и фоном, но без двух других возможностей (ENV-4).
+    test(
+      'local env with only DirectoryListing: the session env is '
+      'DirectoryListing and BackgroundShell, not BinaryFiles/PathResolver',
+      () async {
+        late _SpyRuntime spy;
+        await open(
+          env: _ExecEnv(files),
+          steps: [text('Done')],
+          wrapRuntime: (inner) => spy = _SpyRuntime(inner),
+        );
+
+        final env = spy.specs.single.ports.env!;
+
+        expect(env, isA<DirectoryListing>());
+        expect(env, isA<BackgroundShell>());
+        expect(env, isNot(isA<BinaryFiles>()));
+        expect(env, isNot(isA<PathResolver>()));
+      },
+    );
+  });
+
+  group('хост Windows (D13, задача 1.12)', () {
+    // Сервер получает `hostPaths: HostPaths.windows` шовом, а файлы лежат в
+    // путях ядра (`/c/work/demo`): ОС процесса теста ничего не решает.
+    Future<(_ExecEnv, String)> openWindows({
+      bool Function(String cwd)? requireLocalShell,
+    }) async {
+      final winFiles = MemoryExecutionEnv(cwd: '/c/work/demo');
+      await winFiles.writeText('/c/work/demo/README.md', '# foo\n');
+      final env = _ExecEnv(winFiles);
+      final sessionId = await open(
+        env: env,
+        hostPaths: HostPaths.windows,
+        cwd: r'C:\work\demo',
+        requireLocalShell: requireLocalShell,
+        steps: [
+          toolStep('call_1', 'exec', {'command': 'echo hi'}),
+          text('Done'),
+        ],
+      );
+      return (env, sessionId);
+    }
+
+    test('exec runs locally with no terminal/* although the client declared '
+        'terminal, log reason host_shell_unsupported', () async {
+      final (env, sessionId) = await openWindows();
+
+      final response = await h.prompt(sessionId, 'Run it');
+
+      expect(response.resultMap, {'stopReason': 'end_turn'});
+      expect(terminalRequests(h.client), isEmpty);
+      expect(env.commands, ['echo hi']);
+      final logs = executionLogs();
+      expect(logs, hasLength(1));
+      expect(logs.single['exec'], 'local');
+      expect(logs.single['reason'], 'host_shell_unsupported');
+    });
+
+    test('requireLocalShell true on the same server wins: reason '
+        'sandbox_required (the order of the rules)', () async {
+      final (env, sessionId) = await openWindows(
+        requireLocalShell: (_) => true,
+      );
+
+      await h.prompt(sessionId, 'Run it');
+
+      expect(terminalRequests(h.client), isEmpty);
+      expect(env.commands, ['echo hi']);
+      expect(executionLogs().single['reason'], 'sandbox_required');
+    });
+
+    // Стражи приоритета правил (D13): зелёные сразу, код уже даёт нужный
+    // порядок — тесты закрепляют его от регрессии, красными не были.
+    test(
+      'client WITHOUT terminal on the Windows host: reason '
+      'host_shell_unsupported wins over client_no_terminal (guard)',
+      () async {
+        final winFiles = MemoryExecutionEnv(cwd: '/c/work/demo');
+        final env = _ExecEnv(winFiles);
+        final sessionId = await open(
+          env: env,
+          hostPaths: HostPaths.windows,
+          cwd: r'C:\work\demo',
+          clientCapabilities: const {
+            'fs': {'readTextFile': true, 'writeTextFile': true},
+          },
+          steps: [
+            toolStep('call_1', 'exec', {'command': 'echo hi'}),
+            text('Done'),
+          ],
+        );
+
+        await h.prompt(sessionId, 'Run it');
+
+        expect(terminalRequests(h.client), isEmpty);
+        expect(env.commands, ['echo hi']);
+        expect(executionLogs().single['reason'], 'host_shell_unsupported');
+      },
+    );
+
+    test(
+      'rule 2 (host_shell_unsupported) keeps execOnHost true (guard)',
+      () async {
+        late _SpyRuntime spy;
+        final winFiles = MemoryExecutionEnv(cwd: '/c/work/demo');
+        final env = _ExecEnv(winFiles);
+        final sessionId = await open(
+          env: env,
+          hostPaths: HostPaths.windows,
+          cwd: r'C:\work\demo',
+          wrapRuntime: (inner) => spy = _SpyRuntime(inner),
+          steps: [text('Done')],
+        );
+
+        await h.prompt(sessionId, 'Hi');
+
+        expect(executionLogs().single['reason'], 'host_shell_unsupported');
+        expect(spy.specs.single.ports.execOnHost, isTrue);
+      },
+    );
+  });
+
+  group('каталог навыка (страж, задача 1.18)', () {
+    // Страж: код уже ставит `execOnHost: clientEnv == null` (D2), красным
+    // тест был бы ошибкой — значит, `exec` в каталоге навыка вне `cwd` через
+    // клиента дошёл бы до `terminal/create`, который клиент отклонит.
+    test('exec with cwd in the user skill dir through the client is a tool '
+        'error with the hint, no terminal/create', () async {
+      final root = Directory.systemTemp.createTempSync('shell_skill_');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final base = root.resolveSymbolicLinksSync();
+      final work = Directory('$base/work')..createSync();
+      final skillDir = Directory('$base/home/skills/pdf')
+        ..createSync(recursive: true);
+      // Каталог пользователя читается только при закрытых правах (PERM-11).
+      Process.runSync('/bin/chmod', ['700', '$base/home']);
+      File('${skillDir.path}/SKILL.md').writeAsStringSync(
+        '---\nname: pdf\ndescription: Extract text from PDF files\n---\n'
+        'Run scripts/extract.py on the PDF.\n',
+      );
+      final local = LocalExecutionEnv(cwd: work.path);
+      final loader = ProjectFilesLoader(home: '$base/home', local: local);
+      h = await ServerHarness.start(
+        // Как у бинаря: база — машинный env, иначе корни навыков не строятся.
+        baseEnv: local,
+        hostFiles: local,
+        localEnv: (cwd) => LocalExecutionEnv(cwd: cwd),
+        projectFiles: loader,
+        skillFiles: loader,
+        hostPaths: local.hostPaths,
+        provider: scripted([
+          toolStep('call_1', 'exec', {
+            'command': 'python3 scripts/extract.py',
+            'cwd': skillDir.path,
+          }),
+          text('Understood'),
+        ]),
+        configure: shellConfig(),
+      );
+      opened = true;
+      await h.initialize();
+      final sessionId = await h.newSession(cwd: work.path);
+      await h.client.request('session/set_mode', {
+        'sessionId': sessionId,
+        'modeId': 'bypass',
+      });
+      serveTerminals(h.client);
+
+      final response = await h.prompt(sessionId, 'Run the skill');
+
+      expect(response.resultMap, {'stopReason': 'end_turn'});
+      expect(lastUpdate(h.client, 'call_1')['status'], 'failed');
+      expect(
+        '${lastUpdate(h.client, 'call_1')['content']}',
+        contains('absolute path'),
+      );
+      expect(terminalRequests(h.client), isEmpty);
+      expect(executionLogs().single['exec'], 'client');
+    });
+  });
+
+  group('без поля shellThroughClient (страж, задача 1.19)', () {
+    test('no acp.session.execution event, exec runs locally', () async {
+      final env = _ExecEnv(files);
+      final sessionId = await open(
+        env: env,
+        shellThroughClient: false,
+        steps: [
+          toolStep('call_1', 'exec', {'command': 'echo hi'}),
+          text('Done'),
+        ],
+      );
+
+      await h.prompt(sessionId, 'Run it');
+
+      expect(executionLogs(), isEmpty);
+      expect(terminalRequests(h.client), isEmpty);
+      expect(env.commands, ['echo hi']);
+    });
+  });
+
+  group('событие один раз на открытие (страж, задача 1.19)', () {
+    test('session/load of a live session by another connection is a '
+        'reattach: no second acp.session.execution', () async {
+      final env = _ExecEnv(files);
+      final sessionId = await open(env: env, steps: [text('Done')]);
+      expect(executionLogs(), hasLength(1));
+      await h.client.transport.close();
+      await pumpEventQueue();
+
+      final other = await h.connect();
+      final response = await other.request('session/load', {
+        'sessionId': sessionId,
+        'cwd': '/work/demo',
+        'mcpServers': <Object?>[],
+      });
+
+      expect(response.error, isNull);
+      expect(executionLogs(), hasLength(1));
     });
   });
 
@@ -407,4 +646,28 @@ final class _ExecEnv implements ExecutionEnv, DirectoryListing {
       ),
     );
   }
+}
+
+/// Рантайм-прокси: запоминает `SessionSpec`, остальное отдаёт настоящему.
+final class _SpyRuntime implements AgentRuntime {
+  _SpyRuntime(this.inner);
+
+  final AgentRuntime inner;
+  final specs = <SessionSpec>[];
+
+  @override
+  Future<AgentSession> createSession(SessionSpec spec) {
+    specs.add(spec);
+    return inner.createSession(spec);
+  }
+
+  @override
+  SubagentsInfo? get subagents => inner.subagents;
+
+  @override
+  Future<void> dispose() => inner.dispose();
+
+  // Остальные методы тесту не нужны: вызов упадёт явно.
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

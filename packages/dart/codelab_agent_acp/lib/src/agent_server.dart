@@ -7,6 +7,7 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'acp_client_env.dart';
 import 'acp_permission_gate.dart';
 import 'background_extension.dart';
+import 'client_shell_overlay_env.dart';
 import 'config_options.dart';
 import 'connection/acp_error.dart';
 import 'connection/client_requests.dart';
@@ -54,6 +55,8 @@ final class AcpServerConfig {
     this.timeouts = const AcpTimeouts(),
     this.localListing,
     this.localEnv,
+    this.shellThroughClient = false,
+    this.requireLocalShell,
     this.hostPaths = HostPaths.posix,
   });
 
@@ -89,6 +92,43 @@ final class AcpServerConfig {
   /// Такой env заменяет [localListing]: листинг обязан дать сам `localEnv`,
   /// иначе `HostWiringException`. Без поля поведение прежнее (§13.9).
   final ExecutionEnv Function(String cwd)? localEnv;
+
+  /// Исполнять `exec` и фоновые команды через `terminal/*` клиента при
+  /// локальных файлах (design.md change `show-embedded-exec-output`, D2).
+  ///
+  /// Почему: при [localEnv] весь env локальный, и клиент не видит терминала
+  /// команды. Вывод встроенного агента должен показываться встроенным
+  /// терминалом ACP, поэтому команды идут клиенту, а файлы остаются у хоста.
+  ///
+  /// Для чего: при `true` и клиенте с `terminal` env сессии — составной
+  /// (`ClientShellOverlayEnv`): `exec` и `spawn` через клиента, остальное
+  /// локально. Правила выбора при открытии сессии, первое сработавшее решает
+  /// (D2, D13): (1) [requireLocalShell] вернула `true` — локально,
+  /// `sandbox_required`; (2) хост Windows (`hostPaths.isWindows`) — локально,
+  /// `host_shell_unsupported`; (3) клиент не объявил `terminal` — локально,
+  /// `client_no_terminal`; (4) иначе через клиента. Локальный путь — прежний
+  /// env `localEnv`.
+  ///
+  /// Как использовать: только вместе с [localEnv]; без него конструктор
+  /// [AcpAgentServer] бросает `HostWiringException` (поле бессмысленно, а
+  /// молчаливое игнорирование скрыло бы ошибку проводки).
+  final bool shellThroughClient;
+
+  /// Нужно ли исполнять команды сессии с рабочей папкой `cwd` локально (D12).
+  ///
+  /// Почему: песочницу записи ОС и снятие защиты по одобренному вызову
+  /// (PERM-4, PERM-11) не передать через `terminal/create`; пользователь,
+  /// потребовавший песочницу, получает её полностью.
+  ///
+  /// Для чего: сервер не разбирает конфигурацию, решение даёт хост. Функцию
+  /// сервер вызывает один раз при открытии сессии, с путём ядра `cwd`, до
+  /// проверки `terminal`; `true` — локальный env и `reason: sandbox_required`.
+  /// Открытую сессию перезагрузка конфигурации не переключает.
+  ///
+  /// Как использовать: хост задаёт функцию по действующему значению ключа
+  /// песочницы; `null` — правило не действует. Имеет смысл только вместе с
+  /// [shellThroughClient].
+  final bool Function(String cwd)? requireLocalShell;
 
   /// Стиль путей хоста агента: правило перевода `cwd` запросов и исходящих
   /// путей (design.md change `unify-host-paths`, D6, D7).
@@ -128,6 +168,12 @@ final class AcpAgentServer {
     required this.clock,
   }) : _core = core,
        _logger = logger {
+    if (config.shellThroughClient && config.localEnv == null) {
+      throw const HostWiringException(
+        'AcpServerConfig.shellThroughClient requires AcpServerConfig.localEnv: '
+        'there are no local files for the shell-through-client mode to keep',
+      );
+    }
     // Реестр инструментов общий на ядро, а локальный листинг — свойство
     // хоста: они должны совпадать (design.md, D5). Env от хоста (`localEnv`)
     // листинг не получает из оверлея, поэтому реализовать его обязан сам
@@ -486,6 +532,7 @@ final class _Connection {
     _logMcpSkips(session.id.value, mapped.skips);
     wiring.link.sessionId = session.id.value;
     _logBackgroundOff(session.id.value);
+    _logExecution(session.id.value, wiring.execution);
     wiring.bridge.attach(session);
     _server._sessions[session.id.value] = wiring.bridge;
     final sessionId = acp.SessionId(session.id.value);
@@ -522,6 +569,28 @@ final class _Connection {
       fields: {
         'session_id': sessionId,
         'reason': 'client_terminal_not_declared',
+      },
+    );
+  }
+
+  /// Лог выбора исполнения команд сессии `acp.session.execution` (design.md
+  /// change `show-embedded-exec-output`, D2, D10).
+  ///
+  /// Почему здесь, а не в `_wire`: `session_id` известен после создания
+  /// сессии (как у [_logBackgroundOff]). Пишется один раз на открытие, не при
+  /// `reattach`. Только когда включён `shellThroughClient`: иначе выбора нет.
+  /// Команды, пути и аргументы в запись не попадают.
+  void _logExecution(String sessionId, ({String exec, String? reason})? e) {
+    if (e == null) {
+      return;
+    }
+    _logger.log(
+      LogLevel.info,
+      'acp.session.execution',
+      fields: {
+        'session_id': sessionId,
+        'exec': e.exec,
+        if (e.reason != null) 'reason': e.reason,
       },
     );
   }
@@ -651,10 +720,13 @@ final class _Connection {
   /// [cwd] — путь ядра (`/c/proj`), [driveLetter] — буква диска `cwd` запроса
   /// в её регистре (D14). Исходящие пути сессии — один [SessionPaths] на мост,
   /// шлюз и env: буква диска обновляется в одном месте.
-  ({ClientLink link, SessionBridge bridge, SessionHostPorts ports}) _wire(
-    String cwd,
-    String? driveLetter,
-  ) {
+  ({
+    ClientLink link,
+    SessionBridge bridge,
+    SessionHostPorts ports,
+    ({String exec, String? reason})? execution,
+  })
+  _wire(String cwd, String? driveLetter) {
     final link = ClientLink(requests: _requests, capabilities: _client!);
     final paths = SessionPaths(
       hostPaths: _server.config.hostPaths,
@@ -665,6 +737,36 @@ final class _Connection {
     );
     final localEnv = _server.config.localEnv;
     if (localEnv != null) {
+      // Выбор исполнения команд (D2): правило D12 проверяется первым, до
+      // `terminal`; без `shellThroughClient` выбора нет и лога нет.
+      ({String exec, String? reason})? execution;
+      var viaClient = false;
+      if (_server.config.shellThroughClient) {
+        if (_server.config.requireLocalShell?.call(cwd) ?? false) {
+          execution = (exec: 'local', reason: 'sandbox_required');
+        } else if (_server.config.hostPaths.isWindows) {
+          // Хост Windows (D13): `terminal/create` несёт `/bin/sh -c`, а
+          // оболочки по стилю хоста у env клиента нет; команды остаются
+          // локальными (`cmd /d /s /c`), как до change. Стиль берётся из
+          // `hostPaths`, а не из `Platform` (`AGENTS.md` §11).
+          execution = (exec: 'local', reason: 'host_shell_unsupported');
+        } else if (!link.capabilities.terminal) {
+          execution = (exec: 'local', reason: 'client_no_terminal');
+        } else {
+          viaClient = true;
+          execution = (exec: 'client', reason: null);
+        }
+      }
+      final AcpClientBackgroundEnv? clientEnv = viaClient
+          ? AcpClientBackgroundEnv(
+              link: link,
+              cwd: cwd,
+              timeouts: _server.config.timeouts,
+              clock: _server.clock,
+              logger: _logger,
+              paths: paths,
+            )
+          : null;
       final bridge = SessionBridge(
         owner: this,
         sink: _notify,
@@ -672,10 +774,13 @@ final class _Connection {
         link: link,
         clock: _server.clock,
         logger: _logger,
+        clientEnv: clientEnv,
         paths: paths,
       );
       final ports = SessionHostPorts(
-        env: localEnv(cwd),
+        env: clientEnv == null
+            ? localEnv(cwd)
+            : ClientShellOverlayEnv(local: localEnv(cwd), shell: clientEnv),
         gate: AcpPermissionGate(
           link,
           logger: _logger,
@@ -686,10 +791,12 @@ final class _Connection {
         extraBeforeToolCall: [bridge.markInProgress],
         // Команды `localEnv` идут на машине агента, а не у клиента через
         // `terminal/*`: рантайму можно разрешить `exec` с `cwd` в корне
-        // навыка (design.md `add-agent-skills`, D5, D17, Q23).
-        execOnHost: true,
+        // навыка (design.md `add-agent-skills`, D5, D17, Q23). Через клиента
+        // команды каталог навыка не видят (как в режиме без `localEnv`).
+        execOnHost: clientEnv == null,
       );
-      return (link: link, bridge: bridge, ports: ports);
+      clientEnv?.terminalShown = bridge.terminalShown;
+      return (link: link, bridge: bridge, ports: ports, execution: execution);
     }
     // Фоновый режим — только при объявленном `terminal` (`10-Terminal.md`,
     // «Checking Support»; design.md change `add-background-jobs`, D15, D15.1).
@@ -743,7 +850,7 @@ final class _Connection {
       // видит каталог навыка агента (D17).
     );
     clientEnv.terminalShown = bridge.terminalShown;
-    return (link: link, bridge: bridge, ports: ports);
+    return (link: link, bridge: bridge, ports: ports, execution: null);
   }
 
   /// `session/load` (§13.5) в объёме MVP: реплей, хвост, затем ответ;
@@ -826,6 +933,7 @@ final class _Connection {
         throw _projectConfigInvalid(error, cwd: request.cwd, sessionId: id);
       }
       _logBackgroundOff(id);
+      _logExecution(id, wiring.execution);
       bridge = wiring.bridge..attach(session);
       // Засев суммы сессии журналом (D8): до реплея, пока событий хода нет.
       await bridge.seedUsage();

@@ -41,6 +41,28 @@ abstract interface class TransportResolver {
 
 Профиль без резолвера — не падение, а сбой подключения: `connect` публикует `ConnectionFailed(startFailed, 'No transport resolver supports profile "<label>".')` и бросает `UnsupportedConnectionProfileException`. Транспорт при этом не открывается.
 
+### Раннер терминалов профиля
+
+Агент запускает команды у клиента запросами `terminal/create`. Раннер процессов обычно один на приложение (`AcpClientApplication(terminalProcessRunner:)`), но встроенному агенту он не подходит: раннер приложения запускает процесс с окружением приложения, а там лежат переменные, из которых конфигурация подставляет ключи провайдеров. Поэтому резолвер может отдать раннер профиля необязательным интерфейсом `TerminalRunnerSource`:
+
+```dart
+abstract interface class TerminalRunnerSource {
+  TerminalProcessRunner? terminalRunnerFor(ConnectionProfile profile);
+}
+```
+
+Слой проверяет его по `is`, поэтому существующие резолверы не меняются. Раннеров слой не создаёт и платформы не знает: раннер приходит от резолвера хоста. Выбор для каждого `connect` и `reconnect` делает `ClientWorkspace` (`_terminalChoice`) и передаёт ядру клиента как `TerminalRunnerChoice` ([разбор выбора](../../codelab_client_acp/doc/03-agent-requests-fs-terminal.md#чей-раннер-исполняет-терминалы-соединения)):
+
+| Что вернул резолвер | Профиль | Выбор |
+|---|---|---|
+| раннер | любой | `ConnectionTerminalRunner(раннер)` |
+| `null` или нет `TerminalRunnerSource` | `EmbeddedProfile` | `NoTerminalRunner`: `clientCapabilities.terminal: false`, встроенный агент исполняет команды сам |
+| `null` или нет `TerminalRunnerSource` | остальные | `ApplicationTerminalRunner`: раннер приложения, как раньше |
+
+Раннер приложения встроенному агенту не подставляется ни при ошибке проводки, ни по умолчанию. Источник вызывается до открытия транспорта: исключение источника становится опубликованным сбоем подключения (`ConnectionFailed` при `connect`, ошибка переподключения при `reconnect`), а открытого транспорта без владельца не остаётся. Раннер живёт ровно поколение соединения.
+
+Состояние на сегодня: ни CLI, ни app раннер моста пока не отдают (`EmbeddedTransportResolver` интерфейс не реализует), поэтому встроенный профиль получает `NoTerminalRunner`, а внешние профили — раннер приложения.
+
 ## Автомат соединения
 
 `ConnectionView` — закрытая иерархия, а не набор флагов (`AGENTS.md` §8). Поле `WorkspaceState.connection` по умолчанию — `Disconnected`.

@@ -1146,7 +1146,10 @@ $SessionIdCopyWith<$Res> get sessionId {
 /// @nodoc
 mixin _$ReconnectCommand {
 
- Duration? get closeTimeout; AcpTransportFactory? get transportFactory;
+ Duration? get closeTimeout; AcpTransportFactory? get transportFactory;/// Чей раннер исполняет `terminal/*` нового соединения (D6 change
+/// `show-embedded-exec-output`): одно значение вместо пары «раннер +
+/// флаг», без невозможного состояния (`AGENTS.md` §8).
+ TerminalRunnerChoice get terminal;
 /// Create a copy of ReconnectCommand
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -1157,16 +1160,16 @@ $ReconnectCommandCopyWith<ReconnectCommand> get copyWith => _$ReconnectCommandCo
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is ReconnectCommand&&(identical(other.closeTimeout, closeTimeout) || other.closeTimeout == closeTimeout)&&(identical(other.transportFactory, transportFactory) || other.transportFactory == transportFactory));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is ReconnectCommand&&(identical(other.closeTimeout, closeTimeout) || other.closeTimeout == closeTimeout)&&(identical(other.transportFactory, transportFactory) || other.transportFactory == transportFactory)&&(identical(other.terminal, terminal) || other.terminal == terminal));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,closeTimeout,transportFactory);
+int get hashCode => Object.hash(runtimeType,closeTimeout,transportFactory,terminal);
 
 @override
 String toString() {
-  return 'ReconnectCommand(closeTimeout: $closeTimeout, transportFactory: $transportFactory)';
+  return 'ReconnectCommand(closeTimeout: $closeTimeout, transportFactory: $transportFactory, terminal: $terminal)';
 }
 
 
@@ -1177,7 +1180,7 @@ abstract mixin class $ReconnectCommandCopyWith<$Res>  {
   factory $ReconnectCommandCopyWith(ReconnectCommand value, $Res Function(ReconnectCommand) _then) = _$ReconnectCommandCopyWithImpl;
 @useResult
 $Res call({
- Duration? closeTimeout, AcpTransportFactory? transportFactory
+ Duration? closeTimeout, AcpTransportFactory? transportFactory, TerminalRunnerChoice terminal
 });
 
 
@@ -1194,11 +1197,12 @@ class _$ReconnectCommandCopyWithImpl<$Res>
 
 /// Create a copy of ReconnectCommand
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? closeTimeout = freezed,Object? transportFactory = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? closeTimeout = freezed,Object? transportFactory = freezed,Object? terminal = null,}) {
   return _then(_self.copyWith(
 closeTimeout: freezed == closeTimeout ? _self.closeTimeout : closeTimeout // ignore: cast_nullable_to_non_nullable
 as Duration?,transportFactory: freezed == transportFactory ? _self.transportFactory : transportFactory // ignore: cast_nullable_to_non_nullable
-as AcpTransportFactory?,
+as AcpTransportFactory?,terminal: null == terminal ? _self.terminal : terminal // ignore: cast_nullable_to_non_nullable
+as TerminalRunnerChoice,
   ));
 }
 
@@ -1280,10 +1284,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( Duration? closeTimeout,  AcpTransportFactory? transportFactory)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( Duration? closeTimeout,  AcpTransportFactory? transportFactory,  TerminalRunnerChoice terminal)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _ReconnectCommand() when $default != null:
-return $default(_that.closeTimeout,_that.transportFactory);case _:
+return $default(_that.closeTimeout,_that.transportFactory,_that.terminal);case _:
   return orElse();
 
 }
@@ -1301,10 +1305,10 @@ return $default(_that.closeTimeout,_that.transportFactory);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( Duration? closeTimeout,  AcpTransportFactory? transportFactory)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( Duration? closeTimeout,  AcpTransportFactory? transportFactory,  TerminalRunnerChoice terminal)  $default,) {final _that = this;
 switch (_that) {
 case _ReconnectCommand():
-return $default(_that.closeTimeout,_that.transportFactory);}
+return $default(_that.closeTimeout,_that.transportFactory,_that.terminal);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -1318,10 +1322,10 @@ return $default(_that.closeTimeout,_that.transportFactory);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( Duration? closeTimeout,  AcpTransportFactory? transportFactory)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( Duration? closeTimeout,  AcpTransportFactory? transportFactory,  TerminalRunnerChoice terminal)?  $default,) {final _that = this;
 switch (_that) {
 case _ReconnectCommand() when $default != null:
-return $default(_that.closeTimeout,_that.transportFactory);case _:
+return $default(_that.closeTimeout,_that.transportFactory,_that.terminal);case _:
   return null;
 
 }
@@ -1333,11 +1337,15 @@ return $default(_that.closeTimeout,_that.transportFactory);case _:
 
 
 class _ReconnectCommand extends ReconnectCommand {
-  const _ReconnectCommand({this.closeTimeout, this.transportFactory}): super._();
+  const _ReconnectCommand({this.closeTimeout, this.transportFactory, this.terminal = const ApplicationTerminalRunner()}): super._();
   
 
 @override final  Duration? closeTimeout;
 @override final  AcpTransportFactory? transportFactory;
+/// Чей раннер исполняет `terminal/*` нового соединения (D6 change
+/// `show-embedded-exec-output`): одно значение вместо пары «раннер +
+/// флаг», без невозможного состояния (`AGENTS.md` §8).
+@override@JsonKey() final  TerminalRunnerChoice terminal;
 
 /// Create a copy of ReconnectCommand
 /// with the given fields replaced by the non-null parameter values.
@@ -1349,16 +1357,16 @@ _$ReconnectCommandCopyWith<_ReconnectCommand> get copyWith => __$ReconnectComman
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is _ReconnectCommand&&(identical(other.closeTimeout, closeTimeout) || other.closeTimeout == closeTimeout)&&(identical(other.transportFactory, transportFactory) || other.transportFactory == transportFactory));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is _ReconnectCommand&&(identical(other.closeTimeout, closeTimeout) || other.closeTimeout == closeTimeout)&&(identical(other.transportFactory, transportFactory) || other.transportFactory == transportFactory)&&(identical(other.terminal, terminal) || other.terminal == terminal));
 }
 
 
 @override
-int get hashCode => Object.hash(runtimeType,closeTimeout,transportFactory);
+int get hashCode => Object.hash(runtimeType,closeTimeout,transportFactory,terminal);
 
 @override
 String toString() {
-  return 'ReconnectCommand(closeTimeout: $closeTimeout, transportFactory: $transportFactory)';
+  return 'ReconnectCommand(closeTimeout: $closeTimeout, transportFactory: $transportFactory, terminal: $terminal)';
 }
 
 
@@ -1369,7 +1377,7 @@ abstract mixin class _$ReconnectCommandCopyWith<$Res> implements $ReconnectComma
   factory _$ReconnectCommandCopyWith(_ReconnectCommand value, $Res Function(_ReconnectCommand) _then) = __$ReconnectCommandCopyWithImpl;
 @override @useResult
 $Res call({
- Duration? closeTimeout, AcpTransportFactory? transportFactory
+ Duration? closeTimeout, AcpTransportFactory? transportFactory, TerminalRunnerChoice terminal
 });
 
 
@@ -1386,11 +1394,12 @@ class __$ReconnectCommandCopyWithImpl<$Res>
 
 /// Create a copy of ReconnectCommand
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? closeTimeout = freezed,Object? transportFactory = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? closeTimeout = freezed,Object? transportFactory = freezed,Object? terminal = null,}) {
   return _then(_ReconnectCommand(
 closeTimeout: freezed == closeTimeout ? _self.closeTimeout : closeTimeout // ignore: cast_nullable_to_non_nullable
 as Duration?,transportFactory: freezed == transportFactory ? _self.transportFactory : transportFactory // ignore: cast_nullable_to_non_nullable
-as AcpTransportFactory?,
+as AcpTransportFactory?,terminal: null == terminal ? _self.terminal : terminal // ignore: cast_nullable_to_non_nullable
+as TerminalRunnerChoice,
   ));
 }
 

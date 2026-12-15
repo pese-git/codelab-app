@@ -7,20 +7,12 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:meta/meta.dart';
 
 import 'local_host_paths.dart';
-import 'host_variables.dart';
+import 'child_process.dart';
 import 'output_buffer.dart';
 import 'process_tree.dart';
 
 const _tailLimit = 64 * 1024;
 const _pipeGrace = Duration(seconds: 1);
-
-/// Fixed variables: commands must not wait for interactive input.
-const _fixedVariables = {
-  'TERM': 'dumb',
-  'PAGER': 'cat',
-  'GIT_PAGER': 'cat',
-  'GIT_TERMINAL_PROMPT': '0',
-};
 
 /// Файлы и процессы локальной машины (`agent-core-architecture` §4.3, §4.6).
 ///
@@ -417,12 +409,11 @@ final class LocalExecutionEnv
     }
     final io.Process process;
     try {
-      process = await io.Process.start(
+      process = await startChildProcess(
         _shell,
         hostPaths.isWindows ? ['/d', '/s', '/c', command] : ['-c', command],
-        workingDirectory: dir,
-        environment: _environment(extra),
-        includeParentEnvironment: false,
+        dir: dir,
+        environment: childEnvironment(_hostEnvironment, extra),
       );
     } on io.ProcessException catch (e) {
       final missing = !hostPaths.isWindows && !await io.File(_shell).exists();
@@ -433,7 +424,6 @@ final class LocalExecutionEnv
         ),
       );
     }
-    unawaited(process.stdin.close().catchError((Object _) {}));
     return Ok(process);
   }
 
@@ -449,12 +439,6 @@ final class LocalExecutionEnv
   ) async => switch (await _start(command, options.cwd, options.env)) {
     Ok(:final value) => Ok(_LocalBackgroundProcess(value, _ps, _logger)),
     Err(:final error) => Err(error),
-  };
-
-  Map<String, String> _environment(Map<String, String> extra) => {
-    for (final name in hostEnvironmentAllowlist) name: ?_hostEnvironment[name],
-    ..._fixedVariables,
-    ...extra,
   };
 }
 

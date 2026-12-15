@@ -143,6 +143,7 @@ final class AcpClientApplication {
        _textFileReader = textFileReader,
        _textFileWriter = textFileWriter,
        _terminalProcessRunner = terminalProcessRunner,
+       _constructorTerminalRunner = terminalProcessRunner,
        _showBackgroundOutput = showBackgroundOutput,
        _rawLogger = logger ?? StructuredLogLogger('codelab_client_acp') {
     _bindTransport();
@@ -171,12 +172,23 @@ final class AcpClientApplication {
   final TextFileReader? _textFileReader;
   final TextFileWriter? _textFileWriter;
 
-  /// `null` when the composition root did not wire a terminal adapter — in
-  /// that case `initialize` honestly announces `clientCapabilities.terminal`
-  /// as `false` and any inbound `terminal/*` request is answered with a
-  /// protocol error rather than acted on. Same reasoning as
+  /// Раннер терминалов текущего поколения соединения; `null` — терминалов нет.
+  ///
+  /// Почему `null`: если composition root не подключил адаптер терминала (или
+  /// выбрано [NoTerminalRunner]), `initialize` честно объявляет
+  /// `clientCapabilities.terminal: false`, а входящий `terminal/*` получает
+  /// протокольную ошибку, а не исполняется. Те же причины, что у
   /// [_textFileReader]/[_textFileWriter].
-  final TerminalProcessRunner? _terminalProcessRunner;
+  ///
+  /// Не `final`: раннер принадлежит поколению соединения и выбирается при
+  /// `connect`/`reconnect` (D6 change `show-embedded-exec-output`). Меняется
+  /// только в [_replaceTransport], синхронно с привязкой нового транспорта;
+  /// запросы прежнего поколения до раннера не доходят (§9).
+  TerminalProcessRunner? _terminalProcessRunner;
+
+  /// Раннер из конструктора: действует, пока соединению не задан свой раннер
+  /// и выбор не [NoTerminalRunner] ([_runnerFor]).
+  final TerminalProcessRunner? _constructorTerminalRunner;
 
   /// Хост объявил показ вывода фоновых задач (`showBackgroundOutput`);
   /// расширение `background` согласовано, только если и агент ответил
@@ -471,13 +483,32 @@ final class AcpClientApplication {
 
   AcpSession? sessionById(SessionId sessionId) => _sessions[sessionId];
 
+  /// Переводит выбор раннера поколения в раннер или `null` (D6 change
+  /// `show-embedded-exec-output`).
+  ///
+  /// Почему исчерпывающий `switch`: новый вариант [TerminalRunnerChoice] не
+  /// скомпилируется, пока его не разберут здесь. `null` даёт
+  /// `clientCapabilities.terminal: false`: [NoTerminalRunner] — встроенный
+  /// агент без раннера моста исполняет команды сам, а не окружением
+  /// приложения (ENV-6), даже если раннер конструктора есть.
+  TerminalProcessRunner? _runnerFor(TerminalRunnerChoice choice) =>
+      switch (choice) {
+        ApplicationTerminalRunner() => _constructorTerminalRunner,
+        ConnectionTerminalRunner(:final runner) => runner,
+        NoTerminalRunner() => null,
+      };
+
+  /// Подключает [transport]; [terminal] — чей раннер исполняет `terminal/*` на
+  /// время этого поколения соединения (по умолчанию — раннер конструктора).
   Future<ClientConnectionState> connect(
     AcpTransport transport, {
     Duration? closeTimeout,
+    TerminalRunnerChoice terminal = const ApplicationTerminalRunner(),
   }) async {
     final generation = await _replaceTransport(
       transport,
       closeTimeout: closeTimeout,
+      terminalRunner: _runnerFor(terminal),
     );
     return _establishConnection(generation);
   }
@@ -1030,6 +1061,7 @@ final class AcpClientApplication {
     final generation = await _replaceTransport(
       replacement,
       closeTimeout: command.closeTimeout,
+      terminalRunner: _runnerFor(command.terminal),
     );
 
     return _establishConnection(generation);
@@ -1265,6 +1297,7 @@ final class AcpClientApplication {
   Future<int> _replaceTransport(
     AcpTransport transport, {
     Duration? closeTimeout,
+    TerminalProcessRunner? terminalRunner,
   }) async {
     // Поколение растёт до первого `await` ниже: операции, ещё идущие на
     // старом транспорте, увидят новое поколение, как только продолжатся,
@@ -1327,6 +1360,9 @@ final class AcpClientApplication {
     }
 
     _transport = transport;
+    // Раннер меняется вместе с транспортом и поколением: `initialize` нового
+    // соединения и `terminal/create` нового агента видят один раннер (D6).
+    _terminalProcessRunner = terminalRunner;
     _bindTransport();
     return generation;
   }
@@ -2231,6 +2267,9 @@ final class AcpClientApplication {
         _pendingTerminalStarts.remove(startSettled.future);
       }
 
+      // `args` и `env` в диагностику не пишутся и не маскируются: агент передаёт
+      // в `args` оболочки всю команду (`-c 'TOKEN=… ./deploy'`), а запись уходит
+      // в поток, буфер и журнал (D10 change `show-embedded-exec-output`).
       _recordDiagnostic(
         message: 'Started terminal process via terminal/create.',
         severity: DiagnosticSeverity.info,
@@ -2239,7 +2278,6 @@ final class AcpClientApplication {
           'sessionId': createRequest.sessionId.value,
           'terminalId': terminalId.value,
           'command': createRequest.command,
-          'args': createRequest.args,
           'cwd': resolvedCwd,
         },
       );

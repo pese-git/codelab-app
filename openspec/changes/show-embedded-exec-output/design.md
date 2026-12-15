@@ -2,7 +2,9 @@
 
 ## Контекст
 
-Код сверен с веткой `feature/show-terminal-output-in-tool-call` (9aef1e26): итерация 3 `add-background-jobs` и change `show-terminal-output-in-tool-call` поверх неё.
+Код сверен с веткой `feature/show-terminal-output-in-tool-call` (9aef1e26): итерация 3 `add-background-jobs` и change `show-terminal-output-in-tool-call` поверх неё. Оба теперь в `develop` (`add-background-jobs` — архив 2026-12-13, `show-terminal-output-in-tool-call` — архив 2026-12-15); ветка этого change идёт от `develop`.
+
+**Ревью итерации 1 (2026-12-15).** Двойное ревью реализации разделов 1 и 2 дало находки, решённые здесь до правок кода: хост Windows (D13), форма выхода процесса хоста (D4), правило лога `acp.session.execution` (D2, D10), выбор раннера соединения без невозможного состояния (D6), `execOnHost` при исполнении через клиента (D2), признак владельца (D9), срок `kill` (D14), аргументы команды в диагностике клиента (D10), связь с песочницей (D12). Задачи — tasks.md 1.12–1.20, 2.7–2.11; блокеры включения флага — разделы 3 и 4.
 
 **Как исполняет встроенный агент.** `assembleEmbeddedAgent` для профилей `embedded-*` передаёт `services.localEnv` в `AcpServerConfig.localEnv` (`codelab_embedded/lib/src/assemble.dart`). Env сессии — `BoundedEnv(LocalExecutionEnv)`, а `terminal/*` клиенту не уходят, даже если клиент объявил `terminal` (embedded-agent «Локальное исполнение и containment»; D4 `add-embedded-agent-mode`). D4 называет и последствие: «в app встроенный агент не показывает встроенный терминал ACP: вывод `exec` приходит текстом результата вызова». `agent-core-architecture` §10.4 даёт встроенным профилям `shellExec: transport local`, §17.9.8 — отображение «текст в `tool_call`». Фон при `localEnv` — `local` (D15.1 `add-background-jobs`: «при `localEnv` выбор не делается»).
 
@@ -51,10 +53,15 @@
 
 `AcpServerConfig` получает `bool shellThroughClient` (по умолчанию `false`). Действует только вместе с `localEnv`; без `localEnv` — `HostWiringException` при создании сервера (поле бессмысленно, а молчаливое игнорирование скрыло бы ошибку проводки).
 
-При `session/new` и `session/load` сессии, не открытой в сервере:
-- `localEnv` задан, `shellThroughClient: true`, `link.capabilities.terminal == true` → env сессии — внутренний `ClientShellOverlayEnv(local: localEnv(cwd), shell: AcpClientBackgroundEnv(link, …))`: `Shell.exec` и `BackgroundShell.spawn` — от env клиента, остальное — от локального env. Лог `acp.session.execution {session_id, exec: "client"}`;
-- `localEnv` задан, `shellThroughClient: true`, но хост сообщил, что для этого `cwd` песочница записи обязательна (D12), → `localEnv(cwd)`, лог `acp.session.execution {session_id, exec: "local", reason: "sandbox_required"}`. Это правило проверяется первым, до `terminal`;
-- иначе — как сейчас: `localEnv(cwd)`, лог `acp.session.execution {session_id, exec: "local", reason}` (`reason`: `client_no_terminal` или отсутствует при `shellThroughClient: false`).
+При `session/new` и `session/load` сессии, не открытой в сервере, с `localEnv` и `shellThroughClient: true` правила проверяются по порядку, первое сработавшее решает:
+1. хост сообщил, что для этого `cwd` песочница записи обязательна (D12), → `localEnv(cwd)`, лог `acp.session.execution {session_id, exec: "local", reason: "sandbox_required"}`;
+2. хост Windows (`AcpServerConfig.hostPaths.isWindows`, D13) → `localEnv(cwd)`, лог `{exec: "local", reason: "host_shell_unsupported"}`;
+3. клиент не объявил `terminal` → `localEnv(cwd)`, лог `{exec: "local", reason: "client_no_terminal"}`;
+4. иначе env сессии — внутренний `ClientShellOverlayEnv(local: localEnv(cwd), shell: AcpClientBackgroundEnv(link, …))`: `Shell.exec` и `BackgroundShell.spawn` — от env клиента, остальное — от локального env. Лог `{exec: "client"}`.
+
+При `shellThroughClient: false` (или без `localEnv`) выбора нет: env прежний, и лог `acp.session.execution` этот change **не пишет**. Решение ревью (2026-12-15): прежняя редакция требовала `exec: "local"` без `reason` и при выключенном флаге. Принята редакция кода. Причины: без флага поведение сессии не меняется, а событие для всех сессий и хостов (с полем `listing`) вводит change `add-agent-remote-exec` (его D10). Дублировать это правило частично (только ветка `localEnv`) значило бы получить два разных правила одного события до слияния. Тот change, который вольётся вторым, сводит их: событие пишется на каждую сессию по правилу `add-agent-remote-exec`, поле `reason` этого change сохраняется (страж правила — tasks.md 1.19; сведение — задача 4.3 в tasks.md `add-agent-remote-exec`).
+
+**`execOnHost` при исполнении через клиента.** В ветке `localEnv` сервер ставил `SessionHostPorts.execOnHost: true`: команды шли на машине агента, и рантайм разрешал `exec` с `cwd` в каталоге загруженного навыка вне рабочей папки (`execInReadOnlyRoots`; design.md change `add-agent-skills`, D5, D17, Q23). Через клиента такой `cwd` недопустим: клиент ограничивает `cwd` `terminal/create` рабочей папкой сессии (`AGENTS.md` §10). Поэтому при правиле 4 `execOnHost: false`, как у env клиента без `localEnv`. Наблюдаемое следствие для встроенного агента с `execThroughClient`: `exec` с `cwd` в каталоге навыка отклоняется инструментом `exec` до env и до запроса клиенту, ошибкой с подсказкой запустить скрипт по абсолютному пути из рабочей папки (agent-skills «Сопутствующие файлы и скрипты навыка», Q23 (а); agent-execution-env, `execInReadOnlyRoots`). При правилах 1–3 `execOnHost: true`, как раньше. Чтение файлов навыка не меняется: его делает `readOnlyFs` хоста. Тест-страж — tasks.md 1.18.
 
 Почему обёртка по образцу `ListingOverlayEnv`. Возможности env ядро определяет по `is` (`DirectoryListing`, `BinaryFiles`, `PathResolver`, `BackgroundShell`; D3 `add-background-jobs`). Обёртка переносит каждую от того env, который её реализует. Подключаемых возможностей нет: обёртка — закрытый класс `codelab_agent_acp`, барель не меняется. `ExecSandboxShell` обёртка не переносит: команды идут через клиента, и песочницы у них нет. Когда песочница обязательна, обёртка не строится вовсе (D12).
 
@@ -74,11 +81,14 @@
 
 `codelab_agent_io` получает `startHostProcess({command, args, env, cwd, hostPaths, environment})`. Это запуск по форме `terminal/create` (`command` + `args`, без оболочки сверху) общим кодом `LocalExecutionEnv`:
 - окружение: минимальный базовый набор из `environment` хоста плюс явный `env` запроса (ENV-6), без наследования окружения процесса;
-- `cwd` — абсолютный, переведённый `hostPaths`; `stdin` закрыт;
-- остановка `kill()` — дерево процессов: `terminateTree`, SIGTERM, затем SIGKILL (ENV-5), с теми же сроками, что у `LocalExecutionEnv`;
-- результат — `HostProcess {Stream<List<int>> stdout, stderr; Future<({int? exitCode, String? signal})> exit; Future<void> kill(); int pid}`.
+- `cwd` — путь ОС в проводной форме `terminal/create.cwd`: его сервер получил из пути ядра (`SessionPaths`), а клиент проверил на containment. Функция проверяет форму fail-closed: `hostPaths.toCore(cwd)` (отказ — абсолютность, UNC, устройство, недопустимый сегмент), затем `hostPaths.toHost(core)` — каталог запуска. Отказ — `ProcessException` без запуска. Путь ядра (`/c/proj`) на Windows НЕ принимается: прежняя редакция кода переводила `cwd` только `toHost`, то есть ждала путь ядра, и на Windows отклоняла бы любой `cwd` клиента (решение ревью; D13). На POSIX обе формы совпадают. Перевод — закрытая чистая функция с модульным тестом обоих стилей (tasks.md 1.14);
+- `stdin` закрыт;
+- остановка `kill()` — дерево процессов: `terminateTree`, SIGTERM, затем SIGKILL (ENV-5), с теми же сроками, что у `LocalExecutionEnv` (срок `Future` — D14);
+- результат — `HostProcess {Stream<List<int>> stdout, stderr; Future<int> exitCode; Future<void> kill(); int pid}`.
 
-Своей проверки containment у функции нет: `cwd` уже проверил клиент (§10), а до него `BoundedEnv` ядра.
+**Форма выхода — сырой код (решение ревью, 2026-12-15).** Прежняя редакция отдавала `({int? exitCode, String? signal})` с `signal: 'SIG${-code}'`. Это второе правило толкования кода рядом с единым правилом клиента `terminalStateFromExitCode` (`codelab_client_io/lib/src/platform/terminal_process_runner.dart`; D14 change `add-client-process-shutdown-on-exit`). Оно расходится с ним в двух местах: имена сигналов (`SIGTERM` вместо `SIG15`) и Windows, где отрицательный код — NTSTATUS, а не сигнал. `TerminalProcessIo.exit` клиента — уже `Future<int>`, так что адаптер в composition root без сырого кода всё равно собирал бы код обратно. Поэтому `HostProcess.exitCode` и `EmbeddedProcess.exitCode` — `Future<int>` ровно как `Process.exitCode` из `dart:io` (отрицательный на POSIX — номер сигнала). Толкует его только клиент (`posix: !Platform.isWindows`): агент и клиент — один процесс, ОС одна. Адаптер composition root: `exit => process.exitCode`. Альтернатива — оставить запись и научить адаптер переводить её обратно в код — отвергнута: два правила и обратный перевод без пользы.
+
+Своей проверки containment у функции нет: `cwd` уже проверил клиент (§10), а до него `BoundedEnv` ядра. Проверка формы выше — не containment, а отказ на непредставимом пути.
 
 Мост: основной барель `codelab_embedded` экспортирует чистый интерфейс `EmbeddedProcessLauncher` (`start(...) → Future<EmbeddedProcess>`) без `dart:io`. `io.dart` даёт `hostProcessLauncher({environment, hostPaths})` поверх `startHostProcess`. Окружение и пути — те же, что у `localEmbeddedAgentOpener` (один экземпляр `localHostPaths`, правило `unify-host-paths` D6, D7). Клиенты не импортируют `package:codelab_agent_*` (§5): раннер приходит из моста.
 
@@ -90,15 +100,50 @@
 
 ### D6. Раннер терминалов на соединение (`codelab_client_acp`, `codelab_client_core`)
 
-- `AcpClientApplication.connect(transport, {TerminalProcessRunner? terminalRunner})`. Раннер соединения заменяет раннер конструктора на время поколения. `clientCapabilities.terminal` в `initialize` этого соединения = раннер есть. `terminal/create` использует раннер поколения, в котором пришёл запрос. Поздний запрос старого поколения отбрасывается до раннера (существующее правило поколений), поэтому процесс нового раннера для старого агента не стартует.
-- Kit: необязательный интерфейс `TerminalRunnerSource` для `TransportResolver` (`TerminalProcessRunner? terminalRunnerFor(ConnectionProfile profile)`). Он проверяется по `is`, поэтому существующие резолверы не ломаются. `ClientWorkspace.connect` передаёт раннер в `connect`.
-- **Отказоустойчивость:** для `EmbeddedProfile` без раннера от резолвера kit передаёт `terminal: false`, а не раннер приложения. Встроенный агент тогда исполняет команды сам. Подставить `IoTerminalProcessRunner` встроенному агенту нельзя ни по ошибке проводки, ни по умолчанию. Внешние профили без `TerminalRunnerSource` — раннер приложения, как сейчас.
+- `AcpClientApplication.connect(transport, {Duration? closeTimeout, TerminalRunnerChoice terminal = const ApplicationTerminalRunner()})`. Выбор действует на время поколения соединения. `clientCapabilities.terminal` в `initialize` этого соединения = у выбора есть раннер. `terminal/create` использует раннер поколения, в котором пришёл запрос. Поздний запрос старого поколения отбрасывается до раннера (существующее правило поколений), поэтому процесс нового раннера для старого агента не стартует.
+- Kit: необязательный интерфейс `TerminalRunnerSource` для `TransportResolver` (`TerminalProcessRunner? terminalRunnerFor(ConnectionProfile profile)`). Он проверяется по `is`, поэтому существующие резолверы не ломаются. `ClientWorkspace.connect` и `reconnect` переводят ответ источника в `TerminalRunnerChoice` и передают его в `connect` / `ReconnectCommand`.
+- **Отказоустойчивость:** для `EmbeddedProfile` без раннера от резолвера kit передаёт `NoTerminalRunner` (`terminal: false`), а не раннер приложения. Встроенный агент тогда исполняет команды сам. Подставить `IoTerminalProcessRunner` встроенному агенту нельзя ни по ошибке проводки, ни по умолчанию. Внешние профили без `TerminalRunnerSource` — `ApplicationTerminalRunner`, как сейчас.
 
-Альтернатива — обязательный член `TransportResolver`. Отвергнута: ломает всех реализаторов ради одного профиля. Правило «встроенный без раннера → `false`» даёт ту же защиту.
+**Форма выбора — закрытая иерархия (решение ревью, 2026-12-15).** Первая реализация передавала пару `TerminalProcessRunner? terminalRunner` + `bool withoutTerminal` через `AcpClientApplication.connect`, `ReconnectCommand` и `AgentBackend.connect`. Пара допускает невозможное состояние «раннер задан и терминалов нет» (`AGENTS.md` §8), а одного `null` мало: «раннер приложения» и «без терминалов» — разные решения. Поэтому одно значение трёх вариантов, в `codelab_client_acp/lib/src/domain/terminal_access.dart` рядом с `TerminalProcessRunner`, экспорт барелем:
+
+```dart
+/// Чей раннер исполняет `terminal/*` соединения (D6).
+sealed class TerminalRunnerChoice {
+  const TerminalRunnerChoice();
+}
+
+/// Раннер конструктора `AcpClientApplication` (по умолчанию; как до change).
+final class ApplicationTerminalRunner extends TerminalRunnerChoice {
+  const ApplicationTerminalRunner();
+}
+
+/// Свой раннер соединения: заменяет раннер конструктора на поколение.
+final class ConnectionTerminalRunner extends TerminalRunnerChoice {
+  const ConnectionTerminalRunner(this.runner);
+  final TerminalProcessRunner runner;
+}
+
+/// Соединение без терминалов: `clientCapabilities.terminal: false`, даже если
+/// раннер конструктора есть (встроенный профиль без раннера моста).
+final class NoTerminalRunner extends TerminalRunnerChoice {
+  const NoTerminalRunner();
+}
+```
+
+Сигнатуры:
+- `AcpClientApplication.connect(AcpTransport transport, {Duration? closeTimeout, TerminalRunnerChoice terminal = const ApplicationTerminalRunner()})`;
+- `ReconnectCommand({Duration? closeTimeout, AcpTransportFactory? transportFactory, @Default(ApplicationTerminalRunner()) TerminalRunnerChoice terminal})` — поля `terminalRunner` и `withoutTerminal` удаляются, `application_models.freezed.dart` пересобирается `build_runner`;
+- `AgentBackend.connect(AcpTransport transport, {TerminalRunnerChoice terminal = const ApplicationTerminalRunner()})`, `AcpClientBackend` передаёт значение как есть;
+- раннер поколения: `switch (choice) { ApplicationTerminalRunner() => _constructorTerminalRunner, ConnectionTerminalRunner(:final runner) => runner, NoTerminalRunner() => null }` — исчерпывающий `switch` без `default`;
+- `DefaultClientWorkspace._terminalChoice(resolver, profile) → TerminalRunnerChoice`: раннер источника есть → `ConnectionTerminalRunner(r)`; иначе `EmbeddedProfile` → `NoTerminalRunner()`; иначе `ApplicationTerminalRunner()`.
+
+Отвергнуто: зафиксировать флаг в D6 и spec — оставляет невозможное состояние в публичном API трёх типов; nullable-раннер с отдельным «пустым» раннером-заглушкой для `NoTerminalRunner` — объявлял бы `terminal: true` с раннером, который ничего не запускает (нарушение `10-Terminal.md`, «Checking Support»).
+
+Альтернатива — обязательный член `TransportResolver`. Отвергнута: ломает всех реализаторов ради одного профиля. Правило «встроенный без раннера → `NoTerminalRunner`» даёт ту же защиту.
 
 ### D7. `IoTerminalProcessRunner` с внедряемым запуском (`codelab_client_io`)
 
-`IoTerminalProcessRunner({TerminalProcessStart? start})`. `TerminalProcessStart` — функция запуска, возвращающая `TerminalProcessIo` (`stdout`, `stderr`, `exit`, `kill`). По умолчанию это `Process.start` с `kill` SIGTERM → SIGKILL, как сейчас. Буфер кусками, `outputByteLimit`, `outputTail`, `changes`, `waitForExit` и `kill` с контрактом ~2 с остаются одной реализацией (D3 change `show-terminal-output-in-tool-call`). Composition root адаптирует `EmbeddedProcess` моста к `TerminalProcessIo`: это одна тонкая функция в `lib/app/` desktop и в composition root CLI.
+`IoTerminalProcessRunner({TerminalProcessStart? start})`. `TerminalProcessStart` — функция запуска, возвращающая `TerminalProcessIo` (`stdout`, `stderr`, `exit`, `kill`). По умолчанию это `Process.start` с `kill` SIGTERM → SIGKILL, как сейчас. Буфер кусками, `outputByteLimit`, `outputTail`, `changes`, `waitForExit` и `kill` остаются одной реализацией (D3 change `show-terminal-output-in-tool-call`); срок `kill` при внедрённом запуске — D14. Composition root адаптирует `EmbeddedProcess` моста к `TerminalProcessIo`: это одна тонкая функция в `lib/app/` desktop и в composition root CLI.
 
 Почему не своя реализация `TerminalProcessHandle` в app: буфер, обрезка по границе UTF-8 и хвост за O(maxBytes) — нетривиальная логика с тестами. Копия в двух приложениях стала бы вторым источником ошибок.
 
@@ -111,12 +156,12 @@
 ### D9. Процессы при сбое и закрытии
 
 - **Обычное закрытие** (Disconnect, «Restart agent», выход из app): клиент завершает свои терминалы (`_killAllTerminalProcesses`, acp-terminal-client «Завершение активных процессов при disconnect/dispose»; change `add-client-process-shutdown-on-exit`). Раннер хоста останавливает дерево (D4). Задачи агента — `lost` (D15.4), уведомление при следующем открытии сессии.
-- **Сбой процесса приложения:** дерево команды может пережить приложение. Агент `pid` не знает (`terminal/create` отвечает только `terminalId`), поэтому восстановление `job.recovery` его не найдёт: у записи `kind: terminal` проверки процесса нет. Компенсация в этом change: раннер хоста ставит процессу признак владельца так же, как `LocalExecutionEnv` для `local` (если механизм `ownerPid` D13.8 переносим на запуск D4 без новой записи журнала). Реестр процессов хоста с уборкой после падения — follow-up change (Q6).
+- **Сбой процесса приложения:** дерево команды может пережить приложение. Агент `pid` не знает (`terminal/create` отвечает только `terminalId`), поэтому восстановление `job.recovery` его не найдёт: у записи `kind: terminal` проверки процесса нет. **Признак владельца не переносится (решение ревью, 2026-12-15).** Прежняя редакция предлагала ставить процессу раннера хоста признак владельца, «если механизм `ownerPid` D13.8 переносим без новой записи журнала». Он не переносим. `ownerPid` (D13.8 change `add-background-jobs`) — поле записей журнала задач `JobStarted`/`JobSettled`/`JobRecord`: pid процесса агента, владеющего задачей. Это не метка на процессе команды. Для `kind: terminal` агент pid команды не знает (`terminal/create` отвечает только `terminalId`), и проверке живости нечего проверять. Метка на самом процессе (переменная окружения, группа процессов) — уже реестр процессов хоста, то есть предмет follow-up Q6. Поэтому в этом change компенсация — только остановка дерева при обычном закрытии (выше). Задача `kind: terminal` после сбоя приложения не получает `lost`: `lost` (D15.4 `add-background-jobs`) — переход живой задачи при разрыве соединения, а после сбоя живого менеджера нет. Восстановление идёт по журналу задач при открытии сессии (`job_recovery.dart`): запись получает статус `interrupted`, `job.recovery` — `unknown`, проба процессов не вызывается (pid нет), задача не перезапускается; модель получает уведомление с фразой «It ran in the client terminal; its state is unknown.» (`job_notice_text.dart`). Дерево команды при этом может пережить приложение. Follow-up — реестр процессов хоста с уборкой после падения (Q6; tasks.md 5.6). Тест-страж восстановления `kind: terminal` (`interrupted`, `recovery: unknown`, проба не вызывалась) — tasks.md 1.20.
 
 ### D10. Наблюдаемость
 
-- `acp.session.execution {session_id, exec: local | client, reason?}` (info) при сборке сессии сервера (D2). То же событие вводит change `add-agent-remote-exec`; если он вольётся раньше, поле `exec` и правило переиспользуются, а не дублируются.
-- Клиент пишет `Started terminal process via terminal/create` (диагностика `application.terminal`, info) с `command` и `cwd`. У встроенного агента `command` — оболочка (`/bin/sh`), команда модели — в `args`. Задача 4.4 проверяет, что `args` и `env` в запись не попадают. Если попадают — маскировать (`observability.md` §8).
+- `acp.session.execution {session_id, exec: local | client, reason?}` (info) при сборке сессии сервера, только при `shellThroughClient: true` (D2). `reason`: `sandbox_required`, `host_shell_unsupported`, `client_no_terminal`. Пишется один раз на открытие сессии в сервере, не при `reattach`. То же событие для всех сессий вводит change `add-agent-remote-exec` (поля `exec`, `listing`); если он вольётся раньше, правило и поле `exec` переиспользуются, `reason` добавляется. Сведение — задачей того change, который вольётся вторым (D2).
+- Клиент пишет `Started terminal process via terminal/create` (диагностика `application.terminal`, info). **Решение ревью (2026-12-15):** код (`acp_client_application.dart`, `_recordDiagnostic` после регистрации терминала) кладёт в контекст `args`. У встроенного агента `command` — оболочка (`/bin/sh`), а команда модели целиком — в `args[1]`. Значит, текст команды с возможными токенами (`curl -H "Authorization: …"`, `TOKEN=… ./deploy`) попадает в диагностику и вместе с ней в сохранённые сессии. `SecretRedactor` ловит только известные шаблоны. Это противоречит `observability.md` §12 (секретные значения, промпты) и правилу ядра §12.3 (тексты команд — только `debug`). Решение: поле `args` из контекста **удаляется**, а не маскируется. Маскирование шаблонами не гарантирует отсутствие секрета в произвольной команде, а для диагностики запуска достаточно `sessionId`, `terminalId`, `command` и `cwd`. `env` в контекст не попадал и не попадает. Правило действует для всех агентов, не только для встроенного: внешний агент тоже кладёт команду в `args`. Полный payload `terminal/create` остаётся только в трассировке протокола по политике payload (`observability.md` §11, §48а: `metadataOnly` в рабочей сборке). Задачи — tasks.md 2.9, 2.10 (блокер включения флага, разделы 3 и 4).
 - Вывод команд в журнал не пишется. Журнал задач (`job.start {kind: terminal}`) — как в итерации 3.
 
 ### D11. Пакеты, зависимости, сторож, граф
@@ -126,7 +171,7 @@
 | `codelab_agent_io` | agent/io | `startHostProcess`, общий код окружения и остановки с `LocalExecutionEnv` | `[agent]` |
 | `codelab_agent_acp` | agent/acp | `AcpServerConfig.shellThroughClient`, `requireLocalShell` (D12), `ClientShellOverlayEnv`, `acp.session.execution` | `[agent]` |
 | `codelab_embedded` | мост | `EmbeddedAgentConfig.execThroughClient`, `EmbeddedProcessLauncher` (основной барель), `hostProcessLauncher` (`io.dart`) | `[agent]` |
-| `codelab_client_acp` | client/acp | раннер на соединение в `connect`, `terminal` по наличию раннера | `[client]` |
+| `codelab_client_acp` | client/acp | `TerminalRunnerChoice`, раннер на соединение в `connect`/`ReconnectCommand`, `terminal` по наличию раннера; диагностика `terminal/create` без `args` (D10) | `[client]` |
 | `codelab_client_io` | client/io | внедряемый `TerminalProcessStart` | `[client]` |
 | `codelab_client_core` | client/core | `TerminalRunnerSource`, правило для `EmbeddedProfile` | `[client]` |
 | `apps/codelab_cli` | app | composition root, резолвер | `[client]` |
@@ -140,7 +185,7 @@
 
 **Граф в `README.md`** не меняется.
 
-**Public API.** Неломающие добавления: `AcpServerConfig.shellThroughClient`, `AcpServerConfig.requireLocalShell`, `EmbeddedAgentConfig.execThroughClient`, `EmbeddedProcessLauncher`, `hostProcessLauncher`, `startHostProcess`, `TerminalRunnerSource`, `TerminalProcessStart`/`TerminalProcessIo`, именованный параметр `connect`.
+**Public API.** Неломающие добавления: `AcpServerConfig.shellThroughClient`, `AcpServerConfig.requireLocalShell`, `EmbeddedAgentConfig.execThroughClient`, `EmbeddedProcessLauncher`/`EmbeddedProcess` (`exitCode: Future<int>`), `hostProcessLauncher`, `startHostProcess`/`HostProcess`, `TerminalRunnerSource`, `TerminalProcessStart`/`TerminalProcessIo`, `TerminalRunnerChoice` с тремя вариантами, именованный параметр `terminal` у `AcpClientApplication.connect` и `AgentBackend.connect`, поле `terminal` у `ReconnectCommand`. Ломающее только для реализаторов `AgentBackend` вне kit (новый именованный параметр в переопределении); в репозитории это тестовые фейки — они правятся в задаче 2.8.
 
 ### D12. Обязательная песочница записи: встроенный агент исполняет локально (решение Q5)
 
@@ -155,16 +200,42 @@
 - если этот change вольётся первым, задача 1.10 заводит функцию и тест сервера на ней (без песочницы). `add-exec-os-write-sandbox` получает задачу: задать функцию в `codelab_embedded` по ключу и тест сценария embedded-agent «Обязательная песочница — локальное исполнение»;
 - если песочница вольётся первой, задача 1.10 этого change делает и проводку в `codelab_embedded` по существующему ключу.
 
+**Состояние на 2026-12-15.** Песочница не влита; задача 1.10 сделала функцию и тест сервера, мост функцию не задаёт. Задача проводки записана в `openspec/changes/add-exec-os-write-sandbox/tasks.md` (3.9, 3.10) со ссылкой на этот D12 и сценарий embedded-agent «Обязательная песочница — локальное исполнение». Там же — снятие оговорки «Пока ключа `permissions.exec_sandbox` нет» в требовании embedded-agent «Локальное исполнение и containment», если этот change уже архивирован. Без этой задачи при `exec_sandbox: required` после слияния песочницы команды встроенного агента молча шли бы через клиента без песочницы.
+
 Сама песочница в этом change не реализуется.
+
+### D13. Хост Windows: команды локально до оболочки по стилю хоста (решение ревью, 2026-12-15)
+
+**Проблема.** `AcpClientExecutionEnv` и `AcpClientBackgroundEnv` шлют `terminal/create` с `command: "/bin/sh", args: ["-c", cmd]` (`acp_client_env.dart`), а `cwd` — в стиле ОС хоста (`SessionPaths`: `C:\proj`). На Windows `/bin/sh` нет, а запуск D4 в первой реализации ждал путь ядра. Итог при `execThroughClient` на Windows: каждый `exec` встроенного агента — ошибка запуска. Сейчас `LocalExecutionEnv` на Windows исполняет через `cmd /d /s /c` и работает. Приоритеты `AGENTS.md` §2 (корректность состояния выше UX) и правило «не ломать работающее» требуют сохранить это поведение.
+
+**Варианты.**
+- **(а) — выбран.** Сервер на хосте Windows (`AcpServerConfig.hostPaths.isWindows`) не строит составной env: `localEnv(cwd)`, `reason: "host_shell_unsupported"` (правило 2 D2). Встроенный агент на Windows ведёт себя как до change: вывод — текстом результата. Изменение — одна ветка выбора в сервере. Протокол, клиент и мост не меняются. Флаг `execThroughClient` в composition root остаётся одинаковым на всех ОС, без `Platform.isWindows` в feature-коде (§11).
+- **(б)** Оболочка и `cwd` по стилю хоста: `cmd.exe /d /s /c` при `hostPaths.isWindows` в env клиента и путь ОС в запуске D4. Отвергнут для этого change. Он меняет команду `terminal/create` и для внешнего агента `codelab-agent serve` на Windows-хосте, требует проверки quoting `cmd` в связке «агент → клиент → `Process.start`» и приёмки на Windows-устройстве (`AGENTS.md` §21: только `release/*`). Это отдельная работа: follow-up change (tasks.md 5.6).
+
+Проверка формы `cwd` в запуске D4 исправляется всё равно (путь ОС, fail-closed): процесс хоста не должен зависеть от того, что правило 2 его не вызывает.
+
+**Как не включить флаг до исправления.** Задачи 3.2 и 4.2 (включение `execThroughClient: true` в composition root CLI и desktop) не начинаются, пока не закрыты 1.13 (правило Windows), 1.15 (`cwd` запуска), 1.17 (форма выхода), 2.8 (`TerminalRunnerChoice`) и 2.10 (диагностика без `args`). Это записано блокером в tasks.md (разделы 3 и 4) и проверяется ревью 7.1 и 7.2.
+
+### D14. Срок `kill` при внедрённом запуске (решение ревью, 2026-12-15)
+
+**Проблема.** Порт `TerminalProcessHandle.kill()` обещает: «`Future` завершается не позже чем через ~2 с» (`codelab_client_acp/lib/src/domain/terminal_access.dart`; D4 change `add-client-process-shutdown-on-exit`). После D7 `kill` делегируется `TerminalProcessIo.kill()`. Запуск по умолчанию (`Process.start`: SIGTERM → 2 с → SIGKILL корню) контракт держит. Раннер хоста зовёт `terminateTree` агента (`codelab_agent_io/lib/src/env/process_tree.dart`): снимок `ps` до SIGTERM (каждый запуск `ps` — до 2 с, `toolRunTimeout`), 2 с ожидания и повторный снимок. Обычно это ~2 с, а при зависшем `ps` — до ~6 с от вызова. Сроки ENV-5 (5 с после сигнала) соблюдаются, а «~2 с от вызова» — нет.
+
+**Решение: уточнить контракт, срок не урезать.**
+- Doc-комментарий `TerminalProcessHandle.kill()` и `TerminalProcessIo.kill()`: срок `Future` задаёт запуск. Запуск по умолчанию — ~2 с. Раннер хоста моста — сроки остановки дерева агента: обычно ~2 с, при зависшей утилите снимка — до ~6 с. Change `add-client-process-tree-termination` сводит оба к «не позже ~3 с» (`ProcessTree`, бюджет `ps` 500 мс). Задача — tasks.md 2.11 `[client]`.
+- Обрезать `Future` по таймеру (`kill().timeout(2 s)`) отвергнуто. Обрезка оставила бы остановку дерева без владельца (§12: fire-and-forget без наблюдения). При выходе app (`concurrency.md` §46, общий предел 5 с) это обрывало бы SIGKILL потомкам, а без обрезки при пределе срабатывает `app.exit_timeout`, и app всё равно выходит.
+- Регресса нет. Встроенный агент сейчас останавливает команды тем же `terminateTree` (`LocalExecutionEnv`), и худший случай при выходе app тот же. На Windows раннер хоста не вызывается (D13): ветка `taskkill` без предела не участвует.
+
+**Связь с `add-client-process-tree-termination`.** Тот change удаляет `terminateTree(Process)` из `codelab_agent_io` (его задача 5.3) и проверяет, что `codelab_embedded` её не использует. После этого change `startHostProcess` её использует. В tasks.md того change добавлены перевод `HostProcess.kill` на `ProcessTree.terminate` (`grace` 2 с) и уточнение: после D7 этого change остановка запуска по умолчанию живёт в `_DartProcessIo.kill()`, а не в `_IoTerminalProcessHandle._terminate()`.
 
 Альтернативы — статическая защита сессии в раннере хоста без снятия и передача снятия внутри процесса между половинами моста — отвергнуты (прежняя редакция Q5): первая противоречит PERM-11 (одобрение снимает защиту для `toolCallId`), вторая — внепротокольная связь (§7).
 
 ## Связь с другими changes
 
-- **`show-terminal-output-in-tool-call`** — база показа; этот change начинается от его ветки.
-- **`add-background-jobs`** (итерация 3) — env клиента с фоном, зеркало, D15.5. Правило D15.1 «при `localEnv` выбор не делается» уточняется D2 этого change.
-- **`add-exec-os-write-sandbox`** — правило D12; точка проверки — тот change, который вольётся вторым.
-- **`add-agent-remote-exec`** — общее событие `acp.session.execution` (D10). Живой текст при локальном исполнении — follow-up change (Q4).
+- **`show-terminal-output-in-tool-call`** — база показа; архивирован 2026-12-15, в `develop`.
+- **`add-background-jobs`** (итерация 3) — env клиента с фоном, зеркало, D15.5; архивирован 2026-12-13. Правило D15.1 «при `localEnv` выбор не делается» уточняется D2 этого change.
+- **`add-exec-os-write-sandbox`** — правило D12; точка проверки — тот change, который вольётся вторым. Задачи проводки записаны в его tasks.md (3.9, 3.10).
+- **`add-agent-remote-exec`** — общее событие `acp.session.execution` (D10). Сведение правил — задача 4.3 в его tasks.md. Живой текст при локальном исполнении — follow-up change (Q4).
+- **`add-client-process-tree-termination`** — общий `ProcessTree`; перевод `HostProcess.kill` и место остановки по умолчанию (D14) записаны в его tasks.md (4.2, 5.2).
 - **`add-subagent-board`** (план) — `_codelab/jobs/*` остаются для доски (D1).
 
 ## Документация
@@ -175,17 +246,21 @@
 - `dart-agent-and-clients/09-12-stage-7-embedded.md` — исполнение и раннер хоста;
 - `docs/architecture/permissions.md` — исключение `terminal/*` во встроенном режиме и раннер хоста.
 
-Исполнитель задачи правит `packages/dart/codelab_embedded/AGENTS.md` §1 («Профили `embedded-*` исполняют файлы и команды сами»). `docs-writer` — пользовательская документация desktop, CLI и `docs/user/`.
+Исполнитель задачи правит `packages/dart/codelab_embedded/AGENTS.md` §1 («Профили `embedded-*` исполняют файлы и команды сами»: строка противоречит новому абзацу про `execThroughClient`, tasks.md 1.8a). `docs-writer` — продуктовая документация пакетов (README и `doc/` `codelab_embedded`, `codelab_agent_acp`, `codelab_agent_io`, `codelab_client_io`, `codelab_client_acp`, `codelab_client_core`; tasks.md 5.7) и пользовательская документация desktop, CLI и `docs/user/` (5.2).
 
 ## Риски
 
 - **Второй рубеж PERM-11 (песочница записи ОС).** Защищаемые пути и снятие защиты для одобренного `toolCallId` не передать через `terminal/create`, а `_meta` выдумывать нельзя. Компенсация (D12): при `exec_sandbox: required` встроенный агент исполняет локально с песочницей. При `auto` и `off` команды через клиента идут без песочницы, только с первым рубежом — текстовой проверкой ядра до запроса. Остаточный риск при `auto` пользователь принял (Q5).
-- **Процессы-сироты после сбоя приложения** (`job.recovery` не видит `kind: terminal`). Компенсация: остановка дерева при обычном закрытии и признак владельца (D9). **Follow-up:** отдельный change — реестр процессов хоста с уборкой после падения (Q6).
+- **Процессы-сироты после сбоя приложения** (`job.recovery` не видит `kind: terminal`). Компенсация: только остановка дерева при обычном закрытии; признак владельца не переносится (D9). **Follow-up:** отдельный change — реестр процессов хоста с уборкой после падения (Q6).
+- **Хост Windows** (D13). Встроенный агент на Windows исполняет локально (`host_shell_unsupported`) и вывода в строке не показывает, как до change. Пользователь Windows не получает улучшения до follow-up (оболочка по стилю хоста).
+- **Скрипты навыков** (D2, `execOnHost`). При исполнении через клиента `exec` с `cwd` в каталоге навыка вне рабочей папки отклоняется с подсказкой. Модели, привыкшие к локальному исполнению, получат ошибку инструмента вместо запуска. Подсказка ведёт к пути, который работает (абсолютный путь скрипта, `cwd` рабочей папки).
+- **Срок `kill` раннера хоста** (D14). До перевода на `ProcessTree` при зависшем `ps` — до ~6 с вместо ~2 с. При выходе app срабатывает `app.exit_timeout`.
+- **Ошибка остановки дерева у раннера хоста не журналируется.** `HostProcess.kill` глотает ошибку снимка (у раннера клиента нет журнала агента), тогда как `LocalExecutionEnv` пишет `exec.tree_walk_failed`. Диагностика сводится к событию `terminal_process_tree_terminated {snapshot: failed}` из `add-client-process-tree-termination` (4.3), когда он вольётся.
 - **Задержка и нагрузка зеркала.** `job_output` видит вывод фоновой задачи с задержкой до `jobs.poll_interval` (5 с), кроме внеочередного опроса перед `job_output` с `id`. Каждый опрос сериализует буфер терминала до `jobs.buffer_bytes` (1 МиБ) в JSON в UI-isolate (в одном isolate с агентом). Компенсация: опрос раз в 5 с на задачу, лимит слотов задач. Замер — задача 5.5, решение по числам — Q8.
 - **Гонки и поздние события (§9, §12).** Раннер на соединение привязан к поколению (D6): поздний `terminal/create` старого агента отбрасывается. `lost` при разрыве (D15.4), release и выход процесса (D5 change `show-terminal-output-in-tool-call`) — существующие правила.
 - **Permissions и containment (§10).** Разрешение спрашивает агент до `terminal/create`. `cwd` проверяют дважды. Клиентского одобрения нет — исключение `terminal/*` §10; во встроенном режиме клиент и агент — один процесс, поэтому проверка клиента — повторная, а не независимая.
 - **ENV-6.** Держится только при раннере моста. Отказоустойчивость D6 (встроенный без раннера → `terminal: false`) и D3 (флаг выключен по умолчанию). Тест на переменную окружения приложения, не попадающую в процесс (задача 1.2).
-- **Журналы.** Команда модели в `args` диагностики клиента — проверка 4.4.
+- **Журналы.** Команда модели в `args` диагностики клиента подтверждена ревью; `args` удаляется из контекста (D10, tasks.md 2.9–2.10, блокер включения флага).
 - **Forward compatibility ACP.** Не затронута: только существующие методы и поля.
 - **Web-безопасность.** Основной барель моста получает только чистый интерфейс; `web-compile` в проверках.
 - **Allowlist ядра (PKG-2).** Не затронут.

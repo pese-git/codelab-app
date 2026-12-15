@@ -1,6 +1,7 @@
 @TestOn('vm')
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -64,37 +65,46 @@ void main() {
     final out = await utf8.decodeStream(process.stdout);
 
     expect(out.trim().split('\n'), ['none', 'bar']);
-    expect((await process.exit).exitCode, 0);
+    expect(await process.exitCode, 0);
   }, skip: skip);
 
   test('stdin is closed: cat exits', () async {
     final process = await start('cat', const []);
 
-    final exit = await process.exit.timeout(const Duration(seconds: 10));
+    final exitCode = await process.exitCode.timeout(
+      const Duration(seconds: 10),
+    );
 
-    expect(exit.exitCode, 0);
+    expect(exitCode, 0);
   }, skip: skip);
 
-  test('kill() stops the tree, exit reports the signal (ENV-5)', () async {
-    final pidFile = File('${tmp.path}/child.pid');
-    final process = await start('sh', [
-      '-c',
-      'sleep 600 & echo \$! > "${pidFile.path}"; wait',
-    ]);
-    final childPid = await _waitForPid(pidFile);
+  test(
+    'kill() stops the tree, exitCode is the raw negative code (ENV-5)',
+    () async {
+      final pidFile = File('${tmp.path}/child.pid');
+      final process = await start('sh', [
+        '-c',
+        'sleep 600 & echo \$! > "${pidFile.path}"; wait',
+      ]);
+      final childPid = await _waitForPid(pidFile);
 
-    await process.kill().timeout(const Duration(seconds: 10));
-    final exit = await process.exit.timeout(const Duration(seconds: 10));
+      await process.kill().timeout(const Duration(seconds: 10));
+      final exitCode = await process.exitCode.timeout(
+        const Duration(seconds: 10),
+      );
 
-    expect(exit.signal, isNotNull);
-    expect(await _diesSoon(childPid), isTrue);
-  }, skip: skip);
+      // Сырой код `Process.exitCode`: на POSIX отрицательный — сигнал (D4).
+      expect(exitCode, lessThan(0));
+      expect(await _diesSoon(childPid), isTrue);
+    },
+    skip: skip,
+  );
 
   test('command and args run with no extra shell', () async {
     final process = await start('sh', ['-c', r'echo "$0"', 'zero-arg']);
 
     expect((await utf8.decodeStream(process.stdout)).trim(), 'zero-arg');
-    expect((await process.exit).exitCode, 0);
+    expect(await process.exitCode, 0);
   }, skip: skip);
 
   test('cwd of the request is the working directory of the process', () async {
@@ -108,7 +118,12 @@ void main() {
 
 /// Читает pid из файла, как только он появится (цикл событий, без таймера).
 Future<int> _waitForPid(File file) async {
+  // Явный срок: без него потерянный pid-файл завис бы до таймаута раннера.
+  final watch = Stopwatch()..start();
   while (true) {
+    if (watch.elapsed > const Duration(seconds: 10)) {
+      throw TimeoutException('pid file did not appear', watch.elapsed);
+    }
     if (file.existsSync()) {
       final text = file.readAsStringSync().trim();
       if (text.isNotEmpty) return int.parse(text);

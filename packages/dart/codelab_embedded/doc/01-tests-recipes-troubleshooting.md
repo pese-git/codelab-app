@@ -142,7 +142,7 @@ void main() {
 
 - Шаги сценария — блок `llm` фикстур; `steps[].reply` содержит `text` или `toolCall`. Формат сценария — в [главе о тестировании ядра](../../codelab_agent_core/doc/12-testing.md).
 - Разрешение запрашивается у клиента: без обработчика `session/request_permission` агент получит от `TestAcpClient` ошибку «метод не найден». Режим разрешений задаётся параметром `permissionMode` открывателя (`bypass` — без вопросов).
-- Тест проверяет и обратное: `agentRequests` не содержит `fs/*` и `terminal/*` у профилей `embedded-*` (так проверяет `test/embedded_agent_test.dart`, группа `local execution`).
+- Тест проверяет и обратное: `agentRequests` не содержит `fs/*` и `terminal/*` у профилей `embedded-*` без `execThroughClient` (так проверяет `test/embedded_agent_test.dart`, группа `local execution`). Путь через клиента включается параметром `execThroughClient: true` открывателя: тогда `exec` и фоновые команды дают `terminal/*`, а `fs/*` по-прежнему не приходят.
 - Файлы в `test/` называйте по теме требования, а имя теста — по сценарию спецификации.
 
 ### Собрать агента над памятью
@@ -329,7 +329,8 @@ void main() {
 | в логе `embedded.agent.late_error` | вторая ошибка пришла, когда агент уже останавливался | обычно следствие первой: смотрите предшествующий `embedded.agent.failed` |
 | в логе `embedded.agent.dispose_failed {step: …}` | шаг остановки бросил исключение; остальные шаги выполнились, `closed` завершён | `step` называет ресурс: `shutdown`, `runtime`, `config_source`, `link`, `http`; ищите причину в соответствующем порту |
 | `dispose()` занимает до пяти секунд | `AcpAgentServer.shutdown(grace: 5 с)` ждёт отмены ходов | если ход зависает, проверьте отмену в инструменте; в тесте с ожидающим разрешением `dispose` сам отменяет ход |
-| клиент не получает `fs/*` и `terminal/*` запросов | у профилей `embedded-*` файлы и команды исполняет хост (`AcpServerConfig.localEnv`); это не дефект | чтобы проверить путь через клиента, нужен профиль `agent-serve` и `scriptedEmbeddedAgentOpener` |
+| клиент не получает `fs/*` запросов | у профилей `embedded-*` файлы исполняет хост (`AcpServerConfig.localEnv`); это не дефект | чтобы проверить `fs/*` через клиента, нужен профиль `agent-serve` и `scriptedEmbeddedAgentOpener` |
+| клиент не получает `terminal/*` запросов от `embedded-*` | `execThroughClient` выключен (по умолчанию), и команды исполняет хост; либо включён, но сработало правило локального исполнения: ищите событие `acp.session.execution` — `reason` равен `host_shell_unsupported` (хост Windows), `client_no_terminal` (клиент не объявил `terminal`: у встроенного профиля без раннера моста объявления нет) или `sandbox_required` | включить `execThroughClient: true`; без раннера моста у клиента команды останутся локальными |
 | путь вне проекта: инструмент вернул `Path is outside the workspace` | `BoundedEnv` ядра отклонил выход за корень сессии (`FileErrorCode.outsideWorkspace`) | так и задумано; ход продолжается, ошибка — результат для модели |
 | кнопка «Перенести секреты» не пропала после переноса | `secretsInConfig` вычисляется один раз при открытии | переподключить агента: признак обновится |
 | `mcpStatus(sessionId)` вернул `null` | сессия неизвестна или уже закрыта | брать порт у открытой сессии; без MCP-серверов порт есть, его `servers` пуст |

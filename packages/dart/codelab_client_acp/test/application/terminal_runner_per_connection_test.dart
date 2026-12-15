@@ -6,8 +6,8 @@
 // а не раннером приложения с окружением приложения (ENV-6). Раннер выбирается
 // при `connect`/`reconnect` и живёт ровно поколение соединения.
 //
-// Красные тесты: `connect` пока не принимает `terminalRunner`, тест не
-// компилируется (реализация — задача 2.2). Порядок событий задаётся
+// Форма выбора — `TerminalRunnerChoice` (задачи 2.7–2.8, D6 «Форма выбора —
+// закрытая иерархия»). Порядок событий задаётся
 // `Completer`-ами и ожиданием ответов транспорта, без `Future.delayed`.
 
 import 'dart:async';
@@ -32,7 +32,7 @@ void main() {
     );
     addTearDown(client.dispose);
 
-    await client.connect(next, terminalRunner: runnerB);
+    await client.connect(next, terminal: ConnectionTerminalRunner(runnerB));
     expect(_initializeTerminalCapability(next), isTrue);
     next.drainSentMessages();
     await _createSession(client, next);
@@ -47,17 +47,65 @@ void main() {
     expect(runnerA.started, isEmpty);
   });
 
-  test('соединение без раннера: у клиента нет раннера конструктора и connect '
-      'без terminalRunner — initialize шлёт terminal: false', () async {
-    final initial = FakeAcpTransport();
-    final next = FakeAcpTransport();
-    final client = AcpClientApplication(transport: initial);
-    addTearDown(client.dispose);
+  test(
+    'явно без терминалов: NoTerminalRunner при раннере конструктора — '
+    'terminal: false, terminal/create — ошибка, раннер A не вызван',
+    () async {
+      final runnerA = FakeTerminalProcessRunner();
+      final initial = FakeAcpTransport();
+      final next = FakeAcpTransport();
+      final client = AcpClientApplication(
+        transport: initial,
+        terminalProcessRunner: runnerA,
+      );
+      addTearDown(client.dispose);
 
-    await client.connect(next);
+      await client.connect(next, terminal: const NoTerminalRunner());
+      expect(_initializeTerminalCapability(next), isFalse);
+      next.drainSentMessages();
+      await _createSession(client, next);
+      next.drainSentMessages();
 
-    expect(_initializeTerminalCapability(next), isFalse);
-  });
+      final response = _nextResponse(next);
+      next.emitInbound(_createRequest(id: 1));
+      final sent = await response;
+
+      expect(sent.error, isNotNull);
+      expect(runnerA.started, isEmpty);
+    },
+  );
+
+  test(
+    'по умолчанию (ApplicationTerminalRunner) — раннер конструктора',
+    () async {
+      final runnerA = FakeTerminalProcessRunner();
+      final next = FakeAcpTransport();
+      final client = AcpClientApplication(
+        transport: FakeAcpTransport(),
+        terminalProcessRunner: runnerA,
+      );
+      addTearDown(client.dispose);
+
+      await client.connect(next);
+
+      expect(_initializeTerminalCapability(next), isTrue);
+    },
+  );
+
+  test(
+    'соединение без раннера: у клиента нет раннера конструктора и connect '
+    'connect с выбором по умолчанию — initialize шлёт terminal: false',
+    () async {
+      final initial = FakeAcpTransport();
+      final next = FakeAcpTransport();
+      final client = AcpClientApplication(transport: initial);
+      addTearDown(client.dispose);
+
+      await client.connect(next);
+
+      expect(_initializeTerminalCapability(next), isFalse);
+    },
+  );
 
   test('поздний terminal/create прежнего поколения отбрасывается до раннера: '
       'после reconnect с другим раннером процесс не стартует', () async {
@@ -68,7 +116,7 @@ void main() {
     final client = AcpClientApplication(transport: FakeAcpTransport());
     addTearDown(client.dispose);
 
-    await client.connect(first, terminalRunner: runnerA);
+    await client.connect(first, terminal: ConnectionTerminalRunner(runnerA));
     first.inner.drainSentMessages();
     await _createSession(client, first.inner);
     first.inner.drainSentMessages();
@@ -76,7 +124,7 @@ void main() {
     await client.reconnect(
       ReconnectCommand(
         transportFactory: () async => second,
-        terminalRunner: runnerB,
+        terminal: ConnectionTerminalRunner(runnerB),
       ),
     );
     // Запрос приходит по транспорту прежнего поколения уже после замены.

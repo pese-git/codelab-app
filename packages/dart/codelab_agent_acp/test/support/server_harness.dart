@@ -107,6 +107,10 @@ final class ServerHarness {
   /// из него признак «обычный файл» (`FileSystem.stat`), без которого
   /// исключения E1–E3 для скриптов навыков не действуют (fail closed, D17).
   ///
+  /// [hostFiles] — `AgentCoreServices.hostFiles`: без него корни навыков вне
+  /// рабочей папки не строятся, и `exec` в каталоге навыка не отличается от
+  /// любого другого `cwd` вне корня (design.md `add-agent-skills`, D5, D17).
+  ///
   /// [localEnv] — `AcpServerConfig.localEnv`: env сессии от хоста вместо
   /// `fs/*` и `terminal/*` клиента (design.md change
   /// `add-embedded-agent-mode`, D4).
@@ -169,6 +173,7 @@ final class ServerHarness {
     ProjectFilesSource? projectFiles,
     SkillFilesSource? skillFiles,
     ExecutionEnv? baseEnv,
+    ExecutionEnv? hostFiles,
     List<String> trustedProjects = const [],
     ConfigSource? configSource,
     ProjectConfigLoader? projectConfig,
@@ -221,6 +226,7 @@ final class ServerHarness {
         mcp: mcp?.call(clock),
         projectFiles: projectFiles,
         skillFiles: skillFiles,
+        hostFiles: hostFiles,
         lastModel: lastModel,
       ),
       config:

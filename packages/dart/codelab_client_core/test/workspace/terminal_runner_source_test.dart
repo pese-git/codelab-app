@@ -52,6 +52,22 @@ final class _SourceResolver extends _PlainResolver
   TerminalProcessRunner? terminalRunnerFor(ConnectionProfile profile) => runner;
 }
 
+/// Источник раннера, чей `terminalRunnerFor` бросает исключение.
+final class _ThrowingSourceResolver extends _PlainResolver
+    implements TerminalRunnerSource {
+  _ThrowingSourceResolver(super.transports);
+
+  var throwing = false;
+
+  @override
+  TerminalProcessRunner? terminalRunnerFor(ConnectionProfile profile) {
+    if (throwing) {
+      throw StateError('source failed');
+    }
+    return null;
+  }
+}
+
 enum _Via { connect, reconnect }
 
 void main() {
@@ -190,4 +206,52 @@ void main() {
       });
     });
   }
+
+  // Сбой источника раннера — ошибка подключения, а не потерянное исключение
+  // (§9, §12; ревью итерации 1, находка по `_terminalChoice` вне `try`).
+  group('сбой источника раннера', () {
+    late AcpClientApplication application;
+    late _ThrowingSourceResolver resolver;
+    late ClientWorkspace workspace;
+    late List<FakeAcpTransport> transports;
+
+    setUp(() async {
+      application = AcpClientApplication(transport: FakeAcpTransport());
+      addTearDown(application.dispose);
+      transports = [FakeAcpTransport(), FakeAcpTransport()];
+      resolver = _ThrowingSourceResolver(transports);
+      workspace = ClientWorkspace(
+        backend: AcpClientBackend(application),
+        resolvers: [resolver],
+      );
+      addTearDown(workspace.dispose);
+      await workspace.restoreProject();
+    });
+
+    test(
+      'connect: исключение выходит наружу и публикуется как failed',
+      () async {
+        resolver.throwing = true;
+
+        await expectLater(
+          workspace.connect(_embedded, projectDirectory: '/work'),
+          throwsA(isA<StateError>()),
+        );
+
+        expect(workspace.current.connection, isA<ConnectionFailed>());
+      },
+    );
+
+    test(
+      'reconnect: исключение выходит наружу и публикуется как failed',
+      () async {
+        await workspace.connect(_embedded, projectDirectory: '/work');
+        resolver.throwing = true;
+
+        await expectLater(workspace.reconnect(), throwsA(isA<StateError>()));
+
+        expect(workspace.current.connection, isA<ConnectionFailed>());
+      },
+    );
+  });
 }

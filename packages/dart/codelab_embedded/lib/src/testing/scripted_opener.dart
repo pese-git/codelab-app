@@ -50,6 +50,10 @@ import '../embedded_agent_config.dart';
 /// процессы, сирота прошлого запуска) нужна живая проверка, поэтому он
 /// передаёт `localProcessProbe: true` — тогда в службы кладётся
 /// `LocalProcessProbe()`.
+///
+/// [execThroughClient] (change `show-embedded-exec-output`, D3): по умолчанию
+/// `false`, фикстуры корпуса с `embedded-cli` не меняются; `true` включает
+/// команды через `terminal/*` клиента.
 EmbeddedAgentOpener scriptedEmbeddedAgentOpener({
   required Map<String, Object?> llm,
   required String codelabHome,
@@ -59,6 +63,7 @@ EmbeddedAgentOpener scriptedEmbeddedAgentOpener({
   String? sessionsDir,
   List<String> models = const [],
   bool localProcessProbe = false,
+  bool execThroughClient = false,
   Clock clock = const SystemClock(),
   IdGenerator? ids,
   void Function(EmbeddedAgentConfig config, EmbeddedHostServices services)?
@@ -117,6 +122,7 @@ EmbeddedAgentOpener scriptedEmbeddedAgentOpener({
       core: loaded.config!,
       host: loaded.host!,
       hostPaths: hostPaths,
+      execThroughClient: execThroughClient,
     );
     final services = EmbeddedHostServices(
       baseEnv: env,
