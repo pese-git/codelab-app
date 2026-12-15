@@ -222,8 +222,8 @@ API и решения — в [design.md change](../../../../openspec/changes/arc
 * Встроенные профили исполняют файлы и команды через `AcpServerConfig.localEnv`
   (agent-core-architecture §13.1): при `services.baseEnv = LocalExecutionEnv` сервер иначе отдал бы
   их клиенту через `fs/*` и `terminal/*` (D4).
-  **Пересмотрено change `show-embedded-exec-output`** (D1–D14; реализован в ветке
-  `feature/show-embedded-exec-output`, в `develop` не влит): файлы по-прежнему исполняет хост, а
+  **Пересмотрено change `show-embedded-exec-output`** (D1–D14; влит в
+  `develop`): файлы по-прежнему исполняет хост, а
   команды — через `terminal/*` клиента по тому же `InProcessAcpLink`, если composition root открыл
   агента с `EmbeddedAgentConfig.execThroughClient: true` (desktop и CLI задают `true`, сценарный
   открыватель — `false`) и сработало правило 4 выбора исполнения (agent-core-architecture §13.1:
