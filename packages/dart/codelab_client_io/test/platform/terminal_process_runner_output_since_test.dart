@@ -4,12 +4,17 @@
 // подряд», «Вытеснение буфером outputByteLimit», «Граница символа»; design.md
 // D4).
 //
-// Красный тест: в `IoTerminalProcessRunner` метод пока заглушка и бросает
-// `UnimplementedError`. Синхронизация — через `waitForExit`, без
-// `Future.delayed`: вывод к моменту выхода уже дочитан.
+// Задача 2.10e (исправления ревью итерации 2): поле `to` и нормализация
+// вывода в UTF-8 при записи в буфер (требование «Нормализация вывода
+// terminal-процесса в UTF-8»; D4 «Позиции — байты нормализованного вывода»).
+// Красные по поведению — тесты нормализации: `outputSince` пока читает сырые
+// байты пайпа. Синхронизация — через `waitForExit`, без `Future.delayed`:
+// вывод к моменту выхода уже дочитан; промежуточные состояния проверяются на
+// каждом сигнале `changes` (инвариант «половина символа в буфер не попадает»).
 @TestOn('!windows')
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:codelab_client_acp/codelab_client_acp.dart';
@@ -39,6 +44,7 @@ void main() {
     final read = handle.outputSince(6, 1024);
 
     expect(read.from, 6);
+    expect(read.to, 12);
     expect(read.text, 'world\n');
     expect(read.total, 12);
   });
@@ -81,6 +87,7 @@ void main() {
     expect(read.text, isNotEmpty);
     expect(handle.output.endsWith(read.text), isTrue);
     expect(read.from + utf8.encode(read.text).length, 200);
+    expect(read.to, 200);
     expect(read.total, 200);
   });
 
@@ -101,21 +108,12 @@ void main() {
     final shortLimit = handle.outputSince(0, 3);
 
     expect(fromMiddle.from, 2);
+    expect(fromMiddle.to, 4);
     expect(fromMiddle.text, 'ж');
     expect(fromMiddle.total, 4);
     expect(shortLimit.from, 0);
+    expect(shortLimit.to, 2);
     expect(shortLimit.text, 'ё');
-  });
-
-  test('незавершённая на конце буфера последовательность в text не '
-      'входит, total её считает', () async {
-    // 0xD1 — первый байт `ё` без продолжения: процесс выходит, не дописав.
-    final handle = await _run(r"printf 'a\321'");
-
-    final read = handle.outputSince(0, 1024);
-
-    expect(read.text, 'a');
-    expect(read.total, 2);
   });
 
   test('символ, разрезанный между чанками пайпа, читается целым после '
@@ -126,6 +124,7 @@ void main() {
 
     expect(read.text, 'ё');
     expect(read.from, 0);
+    expect(read.to, 2);
     expect(read.total, 2);
   });
 
@@ -144,5 +143,144 @@ void main() {
 
     expect(() => handle.outputSince(-1, 10), throwsArgumentError);
     expect(() => handle.outputSince(0, 0), throwsArgumentError);
+  });
+
+  group('нормализация вывода в UTF-8 (2.10e)', () {
+    test('неверный байт в середине: output — a�b\nc\n, to и total — 8, '
+        'чтение с 6 даёт c\n', () async {
+      // 61 FF 62 0A, затем 63 0A: байт FF неверен в UTF-8.
+      final handle = await _run(r"printf 'a\377b\n'; printf 'c\n'");
+
+      final all = handle.outputSince(0, 1024);
+      final tail = handle.outputSince(6, 1024);
+
+      expect(handle.output, 'a\u{FFFD}b\nc\n');
+      expect(all.from, 0);
+      expect(all.to, 8);
+      expect(all.total, 8);
+      expect(tail.from, 6);
+      expect(tail.to, 8);
+      expect(tail.text, 'c\n');
+    });
+
+    test('символ, разрезанный чанками пайпа: половина в буфер не попадает '
+        'ни на одном сигнале changes, итог — ё\n, to и total — 3', () async {
+      final handle = await const IoTerminalProcessRunner().start(
+        command: 'sh',
+        args: ['-c', r"printf '\321'; sleep 0.2; printf '\221\n'"],
+        env: const {},
+        cwd: '.',
+      );
+      final observed = <({int total, String output, String since})>[];
+      handle.changes.listen(
+        (_) => observed.add((
+          total: handle.outputSince(0, 1024).total,
+          output: handle.output,
+          since: handle.outputSince(0, 1024).text,
+        )),
+      );
+      await handle.waitForExit().timeout(const Duration(seconds: 10));
+
+      for (final state in observed) {
+        expect(state.output, isNot(contains('\u{FFFD}')));
+        expect(state.since, isNot(contains('\u{FFFD}')));
+        expect(state.total, anyOf(0, 3), reason: 'половина символа в total');
+      }
+      final read = handle.outputSince(0, 1024);
+      expect(read.text, 'ё\n');
+      expect(read.to, 3);
+      expect(read.total, 3);
+      expect(handle.output, 'ё\n');
+    });
+
+    test('чередование stdout и stderr внутри символа: каждый пайп со своим '
+        'декодером, U+FFFD нет', () async {
+      // stdout: D1 ... 91; stderr между ними: `x`.
+      final handle = await _run(
+        r"printf '\321'; sleep 0.2; printf x >&2; sleep 0.2; printf '\221'",
+      );
+
+      expect(handle.output, 'xё');
+      expect(handle.output, isNot(contains('\u{FFFD}')));
+      expect(handle.outputSince(0, 1024).total, 3);
+    });
+
+    test('незавершённая последовательность при выходе: к exited и до '
+        'закрытия changes output — a�, total — 4', () async {
+      final handle = await const IoTerminalProcessRunner().start(
+        command: 'sh',
+        args: ['-c', r"printf 'a\321'"],
+        env: const {},
+        cwd: '.',
+      );
+      final lastSeen = Completer<({String output, int total})>();
+      ({String output, int total})? atLastSignal;
+      handle.changes.listen(
+        (_) => atLastSignal = (
+          output: handle.output,
+          total: handle.outputSince(0, 1024).total,
+        ),
+        onDone: () => lastSeen.complete(atLastSignal),
+      );
+
+      final state = await handle.waitForExit().timeout(
+        const Duration(seconds: 10),
+      );
+      final last = await lastSeen.future.timeout(const Duration(seconds: 10));
+
+      expect(state, isA<TerminalProcessExited>());
+      // К моменту exited сброс уже сделан: U+FFFD на месте D1 (3 байта).
+      expect(handle.output, 'a\u{FFFD}');
+      expect(handle.outputSince(0, 1024).total, 4);
+      expect(handle.outputSince(0, 1024).to, 4);
+      // Последний сигнал changes уже видит сброшенный хвост.
+      expect(last.output, 'a\u{FFFD}');
+      expect(last.total, 4);
+    });
+
+    test('неверные байты и вытеснение: total — 300, буфер — 21 целый '
+        'U+FFFD (63 байта), from — 237, to — 300', () async {
+      final handle = await _run(
+        "head -c 100 /dev/zero | tr '\\0' '\\377'",
+        byteLimit: 64,
+      );
+
+      final read = handle.outputSince(0, 1024);
+
+      expect(read.total, 300);
+      expect(handle.output, '\u{FFFD}' * 21);
+      expect(utf8.encode(handle.output).length, 63);
+      expect(read.from, 237);
+      expect(read.to, 300);
+      expect(read.text, '\u{FFFD}' * 21);
+    });
+
+    test('свойство: to == from + bytes(text) и to <= total для любого '
+        'offset на выводе с неверными байтами', () async {
+      // Верные и неверные последовательности вперемешку: оборванная
+      // трёхбайтная, лишний байт продолжения, суррогат, 4-байтная, `ё`.
+      final handle = await _run(
+        r"printf 'a\377b\342\202z\200\355\240\200\360\237\230\200\321\221\n'",
+      );
+      final expected = utf8.decode([
+        0x61, 0xFF, 0x62, 0xE2, 0x82, 0x7A, 0x80, //
+        0xED, 0xA0, 0x80, 0xF0, 0x9F, 0x98, 0x80, 0xD1, 0x91, 0x0A,
+      ], allowMalformed: true);
+      final total = utf8.encode(expected).length;
+
+      expect(handle.output, expected);
+      for (var offset = 0; offset <= total + 2; offset++) {
+        for (final maxBytes in [1, 2, 3, 5, 1024]) {
+          final read = handle.outputSince(offset, maxBytes);
+          expect(
+            read.to,
+            read.from + utf8.encode(read.text).length,
+            reason: 'offset $offset, maxBytes $maxBytes',
+          );
+          expect(read.to, lessThanOrEqualTo(read.total));
+          expect(read.total, total);
+        }
+      }
+    });
   });
 }

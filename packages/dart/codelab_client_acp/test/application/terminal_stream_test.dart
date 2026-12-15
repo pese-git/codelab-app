@@ -84,7 +84,7 @@ void main() {
   tearDown(() => h.dispose());
 
   Future<TerminalHarness> start(
-    ManualTerminalHandle handle, {
+    TerminalProcessHandle handle, {
     AgentCapabilities? agent = _negotiated,
   }) => TerminalHarness.start(
     runner: QueueTerminalRunner([handle]),
@@ -332,6 +332,35 @@ void main() {
       }
       expect(expected, 4);
       expect(_exits(h.fake).single['outputBytes'], 4);
+    });
+  });
+
+  group('Неверные байты в потоке (2.10e)', () {
+    test('нормализованные позиции: offset 0 и 6 (или один output) без '
+        'пропусков, exit — outputBytes 8', () async {
+      // Фейк из `codelab_acp_testing` нормализует сырые байты как адаптер
+      // (`appendBytes`); `ManualTerminalHandle` сырые байты не нормализует.
+      final process = FakeTerminalProcessHandle();
+      h = await start(process);
+      await h.startTurn();
+      await h.createTerminal(1, stream: 's1');
+
+      process.appendBytes([0x61, 0xFF, 0x62, 0x0A]); // a, неверный байт, b
+      await timers.settle();
+      process
+        ..appendBytes([0x63, 0x0A])
+        ..exit(exitCode: 0);
+      await timers.settle();
+
+      final outputs = _outputs(h.fake);
+      expect(outputs.map((o) => o['text']).join(), 'a\u{FFFD}b\nc\n');
+      var expected = 0;
+      for (final o in outputs) {
+        expect(o['offset'], expected, reason: 'пропуск или повтор смещения');
+        expected += _bytes(o['text']! as String);
+      }
+      expect(expected, 8);
+      expect(_exits(h.fake).single['outputBytes'], 8);
     });
   });
 

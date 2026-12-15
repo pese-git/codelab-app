@@ -36,10 +36,12 @@ final class _CutTailHandle implements TerminalProcessHandle {
   ({String text, bool cut}) outputTail(int maxBytes) =>
       (text: 'x\n', cut: true);
 
-  /// Фейк без потока терминала: `outputSince` не читается (задача 2.2a).
+  /// Фейк без потока терминала: `outputSince` не читается (задачи 2.2a, 2.10e).
   @override
-  ({int from, String text, int total}) outputSince(int offset, int maxBytes) =>
-      (from: offset, text: '', total: 0);
+  ({int from, int to, String text, int total}) outputSince(
+    int offset,
+    int maxBytes,
+  ) => (from: offset, to: offset, text: '', total: 0);
 
   @override
   bool get truncated => false;

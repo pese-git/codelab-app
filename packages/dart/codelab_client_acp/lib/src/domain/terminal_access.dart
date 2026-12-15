@@ -75,25 +75,28 @@ abstract interface class TerminalProcessHandle {
   ({String text, bool cut}) outputTail(int maxBytes);
 
   /// Вывод процесса с байтовой позиции [offset]: не больше [maxBytes] байт
-  /// целых символов, позиция начала и полный объём вывода.
+  /// целых символов, позиции начала и конца чтения и полный объём вывода.
   ///
   /// Почему: поток `_codelab/terminal/output` (change
   /// `stream-background-job-output`, D4) читает приращения вывода с курсора,
   /// а не держит вторую копию вывода рядом с буфером адаптера.
   ///
   /// Контракт (spec `acp-terminal-client` «Чтение вывода terminal-процесса с
-  /// позиции»): `total` — полный объём вывода в байтах UTF-8 без учёта
-  /// усечения `outputByteLimit`; `from` — [offset], если байт ещё в буфере,
-  /// иначе позиция начала буфера, выровненная вперёд до границы символа;
-  /// `text` — целые символы с `from`, не больше [maxBytes] байт, без
-  /// незавершённой на конце буфера последовательности. Метод не меняет буфер,
+  /// позиции»): все позиции — байты UTF-8 **нормализованного** вывода
+  /// (требование «Нормализация вывода terminal-процесса в UTF-8», D4
+  /// «Позиции — байты нормализованного вывода»). `total` — полный объём
+  /// вывода без учёта усечения `outputByteLimit`; `from` — [offset], если
+  /// байт ещё в буфере, иначе позиция начала буфера, выровненная вперёд до
+  /// границы символа; `text` — целые символы с `from`, не больше [maxBytes]
+  /// байт; `to` — позиция конца прочитанного: `to == from +
+  /// utf8.encode(text).length` и `to <= total`. Метод не меняет буфер,
   /// [output], [outputTail] и [truncated]; `offset < 0` или `maxBytes < 1` —
   /// [ArgumentError]. Реализация читает за время, пропорциональное
   /// [maxBytes].
-  ///
-  /// ЗАГЛУШКА красных тестов (задача 2.2a): реализации порта пока бросают
-  /// [UnimplementedError].
-  ({int from, String text, int total}) outputSince(int offset, int maxBytes);
+  ({int from, int to, String text, int total}) outputSince(
+    int offset,
+    int maxBytes,
+  );
 
   /// The process's current state — `running`, or `exited` with whatever
   /// exit code/signal the OS reported (including after a [kill]).

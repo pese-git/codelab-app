@@ -391,6 +391,37 @@ void main() {
       expect(h.logger.eventsOf('acp.terminal.stream_gap'), isEmpty);
     });
 
+    test('текст с символом замены: a\u{FFFD}b (6 байт) и c с offset 6, exit '
+        'с outputBytes 8 — вывод без строки о потере и без stream_gap '
+        '(сценарий «Текст с символом замены»)', () async {
+      final (client, sessionId, stream) = await startJob();
+      await sendOutput(
+        client,
+        sessionId: sessionId,
+        stream: stream,
+        offset: 0,
+        text: 'a\u{FFFD}b\n',
+      );
+      await sendOutput(
+        client,
+        sessionId: sessionId,
+        stream: stream,
+        offset: 6,
+        text: 'c\n',
+      );
+      await sendExit(
+        client,
+        sessionId: sessionId,
+        stream: stream,
+        outputBytes: 8,
+      );
+
+      final text = await readOutput(client, sessionId);
+      expect(text, contains(escaped('a\u{FFFD}b\nc\n')));
+      expect(text, isNot(contains(gapNote)));
+      expect(h.logger.eventsOf('acp.terminal.stream_gap'), isEmpty);
+    });
+
     test('пропуск: output с offset 20 после 12 байт добавляет строку о '
         'потере и текст; лог acp.terminal.stream_gap без текста', () async {
       final (client, sessionId, stream) = await startJob();
@@ -508,6 +539,16 @@ void main() {
       for (final event in dropped) {
         expect(event.fields['reason'], isNotNull);
         expect('${event.fields}', isNot(contains('alien')));
+      }
+      // `unknown_stream` не несёт значения `stream`: это строка клиента
+      // произвольной длины (design.md D4, «Приём у агента»;
+      // `observability.md` §35).
+      final unknown = dropped.where(
+        (e) => e.fields['reason'] == 'unknown_stream',
+      );
+      expect(unknown, isNotEmpty);
+      for (final event in unknown) {
+        expect(event.fields.containsKey('stream'), isFalse);
       }
     });
 

@@ -90,7 +90,10 @@ final class ManualTerminalHandle implements TerminalProcessHandle {
   /// Контракт порта `outputSince` (spec `acp-terminal-client` «Чтение вывода
   /// terminal-процесса с позиции»), O(N) допустимо для тестового двойника.
   @override
-  ({int from, String text, int total}) outputSince(int offset, int maxBytes) {
+  ({int from, int to, String text, int total}) outputSince(
+    int offset,
+    int maxBytes,
+  ) {
     if (offset < 0 || maxBytes < 1) {
       throw ArgumentError('offset >= 0 and maxBytes >= 1 required');
     }
@@ -128,9 +131,11 @@ final class ManualTerminalHandle implements TerminalProcessHandle {
         cut = lead;
       }
     }
+    final chunk = _bytes.sublist(index, cut);
     return (
       from: from,
-      text: utf8.decode(_bytes.sublist(index, cut), allowMalformed: true),
+      to: from + chunk.length,
+      text: utf8.decode(chunk, allowMalformed: true),
       total: totalBytes,
     );
   }

@@ -58,6 +58,10 @@ final class FakeTerminalProcessRunner implements TerminalProcessRunner {
   }
 }
 
+/// Пайп вывода фейкового процесса: у каждого свой потоковый декодер UTF-8
+/// ([FakeTerminalProcessHandle.appendBytes]).
+enum FakeOutputPipe { stdout, stderr }
+
 /// Управляемый вручную handle процесса для тестов `terminal/*`.
 ///
 /// Почему: ядру клиента нужен тот же сигнал [changes], что даёт настоящий
@@ -135,7 +139,10 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
   ///
   /// Как использовать: `offset < 0` или `maxBytes < 1` — [ArgumentError].
   @override
-  ({int from, String text, int total}) outputSince(int offset, int maxBytes) {
+  ({int from, int to, String text, int total}) outputSince(
+    int offset,
+    int maxBytes,
+  ) {
     if (offset < 0) {
       throw ArgumentError.value(offset, 'offset', 'must be >= 0');
     }
@@ -162,6 +169,7 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
     }
     return (
       from: bufferStart + index,
+      to: bufferStart + end,
       text: utf8.decode(bytes.sublist(index, end), allowMalformed: true),
       total: _totalBytes,
     );
@@ -209,6 +217,17 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
       _truncated = true;
     }
   }
+
+  /// Дописывает сырые байты с той же нормализацией UTF-8, что у
+  /// `IoTerminalProcessRunner` (spec `acp-terminal-client` «Нормализация
+  /// вывода terminal-процесса в UTF-8»): [pipe] — пайп, у каждого свой
+  /// потоковый декодер.
+  ///
+  /// ЗАГЛУШКА красных тестов 2.10e: реализация — в исправлении.
+  void appendBytes(
+    List<int> bytes, {
+    FakeOutputPipe pipe = FakeOutputPipe.stdout,
+  }) => throw UnimplementedError('appendBytes: задача 2.10e');
 
   void _signalChange() {
     if (!_changes.isClosed) {

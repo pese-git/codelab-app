@@ -142,7 +142,10 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
   /// последовательности (она войдёт в следующее чтение, когда допишется).
   /// Буфер, [output], [outputTail] и [truncated] не меняются.
   @override
-  ({int from, String text, int total}) outputSince(int offset, int maxBytes) {
+  ({int from, int to, String text, int total}) outputSince(
+    int offset,
+    int maxBytes,
+  ) {
     if (offset < 0) {
       throw ArgumentError.value(offset, 'offset', 'must be >= 0');
     }
@@ -153,7 +156,7 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
     final bufferStart = total - _size;
     var from = offset < bufferStart ? bufferStart : offset;
     if (from >= total) {
-      return (from: total, text: '', total: total);
+      return (from: total, to: total, text: '', total: total);
     }
     final length = maxBytes < total - from ? maxBytes : total - from;
 
@@ -206,12 +209,16 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
         end = lead;
       }
     }
+    // ЗАГЛУШКА красных тестов 2.10e: `to` считается по тексту; настоящая
+    // нормализация (декодер на пайп при записи) ещё не сделана.
+    final text = utf8.decode(
+      Uint8List.sublistView(bytes, start, end),
+      allowMalformed: true,
+    );
     return (
       from: from,
-      text: utf8.decode(
-        Uint8List.sublistView(bytes, start, end),
-        allowMalformed: true,
-      ),
+      to: from + utf8.encode(text).length,
+      text: text,
       total: total,
     );
   }

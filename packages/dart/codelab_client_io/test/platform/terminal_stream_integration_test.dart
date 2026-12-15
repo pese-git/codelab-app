@@ -4,8 +4,9 @@
 // агента», сценарии «Терминал с потоком», «Многобайтный символ на границе
 // чанков»; design.md D4).
 //
-// Красный тест: отправитель `_codelab/terminal/*` появится в задаче 2.4, а
-// `outputSince` адаптера — в 2.2a (сейчас заглушка). Синхронизация — по
+// Задача 2.10e: сценарий «Неверные байты в потоке» — смещения без пропусков
+// при нормализации вывода (красный, пока адаптер кладёт в буфер сырые байты).
+// Синхронизация — по
 // уведомлению `exit`, которое ждёт поток `FakeAcpTransport.sent`, с
 // таймаутом тестового раннера; `Future.delayed` не используется (процесс
 // сам выдерживает паузы между порциями вывода через `sleep`).
@@ -167,5 +168,23 @@ void main() {
     final exit = (stream.last.params! as Map).cast<String, Object?>();
     expect((exit['exitStatus']! as Map)['exitCode'], 3);
     expect(exit['outputBytes'], 4);
+  });
+
+  test('неверные байты в потоке (2.10e): смещения без пропусков, offset '
+      'второго output — 6, outputBytes — 8', () async {
+    // 61 FF 62 0A, пауза, 63 0A: FF заменяется U+FFFD (3 байта).
+    final stream = await runStreamed(
+      r"printf 'a\377b\n'; sleep 0.2; printf 'c\n'",
+    );
+
+    final out = outputs(stream);
+    expect(out.map((o) => o['text']).join(), 'a\u{FFFD}b\nc\n');
+    var expected = 0;
+    for (final o in out) {
+      expect(o['offset'], expected, reason: 'пропуск или повтор смещения');
+      expected += utf8.encode(o['text']! as String).length;
+    }
+    expect(expected, 8);
+    expect((stream.last.params! as Map)['outputBytes'], 8);
   });
 }
