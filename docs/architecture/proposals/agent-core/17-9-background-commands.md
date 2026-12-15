@@ -2,9 +2,9 @@
 
 > Часть [архитектуры ядра агента CodeLab](../agent-core-architecture.md). Status: Accepted. Общие соглашения, термины и порядок чтения — в оглавлении.
 >
-> **Статус реализации (сверено 2026-12-15 с кодом `develop` на `91c29b22`: итерации 1–3 change `add-background-jobs` влиты — PR #621, #622, #627, change архивирован 2026-12-13, `openspec/changes/archive/2026-12-13-add-background-jobs/`; итерации 1 и 2 change `stream-background-job-output` влиты — PR #632, #633, change не архивирован).**
+> **Статус реализации (сверено 2026-12-16 с кодом `develop` на `013c2197`: итерации 1–3 change `add-background-jobs` влиты — PR #621, #622, #627, change архивирован 2026-12-13, `openspec/changes/archive/2026-12-13-add-background-jobs/`; change `stream-background-job-output` выполнен полностью — итерации 1 и 2 (PR #632, #633) и остаток после `show-embedded-exec-output` (PR #637), архивирован 2026-12-16, `openspec/changes/archive/2026-12-16-stream-background-job-output/`).**
 >
-> **Реализовано change `stream-background-job-output`** (`openspec/changes/stream-background-job-output/`): итерация 1 (модель B, PR #632) — расширение `background`: `_meta.codelab.background` на кадрах вызова `exec`, уведомления `_codelab/background/output|exit`, догон после `session/load`, запрос `_codelab/background/kill` (§13.12.1; `codelab_agent_acp/lib/src/background_extension.dart`, `agent_server.dart`); доступ хоста `AgentSession.backgroundJobs` → `SessionBackgroundJobs` (`list`, `slice`, `outputChanged`, `stopByUser`; `codelab_agent_core/lib/src/jobs/session_background_jobs.dart`) и `JobKillReason.user` с уведомлением `The background command was stopped by the user.` (§17.9.2.2); представление вывода и остановка в клиенте. Итерация 2 (модель A, PR #633) — `terminalEvents`: `BackgroundOutputSource` и `BackgroundProcess.outputSource` (`env/background_shell.dart`), путь `stream` в `JobManager`, приём `_codelab/terminal/*` (`codelab_agent_acp/lib/src/terminal_events.dart`), отправитель потока и `TerminalProcessHandle.outputSince` на стороне клиента (§17.9.2.1, §17.9.8). Не реализовано: встроенный агент через терминал клиента с остановкой и потоком (задачи 1.9a, 2.10c change) — ждёт change `show-embedded-exec-output`, в `develop` кода `execThroughClient` нет. Объём и отклонения — раздел «Реализация в change `stream-background-job-output`» ниже.
+> **Реализовано change `stream-background-job-output`** (`openspec/changes/archive/2026-12-16-stream-background-job-output/`): итерация 1 (модель B, PR #632) — расширение `background`: `_meta.codelab.background` на кадрах вызова `exec`, уведомления `_codelab/background/output|exit`, догон после `session/load`, запрос `_codelab/background/kill` (§13.12.1; `codelab_agent_acp/lib/src/background_extension.dart`, `agent_server.dart`); доступ хоста `AgentSession.backgroundJobs` → `SessionBackgroundJobs` (`list`, `slice`, `outputChanged`, `stopByUser`; `codelab_agent_core/lib/src/jobs/session_background_jobs.dart`) и `JobKillReason.user` с уведомлением `The background command was stopped by the user.` (§17.9.2.2); представление вывода и остановка в клиенте. Итерация 2 (модель A, PR #633) — `terminalEvents`: `BackgroundOutputSource` и `BackgroundProcess.outputSource` (`env/background_shell.dart`), путь `stream` в `JobManager`, приём `_codelab/terminal/*` (`codelab_agent_acp/lib/src/terminal_events.dart`), отправитель потока и `TerminalProcessHandle.outputSince` на стороне клиента (§17.9.2.1, §17.9.8). Остаток после change `show-embedded-exec-output` (PR #637): встроенный агент через терминал клиента (`execThroughClient`) получает метку `kind: terminal`, остановку `_codelab/background/kill` → `terminal/kill` и один `terminal/release` и поток `terminalEvents` без правок кода — это закрепляют тесты-стражи (`codelab_embedded/test/exec_through_client_test.dart`, задача 1.9a; `codelab_agent_acp/test/shell_through_client_test.dart`, задача 2.10c); кольцо кусков `JobOutputSink` переведено на `ListQueue` с вытеснением головы за O(1) (`jobs/job_output_sink.dart`, задача 2.16): задержка цикла событий агента на пути потока снята с 100–350 мс до p99 ≈ 3 мс (замер 2.15, design.md change D16). Открытых задач нет; вопросы Q19, Q20, Q22 change архивированы с предложенными ответами (реализованы как предложено). Объём и отклонения — раздел «Реализация в change `stream-background-job-output`» ниже.
 >
 > Реализовано change `add-background-jobs`: итерация 1 (влита в `develop`, PR #621, `b54de09e`) — `JobManager` (`codelab_agent_core/lib/src/jobs/`), `exec run_in_background`, инструменты `job_output` и `job_kill`, уведомления в процессе, ключ `jobs.enabled` на странице General приложения; итерация 2 — записи `job` в журнале (`JobRecord` в `records.dart`; события `JobStarted`/`JobSettled` менеджера), порт `ProcessProbe` и `LocalProcessProbe` (`codelab_agent_io`) в хостах `codelab_embedded` и `apps/codelab_agent`, восстановление сирот при открытии сессии (`job_recovery.dart`: исходы `killed`/`gone`/`left`/`unknown`, живой владелец — запись не трогается, лог `owner_alive`), уведомление ровно один раз после сбоя, пределы 64 записи и 16 владельцев на открытие, сквозной e2e CLI (D17.1); итерация 3 — внешний режим через `terminal/*` клиента (`AcpClientBackgroundEnv` и `_AcpTerminalProcess` в `codelab_agent_acp/lib/src/acp_client_env.dart`, выбор при `session/new` и `session/load` по `clientCapabilities.terminal`, иначе лог `acp.session.background_off`), порт `BackgroundProcess` с `kind`, `snapshot()` → `TerminalSnapshot` и `ExecExit.lost()` (`env/background_shell.dart`), зеркало `TerminalMirror` с линейным поиском якоря и логом `job.output_gap` (`cause`), опрос `JobManager(pollInterval:)` из `jobs.poll_interval`, состояние `lost`, остановка `kill → финальный опрос → release` в одном `killTimeout` (D15.3), блоки терминала в финальном `tool_call_update` только у вызова с `JobStarted` (D15.5), transport `backgroundJobs` у `agent-serve` — `{acp-terminal, local}` (`host/host_profile.dart`). Не реализовано: `serve --local-exec` (перенесён в задачу 5.5 change `add-agent-remote-exec`); вне change — `log`, `yielded`, `logPath` (`jobs.log_max_bytes` с `applied: false`). Объём change и отклонения — раздел «Реализация в change `add-background-jobs`» ниже. После каждой итерации эта шапка сверяется с кодом (задача 4.2 change, `codelab_agent_core/AGENTS.md` §3 (е)).
 >
@@ -173,14 +173,15 @@ steering, §17.7.3.5), S-13 (восстановление после сбоя). 
 
 ## Реализация в change `stream-background-job-output`
 
-> **Статус: итерации 1 и 2 реализованы, влиты в `develop`** (PR #632, #633; сверено 2026-12-15).
-> Клиентская часть построена поверх change `show-terminal-output-in-tool-call` (архивирован
-> 2026-12-15, `openspec/changes/archive/2026-12-15-show-terminal-output-in-tool-call/`). Открыто то,
-> что ждёт change `show-embedded-exec-output` (задачи 1.9a, 2.10c, 2.15). Ниже — то, что change
-> `stream-background-job-output` (`openspec/changes/stream-background-job-output/design.md`,
+> **Статус: change выполнен полностью и архивирован 2026-12-16** (итерации 1 и 2 — PR #632, #633;
+> остаток после change `show-embedded-exec-output` — PR #637; сверено 2026-12-16 с `develop` на
+> `013c2197`). Клиентская часть построена поверх change `show-terminal-output-in-tool-call` (архивирован
+> 2026-12-15, `openspec/changes/archive/2026-12-15-show-terminal-output-in-tool-call/`); встроенный
+> агент через терминал клиента — change `show-embedded-exec-output` (архивирован 2026-12-16,
+> `openspec/changes/archive/2026-12-16-show-embedded-exec-output/`). Ниже — то, что change
+> `stream-background-job-output` (`openspec/changes/archive/2026-12-16-stream-background-job-output/design.md`,
 > D1–D21) добавляет к результату `add-background-jobs`. Где раздел расходится с целевыми §17.9.1–§17.9.16,
-> для этого change действует он; после каждой итерации он и шапка сверяются с кодом (задача 3.2
-> change, `codelab_agent_core/AGENTS.md` §3 (е)).
+> действует он (задача 3.2 change, `codelab_agent_core/AGENTS.md` §3 (е)).
 
 **Зачем.** Пользователь не видит вывод фоновой команды в UI ни в одном режиме: клиент CodeLab не
 показывает блок `terminal` живым, а локальный процесс агента клиенту не виден вовсе. Нужно видеть
@@ -195,8 +196,7 @@ steering, §17.7.3.5), S-13 (восстановление после сбоя). 
 * **модель A — терминал клиента** (`kind: terminal`; `serve` без `--local-exec`, встроенный агент через
   терминал клиента по change `show-embedded-exec-output`): клиент сообщает агенту вывод и выход
   терминала расширением `terminalEvents` вместо опроса; UI показывает снимок своего терминала (change
-  `show-terminal-output-in-tool-call`), остановка — тем же `_codelab/background/kill`. Итерация 2, может
-  быть отложена (Q12, Q20).
+  `show-terminal-output-in-tool-call`), остановка — тем же `_codelab/background/kill`. Итерация 2.
 
 **Пересмотрено 2026-12-14 (решение пользователя Q15).** Встроенный агент с `execThroughClient` и
 `terminal` клиента исполняет фон через терминал клиента — это делает change
@@ -222,13 +222,25 @@ steering, §17.7.3.5), S-13 (восстановление после сбоя). 
 `killedBy: "user"` и `ownerPid` (уведомление встаёт в очередь этого процесса, §17.9.10);
 `JobManager.slice`, `outputChanged`; `SessionBackgroundJobs` и `AgentSession.backgroundJobs` с
 экспортом из бареля. Итерация 2: `BackgroundOutputSource` в `env/background_shell.dart`, путь
-`stream` в `JobManager`, экспорт константы текста заметки о потере.
+`stream` в `JobManager`, экспорт константы текста заметки о потере. Остаток (задача 2.16): кольцо
+кусков `JobOutputSink` — `ListQueue`, вытеснение головы O(1) вместо `List.removeAt(0)`, который на
+строках `yes` останавливал цикл событий агента на 100–350 мс; контракт `offset`/`truncated` не
+изменился (design.md change, D15 «Стоимость приёма», D16 «Результат после исправления»).
 
 **ACP-адаптер (`codelab_agent_acp`):** итерация 1 — согласование `background`, метка в проекции и
 реплее, отправитель потока на сессию (курсор по `slice`, объединение по `Clock`, `exit` по
 `JobSettled`, сброс при `detach`), догон после `session/load`, обработчик `_codelab/background/kill`;
 итерация 2 — согласование `terminalEvents`, `_meta` в `terminal/create`, реестр потоков в
 `ClientRequests`, приём `_codelab/terminal/*`, процесс терминала с `outputSource` (§13.12.1).
+Встроенный агент через терминал клиента (`execThroughClient`) получает метку `kind: terminal`,
+остановку и поток без отдельной проводки: метка берётся из задачи, а `ClientShellOverlayEnv`
+отдаёт `spawn` в `AcpClientBackgroundEnv` с потоком (тесты-стражи задач 1.9a и 2.10c).
+
+**Принятые как есть особенности** (решения пользователя 2026-12-16, design.md change Q21, Q23 (а)):
+после `session/load` строка вызова работающей задачи `kind: terminal` показывает «Output
+unavailable», а кнопка Stop берёт доступность из `state` метки реплея (в метке нет `terminalId`);
+незавершённая OSC без `BEL`/`ST` скрывает последующий вывод задачи до конца потока (правило очистки
+общее со STO). Изменение любого из них — отдельный change.
 
 **Чего change не делает:** интерактивного терминала (PTY, ввод, resize); переноса `exec` встроенного
 агента на терминал клиента (SEEO) и показа блока `terminal` (STO); удаления опроса (он нужен чужим клиентам); маскирования вывода — на проводе, в

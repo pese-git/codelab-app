@@ -755,7 +755,7 @@ terminal
 
 Поля обоих событий — `descendants` (потомков в снимке), `killed` (получили `SIGKILL`) и `snapshot` (`ok` | `failed` | `unsupported`). Уровень `info`, при `snapshot: failed` — `warning`. Pid, команд, аргументов, `cwd`, окружения и текста ошибки `ps` в событиях нет. `codelab_process` журнал не пишет: порта логгера у пакета нет, итог возвращается значением. Транспорт отдаёт его обратным вызовом, потому что его события при `close` уже не слушаются. Агент итог завершения дерева пока не пишет.
 
-Расширения фоновых задач `background` и `terminalEvents` (change [`stream-background-job-output`](../../openspec/changes/stream-background-job-output/design.md), D4, D14, D18; кадры — `proposals/agent-core/13-acp-adapter.md` §13.12.1).
+Расширения фоновых задач `background` и `terminalEvents` (change [`stream-background-job-output`](../../openspec/changes/archive/2026-12-16-stream-background-job-output/design.md), D4, D14, D18; кадры — `proposals/agent-core/13-acp-adapter.md` §13.12.1).
 
 Расширение `background` (итерация 1 change, реализовано). ACP-проекция агента (`codelab_agent_acp`, `agent_server.dart`) пишет:
 

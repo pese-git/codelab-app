@@ -1065,7 +1065,9 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 > `terminal_events.dart`, `acp_client_env.dart`, `client_requests.dart` в `codelab_agent_acp`;
 > отправитель в `AcpClientApplication`; `IoTerminalProcessRunner.outputSince`; исправления ревью
 > (нормализованные позиции, пределы формы и очереди, журнал пропусков) — задача 2.10e change.
-> Сверено с кодом 2026-12-15. Источник решений — `openspec/changes/stream-background-job-output/design.md`, D4–D6, D12–D21.
+> Сверено с кодом 2026-12-15; 2026-12-16 — остаток после SEEO (PR #637): встроенный агент через терминал
+> клиента получает метку `kind: terminal`, остановку и поток без новой проводки (тесты-стражи задач 1.9a,
+> 2.10c). Change архивирован 2026-12-16. Источник решений — `openspec/changes/archive/2026-12-16-stream-background-job-output/design.md`, D4–D6, D12–D21.
 > **Пересмотрено 2026-12-14 (решения пользователя Q15–Q18):** встроенный агент с `execThroughClient`
 > исполняет `exec` через `terminal/*` клиента (change `show-embedded-exec-output`, SEEO) — это модель A;
 > показ вывода терминала клиента — change `show-terminal-output-in-tool-call` (STO, заархивирован,

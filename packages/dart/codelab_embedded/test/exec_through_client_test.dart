@@ -316,7 +316,7 @@ void main() {
   );
 
   // СТРАЖ 1.9a (change `stream-background-job-output`, embedded-agent «Фоновая
-  // задача через терминал клиента»): модель B встроенного агента — вывод и
+  // задача через терминал клиента»): модель A встроенного агента (kind: terminal) — вывод и
   // остановку ведёт клиент через `terminal/*`, агент не шлёт свой поток.
   test('STRAZH (1.9a): a background job through the client has kind terminal, '
       'no _codelab/background/output|exit, kill gives terminal/kill and one '
