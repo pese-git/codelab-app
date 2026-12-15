@@ -44,6 +44,13 @@ import 'terminal_mirror.dart';
 /// — тогда задача сразу `lost`. Остановка терминала — `kill → финальный
 /// опрос → release` в пределах одного [killTimeout] (D15.3).
 ///
+/// Терминал с потоком (`outputSource: stream`, change
+/// `stream-background-job-output`, D6): зеркала и опроса нет — вывод приходит
+/// в `process.chunks`, выход — в `process.exited` (уведомления клиента
+/// `terminalEvents`). Остановка: `kill → ожидание exited и закрытия chunks →
+/// release` в том же сроке [killTimeout]; без `exit` клиента по сроку
+/// остановка завершается как `kill_timeout`.
+///
 /// Журнал (итерация 2, D13.3): менеджер ждёт вызова [emit] с `JobStarted`
 /// (до результата `exec`, JOB-2) и `JobSettled` (до постановки уведомления) —
 /// по образцу `SubagentManager`. Без [emit] событий нет (тесты менеджера без
@@ -490,7 +497,7 @@ final class JobManager {
   /// Почему у терминала свой срок: `release()` уходит клиенту ACP, а молчащий
   /// клиент не должен держать `kill(model)` и `closeAll` бесконечно; поэтому
   /// ожидание `release()` ограничено `killTimeout` («`release()` на пути
-  /// выхода и `lost`»). У процесса без зеркала `release()` ждётся как раньше.
+  /// выхода и `lost`»). У не-терминального процесса `release()` ждётся как раньше.
   ///
   /// Порядок: закрыть приёмник, записать итог в журнал, поставить
   /// уведомление, `job.end`, затем `release()`; `job.done` завершается всегда.
@@ -505,8 +512,9 @@ final class JobManager {
       _enqueueNotice(job);
       _logEnd(job);
       if (job.process.kind == BackgroundEnvKind.terminal) {
-        // Выход и `lost` терминала (в том числе со `stream`, D6): молчащий клиент не должен держать
-        // `kill(model)` и `closeAll` дольше `killTimeout` (D15.3).
+        // Выход и `lost` терминала (в том числе со `stream`, D6): молчащий
+        // клиент не должен держать `kill(model)` и `closeAll` дольше
+        // `killTimeout` (D15.3).
         final deadline = _Deadline(_clock, killTimeout);
         try {
           await _releaseWithin(job, deadline.expired);
@@ -532,7 +540,7 @@ final class JobManager {
   /// `Completer` в `onDone` подписки, а не пауза «на удачу»; срок идёт
   /// через `Clock` (PKG-6), чтобы молчащий поток не держал `kill` и
   /// `closeAll`. Чанк, поставленный после закрытия, не приходит вовсе
-  /// (`AGENTS.md` §9). У терминальной задачи чанков нет (опрос, D15.3).
+  /// (`AGENTS.md` §9). У задачи с опросом чанков нет (D15.3).
   Future<void> _drainChunks(_Job job) async {
     if (job.mirror != null || job.chunksDone.isCompleted) return;
     final deadline = _Deadline(_clock, killTimeout);
@@ -573,9 +581,9 @@ final class JobManager {
 
   /// Остановка терминальной задачи: `kill() → финальный snapshot() →
   /// release()` (D15.3); при `stream` вместо `snapshot()` — ожидание
-  /// `exited` и закрытия `chunks` (D6, «Ответ `terminal/kill` — не выход»). Слот освобождается после `release()` на любом исходе
-  /// `kill()`: по ACP `terminal/release` сам завершает ещё работающую
-  /// команду, поэтому [_Job.signalsMaybeUnsent] у терминала не ставится.
+  /// `exited` и закрытия `chunks` (D6, «Ответ `terminal/kill` — не выход»).
+  /// Слот освобождается после `release()` на любом исходе `kill()`: по ACP
+  /// `terminal/release` сам завершает ещё работающую команду, поэтому [_Job.signalsMaybeUnsent] у терминала не ставится.
   ///
   /// Один срок [killTimeout] (D15.3, «Срок») покрывает `kill()`, финальный
   /// опрос и ожидание ответа `release()`.

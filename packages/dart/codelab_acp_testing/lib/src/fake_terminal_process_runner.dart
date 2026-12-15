@@ -75,18 +75,28 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
 
   final int? outputByteLimit;
   final _exitCompleter = Completer<TerminalProcessState>();
-  final _buffer = StringBuffer();
+
+  /// Живой буфер: байты UTF-8 нормализованного вывода (spec
+  /// `acp-terminal-client` «Нормализация вывода terminal-процесса в UTF-8»).
+  /// Позиции [outputSince] — байты этого буфера, как у настоящего адаптера.
+  var _bytes = <int>[];
   final _changes = StreamController<void>.broadcast();
 
   var _truncated = false;
 
   /// Полный объём записанного вывода в байтах UTF-8, без учёта усечения.
   var _totalBytes = 0;
+
+  /// Потоковые декодеры пайпов: у stdout и stderr свой, чтобы символ,
+  /// разрезанный между чанками одного пайпа, не склеивался с байтами другого.
+  late final _decoders = {
+    for (final pipe in FakeOutputPipe.values) pipe: _PipeDecoder(_store),
+  };
   var killCallCount = 0;
   TerminalProcessState _state = const TerminalProcessState.running();
 
   @override
-  String get output => _buffer.toString();
+  String get output => utf8.decode(_bytes, allowMalformed: true);
 
   @override
   bool get truncated => _truncated;
@@ -108,7 +118,7 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
     if (maxBytes < 1) {
       throw ArgumentError.value(maxBytes, 'maxBytes', 'must be >= 1');
     }
-    final bytes = utf8.encode(_buffer.toString());
+    final bytes = _bytes;
     if (bytes.length <= maxBytes) {
       return (text: utf8.decode(bytes, allowMalformed: true), cut: false);
     }
@@ -134,8 +144,9 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
   /// от буфера и не уменьшается при усечении `outputByteLimit`; `from` — [offset],
   /// если байт ещё в буфере, иначе начало буфера; оба выравниваются вперёд до
   /// границы символа; `text` — целые символы, не больше [maxBytes] байт.
-  /// Чтение не меняет буфер. Тестовому двойнику допустимо кодировать буфер
-  /// целиком (O(N)).
+  /// `to` — позиция конца прочитанного: `to == from + utf8.encode(text).length`
+  /// и `to <= total`. Чтение не меняет буфер. Тестовому двойнику допустимо
+  /// копировать буфер целиком (O(N)).
   ///
   /// Как использовать: `offset < 0` или `maxBytes < 1` — [ArgumentError].
   @override
@@ -149,7 +160,7 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
     if (maxBytes < 1) {
       throw ArgumentError.value(maxBytes, 'maxBytes', 'must be >= 1');
     }
-    final bytes = utf8.encode(_buffer.toString());
+    final bytes = _bytes;
     final bufferStart = _totalBytes - bytes.length;
     var index = offset <= bufferStart ? 0 : offset - bufferStart;
     if (index > bytes.length) {
@@ -196,38 +207,63 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
     exit(signal: 'SIGTERM');
   }
 
-  /// Appends [text] to the accumulated output, truncating from the start
-  /// once [outputByteLimit] is exceeded — same "start of buffer" contract
-  /// as the real `IoTerminalProcessRunner` adapter (UTF-8 boundary safety
-  /// is not simulated here; tests append plain ASCII).
+  /// Дописывает [text] в вывод (пайп stdout), усекая начало по
+  /// [outputByteLimit] в байтах UTF-8 — тот же контракт «начало буфера», что у
+  /// `IoTerminalProcessRunner`: граница обрезки выравнивается вперёд до
+  /// границы символа.
+  ///
+  /// Для чего: удобный путь тестов с уже декодированным текстом; сырые байты
+  /// с нормализацией — [appendBytes]. Идёт мимо потокового декодера stdout и
+  /// не смешивается с [appendBytes] того же пайпа: незавершённая последовательность
+  /// из [appendBytes] останется в декодере и не склеится с этим текстом. Шлёт один сигнал [changes] после
+  /// обновления буфера.
   void appendOutput(String text) {
-    _buffer.write(text);
-    _totalBytes += utf8.encode(text).length;
+    _store(text);
     _signalChange();
-    final limit = outputByteLimit;
-    if (limit == null) {
-      return;
-    }
-    final current = _buffer.toString();
-    if (current.length > limit) {
-      final trimmed = current.substring(current.length - limit);
-      _buffer
-        ..clear()
-        ..write(trimmed);
-      _truncated = true;
-    }
   }
 
   /// Дописывает сырые байты с той же нормализацией UTF-8, что у
   /// `IoTerminalProcessRunner` (spec `acp-terminal-client` «Нормализация
   /// вывода terminal-процесса в UTF-8»): [pipe] — пайп, у каждого свой
-  /// потоковый декодер.
+  /// потоковый декодер `Utf8Decoder(allowMalformed: true)`.
   ///
-  /// ЗАГЛУШКА красных тестов 2.10e: реализация — в исправлении.
+  /// Почему: позиции порта — байты нормализованного вывода (D4 «Позиции —
+  /// байты нормализованного вывода»), поэтому тест неверных или разрезанных
+  /// байт должен идти через то же преобразование, что в проде.
+  ///
+  /// Как использовать: незавершённая последовательность ждёт следующего вызова
+  /// с тем же [pipe] и в буфер не попадает; [exit] сбрасывает её как U+FFFD до
+  /// последнего сигнала [changes]. Сигнал шлётся, только если вывод вырос.
   void appendBytes(
     List<int> bytes, {
     FakeOutputPipe pipe = FakeOutputPipe.stdout,
-  }) => throw UnimplementedError('appendBytes: задача 2.10e');
+  }) {
+    final grew = _decoders[pipe]!.add(bytes);
+    if (grew) {
+      _signalChange();
+    }
+  }
+
+  /// Кладёт нормализованный текст в буфер и вытесняет начало по лимиту.
+  void _store(String text) {
+    final encoded = utf8.encode(text);
+    if (encoded.isEmpty) {
+      return;
+    }
+    _bytes.addAll(encoded);
+    _totalBytes += encoded.length;
+    final limit = outputByteLimit;
+    if (limit == null || _bytes.length <= limit) {
+      return;
+    }
+    var start = _bytes.length - limit;
+    // Байты продолжения `10xxxxxx` не начинают символ: границу сдвигаем вперёд.
+    while (start < _bytes.length && (_bytes[start] & 0xC0) == 0x80) {
+      start++;
+    }
+    _bytes = _bytes.sublist(start);
+    _truncated = true;
+  }
 
   void _signalChange() {
     if (!_changes.isClosed) {
@@ -241,6 +277,11 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
     if (_state is TerminalProcessExited) {
       return;
     }
+    // Незавершённые последовательности пайпов сбрасываются как U+FFFD до
+    // статуса и последнего сигнала `changes`.
+    for (final decoder in _decoders.values) {
+      decoder.flush();
+    }
     _state = TerminalProcessState.exited(exitCode: exitCode, signal: signal);
     if (!_exitCompleter.isCompleted) {
       _exitCompleter.complete(_state);
@@ -248,4 +289,56 @@ final class FakeTerminalProcessHandle implements TerminalProcessHandle {
     _signalChange();
     unawaited(_changes.close());
   }
+}
+
+/// Потоковый декодер одного пайпа фейка: байты → нормализованный текст.
+final class _PipeDecoder {
+  _PipeDecoder(this._store) {
+    _sink = const Utf8Decoder(
+      allowMalformed: true,
+    ).startChunkedConversion(_TextSink(_onText));
+  }
+
+  final void Function(String text) _store;
+  late final ByteConversionSink _sink;
+  var _produced = false;
+  var _closed = false;
+
+  void _onText(String text) {
+    if (text.isNotEmpty) {
+      _produced = true;
+      _store(text);
+    }
+  }
+
+  /// Передаёт [bytes] декодеру; `true`, если в буфер добавился текст.
+  bool add(List<int> bytes) {
+    _produced = false;
+    if (!_closed) {
+      _sink.add(bytes);
+    }
+    return _produced;
+  }
+
+  /// Сбрасывает незавершённую последовательность как U+FFFD; повторный
+  /// вызов — no-op.
+  void flush() {
+    if (_closed) {
+      return;
+    }
+    _closed = true;
+    _sink.close();
+  }
+}
+
+final class _TextSink implements Sink<String> {
+  const _TextSink(this._onText);
+
+  final void Function(String text) _onText;
+
+  @override
+  void add(String data) => _onText(data);
+
+  @override
+  void close() {}
 }

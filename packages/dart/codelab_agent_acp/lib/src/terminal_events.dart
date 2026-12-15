@@ -29,9 +29,31 @@ const terminalExitMethod = '_codelab/terminal/exit';
 const terminalEventMaxBytes = 64 * 1024;
 
 /// Сколько уведомлений ждёт ответа `terminal/create`, пока `terminalId` ещё
-/// неизвестен (гонка «уведомление раньше продолжения ответа», D4). Больше —
-/// отбрасывается: память под недоверенный ввод ограничена.
+/// неизвестен (гонка «уведомление раньше продолжения ответа», D4, «Очередь до
+/// привязки»). Больше — `backlog_full`: память под недоверенный ввод ограничена.
 const _maxPendingEvents = 256;
+
+/// Предел суммарной цены очереди до `bind`: 256 КиБ (D4). Без него 256
+/// уведомлений по 64 КиБ дали бы 16 МиБ на поток.
+const _maxPendingCost = 256 * 1024;
+
+/// Накладная цена одного уведомления в очереди (как у очереди клиента D17):
+/// цена `output` — байты `text` плюс это число, цена `exit` — оно само.
+const _eventOverhead = 512;
+
+/// Пределы длин строк уведомления (D4, «Форма и размер»): значения клиента
+/// не доверенные, а `sessionId`/`terminalId` попадают в сравнения и журнал.
+const _maxStreamLength = 64;
+const _maxIdLength = 256;
+const _maxSignalLength = 32;
+
+/// Наибольшее безопасное целое (2^53 − 1): так JSON-число точно представимо
+/// и на web (D4, «Форма и размер»).
+const _maxSafeInt = 9007199254740991;
+
+/// Скачок смещения: `offset` дальше `received + 2^32` (4 ГиБ) — ошибка
+/// клиента, а не пропуск (D4, «Скачок смещения»).
+const _maxOffsetJump = 4294967296;
 
 /// Согласие клиента на расширение: `clientCapabilities.terminal: true` и
 /// `_meta.codelab.terminalEvents` — объект с целым `version: 1` (D4).
@@ -68,8 +90,17 @@ final class TerminalOutputStream {
   /// Сколько байт вывода уже принято (позиция в байтах UTF-8, D4).
   var _received = 0;
 
-  /// Имя потока в реестре; ставит [TerminalStreams.register] — для логов.
-  String stream = '';
+  /// Имя потока в реестре — для логов; ставит [TerminalStreams.register]
+  /// (D4, «Журнал пропусков»). Снаружи библиотеки не меняется.
+  String _stream = '';
+
+  /// Сколько пропусков принято и сколько байт в них потеряно (итог при
+  /// закрытии потока, D4, «Журнал пропусков»).
+  var _gaps = 0;
+  var _droppedBytes = 0;
+
+  /// Сколько байт вывода уже принято: реестр сверяет с ним скачок смещения.
+  int get received => _received;
 
   /// Вывод задачи в порядке приёма; закрывается перед [exited].
   Stream<String> get chunks => _chunks.stream;
@@ -122,6 +153,7 @@ final class TerminalOutputStream {
     // Порядок как у локального процесса: сначала конец вывода, потом выход
     // (менеджер дочитывает `chunks` после `exited`, D6).
     unawaited(_chunks.close());
+    _logGapsTotal();
     _exited.complete(exit);
   }
 
@@ -132,6 +164,7 @@ final class TerminalOutputStream {
       return;
     }
     unawaited(_chunks.close());
+    _logGapsTotal();
     _exited.complete(const ExecExit.lost());
   }
 
@@ -149,20 +182,46 @@ final class TerminalOutputStream {
       return;
     }
     unawaited(_chunks.close());
+    _logGapsTotal();
     _exited.complete(const ExecExit());
   }
 
+  /// Пропуск вывода: строка о потере в поток задачи — на каждый (это данные
+  /// для модели), в журнал — только первый (D4, «Журнал пропусков»): отстающий
+  /// клиент даёт пропуск почти на каждом окне, warning на каждый засорил бы лог.
   void _gap(int got) {
     _chunks.add(terminalGapNote);
+    _gaps++;
+    _droppedBytes += got - _received;
+    if (_gaps > 1) {
+      return;
+    }
     _logger.log(
       LogLevel.warning,
       'acp.terminal.stream_gap',
       // Без текста вывода: данные клиента не попадают в журнал (§16).
       fields: {
         'session_id': _sessionId,
-        'stream': stream,
+        'stream': _stream,
         'expected': _received,
         'got': got,
+      },
+    );
+  }
+
+  /// Итог при закрытии потока: одна запись, если пропусков было больше одного.
+  void _logGapsTotal() {
+    if (_gaps <= 1) {
+      return;
+    }
+    _logger.log(
+      LogLevel.warning,
+      'acp.terminal.stream_gaps',
+      fields: {
+        'session_id': _sessionId,
+        'stream': _stream,
+        'gaps': _gaps,
+        'dropped_bytes': _droppedBytes,
       },
     );
   }
@@ -198,11 +257,11 @@ final class TerminalStreams {
   ///
   /// Имя — счётчик соединения: оно уникально внутри реестра, а подделка не
   /// даёт ничего, кроме вывода собственного терминала клиента; вместе с
-  /// `sessionId` и `terminalId` этого достаточно (решение вне design.md D4:
-  /// `IdGenerator` в `AcpAgentServer` не доступен без смены его конструктора).
+  /// `sessionId` и `terminalId` этого достаточно (D4, «Приём у агента»).
+  /// Имя также записывается в [sink] для журнала.
   String register(String sessionId, TerminalOutputStream sink) {
     final stream = 'ts-${++_next}';
-    sink.stream = stream;
+    sink._stream = stream;
     _entries[stream] = _Entry(sessionId, sink);
     return stream;
   }
@@ -217,48 +276,105 @@ final class TerminalStreams {
     entry.terminalId = terminalId;
     final waiting = entry.waiting;
     entry.waiting = [];
+    entry.waitingCost = 0;
+    // `terminalId` каждого уведомления очереди сверяется здесь, в `_apply`
+    // (D4, «Очередь до привязки»); `exit` внутри очереди снимает запись.
     for (final event in waiting) {
       _apply(stream, entry, event.isExit, event.params);
     }
   }
 
-  /// Снимает поток: после выхода, `release` или ошибки создания терминала.
+  /// Снимает поток: после `release` или неуспеха создания терминала. Если
+  /// поток ещё не закрыт, закрывает его как потерянный и пишет итог пропусков
+  /// (D4, «Журнал пропусков», «Снятие с реестра»).
   void unregister(String stream) {
-    _entries.remove(stream);
+    _entries.remove(stream)?.sink.markLost();
   }
 
   /// Закрытие соединения: потоки не переживают его (D4).
-  void clear() => _entries.clear();
+  void clear() {
+    final entries = _entries.values.toList();
+    _entries.clear();
+    for (final entry in entries) {
+      entry.sink.markLost();
+    }
+  }
 
   /// Разбирает `_codelab/terminal/output` ([isExit] `false`) или
   /// `_codelab/terminal/exit`. Никогда не бросает: плохой ввод — лог.
+  ///
+  /// Порядок (D4): форма и размер целиком — до реестра и очереди; затем поиск
+  /// потока, сессия, очередь до `bind` или применение.
   void deliver(Object? params, {required bool isExit}) {
-    final stream = params is Map ? params['stream'] : null;
-    if (stream is! String) {
+    if (!_wellFormed(params, isExit: isExit)) {
       _drop('malformed', null);
       return;
     }
+    final map = params! as Map;
+    final stream = map['stream']! as String;
     final entry = _entries[stream];
     if (entry == null) {
-      _drop('unknown_stream', stream);
+      // Значение `stream` — строка клиента, в журнал не пишется (D4).
+      _drop('unknown_stream', null);
       return;
     }
-    if (params is Map && params['sessionId'] != entry.sessionId) {
+    if (map['sessionId'] != entry.sessionId) {
       _drop('foreign_session', stream);
       return;
     }
     if (entry.terminalId == null) {
       // Ответ `terminal/create` ещё не обработан: `terminalId` проверить не
       // с чем (D4, «Уведомление раньше продолжения ответа»).
-      if (entry.waiting.length < _maxPendingEvents) {
-        entry.waiting.add(_Event(isExit, params! as Map));
+      final cost =
+          _eventOverhead +
+          (isExit ? 0 : utf8.encode(map['text']! as String).length);
+      if (entry.waiting.length < _maxPendingEvents &&
+          entry.waitingCost + cost <= _maxPendingCost) {
+        entry.waiting.add(_Event(isExit, map));
+        entry.waitingCost += cost;
       } else {
         _drop('backlog_full', stream);
       }
       return;
     }
-    _apply(stream, entry, isExit, params! as Map);
+    _apply(stream, entry, isExit, map);
   }
+
+  /// Проверка формы и размера всего уведомления (D4, «Форма и размер»);
+  /// неизвестные поля игнорируются.
+  bool _wellFormed(Object? params, {required bool isExit}) {
+    if (params is! Map) {
+      return false;
+    }
+    if (!_string(params['stream'], _maxStreamLength) ||
+        !_string(params['sessionId'], _maxIdLength) ||
+        !_string(params['terminalId'], _maxIdLength)) {
+      return false;
+    }
+    if (isExit) {
+      final outputBytes = params['outputBytes'];
+      final status = params['exitStatus'];
+      if (!_safeInt(outputBytes) || status is! Map) {
+        return false;
+      }
+      final exitCode = status['exitCode'];
+      final signal = status['signal'];
+      return (exitCode == null || exitCode is int) &&
+          (signal == null || _string(signal, _maxSignalLength));
+    }
+    final text = params['text'];
+    return _safeInt(params['offset']) &&
+        text is String &&
+        // Дешёвая отсечка до кодирования: символ — не меньше одного байта.
+        text.length <= terminalEventMaxBytes &&
+        utf8.encode(text).length <= terminalEventMaxBytes;
+  }
+
+  static bool _string(Object? value, int maxLength) =>
+      value is String && value.length <= maxLength;
+
+  static bool _safeInt(Object? value) =>
+      value is int && value >= 0 && value <= _maxSafeInt;
 
   void _apply(String stream, _Entry entry, bool isExit, Map params) {
     if (params['terminalId'] != entry.terminalId) {
@@ -266,39 +382,26 @@ final class TerminalStreams {
       return;
     }
     if (isExit) {
-      final outputBytes = params['outputBytes'];
-      final status = params['exitStatus'];
-      if (outputBytes is! int || outputBytes < 0 || status is! Map) {
-        _drop('malformed', stream);
-        return;
-      }
-      final exitCode = status['exitCode'];
-      final signal = status['signal'];
-      if ((exitCode != null && exitCode is! int) ||
-          (signal != null && signal is! String)) {
-        _drop('malformed', stream);
-        return;
-      }
+      final status = params['exitStatus']! as Map;
       // Поток кончается после `exit`: поздние уведомления — неизвестный stream.
       _entries.remove(stream);
       entry.sink.acceptExit(
-        outputBytes,
-        ExecExit(exitCode: exitCode as int?, signal: signal as String?),
+        params['outputBytes']! as int,
+        ExecExit(
+          exitCode: status['exitCode'] as int?,
+          signal: status['signal'] as String?,
+        ),
       );
       return;
     }
-    final offset = params['offset'];
-    final text = params['text'];
-    if (offset is! int ||
-        offset < 0 ||
-        text is! String ||
-        // Дешёвая отсечка до кодирования: символ — не меньше одного байта.
-        text.length > terminalEventMaxBytes ||
-        utf8.encode(text).length > terminalEventMaxBytes) {
-      _drop('malformed', stream);
+    final offset = params['offset']! as int;
+    if (offset > entry.sink.received + _maxOffsetJump) {
+      // `received` не трогаем: иначе весь честный вывод дальше сошёл бы за
+      // дубль (D4, «Скачок смещения»).
+      _drop('offset_jump', stream);
       return;
     }
-    entry.sink.acceptOutput(offset, text);
+    entry.sink.acceptOutput(offset, params['text']! as String);
   }
 
   void _drop(String reason, String? stream) {
@@ -317,6 +420,9 @@ final class _Entry {
   final TerminalOutputStream sink;
   String? terminalId;
   var waiting = <_Event>[];
+
+  /// Суммарная цена [waiting] (D4, «Очередь до привязки»).
+  var waitingCost = 0;
 }
 
 final class _Event {

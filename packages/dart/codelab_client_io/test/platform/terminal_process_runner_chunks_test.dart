@@ -3,6 +3,10 @@
 // `outputByteLimit` и `outputTail` работают поверх списка кусков, а не одного
 // буфера. Тесты-стражи уже реализованного поведения.
 //
+// Задача 2.10e (spec `acp-terminal-client` «Нормализация вывода…»): половина
+// символа, разрезанного чанками пайпа, в буфер не попадает до дописывания —
+// промежуточные ожидания ниже без U+FFFD (прежние `ab�` описывали сырые байты).
+//
 // Порции задаёт тест: процесс печатает очередную порцию только после записи в
 // именованный канал (`mkfifo`), а тест после записи ждёт сигналы `changes`
 // до тех пор, пока вывод не станет равен ожидаемому для этой порции
@@ -91,7 +95,7 @@ void main() {
       'without U+FFFD (2-byte)', () async {
     // «д» = D0 B4 разрезан между порциями; всего 6 байт, лимит 3.
     final handle = await start(['ab\\320', '\\264cd'], limit: 3);
-    await step(handle, 'ab\uFFFD');
+    await step(handle, 'ab');
     await step(handle, 'cd');
 
     expect(handle.output, 'cd');
@@ -103,7 +107,7 @@ void main() {
       'without U+FFFD (3-byte)', () async {
     // «€» = E2 82 AC: E2 в первой порции, 82 AC — во второй; лимит 2.
     final handle = await start(['a\\342', '\\202\\254b'], limit: 2);
-    await step(handle, 'a\uFFFD');
+    await step(handle, 'a');
     await step(handle, 'b');
 
     expect(handle.output, 'b');
@@ -111,12 +115,14 @@ void main() {
     expect(handle.truncated, isTrue);
   });
 
-  test('a chunk made only of continuation bytes is dropped at the trim '
-      'boundary', () async {
+  test('a chunk of continuation bytes is joined by the decoder; eviction '
+      'cuts the tail of the normalized character', () async {
     // x y E2 | 82 | AC z: порция 82 целиком из байтов продолжения.
     final handle = await start(['xy\\342', '\\202', '\\254z'], limit: 3);
-    await step(handle, 'xy\uFFFD');
-    await step(handle, 'y\uFFFD');
+    // Декодер пайпа держит `E2` и `82` до `AC` и склеивает их в «€»: до
+    // этого вывод остаётся `xy`, шаг лишь выпускает следующую порцию (три порции — три записи в канал).
+    await step(handle, 'xy');
+    await step(handle, 'xy');
     await step(handle, 'z');
 
     expect(handle.output, 'z');
@@ -168,7 +174,7 @@ void main() {
         'next boundary', () async {
       // a b C3 | A9 c d («é» = C3 A9 разрезан между порциями).
       final handle = await start(['ab\\303', '\\251cd']);
-      await step(handle, 'ab\uFFFD');
+      await step(handle, 'ab');
       await step(handle, 'abécd');
 
       expect(handle.outputTail(5), (text: 'bécd', cut: true));

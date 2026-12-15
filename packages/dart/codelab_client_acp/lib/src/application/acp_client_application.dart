@@ -3782,7 +3782,15 @@ final class AcpClientApplication {
     final codelab = meta?['codelab'];
     final events = codelab is Map ? codelab['terminalEvents'] : null;
     final stream = events is Map ? events['stream'] : null;
-    return stream is String && stream.isNotEmpty ? stream : null;
+    // Длина ограничена: имя потока уходит обратно агенту в каждом
+    // уведомлении, а агент принимает `stream` не длиннее
+    // [_terminalStreamNameMaxLength] (design.md D4 «Форма и размер»); более
+    // длинное имя — «потока не просят».
+    return stream is String &&
+            stream.isNotEmpty &&
+            stream.length <= _terminalStreamNameMaxLength
+        ? stream
+        : null;
   }
 
   /// Включает поток для терминала [entry] и сразу дочитывает вывод, который
@@ -3795,7 +3803,9 @@ final class AcpClientApplication {
   ) {
     entry
       ..stream = stream
-      ..streamGeneration = generation;
+      ..streamGeneration = generation
+      ..streamSessionId = sessionId;
+    _logTerminalStream('terminal.stream.started', sessionId, entry);
     _onTerminalStreamSignal(sessionId, entry);
   }
 
@@ -3847,14 +3857,16 @@ final class AcpClientApplication {
         'offset': read.from,
         'text': read.text,
       });
-      entry.sent = read.from + utf8.encode(read.text).length;
+      // Курсор — `to` порта: позиции в байтах нормализованного вывода (D4).
+      entry.sent = read.to;
       sentChunk = true;
     }
     // Дочитано до конца: либо курсор достиг полного объёма, либо читать
-    // нечего (хвост буфера — незавершённый символ, которого уже не будет).
+    // нечего (курсор уже на total).
     final drained = !sentChunk || entry.sent >= read.total;
     if (exited && drained) {
       entry.streamClosed = true;
+      _logTerminalStream('terminal.stream.closed', sessionId, entry, 'exit');
       _sendTerminalStreamNotification(entry, _terminalExitStreamMethod, {
         'sessionId': sessionId.value,
         'terminalId': entry.snapshot.terminalId.value,
@@ -3898,9 +3910,39 @@ final class AcpClientApplication {
   /// Закрывает поток терминала и снимает таймер окна: release, удаление
   /// снимка, смена соединения и `dispose`. Повторный вызов безопасен.
   void _stopTerminalStream(_TerminalOutputEntry entry) {
+    final sessionId = entry.streamSessionId;
+    if (entry.stream != null && !entry.streamClosed && sessionId != null) {
+      _logTerminalStream('terminal.stream.closed', sessionId, entry, 'stopped');
+    }
     entry.streamClosed = true;
     entry.streamTimer?.cancel();
     entry.streamTimer = null;
+  }
+
+  /// События жизни потока терминала (debug): запуск и закрытие. Поля —
+  /// `session_id` (корреляция), `terminal_id`, у закрытия ещё `reason`
+  /// (`exit` — дочитан и отправлен `exit`; `stopped` — release, удаление,
+  /// смена соединения, `dispose`). Текст вывода и имя `stream` не пишутся
+  /// (§16: диагностика потока без данных; design.md «Журнал»).
+  void _logTerminalStream(
+    String event,
+    SessionId sessionId,
+    _TerminalOutputEntry entry, [
+    String? reason,
+  ]) {
+    _logger
+        .bind({logComponentKey: clientComponent})
+        .withCorrelation(
+          connectionGeneration: _generation,
+          sessionId: sessionId.value,
+        )
+        .debug(
+          event,
+          context: {
+            'terminal_id': entry.snapshot.terminalId.value,
+            'reason': ?reason,
+          },
+        );
   }
 
   /// `terminal.output.dropped` (debug, D12): число снимков и причина, без
@@ -3923,6 +3965,10 @@ final class AcpClientApplication {
   }
 }
 
+/// Наибольшая длина имени `stream` из `_meta.codelab.terminalEvents`, которое
+/// клиент принимает; та же граница у агента (D4 «Форма и размер»).
+const _terminalStreamNameMaxLength = 64;
+
 /// Методы потока терминала (расширение `terminalEvents`, D4).
 const _terminalOutputStreamMethod = '_codelab/terminal/output';
 const _terminalExitStreamMethod = '_codelab/terminal/exit';
@@ -3940,6 +3986,9 @@ final class _TerminalOutputEntry {
   StreamSubscription<void>? subscription;
   int? releaseSeq;
   var dirty = false;
+
+  /// Сессия потока: нужна журналу закрытия из [_stopTerminalStream].
+  SessionId? streamSessionId;
 
   /// Поток `_codelab/terminal/*` (D4): имя `stream` от агента; `null` —
   /// потока нет. Остальные поля осмысленны только при `stream != null`.

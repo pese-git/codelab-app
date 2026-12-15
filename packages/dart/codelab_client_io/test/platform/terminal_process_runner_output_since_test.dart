@@ -7,8 +7,7 @@
 // Задача 2.10e (исправления ревью итерации 2): поле `to` и нормализация
 // вывода в UTF-8 при записи в буфер (требование «Нормализация вывода
 // terminal-процесса в UTF-8»; D4 «Позиции — байты нормализованного вывода»).
-// Красные по поведению — тесты нормализации: `outputSince` пока читает сырые
-// байты пайпа. Синхронизация — через `waitForExit`, без `Future.delayed`:
+// Синхронизация — через `waitForExit`, без `Future.delayed`:
 // вывод к моменту выхода уже дочитан; промежуточные состояния проверяются на
 // каждом сигнале `changes` (инвариант «половина символа в буфер не попадает»).
 @TestOn('!windows')
@@ -16,6 +15,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:codelab_client_acp/codelab_client_acp.dart';
 import 'package:codelab_client_io/codelab_client_io.dart';
@@ -236,6 +236,54 @@ void main() {
       // Последний сигнал changes уже видит сброшенный хвост.
       expect(last.output, 'a\u{FFFD}');
       expect(last.total, 4);
+    });
+
+    test('таймаут дренажа: фоновый потомок держит пайп, оборванная '
+        'последовательность сбрасывается к exited — a�, total — 4', () async {
+      // Потомок `sleep` наследует stdout и держит пайп открытым после выхода
+      // `sh`, поэтому `_handleExit` выходит по `_outputDrainTimeout` (2 с) —
+      // срок константный, seam для его замены нет, тест занимает ~2 с.
+      // Свой pid потомок пишет в файл: по нему он снимается в `finally`.
+      final dir = Directory.systemTemp.createTempSync('drain_timeout_');
+      final pidFile = File('${dir.path}/sleep.pid');
+      try {
+        final handle = await const IoTerminalProcessRunner().start(
+          command: 'sh',
+          args: [
+            '-c',
+            "printf 'a\\321'; sleep 30 & echo \$! > '${pidFile.path}'",
+          ],
+          env: const {},
+          cwd: '.',
+        );
+        final lastSeen = Completer<({String output, int total})>();
+        ({String output, int total})? atLastSignal;
+        handle.changes.listen(
+          (_) => atLastSignal = (
+            output: handle.output,
+            total: handle.outputSince(0, 1024).total,
+          ),
+          onDone: () => lastSeen.complete(atLastSignal),
+        );
+
+        final state = await handle.waitForExit().timeout(
+          const Duration(seconds: 10),
+        );
+        final last = await lastSeen.future.timeout(const Duration(seconds: 10));
+
+        expect(state, isA<TerminalProcessExited>());
+        expect(handle.output, 'a\u{FFFD}');
+        expect(handle.outputSince(0, 1024).total, 4);
+        expect(last.output, 'a\u{FFFD}');
+        expect(last.total, 4);
+      } finally {
+        // Снимаем только своего потомка по записанному pid.
+        if (pidFile.existsSync()) {
+          final pid = int.tryParse(pidFile.readAsStringSync().trim());
+          if (pid != null) Process.killPid(pid);
+        }
+        dir.deleteSync(recursive: true);
+      }
     });
 
     test('неверные байты и вытеснение: total — 300, буфер — 21 целый '

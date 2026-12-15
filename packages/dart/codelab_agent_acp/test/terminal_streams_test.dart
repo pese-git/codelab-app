@@ -376,7 +376,8 @@ void main() {
       final totals = logger.eventsOf('acp.terminal.stream_gaps');
       expect(totals, hasLength(2));
       expect(totals.last.fields['gaps'], 2);
-      expect(totals.last.fields['dropped_bytes'], 10 + 18);
+      // 10 до первого 'a' (received → 11), затем 30 − 11 = 19.
+      expect(totals.last.fields['dropped_bytes'], 10 + 19);
     });
 
     test('снятие с реестра без выхода закрывает поток и пишет итог', () async {

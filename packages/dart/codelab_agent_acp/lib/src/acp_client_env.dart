@@ -506,8 +506,13 @@ final class AcpClientBackgroundEnv extends AcpClientExecutionEnv
         ? null
         : requests.streams.register(sessionId.value, stream);
     final acp.TerminalId terminal;
+    // Поток снимается с реестра при любом исходе, кроме успешного ответа с
+    // `terminalId` (D4, «Снятие с реестра при неуспехе»): `finally` с
+    // признаком успеха, а не перечень типов ошибок — иначе непривязанный
+    // поток копил бы очередь до закрытия соединения.
+    var created = false;
     try {
-      final created = await requests.request(
+      final response = await requests.request(
         acp.acpTerminalCreate,
         acp.CreateTerminalRequest(
           sessionId: sessionId,
@@ -531,17 +536,28 @@ final class AcpClientBackgroundEnv extends AcpClientExecutionEnv
         timeout: _timeouts.terminalCreate,
       );
       // `pid` из ответа не читается: версия 1 его не использует (D4, Q4).
-      terminal = acp.acpTerminalCreate.decodeResult(created).terminalId;
+      terminal = acp.acpTerminalCreate.decodeResult(response).terminalId;
+      created = true;
     } on ClientCallFailure catch (failure) {
-      if (streamId != null) {
-        requests.streams.unregister(streamId);
-      }
       return Err(
         ExecError(
           ExecErrorCode.spawnFailed,
           message: AcpClientExecutionEnv._describe(failure),
         ),
       );
+    } on acp.JsonRpcProtocolException catch (error) {
+      // Ответ неверной формы (нет `terminalId`): тот же `spawnFailed`, что и у
+      // ошибки запроса, а не исключение из `spawn` (D4).
+      return Err(
+        ExecError(
+          ExecErrorCode.spawnFailed,
+          message: 'malformed terminal/create response: ${error.message}',
+        ),
+      );
+    } finally {
+      if (!created && streamId != null) {
+        requests.streams.unregister(streamId);
+      }
     }
     final process = _AcpTerminalProcess(
       requests: requests,
@@ -661,15 +677,6 @@ final class _AcpTerminalProcess implements BackgroundProcess {
 
   @override
   Future<Result<TerminalSnapshot, ExecError>> snapshot() async {
-    // Путь потока `terminal/output` не отправляет (D6); менеджер сюда не идёт.
-    if (_stream != null) {
-      return const Err(
-        ExecError(
-          ExecErrorCode.unknown,
-          message: 'output is streamed by the client',
-        ),
-      );
-    }
     if (_disconnected) {
       return const Err(
         ExecError(ExecErrorCode.unknown, message: 'client connection lost'),
@@ -737,13 +744,14 @@ final class _AcpTerminalProcess implements BackgroundProcess {
 
   Future<void> _release() async {
     _released = true;
+    // `exit` после `release` не придёт: закрыть приёмник, чтобы
+    // `process.exited` менеджера не висел (D6, «После `release()`»). Раньше
+    // `unregister`, иначе тот закрыл бы поток как потерянный.
+    _stream?.closeOnRelease();
     // Поток кончается после `release` (D4): поздние уведомления отбрасываются.
     if (_streamId case final id?) {
       _requests.streams.unregister(id);
     }
-    // `exit` после `release` не придёт: закрыть приёмник, чтобы
-    // `process.exited` менеджера не висел (D6, «После `release()`»).
-    _stream?.closeOnRelease();
     if (_disconnected) {
       return;
     }

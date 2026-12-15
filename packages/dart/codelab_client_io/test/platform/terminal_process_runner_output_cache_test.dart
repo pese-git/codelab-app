@@ -106,14 +106,20 @@ void main() {
 
   test('a UTF-8 character split between chunks is decoded once complete, '
       'not served from the cache', () async {
-    // «д» = D0 B4: первый байт приходит отдельной порцией.
-    final handle = await start("printf '\\320'", "printf '\\264'");
+    // «д» = D0 B4: первый байт приходит в stdout отдельной порцией. Задача
+    // 2.10e (spec `acp-terminal-client` «Нормализация…»): половина символа в
+    // буфер не попадает, поэтому промежуточный вывод — только `x` из stderr
+    // (прежнее ожидание «�» противоречит нормализации при записи).
+    final handle = await start(
+      "printf '\\320'; printf x >&2",
+      "printf '\\264'",
+    );
     await _until(handle, () => handle.output.isNotEmpty);
-    expect(handle.output, '�');
+    expect(handle.output, 'x');
 
     await release();
     await handle.waitForExit().timeout(_timeout);
 
-    expect(handle.output, 'д');
+    expect(handle.output, 'xд');
   });
 }
