@@ -44,6 +44,13 @@ import 'terminal_mirror.dart';
 /// — тогда задача сразу `lost`. Остановка терминала — `kill → финальный
 /// опрос → release` в пределах одного [killTimeout] (D15.3).
 ///
+/// Терминал с потоком (`outputSource: stream`, change
+/// `stream-background-job-output`, D6): зеркала и опроса нет — вывод приходит
+/// в `process.chunks`, выход — в `process.exited` (уведомления клиента
+/// `terminalEvents`). Остановка: `kill → ожидание exited и закрытия chunks →
+/// release` в том же сроке [killTimeout]; без `exit` клиента по сроку
+/// остановка завершается как `kill_timeout`.
+///
 /// Журнал (итерация 2, D13.3): менеджер ждёт вызова [emit] с `JobStarted`
 /// (до результата `exec`, JOB-2) и `JobSettled` (до постановки уведомления) —
 /// по образцу `SubagentManager`. Без [emit] событий нет (тесты менеджера без
@@ -198,7 +205,10 @@ final class JobManager {
     job.lifetime = _clock.timer(spec.maxDuration, () {
       if (job.state == JobState.running) _terminate(job, JobKillReason.timeout);
     });
-    if (process.kind == BackgroundEnvKind.terminal) {
+    // Путь выбирается по способу доставки вывода, а не по месту исполнения:
+    // терминал клиента с `terminalEvents` идёт путём локальной задачи — без
+    // зеркала и опроса (design.md `stream-background-job-output`, D6).
+    if (process.outputSource == BackgroundOutputSource.poll) {
       job.mirror = TerminalMirror();
       _armPoll(job);
     }
@@ -463,6 +473,7 @@ final class JobManager {
 
   void _onExit(_Job job, ExecExit exit) {
     job.processExited = true;
+    if (!job.exitedDone.isCompleted) job.exitedDone.complete();
     if (job.state != JobState.running) {
       // Процесс вышел посреди остановки: состояние уже решено, но код выхода
       // нужен логу `job.end`.
@@ -486,7 +497,7 @@ final class JobManager {
   /// Почему у терминала свой срок: `release()` уходит клиенту ACP, а молчащий
   /// клиент не должен держать `kill(model)` и `closeAll` бесконечно; поэтому
   /// ожидание `release()` ограничено `killTimeout` («`release()` на пути
-  /// выхода и `lost`»). У процесса без зеркала `release()` ждётся как раньше.
+  /// выхода и `lost`»). У не-терминального процесса `release()` ждётся как раньше.
   ///
   /// Порядок: закрыть приёмник, записать итог в журнал, поставить
   /// уведомление, `job.end`, затем `release()`; `job.done` завершается всегда.
@@ -500,9 +511,10 @@ final class JobManager {
       await _settledEvent(job, notice: true, queued: true);
       _enqueueNotice(job);
       _logEnd(job);
-      if (job.mirror != null) {
-        // Выход и `lost` терминала: молчащий клиент не должен держать
-        // `kill(model)` и `closeAll` дольше `killTimeout` (D15.3).
+      if (job.process.kind == BackgroundEnvKind.terminal) {
+        // Выход и `lost` терминала (в том числе со `stream`, D6): молчащий
+        // клиент не должен держать `kill(model)` и `closeAll` дольше
+        // `killTimeout` (D15.3).
         final deadline = _Deadline(_clock, killTimeout);
         try {
           await _releaseWithin(job, deadline.expired);
@@ -528,7 +540,7 @@ final class JobManager {
   /// `Completer` в `onDone` подписки, а не пауза «на удачу»; срок идёт
   /// через `Clock` (PKG-6), чтобы молчащий поток не держал `kill` и
   /// `closeAll`. Чанк, поставленный после закрытия, не приходит вовсе
-  /// (`AGENTS.md` §9). У терминальной задачи чанков нет (опрос, D15.3).
+  /// (`AGENTS.md` §9). У задачи с опросом чанков нет (D15.3).
   Future<void> _drainChunks(_Job job) async {
     if (job.mirror != null || job.chunksDone.isCompleted) return;
     final deadline = _Deadline(_clock, killTimeout);
@@ -545,7 +557,14 @@ final class JobManager {
       reason == JobKillReason.timeout ? JobState.timedOut : JobState.killed,
       by: reason,
     );
-    unawaited(job.mirror != null ? _stopTerminal(job) : _stop(job));
+    // Путь остановки выбирает `kind`, а не зеркало: терминальная задача со
+    // `stream` тоже идёт одним сроком `killTimeout` (design.md
+    // `stream-background-job-output`, D6, «Остановка»).
+    unawaited(
+      job.process.kind == BackgroundEnvKind.terminal
+          ? _stopTerminal(job)
+          : _stop(job),
+    );
   }
 
   Future<void> _stop(_Job job) async {
@@ -561,16 +580,21 @@ final class JobManager {
   }
 
   /// Остановка терминальной задачи: `kill() → финальный snapshot() →
-  /// release()` (D15.3). Слот освобождается после `release()` на любом исходе
-  /// `kill()`: по ACP `terminal/release` сам завершает ещё работающую
-  /// команду, поэтому [_Job.signalsMaybeUnsent] у терминала не ставится.
+  /// release()` (D15.3); при `stream` вместо `snapshot()` — ожидание
+  /// `exited` и закрытия `chunks` (D6, «Ответ `terminal/kill` — не выход»).
+  /// Слот освобождается после `release()` на любом исходе `kill()`: по ACP
+  /// `terminal/release` сам завершает ещё работающую команду, поэтому [_Job.signalsMaybeUnsent] у терминала не ставится.
   ///
   /// Один срок [killTimeout] (D15.3, «Срок») покрывает `kill()`, финальный
   /// опрос и ожидание ответа `release()`.
   Future<void> _stopTerminal(_Job job) async {
     final deadline = _Deadline(_clock, killTimeout);
     try {
-      await _killAndFinalPoll(job, deadline);
+      if (job.mirror != null) {
+        await _killAndFinalPoll(job, deadline);
+      } else {
+        await _killAndAwaitExit(job, deadline);
+      }
       await _finishStop(job, deadline: deadline.expired);
     } finally {
       deadline.cancel();
@@ -595,7 +619,13 @@ final class JobManager {
     job.pollClosed = true;
     // Сигнал мог не уйти (`kill()` бросил) или `kill()` не уложился в срок:
     // процесс жив, поток не закроется — ждать хвост нечего, срок не сжигаем.
-    if (!job.signalsMaybeUnsent && !job.killTimedOut) await _drainChunks(job);
+    // Терминал со `stream` дочитал хвост в общем сроке ещё в
+    // `_killAndAwaitExit`: второй `killTimeout` срок бы продлил (D6).
+    if (!job.signalsMaybeUnsent &&
+        !job.killTimedOut &&
+        job.process.kind != BackgroundEnvKind.terminal) {
+      await _drainChunks(job);
+    }
     job.sink.finish();
     unawaited(job.chunks?.cancel());
     // Уведомления по `job_kill` модели нет: итог ей уже сообщил `job_kill`
@@ -791,6 +821,43 @@ final class JobManager {
       }
     }
     if (timedOut) {
+      _logger.log(LogLevel.warning, 'job.kill_timeout', fields: fields);
+    }
+  }
+
+  /// `kill()` и ожидание `exited` с закрытием `chunks` в пределах ОДНОГО
+  /// [killTimeout] (D6, «Ответ `terminal/kill` — не выход»).
+  ///
+  /// Почему: ответ клиента на `terminal/kill` не означает конец вывода — хвост
+  /// и `exit` (код, сигнал) приходят после него, и итог в журнал должен
+  /// пойти строго после ожидания. Ожидание не начинается, если `kill()`
+  /// бросил (`job.kill_failed`: процесс мог остаться жить, а после `release`
+  /// уведомлений нет). Срок истёк — один `job.kill_timeout`; `release()` тогда
+  /// уходит без ожидания. Код и сигнал в итог кладёт `_onExit`
+  /// (`exitCode ??=`), `state` и `killedBy` не меняются.
+  Future<void> _killAndAwaitExit(_Job job, _Deadline deadline) async {
+    final fields = {'job_id': job.id};
+    var killFailed = false;
+    final killed = Future<void>.sync(job.process.kill).then(
+      (_) {},
+      onError: (Object _) {
+        killFailed = true;
+      },
+    );
+    await Future.any<void>([killed, deadline.expired]);
+    if (deadline.isExpired) {
+      _logger.log(LogLevel.warning, 'job.kill_timeout', fields: fields);
+      return;
+    }
+    if (killFailed) {
+      _logger.log(LogLevel.warning, 'job.kill_failed', fields: fields);
+      return;
+    }
+    await Future.any<void>([
+      Future.wait<void>([job.exitedDone.future, job.chunksDone.future]),
+      deadline.expired,
+    ]);
+    if (deadline.isExpired) {
       _logger.log(LogLevel.warning, 'job.kill_timeout', fields: fields);
     }
   }
@@ -1023,6 +1090,9 @@ final class _Job {
 
   /// Процесс вышел (`exited` завершился, в том числе ошибкой).
   var processExited = false;
+
+  /// Завершается вместе с [processExited]: на нём ждёт остановка (D6).
+  final exitedDone = Completer<void>();
 
   /// Зеркало вывода терминала; `null` у локальной задачи (D15.3).
   TerminalMirror? mirror;

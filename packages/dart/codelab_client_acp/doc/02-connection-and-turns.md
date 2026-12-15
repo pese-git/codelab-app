@@ -76,10 +76,10 @@ sequenceDiagram
 Кадр `initialize`, который реально уходит агенту (клиент без `clientInfo`, порты файлов и терминала переданы):
 
 ```text
-C→A {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true,"_meta":{"codelab":{"tasks":{"version":1},"subagents":{"version":1},"subagentToolCalls":{"version":1},"usage":{"version":1},"sessionActions":{"version":1}}}}}}
+C→A {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":true,"_meta":{"codelab":{"tasks":{"version":1},"subagents":{"version":1},"subagentToolCalls":{"version":1},"usage":{"version":1},"sessionActions":{"version":1},"terminalEvents":{"version":1}}}}}}
 ```
 
-Возможности клиента честные: `fs.readTextFile` равно `true`, только если передан `TextFileReader`; `fs.writeTextFile` — только если передан `TextFileWriter`; `terminal` — только если передан `TerminalProcessRunner`. Блок `_meta.codelab` объявляет расширения CodeLab (`codelabClientExtensionsMeta`): агент присылает свои данные только объявившему клиенту. ACP разрешает такие объявления лишь в `_meta` (`15-Extensibility.md`). `sessionActions` разрешает переименование, архивирование и удаление сессии по id; при подтверждённом расширении агент кладёт признак `archived` в `_meta.codelab` элементов `session/list` (читает `SessionInfo.archived`: нет поля — `false`) и в `session_info_update` (`AcpSession.archived`; кадр без ключа значение не меняет).
+Возможности клиента честные: `fs.readTextFile` равно `true`, только если передан `TextFileReader`; `fs.writeTextFile` — только если передан `TextFileWriter`; `terminal` — только если передан `TerminalProcessRunner`. Блок `_meta.codelab` объявляет расширения CodeLab (`codelabClientExtensionsMeta`; `background` добавляется при `showBackgroundOutput`, а `terminalEvents` — при `terminal: true`, обе добавки делает `codelabClientExtensionsMetaFor`): агент присылает свои данные только объявившему клиенту. ACP разрешает такие объявления лишь в `_meta` (`15-Extensibility.md`). `sessionActions` разрешает переименование, архивирование и удаление сессии по id; при подтверждённом расширении агент кладёт признак `archived` в `_meta.codelab` элементов `session/list` (читает `SessionInfo.archived`: нет поля — `false`) и в `session_info_update` (`AcpSession.archived`; кадр без ключа значение не меняет).
 
 ### Отказ транспорта
 

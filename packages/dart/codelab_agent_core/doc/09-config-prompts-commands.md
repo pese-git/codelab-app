@@ -116,7 +116,7 @@ sequenceDiagram
 | `jobs.max_running` | `4` | 1–16 | одновременно работающих задач одной сессии |
 | `jobs.max_duration` | `8h` (28800 с) | `1m`–`168h` | срок жизни задачи; он же умолчание и верхняя граница `timeout` фоновой команды |
 | `jobs.buffer_bytes` | `1048576` (1 МиБ) | 65536–16777216 | кольцо вывода одной задачи в памяти; старый вывод вытесняется, `job_output` пишет `[Note: output bytes a-b are no longer available.]` |
-| `jobs.poll_interval` | `5s` | `1s`–`60s` | период опроса `terminal/output` у задачи в терминале клиента (`JobManager.pollInterval`, внеочередные опросы идут сверх него); у локальных задач не используется |
+| `jobs.poll_interval` | `5s` | `1s`–`60s` | период опроса `terminal/output` у задачи в терминале клиента без `terminalEvents` (`JobManager.pollInterval`, внеочередные опросы идут сверх него); у локальных задач и у терминала клиента с потоком `terminalEvents` не используется |
 | `jobs.log_max_bytes` | — | — | схема принимает ключ, но он не применяется (`config.key.not_applied`) |
 
 Что важно:

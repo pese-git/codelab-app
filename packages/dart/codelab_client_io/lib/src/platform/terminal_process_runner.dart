@@ -49,12 +49,18 @@ final class IoTerminalProcessRunner implements TerminalProcessRunner {
 final class _IoTerminalProcessHandle implements TerminalProcessHandle {
   _IoTerminalProcessHandle(this._process, {required this.outputByteLimit}) {
     _stdoutSubscription = _process.stdout.listen(
-      _appendOutput,
-      onDone: _stdoutDone.complete,
+      (chunk) => _appendOutput(_stdoutDecoder, chunk),
+      onDone: () {
+        _closePipe(_stdoutDecoder);
+        _stdoutDone.complete();
+      },
     );
     _stderrSubscription = _process.stderr.listen(
-      _appendOutput,
-      onDone: _stderrDone.complete,
+      (chunk) => _appendOutput(_stderrDecoder, chunk),
+      onDone: () {
+        _closePipe(_stderrDecoder);
+        _stderrDone.complete();
+      },
     );
     unawaited(_process.exitCode.then(_handleExit));
   }
@@ -70,8 +76,17 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
   final Process _process;
   final int? outputByteLimit;
 
-  /// Вывод кусками, как пришёл из потоков (D3, пересмотр Q4 change
-  /// `show-terminal-output-in-tool-call`), живые куски — `_chunks[_head..]`.
+  /// Потоковые декодеры пайпов: у stdout и stderr свой (spec
+  /// `acp-terminal-client` «Нормализация вывода terminal-процесса в UTF-8»).
+  ///
+  /// Почему два: символ, разрезанный между чанками одного пайпа, должен
+  /// склеиваться только со своим продолжением, а не с байтами другого пайпа.
+  late final _stdoutDecoder = _PipeDecoder(_storeText);
+  late final _stderrDecoder = _PipeDecoder(_storeText);
+
+  /// Вывод кусками: байты UTF-8 **нормализованного** текста (результат
+  /// декодера пайпа, не сырые байты процесса; D4 «Позиции — байты
+  /// нормализованного вывода»), живые куски — `_chunks[_head..]`.
   ///
   /// Почему не `BytesBuilder`: хвост ([outputTail]) и обрезка по
   /// `outputByteLimit` ([_storeChunk]) должны стоить O(размер хвоста / куска),
@@ -79,6 +94,16 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
   /// сдвигом [_head] (куски целиком) и срезом первого куска.
   final _chunks = <List<int>>[];
   var _head = 0;
+
+  /// Абсолютная позиция (в байтах всего вывода) первого байта каждого куска
+  /// из [_chunks]; параллельный список. Нужен [outputSince]: двоичный поиск
+  /// куска по позиции даёт чтение за O(log n + maxBytes), а не обход буфера.
+  final _starts = <int>[];
+
+  /// Полный объём нормализованного вывода в байтах без учёта вытеснения по
+  /// `outputByteLimit`;
+  /// позиция начала живого буфера — `_total - _size`.
+  var _total = 0;
 
   /// Суммарный размер живых кусков в байтах.
   var _size = 0;
@@ -117,6 +142,100 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
     _joinChunks(_head, 0, _size),
     allowMalformed: true,
   );
+
+  /// Вывод с абсолютной байтовой позиции [offset] (порт `outputSince`, change
+  /// `stream-background-job-output`, D4; spec `acp-terminal-client` «Чтение
+  /// вывода terminal-процесса с позиции»).
+  ///
+  /// Почему здесь: поток `_codelab/terminal/output` читает приращения с
+  /// курсора и не хранит вторую копию вывода, а хранение кусками уже есть у
+  /// [outputTail]. Время — O(log n + maxBytes): кусок с позицией ищется
+  /// двоичным поиском по [_starts], копируются только нужные [maxBytes].
+  ///
+  /// Контракт: все позиции — байты нормализованного UTF-8. Если [offset]
+  /// раньше начала буфера (вывод вытеснен), чтение идёт с начала буфера;
+  /// позиция выравнивается вперёд до границы символа; текст обрезается по
+  /// [maxBytes] на границе символа. Буфер содержит только целые символы
+  /// (незавершённая последовательность ждёт в декодере пайпа), поэтому
+  /// `to == from + utf8.encode(text).length` и `to <= total`. Буфер, [output], [outputTail] и [truncated] не меняются.
+  @override
+  ({int from, int to, String text, int total}) outputSince(
+    int offset,
+    int maxBytes,
+  ) {
+    if (offset < 0) {
+      throw ArgumentError.value(offset, 'offset', 'must be >= 0');
+    }
+    if (maxBytes < 1) {
+      throw ArgumentError.value(maxBytes, 'maxBytes', 'must be >= 1');
+    }
+    final total = _total;
+    final bufferStart = total - _size;
+    var from = offset < bufferStart ? bufferStart : offset;
+    if (from >= total) {
+      return (from: total, to: total, text: '', total: total);
+    }
+    final length = maxBytes < total - from ? maxBytes : total - from;
+
+    // Последний живой кусок, начавшийся не позже `from`.
+    var low = _head;
+    var high = _chunks.length - 1;
+    while (low < high) {
+      final mid = (low + high + 1) >> 1;
+      if (_starts[mid] <= from) {
+        low = mid;
+      } else {
+        high = mid - 1;
+      }
+    }
+    final bytes = Uint8List(length);
+    var filled = 0;
+    for (var i = low; i < _chunks.length && filled < length; i++) {
+      final chunk = _chunks[i];
+      final begin = i == low ? from - _starts[i] : 0;
+      final count = chunk.length - begin < length - filled
+          ? chunk.length - begin
+          : length - filled;
+      bytes.setRange(filled, filled + count, chunk, begin);
+      filled += count;
+    }
+
+    // Левый край: байты продолжения пропускаются, символ читается целиком
+    // со своего начала (позиция `from` сдвигается вместе с ними).
+    var start = 0;
+    while (start < length && (bytes[start] & 0xC0) == 0x80) {
+      start++;
+    }
+    from += start;
+    // Правый край: буфер уже нормализован (целые символы), здесь остаётся
+    // лишь выравнивание по maxBytes.
+    var end = length;
+    var lead = end - 1;
+    while (lead >= start && (bytes[lead] & 0xC0) == 0x80) {
+      lead--;
+    }
+    if (lead >= start) {
+      final byte = bytes[lead];
+      final need = byte >= 0xF0
+          ? 4
+          : byte >= 0xE0
+          ? 3
+          : byte >= 0xC0
+          ? 2
+          : 1;
+      if (lead + need > end) {
+        end = lead;
+      }
+    }
+    // Буфер — валидный UTF-8, поэтому декодирование не теряет байты и
+    // `to` считается напрямую по длине прочитанного.
+    return (
+      from: from,
+      to: from + (end - start),
+      text: utf8.decode(Uint8List.sublistView(bytes, start, end)),
+      total: total,
+    );
+  }
 
   @override
   ({String text, bool cut}) outputTail(int maxBytes) {
@@ -210,17 +329,36 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
     }
   }
 
-  void _appendOutput(List<int> chunk) {
+  void _appendOutput(_PipeDecoder decoder, List<int> chunk) {
+    // Сигнал только если буфер вырос: чанк с половиной символа остаётся в
+    // декодере и в буфер не попадает.
+    if (decoder.add(chunk)) {
+      // После обновления буфера: подписчик читает уже готовый `outputTail`.
+      _changes.add(null);
+    }
+  }
+
+  /// Закрытие пайпа: незавершённая последовательность сбрасывается как
+  /// U+FFFD (spec «Нормализация…», сценарий «Незавершённая последовательность
+  /// при выходе»).
+  void _closePipe(_PipeDecoder decoder) {
+    if (decoder.flush()) {
+      _changes.add(null);
+    }
+  }
+
+  /// Принимает нормализованный текст декодера пайпа: кодирует в UTF-8 и
+  /// кладёт в буфер ([_storeChunk]).
+  void _storeText(String text) {
     _decodedOutput = null;
-    _storeChunk(chunk);
-    // Сигнал после обновления буфера: подписчик читает уже готовый
-    // `outputTail`.
-    _changes.add(null);
+    _storeChunk(utf8.encode(text));
   }
 
   /// Добавляет [chunk] в буфер и обрезает начало по `outputByteLimit`.
   void _storeChunk(List<int> chunk) {
     _chunks.add(chunk);
+    _starts.add(_total);
+    _total += chunk.length;
     _size += chunk.length;
     final limit = outputByteLimit;
     if (limit == null || _size <= limit) {
@@ -237,6 +375,7 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
     }
     if (drop > 0) {
       _chunks[_head] = _chunks[_head].sublist(drop);
+      _starts[_head] += drop;
       _size -= drop;
     }
     // Сдвигаем начало вперёд за байты продолжения UTF-8 (`10xxxxxx`), чтобы
@@ -257,12 +396,14 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
         _dropHeadChunk();
       } else {
         _chunks[_head] = first.sublist(skip);
+        _starts[_head] += skip;
         break;
       }
     }
     // Освобождаем отброшенные куски, когда их накопилось много.
     if (_head > 64 && _head * 2 > _chunks.length) {
       _chunks.removeRange(0, _head);
+      _starts.removeRange(0, _head);
       _head = 0;
     }
     _truncated = true;
@@ -286,12 +427,18 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
       // Каналы держит фоновый потомок; вывод, пришедший до этого момента,
       // уже сохранён.
     }
+    // Подписки снимаются до сброса декодеров: после сброса чанки уже не
+    // принимаются. Если каналы держит фоновый потомок, пайп не закрылся —
+    // незавершённый хвост сбрасывается здесь, до статуса `exited` и до
+    // последнего сигнала `changes`.
+    unawaited(_stdoutSubscription.cancel());
+    unawaited(_stderrSubscription.cancel());
+    _closePipe(_stdoutDecoder);
+    _closePipe(_stderrDecoder);
     // Статус выводится из кода выхода ОС, а не из отправленного сигнала:
     // процесс мог выйти сам или обработать SIGTERM (D14). Выбор платформы
     // изолирован здесь, в адаптере (`AGENTS.md` §11).
     _state = terminalStateFromExitCode(exitCode, posix: !Platform.isWindows);
-    unawaited(_stdoutSubscription.cancel());
-    unawaited(_stderrSubscription.cancel());
     if (!_exitCompleter.isCompleted) {
       _exitCompleter.complete(_state);
     }
@@ -301,6 +448,68 @@ final class _IoTerminalProcessHandle implements TerminalProcessHandle {
     _changes.add(null);
     unawaited(_changes.close());
   }
+}
+
+/// Потоковый декодер одного пайпа: сырые байты → нормализованный UTF-8.
+///
+/// Почему: позиции порта `outputSince` считаются в байтах нормализованного
+/// вывода (D4), а неверные байты и разрезанные чанками символы иначе дали бы
+/// расхождение между `to` и длиной текста.
+///
+/// Как использовать: [add] на каждый чанк пайпа, [flush] один раз при
+/// закрытии пайпа или выходе процесса; оба возвращают `true`, если в буфер
+/// добавился текст. Хвост из незавершённой последовательности держит сам
+/// декодер.
+final class _PipeDecoder {
+  _PipeDecoder(this._store) {
+    _sink = const Utf8Decoder(
+      allowMalformed: true,
+    ).startChunkedConversion(_TextSink(_onText));
+  }
+
+  final void Function(String text) _store;
+  late final ByteConversionSink _sink;
+  var _produced = false;
+  var _closed = false;
+
+  void _onText(String text) {
+    if (text.isNotEmpty) {
+      _produced = true;
+      _store(text);
+    }
+  }
+
+  bool add(List<int> chunk) {
+    if (_closed) {
+      return false;
+    }
+    _produced = false;
+    _sink.add(chunk);
+    return _produced;
+  }
+
+  /// Сбрасывает хвост как U+FFFD; повторный вызов — no-op.
+  bool flush() {
+    if (_closed) {
+      return false;
+    }
+    _closed = true;
+    _produced = false;
+    _sink.close();
+    return _produced;
+  }
+}
+
+final class _TextSink implements Sink<String> {
+  const _TextSink(this._onText);
+
+  final void Function(String text) _onText;
+
+  @override
+  void add(String data) => _onText(data);
+
+  @override
+  void close() {}
 }
 
 /// Состояние вышедшего процесса по коду выхода `Process.exitCode`.

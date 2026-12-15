@@ -34,6 +34,9 @@ final class FakeTerminalProcess implements BackgroundProcess {
   BackgroundEnvKind get kind => BackgroundEnvKind.terminal;
 
   @override
+  BackgroundOutputSource get outputSource => BackgroundOutputSource.poll;
+
+  @override
   int? get pid => null;
 
   /// Вывод терминала клиента целиком (то, что вернёт `terminal/output`).

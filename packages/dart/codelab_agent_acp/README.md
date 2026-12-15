@@ -42,6 +42,7 @@ flowchart LR
 | `AcpPermissionGate` | `PermissionGate` ядра поверх `session/request_permission` |
 | `usage_accounting.dart` | Расширение `_codelab/session/usage` и `_codelab/session/usage/ledger` |
 | `session_actions.dart` | Имена методов `_codelab/session/rename`, `archive`, `delete` и согласие клиента на `sessionActions` |
+| `terminal_events.dart` | Расширение `terminalEvents`: имена `_codelab/terminal/output` и `exit`, согласие клиента, реестр потоков соединения `TerminalStreams` и приёмник одного потока `TerminalOutputStream` |
 | `background_extension.dart` | Расширение `background`: уведомления `_codelab/background/output` и `exit`, запрос `_codelab/background/kill`, метка задачи в `_meta.codelab.background`, отправитель потока `BackgroundOutputSender` |
 
 ## Что сервер обслуживает
@@ -67,13 +68,15 @@ flowchart LR
 |---|---|
 | `session/request_permission` | `AcpPermissionGate`: вопрос политики разрешений ядра. Любой сбой — отказ, не разрешение |
 | `fs/read_text_file`, `fs/write_text_file` | `AcpClientExecutionEnv`, только если клиент объявил `fs.readTextFile` / `fs.writeTextFile` |
-| `terminal/create`, `terminal/wait_for_exit`, `terminal/output`, `terminal/kill`, `terminal/release` | `AcpClientExecutionEnv` при выполнении команды и `AcpClientBackgroundEnv` при фоновой команде (без `wait_for_exit`), только если клиент объявил `terminal` |
+| `terminal/create`, `terminal/wait_for_exit`, `terminal/output`, `terminal/kill`, `terminal/release` | `AcpClientExecutionEnv` при выполнении команды и `AcpClientBackgroundEnv` при фоновой команде (без `wait_for_exit`; с согласием `terminalEvents` и без `terminal/output`), только если клиент объявил `terminal` |
 
 Если хост задал `AcpServerConfig.localEnv` (встроенный агент), файлы, команды и листинг выполняет сам хост, а `fs/*` и `terminal/*` клиенту не уходят. `session/request_permission` остаётся.
 
 Расширения сверх ACP живут в `_meta.codelab.*` и методах `_codelab/*`. Блок `agentCapabilities._meta.codelab` в `initialize` уходит только клиенту, приславшему `clientCapabilities._meta.codelab`. Каждое расширение вводит отдельный OpenSpec change (`AGENTS.md` пакета, §2).
 
 Уведомления агента сверх `session/update`: `_codelab/session/usage` и, клиенту с согласием `background`, `_codelab/background/output` и `_codelab/background/exit` — вывод и итог фоновой задачи, которую агент запустил сам (`kind: local`). Вывод терминальных задач (команда идёт в терминале клиента) агент по этому каналу не шлёт: клиент берёт его из своего терминала.
+
+Уведомления клиента агенту (клиенту с согласием `terminalEvents`): `_codelab/terminal/output` и `_codelab/terminal/exit` — вывод и выход терминала фоновой задачи, который агент попросил при `terminal/create`. Подробности — [глава 3](doc/03-projection-and-client-requests.md#расширение-terminalevents-поток-вывода-терминала-клиента).
 
 ## Как использовать
 

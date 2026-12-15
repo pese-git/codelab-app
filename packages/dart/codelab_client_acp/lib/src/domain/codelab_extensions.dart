@@ -47,16 +47,25 @@ const Map<String, Object?> codelabClientExtensionsMeta = {
 ///
 /// Как использовать: [showBackgroundOutput] `false` возвращает
 /// [codelabClientExtensionsMeta] как есть.
+///
+/// [terminal] — соединение объявляет `clientCapabilities.terminal: true`;
+/// только тогда клиент объявляет `terminalEvents` (change
+/// `stream-background-job-output`, D4). Ключ не входит в
+/// [codelabClientExtensionsMeta]: он зависит от соединения, а не от хоста, и
+/// не зависит от [showBackgroundOutput] (оба ключа объявляются независимо).
 Map<String, Object?> codelabClientExtensionsMetaFor({
   required bool showBackgroundOutput,
+  bool terminal = false,
 }) {
-  if (!showBackgroundOutput) {
+  if (!showBackgroundOutput && !terminal) {
     return codelabClientExtensionsMeta;
   }
   return {
     'codelab': {
       ...(codelabClientExtensionsMeta['codelab']! as Map<String, Object?>),
-      'background': {'version': _supportedExtensionVersion},
+      if (showBackgroundOutput)
+        'background': {'version': _supportedExtensionVersion},
+      if (terminal) 'terminalEvents': {'version': _supportedExtensionVersion},
     },
   };
 }
@@ -83,6 +92,7 @@ final class CodelabExtensions {
     this.usageLedger = false,
     this.sessionActions = false,
     this.background = false,
+    this.terminalEvents = false,
     this.subagentsMaxDepth,
   });
 
@@ -116,6 +126,7 @@ final class CodelabExtensions {
       usageLedger: known('usageLedger') != null,
       sessionActions: known('sessionActions') != null,
       background: known('background') != null,
+      terminalEvents: known('terminalEvents') != null,
       subagentsMaxDepth: maxDepth is int && maxDepth > 0 ? maxDepth : null,
     );
   }
@@ -146,6 +157,12 @@ final class CodelabExtensions {
   /// только по флагу хоста (`showBackgroundOutput`), и приложение требует
   /// обеих сторон. Та же оговорка про `1.0` на web, что и у остальных ключей.
   final bool background;
+
+  /// Агент подтвердил `terminalEvents: {"version": 1}` (change
+  /// `stream-background-job-output`, D4): клиент по запросу агента шлёт
+  /// `_codelab/terminal/output|exit`. Клиент объявляет ключ сам, только при
+  /// `terminal: true`; та же оговорка про `1.0` на web, что и у остальных.
+  final bool terminalEvents;
 
   /// `subagents.maxDepth`; `null` — не объявлено или неверной формы.
   final int? subagentsMaxDepth;

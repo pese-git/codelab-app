@@ -39,6 +39,9 @@ final class FakeBackgroundProcess implements BackgroundProcess {
   BackgroundEnvKind get kind => BackgroundEnvKind.local;
 
   @override
+  BackgroundOutputSource get outputSource => BackgroundOutputSource.stream;
+
+  @override
   String? get terminalId => null;
 
   /// Локальный вид: менеджер `snapshot()` не зовёт (D15.2).

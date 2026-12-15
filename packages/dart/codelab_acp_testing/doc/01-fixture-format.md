@@ -30,7 +30,7 @@
 
 Лишний ключ на любом уровне — ошибка загрузки. Это сделано намеренно: опечатка в имени поля иначе дала бы фикстуру, которая молча проверяет меньше, чем задумано.
 
-Поле `extensions` нужно по двум причинам. Тест корпуса (FIX-4) запрещает `_meta.codelab`, `data.codelab` и методы `_codelab/*` в кадрах фикстуры без `extensions`. А клиентский драйвер читает метку `usageLedger`: с ней он объявляет в ответе на `initialize` возможность запроса журнала usage.
+Поле `extensions` нужно по двум причинам. Тест корпуса (FIX-4) запрещает `_meta.codelab`, `data.codelab` и методы `_codelab/*` в кадрах фикстуры без `extensions`. А клиентский драйвер читает метку `usageLedger`: с ней он объявляет в ответе на `initialize` возможность запроса журнала usage. Так же драйвер читает метки `sessionActions`, `background` и `terminalEvents`: агент-эхо подтверждает объявленный клиентом ключ в ответе на `initialize`. Запрос `initialize` в фикстурах `session-new-modes-config`, `session-load-interrupted-turn` и `set-config-option-model` несёт `terminalEvents`, поскольку клиент CodeLab объявляет `terminal`.
 
 ## `setup`: начальные условия
 

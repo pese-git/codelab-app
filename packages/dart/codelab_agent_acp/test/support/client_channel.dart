@@ -56,6 +56,9 @@ final class ClientChannel {
       outbound: outbound,
       pending: pending,
       clock: clock,
+      // Логгер реестра потоков `terminalEvents` (`event_dropped`,
+      // `stream_gap*`) читают тесты расширения.
+      logger: logger,
     );
     final link = ClientLink(requests: requests, capabilities: capabilities)
       ..sessionId = 'sess_1';

@@ -131,6 +131,9 @@ final class ControlledProcess implements BackgroundProcess {
   BackgroundEnvKind get kind => BackgroundEnvKind.local;
 
   @override
+  BackgroundOutputSource get outputSource => BackgroundOutputSource.stream;
+
+  @override
   int? get pid => 4242;
 
   @override

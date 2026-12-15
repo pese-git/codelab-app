@@ -6,6 +6,7 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'agent_server.dart' show AcpTimeouts;
 import 'connection/client_requests.dart';
 import 'session_paths.dart';
+import 'terminal_events.dart';
 
 /// Env сессии, в котором файлы и команды исполняет ACP-клиент
 /// (`agent-core-architecture` §4.7, §13.9).
@@ -495,9 +496,23 @@ final class AcpClientBackgroundEnv extends AcpClientExecutionEnv
     // чужому `terminalId` (D15.1).
     final requests = _link.requests;
     final sessionId = acp.SessionId(_link.sessionId);
+    // Поток `terminalEvents` — только при согласии клиента (design.md change
+    // `stream-background-job-output`, D4). Регистрация ДО `terminal/create`:
+    // уведомление может обработаться раньше, чем продолжение `await` ответа.
+    final stream = terminalEventsConsent(_link.capabilities)
+        ? TerminalOutputStream(logger: _logger, sessionId: sessionId.value)
+        : null;
+    final streamId = stream == null
+        ? null
+        : requests.streams.register(sessionId.value, stream);
     final acp.TerminalId terminal;
+    // Поток снимается с реестра при любом исходе, кроме успешного ответа с
+    // `terminalId` (D4, «Снятие с реестра при неуспехе»): `finally` с
+    // признаком успеха, а не перечень типов ошибок — иначе непривязанный
+    // поток копил бы очередь до закрытия соединения.
+    var created = false;
     try {
-      final created = await requests.request(
+      final response = await requests.request(
         acp.acpTerminalCreate,
         acp.CreateTerminalRequest(
           sessionId: sessionId,
@@ -509,11 +524,20 @@ final class AcpClientBackgroundEnv extends AcpClientExecutionEnv
           ],
           cwd: cwdHost,
           outputByteLimit: options.outputByteLimit,
+          meta: streamId == null
+              ? null
+              : {
+                  'codelab': {
+                    terminalEventsKey: {'stream': streamId},
+                  },
+                },
         ),
         prefix: 'term',
         timeout: _timeouts.terminalCreate,
       );
-      terminal = acp.acpTerminalCreate.decodeResult(created).terminalId;
+      // `pid` из ответа не читается: версия 1 его не использует (D4, Q4).
+      terminal = acp.acpTerminalCreate.decodeResult(response).terminalId;
+      created = true;
     } on ClientCallFailure catch (failure) {
       return Err(
         ExecError(
@@ -521,6 +545,19 @@ final class AcpClientBackgroundEnv extends AcpClientExecutionEnv
           message: AcpClientExecutionEnv._describe(failure),
         ),
       );
+    } on acp.JsonRpcProtocolException catch (error) {
+      // Ответ неверной формы (нет `terminalId`): тот же `spawnFailed`, что и у
+      // ошибки запроса, а не исключение из `spawn` (D4).
+      return Err(
+        ExecError(
+          ExecErrorCode.spawnFailed,
+          message: 'malformed terminal/create response: ${error.message}',
+        ),
+      );
+    } finally {
+      if (!created && streamId != null) {
+        requests.streams.unregister(streamId);
+      }
     }
     final process = _AcpTerminalProcess(
       requests: requests,
@@ -528,7 +565,12 @@ final class AcpClientBackgroundEnv extends AcpClientExecutionEnv
       terminal: terminal,
       timeouts: _timeouts,
       logger: _logger,
+      stream: stream,
+      streamId: streamId,
     );
+    if (streamId != null) {
+      requests.streams.bind(streamId, terminal.value);
+    }
     // Встраивание в `tool_call` (`08-Tool Calls.md`, «Terminals»): клиент
     // показывает живой вывод и после `terminal/release`. Ждать кадр моста, как
     // `exec`, незачем: `wait_for_exit` у фона нет, а опрос не зависит от
@@ -548,6 +590,13 @@ final class AcpClientBackgroundEnv extends AcpClientExecutionEnv
 /// `ExecExit.lost()` при разрыве соединения, создавшего терминал (D15.4):
 /// выход самого процесса виден менеджеру в `TerminalSnapshot.exit`.
 ///
+/// С потоком `terminalEvents` ([_stream] не `null`, согласован в `initialize`)
+/// процесс отдаёт вывод и выход потоком — `outputSource: stream`: [chunks] и
+/// [exited] берутся из приёмника, `terminal/output` не отправляется, а
+/// остановка — `terminal/kill`, ожидание `exit` у менеджера и один
+/// `terminal/release` (design.md change `stream-background-job-output`, D4,
+/// D6).
+///
 /// Как использовать: создаёт `AcpClientBackgroundEnv.spawn`; владелец —
 /// `JobManager`. После разрыва соединения процесс не шлёт запросов: клиент
 /// завершает терминалы при отключении (acp-terminal-client, «Завершение
@@ -560,11 +609,15 @@ final class _AcpTerminalProcess implements BackgroundProcess {
     required acp.TerminalId terminal,
     required AcpTimeouts timeouts,
     required Logger logger,
+    TerminalOutputStream? stream,
+    String? streamId,
   }) : _requests = requests,
        _sessionId = sessionId,
        _terminal = terminal,
        _timeouts = timeouts,
-       _logger = logger {
+       _logger = logger,
+       _stream = stream,
+       _streamId = streamId {
     // Сигнал разрыва — сразу `lost`, не ждём опроса (D15.4).
     unawaited(
       _requests.disconnected.then((_) {
@@ -572,10 +625,15 @@ final class _AcpTerminalProcess implements BackgroundProcess {
         // После `release` менеджер задачу уже закрыл: сигналить некому.
         if (!_released && !_exited.isCompleted) {
           _exited.complete(const ExecExit.lost());
+          _stream?.markLost();
         }
       }),
     );
   }
+
+  /// Приёмник потока `terminalEvents`; `null` — запасной путь с опросом (D5).
+  final TerminalOutputStream? _stream;
+  final String? _streamId;
 
   final ClientRequests _requests;
   final acp.SessionId _sessionId;
@@ -598,6 +656,11 @@ final class _AcpTerminalProcess implements BackgroundProcess {
   BackgroundEnvKind get kind => BackgroundEnvKind.terminal;
 
   @override
+  BackgroundOutputSource get outputSource => _stream == null
+      ? BackgroundOutputSource.poll
+      : BackgroundOutputSource.stream;
+
+  @override
   int? get pid => null;
 
   @override
@@ -605,10 +668,12 @@ final class _AcpTerminalProcess implements BackgroundProcess {
 
   /// Вывод терминала приходит опросом [snapshot], потока нет (D15.2).
   @override
-  Stream<String> get chunks => const Stream.empty();
+  Stream<String> get chunks => _stream?.chunks ?? const Stream.empty();
 
+  /// С потоком выход и `lost` даёт приёмник (`exit` клиента или разрыв); без
+  /// потока — только `lost` (выход виден в [snapshot]).
   @override
-  Future<ExecExit> get exited => _exited.future;
+  Future<ExecExit> get exited => _stream?.exited ?? _exited.future;
 
   @override
   Future<Result<TerminalSnapshot, ExecError>> snapshot() async {
@@ -667,6 +732,9 @@ final class _AcpTerminalProcess implements BackgroundProcess {
       prefix: 'term',
       timeout: _timeouts.terminalKill,
     );
+    // Ответ на `kill` — не выход: хвост вывода и `exit` придут после него,
+    // поток закрывают только `exit`, разрыв и `release` (D6 change
+    // `stream-background-job-output`, «Ответ `terminal/kill` — не выход»).
   }
 
   /// `terminal/release` ровно один раз (JOB-8, ENV-7); после разрыва запроса
@@ -676,6 +744,14 @@ final class _AcpTerminalProcess implements BackgroundProcess {
 
   Future<void> _release() async {
     _released = true;
+    // `exit` после `release` не придёт: закрыть приёмник, чтобы
+    // `process.exited` менеджера не висел (D6, «После `release()`»). Раньше
+    // `unregister`, иначе тот закрыл бы поток как потерянный.
+    _stream?.closeOnRelease();
+    // Поток кончается после `release` (D4): поздние уведомления отбрасываются.
+    if (_streamId case final id?) {
+      _requests.streams.unregister(id);
+    }
     if (_disconnected) {
       return;
     }

@@ -18,6 +18,27 @@ enum BackgroundEnvKind {
   terminal,
 }
 
+/// Откуда `JobManager` берёт вывод и выход фонового процесса.
+///
+/// Почему: путь менеджера выбирается не по месту исполнения
+/// ([BackgroundEnvKind]), а по способу доставки данных: терминал клиента с
+/// расширением `terminalEvents` присылает вывод потоком, как локальный
+/// процесс, а без него — только опросом `terminal/output` (design.md change
+/// `stream-background-job-output`, D6).
+///
+/// Как использовать: процесс сообщает значение через
+/// [BackgroundProcess.outputSource]; `JobManager` при `stream` не заводит
+/// зеркало и таймер опроса, при `poll` — ведёт опрос (D5, D6). У локального
+/// процесса значение всегда `stream`.
+enum BackgroundOutputSource {
+  /// Вывод — [BackgroundProcess.chunks], выход — [BackgroundProcess.exited];
+  /// таймера опроса и внеочередного `snapshot()` нет.
+  stream,
+
+  /// Вывод и выход — опрос [BackgroundProcess.snapshot] (итерация 3).
+  poll,
+}
+
 /// Выход фонового процесса: код или сигнал.
 ///
 /// Почему: у `Shell.exec` результат приходит после выхода, а у фоновой
@@ -135,6 +156,10 @@ abstract interface class BackgroundProcess {
   /// Менеджер по нему решает, нужно ли зеркало: у `terminal` вывод и выход
   /// берутся опросом [snapshot], а не потоком [chunks].
   BackgroundEnvKind get kind;
+
+  /// Откуда приходят вывод и выход: поток или опрос (D6 change
+  /// `stream-background-job-output`). `local` — всегда [BackgroundOutputSource.stream].
+  BackgroundOutputSource get outputSource;
 
   /// Pid процесса хоста; `null` у терминала клиента.
   int? get pid;

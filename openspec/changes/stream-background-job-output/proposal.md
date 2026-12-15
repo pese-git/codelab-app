@@ -48,7 +48,7 @@ Change `add-background-jobs` дал агенту фоновые команды �
 - **Согласование** в `initialize`: `clientCapabilities._meta.codelab.terminalEvents: {"version": 1}` (только вместе с `terminal`) и ответ агента тем же ключом.
 - **Поток:**
   - агент просит поток для терминала фоновой задачи: `terminal/create` с `_meta.codelab.terminalEvents.stream`;
-  - клиент шлёт `_codelab/terminal/output` (`offset` в байтах UTF-8 и `text`, не чаще 50 мс, не больше 64 КиБ) и `_codelab/terminal/exit` (`exitStatus` ACP и `outputBytes`) — D4;
+  - клиент шлёт `_codelab/terminal/output` (`offset` в байтах UTF-8 нормализованного вывода — неверные байты процесса заменяются U+FFFD до подсчёта позиций — и `text`, не чаще 50 мс, не больше 64 КиБ) и `_codelab/terminal/exit` (`exitStatus` ACP и `outputBytes`) — D4;
   - отправитель клиента читает вывод из буфера адаптера STO по сигналу `changes` новым членом порта `TerminalProcessHandle.outputSince(offset, maxBytes)`; вытесненный `outputByteLimit` вывод агент видит пропуском (D4);
   - `pid` в ответе `terminal/create` версия 1 не несёт (Q11).
 - **Идемпотентность.** Дубли и перекрытия отбрасываются по `offset`, `exit` применяется один раз, поздние и чужие события игнорируются; разрыв — задача `lost` (D4, `AGENTS.md` §9).
@@ -64,10 +64,11 @@ Change `add-background-jobs` дал агенту фоновые команды �
 
 **ACP не меняется.** Используются методы `terminal/*`, `_meta` типов ACP и методы с `_` по `15-Extensibility.md`. `docs/protocols/acp/` не меняется.
 
-**BREAKING**: нет для пользователей и протокола. Для кода: порт `TerminalProcessHandle` получает `outputSince` (итерация 2), реализации в репозитории обновляются той же задачей. Видимые изменения:
+**BREAKING**: нет для пользователей и протокола. Для кода: порт `TerminalProcessHandle` получает `outputSince` → `({from, to, text, total})` (итерация 2), реализации в репозитории обновляются той же задачей. Видимые изменения:
 - desktop показывает живой вывод фоновой команды на машине агента (`serve --local-exec`, встроенный агент с локальным исполнением) в строке вызова и кнопку «Stop» у фоновых задач обеих моделей;
 - остановка из UI даёт модели уведомление `stopped by the user`;
-- у процесса на клиенте с клиентом CodeLab вывод и выход фоновой задачи приходят агенту без задержки опроса (итерация 2).
+- у процесса на клиенте с клиентом CodeLab вывод и выход фоновой задачи приходят агенту без задержки опроса (итерация 2);
+- терминал клиента хранит вывод нормализованным в UTF-8 (итерация 2, D4): для корректного UTF-8 ничего не меняется; у вывода с неверными байтами `terminal/output` и снимок STO больше не показывают U+FFFD на месте ещё не дописанного символа и не портят символ, разорванный чередованием stdout и stderr, а `outputByteLimit` считается по байтам нормализованного текста.
 
 ### Предусловия
 
@@ -103,7 +104,7 @@ Change `add-background-jobs` дал агенту фоновые команды �
 ### Modified Capabilities
 
 - `agent-acp-server`: расширение `terminalEvents` на стороне агента (модель A, в том числе shell через клиента по SEEO); расширение `background` на стороне агента (модель B и остановка для обеих моделей): согласование, привязка `_meta.codelab.background`, поток и догон, `_codelab/background/kill`.
-- `acp-terminal-client`: чтение вывода с позиции (`outputSince`); поток вывода и выхода терминала по запросу агента на сигнале `changes`.
+- `acp-terminal-client`: нормализация вывода terminal-процесса в UTF-8; чтение вывода с позиции (`outputSince`); поток вывода и выхода терминала по запросу агента на сигнале `changes`.
 - `acp-protocol-client`: объявление `terminalEvents` и `background`, приём `_codelab/background/*`, запрос остановки.
 - `acp-client-kit`: вывод модели B в `ToolCallView.backgroundOutput`, `ToolCallView.canStopBackground`, хранение в `ClientWorkspace`, потоковая очистка по правилу STO.
 - `agent-workbench-ui`: вывод модели B и кнопка остановки в строке вызова.
@@ -119,7 +120,7 @@ Change `add-background-jobs` дал агенту фоновые команды �
 - `codelab_embedded` `[agent]`: только тесты (модель B; после SEEO — метка `kind: "terminal"` и остановка).
 - `codelab_client_acp` `[client]`: `codelab_extensions.dart` (два ключа); приём `_codelab/background/*`, запрос остановки; итерация 2 — `TerminalProcessHandle.outputSince`, отправитель `_codelab/terminal/*` на `changes`.
 - `codelab_client_core` `[client]`: состояние вывода модели B в `ClientWorkspace`, `ToolCallView.backgroundOutput`, `ToolCallView.canStopBackground`, потоковая форма очистки STO.
-- `codelab_client_io` `[client]`: `IoTerminalProcessRunner.outputSince` на хранении кусками STO (итерация 2).
+- `codelab_client_io` `[client]`: `IoTerminalProcessRunner.outputSince` на хранении кусками STO и нормализация вывода в UTF-8 при записи в буфер (итерация 2).
 - `codelab_ui` `[desktop]`: действие остановки в `CodeLabToolCallRow`; блок вывода — `CodeLabToolCallTerminal` STO.
 - `codelab_acp_testing` `[protocol]`: новые фикстуры; `FakeTerminalProcessHandle.outputSince` (итерация 2). `codelab_acp_protocol` не меняется.
 - `apps/codelab_cli` `[client]`: правило пропуска в `lib/src/scenario/agent_connector.dart`.

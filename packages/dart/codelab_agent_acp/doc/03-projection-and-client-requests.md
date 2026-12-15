@@ -244,11 +244,11 @@ sequenceDiagram
 | Действие | Запрос ACP | Особенности |
 |---|---|---|
 | запуск `spawn` | `terminal/create` | `/bin/sh -c <команда>`, `env`, `cwd` в форме хоста, `outputByteLimit` из опций; `terminal/wait_for_exit` не шлётся. Идентификатор терминала сразу уходит в `onTerminal`, и клиент показывает живой вывод |
-| вывод и выход | `terminal/output` | менеджер задач опрашивает терминал сам: по таймеру `jobs.poll_interval` и внеочередно перед `job_output` и перед `job_kill` модели. Ответ — весь текущий вывод и `exitStatus`; приращение менеджер считает по длине и по якорю |
-| остановка | `terminal/output` → `terminal/kill` → `terminal/output` → `terminal/release` | первый `output` — внеочередной опрос перед остановкой по `job_kill`: вышедший сам процесс получает `exited`, и `terminal/kill` не уходит. Остановка по сроку и при закрытии сессии идёт с `kill`. Сбой `kill` пишется как `job.kill_failed`, финальный опрос и `release` идут всё равно |
+| вывод и выход | `terminal/output` или поток `terminalEvents` | с согласием клиента на `terminalEvents` вывод и выход приходят уведомлениями клиента, `terminal/output` не шлётся ([расширение ниже](#расширение-terminalevents-поток-вывода-терминала-клиента)). Без него менеджер задач опрашивает терминал сам: по таймеру `jobs.poll_interval` и внеочередно перед `job_output` и перед `job_kill` модели. Ответ — весь текущий вывод и `exitStatus`; приращение менеджер считает по длине и по якорю |
+| остановка | с потоком: `terminal/kill` → `terminal/release`; опросом: `terminal/output` → `terminal/kill` → `terminal/output` → `terminal/release` | с потоком после ответа на `kill` менеджер ждёт `_codelab/terminal/exit` и конец вывода в пределах одного `killTimeout`, затем шлёт `release`. Опросом первый `output` — внеочередной опрос перед остановкой по `job_kill`: вышедший сам процесс получает `exited`, и `terminal/kill` не уходит. Остановка по сроку и при закрытии сессии идёт с `kill`. Сбой `kill` пишется как `job.kill_failed`, дальше идут финальный опрос (только опросом) и `release` |
 | освобождение | `terminal/release` | ровно один раз на любом исходе (ENV-7); сбой — `acp.terminal.release_failed` |
 
-Таймауты запросов — `AcpTimeouts` (`terminalCreate`, `terminalOutput`, `terminalKill`, `terminalRelease`). Сбой опроса состояние задачи не меняет, следующий опрос повторит. Если клиент мог отбросить начало вывода между опросами (`truncated`), менеджер добавляет в вывод заметку и пишет `job.output_gap` с полем `cause`. `anchor_missing` — якоря в окне нет, потеря установлена, заметка `[Note: some output was dropped by the client terminal before this point.]`. `anchor_ambiguous` — якорь встречается несколько раз, вывод взят после последнего вхождения, потеря возможна, заметка `[Note: some output may have been dropped by the client terminal before this point.]`. Запись пишется раз на задачу для каждой причины ([ядро, глава 10](../../codelab_agent_core/doc/10-observability-and-errors.md#что-пишет-ядро)).
+Таймауты запросов — `AcpTimeouts` (`terminalCreate`, `terminalOutput`, `terminalKill`, `terminalRelease`). Сбой опроса (при пути опросом) состояние задачи не меняет, следующий опрос повторит. Если клиент мог отбросить начало вывода между опросами (`truncated`), менеджер добавляет в вывод заметку и пишет `job.output_gap` с полем `cause`. `anchor_missing` — якоря в окне нет, потеря установлена, заметка `[Note: some output was dropped by the client terminal before this point.]`. `anchor_ambiguous` — якорь встречается несколько раз, вывод взят после последнего вхождения, потеря возможна, заметка `[Note: some output may have been dropped by the client terminal before this point.]`. Запись пишется раз на задачу для каждой причины ([ядро, глава 10](../../codelab_agent_core/doc/10-observability-and-errors.md#что-пишет-ядро)).
 
 **Клиент без `terminal`.** Сессия получает обычный `AcpClientExecutionEnv`: у модели нет `run_in_background`, `job_output`, `job_kill`. При открытии сессии (один раз, не при `reattach`) сервер пишет `acp.session.background_off` (`info`) с полями `session_id` и `reason: client_terminal_not_declared`. Ядро при этом пишет `job.session_off` с `reason: env_unsupported`. При `localEnv` (встроенный агент) выбор не делается и лога нет.
 
@@ -258,7 +258,7 @@ sequenceDiagram
 
 ## Расширение background: вывод и остановка фоновых задач
 
-Расширение CodeLab `background` (change `stream-background-job-output`, D13, D14; код — [`background_extension.dart`](../lib/src/background_extension.dart)) решает две задачи: клиент видит вывод фоновой задачи, которую запустил сам агент (`kind: local`, встроенный агент или `codelab-agent` с локальным исполнением), и пользователь может её остановить. Задачи в терминале клиента (`kind: terminal`) в этой части не участвуют: их вывод клиент берёт из собственного терминала, поток `_codelab/background/output` для них не идёт.
+Расширение CodeLab `background` (change `stream-background-job-output`, D13, D14; код — [`background_extension.dart`](../lib/src/background_extension.dart)) решает две задачи: клиент видит вывод фоновой задачи, которую запустил сам агент (`kind: local`, встроенный агент или `codelab-agent` с локальным исполнением), и пользователь может её остановить. Задачи в терминале клиента (`kind: terminal`) в этой части не участвуют: их вывод клиент берёт из собственного терминала, поток `_codelab/background/output` для них не идёт. Как агент получает вывод такой задачи от клиента — в [расширении `terminalEvents`](#расширение-terminalevents-поток-вывода-терминала-клиента).
 
 **Согласование.** Клиент объявляет `clientCapabilities._meta.codelab.background` с целым `version: 1`; агент отвечает тем же ключом в `agentCapabilities._meta.codelab`. Ответ не зависит от режима фона сессии. Согласие читается в момент каждого события (`SessionBridge._backgroundAgreed`). Без согласия ни меток, ни потока нет, а `_codelab/background/kill` отвечает `-32601`.
 
@@ -285,6 +285,36 @@ sequenceDiagram
 
 Лог остановки — `acp.background.kill` (`session_id`, `job_id`, `state`); текст вывода, команда и `cwd` в него не попадают. Тесты: `test/background_extension_test.dart` и соседние `test/background_*`.
 
+## Расширение terminalEvents: поток вывода терминала клиента
+
+Расширение CodeLab `terminalEvents` (change `stream-background-job-output`, D4; код — [`terminal_events.dart`](../lib/src/terminal_events.dart)) отвечает на вопрос «как агент узнаёт вывод и выход фоновой команды, которая идёт в терминале клиента, не опрашивая его». Клиент сам шлёт приращения вывода уведомлениями; агент складывает их в вывод задачи так же, как вывод локального процесса. Типизированных моделей расширение не вводит: `params` разбираются как сырой `Map`.
+
+**Согласование.** Клиент объявляет `clientCapabilities.terminal: true` и `_meta.codelab.terminalEvents` с целым `version: 1`; агент отвечает тем же ключом в `agentCapabilities._meta.codelab` (`terminalEventsConsent`). Согласие читается из `ClientLink.capabilities` в момент `terminal/create`. Без согласия ключа в ответе нет, поток не просится, а фоновая команда идёт опросом `terminal/output`.
+
+| Кадр | Направление | Что несёт |
+|---|---|---|
+| `_meta.codelab.terminalEvents` в `terminal/create` | агент → клиент | `{stream}`: имя потока (`ts-<номер>`, счётчик соединения). Агент просит поток только при согласии |
+| `_codelab/terminal/output` | клиент → агент (уведомление) | `{sessionId, terminalId, stream, offset, text}`: приращение вывода. `offset` — позиция первого байта `text` в выводе терминала (байты UTF-8), `text` — не больше 64 КиБ |
+| `_codelab/terminal/exit` | клиент → агент (уведомление) | `{sessionId, terminalId, stream, outputBytes, exitStatus: {exitCode?, signal?}}`: выход процесса; `outputBytes` — полный объём вывода |
+
+Порядок на стороне клиента: ответ на `terminal/create`, затем `output`, затем `exit`. На стороне агента поток регистрируется в `TerminalStreams` до отправки `terminal/create` (иначе уведомление, обработанное раньше продолжения `await`, потерялось бы), привязывается к `terminalId` после ответа, а уведомления, пришедшие раньше ответа, ждут привязки (не больше 256 штук).
+
+**Приём (`TerminalOutputStream`).** Клиент шлёт недоверенные данные, поэтому каждое уведомление проверяется и отбрасывается без ошибки, если не подходит:
+
+| Случай | Действие |
+|---|---|
+| `offset + длина` не больше уже принятого | дубль, отбрасывается |
+| `offset` меньше принятого, но кусок выходит дальше | принимается только хвост, начиная с принятой позиции |
+| `offset` больше принятого | в вывод задачи вставляется заметка `[Note: some output was dropped by the client terminal before this point.]` (константа ядра `terminalGapNote`), кусок принимается, лог `acp.terminal.stream_gap` (`warning`; `session_id`, `stream`, `expected`, `got`, без текста) |
+| `exit` с `outputBytes` больше принятого | перед выходом идёт та же заметка о потере |
+| неизвестный `stream`, чужая `sessionId`, чужой `terminalId`, неверная форма, `text` больше 64 КиБ, переполнение очереди до привязки | отбрасывается, лог `acp.terminal.event_dropped` (`debug`; `reason`: `unknown_stream`, `foreign_session`, `terminal_mismatch`, `malformed`, `backlog_full`; без текста) |
+
+Поток кончается по `exit` (после него вывод закрывается, затем завершается выход процесса), по разрыву соединения (`ExecExit.lost()`, реестр очищается вместе с соединением) и по `terminal/release`. Ответ на `terminal/kill` поток не закрывает: хвост вывода и `exit` приходят после него. Если `release` ушёл раньше `exit`, выход процесса завершается без кода и сигнала. Новое соединение потоки прежнего не наследует.
+
+**Остановка с потоком.** `JobManager` для задачи с потоком не заводит ни зеркала вывода, ни таймера опроса. По `job_kill`, сроку или закрытию сессии он шлёт `terminal/kill`, ждёт `exit` и конец вывода в пределах одного `killTimeout`, затем один `terminal/release`; итог в журнал и модели идёт после ожидания, с кодом или сигналом из `exit`. Не уложился в срок — лог `job.kill_timeout`, `release` уходит без ожидания. Если `terminal/kill` завершился ошибкой (`job.kill_failed`), ожидания нет. Остановка по-прежнему убивает только корневой процесс терминала клиента.
+
+Лог `acp.terminal.*` текст вывода не содержит (`AGENTS.md` §16). Тесты: `test/terminal_events_test.dart`.
+
 ## Нормы и спецификации
 
 | Что | Где |
@@ -296,6 +326,7 @@ sequenceDiagram
 | субагенты | [`agent-subagents`](../../../../openspec/specs/agent-subagents/spec.md) |
 | исключение ACP `fs/*` и `terminal/*` из клиентского approval | корневой [`AGENTS.md`](../../../../AGENTS.md), раздел 10 |
 | расширение `background`: вывод и остановка фоновых задач | [`agent-acp-server`](../../../../openspec/specs/agent-acp-server/spec.md) (после архивации change `stream-background-job-output`), [раздел выше](#расширение-background-вывод-и-остановка-фоновых-задач) |
+| расширение `terminalEvents`: поток вывода терминала клиента | [`agent-acp-server`](../../../../openspec/specs/agent-acp-server/spec.md) (после архивации change `stream-background-job-output`), [раздел выше](#расширение-terminalevents-поток-вывода-терминала-клиента) |
 | уведомление `_codelab/session/usage` и запрос журнала | [алгоритм учёта usage](../../codelab_agent_core/doc/algorithms/usage.md), [`agent-acp-server`](../../../../openspec/specs/agent-acp-server/spec.md) |
 
 Дальше: [тестирование](04-testing.md).
