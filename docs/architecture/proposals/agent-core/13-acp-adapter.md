@@ -27,18 +27,52 @@ final class AcpServerConfig {
   final AcpTimeouts timeouts;
   final ExecutionEnv Function(String cwd)? localListing;        // §10.4: бинарь по stdio
   final ExecutionEnv Function(String cwd)? localEnv;            // §10.4: встроенные профили embedded-*
+  final bool shellThroughClient;                                // только с localEnv; по умолчанию false
+  final bool Function(String cwd)? requireLocalShell;           // песочница записи обязательна для cwd
+  final HostPaths hostPaths;                                    // стиль путей хоста, по умолчанию posix
 }
 ```
 
 `localEnv` задаёт хост встроенного агента (профили `embedded-*`, этап 7). Если поле задано, env
 сессии — `localEnv(cwd)`: файлы, команды и листинг исполняет хост, а `fs/*` и `terminal/*`
-клиенту не отправляются, даже если клиент объявил `fs` и `terminal`. Возможности клиента в ACP
+клиенту не отправляются, даже если клиент объявил `fs` и `terminal` (исключение для команд —
+`shellThroughClient`, ниже). Возможности клиента в ACP
 разрешают агенту вызывать его методы, но не обязывают к этому (`09-File System.md`,
 `10-Terminal.md`), поэтому ответ `initialize` не меняется. Gate остаётся `AcpPermissionGate`:
 одобрение спрашивается у клиента `session/request_permission`, containment даёт `BoundedEnv`
 ядра по `cwd` сессии (ENV-2). Без `localEnv` файлы и команды идут через клиента
 (`AcpClientExecutionEnv`, §13.9), а листинг — через `localListing`. Решение и альтернативы —
 design.md change `add-embedded-agent-mode`, D4.
+
+**Shell через клиента при локальных файлах** (change `show-embedded-exec-output`, D2, D10, D12, D13).
+`shellThroughClient: true` действует только вместе с `localEnv`; без него конструктор сервера
+бросает `HostWiringException`. При `session/new` и `session/load` не открытой сессии сервер
+выбирает исполнение команд, первое сработавшее правило решает:
+
+| # | Условие | Env сессии | `acp.session.execution` |
+|---|---|---|---|
+| 1 | `requireLocalShell(cwd)` вернула `true` (путь ядра) | `localEnv(cwd)` | `{exec: local, reason: sandbox_required}` |
+| 2 | хост Windows (`hostPaths.isWindows`) | `localEnv(cwd)` | `{exec: local, reason: host_shell_unsupported}` |
+| 3 | клиент не объявил `terminal` | `localEnv(cwd)` | `{exec: local, reason: client_no_terminal}` |
+| 4 | иначе | `ClientShellOverlayEnv(local: localEnv(cwd), shell: AcpClientBackgroundEnv)` | `{exec: client}` |
+
+Правило 2 стоит раньше правила 3: `terminal/create` несёт `command: "/bin/sh"`, а оболочки по
+стилю хоста у env клиента нет, поэтому на Windows команды остаются локальными (`cmd /d /s /c`)
+при любом клиенте. Стиль берётся из `hostPaths`, а не из `Platform`.
+
+`ClientShellOverlayEnv` — закрытый класс пакета по образцу `ListingOverlayEnv`: `Shell.exec` и
+`BackgroundShell.spawn` — от env клиента, файлы, листинг, `realpath` и бинарные файлы — от
+локального; возможности переносятся по `is` от того env, который их реализует. `ExecSandboxShell`
+обёртка не переносит. При правиле 4 `SessionHostPorts.execOnHost` — `false`: клиент ограничивает
+`cwd` `terminal/create` рабочей папкой, поэтому `exec` с `cwd` в каталоге навыка отклоняется
+инструментом до запроса клиенту; при правилах 1–3 — `true`, как у `localEnv` без флага.
+
+Событие `acp.session.execution {session_id, exec, reason?}` (info) пишется один раз на открытие
+сессии в сервере, не при `reattach`, и только при `shellThroughClient: true`; команд, путей и
+аргументов в нём нет. Без поля выбора нет, env прежний и события нет. Решение принимается при
+открытии сессии; перезагрузка конфигурации открытую сессию не переключает. `requireLocalShell`
+задаёт хост; `codelab_embedded` её пока не задаёт (ключа `permissions.exec_sandbox` нет до
+change `add-exec-os-write-sandbox`), и правило 1 не срабатывает.
 
 Сырые кадры разбирает транспорт: порт `AcpTransport` отдаёт `JsonRpcMessage`, поэтому ответы
 `-32700` и `-32600` на неразбираемый JSON или кадр не JSON-RPC 2.0 даёт серверный транспорт
@@ -818,6 +852,12 @@ ACP не попадает — только в лог агента в режим�
 | `terminal/release` | всегда в конце (ENV-7) | 10 с | лог `acp.terminal.release_failed` |
 | `session/request_permission` | `PermissionGate.request` | нет (ждёт человека); `permissions.timeout` в конфиге включает его | отмена хода, ожидание переподключения или таймаут → `cancelled` → отказ |
 
+Те же запросы `terminal/*` отправляет встроенный агент при правиле 4 §13.1 (`shellThroughClient`):
+`fs/*` при этом клиенту не уходят. Клиент запускает такой процесс раннером хоста из моста
+`codelab_embedded` (`hostProcessLauncher`: минимальное окружение ENV-6, `cwd` — путь ОС в проводной
+форме, остановка дерева ENV-5, сырой код выхода), а не раннером приложения (change
+`show-embedded-exec-output`, D4, D6).
+
 Ошибка JSON-RPC от клиента на `fs/*` (например, `-32602` «path outside cwd») — `Err(FileError)`
 с текстом ошибки клиента; ход продолжается.
 
@@ -997,7 +1037,7 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 | `_meta.codelab.background: {jobId, kind, state?}` (change `stream-background-job-output`, D14; реализовано, влито в `develop`) | финальный `tool_call_update` вызова `exec`, давшего `JobStarted` (`{jobId, kind}`); `tool_call` этого вызова при реплее `session/load` (ещё `state` последней записи `job`) — только при согласованном `background` | привязка карточки вызова `exec` к задаче: клиент выбирает источник вывода по `kind` и останавливает задачу по `jobId` (§13.12.1) |
 | `_codelab/background/output`, `_codelab/background/exit` (change `stream-background-job-output`, D14; реализовано, влито в `develop`) | уведомления **агент → клиент**, только задачи `kind: local`, только соединению, к которому сессия привязана | вывод (`offset` в байтах UTF-8, `text`) и итог фоновой задачи на машине агента (`serve --local-exec`, встроенный агент с локальным исполнением); объединение ≤ 1 уведомления в 50 мс и ≤ 64 КиБ, курсор по кольцу без очереди, догон после `session/load` (§13.12.1) |
 | `_codelab/background/kill` (change `stream-background-job-output`, D14; реализовано, влито в `develop`) | запрос **клиент → агент** `{sessionId, jobId}` → `{state}` | остановка задачи пользователем для задач обеих моделей (`JobKillReason.user`, `killedBy: "user"`, уведомление модели); ошибки `-32601`, `-32002`, `-32602` с `data.codelab.reason: "unknownJob"` (§13.12.1). Единственный метод остановки задачи пользователем, в том числе для будущей доски (D19, строка `_codelab/jobs/*` выше) |
-| capability `terminalEvents: {"version": 1}` (change `stream-background-job-output`, итерация 2, D4; реализовано итерацией 2 в ветке `feature/stream-background-job-output-terminal`, в `develop` ещё не влито; исправления ревью — задача 2.10e) | `clientCapabilities._meta.codelab` (только вместе с `terminal: true`), `agentCapabilities._meta.codelab` в `initialize` | модель A: терминал клиента сообщает агенту вывод и выход фоновой задачи без опроса `terminal/output` (§13.12.1) |
+| capability `terminalEvents: {"version": 1}` (change `stream-background-job-output`, итерация 2, D4; реализовано, влито в `develop`, PR #633, вместе с исправлениями ревью — задача 2.10e) | `clientCapabilities._meta.codelab` (только вместе с `terminal: true`), `agentCapabilities._meta.codelab` в `initialize` | модель A: терминал клиента сообщает агенту вывод и выход фоновой задачи без опроса `terminal/output` (§13.12.1) |
 | `_meta.codelab.terminalEvents: {"stream"}` (change `stream-background-job-output`, D4; реализовано итерацией 2) | запрос `terminal/create` фоновой задачи — только при согласованном `terminalEvents`; ответ `terminal/create` не меняется (`pid` версия 1 не несёт, решение Q11) | подписка на поток одного терминала; `stream` выдаёт реестр потоков соединения счётчиком `ts-<n>` и регистрирует до отправки запроса; при неуспехе `terminal/create` поток снимается с реестра |
 | `_codelab/terminal/output`, `_codelab/terminal/exit` (change `stream-background-job-output`, D4; реализовано итерацией 2) | уведомления **клиент → агент**; пространство `_codelab/terminal/*` закреплено за этим направлением, терминал пользователя (PTY) его не использует | вывод терминала фоновой задачи (`offset` в байтах нормализованного UTF-8 вывода, `text`) и выход (`exitStatus` ACP, `outputBytes`); дубли и перекрытия отбрасываются по `offset`, пропуск — строка о потере; форма, длины и очередь до привязки ограничены (§13.12.1) |
 
@@ -1020,19 +1060,16 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 
 ### 13.12.1. Расширения фоновых задач: `background` и `terminalEvents`
 
-> **Статус: итерация 1 change `stream-background-job-output` (`background`, модель B) реализована и влита в `develop` (PR #632);**
-> итерация 2 (`terminalEvents`, модель A) реализована в ветке `feature/stream-background-job-output-terminal`, в `develop` ещё не влита.
-> Сверено с кодом ветки 2026-12-15. Источник решений — `openspec/changes/stream-background-job-output/design.md`, D4–D6, D12–D21.
+> **Статус: итерации 1 (`background`, модель B) и 2 (`terminalEvents`, модель A) change
+> `stream-background-job-output` реализованы и влиты в `develop` (PR #632, #633).** Итерация 2 —
+> `terminal_events.dart`, `acp_client_env.dart`, `client_requests.dart` в `codelab_agent_acp`;
+> отправитель в `AcpClientApplication`; `IoTerminalProcessRunner.outputSince`; исправления ревью
+> (нормализованные позиции, пределы формы и очереди, журнал пропусков) — задача 2.10e change.
+> Сверено с кодом 2026-12-15. Источник решений — `openspec/changes/stream-background-job-output/design.md`, D4–D6, D12–D21.
 > **Пересмотрено 2026-12-14 (решения пользователя Q15–Q18):** встроенный агент с `execThroughClient`
 > исполняет `exec` через `terminal/*` клиента (change `show-embedded-exec-output`, SEEO) — это модель A;
-> показ вывода терминала клиента — change `show-terminal-output-in-tool-call` (STO); ветка этого
-> change перебазируется на STO. Реализация итерации 1 в ветке `feature/stream-background-job-output`
-> частично есть (ядро, ACP-сервер), в `develop` — нет.
-> **Обновлено 2026-12-15:** итерация 2 (`terminalEvents`) реализована в ветке
-> `feature/stream-background-job-output-terminal` (`terminal_events.dart`, `acp_client_env.dart`,
-> `client_requests.dart` в `codelab_agent_acp`; отправитель в `AcpClientApplication`;
-> `IoTerminalProcessRunner.outputSince`), в `develop` ещё не влита; исправления ревью итерации 2
-> (нормализованные позиции, пределы формы и очереди, журнал пропусков) — задача 2.10e change.
+> показ вывода терминала клиента — change `show-terminal-output-in-tool-call` (STO, заархивирован,
+> PR #634).
 
 Оба расширения следуют `15-Extensibility.md`: имена методов с `_`, данные — в `_meta` типов ACP,
 поддержка объявляется в `_meta` capability-объектов, неизвестное уведомление получатель игнорирует.
@@ -1046,7 +1083,7 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 
 | | Модель A — терминал клиента | Модель B — процесс у агента |
 |---|---|---|
-| когда | `serve` без `--local-exec`, клиент объявил `terminal`; встроенный агент `embedded-*` с `execThroughClient` и `terminal` клиента (SEEO) | `serve --local-exec`; встроенный агент с локальным исполнением (без `execThroughClient`, клиент без `terminal`, `exec_sandbox: required`) |
+| когда | `serve` без `--local-exec`, клиент объявил `terminal`; встроенный агент `embedded-*` с `execThroughClient` и `terminal` клиента (SEEO, правило 4 §13.1) | `serve --local-exec`; встроенный агент с локальным исполнением (без `execThroughClient`; с ним — правила 1–3 §13.1: `exec_sandbox: required`, хост Windows, клиент без `terminal`) |
 | `kind` задачи | `terminal` | `local` |
 | вывод агенту | `_codelab/terminal/*` (`terminalEvents`) или опрос `terminal/output` | пайпы процесса |
 | вывод в UI | снимок терминала клиента (STO, `ToolCallView.terminals`) | `_codelab/background/output`, `/exit` → `ToolCallView.backgroundOutput` |

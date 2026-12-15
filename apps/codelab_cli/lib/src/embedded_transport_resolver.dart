@@ -1,9 +1,17 @@
 import 'dart:async';
 
 import 'package:codelab_acp_transports/codelab_acp_transports.dart';
+import 'package:codelab_client_acp/codelab_client_acp.dart'
+    show TerminalProcessRunner;
 import 'package:codelab_client_core/codelab_client_core.dart';
+import 'package:codelab_client_io/codelab_client_io.dart'
+    show IoTerminalProcessRunner, TerminalProcessIo;
 import 'package:codelab_embedded/codelab_embedded.dart'
-    show EmbeddedAgent, EmbeddedAgentOpener;
+    show
+        EmbeddedAgent,
+        EmbeddedAgentOpener,
+        EmbeddedProcess,
+        EmbeddedProcessLauncher;
 
 /// Подключение отменено, пока встроенный агент открывался (или резолвер уже
 /// закрыт).
@@ -46,11 +54,25 @@ final class EmbeddedOpenCancelledException implements Exception {
 ///   закрытие клиентского конца агент замечает сам (D6, «Закрытие клиентом»);
 /// * `close()` вызывает composition root при выходе: ждёт открытие в полёте и
 ///   `dispose` текущего агента, поэтому журнал дописан до завершения
-///   процесса.
-final class EmbeddedTransportResolver implements TransportResolver {
-  EmbeddedTransportResolver(this._opener);
+///   процесса;
+/// * **раннер терминалов** (`TerminalRunnerSource`, change
+///   `show-embedded-exec-output`, D6, D8): для `EmbeddedProfile` резолвер
+///   отдаёт `IoTerminalProcessRunner(start: …)` поверх запуска моста
+///   (`EmbeddedProcessLauncher`), чтобы `terminal/create` встроенного агента
+///   исполнялся по правилам агента (окружение ENV-6, остановка дерева ENV-5),
+///   а не раннером приложения. Запуск приходит из composition root: резолвер не
+///   знает ни `dart:io`, ни стиль путей хоста. Без запуска ([processLauncher]
+///   `null`) раннера нет, и рабочее пространство объявляет `terminal: false` —
+///   агент исполняет команды сам.
+final class EmbeddedTransportResolver
+    implements TransportResolver, TerminalRunnerSource {
+  EmbeddedTransportResolver(
+    this._opener, {
+    EmbeddedProcessLauncher? processLauncher,
+  }) : _launcher = processLauncher;
 
   final EmbeddedAgentOpener _opener;
+  final EmbeddedProcessLauncher? _launcher;
 
   /// Агент текущего соединения; `null` — ещё не открыт или уже освобождён.
   EmbeddedAgent? _running;
@@ -66,6 +88,30 @@ final class EmbeddedTransportResolver implements TransportResolver {
 
   @override
   bool supports(ConnectionProfile profile) => profile is EmbeddedProfile;
+
+  @override
+  TerminalProcessRunner? terminalRunnerFor(ConnectionProfile profile) {
+    final launcher = _launcher;
+    if (launcher == null || profile is! EmbeddedProfile) {
+      return null;
+    }
+    return IoTerminalProcessRunner(
+      start:
+          ({
+            required command,
+            required args,
+            required env,
+            required cwd,
+          }) async => _EmbeddedProcessIo(
+            await launcher.start(
+              command: command,
+              args: args,
+              env: env,
+              cwd: cwd,
+            ),
+          ),
+    );
+  }
 
   @override
   Future<AcpTransport> open(
@@ -123,4 +169,32 @@ final class EmbeddedTransportResolver implements TransportResolver {
     _running = null;
     await agent?.dispose();
   }
+}
+
+/// Адаптер процесса моста к `TerminalProcessIo` раннера клиента.
+///
+/// Почему отдельный тип: буфер вывода, обрезка и `kill` у раннера клиента одни
+/// (D7), а процесс приходит из моста без типов `dart:io`.
+///
+/// Для чего и как: `exit` — сырой `process.exitCode` БЕЗ собственного
+/// толкования (D4, «Форма выхода»): имя сигнала и код выводит единственное
+/// правило клиента (`terminalStateFromExitCode`); второе правило здесь
+/// расходилось бы с ним на Windows и в именах сигналов. `kill` останавливает
+/// дерево процессов хоста (ENV-5); срок его `Future` задаёт мост (D14).
+final class _EmbeddedProcessIo implements TerminalProcessIo {
+  _EmbeddedProcessIo(this._process);
+
+  final EmbeddedProcess _process;
+
+  @override
+  Stream<List<int>> get stdout => _process.stdout;
+
+  @override
+  Stream<List<int>> get stderr => _process.stderr;
+
+  @override
+  Future<int> get exit => _process.exitCode;
+
+  @override
+  Future<void> kill() => _process.kill();
 }

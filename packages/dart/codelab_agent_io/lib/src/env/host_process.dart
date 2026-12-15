@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:io' as io;
 
 import 'package:codelab_agent_core/codelab_agent_core.dart'
-    show Err, HostPaths, Ok;
+    show Err, HostPaths, LogLevel, Logger, Ok;
+import 'package:meta/meta.dart';
 
 import 'child_process.dart';
 import 'process_tree.dart';
@@ -17,9 +18,14 @@ import 'process_tree.dart';
 /// Как использовать: читать [stdout] и [stderr] (однократно, одноподписочные
 /// потоки), ждать [exitCode]; [kill] останавливает дерево и идемпотентен.
 final class HostProcess {
-  HostProcess._(this._process);
+  HostProcess._(this._process, this._logger, this._ps);
 
   final io.Process _process;
+  final Logger? _logger;
+
+  /// Путь к `ps` вместо найденного: шов тестов «без ps» (как у
+  /// `LocalExecutionEnv`).
+  final String? _ps;
   Future<void>? _killing;
 
   /// Стандартный вывод процесса.
@@ -43,16 +49,17 @@ final class HostProcess {
   /// Останавливает дерево процессов: SIGTERM, затем SIGKILL (ENV-5).
   ///
   /// Ошибка снимка дерева (нет `ps`) не пробрасывается: корень остановлен по
-  /// handle, а вызывающему (раннеру клиента) нечем её обработать.
+  /// handle, а вызывающему (раннеру клиента) нечем её обработать; она
+  /// пишется в логгер хоста событием `exec.tree_walk_failed`.
   Future<void> kill() => _killing ??= () async {
     try {
-      await terminateTree(_process);
+      await terminateTree(_process, ps: _ps);
     } on Exception {
-      // Потомки не обойдены, корень остановлен; текст ошибки не пишем.
-      // Ловим только `Exception`: ошибки программирования (`Error`) не глотаем.
-      // Событие `exec.tree_walk_failed` отложено до change
-      // `add-client-process-tree-termination` (show-embedded-exec-output,
-      // D14 и «Риски»).
+      // Потомки не обойдены, корень остановлен. Событие без полей, текста
+      // ошибки и стека (в них мог бы оказаться путь `ps`) — как у
+      // `LocalExecutionEnv` (D9 add-background-jobs; show-embedded-exec-output,
+      // D14). Ловим только `Exception`: ошибки программирования не глотаем.
+      _logger?.log(LogLevel.warning, 'exec.tree_walk_failed');
     }
   }();
 }
@@ -74,6 +81,9 @@ final class HostProcess {
 /// [environment] — окружение процесса агента (хост передаёт то же, что
 /// `LocalExecutionEnv`). Ошибки запуска (каталога нет, команда не найдена) —
 /// `ProcessException`.
+///
+/// [logger] — логгер хоста для `exec.tree_walk_failed` при остановке без
+/// снимка дерева; `null` — событие не пишется. [ps] — шов тестов.
 Future<HostProcess> startHostProcess({
   required String command,
   List<String> args = const [],
@@ -81,6 +91,8 @@ Future<HostProcess> startHostProcess({
   required String cwd,
   required HostPaths hostPaths,
   required Map<String, String> environment,
+  Logger? logger,
+  @visibleForTesting String? ps,
 }) async {
   final dir = hostWorkingDirectory(cwd, hostPaths);
   if (dir == null || !await io.Directory(dir).exists()) {
@@ -96,7 +108,7 @@ Future<HostProcess> startHostProcess({
     dir: dir,
     environment: childEnvironment(environment, env),
   );
-  return HostProcess._(process);
+  return HostProcess._(process, logger, ps);
 }
 
 /// Каталог запуска по `cwd` запроса `terminal/create` или `null`, если путь

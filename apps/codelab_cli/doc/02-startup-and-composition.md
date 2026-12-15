@@ -130,7 +130,7 @@ Headless читает промпт раньше всего (`readPrompt`): пу�
 
 1. `AcpClientApplication` с файловым вводом-выводом (`IoTextFileIo`) и терминалами (`IoTerminalProcessRunner`) из `codelab_client_io`. Его начальный транспорт — `_NotConnectedTransport`, который никогда не стартует: настоящий транспорт открывает резолвер при `ClientWorkspace.connect`.
 2. `ClientWorkspace` с двумя резолверами транспорта: `ioTransportResolver` (профили `stdio` и WebSocket; токен берёт `ProfileSecretSource`) и `EmbeddedTransportResolver` (профиль `embedded`). Каждый резолвер отвечает на `supports(profile)`.
-3. Встроенного агента открывает `localEmbeddedAgentOpener` с окружением процесса. Тестовая точка входа подменяет его сценарием модели через параметр `runCodelab(…, embeddedOpener:)`.
+3. Встроенного агента открывает `localEmbeddedAgentOpener` с окружением процесса и `execThroughClient: true` (стиль путей открыватель и запуск берут у моста — `localHostPaths`, composition root `hostPaths` не передаёт): команды `exec` идут клиенту по `terminal/*`. Тестовая точка входа подменяет открыватель сценарием модели через параметр `runCodelab(…, embeddedOpener:)`; `test-scenario --agent embedded` флага не включает.
 
 Файл — единственное место CLI, где разрешён `package:codelab_embedded/io.dart` (правило сторожа). Поэтому `buildCliRuntime` принимает `embeddedOpener`, а не создаёт его в режимах.
 
@@ -147,6 +147,7 @@ Headless читает промпт раньше всего (`readPrompt`): пу�
 - `open` **сериализован**: следующий вызов ждёт окончания предыдущего, затем `dispose()` прежнего агента, затем открыватель. Два агента одного резолвера не пишут один журнал сессий одновременно.
 - **Устаревший результат**: если пока открыватель работает, пришёл новый `open` или `close()`, агент, вернувшийся позже, сразу получает `dispose()` и не становится текущим; вызывающий получает `EmbeddedOpenCancelledException`. Иначе агент держал бы MCP-процессы и журнал без владельца. Номер поколения (`_generation`) отличает актуальный результат от устаревшего.
 - `close()` идемпотентен, дожидается открытия в полёте и `dispose` текущего агента; после него `open` отклоняется.
+- Резолвер реализует `TerminalRunnerSource` (`terminalRunnerFor`): для `EmbeddedProfile` он отдаёт `IoTerminalProcessRunner(start: …)` на запуске `hostProcessLauncher` моста, для других профилей и без запуска — `null`. Запуск строит composition root с теми же `environment`, стилем путей и логгером, что у открывателя. Раннер запускает процесс с окружением по allowlist (`PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR`, `SHELL`, ENV-6) плюс `env` запроса, а `kill()` останавливает дерево процессов (ENV-5). Адаптер `_EmbeddedProcessIo` отдаёт `exit` как `process.exitCode` без перевода: имя сигнала и код выводит правило клиента. REPL и TUI вывод терминала не печатают; это держит тест `test/render/embedded_terminal_frames_guard_test.dart`.
 
 Резолвер лежит в приложении, а не в пакете: он реализует порт клиентского слоя, а мост `codelab_embedded` не зависит от `codelab_client_*`. Общий пакет невозможен: `codelab_client_core` не может зависеть от `codelab_embedded` (allowlist сторожа). У CodeLab app свой почти такой же резолвер — `apps/codelab_desktop/lib/app/embedded_transport_resolver.dart`. Одинаковость поведения держат тесты обоих клиентов, поэтому правка здесь требует парной правки там.
 

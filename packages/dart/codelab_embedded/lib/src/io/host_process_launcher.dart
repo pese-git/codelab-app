@@ -1,4 +1,5 @@
-import 'package:codelab_agent_core/codelab_agent_core.dart' show HostPaths;
+import 'package:codelab_agent_core/codelab_agent_core.dart'
+    show HostPaths, Logger;
 import 'package:codelab_agent_io/codelab_agent_io.dart';
 
 import '../embedded_process_launcher.dart';
@@ -11,18 +12,29 @@ import '../embedded_process_launcher.dart';
 /// (ENV-5). Запуск делает `startHostProcess` из `codelab_agent_io` — общий код
 /// с `LocalExecutionEnv`.
 ///
-/// Как использовать: composition root клиента берёт те же [environment] и
-/// [hostPaths], что передал `localEmbeddedAgentOpener` (один стиль путей на
-/// хост, `unify-host-paths` D7), и адаптирует результат к своему раннеру.
+/// Стиль путей: [hostPaths] необязателен, по умолчанию — `localHostPaths`
+/// (`hostPaths ?? localHostPaths`), как у `localEmbeddedAgentOpener`. Почему:
+/// на хосте один стиль путей (`unify-host-paths` D7), его выбирает мост, а
+/// клиент не видит `codelab_setup/io.dart` и не должен угадывать ОС
+/// (`show-embedded-exec-output` D4 «`hostPaths` по умолчанию»). Рабочий код
+/// стиль не задаёт; параметр — шов тестов.
+///
+/// Как использовать: composition root клиента берёт те же [environment], что
+/// передал `localEmbeddedAgentOpener`, и адаптирует результат к своему раннеру.
+/// [logger] — логгер хоста: при остановке дерева без `ps` пишется
+/// `exec.tree_walk_failed` (без полей); `null` — событие не пишется, поэтому
+/// composition root СЛЕДУЕТ передавать тот же логгер, что открывателю агента.
 /// Импорт `io.dart` разрешён только composition root и тестам.
 EmbeddedProcessLauncher hostProcessLauncher({
   required Map<String, String> environment,
-  required HostPaths hostPaths,
-}) => _HostProcessLauncher(environment, hostPaths);
+  HostPaths? hostPaths,
+  Logger? logger,
+}) => _HostProcessLauncher(environment, hostPaths ?? localHostPaths, logger);
 
 final class _HostProcessLauncher implements EmbeddedProcessLauncher {
-  _HostProcessLauncher(this._environment, this._hostPaths);
+  _HostProcessLauncher(this._environment, this._hostPaths, this._logger);
 
+  final Logger? _logger;
   final Map<String, String> _environment;
   final HostPaths _hostPaths;
 
@@ -40,6 +52,7 @@ final class _HostProcessLauncher implements EmbeddedProcessLauncher {
       cwd: cwd,
       hostPaths: _hostPaths,
       environment: _environment,
+      logger: _logger,
     ),
   );
 }

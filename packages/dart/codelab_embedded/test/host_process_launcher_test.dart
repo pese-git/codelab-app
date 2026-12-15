@@ -114,6 +114,22 @@ void main() {
 
     expect(out, tmp.resolveSymbolicLinksSync());
   }, skip: skip);
+
+  // Задача 3.6, design.md D4 «hostPaths по умолчанию»: без hostPaths берётся
+  // localHostPaths, а не стиль, вычисленный клиентом. При чужом стиле
+  // абсолютный путь ОС текущей машины непредставим и запуск упал бы.
+  test('without hostPaths the launcher uses the OS path style of this '
+      'machine', () async {
+    final process = await hostProcessLauncher(
+      environment: {...Platform.environment},
+    ).start(command: 'sh', args: ['-c', 'pwd -P'], cwd: tmp.path);
+    addTearDown(process.kill);
+
+    final out = (await utf8.decodeStream(process.stdout)).trim();
+
+    expect(out, tmp.resolveSymbolicLinksSync());
+    expect(await process.exitCode, 0);
+  }, skip: skip);
 }
 
 /// Читает pid из файла, как только он появится (цикл событий, без таймера).

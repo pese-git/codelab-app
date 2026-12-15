@@ -86,18 +86,22 @@ void main() {
     List<Map<String, Object?>> steps, {
     bool? throughClient,
     bool terminal = true,
+    bool bypass = true,
   }) async {
+    // Без `bypass` — рабочий режим по умолчанию: агент спрашивает разрешение
+    // (PERM-1, permissions.md §2 «Встроенный агент и `terminal/*`»).
+    final mode = bypass ? 'bypass' : null;
     final opener = throughClient == null
         ? scriptedEmbeddedAgentOpener(
             llm: {'steps': steps},
             codelabHome: '${temp.path}/home',
-            permissionMode: 'bypass',
+            permissionMode: mode,
             logger: logger,
           )
         : scriptedEmbeddedAgentOpener(
             llm: {'steps': steps},
             codelabHome: '${temp.path}/home',
-            permissionMode: 'bypass',
+            permissionMode: mode,
             logger: logger,
             execThroughClient: throughClient,
           );
@@ -231,6 +235,67 @@ void main() {
     expect(methodsWithPrefix('terminal/'), isEmpty);
     expect('${client!.lastUpdateOf('call_1')['content']}', contains('foo'));
     expect('${client!.lastUpdateOf('call_2')['content']}', contains('hi'));
+  });
+
+  // СТРАЖИ PERM-1/PERM-4 (design D2): без `bypass` решение принимает политика
+  // агента, а не клиент. Поведение уже верное — тесты зелёные сразу. Свой
+  // ответ на `session/request_permission` — `client.handlers[...]` (шов
+  // `TestAcpClient` уже есть, правок не требуется).
+  List<Map<String, Object?>> permissionRequests() => [
+    for (final m in client!.received.whereType<JsonRpcRequest>())
+      if (m.method == 'session/request_permission')
+        m.params! as Map<String, Object?>,
+  ];
+
+  test('STRAZH (PERM-1): without bypass exactly one request_permission with '
+      'the exec toolCallId goes BEFORE terminal/create, then the command '
+      'runs through the client', () async {
+    final sessionId = await open(
+      [
+        toolStep('call_x', 'exec', {'command': 'echo hi'}),
+        text('Done'),
+      ],
+      throughClient: true,
+      bypass: false,
+    );
+    client!.handlers['session/request_permission'] = (_) => {
+      'outcome': {'outcome': 'selected', 'optionId': 'allow_once'},
+    };
+
+    expect(await client!.prompt(sessionId, 'Run it'), 'end_turn');
+
+    final asked = permissionRequests();
+    expect(asked, hasLength(1));
+    expect((asked.single['toolCall']! as Map)['toolCallId'], 'call_x');
+    final requests = client!.agentRequests;
+    expect(
+      requests.indexOf('session/request_permission'),
+      lessThan(requests.indexOf('terminal/create')),
+    );
+    expect(methodsWithPrefix('terminal/create'), hasLength(1));
+    expect(client!.lastUpdateOf('call_x')['status'], 'completed');
+    expect('${client!.lastUpdateOf('call_x')['content']}', contains('hi'));
+  });
+
+  test('STRAZH (PERM-4): without bypass a rejection sends no terminal/* at '
+      'all and the call fails with the refusal', () async {
+    final sessionId = await open(
+      [
+        toolStep('call_x', 'exec', {'command': 'echo hi'}),
+        text('Understood'),
+      ],
+      throughClient: true,
+      bypass: false,
+    );
+    client!.handlers['session/request_permission'] = (_) => {
+      'outcome': {'outcome': 'selected', 'optionId': 'reject_once'},
+    };
+
+    expect(await client!.prompt(sessionId, 'Run it'), 'end_turn');
+
+    expect(permissionRequests(), hasLength(1));
+    expect(methodsWithPrefix('terminal/'), isEmpty);
+    expect(client!.lastUpdateOf('call_x')['status'], 'failed');
   });
 
   test(

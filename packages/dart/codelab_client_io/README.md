@@ -67,7 +67,7 @@ final resolver = ioTransportResolver(secrets: mySecretSource);
 - `TerminalProcessStart` — функция запуска с именованными аргументами `command`, `args`, `env`, `cwd`; она возвращает `TerminalProcessIo`: потоки `stdout` и `stderr`, `exit` (сырой код выхода, как `Process.exitCode`) и `kill()`. Ошибка запуска превращается в `TerminalStartFailure`.
 - Зачем: раннер встроенного агента не должен наследовать окружение приложения (там лежат переменные, из которых конфигурация подставляет ключи провайдеров). Composition root клиента передаёт `start`, который запускает процесс через `hostProcessLauncher` моста [`codelab_embedded`](../codelab_embedded/README.md), и адаптирует его `EmbeddedProcess` к `TerminalProcessIo`. Клиентский слой при этом не импортирует `package:codelab_agent_*`.
 - Срок `kill()`: `Future` завершается за время, которое задаёт запуск. У запуска по умолчанию это около 2 секунд (SIGTERM, затем SIGKILL корню). Запуск моста останавливает дерево процессов агента: обычно около 2 секунд, а если утилита снимка дерева зависла, до около 6 секунд. Срок не обрезается по таймеру: обрезка оставила бы остановку без владельца.
-- Composition root CLI и desktop `start` пока не передают: встроенный агент по умолчанию исполняет команды сам (`execThroughClient: false`).
+- Для профиля встроенного агента `start` передают composition root CLI (`apps/codelab_cli/lib/src/embedded_transport_resolver.dart`) и desktop (`apps/codelab_desktop/lib/app/embedded_transport_resolver.dart`): они включают `execThroughClient: true`. Для внешних профилей `start` не задаётся.
 
 Что вернётся при ошибках:
 
