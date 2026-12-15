@@ -107,6 +107,10 @@ final class ServerHarness {
   /// из него признак «обычный файл» (`FileSystem.stat`), без которого
   /// исключения E1–E3 для скриптов навыков не действуют (fail closed, D17).
   ///
+  /// [hostFiles] — `AgentCoreServices.hostFiles`: без него корни навыков вне
+  /// рабочей папки не строятся, и `exec` в каталоге навыка не отличается от
+  /// любого другого `cwd` вне корня (design.md `add-agent-skills`, D5, D17).
+  ///
   /// [localEnv] — `AcpServerConfig.localEnv`: env сессии от хоста вместо
   /// `fs/*` и `terminal/*` клиента (design.md change
   /// `add-embedded-agent-mode`, D4).
@@ -143,6 +147,12 @@ final class ServerHarness {
   /// тест подаёт `MockClient` и проверяет, что доходит до ACP (design.md
   /// change `log-provider-error-body`, D9, задача 2.4).
   ///
+  /// [configure] — подмена `AcpServerConfig` целиком: получает конфигурацию,
+  /// собранную из остальных параметров, и возвращает свою. Так тест задаёт
+  /// поля, которых харнесс не знает (`shellThroughClient`, `requireLocalShell`;
+  /// design.md change `show-embedded-exec-output`, D2, D12), без правки
+  /// харнесса под каждое.
+  ///
   /// [defaultModel] и [compaction] — модель по умолчанию (например, с ценами
   /// `ModelCost`) и пороги сжатия для `CoreConfig`, когда нет
   /// [configSource] и [rootConfig] (design.md change `add-usage-extension`,
@@ -163,6 +173,7 @@ final class ServerHarness {
     ProjectFilesSource? projectFiles,
     SkillFilesSource? skillFiles,
     ExecutionEnv? baseEnv,
+    ExecutionEnv? hostFiles,
     List<String> trustedProjects = const [],
     ConfigSource? configSource,
     ProjectConfigLoader? projectConfig,
@@ -175,6 +186,7 @@ final class ServerHarness {
     UsageLedgerStore? usageLedger,
     Logger Function(RecordingLogger inner)? wrapLogger,
     StreamFunction Function(Clock clock, Logger logger)? provider,
+    AcpServerConfig Function(AcpServerConfig base)? configure,
   }) async {
     final clock = FakeClock();
     final recording = RecordingLogger();
@@ -214,6 +226,7 @@ final class ServerHarness {
         mcp: mcp?.call(clock),
         projectFiles: projectFiles,
         skillFiles: skillFiles,
+        hostFiles: hostFiles,
         lastModel: lastModel,
       ),
       config:
@@ -239,17 +252,19 @@ final class ServerHarness {
             return model.call(model_, context, cancel: cancel);
           },
     );
+    final baseConfig = AcpServerConfig(
+      agentInfo: testAgentInfo,
+      localListing: localListing,
+      localEnv: localEnv,
+      detachGrace: detachGrace,
+      hostPaths: hostPaths,
+    );
+    final serverConfig = configure == null ? baseConfig : configure(baseConfig);
     final server = AcpAgentServer(
       core: wrapRuntime == null
           ? core
           : BuiltAgentCore(plan: core.plan, runtime: wrapRuntime(core.runtime)),
-      config: AcpServerConfig(
-        agentInfo: testAgentInfo,
-        localListing: localListing,
-        localEnv: localEnv,
-        detachGrace: detachGrace,
-        hostPaths: hostPaths,
-      ),
+      config: serverConfig,
       logger: logger,
       clock: clock,
     );

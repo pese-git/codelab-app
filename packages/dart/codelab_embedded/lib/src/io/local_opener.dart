@@ -60,6 +60,9 @@ import '../embedded_agent_config.dart';
 /// сегмент), — `EmbeddedAgentConfigException` с источником `cwd` до загрузки
 /// конфигурации; путь в текст не попадает. [hostPaths] — шов теста ветки
 /// Windows на Linux (`HostPaths.windows`); рабочий код его не задаёт.
+/// [execThroughClient] (change `show-embedded-exec-output`, D3, D8): composition
+/// root клиента задаёт `true`, когда клиентская половина (раннер терминалов
+/// моста, `hostProcessLauncher`) проведена; по умолчанию команды локальные.
 /// [onAssembled] — шов теста: получает конфигурацию и службы, переданные
 /// сборке агента, чтобы проверить, что стиль один (`identical`); рабочий код
 /// его не задаёт.
@@ -71,6 +74,7 @@ EmbeddedAgentOpener localEmbeddedAgentOpener({
   web.Client? httpClient,
   Clock clock = const SystemClock(),
   HostPaths? hostPaths,
+  bool execThroughClient = false,
   void Function(EmbeddedAgentConfig config, EmbeddedHostServices services)?
   onAssembled,
 }) => ({required String cwd, required String hostProfile}) async {
@@ -200,6 +204,7 @@ EmbeddedAgentOpener localEmbeddedAgentOpener({
       core: config,
       host: settings,
       hostPaths: style,
+      execThroughClient: execThroughClient,
     );
     final services = EmbeddedHostServices(
       baseEnv: env,

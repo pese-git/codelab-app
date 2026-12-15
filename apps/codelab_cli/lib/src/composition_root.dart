@@ -11,6 +11,7 @@ import 'package:codelab_embedded/codelab_embedded.dart'
 // Единственное место CLI, где разрешён IO-барель встроенного агента
 // (правило сторожа, design.md change `add-embedded-agent-mode`, D3).
 import 'package:codelab_embedded/io.dart';
+import 'package:meta/meta.dart' show visibleForTesting;
 
 import 'cli_args.dart';
 import 'cli_logger.dart';
@@ -44,7 +45,16 @@ final class CliRuntime {
   final EmbeddedTransportResolver _embedded;
   final Duration _closeTimeout;
   final embedded.Logger _logger;
+
   final StringSink _stderr;
+
+  /// Источник раннеров терминалов резолвера встроенного профиля (D6, D8).
+  ///
+  /// Только для тестов: `ClientWorkspace` берёт раннер у резолвера сам; тест
+  /// получает тот же объект, чтобы проверить окружение и остановку дерева без
+  /// настоящего агента.
+  @visibleForTesting
+  TerminalRunnerSource get terminalRunners => _embedded;
 
   Future<void> dispose() async {
     // Цепочка try/finally: сбой одного шага не оставляет агента без владельца
@@ -153,6 +163,11 @@ CliRuntime buildCliRuntime({
       : allowedEvents.isNotEmpty
       ? CliEmbeddedLogger.onlyEvents(stderr, allowedEvents)
       : const CliEmbeddedLogger.silent();
+  // Одно окружение на открывателя агента и на запуск процессов терминалов
+  // (design.md change `show-embedded-exec-output`, D4, D8). Стиль путей
+  // composition root не вычисляет: оба берут `localHostPaths` моста, то есть
+  // один стиль на хост (`unify-host-paths` D7) — сервер ACP и раннер не
+  // разойдутся.
   final resolver = EmbeddedTransportResolver(
     embeddedOpener ??
         localEmbeddedAgentOpener(
@@ -160,7 +175,14 @@ CliRuntime buildCliRuntime({
           logger: agentLogger,
           debugSecrets: debugSecrets,
           debugLlmErrors: debugLlmErrors,
+          // Команды встроенного агента идут через `terminal/*` клиента, а
+          // клиентская половина (раннер резолвера) проведена ниже (D3, D8).
+          execThroughClient: true,
         ),
+    processLauncher: hostProcessLauncher(
+      environment: environment,
+      logger: agentLogger,
+    ),
   );
   final workspace = ClientWorkspace(
     backend: AcpClientBackend(application),

@@ -28,7 +28,7 @@ flowchart LR
 | Тип | Для чего |
 |---|---|
 | `AcpAgentServer` | Принимает соединения: `serve(transport)` обслуживает один транспорт до его закрытия, `shutdown({grace})` отменяет ходы, закрывает сессии и транспорты |
-| `AcpServerConfig` | Настройки хоста: `agentInfo` для `initialize`, `detachGrace` (сколько отсоединённая сессия ждёт переподключения, по умолчанию 30 с), `timeouts`, `localListing`, `localEnv`, `hostPaths` (стиль путей хоста: `HostPaths.windows` или `HostPaths.posix`, по умолчанию POSIX; хост передаёт тот же экземпляр, что окружению сессии) |
+| `AcpServerConfig` | Настройки хоста: `agentInfo` для `initialize`, `detachGrace` (сколько отсоединённая сессия ждёт переподключения, по умолчанию 30 с), `timeouts`, `localListing`, `localEnv`, `shellThroughClient` (команды встроенного агента через `terminal/*` клиента, по умолчанию `false`), `requireLocalShell` (хост требует локальные команды для папки сессии), `hostPaths` (стиль путей хоста: `HostPaths.windows` или `HostPaths.posix`, по умолчанию POSIX; хост передаёт тот же экземпляр, что окружению сессии) |
 | `AcpTimeouts` | Таймауты запросов агента к клиенту: `fs`, `terminalCreate`, `terminalOutput`, `terminalKill`, `terminalRelease` |
 
 Остальное — внутренности (`lib/src/`), в барель не выходит:
@@ -72,6 +72,8 @@ flowchart LR
 
 Если хост задал `AcpServerConfig.localEnv` (встроенный агент), файлы, команды и листинг выполняет сам хост, а `fs/*` и `terminal/*` клиенту не уходят. `session/request_permission` остаётся.
 
+Исключение — `shellThroughClient: true` вместе с `localEnv`: файлы и листинг остаются у хоста, а `exec` и фоновые команды идут клиенту по `terminal/*`, если клиент объявил `terminal`. Правила выбора и события лога — [глава 3](doc/03-projection-and-client-requests.md#команды-встроенного-агента-через-клиента). По умолчанию флаг выключен; включает его хост, например `codelab_embedded` по своему параметру `execThroughClient`.
+
 Расширения сверх ACP живут в `_meta.codelab.*` и методах `_codelab/*`. Блок `agentCapabilities._meta.codelab` в `initialize` уходит только клиенту, приславшему `clientCapabilities._meta.codelab`. Каждое расширение вводит отдельный OpenSpec change (`AGENTS.md` пакета, §2).
 
 Уведомления агента сверх `session/update`: `_codelab/session/usage` и, клиенту с согласием `background`, `_codelab/background/output` и `_codelab/background/exit` — вывод и итог фоновой задачи, которую агент запустил сам (`kind: local`). Вывод терминальных задач (команда идёт в терминале клиента) агент по этому каналу не шлёт: клиент берёт его из своего терминала.
@@ -102,6 +104,7 @@ await server.shutdown();
 Правила сборки:
 
 - Если ядро включило `fileListing`, нужен `localListing` (клиент и агент на одной машине) или `localEnv`, который реализует `DirectoryListing`. Иначе конструктор бросает `HostWiringException`.
+- `shellThroughClient: true` без `localEnv` — тоже `HostWiringException`: команды некому оставлять локальными, а молчаливое игнорирование скрыло бы ошибку проводки.
 - `serve` завершается, когда соединение закрыто. Вход закрыт — сервер дожидается ответов на уже принятые запросы и только потом закрывает транспорт.
 - Закрытие соединения не убивает сессию: она ждёт переподключения `detachGrace`, затем закрывается. Второе соединение не может забрать сессию с идущим ходом: `session/load` получит `-32602` с `data.codelab.reason: "sessionBusy"`.
 - `shutdown` отменяет ходы и ждёт `TurnEnded` не дольше `grace` (по умолчанию 5 с); новые запросы получают `-32603`.

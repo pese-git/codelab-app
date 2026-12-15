@@ -143,6 +143,8 @@ Future<EmbeddedAgent> _assemble(
       // ядру `/c/proj`, а окружение отдало бы его ОС как `\c\proj`.
       hostPaths: config.hostPaths,
       localEnv: embedded ? services.localEnv : null,
+      // Только вместе с `localEnv` (профили `embedded-*`): D3.
+      shellThroughClient: embedded && config.execThroughClient,
       localListing: embedded ? null : services.localEnv,
     ),
   );

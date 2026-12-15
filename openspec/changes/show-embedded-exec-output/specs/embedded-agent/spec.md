@@ -5,10 +5,13 @@
 
 Команды (`exec`, обычный и фоновый) SHALL исполняться:
 - через `LocalExecutionEnv` хоста с песочницей записи, если действующее для папки сессии значение `permissions.exec_sandbox` — `required` (design.md change `show-embedded-exec-output`, D12), — даже при `execThroughClient` и `terminal` клиента;
+- иначе через `LocalExecutionEnv` хоста, если стиль путей хоста — Windows (`EmbeddedAgentConfig.hostPaths.isWindows`, D13): оболочки по стилю хоста у команд через клиента нет;
 - иначе через `terminal/*` клиента, если хост открыл агента с `EmbeddedAgentConfig.execThroughClient: true` и клиент соединения объявил `terminal: true` (D2, D3);
 - иначе — через `LocalExecutionEnv` хоста, и `terminal/*` клиенту НЕ SHALL отправляться.
 
 Пока ключа `permissions.exec_sandbox` в схеме конфигурации нет (change `add-exec-os-write-sandbox` не влит), первое правило не действует: мост не задаёт `AcpServerConfig.requireLocalShell`. Проводку и сценарий «Обязательная песочница — локальное исполнение» добавляет тот из двух changes, который вольётся вторым (D12). Реализацию песочницы это требование не задаёт.
+
+При исполнении через `terminal/*` клиента `exec` с `cwd` в каталоге загруженного навыка вне рабочей папки SHALL отклоняться инструментом `exec` с подсказкой, без `terminal/create` (D2, `execOnHost: false`); при локальном исполнении такой `cwd` допустим, как раньше (capability `agent-skills`, Q17, Q23).
 
 `execThroughClient` по умолчанию SHALL быть `false`. Каждый путь и каталог команды SHALL ограничиваться корнем `cwd` сессии через `BoundedEnv` ядра (ENV-2) при любом способе исполнения. Выход за корень SHALL давать результат инструмента с ошибкой `outsideWorkspace`, без чтения, записи, запроса `terminal/*` и запуска процесса.
 
@@ -36,6 +39,14 @@
 - **WHEN** тот же агент, а `permissions.exec_sandbox` — `auto` (или ключа нет)
 - **THEN** `exec` идёт через `terminal/create`, песочница к процессу не применяется
 
+#### Scenario: Хост Windows — команды локально
+- **WHEN** агент открыт с `execThroughClient: true` и `hostPaths: HostPaths.windows`, клиент объявил `terminal`, и модель зовёт `exec`
+- **THEN** команда исполняется локально без `terminal/*`, лог `acp.session.execution` с `exec: "local"` и `reason: "host_shell_unsupported"`
+
+#### Scenario: Скрипт навыка при исполнении через клиента
+- **WHEN** агент открыт с `execThroughClient: true`, клиент объявил `terminal`, в сессии загружен навык из каталога вне `cwd`, и модель зовёт `exec` с `cwd` в каталоге навыка
+- **THEN** вызов завершается ошибкой инструмента с подсказкой запустить скрипт по абсолютному пути из рабочей папки, запроса `terminal/create` нет, ход продолжается
+
 #### Scenario: Путь вне рабочей папки
 - **WHEN** сценарий модели зовёт `read` с путём `../outside.txt` или через symlink, указывающий наружу `cwd`, или `exec` с `cwd` вне корня
 - **THEN** вызов завершается ошибкой `outsideWorkspace`, файл снаружи не прочитан, запроса `terminal/create` нет, ход продолжается
@@ -44,6 +55,8 @@
 
 ### Requirement: Запуск процесса хоста для клиента
 Основной барель `codelab_embedded` SHALL экспортировать чистый интерфейс `EmbeddedProcessLauncher` без `dart:io`. `package:codelab_embedded/io.dart` SHALL давать `hostProcessLauncher({environment, hostPaths})`. Он запускает процесс по форме `terminal/create` (`command`, `args`, `env`, `cwd`) кодом `codelab_agent_io` (`startHostProcess`), общим с `LocalExecutionEnv` (design.md change `show-embedded-exec-output`, D4, D5):
+- `cwd` — путь ОС в проводной форме `terminal/create`; путь, непредставимый по `hostPaths` (не абсолютный, UNC, устройство, недопустимый сегмент; на Windows — путь ядра `/c/…`), SHALL отклоняться ошибкой запуска без запуска процесса;
+- код выхода SHALL отдаваться сырым (`EmbeddedProcess.exitCode: Future<int>`, как `Process.exitCode`); толкование кода (сигнал на POSIX, NTSTATUS на Windows) — правило клиента `terminalStateFromExitCode`, второе правило мост НЕ SHALL вводить;
 - окружение процесса — минимальный базовый набор из `environment` плюс явный `env` запроса; окружение процесса хоста целиком НЕ SHALL наследоваться (ENV-6);
 - `stdin` закрыт;
 - остановка SHALL завершать дерево процессов: SIGTERM, затем SIGKILL (ENV-5);
@@ -57,7 +70,11 @@
 
 #### Scenario: Остановка дерева
 - **WHEN** запущенный процесс породил дочерний `sleep 600`, и вызывается остановка
-- **THEN** оба процесса завершены не позже срока ENV-5, `exit` сообщает сигнал
+- **THEN** оба процесса завершены не позже срока ENV-5, `exitCode` на POSIX отрицательный (номер сигнала), и раннер клиента показывает `signal` по правилу `terminalStateFromExitCode`
+
+#### Scenario: Непредставимый cwd
+- **WHEN** `hostProcessLauncher` получает относительный `cwd` или, при `HostPaths.windows`, `cwd` вида `/c/proj` или `\\srv\share`
+- **THEN** запуск завершается ошибкой, процесс не создаётся
 
 #### Scenario: Основной барель без dart:io
 - **WHEN** выполняется `melos run web-compile`

@@ -1,10 +1,19 @@
 import 'dart:async';
 
 import 'package:codelab_acp_transports/codelab_acp_transports.dart';
+import 'package:codelab_client_acp/codelab_client_acp.dart'
+    show TerminalProcessRunner;
 import 'package:codelab_client_core/codelab_client_core.dart';
+import 'package:codelab_client_io/codelab_client_io.dart'
+    show IoTerminalProcessRunner;
 import 'package:codelab_embedded/codelab_embedded.dart'
-    show EmbeddedAgent, EmbeddedAgentConfigException, EmbeddedAgentOpener;
+    show
+        EmbeddedAgent,
+        EmbeddedAgentConfigException,
+        EmbeddedAgentOpener,
+        EmbeddedProcessLauncher;
 
+import 'embedded_terminal_process.dart';
 import 'provider_setup_offer.dart';
 import 'secret_migration_offer.dart';
 
@@ -62,22 +71,35 @@ final class EmbeddedOpenCancelledException implements Exception {
 ///   сбрасывает его, когда агент закрыт; вместе с признаком передаётся `cwd`
 ///   агента (перенос идёт по его файлам, а не по текущему проекту UI) (design.md change
 ///   `add-config-literal-secrets-and-migrate`, D8, п. 2);
+/// * **раннер терминалов** (design.md change `show-embedded-exec-output`, D4,
+///   D6): резолвер реализует [TerminalRunnerSource]. Для [EmbeddedProfile] он
+///   отдаёт `IoTerminalProcessRunner` на запуске хоста моста
+///   (`EmbeddedProcessLauncher`: окружение без наследования, остановка дерева),
+///   для остальных профилей — `null`, и работает раннер приложения. Без
+///   `processLauncher` раннера у встроенного профиля нет (клиент объявит
+///   `terminal: false`, а агент исполняет команды сам);
 /// * [close] вызывает `CodeLabRootLifecycle` при закрытии root scope: ждёт
 ///   открытие в полёте и `dispose` текущего агента, поэтому журнал дописан до
 ///   завершения закрытия.
-final class EmbeddedTransportResolver implements TransportResolver {
+final class EmbeddedTransportResolver
+    implements TransportResolver, TerminalRunnerSource {
   EmbeddedTransportResolver(
     this._opener, {
     SecretMigrationOffer? offer,
     ProviderSetupOffer? setupOffer,
     Future<bool> Function(String cwd)? providerSetupNeeded,
+    EmbeddedProcessLauncher? processLauncher,
   }) : _offer = offer,
        _setupOffer = setupOffer,
-       _providerSetupNeeded = providerSetupNeeded;
+       _providerSetupNeeded = providerSetupNeeded,
+       _processLauncher = processLauncher;
 
   final EmbeddedAgentOpener _opener;
   final SecretMigrationOffer? _offer;
   final ProviderSetupOffer? _setupOffer;
+
+  /// Запуск процессов хоста моста; `null` — раннера у встроенного профиля нет.
+  final EmbeddedProcessLauncher? _processLauncher;
 
   /// Признак по снимку конфига с теми же `CODELAB_HOME` и окружением, что у
   /// открывателя; `null` — приложение без мастера провайдера.
@@ -108,6 +130,30 @@ final class EmbeddedTransportResolver implements TransportResolver {
 
   @override
   bool supports(ConnectionProfile profile) => profile is EmbeddedProfile;
+
+  @override
+  TerminalProcessRunner? terminalRunnerFor(ConnectionProfile profile) {
+    final launcher = _processLauncher;
+    if (profile is! EmbeddedProfile || launcher == null) {
+      return null;
+    }
+    return IoTerminalProcessRunner(
+      start:
+          ({
+            required String command,
+            required List<String> args,
+            required Map<String, String> env,
+            required String cwd,
+          }) async => embeddedTerminalProcessIo(
+            await launcher.start(
+              command: command,
+              args: args,
+              env: env,
+              cwd: cwd,
+            ),
+          ),
+    );
+  }
 
   @override
   Future<AcpTransport> open(

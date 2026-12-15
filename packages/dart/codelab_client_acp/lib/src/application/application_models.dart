@@ -5,6 +5,7 @@ import 'package:codelab_acp_transports/codelab_acp_transports.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 
 import '../domain/domain_models.dart';
+import '../domain/terminal_access.dart';
 
 part 'application_models.freezed.dart';
 
@@ -61,6 +62,11 @@ sealed class ReconnectCommand with _$ReconnectCommand {
   const factory ReconnectCommand({
     Duration? closeTimeout,
     AcpTransportFactory? transportFactory,
+
+    /// Чей раннер исполняет `terminal/*` нового соединения (D6 change
+    /// `show-embedded-exec-output`): одно значение вместо пары «раннер +
+    /// флаг», без невозможного состояния (`AGENTS.md` §8).
+    @Default(ApplicationTerminalRunner()) TerminalRunnerChoice terminal,
   }) = _ReconnectCommand;
 }
 

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Раннер терминалов профиля
-Резолвер транспорта МОЖЕТ реализовывать `TerminalRunnerSource` и давать раннер терминалов для профиля (design.md change `show-embedded-exec-output`, D6). `ClientWorkspace.connect` и `reconnect` SHALL передавать раннер резолвера в `connect` ядра клиента. Для `EmbeddedProfile`, если резолвер раннера не дал, kit SHALL подключаться без раннера (`terminal: false`) и НЕ SHALL подставлять раннер приложения. Для остальных профилей без раннера резолвера SHALL действовать раннер приложения, как раньше.
+Резолвер транспорта МОЖЕТ реализовывать `TerminalRunnerSource` и давать раннер терминалов для профиля (design.md change `show-embedded-exec-output`, D6). `ClientWorkspace.connect` и `reconnect` SHALL переводить ответ резолвера в выбор раннера соединения `TerminalRunnerChoice` (capability `acp-terminal-client`, «Раннер терминалов на соединение») и передавать его ядру клиента: раннер резолвера → `ConnectionTerminalRunner`. Для `EmbeddedProfile`, если резолвер раннера не дал, kit SHALL выбирать `NoTerminalRunner` (`terminal: false`) и НЕ SHALL подставлять раннер приложения. Для остальных профилей без раннера резолвера SHALL выбираться `ApplicationTerminalRunner`, как раньше.
 
 #### Scenario: Встроенный профиль с раннером моста
 - **WHEN** резолвер встроенного профиля реализует `TerminalRunnerSource` и отдаёт раннер R

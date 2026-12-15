@@ -68,6 +68,13 @@
 
 - [ ] 4.1 `[protocol]` Тесты: «Ветка хоста», «Ветка клиента без листинга», случай `localListing` → `listing: "local"`. Событие пишется после `session/load`, создавшего мост, и не пишется при `reattach`. Красные.
 - [ ] 4.2 `[protocol]` `acp.session.execution` в `_sessionNew` и в ветке `_sessionLoad` с новым мостом. 4.1 зелёные.
+- [ ] 4.3 `[protocol]` Сведение с change `show-embedded-exec-output` (его design.md D2, D10), если он влит раньше. Тот change уже пишет `acp.session.execution {session_id, exec, reason?}`, но только при `AcpServerConfig.shellThroughClient: true` (`_logExecution` в `agent_server.dart`), и при `localEnv` с `shellThroughClient` даёт `exec: "client"` (команды через `terminal/*`, файлы локально). Сведение:
+  - одно событие на сессию по правилу этого change (все ветки `_wire`, поле `listing`);
+  - поле `reason` (`sandbox_required`, `host_shell_unsupported`, `client_no_terminal`) сохраняется;
+  - `exec` отражает сторону исполнения **команд**: `client` для составного env `ClientShellOverlayEnv`, хотя `localEnv` задан. Требование «Сторона исполнения сессии в журнале» уточняется в дельте этого change;
+  - тесты 4.1 дополняются случаем `localEnv` + `shellThroughClient` + `terminal` → `exec: "client"`, `listing: "local"`; тесты `shell_through_client_test.dart` того change остаются зелёными.
+
+  Если `show-embedded-exec-output` вливается позже, пункт отмечается: сведение делает его задача (design.md D2 того change).
 
 ## 5. Бинарь: красные тесты до кода (agent-binary, agent-skills)
 

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Вывод команд встроенного агента
-С профилем встроенного агента по умолчанию desktop SHALL открывать агента с `execThroughClient: true` и раннером терминалов из моста `codelab_embedded` (design.md change `show-embedded-exec-output`, D8). Вывод команд встроенного агента SHALL показываться в строке вызова по требованию «Вывод терминала в строке вызова» (change `show-terminal-output-in-tool-call`), как у внешнего агента через терминал клиента. Процесс команды НЕ SHALL получать окружение приложения целиком (embedded-agent «Запуск процесса хоста для клиента»).
+С профилем встроенного агента по умолчанию desktop SHALL открывать агента с `execThroughClient: true` и раннером терминалов из моста `codelab_embedded` (design.md change `show-embedded-exec-output`, D8). Вывод команд встроенного агента SHALL показываться в строке вызова по требованию «Вывод терминала в строке вызова» (change `show-terminal-output-in-tool-call`), как у внешнего агента через терминал клиента. Процесс команды НЕ SHALL получать окружение приложения целиком (embedded-agent «Запуск процесса хоста для клиента»). На хосте Windows встроенный агент исполняет команды локально (embedded-agent «Локальное исполнение и containment», design.md change `show-embedded-exec-output`, D13), и строка вызова показывает текст результата, как до этого change.
 
 #### Scenario: Обычная команда
 - **WHEN** встроенный агент выполняет `exec` с командой, печатающей строку раз в секунду

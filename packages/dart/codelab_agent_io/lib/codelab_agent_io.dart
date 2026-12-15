@@ -71,6 +71,7 @@ export 'src/config/config_warnings.dart' show logConfigWarnings;
 export 'src/config/file_config_source.dart' show FileConfigSource;
 export 'src/config/environment_layer.dart' show testSecretStorePath;
 export 'src/config/provider_preconfig.dart' show ProviderPreconfigFlags;
+export 'src/env/host_process.dart' show HostProcess, startHostProcess;
 export 'src/env/local_execution_env.dart';
 export 'src/env/local_host_paths.dart';
 export 'src/env/process_probe.dart' show LocalProcessProbe;

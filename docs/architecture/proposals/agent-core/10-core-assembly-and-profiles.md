@@ -360,7 +360,7 @@ llm, secrets:)` и `StaticModelCatalog(config.providers)`: `http.Client` и се
 
 | Capability | `agent-serve` | `embedded-app-desktop` | `embedded-cli` | `mobile` | `web` |
 |---|---|---|---|---|---|
-| `shellExec` | transport `acp-terminal` (клиент объявил `terminal`) или `local` (флаг `--local-exec`) | transport `local` | transport `local` | off: «на платформе нет shell» | off: «на платформе нет shell» |
+| `shellExec` | transport `acp-terminal` (клиент объявил `terminal`) или `local` (флаг `--local-exec`) | transport `local`; при `execThroughClient` — `terminal/*` клиента (ниже) | transport `local`; при `execThroughClient` — `terminal/*` клиента (ниже) | off: «на платформе нет shell» | off: «на платформе нет shell» |
 | `fileListing` | transport `local`: stdio-клиент всегда на той же машине; off для WebSocket-клиента: «в ACP нет листинга каталога» | transport `local` | transport `local` | transport `local`: `LocalExecutionEnv` с корнем в каталоге документов приложения | transport `memory` (`PersistentWebEnv`) |
 | `mcp` | transport `stdio`, `http` | transport `stdio`, `http` | transport `stdio`, `http` | transport `http`: «нет процессов» | transport `http`: «нет процессов» |
 | `compaction` | on | on | on | on | on |
@@ -371,7 +371,7 @@ llm, secrets:)` и `StaticModelCatalog(config.providers)`: `http.Client` и се
 | `skills` (после MVP, §17.2) | on | on | on | off: «нет локальных каталогов skills» | off: «нет локальных каталогов skills» |
 | `outputSpill` (этап 3, §17.4.6) | transport `local` | transport `local` | transport `local` | off: «нет shell — главного источника огромного вывода; результаты усекаются» | off: «нет локальной файловой системы агента; результаты усекаются» |
 | `languageServers` (после MVP, §17.8.9) | transport `local` для stdio-клиента (та же машина, как `fileListing`); off для WebSocket-клиента: «корень сессии может быть не на файловой системе агента» | transport `local` | transport `local` | off: «нет процессов» | off: «нет процессов» |
-| `backgroundJobs` (§17.9.12; change `add-background-jobs`, D12) | итерации 1–2 change: transport `local` — фоновый режим фактически есть только с `--local-exec`, где env сессии — `LocalExecutionEnv`; с итерации 3: transport `acp-terminal` (только если клиент объявил `clientCapabilities.terminal: true`) или `local` | transport `local` | transport `local` | off: «на платформе нет shell» | off: «на платформе нет shell» |
+| `backgroundJobs` (§17.9.12; change `add-background-jobs`, D12) | итерации 1–2 change: transport `local` — фоновый режим фактически есть только с `--local-exec`, где env сессии — `LocalExecutionEnv`; с итерации 3: transport `acp-terminal` (только если клиент объявил `clientCapabilities.terminal: true`) или `local` | transport `local`; при `execThroughClient` — `terminal/*` клиента (ниже) | transport `local`; при `execThroughClient` — `terminal/*` клиента (ниже) | off: «на платформе нет shell» | off: «на платформе нет shell» |
 | `memory` (после MVP, §17.11.4) | transport `local-file` | transport `local-file` | transport `local-file` | transport `app-documents` | off: «нет постоянного хранилища заметок до этапа 10» |
 | `userQuestions` (после MVP, §17.11.7) | transport `acp` при `_meta.codelab.ask` клиента | transport `acp` (встроенный `QuestionGate`) | transport `acp` (встроенный `QuestionGate`); off в `codelab -p` и `autopilot`: «нет человека» | transport `acp` | transport `acp` |
 | `userHooks` (после MVP, §17.14.2) | transport `local` | transport `local` | transport `local` | off: «нет процессов» | off: «нет процессов» |
@@ -383,6 +383,18 @@ llm, secrets:)` и `StaticModelCatalog(config.providers)`: `http.Client` и се
 сессии. Для WebSocket машины могут быть разными — инструменты выключаются с причиной, модель
 пользуется `exec` (`ls`, `grep` через `terminal/*`), если он включён. Тем же условием после MVP
 ограничена `languageServers`: языковой сервер читает неоткрытые файлы с диска по `rootUri` (§17.8.9).
+
+**Команды встроенного агента через терминал клиента** (change `show-embedded-exec-output`, D2,
+D3, D8, D12, D13). Профили `embedded-*` не меняются: `shellExec` и `backgroundJobs` остаются
+transport `local`, и хост передаёт серверу `AcpServerConfig.localEnv`. Composition root desktop и
+CLI открывает агента с `EmbeddedAgentConfig.execThroughClient: true`, мост передаёт его в
+`AcpServerConfig.shellThroughClient`, и сервер при открытии сессии выбирает исполнение команд по
+четырём правилам §13.1: при обязательной песочнице записи, на хосте Windows и с клиентом без
+`terminal` — локально, иначе `exec` и фоновый `spawn` идут через `terminal/*` клиента, а файлы,
+листинг и пути остаются у хоста. Решение принимает сервер по capability соединения, а не профиль:
+профиль ядра соединения не видит. Процесс команды у клиента запускает раннер хоста из моста
+(`hostProcessLauncher`, ENV-6, ENV-5), а не раннер приложения. Сценарный открыватель тестов и
+`test-scenario --agent embedded` по умолчанию флаг не задают.
 
 **Профиль `a2a-serve`** (после MVP, §17.15.4) — бинарь `codelab-agent serve --a2a`, ACP-клиента
 нет: `shellExec`, `backgroundJobs`, `fileListing`, `languageServers`, `outputSpill`, `userHooks` —

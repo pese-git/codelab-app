@@ -87,7 +87,9 @@
      проекта), `testing.dart` — сценарный открыватель для тестов. Сторож, allowlist, HOST-6 и
      web-smoke — вместе с пакетом (D1–D3, D8).
    * **7.4** — профили `embedded-app-desktop` и `embedded-cli`; файлы и команды встроенный агент
-     исполняет сам через `AcpServerConfig.localEnv` с containment `BoundedEnv` ядра (D4). Паритет
+     исполняет сам через `AcpServerConfig.localEnv` с containment `BoundedEnv` ядра (D4;
+     *команды при `execThroughClient` — через `terminal/*` клиента, change
+     `show-embedded-exec-output`, ниже в «API и решения»*). Паритет
      профилей — тест ядра `codelab_agent_core/test/host/profile_event_parity_test.dart` (D1, в).
    * **7.5** — тип подключения «Встроенный агент» в codelab-app, резолвер
      `apps/codelab_desktop/lib/app/embedded_transport_resolver.dart` в composition root, таймаут
@@ -220,6 +222,35 @@ API и решения — в [design.md change](../../../../openspec/changes/arc
 * Встроенные профили исполняют файлы и команды через `AcpServerConfig.localEnv`
   (agent-core-architecture §13.1): при `services.baseEnv = LocalExecutionEnv` сервер иначе отдал бы
   их клиенту через `fs/*` и `terminal/*` (D4).
+  **Пересмотрено change `show-embedded-exec-output`** (D1–D14; влит в
+  `develop`): файлы по-прежнему исполняет хост, а
+  команды — через `terminal/*` клиента по тому же `InProcessAcpLink`, если composition root открыл
+  агента с `EmbeddedAgentConfig.execThroughClient: true` (desktop и CLI задают `true`, сценарный
+  открыватель — `false`) и сработало правило 4 выбора исполнения (agent-core-architecture §13.1:
+  не `exec_sandbox: required`, не хост Windows, клиент объявил `terminal`; лог
+  `acp.session.execution`). Процесс команды у клиента запускает раннер хоста из моста, а не
+  раннер приложения:
+  * основной барель `codelab_embedded` (web-безопасный) — интерфейсы `EmbeddedProcessLauncher` и
+    `EmbeddedProcess` (`stdout`, `stderr`, `exitCode: Future<int>` — сырой код `Process.exitCode`,
+    толкует его только клиент; `kill()`; `pid`);
+  * `io.dart` — `hostProcessLauncher({environment, hostPaths, logger})` поверх `startHostProcess`
+    (`codelab_agent_io`): минимальное окружение плюс `env` запроса (ENV-6), `cwd` — путь ОС в
+    проводной форме `terminal/create`, непредставимый путь — `ProcessException` без запуска,
+    `stdin` закрыт, `kill()` останавливает дерево (ENV-5) и при отказе снимка пишет
+    `exec.tree_walk_failed` без полей в переданный логгер;
+  * клиентский слой выбирает раннер на соединение: `TransportResolver` МОЖЕТ реализовать
+    `TerminalRunnerSource`, а `ClientWorkspace` передаёт в `AcpClientApplication.connect` и
+    `ReconnectCommand` одно значение `TerminalRunnerChoice` (`ApplicationTerminalRunner`,
+    `ConnectionTerminalRunner`, `NoTerminalRunner`); встроенный профиль без раннера моста
+    получает `NoTerminalRunner` (`terminal: false`), и агент исполняет сам;
+  * `IoTerminalProcessRunner(start:)` принимает внедрённый запуск (`TerminalProcessStart` →
+    `TerminalProcessIo`): буфер, `outputByteLimit`, хвост и `kill` остаются одной реализацией;
+    резолверы встроенного профиля desktop и CLI адаптируют `EmbeddedProcess` к `TerminalProcessIo`
+    (`exit => process.exitCode`).
+  Окружение, стиль путей и логгер у открывателя и запуска — одни (desktop — `EmbeddedHostWiring`).
+  Диагностика клиента `Started terminal process via terminal/create.` не содержит `args` и `env`
+  (там текст команды модели). Срок `kill` раннера хоста — сроки остановки дерева агента: обычно
+  ~2 с, при зависшей утилите снимка до ~6 с (D14).
 * `dispose` запускается и при закрытии клиентского конца; ошибка агента перехватывается зоной
   и переводит клиентский транспорт в `failed` с `disconnected` (D6).
 * Сценарий модели для тестов — `package:codelab_embedded/testing.dart`, который `lib/` клиентов

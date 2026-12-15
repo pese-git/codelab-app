@@ -123,8 +123,17 @@ abstract interface class TerminalProcessHandle {
   Stream<void> get changes;
 
   /// Завершает процесс: `SIGTERM`, а если он не вышел — принудительно
-  /// (`SIGKILL`); `Future` завершается не позже чем через ~2 с после вызова
-  /// (D4 change `add-client-process-shutdown-on-exit`).
+  /// (`SIGKILL`).
+  ///
+  /// Срок `Future` задаёт запуск (D14 change `show-embedded-exec-output`):
+  /// запуск по умолчанию (`Process.start`) — не позже ~2 с после вызова, только
+  /// корень (D4 change `add-client-process-shutdown-on-exit`); раннер хоста
+  /// моста останавливает дерево процессов агента — обычно ~2 с, при зависшей
+  /// утилите снимка дерева до ~6 с. Change
+  /// `add-client-process-tree-termination` сводит оба срока к «не позже ~3 с».
+  /// Срок не обрезается по таймеру: обрезка оставила бы остановку дерева без
+  /// владельца (§12). Требование — spec `acp-terminal-client` «Принудительное
+  /// завершение terminal-процесса».
   ///
   /// Почему так: процесс, игнорирующий `SIGTERM`, иначе пережил бы и
   /// `terminal/kill`, и выход из приложения. Для вышедшего процесса — no-op:
@@ -162,4 +171,45 @@ final class TerminalStartFailure extends TerminalAccessFailure {
 
   @override
   String toString() => message;
+}
+
+/// Чей раннер исполняет `terminal/*` соединения.
+///
+/// Почему закрытая иерархия, а не пара «`TerminalProcessRunner?` + `bool`»:
+/// пара допускала невозможное состояние «раннер задан и терминалов нет»
+/// (`AGENTS.md` §8), а одного `null` мало — «раннер приложения» и «без
+/// терминалов» разные решения (D6 change `show-embedded-exec-output`).
+///
+/// Для чего: единственный параметр `terminal` в `connect` и `ReconnectCommand`;
+/// выбор действует на время одного поколения соединения. `clientCapabilities.
+/// terminal` в `initialize` равно «у выбора есть раннер».
+///
+/// Как использовать: хост или `ClientWorkspace` передаёт выбор в `connect` /
+/// `ReconnectCommand`; по умолчанию — [ApplicationTerminalRunner]. Разбор —
+/// только исчерпывающим `switch`.
+sealed class TerminalRunnerChoice {
+  const TerminalRunnerChoice();
+}
+
+/// Раннер конструктора `AcpClientApplication` (по умолчанию, как до change
+/// `show-embedded-exec-output`); если его нет, терминалов у соединения нет.
+final class ApplicationTerminalRunner extends TerminalRunnerChoice {
+  const ApplicationTerminalRunner();
+}
+
+/// Свой раннер соединения: заменяет раннер конструктора на поколение (D6).
+///
+/// Для чего: встроенный агент исполняет `terminal/create` раннером моста с
+/// окружением агента, а не раннером приложения (ENV-6).
+final class ConnectionTerminalRunner extends TerminalRunnerChoice {
+  const ConnectionTerminalRunner(this.runner);
+
+  /// Раннер, живущий ровно поколение соединения.
+  final TerminalProcessRunner runner;
+}
+
+/// Соединение без терминалов: `clientCapabilities.terminal: false`, даже если
+/// раннер конструктора есть (встроенный профиль без раннера моста, D6).
+final class NoTerminalRunner extends TerminalRunnerChoice {
+  const NoTerminalRunner();
 }

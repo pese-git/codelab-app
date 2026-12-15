@@ -694,6 +694,30 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     return attempt;
   }
 
+  /// Выбор раннера терминалов соединения профиля (D6 change
+  /// `show-embedded-exec-output`): раннер от [TerminalRunnerSource] —
+  /// [ConnectionTerminalRunner]; без него встроенный профиль получает
+  /// [NoTerminalRunner] (раннер приложения встроенному агенту не подставляется,
+  /// ENV-6), остальные — [ApplicationTerminalRunner].
+  ///
+  /// Может бросить исключение источника: вызывающий обязан вызывать метод
+  /// внутри `try`, чтобы сбой стал опубликованным состоянием, а не потерялся.
+  TerminalRunnerChoice _terminalChoice(
+    TransportResolver resolver,
+    ConnectionProfile profile,
+  ) {
+    final source = resolver is TerminalRunnerSource
+        ? resolver as TerminalRunnerSource
+        : null;
+    final runner = source?.terminalRunnerFor(profile);
+    if (runner != null) {
+      return ConnectionTerminalRunner(runner);
+    }
+    return profile is EmbeddedProfile
+        ? const NoTerminalRunner()
+        : const ApplicationTerminalRunner();
+  }
+
   /// Общее тело [connect] и [ensureAgent].
   ///
   /// [agentDirectory] — корень процесса, его получает резолвер;
@@ -730,6 +754,9 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       handle.suspend();
     }
     try {
+      // До открытия транспорта: сбой источника раннера не должен оставить
+      // открытый транспорт без владельца (§9).
+      final choice = _terminalChoice(resolver, profile);
       final transport = await resolver.open(
         profile,
         projectDirectory: agentDirectory,
@@ -740,7 +767,10 @@ final class DefaultClientWorkspace implements ClientWorkspace {
         return;
       }
       _backendAttempt = attempt;
-      final connectionState = await _backend.connect(transport);
+      final connectionState = await _backend.connect(
+        transport,
+        terminal: choice,
+      );
       if (_isStale(attempt)) {
         // Транспорт уже у бэкенда: следующая попытка заменит и закроет его.
         return;
@@ -827,8 +857,12 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       handle.suspend();
     }
     try {
+      // Внутри `try`: сбой источника раннера публикуется как ошибка
+      // переподключения, а не теряется после `suspend` сессий (§9, §12).
+      final choice = _terminalChoice(resolver, target);
       final connectionState = await _backend.reconnect(
         ReconnectCommand(
+          terminal: choice,
           transportFactory: () async {
             final transport = await resolver.open(
               target,

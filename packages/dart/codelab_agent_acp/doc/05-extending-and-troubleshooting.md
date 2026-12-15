@@ -211,6 +211,7 @@ final response = acp.acpXxx.decodeResult(raw);
 | `acp.subagent.subtree_closed` | info | закрыты висящие вызовы поддерева | `session_id`, `tool_call_id`, `closed_calls` |
 | `acp.permission.unknown_option` | warning | клиент выбрал вариант, которого не предлагали | `session_id`, `tool_call_id`, `option_id` |
 | `acp.permission.failed` | warning | сбой запроса разрешения, итог — отказ | `session_id`, `tool_call_id`, `reason` |
+| `acp.session.execution` | info | открыта сессия сервера с `localEnv` и `shellThroughClient: true` (не при `reattach`) | `session_id`, `exec` (`local` или `client`), `reason` (`sandbox_required`, `host_shell_unsupported`, `client_no_terminal`; только у `local`) |
 | `acp.terminal.kill_failed`, `…output_failed`, `…release_failed` | warning | сбой шага терминала | `session_id`, `terminal_id`, `reason` |
 | `acp.send.failed`, `acp.send.failed_handler` | warning | транспорт не принял кадр; сбой обработчика этого сбоя | ошибка и стек |
 | `acp.usage.sent` | debug | отправлен снимок usage | `session_id`, `seq`, `trigger`, `turn_id` |
@@ -288,7 +289,7 @@ final response = acp.acpXxx.decodeResult(raw);
 
 **Симптом.** Результат инструмента — `the client does not support terminals`; чтение возвращает «unsupported».
 **Причина.** Клиент не объявил `terminal` или `fs.readTextFile` / `fs.writeTextFile` в `initialize`; окружение отвечает отказом без кадра. В профиле `agent-serve` инструмент `exec` зарегистрирован всегда; без `terminal` у клиента `AcpClientExecutionEnv.exec` отвечает `shellUnavailable` без кадра (`acp_client_env.dart`). Про отсутствие других инструментов — [в разделе ядра «Инструмент не виден модели»](../../codelab_agent_core/doc/13-troubleshooting.md#инструмент-не-виден-модели).
-**Что сделать.** Объявить возможности в клиенте или использовать встроенный режим с `localEnv`.
+**Что сделать.** Объявить возможности в клиенте или использовать встроенный режим с `localEnv`. Если сессия встроенная с `shellThroughClient`, причину выбора исполнения покажет событие `acp.session.execution` (`reason: client_no_terminal` — клиент не объявил `terminal`; команды при этом идут локально и ошибки не дают).
 
 ### Ход ждёт и не движется
 
@@ -319,6 +320,8 @@ final response = acp.acpXxx.decodeResult(raw);
 **Симптом.** Конструктор `AcpAgentServer` бросает `HostWiringException: capability fileListing requires AcpServerConfig.localListing: …`.
 **Причина.** Профиль включил `fileListing`, а хост не дал ни `localListing`, ни `localEnv` с `DirectoryListing`.
 **Что сделать.** Для stdio передать `localListing` (клиент и агент на одной машине); для WebSocket выключить `fileListing` при сборке ядра; для встроенного режима реализовать `DirectoryListing` в `localEnv`.
+
+**Второй случай.** Сообщение `AcpServerConfig.shellThroughClient requires AcpServerConfig.localEnv: …`. Хост включил `shellThroughClient`, но не задал `localEnv`. Либо задать `localEnv`, либо убрать флаг: для процесса `codelab-agent` он не нужен, команды и так идут клиенту.
 
 ### Красный тест проекции или фикстуры
 

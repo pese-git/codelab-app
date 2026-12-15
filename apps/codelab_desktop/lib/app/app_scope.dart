@@ -41,7 +41,6 @@ import 'package:codelab_embedded/codelab_embedded.dart'
 // IO-барель встроенного агента разрешён сторожем только в `lib/app/`
 // (design.md change `add-embedded-agent-mode`, D3): композиция — единственное
 // место, которое знает настольный открыватель.
-import 'package:codelab_embedded/io.dart' show localEmbeddedAgentOpener;
 // IO-барель моста настроек разрешён сторожем только в `lib/app/` (design.md
 // change `add-provider-setup-ui`, D20): проверка `/models` страницы Providers.
 import 'package:codelab_setup/io.dart'
@@ -116,6 +115,7 @@ import 'reopenable_profile_secrets.dart';
 import 'default_settings_pages.dart';
 import 'about_ports_factory.dart';
 import 'build_version.dart';
+import 'embedded_host_wiring.dart';
 import 'embedded_logger.dart';
 import 'log_buffer_record_source.dart';
 import 'onboarding/onboarding_start.dart';
@@ -514,8 +514,9 @@ final class EmbeddedCloseSettings {
 /// сценарий модели вместо настоящего конфига и сети, D8), а резолвер должен
 /// быть один на scope — им владеют и `ClientWorkspace`, и закрытие scope.
 ///
-/// Как использовать: без [embeddedOpener] берётся `localEmbeddedAgentOpener` с
-/// окружением процесса и логом агента в журнал приложения. Модуль ставится
+/// Как использовать: без [embeddedOpener] берётся `localEmbeddedAgentOpener`
+/// (через `EmbeddedHostWiring`, `execThroughClient: true`) с окружением
+/// процесса и логом агента в журнал приложения. Модуль ставится
 /// после `CodeLabLoggingModule`: адаптер логгера читает уже настроенный журнал.
 final class CodeLabEmbeddedAgentModule extends Module {
   CodeLabEmbeddedAgentModule({
@@ -546,12 +547,15 @@ final class CodeLabEmbeddedAgentModule extends Module {
     // обязан читать те же `CODELAB_HOME` и `CODELAB_CONFIG`, что агент
     // (design.md change `add-config-literal-secrets-and-migrate`, D8, п. 3).
     final environment = _environment ?? Platform.environment;
+    // Открыватель и запуск процессов хоста берут окружение, стиль путей и
+    // логгер из одного места (design.md change `show-embedded-exec-output`,
+    // D4, D5, D8). Шов тестов `embeddedOpener` заменяет только открыватель.
+    final wiring = EmbeddedHostWiring(
+      environment: environment,
+      logger: CodeLabEmbeddedLogger(),
+    );
     bind<agent.EmbeddedAgentOpener>().toInstance(
-      _embeddedOpener ??
-          localEmbeddedAgentOpener(
-            environment: environment,
-            logger: CodeLabEmbeddedLogger(),
-          ),
+      _embeddedOpener ?? wiring.opener,
     );
     bind<EmbeddedCloseSettings>().toInstance(
       EmbeddedCloseSettings(
@@ -575,6 +579,7 @@ final class CodeLabEmbeddedAgentModule extends Module {
             currentScope.resolve<agent.EmbeddedAgentOpener>(),
             offer: currentScope.resolve<SecretMigrationOffer>(),
             setupOffer: currentScope.resolve<ProviderSetupOffer>(),
+            processLauncher: wiring.launcher,
             providerSetupNeeded:
                 _providerSetupProbe ??
                 (cwd) => providerSetupNeededAt(
