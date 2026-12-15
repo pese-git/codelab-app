@@ -23,6 +23,7 @@ final class EmbeddedWebSmokeReport {
     required this.unknownSessionStatus,
     required this.mcpStates,
     required this.agentVersion,
+    required this.launcherPid,
   });
 
   final String profile;
@@ -40,6 +41,41 @@ final class EmbeddedWebSmokeReport {
   /// Константа основного бареля `embeddedAgentVersion` (change
   /// `add-app-general-page`, D11): читается без запуска агента.
   final String agentVersion;
+
+  /// `pid` процесса, запущенного через [EmbeddedProcessLauncher] основного
+  /// бареля (embedded-agent «Основной барель без dart:io»; change
+  /// `show-embedded-exec-output`, задача 1.7, D4): интерфейс и его форма
+  /// собираются в JS и Wasm без `dart:io`.
+  final int launcherPid;
+}
+
+/// Запуск процесса без `dart:io`: проверяет только форму интерфейса моста.
+final class _FakeLauncher implements EmbeddedProcessLauncher {
+  @override
+  Future<EmbeddedProcess> start({
+    required String command,
+    List<String> args = const [],
+    Map<String, String> env = const {},
+    required String cwd,
+  }) async => _FakeProcess();
+}
+
+final class _FakeProcess implements EmbeddedProcess {
+  @override
+  int get pid => 42;
+
+  @override
+  Stream<List<int>> get stdout => const Stream.empty();
+
+  @override
+  Stream<List<int>> get stderr => const Stream.empty();
+
+  @override
+  Future<({int? exitCode, String? signal})> get exit async =>
+      (exitCode: 0, signal: null);
+
+  @override
+  Future<void> kill() async {}
 }
 
 /// Клиент без сети: запрос к провайдеру в smoke не уходит.
@@ -97,6 +133,8 @@ Future<EmbeddedWebSmokeReport> runEmbeddedWebSmoke() async {
       platform: 'web',
     ),
   );
+  final process = await _FakeLauncher().start(command: 'true', cwd: '/web');
+  await process.exit;
   final plan = logger.eventsOf('host.plan').single.fields;
   final report = EmbeddedWebSmokeReport(
     profile: plan['profile']! as String,
@@ -108,6 +146,7 @@ Future<EmbeddedWebSmokeReport> runEmbeddedWebSmoke() async {
         '${const McpServerSummary(name: 'x', toolCount: 0).name}:${state.name}',
     ],
     agentVersion: embeddedAgentVersion,
+    launcherPid: process.pid,
   );
   await agent.dispose();
   return report;
