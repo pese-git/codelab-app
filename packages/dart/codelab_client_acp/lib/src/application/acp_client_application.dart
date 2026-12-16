@@ -386,6 +386,18 @@ final class AcpClientApplication {
   /// вытеснила более новая.
   var _generation = 0;
 
+  /// Счётчик потерь соединения: растёт в [_transitionConnection] при каждом
+  /// переходе в Disconnected/Failed.
+  ///
+  /// Почему отдельно от [_generation]: поколение меняется только в
+  /// `_replaceTransport`, а самопроизвольный обрыв его не трогает, поэтому по
+  /// одному поколению не отличить «соединение живо» от «оборвалось, пока
+  /// шёл `runner.start`». Счётчик, а не проверка «состояние Ready»: после
+  /// обрыва состояние может снова стать Ready (повторный connect), и
+  /// опоздавший процесс прежнего соединения тогда прошёл бы проверку.
+  /// Используется `terminal/create` (§9 AGENTS.md, acp-terminal-client).
+  var _connectionLossEpoch = 0;
+
   int get generation => _generation;
 
   Stream<AcpSession> get sessionChanges => _sessionController.stream;
@@ -1257,9 +1269,10 @@ final class AcpClientApplication {
       // диагностику error. Снимки вывода остаются — они нужны UI; подписки
       // на `changes` снимет `_resetTerminalOutputs` при новом соединении.
       // Новые терминалы после обрыва возможны только после reconnect/connect.
-      // НЕ покрыт (отдельная задача): поздний результат `terminal/create` в
-      // том же поколении — ветка устаревшего результата проверяет лишь
-      // `_disposed || generation`, процесс живёт до connect/dispose.
+      // Поздний результат `terminal/create`, стартовавшего до обрыва, покрыт
+      // счётчиком [_connectionLossEpoch]: ветка устаревшего результата
+      // убивает такой процесс, в реестр он не попадает.
+      _connectionLossEpoch++;
       // Reconnect открывает потоки заново только через новые `terminal/create`
       // (новое поколение), дублей подписок не возникает.
       for (final entries in _terminalOutputs.values) {
@@ -2188,12 +2201,36 @@ final class AcpClientApplication {
   /// границы отклоняется до запуска. Ожидание завершения — отдельный вызов
   /// `terminal/wait_for_exit`.
   ///
-  /// Если за время старта ядро закрыто или соединение сменилось, процесс
-  /// завершается, в реестр не попадает, ответа нет, а в журнал пишется
+  /// Если за время старта ядро закрыто, соединение сменилось или оборвалось
+  /// (Failed/Disconnected без смены поколения, [_connectionLossEpoch]),
+  /// процесс завершается, в реестр не попадает, ответа нет, а в журнал пишется
   /// `event_ignored` с методом и id запроса (D12, D15, §9).
   Future<void> _handleCreateTerminalRequest(JsonRpcRequest request) async {
     // Поколение запроса: ответ уходит только в его соединение (D15).
     final generation = _generation;
+    // Эпоха потери соединения на момент запроса: обрыв без смены поколения
+    // за время `runner.start` делает результат устаревшим (см. ниже).
+    final lossEpoch = _connectionLossEpoch;
+    // Кадр мог дождаться в очереди inbound уже после обрыва: фильтр
+    // `_bindTransport` сверяет только поколение, а оно при обрыве не растёт.
+    // Запускать процесс для умершего соединения нельзя (он дожил бы до
+    // dispose), отвечать некому — отбрасываем так же, как устаревший
+    // результат ниже (`event_ignored`, без ответа). Отказ — в Failed и в
+    // Disconnected после потери соединения (эпоха > 0), где
+    // `_killAllTerminalProcesses` уже отработал. Начальное Disconnected без
+    // единой потери (ядро без `connect`, транспорт привязан напрямую) не
+    // считается обрывом: в нём запросы обрабатываются как раньше.
+    if (_connectionState is ClientConnectionFailed ||
+        (_connectionState is ClientConnectionDisconnected &&
+            _connectionLossEpoch > 0)) {
+      _logStaleEvent(
+        'terminal_create_request',
+        generation,
+        method: terminalCreateMethod,
+        requestId: request.id,
+      );
+      return;
+    }
     final runner = _terminalProcessRunner;
     if (runner == null) {
       await _sendAcpMethodError(
@@ -2251,9 +2288,12 @@ final class AcpClientApplication {
           outputByteLimit: createRequest.outputByteLimit,
         );
 
-        // Ядро закрыто или соединение сменилось, пока процесс стартовал:
-        // реестр уже очищен, регистрировать нельзя, ответ некому.
-        if (_disposed || generation != _generation) {
+        // Ядро закрыто, соединение сменилось или оборвалось, пока процесс
+        // стартовал: реестр уже очищен (`_killAllTerminalProcesses` убивает
+        // лишь зарегистрированное), регистрировать нельзя, ответ некому.
+        if (_disposed ||
+            generation != _generation ||
+            lossEpoch != _connectionLossEpoch) {
           // Сначала запускаем завершение, потом журнал в `try`: сбой
           // логгера не должен оставить процесс без владельца (D15).
           final killing = _killIsolated(handle);
