@@ -3,7 +3,7 @@
 PERM-11 запрещает модели без человека править конфигурацию агента: проектный `.codelab/**`, `~/.codelab` и `$CODELAB_HOME`, корни навыков (`.agents/skills`, `.codelab/skills` и другие, `AgentConfigScope`). Для `write`/`edit` это надёжно: цель канонизирует `BoundedEnv`, а пишет сам процесс агента. Для `exec` защита — только текстовая эвристика: `shell_lexer.dart`, `critical_patterns.dart`, `agent_config_rules.dart` (`agent-core/07-permissions.md` §7.6.1).
 
 Каждое ревью безопасности находило новые обходы этой эвристики:
-- смена каталога через `cd -`, `popd`, неудачный `cd` (change `harden-exec-cwd-tracking`);
+- смена каталога через `cd -`, `popd`, неудачный `cd` (change [`harden-exec-cwd-tracking`](../archive/2026-12-16-harden-exec-cwd-tracking/design.md));
 - динамические команды и подстановки: `${HOME:-x}`, путь в переменной, `$(…)`;
 - переменные-команды: `GIT_EDITOR`, `PAGER`, `LESSOPEN`;
 - запись из программ: `python -c`, скрипт из файла, `sed 'w …'`, `awk '{print > …}'`, `echo … | sh`.
@@ -67,5 +67,5 @@ PERM-11 запрещает модели без человека править �
 - `codelab_embedded`, `apps/codelab_agent` `[agent]` — composition root передаёт обнаруженную песочницу в `LocalExecutionEnv`.
 - `codelab_client_*`, `apps/codelab_cli`, `apps/codelab_desktop` не меняются: `config check` CLI идёт через `codelab_setup` → `ConfigCommands`.
 - Сторож, `pubspec.yaml`, граф пакетов в `README.md` не меняются.
-- Документы ядра до кода: `agent-core/04-execution-env.md` (§4.6.1), `07-permissions.md` (§7.6.3), `15-configuration.md`. Это задача 0.1: правка сейчас конфликтовала бы с незакоммиченным `harden-exec-cwd-tracking` в том же `07-permissions.md`.
+- Документы ядра до кода: `agent-core/04-execution-env.md` (§4.6.1), `07-permissions.md` (§7.6.3), `15-configuration.md`. Это задача 0.1: правка сейчас конфликтовала бы с незакоммиченным `harden-exec-cwd-tracking` в том же `07-permissions.md` (позже влит PR #314 и архивирован — [архив](../archive/2026-12-16-harden-exec-cwd-tracking/design.md)).
 - Независимость от `harden-exec-cwd-tracking`: по коду не зависит. ОС-слой ложится рядом с текстовой проверкой и не читает её внутренних типов. Общие точки — только метка `write to agent configuration` и `PolicyOutcome` (design.md, D4).

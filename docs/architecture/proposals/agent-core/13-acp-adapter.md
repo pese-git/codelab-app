@@ -825,7 +825,7 @@ JSON-RPC ошибку: ответ всегда `cancelled`, как требуе�
 
 `data.codelab.message` — это `AgentError.message`, то есть `errorMessage` провайдера (§2.9); тот же
 текст стоит в `error.message` кадра после `Turn failed: ` (`event_projection.dart`, `_turnFailed`).
-С change `log-provider-error-body` (D9) в нём видна причина отказа вышестоящего провайдера у
+С change [`log-provider-error-body`](../../../../openspec/changes/archive/2026-12-16-log-provider-error-body/design.md) (D9) в нём видна причина отказа вышестоящего провайдера у
 шлюза: `(upstream: <имя>)` и сообщение, извлечённое из `error.metadata.raw`, после маскирования и
 обрезки до 500 символов. Форма кадра не меняется: `message` остаётся строкой для показа, новых
 полей в `data.codelab` и `_meta` нет, клиенты текст не разбирают. Полное тело ошибки провайдера в

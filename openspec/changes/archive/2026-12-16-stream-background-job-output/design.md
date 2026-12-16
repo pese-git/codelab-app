@@ -699,7 +699,7 @@ final class SessionBackgroundJobs {           // тонкая обёртка н�
 | `add-subagent-board` (папки ещё нет) | `_codelab/jobs/*`, `_meta.codelab.job`; «Kill» и хвост вывода задачи | имена этого change — `_codelab/terminal/*` и `_codelab/background/*`; одно действие — один метод: остановка через `_codelab/background/kill`, `_codelab/jobs/kill` из резерва доски убирается (D19, решение пользователя 2026-12-13, Q14) |
 | `add-final-response-guardrails`, `add-interrupted-turn-resume` | меняют `agent-acp-server` «Расширения протокола этапа 4» | эта дельта перечень не трогает (ADDED-требования расширений); перечень — §13.12 (задача 0.3) |
 | `add-terminal-keys-and-isolate` | терминал пользователя (PTY) | не пересекается: вывод фоновых задач показывается в строке вызова `exec`, а не в панели Terminal (Q9) |
-| `harden-exec-cwd-tracking` | проверка критических путей | не меняется |
+| `harden-exec-cwd-tracking` ([архив](../2026-12-16-harden-exec-cwd-tracking/design.md)) | проверка критических путей | не меняется |
 
 ## Исправления ревью итерации 1
 
