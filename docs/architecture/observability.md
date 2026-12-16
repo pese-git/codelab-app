@@ -749,7 +749,7 @@ terminal
 
 Уведомление `_codelab/session/usage` (change `add-usage-extension`, D14, D21 Т5, D22): клиентский слой `codelab_client_acp` пишет DEBUG `usage.received` — `session_id`, `seq`, `trigger` (только `step`, `turn` или `compaction`, любое другое значение — `other`; без токенов и денег; payload — только в трассировке `category=protocol`) и DEBUG `usage.dropped` — `reason` (уведомление без строкового `sessionId` отброшено до ядра клиента; без payload). Ядро клиента (`ClientWorkspace`, необязательный `Logger`) пишет DEBUG `usage.stale` — `session_id`, `seq`, `last_seq`, `connection_generation` (дубль или опоздание по правилу `seq`), DEBUG `usage.unknown_session` — `session_id`, `connection_generation` (снимок сессии, которой нет в рабочем пространстве) и WARNING `usage.decode_failed` — `session_id`, `field`, `reason`, `connection_generation`, не чаще раза на сессию и поле. Сумм, цен и текста уведомления в записях нет.
 
-Завершение дерева процессов (change [`add-client-process-tree-termination`](../../openspec/changes/add-client-process-tree-termination/design.md), D8):
+Завершение дерева процессов (change [`add-client-process-tree-termination`](../../openspec/changes/archive/2026-12-16-add-client-process-tree-termination/design.md), D8):
 * `terminal_process_tree_terminated` (компонент `client`) — пишет адаптер `IoTerminalProcessRunner` после `kill()`, отправившего сигналы;
 * `stdio_agent_tree_terminated` (компонент `transport`) — пишет composition root через обратный вызов `StdioAcpTransport(onTreeTerminated:)`, если при закрытии были сигналы агенту или его потомкам либо снимок не получен (`snapshot: failed`: потомки агента могли остаться без сигналов).
 

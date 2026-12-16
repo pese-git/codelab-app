@@ -60,11 +60,13 @@
   Отправная точка — `codelab_agent_io/lib/src/env/process_tree.dart` (код проекта): `psSearchPaths`/`firstExistingTool`, `runTool`, `processParents`, `terminateTree(Process)`; предел — 500 мс вместо `toolRunTimeout` 2 с (D4, Q5). Doc-комментарии по `AGENTS.md` §15: почему снимок до выхода корня, почему общий срок дерева (D2), почему пара (pid, время старта) и сверка перед каждым проходом (D7), почему отказ снимка не исключение и почему без сверки потомку нет сигнала (D5), бюджет `ps` (D4), кто вызывает и с каким `grace`. 1.2 и 1.3 зелёные.
 
 - [ ] 1.4a `[protocol]` Проверить, как `dart:io` (`Process.start` без `runInShell`) передаёт абсолютный путь `taskkill.exe` в `CreateProcessW`: `lpApplicationName` или командная строка, нет ли поиска по текущему каталогу и `PATH`, кавычки при пробелах в `SystemRoot` (D6). Без Windows и исходников SDK не проверено; выполняется ручной проверкой 9.2. По итогу: заменить пометку «Открыто» в doc-комментарии `_taskkillPath` (`packages/dart/codelab_process/lib/src/process_tree.dart`) на результат; если поведение зависит от формы пути — добавить тест шва и поправить код; итог записать в `design.md` (D6).
-- [ ] 1.5 `[protocol]` Красный тест, затем реализация: снимок вышедшего корня (ревью 2026-12-16; process-tree-termination «Завершение дерева дочерних процессов», абзац «Снимок», сценарии «Корень вышел до снимка», «Корень вышел за время снимка»; D3, D7 «Снимок вышедшего корня»):
+- [x] 1.5 `[protocol]` Красный тест, затем реализация: снимок вышедшего корня (ревью 2026-12-16; process-tree-termination «Завершение дерева дочерних процессов», абзац «Снимок», сценарии «Корень вышел до снимка», «Корень вышел за время снимка»; D3, D7 «Снимок вышедшего корня»):
   - `test/process_tree_test.dart` через шов таблицы: корень вышел (код выхода получен), его pid в таблице — у чужого процесса с детьми → `snapshot(root)` не вызывает чтение, `ok` без потомков, `terminate(root, snapshot:)` не шлёт сигналов, `descendants: 0`, `killed: 0`; корень выходит во время чтения (чтение шва завершает корень и отдаёт таблицу с его pid и детьми) → чтение отброшено, `ok` без потомков, сигналов нет;
   - `lib/src/process_tree.dart`: `snapshot(Process root, {limit})` вместо `snapshot(int rootPid, {limit})`; выход корня — по handle (`_RootExit`); для вышедшего корня чтения нет; после чтения выход проверяется снова; doc-комментарий (§15): почему handle, а не pid, и почему `ok`, а не `failed`.
 
   Прежние тесты 1.2 и 1.3 зелёные после перевода вызовов `snapshot` на handle.
+
+  Отмечено при архивации 2026-12-16 по коду PR #639: `ProcessTree.snapshot(Process root, {limit})` с `_RootExit` (`packages/dart/codelab_process/lib/src/process_tree.dart`), тест «корень вышел за время чтения» в `test/process_tree_test.dart`; 3.2а и 5.2а, зависящие от 1.5, были отмечены раньше.
 
 ## 2. Сторож и allowlist `[protocol]`
 
@@ -174,8 +176,10 @@
   - `proposals/agent-core/01-layers-and-packages.md` — allowlist `codelab_agent_io`; `proposals/agent-core/04-execution-env.md` §4.2 и §4.6 — общий срок дерева, пара (pid, время старта), бюджет и отказ `ps`, `taskkill` по абсолютному пути; `06-tools.md` (текст таймаута `exec`), `17-9-background-commands.md` (помощники пробы).
 - [x] 8.2 `[protocol]` Корневой `AGENTS.md` §5: `codelab_process/` в дереве `packages/dart/`; пункт «Назначение пакетов» (пакет без стороны, `dart:io`, кто импортирует, `package:codelab_process/` web-небезопасен, правило сторожа). Делается вместе с 1.1.
 - [x] 8.3 `[protocol]` `README.md`: строка таблицы пакетов, узел и рёбра mermaid-графа (`transports`, `client_io`, `agent_io` → `process`), класс узла, пояснение ребра. Делается вместе с 1.1 и 2.2 (`README.md`: «граф обновляется вместе с правилом сторожа»).
-- [ ] 8.4 При архивации change ссылки документов из `openspec/changes/add-client-process-tree-termination/` перевести на путь архива. В `design.md` архивного `add-client-process-shutdown-on-exit` ничего не менять.
-- [ ] 8.5 `docs-writer` — продуктовая документация, описывающая завершение процессов (стандарт `.claude/skills/codelab-docs/SKILL.md`; список сверен поиском `terminateTree|descendantsOf|terminatePids|SIGKILL|taskkill|потомк` по `README.md` и `doc/` пакетов и приложений):
+- [x] 8.4 При архивации change ссылки документов на прежний путь change в `openspec/changes/` перевести на путь архива. В `design.md` архивного `add-client-process-shutdown-on-exit` ничего не менять.
+
+  Выполнено 2026-12-16: ссылки `docs/architecture/` и архивных changes переведены на `openspec/changes/archive/2026-12-16-add-client-process-tree-termination/`. Ссылки в `AGENTS.md`, `README.md` и `doc/` пакетов и в корневом `README.md` правит оркестратор вне зоны архитектора.
+- [x] 8.5 `docs-writer` — продуктовая документация, описывающая завершение процессов (стандарт `.claude/skills/codelab-docs/SKILL.md`; список сверен поиском `terminateTree|descendantsOf|terminatePids|SIGKILL|taskkill|потомк` по `README.md` и `doc/` пакетов и приложений):
   - новый пакет: `packages/dart/codelab_process/README.md` и `doc/` (алгоритм, пара (pid, время старта), бюджет `ps`, отказ снимка, Windows, ограничение NixOS/Guix — Q6, кто импортирует);
   - `codelab_acp_transports`: `doc/01-design.md` (диаграмма и текст закрытия stdio), `doc/02-extending-and-troubleshooting.md` (устранение неполадок закрытия, `snapshot: failed`, NixOS/Guix);
   - `codelab_client_io`: `README.md` (строка `IoTerminalProcessRunner`, параметр `logger`), `doc/01-overview.md` (зависимость `codelab_process`, `stdioTreeLogger`);
@@ -186,6 +190,8 @@
   - `apps/codelab_desktop/doc/07-embedded-agent-and-connections.md` (~строка 137, эскалация при закрытии транспорта — дереву).
 
   Перед правкой повторить поиск по diff реализации: если код назвал сущности иначе (`TreeWalkFailed`, `stdioTreeLogger`), документы следуют коду.
+
+  Отмечено при архивации 2026-12-16: документы перечня изменены в PR #639 (merge `e57db38b`), включая новые `packages/dart/codelab_process/README.md` и `doc/01-algorithm.md`.
 
 ## 9. Ручная проверка
 
@@ -206,20 +212,22 @@
 
 ## 10. Проверка затронутого (`AGENTS.md` §21)
 
-- [ ] 10.1 `fvm dart run melos bootstrap` после 1.1 и после добавления зависимостей в 3.2, 4.2 и 5.2.
-- [ ] 10.2 `fvm dart format --set-exit-if-changed` изменённых Dart-файлов.
-- [ ] 10.3 `fvm dart analyze`:
+Выполнено `check-runner` перед PR #639: format, analyze, тесты затронутых пакетов, `guard`, conformance, `web-compile`, `openspec validate --strict`; CI PR #639 зелёный.
+
+- [x] 10.1 `fvm dart run melos bootstrap` после 1.1 и после добавления зависимостей в 3.2, 4.2 и 5.2.
+- [x] 10.2 `fvm dart format --set-exit-if-changed` изменённых Dart-файлов.
+- [x] 10.3 `fvm dart analyze`:
   - в `codelab_process`, `codelab_acp_transports`, `codelab_client_io`, `codelab_client_acp`, `codelab_agent_io`, `codelab_architecture_tests`;
   - публичный API меняется совместимо — ещё в зависимых: `codelab_agent_acp`, `codelab_embedded`, `codelab_setup`, `apps/codelab_agent`, `apps/codelab_cli`;
   - `fvm flutter analyze` в `apps/codelab_desktop`.
-- [ ] 10.4 Тесты:
+- [x] 10.4 Тесты:
   - `fvm dart test` в `codelab_process`, `codelab_acp_transports`, `codelab_client_io`, `codelab_agent_io`, `codelab_architecture_tests`;
   - тесты `codelab_client_acp`, использующие `terminal/*` и `dispose`;
   - тесты `codelab_embedded`, задевающие `exec` и MCP;
   - тесты composition root `apps/codelab_cli`;
   - `fvm flutter test test/app/` в `apps/codelab_desktop`.
-- [ ] 10.5 `fvm dart run melos run guard`: новый пакет, `pubspec.yaml` трёх пакетов, правила и allowlist.
-- [ ] 10.6 `fvm dart run melos run protocol-conformance` и `fvm dart run melos run conformance:client`: меняются stdio-транспорт и клиентский ACP-адаптер `terminal/*`. `conformance:agent` и `conformance:embedded`: меняются `exec` и MCP в `codelab_agent_io`, через которые проходит агентская сторона.
-- [ ] 10.7 `fvm dart run melos run test:e2e:cli:dart-agent` и `test:e2e:cli:embedded`: меняются `apps/codelab_cli`, stdio-транспорт и `codelab_agent_io` встроенного агента.
-- [ ] 10.8 `fvm dart run melos run web-compile`: `codelab_embedded` и `codelab_setup` транзитивно получают `codelab_process` через `codelab_agent_io`; проверить, что web-точки входа его не достигают. `test:e2e:app:*` не запускается: только `release/*`. Полный `melos run check` — только по просьбе пользователя.
-- [ ] 10.9 `openspec validate add-client-process-tree-termination --strict`; если изменены опубликованные документы и установлен Node — `cd site && npm ci && npm run verify`.
+- [x] 10.5 `fvm dart run melos run guard`: новый пакет, `pubspec.yaml` трёх пакетов, правила и allowlist.
+- [x] 10.6 `fvm dart run melos run protocol-conformance` и `fvm dart run melos run conformance:client`: меняются stdio-транспорт и клиентский ACP-адаптер `terminal/*`. `conformance:agent` и `conformance:embedded`: меняются `exec` и MCP в `codelab_agent_io`, через которые проходит агентская сторона.
+- [x] 10.7 `fvm dart run melos run test:e2e:cli:dart-agent` и `test:e2e:cli:embedded`: меняются `apps/codelab_cli`, stdio-транспорт и `codelab_agent_io` встроенного агента.
+- [x] 10.8 `fvm dart run melos run web-compile`: `codelab_embedded` и `codelab_setup` транзитивно получают `codelab_process` через `codelab_agent_io`; проверить, что web-точки входа его не достигают. `test:e2e:app:*` не запускается: только `release/*`. Полный `melos run check` — только по просьбе пользователя.
+- [x] 10.9 `openspec validate add-client-process-tree-termination --strict`; если изменены опубликованные документы и установлен Node — `cd site && npm ci && npm run verify`.

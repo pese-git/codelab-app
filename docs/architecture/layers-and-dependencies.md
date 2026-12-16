@@ -1864,7 +1864,7 @@ apps/codelab_agent ──────── пакеты агента напря
 
 ### Пакет без стороны `codelab_process`
 
-`codelab_process` — завершение дерева дочерних процессов (`ProcessTree`: снимок `ps`, `SIGTERM` дереву, общий срок, `SIGKILL` выжившим; `taskkill /T /F` на Windows) для обеих сторон (change [`add-client-process-tree-termination`](../../openspec/changes/add-client-process-tree-termination/design.md), D1, D10). Это лист графа:
+`codelab_process` — завершение дерева дочерних процессов (`ProcessTree`: снимок `ps`, `SIGTERM` дереву, общий срок, `SIGKILL` выжившим; `taskkill /T /F` на Windows) для обеих сторон (change [`add-client-process-tree-termination`](../../openspec/changes/archive/2026-12-16-add-client-process-tree-termination/design.md), D1, D10). Это лист графа:
 * чистый Dart с `dart:io`, без Flutter, зависит только от `meta` и не знает ни одного пакета `codelab_*`;
 * от него зависят только `codelab_acp_transports` (импорт только в `lib/src/io/`), `codelab_client_io` и `codelab_agent_io` — обратный allowlist сторожа;
 * `package:codelab_process/` входит в `webUnsafe`, поэтому web-безопасные пакеты и основные барели его не видят;
