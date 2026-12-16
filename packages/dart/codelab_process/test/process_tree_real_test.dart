@@ -95,6 +95,27 @@ Future<Set<int>> table() async {
 
 Future<bool> alive(int pid) async => (await table()).contains(pid);
 
+/// Путь к настоящему `dart` для запуска зонда.
+///
+/// Почему не `Platform.resolvedExecutable`: под `flutter test` (так тесты идут
+/// на CI) он указывает на `flutter_tester`, который не запускает скрипт и
+/// зависает с «Could not prepare isolate» — это и был таймаут в CI на Linux.
+/// Как работает: в `dart test` берём сам исполняемый файл, иначе ищем `dart` в
+/// `PATH` родителя (до подмены `PATH` для зонда).
+String _dartExecutable() {
+  final self = Platform.resolvedExecutable;
+  if (self.split(Platform.pathSeparator).last == 'dart') {
+    return self;
+  }
+  for (final dir in (Platform.environment['PATH'] ?? '').split(':')) {
+    final candidate = '$dir/dart';
+    if (dir.isNotEmpty && File(candidate).existsSync()) {
+      return candidate;
+    }
+  }
+  return 'dart';
+}
+
 void main() {
   setUp(() {
     dir = Directory.systemTemp.createTempSync('process_tree_real_');
@@ -290,7 +311,7 @@ void main() {
       // падает с выводом зонда, а не немым таймаутом (в CI на Linux был
       // таймаут 30 с без диагностики).
       final probe = await Process.start(
-        Platform.resolvedExecutable,
+        _dartExecutable(),
         ['test/support/snapshot_probe.dart'],
         environment: {'PATH': '${bin.path}:${Platform.environment['PATH']}'},
       );
