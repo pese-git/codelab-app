@@ -247,4 +247,22 @@ void main() {
     final started = h.events.whereType<ToolCallStarted>().single;
     expect(started.title, 'Stop background job ${j.id}');
   });
+
+  test('a forgotten job is unknown to job_kill (bound-background-job-memory, '
+      'D4)', () async {
+    h = await jobsHarness(env, maxRunning: 1);
+    final first = await finishAcked(h);
+    for (var i = 0; i < 32; i++) {
+      await finishAcked(h);
+    }
+
+    final outcome = await h.run('job_kill', {'id': first.id});
+
+    expect(outcome.outcome, ToolOutcome.failed);
+    expect(
+      textOf(outcome),
+      'Unknown background job: ${first.id}. Call job_output without id to '
+      'list jobs.',
+    );
+  });
 }

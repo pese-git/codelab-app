@@ -1,6 +1,7 @@
-import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
+
+import 'package:meta/meta.dart';
 
 import '../util/clock.dart';
 
@@ -36,8 +37,11 @@ final class JobOutputSlice {
 /// стабильные байтовые позиции и ограниченная память (`jobs.buffer_bytes`).
 /// Журнала вывода в итерации 1 нет — только кольцо (design.md change
 /// `add-background-jobs`, D1, D7; `17-9-background-commands.md` §17.9.4).
+/// Кольцо из объекта на строку стоило ~80 байт кучи на строку и на коротких
+/// строках (`yes`) занимало в десятки раз больше `buffer_bytes`; поэтому оно
+/// хранит сплошные байты (design.md change `bound-background-job-memory`, D2).
 ///
-/// Для чего: единственное место, где вывод превращается в куски кольца.
+/// Для чего: единственное место, где вывод превращается в хранимые байты.
 /// Вывод хранится как есть, без маскирования (D9); позиции — байты UTF-8
 /// исходного потока, они не перезапускаются при вытеснении.
 ///
@@ -45,52 +49,92 @@ final class JobOutputSlice {
 /// его [add], в терминальном состоянии зовёт [finish] (сброс остатка, дальше
 /// чанки отбрасываются — `AGENTS.md` §9). Строка без `\n` ждёт в остатке и
 /// сбрасывается при ≥ 4096 байт или через 250 мс без новых чанков (таймер от
-/// `Clock`). Внутренний тип: в барель не экспортируется.
+/// `Clock`). Завершённую задачу менеджер ужимает [compact] до хвоста, а
+/// забытую или закрытую — отпускает [release] (D3, D6). Внутренний тип: в
+/// барель не экспортируется.
 ///
-/// Кольцо: вытесняются целые старые куски, пока сумма не станет ≤
-/// `bufferBytes`. Кусок длиннее кольца хранится хвостом (от границы символа),
-/// его голова сразу даёт gap. Такой кусок и дальше вытесняется с головы по
-/// байтам, а не целиком: иначе одна короткая строка после него стёрла бы
-/// всё, что от него осталось (D7).
+/// Кольцо — одна кольцевая `Uint8List`, ёмкость растёт удвоением от 4 КиБ до
+/// `bufferBytes` (у задачи с малым выводом нет 1 МиБ заранее). Индекс
+/// строк не хранится: границы строк ищутся по `\n` в данных.
+///
+/// Правило вытеснения (D2). Нужно освободить место до позиции
+/// `c = конец − bufferBytes`. Ищется ближайшее начало строки `e ≥ c` (байт
+/// после `\n`; `c` — начало строки, если перед ним `\n`). Если `e − c ≤
+/// 4096` (порог сброса, [flushBytes]) и `e` не равно концу данных, начало
+/// кольца встаёт на `e`: строка вытесняется целиком. Иначе начало встаёт на
+/// `c`, сдвинутое вперёд до границы символа UTF-8: длинная строка подрезается
+/// с головы ровно на нехватку места. Так сохраняется поведение «строка длиннее
+/// кольца» (D7 change `add-background-jobs`): новейшие данные целиком не
+/// вытесняются никогда. Поиск `\n` ограничен окном `c … c + 4096` и ведётся с
+/// кэшем «до какой позиции уже искали», поэтому стоит амортизированно O(1)
+/// на байт, а не O(4096) на каждое вытеснение.
 final class JobOutputSink {
   JobOutputSink({
     required Clock clock,
     int bufferBytes = 1 << 20,
     void Function()? onFlush,
   }) : _clock = clock,
-       _bufferBytes = bufferBytes,
+       _bufferBytes = bufferBytes < 1 ? 1 : bufferBytes,
        _onFlush = onFlush;
 
-  /// Порог сброса строки без перевода, байт (D7).
+  /// Порог сброса строки без перевода, байт (D7); он же порог правила
+  /// вытеснения (D2).
   static const flushBytes = 4096;
 
   /// Пауза без новых чанков, после которой остаток сбрасывается (D7).
   static const idleFlush = Duration(milliseconds: 250);
 
+  /// Постоянная часть [retainedBytes]: поля приёмника и заголовок массива.
+  /// Служебные структуры не растут с числом строк, поэтому учёт не зависит
+  /// от VM (D2, «Учёт»).
+  static const overheadBytes = 256;
+
+  static final _empty = Uint8List(0);
+
   final Clock _clock;
   final int _bufferBytes;
   final void Function()? _onFlush;
 
-  // Кольцо кусков: вытеснение с головы должно быть O(1). `List.removeAt(0)`
-  // сдвигал все куски на каждую строку: до ~500 тыс. кусков при строках
-  // `yes` (по 2 байта) в буфере 1 МиБ. Причина остановок цикла событий на
-  // 100-350 мс подтверждена профилем задачи 2.16 (микробенчмарк:
-  // `removeAt(0)`) change `stream-background-job-output`. `ListQueue` -
-  // круговой буфер с доступом по индексу за O(1), бинарный поиск `read`
-  // остаётся прежним.
-  final _pieces = ListQueue<_Piece>();
-  var _stored = 0;
+  // Кольцо: байт абсолютной позиции `p` лежит в `_buf[p % _buf.length]`.
+  // Пока данных нет, `_buf` пуст; рост удвоением и сжатие переписывают данные
+  // в новый массив тем же правилом индекса (`_rebuffer`).
+  var _buf = _empty;
+
+  // Абсолютная позиция первого хранимого байта; конец кольца — `_total`.
+  var _start = 0;
   var _total = 0;
   var _pending = '';
   var _pendingBytes = 0;
   ClockTimer? _idle;
   var _finished = false;
 
+  // Кэш поиска `\n` (D2): с позиции `_nlFrom` первый `\n` лежит в `_nl`
+  // (`-1` — до `_scannedTo` его нет); все байты до `_scannedTo` уже
+  // просмотрены. `c` вытеснения только растёт, поэтому каждый байт
+  // просматривается не больше раза.
+  var _nlFrom = 0;
+  var _nl = -1;
+  var _scannedTo = 0;
+  var _scanned = 0;
+
   /// Байты исходного потока, уже сброшенные в кольцо (остаток не входит).
   int get total => _total;
 
   /// Первая позиция, которая ещё есть в кольце.
-  int get availableFrom => _pieces.isEmpty ? _total : _pieces.first.start;
+  int get availableFrom => _start;
+
+  /// Память кольца: ёмкость хранилища плюс постоянная [overheadBytes].
+  ///
+  /// Инвариант: не больше `bufferBytes + overheadBytes`; данные кольца — не
+  /// больше `bufferBytes`. Объектов на строку и видов на чужие буферы нет:
+  /// всё хранимое скопировано (D2). Для тестов.
+  @visibleForTesting
+  int get retainedBytes => _buf.length + overheadBytes;
+
+  /// Сколько байт просмотрел поиск `\n` при вытеснении за всё время: тест
+  /// амортизации (≤ 2 × [total], D9). Для тестов.
+  @visibleForTesting
+  int get scannedBytes => _scanned;
 
   /// Принимает чанк; после [finish] отбрасывает.
   void add(String chunk) {
@@ -101,12 +145,8 @@ final class JobOutputSink {
     if (lastNewline >= 0) {
       final whole = text.substring(0, lastNewline + 1);
       text = text.substring(lastNewline + 1);
-      var start = 0;
-      while (start < whole.length) {
-        final end = whole.indexOf('\n', start) + 1;
-        _append(whole.substring(start, end));
-        start = end;
-      }
+      // Целые строки кодируются одним вызовом на чанк (D2), а не по строке.
+      _append(utf8.encode(whole));
       flushed = true;
     }
     _pending = text;
@@ -130,6 +170,40 @@ final class JobOutputSink {
     if (had) _onFlush?.call();
   }
 
+  /// Ужимает кольцо завершённой задачи до хвоста не больше [maxBytes] байт
+  /// (D3): начало выбирается правилом вытеснения, хранилище переписывается в
+  /// массив точного размера.
+  ///
+  /// Почему: завершённые задачи не должны держать кольцо полной ёмкости, но
+  /// хвост нужен модели (`job_output`) и клиенту после `session/load`.
+  /// Приёмник закрывается ([finish]): добавлять в ужатое кольцо нечего,
+  /// поздние чанки отбрасываются. `total` не меняется, вытесненная часть
+  /// читается как пропуск ([JobOutputSlice.gaps]).
+  void compact(int maxBytes) {
+    finish();
+    if (_start == _total) {
+      _buf = _empty;
+      return;
+    }
+    final cut = _total - maxBytes;
+    final newStart = cut > _start
+        ? _evictionStart(cut, _total, _total, _empty)
+        : _start;
+    _rebuffer(_total - newStart, newStart, _total);
+    _start = newStart;
+  }
+
+  /// Отпускает хранилище: `total` сохраняется, читать больше нечего — любое
+  /// чтение даёт только пропуск (D6).
+  ///
+  /// Почему: закрытая сессия и забытая задача не должны удерживать память.
+  /// Закрывает приёмник так же, как [finish].
+  void release() {
+    finish();
+    _buf = _empty;
+    _start = _total;
+  }
+
   /// Вывод с позиции [from]. Позиция внутри символа сдвигается вперёд до
   /// границы, позиция за [total] приводится к [total]; вытесненная часть —
   /// в [JobOutputSlice.gaps].
@@ -142,29 +216,31 @@ final class JobOutputSink {
     if (wanted >= _total) {
       return JobOutputSlice(text: '', from: _total, to: _total, total: _total);
     }
-    final first = availableFrom;
+    final first = _start;
     final gaps = <(int, int)>[if (wanted < first) (wanted, first)];
-    // O(maxBytes), а не O(кольцо): склеиваем только куски, нужные срезу,
-    // начиная с куска, где лежит позиция (D15; опрос хоста каждые 50 мс не
-    // должен копировать до 1 МиБ). Куски идут подряд без пропусков, поэтому
-    // кусок ищется бинарным поиском по `start`.
-    final fromAbs = wanted > first ? wanted : first;
-    var index = _pieceIndexAt(fromAbs);
-    final base = _pieces.elementAt(index).start;
-    // +4: запас на чтение продолжения последнего символа UTF-8 за границей.
-    final need = maxBytes == null
-        ? null
-        : (fromAbs - base) + (maxBytes < 0 ? 0 : maxBytes) + 4;
-    final builder = BytesBuilder(copy: false);
-    var length = 0;
-    while (index < _pieces.length && (need == null || length < need)) {
-      final piece = _pieces.elementAt(index++).bytes;
-      builder.add(piece);
-      length += piece.length;
+    if (first == _total) {
+      // Кольцо пусто (отпущено): остался только пропуск.
+      return JobOutputSlice(
+        text: '',
+        from: wanted,
+        to: _total,
+        total: _total,
+        gaps: gaps,
+      );
     }
-    final bytes = builder.takeBytes();
-    final reachedEnd = index >= _pieces.length;
-    var offset = fromAbs - base;
+    // O(maxBytes), а не O(кольцо): копируется только нужный срез (D15;
+    // опрос хоста каждые 50 мс не должен копировать до 1 МиБ). Позиция
+    // переводится в индекс арифметикой, поиска куска нет.
+    final fromAbs = wanted > first ? wanted : first;
+    var count = _total - fromAbs;
+    if (maxBytes != null) {
+      // +4: запас на чтение продолжения последнего символа UTF-8 за границей.
+      final limit = (maxBytes < 0 ? 0 : maxBytes) + 4;
+      if (limit < count) count = limit;
+    }
+    final bytes = _copyOut(fromAbs, fromAbs + count);
+    final reachedEnd = fromAbs + count == _total;
+    var offset = 0;
     while (offset < bytes.length && (bytes[offset] & 0xC0) == 0x80) {
       offset++;
     }
@@ -178,29 +254,17 @@ final class JobOutputSink {
         end--;
       }
     }
-    final start = base + offset;
+    final start = fromAbs + offset;
     return JobOutputSlice(
-      text: utf8.decode(bytes.sublist(offset, end), allowMalformed: true),
+      text: utf8.decode(
+        Uint8List.sublistView(bytes, offset, end),
+        allowMalformed: true,
+      ),
       from: wanted < first ? wanted : start,
       to: toEnd ? _total : start + (end - offset),
       total: _total,
       gaps: gaps,
     );
-  }
-
-  /// Индекс куска, содержащего абсолютную позицию [position] (бинарный поиск).
-  int _pieceIndexAt(int position) {
-    var lo = 0;
-    var hi = _pieces.length - 1;
-    while (lo < hi) {
-      final mid = (lo + hi + 1) >> 1;
-      if (_pieces.elementAt(mid).start <= position) {
-        lo = mid;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    return lo;
   }
 
   /// Срез для хоста: как [read] с [maxBytes], но вытесненная позиция не даёт
@@ -212,32 +276,48 @@ final class JobOutputSink {
     return read(from < first ? first : from, maxBytes: maxBytes);
   }
 
-  /// Последние [lines] строк; сохранённый хвост длинного куска — одна строка.
+  /// Последние [lines] строк; подрезанная с головы строка — одна строка.
+  ///
+  /// Поиск идёт с конца: стоит O(байт хвоста), а не O(кольца).
   JobOutputSlice tail(int lines) {
-    var index = _pieces.length;
-    var seen = 0;
-    while (index > 0 && seen < lines) {
-      index--;
-      if (_startsLine(index)) seen++;
+    var from = _total;
+    if (lines > 0 && _start < _total) {
+      from = _start;
+      var pos = _total - 1;
+      // Перевод в конце — терминатор последней строки, а не её начало.
+      if (_byteAt(pos) == 0x0A) pos--;
+      var seen = 0;
+      for (; pos >= _start; pos--) {
+        if (_byteAt(pos) != 0x0A) continue;
+        if (++seen == lines) {
+          from = pos + 1;
+          break;
+        }
+      }
     }
-    final bytes = _join(index);
     return JobOutputSlice(
-      text: utf8.decode(bytes, allowMalformed: true),
-      from: index < _pieces.length ? _pieces.elementAt(index).start : _total,
+      text: utf8.decode(_copyOut(from, _total), allowMalformed: true),
+      from: from,
       to: _total,
       total: _total,
     );
   }
 
-  bool _startsLine(int index) =>
-      index == 0 || _pieces.elementAt(index - 1).endsWithNewline;
+  int _byteAt(int position) => _buf[position % _buf.length];
 
-  Uint8List _join(int fromIndex) {
-    final builder = BytesBuilder(copy: false);
-    for (var i = fromIndex; i < _pieces.length; i++) {
-      builder.add(_pieces.elementAt(i).bytes);
+  /// Копия байт `[from, to)` из кольца (позиции абсолютные).
+  Uint8List _copyOut(int from, int to) {
+    final out = Uint8List(to - from);
+    var pos = from;
+    var written = 0;
+    while (pos < to) {
+      final index = pos % _buf.length;
+      final length = _min(to - pos, _buf.length - index);
+      out.setRange(written, written + length, _buf, index);
+      pos += length;
+      written += length;
     }
-    return builder.takeBytes();
+    return out;
   }
 
   void _flushPending() {
@@ -245,7 +325,7 @@ final class JobOutputSink {
     final text = _pending;
     _pending = '';
     _pendingBytes = 0;
-    _append(text);
+    _append(utf8.encode(text));
   }
 
   void _restartIdle() {
@@ -259,72 +339,135 @@ final class JobOutputSink {
     });
   }
 
-  void _append(String text) {
-    final all = utf8.encode(text);
-    final start = _total;
-    _total += all.length;
-    var stored = all;
-    var storedStart = start;
-    var oversized = false;
-    if (all.length > _bufferBytes) {
-      var cut = all.length - _bufferBytes;
-      while (cut < all.length && (all[cut] & 0xC0) == 0x80) {
-        cut++;
-      }
-      stored = Uint8List.sublistView(all, cut);
-      storedStart = start + cut;
-      oversized = true;
+  /// Дописывает [bytes] в конец потока: сначала решается, с какой позиции
+  /// кольцо останется (правило вытеснения), затем хранилище при нужде растёт и
+  /// принимает остаток данных.
+  void _append(Uint8List bytes) {
+    if (bytes.isEmpty) return;
+    final oldEnd = _total;
+    final newEnd = oldEnd + bytes.length;
+    _total = newEnd;
+    final cut = newEnd - _bufferBytes;
+    final newStart = cut > _start
+        ? _evictionStart(cut, newEnd, oldEnd, bytes)
+        : _start;
+    final need = newEnd - newStart;
+    // Старые данные, которые остаются: `[newStart, oldEnd)`, если оно не
+    // пусто; иначе кольцо начинается прямо в новом чанке.
+    final keepTo = oldEnd > newStart ? oldEnd : newStart;
+    var capacity = _buf.isEmpty ? _min(flushBytes, _bufferBytes) : _buf.length;
+    while (capacity < need) {
+      capacity = _min(capacity * 2, _bufferBytes);
     }
-    _pieces.add(
-      _Piece(
-        start: storedStart,
-        bytes: stored,
-        endsWithNewline: text.endsWith('\n'),
-        oversized: oversized,
-      ),
+    if (capacity != _buf.length) _rebuffer(capacity, newStart, keepTo);
+    _start = newStart;
+    var pos = keepTo;
+    while (pos < newEnd) {
+      final index = pos % _buf.length;
+      final length = _min(newEnd - pos, _buf.length - index);
+      _buf.setRange(index, index + length, bytes, pos - oldEnd);
+      pos += length;
+    }
+  }
+
+  /// Новое начало кольца для точки вытеснения [cut] (правило вытеснения, D2).
+  ///
+  /// Данные — кольцо до [oldEnd] и [chunk] после него (чанк ещё не записан).
+  int _evictionStart(int cut, int newEnd, int oldEnd, Uint8List chunk) {
+    final newline = _findNewline(
+      cut - 1,
+      cut + flushBytes,
+      newEnd,
+      oldEnd,
+      chunk,
     );
-    _stored += stored.length;
-    _evict();
-  }
-
-  void _evict() {
-    while (_stored > _bufferBytes && _pieces.isNotEmpty) {
-      final first = _pieces.first;
-      final excess = _stored - _bufferBytes;
-      if (first.bytes.length <= excess || !first.oversized) {
-        _pieces.removeFirst();
-        _stored -= first.bytes.length;
-        continue;
-      }
-      var cut = excess;
-      while (cut < first.bytes.length && (first.bytes[cut] & 0xC0) == 0x80) {
-        cut++;
-      }
-      _stored -= cut;
-      _pieces
-        ..removeFirst()
-        ..addFirst(
-          _Piece(
-            start: first.start + cut,
-            bytes: Uint8List.sublistView(first.bytes, cut),
-            endsWithNewline: first.endsWithNewline,
-            oversized: true,
-          ),
-        );
+    if (newline >= 0) {
+      final lineStart = newline + 1;
+      if (lineStart < newEnd && lineStart - cut <= flushBytes) return lineStart;
     }
+    // Строка не кончается в пределах порога (или это последняя строка):
+    // подрезаем с головы до границы символа UTF-8.
+    var start = cut;
+    while (start < newEnd && (_dataByte(start, oldEnd, chunk) & 0xC0) == 0x80) {
+      start++;
+    }
+    return start;
   }
-}
 
-final class _Piece {
-  const _Piece({
-    required this.start,
-    required this.bytes,
-    required this.endsWithNewline,
-    required this.oversized,
-  });
+  int _dataByte(int position, int oldEnd, Uint8List chunk) =>
+      position >= oldEnd ? chunk[position - oldEnd] : _byteAt(position);
 
-  final int start;
-  final Uint8List bytes;
-  final bool endsWithNewline;
-  final bool oversized;
+  /// Первый `\n` на позициях `[from, limit)` (но не за [newEnd]) или `-1`.
+  /// Просмотренное запоминается в кэше (см. поля): повторный запрос с большим
+  /// `from` не смотрит те же байты снова.
+  int _findNewline(
+    int from,
+    int limit,
+    int newEnd,
+    int oldEnd,
+    Uint8List chunk,
+  ) {
+    if (from < _nlFrom) {
+      _nl = -1;
+      _scannedTo = from;
+    }
+    _nlFrom = from;
+    if (_nl >= from) return _nl;
+    final stop = _min(limit, newEnd);
+    var pos = _scannedTo > from ? _scannedTo : from;
+    final ringStop = _min(stop, oldEnd);
+    if (pos < ringStop) {
+      var index = pos % _buf.length;
+      final buf = _buf;
+      while (pos < ringStop) {
+        if (buf[index] == 0x0A) return _foundNewline(pos);
+        _scanned++;
+        pos++;
+        if (++index == buf.length) index = 0;
+      }
+    }
+    if (pos < stop) {
+      var index = pos - oldEnd;
+      while (pos < stop) {
+        if (chunk[index] == 0x0A) return _foundNewline(pos);
+        _scanned++;
+        pos++;
+        index++;
+      }
+    }
+    _nl = -1;
+    _scannedTo = pos;
+    return -1;
+  }
+
+  int _foundNewline(int position) {
+    _scanned++;
+    _nl = position;
+    _scannedTo = position + 1;
+    return position;
+  }
+
+  /// Переписывает данные `[from, to)` в новый массив ёмкости [capacity]
+  /// (рост удвоением и сжатие); индекс — по модулю новой ёмкости.
+  void _rebuffer(int capacity, int from, int to) {
+    if (capacity == 0) {
+      _buf = _empty;
+      return;
+    }
+    final next = Uint8List(capacity);
+    var pos = from;
+    while (pos < to) {
+      final source = pos % _buf.length;
+      final target = pos % capacity;
+      final length = _min(
+        to - pos,
+        _min(_buf.length - source, capacity - target),
+      );
+      next.setRange(target, target + length, _buf, source);
+      pos += length;
+    }
+    _buf = next;
+  }
+
+  static int _min(int a, int b) => a < b ? a : b;
 }

@@ -439,12 +439,63 @@ void main() {
       await settle();
       final before = ch.client.methods.length;
 
+      // Снимок берётся до `closeAll`: закрытие сессии отпускает менеджер, и
+      // после него `lookup` даёт `null` (bound-background-job-memory, D3).
+      final lostBefore = jobs.lookup(job.id)!.state.name;
       await jobs.closeAll();
 
-      expect(jobs.lookup(job.id)!.state.name, 'lost');
+      expect(lostBefore, 'lost');
       expect(ch.client.methods.length, before);
       expect(count(terminalKillMethod), 0);
       expect(count(terminalReleaseMethod), 0);
+    });
+  });
+  group('release (bound-background-job-memory, D6)', () {
+    test('после terminal/release процесс с опросом завершает exited пустым '
+        'ExecExit: подписка на разрыв не держит менеджер и закрытую сессию '
+        'до разрыва соединения', () async {
+      serve();
+      final spawned = await shellOf(ch).spawn(
+        'sleep 600',
+        BackgroundExecOptions(cwd: '/work', outputByteLimit: byteLimit),
+      );
+      final process = switch (spawned) {
+        Ok(:final value) => value,
+        Err(:final error) => fail('spawn failed: $error'),
+      };
+      ExecExit? exit;
+      unawaited(process.exited.then((value) => exit = value));
+      await settle();
+      expect(exit, isNull, reason: 'до release процесс работает');
+
+      await process.release();
+      await settle();
+
+      expect(count(terminalReleaseMethod), 1);
+      expect(exit, isNotNull, reason: 'exited завершён после release');
+      expect(exit!.exitCode, isNull);
+      expect(exit!.signal, isNull);
+      expect(exit!.lost, isFalse, reason: 'это не потеря соединения');
+    });
+
+    test('release после разрыва: exited остаётся lost, а не подменяется '
+        'пустым выходом', () async {
+      serve();
+      final spawned = await shellOf(ch).spawn(
+        'sleep 600',
+        BackgroundExecOptions(cwd: '/work', outputByteLimit: byteLimit),
+      );
+      final process = (spawned as Ok<BackgroundProcess, ExecError>).value;
+      ExecExit? exit;
+      unawaited(process.exited.then((value) => exit = value));
+      await ch.client.close();
+      await settle();
+      expect(exit?.lost, isTrue);
+
+      await process.release();
+      await settle();
+
+      expect(exit?.lost, isTrue);
     });
   });
 }

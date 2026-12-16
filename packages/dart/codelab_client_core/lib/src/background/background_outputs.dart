@@ -80,8 +80,12 @@ final class BackgroundOutputs {
   /// инкрементальности, в логику не входит.
   int turnScans = 0;
 
-  /// Порядок выхода завершённых задач (для вытеснения самой ранней).
+  /// Порядок учёта завершённых задач (для вытеснения самой ранней).
   final _finished = <String>[];
+
+  /// `jobId` уже учтённых завершённых задач: `exit` после метки реплея и
+  /// метка после `exit` не считаются второй раз (D7).
+  final _finishedIds = <String>{};
 
   /// `jobId` из вызовов текущей сессии.
   var _anchored = const <String>{};
@@ -147,6 +151,25 @@ final class BackgroundOutputs {
         entry.publish();
         _structureChanged = true; // новая запись или смена метки реплея
       }
+      if (state != null && state != 'running') {
+        _countFinished(jobId); // итог виден только по метке реплея (D7)
+      }
+    }
+  }
+
+  /// Учитывает завершённую задачу один раз и вытесняет самую раннюю сверх
+  /// [maxFinished]: запись удаляется, `jobId` уходит в `_evicted`.
+  void _countFinished(String jobId) {
+    if (!_finishedIds.add(jobId)) {
+      return;
+    }
+    _finished.add(jobId);
+    while (_finished.length > maxFinished) {
+      final oldest = _finished.removeAt(0);
+      _finishedIds.remove(oldest);
+      _entries.remove(oldest);
+      _evicted.add(oldest);
+      _structureChanged = true;
     }
   }
 
@@ -208,13 +231,7 @@ final class BackgroundOutputs {
       ),
     );
     if (result == BackgroundDelivery.applied) {
-      _finished.add(event.jobId);
-      while (_finished.length > maxFinished) {
-        final oldest = _finished.removeAt(0);
-        _entries.remove(oldest);
-        _evicted.add(oldest);
-        _structureChanged = true;
-      }
+      _countFinished(event.jobId);
     }
     return result;
   }

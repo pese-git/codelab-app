@@ -454,4 +454,64 @@ void main() {
       expect(started.title, 'List background jobs');
     });
   });
+  // Change `bound-background-job-memory`, задача 1.8 (design.md, D3, D4):
+  // тексты ответов прежние, меняется только то, что ещё есть в памяти.
+  group('сжатые и забытые задачи (bound-background-job-memory)', () {
+    test('a compacted job answers with the gap note and a tail of at most '
+        '16 KiB; the cursor moves past the evicted part', () async {
+      h = await jobsHarness(env, maxRunning: 2, bufferBytes: 65536);
+      final line = '${'o' * 99}\n';
+      final a = await finishAcked(h, output: line * 600);
+      await finishAcked(h, output: line * 600);
+      await startJob(h);
+
+      final text = await output({'id': a.id});
+
+      final note = RegExp(
+        r'\[Note: output bytes 0-(\d+) are no longer available\.\]',
+      ).firstMatch(text);
+      expect(note, isNotNull, reason: text);
+      expect(int.parse(note!.group(1)!), greaterThanOrEqualTo(60000 - 16384));
+      final body = text.split(note.group(0)!).last;
+      expect(body.length, lessThanOrEqualTo(16384 + 2));
+      expect(nextOffsetOf(text), 60000);
+      expect(await output({'id': a.id}), contains('(no new output)'));
+    });
+
+    test('a full ring of a finished job has no note', () async {
+      h = await jobsHarness(env, maxRunning: 2, bufferBytes: 65536);
+      final line = '${'o' * 99}\n';
+      await finishAcked(h, output: line * 600);
+      final b = await finishAcked(h, output: line * 600);
+      await startJob(h);
+
+      expect(
+        await output({'id': b.id, 'offset': 0}),
+        isNot(contains('no longer available')),
+      );
+    });
+
+    test(
+      'a forgotten job is not listed and answers like an unknown id',
+      () async {
+        h = await jobsHarness(env, maxRunning: 1);
+        final first = await finishAcked(h);
+        for (var i = 0; i < 32; i++) {
+          await finishAcked(h);
+        }
+
+        final list = await output({});
+        final outcome = await h.run('job_output', {'id': first.id}, id: 'x');
+
+        expect(list.split('\n'), hasLength(32));
+        expect(list, isNot(contains(first.id)));
+        expect(outcome.outcome, ToolOutcome.failed);
+        expect(
+          textOf(outcome),
+          'Unknown background job: ${first.id}. Call job_output without id to '
+          'list jobs.',
+        );
+      },
+    );
+  });
 }

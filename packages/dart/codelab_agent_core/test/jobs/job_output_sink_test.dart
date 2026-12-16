@@ -318,6 +318,255 @@ void main() {
     },
   );
 
+  // Задача 1.2 change `bound-background-job-memory` (design.md, D2, D9):
+  // кольцо — сплошные байты, учёт — `retainedBytes`, а не RSS.
+  group('кольцо — сплошные байты (bound-background-job-memory, D2)', () {
+    test('short lines do not bloat the ring: retainedBytes stays near '
+        'bufferBytes', () {
+      // Сценарий «Короткие строки не раздувают кольцо»: 4 МиБ строк `y\n` в
+      // кольцо 1 МиБ. Объект на строку стоил бы ~80 байт кучи на 2 байта
+      // вывода; сплошное кольцо — не больше `bufferBytes` + постоянная.
+      final sink = sink0();
+      final chunk = 'y\n' * (64 << 9);
+
+      for (var i = 0; i < 64; i++) {
+        sink.add(chunk);
+      }
+
+      expect(sink.total, 4 << 20);
+      expect(sink.availableFrom, (4 << 20) - (1 << 20));
+      expect(
+        sink.retainedBytes,
+        lessThanOrEqualTo((1 << 20) + JobOutputSink.overheadBytes),
+      );
+      expect(sink.read(sink.availableFrom).text.length, 1 << 20);
+    });
+
+    test('the storage grows by doubling from 4 KiB', () {
+      final sink = sink0();
+
+      sink.add('a\n');
+      expect(
+        sink.retainedBytes,
+        lessThanOrEqualTo(4096 + JobOutputSink.overheadBytes),
+      );
+      sink.add('${'b' * 9000}\n');
+
+      expect(sink.retainedBytes, lessThan(64 << 10));
+      expect(sink.read(0).text, 'a\n${'b' * 9000}\n');
+    });
+
+    test('a line longer than 4096 bytes but shorter than the ring is trimmed '
+        'from the head', () {
+      // «Длинная строка короче кольца подрезается»: кольцо 20000, первая
+      // строка 10000 байт, вторая 15000: нужно вытеснить 5000 байт, начало
+      // следующей строки в 5000 байтах от точки (больше порога 4096), поэтому
+      // голова первой строки подрезается ровно на нехватку.
+      final sink = sink0(bufferBytes: 20000);
+      sink.add('${'x' * 9999}\n');
+
+      sink.add('${'b' * 14999}\n');
+
+      expect(sink.total, 25000);
+      expect(sink.availableFrom, 5000);
+      final slice = sink.read(0);
+      expect(slice.gaps, [(0, 5000)]);
+      expect(utf8.encode(slice.text).length, 20000);
+      expect(slice.text, startsWith('xxxx'));
+      expect(
+        sink.retainedBytes,
+        lessThanOrEqualTo(20000 + JobOutputSink.overheadBytes),
+      );
+    });
+
+    test('the threshold: a line start 4096 bytes away evicts the line whole, '
+        '4097 trims', () {
+      // Первая строка 8192 байта, затем строка так, чтобы нужная точка `c`
+      // отстояла от начала второй строки ровно на 4096 и на 4097 байт.
+      final whole = sink0(bufferBytes: 20000);
+      whole.add('${'a' * 8191}\n');
+      whole.add('${'b' * 15903}\n'); // конец 24096, c = 4096, e - c = 4096
+      expect(whole.availableFrom, 8192);
+
+      final trimmed = sink0(bufferBytes: 20000);
+      trimmed.add('${'a' * 8191}\n');
+      trimmed.add('${'b' * 15902}\n'); // конец 24095, c = 4095, e - c = 4097
+      expect(trimmed.availableFrom, 4095);
+    });
+
+    test('a short line is evicted whole (unchanged)', () {
+      final sink = sink0(bufferBytes: 10000);
+
+      for (var i = 0; i < 4; i++) {
+        sink.add('${'s' * 2999}\n');
+      }
+
+      expect(sink.total, 12000);
+      expect(sink.availableFrom, 3000);
+      expect(sink.read(3000).text, '${'s' * 2999}\n' * 3);
+    });
+
+    test('a trimmed head starts at a UTF-8 character boundary', () {
+      final sink = sink0(bufferBytes: 20000);
+      sink.add('${'я' * 9000}\n'); // 18001 байт
+
+      sink.add('${'b' * 4999}\n'); // конец 23001, c = 3001 внутри символа
+
+      expect(sink.availableFrom, 3002);
+      final text = sink.read(sink.availableFrom).text;
+      expect(text, startsWith('я'));
+      expect(text, isNot(contains('�')));
+    });
+
+    test('a chunk longer than the ring keeps its tail by the same rule', () {
+      final sink = sink0(bufferBytes: 1000);
+
+      sink.add('${'k' * 2999}\n');
+
+      expect(sink.total, 3000);
+      expect(sink.availableFrom, 2000);
+      expect(sink.read(2000).text, '${'k' * 999}\n');
+      expect(sink.retainedBytes, lessThanOrEqualTo(1000 + 256));
+    });
+
+    test('a newline only at the very end of the data does not empty the ring: '
+        'the ring is trimmed from the head at a UTF-8 boundary (D2)', () {
+      final sink = sink0(bufferBytes: 1000);
+      sink.add('a' * 900);
+
+      // Точка подрезки 201; единственный `\n` — последний байт данных, в
+      // пределах 4096 байт от неё: `lineStart == newEnd`, строки после него нет.
+      sink.add('${'b' * 300}\n');
+
+      expect(sink.total, 1201);
+      expect(sink.availableFrom, 201);
+      final text = sink.read(sink.availableFrom).text;
+      expect(utf8.encode(text), hasLength(1000));
+      expect(text, endsWith('b\n'));
+    });
+
+    test('the newline search is amortised: a 1 MiB head line without a '
+        'newline does not make every eviction rescan it', () {
+      // Амортизация O(1) (D2, D9): без кэша позиции каждое вытеснение
+      // просматривало бы до 4096 байт одной и той же головной строки заново.
+      // 200 тысяч вызовов хватает для предела `scannedBytes ≤ 2·total`.
+      final sink = sink0();
+      sink.add('z' * (1 << 20)); // ≥ 4096 байт без `\n`: сброс куском
+
+      for (var i = 0; i < 200000; i++) {
+        sink.add('y\n');
+      }
+
+      expect(sink.total, (1 << 20) + 400000);
+      expect(sink.scannedBytes, greaterThan(0));
+      expect(sink.scannedBytes, lessThanOrEqualTo(2 * sink.total));
+    });
+
+    test(
+      'tail searches from the end and counts a trimmed head as one line',
+      () {
+        final sink = sink0(bufferBytes: 20000);
+        sink.add('${'x' * 9999}\n');
+        sink.add('${'b' * 14999}\n');
+
+        expect(sink.tail(1).text, '${'b' * 14999}\n');
+        expect(sink.tail(2).from, sink.availableFrom);
+        expect(sink.tail(0).text, isEmpty);
+      },
+    );
+  });
+
+  group('compact и release (D3, D6)', () {
+    JobOutputSink filled() {
+      final sink = sink0();
+      final line = '${'c' * 99}\n';
+      for (var i = 0; i < 20000; i++) {
+        sink.add(line);
+      }
+      return sink;
+    }
+
+    test('compact of a single long last line keeps its tail, not an empty '
+        'ring (D2: lineStart == end of data)', () {
+      final sink = sink0();
+      sink.add('${'l' * 2999}\n'); // 3000 байт, `\n` — последний
+
+      sink.compact(2000);
+
+      expect(sink.total, 3000);
+      expect(sink.availableFrom, 1000);
+      final text = sink.read(1000).text;
+      expect(utf8.encode(text), hasLength(2000));
+      expect(text, endsWith('l\n'));
+    });
+
+    test('compact keeps the tail by the eviction rule, with a gap note', () {
+      final sink = filled(); // 2 000 000 байт, кольцо держит последний 1 МиБ
+
+      sink.compact(16384);
+
+      expect(sink.total, 2000000);
+      // c = 2000000 - 16384 = 1983616; ближайшая строка начинается в 1983700.
+      expect(sink.availableFrom, 1983700);
+      final slice = sink.read(0);
+      expect(slice.gaps, [(0, 1983700)]);
+      expect(utf8.encode(slice.text).length, 16300);
+      expect(
+        sink.retainedBytes,
+        lessThanOrEqualTo(16384 + JobOutputSink.overheadBytes),
+      );
+      expect(sink.tail(2).text, '${'c' * 99}\n' * 2);
+    });
+
+    test('compact drops later chunks (the sink is finished)', () {
+      final sink = filled();
+
+      sink.compact(16384);
+      sink.add('late\n');
+
+      expect(sink.total, 2000000);
+    });
+
+    test('compact flushes the unfinished line first', () {
+      final sink = sink0();
+      sink.add('prompt> ');
+
+      sink.compact(16384);
+
+      expect(sink.read(0).text, 'prompt> ');
+      expect(sink.retainedBytes, lessThanOrEqualTo(8 + 256));
+    });
+
+    test('compact below the data size changes nothing in the content', () {
+      final sink = sink0();
+      sink.add('one\ntwo\n');
+
+      sink.compact(16384);
+
+      expect(sink.read(0).text, 'one\ntwo\n');
+      expect(sink.read(0).gaps, isEmpty);
+    });
+
+    test('release keeps total and leaves only the gap', () {
+      final sink = filled();
+
+      sink.release();
+
+      expect(sink.total, 2000000);
+      expect(sink.availableFrom, 2000000);
+      final slice = sink.read(0);
+      expect(slice.text, isEmpty);
+      expect(slice.gaps, [(0, 2000000)]);
+      expect(slice.total, 2000000);
+      expect(sink.tail(5).text, isEmpty);
+      expect(sink.slice(0, maxBytes: 100).text, isEmpty);
+      expect(
+        sink.retainedBytes,
+        lessThanOrEqualTo(JobOutputSink.overheadBytes),
+      );
+    });
+  });
+
   group('offset внутри многобайтного символа (D7)', () {
     test('is moved forward to the next character boundary', () {
       final sink = sink0();

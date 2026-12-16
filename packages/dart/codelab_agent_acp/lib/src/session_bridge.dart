@@ -844,6 +844,7 @@ final class SessionBridge {
       sessionId: _id.value,
       send: _sendBackground,
       isActive: () => !_detached && _backgroundAgreed,
+      logger: _logger,
     );
   }
 
@@ -868,8 +869,10 @@ final class SessionBridge {
   /// background/kill`, D14): `JobKillReason.user` для задач обеих моделей.
   ///
   /// `jobId` не из задач сессии в памяти менеджера (в том числе известный
-  /// только по журналу) — `-32602` с `data.codelab.reason: "unknownJob"`.
-  /// Повтор и уже завершённая задача дают итоговый снимок без действий.
+  /// только по журналу и забытый менеджером после 32 более поздних
+  /// завершений, design.md `bound-background-job-memory`, D4/Q3) — `-32602` с
+  /// `data.codelab.reason: "unknownJob"`. Повтор и завершённая задача, которую
+  /// менеджер ещё держит в памяти, дают итоговый снимок без действий.
   Future<JobSnapshot> stopBackgroundJob(String jobId) async {
     final jobs = session.backgroundJobs;
     if (jobs == null || jobs.list().every((job) => job.id != jobId)) {

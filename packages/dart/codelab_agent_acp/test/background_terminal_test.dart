@@ -506,6 +506,61 @@ void main() {
       );
     });
   });
+  group('закрытая сессия и соединение (bound-background-job-memory, D6)', () {
+    test('Закрытая сессия не удерживается соединением: delete сессии с '
+        'терминальной задачей с опросом шлёт terminal/kill и terminal/release, '
+        'а после разрыва соединения запросов, уведомлений и записей job '
+        'больше нет', () async {
+      h = await ServerHarness.start(
+        provider: scripted([
+          toolStep('call_1', 'exec', {
+            'command': 'sleep 600',
+            'run_in_background': true,
+          }),
+          text('Started.'),
+        ]),
+      );
+      await h.initialize(
+        clientCapabilities: {
+          'fs': {'readTextFile': true, 'writeTextFile': true},
+          'terminal': true,
+          '_meta': {
+            'codelab': {
+              'sessionActions': {'version': 1},
+            },
+          },
+        },
+      );
+      final sessionId = await h.newSession();
+      await setMode(h.client, sessionId, 'bypass');
+      serveTerminals(h.client);
+      await h.prompt(sessionId, 'Start the server');
+
+      final deleted = await h.client.request('_codelab/session/delete', {
+        'sessionId': sessionId,
+        'cwd': '/work/demo',
+      });
+
+      expect(deleted.error, isNull);
+      // Закрытие сессии останавливает задачу и отпускает терминал.
+      final closing = terminalRequests(h.client);
+      expect(closing, contains('terminal/kill'));
+      expect(closing.where((m) => m == 'terminal/release'), hasLength(1));
+      final framesBefore = h.client.received.length;
+
+      // Соединение остаётся открытым, затем рвётся: процесс задачи не шлёт
+      // запросов и не пишет в журнал (сессии уже нет).
+      await h.clock.elapse(poll * 3);
+      await pumpEventQueue();
+      await h.client.transport.close();
+      await pumpEventQueue();
+      await h.clock.elapse(poll * 3);
+      await pumpEventQueue();
+
+      expect(h.client.received.length, framesBefore);
+      expect(h.logger.eventsOf('acp.terminal.release_failed'), isEmpty);
+    });
+  });
 }
 
 /// Локальный листинг с портом [BackgroundShell]: так же, как

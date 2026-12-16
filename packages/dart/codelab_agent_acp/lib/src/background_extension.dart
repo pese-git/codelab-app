@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart' as acp;
 import 'package:codelab_agent_core/codelab_agent_core.dart';
+import 'package:meta/meta.dart';
 
 import 'usage_accounting.dart';
 
@@ -91,6 +92,24 @@ Map<String, Object?>? withBackgroundMeta(
 /// отбрасывается никогда (`streaming.md` §14) и уходит после последнего
 /// `output` задачи и после `JobSettled`; ровно один раз на сброс курсоров.
 ///
+/// Память: отправитель держит поток только задач, которые держит `JobManager`
+/// (`SessionBackgroundJobs.lookup`, design.md change
+/// `bound-background-job-memory`, D5). Забытая менеджером задача (завершённых в
+/// памяти не больше 32) уходит из [_streams] на ближайшем событии — [started],
+/// [settled], [catchUp] или срабатывании отправки; срез у неё не
+/// запрашивается (`slice` неизвестного `id` — `StateError`), а `exit`
+/// завершённой задачи уходит один раз по снимку `JobSettled`. Неотправленный
+/// остаток вывода такой задачи теряется: отправитель отстаёт от кольца не
+/// больше чем на окно.
+///
+/// Единственное намеренное исключение из «`exit` не отбрасывается»: задача
+/// забыта, когда у отправителя нет вооружённого потока (после [reset] обрыва
+/// соединения или до [arm]). Итог такой задачи клиент получает по метке реплея
+/// `session/load` (`state` последней записи `job` журнала, D7 клиента), а
+/// отправитель хранит только потоки задач менеджера, поэтому снимок итога не
+/// копится; потеря пишется в журнал `acp.background.exit_dropped`
+/// (design.md D5).
+///
 /// Как использовать: мост создаёт отправитель при первой фоновой задаче (или
 /// на догоне) и сообщает ему события: [started] по `JobStarted`, [arm] после
 /// отправки кадра с меткой вызова, [settled] по `JobSettled`, [catchUp] после
@@ -106,21 +125,31 @@ final class BackgroundOutputSender {
     required String sessionId,
     required void Function(acp.JsonRpcMessage frame) send,
     required bool Function() isActive,
+    Logger? logger,
   }) : _jobs = jobs,
        _clock = clock,
        _sessionId = sessionId,
        _send = send,
-       _isActive = isActive;
+       _isActive = isActive,
+       _logger = logger;
 
   final SessionBackgroundJobs _jobs;
   final Clock _clock;
   final String _sessionId;
   final void Function(acp.JsonRpcMessage frame) _send;
   final bool Function() _isActive;
+  final Logger? _logger;
 
   final _streams = <JobId, _JobStream>{};
   StreamSubscription<JobId>? _subscription;
   var _disposed = false;
+
+  /// Число потоков задач, которые отправитель сейчас ведёт.
+  ///
+  /// Для чего: тест «Состояние отправителя не растёт с числом задач»
+  /// (agent-acp-server; design.md change `bound-background-job-memory`, D5).
+  @visibleForTesting
+  int get streamCount => _streams.length;
 
   /// Подписка на сигнал вывода ставится лениво: у сессий без фоновых задач и у
   /// тестовых двойников сессии `backgroundJobs` не читается.
@@ -139,10 +168,16 @@ final class BackgroundOutputSender {
     if (_disposed || job.kind != BackgroundEnvKind.local) {
       return;
     }
+    _sweepForgotten();
     _streams.putIfAbsent(job.id, () => _JobStream(job.id, job.toolCallId));
     _ensureSubscribed();
   }
 
+  /// Число активных удержаний `exit`. Обнуляется в [reset] и [dispose]: ответ
+  /// на `_codelab/background/kill` мог не дойти до `after` роутера (обрыв), а
+  /// застрявший счётчик заблокировал бы `exit` и удаление забытых потоков
+  /// навсегда. Запоздалый [releaseExit] старого соединения безвреден: счётчик
+  /// не уходит ниже нуля (D5).
   var _exitHolds = 0;
 
   /// Удерживает `_codelab/background/exit` до [releaseExit]: ответ на
@@ -174,7 +209,8 @@ final class BackgroundOutputSender {
     }
     stream
       ..labeled = true
-      ..armed = true;
+      ..armed = true
+      ..wasReset = false;
     _pump(stream);
   }
 
@@ -187,6 +223,7 @@ final class BackgroundOutputSender {
     }
     stream.settled = job;
     _pump(stream);
+    _sweepForgotten();
   }
 
   /// Догон после ответа на `session/load` (D14): курсоры строятся заново, весь
@@ -206,6 +243,7 @@ final class BackgroundOutputSender {
       return 0;
     }
     _ensureSubscribed();
+    _sweepForgotten();
     for (final job in _jobs.list()) {
       if (job.kind != BackgroundEnvKind.local) {
         continue;
@@ -228,7 +266,8 @@ final class BackgroundOutputSender {
         ..cursor = 0
         ..lastSent = null
         ..exitSent = false
-        ..armed = true;
+        ..armed = true
+        ..wasReset = false;
       _pump(stream);
     }
     return count;
@@ -243,13 +282,16 @@ final class BackgroundOutputSender {
         ..armed = false
         ..cursor = 0
         ..lastSent = null
-        ..exitSent = false;
+        ..exitSent = false
+        ..wasReset = true;
     }
+    _exitHolds = 0;
   }
 
   /// Сессия закрывается: ничего больше не отправляется.
   void dispose() {
     _disposed = true;
+    _exitHolds = 0;
     for (final stream in _streams.values) {
       stream.cancelTimer();
     }
@@ -261,9 +303,102 @@ final class BackgroundOutputSender {
     }
   }
 
+  /// Забывает потоки задач, которых менеджер уже не держит (D5).
+  ///
+  /// Почему: состояние отправителя не должно расти с числом задач сессии, а
+  /// менеджер сообщает о забывании только отсутствием в `lookup`. Вызывается на
+  /// событиях отправителя — [started], [settled], [catchUp]; поток, у которого
+  /// есть отправка, чистится и по её срабатыванию (`_pump`).
+  void _sweepForgotten() {
+    for (final stream in _streams.values.toList()) {
+      if (_jobs.lookup(stream.jobId) == null) {
+        _forget(stream);
+      }
+    }
+  }
+
+  /// Задача [stream] забыта менеджером: срез не запрашивается (`slice`
+  /// неизвестного `id` — `StateError`), а её `exit` не теряется
+  /// (`streaming.md` §14): завершённая задача, чей `exit` на этом соединении не
+  /// уходил, получает его по сохранённому снимку `JobSettled` — один раз, если
+  /// соединение привязано, вывод разрешён ([_JobStream.armed]) и `exit` не
+  /// удержан. Неотправленный остаток вывода теряется (D5: отправитель отстаёт
+  /// от кольца не больше чем на окно). Завершённая задача без вооружённого
+  /// потока (`reason`: `reset`, `not_armed`, `inactive`) теряет `exit` с логом
+  /// `acp.background.exit_dropped`: итог клиент берёт из метки реплея. Прочие
+  /// потоки просто удаляются.
+  ///
+  /// Удержанный [holdExit] `exit` не теряется: поток остаётся до
+  /// [releaseExit], который прокачивает все потоки; удержание короткое
+  /// (ответ на `_codelab/background/kill`).
+  void _forget(_JobStream stream) {
+    final done = stream.settled;
+    final pending = done != null && !stream.exitSent;
+    if (pending && _exitHolds > 0 && stream.armed) {
+      return;
+    }
+    stream.cancelTimer();
+    _streams.remove(stream.jobId);
+    if (!pending) {
+      return;
+    }
+    if (stream.armed && _isActive() && !_disposed) {
+      stream.exitSent = true;
+      _sendExit(stream, done);
+      return;
+    }
+    // `exit` некому отдать: отправка без вооружённого потока нарушила бы
+    // порядок «метка → output» (ACP-3), а снимок итога не хранится (память
+    // не растёт с числом задач, D5). Клиент получит итог по метке реплея.
+    // Соединение без согласия `background` (CLI, сторонний клиент): `exit` ему
+    // не полагался, лог был бы шумом по каждой забытой задаче (D5 (в)).
+    if (!stream.armed && !stream.wasReset && !_isActive()) {
+      return;
+    }
+    _logger?.log(
+      LogLevel.info,
+      'acp.background.exit_dropped',
+      fields: {
+        'session_id': _sessionId,
+        'job_id': stream.jobId,
+        'reason': stream.armed
+            ? 'inactive'
+            : stream.wasReset
+            ? 'reset'
+            : 'not_armed',
+      },
+    );
+  }
+
+  void _sendExit(_JobStream stream, JobSnapshot done) {
+    _send(
+      acp.JsonRpcMessage.notification(
+        method: backgroundExitMethod,
+        params: {
+          'sessionId': _sessionId,
+          'toolCallId': stream.toolCallId,
+          'jobId': stream.jobId,
+          'state': done.state.wire,
+          if (done.state == JobState.killed && done.killedBy != null)
+            'killedBy': done.killedBy!.wire,
+          'exitCode': done.exitCode,
+          'signal': done.signal,
+          'outputBytes': done.outputBytes,
+        },
+      ),
+    );
+  }
+
   void _pump(_JobStream stream) {
-    if (_disposed ||
-        !stream.armed ||
+    if (_disposed) {
+      return;
+    }
+    // Забытая менеджером задача: срез не берётся (D5).
+    if (_jobs.lookup(stream.jobId) == null) {
+      _forget(stream);
+      return;
+    }
+    if (!stream.armed ||
         stream.exitSent ||
         stream.timerActive ||
         !_isActive()) {
@@ -309,22 +444,7 @@ final class BackgroundOutputSender {
     final done = stream.settled;
     if (done != null && stream.cursor >= slice.total && _exitHolds == 0) {
       stream.exitSent = true;
-      _send(
-        acp.JsonRpcMessage.notification(
-          method: backgroundExitMethod,
-          params: {
-            'sessionId': _sessionId,
-            'toolCallId': stream.toolCallId,
-            'jobId': stream.jobId,
-            'state': done.state.wire,
-            if (done.state == JobState.killed && done.killedBy != null)
-              'killedBy': done.killedBy!.wire,
-            'exitCode': done.exitCode,
-            'signal': done.signal,
-            'outputBytes': done.outputBytes,
-          },
-        ),
-      );
+      _sendExit(stream, done);
     }
   }
 
@@ -354,6 +474,10 @@ final class _JobStream {
 
   /// Вывод разрешён на текущем соединении.
   bool armed = false;
+
+  /// Поток сброшен [BackgroundOutputSender.reset] (обрыв соединения) и с тех
+  /// пор не вооружался: причина `reset` в логе потерянного `exit`.
+  bool wasReset = false;
   bool exitSent = false;
 
   /// Итоговый снимок из `JobSettled`; хранится и после [BackgroundOutputSender.reset]:
