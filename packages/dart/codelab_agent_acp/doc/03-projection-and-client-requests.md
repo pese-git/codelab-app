@@ -258,6 +258,8 @@ sequenceDiagram
 
 #### Фоновые команды в терминале клиента
 
+Сквозной разбор подсистемы со схемами всех потоков — [`codelab_agent_core`, глава 14](../../codelab_agent_core/doc/14-background-exec.md).
+
 Если клиент объявил `terminal`, `_Connection._wire` при открытии сессии (`session/new` и `session/load` сессии, не открытой в сервере) создаёт `AcpClientBackgroundEnv` — наследника `AcpClientExecutionEnv`, который реализует порт ядра `BackgroundShell`. Ядро по `env is BackgroundShell` включает сессии `run_in_background` у `exec` и инструменты `job_output`, `job_kill` ([глава ядра 06](../../codelab_agent_core/doc/06-tools.md#фоновые-команды)). Чтобы клиент без `terminal` фона не получил, решение принимается здесь, по `link.capabilities.terminal`.
 
 Устройство терминальной задачи (закрытый `_AcpTerminalProcess`):

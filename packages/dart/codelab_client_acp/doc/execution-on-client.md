@@ -250,4 +250,5 @@ C->A {"jsonrpc":"2.0","id":"a6","result":{"outcome":{"outcome":"selected","optio
 - [Алгоритм исполнения: кто решает, спрашивает, показывает и исполняет](../../codelab_agent_core/doc/algorithms/execution-sides.md).
 - [Запросы агента: файлы и терминал](03-agent-requests-fs-terminal.md), [Соединение, сессия, ход](02-connection-and-turns.md).
 - [Одобрения в `codelab_client_core`](../../codelab_client_core/doc/08-approvals.md).
+- [Фоновые команды: сквозной разбор](../../codelab_agent_core/doc/14-background-exec.md) — как `terminal/*` клиента используется для фона, остановка пользователем, завершение дерева.
 - [`codelab_client_io`](../../codelab_client_io/doc/README.md): `IoTextFileIo`, `IoTerminalProcessRunner`.

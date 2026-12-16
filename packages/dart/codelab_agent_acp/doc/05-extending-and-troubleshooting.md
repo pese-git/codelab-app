@@ -341,5 +341,6 @@ final response = acp.acpXxx.decodeResult(raw);
 
 - [Устройство пакета](01-structure.md), [мост сессии](02-session-bridge.md), [проекция и запросы](03-projection-and-client-requests.md), [тестирование](04-testing.md).
 - [Частые проблемы ядра](../../codelab_agent_core/doc/13-troubleshooting.md) — сборка, инструменты, конфигурация, контекст.
+- [Фоновые команды: сквозной разбор](../../codelab_agent_core/doc/14-background-exec.md) — схемы запуска, остановки и выхода, события журнала.
 - [Расширение ядра](../../codelab_agent_core/doc/11-extending.md) — инструмент, провайдер, команда, хук, режим, настройка.
 - Спецификация [`agent-acp-server`](../../../../openspec/specs/agent-acp-server/spec.md) и [`docs/architecture/acp-boundary.md`](../../../../docs/architecture/acp-boundary.md).
