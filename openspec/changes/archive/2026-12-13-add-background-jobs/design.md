@@ -942,7 +942,7 @@ ACP: `content` в `ToolCallUpdate` заменяет коллекцию («Replac
 
 | Change | Пересечение | Решение |
 |---|---|---|
-| `harden-exec-cwd-tracking` (54/54, не архивирован) | текстовая проверка критических путей `exec` по строке команды | конфликта нет: фоновый запуск проходит ту же политику с той же строкой команды (D6). Спецификаций одних требований не меняем |
+| `harden-exec-cwd-tracking` (54/54, не архивирован; позже архивирован — [архив](../2026-12-16-harden-exec-cwd-tracking/design.md)) | текстовая проверка критических путей `exec` по строке команды | конфликта нет: фоновый запуск проходит ту же политику с той же строкой команды (D6). Спецификаций одних требований не меняем |
 | `add-exec-os-write-sandbox` | порт `ExecOptions`, запуск в `LocalExecutionEnv`, D13 «фонового режима нет» | конфликт по содержанию, а не по тексту спецификаций; правило «второй переносит защиту» (D14) |
 | `add-agent-remote-exec` (не реализован) | `--local-exec` даёт `localEnv` в `serve`; MODIFIED «ListingOverlayEnv» | фон в `serve --local-exec` работает с итерации 1, как только флаг влит (D19). Проброс `BackgroundShell` через `ListingOverlayEnv` задаётся новым требованием, а не правкой «ListingOverlayEnv», чтобы дельты не конфликтовали при архивации |
 | `add-interrupted-turn-resume` | MODIFIED «AgentRuntime и AgentSession»; список встроенных команд; защита повтора прерванного вызова; причина `ConnectionLost` | требования `agent-runtime` этого change только ADDED. `/tasks` вне change (Q4). Защита повтора применяется к фоновому `exec` (D13). `ConnectionLost` отменяет ход, но не задачи |

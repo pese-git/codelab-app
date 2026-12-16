@@ -156,7 +156,7 @@ final class LlmContext {
 }
 ```
 
-`logFields` (change `log-provider-error-body`, D6) — поля корреляции, которые адаптер добавляет
+`logFields` (change [`log-provider-error-body`](../../../../openspec/changes/archive/2026-12-16-log-provider-error-body/design.md), D6) — поля корреляции, которые адаптер добавляет
 к своим записям лога (`llm.provider_error`, `llm.provider_error.body`, §12.3). Неизменяемое, по
 умолчанию пустое. `AgentLoop` кладёт `{session_id, step}` при сборке контекста шага, суммаризатор
 сжатия — `{session_id}`. Сборка тела запроса (`buildOpenAiBody`, `buildAnthropicBody`) поле не

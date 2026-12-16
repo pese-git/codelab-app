@@ -160,7 +160,7 @@ final class LogRecord {           // то, что получает sink хост
 обрезка до 200 символов — по рунам Unicode. Полный список причин — design.md change
 `add-agent-mcp-client`, D13.
 
-События ошибок провайдера (design.md change `log-provider-error-body`, D2, D3, D7, D10). Пишет
+События ошибок провайдера (design.md change [`log-provider-error-body`](../../../../openspec/changes/archive/2026-12-16-log-provider-error-body/design.md), D2, D3, D7, D10). Пишет
 адаптер провайдера (`providers/http_support.dart`) через `CoreLlmServices.logger`; поля корреляции
 приходят из `LlmContext.logFields` (§2.2): цикл кладёт туда `session_id` и `step`, суммаризатор
 сжатия — `session_id`. Поля самой записи важнее полей `logFields` при совпадении ключей. Охвачены:

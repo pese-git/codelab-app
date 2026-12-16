@@ -8,7 +8,7 @@
 
 ## 0. Документы
 
-- [ ] 0.1 `[agent]` Документ ядра до кода (`codelab_agent_core/AGENTS.md`, «сначала документ»). Правка — после влития или с учётом `harden-exec-cwd-tracking`, который тоже меняет `07-permissions.md`:
+- [ ] 0.1 `[agent]` Документ ядра до кода (`codelab_agent_core/AGENTS.md`, «сначала документ»). Правка — после влития или с учётом `harden-exec-cwd-tracking` (влит PR #314, [архив](../archive/2026-12-16-harden-exec-cwd-tracking/design.md)), который тоже меняет `07-permissions.md`:
   - `docs/architecture/proposals/agent-core/04-execution-env.md`:
     - §4.2 — `ExecWriteProtection`, `ExecSandboxShell`, `ExecSandboxStatus`, `sandboxFailed`, `ExecResult.writeProtected`;
     - новый §4.6.1 «Защита записи на уровне ОС» — профиль, параметры, формы путей, предки, проба, fail closed;
