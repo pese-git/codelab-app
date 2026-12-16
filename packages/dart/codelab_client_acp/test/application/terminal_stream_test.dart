@@ -533,6 +533,80 @@ void main() {
       expect(_stream(replacement), isEmpty);
     });
 
+    test('самопроизвольный обрыв соединения закрывает поток: после выхода '
+        'процесса нет ни уведомлений, ни диагностики сбоя отправки (§9, '
+        'acp-terminal-client)', () async {
+      final process = ManualTerminalHandle();
+      h = await start(process);
+      await h.startTurn();
+      await h.createTerminal(1, stream: 's1');
+      process.append('a');
+      await timers.settle();
+      final before = _stream(h.fake).length;
+
+      h.fake.fail(
+        AcpTransportException(
+          code: AcpTransportErrorCode.disconnected,
+          message: 'обрыв',
+        ),
+      );
+      await timers.settle();
+      process
+        ..append('late')
+        ..exit(exitCode: 0);
+      await timers.settle();
+
+      expect(h.app.connectionState, isA<ClientConnectionFailed>());
+      expect(_stream(h.fake).length, before);
+      expect(
+        h.app.diagnostics.where(
+          (d) =>
+              d.severity == DiagnosticSeverity.error &&
+              d.source == 'application.terminal',
+        ),
+        isEmpty,
+      );
+    });
+
+    test('Failed при ещё открытом транспорте: output/exit процесса не '
+        'уходят агенту, нет error-диагностики application.terminal', () async {
+      final process = ManualTerminalHandle();
+      h = await start(process);
+      await h.startTurn();
+      await h.createTerminal(1, stream: 's1');
+      process.append('a');
+      await timers.settle();
+      final before = _stream(h.fake).length;
+
+      // Событие failure без смены состояния fake: транспорт остаётся
+      // connected, так что отправка физически возможна.
+      h.fake.emitEvent(
+        AcpTransportEvent.failure(
+          AcpTransportException(
+            code: AcpTransportErrorCode.protocolViolation,
+            message: 'нарушение',
+          ),
+        ),
+      );
+      await timers.settle();
+      process
+        ..append('late')
+        ..exit(exitCode: 0);
+      await timers.settle();
+
+      expect(h.app.connectionState, isA<ClientConnectionFailed>());
+      expect(h.fake.state, AcpTransportState.connected);
+      expect(_stream(h.fake).length, before);
+      expect(
+        h.app.diagnostics.where(
+          (d) =>
+              d.severity == DiagnosticSeverity.error &&
+              d.source == 'application.terminal',
+        ),
+        isEmpty,
+      );
+    });
+
     test('dispose отменяет отправитель: сигналы после dispose ничего не '
         'отправляют', () async {
       final process = ManualTerminalHandle();

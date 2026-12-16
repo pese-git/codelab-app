@@ -1249,6 +1249,22 @@ final class AcpClientApplication {
     // every connect()/reconnect(), ...), see design.md, Decision 6.
     if (_connectionState is ClientConnectionDisconnected ||
         _connectionState is ClientConnectionFailed) {
+      // Потоки `_codelab/terminal/output|exit` закрываем сразу: после разрыва
+      // соединения уведомления по терминалу не отправляются (спека
+      // acp-terminal-client, §9 AGENTS.md). Поколение при самопроизвольном
+      // обрыве не растёт (оно меняется только в `_replaceTransport`), так что
+      // без этого каждый шаг бил бы в мёртвый транспорт и писал ложную
+      // диагностику error. Снимки вывода остаются — они нужны UI; подписки
+      // на `changes` снимет `_resetTerminalOutputs` при новом соединении.
+      // Новые терминалы после обрыва возможны только после reconnect/connect.
+      // НЕ покрыт (отдельная задача): поздний результат `terminal/create` в
+      // том же поколении — ветка устаревшего результата проверяет лишь
+      // `_disposed || generation`, процесс живёт до connect/dispose.
+      // Reconnect открывает потоки заново только через новые `terminal/create`
+      // (новое поколение), дублей подписок не возникает.
+      for (final entries in _terminalOutputs.values) {
+        entries.values.forEach(_stopTerminalStream);
+      }
       final killing = _killAllTerminalProcesses(
         _TerminalKillReason.connectionClosed,
       );
@@ -3946,7 +3962,8 @@ final class AcpClientApplication {
   }
 
   /// Закрывает поток терминала и снимает таймер окна: release, удаление
-  /// снимка, смена соединения и `dispose`. Повторный вызов безопасен.
+  /// снимка, обрыв соединения (Disconnected/Failed), смена соединения и
+  /// `dispose`. Повторный вызов безопасен.
   void _stopTerminalStream(_TerminalOutputEntry entry) {
     final sessionId = entry.streamSessionId;
     if (entry.stream != null && !entry.streamClosed && sessionId != null) {
@@ -3960,7 +3977,8 @@ final class AcpClientApplication {
   /// События жизни потока терминала (debug): запуск и закрытие. Поля —
   /// `session_id` (корреляция), `terminal_id`, у закрытия ещё `reason`
   /// (`exit` — дочитан и отправлен `exit`; `stopped` — release, удаление,
-  /// смена соединения, `dispose`). Текст вывода и имя `stream` не пишутся
+  /// обрыв соединения (Disconnected/Failed), смена соединения, `dispose`).
+  /// Текст вывода и имя `stream` не пишутся
   /// (§16: диагностика потока без данных; design.md «Журнал»).
   void _logTerminalStream(
     String event,
