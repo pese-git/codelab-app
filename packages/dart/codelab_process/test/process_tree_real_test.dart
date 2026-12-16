@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:codelab_process/codelab_process.dart';
@@ -284,18 +285,33 @@ void main() {
         );
       await Process.run('chmod', ['+x', fake.path]);
 
-      final result = await Process.run(
+      // Зонд — отдельный `dart`-процесс: холодный запуск на занятом раннере CI
+      // дольше локального (0,5 с), поэтому срок щедрый, а при зависании тест
+      // падает с выводом зонда, а не немым таймаутом (в CI на Linux был
+      // таймаут 30 с без диагностики).
+      final probe = await Process.start(
         Platform.resolvedExecutable,
         ['test/support/snapshot_probe.dart'],
         environment: {'PATH': '${bin.path}:${Platform.environment['PATH']}'},
       );
-
-      expect(
-        '${result.stdout}',
-        contains('status=ok'),
-        reason: '${result.stderr}',
+      final out = StringBuffer();
+      final err = StringBuffer();
+      final drained = Future.wait([
+        probe.stdout.transform(utf8.decoder).forEach(out.write),
+        probe.stderr.transform(utf8.decoder).forEach(err.write),
+      ]);
+      final exitCode = await probe.exitCode.timeout(
+        const Duration(seconds: 90),
+        onTimeout: () {
+          probe.kill(ProcessSignal.sigkill);
+          fail('зонд не завершился за 90 с; stdout: $out; stderr: $err');
+        },
       );
+      await drained;
+
+      expect(exitCode, 0, reason: 'stdout: $out; stderr: $err');
+      expect('$out', contains('status=ok'), reason: '$err');
       expect(mark.existsSync(), isFalse);
-    });
+    }, timeout: const Timeout(Duration(minutes: 2)));
   });
 }
