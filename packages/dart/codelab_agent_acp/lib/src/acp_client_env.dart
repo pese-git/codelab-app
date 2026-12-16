@@ -586,9 +586,12 @@ final class AcpClientBackgroundEnv extends AcpClientExecutionEnv
 /// не должен знать про `terminal/*`.
 ///
 /// Для чего: [snapshot] — `terminal/output`, [kill] — `terminal/kill`,
-/// [release] — `terminal/release` ровно один раз; [exited] завершается только
-/// `ExecExit.lost()` при разрыве соединения, создавшего терминал (D15.4):
-/// выход самого процесса виден менеджеру в `TerminalSnapshot.exit`.
+/// [release] — `terminal/release` ровно один раз; [exited] у процесса с
+/// опросом завершается `ExecExit.lost()` при разрыве соединения, создавшего
+/// терминал (D15.4), либо пустым `ExecExit()` после [release] (design.md change
+/// `bound-background-job-memory`, D6: иначе подписка на разрыв держит менеджер
+/// и закрытую сессию до разрыва соединения). Выход самого процесса виден
+/// менеджеру в `TerminalSnapshot.exit`, а не в [exited].
 ///
 /// С потоком `terminalEvents` ([_stream] не `null`, согласован в `initialize`)
 /// процесс отдаёт вывод и выход потоком — `outputSource: stream`: [chunks] и
@@ -671,7 +674,8 @@ final class _AcpTerminalProcess implements BackgroundProcess {
   Stream<String> get chunks => _stream?.chunks ?? const Stream.empty();
 
   /// С потоком выход и `lost` даёт приёмник (`exit` клиента или разрыв); без
-  /// потока — только `lost` (выход виден в [snapshot]).
+  /// потока — `lost` при разрыве или пустой выход после [release] (выход
+  /// процесса виден в [snapshot]).
   @override
   Future<ExecExit> get exited => _stream?.exited ?? _exited.future;
 
@@ -748,6 +752,14 @@ final class _AcpTerminalProcess implements BackgroundProcess {
     // `process.exited` менеджера не висел (D6, «После `release()`»). Раньше
     // `unregister`, иначе тот закрыл бы поток как потерянный.
     _stream?.closeOnRelease();
+    // Процесс с опросом: подписка на `disconnected` из конструктора держит
+    // процесс, а через его `exited` — менеджер и закрытую сессию до разрыва
+    // соединения (design.md change `bound-background-job-memory`, D6). Пустой
+    // `ExecExit` — не `lost`: соединение живо, терминал отпущен. Менеджер
+    // задачу уже закрыл, поэтому поздний `exited` снимок не меняет.
+    if (!_exited.isCompleted) {
+      _exited.complete(const ExecExit());
+    }
     // Поток кончается после `release` (D4): поздние уведомления отбрасываются.
     if (_streamId case final id?) {
       _requests.streams.unregister(id);

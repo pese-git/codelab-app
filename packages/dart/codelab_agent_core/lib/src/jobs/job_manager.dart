@@ -58,6 +58,17 @@ import 'terminal_mirror.dart';
 /// берёт у [probe] (D13.2). Восстановленные из журнала уведомления встают в
 /// очередь через [restoreFromJournal] (D13.7).
 ///
+/// Память вывода (change `bound-background-job-memory`, D3, D6): кольцо
+/// полной ёмкости держат работающие, останавливаемые и недавно завершённые
+/// задачи — всего не больше [maxRunning]. Когда [start] превысил бы это число,
+/// кольцо самой ранней по `endedAt` завершённой задачи сжимается до хвоста
+/// [finishedTailBytes] (`job.output_compacted`). Завершённых задач в памяти не
+/// больше [maxFinishedJobs]: сверх этого самая ранняя забывается (`job.forgotten`,
+/// её `id` остаётся в известных, а `lookup` даёт `null`). Не забываются задача
+/// с уведомлением в очереди и задача, держащая слот (JOB-7): иначе лимит
+/// [maxRunning] обходился бы. [closeAll] отпускает все кольца и очищает
+/// список.
+///
 /// Как использовать: `_Session` создаёт менеджер при открытии сессии с
 /// включённым фоновым режимом, кладёт в `ToolServices.jobs` и зовёт
 /// [closeAll] в `close()`. `ExecTool` до `spawn` спрашивает [startRefusal],
@@ -108,6 +119,18 @@ final class JobManager {
   final ProcessProbe? _probe;
   final Future<void> Function(AgentEvent event)? _emit;
 
+  /// Сколько байт хвоста сохраняет сжатое кольцо завершённой задачи: больше
+  /// хвоста уведомления (2 КиБ) и `tail` в 20-40 строк, меньше одного кадра
+  /// `output` хоста (64 КиБ), чтобы догон уходил одним кадром (D3).
+  static const finishedTailBytes = 16384;
+
+  /// Сколько завершённых задач держит память. Совпадает с пределом
+  /// представлений завершённых задач клиента
+  /// (`AcpClientApplication.maxReleasedTerminalOutputs`, D17 change
+  /// `stream-background-job-output`): ядро от клиента не зависит, поэтому
+  /// константа своя; больше клиент всё равно не показал бы (D3).
+  static const maxFinishedJobs = 32;
+
   static const _idAlphabet = '0123456789abcdefghijklmnopqrstuvwxyz';
   static const _noticeTailLines = 20;
   static const _noticeTailBytes = 2048;
@@ -119,6 +142,12 @@ final class JobManager {
   final _notices = <JobNotice>[];
 
   /// `jobId` журнала, которых новый id не должен повторить (D13.7).
+  ///
+  /// Не ограничен намеренно: это строки `job_xxxxxxxx` (~50 байт на запись), за
+  /// сессию их сотни или тысячи — десятки КиБ; ограничение вернуло бы повтор
+  /// забытого id. Так же очередь [_notices]: запись держится только до
+  /// подтверждения (D8), а выдаёт её сама работа модели. Известный предел, не
+  /// дефект (change `bound-background-job-memory`, D3).
   final _knownIds = <JobId>{};
   final _noticesChanged = StreamController<void>.broadcast();
   final _outputChanged = StreamController<JobId>.broadcast();
@@ -173,6 +202,9 @@ final class JobManager {
       await _release(process, {'tool_call_id': spec.toolCallId});
       return Err(refusal);
     }
+    // Синхронно с проверкой лимита и до регистрации: колец полной ёмкости не
+    // больше `maxRunning` (D3, п. 1).
+    _compactForNewJob();
     final job = _Job(
       id: _newId(),
       spec: spec,
@@ -392,6 +424,10 @@ final class JobManager {
   /// Закрывает менеджер: останавливает все `running`-задачи параллельно
   /// (`sessionClose`), не дольше [killTimeout] на задачу (D5). Повторный
   /// вызов безвреден; новые запуски после начала закрытия отклоняются.
+  ///
+  /// После остановок кольца всех задач отпускаются, а [list] и [lookup]
+  /// становятся пустыми: закрытый менеджер не держит вывода, даже если на него
+  /// ещё кто-то ссылается (D6). `_knownIds` и очередь уведомлений остаются.
   Future<void> closeAll() async {
     _closing = true;
     for (final job in List.of(_order)) {
@@ -400,6 +436,11 @@ final class JobManager {
       }
     }
     await Future.wait([for (final job in _order) job.done.future]);
+    for (final job in _order) {
+      job.sink.release();
+    }
+    _jobs.clear();
+    _order.clear();
     // Больше ни постановок, ни подтверждений: подписчики получают `done`.
     await _noticesChanged.close();
     await _outputChanged.close();
@@ -419,7 +460,12 @@ final class JobManager {
   void acknowledgeNotice(JobId id) {
     final before = _notices.length;
     _notices.removeWhere((n) => n.id == id);
-    if (_notices.length != before) _notifyChanged();
+    if (_notices.length != before) {
+      _notifyChanged();
+      // Снято закрепление задачи (D3, п. 2а): она могла остаться только из-за
+      // уведомления.
+      _retain();
+    }
   }
 
   /// Срабатывает на постановку и на подтверждение уведомления.
@@ -479,6 +525,9 @@ final class JobManager {
       // нужен логу `job.end`.
       job.exitCode ??= exit.exitCode;
       job.signal ??= exit.signal;
+      // Вышел процесс задачи со сбоем остановки: слот свободен, закрепление
+      // снято (D3, п. 2б; JOB-7).
+      _retain();
       return;
     }
     // `ExecExit.lost()` — разрыв соединения терминальной задачи: переход
@@ -526,6 +575,7 @@ final class JobManager {
       }
     } finally {
       job.done.complete();
+      _retain();
     }
   }
 
@@ -576,6 +626,7 @@ final class JobManager {
     } finally {
       // Любой сбой выше не должен подвесить `kill` и `closeAll` (D4).
       job.done.complete();
+      _retain();
     }
   }
 
@@ -599,6 +650,7 @@ final class JobManager {
     } finally {
       deadline.cancel();
       job.done.complete();
+      _retain();
     }
   }
 
@@ -646,6 +698,87 @@ final class JobManager {
     } else {
       await _release(job.process, {'job_id': job.id});
     }
+  }
+
+  // --- удержание вывода (D3) ---
+
+  /// Остановка закончена и задача больше не `running`: кольцо можно ужимать, а
+  /// задачу считать завершённой в памяти.
+  bool _isFinished(_Job job) =>
+      job.state != JobState.running && job.done.isCompleted;
+
+  /// Задачу нельзя забывать: её уведомление ждёт в очереди (модели ещё
+  /// обещано `Use job_output to read more.`) или она держит слот (JOB-7).
+  bool _isPinned(_Job job) =>
+      job.occupiesSlot || _notices.any((n) => n.id == job.id);
+
+  /// Самая ранняя по `endedAt` задача из [candidates] (при равенстве — ранняя
+  /// по порядку запуска, как порядок уведомлений D8).
+  _Job? _earliestEnded(Iterable<_Job> candidates) {
+    _Job? best;
+    for (final job in candidates) {
+      if (best == null || job.endedAt!.isBefore(best.endedAt!)) best = job;
+    }
+    return best;
+  }
+
+  /// Правило 1 (D3): колец полной ёмкости с новой задачей не больше
+  /// [maxRunning]. Вызывается из [start] синхронно после проверки лимита.
+  /// Ужимается кольцо завершённой задачи; работающие и останавливаемые не
+  /// трогаются.
+  ///
+  /// Жертва находится не всегда: задача в `exited`/`lost`, чей `done` ещё не
+  /// завершён (`_completeExit` ждёт `release()`, не дольше [killTimeout]), не
+  /// занимает слот, но и не считается завершённой. Если таких задач много (все
+  /// [maxRunning] вышли одновременно, а клиент молчит), полных колец временно
+  /// больше [maxRunning] — не больше `2 * maxRunning`. Это допустимо: срок
+  /// ограничен [killTimeout], а следующий [start] после `done` досожмёт кольца
+  /// (цикл ниже уже обрабатывает несколько жертв) (D3, п. 1).
+  void _compactForNewJob() {
+    var full = 1 + _order.where((j) => !j.compacted).length;
+    while (full > maxRunning) {
+      final victim = _earliestEnded(
+        _order.where((j) => !j.compacted && _isFinished(j)),
+      );
+      if (victim == null) return;
+      victim.compacted = true;
+      victim.sink.compact(finishedTailBytes);
+      full--;
+      _logger.log(
+        LogLevel.info,
+        'job.output_compacted',
+        fields: {
+          'job_id': victim.id,
+          'kept_bytes': victim.sink.total - victim.sink.availableFrom,
+          'output_bytes': victim.sink.total,
+        },
+      );
+    }
+  }
+
+  /// Правила 2-3 (D3): завершённых задач не больше [maxFinishedJobs]. Одна
+  /// идемпотентная функция: зовётся при завершении остановки, подтверждении
+  /// уведомления и выходе процесса задачи со сбоем остановки. В [start] она не
+  /// зовётся: число завершённых задач растёт только при завершении.
+  void _retain() {
+    while (_order.where(_isFinished).length > maxFinishedJobs) {
+      final victim = _earliestEnded(
+        _order.where((j) => _isFinished(j) && !_isPinned(j)),
+      );
+      if (victim == null) return;
+      _forget(victim);
+    }
+  }
+
+  /// Забывает завершённую задачу: из `_jobs` и `_order`, `id` остаётся в
+  /// `_knownIds`, кольцо отпускается. Таймеры и подписка уже сняты (`_settle`,
+  /// `finish`).
+  void _forget(_Job job) {
+    _jobs.remove(job.id);
+    _order.remove(job);
+    _knownIds.add(job.id);
+    job.sink.release();
+    _logger.log(LogLevel.info, 'job.forgotten', fields: {'job_id': job.id});
   }
 
   // --- зеркало терминала (D15.3) ---
@@ -1072,6 +1205,9 @@ final class _Job {
   final BackgroundProcess process;
   final DateTime startedAt;
   late final JobOutputSink sink;
+
+  /// Кольцо сжато до хвоста (D3): полной ёмкости у задачи больше нет.
+  var compacted = false;
   StreamSubscription<String>? chunks;
 
   /// Завершается, когда поток `chunks` закрыт (`onDone`): хвост доставлен.

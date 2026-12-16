@@ -148,6 +148,68 @@ void main() {
     });
   });
 
+  group('догон сжатого кольца', () {
+    test('завершённая задача со сжатым кольцом: B получает хвост с offset '
+        '≥ 60000 − 16384 и один exit с outputBytes 60000 '
+        '(bound-background-job-memory, D3; «Догон сжатого кольца»)', () async {
+      final env = ControlledBackgroundEnv();
+      h = await ServerHarness.start(
+        localEnv: (_) => env,
+        detachGrace: Duration.zero,
+        rootConfig: CoreConfig(
+          defaultModel: scriptedModel,
+          jobs: const JobsConfig(maxRunning: 1, bufferBytes: 65536),
+        ),
+        steps: [
+          startStep(),
+          textStep('Started.'),
+          startStep('call_2'),
+          textStep('Started again.'),
+        ],
+      );
+      final (a, _) = await connectStamped(h);
+      final sessionId = await newBypassSession(a);
+      final jobX = await startJobOn(a, sessionId);
+      final line = '${'o' * 99}\n';
+      env.processes.first
+        ..emit(line * 600)
+        ..exit(0);
+      await advanceUntil(
+        h,
+        () => notificationsOf(a.received, exitMethod).isNotEmpty,
+      );
+      // Задача Y при `max_running: 1` сжимает кольцо завершённой X.
+      await startJobOn(a, sessionId, toolCallId: 'call_2');
+      await a.transport.close();
+      await pumpEventQueue();
+
+      final (b, _) = await connectStamped(h);
+      final response = await load(b, sessionId);
+      expect(response.error, isNull);
+      await advanceUntil(
+        h,
+        () => notificationsOf(b.received, exitMethod).isNotEmpty,
+      );
+
+      final outputs = [
+        for (final o in notificationsOf(b.received, outputMethod))
+          if (o['jobId'] == jobX) o,
+      ];
+      expect(outputs, isNotEmpty);
+      expect(
+        outputs.first['offset'] as int,
+        allOf(greaterThanOrEqualTo(60000 - 16384), lessThan(60000)),
+        reason: 'догон начинается с начала сжатого кольца, не с 0',
+      );
+      final exits = [
+        for (final e in notificationsOf(b.received, exitMethod))
+          if (e['jobId'] == jobX) e,
+      ];
+      expect(exits, hasLength(1));
+      expect(exits.single['outputBytes'], 60000);
+    });
+  });
+
   group('догон после соединения без согласия', () {
     test('A без background запустил задачу, B с background загрузил сессию: '
         'реплей несёт метку, затем приходят output и exit', () async {

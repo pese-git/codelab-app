@@ -3,6 +3,7 @@ import 'package:codelab_agent_core/src/tools/builtin/exec.dart';
 import 'package:codelab_agent_core/src/tools/builtin/job_kill.dart';
 import 'package:codelab_agent_core/src/tools/builtin/job_output.dart';
 import 'package:codelab_agent_core/testing.dart';
+import 'package:test/test.dart' show pumpEventQueue;
 
 import '../support/fake_background_shell.dart';
 import '../support/spawning_env.dart';
@@ -70,3 +71,16 @@ Future<(JobSnapshot, FakeBackgroundProcess)> startJob(
 /// `next_offset` из заголовка результата `job_output`.
 int nextOffsetOf(String text) =>
     int.parse(RegExp(r'next_offset=(\d+)').firstMatch(text)!.group(1)!);
+
+/// Завершает задачу выходом процесса и подтверждает её уведомление, чтобы её
+/// можно было забыть (change `bound-background-job-memory`, D3).
+Future<JobSnapshot> finishAcked(ExecutorHarness h, {String output = ''}) async {
+  final (job, process) = await startJob(h);
+  if (output.isNotEmpty) process.emit(output);
+  await pumpEventQueue();
+  await process.exit(exitCode: 0);
+  await pumpEventQueue();
+  await h.clock.elapse(const Duration(seconds: 1));
+  h.jobs!.acknowledgeNotice(job.id);
+  return job;
+}

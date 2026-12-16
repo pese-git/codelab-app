@@ -40,11 +40,16 @@ void main() {
   late RecordingLogger logger;
   late JobManager jobs;
 
-  JobManager manager({int maxRunning = 4, IdGenerator? ids}) => JobManager(
+  JobManager manager({
+    int maxRunning = 4,
+    IdGenerator? ids,
+    int bufferBytes = 1 << 20,
+  }) => JobManager(
     clock: clock,
     ids: ids ?? SequentialIdGenerator(),
     logger: logger,
     maxRunning: maxRunning,
+    bufferBytes: bufferBytes,
   );
 
   JobSpec spec({
@@ -354,10 +359,12 @@ void main() {
       expect(closed, isFalse, reason: 'closeAll waits for the same stop');
 
       await process.finishKill();
-      await killing;
+      final after = await killing;
       await closing;
 
-      final after = jobs.lookup(job.id)!;
+      // После `closeAll` менеджер не держит задач (D6 change
+      // `bound-background-job-memory`): итог — из ответа `kill`.
+      expect(jobs.lookup(job.id), isNull);
       expect(after.state, JobState.killed);
       expect(after.killedBy, JobKillReason.model);
       expect(process.killCalls, 1, reason: 'kill() is called once per job');
@@ -567,6 +574,9 @@ void main() {
         expect(polite.killCalls, 1);
         expect(stubborn.killCalls, 1, reason: 'both stops start together');
         expect(closed, isFalse, reason: 'the stubborn job holds close');
+        // Состояние меняется синхронно с началом закрытия; после `closeAll`
+        // менеджер задач не держит (D6 change `bound-background-job-memory`).
+        final during = [jobs.lookup(a.id)!, jobs.lookup(b.id)!];
 
         await clock.elapse(const Duration(seconds: 4, milliseconds: 999));
         expect(closed, isFalse);
@@ -574,10 +584,11 @@ void main() {
         await closing;
 
         expect(closed, isTrue);
-        for (final id in [a.id, b.id]) {
-          expect(jobs.lookup(id)!.state, JobState.killed);
-          expect(jobs.lookup(id)!.killedBy, JobKillReason.sessionClose);
+        for (final snapshot in during) {
+          expect(snapshot.state, JobState.killed);
+          expect(snapshot.killedBy, JobKillReason.sessionClose);
         }
+        expect(jobs.list(), isEmpty);
         final timeouts = logger.eventsOf('job.kill_timeout');
         expect(timeouts, hasLength(1));
         expect(timeouts.single.level, LogLevel.warning);
@@ -613,7 +624,7 @@ void main() {
       await jobs.closeAll();
 
       expect(done.killCalls, 0);
-      expect(jobs.lookup(job.id)!.state, JobState.exited);
+      expect(jobs.lookup(job.id), isNull, reason: 'closed manager is empty');
     });
 
     test(
@@ -1196,6 +1207,199 @@ void main() {
       expect(logger.eventsOf('job.emit_failed'), hasLength(1));
     });
   });
+
+  // Change `bound-background-job-memory`, задача 1.4 (design.md, D3, D6;
+  // agent-runtime «Память фоновых задач сессии»): ступени удержания вывода.
+  group(
+    'память вывода: ступени удержания (bound-background-job-memory, D3)',
+    () {
+      final line = '${'o' * 99}\n';
+
+      /// Запускает задачу, выводит [output], завершает её выходом и даёт часам
+      /// шаг, чтобы `endedAt` задач различались.
+      Future<(JobSnapshot, FakeBackgroundProcess)> runToExit(
+        String output, {
+        FakeBackgroundProcess? process,
+        bool exit = true,
+      }) async {
+        final p = process ?? FakeBackgroundProcess();
+        final job = await startOk(p);
+        if (output.isNotEmpty) p.emit(output);
+        await pumpEventQueue();
+        if (exit) {
+          await p.exit(exitCode: 0);
+          await pumpEventQueue();
+          await clock.elapse(const Duration(seconds: 1));
+        }
+        return (job, p);
+      }
+
+      Future<void> finishAcked(String output) async {
+        final (job, _) = await runToExit(output);
+        jobs.acknowledgeNotice(job.id);
+      }
+
+      test('a new job compacts the earliest finished ring above max_running, '
+          'before it is registered', () async {
+        jobs = manager(maxRunning: 2, bufferBytes: 65536);
+        final (a, _) = await runToExit(line * 600);
+        final (b, _) = await runToExit(line * 600);
+        expect(logger.eventsOf('job.output_compacted'), isEmpty);
+
+        await startOk(FakeBackgroundProcess());
+
+        final readA = await jobs.read(a.id, offset: 0);
+        expect(readA.gaps, hasLength(1));
+        expect(readA.gaps.single.$1, 0);
+        expect(readA.gaps.single.$2, greaterThanOrEqualTo(60000 - 16384));
+        expect(utf8.encode(readA.text).length, lessThanOrEqualTo(16384));
+        expect(readA.total, 60000);
+        expect((await jobs.read(b.id, offset: 0)).gaps, isEmpty);
+        final record = logger.eventsOf('job.output_compacted').single;
+        expect(record.level, LogLevel.info);
+        expect(record.fields['job_id'], a.id);
+        expect(record.fields['output_bytes'], 60000);
+        expect(record.fields['kept_bytes'], lessThanOrEqualTo(16384));
+        final everything = logger.records.map((r) => r.toString()).join('\n');
+        expect(everything, isNot(contains('oooooooooo')));
+        expect(everything, isNot(contains('flutter run')));
+        expect(everything, isNot(contains('/proj')));
+      });
+
+      test('running jobs keep their full rings', () async {
+        jobs = manager(maxRunning: 2, bufferBytes: 65536);
+        final (running, _) = await runToExit(line * 600, exit: false);
+        final (done, _) = await runToExit(line * 600);
+
+        await startOk(FakeBackgroundProcess());
+
+        expect((await jobs.read(running.id, offset: 0)).gaps, isEmpty);
+        expect((await jobs.read(done.id, offset: 0)).gaps, isNotEmpty);
+        expect(logger.eventsOf('job.output_compacted'), hasLength(1));
+      });
+
+      test('the 33rd finished job forgets the earliest: gone from list and '
+          'lookup, its id is not reused', () async {
+        final ids = _ScriptedIds([
+          for (var i = 0; i < 33; i++) i.toString().padLeft(8, '0'),
+          '00000000', // забытый id выдаётся снова: менеджер его отвергает
+          'zzzzzzzz',
+        ]);
+        jobs = manager(maxRunning: 1, ids: ids);
+        final (first, _) = await runToExit('out\n');
+        jobs.acknowledgeNotice(first.id);
+        for (var i = 1; i < 33; i++) {
+          await finishAcked('out\n');
+        }
+
+        expect(jobs.list(), hasLength(32));
+        expect(jobs.lookup(first.id), isNull);
+        expect(jobs.list().map((j) => j.id), isNot(contains(first.id)));
+        final forgotten = logger.eventsOf('job.forgotten').single;
+        expect(forgotten.level, LogLevel.info);
+        expect(forgotten.fields, {'job_id': first.id});
+        final next = await startOk(FakeBackgroundProcess());
+        expect(next.id, 'job_zzzzzzzz');
+        expect(ids.counts, hasLength(35));
+      });
+
+      test('a pending notice keeps a job; after the acknowledgement and the '
+          'next completion it is forgotten', () async {
+        jobs = manager(maxRunning: 1);
+        final (first, _) = await runToExit('out\n'); // уведомление в очереди
+        for (var i = 1; i < 33; i++) {
+          await finishAcked('out\n');
+        }
+
+        expect(jobs.lookup(first.id), isNotNull);
+        expect(jobs.list().first.id, first.id);
+        expect(jobs.list(), hasLength(32), reason: 'самая ранняя из остальных');
+        expect(logger.eventsOf('job.forgotten'), hasLength(1));
+
+        jobs.acknowledgeNotice(first.id);
+        // Завершённых ровно предел: подтверждение само ничего не забывает.
+        expect(jobs.lookup(first.id), isNotNull);
+        await finishAcked('out\n');
+
+        expect(jobs.lookup(first.id), isNull);
+        expect(jobs.list(), hasLength(32));
+      });
+
+      test('the limit exceeded only by pinned jobs: the acknowledgement '
+          'forgets the earliest at once', () async {
+        jobs = manager(maxRunning: 1);
+        final (first, _) = await runToExit('out\n');
+        for (var i = 1; i < 33; i++) {
+          await runToExit('out\n'); // 33 завершённых, все с уведомлением
+        }
+        expect(jobs.lookup(first.id), isNotNull, reason: 'закреплена');
+        expect(jobs.list(), hasLength(33));
+
+        jobs.acknowledgeNotice(first.id);
+
+        // Не ждём следующего завершения: закрепление снято, предел превышен.
+        expect(jobs.lookup(first.id), isNull);
+        expect(jobs.list(), hasLength(32));
+      });
+
+      test('a slot holder above the limit is forgotten when its process '
+          'exits', () async {
+        jobs = manager(maxRunning: 2, bufferBytes: 65536);
+        final stuck = FakeBackgroundProcess(killThrows: true);
+        final first = await startOk(stuck);
+        await jobs.kill(first.id, JobKillReason.model);
+        await clock.elapse(const Duration(seconds: 1));
+        for (var i = 0; i < 32; i++) {
+          await runToExit('out\n'); // 33 завершённых, все закреплены
+        }
+        expect(jobs.lookup(first.id), isNotNull, reason: 'держит слот');
+        expect(jobs.list(), hasLength(33));
+
+        await stuck.exit(exitCode: 0);
+        await pumpEventQueue();
+
+        expect(jobs.lookup(first.id), isNull);
+        expect(jobs.list(), hasLength(32));
+      });
+
+      test('a job that holds the slot after a failed kill() is not forgotten '
+          'until its process exits', () async {
+        jobs = manager(maxRunning: 2, bufferBytes: 65536);
+        final stuck = FakeBackgroundProcess(killThrows: true);
+        final first = await startOk(stuck);
+        stuck.emit(line * 600);
+        await pumpEventQueue();
+        await jobs.kill(first.id, JobKillReason.model);
+        await clock.elapse(const Duration(seconds: 1));
+        expect(jobs.startRefusal(), isNull, reason: 'второй слот свободен');
+
+        final seconds = <JobId>[];
+        for (var i = 0; i < 32; i++) {
+          final (job, _) = await runToExit('out\n');
+          jobs.acknowledgeNotice(job.id);
+          seconds.add(job.id);
+        }
+
+        expect(jobs.lookup(first.id), isNotNull, reason: 'держит слот');
+        expect(jobs.lookup(seconds.first), isNull, reason: 'самая ранняя');
+        expect(jobs.list(), hasLength(32));
+        expect((await jobs.read(first.id, offset: 0)).gaps, isNotEmpty);
+        expect(
+          logger.eventsOf('job.output_compacted').first.fields['job_id'],
+          first.id,
+        );
+
+        await stuck.exit(exitCode: 0);
+        await pumpEventQueue();
+        expect(jobs.lookup(first.id), isNotNull, reason: 'предел не превышен');
+        final (last, _) = await runToExit('out\n');
+        jobs.acknowledgeNotice(last.id);
+
+        expect(jobs.lookup(first.id), isNull);
+        expect(jobs.lookup(last.id), isNotNull);
+      });
+    },
+  );
 
   group('логи без команды, cwd и вывода (D9)', () {
     test('job.start and job.end carry ids, codes and counts only', () async {

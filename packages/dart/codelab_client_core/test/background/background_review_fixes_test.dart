@@ -15,11 +15,19 @@ import '../support/background_agent.dart';
 import '../support/background_scenario.dart';
 import '../support/terminal_view_rig.dart';
 
-Map<String, Object?> _label(String jobId) => {
+Map<String, Object?> _label(String jobId, {String? state}) => {
   'codelab': {
-    'background': {'jobId': jobId, 'kind': 'local'},
+    'background': {'jobId': jobId, 'kind': 'local', 'state': ?state},
   },
 };
+
+BackgroundOutputEvent _output(String jobId) => BackgroundOutputEvent(
+  sessionId: 's-1',
+  jobId: jobId,
+  offset: 0,
+  text: 'o\n',
+  bytes: 2,
+);
 
 BackgroundExitEvent _exit(String jobId) =>
     BackgroundExitEvent(sessionId: 's-1', jobId: jobId, state: 'exited');
@@ -63,6 +71,85 @@ void main() {
       expect(outputs.projection.jobs.containsKey('j1'), isFalse);
     });
   });
+
+  group(
+    'предел завершённых задач по метке реплея (D7 bound-background-job-memory)',
+    () {
+      // Задачи приняли вывод вживую, затем реплей `session/load` перезапущенного
+      // агента принёс метки `interrupted`, а `exit` не придёт.
+      Future<BackgroundOutputs> replayedAsInterrupted(int count) async {
+        final outputs = BackgroundOutputs(negotiated: () => true);
+        for (var i = 1; i <= count; i++) {
+          rig.toolCall('c$i', const [], meta: _label('j$i'));
+        }
+        outputs.sync(rig.session);
+        for (var i = 1; i <= count; i++) {
+          outputs.applyOutput(_output('j$i'));
+        }
+        outputs.publish();
+        await rig.nextTurn();
+        for (var i = 1; i <= count; i++) {
+          rig.toolCall(
+            'r$i',
+            const [],
+            meta: _label('j$i', state: 'interrupted'),
+          );
+        }
+        outputs.sync(rig.session);
+        return outputs;
+      }
+
+      test('33 задачи с меткой interrupted: самая ранняя вытеснена', () async {
+        final outputs = await replayedAsInterrupted(33);
+        const unavailable = BackgroundJobOutputView.unavailable();
+        expect(outputs.projection.jobs['j1']?.output, unavailable);
+        for (var i = 2; i <= 33; i++) {
+          expect(
+            outputs.projection.jobs['j$i']?.output,
+            isA<BackgroundJobOutputViewAvailable>(),
+            reason: 'задача $i',
+          );
+        }
+      });
+
+      test('exit после метки не учитывается второй раз', () async {
+        final outputs = await replayedAsInterrupted(32);
+        outputs.applyExit(_exit('j1'));
+        // 32 учтены: ни одна не вытеснена, повторный учёт j1 дал бы 33.
+        for (var i = 1; i <= 32; i++) {
+          expect(
+            outputs.projection.jobs['j$i']?.output,
+            isA<BackgroundJobOutputViewAvailable>(),
+            reason: 'задача $i',
+          );
+        }
+      });
+
+      test('метка после exit не учитывается второй раз', () async {
+        final outputs = BackgroundOutputs(negotiated: () => true);
+        for (var i = 1; i <= 32; i++) {
+          rig.toolCall('c$i', const [], meta: _label('j$i'));
+        }
+        outputs.sync(rig.session);
+        for (var i = 1; i <= 32; i++) {
+          outputs.applyOutput(_output('j$i'));
+          outputs.applyExit(_exit('j$i'));
+        }
+        await rig.nextTurn();
+        for (var i = 1; i <= 32; i++) {
+          rig.toolCall('r$i', const [], meta: _label('j$i', state: 'exited'));
+        }
+        outputs.sync(rig.session);
+        for (var i = 1; i <= 32; i++) {
+          expect(
+            outputs.projection.jobs['j$i']?.output,
+            isA<BackgroundJobOutputViewAvailable>(),
+            reason: 'задача $i',
+          );
+        }
+      });
+    },
+  );
 
   group('BackgroundOutputBuffer', () {
     test('exit с outputBytes больше принятого не ставит truncated', () {

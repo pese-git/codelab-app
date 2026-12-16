@@ -504,5 +504,60 @@ void main() {
       expect(env.process.killCalls, 0);
       expect(env.process.isRunning, isTrue);
     });
+
+    test(
+      'kill по задаче, забытой менеджером (завершённых в памяти больше 32): '
+      '-32602 unknownJob, лог unknown_job, процессы не тронуты '
+      '(bound-background-job-memory, D3; «Остановка забытой задачи»)',
+      () async {
+        final env = ControlledBackgroundEnv();
+        const total = 34;
+        h = await ServerHarness.start(
+          localEnv: (_) => env,
+          steps: [
+            for (var i = 1; i <= total; i++) ...[
+              startStep('call_$i'),
+              textStep('Started $i.'),
+            ],
+          ],
+        );
+        final (client, _) = await connectStamped(h);
+        final sessionId = await newBypassSession(client);
+        final jobIds = <String>[];
+        for (var i = 1; i <= total; i++) {
+          jobIds.add(
+            await startJobOn(client, sessionId, toolCallId: 'call_$i'),
+          );
+          // Выход подтверждается следующим ходом: уведомление доходит до модели
+          // и менеджер может забыть самую раннюю задачу.
+          env.processes.last.exit(0);
+          await advanceUntil(
+            h,
+            () => notificationsOf(client.received, exitMethod).length >= i,
+          );
+        }
+        // Число kill до запроса: забытая задача его менять не должна.
+        final killsBefore = env.processes.fold<int>(
+          0,
+          (n, p) => n + p.killCalls,
+        );
+
+        final response = await client.request(killMethod, {
+          'sessionId': sessionId,
+          'jobId': jobIds.first,
+        });
+
+        expect(response.errorCode, -32602);
+        expect(response.error!.data, {
+          'codelab': {'reason': 'unknownJob'},
+        });
+        final logs = h.logger.eventsOf('acp.background.kill_rejected');
+        expect(logs.last.fields['reason'], 'unknown_job');
+        expect(
+          env.processes.fold<int>(0, (n, p) => n + p.killCalls),
+          killsBefore,
+        );
+      },
+    );
   });
 }

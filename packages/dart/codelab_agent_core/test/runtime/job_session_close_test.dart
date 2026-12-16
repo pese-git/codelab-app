@@ -33,6 +33,9 @@ void main() {
         JobState.running,
         JobState.running,
       ]);
+      // После `close()` менеджер задач не держит (D6 change
+      // `bound-background-job-memory`), итоговые снимки — из событий.
+      final ids = [for (final j in jobs.list()) j.id];
 
       var closed = false;
       final closing = rig.session.close().then((_) => closed = true);
@@ -46,14 +49,16 @@ void main() {
       await closing;
 
       expect(closed, isTrue);
-      for (final job in jobs.list()) {
+      final settled = rig.events.whereType<JobSettled>().map((e) => e.job);
+      expect(settled.map((j) => j.id), unorderedEquals(ids));
+      for (final job in settled) {
         expect(job.state, JobState.killed);
         expect(job.killedBy, JobKillReason.sessionClose);
       }
       final timeouts = rig.logger.eventsOf('job.kill_timeout');
       expect(timeouts, hasLength(1));
       expect(timeouts.single.level, LogLevel.warning);
-      expect(timeouts.single.fields['job_id'], jobs.list()[1].id);
+      expect(timeouts.single.fields['job_id'], ids[1]);
     });
 
     test('закрытие не ставит уведомлений', () async {
@@ -95,6 +100,45 @@ void main() {
         expect(dump, isNot(contains('sk-test0000')));
         expect(dump, isNot(contains('/proj')));
       }
+    });
+  });
+
+  group('Закрытие освобождает вывод (bound-background-job-memory, D6)', () {
+    test('две завершённые и одна работающая: после close() менеджер пуст, '
+        'журнал тот же', () async {
+      final rig = JobRig(
+        steps: [
+          multiCallStep([
+            ('b1', 'exec', {'command': 'one', 'run_in_background': true}),
+            ('b2', 'exec', {'command': 'two', 'run_in_background': true}),
+            ('b3', 'exec', {'command': 'three', 'run_in_background': true}),
+            ('pr', 'probe', const {}),
+          ]),
+          textStep('ok'),
+        ],
+      );
+      await rig.open();
+      await rig.run('go');
+      final jobs = rig.jobs!;
+      final ids = [for (final j in jobs.list()) j.id];
+      expect(ids, hasLength(3));
+      rig.env.processes[0].emit('first output\n');
+      await rig.env.processes[0].exit(exitCode: 0);
+      await rig.env.processes[1].exit(exitCode: 1);
+      await pumpEventQueue(times: 30);
+
+      await rig.session.close();
+
+      expect(jobs.list(), isEmpty);
+      for (final id in ids) {
+        expect(jobs.lookup(id), isNull);
+        expect(rig.journal, contains('"jobId":"$id"'));
+      }
+      final settled = rig.events.whereType<JobSettled>().map((e) => e.job);
+      expect(settled.map((j) => j.state).toSet(), {
+        JobState.exited,
+        JobState.killed,
+      });
     });
   });
 
@@ -164,7 +208,11 @@ void main() {
       await rig.runtime.deleteSession('/proj', id);
 
       expect(rig.env.processes.single.killCalls, 1);
-      expect(rig.jobs!.list().single.state, JobState.killed);
+      expect(
+        rig.events.whereType<JobSettled>().single.job.state,
+        JobState.killed,
+      );
+      expect(rig.jobs!.list(), isEmpty, reason: 'closed manager holds nothing');
       expect(rig.store.textOf(id), isNull);
     });
   });
