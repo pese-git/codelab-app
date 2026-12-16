@@ -78,7 +78,7 @@ Change `add-background-jobs` дал агенту фоновые команды �
 | П4 | STO влит в `develop`; ветка этого change перебазирована на него (задача 0.5) | показ модели A, `ToolCallView.terminals`, `CodeLabToolCallTerminal`, правило очистки, порт `changes`/`outputTail` — основа итерации 1 (UI) и итерации 2 (порт) | PR #628, решение пользователя 2026-12-14 (Q16) |
 | П5 | SEEO влит (только для задач 1.9a и 2.10c) | сценарии с `execThroughClient` проверяют встроенного агента через терминал клиента | change `show-embedded-exec-output` — **выполнено:** влит PR #635, архив `openspec/changes/archive/2026-12-16-show-embedded-exec-output/` |
 
-П2 (окружение `terminal/create`, `add-os-sandbox-decision`) и П3 (дерево процессов терминала клиента, `add-client-process-tree-termination`, заведён, не влит; состав — по его proposal) не ворота этого change; для модели A внешнего клиента они остаются рекомендованными отдельными changes, у встроенного агента их закрывает раннер хоста SEEO.
+П2 (окружение `terminal/create`, `add-os-sandbox-decision`) и П3 (дерево процессов терминала клиента, `add-client-process-tree-termination`, заведён, не влит, позже влит — [архив](../2026-12-16-add-client-process-tree-termination/design.md); состав — по его proposal) не ворота этого change; для модели A внешнего клиента они остаются рекомендованными отдельными changes, у встроенного агента их закрывает раннер хоста SEEO.
 
 ## Не входит
 

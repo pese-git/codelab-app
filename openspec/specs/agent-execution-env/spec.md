@@ -84,7 +84,7 @@
 2. Запуск через `/bin/sh -c` (на Windows `cmd.exe /d /s /c`) с `includeParentEnvironment: false`.
 3. `stdin` закрывается сразу.
 4. `stdout` и `stderr` читаются в общий кольцевой буфер не больше `outputByteLimit` байт; при переполнении отбрасывается начало и ставится `truncated`; каждый чанк уходит в `onOutput`.
-5. Таймаут или отмена завершают дерево процессов: снимок таблицы процессов, `SIGTERM` всем потомкам одним проходом, до 2 с ожидания, `SIGKILL` оставшимся.
+5. Таймаут или отмена завершают дерево процессов через `ProcessTree` пакета `codelab_process` со сроком 2 с (spec process-tree-termination «Завершение дерева дочерних процессов»; design.md change `add-client-process-tree-termination`, D9): снимок таблицы процессов, `SIGTERM` корню и всем потомкам одним проходом, общий срок 2 с от `SIGTERM` для всего дерева, `SIGKILL` выжившим и новым потомкам. Потомок SHALL NOT получать `SIGKILL` раньше срока из-за того, что корень вышел раньше. Потомок SHALL получать сигнал только после сверки пары (pid, время старта) по чтению таблицы того же прохода (D7). Вызовы `ps` SHALL добавлять к сроку 2 с не больше 500 мс на операцию (D4). Отказ снимка таблицы процессов — требование «Остановка своего процесса без обхода дерева».
 
 Управление SHALL возвращаться не позже чем через 5 с после сигнала (ENV-5).
 
@@ -147,6 +147,10 @@
 #### Scenario: Запись каталога вне модели путей
 - **WHEN** `LocalExecutionEnv(cwd: '/c/proj', hostPaths: HostPaths.windows)` получает `listDir('/c/proj')`, а каталог ОС `C:\proj` (подменён через `IOOverrides`) содержит записи `a.txt`, `x.`, `nul.txt` и `b`
 - **THEN** результат — `Ok` с записями `/c/proj/a.txt` и `/c/proj/b`; записей `x.` и `nul.txt` в нём нет, ошибки и диагностики нет (`local_execution_env_test.dart`, идёт на любой ОС)
+
+#### Scenario: Потомок получает остаток срока
+- **WHEN** команда `sh -c` запускает потомка, который по `SIGTERM` завершается через 1 с (`trap 'sleep 1; exit 0' TERM`), и ждёт его, а токен отменяется
+- **THEN** корень выходит по `SIGTERM` сразу, потомок не получает `SIGKILL` и завершается сам, `exec` возвращает `Err(ExecError(aborted))` не позже чем через 5 с после сигнала (ENV-5), в таблице процессов не остаётся потомков корня
 
 ### Requirement: ListingOverlayEnv
 `ListingOverlayEnv(primary, listing)` SHALL реализовывать `ExecutionEnv` и `DirectoryListing`: `listDir` и `stat` берутся у `listing`, остальные операции (`readText`, `writeText`, `exec`) — у `primary`. `stat` локальный, потому что в ACP нет метода stat и каталог через клиента не проверить (design.md, D15). Сессия оборачивает его в `BoundedEnv` целиком, поэтому граница рабочей папки одна для обоих env (§4.7, §10.4 документа ядра; design.md change `add-dart-agent-acp-server`, D5).
@@ -298,7 +302,7 @@
 - запуск — тем же shell и с тем же окружением, что `exec`; `stdin` закрыт сразу после запуска;
 - каталог, непредставимый на хосте или несуществующий, SHALL давать `Err(ExecError(spawnFailed))` без запуска, как у `exec`;
 - `chunks` — декодированный UTF-8 (`allowMalformed`) вывод stdout и stderr в порядке поступления;
-- `kill()` SHALL завершать дерево процессов функцией `terminateTree` (§4.6, шаг 6) и быть идемпотентным: повторный вызов ждёт ту же остановку и сигналов не шлёт;
+- `kill()` SHALL завершать дерево процессов тем же путём, что `exec` по таймауту, — `ProcessTree` пакета `codelab_process` со сроком 2 с, общим для дерева (§4.6, шаг 6; design.md change `add-client-process-tree-termination`, D9), — и быть идемпотентным: повторный вызов ждёт ту же остановку и сигналов не шлёт;
 - `release()` SHALL отписываться от пайпов не позже чем через льготный период после выхода процесса: внук, унаследовавший пайп, не держит задачу.
 
 #### Scenario: spawn возвращается до выхода
@@ -313,6 +317,10 @@
 - **WHEN** задача запускает `cat`
 - **THEN** `cat` получает конец ввода и выходит с кодом 0
 
+#### Scenario: Потомок фоновой задачи получает остаток срока
+- **WHEN** фоновая задача `sh -c` запустила потомка, который по `SIGTERM` завершается через 1 с (`trap 'sleep 1; exit 0' TERM`), и ждёт его, а затем вызывается `kill()`
+- **THEN** корень выходит по `SIGTERM` сразу, потомок не получает `SIGKILL` и завершается сам, `kill()` завершается без ошибки не позже чем через 5 с (ENV-5), в таблице процессов не остаётся потомков корня (`local_background_shell_test.dart`, Dart VM, кроме Windows)
+
 ### Requirement: Проба процессов ОС
 Ядро SHALL получать сведения ОС о процессах машины только через порт `ProcessProbe` (`codelab_agent_core`, поле `AgentCoreServices.processProbe`, по умолчанию `null`; итерация 2; design.md change `add-background-jobs`, D13.1; PKG-1). Порт — тот же, что lease §17.6.8 расширит полем `bootId` вместе со своим потребителем:
 - `host` — имя этой машины;
@@ -323,7 +331,7 @@
 
 Состав порта в этом change — `host`, `pid`, `isAlive`, `startTime`, `terminateTree`; lease добавит только `bootId`. Ядро SHALL ждать `isAlive` и `startTime` не дольше 5 с по `Clock` хоста; истечение срока трактуется как ошибка (`true` и `null` соответственно; D13.9).
 
-`LocalProcessProbe` пакета `codelab_agent_io` (конструктор без аргументов, экспорт из бареля) SHALL реализовывать порт: `host` — имя хоста ОС; на macOS и Linux `startTime` — по `ps -o lstart=` в локали `C`. `pid` на macOS и Linux — pid текущего процесса. `ps` и `kill` SHALL запускаться по абсолютному пути — первому существующему из `/bin/ps`, `/usr/bin/ps` и `/bin/kill`, `/usr/bin/kill` соответственно, а не поиском по `PATH`; то же правило поиска `ps` SHALL действовать в построении дерева процессов (`process_tree.dart`), общем с остановкой `exec` и stdio MCP-серверов. Если `kill` из списка нет, `isAlive` SHALL давать `true`; если нет `ps`, `startTime` SHALL давать `null`, а `terminateTree` НЕ SHALL отправлять сигналы и завершается ошибкой. Снимок таблицы процессов (`ps -A -o …`) при ненулевом коде выхода `ps` SHALL давать ошибку, а не пустую или частичную таблицу. Каждый запуск `ps` и `kill` SHALL ограничиваться собственным сроком 2 с: по истечении процесс `ps`/`kill` завершается, а вызов считается неудачным (`isAlive` → `true`, `startTime` → `null`, снимок — ошибка). Завершение потомков по pid (`terminatePids`) SHALL получать крайний срок и НЕ SHALL отправлять `SIGKILL` после него; `terminateTree(pid)` пробы передаёт срок 6,5 с от своего начала (D13.9, мера 9). Крайний срок и пауза перед `SIGKILL` SHALL отсчитываться по монотонным часам (`Stopwatch`), а не по настенным (`DateTime.now()`): перевод часов НЕ SHALL сокращать паузу или продлевать срок (раунд 3). На Windows `startTime` и `pid` SHALL всегда давать `null`, а `isAlive` — `true` без проверки: сирота там не опознаётся и не трогается (решение Q6), исход восстановления — `left` без `pid` в уведомлении (решение Q17 уточняет Q6). Хосты с `dart:io` (`codelab_embedded/io.dart`, `apps/codelab_agent`) SHALL передавать `LocalProcessProbe()`.
+`LocalProcessProbe` пакета `codelab_agent_io` (конструктор без аргументов, экспорт из бареля) SHALL реализовывать порт: `host` — имя хоста ОС; на macOS и Linux `startTime` — по `ps -o lstart=` в локали `C`. `pid` на macOS и Linux — pid текущего процесса. `ps` и `kill` SHALL запускаться по абсолютному пути — первому существующему из `/bin/ps`, `/usr/bin/ps` и `/bin/kill`, `/usr/bin/kill` соответственно, а не поиском по `PATH`; то же правило поиска `ps` SHALL действовать в `ProcessTree` пакета `codelab_process`, которым агент останавливает `exec`, фоновые задачи и stdio MCP-серверы (spec process-tree-termination; design.md change `add-client-process-tree-termination`, D9). На Windows `terminateTree` пробы SHALL запускать `taskkill` только по абсолютному пути `%SystemRoot%\System32\taskkill.exe` (тем же правилом, что `ProcessTree`, spec process-tree-termination), а не поиском по имени; недопустимый `SystemRoot` или отсутствие файла SHALL давать ошибку без запуска (design.md change `add-client-process-tree-termination`, D6). Помощники снимка и сигналов пробы (`runTool`, `processParents`, `childrenOf`, `terminatePids`, поиск утилит) SHALL оставаться в `codelab_agent_io` со своим сроком 2 с (решения Q4, Q5 того change). Если `kill` из списка нет, `isAlive` SHALL давать `true`; если нет `ps`, `startTime` SHALL давать `null`, а `terminateTree` НЕ SHALL отправлять сигналы и завершается ошибкой. Снимок таблицы процессов (`ps -A -o …`) при ненулевом коде выхода `ps` SHALL давать ошибку, а не пустую или частичную таблицу. Каждый запуск `ps` и `kill` пробы SHALL ограничиваться собственным сроком 2 с: по истечении процесс `ps`/`kill` завершается, а вызов считается неудачным (`isAlive` → `true`, `startTime` → `null`, снимок — ошибка). Завершение потомков по pid (`terminatePids`) SHALL получать крайний срок и НЕ SHALL отправлять `SIGKILL` после него; `terminateTree(pid)` пробы передаёт срок 6,5 с от своего начала (D13.9, мера 9). Крайний срок и пауза перед `SIGKILL` SHALL отсчитываться по монотонным часам (`Stopwatch`), а не по настенным (`DateTime.now()`): перевод часов НЕ SHALL сокращать паузу или продлевать срок (раунд 3). На Windows `startTime` и `pid` SHALL всегда давать `null`, а `isAlive` — `true` без проверки: сирота там не опознаётся и не трогается (решение Q6), исход восстановления — `left` без `pid` в уведомлении (решение Q17 уточняет Q6). Хосты с `dart:io` (`codelab_embedded/io.dart`, `apps/codelab_agent`) SHALL передавать `LocalProcessProbe()`.
 
 #### Scenario: Живой процесс
 - **WHEN** проба спрашивает о только что запущенном `sleep 60`
@@ -366,23 +374,31 @@
 - **THEN** `isAlive`/`startTime`/снимок дают безопасный ответ или ошибку через 2 с, зависший `ps` завершён (`process_probe_seams_test.dart`); `terminatePids` после крайнего срока `SIGKILL` не отправляет, процесс жив, вызов завершается ошибкой (`process_tree_test.dart`)
 
 ### Requirement: Остановка своего процесса без обхода дерева
-Остановка процесса, запущенного самим агентом, — `exec` по таймауту и отмене, `kill()` фоновой задачи `LocalExecutionEnv` и закрытие stdio MCP-сервера — SHALL останавливать корень и тогда, когда снимок таблицы процессов не получен (нет `ps` из списка, ненулевой код, срок): корень получает `SIGTERM`, после паузы — `SIGKILL` через handle процесса, а не по pid из таблицы (design.md change `add-background-jobs`, D13.9, мера 3; решение Q12 принимает потерю обхода потомков, но не остановки корня). При этом:
+Остановка процесса, запущенного самим агентом, — `exec` по таймауту и отмене, `kill()` фоновой задачи `LocalExecutionEnv` и закрытие stdio MCP-сервера — SHALL останавливать корень и тогда, когда снимок таблицы процессов не получен (нет `ps` из списка, ненулевой код, срок): корень получает `SIGTERM`, после паузы — `SIGKILL` через handle процесса, а не по pid из таблицы (design.md change `add-background-jobs`, D13.9, мера 3; решение Q12 принимает потерю обхода потомков, но не остановки корня). Остановку выполняет `ProcessTree` пакета `codelab_process`: снимок не получен — его итог `snapshot: failed`; срок одного запуска `ps` — 500 мс, а чтения вне срока `grace` делят один бюджет 500 мс на операцию (spec process-tree-termination; design.md change `add-client-process-tree-termination`, D4, D5, D9). На Windows итог `snapshot: failed` даёт и отказ `taskkill.exe` — ненулевой код при живом корне, отказ запуска, превышение предела 2 с, недопустимый `SystemRoot`; корень тогда завершается `Process.kill` (D6). При этом:
 - `LocalExecutionEnv.exec` SHALL возвращать обычный результат таймаута или отмены, а не исключение;
 - если снимок не получен, `LocalExecutionEnv` (при `exec` по таймауту и отмене и при `kill()` фоновой задачи) SHALL писать `exec.tree_walk_failed` (warning) в логгер, переданный хостом необязательным параметром конструктора `logger` (без логгера — лога нет); полей у лога нет — env не знает ни сессии, ни вызова, — текста ошибки и пути `ps` в нём НЕ SHALL быть (design.md change `add-background-jobs`, D13.9, мера 3);
 - если при закрытии stdio MCP-сервера не получен снимок потомков или остановка дерева завершилась ошибкой снимка, `StdioProcessTransport` SHALL писать один лог `mcp.server.tree_walk_failed` (warning, `server` — имя сервера; без текста ошибки) на закрытие;
-- `kill()` фоновой задачи после остановки корня SHALL завершаться ошибкой снимка (менеджер пишет `job.kill_failed`, слот держится до выхода процесса — `agent-tools` «Сбой остановки — слот занят до выхода»);
+- `kill()` фоновой задачи после остановки корня SHALL завершаться типизированной ошибкой «потомки не обойдены» пакета `codelab_agent_io` (без текста ОС, пути `ps` и pid), а не `ProcessException`; менеджер пишет `job.kill_failed`, слот держится до выхода процесса — `agent-tools` «Сбой остановки — слот занят до выхода» (design.md change `add-client-process-tree-termination`, D9);
 - закрытие stdio MCP-сервера SHALL закрывать stdin (EOF) независимо от ошибки снимка потомков и доводить остановку корня до конца;
 - восстановление сирот (`ProcessProbe.terminateTree(pid)` по pid из журнала) без снимка сигналов НЕ SHALL отправлять (требование «Проба процессов ОС»).
 
 #### Scenario: exec по таймауту без ps
-- **WHEN** `exec` с таймаутом 1 с запускает `sh -c 'sleep 30'`, а поиск `ps` подменён на несуществующий путь (внутренний API `src/`)
-- **THEN** результат — обычный таймаут (`ExecError(timeout)`), исключения нет, процесс `sh` не жив; с переданным логгером записан `exec.tree_walk_failed` (warning) без полей и текста ошибки (`process_tree_test.dart`, Dart VM, кроме Windows)
+- **WHEN** `exec` с таймаутом 1 с запускает `sh -c 'sleep 30'`, а снимок таблицы процессов завершается отказом (шов `ProcessTree`, внутренний API `src/`)
+- **THEN** результат — обычный таймаут (`ExecError(timeout)`), исключения нет, процесс `sh` не жив; с переданным логгером записан `exec.tree_walk_failed` (warning) без полей и текста ошибки (`local_execution_env_tree_walk_log_test.dart`, Dart VM, кроме Windows)
 
 #### Scenario: Фоновая задача без ps
-- **WHEN** фоновая задача `sh -c 'trap "" TERM; sleep 30'` останавливается `kill()` при подменённом на несуществующий путь `ps`
-- **THEN** корень получил `SIGTERM`, затем `SIGKILL`, `exited` завершается, `kill()` завершается ошибкой, записан `exec.tree_walk_failed` (`local_background_shell_no_ps_test.dart`, Dart VM, кроме Windows)
+- **WHEN** фоновая задача `sh -c 'trap "" TERM; sleep 30'` останавливается `kill()` при отказе снимка таблицы процессов (шов `ProcessTree`)
+- **THEN** корень получил `SIGTERM`, затем `SIGKILL`, `exited` завершается, `kill()` завершается типизированной ошибкой, а не `ProcessException`, записан `exec.tree_walk_failed` (`local_background_shell_no_ps_test.dart`, Dart VM, кроме Windows)
 
 #### Scenario: MCP-сервер без ps
-- **WHEN** stdio MCP-сервер закрывается при подменённом на несуществующий путь `ps`
+- **WHEN** stdio MCP-сервер закрывается при отказе снимка таблицы процессов (шов `ProcessTree`)
 - **THEN** сервер получает EOF, при игнорировании EOF — `SIGTERM` и `SIGKILL` корню; `close()` завершается без исключения; записан один `mcp.server.tree_walk_failed` с `server` и без текста ошибки (`stdio_process_transport_no_ps_test.dart`, Dart VM, кроме Windows)
+
+#### Scenario: Фоновая задача на Windows при отказе taskkill
+- **WHEN** `kill()` фоновой задачи выполняется на Windows (шов платформы `ProcessTree`), а `taskkill.exe` выходит с ненулевым кодом при живом корне
+- **THEN** корень завершается `Process.kill`, `kill()` завершается типизированной ошибкой, записан `exec.tree_walk_failed` (`local_background_shell_no_ps_test.dart`)
+
+#### Scenario: taskkill пробы по абсолютному пути
+- **WHEN** `terminateTree` пробы выполняется на Windows (шов платформы, внутренний API `src/`) с `SystemRoot`, равным `C:\Windows`, а затем с пустым `SystemRoot`
+- **THEN** в первом случае запускается `C:\Windows\System32\taskkill.exe`, во втором — ничего не запускается и вызов завершается ошибкой (`process_probe_seams_test.dart`)
 

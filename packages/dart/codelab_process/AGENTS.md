@@ -2,7 +2,7 @@
 
 Правила этого пакета дополняют корневой `AGENTS.md`.
 
-Источники: `openspec/changes/add-client-process-tree-termination/` (`design.md` D1–D8, D10, D11; spec `process-tree-termination`), ADR-0002, `docs/architecture/platform-integration.md` §23.
+Источники: `openspec/changes/archive/2026-12-16-add-client-process-tree-termination/` (`design.md` D1–D8, D10, D11; spec `process-tree-termination`), ADR-0002, `docs/architecture/platform-integration.md` §23.
 
 ## 1. Назначение
 

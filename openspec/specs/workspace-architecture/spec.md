@@ -35,9 +35,9 @@
 - **WHEN** выполняется `fvm dart run melos run web-compile`
 - **THEN** точка входа `packages/dart/codelab_setup/test/web_smoke/main.dart` компилируется в JavaScript и в WebAssembly без ошибок (design.md change `add-provider-setup-ui`, D20)
 
-
-
-
+#### Scenario: Пакет завершения дерева процессов
+- **WHEN** запускается сторож для `packages/dart/codelab_process`
+- **THEN** пакет указан в `workspace:` корневого `pubspec.yaml`, его имя совпадает с каталогом и проходит `package_naming_test.dart`, ни один файл `lib/` не импортирует `package:flutter/` и `package:codelab_`
 
 ### Requirement: Автоматический сторож границ пакетов
 CodeLab SHALL проверять границы пакетов тестами `packages/dart/codelab_architecture_tests` (`melos run guard`), а не только ревью.
@@ -50,11 +50,12 @@ CodeLab SHALL проверять границы пакетов тестами `p
 
 Каталог правила, которого нет в репозитории, SHALL ронять тест.
 
-Правила импортов. Набор `webUnsafe` — `dart:io`, `dart:isolate`, `dart:ffi`, `dart:html`, `dart:js_interop`, `package:web/`, `package:flutter/`, `package:codelab_acp_transports/io.dart`.
+Правила импортов. Набор `webUnsafe` — `dart:io`, `dart:isolate`, `dart:ffi`, `dart:html`, `dart:js_interop`, `package:web/`, `package:flutter/`, `package:codelab_acp_transports/io.dart`, `package:codelab_process/` (пакет процессов ОС, `dart:io` по назначению; design.md change `add-client-process-tree-termination`, D10).
 - **Ядро агента `codelab_agent_core`**: `webUnsafe`, `package:codelab_acp_protocol/`, `package:codelab_acp_transports/`, разборщики конфигурации `package:yaml/`, `package:yaml_edit/`, `package:toml/` (CFG-5).
 - **`codelab_acp_transports`**: `webUnsafe` во всём `lib/`, кроме `lib/io.dart` и `lib/src/io/` (запечатаны).
 - **`codelab_client_acp` и `codelab_client_core`**: `webUnsafe` и пакеты языка интерфейса `package:intl/`, `package:flutter_localizations/` (требование «Ядро клиента не зависит от языка интерфейса»).
 - **`codelab_client_io`**: `package:flutter/`.
+- **`codelab_process`** (пакет без стороны, design.md change `add-client-process-tree-termination`, D1, D10): `package:flutter/`, `package:codelab_` — лист графа не знает ни одной стороны и ни одного пакета monorepo; запрет охватывает и самоимпорт `package:codelab_process/`, поэтому внутри `lib/` пакета импорты относительные.
 - **`codelab_agent_io`**: `package:flutter/`, `package:codelab_acp_`, `package:codelab_client_`. Сценарный слой `lib/testing.dart` и `lib/src/scripted/` запечатан: остальной `lib/` на него не ссылается.
 - **`codelab_agent_acp`**: `webUnsafe` (PKG-3).
 - **`codelab_agent_mcp`**: `webUnsafe`, `package:codelab_acp_`, `package:codelab_client_`, `package:codelab_agent_io/` (PKG-3; design.md change `add-agent-mcp-client`, D14).
@@ -84,16 +85,19 @@ CodeLab SHALL проверять границы пакетов тестами `p
 - **Кит `codelab_ui`**: `package:gpt_markdown/` и `package:val_highlight/` — только `lib/src/rendering/`; транзитивные пакеты markdown (как у desktop) и `package:desktop_drop/` — нигде.
 
 Allowlist `dependencies` (`pubspec_allowlist_test.dart`, константы `*Allowlist`). `dependencies` пакета SHALL быть подмножеством его allowlist:
-- `codelab_agent_core` — `{http, meta, collection, async, crypto}` (PKG-2);
-- `codelab_agent_io` — `{codelab_agent_core, path, meta, async, yaml, yaml_edit}`;
+- `codelab_agent_core` — `{http, meta, collection, async, crypto, path}` (PKG-2; `path` импортируется только из `lib/src/env/host_paths.dart`, design.md change `unify-host-paths`, D2);
+- `codelab_agent_io` — `{codelab_agent_core, codelab_process, path, meta, async, yaml, yaml_edit}` (`codelab_process` — завершение дерева процессов `exec`, фоновых задач и MCP stdio, design.md change `add-client-process-tree-termination`, D9, D10);
 - `codelab_agent_acp` — `{codelab_agent_core, codelab_acp_protocol, codelab_acp_transports, meta, async}`;
 - `codelab_agent_mcp` — `{codelab_agent_core, http, meta, async}`;
 - `apps/codelab_agent` — `{codelab_agent_core, codelab_agent_io, codelab_agent_acp, codelab_agent_mcp, codelab_acp_protocol, codelab_acp_transports, args, http, async, meta}`;
 - `codelab_client_core` — `{codelab_client_acp, codelab_acp_protocol, codelab_acp_transports, freezed_annotation, meta, collection, async}`;
-- `codelab_client_io` — `{codelab_client_core, codelab_client_acp, codelab_acp_protocol, codelab_acp_transports, path, meta}`;
+- `codelab_client_io` — `{codelab_client_core, codelab_client_acp, codelab_acp_protocol, codelab_acp_transports, codelab_process, path, meta}`;
+- `codelab_process` — `{meta}`;
 - `apps/codelab_cli` — `{codelab_client_core, codelab_client_io, codelab_client_acp, codelab_acp_protocol, codelab_acp_transports, codelab_acp_testing, codelab_setup, codelab_embedded, dart_tui, args, async, path, meta}`;
 - `codelab_setup` — `{codelab_agent_core, codelab_agent_io, http, meta}`;
 - `codelab_embedded` — `{codelab_agent_core, codelab_agent_io, codelab_agent_acp, codelab_agent_mcp, codelab_acp_protocol, codelab_acp_transports, http, meta, async}`.
+
+Обратный allowlist `codelab_process` (константа `processDependents`): по всем членам workspace `codelab_process` SHALL встречаться в `dependencies` только у `codelab_acp_transports`, `codelab_client_io` и `codelab_agent_io` (design.md change `add-client-process-tree-termination`, D10). Для пакетов без своего allowlist (`codelab_acp_transports`, `codelab_acp_protocol`, `codelab_acp_testing`, `codelab_ui`) это единственная проверка.
 
 У `apps/codelab_desktop` SHALL проверяться только пакеты `codelab_*` в `dependencies`: подмножество `{codelab_client_acp, codelab_client_core, codelab_client_io, codelab_acp_protocol, codelab_acp_transports, codelab_embedded, codelab_setup, codelab_ui}`. Сторонние зависимости app этим правилом не ограничиваются.
 
@@ -216,6 +220,18 @@ Allowlist `dependencies` (`pubspec_allowlist_test.dart`, константы `*Al
 #### Scenario: Зависимость моста встроенного агента вне allowlist
 - **WHEN** в `dependencies` файла `packages/dart/codelab_embedded/pubspec.yaml` появляется `codelab_client_core`
 - **THEN** `pubspec_allowlist_test.dart` падает и называет `codelab_client_core`
+
+#### Scenario: Клиентский слой импортирует пакет процессов
+- **WHEN** файл в `packages/dart/codelab_client_core/lib/` или `packages/dart/codelab_acp_transports/lib/codelab_acp_transports.dart` импортирует `package:codelab_process/codelab_process.dart`, а `packages/dart/codelab_acp_transports/lib/src/io/stdio_acp_transport.dart` — тоже
+- **THEN** сторож сообщает нарушения только для первых двух файлов
+
+#### Scenario: Пакет процессов знает сторону
+- **WHEN** файл в `packages/dart/codelab_process/lib/` импортирует `package:codelab_client_acp/codelab_client_acp.dart` или `package:codelab_agent_core/codelab_agent_core.dart`
+- **THEN** сторож сообщает нарушение
+
+#### Scenario: Пакет процессов в зависимостях вне обратного allowlist
+- **WHEN** в `dependencies` файла `apps/codelab_desktop/pubspec.yaml` или `packages/dart/codelab_client_core/pubspec.yaml` появляется `codelab_process`
+- **THEN** `pubspec_allowlist_test.dart` падает и называет пакет-нарушитель, а `codelab_process` в зависимостях `codelab_client_io`, `codelab_agent_io` и `codelab_acp_transports` нарушением не считается
 
 ### Requirement: Ядро клиента не зависит от языка интерфейса
 `codelab_client_core` и `codelab_client_acp` НЕ SHALL импортировать `package:intl/` и `package:flutter_localizations/`. Локализованный текст строит хост (desktop) по типизированным данным ядра. CLI показывает английские тексты ядра. Нарушение SHALL ловить сторож `codelab_architecture_tests` (`melos run guard`).

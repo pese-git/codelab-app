@@ -704,7 +704,7 @@ MCP-селектор, которому при создании сессии не
    таймаут как успешный запуск. Статус по-прежнему последняя строка результата, а прежний префикс
    `[Command timed out after <t> s and was terminated` сохранён для поиска в журналах и тестах.
    Текст не обещает, что остановлены **все** процессы: во внешнем режиме `terminal/kill` клиента
-   завершает дерево процесса (change `add-client-process-tree-termination`), но ушедший в демон
+   завершает дерево процесса (change [`add-client-process-tree-termination`](../../../../openspec/changes/archive/2026-12-16-add-client-process-tree-termination/design.md)), но ушедший в демон
    процесс (`setsid`, двойной `fork`) переживает и его, и `ProcessTree` агента (§4.6). Структурного признака таймаута в ACP нет: клиент получает `tool_call_update` со
    `status: "failed"` и этим текстом (D11 того же change).
 6. `shellUnavailable` → `Shell commands are not available in this environment.`
