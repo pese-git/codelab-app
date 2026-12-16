@@ -36,7 +36,7 @@ flowchart LR
 | `codelab_client_io` (`IoTerminalProcessRunner`) | процесс команды `terminal/*` при `terminal/kill`, `terminal/release` и выходе приложения |
 | `codelab_agent_io` (`LocalExecutionEnv`, `HostProcess`, stdio-транспорт MCP) | `exec` по таймауту и отмене, фоновая задача, процесс `terminal/create` встроенного агента, stdio-сервер MCP |
 
-Алгоритм, пара (pid, время старта), бюджет `ps`, отказ снимка, Windows и ограничения — в [документе об алгоритме](doc/01-algorithm.md).
+Алгоритм, пара (pid, время старта), бюджет `ps`, отказ снимка, Windows и ограничения — в [документе об алгоритме](doc/01-algorithm.md). Как завершение дерева встроено в фоновые команды агента и выход из app — [`codelab_agent_core`, глава 14](../codelab_agent_core/doc/14-background-exec.md#закрытие-сессии-выход-из-приложения-и-дерево-процессов).
 
 ## Как использовать
 

@@ -167,7 +167,7 @@ Dart не умеет запускать процесс в новой групп�
 
 ## Фоновый запуск: `spawn`
 
-`LocalExecutionEnv` реализует опциональный порт ядра `BackgroundShell` (`implements … BackgroundShell`). Метод `spawn(command, BackgroundExecOptions)` нужен фоновым командам агента ([`codelab_agent_core`, глава 06](../../codelab_agent_core/doc/06-tools.md#фоновые-команды)): dev-серверу нужен процесс, который живёт между ходами, а `exec` возвращается только после выхода.
+`LocalExecutionEnv` реализует опциональный порт ядра `BackgroundShell` (`implements … BackgroundShell`). Метод `spawn(command, BackgroundExecOptions)` нужен фоновым командам агента ([`codelab_agent_core`, глава 06](../../codelab_agent_core/doc/06-tools.md#фоновые-команды), сквозной разбор — [глава 14](../../codelab_agent_core/doc/14-background-exec.md)): dev-серверу нужен процесс, который живёт между ходами, а `exec` возвращается только после выхода.
 
 `spawn` возвращается сразу после старта процесса. Запуск общий с `exec`: тот же метод `_start` строит `cwd`, оболочку и окружение (allowlist плюс фиксированные переменные плюс `options.env`, ENV-6) и закрывает `stdin`. Ошибки запуска — те же значения `Err(ExecError)` (`spawnFailed`, `shellUnavailable`), а не исключения. Таймаута у `spawn` нет: срок жизни и остановку держит `JobManager` ядра.
 
