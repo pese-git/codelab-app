@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:codelab_agent_io/codelab_agent_io.dart';
+import 'package:codelab_process/codelab_process.dart';
 import 'package:test/test.dart';
 
 /// Запуск процесса хоста по форме `terminal/create` (change
@@ -106,6 +107,37 @@ void main() {
       reason: 'потомок остановлен с деревом',
     );
   }, skip: skip);
+
+  test(
+    'ps висит: kill() останавливает корень и укладывается в ~2,5 с '
+    '(предел 500 мс на чтение таблицы, затем SIGTERM и 2 с срока; '
+    'show-embedded-exec-output D14, add-client-process-tree-termination D9)',
+    () async {
+      final process = await startHostProcess(
+        command: 'sh',
+        args: const ['-c', 'trap "" TERM; exec sleep 30'],
+        cwd: tmp.path,
+        hostPaths: localHostPaths,
+        environment: hostEnvironment(),
+        // Чтение таблицы не возвращается: по контракту шва оно бросает
+        // TimeoutException по `limit`.
+        processTree: ProcessTree.withSeams(
+          readTable: (limit) => Completer<String>().future.timeout(limit),
+        ),
+      );
+      final pid = process.pid;
+      addTearDown(() => Process.killPid(pid, ProcessSignal.sigkill));
+      process.stdout.listen((_) {});
+      process.stderr.listen((_) {});
+      final watch = Stopwatch()..start();
+
+      await process.kill();
+
+      expect(watch.elapsed, lessThan(const Duration(milliseconds: 3500)));
+      expect(await _diesSoon(pid), isTrue);
+    },
+    skip: skip,
+  );
 
   test('a relative cwd is refused with ProcessException and no process is '
       'started', () async {

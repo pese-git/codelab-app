@@ -2,7 +2,10 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
+import 'package:codelab_agent_core/testing.dart';
 import 'package:codelab_agent_io/codelab_agent_io.dart';
+import 'package:codelab_agent_io/src/env/tree_walk_failed.dart';
+import 'package:codelab_process/codelab_process.dart';
 import 'package:test/test.dart';
 
 import '../support/tool_scripts.dart';
@@ -18,8 +21,9 @@ import '../support/tool_scripts.dart';
 /// что потомки не обойдены: менеджер пишет `job.kill_failed`, а слот держится
 /// до выхода процесса, который после `SIGKILL` приходит сразу.
 ///
-/// Как использовать: `ps` подменяется `@visibleForTesting` параметром
-/// `LocalExecutionEnv(ps: …)` (шов `src/` без глобального состояния);
+/// Как использовать: `ps` подменяется швом `ProcessTree.withSeams(psPaths:)`,
+/// который передаётся `@visibleForTesting` параметром
+/// `LocalExecutionEnv(processTree: …)`;
 /// публичный конструктор по умолчанию не меняется. Отдельный файл, а не
 /// `local_background_shell_test.dart`: остальные тесты фонового запуска не
 /// зависят от шва. Настоящие процессы на Dart VM, на Windows пропускаются.
@@ -33,7 +37,7 @@ void main() {
     tmp = Directory.systemTemp.createTempSync('local_bg_no_ps_');
     shell = LocalExecutionEnv(
       cwd: tmp.resolveSymbolicLinksSync(),
-      ps: '/nonexistent/ps',
+      processTree: ProcessTree.withSeams(psPaths: const ['/nonexistent/ps']),
     );
   });
 
@@ -61,12 +65,52 @@ void main() {
     final root = process.pid!;
     expect(isProcessAlive(root), isTrue);
 
-    await expectLater(process.kill(), throwsA(isA<ProcessException>()));
+    await expectLater(process.kill(), throwsA(isA<TreeWalkFailed>()));
 
     final exit = await process.exited.timeout(const Duration(seconds: 5));
     expect(exit.exitCode, isNull, reason: 'завершён сигналом');
     expect(exit.signal, isNotNull);
     expect(await waitUntilGone(root), isTrue);
+    await process.release();
+    await sub.cancel();
+  }, skip: skip);
+
+  // Windows (шов платформы `ProcessTree`; agent-execution-env «Фоновая задача
+  // на Windows при отказе taskkill», design.md change
+  // `add-client-process-tree-termination`, D6, D9). Процесс настоящий, платформа
+  // подменена: на POSIX `taskkill` не нужен, а отказ его запуска имитирует шов.
+  test('Windows: taskkill отказал при живом корне — корень завершён, kill() '
+      'бросает TreeWalkFailed, записан exec.tree_walk_failed', () async {
+    final logger = RecordingLogger();
+    final env = LocalExecutionEnv(
+      cwd: tmp.resolveSymbolicLinksSync(),
+      logger: logger,
+      processTree: ProcessTree.withSeams(
+        isWindows: true,
+        environment: const {'SystemRoot': r'C:\Windows'},
+        fileExists: (_) => true,
+        runTaskkill: (executable, arguments, limit) async => 1,
+      ),
+    );
+    final spawned = await env.spawn(
+      'exec sleep 30',
+      BackgroundExecOptions(cwd: tmp.resolveSymbolicLinksSync()),
+    );
+    final process = switch (spawned) {
+      Ok(:final value) => value,
+      Err(:final error) => fail('spawn failed: ${error.code}'),
+    };
+    final root = process.pid!;
+    addTearDown(() => Process.killPid(root, ProcessSignal.sigkill));
+    final sub = process.chunks.listen((_) {});
+
+    await expectLater(process.kill(), throwsA(isA<TreeWalkFailed>()));
+
+    await process.exited.timeout(const Duration(seconds: 5));
+    expect(await waitUntilGone(root), isTrue);
+    final events = logger.eventsOf('exec.tree_walk_failed');
+    expect(events, hasLength(1));
+    expect(events.single.fields, isEmpty);
     await process.release();
     await sub.cancel();
   }, skip: skip);

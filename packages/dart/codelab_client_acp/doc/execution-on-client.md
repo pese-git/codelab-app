@@ -220,7 +220,7 @@ C->A {"jsonrpc":"2.0","id":"a6","result":{"outcome":{"outcome":"selected","optio
 | Отмена хода при ожидающем вопросе | `session/cancel`, затем `cancelled` на каждый вопрос | `cancelTurn` |
 | Клиент без порта файлов или терминала | `-32603` «… is not supported by this client.» | `_handleReadTextFileRequest` и соседи |
 | Путь или `cwd` вне папки, символическая ссылка внутри папки наружу | вне — `-32602`; ссылка не раскрывается и проходит: проверка лексическая | `resolveWithinWorkingDirectory` ([глава 03](03-agent-requests-fs-terminal.md#что-проверка-не-покрывает)) |
-| Соединение закрыто, процессы терминалов ещё живы | `_killAllTerminalProcesses`: `SIGTERM`, через 2 с `SIGKILL`; агент ответа не получит | `_transitionConnection`, `dispose` |
+| Соединение закрыто, процессы терминалов ещё живы | `_killAllTerminalProcesses`: `SIGTERM` процессу и потомкам, общий срок 2 с, затем `SIGKILL` выжившим; агент ответа не получит | `_transitionConnection`, `dispose` |
 | Ответ на `terminal/wait_for_exit` отправляется одновременно с ответом на `terminal/kill` по stdio | запись второго ответа в `stdin` агента может упасть `sendFailed`, клиент отвечает `-32603`; воспроизводилось в отмене `exec` ([пример](../../codelab_agent_core/doc/algorithms/execution-sides.md#пример-4-отмена-во-время-exec)) | `codelab_acp_transports`: `StdioAcpTransport.send` |
 | Команда терминала видит секреты клиента | `Process.start` без `includeParentEnvironment: false`: процесс получает всё окружение клиента, включая `CODELAB_SECRET_*` и `*_API_KEY` | `codelab_client_io`: `IoTerminalProcessRunner.start` ([пределы секретов](../../codelab_agent_core/doc/algorithms/secrets.md)) |
 
@@ -230,7 +230,7 @@ C->A {"jsonrpc":"2.0","id":"a6","result":{"outcome":{"outcome":"selected","optio
 |---|---|---|
 | `--approve` | `reject` (по умолчанию), `read-only`, `allow-all` | `codelab`, только headless |
 | Объявление `fs.readTextFile`, `fs.writeTextFile`, `terminal` | есть ли порт у хоста | `AcpClientApplication(textFileReader:, textFileWriter:, terminalProcessRunner:)` |
-| Предел `SIGTERM` → `SIGKILL` | 2 с | `IoTerminalProcessRunner` |
+| Предел `SIGTERM` → `SIGKILL` | общий срок 2 с на процесс и потомков; `kill()` не позже ~3 с | `IoTerminalProcessRunner` (`ProcessTree`) |
 | Ожидание конца потоков после выхода процесса | 2 с | `IoTerminalProcessRunner` |
 | `outputByteLimit` | задаёт агент; терминал клиента обрезает вывод с начала по границе символа UTF-8 | `terminal/create` |
 | Таймаут вопроса | нет | клиент ждёт человека, агент не торопит; ключ агента `permissions.timeout` не применяется (`applied: false`) |

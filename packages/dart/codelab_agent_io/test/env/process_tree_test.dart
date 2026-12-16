@@ -1,11 +1,10 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_io/codelab_agent_io.dart';
-import 'package:codelab_agent_io/src/env/process_tree.dart'
-    show psExecutable, terminatePids, terminateTree;
+import 'package:codelab_agent_io/src/env/process_tree.dart' show terminatePids;
+import 'package:codelab_process/codelab_process.dart';
 import 'package:test/test.dart';
 
 import '../support/tool_scripts.dart';
@@ -21,12 +20,11 @@ import '../support/tool_scripts.dart';
 /// потомки, и об этом вызывающему сообщает ошибка снимка.
 ///
 /// Что проверяется:
-///  * `terminateTree(Process, ps:)` — шов с путём `ps` (как у
-///    `processParents`): без снимка корень получает `SIGTERM`, затем
-///    `SIGKILL`, и вызов завершается `ProcessException` уже после остановки;
-///    ошибка второго снимка (после паузы) — `SIGKILL` по первому;
-///  * `LocalExecutionEnv(ps:)` (`@visibleForTesting`) — `exec` по таймауту без
-///    `ps` отдаёт обычный `ExecError(timeout)`, а не исключение;
+///  * `LocalExecutionEnv(processTree:)` (`@visibleForTesting`, шов
+///    `ProcessTree.withSeams`) — `exec` по таймауту без `ps` отдаёт обычный
+///    `ExecError(timeout)`, а не исключение. Сценарии `terminateTree(Process)`
+///    перенесены в тесты пакета `codelab_process` (change
+///    `add-client-process-tree-termination`, D9, задачи 1.2–1.3);
 ///  * `terminatePids(deadline:)` — после крайнего срока `SIGKILL` не
 ///    отправляется, вызов завершается ошибкой; без срока — прежнее поведение.
 ///
@@ -51,93 +49,13 @@ void main() {
     return process;
   }
 
-  group('terminateTree(Process) без снимка таблицы', () {
-    test('ps по несуществующему пути: корень остановлен (SIGKILL), вызов '
-        'завершается ProcessException после остановки', () async {
-      final process = await stubborn('exec sleep 30');
-
-      await expectLater(
-        terminateTree(
-          process,
-          ps: '/nonexistent/ps',
-          grace: const Duration(milliseconds: 300),
-        ),
-        throwsA(isA<ProcessException>()),
-      );
-
-      expect(
-        await process.exitCode.timeout(const Duration(seconds: 5)),
-        -9,
-        reason: 'корень убит SIGKILL, а не оставлен',
-      );
-    }, skip: skip);
-
-    test(
-      'ps вышел с ненулевым кодом: корень остановлен, ProcessException',
-      () async {
-        final process = await stubborn('exec sleep 30');
-        final ps = writeScript(tmp, 'ps', 'exit 1');
-
-        await expectLater(
-          terminateTree(
-            process,
-            ps: ps,
-            grace: const Duration(milliseconds: 300),
-          ),
-          throwsA(isA<ProcessException>()),
-        );
-
-        expect(await process.exitCode.timeout(const Duration(seconds: 5)), -9);
-      },
-      skip: skip,
-    );
-
-    test('ошибка второго снимка: SIGKILL по первому снимку — корень и его '
-        'потомок не живы, вызов завершается ProcessException', () async {
-      final real = psExecutable;
-      expect(real, isNotNull, reason: 'на хосте тестов нужен ps');
-      // Первый запуск — настоящий `ps`, дальше — ошибка (второй снимок после
-      // паузы).
-      final ps = writeScript(
-        tmp,
-        'ps',
-        'n=\$(cat "${tmp.path}/count" 2>/dev/null || echo 0)\n'
-            'n=\$((n+1)); echo \$n > "${tmp.path}/count"\n'
-            'if [ \$n -eq 1 ]; then exec "$real" "\$@"; fi\n'
-            'exit 1',
-      );
-      // Корень с потомком `sleep`, оба игнорируют `SIGTERM`.
-      final process = await stubborn('sleep 600 & echo \$!; wait');
-      final lines = StreamIterator(
-        process.stdout
-            .transform(const SystemEncoding().decoder)
-            .transform(const LineSplitter()),
-      );
-      addTearDown(lines.cancel);
-      expect(await lines.moveNext(), isTrue);
-      expect(await lines.moveNext(), isTrue);
-      final child = int.parse(lines.current);
-      addTearDown(() => Process.killPid(child, ProcessSignal.sigkill));
-      expect(isProcessAlive(child), isTrue);
-
-      await expectLater(
-        terminateTree(
-          process,
-          ps: ps,
-          grace: const Duration(milliseconds: 300),
-        ),
-        throwsA(isA<ProcessException>()),
-      );
-
-      expect(await process.exitCode.timeout(const Duration(seconds: 5)), -9);
-      expect(await waitUntilGone(child), isTrue, reason: 'потомок жив');
-    }, skip: skip);
-  });
-
   group('exec по таймауту без ps', () {
     test('ExecError(timeout), а не исключение; процесс shell не жив', () async {
       final cwd = tmp.resolveSymbolicLinksSync();
-      final env = LocalExecutionEnv(cwd: cwd, ps: '/nonexistent/ps');
+      final env = LocalExecutionEnv(
+        cwd: cwd,
+        processTree: const ProcessTree.withSeams(psPaths: ['/nonexistent/ps']),
+      );
 
       final result = await env.exec(
         'echo \$\$; exec sleep 30',

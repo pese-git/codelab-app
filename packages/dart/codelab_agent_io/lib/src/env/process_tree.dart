@@ -1,3 +1,17 @@
+/// Помощники пробы процессов (`LocalProcessProbe`): таблица `pid → ppid`,
+/// поиск `ps` и `kill` по абсолютным путям, запуск со сроком и сигналы по pid.
+///
+/// Почему отдельно: завершение дерева дочерних процессов агента (`exec`,
+/// фоновые задачи, MCP stdio) переведено на `ProcessTree` пакета
+/// `codelab_process` (design.md change `add-client-process-tree-termination`,
+/// D9). Проба сирот завершает процесс, который агенту не ребёнок (pid из
+/// журнала), и у неё другой контракт: fail-closed, защита своего процесса и
+/// предков, крайний срок 6,5 с (`add-background-jobs`, D13.9; решение Q4).
+///
+/// Как использовать: файл не экспортируется барелем; его импортируют
+/// `process_probe.dart` и тесты пробы.
+library;
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -26,9 +40,9 @@ String? firstExistingTool(List<String> paths) {
   return null;
 }
 
-/// `ps` для обхода дерева: первый существующий из [psSearchPaths]; поиск идёт
-/// один раз и общий для пробы процессов, остановки `exec` и stdio-серверов
-/// MCP (D13.9). `null` — `ps` нет в списке.
+/// `ps` пробы сирот: первый существующий из [psSearchPaths]; поиск идёт один
+/// раз (D13.9). Остановка `exec` и stdio-серверов MCP им не пользуется — у неё
+/// свой `ps` в `ProcessTree` (`codelab_process`). `null` — `ps` нет в списке.
 final String? psExecutable = firstExistingTool(psSearchPaths);
 
 /// `kill` для `kill -0` пробы: первый существующий из [killSearchPaths].
@@ -38,9 +52,8 @@ final String? killExecutable = firstExistingTool(killSearchPaths);
 /// `add-background-jobs`, D13.9, мера 9; решение Q15).
 ///
 /// Почему: зависший `ps` (подложенный или просто залипший) иначе держал бы
-/// остановку `exec`, MCP-сервера и восстановление сирот, а его процессы
-/// копились бы. Как использовать: все запуски внешних программ пакета идут
-/// через [runTool]; по истечении срока процесс получает `SIGKILL` (это наш
+/// восстановление сирот (проба `LocalProcessProbe`), а его процессы копились
+/// бы. Как использовать: запуски внешних программ пробы идут через [runTool]; по истечении срока процесс получает `SIGKILL` (это наш
 /// ребёнок), и вызов завершается [ProcessException].
 const toolRunTimeout = Duration(seconds: 2);
 
@@ -80,87 +93,6 @@ Future<ProcessResult> runTool(
     );
   }
   return ProcessResult(process.pid, code, await stdout, await stderr);
-}
-
-/// Завершение дерева процессов, запущенного самим агентом
-/// (`agent-core-architecture` §4.6, шаг 6).
-///
-/// Почему так: Dart не умеет запустить процесс в новой группе процессов,
-/// поэтому потомки находятся по снимку таблицы процессов и получают сигнал за
-/// один проход — иначе убитый родитель отдаст детей init, и они выпадут из
-/// следующего снимка.
-///
-/// Для чего: останавливает процесс `exec` по таймауту, `job_kill`
-/// (`LocalExecutionEnv`) и корень stdio-сервера MCP (`StdioProcessTransport`).
-///
-/// Без снимка (мягкая деградация, D13.9, мера 3): корень — наш ребёнок, и его
-/// останавливает handle `Process`, а не pid из таблицы. Если снимок не
-/// получен (`ps` нет в [psSearchPaths], ненулевой код, срок), корень получает
-/// `SIGTERM`, ждёт до [grace] и `SIGKILL`, после чего вызов завершается
-/// исходной ошибкой: не обойдены только потомки, и вызывающий узнаёт об этом.
-/// Ошибка второго снимка (после паузы) — `SIGKILL` по первому снимку и та же
-/// ошибка. [ps] — путь к `ps` вместо [psExecutable] (шов тестов, как у
-/// [processParents]).
-Future<void> terminateTree(
-  Process process, {
-  Duration grace = const Duration(seconds: 2),
-  String? ps,
-}) async {
-  if (Platform.isWindows) {
-    await Process.run('taskkill', ['/T', '/F', '/PID', '${process.pid}']);
-    return;
-  }
-  final List<int> family;
-  try {
-    family = [process.pid, ...await descendantsOf(process.pid, ps: ps)];
-  } on Object {
-    // Снимка нет: корень останавливается по handle, потомки не обходятся.
-    process.kill(ProcessSignal.sigterm);
-    final exited = await process.exitCode
-        .then((_) => true)
-        .timeout(grace, onTimeout: () => false);
-    if (!exited) process.kill(ProcessSignal.sigkill);
-    rethrow;
-  }
-  for (final pid in family) {
-    Process.killPid(pid, ProcessSignal.sigterm);
-  }
-  final exited = await process.exitCode
-      .then((_) => true)
-      .timeout(grace, onTimeout: () => false);
-  final Set<int> survivors;
-  try {
-    survivors = {...family, ...await _descendantsOfAny(family, ps)};
-  } on Object {
-    // Второй снимок не получен: добиваем то, что нашли первым. Вышедший
-    // корень не трогаем: его pid мог уйти другому процессу.
-    for (final pid in family) {
-      if (exited && pid == process.pid) continue;
-      Process.killPid(pid, ProcessSignal.sigkill);
-    }
-    rethrow;
-  }
-  if (exited) {
-    survivors.remove(process.pid);
-  }
-  for (final pid in survivors) {
-    Process.killPid(pid, ProcessSignal.sigkill);
-  }
-}
-
-Future<Set<int>> _descendantsOfAny(List<int> roots, String? ps) async {
-  final children = childrenOf(await processParents(ps: ps));
-  final out = <int>{};
-  final queue = [...roots];
-  while (queue.isNotEmpty) {
-    final pid = queue.removeLast();
-    for (final child in children[pid] ?? const <int>[]) {
-      if (out.add(child)) {
-        queue.add(child);
-      }
-    }
-  }
-  return out;
 }
 
 /// Таблица `pid → ppid` из `ps -A -o pid=,ppid=`.
@@ -210,29 +142,10 @@ String _requirePs(String? ps) {
   return path;
 }
 
-/// Потомки [root] (без него самого) на сейчас; пусто на Windows, где дерево
-/// снимает `taskkill /T`.
-///
-/// Зачем отдельно от [terminateTree]: снимок берётся ДО того, как корень
-/// выйдет, — после выхода корня потомки отдаются init и в таблице процессов
-/// уже не связаны с ним (stdio-транспорт MCP, D9). Ошибка снимка
-/// пробрасывается ([processParents]); вызывающий решает, что делать без
-/// потомков. [ps] — см. [processParents].
-Future<List<int>> descendantsOf(int root, {String? ps}) async {
-  if (Platform.isWindows) {
-    return const [];
-  }
-  final children = childrenOf(await processParents(ps: ps));
-  final out = <int>[root];
-  for (var i = 0; i < out.length; i++) {
-    out.addAll(children[out[i]] ?? const []);
-  }
-  return out.skip(1).toList();
-}
-
 /// Завершает [pids], если они ещё живы: `SIGTERM`, ожидание до [grace] и
-/// `SIGKILL` оставшимся. Для потомков, переживших корень: они уже не наши
-/// дети, поэтому выход определяется по таблице процессов. [ps] — см.
+/// `SIGKILL` оставшимся. Служит пробе сирот (`LocalProcessProbe`): сироты не
+/// наши дети, поэтому выход определяется по таблице процессов. Остановку
+/// `exec` и MCP-серверов ведёт `ProcessTree.terminate` (`codelab_process`). [ps] — см.
 /// [processParents].
 ///
 /// [deadline] — крайний срок действия, отсчитываемый от входа в функцию
@@ -240,8 +153,7 @@ Future<List<int>> descendantsOf(int root, {String? ps}) async {
 /// [TimeoutException] — внешний срок ядра уже истёк, и поздний сигнал пришёл
 /// бы после записанного исхода. Срок и пауза измеряются `Stopwatch`
 /// (монотонные часы): перевод настенных часов не сдвигает ни срок, ни паузу
-/// перед `SIGKILL`. `null` — прежнее поведение (MCP: потомки своего ребёнка,
-/// внешнего срока ядра нет). Проверка присутствия по таблице fail-closed
+/// перед `SIGKILL`. `null` — без внешнего срока. Проверка присутствия по таблице fail-closed
 /// ([processParents]): ошибка `ps` — исключение, а не «все мертвы».
 Future<void> terminatePids(
   List<int> pids, {

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/testing.dart';
 import 'package:codelab_agent_io/codelab_agent_io.dart';
+import 'package:codelab_process/codelab_process.dart';
 import 'package:test/test.dart';
 
 import '../support/tool_scripts.dart';
@@ -35,7 +36,7 @@ void main() {
       hostPaths: localHostPaths,
       environment: Platform.environment,
       logger: logger,
-      ps: '/nonexistent/ps',
+      processTree: ProcessTree.withSeams(psPaths: const ['/nonexistent/ps']),
     );
     final pid = process.pid;
     addTearDown(() => Process.killPid(pid, ProcessSignal.sigkill));
@@ -63,7 +64,7 @@ void main() {
       hostPaths: localHostPaths,
       environment: Platform.environment,
       logger: logger,
-      ps: '/nonexistent/ps',
+      processTree: ProcessTree.withSeams(psPaths: const ['/nonexistent/ps']),
     );
     process.stdout.listen((_) {});
     process.stderr.listen((_) {});

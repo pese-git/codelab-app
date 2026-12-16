@@ -21,7 +21,7 @@
 ## 2. Границы
 
 * `lib/**` НЕ ДОЛЖЕН импортировать `package:flutter/`; `dart:io` и `package:codelab_acp_transports/io.dart` разрешены (правило в `codelab_architecture_tests/test/support/rules.dart`).
-* `dependencies` — только подмножество `{codelab_client_core, codelab_client_acp, codelab_acp_protocol, codelab_acp_transports, path, meta}` (`pubspec_allowlist_test.dart`). Расширение — через OpenSpec change.
+* `dependencies` — только подмножество `{codelab_client_core, codelab_client_acp, codelab_acp_protocol, codelab_acp_transports, codelab_process, path, meta}` (`pubspec_allowlist_test.dart`). Расширение — через OpenSpec change.
 * Политики здесь нет: правила очереди, проекции, недавних проектов и профилей — в kit; пакет только переносит их на файлы, процессы и сокеты.
 * Секреты в файлы не пишутся: профиль хранит `tokenRef`, значение даёт `SecretSource` при открытии транспорта.
 * Запись JSON-файлов (`stores/json_file.dart`) — во временный файл в том же каталоге с `flush: true` до `rename`: после сбоя питания остаётся целый старый или целый новый файл.

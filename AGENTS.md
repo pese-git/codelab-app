@@ -188,6 +188,7 @@ AI-agent обязан интерпретировать эти формулиро
     │   ├── codelab_agent_mcp/
     │   ├── codelab_setup/
     │   ├── codelab_embedded/
+    │   ├── codelab_process/
     │   └── codelab_architecture_tests/
     └── flutter/
         └── codelab_ui/
@@ -197,6 +198,7 @@ AI-agent обязан интерпретировать эти формулиро
 
 * `codelab_acp_protocol` — типизированные модели ACP JSON-RPC, codecs и validation; правила — во вложенном `AGENTS.md` пакета.
 * `codelab_acp_transports` — заменяемые ACP transports (stdio, WebSocket, тестовые); правила — во вложенном `AGENTS.md` пакета.
+* `codelab_process` — завершение дерева дочерних процессов (`ProcessTree`: `SIGTERM`, общий срок, повторный снимок, `SIGKILL`; `taskkill` на Windows) для клиента и агента (ADR-0002: пакет без стороны, лист графа); чистый Dart с `dart:io`, `dependencies` — только `meta`, без `package:codelab_*`; зависеть от него могут только `codelab_acp_transports` (импорт только из `lib/src/io/`), `codelab_client_io` и `codelab_agent_io`; `package:codelab_process/` web-небезопасен (`webUnsafe` сторожа), основные барели web-безопасных пакетов его не импортируют; правила — во вложенном `AGENTS.md` пакета.
 * `codelab_acp_testing` — fixtures, fake transports и helpers для conformance-тестов; правила — во вложенном `AGENTS.md` пакета.
 * `codelab_client_acp` — протокольный клиент `AcpClientApplication`: domain, application state и use cases ACP-клиента; правила — во вложенном `AGENTS.md` пакета.
 * `codelab_client_core` — общий клиентский слой без UI для app и CLI, web-безопасный: рабочее пространство, соединение, сессии, транскрипт, очередь промптов, одобрения, опции и команды агента, инспектор, диагностика, порты хранилищ; владелец клиентского состояния — Cubit-ы app только отображают его; правила — во вложенном `AGENTS.md` пакета.

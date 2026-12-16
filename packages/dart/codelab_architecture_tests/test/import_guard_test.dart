@@ -2120,4 +2120,104 @@ void main() {
 
     expect(unrestrictedPathImports(file), hasLength(1));
   });
+
+  // Пакет `codelab_process` (design.md change `add-client-process-tree-termination`,
+  // D10): `dart:io` по назначению, поэтому его префикс в `webUnsafe`, а сам
+  // пакет — лист графа без стороны.
+  group('codelab_process (D10)', () {
+    const processImport =
+        "import 'package:codelab_process/codelab_process.dart';\n";
+
+    List<String> scanRule(Directory tmp, String dir) {
+      final rule = rules.firstWhere((r) => r.dir == dir);
+      return scan(
+        tmp.path,
+        PackageRule(
+          '.',
+          forbidden: rule.forbidden,
+          exclude: rule.exclude,
+          sealExclude: rule.sealExclude,
+        ),
+      );
+    }
+
+    test('the main barrel of the transports does not import it, lib/src/io/ '
+        'may', () {
+      final tmp = Directory.systemTemp.createTempSync('guard_process_tr_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      writeLib(tmp, 'codelab_acp_transports.dart', processImport);
+      writeLib(tmp, 'src/io/stdio_acp_transport.dart', processImport);
+
+      final violations = scanRule(tmp, 'packages/dart/codelab_acp_transports');
+
+      expect(violations, hasLength(1));
+      expect(
+        violations.single,
+        endsWith(
+          'lib/codelab_acp_transports.dart:1 -> '
+          'package:codelab_process/codelab_process.dart',
+        ),
+      );
+    });
+
+    test('the client kit does not import it', () {
+      final tmp = Directory.systemTemp.createTempSync('guard_process_kit_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      writeLib(tmp, 'src/connection/runner.dart', processImport);
+
+      final violations = scanRule(tmp, 'packages/dart/codelab_client_core');
+
+      expect(violations, hasLength(1));
+      expect(violations.single, contains('package:codelab_process/'));
+    });
+
+    test('the web-safe agent packages and bridges do not import it', () {
+      for (final dir in [
+        'packages/dart/codelab_agent_core',
+        'packages/dart/codelab_agent_acp',
+        'packages/dart/codelab_agent_mcp',
+        'packages/dart/codelab_client_acp',
+      ]) {
+        final tmp = Directory.systemTemp.createTempSync('guard_process_ws_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+        writeLib(tmp, 'src/x.dart', processImport);
+
+        expect(scanRule(tmp, dir), isNotEmpty, reason: dir);
+      }
+    });
+
+    test('the IO packages may import it', () {
+      for (final dir in [
+        'packages/dart/codelab_client_io',
+        'packages/dart/codelab_agent_io',
+      ]) {
+        final tmp = Directory.systemTemp.createTempSync('guard_process_io_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+        writeLib(tmp, 'src/x.dart', processImport);
+
+        expect(scanRule(tmp, dir), isEmpty, reason: dir);
+      }
+    });
+
+    test('the package itself knows no side and no other package', () {
+      final tmp = Directory.systemTemp.createTempSync('guard_process_leaf_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      writeLib(
+        tmp,
+        'src/a.dart',
+        "import 'package:codelab_client_acp/codelab_client_acp.dart';\n"
+            "import 'package:codelab_agent_core/codelab_agent_core.dart';\n"
+            "import 'package:flutter/widgets.dart';\n"
+            // Самоимпорт тоже запрещён: внутри `lib/` импорты относительные.
+            "import 'package:codelab_process/codelab_process.dart';\n"
+            "import 'dart:io';\n",
+      );
+
+      final violations = scanRule(tmp, 'packages/dart/codelab_process');
+
+      // `dart:io` пакету разрешён: он завершает процессы.
+      expect(violations, hasLength(4));
+      expect(violations, isNot(contains(contains('dart:io'))));
+    });
+  });
 }

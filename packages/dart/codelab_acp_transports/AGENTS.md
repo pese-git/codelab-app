@@ -17,6 +17,7 @@
 
 * `package:codelab_acp_transports/codelab_acp_transports.dart` ДОЛЖЕН оставаться web-безопасным; `dart:io` и другие запрещённые URI в нём недопустимы (корневой `AGENTS.md` §5; сторож — `rules.dart`, `webUnsafe`, `exclude: lib/io.dart, lib/src/io/`).
 * IO-транспорты (`StdioAcpTransport`, `WebSocketAcpTransport`) живут в `package:codelab_acp_transports/io.dart` и импортируются только composition root и тестами (§5).
+* Зависимость `codelab_process` (пакет без стороны, `dart:io`: завершение дерева процессов) импортируется только из `lib/src/io/` (`StdioAcpTransport`); основной барель её не видит: пакет в `webUnsafe` сторожа (design.md change `add-client-process-tree-termination`, D10). Тип `ProcessTreeTermination` виден потребителям только через `io.dart` в сигнатуре `onTreeTerminated`.
 * Пакет — чистый Dart, без Flutter (§5).
 * `codelab_acp_testing` подключается только как `dev_dependency` (§5).
 

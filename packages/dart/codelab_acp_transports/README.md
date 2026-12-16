@@ -17,6 +17,7 @@ flowchart LR
   proto["codelab_acp_protocol"]
   transports["codelab_acp_transports"]
   testing["codelab_acp_testing"]
+  process["codelab_process"]
   clientacp["codelab_client_acp"]
   clientcore["codelab_client_core"]
   clientio["codelab_client_io"]
@@ -25,6 +26,7 @@ flowchart LR
   apps["apps/codelab_desktop, codelab_cli, codelab_agent"]
 
   transports --> proto
+  transports --> process
   testing --> transports
   clientacp --> transports
   clientcore --> transports
@@ -55,10 +57,12 @@ flowchart LR
 
 | Часть | Сторона | Для чего |
 |---|---|---|
-| `StdioAcpTransport` | клиент | запускает агента дочерним процессом, строка stdout — одно сообщение |
+| `StdioAcpTransport` | клиент | запускает агента дочерним процессом, строка stdout — одно сообщение; `close()` завершает агента вместе с потомками, итог уходит в необязательный `onTreeTerminated` |
 | `WebSocketAcpTransport` | клиент | подключается к `ws://…`, токен уходит заголовком |
 | `StdioServerAcpTransport` | агент | читает stdin и пишет в stdout своего процесса |
 | `WebSocketServerAcpTransport` | агент | переносит кадры по уже принятому `WebSocket` |
+
+Пакет зависит от [`codelab_process`](../codelab_process/README.md) (завершение дерева процессов агента) только в `lib/src/io/`: основной барель остаётся web-безопасным. Порядок и сроки закрытия stdio — в [проекте транспортов](doc/01-design.md#stdioacptransport-клиент-запускает-агента).
 
 Серверные транспорты на плохой кадр отвечают ошибкой JSON-RPC (`-32700`, `-32600`) и не рвут соединение; клиентские при неразбираемом кадре переходят в `failed`.
 

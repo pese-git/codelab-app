@@ -30,10 +30,36 @@ import 'process_tree.dart';
 /// [killSearchPaths], а не по `PATH` (мера 3); без `kill` `isAlive` даёт
 /// `true`, без `ps` `startTime` даёт `null`, а `terminateTree` не шлёт
 /// сигналов и завершается ошибкой. `terminateTree` не трогает свой процесс и
-/// его предков (мера 2). Поиск `ps` общий с остановкой `exec` и stdio-серверов
-/// MCP (`process_tree.dart`).
+/// его предков (мера 2). Поиск `ps` и `kill` — помощники `process_tree.dart`,
+/// которые служат только этой пробе (остановку `exec` и MCP-серверов ведёт
+/// `ProcessTree` из `codelab_process`).
 final class LocalProcessProbe implements ProcessProbe {
-  LocalProcessProbe() : _ps = psExecutable, _kill = killExecutable;
+  LocalProcessProbe()
+    : _ps = psExecutable,
+      _kill = killExecutable,
+      _isWindows = Platform.isWindows,
+      _environment = null,
+      _fileExists = null,
+      _runTaskkill = null;
+
+  /// Проба с подменённой платформой и окружением: только для теста
+  /// «`taskkill` по абсолютному пути» (design.md change
+  /// `add-client-process-tree-termination`, D6, задача 5.4). Публичный
+  /// конструктор остаётся без аргументов; `ps` и `kill` на подменённой
+  /// платформе не используются.
+  @visibleForTesting
+  LocalProcessProbe.withPlatform({
+    required bool isWindows,
+    Map<String, String>? environment,
+    bool Function(String path)? fileExists,
+    Future<ProcessResult> Function(String executable, List<String> arguments)?
+    runTaskkill,
+  }) : _ps = null,
+       _kill = null,
+       _isWindows = isWindows,
+       _environment = environment,
+       _fileExists = fileExists,
+       _runTaskkill = runTaskkill;
 
   /// Проба с подменённым списком путей `ps` и `kill`: только для тестов
   /// («нет ps и kill из списка», D13.9).
@@ -42,11 +68,26 @@ final class LocalProcessProbe implements ProcessProbe {
     required List<String> psPaths,
     required List<String> killPaths,
   }) : _ps = firstExistingTool(psPaths),
-       _kill = firstExistingTool(killPaths);
+       _kill = firstExistingTool(killPaths),
+       _isWindows = Platform.isWindows,
+       _environment = null,
+       _fileExists = null,
+       _runTaskkill = null;
 
   /// Найденные `ps` и `kill`; `null` — данные недоступны (D13.9, мера 3).
   final String? _ps;
   final String? _kill;
+
+  /// Платформа и окружение: шов теста Windows-ветки (без Windows-среды её не
+  /// проверить). `null`-значения — настоящие `Platform` и файловая система.
+  final bool _isWindows;
+  final Map<String, String>? _environment;
+  final bool Function(String path)? _fileExists;
+  final Future<ProcessResult> Function(
+    String executable,
+    List<String> arguments,
+  )?
+  _runTaskkill;
 
   /// Одно имя и для записи `job`, и для сравнения при восстановлении, поэтому
   /// нормализация не нужна (D13.1).
@@ -56,11 +97,11 @@ final class LocalProcessProbe implements ProcessProbe {
   /// Pid этого процесса агента (`ownerPid`, D13.8). На Windows `null`: там
   /// `isAlive` всегда `true`, и записанный владелец считался бы живым вечно.
   @override
-  int? get pid => Platform.isWindows ? null : io.pid;
+  int? get pid => _isWindows ? null : io.pid;
 
   @override
   Future<bool> isAlive(int pid) async {
-    if (Platform.isWindows) return true;
+    if (_isWindows) return true;
     final kill = _kill;
     if (kill == null) return true;
     try {
@@ -79,7 +120,7 @@ final class LocalProcessProbe implements ProcessProbe {
 
   @override
   Future<DateTime?> startTime(int pid) async {
-    if (Platform.isWindows) return null;
+    if (_isWindows) return null;
     final ps = _ps;
     if (ps == null) return null;
     try {
@@ -108,8 +149,26 @@ final class LocalProcessProbe implements ProcessProbe {
   Future<TreeTermination> terminateTree(int pid) async {
     // Монотонные часы: срок не зависит от перевода времени (мера 9).
     final watch = Stopwatch()..start();
-    if (Platform.isWindows) {
-      await Process.run('taskkill', ['/T', '/F', '/PID', '$pid']);
+    if (_isWindows) {
+      // Только абсолютный `%SystemRoot%\System32\taskkill.exe`: поиск по имени
+      // идёт через текущий каталог и `PATH`, и подложенный `taskkill.exe` в
+      // рабочей папке запустился бы с правами агента (D6; то же, от чего `ps`
+      // защищён абсолютным путём, D13.9, мера 3). Недопустимый `SystemRoot` —
+      // ошибка без запуска, как отсутствие `ps` на POSIX. Срок запуска —
+      // `runTool` (2 с).
+      final taskkill = _taskkillPath();
+      if (taskkill == null) {
+        throw ProcessException(
+          'taskkill',
+          const [],
+          'SystemRoot does not point to taskkill.exe',
+        );
+      }
+      final arguments = ['/T', '/F', '/PID', '$pid'];
+      await (_runTaskkill ?? (exe, args) => runTool(exe, args))(
+        taskkill,
+        arguments,
+      );
       return TreeTermination.attempted;
     }
     // Без `ps` снимка нет, а сигналы «вслепую» недопустимы: ошибка до первого
@@ -155,6 +214,24 @@ final class LocalProcessProbe implements ProcessProbe {
       deadline: _signalDeadline - watch.elapsed,
     );
     return TreeTermination.attempted;
+  }
+
+  /// Путь `taskkill.exe` по `SystemRoot` или `null`.
+  ///
+  /// Правило то же, что в `ProcessTree` пакета `codelab_process` (D6):
+  /// абсолютный путь с буквой диска, без `..`, файл существует. Правило
+  /// повторено здесь, а не вынесено: `ProcessTree` не публикует его, а проба
+  /// сирот — отдельный контракт (D9, Q4).
+  String? _taskkillPath() {
+    final root = (_environment ?? Platform.environment)['SystemRoot'];
+    if (root == null || !RegExp(r'^[A-Za-z]:[\\/]').hasMatch(root)) {
+      return null;
+    }
+    if (root.split(RegExp(r'[\\/]')).contains('..')) return null;
+    final path =
+        '${root.replaceFirst(RegExp(r'[\\/]+$'), '')}\\System32\\taskkill.exe';
+    final exists = _fileExists ?? (String p) => File(p).existsSync();
+    return exists(path) ? path : null;
   }
 
   /// Крайний срок сигналов `terminateTree`: меньше внешнего срока ядра 7 с

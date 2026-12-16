@@ -4,12 +4,13 @@ import 'dart:io' as io;
 import 'dart:typed_data';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
+import 'package:codelab_process/codelab_process.dart';
 import 'package:meta/meta.dart';
 
 import 'local_host_paths.dart';
 import 'child_process.dart';
 import 'output_buffer.dart';
-import 'process_tree.dart';
+import 'tree_walk_failed.dart';
 
 const _tailLimit = 64 * 1024;
 const _pipeGrace = Duration(seconds: 1);
@@ -55,14 +56,14 @@ final class LocalExecutionEnv
     HostPaths? hostPaths,
     String? shell,
     Map<String, String>? hostEnvironment,
-    @visibleForTesting String? ps,
+    @visibleForTesting ProcessTree processTree = const ProcessTree(),
     Logger? logger,
   }) : this._(
          cwd,
          hostPaths ?? localHostPaths,
          shell,
          hostEnvironment,
-         ps,
+         processTree,
          logger,
        );
 
@@ -71,7 +72,7 @@ final class LocalExecutionEnv
     this.hostPaths,
     String? shell,
     Map<String, String>? hostEnvironment,
-    this._ps,
+    this._tree,
     this._logger,
   ) : _shell = shell ?? (hostPaths.isWindows ? 'cmd.exe' : '/bin/sh'),
       _hostEnvironment = hostEnvironment ?? io.Platform.environment,
@@ -86,9 +87,11 @@ final class LocalExecutionEnv
   final String _shell;
   final Map<String, String> _hostEnvironment;
 
-  /// Путь к `ps` вместо найденного по умолчанию: шов тестов «без ps»
-  /// (D13.9, мера 3); `null` — как у публичного конструктора.
-  final String? _ps;
+  /// Завершение дерева потомков (`codelab_process`, change
+  /// `add-client-process-tree-termination`, D9). Шов тестов «без ps» и
+  /// Windows — `ProcessTree.withSeams`; публичный конструктор берёт
+  /// системную реализацию.
+  final ProcessTree _tree;
 
   /// Логгер хоста для `exec.tree_walk_failed` (D13.9, меры 3 и 6); `null` —
   /// ошибка снимка дерева не пишется (тесты, одноразовые окружения).
@@ -332,14 +335,13 @@ final class LocalExecutionEnv
     final end = await ended.future;
     timer?.cancel();
     if (end is! _Exited) {
-      // Остановка корня не зависит от `ps` (D13.9, мера 3): ошибка снимка
-      // означает лишь необойдённых потомков, а результат остаётся обычным
-      // таймаутом или отменой (D10), а не исключением из `exec`.
-      try {
-        await terminateTree(process, ps: _ps);
-      } on Object {
-        // Корень уже остановлен по handle; потомки не обойдены. Без полей и
-        // текста ошибки: в нём мог бы оказаться путь `ps` (D9, D13.9).
+      // Остановка корня не зависит от `ps` (D13.9, мера 3): `terminate`
+      // исключений не бросает, а статус `failed` означает лишь необойдённых
+      // потомков; результат остаётся обычным таймаутом или отменой (D10), а не
+      // исключением из `exec`. Срок 2 с общий для всего дерева (D2, D9).
+      final termination = await _tree.terminate(process);
+      if (termination.snapshot == ProcessTreeStatus.failed) {
+        // Без полей и текста ошибки: в нём мог бы оказаться путь `ps`.
         _logTreeWalkFailed(_logger);
       }
     }
@@ -431,13 +433,13 @@ final class LocalExecutionEnv
   /// `add-background-jobs`, D3): возвращается сразу после старта процесса.
   ///
   /// Вывод идёт потоком [_LocalBackgroundProcess.chunks], остановка — через
-  /// `terminateTree` (§4.6, шаг 6).
+  /// `ProcessTree.terminate` (§4.6, шаг 6; D9).
   @override
   Future<Result<BackgroundProcess, ExecError>> spawn(
     String command,
     BackgroundExecOptions options,
   ) async => switch (await _start(command, options.cwd, options.env)) {
-    Ok(:final value) => Ok(_LocalBackgroundProcess(value, _ps, _logger)),
+    Ok(:final value) => Ok(_LocalBackgroundProcess(value, _tree, _logger)),
     Err(:final error) => Err(error),
   };
 }
@@ -471,7 +473,7 @@ final class _Cancelled extends _End {
 /// зовёт [kill] и [release]; оба идемпотентны. Выход определяется по
 /// `exitCode` процесса: отрицательный код — сигнал.
 final class _LocalBackgroundProcess implements BackgroundProcess {
-  _LocalBackgroundProcess(this._process, this._ps, this._logger) {
+  _LocalBackgroundProcess(this._process, this._tree, this._logger) {
     final decoder = Utf8Decoder(allowMalformed: true);
     // Два пайпа в один поток: порядок чанков — порядок поступления.
     _subscriptions = [
@@ -491,7 +493,7 @@ final class _LocalBackgroundProcess implements BackgroundProcess {
   }
 
   final io.Process _process;
-  final String? _ps;
+  final ProcessTree _tree;
   final Logger? _logger;
   final _chunks = StreamController<String>();
   late final List<StreamSubscription<String>> _subscriptions;
@@ -540,18 +542,18 @@ final class _LocalBackgroundProcess implements BackgroundProcess {
   }();
 
   /// Корень останавливается по handle даже без `ps`; тогда `kill()`
-  /// завершается ошибкой снимка — потомки не обойдены, и менеджер пишет
-  /// `job.kill_failed` (D13.9, мера 3, D4). Ошибка снимка пишется ещё и здесь
-  /// как `exec.tree_walk_failed` (без полей и текста), потом пробрасывается.
+  /// завершается [TreeWalkFailed] — потомки не обойдены, и менеджер пишет
+  /// `job.kill_failed` (D13.9, мера 3, D4). Это же событие пишется здесь как
+  /// `exec.tree_walk_failed` (без полей и текста). Срок потомков — общий 2 с
+  /// от `SIGTERM` (D2, D9); мемоизация [_killing] не даёт второго прохода.
   @override
   Future<void> kill() => _killing ??= _terminate();
 
   Future<void> _terminate() async {
-    try {
-      await terminateTree(_process, ps: _ps);
-    } on Object {
+    final termination = await _tree.terminate(_process);
+    if (termination.snapshot == ProcessTreeStatus.failed) {
       _logTreeWalkFailed(_logger);
-      rethrow;
+      throw const TreeWalkFailed();
     }
   }
 
