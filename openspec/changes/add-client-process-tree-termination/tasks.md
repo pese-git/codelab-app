@@ -189,7 +189,7 @@
 
 ## 9. Ручная проверка
 
-- [ ] 9.1 `[desktop]` macOS, сборка `--profile` (не `test:e2e:app:*`; D11). Внешний stdio-агент (`codelab-agent serve --stdio` или фикстура) выполняет `terminal/create` с `sh -c "sleep 600 & wait"`. Затем:
+- [x] 9.1 `[desktop]` macOS, сборка `--profile` (не `test:e2e:app:*`; D11). Внешний stdio-агент (`codelab-agent serve --stdio` или фикстура) выполняет `terminal/create` с `sh -c "sleep 600 & wait"`. Затем:
   - `terminal/kill` → `ps -o pid,ppid,command -A`: `sleep 600` нет;
   - повторить с Cmd+Q вместо `terminal/kill`: app вышел ≤ 6 с, сирот нет, в журнале `terminal_process_tree_terminated`;
   - встроенный агент: `exec` `sh -c "sleep 600 & wait"` посреди хода, Cmd+Q — сирот нет;

@@ -427,6 +427,22 @@ Allowlist `codelab_acp_transports` в сторже нет (как и сейча�
   - Cmd+Q;
   - `ps -o pid,ppid,command -A` — `sleep 600` нет.
 
+**Итог ручной проверки 9.1 (2026-12-16, macOS, сборка `--profile`, `develop` + ветка `feature/process-tree-termination`).** Журнал — `application.log` приложения, процессы — `ps -A`/`pgrep` после каждого сценария.
+
+| Сценарий | Результат |
+|---|---|
+| Внешний stdio-агент (`dart compile exe` бинарь `codelab-agent serve --stdio`, профиль `stdio:`), `terminal/create` → `sh -c "sleep 600 & wait"`, остановка терминала (`terminal/kill`) | `sleep 600` в процессах нет; `terminal_process_tree_terminated {descendants: 1, killed: 0, snapshot: ok}` |
+| То же, вместо остановки Cmd+Q | `app.exit_requested` → `app.exit_closed` за 179 мс (предел 6 с); `sleep 600`, `codelab-agent` и приложения в процессах нет; `terminal_process_tree_terminated {descendants: 1, killed: 0, snapshot: ok}` |
+| Встроенный агент, `exec` (клиентский терминал, `exec: client`) посреди хода, Cmd+Q | выход за 130 мс; `terminal_processes_killed {count: 1, reason: dispose}`, задача `lost`; `sleep 600` в процессах нет |
+| Встроенный агент, фоновая задача, остановка пользователем | задача `killed` (`SIGTERM`, `killed_by: user`, 1,2 с); `sleep 600` в процессах нет |
+
+Что осталось за рамками прогона:
+
+- В журнале нет аргументов команды терминала (так задумано), поэтому текст команды в сценариях со встроенным агентом подтверждён только словами проверяющего, а не журналом.
+- Для встроенного агента клиентское `terminal_process_tree_terminated` не пишется (раннер с внедрённым `start`), как и предусмотрено дельтой `acp-terminal-client`; «сирот нет» там подтверждено только по `ps`.
+- `stdio_agent_tree_terminated` в прогоне не появился: агент вышел по EOF вместе со своим MCP-сервером, сигналы не понадобились, и по `_report` событие не пишется (D8). Критерием 9.1 оно не является.
+- Windows (`taskkill`, форма вызова в `CreateProcessW`) не проверялась — задачи 1.4a и 9.2.
+
 ## Risks / Trade-offs
 
 - **Потомки уже вышедшего корня** (`sh -c "server &"` вышел сам; агент или MCP-сервер упал до `close`) не завершаются: связь потеряна в момент выхода корня. Подписки на выход потомков в `dart:io` нет. Linux `PR_SET_CHILD_SUBREAPER` из Dart недоступен без FFI. Остаточный риск. Для `terminal/*` сироту видно: такой потомок держит каналы вывода, и `terminal/wait_for_exit` дочитывает вывод с пределом `_outputDrainTimeout`.
