@@ -6,9 +6,9 @@ import 'package:test/test.dart';
 
 import '../support/fake_background_shell.dart';
 
-/// `SessionBackgroundJobs.lookup` и срезы по ступеням удержания (design.md
+/// `SessionBackgroundJobs.contains` и срезы по ступеням удержания (design.md
 /// change `bound-background-job-memory`, D4, D5; agent-runtime «Доступ хоста к
-/// фоновым задачам сессии»): хост спрашивает `lookup`, прежде чем брать
+/// фоновым задачам сессии»): хост спрашивает `contains`, прежде чем брать
 /// `slice`, потому что `slice` забытой задачи — `StateError`.
 void main() {
   late FakeClock clock;
@@ -27,8 +27,7 @@ void main() {
     host = SessionBackgroundJobs(manager);
   });
 
-  Future<JobSnapshot> finished(String output) async {
-    final process = FakeBackgroundProcess();
+  Future<JobSnapshot> start(FakeBackgroundProcess process) async {
     final result = await manager.start(
       JobSpec(
         toolCallId: 'call',
@@ -38,7 +37,12 @@ void main() {
       ),
       process,
     );
-    final job = (result as Ok<JobSnapshot, String>).value;
+    return (result as Ok<JobSnapshot, String>).value;
+  }
+
+  Future<JobSnapshot> finished(String output) async {
+    final process = FakeBackgroundProcess();
+    final job = await start(process);
     if (output.isNotEmpty) process.emit(output);
     await pumpEventQueue();
     await process.exit(exitCode: 0);
@@ -47,6 +51,33 @@ void main() {
     manager.acknowledgeNotice(job.id);
     return job;
   }
+
+  test('contains checks running and retained jobs without snapshots', () async {
+    final process = FakeBackgroundProcess();
+    final job = await start(process);
+
+    void checkRetained(JobState state) {
+      final before = process.pidReads;
+      expect(manager.contains(job.id), isTrue);
+      expect(host.contains(job.id), isTrue);
+      expect(process.pidReads, before);
+
+      // Контроль счётчика по D1 — lookup должен собрать снимок.
+      expect(host.lookup(job.id)?.state, state);
+      expect(process.pidReads, greaterThan(before));
+    }
+
+    expect(manager.contains('job_unknown'), isFalse);
+    expect(host.contains('job_unknown'), isFalse);
+    checkRetained(JobState.running);
+    await process.exit();
+    await pumpEventQueue();
+    checkRetained(JobState.exited);
+
+    await manager.closeAll();
+    expect(manager.contains(job.id), isFalse);
+    expect(host.contains(job.id), isFalse);
+  });
 
   test('lookup returns the snapshot of a job the manager holds', () async {
     final job = await finished('out\n');
@@ -66,6 +97,8 @@ void main() {
       await finished('out\n');
     }
 
+    expect(manager.contains(first.id), isFalse);
+    expect(host.contains(first.id), isFalse);
     expect(host.lookup(first.id), isNull);
     expect(host.list(), hasLength(32));
     expect(host.list().map((j) => j.id), isNot(contains(first.id)));

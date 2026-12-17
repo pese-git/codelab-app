@@ -305,6 +305,10 @@ final class JobManager {
     _notifyChanged();
   }
 
+  /// Держит ли менеджер задачу [id], без создания снимка (D1).
+  /// В [_knownIds] остаются и забытые задачи, поэтому проверяем только [_jobs].
+  bool contains(JobId id) => _jobs.containsKey(id);
+
   /// Снимок задачи или `null`, если такого id нет в сессии.
   JobSnapshot? lookup(JobId id) {
     final job = _jobs[id];

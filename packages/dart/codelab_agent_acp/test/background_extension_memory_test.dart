@@ -113,6 +113,32 @@ void main() {
           m.params! as Map<String, Object?>,
     ];
 
+    test('таймер и очистка потоков обходятся без снимка задачи', () async {
+      final (job, process) = await startJob();
+      sender.started(job);
+      sender.arm(job.id);
+      await emitFlushed(process, 'a');
+      await emitFlushed(process, 'b');
+      expect(only(outputMethod), hasLength(1));
+
+      // Контроль: снимок через lookup действительно читает pid.
+      final beforeLookup = process.pidReads;
+      expect(host.lookup(job.id), isNotNull);
+      expect(process.pidReads, greaterThan(beforeLookup));
+
+      final beforeTimer = process.pidReads;
+      await senderClock.elapse(backgroundOutputInterval);
+      final timerReads = process.pidReads - beforeTimer;
+      final (other, _) = await startJob();
+      final beforeSweep = process.pidReads;
+      sender.started(other);
+      final sweepReads = process.pidReads - beforeSweep;
+
+      expect(only(outputMethod).map((m) => m['text']), ['a', 'b']);
+      expect(sender.streamCount, 2);
+      expect((timer: timerReads, sweep: sweepReads), (timer: 0, sweep: 0));
+    });
+
     test('40 задач подряд: у каждой свои output и один exit, потоков не '
         'больше, чем задач у менеджера (+1 до следующего события), без '
         'StateError', () async {

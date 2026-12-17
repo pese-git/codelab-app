@@ -133,8 +133,14 @@ final class ControlledProcess implements BackgroundProcess {
   @override
   BackgroundOutputSource get outputSource => BackgroundOutputSource.stream;
 
+  /// Чтения при создании снимка задачи (background-job-contains, D2).
+  int pidReads = 0;
+
   @override
-  int? get pid => 4242;
+  int? get pid {
+    pidReads++;
+    return 4242;
+  }
 
   @override
   String? get terminalId => null;

@@ -92,9 +92,10 @@ Map<String, Object?>? withBackgroundMeta(
 /// отбрасывается никогда (`streaming.md` §14) и уходит после последнего
 /// `output` задачи и после `JobSettled`; ровно один раз на сброс курсоров.
 ///
-/// Память: отправитель держит поток только задач, которые держит `JobManager`
-/// (`SessionBackgroundJobs.lookup`, design.md change
-/// `bound-background-job-memory`, D5). Забытая менеджером задача (завершённых в
+/// Память: отправитель хранит потоки только для задач, которые держит
+/// `JobManager` (`bound-background-job-memory`, D5). [SessionBackgroundJobs.contains]
+/// проверяет наличие без снимка на каждом срабатывании таймера
+/// (`background-job-contains`, D2). Забытая менеджером задача (завершённых в
 /// памяти не больше 32) уходит из [_streams] на ближайшем событии — [started],
 /// [settled], [catchUp] или срабатывании отправки; срез у неё не
 /// запрашивается (`slice` неизвестного `id` — `StateError`), а `exit`
@@ -306,12 +307,12 @@ final class BackgroundOutputSender {
   /// Забывает потоки задач, которых менеджер уже не держит (D5).
   ///
   /// Почему: состояние отправителя не должно расти с числом задач сессии, а
-  /// менеджер сообщает о забывании только отсутствием в `lookup`. Вызывается на
+  /// менеджер не шлёт отдельного события о забывании. Вызывается на
   /// событиях отправителя — [started], [settled], [catchUp]; поток, у которого
   /// есть отправка, чистится и по её срабатыванию (`_pump`).
   void _sweepForgotten() {
     for (final stream in _streams.values.toList()) {
-      if (_jobs.lookup(stream.jobId) == null) {
+      if (!_jobs.contains(stream.jobId)) {
         _forget(stream);
       }
     }
@@ -394,7 +395,7 @@ final class BackgroundOutputSender {
       return;
     }
     // Забытая менеджером задача: срез не берётся (D5).
-    if (_jobs.lookup(stream.jobId) == null) {
+    if (!_jobs.contains(stream.jobId)) {
       _forget(stream);
       return;
     }

@@ -13,11 +13,11 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 /// проверяется по счётчику). Design.md change `add-background-jobs`, D3.
 final class FakeBackgroundProcess implements BackgroundProcess {
   FakeBackgroundProcess({
-    this.pid = 4242,
+    int? pid = 4242,
     this.killHangs = false,
     this.killThrows = false,
     this.releaseThrows = false,
-  });
+  }) : _pid = pid;
 
   /// `true` — `kill()` бросает ошибку: проверяются лог `job.kill_failed` и
   /// освобождение слота (§12, ошибки не теряются).
@@ -32,8 +32,16 @@ final class FakeBackgroundProcess implements BackgroundProcess {
   final bool killHangs;
   final _killDone = Completer<void>();
 
+  final int? _pid;
+
+  /// Снимок задачи читает pid, проверка наличия не должна (D1).
+  int pidReads = 0;
+
   @override
-  final int? pid;
+  int? get pid {
+    pidReads++;
+    return _pid;
+  }
 
   @override
   BackgroundEnvKind get kind => BackgroundEnvKind.local;
