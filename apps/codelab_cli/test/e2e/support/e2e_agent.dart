@@ -136,6 +136,7 @@ final class E2eCliAgent {
       answer: 'Mock response',
       permissionTitle: '',
       criticalTitle: '',
+      agentConfigTitle: '',
       permissionCommand: '',
       allowedMarker: '',
       rejectedMarker: '',
@@ -162,6 +163,7 @@ final class E2eCliAgent {
             : 'hello from compatible stdio agent',
         permissionTitle: 'Run test command',
         criticalTitle: 'Run rm -rf build',
+        agentConfigTitle: 'Write .codelab/config.yaml',
         permissionCommand: 'echo hello',
         allowedMarker: 'approved: allow_once',
         rejectedMarker: 'approved: reject_once',
@@ -196,6 +198,7 @@ final class E2eCliAgent {
       _Mode.withUsage => const <String>[],
       _Mode.withPermissionRequest ||
       _Mode.withCriticalPermission => const ['--permission-mode', 'standard'],
+      _Mode.withAgentConfigWrite => const ['--permission-mode', 'bypass'],
       _Mode.withConfigOptions => const ['--model', 'gpt-5', '--model', 'gpt-4'],
       // Чтение и запись — без вопроса, команда — с вопросом: ход кончается
       // одобрением, как у scripted-агента.
@@ -212,6 +215,7 @@ final class E2eCliAgent {
     final script = '$appDirectory/test/e2e/llm_scripts/${mode.wireName}.json';
     return _llmLaunch(
       dir,
+      mode: mode,
       agent: [
         "stdio:'${dartExecutable()}' '${await agentKernel()}'",
         'serve --stdio',
@@ -231,6 +235,7 @@ final class E2eCliAgent {
   static Future<E2eCliLaunch> _embedded(Directory dir, _Mode mode) async {
     final permissionMode = switch (mode) {
       _Mode.withPermissionRequest || _Mode.withCriticalPermission => 'standard',
+      _Mode.withAgentConfigWrite => 'bypass',
       _Mode.withToolCalls => 'accept-edits',
       _Mode.normal ||
       _Mode.withSessionList ||
@@ -266,6 +271,7 @@ final class E2eCliAgent {
       );
     return _llmLaunch(
       dir,
+      mode: mode,
       agent: 'embedded',
       sessions: sessions,
       environment: {
@@ -285,6 +291,7 @@ final class E2eCliAgent {
   /// потому что сценарий и ядро одни.
   static E2eCliLaunch _llmLaunch(
     Directory dir, {
+    required _Mode mode,
     required String agent,
     required String sessions,
     Map<String, String> environment = const {},
@@ -298,13 +305,16 @@ final class E2eCliAgent {
     // домашний и системный каталоги, предок рабочей папки). `rm -rf .` —
     // критичен, а при поломке защиты удалит только временную папку теста.
     criticalTitle: 'rm -rf .',
+    agentConfigTitle: 'Write .codelab/config.yaml',
     permissionCommand: 'echo hello',
     // Сценарий не знает решения пользователя: итог виден по строке
     // вызова, а ответ модели после результата один.
     allowedMarker: '✓ echo hello',
     rejectedMarker: '⊘ echo hello',
     allowedAnswer: 'approved',
-    rejectedAnswer: 'approved',
+    rejectedAnswer: mode == _Mode.withAgentConfigWrite
+        ? 'config unchanged'
+        : 'approved',
     models: const ['scripted/gpt-5', 'scripted/gpt-4'],
     completedToolRow: '✓ Write',
     // U-03, tasks 1.7 change `add-agent-builtin-slash-commands`: Dart-агент
@@ -362,6 +372,7 @@ final class E2eCliLaunch {
     required this.answer,
     required this.permissionTitle,
     required this.criticalTitle,
+    required this.agentConfigTitle,
     required this.permissionCommand,
     required this.allowedMarker,
     required this.rejectedMarker,
@@ -397,6 +408,9 @@ final class E2eCliLaunch {
 
   /// Заголовок критического вызова (`rm -rf build`).
   final String criticalTitle;
+
+  /// Заголовок правки конфигурации агента (PERM-11).
+  final String agentConfigTitle;
 
   /// Команда в строке `command: …` блока одобрения.
   final String permissionCommand;
