@@ -1,12 +1,14 @@
 # Команда Claude Code для CodeLab
 
+Для Codex см. [README-codex.md](README-codex.md). Тексты ролей, процедур и стандартов в `.claude/` читают оба клиента.
+
 ## Где лежат файлы
 Команда хранится в репозитории, отдельно ставить ничего не нужно: после checkout файлы уже на месте.
 ```
 <корень репозитория>/
 ├── CLAUDE.md          ← таблица зон и команды; правила подключает через @AGENTS.md
 └── .claude/
-    ├── agents/        ← 10 субагентов
+    ├── agents/        ← 11 субагентов
     ├── commands/      ← /change, /implement, /codelab-review, /check, /docs и opsx/
     └── skills/        ← openspec-*, codelab-docs, codelab-site
 ```
@@ -26,7 +28,7 @@
 
 ## Модели
 - `opus` — codelab-architect, architecture-reviewer, acp-safety-reviewer (дизайн, ACP, безопасность).
-- `sonnet` — пять инженеров (acp-protocol-engineer, agent-core-engineer, client-engineer, desktop-engineer, site-engineer) и docs-writer.
+- `sonnet` — шесть инженеров (acp-protocol-engineer, agent-core-engineer, client-engineer, desktop-engineer, site-engineer, ci-engineer) и docs-writer.
 - `haiku` — check-runner (только запуск и сводка проверок).
 Для сложных изменений ядра или протокола можно поднять модель инженера до `opus` в его файле.
 

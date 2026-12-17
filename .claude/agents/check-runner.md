@@ -8,7 +8,7 @@ model: haiku
 
 ## Что запускать
 По умолчанию — проверка затронутого (AGENTS.md §21, «Проверка перед pull request»): оркестратор передаёт список изменённых файлов или `git diff --name-only develop...HEAD` плюс незакоммиченные. По нему запусти:
-1. `fvm dart format --set-exit-if-changed <изменённые .dart-файлы>`;
+1. `fvm dart format --output=none --set-exit-if-changed <изменённые .dart-файлы>`;
 2. `fvm dart analyze` в каждом изменённом пакете (и в зависимых, если оркестратор сказал, что менялся публичный API);
 3. тесты изменённых пакетов: `fvm dart test` (или `fvm flutter test` для Flutter-пакетов) в каталоге пакета;
 4. Melos-скрипты по границе из §21: `guard`, `conformance:*`/`protocol-conformance`, `prompts:check`, `l10n:check`, `test:e2e:cli:dart-agent`, `test:e2e:cli:embedded`, `web-compile` — только те, чьё условие выполнено.
