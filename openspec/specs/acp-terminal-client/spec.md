@@ -174,6 +174,16 @@ CodeLab SHALL завершать (kill) все активные terminal-про�
 ### Requirement: Ответ на terminal-запрос только в соединение запроса
 Ответ на `terminal/create`, `terminal/output`, `terminal/wait_for_exit`, `terminal/kill` и `terminal/release` — и результат, и ошибка — SHALL отправляться только в то соединение, из которого пришёл запрос (design.md change `add-client-process-shutdown-on-exit`, D15). Если за время обработки транспорт заменён (Connect, Reconnect) или ядро ACP-клиента закрыто, CodeLab SHALL NOT отправлять ответ и SHALL записывать в журнал событие отброшенного устаревшего результата (`event_ignored`, `reason: stale_generation`) с поколением соединения запроса, без команды и путей.
 
+Если соединение оборвалось без смены поколения и ядро остаётся открытым, CodeLab SHALL NOT отправлять результат или ошибку по запросам `terminal/wait_for_exit`, `terminal/kill` и `terminal/release` из оборванного соединения. Для каждого такого запроса CodeLab SHALL записать ровно одно событие `event_ignored` с `kind: terminal_response`, `reason: connection_lost`, поколением соединения запроса, `method` и `request_id`, без команды и путей.
+
+#### Scenario: Обрыв соединения во время ожидания процесса
+- **WHEN** клиент обрабатывает `terminal/wait_for_exit`, `terminal/kill` или `terminal/release`, соединение обрывается и ожидание процесса завершается успешно или с ошибкой до переподключения
+- **THEN** клиент не пытается отправить ответ, не создаёт диагностику ошибки отправки и записывает `event_ignored` с `reason: connection_lost`
+
+#### Scenario: Запрос из очереди после обрыва соединения
+- **WHEN** запрос `terminal/wait_for_exit`, `terminal/kill` или `terminal/release` поступил в очередь до обрыва соединения, а до обработчика дошёл после обрыва без переподключения
+- **THEN** клиент отбрасывает запрос до обращения к процессу, не отправляет ответ и записывает `event_ignored` с `reason: connection_lost`
+
 #### Scenario: Reconnect во время terminal/kill
 - **WHEN** агент вызвал `terminal/kill` для процесса, игнорирующего `SIGTERM`, и до ответа пользователь выполняет Reconnect к новому агенту
 - **THEN** процесс завершён, ответ на `terminal/kill` не отправляется ни старому, ни новому агенту, в журнале есть `event_ignored` с `reason: stale_generation`
