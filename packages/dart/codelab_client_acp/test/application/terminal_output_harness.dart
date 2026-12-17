@@ -27,8 +27,10 @@ Future<void> pump() async {
 ///
 /// Нужен там, где `FakeTerminalProcessHandle` не подходит: он выходит прямо в
 /// `kill()`, а гонки «release ↔ выход» и «поздний выход прежнего соединения»
-/// требуют выхода, который тест вызывает сам.
-final class ManualTerminalHandle implements TerminalProcessHandle {
+/// требуют выхода, который тест вызывает сам. От него наследуются тестовые
+/// двойники с управляемым `kill` (например, затвор в
+/// `terminal_response_after_disconnect_test.dart`).
+class ManualTerminalHandle implements TerminalProcessHandle {
   /// [byteLimit] — `outputByteLimit` терминала: буфер вытесняет начало, а
   /// полный объём вывода [totalBytes] продолжает расти (как у адаптера).
   ManualTerminalHandle({this.byteLimit});
