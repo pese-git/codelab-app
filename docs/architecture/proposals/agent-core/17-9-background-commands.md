@@ -82,6 +82,7 @@ final class JobManager {
   String? startRefusal();                          // лимит или закрытие — до spawn
   Future<Result<JobSnapshot, String>> start(JobSpec spec, BackgroundProcess process);
                                                    // повтор проверки; отказ → kill() + release()
+  bool contains(JobId id);
   JobSnapshot? lookup(JobId id);
   List<JobSnapshot> list();
   Future<JobRead> read(JobId id, {int? offset, int? tailLines,
@@ -456,6 +457,7 @@ final class JobNotice {
 abstract interface class JobManager {                 // один на AgentSession, создаётся при capability backgroundJobs
   /// Лимит jobs.max_running проверяется здесь; Err — текст для модели.
   Future<Result<JobSnapshot, String>> start(JobSpec spec, BackgroundProcess process);
+  bool contains(JobId id);
   JobSnapshot? lookup(JobId id);
   List<JobSnapshot> list();                           // все задачи сессии в порядке запуска, включая завершённые
   Future<JobRead> read(JobId id, {int? offset, int? tailLines, Duration wait = Duration.zero});
@@ -511,18 +513,23 @@ final class SessionBackgroundJobs {                   // обёртка над J
                                                       //  text: целые символы, total}
   Stream<JobId> get outputChanged;                    // сигнал без данных, по образцу noticesChanged
   Future<JobSnapshot> stopByUser(JobId id);           // JobManager.kill(id, JobKillReason.user)
+  bool contains(JobId id);
   JobSnapshot? lookup(JobId id);                      // change bound-background-job-memory, D5:
                                                       // null — задача забыта или неизвестна
 }
 // AgentSession.backgroundJobs → SessionBackgroundJobs? — null без фонового режима
 ```
 
-* **`lookup`** (change `bound-background-job-memory`, D5; реализован — `jobs/session_background_jobs.dart`) — зеркало
-  `JobManager.lookup`. Хост проверяет им, что задача ещё в памяти, до `slice`: таймер окна
-  отправителя (50 мс) может сработать после того, как менеджер забыл задачу. Контракт `slice` не
-  меняется — неизвестный `id` остаётся ошибкой вызывающего (`StateError`), перехватывать её
-  отвергнуто: это превратило бы ошибку программы в управление потоком. `list()` хоста — те же
-  задачи, что у менеджера (без забытых).
+* **`contains`** (change `background-job-contains`, D1). Хост делегирует проверку `JobManager.contains`.
+  Менеджер синхронно проверяет `_jobs.containsKey(id)` без создания `JobSnapshot` и обращения к процессу.
+  Результат совпадает с `lookup(id) != null`. Пока менеджер хранит задачу, даже завершённую, он возвращает
+  `true`. Для неизвестного или забытого идентификатора и после завершения `closeAll()` он возвращает
+  `false`. Наличие идентификатора в `_knownIds` на результат не влияет.
+
+* **`lookup`** (change `bound-background-job-memory`, D5) возвращает снимок через `JobManager.lookup`.
+  `list()` хоста показывает те же задачи, что и у менеджера (без забытых). Перед `slice` хост проверяет
+  наличие задачи через `contains`. Чтение среза по неизвестному `id` остаётся ошибкой вызывающего
+  (`StateError`).
 
 * **Сигнал и чтение вместо потока данных.** Отправитель ACP сам берёт срез со своего курсора;
   медленный потребитель не копит данные в ядре — кольцо уже ограничено `jobs.buffer_bytes`. Тот же
@@ -1191,10 +1198,11 @@ notice: false}` для каждой скопированной задачи бе
   подтверждённым уведомлениям — на ещё видимой в клиенте записи остановка может получить
   `unknownJob`; `ClientWorkspace.stopBackgroundJob` пишет диагностику и пробрасывает ошибку
   (design.md change, «Known limits»).
-* **Память отправителя.** Отправитель держит поток только задач, которые держит менеджер (плюс
-  только что запущенную): в `started`, `settled` и `catchUp` он удаляет потоки задач, для которых
-  `SessionBackgroundJobs.lookup` → `null`, в том числе поток задачи без согласия. В `_pump` забытая
-  задача не читается. Если она завершена и её `exit` ещё не уходил:
+* **Память отправителя.** В `started`, `settled` и `catchUp` отправитель вызывает `_sweepForgotten`,
+  чтобы очистить потоки задач, для которых `SessionBackgroundJobs.contains(id)` возвращает `false`,
+  в том числе потоки без согласия. Таймер окна (50 мс) может сработать после забывания задачи,
+  поэтому `_pump` заново проверяет `contains` при каждом вызове. Между проверкой и `slice` нет
+  асинхронной паузы. У забытой задачи отправитель не читает срез. Если она завершена и её `exit` ещё не уходил:
   * поток вооружён, соединение активно, удержания нет — `exit` уходит по сохранённому снимку
     `JobSettled` один раз, затем поток удаляется; неотправленный остаток вывода теряется (забывание
     идёт лишь после 32 более поздних завершений, а отправитель отстаёт от кольца не больше чем на окно);
@@ -1450,6 +1458,10 @@ sequenceDiagram
 адаптера — `codelab_agent_acp/test/`; scripted LLM, fake `BackgroundShell` с управляемым выводом и
 выходом, детерминированные `Clock` и `IdGenerator`.
 
+* `background-job-contains` — проверить наличие задачи у менеджера и хоста до и после завершения,
+  после забывания и закрытия. В `background_extension_memory_test.dart` вызвать отправку по таймеру
+  и очистку при запуске другой задачи. Число чтений `pid` первой задачи не растёт при проверках
+  наличия, а вызов `lookup` для её снимка читает `pid`.
 * `exec_background_schema_test.dart`: при `backgroundJobs` схема `exec` содержит
   `run_in_background`, описание `timeout` рендерится с `max_duration`; `job_output`, `job_kill`
   зарегистрированы; при `jobs.enabled: false` — ни параметра, ни инструментов, ни строк задач в
