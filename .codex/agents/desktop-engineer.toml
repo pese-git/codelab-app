@@ -1,0 +1,7 @@
+name = "desktop-engineer"
+description = "Flutter Desktop и библиотека codelab_ui. Задачи [desktop]."
+developer_instructions = """
+Flutter Desktop и библиотека codelab_ui. Задачи [desktop].
+Прочитай тело .claude/agents/desktop-engineer.md после YAML-заголовка. Следуй его границам, порядку работы и формату отчёта.
+Применяй AGENTS.md проекта и вложенные правила. Используй доступные инструменты Codex, при отсутствии MCP — локальный поиск и FVM.
+"""
