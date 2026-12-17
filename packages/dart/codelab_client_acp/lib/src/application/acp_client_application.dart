@@ -1708,12 +1708,14 @@ final class AcpClientApplication {
   ///
   /// Для устаревших ответов на `terminal/*` вызывающий добавляет [method] и
   /// [requestId] запроса (§16): без них нельзя понять, какой запрос остался
-  /// без ответа. Оба поля — не секреты.
+  /// без ответа. Оба поля — не секреты. [reason] по умолчанию
+  /// `stale_generation`; `connection_lost` — обрыв без смены поколения.
   void _logStaleEvent(
     String kind,
     int eventGeneration, {
     String? method,
     JsonRpcId? requestId,
+    String? reason,
   }) {
     _logger
         .bind({logComponentKey: transportComponent})
@@ -1721,7 +1723,7 @@ final class AcpClientApplication {
         .debug(
           'event_ignored',
           context: {
-            'reason': 'stale_generation',
+            'reason': reason ?? 'stale_generation',
             'kind': kind,
             'method': ?method,
             'request_id': ?requestId?.toJsonValue().toString(),
@@ -2192,6 +2194,20 @@ final class AcpClientApplication {
     }
   }
 
+  /// `true`, если соединение уже потеряно: Failed, либо Disconnected после
+  /// хотя бы одной потери ([_connectionLossEpoch] > 0).
+  ///
+  /// Почему: обрыв без переподключения не меняет поколение, а кадр запроса
+  /// `terminal/*` мог дождаться в очереди inbound уже после него; обработчик
+  /// взял бы свежую эпоху и ответил в мёртвый транспорт (§9). В этих
+  /// состояниях `_killAllTerminalProcesses` уже отработал. Начальное
+  /// Disconnected без единой потери (ядро без `connect`, транспорт привязан
+  /// напрямую) обрывом не считается: запросы там обрабатываются как раньше.
+  bool get _isTerminalConnectionDead =>
+      _connectionState is ClientConnectionFailed ||
+      (_connectionState is ClientConnectionDisconnected &&
+          _connectionLossEpoch > 0);
+
   /// Обрабатывает входящий `terminal/create`: запускает процесс и сразу
   /// возвращает его [TerminalId], не дожидаясь завершения.
   ///
@@ -2220,14 +2236,13 @@ final class AcpClientApplication {
     // `_killAllTerminalProcesses` уже отработал. Начальное Disconnected без
     // единой потери (ядро без `connect`, транспорт привязан напрямую) не
     // считается обрывом: в нём запросы обрабатываются как раньше.
-    if (_connectionState is ClientConnectionFailed ||
-        (_connectionState is ClientConnectionDisconnected &&
-            _connectionLossEpoch > 0)) {
+    if (_isTerminalConnectionDead) {
       _logStaleEvent(
         'terminal_create_request',
         generation,
         method: terminalCreateMethod,
         requestId: request.id,
+        reason: 'connection_lost',
       );
       return;
     }
@@ -2303,6 +2318,9 @@ final class AcpClientApplication {
               generation,
               method: terminalCreateMethod,
               requestId: request.id,
+              reason: !_disposed && generation == _generation
+                  ? 'connection_lost'
+                  : null,
             );
           } on Object {
             // Намеренно пусто: см. комментарий выше.
@@ -2481,10 +2499,26 @@ final class AcpClientApplication {
   Future<void> _handleWaitForTerminalExitRequest(JsonRpcRequest request) async {
     // Поколение запроса: ответ уходит только в его соединение (D15).
     final generation = _generation;
+    // Эпоха потери соединения на момент запроса: обрыв без смены поколения
+    // за время ожидания процесса делает ответ устаревшим (§9).
+    final lossEpoch = _connectionLossEpoch;
+    // Кадр дождался в очереди после обрыва: отвечать некому (как у
+    // `terminal/create`, см. [_isTerminalConnectionDead]).
+    if (_isTerminalConnectionDead) {
+      _logStaleEvent(
+        'terminal_response',
+        generation,
+        method: terminalWaitForExitMethod,
+        requestId: request.id,
+        reason: 'connection_lost',
+      );
+      return;
+    }
     if (_terminalProcessRunner == null) {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalWaitForExitMethod,
         error: const AcpProtocolError.internalError(
           'terminal/wait_for_exit is not supported by this client.',
@@ -2518,6 +2552,7 @@ final class AcpClientApplication {
       };
       await _sendTerminalResponse(
         generation,
+        lossEpoch: lossEpoch,
         terminalWaitForExitMethod,
         encodeAcpResponse(
           id: request.id,
@@ -2532,6 +2567,7 @@ final class AcpClientApplication {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalWaitForExitMethod,
         error: AcpProtocolError.invalidAcpParams(
           method: terminalWaitForExitMethod,
@@ -2549,6 +2585,7 @@ final class AcpClientApplication {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalWaitForExitMethod,
         error: AcpProtocolError.internalError(
           'Failed to wait for terminal exit: $error',
@@ -2568,10 +2605,26 @@ final class AcpClientApplication {
   Future<void> _handleKillTerminalCommandRequest(JsonRpcRequest request) async {
     // Поколение запроса: ответ уходит только в его соединение (D15).
     final generation = _generation;
+    // Эпоха потери соединения на момент запроса: обрыв без смены поколения
+    // за время ожидания процесса делает ответ устаревшим (§9).
+    final lossEpoch = _connectionLossEpoch;
+    // Кадр дождался в очереди после обрыва: отвечать некому (как у
+    // `terminal/create`, см. [_isTerminalConnectionDead]).
+    if (_isTerminalConnectionDead) {
+      _logStaleEvent(
+        'terminal_response',
+        generation,
+        method: terminalKillMethod,
+        requestId: request.id,
+        reason: 'connection_lost',
+      );
+      return;
+    }
     if (_terminalProcessRunner == null) {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalKillMethod,
         error: const AcpProtocolError.internalError(
           'terminal/kill is not supported by this client.',
@@ -2592,6 +2645,7 @@ final class AcpClientApplication {
 
       await _sendTerminalResponse(
         generation,
+        lossEpoch: lossEpoch,
         terminalKillMethod,
         encodeAcpResponse(
           id: request.id,
@@ -2603,6 +2657,7 @@ final class AcpClientApplication {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalKillMethod,
         error: AcpProtocolError.invalidAcpParams(
           method: terminalKillMethod,
@@ -2620,6 +2675,7 @@ final class AcpClientApplication {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalKillMethod,
         error: AcpProtocolError.internalError(
           'Failed to kill terminal: $error',
@@ -2638,10 +2694,26 @@ final class AcpClientApplication {
   Future<void> _handleReleaseTerminalRequest(JsonRpcRequest request) async {
     // Поколение запроса: ответ уходит только в его соединение (D15).
     final generation = _generation;
+    // Эпоха потери соединения на момент запроса: обрыв без смены поколения
+    // за время ожидания процесса делает ответ устаревшим (§9).
+    final lossEpoch = _connectionLossEpoch;
+    // Кадр дождался в очереди после обрыва: отвечать некому (как у
+    // `terminal/create`, см. [_isTerminalConnectionDead]).
+    if (_isTerminalConnectionDead) {
+      _logStaleEvent(
+        'terminal_response',
+        generation,
+        method: terminalReleaseMethod,
+        requestId: request.id,
+        reason: 'connection_lost',
+      );
+      return;
+    }
     if (_terminalProcessRunner == null) {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalReleaseMethod,
         error: const AcpProtocolError.internalError(
           'terminal/release is not supported by this client.',
@@ -2674,6 +2746,7 @@ final class AcpClientApplication {
 
       await _sendTerminalResponse(
         generation,
+        lossEpoch: lossEpoch,
         terminalReleaseMethod,
         encodeAcpResponse(
           id: request.id,
@@ -2685,6 +2758,7 @@ final class AcpClientApplication {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalReleaseMethod,
         error: AcpProtocolError.invalidAcpParams(
           method: terminalReleaseMethod,
@@ -2702,6 +2776,7 @@ final class AcpClientApplication {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalReleaseMethod,
         error: AcpProtocolError.internalError(
           'Failed to release terminal: $error',
@@ -2803,23 +2878,52 @@ final class AcpClientApplication {
   /// подменить результат чужого запроса (`AGENTS.md` §9). После [dispose]
   /// ответ уходит в закрытый транспорт и порождает ложную диагностику.
   ///
+  /// Обрыв без смены поколения (Failed/Disconnected на том же транспорте)
+  /// поколение не меняет, поэтому обработчик передаёт [lossEpoch] — значение
+  /// `_connectionLossEpoch` на момент запроса; если счётчик вырос, ответ
+  /// устарел (см. [_isStaleTerminalResponse]). `null` — сверяется только
+  /// поколение.
+  ///
   /// [method] и id ответа попадают в запись `event_ignored` (§16): по ним
   /// видно, какой именно запрос остался без ответа; секретов в них нет.
   Future<void> _sendTerminalResponse(
     int generation,
     String method,
-    JsonRpcResponse message,
-  ) {
-    if (_isStaleTerminalResponse(generation, method, message.id)) {
+    JsonRpcResponse message, {
+    int? lossEpoch,
+  }) {
+    if (_isStaleTerminalResponse(
+      generation,
+      method,
+      message.id,
+      lossEpoch: lossEpoch,
+    )) {
       return Future<void>.value();
     }
     return _sendTracedMessage(message);
   }
 
-  /// `true` и запись `event_ignored`, если ответ принадлежит закрытому ядру
-  /// или прежнему соединению ([generation] — поколение запроса).
-  bool _isStaleTerminalResponse(int generation, String method, JsonRpcId id) {
-    if (!_disposed && generation == _generation) {
+  /// `true` и запись `event_ignored`, если ответ принадлежит закрытому ядру,
+  /// прежнему соединению ([generation] — поколение запроса) или соединению,
+  /// оборванному после получения запроса.
+  ///
+  /// Почему [lossEpoch], а не состояние соединения: обрыв без переподключения
+  /// (Failed/Disconnected на том же транспорте) поколение не меняет, а
+  /// обработчики `wait_for_exit`/`kill`/`release` ждут процесс и потом
+  /// отвечают в уже мёртвый транспорт (ложная диагностика отправки, §9).
+  /// Счётчик [_connectionLossEpoch] растёт при каждой потере соединения (§9, D15) и не путает «обрыв после запроса»
+  /// с запросом, принятым уже в новом соединении: тот несёт свежую эпоху.
+  /// `null` — вызывающий не ждал и сверяет только поколение.
+  bool _isStaleTerminalResponse(
+    int generation,
+    String method,
+    JsonRpcId id, {
+    int? lossEpoch,
+  }) {
+    final sameConnection = !_disposed && generation == _generation;
+    final connectionLost =
+        lossEpoch != null && lossEpoch != _connectionLossEpoch;
+    if (sameConnection && !connectionLost) {
       return false;
     }
     _logStaleEvent(
@@ -2827,6 +2931,7 @@ final class AcpClientApplication {
       generation,
       method: method,
       requestId: id,
+      reason: sameConnection ? 'connection_lost' : null,
     );
     return true;
   }
@@ -2836,11 +2941,17 @@ final class AcpClientApplication {
     required String method,
     required AcpProtocolError error,
     int? generation,
+    int? lossEpoch,
   }) async {
     // Ошибка на `terminal/*` тоже принадлежит соединению запроса (D15);
-    // [generation] передают только обработчики `terminal/*`.
+    // [generation] и [lossEpoch] передают только обработчики `terminal/*`.
     if (generation != null &&
-        _isStaleTerminalResponse(generation, method, id)) {
+        _isStaleTerminalResponse(
+          generation,
+          method,
+          id,
+          lossEpoch: lossEpoch,
+        )) {
       return;
     }
     try {
