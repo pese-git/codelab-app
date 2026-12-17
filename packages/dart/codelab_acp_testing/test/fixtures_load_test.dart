@@ -28,6 +28,9 @@ const _stage0Fixtures = {
 /// Dart-агент незнакомых видов не выдаёт.
 const _toolKindFixtures = {'acp/tool-kind-unknown-tolerated'};
 
+/// PERM-11 проверяется обеими ролями (mark-agent-config-edits-critical D8).
+const _agentConfigFixtures = {'acp/permission-agent-config-edit-critical'};
+
 /// Корпус этапа 4 полностью — 35 фикстур §14.2: 33 агентского прогона в
 /// памяти (design.md change `add-dart-agent-acp-server`, D8) и 2
 /// транспортные (`add-codelab-agent-binary`, D8); фикстуры выноса — в
@@ -210,6 +213,7 @@ void main() {
       ..._slashCommandFixtures,
       ..._skillFixtures,
       ..._toolKindFixtures,
+      ..._agentConfigFixtures,
       ..._tasksFixtures,
       ..._usageFixtures,
       ..._usageLedgerFixtures,

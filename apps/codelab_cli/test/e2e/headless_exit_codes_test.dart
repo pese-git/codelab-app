@@ -143,6 +143,26 @@ void main() {
       expect(result.stderr, contains('allow-all'));
     });
 
+    // PERM-11: даже в bypass изменение конфигурации требует решения человека.
+    test('--approve allow-all rejects an agent configuration write', () async {
+      final result = await run(_Mode.withAgentConfigWrite, [
+        '-p',
+        'update config',
+        '--approve',
+        'allow-all',
+      ]);
+
+      expect(result.exitCode, 0, reason: '$result');
+      expect(
+        result.stderr,
+        contains(
+          'permission "${launch.agentConfigTitle}": reject_once (critical)',
+        ),
+      );
+      expect(File('${tmp.path}/.codelab/config.yaml').existsSync(), isFalse);
+      expect(result.stdout, '${launch.rejectedAnswer}\n');
+    });
+
     test('--approve allow-all rejects a critical request', () async {
       final result = await run(_Mode.withCriticalPermission, [
         '-p',

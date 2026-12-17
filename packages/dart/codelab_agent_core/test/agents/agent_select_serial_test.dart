@@ -772,6 +772,7 @@ void main() {
       expect(gate.requests, hasLength(2));
       expect(gate.requests[0].criticalLabel, isNotNull);
       expect(gate.requests[0].allowAlwaysOffered, isFalse);
+      expect(gate.requests[1].criticalLabel, 'write to agent configuration');
       expect(gate.requests[1].allowAlwaysOffered, isFalse);
       expect(shell.commands, isEmpty);
     });

@@ -65,6 +65,27 @@ void main() {
       ]);
     });
 
+    test('an agent configuration edit is critical without allow always', () {
+      final prompt = ApprovalPrompt(
+        _approval(
+          critical: true,
+          risk: ApprovalRiskLevel.localWrite,
+          options: const [_allowOnce, _rejectOnce, _rejectAlways],
+          command: null,
+          rawInput: const {'path': '.codelab/config.yaml'},
+        ),
+        title: 'Write .codelab/config.yaml',
+        cwd: '/work',
+      );
+
+      expect(
+        prompt.block.first,
+        'Permission: Write .codelab/config.yaml (local write, critical)',
+      );
+      expect(prompt.block.last, contains('[y] allow once'));
+      expect(prompt.block.last, isNot(contains('[a] allow always')));
+    });
+
     test('all four kinds give four keys', () {
       final prompt = ApprovalPrompt(
         _approval(

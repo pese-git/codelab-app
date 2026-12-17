@@ -122,6 +122,38 @@ void main() {
     expect(decision.reason, ApprovalReason.critical);
   });
 
+  test('agent configuration edits require a human under every policy', () {
+    final approval = _approval(
+      critical: true,
+      risk: ApprovalRiskLevel.localWrite,
+      options: const [_allowOnce, _rejectOnce, _rejectAlways],
+    );
+    for (final policy in ApprovePolicy.values) {
+      final decision = decideApproval(approval, policy, kind: ToolKind.edit);
+      expect(decision.optionId, _rejectOnce.optionId, reason: policy.name);
+      expect(
+        decision.reason,
+        policy == ApprovePolicy.allowAll
+            ? ApprovalReason.critical
+            : ApprovalReason.policy,
+        reason: policy.name,
+      );
+    }
+  });
+
+  test('allow-all still permits an ordinary write once', () {
+    final decision = decideApproval(
+      _approval(risk: ApprovalRiskLevel.localWrite),
+      ApprovePolicy.allowAll,
+      kind: ToolKind.edit,
+    );
+    expect(decision.optionId, _allowOnce.optionId);
+    expect(
+      describeApproval('Write NOTES.md', decision),
+      'codelab: permission "Write NOTES.md": allow_once (policy)',
+    );
+  });
+
   test('a missing wanted option falls back to the first reject option', () {
     expect(
       decideApproval(

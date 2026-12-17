@@ -62,6 +62,10 @@ enum CodelabCompatibleStdioAgentMode {
   /// (design D10 change `add-codelab-cli`).
   withCriticalPermission('with_critical_permission'),
 
+  /// Правка конфигурации в CLI требует решения человека даже при allow-all
+  /// (PERM-11, mark-agent-config-edits-critical D8).
+  withAgentConfigWrite('with_agent_config_write'),
+
   /// Ход терминального клиента: три `agent_thought_chunk`, вызовы `read` и
   /// `execute` (с вложенным `rawInput.env`) со статусом `completed`, затем
   /// `edit` с запросом одобрения; после ответа — `completed` или `failed`
@@ -559,6 +563,37 @@ Future<void> main(List<String> args) async {
         }
         if (_mode == 'hangs_until_cancel') {
           _pendingPromptIds[sessionId] = id;
+          break;
+        }
+        if (_mode == 'with_agent_config_write') {
+          _pendingSessionId = sessionId;
+          _pendingPromptIds[sessionId] = id;
+          const path = '.codelab/config.yaml';
+          const call = {
+            'toolCallId': 'call_1',
+            'title': 'Write $path',
+            'kind': 'edit',
+            'status': 'pending',
+            'rawInput': {'path': path, 'content': '# Config\n'},
+          };
+          _writeNotification('session/update', {
+            'sessionId': sessionId,
+            'update': {'sessionUpdate': 'tool_call', ...call},
+          });
+          _writeRequest(_permissionRequestId, 'session/request_permission', {
+            'sessionId': sessionId,
+            'toolCall': {
+              ...call,
+              '_meta': {
+                'codelab': {'critical': true, 'label': 'write to agent configuration'},
+              },
+            },
+            'options': [
+              {'optionId': 'allow_once', 'name': 'Allow once', 'kind': 'allow_once'},
+              {'optionId': 'reject_once', 'name': 'Reject', 'kind': 'reject_once'},
+              {'optionId': 'reject_always', 'name': 'Always reject $path', 'kind': 'reject_always'},
+            ],
+          });
           break;
         }
         if (_mode == 'with_critical_permission') {

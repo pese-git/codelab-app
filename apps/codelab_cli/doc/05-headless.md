@@ -121,6 +121,8 @@ hello from compatible stdio agent
 
 Если нужного варианта нет, берётся первый вариант `reject_*`; если нет и его, ход отменяется (`session.cancel()`), а ожидающий запрос получает исход `cancelled` (причина `cancelled`). Одного вида вызова из транскрипта для `read-only` мало: при незнакомом виде и при `switch_mode` вид записи сохраняется, а риск запроса поднимается до `unknown`, при `execute` — до `shell`. Решает риск: по умолчанию неизвестное запрещено (корневой [`AGENTS.md`](../../../AGENTS.md), §10).
 
+Для правки конфигурации агент CodeLab передаёт `toolCall._meta.codelab.critical: true` даже в режиме `bypass`. При `allow-all` клиент проверяет этот признак, не разбирая путь или текст причины. Сквозной тест в `test/e2e/headless_exit_codes_test.dart` проверяет, что клиент пишет в stderr `reject_once (critical)`, а файл `.codelab/config.yaml` не появляется.
+
 Ровно одно решение и одна строка stderr на запрос: `_decided` запоминает идентификаторы, на которые политика уже ответила. Ответ уходит `session.respond(approvalId, optionId)`, ошибка ответа — строка `codelab: cannot answer the permission request: …`. С `--approve allow-all` перед началом хода печатается предупреждение, что разрешается всё, кроме критичного.
 
 Снимок: сценарий `with_permission_request` и точка входа `test/e2e/support/embedded_cli_main.dart` (запрос на `echo hello`), одна и та же команда с разными политиками. Это stderr и stdout вместе:

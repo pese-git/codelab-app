@@ -46,7 +46,7 @@
 ## Impact
 
 - Код: `packages/dart/codelab_agent_core/lib/src/permissions/policy.dart`, `critical_patterns.dart` или `agent_config_rules.dart` (общая константа метки); `packages/dart/codelab_acp_testing` (фикстура, режим scripted-агента); тесты в `codelab_agent_core`, `codelab_agent_acp`, `codelab_client_acp`, `apps/codelab_cli`.
-- Публичный API пакетов не меняется: `PermissionRequest.criticalLabel` уже есть.
+- Публичный API ядра сохраняется, поле `PermissionRequest.criticalLabel` уже есть. В тестовом пакете `codelab_acp_testing` экспортируемый enum `CodelabCompatibleStdioAgentMode` получает значение `withAgentConfigWrite`.
 - Зависимости, сторож, граф пакетов `README.md` — без изменений.
 - Наблюдаемое поведение: Dart-агент помечает правку конфигурации агента `_meta.codelab.critical`; `codelab -p --approve allow-all` её отклоняет; REPL дописывает `, critical`; лог `permission.asked` у обычного вопроса с `reason` больше не говорит `critical: true` (таких вопросов, кроме PERM-11, сейчас нет — D4).
 - Сторонние ACP-клиенты: `_meta` игнорируется по `15-Extensibility.md`; варианты вопроса те же (`allow_always` не было и раньше).

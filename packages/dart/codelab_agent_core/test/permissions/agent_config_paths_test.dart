@@ -88,9 +88,10 @@ void main() {
 
   test('without a gate and in autopilot the edit is denied', () async {
     final (headless, _) = await _harness();
+    final gate = FakeGate();
     final (autopilot, _) = await _harness(
       modeOverride: PermissionMode.autopilot,
-      gate: FakeGate(),
+      gate: gate,
     );
 
     final a = await headless.run('write', {
@@ -103,6 +104,12 @@ void main() {
       'newText': 'new',
     });
 
+    final c = await autopilot.run('write', {
+      'path': '.codelab/config.yaml',
+      'content': 'new',
+    }, id: 'call_2');
+    expect(gate.requests, isEmpty);
+    expect(textOf(c), _requiresHuman('write', '.codelab/config.yaml'));
     expect(textOf(a), _requiresHuman('write', '.codelab/agents/x.md'));
     expect(textOf(b), _requiresHuman('edit', '.codelab/config.yaml'));
   });
@@ -328,6 +335,10 @@ void _hostPathsTests() {
       }
 
       expect(gate.requests, hasLength(targets.length * 2));
+      expect(
+        gate.requests.map((r) => r.criticalLabel),
+        everyElement('write to agent configuration'),
+      );
       expect(
         gate.requests.map((r) => r.allowAlwaysOffered),
         everyElement(isFalse),
