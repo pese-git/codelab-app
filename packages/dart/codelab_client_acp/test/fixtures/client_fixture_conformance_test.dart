@@ -516,6 +516,12 @@ final _stateChecks = <String, _StateCheck>{
   'acp/permission-critical-pattern-in-bypass': (user, _) {
     expect(_toolCall(user, 'call_1').status, ToolCallStatus.failed);
   },
+  'acp/permission-agent-config-edit-critical': (user, _) {
+    final turn = _lastTurn(user);
+    expect(turn.approvals.values.single.critical, isTrue);
+    expect(_toolCall(user, 'call_1').status, ToolCallStatus.failed);
+    expect(turn.status, PromptTurnStatus.completed);
+  },
   'acp/permission-allow-always-scoped': (user, result) {
     final turn = _lastTurn(user);
     expect(turn.approvals, hasLength(2));

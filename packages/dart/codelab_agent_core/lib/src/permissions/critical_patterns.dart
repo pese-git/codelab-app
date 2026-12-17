@@ -80,7 +80,6 @@ const _sshConfig = 'write to ssh configuration';
 const _downloadExecute = 'download and execute';
 const _shutdown = 'host shutdown or reboot';
 const _killAll = 'kill of init or all processes';
-const _agentConfig = 'write to agent configuration';
 
 /// Команда критична только из-за неизвестного рабочего каталога (§7.6.2, D9).
 const _unknownDir = 'write in unknown working directory';
@@ -102,7 +101,7 @@ const _tableOrder = [
   _downloadExecute,
   _shutdown,
   _killAll,
-  _agentConfig,
+  agentConfigWriteLabel,
   _unknownDir,
   _gitPush,
   _gitRewrite,
@@ -173,7 +172,7 @@ CriticalMatch? findCritical(
           _checkAtDirectory(segment, root, config, dir, out),
       unknownCritical: (segment) => writesInUnknownDirectory(segment, config),
       found: found,
-      agentConfigLabel: _agentConfig,
+      agentConfigLabel: agentConfigWriteLabel,
       unknownLabel: _unknownDir,
     ).run(script, start);
   } on ShellParseException {
@@ -372,7 +371,7 @@ void _checkAtDirectory(
       writesViaBroadDirectory(segment, config, dir) ||
       segment.commandName == 'git' &&
           gitWipesTree(segment.arguments, config, dir)) {
-    found.add(_agentConfig);
+    found.add(agentConfigWriteLabel);
   }
 }
 

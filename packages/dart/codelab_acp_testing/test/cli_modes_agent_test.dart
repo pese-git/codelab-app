@@ -79,15 +79,7 @@ void main() {
     );
 
     final response = agent.prompt(sessionId, 'clean up');
-    await Future.doWhile(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      return !agent.received.any(
-        (f) => f['method'] == 'session/request_permission',
-      );
-    }).timeout(const Duration(seconds: 10));
-    final request = agent.received.firstWhere(
-      (f) => f['method'] == 'session/request_permission',
-    );
+    final request = await agent.firstPermissionRequest;
     final toolCall = (request['params']! as Map)['toolCall']! as Map;
     expect(toolCall['_meta'], {
       'codelab': {'critical': true, 'label': 'recursive delete'},
@@ -113,6 +105,7 @@ void main() {
       ['approved: reject_once'],
     );
   });
+
   test(
     'with_agent_config_write marks the edit critical without allow_always',
     () async {
@@ -120,15 +113,7 @@ void main() {
         CodelabCompatibleStdioAgentMode.withAgentConfigWrite,
       );
       final response = agent.prompt(sessionId, 'write config');
-      await Future.doWhile(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        return !agent.received.any(
-          (f) => f['method'] == 'session/request_permission',
-        );
-      }).timeout(const Duration(seconds: 10));
-      final request = agent.received.singleWhere(
-        (f) => f['method'] == 'session/request_permission',
-      );
+      final request = await agent.firstPermissionRequest;
       final params = request['params']! as Map;
       final call = params['toolCall']! as Map;
       expect(call['kind'], 'edit');
@@ -167,15 +152,7 @@ void main() {
     );
 
     final response = agent.prompt(sessionId, 'fix it');
-    await Future.doWhile(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      return !agent.received.any(
-        (f) => f['method'] == 'session/request_permission',
-      );
-    }).timeout(const Duration(seconds: 10));
-    final request = agent.received.firstWhere(
-      (f) => f['method'] == 'session/request_permission',
-    );
+    final request = await agent.firstPermissionRequest;
     expect(((request['params']! as Map)['toolCall']! as Map)['kind'], 'edit');
     agent.reply(request['id'], {
       'outcome': {'outcome': 'selected', 'optionId': 'allow_once'},

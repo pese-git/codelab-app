@@ -130,6 +130,8 @@ flowchart TD
 
 **Правка конфигурации агента.** Агент перечитывает свои файлы на лету, поэтому их меняет только человек. Критическими считаются `write`, `edit` и команды `exec`, которые пишут в `.codelab/config.yaml`, `.codelab/config.local.yaml`, `.codelab/agents/`, `.codelab/prompts/`, `.codelab/skills/`, `.agents/skills/`, а также в глобальный `$CODELAB_HOME/config.yaml`, файл секретов и каталоги агентов, шаблонов и навыков в `CODELAB_HOME`. Чтение этих файлов не ограничено. Без человека (в `autopilot`) агент отказывает: `Editing agent configuration requires a human: <путь>`.
 
+Даже в режиме `bypass` агент помечает запрос на такую правку как критический. В интерактивной строке CodeLab вы увидите `critical` без варианта «разрешать всегда». В режиме `-p --approve allow-all` клиент отклонит правку.
+
 Точная таблица критических шаблонов — в [документе разработчика по разрешениям](../../../../packages/dart/codelab_agent_core/doc/07-permissions.md#критические-команды).
 
 ## Своё правило для инструмента

@@ -74,6 +74,7 @@ void main() {
       'normal',
       'with_permission_request',
       'with_critical_permission',
+      'with_agent_config_write',
       'with_config_options',
       'with_session_list',
       'with_tool_calls',

@@ -257,7 +257,7 @@ flowchart TD
 | Группа | Режимы `CodelabCompatibleStdioAgentMode` |
 |---|---|
 | обычная работа | `normal`, `withConfigOptions`, `withPlan`, `withMarkdownReply`, `withAvailableCommands` |
-| запросы агента клиенту | `withPermissionRequest`, `withCriticalPermission`, `withFsAccess`, `withFsPathEscape`, `withTerminalExecution`, `withTerminalPathEscape`, `withTerminalKill`, `withToolCalls` |
+| запросы агента клиенту | `withPermissionRequest`, `withCriticalPermission`, `withAgentConfigWrite`, `withFsAccess`, `withFsPathEscape`, `withTerminalExecution`, `withTerminalPathEscape`, `withTerminalKill`, `withToolCalls` |
 | сессии | `withSessionList`, `withConcurrentSessions`, `withQueuedPromptDrain`, `echoesCwd` |
 | сбои | `exitOnStart`, `invalidStdout`, `crashMidPrompt`, `promptError`, `emptyResponse`, `hangsUntilCancel` |
 | расширение usage | `withUsage`, `withUsageBudget` |

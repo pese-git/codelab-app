@@ -57,7 +57,7 @@ PERM-11 (`agent-core/07-permissions.md` §7.6.1, §7.9) говорит: конф
 
 Метка `write to agent configuration` определяется один раз в библиотеке правил PERM-11 (`agent_config_rules.dart`, рядом с `isAgentConfigPath`; без экспорта из барреля пакета) и используется и `critical_patterns.dart` (вместо приватной `_agentConfig`), и `policy.dart`. Новых классов и абстракций не вводится (§13 `AGENTS.md`).
 
-Почему: две копии строки рано или поздно разойдутся, а клиенты и тесты сравнивают метку побайтово.
+Общая константа исключает расхождение меток у разных инструментов. Точную строку проверяют тесты ядра и golden-фикстура ACP. Клиент CodeLab определяет критичность по `_meta.codelab.critical == true` независимо от текста метки.
 
 ### D4. Лог `permission.asked`: `critical` = `criticalLabel != null`
 
@@ -117,7 +117,9 @@ Scripted-агент `CodelabCompatibleStdioAgent` получает режим `w
 | `apps/codelab_cli` | e2e-тест, сценарий модели для `dart`/`embedded` | `[client]` |
 | `codelab_embedded`, `codelab_client_core`, `apps/codelab_desktop`, `codelab_ui` | без изменений | — |
 
-Направление зависимостей не меняется, новых зависимостей нет, allowlist ядра (PKG-2) и web-безопасность пакетов не затронуты (новых импортов нет). Новое правило сторожа в `codelab_architecture_tests/test/support/rules.dart` не нужно, граф в `README.md` не меняется.
+Публичный API тестового пакета `codelab_acp_testing` расширяется значением `CodelabCompatibleStdioAgentMode.withAgentConfigWrite`. Потребители с исчерпывающим `switch` по этому enum должны учесть новый режим. Публичный API ядра сохраняется.
+
+Направление зависимостей и импорты между пакетами не меняются, allowlist ядра (PKG-2) и web-безопасность пакетов не затронуты. Новое правило сторожа в `codelab_architecture_tests/test/support/rules.dart` не нужно, граф в `README.md` не меняется.
 
 ### D10. Согласование с активными changes
 
