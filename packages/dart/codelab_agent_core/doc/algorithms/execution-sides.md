@@ -586,7 +586,7 @@ A->C {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-
 | `--approve` (`codelab`) | `reject`, `read-only`, `allow-all` | `reject` | как headless-клиент отвечает без человека |
 | `ExecOptions.outputByteLimit` | байты | 1 МиБ (`1 << 20`) | хвост вывода, который держит терминал клиента или `LocalExecutionEnv` |
 
-Не реализовано: флаг `codelab-agent serve --local-exec` и ключ `exec.local_fallback` (команды на машине агента по WebSocket) описаны в проектных документах [`docs/architecture/proposals/agent-core/`](../../../../../docs/architecture/proposals/agent-core/10-core-assembly-and-profiles.md), а флага в парсере `serve` нет. Профили `mobile` и `web` (этап 10) тоже не собираются: `HostProfile.of` знает три имени — `agent-serve`, `embedded-cli`, `embedded-app-desktop`.
+Флаг `--local-exec` запланирован в `add-agent-remote-exec`. Сейчас `serve` его не принимает. Схема конфигурации распознаёт `exec.local_fallback`, но этот ключ не включает локальное исполнение. Профили `mobile` и `web` (этап 10) тоже не собираются: `HostProfile.of` знает три имени — `agent-serve`, `embedded-cli`, `embedded-app-desktop`.
 
 ## Как расширить
 

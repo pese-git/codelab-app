@@ -166,7 +166,7 @@ abstract interface class BackgroundProcess {
 * новая обёртка env следует тому же правилу.
 
 Почему не «обёртка реализует порт всегда и отвечает `shellUnavailable`»: `ListingOverlayEnv` сам
-стоит базовым env сессии `serve --stdio` без `--local-exec` —
+стоит базовым env сессии `serve --stdio` —
 `ListingOverlayEnv(AcpClientExecutionEnv, localListing(cwd))` (§4.7), и решение сессии
 `baseEnv is BackgroundShell` (§10.8) включило бы там фоновый режим, которого нет. Смотреть сквозь
 обёртки в решении сессии тоже не стали: знание об устройстве обёрток утекло бы в ядро сессии, и

@@ -27,7 +27,7 @@ import 'execution_env.dart';
 /// `primary is BackgroundShell`, и `spawn` уходит в [primary]; env листинга на
 /// возможность не влияет — процессы запускает основной env. Иначе
 /// `is BackgroundShell` дал бы `true` без возможности (у `serve --stdio`
-/// без `--local-exec` основной env — клиент ACP).
+/// основной env — клиент ACP).
 final class ListingOverlayEnv implements ExecutionEnv, DirectoryListing {
   factory ListingOverlayEnv(ExecutionEnv primary, ExecutionEnv listing) =>
       primary is BackgroundShell
