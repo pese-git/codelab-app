@@ -557,8 +557,7 @@ final class _Connection {
   /// Почему здесь, а не в `_wire`: id сессии `session/new` известен только
   /// после её создания, а лог несёт `session_id` (`AGENTS.md` §16). Пишется
   /// ровно один раз на сессию — на её открытии, не при `reattach`. При
-  /// `localEnv` (встроенный агент, `--local-exec`) выбор env не делается, и
-  /// лога нет: фон там локальный (D15.1).
+  /// заданном хостом `localEnv` этот лог не пишется (D15.1).
   void _logBackgroundOff(String sessionId) {
     if (_server.config.localEnv != null || _client!.terminal) {
       return;

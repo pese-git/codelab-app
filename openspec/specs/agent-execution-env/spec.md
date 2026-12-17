@@ -294,7 +294,7 @@
 - **THEN** результат реализует `BackgroundShell`, вызов получает основной env, а не env листинга (`listing_overlay_env_test.dart`)
 
 #### Scenario: ListingOverlayEnv над env без возможности
-- **WHEN** `ListingOverlayEnv` собран над основным env без `BackgroundShell` (как `AcpClientExecutionEnv` у `serve --stdio` без `--local-exec`) и env листинга с `BackgroundShell` (как `LocalExecutionEnv`)
+- **WHEN** `ListingOverlayEnv` собран над основным env без `BackgroundShell` (как `AcpClientExecutionEnv` у `serve --stdio` без объявленного клиентом `terminal`) и env листинга с `BackgroundShell` (как `LocalExecutionEnv`)
 - **THEN** результат не реализует `BackgroundShell`, а `DirectoryListing` реализует, как до change; сессия над ним фонового режима не получает (`listing_overlay_env_test.dart`)
 
 ### Requirement: Фоновый запуск в LocalExecutionEnv

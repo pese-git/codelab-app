@@ -92,7 +92,7 @@ void main() {
     final local = profile.narrowed({
       HostCapability.shellExec: const CapabilityTransport({
         'local',
-      }, 'флаг --local-exec'),
+      }, 'хост исполняет команды локально'),
     });
 
     expect(off.states[HostCapability.shellExec], isA<CapabilityOff>());

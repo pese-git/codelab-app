@@ -360,7 +360,7 @@ llm, secrets:)` и `StaticModelCatalog(config.providers)`: `http.Client` и се
 
 | Capability | `agent-serve` | `embedded-app-desktop` | `embedded-cli` | `mobile` | `web` |
 |---|---|---|---|---|---|
-| `shellExec` | transport `acp-terminal` (клиент объявил `terminal`) или `local` (флаг `--local-exec`) | transport `local`; при `execThroughClient` — `terminal/*` клиента (ниже) | transport `local`; при `execThroughClient` — `terminal/*` клиента (ниже) | off: «на платформе нет shell» | off: «на платформе нет shell» |
+| `shellExec` | transport `acp-terminal` (клиент объявил `terminal`) или `local` (хост передал `localEnv` без `shellThroughClient`) | transport `local`; при `execThroughClient` — `terminal/*` клиента (ниже) | transport `local`; при `execThroughClient` — `terminal/*` клиента (ниже) | off: «на платформе нет shell» | off: «на платформе нет shell» |
 | `fileListing` | transport `local`: stdio-клиент всегда на той же машине; off для WebSocket-клиента: «в ACP нет листинга каталога» | transport `local` | transport `local` | transport `local`: `LocalExecutionEnv` с корнем в каталоге документов приложения | transport `memory` (`PersistentWebEnv`) |
 | `mcp` | transport `stdio`, `http` | transport `stdio`, `http` | transport `stdio`, `http` | transport `http`: «нет процессов» | transport `http`: «нет процессов» |
 | `compaction` | on | on | on | on | on |
@@ -371,7 +371,7 @@ llm, secrets:)` и `StaticModelCatalog(config.providers)`: `http.Client` и се
 | `skills` (после MVP, §17.2) | on | on | on | off: «нет локальных каталогов skills» | off: «нет локальных каталогов skills» |
 | `outputSpill` (этап 3, §17.4.6) | transport `local` | transport `local` | transport `local` | off: «нет shell — главного источника огромного вывода; результаты усекаются» | off: «нет локальной файловой системы агента; результаты усекаются» |
 | `languageServers` (после MVP, §17.8.9) | transport `local` для stdio-клиента (та же машина, как `fileListing`); off для WebSocket-клиента: «корень сессии может быть не на файловой системе агента» | transport `local` | transport `local` | off: «нет процессов» | off: «нет процессов» |
-| `backgroundJobs` (§17.9.12; change `add-background-jobs`, D12) | итерации 1–2 change: transport `local` — фоновый режим фактически есть только с `--local-exec`, где env сессии — `LocalExecutionEnv`; с итерации 3: transport `acp-terminal` (только если клиент объявил `clientCapabilities.terminal: true`) или `local` | transport `local`; при `execThroughClient` — `terminal/*` клиента (ниже) | transport `local`; при `execThroughClient` — `terminal/*` клиента (ниже) | off: «на платформе нет shell» | off: «на платформе нет shell» |
+| `backgroundJobs` (§17.9.12; change `add-background-jobs`, D12) | итерации 1–2 change: transport `local` — для фона нужен `LocalExecutionEnv` хоста; с итерации 3: transport `acp-terminal` (только если клиент объявил `clientCapabilities.terminal: true`) или `local` | transport `local`; при `execThroughClient` — `terminal/*` клиента (ниже) | transport `local`; при `execThroughClient` — `terminal/*` клиента (ниже) | off: «на платформе нет shell» | off: «на платформе нет shell» |
 | `memory` (после MVP, §17.11.4) | transport `local-file` | transport `local-file` | transport `local-file` | transport `app-documents` | off: «нет постоянного хранилища заметок до этапа 10» |
 | `userQuestions` (после MVP, §17.11.7) | transport `acp` при `_meta.codelab.ask` клиента | transport `acp` (встроенный `QuestionGate`) | transport `acp` (встроенный `QuestionGate`); off в `codelab -p` и `autopilot`: «нет человека» | transport `acp` | transport `acp` |
 | `userHooks` (после MVP, §17.14.2) | transport `local` | transport `local` | transport `local` | off: «нет процессов» | off: «нет процессов» |
@@ -577,10 +577,10 @@ buildAgentCore(profile, services, config, streamFunction):
 | Режим | Базовый env сессии | `BackgroundShell` | Итерация change |
 |---|---|---|---|
 | `embedded-cli`, `embedded-app-desktop` | `LocalExecutionEnv` | да | 1 |
-| `serve --stdio --local-exec`, `serve --ws --local-exec` | `localEnv(cwd)` хоста (`LocalExecutionEnv`) | да | 1 (флаг вводит `add-agent-remote-exec`) |
-| `serve` без `--local-exec`, клиент объявил `clientCapabilities.terminal: true` | env клиента ACP с `BackgroundShell` | да | 3 |
-| `serve` без `--local-exec`, `terminal` не объявлен (поле нет или `false`) | env клиента ACP без `BackgroundShell` | нет | — |
-| `serve` без `--local-exec` до итерации 3 | env клиента ACP | нет | — |
+| Хост с локальным исполнением по stdio или WebSocket | `localEnv(cwd)` хоста (`LocalExecutionEnv`) | да | 1 (в бинаре флаг `--local-exec` пока только запланирован в `add-agent-remote-exec`) |
+| `serve`, клиент объявил `clientCapabilities.terminal: true` | env клиента ACP с `BackgroundShell` | да | 3 |
+| `serve`, `terminal` не объявлен (поле нет или `false`) | env клиента ACP без `BackgroundShell` | нет | — |
+| `serve` до итерации 3 | env клиента ACP | нет | — |
 
 Условие `clientCapabilities.terminal` проверяет ACP-сервер при `session/new` и `session/load`
 (открытие из журнала), выбирая вариант env клиента (§13; D15): ACP запрещает агенту вызывать
@@ -593,13 +593,12 @@ buildAgentCore(profile, services, config, streamFunction):
   любой capability;
 * capability включена, а корневая сессия фонового режима не получила — лог `job.session_off`
   (info) с `session_id` и `reason` из закрытого списка: `config_disabled` (`jobs.enabled: false`),
-  `env_unsupported` (базовый env без `BackgroundShell`; так до итерации 3 у `serve` без
-  `--local-exec`). Дочерние сессии лог не пишут: у них фонового режима нет по правилу JOB-10;
+  `env_unsupported` (базовый env без `BackgroundShell`; так до итерации 3 у `serve`). Дочерние сессии лог не пишут: у них фонового режима нет по правилу JOB-10;
 * итерация 3: клиент не объявил `terminal` — ACP-сервер пишет `acp.session.background_off` (info)
   с `session_id` и `reason: "client_terminal_not_declared"`; тогда же ядро пишет `job.session_off`
   с `env_unsupported`. Пути, команды и capabilities клиента целиком в лог не попадают.
 
-У `serve --stdio` без `--local-exec` базовый env сессии —
+У `serve --stdio` базовый env сессии —
 `ListingOverlayEnv(env клиента ACP, localListing(cwd))` (`AcpAgentServer`, ветка без `localEnv`).
 По правилу обёрток (§4.2; design.md D3, ENV-4) обёртка реализует `BackgroundShell`, только если
 его реализует env клиента, поэтому проверка `baseEnv is BackgroundShell` смотрит на одну обёртку

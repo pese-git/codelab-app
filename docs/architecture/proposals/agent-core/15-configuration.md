@@ -521,7 +521,7 @@ api_key_secret are mutually exclusive`: конфликт источников (�
 | `default_timeout` | duration | `"120s"` | таймаут `exec` без явного аргумента |
 | `max_timeout` | duration | `"30m"` | верхняя граница аргумента `timeout` |
 | `secrets` | `{env, secret}`[] | `[]` | секреты, которые передаются командам переменными окружения: `env` — имя переменной (`^[A-Z_][A-Z0-9_]*$`), `secret` — имя секрета `SecretStore` (правило `SecretNames`, §17.5.2); значения редактируются (§12.4) |
-| `local_fallback` | bool | `false` | `agent-serve`: исполнять локально, если клиент не объявил `terminal` |
+| `local_fallback` | bool | `false` | Схема распознаёт ключ, но `serve` его не применяет. Флаг `--local-exec` запланирован в `add-agent-remote-exec` независимо от ключа |
 
 **`exec.env`** — постоянные переменные окружения команд (`NAME: value`), поверх базового
 набора §4.5 (`PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR`, `SHELL` из окружения хоста и
@@ -941,7 +941,6 @@ skills (§17.2.2); набор и типы полей frontmatter задают и
 | — | `--system-prompt-file <path>` | `prompts.system` (перекрывает и `prompts.system_text`) |
 | — | `--append-system-prompt <text>` | `prompts.append_system_text` (перекрывает и `prompts.append_system`) |
 | `CODELAB_MAX_STEPS` | `--max-steps <n>` (`codelab-agent serve`, этап 8.5) | `budget.max_steps`; флаг — целое `≥ 1`, иначе ошибка использования; нечисловая переменная — проблема `budget.max_steps` |
-| — | `--local-exec` | `exec.local_fallback = true` |
 | — | `--cwd <path>` | `cwd` для `codelab -p` |
 | — | `--role <role>=<provider/model>` (после MVP, L-10; можно повторять; в том числе `--role vision=<provider/model>`, §17.11.5) | `llm.roles.<role>.models = ["<provider/model>"]` на прогон |
 | — | `--drain-timeout <duration>` (после MVP, только `codelab -p`, H-05) | `subagents.drain_timeout` (§17.3.9); `0` — не ждать |

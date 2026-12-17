@@ -106,7 +106,7 @@ Capabilities:
 
 | Capability | `agent-serve` | `embedded-cli`, `embedded-app-desktop` |
 |---|---|---|
-| `shellExec` | транспорты `acp-terminal` и `local`; бинарь её не сужает, выключить можно сужением профиля в конфигурации (`profile.agent-serve`). Флага `--local-exec` нет, он упомянут только в описании профиля (`host_profile.dart`) | транспорт `local`: процессы хоста |
+| `shellExec` | транспорты `acp-terminal` и `local`; бинарь её не сужает, выключить можно сужением профиля в конфигурации (`profile.agent-serve`). В `serve` команды выполняет терминал клиента. Флага `--local-exec` нет | транспорт `local`: процессы хоста |
 | `fileListing` | транспорт `local`: stdio-клиент всегда на той же машине | транспорт `local`: файлы хоста |
 | `interactiveApproval` | транспорт `acp`: вопрос через `session/request_permission` | транспорт `acp`: вопрос через встроенный ACP-клиент |
 | `compaction` | включена | включена |

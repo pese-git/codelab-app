@@ -6,11 +6,11 @@
 >
 > **Реализовано change `stream-background-job-output`** (`openspec/changes/archive/2026-12-16-stream-background-job-output/`): итерация 1 (модель B, PR #632) — расширение `background`: `_meta.codelab.background` на кадрах вызова `exec`, уведомления `_codelab/background/output|exit`, догон после `session/load`, запрос `_codelab/background/kill` (§13.12.1; `codelab_agent_acp/lib/src/background_extension.dart`, `agent_server.dart`); доступ хоста `AgentSession.backgroundJobs` → `SessionBackgroundJobs` (`list`, `slice`, `outputChanged`, `stopByUser`; `codelab_agent_core/lib/src/jobs/session_background_jobs.dart`) и `JobKillReason.user` с уведомлением `The background command was stopped by the user.` (§17.9.2.2); представление вывода и остановка в клиенте. Итерация 2 (модель A, PR #633) — `terminalEvents`: `BackgroundOutputSource` и `BackgroundProcess.outputSource` (`env/background_shell.dart`), путь `stream` в `JobManager`, приём `_codelab/terminal/*` (`codelab_agent_acp/lib/src/terminal_events.dart`), отправитель потока и `TerminalProcessHandle.outputSince` на стороне клиента (§17.9.2.1, §17.9.8). Остаток после change `show-embedded-exec-output` (PR #637): встроенный агент через терминал клиента (`execThroughClient`) получает метку `kind: terminal`, остановку `_codelab/background/kill` → `terminal/kill` и один `terminal/release` и поток `terminalEvents` без правок кода — это закрепляют тесты-стражи (`codelab_embedded/test/exec_through_client_test.dart`, задача 1.9a; `codelab_agent_acp/test/shell_through_client_test.dart`, задача 2.10c); кольцо кусков `JobOutputSink` переведено на `ListQueue` с вытеснением головы за O(1) (`jobs/job_output_sink.dart`, задача 2.16): задержка цикла событий агента на пути потока снята с 100–350 мс до p99 ≈ 3 мс (замер 2.15, design.md change D16). Открытых задач нет; вопросы Q19, Q20, Q22 change архивированы с предложенными ответами (реализованы как предложено). Объём и отклонения — раздел «Реализация в change `stream-background-job-output`» ниже.
 >
-> Реализовано change `add-background-jobs`: итерация 1 (влита в `develop`, PR #621, `b54de09e`) — `JobManager` (`codelab_agent_core/lib/src/jobs/`), `exec run_in_background`, инструменты `job_output` и `job_kill`, уведомления в процессе, ключ `jobs.enabled` на странице General приложения; итерация 2 — записи `job` в журнале (`JobRecord` в `records.dart`; события `JobStarted`/`JobSettled` менеджера), порт `ProcessProbe` и `LocalProcessProbe` (`codelab_agent_io`) в хостах `codelab_embedded` и `apps/codelab_agent`, восстановление сирот при открытии сессии (`job_recovery.dart`: исходы `killed`/`gone`/`left`/`unknown`, живой владелец — запись не трогается, лог `owner_alive`), уведомление ровно один раз после сбоя, пределы 64 записи и 16 владельцев на открытие, сквозной e2e CLI (D17.1); итерация 3 — внешний режим через `terminal/*` клиента (`AcpClientBackgroundEnv` и `_AcpTerminalProcess` в `codelab_agent_acp/lib/src/acp_client_env.dart`, выбор при `session/new` и `session/load` по `clientCapabilities.terminal`, иначе лог `acp.session.background_off`), порт `BackgroundProcess` с `kind`, `snapshot()` → `TerminalSnapshot` и `ExecExit.lost()` (`env/background_shell.dart`), зеркало `TerminalMirror` с линейным поиском якоря и логом `job.output_gap` (`cause`), опрос `JobManager(pollInterval:)` из `jobs.poll_interval`, состояние `lost`, остановка `kill → финальный опрос → release` в одном `killTimeout` (D15.3), блоки терминала в финальном `tool_call_update` только у вызова с `JobStarted` (D15.5), transport `backgroundJobs` у `agent-serve` — `{acp-terminal, local}` (`host/host_profile.dart`). Не реализовано: `serve --local-exec` (перенесён в задачу 5.5 change `add-agent-remote-exec`); вне change — `log`, `yielded`, `logPath` (`jobs.log_max_bytes` с `applied: false`). Объём change и отклонения — раздел «Реализация в change `add-background-jobs`» ниже. После каждой итерации эта шапка сверяется с кодом (задача 4.2 change, `codelab_agent_core/AGENTS.md` §3 (е)).
+> Реализовано change `add-background-jobs`: итерация 1 (влита в `develop`, PR #621, `b54de09e`) — `JobManager` (`codelab_agent_core/lib/src/jobs/`), `exec run_in_background`, инструменты `job_output` и `job_kill`, уведомления в процессе, ключ `jobs.enabled` на странице General приложения; итерация 2 — записи `job` в журнале (`JobRecord` в `records.dart`; события `JobStarted`/`JobSettled` менеджера), порт `ProcessProbe` и `LocalProcessProbe` (`codelab_agent_io`) в хостах `codelab_embedded` и `apps/codelab_agent`, восстановление сирот при открытии сессии (`job_recovery.dart`: исходы `killed`/`gone`/`left`/`unknown`, живой владелец — запись не трогается, лог `owner_alive`), уведомление ровно один раз после сбоя, пределы 64 записи и 16 владельцев на открытие, сквозной e2e CLI (D17.1); итерация 3 — внешний режим через `terminal/*` клиента (`AcpClientBackgroundEnv` и `_AcpTerminalProcess` в `codelab_agent_acp/lib/src/acp_client_env.dart`, выбор при `session/new` и `session/load` по `clientCapabilities.terminal`, иначе лог `acp.session.background_off`), порт `BackgroundProcess` с `kind`, `snapshot()` → `TerminalSnapshot` и `ExecExit.lost()` (`env/background_shell.dart`), зеркало `TerminalMirror` с линейным поиском якоря и логом `job.output_gap` (`cause`), опрос `JobManager(pollInterval:)` из `jobs.poll_interval`, состояние `lost`, остановка `kill → финальный опрос → release` в одном `killTimeout` (D15.3), блоки терминала в финальном `tool_call_update` только у вызова с `JobStarted` (D15.5), transport `backgroundJobs` у `agent-serve` — `{acp-terminal, local}` (`host/host_profile.dart`). Не реализовано: `serve --local-exec` (запланирован в change `add-agent-remote-exec`); вне change — `log`, `yielded`, `logPath` (`jobs.log_max_bytes` с `applied: false`). Объём change и отклонения — раздел «Реализация в change `add-background-jobs`» ниже. После каждой итерации эта шапка сверяется с кодом (задача 4.2 change, `codelab_agent_core/AGENTS.md` §3 (е)).
 >
 > | Итерация change | Что | Статус |
 > |---|---|---|
-> | 1 | встроенный режим (`LocalExecutionEnv`: `embedded-*`, `serve --local-exec`); `JobManager` в памяти; `exec run_in_background`, `job_output`, `job_kill`; уведомления в процессе; честный таймаут `exec` (§6.4); ключи `jobs` итерации 1; логи `job.*` | реализована, влита в `develop`; без `serve --local-exec` (задача 5.5 `add-agent-remote-exec`) |
+> | 1 | встроенный режим (`LocalExecutionEnv`: `embedded-*`); `JobManager` в памяти; `exec run_in_background`, `job_output`, `job_kill`; уведомления в процессе; честный таймаут `exec` (§6.4); ключи `jobs` итерации 1; логи `job.*` | реализована, влита в `develop`; без `serve --local-exec` (задача 5.5 `add-agent-remote-exec`) |
 > | 2 | записи `job` (§17.9.10 без `log` и `yielded`), восстановление сирот (§17.9.9), уведомление ровно один раз после сбоя | реализована, влита в `develop` (PR #622) |
 > | 3 | внешний режим через `terminal/*` клиента, только при `clientCapabilities.terminal: true` (§17.9.8 с отклонением ниже); ключ `jobs.poll_interval`; состояние `lost` | реализована, влита в `develop` (PR #627) |
 | change `bound-background-job-memory` | память вывода: кольцо сплошными байтами, ступени удержания (полные кольца ≤ `max_running`, хвост 16 КиБ, ≤ 32 завершённых в памяти), `SessionBackgroundJobs.lookup`, память отправителя `background`, `exited` процесса с опросом после `terminal/release` | влит в `develop` (PR #647), заархивирован |
@@ -141,20 +141,20 @@ final class JobManager {
 | Режим | Env сессии | `BackgroundShell` | Итерация | Отключение клиента |
 |---|---|---|---|---|
 | встроенный агент `embedded-cli`, `embedded-app-desktop` | `BoundedEnv(LocalExecutionEnv)` | да | 1 | закрытие клиентского конца → `EmbeddedAgent.dispose` → `shutdown` → закрытие сессий: задачи остановлены; Reconnect создаёт нового агента, задачи не возвращаются (с итерации 2 — уведомление `killed` после `session/load`) |
-| `serve --stdio --local-exec` | `localEnv` хоста (`LocalExecutionEnv`) | да | 1 | конец stdin → `shutdown`: задачи остановлены |
-| `serve --ws --local-exec` | `localEnv` хоста | да | 1 | ход отменён, сессия открыта, задачи работают; `session/load` нового соединения возвращает их (ниже) |
-| `serve --stdio` / `--ws` без `--local-exec`, `terminal: true` | env клиента ACP с `BackgroundShell` | да | 3 | задачи → `lost` (D15) |
+| Хост с локальным исполнением по stdio | `localEnv` хоста (`LocalExecutionEnv`) | да | 1 | конец stdin → `shutdown`: задачи остановлены |
+| Хост с локальным исполнением по WebSocket | `localEnv` хоста | да | 1 | ход отменён, сессия открыта, задачи работают; `session/load` нового соединения возвращает их (ниже) |
+| `serve --stdio` / `--ws`, `terminal: true` | env клиента ACP с `BackgroundShell` | да | 3 | задачи → `lost` (D15) |
 | то же, `terminal` не объявлен | env клиента ACP без `BackgroundShell` | нет | — | фонового режима нет; лог `acp.session.background_off` |
-| базовый env без `BackgroundShell` (например, `serve` без `--local-exec` до итерации 3) | env клиента ACP без возможности | нет | — | фонового режима нет; сессия пишет `job.session_off` с `reason: env_unsupported`; у `agent-serve` без `terminal` сервер дополнительно пишет `acp.session.background_off` (`reason: client_terminal_not_declared`) |
+| базовый env без `BackgroundShell` (например, `serve` до итерации 3) | env клиента ACP без возможности | нет | — | фонового режима нет; сессия пишет `job.session_off` с `reason: env_unsupported`; у `agent-serve` без `terminal` сервер дополнительно пишет `acp.session.background_off` (`reason: client_terminal_not_declared`) |
 
-Флаг `--local-exec` вводит change `add-agent-remote-exec`. Фоновый режим `serve --local-exec`
+Флаг `--local-exec` пока только запланирован в `add-agent-remote-exec`. Фоновый режим `serve --local-exec`
 включается без новой проводки, как только флаг передаст `AcpServerConfig.localEnv`.
 
 **Отсоединение клиента `serve --ws`** (D5; решение пользователя Q8, вариант (а)). При закрытии
 транспорта `AcpAgentServer._detach` вызывает `SessionBridge.detach(detachGrace)`. При
 `detachGrace` = 0 идущий ход отменяется, а сессия **остаётся открытой** в сервере и ждёт
 `session/load`: закрывают её только `AcpAgentServer.shutdown` и удаление сессии. Поэтому локальные
-задачи `serve --ws --local-exec` переживают отключение клиента и видны после `session/load` нового
+задачи хоста с локальным исполнением по WebSocket переживают отключение клиента и видны после `session/load` нового
 соединения. Это следствие правила «задача живёт, пока живёт сессия», а не новый механизм. Предел
 жизни такой задачи — `jobs.max_duration` (8 ч), удаление сессии и остановка процесса агента. Это
 поправляет абзац §17.9.9 «Когда ACP-адаптер закрывает сессию»: окончательное отсоединение сессию в
@@ -188,15 +188,15 @@ steering, §17.7.3.5), S-13 (восстановление после сбоя). 
 
 **Зачем.** Пользователь не видит вывод фоновой команды в UI ни в одном режиме: клиент CodeLab не
 показывает блок `terminal` живым, а локальный процесс агента клиенту не виден вовсе. Нужно видеть
-вывод встроенного агента и удалённого агента `serve --local-exec`, у которого процесс идёт на машине
+вывод встроенного агента и удалённого агента с `localEnv`, у которого процесс идёт на машине
 агента и `terminal/*` клиента неприменим (решение пользователя 2026-12-13).
 
 **Две модели владения процессом** (D13; таблица — §13.12.1):
 
-* **модель B — процесс у агента** (`kind: local`; `serve --local-exec`, встроенный агент с локальным
+* **модель B — процесс у агента** (`kind: local`; хост с локальным исполнением, например встроенный агент с локальным
   исполнением): вывод и выход идут клиенту расширением `background` агент → клиент, остановка —
   запросом клиента `_codelab/background/kill`. Итерация 1;
-* **модель A — терминал клиента** (`kind: terminal`; `serve` без `--local-exec`, встроенный агент через
+* **модель A — терминал клиента** (`kind: terminal`; `serve`, встроенный агент через
   терминал клиента по change `show-embedded-exec-output`): клиент сообщает агенту вывод и выход
   терминала расширением `terminalEvents` вместо опроса; UI показывает снимок своего терминала (change
   `show-terminal-output-in-tool-call`), остановка — тем же `_codelab/background/kill`. Итерация 2.
@@ -380,8 +380,8 @@ final class TerminalSnapshot { final String output; final bool truncated; final 
 *В change `add-background-jobs`* (D3, D15): порт итерации 1 — в сокращённом составе (§4.2);
 `BoundedEnv` и `ListingOverlayEnv` реализуют порт, только если его реализует внутренний env
 (ENV-4, §4.2 «Правило обёрток»); env клиента ACP получает возможность с итерации 3 и только при
-`clientCapabilities.terminal: true` (раздел «Реализация в change `add-background-jobs`»). В
-`agent-serve` с флагом `--local-exec` (`exec.local_fallback`) фоновые команды исполняются
+`clientCapabilities.terminal: true` (раздел «Реализация в change `add-background-jobs`»). У
+хоста с `localEnv` без `shellThroughClient` фоновые команды исполняются
 локально, как и обычные.
 
 **Источник вывода `outputSource`** (change `stream-background-job-output`,
@@ -916,7 +916,7 @@ true` (зарезервирован в §17.7.7; при включённой cap
 
 ## 17.9.8. Внешний и встроенный режим
 
-| | Встроенный (`LocalExecutionEnv`: `embedded-*`, `agent-serve --local-exec`) | Внешний (`AcpClientExecutionEnv`, `agent-serve` с `terminal`) |
+| | Встроенный (`LocalExecutionEnv`: `embedded-*`) | Внешний (`AcpClientExecutionEnv`, `agent-serve` с `terminal`) |
 |---|---|---|
 | запуск | `Process.start(shell, ['-c', command])` как §4.6, шаги 1–3; `stdin` закрыт | `terminal/create` (`command: shell`, `args: ["-c", command]`, `cwd`, `env`, `outputByteLimit = jobs.buffer_bytes`); `terminal/wait_for_exit` **не** вызывается |
 | вывод | поток чанков `stdout`/`stderr` → `JobOutputSink` | зеркало: опрос `terminal/output` |
@@ -1005,10 +1005,10 @@ D12–D14; модель B — итерация 1, модель A — итера�
 
 | Запуск агента | Модель | `kind`, env | Вывод агенту | Вывод в UI клиента | Отключение клиента |
 |---|---|---|---|---|---|
-| встроенный агент `embedded-*` с `execThroughClient` и `terminal` клиента (SEEO) | A | `terminal`, `ClientShellOverlayEnv` SEEO | как у `serve` без `--local-exec` | снимок терминала клиента (STO) | клиент завершает терминалы, задачи → `lost` |
+| встроенный агент `embedded-*` с `execThroughClient` и `terminal` клиента (SEEO) | A | `terminal`, `ClientShellOverlayEnv` SEEO | как у `serve` | снимок терминала клиента (STO) | клиент завершает терминалы, задачи → `lost` |
 | встроенный агент `embedded-*` с локальным исполнением | B | `local`, `localEnv` | пайпы | `_codelab/background/output`, `/exit`, если согласован `background`; иначе только `job_output` модели | закрытие клиентского конца → задачи остановлены, поток не отправляется |
-| `serve --ws --local-exec`, `serve --stdio --local-exec` | B | `local`, `LocalExecutionEnv` | пайпы | то же, по `--ws` и `--stdio` | `--ws`: задачи работают, курсоры потока выброшены, `session/load` нового соединения — реплей с `state` и догон; `--stdio`: конец процесса |
-| `serve` без `--local-exec`, клиент объявил `terminal` | A | `terminal`, `AcpClientBackgroundEnv` | `terminalEvents` согласован — поток `_codelab/terminal/*` (`outputSource: stream`); иначе опрос (`poll`) | снимок терминала клиента (STO) | задачи → `lost` |
+| Хост с локальным исполнением по WebSocket или stdio | B | `local`, `LocalExecutionEnv` | пайпы | то же, по `--ws` и `--stdio` | `--ws`: задачи работают, курсоры потока выброшены, `session/load` нового соединения — реплей с `state` и догон; `--stdio`: конец процесса |
+| `serve`, клиент объявил `terminal` | A | `terminal`, `AcpClientBackgroundEnv` | `terminalEvents` согласован — поток `_codelab/terminal/*` (`outputSource: stream`); иначе опрос (`poll`) | снимок терминала клиента (STO) | задачи → `lost` |
 | то же, `terminal` не объявлен | — | — | — | — | фонового режима нет, `acp.session.background_off` |
 
 * **Модель B (итерация 1).** Жизненный цикл задачи не меняется: `kind: local`, остановка дерева при
@@ -1025,8 +1025,8 @@ D12–D14; модель B — итерация 1, модель A — итера�
   получает ровно поведение итерации 3 выше: зеркало, опрос раз в `jobs.poll_interval`, внеочередной
   опрос перед `job_output` с `id` и `job_kill`, `kill → финальный output → release`. Удалять опрос
   change не будет.
-* Сторону исполнения выбирает флаг `--local-exec` при запуске агента (change `add-agent-remote-exec`),
-  а не сессия и не объявление клиента; согласование `terminalEvents` от режима не зависит, и под
+* В текущем бинаре `serve` использует терминал клиента. Выбор локального исполнения при запуске
+  запланирован в `add-agent-remote-exec`. Согласование `terminalEvents` от режима не зависит, и под
   `localEnv` без shell через клиента `terminal/*` клиенту не отправляются даже при согласованном ключе.
 * Остановка из UI в обеих моделях — `_codelab/background/kill` через агента (`JobKillReason.user`):
   убийство терминала клиентом в обход агента дало бы выход по сигналу вместо остановки пользователем.
@@ -1050,7 +1050,7 @@ D12–D14; модель B — итерация 1, модель A — итера�
 `shutdown()` агента, `AgentRuntime.dispose` встроенного хоста. *Сверено с кодом для change
 `add-background-jobs` (D5):* отсоединение сессию не закрывает — `SessionBridge.detach` при
 `detachGrace` = 0 только отменяет идущий ход, сессия ждёт `session/load`; закрывают её
-`AcpAgentServer.shutdown` и удаление. Локальные задачи `serve --ws --local-exec` поэтому
+`AcpAgentServer.shutdown` и удаление. Локальные задачи хоста с локальным исполнением по WebSocket поэтому
 переживают отключение клиента (раздел «Реализация в change `add-background-jobs`», Q8). Удаление открытой простаивающей сессии
 закрывает её и останавливает задачи; работающие задачи сессию занятой не делают. Задачи
 останавливаются параллельно: выход из app ограничен 5 с суммарно. Сессия, открытая с

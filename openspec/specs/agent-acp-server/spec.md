@@ -928,7 +928,7 @@ ACP-сервер SHALL проецировать фоновые команды с
 - таймаут обычного `exec` — `tool_call_update` со `status: "failed"` и текстом результата; признак таймаута в `_meta` НЕ SHALL добавляться;
 - `job_output` и `job_kill` — обычные вызовы с `kind` `read` и `other`; заголовок `job_output` с `id` — `Read output of <id>`, без `id` (список задач сессии) — `List background jobs`; заголовок `job_kill` — `Stop background job <id>`;
 - уведомления `origin: "job_notice"` НЕ SHALL отправляться клиенту как `user_message_chunk` ни вживую, ни при реплее `session/load` (JOB-11);
-- в режиме локального исполнения (`localEnv`: встроенный агент, `serve --local-exec`) запросы `terminal/*` клиенту НЕ SHALL отправляться;
+- в режиме локального исполнения (`localEnv` без `shellThroughClient`) запросы `terminal/*` клиенту НЕ SHALL отправляться;
 - закрытие соединения, которое не закрывает сессию (отсоединение при `detachGrace` = 0 отменяет только ход), НЕ SHALL останавливать локальные фоновые задачи сессии; `session/load` этой сессии новым соединением SHALL возвращать ту же сессию с теми же задачами (design.md change `add-background-jobs`, D5, Q8). `AcpAgentServer.shutdown` SHALL останавливать их через закрытие сессий.
 
 #### Scenario: Фоновый запуск во встроенном режиме
@@ -936,7 +936,7 @@ ACP-сервер SHALL проецировать фоновые команды с
 - **THEN** клиент получает `tool_call` с `title` `Run in background: …` и `tool_call_update` со `status: "completed"` до выхода процесса, ни одного `terminal/*` (фикстура `acp/tool-exec-background-local`)
 
 #### Scenario: Отключение WebSocket не останавливает локальные задачи
-- **WHEN** сервер с `localEnv` и `detachGrace` = 0 (как `serve --ws --local-exec`), соединение A запускает фоновую задачу, процесс которой продолжает работать, и закрывается; затем соединение B выполняет `initialize`, `session/load` той же сессии и `session/prompt`, в котором модель вызывает `job_output` без `id`
+- **WHEN** сервер с `localEnv` и `detachGrace` = 0, соединение A запускает фоновую задачу, процесс которой продолжает работать, и закрывается; затем соединение B выполняет `initialize`, `session/load` той же сессии и `session/prompt`, в котором модель вызывает `job_output` без `id`
 - **THEN** процесс задачи после закрытия A жив, `kill()` не вызывался; ответ `job_output` в ходе B содержит строку задачи со статусом `running`; после `AcpAgentServer.shutdown` процесс не жив (`codelab_agent_acp`, тест на `server_harness`)
 
 #### Scenario: Реплей без уведомления
@@ -959,7 +959,7 @@ ACP-сервер SHALL проецировать фоновые команды с
 Фоновый режим через терминал клиента SHALL включаться, только если клиент соединения, открывшего сессию (`session/new` или `session/load` сессии, не открытой в сервере), объявил `clientCapabilities.terminal: true` в `initialize` (`10-Terminal.md`, «Checking Support»: при `false` или отсутствии поля агент НЕ ДОЛЖЕН вызывать методы `terminal/*`). Иначе env сессии SHALL не реализовывать `BackgroundShell`: у сессии нет параметра `run_in_background`, инструментов `job_output` и `job_kill` и секции промпта `tools/exec_background`, текст таймаута `exec` — без подсказки про фон, а сервер SHALL писать лог `acp.session.background_off` (info) с `session_id` и `reason: "client_terminal_not_declared"`. Если сессию с фоновым режимом подхватывает соединение без `terminal`, новый фоновый запуск SHALL завершаться ошибкой `shellUnavailable` без запросов `terminal/*`, как обычный `exec`. Новых методов, полей и состояний ACP это правило НЕ SHALL вводить.
 
 #### Scenario: Внешний режим
-- **WHEN** клиент объявил `terminal`, сервер работает без `--local-exec`, модель запускает фоновую задачу, затем вызывает `job_output` с её `id`, затем `job_kill`
+- **WHEN** клиент объявил `terminal`, сервер работает без `localEnv`, модель запускает фоновую задачу, затем вызывает `job_output` с её `id`, затем `job_kill`
 - **THEN** клиент получает `terminal/create` с `outputByteLimit`, `tool_call_update` со `status: "completed"` и `content` `[терминал, текст запуска]` до выхода процесса, затем `terminal/output` перед результатом `job_output`, ни одного `terminal/wait_for_exit`, затем для `job_kill` — `terminal/output`, `terminal/kill`, `terminal/output` и ровно один `terminal/release` (фикстура `acp/tool-exec-background-terminal`, `conformance:agent`)
 
 #### Scenario: Выход до job_kill
@@ -1092,7 +1092,7 @@ ACP-сервер SHALL проецировать фоновые команды с
 - если `exit` не пришёл до истечения срока, `terminal/kill` завершился ошибкой или не уложился в срок, `terminal/release` SHALL отправляться без дальнейшего ожидания `exit`; задача остаётся в своём итоговом состоянии, код и сигнал — неизвестны (`null`), если `exit` не пришёл; истечение срока — лог `job.kill_timeout`, ошибка — `job.kill_failed`;
 - после отправки `terminal/release` поток SHALL быть закрыт: поздние `output` и `exit` этого `stream` отбрасываются с логом `acp.terminal.event_dropped`, а ожидание выхода процесса у агента завершается.
 
-**Локальное исполнение.** Согласование ключа от env сессии не зависит. Если env сессии — `localEnv(cwd)` (`serve --local-exec`; встроенный агент без shell через клиента по требованию «Shell через клиента при локальных файлах» change `show-embedded-exec-output`), фоновые задачи исполняет `localEnv`, и запросы `terminal/*` клиенту НЕ SHALL отправляться. Если env сессии — shell через клиента (`AcpServerConfig.shellThroughClient`, клиент объявил `terminal`), фоновые задачи идут через `terminal/*` этого соединения, и требование действует для них так же, как без `localEnv` (design.md change `stream-background-job-output`, D3, D12).
+**Локальное исполнение.** Согласование ключа от env сессии не зависит. Если env сессии — `localEnv(cwd)` (например, встроенный агент без shell через клиента по требованию «Shell через клиента при локальных файлах» change `show-embedded-exec-output`), фоновые задачи исполняет `localEnv`, и запросы `terminal/*` клиенту НЕ SHALL отправляться. Если env сессии — shell через клиента (`AcpServerConfig.shellThroughClient`, клиент объявил `terminal`), фоновые задачи идут через `terminal/*` этого соединения, и требование действует для них так же, как без `localEnv` (design.md change `stream-background-job-output`, D3, D12).
 
 #### Scenario: Согласование
 - **WHEN** клиент объявил `terminal: true` и `_meta.codelab.terminalEvents: {"version": 1}`
@@ -1171,7 +1171,7 @@ ACP-сервер SHALL проецировать фоновые команды с
 - **THEN** `terminal/create` без `_meta.codelab.terminalEvents`, вывод и выход — опросом `terminal/output` (фикстура `acp/tool-exec-background-terminal`)
 
 #### Scenario: Удалённый агент с локальным исполнением по WebSocket
-- **WHEN** сервер создан с `localEnv` без `shellThroughClient` и `detachGrace` = 0 (как `serve --ws --local-exec`); соединение A объявило `terminal` и `_meta.codelab.terminalEvents: {"version": 1}`, модель запускает фоновую задачу, процесс которой продолжает работать, и A закрывается; соединение B с теми же возможностями выполняет `session/load` той же сессии и `session/prompt`, в котором модель вызывает `job_output` без `id`
+- **WHEN** сервер создан с `localEnv` без `shellThroughClient` и `detachGrace` = 0; соединение A объявило `terminal` и `_meta.codelab.terminalEvents: {"version": 1}`, модель запускает фоновую задачу, процесс которой продолжает работать, и A закрывается; соединение B с теми же возможностями выполняет `session/load` той же сессии и `session/prompt`, в котором модель вызывает `job_output` без `id`
 - **THEN** процесс запущен через `localEnv`, запись `job` — `kind: "local"`; ни A, ни B не получают ни одного `terminal/*`; после закрытия A процесс жив и `kill()` не вызывался; ответ `job_output` в ходе B содержит задачу со статусом `running`; после `AcpAgentServer.shutdown` процесс не жив (`codelab_agent_acp`, `server_harness`)
 
 #### Scenario: Shell через клиента с потоком

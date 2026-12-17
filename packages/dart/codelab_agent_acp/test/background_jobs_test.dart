@@ -44,7 +44,7 @@ void main() {
       });
 
   group(
-    'server with localEnv and detachGrace zero (serve --ws --local-exec)',
+    'server with localEnv and detachGrace zero keeps local jobs across reconnects',
     () {
       test('the job survives the disconnect, session/load of another connection '
           'sees it running, shutdown stops it', () async {
@@ -115,12 +115,12 @@ void main() {
   );
 
   group('server with localEnv, clients that negotiated terminalEvents '
-      '(serve --ws --local-exec)', () {
+      'without shellThroughClient', () {
     // Характеризационный тест (change `stream-background-job-output`,
     // задача 2.10a; agent-acp-server «Удалённый агент с локальным
     // исполнением по WebSocket», design.md D12). До задачи 2.10 он зелёный:
     // ключ `terminalEvents` сервер ещё не знает. После 2.10 он ловит утечку
-    // фона `serve --local-exec` на машину клиента: согласование ключа не
+    // локальной фоновой задачи на машину клиента: согласование ключа не
     // зависит от env сессии, а `localEnv` без `shellThroughClient` не шлёт
     // клиенту ни одного `terminal/*`.
     const terminalEventsCaps = <String, Object?>{
