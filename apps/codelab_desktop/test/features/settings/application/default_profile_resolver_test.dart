@@ -32,6 +32,66 @@ void main() {
         logger: logger,
       );
 
+  group('remote default identity (D2)', () {
+    const key = 'codelab.connection.default_profile';
+    const instance = '00112233445566778899aabbccddeeff';
+    const marker = 'remote:dev:$instance';
+    final remote = ConnectionProfile.stdio(
+      id: 'dev',
+      label: 'Remote',
+      command: 'ssh',
+      runInProjectDirectory: false,
+      remoteCwd: RemoteCwd.parse('/srv/project'),
+      instanceId: instance,
+    );
+
+    test('only a matching remote instance opens automatically', () async {
+      SharedPreferences.setMockInitialValues({key: marker});
+      expect(await build(InMemoryProfileStore([remote])).resolve(), remote);
+    });
+
+    test('a legacy id with a colon remains local', () async {
+      const legacy = ConnectionProfile.stdio(
+        id: 'remote:dev',
+        label: 'Old',
+        command: 'x',
+      );
+      SharedPreferences.setMockInitialValues({key: legacy.id});
+      expect(
+        await build(InMemoryProfileStore([legacy, remote])).resolve(),
+        legacy,
+      );
+    });
+
+    for (final (reason, saved, profiles) in [
+      ('missing', marker, <ConnectionProfile>[]),
+      ('unreadable', marker, [remote]),
+      ('mode changed', marker, [_dev]),
+      ('old local selection', 'dev', [remote]),
+      ('malformed marker', 'remote:dev:bad', [remote]),
+      ('recreated', 'remote:dev:11112233445566778899aabbccddeeff', [remote]),
+      (
+        'ambiguous',
+        marker,
+        [
+          remote,
+          const ConnectionProfile.stdio(id: marker, label: 'Old', command: 'x'),
+        ],
+      ),
+    ]) {
+      test(
+        '$reason requires explicit choice without clearing the key',
+        () async {
+          SharedPreferences.setMockInitialValues({key: saved});
+          final store = InMemoryProfileStore(profiles)
+            ..failLoad = reason == 'unreadable';
+          await expectLater(build(store).resolve(), throwsA(isA<Exception>()));
+          expect((await SharedPreferences.getInstance()).getString(key), saved);
+        },
+      );
+    }
+  });
+
   test('a saved id that disappeared is reset: info default_reset, the key '
       'is dropped, the embedded agent is chosen', () async {
     final resolved = await build(InMemoryProfileStore([_dev])).resolve();

@@ -255,6 +255,29 @@ void main() {
     });
   });
 
+  test(
+    'remote default saves only the marker and survives a page reload',
+    () async {
+      const instance = '00112233445566778899aabbccddeeff';
+      await profilesFile.writeAsString(
+        '{"version":1,"profiles":[{"type":"remoteStdio","id":"dev","label":"Remote","command":"ssh","args":[],"env":{},"runInProjectDirectory":false,"instanceId":"$instance","remoteCwd":"/srv/project"}]}',
+      );
+      final cubit = build();
+      final initial = await ready(cubit);
+      expect(initial.rows.last.summary, contains('/srv/project'));
+      await cubit.selectDefault('dev');
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(_defaultKey), 'remote:dev:$instance');
+      expect((await ready(cubit)).defaultProfileId, 'dev');
+      await profilesFile.writeAsString(_file);
+      final replaced = await ready(cubit);
+      expect(replaced.rows.any((row) => row.isDefault), isFalse);
+      expect(prefs.getString(_defaultKey), 'remote:dev:$instance');
+      await cubit.selectDefault('embedded');
+      expect(prefs.containsKey(_defaultKey), isFalse);
+    },
+  );
+
   group('rows', () {
     test('the embedded agent goes first, then the file order; a missing '
         'file is just the embedded agent', () async {

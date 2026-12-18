@@ -317,6 +317,26 @@ void main() {
       },
     );
 
+    test('remote codelab-agent never opens the local config', () async {
+      workspace.emit(
+        WorkspaceState(
+          connection: const ConnectionView.connected(),
+          profile: ConnectionProfile.stdio(
+            id: 'dev',
+            label: 'Remote',
+            command: 'codelab-agent',
+            args: const ['serve', '--stdio'],
+            runInProjectDirectory: false,
+            remoteCwd: RemoteCwd.parse('/srv/project'),
+          ),
+        ),
+      );
+      final cubit = make();
+      await cubit.reload();
+      expect(cubit.state, isA<ProviderSettingsReadOnly>());
+      expect(opened, isEmpty);
+    });
+
     test('a third-party stdio agent is managed by itself', () async {
       workspace.emit(
         const WorkspaceState(
