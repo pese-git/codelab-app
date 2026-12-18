@@ -87,6 +87,12 @@ abstract interface class SessionStore {
   /// Сброс записанного на носитель (`TurnEnded`, §8.3).
   Future<void> flush(SessionId id);
 
+  /// Исходный заголовок корневого журнала для допуска хостом до [open].
+  /// Не меняет байты, карантин, индекс или дескриптор живого писателя.
+  /// Нет журнала — [SessionNotFound], нет достоверного заголовка с этим id —
+  /// `SessionOpenException`. Подставлять папку из кеша нельзя.
+  Future<SessionHeader> readHeader(SessionId id);
+
   /// Чтение, ремонт (§8.6) и снимок; нет журнала — [SessionNotFound],
   /// неизвестная версия — `SessionOpenException`.
   Future<SessionSnapshot> open(SessionId id);

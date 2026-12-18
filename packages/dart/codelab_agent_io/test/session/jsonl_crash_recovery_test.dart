@@ -210,6 +210,9 @@ final class _OpenSpy implements SessionStore {
   SessionSnapshot? opened;
 
   @override
+  Future<SessionHeader> readHeader(SessionId id) => _inner.readHeader(id);
+
+  @override
   Future<SessionSnapshot> open(SessionId id) async =>
       opened ??= await _inner.open(id);
 

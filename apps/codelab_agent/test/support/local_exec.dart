@@ -12,6 +12,9 @@ import 'skills_rig.dart';
 const permission = 'session/request_permission';
 const testToken = 'local-exec-test-token-0123456789abcdef';
 
+/// LocalExecutionEnv использует cmd.exe на Windows и /bin/sh на POSIX.
+final readMarkerCommand = Platform.isWindows ? 'type a.txt' : 'cat a.txt';
+
 Map<String, Object?> choose(JsonRpcRequest request, String kind) {
   final options = (request.params! as Map)['options']! as List;
   final option = options.cast<Map>().singleWhere((o) => o['kind'] == kind);

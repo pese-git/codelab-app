@@ -50,17 +50,40 @@ void main() {
             '--workspace-root',
             path,
           ]),
-          throwsA(
-            isA<UsageError>().having(
-              (e) => e.message,
-              'message',
-              contains('--workspace-root'),
-            ),
-          ),
+          path.isNotEmpty
+              ? usage('--workspace-root $path: not a directory')
+              : throwsA(
+                  isA<UsageError>().having(
+                    (e) => e.message,
+                    'message',
+                    contains('--workspace-root'),
+                  ),
+                ),
         );
       }
     },
   );
+
+  test('Windows отклоняет UNC и пути устройств до обращения к диску', () {
+    for (final root in [r'\\server\share', r'\\?\C:\work']) {
+      final args = parseCommandLine([
+        'serve',
+        '--stdio',
+        '--local-exec',
+        '--workspace-root',
+        root,
+      ]);
+      expect(
+        () => parseServeResults(
+          args,
+          environment: {'CODELAB_HOME': r'C:\home'},
+          hostPaths: HostPaths.windows,
+          workingDirectory: r'C:\work',
+        ),
+        usage('--workspace-root: UNC and device paths'),
+      );
+    }
+  });
 
   String core(String path, {bool resolved = false}) => switch (resolved
       ? localHostPaths.toCoreResolved(path)

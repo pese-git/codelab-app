@@ -147,6 +147,14 @@ final class MemorySessionStore implements SessionStore {
   Future<void> flush(SessionId id) async {}
 
   @override
+  Future<SessionHeader> readHeader(SessionId id) async {
+    final text = _texts[id]?.toString();
+    if (text == null) throw SessionNotFound(id);
+    final end = text.indexOf('\n');
+    return parseSessionHeader(end < 0 ? text : text.substring(0, end), id);
+  }
+
+  @override
   Future<SessionSnapshot> open(SessionId id) async {
     final text = (_texts[id] ?? (throw SessionNotFound(id))).toString();
     final parsed = parseSessionLines(text, id: id, logger: logger);

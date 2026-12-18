@@ -21,7 +21,7 @@ void main() {
       final agent = await startLocal(root, [
         callJson('w', 'write', {'path': 'a.txt', 'content': 'local-marker'}),
         callJson('r', 'read', {'path': 'a.txt'}),
-        callJson('e', 'exec', {'command': 'cat a.txt'}),
+        callJson('e', 'exec', {'command': readMarkerCommand}),
       ]);
       final peer = ClientAcpPeer(await connectLocal(agent));
       addTearDown(peer.dispose);
@@ -36,8 +36,9 @@ void main() {
               u['toolCallId'] == call &&
               u['status'] == 'completed',
         );
-        if (call != 'w')
+        if (call != 'w') {
           expect(jsonEncode(update['content']), contains('local-marker'));
+        }
       }
     },
   );

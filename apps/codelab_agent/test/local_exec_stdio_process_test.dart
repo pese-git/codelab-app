@@ -27,8 +27,9 @@ Future<List<Map>> run(Directory root, AgentProcess agent) async {
           isFalse,
           reason: 'unexpected request: $msg',
         );
-        if (msg['method'] == 'session/update')
+        if (msg['method'] == 'session/update') {
           updates.add((msg['params'] as Map)['update'] as Map);
+        }
       } else {
         expect(msg['id'], id);
         expect(msg['error'], isNull);
@@ -64,7 +65,7 @@ void main() {
     File('${root.path}/a.txt').writeAsStringSync('marker');
     final agent = await startLocal(root, [
       callJson('r', 'read', {'path': 'a.txt'}),
-      callJson('e', 'exec', {'command': 'cat a.txt'}),
+      callJson('e', 'exec', {'command': readMarkerCommand}),
     ], ws: false);
     final updates = await run(root, agent);
     expect(updates.map((u) => u['toolCallId']), ['r', 'e']);

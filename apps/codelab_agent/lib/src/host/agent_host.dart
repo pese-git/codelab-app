@@ -21,8 +21,10 @@ const agentVersion = '0.1.0';
 ///
 /// Почему: хост решает, откуда модель (провайдеры конфигурации или сценарий),
 /// где журнал (`JsonlSessionStore` или память; у сценария — память или
-/// каталог `--sessions-dir`) и что умеет транспорт
-/// (листинг только по stdio), а ядро собирается только через
+/// каталог `--sessions-dir`) и где исполняются инструменты. С `--local-exec`
+/// файлы и команды обслуживает агент в пределах выбранных рабочих папок
+/// (это ограничение `cwd`, а не песочница для команд). Без флага они идут
+/// через клиента, локальный листинг доступен по stdio. Ядро собирается через
 /// `buildAgentCore` (HOST-6; design.md change `add-codelab-agent-binary`, D3).
 ///
 /// Для чего: одно ядро на процесс; `serve --stdio` и `serve --ws` создают на
@@ -45,11 +47,11 @@ const agentVersion = '0.1.0';
 /// создаёт `FileConfigSource` корня запуска, передаёт его ядру вместе с
 /// `modelsFor` и владеет им — [shutdown] закрывает источник после
 /// `runtime.dispose()`. От папки запуска хост берёт процесс (секреты, журнал,
-/// HTTP-клиент, профиль, наблюдатель) и снимок корня; от папки сессии при
-/// `--stdio` без `--llm-script` — всё, что входит в `CoreConfig` (провайдеры,
+/// HTTP-клиент, профиль, наблюдатель) и снимок корня. По stdio или с
+/// `--local-exec` без сценария папка сессии задаёт `CoreConfig` (провайдеры,
 /// разрешения, бюджет, MCP-серверы конфигурации): тот же источник служит
 /// портом `ProjectConfigLoader` (design.md change `require-project-folder`,
-/// D21, Q18); `--ws` и `--llm-script` порт не получают. `--ws` собирает ядро с
+/// D21, Q18). По WebSocket даже с локальным исполнением хост собирает ядро с
 /// `configCommand: false`: ответ
 /// `/config check` содержит пути и тексты проблем машины агента, а клиент
 /// WebSocket может быть на другой (R0-3).
@@ -99,7 +101,7 @@ final class AgentHost {
   /// конфигурации (`createConfiguredStreamFunction` + `StaticModelCatalog`).
   /// Со сценарием не используется. [hostPaths] — стиль путей хоста (по
   /// умолчанию `localHostPaths`, D7): хост берёт его один раз и передаёт тот же
-  /// экземпляр серверу ACP, базовому окружению, фабрике `localListing`, MCP и
+  /// экземпляр серверу ACP, базовому окружению, фабрике окружения сессии, MCP и
   /// PERM-11; шов тестов ветки Windows.
   static Future<AgentHost> build(
     ServeOptions options, {
@@ -127,23 +129,30 @@ final class AgentHost {
     }
 
     final stdio = options.transport == ServeTransport.stdio;
+    final localExec = options.localExec;
+    final agentSide = stdio || localExec;
+    if (localExec) {
+      logger.log(
+        LogLevel.warning,
+        'serve.local_exec',
+        fields: {
+          'transport': options.transport.name,
+          'workspace_roots': [
+            for (final root in options.workspaceRoots) root.resolved,
+          ],
+          'message': 'files and commands of every session run on this machine',
+        },
+      );
+    }
     final narrowing = <HostCapability, CapabilityState>{
-      // По WebSocket клиент может быть на другой машине: локальный листинг
-      // показал бы не его файлы (§10.4).
-      if (!stdio)
+      // Без явного разрешения на локальное исполнение клиент WebSocket
+      // не должен видеть файлы агента или запускать MCP-серверы на хосте.
+      if (!agentSide)
         HostCapability.fileListing: const CapabilityOff(
           'WebSocket: клиент может быть не на этой машине',
         ),
-      // По WebSocket клиент может быть на другой машине, а описание stdio-
-      // сервера пришло бы из сети: запускать по нему процессы на машине
-      // агента нельзя (решение по ревью PR #158). Профиль выключает `mcp`
-      // целиком, поэтому `initialize` не обещает и `http`. По stdio клиент —
-      // локальный хозяин процесса: профиль `agent-serve` оставляет `stdio` и
-      // `http`, и `initialize` объявляет `mcpCapabilities.http: true`
-      // (задача 9.6, change `add-agent-mcp-client`, D3). Серверы конфигурации
-      // пропускаются так же, как серверы клиента (D10): держатель токена
-      // WebSocket не должен запускать процессы и со стороны конфига.
-      if (!stdio)
+      // Отключаем и серверы конфигурации, и серверы клиента (D5).
+      if (!agentSide)
         HostCapability.mcp: const CapabilityOff(
           'stdio MCP servers are disabled over WebSocket',
         ),
@@ -333,11 +342,8 @@ final class AgentHost {
     } on ConfigUsageException catch (error) {
       throw UsageError(error.message);
     }
-    // По WebSocket клиент сам выбирает `cwd`, а читать пришлось бы с ФС
-    // машины агента: чужой каталог попал бы в промпт (change
-    // `add-agent-project-files`, D2). Файлы проекта и `$CODELAB_HOME/AGENTS.md`
-    // не читаются; пропуск пишется один раз на процесс, как `mcp.server.skipped`.
-    if (!stdio) {
+    // По умолчанию cwd удалённого клиента не даёт доступа к файлам хоста.
+    if (!agentSide) {
       logger.log(
         LogLevel.info,
         'project_files.skipped',
@@ -365,7 +371,7 @@ final class AgentHost {
             logger: logger,
             hostPaths: style,
           );
-    final ProjectFilesLoader? projectLoader = stdio
+    final ProjectFilesLoader? projectLoader = agentSide
         ? ProjectFilesLoader(
             home: options.llmScript == null ? options.codelabHome : null,
             userHome: options.llmScript == null
@@ -398,11 +404,9 @@ final class AgentHost {
           config: source,
           // Конфигурация папки сессии (change `require-project-folder`, D21,
           // Q18): тот же источник читает слои другой папки тем же загрузчиком,
-          // окружением и флагами. Только `--stdio` — клиент локален и сам
-          // выбирает `cwd`, как у `ProjectFilesLoader`; `--ws` порт не
-          // передаёт: `cwd` приходит из сети, и сессия вне корня остаётся на
-          // `withoutProject`. Со сценарием источника нет, значит нет и порта.
-          projectConfig: stdio ? source : null,
+          // окружением и флагами. В режиме --local-exec сервер проверяет
+          // cwd до загрузки слоёв. Со сценарием источника нет.
+          projectConfig: agentSide ? source : null,
           // Пути PERM-11 (D8): те же входы, что у загрузки конфига. Сценарий
           // `--llm-script` `$CODELAB_HOME` не читает, поэтому защищает только
           // список §7.6.1.
@@ -419,10 +423,8 @@ final class AgentHost {
                 ),
           // Файлы проекта и навыки сессии: один загрузчик на два порта
           // (agent-project-context «Один загрузчик для двух портов»).
-          // Читаются с локальной ФС процесса только по stdio: по WebSocket
-          // ни загрузчика, ни `hostFiles` нет (D2; design.md change
-          // `add-agent-skills`, D3, D19 — у хоста по сети нет доступа к своей
-          // ФС в обход `BoundedEnv`). Сценарий `--llm-script` не трогает
+          // По WebSocket без --local-exec ни загрузчика, ни hostFiles нет.
+          // Сценарий `--llm-script` не трогает
           // `$CODELAB_HOME` и `~/.agents` (`home` и `userHome` — `null`) и
           // читает контекст и навыки проекта (навыки — только доверенного
           // проекта, как везде) и абсолютные `skills.extra_roots` из
@@ -432,7 +434,7 @@ final class AgentHost {
           skillFiles: projectLoader,
           // Корни только для чтения навыков вне рабочей папки читает ФС
           // процесса агента (D5, D17, D19).
-          hostFiles: stdio ? localEnv : null,
+          hostFiles: agentSide ? localEnv : null,
           // MCP-серверы сессии: процессы stdio запускает `codelab_agent_io`,
           // streamable HTTP — `codelab_agent_mcp` на HTTP-клиенте хоста;
           // закрываются они вместе с сессией (design.md change
@@ -461,6 +463,13 @@ final class AgentHost {
       await source?.close();
       rethrow;
     }
+    LocalExecutionEnv sessionEnv(String cwd) => LocalExecutionEnv(
+      cwd: cwd,
+      hostPaths: style,
+      hostEnvironment: options.environment,
+      logger: logger,
+    );
+
     return AgentHost._(
       core: core,
       baseEnv: localEnv,
@@ -470,16 +479,13 @@ final class AgentHost {
           title: 'CodeLab Agent',
           version: agentVersion,
         ),
-        // Отсоединение отменяет ход у обоих транспортов: у stdio это конец
-        // процесса, а у WebSocket ход без клиента не может исполнять `fs/*`
-        // и `terminal/*`. Возобновление хода после переподключения — после
-        // MVP (change `cancel-turn-on-ws-disconnect`, D1; §13.10).
+        // Обычный ход отменяется и при разрыве с локальным исполнением.
         detachGrace: Duration.zero,
-        // Тот же экземпляр стиля, что у базового окружения и фабрики ниже (D7).
         hostPaths: style,
-        localListing: stdio
-            ? (cwd) => LocalExecutionEnv(cwd: cwd, hostPaths: style)
-            : null,
+        localEnv: localExec ? sessionEnv : null,
+        workspaceRoots: localExec ? options.workspaceRoots : null,
+        shellThroughClient: false,
+        localListing: stdio && !localExec ? sessionEnv : null,
       ),
       logger: logger,
       clock: clock,

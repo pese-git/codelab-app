@@ -149,7 +149,12 @@ Future<int> runCodelabAgent(
 
   final ServeOptions options;
   try {
-    options = parseServeResults(top, environment: environment);
+    options = parseServeResults(
+      top,
+      environment: environment,
+      hostPaths: hostPaths,
+      workingDirectory: workingDirectory,
+    );
   } on UsageError catch (error) {
     stderr
       ..writeln('codelab-agent: ${error.message}')

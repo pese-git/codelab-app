@@ -132,6 +132,9 @@ final class GatedOpenStore implements SessionStore {
   void releaseOpen() => _gate?.complete();
 
   @override
+  Future<SessionHeader> readHeader(SessionId id) => inner.readHeader(id);
+
+  @override
   Future<SessionSnapshot> open(SessionId id) async {
     if (!readFirst) {
       await _gate?.future;

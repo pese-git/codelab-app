@@ -139,7 +139,7 @@ void main() {
       'session_id': sessionId,
       'exec': exec,
       'listing': listing,
-      if (reason != null) 'reason': reason,
+      'reason': ?reason,
     });
   }
 

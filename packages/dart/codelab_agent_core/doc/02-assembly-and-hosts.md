@@ -106,14 +106,14 @@ Capabilities:
 
 | Capability | `agent-serve` | `embedded-cli`, `embedded-app-desktop` |
 |---|---|---|
-| `shellExec` | транспорты `acp-terminal` и `local`; бинарь её не сужает, выключить можно сужением профиля в конфигурации (`profile.agent-serve`). В `serve` команды выполняет терминал клиента. Флага `--local-exec` нет | транспорт `local`: процессы хоста |
-| `fileListing` | транспорт `local`: stdio-клиент всегда на той же машине | транспорт `local`: файлы хоста |
+| `shellExec` | транспорты `acp-terminal` и `local`; бинарь её не сужает, выключить можно сужением профиля в конфигурации (`profile.agent-serve`). В `serve` по умолчанию команды выполняет терминал клиента, с `--local-exec` их запускает агент | транспорт `local`: процессы хоста |
+| `fileListing` | транспорт `local` по stdio или с `--local-exec` | транспорт `local`: файлы хоста |
 | `interactiveApproval` | транспорт `acp`: вопрос через `session/request_permission` | транспорт `acp`: вопрос через встроенный ACP-клиент |
 | `compaction` | включена | включена |
 | `sessionPersistence` | транспорт `jsonl-file`: `$CODELAB_HOME/sessions` | то же |
 | `mcp` | транспорты `stdio`, `http` | то же |
 | `skills` | включена | включена |
-| `backgroundJobs` | транспорт `local`; `serve` получает фон только при клиенте с `terminal: true` (терминал клиента); без `terminal` — `job.session_off`, `env_unsupported` | транспорт `local`: процессы хоста |
+| `backgroundJobs` | транспорт `local`; `serve --local-exec` запускает фон на машине агента. Без флага фон доступен только при клиенте с `terminal: true` (терминал клиента); без `terminal` — `job.session_off`, `env_unsupported` | транспорт `local`: процессы хоста |
 
 Профили `embedded-cli` и `embedded-app-desktop` совпадают по состояниям: разные имена нужны, чтобы в конфигурации сужать их по-разному (`profile.<name>.*`) и различать в записи `host.plan` журнала. Паритет закреплён тестом `test/host/host_profile_test.dart`.
 
@@ -277,6 +277,8 @@ sequenceDiagram
 Сервер создаёт `createServer()`; `shutdown()` останавливает серверы, затем `runtime.dispose()`, затем закрывает источник конфигурации и в `finally` — HTTP-клиент. Порядок «источник после рантайма» важен: рантайм владеет подпиской на `changes` и отменяет её сам, а закрытый раньше источник оборвал бы перезагрузку, идущую во время остановки.
 
 ### Что меняет транспорт
+
+Таблица описывает запуск без `--local-exec`. С этим флагом для обоих транспортов нужен хотя бы один `--workspace-root <dir>`. Хост задаёт `localEnv` и `workspaceRoots`, поэтому файлы и команды обслуживает машина агента. Для листинга, MCP, файлов проекта, навыков и конфигурации папки действуют правила stdio. По WebSocket команда `/config` остаётся выключенной. В этом режиме веб-сокет слушает только loopback и требует токен длиной от 32 байт в UTF-8.
 
 | | `serve --stdio` | `serve --ws` |
 |---|---|---|

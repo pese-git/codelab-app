@@ -238,6 +238,35 @@ final class JsonlSessionStore implements SessionStore {
   }
 
   @override
+  Future<SessionHeader> readHeader(SessionId id) async {
+    final path = await _pathOf(id);
+    return writeQueue.run(path, () async {
+      final file = File(path);
+      if (!await file.exists()) throw SessionNotFound(id);
+      if (!await _insideRoot(file)) {
+        throw const SessionOpenException(SessionOpenError.invalidHeader);
+      }
+      // Только первая строка до LF. Повреждённый UTF-8 в оборванном хвосте
+      // не должен мешать чтению, а сам заголовок декодируется строго.
+      final bytes = <int>[];
+      await for (final chunk in file.openRead()) {
+        final end = chunk.indexOf(10);
+        if (end < 0) {
+          bytes.addAll(chunk);
+        } else {
+          bytes.addAll(chunk.take(end));
+          break;
+        }
+      }
+      try {
+        return parseSessionHeader(utf8.decode(bytes), id);
+      } on FormatException {
+        throw const SessionOpenException(SessionOpenError.invalidHeader);
+      }
+    });
+  }
+
+  @override
   Future<SessionSnapshot> open(SessionId id) async {
     final path = await _pathOf(id);
     final snapshot = await writeQueue.run(path, () async {

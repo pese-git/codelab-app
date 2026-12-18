@@ -148,7 +148,7 @@ final class JobManager {
 | то же, `terminal` не объявлен | env клиента ACP без `BackgroundShell` | нет | — | фонового режима нет; лог `acp.session.background_off` |
 | базовый env без `BackgroundShell` (например, `serve` до итерации 3) | env клиента ACP без возможности | нет | — | фонового режима нет; сессия пишет `job.session_off` с `reason: env_unsupported`; у `agent-serve` без `terminal` сервер дополнительно пишет `acp.session.background_off` (`reason: client_terminal_not_declared`) |
 
-Целевой режим `serve --local-exec --workspace-root <dir>` (§15.6) использует первые локальные ветки таблицы через `AcpServerConfig.localEnv`.
+Режим `serve --local-exec --workspace-root <dir>` (§15.6) использует первые локальные ветки таблицы через `AcpServerConfig.localEnv`.
 
 **Отсоединение клиента `serve --ws`** (D5; решение пользователя Q8, вариант (а)). При закрытии
 транспорта `AcpAgentServer._detach` вызывает `SessionBridge.detach(detachGrace)`. При

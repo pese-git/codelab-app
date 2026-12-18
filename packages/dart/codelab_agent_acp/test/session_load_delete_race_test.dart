@@ -49,6 +49,7 @@ void main() {
     // Мост закрытой сессии не зарегистрирован: повтор идёт в рантайм и
     // получает «не найдено», а не переподключение к мёртвой сессии.
     expect(second.errorCode, -32002);
+    expect(h!.logger.eventsOf('acp.session.execution'), isEmpty);
     expect(h!.store.inner.textOf(SessionId(ulid)), isNull);
   });
 

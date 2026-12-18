@@ -171,7 +171,7 @@ a2c {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-i
 
 Хост с `localEnv` может ограничить выбор папки через `AcpServerConfig.workspaceRoots`. Сервер [проверяет рабочую папку](01-structure.md) до вызова `_Connection._wire`. Этот метод собирает порты сессии.
 
-| | Обычный (процесс `codelab-agent`) | Хост с `localEnv`, например встроенный агент |
+| | `serve` без `--local-exec` | Хост с `localEnv` (встроенный агент или `serve --local-exec`) |
 |---|---|---|
 | окружение | `AcpClientBackgroundEnv`, если клиент объявил `terminal`, иначе `AcpClientExecutionEnv`; при `localListing` — `ListingOverlayEnv` поверх него | `localEnv(cwd)`; при `shellThroughClient` может быть составным ([ниже](#команды-встроенного-агента-через-клиента)) |
 | шлюз | `AcpPermissionGate` | `AcpPermissionGate` |
@@ -198,7 +198,7 @@ a2c {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-i
 - `execOnHost` при правиле 4 равен `false`: клиент ограничивает `cwd` `terminal/create` рабочей папкой, поэтому `exec` с `cwd` в каталоге навыка вне неё отклоняет инструмент `exec`, не доходя до клиента. При правилах 1–3 `execOnHost` равен `true`, как раньше.
 - Решение принимается при открытии сессии. `reattach` другим соединением его не пересматривает: если у нового соединения нет `terminal`, `spawn` отвечает `shellUnavailable`.
 
-Результат выбора сервер пишет один раз на открытие сессии (не при `reattach`) событием `acp.session.execution` (`info`) с полями `session_id`, `exec` (`local` или `client`) и `reason` (только у `local`). Команды, пути и аргументы в запись не попадают. Без `shellThroughClient` события нет.
+Результат выбора сервер пишет один раз на открытие сессии (не при `reattach`) событием `acp.session.execution` (`info`) с полями `session_id`, `exec` (`local` или `client`) и `listing` (`local` при `localEnv` или `localListing`, иначе `none`). Поле `reason` есть только при возврате к локальным командам по правилам 1–3. У `serve --local-exec` на обоих транспортах `exec` и `listing` равны `local`, причины нет. Команды, пути и аргументы в запись не попадают.
 
 #### Файлы
 
@@ -273,7 +273,7 @@ sequenceDiagram
 
 Таймауты запросов — `AcpTimeouts` (`terminalCreate`, `terminalOutput`, `terminalKill`, `terminalRelease`). Сбой опроса (при пути опросом) состояние задачи не меняет, следующий опрос повторит. Если клиент мог отбросить начало вывода между опросами (`truncated`), менеджер добавляет в вывод заметку и пишет `job.output_gap` с полем `cause`. `anchor_missing` — якоря в окне нет, потеря установлена, заметка `[Note: some output was dropped by the client terminal before this point.]`. `anchor_ambiguous` — якорь встречается несколько раз, вывод взят после последнего вхождения, потеря возможна, заметка `[Note: some output may have been dropped by the client terminal before this point.]`. Запись пишется раз на задачу для каждой причины ([ядро, глава 10](../../codelab_agent_core/doc/10-observability-and-errors.md#что-пишет-ядро)).
 
-**Клиент без `terminal`.** Сессия получает обычный `AcpClientExecutionEnv`: у модели нет `run_in_background`, `job_output`, `job_kill`. При открытии сессии (один раз, не при `reattach`) сервер пишет `acp.session.background_off` (`info`) с полями `session_id` и `reason: client_terminal_not_declared`. Ядро при этом пишет `job.session_off` с `reason: env_unsupported`. При `localEnv` без `shellThroughClient` (встроенный агент) этот выбор не делается и лога нет; выбор исполнения команд при `shellThroughClient` описан [ниже](#команды-встроенного-агента-через-клиента).
+**Клиент без `terminal` при отсутствии `localEnv`.** Сессия получает обычный `AcpClientExecutionEnv`: у модели нет `run_in_background`, `job_output`, `job_kill`. При открытии сессии (один раз, не при `reattach`) сервер пишет `acp.session.background_off` (`info`) с полями `session_id` и `reason: client_terminal_not_declared`. Ядро при этом пишет `job.session_off` с `reason: env_unsupported`. При `localEnv` без `shellThroughClient` (встроенный агент) этот выбор не делается и лога нет; выбор исполнения команд при `shellThroughClient` описан [ниже](#команды-встроенного-агента-через-клиента).
 
 **Разрыв соединения.** Терминал принадлежит соединению, создавшему его. `ClientRequests.disconnected` (и `isDisconnected`) завершается при закрытии соединения (`PendingRequests.failAll`); процесс задачи захватывает запросы своего соединения при запуске, поэтому `reattach` подменой `ClientLink.requests` его не касается. По сигналу задача сразу получает `ExecExit.lost()` и состояние `lost`; запросов `terminal/*` после разрыва нет, а освобождение терминалов клиент делает сам при отключении ([главу 2](02-session-bridge.md#фоновые-задачи-и-отсоединение)).
 

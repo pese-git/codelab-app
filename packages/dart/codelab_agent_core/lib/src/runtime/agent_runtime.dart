@@ -111,7 +111,7 @@ const coreAgentInfo = AgentInfo(
   version: coreAgentVersion,
 );
 
-/// Хост запретил загрузку сессии [id] по папке из заголовка журнала.
+/// Хост запретил загрузку или изменение сессии [id] по папке из заголовка журнала.
 ///
 /// Путь к папке в исключение не попадает (add-agent-remote-exec, D2).
 final class SessionCwdNotAdmitted implements Exception {
@@ -150,7 +150,7 @@ abstract interface class AgentRuntime {
   /// она не совпадает с заголовком, сессия работает в ней и пишет `custom`
   /// `codelab.cwd_changed` (§13.5, шаг 2).
   ///
-  /// Если задана [admitJournalCwd], сразу после открытия журнала хост
+  /// Если задана [admitJournalCwd], до открытия и ремонта журнала хост
   /// проверяет папку из заголовка независимо от переданной [cwd]. При
   /// отказе бросает [SessionCwdNotAdmitted] до сборки сессии и записи в журнал.
   ///
@@ -227,7 +227,15 @@ abstract interface class AgentRuntime {
   /// (пробелы схлопнуты, до 80 символов). Отказы: [InvalidSessionId],
   /// [InvalidSessionCwd], [EmptySessionTitle] — до обращения к хранилищу;
   /// нет сессии — `SessionNotFound`. Это не инструмент модели.
-  Future<void> renameSession(String cwd, SessionId id, String title);
+  /// При заданном [admitJournalCwd] хост проверяет исходную папку журнала
+  /// перед каждым действием по id, в том числе над открытой сессией.
+  /// Отказ — [SessionCwdNotAdmitted] без изменения сессии и журнала.
+  Future<void> renameSession(
+    String cwd,
+    SessionId id,
+    String title, {
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
+  });
 
   /// Ставит или снимает признак архива сессии [id] без её загрузки: дописывает
   /// `custom codelab.archived` (agent-sessions «Признак архива сессии»,
@@ -237,7 +245,12 @@ abstract interface class AgentRuntime {
   /// (`SessionSummary.archived`). Идемпотентно по значению, допустимо во
   /// время хода, у открытой сессии эмитит `SessionArchivedChanged`. Отказы и
   /// предусловия — как у [renameSession]. Не инструмент модели.
-  Future<void> archiveSession(String cwd, SessionId id, bool archived);
+  Future<void> archiveSession(
+    String cwd,
+    SessionId id,
+    bool archived, {
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
+  });
 
   /// Необратимо удаляет сессию [id] и весь её след (`SessionStore.delete`,
   /// DEL-1) без её загрузки.
@@ -248,7 +261,11 @@ abstract interface class AgentRuntime {
   /// файлы: живой писатель иначе воссоздал бы журнал. Неизвестный id — без
   /// ошибки. Отказы ввода — как у [renameSession]. Не инструмент модели:
   /// модель не должна уметь стереть журнал (D2).
-  Future<void> deleteSession(String cwd, SessionId id);
+  Future<void> deleteSession(
+    String cwd,
+    SessionId id, {
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
+  });
 
   /// Возможность субагентов по применённому конфигу: `null` — в нём
   /// `subagents.enabled: false`, иначе значение с `maxDepth`
@@ -835,11 +852,10 @@ final class AgentRuntimeImpl implements AgentRuntime {
     // ожидания остаётся живым владельцем (безопасная сторона). Открываемой
     // сессии в `_sessions` ещё нет, поэтому `identical` не нужен.
     final ownerSessionOpen = _sessions.any((s) => s.id == id && !s._closeDone);
-    final snapshot = await _store.open(id);
-    if (admitJournalCwd != null &&
-        !await admitJournalCwd(snapshot.header.cwd)) {
-      throw SessionCwdNotAdmitted(id);
-    }
+    final admitted = admitJournalCwd == null
+        ? null
+        : await _admitHeader(id, admitJournalCwd);
+    final snapshot = await _openAdmitted(id, admitted);
     final restored = buildLlmContext(snapshot);
     final resolved = await _canonicalCwd(cwd ?? snapshot.header.cwd);
     final canonicalCwd = resolved.path;
@@ -1374,14 +1390,44 @@ final class AgentRuntimeImpl implements AgentRuntime {
     return null;
   }
 
+  /// Только внутри очереди по id. Обычный open может чинить журнал,
+  /// поэтому до разрешения хоста читаем строго исходную первую строку.
+  Future<SessionHeader> _admitHeader(
+    SessionId id,
+    Future<bool> Function(String) admit,
+  ) async {
+    final header = await _store.readHeader(id);
+    if (header.id != id || !await admit(header.cwd)) {
+      throw SessionCwdNotAdmitted(id);
+    }
+    return header;
+  }
+
+  /// Не использовать снимок другой папки, если в ходе проверки хостом
+  /// заголовок заменили вне очереди рантайма.
+  Future<SessionSnapshot> _openAdmitted(
+    SessionId id,
+    SessionHeader? admitted,
+  ) async {
+    final snapshot = await _store.open(id);
+    if (admitted != null &&
+        (snapshot.header.id != id ||
+            snapshot.header.cwd != admitted.cwd ||
+            snapshot.repair.headerMissing)) {
+      throw SessionCwdNotAdmitted(id);
+    }
+    return snapshot;
+  }
+
   /// Дописывает запись в журнал не открытой сессии: снимок читается, лист —
   /// родитель, запись уходит `append`, дескриптор закрывается. Ошибка
   /// хранилища (в том числе `SessionNotFound`) уходит вызывающему.
   Future<R> _appendDetached<R extends SessionRecord>(
     SessionId id,
+    SessionHeader? admitted,
     RecordBuilder<R> build,
   ) async {
-    final snapshot = await _store.open(id);
+    final snapshot = await _openAdmitted(id, admitted);
     final record = build(
       newRecordId(services.ids, snapshot.byId.containsKey),
       snapshot.leafId,
@@ -1396,19 +1442,28 @@ final class AgentRuntimeImpl implements AgentRuntime {
   }
 
   @override
-  Future<void> renameSession(String cwd, SessionId id, String title) async {
+  Future<void> renameSession(
+    String cwd,
+    SessionId id,
+    String title, {
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
+  }) async {
     _checkTarget(cwd, id);
     final normalized = sessionTitleFrom(title);
     if (normalized == null) {
       throw const EmptySessionTitle();
     }
     await _serialById(id, () async {
+      final admitted = admitJournalCwd == null
+          ? null
+          : await _admitHeader(id, admitJournalCwd);
       if (_openById(id) case final open?) {
         await open._renameByUser(normalized);
         return;
       }
       await _appendDetached(
         id,
+        admitted,
         (rid, parent, at) => SessionInfoRecord(
           id: rid,
           parentId: parent,
@@ -1427,15 +1482,24 @@ final class AgentRuntimeImpl implements AgentRuntime {
   }
 
   @override
-  Future<void> archiveSession(String cwd, SessionId id, bool archived) async {
+  Future<void> archiveSession(
+    String cwd,
+    SessionId id,
+    bool archived, {
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
+  }) async {
     _checkTarget(cwd, id);
     await _serialById(id, () async {
+      final admitted = admitJournalCwd == null
+          ? null
+          : await _admitHeader(id, admitJournalCwd);
       if (_openById(id) case final open?) {
         await open._archive(archived);
         return;
       }
       await _appendDetached(
         id,
+        admitted,
         (rid, parent, at) => archivedRecord(rid, parent, at, archived),
       );
       services.logger.log(
@@ -1447,9 +1511,23 @@ final class AgentRuntimeImpl implements AgentRuntime {
   }
 
   @override
-  Future<void> deleteSession(String cwd, SessionId id) async {
+  Future<void> deleteSession(
+    String cwd,
+    SessionId id, {
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
+  }) async {
     _checkTarget(cwd, id);
     await _serialById(id, () async {
+      if (admitJournalCwd != null) {
+        try {
+          await _admitHeader(id, admitJournalCwd);
+        } on SessionNotFound {
+          // Повторный delete успешен без удаления остатков на диске.
+          // Если сессия жива, успех снял бы её мост без допуска.
+          if (_sessions.any((s) => s.id == id && !s._closed)) rethrow;
+          return;
+        }
+      }
       final inMemory = [
         for (final session in _sessions)
           if (session.id == id) session,

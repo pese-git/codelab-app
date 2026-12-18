@@ -158,6 +158,7 @@ export 'src/secrets/secret_names.dart';
 export 'src/secrets/secret_resolver.dart';
 export 'src/secrets/secret_store.dart';
 export 'src/secrets/secret_template.dart';
+export 'src/session/ids.dart' show isSessionIdFormat;
 export 'src/session/memory_session_store.dart';
 export 'src/session/parse.dart';
 export 'src/session/records.dart';

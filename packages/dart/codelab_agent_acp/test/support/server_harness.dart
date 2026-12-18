@@ -630,6 +630,12 @@ final class JournalStore implements SessionStore {
   Future<void> flush(SessionId id) => inner.flush(id);
 
   @override
+  Future<SessionHeader> readHeader(SessionId id) async {
+    if (openFailure case final failure?) throw failure;
+    return prebuilt[id]?.header ?? await inner.readHeader(id);
+  }
+
+  @override
   Future<SessionSnapshot> open(SessionId id) async {
     if (openFailure case final failure?) throw failure;
     return prebuilt[id] ?? await inner.open(id);

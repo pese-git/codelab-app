@@ -38,6 +38,22 @@ void sessionStoreContract(Future<SessionStore> Function() make) {
 
   final t0 = DateTime.utc(2026, 10, 21, 8);
 
+  test(
+    'readHeader returns the original cwd without closing the writer',
+    () async {
+      const id = SessionId('01JB8Q2W6R9T3M5K7N1P4X8Z0A');
+      await expectLater(store.readHeader(id), throwsA(isA<SessionNotFound>()));
+      await store.create(headerOf(id.value, '/work/demo', t0));
+      await store.append(id, userRecord('aaaaaaaa', null, t0, 'one'));
+      final header = await store.readHeader(id);
+      expect(header.id, id);
+      expect(header.cwd, '/work/demo');
+      await store.append(id, userRecord('bbbbbbbb', 'aaaaaaaa', t0, 'two'));
+      await store.close(id);
+      expect((await store.open(id)).records, hasLength(2));
+    },
+  );
+
   test('create, append and open give the records in order', () async {
     const id = SessionId('01JB8Q2W6R9T3M5K7N1P4X8Z0A');
     await store.create(headerOf(id.value, '/work/demo', t0));

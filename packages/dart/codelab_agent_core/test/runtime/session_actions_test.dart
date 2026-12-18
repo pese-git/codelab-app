@@ -548,6 +548,9 @@ final class _OpenGateStore implements SessionStore {
   Future<void> get opened => _reached.future;
 
   @override
+  Future<SessionHeader> readHeader(SessionId id) => inner.readHeader(id);
+
+  @override
   Future<SessionSnapshot> open(SessionId id) async {
     final snapshot = await inner.open(id);
     if (_gate case final gate? when !gate.isCompleted) {

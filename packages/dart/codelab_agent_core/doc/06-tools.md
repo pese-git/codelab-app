@@ -171,7 +171,7 @@ flowchart TD
 | `AcpClientExecutionEnv` | `codelab_agent_acp`, `lib/src/acp_client_env.dart` | файлы и команды исполняет клиент ACP: `readText` → `fs/read_text_file`, `writeText` → `fs/write_text_file`, `exec` → `terminal/*`. Терминал всегда освобождается через `terminal/release` (ENV-7). `listDir`, `readBytes`, `realpath` не реализует: в ACP таких методов нет |
 | `ListingOverlayEnv` | `codelab_agent_core`, `lib/src/env/listing_overlay_env.dart` | листинг и `stat` берутся из локального env, всё остальное — от клиента. Так `ls` и `search` работают с клиентом ACP, когда он на той же машине (stdio) |
 
-Какую реализацию получает сессия, решает хост: ACP-сервер `codelab_agent_acp` по `AcpServerConfig.localEnv` и `localListing` собирает порты сессии. Встроенный режим (`codelab_embedded`) идёт локально, `codelab-agent serve --stdio` — через клиента с наложением локального листинга. Подробности — в [главе 02](./02-assembly-and-hosts.md) и [главе 03](./03-request-flow.md); какая сторона что исполняет при каждом способе подключения — в [алгоритме исполнения](./algorithms/execution-sides.md).
+Какую реализацию получает сессия, решает хост: ACP-сервер `codelab_agent_acp` по `AcpServerConfig.localEnv` и `localListing` собирает порты сессии. Встроенный агент по умолчанию и `serve --local-exec` на обоих транспортах работают локально, `codelab-agent serve --stdio` без этого флага — через клиента с наложением локального листинга. Подробности — в [главе 02](./02-assembly-and-hosts.md) и [главе 03](./03-request-flow.md); какая сторона что исполняет при каждом способе подключения — в [алгоритме исполнения](./algorithms/execution-sides.md).
 
 ### `BoundedEnv`
 
@@ -285,7 +285,7 @@ flowchart TD
 
 **Доступ хоста к задачам.** Хост (адаптер ACP) видит задачи сессии через `AgentSession.backgroundJobs` (`SessionBackgroundJobs`, `lib/src/jobs/session_background_jobs.dart`; `null`, если фонового режима нет). Пять операций: `list()` — снимки задач, которые держит менеджер (забытых нет); `lookup(id)` — снимок задачи или `null`, если менеджер её не держит (забыта, сессия закрыта, такого `id` не было); хост проверяет его перед `slice`; `slice(id, from:, maxBytes:)` — срез вывода с байтовой позиции целыми символами UTF-8; `outputChanged` — сигнал «у задачи появился вывод» (только `JobId`, без данных); `stopByUser(id)` — остановка по просьбе пользователя. Курсор модели ни одна из них не двигает, а срез не заметит потери: если позиция вытеснена из кольца `jobs.buffer_bytes` или кольцо завершённой задачи сжато до хвоста, срез начинается с начала кольца, и пропуск виден по `JobOutputSlice.from`; `slice` неизвестной задачи — `StateError`. Повторная остановка и остановка завершённой задачи возвращают итоговый снимок. `AgentSession.jobRecords` отдаёт последние записи `job` журнала по `jobId` — по ним хост помечает вызовы в реплее. Как адаптер ACP превращает это в расширение `background` — [`codelab_agent_acp`, глава 3](../../codelab_agent_acp/doc/03-projection-and-client-requests.md#расширение-background-вывод-и-остановка-фоновых-задач).
 
-**Что не входит в эту версию.** Фоновые команды у субагентов и локальное исполнение в `serve` (флага `--local-exec` нет). Правила модели про фон лежат в `prompts/tools/exec_background.md` (секция добавляется в промпт только сессиям с фоном).
+**Что не входит в эту версию.** Фоновые команды у субагентов. Правила модели про фон лежат в `prompts/tools/exec_background.md` (секция добавляется в промпт только сессиям с фоном).
 
 ### MCP
 

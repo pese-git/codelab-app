@@ -214,7 +214,7 @@ final response = acp.acpXxx.decodeResult(raw);
 | `acp.session.cwd_rejected` | warning | отказ по корням рабочей папки | `cwd` (до 256 рун), `session_id` при загрузке, `reason` (`outside_workspace_roots` или `journal_outside_workspace_roots`) |
 | `acp.session.not_owned` | warning | соединение не владеет сессией | `session_id`, `method` (до 64 рун) |
 | `acp.session.owner_changed` | warning | сессию загрузило другое соединение | `session_id` |
-| `acp.session.execution` | info | открыта сессия сервера с `localEnv` и `shellThroughClient: true` (не при `reattach`) | `session_id`, `exec` (`local` или `client`), `reason` (`sandbox_required`, `host_shell_unsupported`, `client_no_terminal`; только у `local`) |
+| `acp.session.execution` | info | создан мост при `session/new` или `session/load` (один раз, без `reattach`) | `session_id`, `exec` (`local` или `client`), `listing` (`local` или `none`), `reason` (`sandbox_required`, `host_shell_unsupported`, `client_no_terminal`; только при отказе от `shellThroughClient` в пользу локальной команды) |
 | `acp.terminal.kill_failed`, `…output_failed`, `…release_failed` | warning | сбой шага терминала | `session_id`, `terminal_id`, `reason` |
 | `acp.send.failed`, `acp.send.failed_handler` | warning | транспорт не принял кадр; сбой обработчика этого сбоя | ошибка и стек |
 | `acp.usage.sent` | debug | отправлен снимок usage | `session_id`, `seq`, `trigger`, `turn_id` |

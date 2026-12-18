@@ -1144,6 +1144,9 @@ final class _GateStore implements SessionStore {
   Future<void> flush(SessionId id) => inner.flush(id);
 
   @override
+  Future<SessionHeader> readHeader(SessionId id) => inner.readHeader(id);
+
+  @override
   Future<SessionSnapshot> open(SessionId id) => inner.open(id);
 
   @override
