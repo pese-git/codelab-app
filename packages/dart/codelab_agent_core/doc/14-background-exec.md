@@ -321,6 +321,20 @@ flowchart TD
 
 Выбор пишется один раз на открытие как `acp.session.execution`. `requireLocalShell` задаёт хост; `codelab_embedded` её пока не задаёт, поэтому правило 1 не срабатывает. Подробности — [`codelab_agent_acp`, команды встроенного агента через клиента](../../codelab_agent_acp/doc/03-projection-and-client-requests.md#команды-встроенного-агента-через-клиента).
 
+### Сторона исполнения в журнале
+
+Событие `acp.session.execution` уровня `info` содержит `session_id` и появляется при создании моста через `session/new` или `session/load`. При повторной привязке моста запись не дублируется.
+
+| Запуск | `exec` | `listing` |
+|---|---|---|
+| `serve --stdio` без флага | `client` | `local` |
+| `serve --ws` без флага | `client` | `none` |
+| `serve --local-exec` на обоих транспортах | `local` | `local` |
+| Встроенный агент, команды через клиента | `client` | `local` |
+| Встроенный агент, команды на хосте | `local` | `local` |
+
+Поле `reason` появляется только при возврате к локальному исполнению с включённым `shellThroughClient` из-за требования песочницы (`sandbox_required`), Windows на хосте (`host_shell_unsupported`) или отсутствия терминала у клиента (`client_no_terminal`). Значение `exec: client` само по себе не гарантирует доступность фона.
+
 С `--local-exec` на обоих транспортах агент запускает фон в `LocalExecutionEnv`, даже если клиент не объявил терминал.
 
 Отдельно `codelab-agent serve --stdio` и `--ws` без `localEnv` дают сессии `AcpClientBackgroundEnv`, если клиент объявил `terminal` (тот же `AcpClientBackgroundEnv`, что лежит под `ClientShellOverlayEnv` при `exec: client`). Без `terminal` фона нет: `acp.session.background_off` с `reason: client_terminal_not_declared` и `job.session_off` с `reason: env_unsupported`.

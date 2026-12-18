@@ -135,7 +135,7 @@
 
 ## 8. Клиент: приёмка без изменения кода (D9)
 
-- [ ] 8.1 `[client]` E2E CLI (`test:e2e:cli:dart-agent`). Клиент `codelab -p … -a ws://127.0.0.1:<port>` с токеном длиной не меньше 32 байт работает против `codelab-agent serve --ws --local-exec --workspace-root <tmp> --llm-script <сценарий>`, общая папка — `<tmp>`. Ожидается:
+- [x] 8.1 `[client]` E2E CLI (`test:e2e:cli:dart-agent`). Клиент `codelab -p … -a ws://127.0.0.1:<port>` с токеном длиной не меньше 32 байт работает против `codelab-agent serve --ws --local-exec --workspace-root <tmp> --llm-script <сценарий>`, общая папка — `<tmp>`. Ожидается:
   - `exec` с одобрением `--approve allow-all` печатает вывод команды;
   - файл создан на стороне агента;
   - в `--verbose`-журнале клиента нет ни одного `terminal/*` и `fs/*`.
@@ -146,7 +146,7 @@
 
 Всё, где сейчас записано «по WebSocket нельзя», получает исключение `--local-exec`.
 
-- [ ] 9.1 `[agent]` (`docs-writer`) `packages/dart/codelab_agent_core/doc/`:
+- [x] 9.1 `[agent]` (`docs-writer`) `packages/dart/codelab_agent_core/doc/`:
   - `algorithms/execution-sides.md`:
     - столбец `serve --local-exec` в матрице и ветка в схеме выбора;
     - псевдокод А, разобранный пример `--ws --local-exec` по логам задачи 5.4;
@@ -156,7 +156,7 @@
   - `02-assembly-and-hosts.md` — раздел «Что меняет транспорт» и таблица хостов;
   - `06-tools.md` и `14-background-exec.md` — фон по обоим транспортам с флагом и без него, поля `acp.session.execution` по D10;
   - `13-troubleshooting.md` — нет `ls`/MCP по WebSocket, `cwdOutsideWorkspaceRoots`, `sessionNotOwned`.
-- [ ] 9.2 `[agent]` (`docs-writer`) Руководство и эксплуатация `apps/codelab_agent`:
+- [x] 9.2 `[agent]` (`docs-writer`) Руководство и эксплуатация `apps/codelab_agent`:
   - `README.md`;
   - `doc/user/00-overview.md` — таблица способов запуска;
   - `doc/user/01-install-and-run.md` — запуск `--ws`, флаги;
@@ -173,27 +173,27 @@
     - `exec` в каталоге навыка вне корней (S8);
     - REV-36 — не запускать второй процесс над теми же сессиями;
     - события D10.
-- [ ] 9.3 `[protocol]` (`docs-writer`) Документы ACP-слоя и архитектуры:
+- [x] 9.3 `[protocol]` (`docs-writer`) Документы ACP-слоя и архитектуры:
   - `packages/dart/codelab_agent_acp/doc/03-projection-and-client-requests.md` и `02-session-bridge.md` — `workspaceRoots`, допуск журнала, владелец сессии;
   - `03-projection-and-client-requests.md` и `05-extending-and-troubleshooting.md` — заменить правило «Без shellThroughClient события нет» и обновить таблицу полей `acp.session.execution` по D10;
   - `docs/architecture/acp-boundary.md` — значения `data.codelab.reason`: `cwdOutsideWorkspaceRoots`, `sessionNotOwned`;
   - `docs/architecture/platform-integration.md` — строка «Файлы и команды» с `--local-exec`.
-- [ ] 9.4 `[agent]` (`docs-writer`) `docs/user/configuration.md` — описание ключей `exec` и `exec.local_fallback` по ответу на Q4.
-- [ ] 9.5 `[client]` (`docs-writer`) В `apps/codelab_desktop/doc/user/03-conversation.md` уточнить, когда терминал принадлежит клиенту. Если в `apps/codelab_cli/doc/user/` или `apps/codelab_desktop/doc/user/` описано подключение к `ws://` — ссылка на раздел 9.2 и ограничение «путь папки совпадает на обеих машинах» и обход: та же папка по тому же пути на клиенте, CLI работает полностью, desktop — без дерева файлов (Q2, решение (а)).
+- [x] 9.4 `[agent]` (`docs-writer`) `docs/user/configuration.md` — описание ключей `exec` и `exec.local_fallback` по ответу на Q4.
+- [x] 9.5 `[client]` (`docs-writer`) В `apps/codelab_desktop/doc/user/03-conversation.md` уточнить, когда терминал принадлежит клиенту. Если в `apps/codelab_cli/doc/user/` или `apps/codelab_desktop/doc/user/` описано подключение к `ws://` — ссылка на раздел 9.2 и ограничение «путь папки совпадает на обеих машинах» и обход: та же папка по тому же пути на клиенте, CLI работает полностью, desktop — без дерева файлов (Q2, решение (а)).
 - [ ] 9.6 `[agent]` При архивировании change — поправить Purpose `openspec/specs/agent-binary/spec.md` (заменить пометку о планируемом флаге на выбор стороны исполнения с флагом и без него) и Purpose `agent-acp-server` (отступление MCP по WebSocket — только без `--local-exec`): дельта Purpose не меняет.
 
 ## 10. Проверки (AGENTS.md §21)
 
-- [ ] 10.1 `[agent]` Форматирование и анализ:
+- [x] 10.1 `[agent]` Форматирование и анализ:
   - `fvm dart format --set-exit-if-changed` изменённых файлов;
   - `fvm dart analyze` в `codelab_agent_core`, `codelab_agent_mcp`, `codelab_agent_acp`, `apps/codelab_agent`;
   - `fvm dart analyze` в пакетах, зависимых от бареля ядра: `codelab_agent_io`, `codelab_embedded`, `codelab_setup`.
-- [ ] 10.2 `[agent]` Тесты изменённых пакетов (`fvm dart test` в `codelab_agent_core`, `codelab_agent_mcp`, `codelab_agent_acp`, `apps/codelab_agent`) и в `codelab_embedded` — потребителе `AcpServerConfig` и `loadSession`.
-- [ ] 10.3 `[agent]` Скрипты и проверки:
+- [x] 10.2 `[agent]` Тесты изменённых пакетов (`fvm dart test` в `codelab_agent_core`, `codelab_agent_mcp`, `codelab_agent_acp`, `apps/codelab_agent`) и в `codelab_embedded` — потребителе `AcpServerConfig` и `loadSession`.
+- [x] 10.3 `[agent]` Скрипты и проверки:
   - `conformance:agent`, `conformance:embedded`, `protocol-conformance` (ACP-проекция агента);
   - `test:e2e:cli:dart-agent`, `test:e2e:cli:embedded`;
   - `web-compile` (барель ядра);
   - `guard` — импорты не меняются, прогон это подтверждает;
   - `openspec validate add-agent-remote-exec --strict`;
   - `cd site && npm ci && npm run verify` для опубликованных руководств (§21).
-- [ ] 10.4 `[agent]` Двойное ревью (`architecture-reviewer`, `acp-safety-reviewer`) с упором на D2, D3, D4 и R1–R3a. В PR — список запущенных проверок и пометка, что полный `melos run check` не запускался.
+- [x] 10.4 `[agent]` Двойное ревью (`architecture-reviewer`, `acp-safety-reviewer`) с упором на D2, D3, D4 и R1–R3a. В PR — список запущенных проверок и пометка, что полный `melos run check` не запускался.

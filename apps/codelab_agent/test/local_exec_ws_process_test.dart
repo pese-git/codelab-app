@@ -87,7 +87,8 @@ void main() {
       ),
     );
     await peer.newSession(root.path);
-    final lines = agent.stderrText.split('\n');
+    final log = checkedAgentLog(agent);
+    final lines = log.split('\n');
     final warning = lines.singleWhere((l) => l.contains('serve.local_exec'));
     expect(
       warning,
@@ -97,8 +98,7 @@ void main() {
         contains(root.path),
       ),
     );
-    expect(agent.stderrText, isNot(contains(testToken)));
-    expect(agent.stderrText, isNot(contains('project_files.skipped')));
+    expect(log, isNot(contains('project_files.skipped')));
     final plan = lines.singleWhere((l) => l.contains('host.plan'));
     expect(
       plan,

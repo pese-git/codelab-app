@@ -8,8 +8,10 @@
 @Timeout(Duration(seconds: 120))
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:test/test.dart';
 
@@ -52,9 +54,13 @@ void main() {
     expect(result.stdout, contains(launch.answer));
   }, skip: E2eCliAgent.current.needsStoredProfile);
 
-  /// Поднимает `codelab-agent serve --ws`, требующий [_token], и возвращает
+  /// Поднимает `codelab-agent serve --ws`, требующий [token], и возвращает
   /// порт. Сервер — всегда Dart-агент теста.
-  Future<String> startWebSocketAgent() async {
+  Future<String> startWebSocketAgent({
+    String token = _token,
+    String? workspaceRoot,
+    List<Map<String, Object?>>? steps,
+  }) async {
     final kernel = await E2eCliAgent.agentKernel();
     final script = File('${dir.path}/hello.json')
       ..writeAsStringSync(
@@ -65,26 +71,47 @@ void main() {
               'modelId': 'scripted-1',
               'contextWindow': 32768,
             },
-            'steps': [
-              {
-                'reply': [
-                  {'text': 'hello over websocket'},
+            'steps':
+                steps ??
+                [
+                  {
+                    'reply': [
+                      {'text': 'hello over websocket'},
+                    ],
+                    'stopReason': 'stop',
+                  },
                 ],
-                'stopReason': 'stop',
-              },
-            ],
           },
         }),
       );
     final server = await Process.start(
       dartExecutable(),
-      [kernel, 'serve', '--ws', '--port', '0', '--llm-script', script.path],
+      [
+        kernel,
+        'serve',
+        '--ws',
+        '--port',
+        '0',
+        '--llm-script',
+        script.path,
+        if (workspaceRoot != null) ...[
+          '--local-exec',
+          '--workspace-root',
+          workspaceRoot,
+          '--permission-mode',
+          'ask',
+        ],
+      ],
       environment: {
         'CODELAB_HOME': '${dir.path}/agent-home',
-        'CODELAB_AGENT_TOKEN': _token,
+        'CODELAB_AGENT_TOKEN': token,
+        if (workspaceRoot != null) 'USER': 'agent-side',
       },
     );
-    addTearDown(() => server.kill(ProcessSignal.sigkill));
+    addTearDown(() async {
+      server.kill(ProcessSignal.sigkill);
+      await server.exitCode;
+    });
     // Вывод сервера читается до конца: закрытый pipe уронил бы агента на
     // следующей записи в лог.
     final stderr = StringBuffer();
@@ -94,12 +121,118 @@ void main() {
     final deadline = DateTime.now().add(const Duration(seconds: 60));
     while (listening.firstMatch('$stderr') == null) {
       if (DateTime.now().isAfter(deadline)) {
-        fail('codelab-agent did not listen:\n$stderr');
+        fail(
+          'codelab-agent did not listen:\n${stderr.toString().replaceAll(token, '[redacted]')}',
+        );
       }
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     return listening.firstMatch('$stderr')!.group(1)!;
   }
+
+  test('cli/connect-profiles-stdio-ws-embedded: WebSocket --local-exec '
+      'runs tools on the agent', () async {
+    final root = await Directory('${dir.path}/project').create();
+    final cwd = await root.resolveSymbolicLinks();
+    // D9 add-agent-remote-exec. Папка общая, но USER разный. Запуск
+    // через terminal/create на клиенте оставил бы другой след в файле.
+    final command = Platform.isWindows
+        ? 'echo %USER%>>result.txt && type result.txt'
+        : r'echo "$USER" >> result.txt && cat result.txt';
+    const output = 'written-by-tool:agent-side';
+    // D3. Даже на loopback токен даёт доступ к оболочке, поэтому только
+    // этот запуск сервера и CLI получают общий случайный секрет.
+    final random = Random.secure();
+    final token = base64Url.encode(
+      List.generate(32, (_) => random.nextInt(256)),
+    );
+    final port = await startWebSocketAgent(
+      token: token,
+      workspaceRoot: cwd,
+      steps: [
+        {
+          'reply': [
+            {
+              'toolCall': {
+                'id': 'w',
+                'name': 'write',
+                'arguments': {
+                  'path': 'result.txt',
+                  'content': 'written-by-tool:',
+                },
+              },
+            },
+          ],
+          'stopReason': 'toolUse',
+        },
+        {
+          'expect': {
+            'toolResult': {'toolCallId': 'w', 'isError': false},
+          },
+          'reply': [
+            {
+              'toolCall': {
+                'id': 'e',
+                'name': 'exec',
+                'arguments': {'command': command},
+              },
+            },
+          ],
+          'stopReason': 'toolUse',
+        },
+        {
+          // Headless печатает только ответ модели. Сценарий повторяет
+          // результат лишь после проверки текста, полученного от exec.
+          'expect': {
+            'toolResult': {'toolCallId': 'e', 'isError': false},
+            'lastMessage': {'role': 'toolResult', r'$textContains': output},
+          },
+          'reply': [
+            {'text': output},
+          ],
+          'stopReason': 'stop',
+        },
+      ],
+    );
+    final CliResult result;
+    try {
+      result = await CliProcess.run(
+        [
+          '-a',
+          'ws://127.0.0.1:$port/acp',
+          '--cwd',
+          cwd,
+          '--approve',
+          'allow-all',
+          '--verbose',
+          '-p',
+          'go',
+        ],
+        environment: {
+          'CODELAB_HOME': '${dir.path}/client-home',
+          'CODELAB_AGENT_TOKEN': token,
+          'USER': 'client-side',
+        },
+      );
+    } on TimeoutException {
+      // CliProcess добавляет к ошибке весь вывод процесса.
+      fail('WebSocket CLI timed out');
+    }
+    if (result.stdout.contains(token) || result.stderr.contains(token)) {
+      fail('WebSocket token leaked into CLI output');
+    }
+    expect(result.exitCode, 0);
+    expect(result.stdout, '$output\n');
+    final fileText = await File('$cwd/result.txt').readAsString();
+    if (fileText.contains(token)) {
+      fail('WebSocket token leaked into result.txt');
+    }
+    expect(fileText.trim(), output);
+    expect(result.stderr, contains('[info] connection_state_changed'));
+    expect(result.stderr, contains('allow_once'));
+    expect(result.stderr, isNot(contains('terminal/')));
+    expect(result.stderr, isNot(contains('fs/')));
+  }, skip: E2eCliAgent.current.kind != E2eAgentKind.dart);
 
   test('cli/connect-profiles-stdio-ws-embedded: WebSocket with the token '
       'from CODELAB_AGENT_TOKEN', () async {
