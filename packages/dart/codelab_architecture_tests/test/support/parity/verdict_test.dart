@@ -811,6 +811,55 @@ void main() {
         );
       });
 
+      // cli-scenario-driver, «Команда test-scenario»: у фоновых команд
+      // часы и id контролирует только агентский прогон корпуса (Q5).
+      for (final (fixture, reason) in const [
+        (
+          'tool-exec-background-terminal',
+          'background commands through the client terminal depend on the '
+              'harness clock and job ids',
+        ),
+        (
+          'tool-exec-background-local-stream',
+          'background output stream depends on the harness clock and job ids',
+        ),
+      ]) {
+        group(fixture, () {
+          EvidenceVerdict check({String? agentSkip, String? embeddedSkip}) {
+            _fixture(fixture);
+            final id = 'acp/$fixture';
+            _results
+              ..put(
+                'dart/codelab_agent_acp.conformance.json',
+                jsonReport([T(id, skip: agentSkip)]),
+              )
+              ..put(
+                'scenario-embedded.xml',
+                junitReport([J(id, skipped: embeddedSkip)]),
+              );
+            return pattern(
+              _verdicts([_row('H-04', '`acp/*`')], allowed: real.allowedSkips),
+            );
+          }
+
+          test('точная причина в embedded разрешена', () {
+            expect(check(embeddedSkip: reason).status, EvidenceStatus.pass);
+          });
+
+          test('лишний текст в причине embedded открывает строку', () {
+            final v = check(embeddedSkip: '$reason (unexpected)');
+            expect(v.status, EvidenceStatus.skipped);
+            expect(v.source, 'scenario-embedded.xml');
+          });
+
+          test('пропуск в conformance:agent открывает строку', () {
+            final v = check(agentSkip: reason);
+            expect(v.status, EvidenceStatus.skipped);
+            expect(v.source, 'codelab_agent_acp.conformance.json');
+          });
+        });
+      }
+
       test('в репозитории нет ни одной фикстуры с ролью agent — missing', () {
         _fixture(
           'only-client',
