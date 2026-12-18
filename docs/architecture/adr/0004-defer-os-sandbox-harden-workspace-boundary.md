@@ -221,7 +221,7 @@ Seatbelt, bubblewrap или Landlock, Windows AppContainer.
 
 * `openspec/changes/add-os-sandbox-decision/`
 * `openspec/changes/fix-acp-client-symlink-containment/` (раскрытие ссылок у клиента)
-* `openspec/changes/add-agent-remote-exec/` (`--local-exec`, изоляция контейнером)
+* `openspec/changes/archive/2026-12-18-add-agent-remote-exec/` (`--local-exec`, изоляция контейнером)
 * `openspec/changes/archive/2026-09-04-add-acp-fs-client-support/design.md`, `openspec/changes/archive/2026-09-04-add-acp-terminal-client-support/design.md`
 
 ### ADR

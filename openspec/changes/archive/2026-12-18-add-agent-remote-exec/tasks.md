@@ -180,7 +180,7 @@
   - `docs/architecture/platform-integration.md` — строка «Файлы и команды» с `--local-exec`.
 - [x] 9.4 `[agent]` (`docs-writer`) `docs/user/configuration.md` — описание ключей `exec` и `exec.local_fallback` по ответу на Q4.
 - [x] 9.5 `[client]` (`docs-writer`) В `apps/codelab_desktop/doc/user/03-conversation.md` уточнить, когда терминал принадлежит клиенту. Если в `apps/codelab_cli/doc/user/` или `apps/codelab_desktop/doc/user/` описано подключение к `ws://` — ссылка на раздел 9.2 и ограничение «путь папки совпадает на обеих машинах» и обход: та же папка по тому же пути на клиенте, CLI работает полностью, desktop — без дерева файлов (Q2, решение (а)).
-- [ ] 9.6 `[agent]` При архивировании change — поправить Purpose `openspec/specs/agent-binary/spec.md` (заменить пометку о планируемом флаге на выбор стороны исполнения с флагом и без него) и Purpose `agent-acp-server` (отступление MCP по WebSocket — только без `--local-exec`): дельта Purpose не меняет.
+- [x] 9.6 `[agent]` При архивировании change — поправить Purpose `openspec/specs/agent-binary/spec.md` (заменить пометку о планируемом флаге на выбор стороны исполнения с флагом и без него) и Purpose `agent-acp-server` (отступление MCP по WebSocket — только без `--local-exec`): дельта Purpose не меняет.
 
 ## 10. Проверки (AGENTS.md §21)
 
