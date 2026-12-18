@@ -1548,7 +1548,7 @@ Composition root SHALL делать видимой страницу «Keyboard»
 | Navigation | `protocol-frame-move` | Previous or next frame | ⌥ ← / ⌥ → | Alt ← / Alt → | Protocol pane, Frames view |
 | Navigation | `protocol-record-move` | Previous or next log record | ⌥ ↑ / ⌥ ↓ | Alt ↑ / Alt ↓ | Protocol pane, Log view |
 | Transcript | `cancel-turn` | Cancel the running turn | Esc | Esc | Workbench or composer, while a turn runs |
-| Composer | `send` | Send the message; it is queued while the session is busy | ⌘ ⏎ | Ctrl Enter | Composer |
+| Composer | `send` | Send the message; it is queued while the session is busy | ⏎ / ⌘ ⏎ | Enter / Ctrl Enter | Composer |
 | Composer | `command-menu-move` | Move through commands | ↑ / ↓ | ↑ / ↓ | Command menu after / |
 | Composer | `command-menu-run` | Run the highlighted command | ⏎ | Enter | Command menu after / |
 | Composer | `command-menu-close` | Close the command menu | Esc | Esc | Command menu after / |
@@ -1558,11 +1558,21 @@ Composition root SHALL делать видимой страницу «Keyboard»
 | Approvals | `reject-once` | Reject once | ⌥ ⌘ Z | Alt Shift X | Workbench, earliest pending approval, if it offers this option |
 | Approvals | `reject-always` | Reject always | ⌥ ⇧ ⌘ Z | Alt Shift W | Workbench, earliest pending approval, if it offers this option |
 
-Сочетаний, которых нет среди привязок сборки, на странице НЕ SHALL быть. В этой сборке это Cmd/Ctrl+/, Cmd/Ctrl+Shift+F, Cmd/Ctrl+\\, Cmd/Ctrl+Shift+D, Cmd/Ctrl+Shift+Enter, Alt+Enter, Ctrl+\` и Ctrl+Shift+\`. Alt+←/→, зарезервированные за навигацией инспектора (DSK-18; решение пользователя Q2, 2026-11-19), привязаны навигацией кадров панели Protocol и показываются строкой `protocol-frame-move`; Alt+↑/↓ — навигация записей вида Log, строка `protocol-record-move`. Строка `toggle-protocol` — переключатель панели Protocol, как `toggle-files` для Files (spec agent-workbench-ui «Клавиатура панели Protocol»; design.md change `redesign-protocol-pane`, D11). Навигация дерева Files и меню команд после `/` — привязки app и показываются строками (решение пользователя Q3). Строка `go-to-approval` — привязка рабочего места, которая ставит клавиатурный фокус на полосу решения активного одобрения (spec agent-workbench-ui «Переход к ожидающему одобрению с клавиатуры»). Строки `allow-once`, `allow-always`, `reject-once`, `reject-always` — сочетания ответа, которые действуют с любого места рабочего места и отвечают самому раннему ожидающему одобрению активной сессии (spec agent-workbench-ui «Ответ на одобрение сочетанием с любого места рабочего места»); их клавиши различаются по платформам не только обозначениями. Стандартное поведение элементов управления строками НЕ SHALL показываться: Tab, Space и Enter на кнопке, правка и копирование текста в полях.
+Строка `send` SHALL показывать две альтернативы: plain Enter (`⏎` / `Enter`) первой и Cmd/Ctrl+Enter (`⌘ ⏎` / `Ctrl Enter`) второй; обе отправляют prompt (spec agent-workbench-ui «Enter отправляет prompt, Shift+Enter переносит строку»; design.md change `composer-enter-to-send`, D1, D2, D6). Numpad Enter действует как Enter у строк `send` и `command-menu-run` и отдельной нотации на странице SHALL NOT добавлять (как numpad Enter у `file-tree-open`; D4). Shift+Enter в композере — стандартный перенос строки многострочного поля и строкой страницы SHALL NOT быть.
+
+Сочетаний, которых нет среди привязок сборки, на странице НЕ SHALL быть. В этой сборке это Cmd/Ctrl+/, Cmd/Ctrl+Shift+F, Cmd/Ctrl+\\, Cmd/Ctrl+Shift+D, Cmd/Ctrl+Shift+Enter, Alt+Enter, Ctrl+\` и Ctrl+Shift+\`. Alt+←/→, зарезервированные за навигацией инспектора (DSK-18; решение пользователя Q2, 2026-11-19), привязаны навигацией кадров панели Protocol и показываются строкой `protocol-frame-move`; Alt+↑/↓ — навигация записей вида Log, строка `protocol-record-move`. Строка `toggle-protocol` — переключатель панели Protocol, как `toggle-files` для Files (spec agent-workbench-ui «Клавиатура панели Protocol»; design.md change `redesign-protocol-pane`, D11). Навигация дерева Files и меню команд после `/` — привязки app и показываются строками (решение пользователя Q3). Строка `go-to-approval` — привязка рабочего места, которая ставит клавиатурный фокус на полосу решения активного одобрения (spec agent-workbench-ui «Переход к ожидающему одобрению с клавиатуры»). Строки `allow-once`, `allow-always`, `reject-once`, `reject-always` — сочетания ответа, которые действуют с любого места рабочего места и отвечают самому раннему ожидающему одобрению активной сессии (spec agent-workbench-ui «Ответ на одобрение сочетанием с любого места рабочего места»); их клавиши различаются по платформам не только обозначениями. Стандартное поведение элементов управления строками НЕ SHALL показываться: Tab, Space и Enter на кнопке, правка и копирование текста в полях, перенос строки по Shift+Enter в композере.
 
 #### Scenario: Полный список на Linux
 - **WHEN** платформа — Linux, и пользователь открывает «Keyboard» без запроса поиска
 - **THEN** таблица показывает пять групп и 24 строки таблицы выше в том же порядке, с клавишами из колонки «Windows, Linux»
+
+#### Scenario: Строка «Send» показывает Enter и Cmd/Ctrl+Enter
+- **WHEN** платформа — macOS, и пользователь открывает «Keyboard»
+- **THEN** в группе `Composer` строка `send` показывает кейкапы `⏎` и `⌘ ⏎` как две альтернативы с действием `Send the message; it is queued while the session is busy` и местом `Composer`; отдельной строки для Shift+Enter нет
+
+#### Scenario: Поиск строки «Send» по Enter
+- **WHEN** пользователь вводит `enter`
+- **THEN** среди найденных строк есть `send` (а также `file-tree-open` и `command-menu-run`, у которых тоже клавиша Enter)
 
 #### Scenario: Сочетаний без поведения нет
 - **WHEN** пользователь открывает «Keyboard»
