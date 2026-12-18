@@ -106,6 +106,39 @@ void main() {
     );
   });
 
+  test('remoteCwd обнуляет локальный выбор даже до обновления '
+      'доступности, запоздавшее чтение игнорируется', () async {
+    final local = _stateOf(project: '/work/app');
+    make(local);
+    await settle();
+    final gate = files.gateRead('/work/app', 'README.md');
+    final read = cubit.selectFile('README.md');
+    await settle();
+    final calls = files.canonicalCalls.length;
+    workspace.emit(
+      local.copyWith(
+        profile: ConnectionProfile.stdio(
+          id: 'remote',
+          label: 'Remote',
+          command: 'ssh',
+          remoteCwd: RemoteCwd.parse('/work/app'),
+        ),
+      ),
+    );
+    await settle();
+    gate.complete();
+    await read;
+    await settle();
+    expect(cubit.state.status, ProjectTreeStatus.noFolder);
+    expect(cubit.state.selected, isNull);
+    expect(files.canonicalCalls, hasLength(calls));
+    workspace.emit(local);
+    await settle();
+    expect(cubit.state.status, ProjectTreeStatus.ready);
+    expect(cubit.state.selected, isNull);
+    expect(files.readCalls, hasLength(1));
+  });
+
   group('root', () {
     test('without a project and a session there is no folder', () async {
       make(_stateOf());

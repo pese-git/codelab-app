@@ -93,6 +93,15 @@ final class WorkspaceRestorer {
   /// восстанавливается.
   var _skipped = false;
 
+  /// D4. Запущенную запись доводим до конца. Позднее чтение и откат при
+  /// отказе загрузки больше не могут обратиться к другому назначению.
+  var _retired = false;
+
+  Future<void> retire() {
+    _retired = true;
+    return flush();
+  }
+
   /// Первое подключение запуска уже прошло: снимок, дочитанный после него,
   /// не восстанавливается (иначе reconnect отправил бы `session/load` без
   /// действия пользователя).
@@ -217,7 +226,7 @@ final class WorkspaceRestorer {
       );
       return null;
     }
-    if (json == null) {
+    if (_retired || json == null) {
       return null;
     }
     final WorkspaceSnapshot snapshot;
@@ -258,7 +267,7 @@ final class WorkspaceRestorer {
     _connectedOnce = true;
     final snapshot = _restoring;
     _restoring = null;
-    if (snapshot == null) {
+    if (_retired || snapshot == null) {
       return;
     }
     final project = snapshot.projectDirectory ?? _host.current.projectDirectory;
@@ -296,10 +305,11 @@ final class WorkspaceRestorer {
           await _host.loadSession(active, cwd: cwd);
           // Сессию могли удалить, пока шёл `session/load` (D22): не
           // активируем удалённую.
-          if (!_forgotten.contains(active)) {
+          if (!_retired && !_forgotten.contains(active)) {
             _host.activate(active);
           }
         } on Object {
+          if (_retired) return;
           _pending.remove(active);
           // Удалённая во время загрузки сессия — не сбой восстановления:
           // `loadSession` отвечает ошибкой на поздний ответ (§9, D22), а
@@ -331,6 +341,7 @@ final class WorkspaceRestorer {
   /// проекта снимка, отменяет ещё не выполненное восстановление и убирает
   /// неоткрытые сессии снимка из следующей записи.
   void observe(WorkspaceState state) {
+    if (_retired) return;
     if (!_started) {
       // Пока снимок читается, изменение только отмечается: запись — после
       // чтения ([readProject]).

@@ -137,6 +137,8 @@ final class TranscriptViewCubit extends ShellPartCubit<TranscriptViewState> {
   TranscriptViewCubit({required super.changes})
     : super(const TranscriptViewState());
 
+  void retireWorkspace() => emit(const TranscriptViewState());
+
   void setExpanded({
     required String sessionId,
     required String rowId,

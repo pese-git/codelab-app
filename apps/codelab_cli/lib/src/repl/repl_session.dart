@@ -38,13 +38,26 @@ enum ReplInputState { editing, running, awaitingApproval }
 /// ждёт конца ходов перед выходом в конце ввода.
 final class ReplSession {
   ReplSession({
-    required this.handle,
+    required SessionHandle handle,
     required Terminal terminal,
     required this.renderer,
     required this.editor,
-  }) : _terminal = terminal;
+  }) : _terminal = terminal,
+       _handle = handle;
 
-  final SessionHandle handle;
+  SessionHandle? _handle;
+  SessionHandle? get attached => _handle;
+  SessionHandle get handle =>
+      _handle ?? (throw StateError('No active session. Use /reconnect.'));
+
+  /// Ввод доступен для /reconnect даже после неудачной смены назначения.
+  /// Закрытая сессия прежнего агента больше не принимает ввод и одобрения.
+  void detach() {
+    _handle = null;
+    _shownApproval = null;
+    _outstanding = 0;
+  }
+
   final Terminal _terminal;
   final TerminalRenderer renderer;
   final LineEditor editor;
@@ -69,6 +82,7 @@ final class ReplSession {
   int get outstanding => _outstanding;
 
   ReplInputState get state {
+    if (_handle == null) return ReplInputState.editing;
     final view = handle.current;
     return switch (view.status) {
       // Одобрение ждёт ответа только внутри хода: запрос, который остался
@@ -83,7 +97,7 @@ final class ReplSession {
 
   /// Новая ревизия: вывод изменений, строка о новом одобрении, строка ввода.
   void onView(SessionView view) {
-    if (closed) {
+    if (closed || _handle == null) {
       return;
     }
     hideInput();
@@ -102,7 +116,7 @@ final class ReplSession {
 
   /// Исход хода сессии, в том числе промпта из очереди.
   void onOutcome(PromptOutcome outcome) {
-    if (outcome is PromptQueued || closed) {
+    if (outcome is PromptQueued || closed || _handle == null) {
       return;
     }
     if (_outstanding > 0) {
@@ -133,6 +147,10 @@ final class ReplSession {
   /// печатает `queued: <n>` (U-15). Промпт выводится строкой `> текст`, когда
   /// его ход начинается.
   void send(String text) {
+    if (_handle == null) {
+      say('No active session. Use /reconnect.');
+      return;
+    }
     hideInput();
     final queued = handle.current.queue.length;
     _outstanding++;

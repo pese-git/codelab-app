@@ -194,13 +194,30 @@ void main() {
         },
       ],
     );
+    final denied = await CliProcess.run(
+      [
+        '-a',
+        'ws://127.0.0.1:$port/acp',
+        '--remote-cwd',
+        await dir.resolveSymbolicLinks(),
+        '-p',
+        'hi',
+      ],
+      environment: {
+        'CODELAB_HOME': '${dir.path}/client-home',
+        'CODELAB_AGENT_TOKEN': token,
+      },
+    );
+    expect(denied.exitCode, 1);
+    expect(denied.stdout, isEmpty);
+    expect(denied.stderr, contains('outside the workspace roots'));
     final CliResult result;
     try {
       result = await CliProcess.run(
         [
           '-a',
           'ws://127.0.0.1:$port/acp',
-          '--cwd',
+          '--remote-cwd',
           cwd,
           '--approve',
           'allow-all',

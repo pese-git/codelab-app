@@ -12,7 +12,7 @@
 |---|---|---|
 | нет `--agent`, `embedded` | `embeddedCliProfile`: встроенный агент, профиль хоста `embedded-cli` | нет |
 | `default` | тот же встроенный агент | только ради предупреждения о прежней записи `default`; любая ошибка чтения молчит |
-| `stdio:<команда> [аргументы]` | разовый `StdioProfile` с id `inline`; слова разбирает `parseShellWords`; агент стартует в папке сессии (`runInProjectDirectory`) | нет |
+| `stdio:<команда> [аргументы]` | разовый `StdioProfile` с id `inline`; слова разбирает `parseShellWords`; без `--remote-cwd` агент стартует в папке сессии (`runInProjectDirectory`) | нет |
 | `ws://…`, `wss://…` | разовый `WebSocketProfile`; токен — ссылка `env:CODELAB_AGENT_TOKEN` | нет |
 | любое другое слово | профиль с таким id из `profiles.json` | да |
 
@@ -69,7 +69,7 @@ codelab: cannot start the agent "/nonexistent/agent": Failed to connect ACP tran
 |---|---|
 | `list` | таблица `id  описание`; пусто — подсказка `codelab profiles add <id> stdio:<command>` |
 | `show <id>` | поля профиля: `id`, `type`, `command`, `args: N (values hidden)` (при нуле аргументов — `args: 0`), `env:` (только имена), `uri`, `token:` |
-| `add <id> <agent>` | сохраняет профиль; значение — `stdio:…` или `ws://…` |
+| `add <id> <agent> [--remote-cwd <путь>]` | сохраняет профиль stdio или WebSocket. Если хотя бы одна запись удалённая, для замены сначала удалите старую |
 | `remove <id>` | удаляет профиль |
 
 Проверки `add`: `embedded` и `default` как id или как значение — код `64` (`embedded is built in; use --agent embedded`, `default is the built-in agent; use --agent embedded`); id должен соответствовать `isValidProfileId` (строчные буквы, цифры, `.`, `_`, `-`, до 64 символов, начинается с буквы или цифры); неверная форма значения — `Invalid agent: use "stdio:<command> [args]", ws:// or wss://.`. Неизвестный профиль у `show` и `remove` — `codelab: Unknown agent profile "<id>".` и код `1`.
@@ -126,9 +126,13 @@ codelab: default is the built-in agent; use --agent embedded
 
 ### Недавние проекты
 
-Только REPL и TUI (в том числе с `--resume` и `--continue`) пишут папку сессии в общий с app `recent_projects.json` через `JsonFileRecentProjectsStore`. `_recordRecentProject` передаётся обратным вызовом `onConnected` и вызывается после успешного `connect` и до `openCliSession`. Запуск, не подключившийся к агенту (нет модели, сбой запуска, мастер первого запуска завершил процесс), папку не пишет. Метод не бросает: сбой записи не меняет код выхода; с `--verbose` — одна строка `codelab: cannot record a recent project: <тип ошибки>`, а нечитаемый файл не перезаписывается. Список CLI не показывает. Каждый тест, запускающий REPL или TUI, должен иметь свой временный `CODELAB_HOME`.
+Только локальные проекты в REPL и TUI (в том числе с `--resume` и `--continue`) попадают в общий с app `recent_projects.json` через `JsonFileRecentProjectsStore`. `_recordRecentProject` передаётся обратным вызовом `onConnected` и вызывается после успешного `connect` и до `openCliSession`. Запуск, не подключившийся к агенту (нет модели, сбой запуска, мастер первого запуска завершил процесс), папку не пишет. Метод не бросает: сбой записи не меняет код выхода; с `--verbose` — одна строка `codelab: cannot record a recent project: <тип ошибки>`, а нечитаемый файл не перезаписывается. Список CLI не показывает. Каждый тест, запускающий REPL или TUI, должен иметь свой временный `CODELAB_HOME`.
 
 ## Открытие сессии
+
+`--remote-cwd` с явным внешним `-a` задаёт папку на один запуск. У сохранённой удалённой записи путь фиксирован. `profiles list` и `profiles show` выводят его с пометкой `remote cwd`. Перед первым сохранением CLI предупреждает в stderr о [совместимости с Desktop](../../../docs/ops/codelab-home.md#общие-файлы).
+
+Для удалённой папки `pageRemoteSessions` запрашивает до десяти дополнительных страниц перед продолжением сессии. Для `--resume` поиск заканчивается при обнаружении id. Загружать произвольный id из другой папки нельзя.
 
 `openCliSession(workspace, cwd, resume:, last:)` (`session_setup.dart`) общая для REPL, TUI и headless:
 

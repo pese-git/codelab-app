@@ -21,6 +21,7 @@ SettingsAccess settingsAccessOf(
 }) => profile.map(
   stdio: (p) => resolveSettingsAccess(
     kind: AgentLaunchKind.stdio,
+    remoteWorkspace: p.isRemote,
     command: p.command,
     args: p.args,
     env: p.env,

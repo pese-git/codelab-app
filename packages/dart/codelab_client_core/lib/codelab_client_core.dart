@@ -22,6 +22,7 @@ export 'src/connection/profile_ids.dart';
 export 'src/connection/profile_parsing.dart';
 export 'src/connection/profile_secrets.dart';
 export 'src/connection/profile_token_ref.dart';
+export 'src/connection/remote_cwd.dart';
 export 'src/connection/secret_source.dart';
 export 'src/connection/token_rejection.dart';
 export 'src/connection/transport_resolver.dart';
@@ -54,5 +55,6 @@ export 'src/usage/usage_models.dart';
 export 'src/workspace/client_workspace.dart';
 export 'src/workspace/client_workspace_exception.dart';
 export 'src/workspace/workspace_state.dart';
+export 'src/workspace/workspace_target.dart';
 
 const acpClientKitPackageName = 'codelab_client_core';

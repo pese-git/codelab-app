@@ -2,6 +2,7 @@ import 'package:codelab_client_core/codelab_client_core.dart';
 
 import '../cli_args.dart';
 import '../exit_codes.dart';
+import '../render/sanitize.dart';
 import '../session_setup.dart';
 import 'profile_arg.dart';
 
@@ -30,6 +31,7 @@ import 'profile_arg.dart';
 Future<int> runProfilesCommand(
   List<String> args, {
   required ProfileStore store,
+  RemoteCwd? remoteCwd,
   required StringSink stdout,
   required StringSink stderr,
   Future<ProfileSecrets> Function()? openSecrets,
@@ -53,7 +55,9 @@ Future<int> runProfilesCommand(
           .map((profile) => profile.id.length)
           .reduce((a, b) => a > b ? a : b);
       for (final profile in usable) {
-        stdout.writeln('${profile.id.padRight(width)}  ${_summary(profile)}');
+        stdout.writeln(
+          '${profile.id.padRight(width)}  ${_summary(profile)}${_remoteDescription(profile)}',
+        );
       }
       return okExit;
     case ['show', final id]:
@@ -103,11 +107,42 @@ Future<int> runProfilesCommand(
           'Invalid agent: use "stdio:<command> [args]", ws:// or wss://.',
         );
       }
-      await store.save(profile);
+      final saved = withRemoteFolder(profile, remoteCwd);
+      final existing = await _load(store);
+      // Локальный add по-прежнему может обновить локальную запись.
+      // Смена назначения удалённой записи требует явного удаления.
+      if (existing.any(
+        (item) =>
+            (item.isRemote || saved.isRemote) && item.id.toLowerCase() == id,
+      )) {
+        throw const UsageError(
+          'Profile id already exists. Remove it before changing the remote target.',
+        );
+      }
+      if (saved.isRemote && !existing.any((item) => item.isRemote)) {
+        stderr.writeln(
+          'Update CLI and Desktop together and back up profiles.json. Older clients cannot read remote profiles.',
+        );
+      }
+      try {
+        if (saved.isRemote && store is ProfileCreationStore) {
+          await store.create(saved);
+        } else {
+          await store.save(saved);
+        }
+      } on FormatException catch (error) {
+        throw UsageError('Cannot save agent profiles: ${error.message}');
+      }
       stdout.writeln('Saved profile $id.');
       return okExit;
     case ['remove', final id]:
-      if (!await store.remove(id)) {
+      final bool removed;
+      try {
+        removed = await store.remove(id);
+      } on FormatException catch (error) {
+        throw UsageError('Cannot read agent profiles: ${error.message}');
+      }
+      if (!removed) {
         stderr.writeln('codelab: Unknown agent profile "$id".');
         return failureExit;
       }
@@ -128,13 +163,20 @@ Future<List<ConnectionProfile>> _load(ProfileStore store) async {
   }
 }
 
+String _remoteDescription(ConnectionProfile profile) =>
+    switch (profile.remoteCwd) {
+      null => '',
+      final folder => '  remote cwd: ${sanitizeTerminalText(folder.value)}',
+    };
+
 String _summary(ConnectionProfile profile) => switch (profile) {
   StdioProfile(:final command, :final args) when args.isEmpty =>
     'stdio: $command',
   // Значения аргументов не печатаются (D1, D2): только команда и их число.
   StdioProfile(:final command, :final args) =>
     'stdio: $command (${argumentCount(args.length)})',
-  WebSocketProfile(:final uri) => 'ws: $uri',
+  WebSocketProfile(:final uri) =>
+    'ws: ${profile.isRemote ? profileOrigin(uri) : uri}',
   // В `profiles.json` его не бывает (D7); ветка нужна исчерпывающему switch.
   EmbeddedProfile(:final hostProfile) => 'embedded: $hostProfile',
 };
@@ -151,6 +193,7 @@ Future<void> _show(
   Future<ProfileSecrets> Function()? openSecrets,
 ) async {
   out.writeln('id: ${profile.id}');
+  if (profile.isRemote) out.writeln(_remoteDescription(profile).trimLeft());
   switch (profile) {
     case StdioProfile():
       out
@@ -167,7 +210,9 @@ Future<void> _show(
     case WebSocketProfile():
       out
         ..writeln('type: webSocket')
-        ..writeln('uri: ${profile.uri}');
+        ..writeln(
+          'uri: ${profile.isRemote ? profileOrigin(profile.uri) : profile.uri}',
+        );
       if (profile.tokenRef case final ref?) {
         // Только имя переменной или секрета; значение токена не читается.
         // Ссылка иного вида не печатается совсем: в поле, рассчитанное на

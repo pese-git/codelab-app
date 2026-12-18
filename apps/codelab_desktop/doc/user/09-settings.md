@@ -27,7 +27,7 @@
 - Значение, не подходящее по типу, не записывается и снимает прежнее «Saved.»: строка подсказывает формат («Enter a whole number…», «Enter a duration like 500ms, 30s, 2m or 1h.»).
 - Строка без редактора показывает причину: значение задано переменной окружения или файлом из `CODELAB_CONFIG` («Set by <источник>; it cannot be changed here.»), содержит секрет («Change it with codelab secret set.» или «This value contains a secret; change it in the config file.»).
 - Если файл изменился на диске, пока страница была открыта, запись не выполняется: «The config file changed on disk; the page was reloaded. Try again.» Нечитаемый конфиг страница не перезаписывает: «The agent config cannot be read.» и список проблем.
-- Для агента по WebSocket и для стороннего агента-программы строки настроек не показываются, только сообщение о том, где их менять: «Read-only: this agent runs on <адрес>. Change its settings on that host: codelab config set.» или «Agent settings are managed by <имя>.»
+- Для агента по WebSocket и для стороннего или удалённого агента-программы строки настроек не показываются, только сообщение о том, где их менять: «Read-only: this agent runs on <адрес>. Change its settings on that host: codelab config set.» или «Agent settings are managed by <имя>.»
 
 ## Язык интерфейса
 

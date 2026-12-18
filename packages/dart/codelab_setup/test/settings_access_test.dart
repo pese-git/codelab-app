@@ -53,6 +53,25 @@ void main() {
       expect((remote as RemoteReadOnly).endpoint, Uri.parse('wss://box:7420'));
     });
 
+    test('удалённый stdio не открывает локальный конфиг codelab-agent', () {
+      const command = '/usr/local/bin/codelab-agent';
+      final remote = resolveSettingsAccess(
+        kind: AgentLaunchKind.stdio,
+        command: command,
+        args: const ['serve', '--stdio', '--config', '/etc/team.yaml'],
+        cwd: '/work/project',
+        defaultCodelabHome: home,
+        remoteWorkspace: true,
+      );
+
+      expect(remote, isA<NotManaged>());
+      expect((remote as NotManaged).agentName, 'codelab-agent');
+      expect(
+        resolve(kind: AgentLaunchKind.stdio, command: command),
+        isA<EditableSettings>(),
+      );
+    });
+
     test('команда codelab-agent с путём и суффиксом .exe', () {
       for (final command in const [
         '/usr/local/bin/codelab-agent',

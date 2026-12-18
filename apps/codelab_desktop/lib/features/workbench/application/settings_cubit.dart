@@ -97,7 +97,6 @@ final class SettingsCubit extends ShellPartCubit<SettingsState> {
        _localPathKind = localPathKind,
        super(const SettingsState()) {
     // Недавние проекты прошлого запуска видны до первого открытия выбора.
-    unawaited(_loadRecentProjects());
     projectRestored = _restoreProject().whenComplete(
       () => _projectRestoreFinished = true,
     );
@@ -107,6 +106,17 @@ final class SettingsCubit extends ShellPartCubit<SettingsState> {
   /// Завершается, когда проект прошлого запуска восстановлен или решено его
   /// не восстанавливать. Триггер запуска (`startOnLaunch`, D19) ждёт его, чтобы
   /// стартовать агента уже с папкой проекта.
+  // D4. Профиль выбирается до чтения локального снимка. Замыкания
+  // связываются синхронно при создании окна, до первого await восстановления.
+  Future<void>? profileReady;
+  bool Function()? allowLocalProject;
+  Future<void> Function(String)? returnToLocal;
+
+  bool get localEnabled => allowLocalProject?.call() ?? true;
+  bool reopen = true;
+
+  void retireProjectIntent() => _projectIntent++;
+
   late final Future<void> projectRestored;
 
   var _projectRestoreFinished = false;
@@ -209,6 +219,7 @@ final class SettingsCubit extends ShellPartCubit<SettingsState> {
   /// (корневой `AGENTS.md` §9, §12; D4). Восстановление проекта прошлого
   /// запуска — не намерение.
   var _projectIntent = 0;
+  int get projectIntent => _projectIntent;
 
   /// Незавершённый системный диалог выбора папки; единственный источник
   /// истины «диалог открыт» (D7): повторный запрос ждёт его, а не открывает
@@ -258,6 +269,7 @@ final class SettingsCubit extends ShellPartCubit<SettingsState> {
   /// пути и закрытого Cubit: адаптер шага «Open a project» берёт результат
   /// отсюда (`add-onboarding-project-step`, D5).
   Future<String?> selectProject(String path) {
+    if (!localEnabled) return Future.value();
     _projectIntent++;
     return _selectProject(path);
   }
@@ -270,6 +282,20 @@ final class SettingsCubit extends ShellPartCubit<SettingsState> {
       return null;
     }
 
+    if (!localEnabled) return null;
+    if (returnToLocal case final connect?) {
+      await connect(trimmed);
+      return !isClosed && localEnabled && returnToLocal == null
+          ? trimmed
+          : null;
+    }
+    return acceptLocalProject(trimmed, start: true);
+  }
+
+  Future<String?> acceptLocalProject(
+    String trimmed, {
+    required bool start,
+  }) async {
     emit(state._copyWith(selectedProjectPath: trimmed, dropRejection: null));
     _workspace.selectProject(trimmed);
     _diagnostics.record('Selected project: $trimmed.', source: 'project');
@@ -277,7 +303,7 @@ final class SettingsCubit extends ShellPartCubit<SettingsState> {
       // Onboarding ещё показан: старт агента — только `startOnLaunch` после
       // перехода на рабочее место (D5). Путь в событие не пишется (D8).
       _appLogger?.debug('project.start_held');
-    } else {
+    } else if (start) {
       // Ошибки старта не теряются: `ConnectionCubit` публикует их состоянием
       // соединения и диагностикой, наружу старт не бросает.
       unawaited(_onProjectSelected?.call(trimmed) ?? Future<void>.value());
@@ -311,11 +337,13 @@ final class SettingsCubit extends ShellPartCubit<SettingsState> {
   /// по принятой папке (design.md change `add-onboarding-project-step`, D5,
   /// D6). Прежние вызывающие через `unawaited` его игнорируют.
   Future<String?> browseForProject() {
-    _projectIntent++;
+    if (!localEnabled) return Future.value();
+    if (_picking == null) _projectIntent++;
     return _picking ??= _browse().whenComplete(() => _picking = null);
   }
 
   Future<String?> _browse() async {
+    final intent = _projectIntent;
     final String? path;
     try {
       path = await _projectFolderPicker.pickFolder(
@@ -341,7 +369,7 @@ final class SettingsCubit extends ShellPartCubit<SettingsState> {
       }
       return null;
     }
-    if (isClosed || path == null) {
+    if (isClosed || path == null || intent != _projectIntent || !localEnabled) {
       return null;
     }
     return selectProject(path);
@@ -362,7 +390,7 @@ final class SettingsCubit extends ShellPartCubit<SettingsState> {
   /// принятой папке, а текст отказа читает из [SettingsState.dropRejection]
   /// (design.md change `add-onboarding-project-step`, D5, D6).
   Future<String?> openDroppedPaths(List<String?> paths) async {
-    if (paths.isEmpty) {
+    if (!localEnabled || paths.isEmpty) {
       return null;
     }
     final intent = ++_projectIntent;
@@ -465,7 +493,11 @@ final class SettingsCubit extends ShellPartCubit<SettingsState> {
     // сессии снимка не поднимаются, а снимок этого запуска пишется как обычно
     // (`startWithoutRestore`), поэтому включение настройки откроет проект
     // последнего запуска, а не двухдневной давности.
-    if (!await _reopenLastProject()) {
+    reopen = await _reopenLastProject();
+    await profileReady;
+    if (isClosed || !localEnabled) return;
+    unawaited(_loadRecentProjects());
+    if (!reopen) {
       if (isClosed) {
         return;
       }
@@ -474,7 +506,10 @@ final class SettingsCubit extends ShellPartCubit<SettingsState> {
       return;
     }
     final project = await _workspace.restoreProject();
-    if (isClosed || project == null || state.selectedProjectPath != null) {
+    if (isClosed ||
+        !localEnabled ||
+        project == null ||
+        state.selectedProjectPath != null) {
       return;
     }
     if (isFilesystemRoot(project)) {
@@ -488,7 +523,7 @@ final class SettingsCubit extends ShellPartCubit<SettingsState> {
     }
     if (_directoryExists case final exists?) {
       final present = await exists(project).catchError((Object _) => true);
-      if (isClosed || state.selectedProjectPath != null) {
+      if (isClosed || !localEnabled || state.selectedProjectPath != null) {
         return;
       }
       if (!present) {

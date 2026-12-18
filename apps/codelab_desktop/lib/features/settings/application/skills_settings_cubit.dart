@@ -8,6 +8,7 @@ import 'package:codelab_client_core/codelab_client_core.dart'
         ConnectionProfile,
         EmbeddedProfile,
         Reconnecting,
+        ProfileWorkspace,
         StdioProfile,
         WebSocketProfile,
         WorkspaceState,
@@ -171,6 +172,7 @@ class SkillsSettingsCubit extends Cubit<SkillsSettingsState> {
       StdioProfile(:final command, :final args, :final env) =>
         resolveSettingsAccess(
           kind: AgentLaunchKind.stdio,
+          remoteWorkspace: profile.remoteCwd != null,
           command: command,
           args: args,
           env: env,
@@ -578,8 +580,11 @@ class SkillsSettingsCubit extends Cubit<SkillsSettingsState> {
 
   // --- Рабочее пространство -------------------------------------------------
 
+  // После обрыва удалённый проект не должен открывать локальный конфиг.
   static ConnectionProfile? _connectedProfile(WorkspaceState state) =>
-      state.connection is Connected || state.connection is Reconnecting
+      state.profile?.isRemote == true ||
+          state.connection is Connected ||
+          state.connection is Reconnecting
       ? state.profile
       : null;
 

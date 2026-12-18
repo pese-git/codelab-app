@@ -136,6 +136,8 @@ final class TuiModel {
   };
 
   TuiModel copyWith({
+    String? profile,
+    String? cwd,
     TerminalSize? size,
     SessionView? session,
     ComposerState? composer,
@@ -149,7 +151,7 @@ final class TuiModel {
     bool? tasksHidden,
     bool? detailsExpanded,
   }) => TuiModel._(
-    profile: profile,
+    profile: profile ?? this.profile,
     size: size ?? this.size,
     layout: layout,
     session: session ?? this.session,
@@ -161,7 +163,7 @@ final class TuiModel {
     lastInterrupt: lastInterrupt == null ? this.lastInterrupt : lastInterrupt(),
     unicode: unicode,
     color: color,
-    cwd: cwd,
+    cwd: cwd ?? this.cwd,
     commands: commands,
     overlay: overlay == null ? this.overlay : overlay(),
     detailsFor: detailsFor == null ? this.detailsFor : detailsFor(),

@@ -64,6 +64,7 @@ Configure the embedded agent in ~/.codelab/config.yaml; check it with: codelab c
 | Флаг | Поле `CliOptions` | Кто использует |
 |---|---|---|
 | `-a`, `--agent` | `agent` | `resolveAgentProfile` во всех режимах и у `test-scenario` (его собственный `-a`) |
+| `--remote-cwd` | `remoteCwd` | `_sessionProfile` выбирает внешнего агента до разрешения локальной папки. Для удалённого пути `_sessionFolder` не вызывается. Флаг доступен также у `profiles add` |
 | `-C`, `--cwd` | `cwd` | `_sessionFolder` (папка сессии); у подкоманд — папка проекта для слоёв конфигурации |
 | `-m`, `--model` | `model` | `applyConfigFlag(session, 'model', …)` до первого промпта |
 | `--mode` | `configMode` | `applyConfigFlag(session, 'mode', …)` |

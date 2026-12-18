@@ -19,6 +19,7 @@ import 'package:codelab_acp_testing/codelab_acp_testing.dart';
 import 'package:codelab_client_core/codelab_client_core.dart'
     show
         ConnectionProfile,
+        RemoteCwd,
         SessionStatusView,
         SessionSummaryView,
         TextPreview,
@@ -39,6 +40,9 @@ import 'package:structured_log_flutter/structured_log_flutter.dart'
     show LogBuffer;
 
 import '../../support/fake_project_files.dart';
+import '../../support/fake_external_link_opener.dart';
+import '../../support/fake_user_shell_launcher.dart';
+import 'package:codelab_desktop/core/platform/local_path_kind.dart';
 import '../../support/fake_provider_settings.dart' show FakeWorkspace;
 import '../../support/test_app_scope.dart';
 import '../../support/start_agent.dart';
@@ -190,6 +194,72 @@ void main() {
       for (final action in cubit.state.paletteActions) action.id,
     ], isNot(contains('files')));
 
+    await tearDownApp(tester);
+  });
+
+  testWidgets('SSH с папкой агента не открывает локальные панели, '
+      'файлы и папки даже для совпадающих путей', (tester) async {
+    final files = _files();
+    final links = FakeExternalLinkOpener();
+    final launcher = FakeUserShellLauncher()..shellsExitOnHangUp = true;
+    final inspected = <String>[];
+    final binding = CodeLabTestBinding(
+      projectFiles: files,
+      externalLinkOpener: links,
+      userShellLauncher: launcher,
+      stdioTransportFactory: (_) => FakeAcpTransport(),
+      preferences: {
+        'codelab.dock.open_panes': ['files', 'terminal'],
+        'codelab.dock.active_pane': 'terminal',
+      },
+      localPathKind: (path) async {
+        inspected.add(path);
+        return LocalPathKind.directory;
+      },
+    );
+    final shell = await pumpApp(tester, binding);
+    final ssh = ConnectionProfile.stdio(
+      id: 'ssh',
+      label: 'SSH',
+      command: 'ssh',
+      remoteCwd: RemoteCwd.parse('/work/app'),
+    );
+    await driveInFakeZone(tester, () => shell.startWith(ssh));
+    await settle(tester);
+    expect(shell.state.projectFilesAvailable, isFalse);
+    expect(toggleFiles, findsNothing);
+    expect(
+      find.byKey(CodeLabAppBar.toggleKey(ToolPane.terminal)),
+      findsNothing,
+    );
+    expect(
+      find.byKey(CodeLabToolDock.paneKey(ToolPane.terminal)),
+      findsNothing,
+    );
+    expect(
+      shell.state.paletteActions.map((a) => a.id),
+      isNot(anyElement(isIn(['files', 'terminal']))),
+    );
+    await shortcut(tester);
+    expect(filesPane, findsNothing);
+
+    await driveInFakeZone(tester, () => shell.openDroppedPaths(['/work/app']));
+    expect(inspected, isEmpty);
+    for (final path in [
+      'README.md',
+      '/work/app/README.md',
+      'file:///work/app/README.md',
+    ]) {
+      await shell.openExternalLink(Uri.parse(path));
+    }
+    final web = Uri.parse('https://example.org/guide');
+    await shell.openExternalLink(web);
+    expect(links.opened, [web]);
+    expect(files.canonicalCalls, isEmpty);
+    expect(files.listCalls, isEmpty);
+    expect(files.watchCalls, isEmpty);
+    expect(files.readCalls, isEmpty);
+    expect(launcher.starts, isEmpty);
     await tearDownApp(tester);
   });
 

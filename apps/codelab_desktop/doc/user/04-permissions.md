@@ -2,6 +2,10 @@
 
 Агент спрашивает разрешение перед опасными действиями. Глава показывает, как отвечать на запрос в ленте, как работают сочетания клавиш ответа и как выбрать режим, в котором стартуют новые сессии. Что именно означает каждый режим и какие команды агент считает критическими, описано в [руководстве агента](../../../codelab_agent/doc/user/05-permissions.md#режимы); здесь — как этим пользоваться в app.
 
+Для [удалённого проекта](06-connection-and-profiles.md#проект-на-машине-агента) надпись «Runs on the agent machine» указывает, где выполнится действие. Проверьте сервер, путь и команду перед одобрением. Варианты ответа остаются прежними.
+
+<!-- screenshot: запрос разрешения с пометкой Runs on the agent machine -->
+
 ## Отвечать на запросы разрешений
 
 В режиме по умолчанию (`standard`) агент спрашивает разрешение перед правкой файла и запуском команды; какие действия спрашивают в каждом режиме — [режимы разрешений](../../../codelab_agent/doc/user/05-permissions.md#режимы). Запрос появляется прямо в строке вызова инструмента в ленте.
@@ -64,7 +68,7 @@
 - «Save to» выбирает, куда писать оба ключа: «All projects» — пользовательский конфиг, «This project only» — локальный конфиг проекта (пункт есть, когда выбран проект: сессия в фокусе или выбранный проект). Цель общая для режима и effort.
 - Если проект не назван в `trusted_projects`, его конфигурация может только ужесточить режим. Тогда страница сообщает: «This project is not trusted, so its config can only make the mode stricter. New sessions here use <режим>.» Правила слоёв — [настройка агента](../../../../docs/user/configuration.md).
 - Если файл изменился на диске, пока страница была открыта, запись не выполняется: «The config changed on disk, so nothing was saved. The page was reloaded; review it and try again.» Если выбранный файл конфигурации недоступен — «Cannot save: the target config file is not available.» При другом сбое — «The config was not saved.» Нечитаемый конфиг страница не перезаписывает: «Cannot read the agent config. Fix or remove the file; CodeLab will not overwrite it.»
-- Для агента по WebSocket страница только показывает: «Read-only: this agent runs on <адрес>. Change its modes and agents on that host: codelab config set, .codelab/agents.» Для чужого агента-программы — «Agent settings are managed by <имя>.»
+- Для агента по WebSocket страница только показывает: «Read-only: this agent runs on <адрес>. Change its modes and agents on that host: codelab config set, .codelab/agents.» Для стороннего или удалённого агента-программы — «Agent settings are managed by <имя>.»
 
 ## Смотрите также
 

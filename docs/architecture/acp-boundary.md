@@ -873,6 +873,26 @@ session allows X
 
 В коде: клиент объявляет `fs.readTextFile`, `fs.writeTextFile` и `terminal` только при внедрённых `TextFileReader`, `TextFileWriter`, `TerminalProcessRunner`, а свои расширения — в `clientCapabilities._meta.codelab` (`codelabClientExtensionsMeta`). Возможности агента хранит `ClientConnectionReady.capabilities`, его расширения — `CodelabExtensions`. ACP требует считать неуказанную возможность неподдерживаемой (`02-Initialization.md`); `ClientWorkspace` не вызывает `session/load` без `loadSession`, а `session/list` — без `sessionCapabilities.list`.
 
+### Локальные возможности соединения с удалённым проектом
+
+Внешний профиль с `remoteCwd` выбирает проект на машине агента (`add-client-remote-workspace`, D3).
+При подключении и переподключении `ClientWorkspace` передаёт `remoteWorkspace`
+в `AcpClientApplication`. Это параметр клиента. По ACP передаётся обычный
+абсолютный `cwd` сессии, без преобразования под ОС клиента.
+
+С момента привязки транспорта и до смены поколения клиент отключает
+адаптеры чтения, записи и запуска процессов. В `initialize` значения
+`fs.readTextFile`, `fs.writeTextFile` и `terminal` равны `false`,
+расширение `terminalEvents` отсутствует. Даже до ответа на `initialize`
+запросы `fs/*` и `terminal/*` получают ошибку без обращения к локальным
+ресурсам. Ответ старого обработчика нельзя отправлять через новый транспорт.
+При возврате к локальному проекту клиент заново определяет возможности
+по доступным этому соединению адаптерам.
+
+Запросы `session/request_permission` и согласованные события фоновых задач
+продолжают работать. Разрешение на инструмент у агента не включает доступ
+к клиентским адаптерам.
+
 ---
 
 ## 33. Необязательная возможность

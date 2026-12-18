@@ -175,7 +175,7 @@ ConnectionProfile? inlineAgentProfile(String value, {required String id}) {
   if (value.startsWith('ws://') || value.startsWith('wss://')) {
     final uri = Uri.tryParse(value);
     if (uri == null || uri.host.isEmpty) {
-      throw UsageError('Invalid agent URL "$value".');
+      throw const UsageError('Invalid agent URL.');
     }
     return ConnectionProfile.webSocket(
       id: id,
@@ -185,4 +185,33 @@ ConnectionProfile? inlineAgentProfile(String value, {required String id}) {
     );
   }
   return null;
+}
+
+/// Разовая копия для запуска или новая запись profiles add. Рабочую
+/// папку процесса SSH клиент никогда не берёт с удалённого хоста.
+ConnectionProfile withRemoteFolder(
+  ConnectionProfile profile,
+  RemoteCwd? folder,
+) {
+  if (folder == null) return profile;
+  if (profile.isRemote) {
+    throw const UsageError(
+      'Cannot override the remote folder of a saved profile.',
+    );
+  }
+  if (profile is WebSocketProfile && profile.uri.userInfo.isNotEmpty) {
+    throw const UsageError(
+      'Use a token reference instead of credentials in the WebSocket address.',
+    );
+  }
+  return switch (profile) {
+    StdioProfile() => profile.copyWith(
+      remoteCwd: folder,
+      runInProjectDirectory: false,
+    ),
+    WebSocketProfile() => profile.copyWith(remoteCwd: folder),
+    EmbeddedProfile() => throw const UsageError(
+      '--remote-cwd requires an external agent.',
+    ),
+  };
 }

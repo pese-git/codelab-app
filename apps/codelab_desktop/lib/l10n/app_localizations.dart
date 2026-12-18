@@ -1838,6 +1838,60 @@ abstract class AppLocalizations {
   /// **'Parsed like a shell: quotes and escapes work.'**
   String get addProfileArgumentsNote;
 
+  /// Удалённый проект. Удалённо · {path}
+  ///
+  /// In en, this message translates to:
+  /// **'Remote · {path}'**
+  String shellRemoteProject(String path);
+
+  /// Удалённый проект. Выполняется на машине агента
+  ///
+  /// In en, this message translates to:
+  /// **'Runs on the agent machine'**
+  String get shellRemoteApproval;
+
+  /// Удалённый проект. Выберите другой профиль в настройках подключения.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose another profile in Connection settings.'**
+  String get shellRemoteUnavailable;
+
+  /// Удалённый проект. Смена проекта закроет сессии и удалит черновики и очередь сообщений. Удалённые задачи могут продолжить работу.
+  ///
+  /// In en, this message translates to:
+  /// **'Switching projects closes all sessions and discards drafts and queued prompts. Remote tasks may keep running.'**
+  String get shellSwitchWorkspace;
+
+  /// Удалённый проект. Проект
+  ///
+  /// In en, this message translates to:
+  /// **'Project'**
+  String get addProfileWorkspace;
+
+  /// Удалённый проект. Использовать папку на машине агента
+  ///
+  /// In en, this message translates to:
+  /// **'Use a folder on the agent machine'**
+  String get addProfileRemote;
+
+  /// Удалённый проект. Удалённая папка
+  ///
+  /// In en, this message translates to:
+  /// **'Remote folder'**
+  String get addProfileRemotePath;
+
+  /// Удалённый проект. Агент должен сам работать с файлами и командами. Перед сохранением обновите CLI и Desktop вместе и сделайте копию profiles.json. Старые версии не смогут прочитать файл.
+  ///
+  /// In en, this message translates to:
+  /// **'The agent must handle files and commands. Update CLI and Desktop together and back up profiles.json before saving. Older versions cannot read the file.'**
+  String get addProfileRemoteNote;
+
+  /// Удалённый проект. Введите абсолютный путь к папке ниже корня без сегментов . и ..
+  ///
+  /// In en, this message translates to:
+  /// **'Enter an absolute folder path below the root without . or .. segments.'**
+  String get addProfileRemoteError;
+
   /// Флажок: процесс агента запускается в папке проекта.
   ///
   /// In en, this message translates to:

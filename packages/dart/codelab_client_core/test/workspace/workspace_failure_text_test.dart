@@ -450,7 +450,15 @@ final class _Backend implements AgentBackend {
   Future<ClientConnectionState> connect(
     AcpTransport transport, {
     TerminalRunnerChoice terminal = const ApplicationTerminalRunner(),
-  }) => _inner.connect(transport, terminal: terminal);
+    bool remoteWorkspace = false,
+  }) => _inner.connect(
+    transport,
+    terminal: terminal,
+    remoteWorkspace: remoteWorkspace,
+  );
+
+  @override
+  Future<void> disconnectWorkspace() => _inner.disconnectWorkspace();
 
   @override
   Future<ClientConnectionState> reconnect(ReconnectCommand command) =>

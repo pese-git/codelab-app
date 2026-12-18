@@ -28,6 +28,7 @@ import '../usage/usage_ledger_models.dart';
 import '../usage/usage_models.dart';
 import 'client_workspace_exception.dart';
 import 'workspace_state.dart';
+import 'workspace_target.dart';
 
 /// Рабочее пространство клиента ACP: одно соединение с агентом и его сессии.
 ///
@@ -93,8 +94,10 @@ abstract interface class ClientWorkspace {
   /// — диагностика, а не ошибка подключения (design D3 change
   /// `add-session-list-and-reload`).
   ///
-  /// Если сессии уже открыты (повторный Connect, в том числе к другому
-  /// агенту), они, как после [reconnect], загружаются заново через
+  /// При смене назначения с участием удалённого профиля хост до вызова
+  /// подтверждает закрытие текущих вкладок и потерю очередей (D4).
+  /// В пределах [WorkspaceTarget.sameWorkspaceAs] открытые сессии, как
+  /// после [reconnect], загружаются заново через
   /// `session/load` или становятся [SessionStatusView.detached].
   ///
   /// Повторный [connect] или [reconnect], пока прежний ещё идёт (например,
@@ -117,7 +120,10 @@ abstract interface class ClientWorkspace {
   /// * [profile] — профиль старта, иначе профиль текущего или последнего
   ///   соединения; без профиля — [ClientWorkspaceException], резолверы не
   ///   вызываются.
-  /// * `Connected` — no-op для любой [directory], без запросов к агенту.
+  /// * Для удалённого назначения [directory] обязана совпасть с папкой
+  ///   профиля. Смена назначения с участием удалённого профиля начинает
+  ///   новую попытку через [connect]. Далее — правила для одной цели.
+  /// * `Connected` — no-op, без запросов к агенту.
   /// * Идёт попытка (`Connecting`, `Reconnecting`) — возвращается её
   ///   `Future` (single-flight, `concurrency.md` §29–§30); корень процесса
   ///   задаёт первый триггер, [directory] повторного вызова не важна. Если
@@ -406,7 +412,8 @@ final class DefaultClientWorkspace implements ClientWorkspace {
        _backgroundOutputInterval =
            backgroundOutputInterval ??
            AcpClientApplication.defaultTerminalOutputInterval,
-       _organizationStore = organization,
+       _localOrganization = organization,
+       _snapshots = snapshots,
        _operationsResolver =
            sessionOperations ?? const AcpSessionOperationsResolver(),
        _backend = backend,
@@ -438,7 +445,110 @@ final class DefaultClientWorkspace implements ClientWorkspace {
   WorkspaceRestorer? _restorer;
 
   /// Хранилище организации сессий; `null` — только память запуска.
-  final SessionOrganizationStore? _organizationStore;
+  final SessionOrganizationStore? _localOrganization;
+  final WorkspaceSnapshotStore? _snapshots;
+  SessionOrganizationStore? get _organizationStore =>
+      _current.profile?.isRemote == true ? null : _localOrganization;
+
+  /// Поколение назначения, в отличие от попытки, переживает reconnect.
+  int _destination = 0;
+  Future<void>? _retiring;
+
+  /// D4. Запоминаем параметры до первого await. Обёртки Freezed запрещают
+  /// менять список через геттер, но исходная коллекция остаётся у хоста.
+  ConnectionProfile _freeze(ConnectionProfile profile) =>
+      profile is StdioProfile
+      ? profile.copyWith(
+          args: List.unmodifiable(profile.args),
+          env: Map.unmodifiable(profile.env),
+        )
+      : profile;
+
+  String _directory(ConnectionProfile? profile, String path) {
+    final remote = profile?.remoteCwd;
+    if (remote == null) return path;
+    if (!remote.matches(path) ||
+        profile is StdioProfile && profile.runInProjectDirectory) {
+      throw const ClientWorkspaceException(
+        'The remote profile requires its own project directory.',
+      );
+    }
+    return remote.value;
+  }
+
+  /// Отвязка синхронна: подписчик первой публикации с новым профилем
+  /// никогда не увидит старый id. Завершения записей ждём до открытия.
+  void _switchDestination(ConnectionProfile profile) {
+    _destination++;
+    _listRequest++;
+    _listing = null;
+    _nextCursor = null;
+    _listed.clear();
+    _loading.clear();
+    _reloading.clear();
+    _ledgerFlights.clear();
+    _pendingUsage.clear();
+    _pendingBackground.clear();
+    _pendingBackgroundBytes.clear();
+    _operations = null;
+    _operationsProfile = null;
+    _orgEntries.clear();
+    _orgIdentity = null;
+    _unread.clear();
+    _agentArchived.clear();
+    _tombstones.clear();
+    _capabilities = const AgentCapabilities();
+    _order.clear();
+    final retiring = <Future<void>>[
+      ?_retiring,
+      if (_backendAttempt > 0) Future<void>.sync(_backend.disconnectWorkspace),
+      ?_restorer?.retire(),
+      for (final handle in _handles.values) handle.close(),
+    ];
+    _backendAttempt = 0;
+    _handles.clear();
+    protocolFrames.setTrace(false);
+    protocolFrames.clear();
+    _restorer = null;
+    final snapshots = _snapshots;
+    if (!profile.isRemote && snapshots != null) {
+      // Хост явно выбрал локальный проект. Восстановление старых вкладок
+      // без его участия могло бы вернуть другой проект.
+      _restorer = WorkspaceRestorer(snapshots, _RestoreHostAdapter(this))
+        ..skip();
+    }
+    if (retiring.isNotEmpty) {
+      final barrier = Future.wait(retiring).then<void>((_) {});
+      _retiring = barrier;
+      unawaited(_observeRetirement(barrier));
+    }
+  }
+
+  /// Наблюдаем сразу: без резолвера connect завершается до ожидания.
+  /// Активная попытка получает ошибку из самого barrier. Следующий запуск
+  /// ждёт только незавершённое закрытие, включая параллельную смену цели.
+  Future<void> _observeRetirement(Future<void> barrier) async {
+    Object? failure;
+    try {
+      await barrier;
+    } on Object catch (error) {
+      failure = error;
+    } finally {
+      if (identical(_retiring, barrier)) _retiring = null;
+    }
+    // Поток синхронный: подписчик может повторить connect уже в обработчике
+    // диагностики. Завершённое закрытие к этому моменту отвязано.
+    if (failure != null) {
+      _report(
+        WorkspaceDiagnostic(
+          severity: DiagnosticSeverity.error,
+          source: 'disconnect',
+          message:
+              'Failed to close workspace: ${_diagnosticFailureText(failure)}',
+        ),
+      );
+    }
+  }
 
   /// Организация сессий текущей идентичности агента ([_orgIdentity] — id
   /// профиля): кэш, потому что проекция в `SessionView` синхронна, а порт
@@ -661,6 +771,14 @@ final class DefaultClientWorkspace implements ClientWorkspace {
         ),
       );
     }
+    if (target.remoteCwd?.matches(directory) == false) {
+      return Future.error(
+        const ClientWorkspaceException('Invalid remote project directory.'),
+      );
+    }
+    if (!target.sameWorkspaceAs(_current.profile)) {
+      return connect(target, projectDirectory: directory);
+    }
     switch (_current.connection) {
       case Connected():
         return Future.value();
@@ -706,6 +824,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     TransportResolver resolver,
     ConnectionProfile profile,
   ) {
+    if (profile.isRemote) return const NoTerminalRunner();
     final source = resolver is TerminalRunnerSource
         ? resolver as TerminalRunnerSource
         : null;
@@ -727,13 +846,19 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     required String agentDirectory,
     String? projectDirectory,
   }) async {
+    profile = _freeze(profile);
+    agentDirectory = _directory(profile, agentDirectory);
+    if (profile.isRemote) projectDirectory = agentDirectory;
+    final switched = !profile.sameWorkspaceAs(_current.profile);
+    final attempt = ++_attempt;
+    if (switched) _switchDestination(profile);
     final resolver = _resolverFor(profile);
     if (resolver == null) {
       throw _rejectUnsupported(profile, agentDirectory, projectDirectory);
     }
 
     _publish(
-      _current.copyWith(
+      (switched ? const WorkspaceState() : _current).copyWith(
         connection: const ConnectionView.connecting(),
         profile: profile,
         agentDirectory: agentDirectory,
@@ -741,7 +866,6 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       ),
     );
     _transition = _Transition.connecting;
-    final attempt = ++_attempt;
     final baseGeneration = _backend.generation;
     _coreFailure = null;
     // Повторный Connect — новый процесс агента, а то и другой агент из
@@ -754,6 +878,10 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       handle.suspend();
     }
     try {
+      if (_retiring case final retiring?) {
+        await retiring;
+        if (_isStale(attempt)) return;
+      }
       // До открытия транспорта: сбой источника раннера не должен оставить
       // открытый транспорт без владельца (§9).
       final choice = _terminalChoice(resolver, profile);
@@ -770,6 +898,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       final connectionState = await _backend.connect(
         transport,
         terminal: choice,
+        remoteWorkspace: profile.isRemote,
       );
       if (_isStale(attempt)) {
         // Транспорт уже у бэкенда: следующая попытка заменит и закроет его.
@@ -821,7 +950,27 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     String? projectDirectory,
     String? agentDirectory,
   }) async {
-    final target = profile ?? _current.profile;
+    final requested = profile ?? _current.profile;
+    final target = requested == null ? null : _freeze(requested);
+    if (target != null && target.isRemote) {
+      if (agentDirectory != null) _directory(target, agentDirectory);
+      if (projectDirectory != null) _directory(target, projectDirectory);
+      projectDirectory = target.remoteCwd!.value;
+      agentDirectory = projectDirectory;
+    }
+    if (target != null &&
+        (_retiring != null || !target.sameWorkspaceAs(_current.profile))) {
+      if (projectDirectory == null) {
+        throw const ClientWorkspaceException(
+          'Select a local project before switching.',
+        );
+      }
+      return _connect(
+        target,
+        agentDirectory: projectDirectory,
+        projectDirectory: projectDirectory,
+      );
+    }
     // Корень процесса (D15): явный `agentDirectory`, затем папка проекта из
     // параметра (путь CLI задаёт обе), затем прежний корень и проект.
     final directory =
@@ -863,6 +1012,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       final connectionState = await _backend.reconnect(
         ReconnectCommand(
           terminal: choice,
+          remoteWorkspace: target.isRemote,
           transportFactory: () async {
             final transport = await resolver.open(
               target,
@@ -985,9 +1135,13 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       );
     }
 
+    final destination = _destination;
     final session = await _backend.createSession(
-      CreateSessionCommand(cwd: directory),
+      CreateSessionCommand(cwd: _directory(_current.profile, directory)),
     );
+    if (_destination != destination) {
+      throw const ClientWorkspaceException('Workspace changed.');
+    }
     final handle = _track(session);
     _publish(
       _current.copyWith(
@@ -1073,6 +1227,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
         // же поколении. Оставлена на случай будущего источника возможностей
         // без смены поколения; отдельного теста у неё нет (недостижима).
         if (_disposed ||
+            !identical(_handles[handle.id], handle) ||
             !_ledgerDeclared ||
             handle.ledgerEpoch != epoch ||
             _backend.generation != generation) {
@@ -1092,7 +1247,9 @@ final class DefaultClientWorkspace implements ClientWorkspace {
         }
       }
     } finally {
-      _ledgerFlights.remove(handle.id);
+      if (identical(_ledgerFlights[handle.id], flight)) {
+        _ledgerFlights.remove(handle.id);
+      }
       flight.queued?.complete();
     }
   }
@@ -1200,6 +1357,14 @@ final class DefaultClientWorkspace implements ClientWorkspace {
 
   @override
   Future<SessionHandle> loadSession(SessionId id, {required String cwd}) {
+    if (_current.profile?.isRemote == true) {
+      try {
+        _cwdOf(id);
+        cwd = _directory(_current.profile, cwd);
+      } on ClientWorkspaceException catch (error) {
+        return Future.error(error);
+      }
+    }
     final inFlight = _loading[id];
     if (inFlight != null) {
       return inFlight;
@@ -1218,7 +1383,9 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     }
     final loading = _loadAndResume(id, cwd);
     _loading[id] = loading;
-    return loading.whenComplete(() => _loading.remove(id));
+    return loading.whenComplete(() {
+      if (identical(_loading[id], loading)) _loading.remove(id);
+    });
   }
 
   /// Загрузка по запросу хоста. `detached`-сессия после успешного
@@ -1241,6 +1408,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
   }
 
   Future<SessionHandle> _load(SessionId id, String cwd) async {
+    final destination = _destination;
     _reloading.add(id);
     // Сброс расхода и журнала — В НАЧАЛЕ загрузки, до отправки запроса (D10):
     // снимок `load` приходит после ответа, но может быть обработан раньше
@@ -1258,7 +1426,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       // возвращает строку в список (§9, D22). AcpSession — значение без
       // ресурсов, закрывать нечего; вызывающий получает типизированную
       // ошибку, а не handle удалённой сессии.
-      if (_isStaleAction(id, generation)) {
+      if (destination != _destination || _isStaleAction(id, generation)) {
         throw _StaleSessionLoadException(
           'Session ${id.value} was deleted or the connection changed '
           'while it was loading.',
@@ -1291,19 +1459,21 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       );
       rethrow;
     } finally {
-      _reloading.remove(id);
-      // Сессия не зарегистрирована (сбой загрузки): ожидавший снимок
-      // отбрасывается, состояние рабочего пространства не меняется (D10).
-      _pendingBackground.remove(id);
-      _pendingBackgroundBytes.remove(id);
-      final dropped = _pendingUsage.remove(id);
-      if (dropped != null) {
-        _logger
-            .withCorrelation(
-              sessionId: id.value,
-              connectionGeneration: dropped.generation,
-            )
-            .debug('usage.unknown_session');
+      if (destination == _destination) {
+        _reloading.remove(id);
+        // Сессия не зарегистрирована (сбой загрузки): ожидавший снимок
+        // отбрасывается, состояние рабочего пространства не меняется (D10).
+        _pendingBackground.remove(id);
+        _pendingBackgroundBytes.remove(id);
+        final dropped = _pendingUsage.remove(id);
+        if (dropped != null) {
+          _logger
+              .withCorrelation(
+                sessionId: id.value,
+                connectionGeneration: dropped.generation,
+              )
+              .debug('usage.unknown_session');
+        }
       }
     }
   }
@@ -1364,6 +1534,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       }
       _syncActionsGeneration();
       for (final info in page.sessions) {
+        if (_current.profile?.remoteCwd?.matches(info.cwd) == false) continue;
         // Удалённая на этом поколении сессия не возвращается поздней
         // страницей (tombstone).
         if (_tombstones.contains(info.sessionId)) {
@@ -1460,7 +1631,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     if (cwd == null || _tombstones.contains(id)) {
       throw ClientWorkspaceException('Unknown session ${id.value}.');
     }
-    return cwd;
+    return _directory(_current.profile, cwd);
   }
 
   /// Ответ запроса принадлежит прежнему соединению или сессия удалена:
@@ -1514,6 +1685,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
         'A session title must not be empty.',
       );
     }
+    final destination = _destination;
     final cwd = _cwdOf(id);
     final SessionActionReply reply;
     try {
@@ -1524,7 +1696,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       _reportSessionAction('rename', id, error);
       rethrow;
     }
-    if (_isStaleAction(id, reply.generation)) {
+    if (destination != _destination || _isStaleAction(id, reply.generation)) {
       _logSessionAction('session.action.stale', 'rename', id, reply.generation);
       return;
     }
@@ -1558,6 +1730,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
 
   @override
   Future<void> archiveSession(SessionId id, bool archived) async {
+    final destination = _destination;
     final cwd = _cwdOf(id);
     final SessionArchiveResult result;
     try {
@@ -1570,6 +1743,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       _reportSessionAction('archive', id, error);
       rethrow;
     }
+    if (destination != _destination) return;
     switch (result.target) {
       case SessionArchiveTarget.agent:
         if (_isStaleAction(id, result.generation)) {
@@ -1622,6 +1796,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
 
   @override
   Future<void> deleteSession(SessionId id) async {
+    final destination = _destination;
     final cwd = _cwdOf(id);
     // Идентичность фиксируется ДО await: пока шёл запрос, профиль мог смениться,
     // и очистка хранилища по новой идентичности стёрла бы чужую запись.
@@ -1635,6 +1810,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       _reportSessionAction('delete', id, error);
       rethrow;
     }
+    if (destination != _destination) return;
     final stale = _isStaleAction(id, reply.generation);
     // Агент сессию уже удалил, поэтому персистентная очистка нужна и при
     // устаревшем ответе (прежнее поколение или параллельный delete): иначе
@@ -1782,9 +1958,10 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       return cached;
     }
     _operationsProfile = _current.profile;
-    return _operations = _operationsResolver.resolve(
-      _current.profile,
-      _backend,
+    return _operations = _DestinationOperations(
+      this,
+      _destination,
+      _operationsResolver.resolve(_current.profile, _backend),
     );
   }
 
@@ -1860,13 +2037,18 @@ final class DefaultClientWorkspace implements ClientWorkspace {
   }
 
   @override
-  Future<String?> restoreProject() async => await _restorer?.readProject();
+  Future<String?> restoreProject() async {
+    final active = _restorer;
+    final project = await active?.readProject();
+    return identical(active, _restorer) ? project : null;
+  }
 
   @override
   void startWithoutRestore() => _restorer?.skip();
 
   @override
   void selectProject(String path) {
+    path = _directory(_current.profile, path);
     final changed = _current.projectDirectory != path;
     _publish(_current.copyWith(projectDirectory: path));
     // Агент уже работает: список нового проекта нужен сразу. Без агента его
@@ -1920,6 +2102,12 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     _disposed = true;
     _attempt++;
     // Последняя запись снимка не теряется при закрытии хоста (design D6).
+    try {
+      await _retiring;
+    } on Object {
+      // _observeRetirement уже сообщает об ошибке. Остальные ресурсы
+      // закрываем и при одновременном dispose и смене назначения.
+    }
     await _restorer?.flush();
     // Последняя запись организации сессий тоже не теряется.
     await _orgTail;
@@ -1954,15 +2142,18 @@ final class DefaultClientWorkspace implements ClientWorkspace {
   ) {
     final error = UnsupportedConnectionProfileException(profile);
     _publish(
-      _current.copyWith(
-        connection: ConnectionView.failed(
-          reason: ConnectionFailureReason.startFailed,
-          message: error.message,
-        ),
-        profile: profile,
-        agentDirectory: agentDirectory,
-        projectDirectory: projectDirectory ?? _current.projectDirectory,
-      ),
+      (profile.sameWorkspaceAs(_current.profile)
+              ? _current
+              : const WorkspaceState())
+          .copyWith(
+            connection: ConnectionView.failed(
+              reason: ConnectionFailureReason.startFailed,
+              message: error.message,
+            ),
+            profile: profile,
+            agentDirectory: agentDirectory,
+            projectDirectory: projectDirectory ?? _current.projectDirectory,
+          ),
     );
     return error;
   }
@@ -2223,6 +2414,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
   }
 
   void _handleSession(AcpSession session) {
+    if (_current.profile?.remoteCwd?.matches(session.cwd) == false) return;
     // Поздний кадр удалённой сессии не воскрешает её (tombstone).
     _syncActionsGeneration();
     if (_tombstones.contains(session.id)) {
@@ -2287,16 +2479,19 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       }
       return existing;
     }
+    final destination = _destination;
     final handle = _SessionHandle(
       session,
       backend: _backend,
       nextQueuedPromptId: () => 'queued-${_nextQueuedPromptId++}',
       onOutcome: (outcome) {
-        if (!_outcomes.isClosed) {
+        if (destination == _destination && !_outcomes.isClosed) {
           _outcomes.add(outcome);
         }
       },
-      onDiagnostic: _report,
+      onDiagnostic: (value) {
+        if (destination == _destination) _report(value);
+      },
       failureText: _diagnosticFailureText,
       isConnected: () => _current.connection is Connected,
       clock: clock,
@@ -2776,8 +2971,13 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     );
   }
 
+  void _requireOpen() {
+    if (_closed) throw const ClientWorkspaceException('Session is closed.');
+  }
+
   @override
   Future<PromptOutcome> send(String text) async {
+    _requireOpen();
     if (_link == _Link.detached) {
       final error = ClientWorkspaceException(
         'Session ${id.value} is detached from the agent.',
@@ -2798,6 +2998,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
 
   @override
   Future<PromptOutcome> retry() async {
+    _requireOpen();
     if (!_current.canRetry || _link != _Link.attached) {
       throw ClientWorkspaceException(
         'Session ${id.value} has no failed turn to retry.',
@@ -2808,6 +3009,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
 
   @override
   Future<PromptTurn> cancel() async {
+    _requireOpen();
     try {
       final turn = await _backend.cancelTurn(CancelTurnCommand(sessionId: id));
       _info('prompt', 'Cancelled prompt turn ${turn.id.value}.');
@@ -2823,6 +3025,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     ApprovalRequestId approval,
     PermissionOptionId option,
   ) async {
+    _requireOpen();
     try {
       final resolved = await _backend.respondToPermission(
         RespondToPermissionCommand.selected(
@@ -2847,6 +3050,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
 
   @override
   Future<void> setConfigOption(String configId, String valueId) async {
+    _requireOpen();
     if (_current.configOptionInFlight != null) {
       return;
     }
@@ -2914,6 +3118,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
 
   @override
   Future<PromptOutcome?> sendNow(String itemId) async {
+    _requireOpen();
     if (!_canDrain) {
       return null;
     }
@@ -2961,7 +3166,8 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
   /// Можно ли отправлять из очереди: сессия свободна, связана с агентом,
   /// и соединение установлено. После переподключения очередь сливает
   /// `resume`, когда сессия загружена.
-  bool get _canDrain => !_isBusy && _link == _Link.attached && _isConnected();
+  bool get _canDrain =>
+      !_closed && !_isBusy && _link == _Link.attached && _isConnected();
 
   Future<void> _drainIfFree() async {
     if (!_canDrain || _current.queue.isEmpty) {
@@ -3136,6 +3342,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
 
   @override
   Future<void> stopBackgroundJob(ToolCallId toolCallId) async {
+    _requireOpen();
     final jobId = _stoppableJobOf(toolCallId);
     if (jobId == null) {
       throw ClientWorkspaceException(
@@ -3350,4 +3557,71 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
 /// [ClientWorkspaceException], подкласс приватен и нужен только `_load`.
 class _StaleSessionLoadException extends ClientWorkspaceException {
   const _StaleSessionLoadException(super.message);
+}
+
+/// Ссылка на публичный провайдер не должна переживать назначение (D4).
+/// Отдельно проверяем прямые вызовы хоста, минующие методы workspace.
+final class _DestinationOperations implements SessionOperationsProvider {
+  _DestinationOperations(this._workspace, this._destination, this._delegate);
+
+  final DefaultClientWorkspace _workspace;
+  final int _destination;
+  final SessionOperationsProvider _delegate;
+
+  @override
+  ConnectionProfile? get profile => _delegate.profile;
+
+  @override
+  SessionOperationCapabilities get capabilities =>
+      _destination == _workspace._destination
+      ? _delegate.capabilities
+      : SessionOperationCapabilities(
+          generation: _workspace._backend.generation,
+        );
+
+  String? _check(String? path, [SessionId? id]) {
+    if (_destination != _workspace._destination || _workspace._disposed) {
+      throw const ClientWorkspaceException('Workspace changed.');
+    }
+    final target = _workspace.current.profile;
+    final remote = target?.remoteCwd;
+    if (remote == null) return path;
+    if (id != null) _workspace._cwdOf(id);
+    return _workspace._directory(target, path ?? remote.value);
+  }
+
+  @override
+  Future<SessionListPage> list({String? cwd, String? cursor}) async {
+    final page = await _delegate.list(cwd: _check(cwd), cursor: cursor);
+    _check(cwd);
+    final remote = _workspace.current.profile?.remoteCwd;
+    if (remote == null) return page;
+    return page.copyWith(
+      sessions: page.sessions.where((s) => remote.matches(s.cwd)).toList(),
+    );
+  }
+
+  @override
+  Future<AcpSession> load(SessionId id, {required String cwd}) async =>
+      _delegate.load(id, cwd: _check(cwd, id)!);
+
+  @override
+  Future<SessionActionReply> rename(
+    SessionId id, {
+    required String cwd,
+    required String title,
+  }) async => _delegate.rename(id, cwd: _check(cwd, id)!, title: title);
+
+  @override
+  Future<SessionArchiveResult> archive(
+    SessionId id, {
+    required String cwd,
+    required bool archived,
+  }) async => _delegate.archive(id, cwd: _check(cwd, id)!, archived: archived);
+
+  @override
+  Future<SessionActionReply> delete(
+    SessionId id, {
+    required String cwd,
+  }) async => _delegate.delete(id, cwd: _check(cwd, id)!);
 }

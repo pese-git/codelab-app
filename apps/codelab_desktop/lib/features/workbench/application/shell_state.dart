@@ -67,6 +67,8 @@ final class CodeLabShellState {
     this.openPanes = const [],
     this.activePane,
     this.dockOverlayOpen = false,
+    this.isRemote = false,
+    this.workspaceRevision = 0,
     this.projectFilesAvailable = false,
     this.agents = AgentsPaneData.empty,
     this.selectedAgentId,
@@ -185,6 +187,8 @@ final class CodeLabShellState {
   /// Решает application, а не виджет (design.md change
   /// `add-file-preview-and-tree`, D7).
   final bool projectFilesAvailable;
+  final bool isRemote;
+  final int workspaceRevision;
 
   /// Данные панели Agents сессии в фокусе (D33, D49 Т8).
   final AgentsPaneData agents;
@@ -347,6 +351,8 @@ final class CodeLabShellState {
           ? this.activePane
           : activePane as ToolPane?,
       dockOverlayOpen: dockOverlayOpen ?? this.dockOverlayOpen,
+      isRemote: isRemote,
+      workspaceRevision: workspaceRevision,
       projectFilesAvailable:
           projectFilesAvailable ?? this.projectFilesAvailable,
       agents: agents ?? this.agents,

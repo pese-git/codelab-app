@@ -160,7 +160,7 @@ Tab после `/c`:
 | `/config [id] [значение]` | `config.dart` | любая опция конфигурации сессии |
 | `/cancel` | `cancel.dart` | отменить идущий ход |
 | `/queue [drop <n> или clear]` | `queue.dart` | очередь промптов клиентского слоя |
-| `/profile [id]` | `profile.dart` | показать профиль или подключиться к другому |
+| `/profile [id [--confirm]]` | `profile.dart` | показать профиль или подключиться к другому. При смене рабочего пространства с незавершённой работой [нужно подтверждение](user/05-folder-model-agent.md#выбрать-агента) через `/profile <id> --confirm` |
 | `/reconnect` | `reconnect.dart` | переподключиться и перезагрузить сессию |
 | `/plan` | `plan.dart` | текущий план |
 | `/clear` | `clear.dart` | очистить экран |

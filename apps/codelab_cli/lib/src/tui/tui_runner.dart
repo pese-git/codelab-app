@@ -20,6 +20,7 @@ import 'core/status_line.dart';
 import 'core/tui_chrome.dart';
 import 'core/tui_model.dart';
 import 'core/tui_msg.dart';
+import 'core/tui_update.dart' as core;
 import 'core/tui_view.dart';
 import 'tui_app.dart';
 import 'tui_command_context.dart';
@@ -67,6 +68,7 @@ final class TuiRunner {
     String? model,
     String? mode,
     Future<ConnectionProfile> Function(String id)? resolveProfile,
+    Future<String> Function()? localFolder,
     bool unicode = true,
     bool color = true,
     IOSink? output,
@@ -88,6 +90,7 @@ final class TuiRunner {
        _model = model,
        _mode = mode,
        _resolveProfile = resolveProfile,
+       _localFolder = localFolder,
        _unicode = unicode,
        _color = color,
        _output = output ?? stdout,
@@ -118,6 +121,7 @@ final class TuiRunner {
   final String? _model;
   final String? _mode;
   final Future<ConnectionProfile> Function(String id)? _resolveProfile;
+  final Future<String> Function()? _localFolder;
   final bool _unicode;
   final bool _color;
   final IOSink _output;
@@ -139,7 +143,7 @@ final class TuiRunner {
   TuiCommandContext? _context;
   tea.Program? _program;
 
-  SessionHandle? get _handle => _context?.session;
+  SessionHandle? get _handle => _context?.attached;
 
   /// Код выхода; первый заданный побеждает (сигнал раньше `QuitMsg`).
   int? _code;
@@ -181,7 +185,7 @@ final class TuiRunner {
     }
 
     final effects = TuiEffects(
-      session: () => _handle!,
+      session: () => _context!.session,
       history: _history,
       onQuit: (code) => _code ??= code,
       runCommand: _runCommand,
@@ -191,7 +195,16 @@ final class TuiRunner {
       applySetting: (id, key, raw, layer, explicit) async => _context
           ?.applySettingFor(id, key, raw, layer, explicitLayer: explicit),
     );
+    // Команда может ждать чтения profiles.json, пока пользователь уже
+    // набирает следующую строку. Проверяем текущее состояние композера.
+    var hasDraft = false;
     final app = TuiApp(
+      reduce: (model, msg) {
+        final result = core.reduce(model, msg);
+        final composer = result.$1.composer;
+        hasDraft = !composer.isEmpty || composer.draft.isNotEmpty;
+        return result;
+      },
       model: TuiModel.initial(
         profile: _profile.id,
         size: _initialSize(),
@@ -225,6 +238,8 @@ final class TuiRunner {
         program.quit();
       },
       resolveProfile: _resolveProfile,
+      localFolder: _localFolder,
+      hasDraft: () => hasDraft,
       tokenSource: _tokenSource,
       clock: _clock,
       setup: _setup,
@@ -354,10 +369,12 @@ final class TuiRunner {
   /// `ReplCommand`, что в REPL, через `TuiCommandContext` (D10).
   Future<void> _runCommand(String line) async {
     final context = _context!;
-    final handle = context.session;
-    switch (_router.route(line, agentCommands: handle.current.agentCommands)) {
+    switch (_router.route(
+      line,
+      agentCommands: context.attached?.current.agentCommands ?? const [],
+    )) {
       case PromptRoute(:final text) || AgentPromptRoute(:final text):
-        await handle.send(text);
+        await context.session.send(text);
       case UnknownCommandRoute(:final name):
         _note(unknownCommand(name));
       case ClientCommandRoute(:final command, :final args):

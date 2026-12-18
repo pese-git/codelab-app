@@ -87,6 +87,8 @@ secret:Bad Name                     -> UnsupportedTokenRef
 
 ## Черновик профиля `ProfileDraft`
 
+Поле `remoteCwd` принимает абсолютный путь POSIX или путь диска Windows. `RemoteCwd.tryParse` проверяет строку без доступа к диску. Удалённый stdio с запуском в папке проекта недопустим. Черновик проверяют до записи секрета. Для хранилища с портом `ProfileCreationStore` результат `ProfileSaved` содержит запись с выданным хранилищем `instanceId`.
+
 `ProfileDraft` — неизменяемый черновик профиля stdio или WebSocket. Правила формы одни для app и CLI, поэтому они в слое, а не в Cubit-е.
 
 | Поле | Что |

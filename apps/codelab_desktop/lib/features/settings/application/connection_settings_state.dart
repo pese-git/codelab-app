@@ -7,6 +7,8 @@ import 'package:codelab_client_core/codelab_client_core.dart'
         ConnectionProfile,
         ConnectionView,
         EmbeddedProfile,
+        ProfileWorkspace,
+        WorkspaceTarget,
         Reconnecting,
         WebSocketProfile,
         ownTokenSecretName;
@@ -326,13 +328,14 @@ sealed class ConnectionSettingsLoaded extends ConnectionSettingsState {
   String? get restartHint =>
       restartAvailable ? null : l10n.connectionRestartHint;
 
-  /// Живое соединение — с удалённым агентом (WebSocket).
-  bool get isRemote => currentProfile is WebSocketProfile;
+  /// Настройки не редактируются и при явном удалённом stdio (D3).
+  bool get isRemote =>
+      currentProfile is WebSocketProfile || currentProfile?.isRemote == true;
 
-  /// `scheme://host:port` удалённого агента; `null`, если текущий профиль не
-  /// WebSocket.
+  /// Для удалённого stdio показываем имя профиля, без аргументов и env.
   String? get remoteOrigin => switch (currentProfile) {
     WebSocketProfile(:final uri) => profileOrigin(uri),
+    final profile? when profile.isRemote => profileTitle(profile),
     _ => null,
   };
 
@@ -356,7 +359,9 @@ sealed class ConnectionSettingsLoaded extends ConnectionSettingsState {
     final target = restartTarget;
     final running = currentProfile;
     final differs =
-        target != null && running != null && running.id != target.id;
+        target != null &&
+        running != null &&
+        (running.id != target.id || !target.sameWorkspaceAs(running));
     // Встроенный агент — отдельные фразы без подстановки подписи: «Встроенный
     // агент» посреди русского предложения читается как ошибка. Выбор по типу
     // профиля, не по сравнению строк (D5 п. 5, D6).
@@ -388,8 +393,8 @@ final class ConnectionSettingsReady extends ConnectionSettingsLoaded {
     super.failure,
   });
 
-  /// Id профиля по умолчанию; `embedded` — встроенный агент.
-  final String defaultProfileId;
+  /// При недоступной удалённой цели ни одна строка не выбрана.
+  final String? defaultProfileId;
 
   /// В файле осталась запись `default` от прежней версии: она игнорируется, а
   /// страница предлагает её удалить (D5, D21).
