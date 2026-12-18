@@ -302,6 +302,8 @@ final class McpClient implements McpToolCaller {
         'server': _id,
         // Поле `transport` есть только у событий `mcp.server.*` (D13).
         if (event.startsWith('mcp.server.')) 'transport': _transport.kind,
+        if (event == 'mcp.server.connect' || event == 'mcp.server.failed')
+          'origin': server.origin.name,
         ...fields,
       },
     );

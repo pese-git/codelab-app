@@ -25,15 +25,32 @@ final class AcpAgentServer {
 final class AcpServerConfig {
   final Implementation agentInfo; final Duration detachGrace;   // по умолчанию 30 с; бинарь MVP — 0 (§13.10)
   final AcpTimeouts timeouts;
-  final ExecutionEnv Function(String cwd)? localListing;        // §10.4: бинарь по stdio
-  final ExecutionEnv Function(String cwd)? localEnv;            // §10.4: встроенные профили embedded-*
+  final ExecutionEnv Function(String cwd)? localListing;        // §10.4: stdio без --local-exec
+  final ExecutionEnv Function(String cwd)? localEnv;            // §10.4: embedded-* или --local-exec
+  final List<WorkspaceRoot>? workspaceRoots;                   // add-agent-remote-exec, D2
   final bool shellThroughClient;                                // только с localEnv; по умолчанию false
   final bool Function(String cwd)? requireLocalShell;           // песочница записи обязательна для cwd
   final HostPaths hostPaths;                                    // стиль путей хоста, по умолчанию posix
 }
 ```
 
-`localEnv` задаёт хост встроенного агента (профили `embedded-*`, этап 7). Если поле задано, env
+**Корни хоста** (`add-agent-remote-exec`, D2, D5). В целевой сборке бинаря (§15.6)
+`--local-exec` на обоих транспортах задаёт `localEnv` и `workspaceRoots`, выключает
+`shellThroughClient` и не передаёт `localListing`. Каждый `WorkspaceRoot` хранит
+нормализованный путь `path` и раскрытый путь `resolved` в представлении ядра.
+При `workspaceRoots: null` ограничение корнями не применяется. Пустой список,
+отсутствие `localEnv` при заданных корнях или отсутствие `PathResolver` у
+`localEnv('/')` при заданных корнях дают `HostWiringException`.
+
+Для `session/new` и `session/load`, включая повторную привязку, сервер проверяет
+абсолютный `cwd`. При заданных корнях нормализованный путь должен лежать в одном из
+`path` или `resolved`. До прохождения этой проверки нет обращений к ФС. Затем
+сервер раскрывает путь через `realpath`, проверяет, что это каталог, и сверяет его
+с корнями `resolved`. Ошибка раскрытия или отсутствие каталога дают `-32602`
+(`cwd does not exist: <cwd>`). Выход за корни даёт `-32602` с
+`data.codelab.reason: "cwdOutsideWorkspaceRoots"` без списка корней.
+
+`localEnv` также задаёт хост встроенного агента (профили `embedded-*`, этап 7). Если поле задано, env
 сессии — `localEnv(cwd)`: файлы, команды и листинг исполняет хост, а `fs/*` и `terminal/*`
 клиенту не отправляются, даже если клиент объявил `fs` и `terminal` (исключение для команд —
 `shellThroughClient`, ниже). Возможности клиента в ACP
@@ -67,9 +84,13 @@ design.md change `add-embedded-agent-mode`, D4.
 `cwd` `terminal/create` рабочей папкой, поэтому `exec` с `cwd` в каталоге навыка отклоняется
 инструментом до запроса клиенту; при правилах 1–3 — `true`, как у `localEnv` без флага.
 
-Событие `acp.session.execution {session_id, exec, reason?}` (info) пишется один раз на открытие
-сессии в сервере, не при `reattach`, и только при `shellThroughClient: true`; команд, путей и
-аргументов в нём нет. Без поля выбора нет, env прежний и события нет. Решение принимается при
+По D10 `add-agent-remote-exec` сервер пишет одно событие
+`acp.session.execution {session_id, exec, listing, reason?}` при создании моста
+через `session/new` или `session/load`. При `reattach` записи нет. Без `localEnv`
+и с `ClientShellOverlayEnv` сторона команд — `client`, в остальных случаях — `local`.
+При `localEnv` или `localListing` поле `listing` равно `local`, иначе `none`.
+Поле `reason` есть только для правил 1–3 выше. До задачи 4.2 событие пишется только
+при `shellThroughClient: true` без `listing`. Решение принимается при
 открытии сессии; перезагрузка конфигурации открытую сессию не переключает. `requireLocalShell`
 задаёт хост; `codelab_embedded` её пока не задаёт (ключа `permissions.exec_sandbox` нет до
 change `add-exec-os-write-sandbox`), и правило 1 не срабатывает.
@@ -112,7 +133,7 @@ change `add-exec-os-write-sandbox`), и правило 1 не срабатыва
 | `promptCapabilities.image` | `true` | картинки хранятся в транскрипте; для модели без `image` адаптер провайдера ставит плейсхолдер (§2.5) |
 | `promptCapabilities.audio` | `false` | аудио ни один адаптер провайдера MVP не передаёт |
 | `promptCapabilities.embeddedContext` | `true` | `resource` с `text` превращается в текстовый блок с путём (§13.4) |
-| `mcpCapabilities.http` | `true`, если в `plan.profile` capability `mcp` — `CapabilityTransport` с `http` (профили `agent-serve` по `--stdio`, `embedded-cli`); иначе `false` — в том числе у `serve --ws`, где capability `mcp` выключена (§13.15) | MCP-клиент (change `add-agent-mcp-client`, D11) подключает streamable HTTP. Флага stdio в ACP нет: stdio обязателен для любого агента (`03-Session Setup.md`), поэтому профиль без stdio — отклонение §13.15. Ожидаемый кадр `acp/initialize-capabilities` ссылается на `02-Initialization.md#mcp-capabilities` |
+| `mcpCapabilities.http` | `true`, если в `plan.profile` capability `mcp` — `CapabilityTransport` с `http` (профили `agent-serve` по `--stdio` или с `--local-exec`, `embedded-cli`); иначе `false` — в том числе у `serve --ws` без `--local-exec`, где capability `mcp` выключена (§13.15) | MCP-клиент (change `add-agent-mcp-client`, D11) подключает streamable HTTP. Флага stdio в ACP нет: stdio обязателен для любого агента (`03-Session Setup.md`), поэтому профиль без stdio — отклонение §13.15. Ожидаемый кадр `acp/initialize-capabilities` ссылается на `02-Initialization.md#mcp-capabilities` |
 | `mcpCapabilities.sse` | `false` | транспорт SSE устарел в MCP; клиент MVP умеет stdio и streamable HTTP |
 | `sessionCapabilities.list` | `{}` | `session/list` (§13.5); без `sessionPersistence` — поле `list` отсутствует, `sessionCapabilities` — `{}` |
 | `authMethods` | `[]`; после MVP при `services.login != null` — по методу `codelab-login-<id>` на провайдер с входом по подписке (§17.10.6) | аутентификации на уровне ACP нет (§13.3) |
@@ -228,7 +249,7 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
    отдельный change встроенных команд (решение пользователя 2026-10-30, OQ1). С этапа 8.10 список
    начинается со встроенных `config` (только при `services.config != null` и
    `configCommand: true`; у `serve --ws` её нет — R0-3) и `mcp` (при включённой capability `mcp`;
-   у `serve --ws` она выключена) — первыми, в порядке правила ниже, затем шаблоны (design.md change
+   у `serve --ws` без `--local-exec` она выключена) — первыми, в порядке правила ниже, затем шаблоны (design.md change
    `add-config-writer-and-reload`, D12; OQ1 (а) того change). Встроенные команды MVP добавил change
    `add-agent-builtin-slash-commands` (D2): список — `compact` (только при включённой capability
    `compaction`), `mode`, `model`, `status`, `config`, `mcp`, `help` в порядке правила ниже, затем
@@ -281,6 +302,17 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
 (не объявлено).
 
 ## 13.5. `session/load` и `session/list`
+
+**Допуск журнала** (`add-agent-remote-exec`, D2). При заданных корнях и загрузке
+с диска `AgentRuntime.loadSession` вызывает переданную сервером функцию `admitJournalCwd`
+один раз с `cwd` заголовка сразу после открытия журнала, до конфигурации, модели,
+MCP и реплея. Сервер сверяет путь с корнями лексически и для существующего каталога
+также после раскрытия (§13.1). Отказ даёт `SessionCwdNotAdmitted`, который сервер
+переводит в `-32602` с причиной `cwdOutsideWorkspaceRoots`. Проверка заголовка
+дополняет проверку `cwd` запроса. При `reattach` журнал повторно не открывается.
+
+`session/list` при заданных корнях исключает из страницы записи с лексически
+недопустимым `cwd`, сохраняя `nextCursor` хранилища даже для пустой страницы.
 
 ```json
 {"jsonrpc":"2.0","id":3,"method":"session/load","params":{"sessionId":"01JB8Q2W6R9T3M5K7N1P4X8Z0C","cwd":"/work/demo","mcpServers":[]}}
@@ -878,6 +910,19 @@ JSON-RPC id исходящих запросов — строки `perm-<n>`, `fs
 
 ## 13.10. Правила протокольного уровня
 
+**Владелец сессии** (`add-agent-remote-exec`, D4). Для всех транспортов управляет
+сессией соединение, создавшее её или последним успешно загрузившее её. Сервер
+проверяет владение синхронно до первого `await`. Чужая или отсоединённая сессия
+для `session/prompt`, `session/set_mode`, `session/set_config_option` и
+`_codelab/session/usage/ledger` даёт `-32002` с `data.codelab.reason: "sessionNotOwned"`.
+Чужой `session/cancel` не отменяет ход, на запрос сервер отвечает `null`.
+У `_codelab/background/kill` сохраняется отдельный отказ без раскрытия сессии.
+
+`session/list` и `session/load` не требуют владения. Загрузка передаёт владение
+с сохранением проверки `sessionBusy`. Уже принятый запрос завершает работу
+и получает ответ на исходном соединении. Уведомления о смене режима и опций
+получает текущий владелец. События отказа и передачи владения описаны в §12.3.
+
 | Правило | Поведение |
 |---|---|
 | Плохой кадр не убивает соединение | неразбираемый JSON → ответ `-32700` с `id: null`; не JSON-RPC 2.0 → `-32600`; неизвестный метод запроса → `-32601`; неизвестное уведомление → лог и игнор; параметры не проходят декодер `codelab_acp_protocol` → `-32602`. Соединение и активные ходы живут (ACP-4) |
@@ -889,7 +934,7 @@ JSON-RPC id исходящих запросов — строки `perm-<n>`, `fs
 | Повторная доставка разрешения | при переподключении неотвеченный `session/request_permission` отправляется новым запросом на новом соединении с тем же `toolCallId`; счётчик JSON-RPC id — на соединение (§13.9), значение id может совпасть с прежним; решение принимается один раз (PERM-4; D44 change `add-subagents-and-tasks`) |
 | Безопасное завершение | `shutdown()`: новые запросы → `-32603` «shutting down»; ожидающие разрешения → `cancelled`; активные ходы отменяются и дожидаются `TurnEnded` (не дольше `grace`); журналы дописываются; после MVP освобождаются lease сессий (§17.6.8); затем `transport.close()` |
 | Нет тихих no-op | `session/cancel` без хода, `session/prompt` при активном ходе, ответ на устаревший запрос — каждое логируется отдельным событием |
-| MCP по WebSocket | в `codelab-agent serve --ws` capability `mcp` выключена: серверы `mcpServers` пропускаются `mcp.server.skipped` с причиной профиля, `mcpCapabilities.http: false`; держатель токена WebSocket не может запускать команды на машине агента (отклонение §13.15, D3 change `add-agent-mcp-client`) |
+| MCP по WebSocket | в `codelab-agent serve --ws` без `--local-exec` capability `mcp` выключена: серверы `mcpServers` пропускаются `mcp.server.skipped` с причиной профиля, `mcpCapabilities.http: false`; держатель токена WebSocket не может запускать команды на машине агента (отклонение §13.15, D3 change `add-agent-mcp-client`) |
 
 **Коды ошибок:**
 
@@ -1404,7 +1449,7 @@ sequenceDiagram
 
 | Требование ACP | Отклонение | Почему и до каких пор |
 |---|---|---|
-| `03-Session Setup.md`: агент MUST подключать MCP-серверы по stdio | профиль без транспорта `stdio` в capability `mcp` (`mobile`) и WS-профиль бинаря (`codelab-agent serve --ws`, capability `mcp` выключена) пропускают серверы с логом `mcp.server.skipped` и причиной профиля | `mobile`: запуск процессов недоступен. `--ws`: безопасность выше протокола (`AGENTS.md` §2) — держатель токена WebSocket иначе запускал бы произвольные команды на машине агента, а клиент может быть на другой машине (решение пользователя, D3 change `add-agent-mcp-client`); включение явным флагом хоста — отдельный change. В `serve --stdio` stdio- и HTTP-серверы подключаются (R-24, E-02, E-03; `mcpCapabilities.http: true`), профиль `embedded-cli` их тоже разрешает (хост встроенного режима — этап 7); пропускаются только `sse` и неизвестный `type` (§13.4, шаг 2) |
+| `03-Session Setup.md`: агент MUST подключать MCP-серверы по stdio | профиль без транспорта `stdio` в capability `mcp` (`mobile`) и WS-профиль бинаря (`codelab-agent serve --ws` без `--local-exec`, capability `mcp` выключена) пропускают серверы с логом `mcp.server.skipped` и причиной профиля | `mobile`: запуск процессов недоступен. `--ws`: безопасность выше протокола (`AGENTS.md` §2) — держатель токена WebSocket иначе запускал бы произвольные команды на машине агента, а клиент может быть на другой машине (решение пользователя, D3 change `add-agent-mcp-client`); исключение задаёт `add-agent-remote-exec` (D5). В `serve --stdio` и `serve --ws --local-exec` stdio- и HTTP-серверы подключаются (R-24, E-02, E-03; `mcpCapabilities.http: true`), профиль `embedded-cli` их тоже разрешает (хост встроенного режима — этап 7); пропускаются только `sse` и неизвестный `type` (§13.4, шаг 2) |
 | `03-Session Setup.md`: `cwd` MUST быть абсолютным путём; UNC `\\server\share\…` и `\\?\…` на Windows — тоже абсолютные пути | UNC и `\\?\` (`\\.\`) как `cwd` на Windows-хосте — `-32602` «cwd is not supported: UNC and device paths» | у UNC нет формы пути ядра, а `\\?\` и `\\.\` — пространства имён устройств и путей без нормализации Win32, вне модели путей (§4.4.1). Решение Q1 change `unify-host-paths`; поддержка UNC — отдельный будущий change (§16.3). `codelab_acp_protocol` по-прежнему считает UNC абсолютным: это ограничение агента, а не протокольной проверки |
 
 ## 13.16. Как проверить

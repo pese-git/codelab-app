@@ -111,6 +111,18 @@ const coreAgentInfo = AgentInfo(
   version: coreAgentVersion,
 );
 
+/// Хост запретил загрузку сессии [id] по папке из заголовка журнала.
+///
+/// Путь к папке в исключение не попадает (add-agent-remote-exec, D2).
+final class SessionCwdNotAdmitted implements Exception {
+  const SessionCwdNotAdmitted(this.id);
+
+  final SessionId id;
+
+  @override
+  String toString() => 'SessionCwdNotAdmitted: ${id.value}';
+}
+
 /// Среда выполнения ядра (`agent-core-architecture` §5.6): создаёт,
 /// открывает и перечисляет сессии этого процесса.
 ///
@@ -138,6 +150,10 @@ abstract interface class AgentRuntime {
   /// она не совпадает с заголовком, сессия работает в ней и пишет `custom`
   /// `codelab.cwd_changed` (§13.5, шаг 2).
   ///
+  /// Если задана [admitJournalCwd], сразу после открытия журнала хост
+  /// проверяет папку из заголовка независимо от переданной [cwd]. При
+  /// отказе бросает [SessionCwdNotAdmitted] до сборки сессии и записи в журнал.
+  ///
   /// [mcpServers] — серверы MCP, которые клиент прислал в `session/load`
   /// (`origin: session`); описания серверов в журнал не пишутся, поэтому
   /// клиент присылает их заново (§13.5; design.md change
@@ -147,6 +163,7 @@ abstract interface class AgentRuntime {
     SessionHostPorts ports, {
     ModelRef? model,
     String? cwd,
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
     List<McpServerConfig> mcpServers = const [],
   });
 
@@ -772,6 +789,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     SessionHostPorts ports, {
     ModelRef? model,
     String? cwd,
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
     List<McpServerConfig> mcpServers = const [],
   }) => _serialById(
     id,
@@ -780,6 +798,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       ports,
       model: model,
       cwd: cwd,
+      admitJournalCwd: admitJournalCwd,
       mcpServers: mcpServers,
     ),
   );
@@ -789,6 +808,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     SessionHostPorts ports, {
     ModelRef? model,
     String? cwd,
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
     List<McpServerConfig> mcpServers = const [],
   }) async {
     final start = _applied;
@@ -816,6 +836,10 @@ final class AgentRuntimeImpl implements AgentRuntime {
     // сессии в `_sessions` ещё нет, поэтому `identical` не нужен.
     final ownerSessionOpen = _sessions.any((s) => s.id == id && !s._closeDone);
     final snapshot = await _store.open(id);
+    if (admitJournalCwd != null &&
+        !await admitJournalCwd(snapshot.header.cwd)) {
+      throw SessionCwdNotAdmitted(id);
+    }
     final restored = buildLlmContext(snapshot);
     final resolved = await _canonicalCwd(cwd ?? snapshot.header.cwd);
     final canonicalCwd = resolved.path;

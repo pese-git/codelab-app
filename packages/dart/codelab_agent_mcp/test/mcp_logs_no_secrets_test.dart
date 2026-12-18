@@ -38,7 +38,11 @@ void main() {
     }
   }
 
-  McpStdioServerConfig stdio(String name) => McpStdioServerConfig(
+  McpStdioServerConfig stdio(
+    String name, {
+    McpServerOrigin origin = McpServerOrigin.session,
+  }) => McpStdioServerConfig(
+    origin: origin,
     name: name,
     command: '/opt/$name',
     args: const ['--token', _argSecret],
@@ -50,6 +54,32 @@ void main() {
     url: Uri.parse('https://$name.example.com/mcp'),
     headers: const [('Authorization', _headerSecret)],
   );
+
+  test('connection log identifies session and config servers', () async {
+    final a = FakeMcpServer();
+    final factory = FakeMcpTransportFactory({'a': a, 'b': FakeMcpServer()});
+    final stack = CoreStack.build(
+      server: a,
+      steps: const [],
+      gate: (_) => null,
+      transports: McpTransports(stdio: factory),
+      servers: [
+        stdio('a'),
+        stdio('b', origin: McpServerOrigin.config),
+      ],
+    );
+    final session = await stack.session();
+    await session.close();
+
+    expect(
+      {
+        for (final r in stack.logger.eventsOf('mcp.server.connect'))
+          r.fields['server']: r.fields['origin'],
+      },
+      {'a': 'session', 'b': 'config'},
+    );
+    expectNoSecrets(everything(stack, session));
+  });
 
   test('failed servers leave no secrets in the log and the journal', () async {
     final failing = {
@@ -85,13 +115,27 @@ void main() {
       ],
       gate: (_) => null,
       transports: McpTransports(stdio: factory, http: factory),
-      servers: [stdio('spawn'), http('old'), stdio('ancient'), http('dup')],
+      servers: [
+        stdio('spawn', origin: McpServerOrigin.config),
+        http('old'),
+        stdio('ancient'),
+        http('dup'),
+      ],
     );
     final session = await stack.session();
     await session.prompt([const TextContent('hi')]);
     await session.close();
 
     final failed = stack.logger.eventsOf('mcp.server.failed');
+    // D10: сбой запуска пишет коннектор, сбой согласования — MCP-клиент.
+    for (final record in failed) {
+      final name = record.fields['server'];
+      expect(
+        record.fields['origin'],
+        name == 'spawn' ? 'config' : 'session',
+        reason: 'server: $name',
+      );
+    }
     expect(failed.map((r) => r.fields['server']).toSet(), {
       'spawn',
       'old',
@@ -152,6 +196,7 @@ void main() {
       'mcp.server.skipped': {'transport', 'reason'},
       'mcp.server.era': {'transport', 'era', 'protocol_version', 'probe'},
       'mcp.server.connect': {
+        'origin',
         'transport',
         'era',
         'protocol_version',
@@ -159,7 +204,7 @@ void main() {
         'tools',
         'duration_ms',
       },
-      'mcp.server.failed': {'transport', 'reason'},
+      'mcp.server.failed': {'origin', 'transport', 'reason'},
       'mcp.server.retry': {'attempt', 'delay_ms'},
       'mcp.server.state': {'from', 'to'},
       'mcp.tools.changed': {'added', 'removed'},

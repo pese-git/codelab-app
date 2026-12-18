@@ -169,15 +169,15 @@ a2c {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-i
 
 #### Что получает ядро при создании сессии
 
-`_Connection._wire` собирает порты сессии. Различие двух вариантов:
+Хост с `localEnv` может ограничить выбор папки через `AcpServerConfig.workspaceRoots`. Сервер [проверяет рабочую папку](01-structure.md) до вызова `_Connection._wire`. Этот метод собирает порты сессии.
 
-| | Обычный (процесс `codelab-agent`) | Встроенный (`localEnv` задан) |
+| | Обычный (процесс `codelab-agent`) | Хост с `localEnv`, например встроенный агент |
 |---|---|---|
 | окружение | `AcpClientBackgroundEnv`, если клиент объявил `terminal`, иначе `AcpClientExecutionEnv`; при `localListing` — `ListingOverlayEnv` поверх него | `localEnv(cwd)`; при `shellThroughClient` может быть составным ([ниже](#команды-встроенного-агента-через-клиента)) |
 | шлюз | `AcpPermissionGate` | `AcpPermissionGate` |
 | хук `extraBeforeToolCall` | `bridge.markInProgress` | `bridge.markInProgress` |
 | `execOnHost` | `false`: команды исполняет клиент, каталог навыка агента ему не виден | `true`; при `shellThroughClient` и правиле «через клиента» — `false` ([ниже](#команды-встроенного-агента-через-клиента)) |
-| фоновые команды | есть при `terminal: true` у клиента ([ниже](#фоновые-команды-в-терминале-клиента)) | есть: процесс хоста |
+| фоновые команды | есть при `terminal: true` у клиента ([ниже](#фоновые-команды-в-терминале-клиента)) | зависят от поддержки `BackgroundShell` выбранным окружением |
 
 #### Команды встроенного агента через клиента
 

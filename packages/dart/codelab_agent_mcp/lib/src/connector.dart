@@ -312,6 +312,8 @@ final class _ConnectedSession implements McpSessionTools {
     fields: {
       'session_id': _request.sessionId.value,
       'server': server.config.name,
+      if (event == 'mcp.server.connect' || event == 'mcp.server.failed')
+        'origin': server.config.origin.name,
       ...fields,
     },
   );

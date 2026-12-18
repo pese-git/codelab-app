@@ -160,6 +160,7 @@ final class SpyRuntime implements AgentRuntime {
     SessionHostPorts ports, {
     ModelRef? model,
     String? cwd,
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
     List<McpServerConfig> mcpServers = const [],
   }) {
     loads.add(cwd);
@@ -168,6 +169,7 @@ final class SpyRuntime implements AgentRuntime {
       ports,
       model: model,
       cwd: cwd,
+      admitJournalCwd: admitJournalCwd,
       mcpServers: mcpServers,
     );
   }

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Локальное исполнение в serve
-`codelab-agent serve` SHALL принимать флаг `--local-exec` с любым транспортом (`--stdio` или `--ws`) и повторяемый флаг `--workspace-root <dir>` (design.md change `add-agent-remote-exec`, D1, D2). С `--local-exec` хост SHALL передавать серверу `AcpServerConfig.localEnv` — фабрику `LocalExecutionEnv` по `cwd` сессии — и `AcpServerConfig.workspaceRoots`, а `localListing` НЕ SHALL передаваться. Тогда файлы, команды, листинг и поиск исполняет процесс агента, и запросы `fs/*` и `terminal/*` клиенту НЕ SHALL отправляться, даже если клиент их объявил (agent-acp-server «Локальное окружение сессии от хоста»). Gate сессии SHALL оставаться `AcpPermissionGate`: вопрос о разрешении уходит клиенту `session/request_permission`. Без `--local-exec` поведение прежнее.
+`codelab-agent serve` SHALL принимать флаг `--local-exec` с любым транспортом (`--stdio` или `--ws`) и повторяемый флаг `--workspace-root <dir>` (design.md change `add-agent-remote-exec`, D1, D2). С `--local-exec` хост SHALL передавать серверу `AcpServerConfig.localEnv` — фабрику `LocalExecutionEnv` по `cwd` сессии — и `AcpServerConfig.workspaceRoots`, `shellThroughClient` SHALL оставаться `false`, а `localListing` НЕ SHALL передаваться. Тогда файлы, команды, листинг и поиск исполняет процесс агента, и запросы `fs/*` и `terminal/*` клиенту НЕ SHALL отправляться, даже если клиент их объявил (agent-acp-server «Локальное окружение сессии от хоста»). Gate сессии SHALL оставаться `AcpPermissionGate`: вопрос о разрешении уходит клиенту `session/request_permission`. Без `--local-exec` выбор стороны исполнения остаётся прежним.
 
 Ошибки использования (код `64`, текст в stderr, до загрузки ядра и до старта транспорта):
 - `--local-exec` без `--workspace-root`: `--local-exec needs at least one --workspace-root`;
@@ -60,8 +60,16 @@
 - **WHEN** бинарь стартует с `serve --ws --local-exec --workspace-root <tmp>`
 - **THEN** лог содержит одно событие `serve.local_exec` уровня warning с `transport: ws` и `workspace_roots`, где есть раскрытый `<tmp>`, и не содержит значения токена
 
+#### Scenario: Критическая правка конфигурации на машине агента
+- **WHEN** в сессии `--ws --local-exec --workspace-root <tmp>` с `cwd` внутри корня модель в режиме `bypass` вызывает `write` для `.codelab/config.yaml`, а клиент отвечает `reject_once`
+- **THEN** клиент получает `session/request_permission` с `toolCall._meta.codelab.critical: true`, файл на машине агента не меняется, запроса `fs/write_text_file` нет
+
+#### Scenario: Завершение фоновой задачи при закрытии stdin
+- **WHEN** `serve --stdio --local-exec --workspace-root <tmp>` запускает долгую команду с `run_in_background: true`, процесс записывает свой PID, затем клиент закрывает stdin
+- **THEN** агент завершает работу, процесс фоновой задачи не жив не позднее чем через 5 с после закрытия stdin
+
 #### Scenario: Разрыв во время команды
-- **WHEN** клиент `--ws --local-exec` закрывает соединение, пока идёт `exec` команды `sleep 60`
+- **WHEN** клиент `--ws --local-exec` закрывает соединение, пока идёт обычный `exec` команды `sleep 60` без фонового запуска
 - **THEN** ход отменяется без ожидания переподключения, процесс команды и его потомки завершены не позже 5 с после разрыва
 
 ## MODIFIED Requirements

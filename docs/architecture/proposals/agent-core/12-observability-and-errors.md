@@ -88,6 +88,20 @@ final class LogRecord {           // то, что получает sink хост
 | `host` | `host.plan`, `host.config.loaded`, `serve.config.invalid` (бинарь `serve`, ошибка загрузки конфига) |
 | `config` | `config.env.unknown`, `config.project.untrusted_key` (§15.3), `config.key.not_applied` (§15.5), `config.provider.key_missing`, `config.file.ignored`, `config.legacy_found` (§15.7), `config.session.outside_root`, `config.session.project`, `config.session.project_invalid`, `config.session.process_keys_ignored`, `config.session.restart_pending` (§10.3); таблица ниже |
 
+События `add-agent-remote-exec` (D10, целевой контракт). В `acp.session.*` не попадают команды, аргументы и перечень корней.
+
+| Событие | Уровень | Поля и момент записи |
+|---|---|---|
+| `serve.local_exec` | warning | При старте с флагом один раз. `transport`, `workspace_roots` после раскрытия, `message: "files and commands of every session run on this machine"` |
+| `acp.session.execution` | info | Создание моста (§13.1). `session_id`, `exec`, `listing`, при отказе от делегирования `reason`. Пути не пишутся |
+| `acp.session.cwd_rejected` | warning | Отказ по корням. `cwd` до 256 рун, при загрузке `session_id`, `reason` равен `outside_workspace_roots` или `journal_outside_workspace_roots` |
+| `acp.session.not_owned` | warning | Чужая сессия (§13.10). `session_id`, `method` до 64 рун |
+| `acp.session.owner_changed` | warning | Передача сессии другому соединению при загрузке. `session_id` |
+
+У конкретного MCP-сервера клиент и коннектор пишут в `origin` источник
+`session` (от клиента ACP) или `config` (из конфигурации). Сводные ошибки
+нескольких серверов не получают общий источник.
+
 События `mcp.*` (этап 8; `openspec/changes/archive/2026-10-29-add-agent-mcp-client/design.md`, D13). `session_id` есть
 всегда, `server` — `name` сервера:
 
@@ -95,8 +109,8 @@ final class LogRecord {           // то, что получает sink хост
 |---|---|---|
 | `mcp.server.skipped` | info | `transport`, `reason`; из ACP-адаптера — тоже с `session_id`, строки клиента `type` и `name` обрезаются до 64 рун |
 | `mcp.server.era` | info | `transport`, `era` (`modern`/`legacy`), `protocol_version`, `probe` (`discover_result`, `modern_error`, `fallback_error`, `fallback_timeout`, `cached`) |
-| `mcp.server.connect` | info | `transport`, `era`, `protocol_version`, `server_info` (`name`/`version`, только для диагностики), `tools`, `duration_ms` |
-| `mcp.server.failed` | warning | `transport`, `reason` (≤ 200 символов, правила ниже) |
+| `mcp.server.connect` | info | `origin`, `transport`, `era`, `protocol_version`, `server_info` (`name`/`version`, только для диагностики), `tools`, `duration_ms` |
+| `mcp.server.failed` | warning | `origin`, `transport`, `reason` (≤ 200 символов, правила ниже) |
 | `mcp.server.closed` | info | `transport`, `exit_code` (stdio) или `reason` (HTTP: `HTTP session expired`); пишет транспорт через логгер сессии из `McpTransportFactory.open` |
 | `mcp.server.stderr` | trace | `line` (≤ 4 КиБ); пишет транспорт через логгер сессии. Уровень trace, а не debug: профиль `--stdio` по умолчанию включает debug, а логгер хоста секреты не редактирует (редакция — после 1.0, §12.4) |
 | `mcp.servers.replace_failed` | warning | `error` (`runtimeType`) — `AgentSession.setMcpServers` бросил при `session/load` открытой сессии (§13.5) |

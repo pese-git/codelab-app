@@ -573,30 +573,44 @@ void main() {
         mcp: (_) => spy,
       );
       await h.initialize();
-      final sessionId = await h.newSession();
+      // Без исходного сервера первый load вызывает connect и минует replaceGate.
+      final created = await h.client.request('session/new', {
+        'cwd': '/work/demo',
+        'mcpServers': [stdioServer('a')],
+      });
+      await h.client.next();
+      final sessionId = created.resultMap['sessionId']! as String;
       final other = await h.connect();
       final third = await h.connect();
-      spy.replaceGate = Completer<void>();
+      final gate = Completer<void>();
+      spy.replaceGate = gate;
       final slowLoad = load(other, sessionId, mcpServers: [stdioServer('b')]);
-      await pumpEventQueue();
-      final turn = h.client.request('session/prompt', {
-        'sessionId': sessionId,
-        'prompt': [
-          {'type': 'text', 'text': 'go'},
-        ],
-      });
-      await pumpEventQueue();
+      late final Future<JsonRpcResponse> turn;
+      try {
+        await pumpEventQueue();
+        // reattach уже передал владение второму соединению, хотя ответ
+        // session/load ещё ждёт замены серверов (add-agent-remote-exec, D4).
+        expect(spy.sessions.single.replaced, isNotEmpty);
+        turn = other.request('session/prompt', {
+          'sessionId': sessionId,
+          'prompt': [
+            {'type': 'text', 'text': 'go'},
+          ],
+        });
+        await pumpEventQueue();
 
-      final busy = await load(third, sessionId);
+        final busy = await load(third, sessionId);
 
-      expect(busy.errorCode, -32602);
-      expect(
-        (busy.error!.data! as Map)['codelab'],
-        containsPair('reason', 'sessionBusy'),
-      );
-      spy.replaceGate!.complete();
+        expect(busy.errorCode, -32602);
+        expect(
+          (busy.error!.data! as Map)['codelab'],
+          containsPair('reason', 'sessionBusy'),
+        );
+      } finally {
+        gate.complete();
+      }
       expect((await slowLoad).error, isNull);
-      await h.client.notify('session/cancel', {'sessionId': sessionId});
+      await other.notify('session/cancel', {'sessionId': sessionId});
       expect((await turn).resultMap['stopReason'], 'cancelled');
     },
   );
