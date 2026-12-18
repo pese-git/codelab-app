@@ -326,6 +326,8 @@ CodeLab SHALL отображать подряд идущие потоковые 
 - **THEN** CodeLab показывает уже полученную часть текста в соответствующей записи transcript, не дожидаясь завершения turn
 
 ### Requirement: Project selection is independent of the connection type
+The rules below apply to profiles without `remoteCwd`. A remote profile SHALL instead supply the selected project according to «Проект на машине агента».
+
 CodeLab SHALL let the user select the working directory ("project") for sessions as an action independent of the connection profile, and SHALL apply the currently selected project to the next session created regardless of whether the window's profile is the embedded agent, stdio or WebSocket. A project is selected only explicitly: via "Open folder…" (including Cmd/Ctrl+O), a recent project, a folder dropped onto the no-project screen (requirement «Открытие папки перетаскиванием»; design.md change `add-empty-project-screen`, D4), or the project restored from the previous run's workspace snapshot. CodeLab SHALL NOT substitute the CodeLab process's own current directory (or any other implicit directory) for a project that has not been selected; without a selected project there is no directory for an agent or a session (requirement «Без выбранного проекта нет папки агента и сессий»; design.md change `require-project-folder`, D1, replacing Decision 1 of change `add-open-project-picker`). Whether a stdio agent process starts in its process root (the directory of the trigger that started it) SHALL be the `Run in the project folder` field of that stdio profile (`runInProjectDirectory`, default on in the "Add connection profile" dialog), not a separate workbench toggle (design.md change `add-app-settings-shell`, D6). The application has no separate profile check that would start an agent process outside these triggers, so the rule "no project — no directory" has no exception for it (design.md change `remove-test-connection`, D7, removing D7 of change `require-project-folder`).
 
 #### Scenario: Project applies to a WebSocket session
@@ -1169,6 +1171,8 @@ Without a session in focus, the session pane SHALL show a start screen instead o
 - **THEN** обе картинки показаны заглушками без кнопки «Show image», сетевых запросов нет
 
 ### Requirement: Без выбранного проекта нет папки агента и сессий
+Выбор удалённого профиля для подключения SHALL означать выбор его проекта без проверки клиентского диска. Правила отсутствующего проекта и локального выбора ниже относятся к профилям без `remoteCwd`.
+
 Агент (процесс stdio, встроенный агент, соединение WebSocket) и сессия в desktop SHALL получать папку только из выбранного проекта или из `cwd` существующей сессии (требование «Project selection is independent of the connection type»; design.md change `require-project-folder`, D1, D2, D3, D5, D9).
 
 - **«New session» без проекта** НЕ SHALL создавать сессию, НЕ SHALL запускать агента и НЕ SHALL отправлять агенту сообщений. Вместо этого она SHALL открывать системный выбор папки, как «Open folder…». Выбранная папка становится проектом (это триггер старта агента), а сессия автоматически не создаётся.
@@ -1202,6 +1206,8 @@ Without a session in focus, the session pane SHALL show a start screen instead o
 - **THEN** он завершается `ClientWorkspaceException`, а открыватель встроенного агента не вызывается
 
 ### Requirement: Агент стартует сам
+Для удалённого профиля триггеры SHALL использовать только его папку по требованию «Проект на машине агента». Запуск процесса в папке проекта, произвольная смена папки и проверка существования на клиенте относятся только к профилям без `remoteCwd`.
+
 Отдельного шага подключения в рабочем месте НЕ SHALL быть. Агент профиля окна SHALL стартовать, если он не работает (в том числе после сбоя старта), на одном из триггеров (design.md change `require-project-folder`, D11–D17):
 1. выбор проекта — «Open folder…» (и Cmd/Ctrl+O), недавний проект, папка, перетащенная на экран без проекта (требование «Открытие папки перетаскиванием»; design.md change `add-empty-project-screen`, D4), проект, восстановленный при запуске, папка, выбранная на шаге onboarding «Open a project» (spec app-onboarding «Шаг «Open a project»»). Если при запуске показан onboarding (spec app-onboarding «Показ onboarding при первом запуске»), выбор проекта и восстановленный проект становятся триггером только после завершения onboarding (spec app-onboarding «Завершение onboarding и старт рабочего места»), а до этого агент окна НЕ SHALL стартовать: выбор на шаге делает папку выбранным проектом сразу, а старт агента откладывается до перехода на рабочее место, где триггер старта при запуске стартует агента в выбранном проекте ровно один раз (design.md change `add-app-onboarding`, D5; design.md change `add-onboarding-project-step`, D5);
 2. «New session» в выбранном проекте;
@@ -2243,6 +2249,8 @@ CodeLab SHALL предлагать в доке панель Usage (`ToolPane.usa
 - **THEN** выбран проект `/Applications/Foo.app`, текста отказа нет, журнал содержит `project.drop` с `outcome: opened`
 
 ### Requirement: Cmd/Ctrl+O открывает выбор папки
+В удалённом проекте сочетание НЕ SHALL открывать локальный выбор папки. Следующие правила относятся к обычным профилям.
+
 На рабочем месте сочетание Cmd/Ctrl+O (запись каталога `CodeLabShortcut.openFolder`; основной модификатор привязан и к Ctrl, и к ⌘ на всех платформах) SHALL открывать системный выбор папки, как «Open folder…» сайдбара (design.md change `add-empty-project-screen`, D7). Сочетание работает при любом состоянии соединения, с проектом и без него. Выбранная папка — выбор проекта (триггер 1 требования «Агент стартует сам»), закрытый без выбора диалог ничего не меняет. На шаге onboarding «Open a project» сочетание SHALL открывать тот же системный выбор папки по правилам spec app-onboarding «Шаг «Open a project»»; на остальных шагах onboarding и в настройках сочетание ничего не делает (design.md change `add-onboarding-project-step`, D7).
 
 Пока открыт выбор папки, запрошенный app, повторный запрос («Open folder…», Cmd/Ctrl+O, «New session» без проекта) НЕ SHALL открывать второй диалог. Подсказки сочетания у «Open folder…» на экране без проекта и в сайдбаре SHALL браться из той же записи каталога для платформы.
@@ -2679,3 +2687,27 @@ Cmd/Ctrl+Shift+I SHALL открывать панель Protocol и делать 
 #### Scenario: Задача из журнала
 - **WHEN** пользователь открывает сессию из списка, и вызов фоновой задачи помечен как завершённый до перезапуска агента
 - **THEN** раскрытая строка показывает «Output unavailable», кнопки «Stop» нет, лента не падает
+
+### Requirement: Проект на машине агента
+
+Для явного удалённого профиля desktop SHALL использовать выбранный путь агента как проект, включая первое подключение, создание сессии, фокус и восстановление соединения. Проект SHALL быть заметно отмечен как удалённый, включая заголовок и контекст разрешения. Клиент НЕ SHALL обращаться по этому пути к локальному диску или передавать его в системные обработчики. Локальные команды выбора папки, открытия файлов, автодополнения путей и перетаскивания НЕ SHALL менять удалённую цель. UI SHALL предоставлять явный путь возврата к локальному профилю. Входящие ссылки на файлы SHALL оставаться текстом без запуска, включая абсолютные, относительные и `file:` ссылки. Обычные веб-ссылки сохраняют ограничения действующей политики.
+
+#### Scenario: Работа без локального проекта
+
+- **WHEN** выбран удалённый профиль и пользователь создаёт первую сессию в пустом окне
+- **THEN** системный выбор папки не вызывается, клиент отправляет `session/new` с удалённым путём и пустым массивом `mcpServers`, метка удалённой цели видна
+
+#### Scenario: Совпадающие пути
+
+- **WHEN** агент прислал расположение изменения и ссылку на файл, существующий также на диске клиента
+- **THEN** можно скопировать путь, но нет чтения, открытия редактора, навигации в локальное дерево, вызова shell или системного обработчика
+
+#### Scenario: Путь отвергнут агентом
+
+- **WHEN** создание или загрузка завершается отказом по папке
+- **THEN** desktop показывает ошибку и действие для выбора другого профиля, не создаёт папку на клиенте и не запускает другого агента
+
+#### Scenario: Переключение при ожидании ответа
+
+- **WHEN** в локальной сессии ожидается разрешение, а в настройках выбран удалённый профиль
+- **THEN** решение до смены соединения относится только к локальному запросу, отмена смены сохраняет состояние, после подтверждённой смены прежнее решение не отправляется новому агенту
