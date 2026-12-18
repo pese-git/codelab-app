@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_acp_transports/codelab_acp_transports.dart';
@@ -10,7 +12,24 @@ import 'agent_process.dart';
 import 'skills_rig.dart';
 
 const permission = 'session/request_permission';
-const testToken = 'local-exec-test-token-0123456789abcdef';
+
+// Даже со сценарной моделью токен даёт доступ к запуску MCP (R2).
+// Генерируем его заново для каждого запуска тестового набора.
+final _testToken = _newToken();
+
+String _newToken() {
+  final random = Random.secure();
+  return base64UrlEncode(List.generate(32, (_) => random.nextInt(256)));
+}
+
+/// Проверяем до вывода диагностики, чтобы и при сбое не раскрыть токен.
+String checkedAgentLog(AgentProcess agent) {
+  final log = agent.stderrText;
+  if (log.contains(_testToken)) {
+    throw StateError('WebSocket token leaked to stderr');
+  }
+  return log;
+}
 
 /// LocalExecutionEnv использует cmd.exe на Windows и /bin/sh на POSIX.
 final readMarkerCommand = Platform.isWindows ? 'type a.txt' : 'cat a.txt';
@@ -63,7 +82,7 @@ Future<AgentProcess> startLocal(
     workingDirectory: root.parent.path,
     environment: {
       'CODELAB_HOME': '${root.parent.path}/home',
-      if (ws) 'CODELAB_AGENT_TOKEN': testToken,
+      if (ws) 'CODELAB_AGENT_TOKEN': _testToken,
     },
   );
   addTearDown(agent.kill9);
@@ -71,19 +90,23 @@ Future<AgentProcess> startLocal(
 }
 
 Future<WebSocketAcpTransport> connectLocal(AgentProcess agent) async {
-  await Future.any([
-    agent.stderrContains('serve.ws.listening'),
-    agent.exitCode.then<void>(
-      (code) => throw StateError('exit $code: ${agent.stderrText}'),
-    ),
-  ]);
+  try {
+    await Future.any([
+      agent.stderrContains('serve.ws.listening'),
+      agent.exitCode.then<void>(
+        (code) => throw StateError('exit $code: ${checkedAgentLog(agent)}'),
+      ),
+    ]);
+  } on TimeoutException {
+    fail('WebSocket startup timed out: ${checkedAgentLog(agent)}');
+  }
   final port = RegExp(
     r'serve\.ws\.listening .*port: (\d+)',
-  ).firstMatch(agent.stderrText)!.group(1);
+  ).firstMatch(checkedAgentLog(agent))!.group(1);
   final transport = WebSocketAcpTransport(
     WebSocketAcpTransportConfig(
       uri: Uri.parse('ws://127.0.0.1:$port/acp'),
-      token: testToken,
+      token: _testToken,
     ),
   );
   await transport.start();

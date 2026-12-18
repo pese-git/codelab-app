@@ -211,7 +211,7 @@ final response = acp.acpXxx.decodeResult(raw);
 | `acp.subagent.subtree_closed` | info | закрыты висящие вызовы поддерева | `session_id`, `tool_call_id`, `closed_calls` |
 | `acp.permission.unknown_option` | warning | клиент выбрал вариант, которого не предлагали | `session_id`, `tool_call_id`, `option_id` |
 | `acp.permission.failed` | warning | сбой запроса разрешения, итог — отказ | `session_id`, `tool_call_id`, `reason` |
-| `acp.session.cwd_rejected` | warning | отказ по корням рабочей папки | `cwd` (до 256 рун), `session_id` при загрузке, `reason` (`outside_workspace_roots` или `journal_outside_workspace_roots`) |
+| `acp.session.cwd_rejected` | warning | отказ по корням рабочей папки | `cwd` (до 256 рун), `session_id` при загрузке и действиях `sessionActions`, `reason` (`outside_workspace_roots` или `journal_outside_workspace_roots`) |
 | `acp.session.not_owned` | warning | соединение не владеет сессией | `session_id`, `method` (до 64 рун) |
 | `acp.session.owner_changed` | warning | сессию загрузило другое соединение | `session_id` |
 | `acp.session.execution` | info | создан мост при `session/new` или `session/load` (один раз, без `reattach`) | `session_id`, `exec` (`local` или `client`), `listing` (`local` или `none`), `reason` (`sandbox_required`, `host_shell_unsupported`, `client_no_terminal`; только при отказе от `shellThroughClient` в пользу локальной команды) |

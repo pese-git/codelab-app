@@ -153,8 +153,9 @@ Usage: codelab-agent version
 Хост ядра у бинаря один, а транспорты разные: у WebSocket клиент может быть на другой машине. Различия задаёт `narrowing` в `AgentHost.build` (`lib/src/host/agent_host.dart`): набор возможностей, которые транспорт выключает. Профиль можно только сужать (HOST-2), расширить нельзя; список возможностей — [глава 2 руководства по ядру](../../../packages/dart/codelab_agent_core/doc/02-assembly-and-hosts.md#профиль-и-capabilities).
 
 ```dart
+final agentSide = stdio || localExec;
 final narrowing = <HostCapability, CapabilityState>{
-  if (!stdio)
+  if (!agentSide)
     HostCapability.fileListing: const CapabilityOff(
       'WebSocket: клиент может быть не на этой машине',
     ),
@@ -163,7 +164,7 @@ final narrowing = <HostCapability, CapabilityState>{
 ```
 
 1. Добавьте запись в `narrowing` с причиной: она попадёт в запись `host.plan` как `off`, и по ней оператор поймёт, почему возможности нет.
-2. Если порт ядра тоже надо отключить (как загрузчик файлов проекта у `--ws`), не передавайте его в `AgentCoreServices` для этого транспорта (`projectFiles`, `skillFiles`, `hostFiles`, `projectConfig` у `--ws` равны `null`), и запишите причину событием (`project_files.skipped`).
+2. Если порт ядра тоже надо отключить (как загрузчик файлов проекта у `--ws` без `--local-exec`), не передавайте его в `AgentCoreServices` для этого транспорта (`projectFiles`, `skillFiles`, `hostFiles`, `projectConfig` в этом режиме равны `null`), и запишите причину событием (`project_files.skipped`).
 3. Тест хоста по образцу из [тестирования](testing.md#тест-хоста-в-процессе): `host.plan` содержит возможность в `off`.
 4. Обновите таблицу «Различия режимов» в [эксплуатации](operations.md#различия-режимов) и таблицу режимов в [устройстве](internals.md#сборка-хоста-agenthost).
 

@@ -387,7 +387,7 @@ sequenceDiagram
 | профиль | `agent-serve` | `embedded-cli`, `embedded-app-desktop` | любой, в т. ч. `agent-serve` |
 | транспорт ACP | stdio или WebSocket | `InProcessAcpLink` в памяти | `InProcessAcpLink` |
 | функция модели | провайдеры конфигурации или `--llm-script` | провайдеры конфигурации | сценарий `LlmScript` |
-| окружение инструментов | локальное или клиентское (`terminal/*`) | локальное (`localEnv`) | как у профиля |
+| окружение инструментов | с `--local-exec` локальное, иначе клиентское (`fs/*`, `terminal/*`) с локальным листингом только по stdio | локальное (`localEnv`) | как у профиля |
 | журнал | `JsonlSessionStore`; со сценарием — память | `JsonlSessionStore` | память или `sessionsDir` |
 | секреты | `secrets.backend` конфигурации; со сценарием `env` | `secrets.backend` конфигурации | `env` |
 | конфигурация | слои + флаги + `--config` | слои + `CODELAB_*` | без файлов (`scripted: true`) |

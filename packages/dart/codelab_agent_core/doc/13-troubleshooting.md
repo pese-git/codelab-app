@@ -121,6 +121,13 @@ info host.plan {"profile":"agent-serve","tools":["read","write","edit",…,"sear
 
 Если уведомление `It may still be running.` пришло без pid, а процесс нужен, ищите его по команде из журнала. Команда записана в записях `job` журнала сессии.
 
+## Сервер отклоняет папку или запрос сессии
+
+| Причина в `data.codelab.reason` | Что проверить |
+|---|---|
+| `cwdOutsideWorkspaceRoots` (`-32602`) | Сверьте `cwd` на машине агента с корнями из `serve.local_exec`, включая цели ссылок. В `acp.session.cwd_rejected` значение `outside_workspace_roots` относится к папке запроса, `journal_outside_workspace_roots` — к исходной папке журнала. Во втором случае смена папки запроса не поможет. |
+| `sessionNotOwned` (`-32002`) | Запрос пришёл по другому соединению. Проверьте `acp.session.owner_changed` и `acp.session.not_owned`. После переподключения загрузите сессию через `session/load` до отправки хода. |
+
 ## Сессия открыта в двух процессах
 
 **Симптом.** Одну сессию открыли два процесса агента (два окна, `session/load` во втором `serve`). Во втором в логе `job.recovery` с `action: owner_alive`, задач и уведомлений о фоновых командах второй не получает.
