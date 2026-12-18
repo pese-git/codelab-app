@@ -1525,6 +1525,47 @@
   "@addProfileArgumentsNote": {
     "description": "Пояснение под полем аргументов."
   },
+  "shellRemoteProject": "Remote · {path}",
+  "@shellRemoteProject": {
+    "description": "Удалённый проект. Удалённо · {path}",
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "shellRemoteApproval": "Runs on the agent machine",
+  "@shellRemoteApproval": {
+    "description": "Удалённый проект. Выполняется на машине агента"
+  },
+  "shellRemoteUnavailable": "Choose another profile in Connection settings.",
+  "@shellRemoteUnavailable": {
+    "description": "Удалённый проект. Выберите другой профиль в настройках подключения."
+  },
+  "shellSwitchWorkspace": "Switching projects closes all sessions and discards drafts and queued prompts. Remote tasks may keep running.",
+  "@shellSwitchWorkspace": {
+    "description": "Удалённый проект. Смена проекта закроет сессии и удалит черновики и очередь сообщений. Удалённые задачи могут продолжить работу."
+  },
+  "addProfileWorkspace": "Project",
+  "@addProfileWorkspace": {
+    "description": "Удалённый проект. Проект"
+  },
+  "addProfileRemote": "Use a folder on the agent machine",
+  "@addProfileRemote": {
+    "description": "Удалённый проект. Использовать папку на машине агента"
+  },
+  "addProfileRemotePath": "Remote folder",
+  "@addProfileRemotePath": {
+    "description": "Удалённый проект. Удалённая папка"
+  },
+  "addProfileRemoteNote": "The agent must handle files and commands. Update CLI and Desktop together and back up profiles.json before saving. Older versions cannot read the file.",
+  "@addProfileRemoteNote": {
+    "description": "Удалённый проект. Агент должен сам работать с файлами и командами. Перед сохранением обновите CLI и Desktop вместе и сделайте копию profiles.json. Старые версии не смогут прочитать файл."
+  },
+  "addProfileRemoteError": "Enter an absolute folder path below the root without . or .. segments.",
+  "@addProfileRemoteError": {
+    "description": "Удалённый проект. Введите абсолютный путь к папке ниже корня без сегментов . и .."
+  },
   "addProfileRunInProject": "Run in the project folder",
   "@addProfileRunInProject": {
     "description": "Флажок: процесс агента запускается в папке проекта."

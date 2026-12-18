@@ -13,7 +13,8 @@ const _legacy = {
   'uri': 'wss://dev.example',
 };
 const _remote = {
-  ..._legacy,
+  'uri': 'wss://dev.example',
+  'label': 'Dev',
   'type': 'remoteWebSocket',
   'id': 'dev',
   'remoteCwd': '/srv/dev',
@@ -52,7 +53,7 @@ void main() {
   }
 
   test('local entries retain order and values across remote edits', () async {
-    const old = [
+    final old = [
       _legacy,
       {..._legacy, 'id': 'legacy:two'},
     ];
@@ -85,6 +86,20 @@ void main() {
     await store.remove('shell');
     expect(await records(), old);
   });
+
+  test(
+    'creation returns the persisted identity and refuses collisions',
+    () async {
+      final saved = await store.create(ws);
+      expect(saved.instanceId, isNotNull);
+      expect((await store.load()).single, saved);
+      await expectLater(
+        store.create(ssh.copyWith(id: ws.id)),
+        throwsFormatException,
+      );
+      expect((await store.load()).single, saved);
+    },
+  );
 
   test('replacement and recreation cannot reuse the old instance', () async {
     await store.save(ws);

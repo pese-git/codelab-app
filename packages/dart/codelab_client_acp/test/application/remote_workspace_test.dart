@@ -31,11 +31,32 @@ void main() {
     addTearDown(client.dispose);
   });
 
+  test('смена цели очищает сессии до открытия следующего транспорта', () async {
+    final first = FakeAcpTransport();
+    await client.connect(first);
+    await _create(client, first);
+    final generation = client.generation;
+    expect(client.sessionById(_session), isNotNull);
+
+    await client.disconnectWorkspace();
+    expect(client.generation, greaterThan(generation));
+    expect(client.connectionState, isA<ClientConnectionDisconnected>());
+    expect(client.sessionById(_session), isNull);
+
+    await client.connect(remote, remoteWorkspace: true);
+    expect(client.sessionById(_session), isNull);
+    await _create(client, remote);
+    expect(client.sessionById(_session)!.status, SessionLifecycleStatus.active);
+  });
+
   test('до завершения initialize уже отключены локальные операции', () async {
     remote.autoRespondToInitialize = false;
     final sent = remote.sent.first;
     final connecting = client.connect(remote, remoteWorkspace: true);
     final init = await sent as JsonRpcRequest;
+    // sent синхронный. Нельзя отправлять второй кадр во время рассылки
+    // initialize, но ответ на initialize намеренно ещё не отдаём.
+    await Future<void>.delayed(Duration.zero);
     _expectCapabilities(remote, local: false);
     final response = await _ask(remote, fsReadTextFileMethod, _file);
     expect(response.error?.code, jsonRpcInternalErrorCode);

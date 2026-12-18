@@ -113,6 +113,7 @@ SettingsAccess resolveSettingsAccess({
   Uri? endpoint,
   String? cwd,
   required String defaultCodelabHome,
+  bool remoteWorkspace = false,
 }) {
   switch (kind) {
     case AgentLaunchKind.embedded:
@@ -131,7 +132,9 @@ SettingsAccess resolveSettingsAccess({
       final ours =
           base == _codelabAgent &&
           (agentName == null || agentName == _codelabAgent);
-      if (!ours) {
+      // Удалённый stdio даже с тем же именем команды не читает конфиг
+      // проекта с диска клиента (add-client-remote-workspace D7).
+      if (remoteWorkspace || !ours) {
         return NotManaged(agentName ?? base ?? 'unknown');
       }
       final home = env['CODELAB_HOME'];

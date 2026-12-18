@@ -63,6 +63,9 @@ sealed class ReconnectCommand with _$ReconnectCommand {
     Duration? closeTimeout,
     AcpTransportFactory? transportFactory,
 
+    /// Папка агента исключает локальные операции (add-client-remote-workspace D3).
+    @Default(false) bool remoteWorkspace,
+
     /// Чей раннер исполняет `terminal/*` нового соединения (D6 change
     /// `show-embedded-exec-output`): одно значение вместо пары «раннер +
     /// флаг», без невозможного состояния (`AGENTS.md` §8).

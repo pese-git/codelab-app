@@ -60,7 +60,7 @@ class CodeLabShell extends StatelessWidget {
     if (state.agentsAvailable) ToolPane.agents,
     if (state.usageAvailable) ToolPane.usage,
     ToolPane.protocol,
-    if (terminal) ToolPane.terminal,
+    if (terminal && !state.isRemote) ToolPane.terminal,
   ];
 
   @override
@@ -89,6 +89,7 @@ class CodeLabShell extends StatelessWidget {
         // её открывает (`togglePane`). Один обработчик на app bar и на
         // Cmd/Ctrl+Shift+I.
         void togglePane(ToolPane pane) {
+          if (!availablePanes.contains(pane)) return;
           final opens =
               !(dockVisible &&
                   state.activePane == pane &&

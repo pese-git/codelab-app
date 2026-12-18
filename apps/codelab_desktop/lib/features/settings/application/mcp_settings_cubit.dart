@@ -15,6 +15,7 @@ import 'package:codelab_client_core/codelab_client_core.dart'
         PromptQueued,
         Reconnecting,
         SessionStatusView,
+        ProfileWorkspace,
         StdioProfile,
         WebSocketProfile,
         WorkspaceState,
@@ -238,6 +239,7 @@ class McpSettingsCubit extends Cubit<McpSettingsState> {
       StdioProfile(:final command, :final args, :final env) =>
         resolveSettingsAccess(
           kind: AgentLaunchKind.stdio,
+          remoteWorkspace: profile.remoteCwd != null,
           command: command,
           args: args,
           env: env,
@@ -1299,8 +1301,11 @@ class McpSettingsCubit extends Cubit<McpSettingsState> {
 
   // --- Панель «Agent status» -----------------------------------------------------
 
+  // После обрыва удалённый проект не должен открывать локальный конфиг.
   static ConnectionProfile? _connectedProfile(WorkspaceState state) =>
-      state.connection is Connected || state.connection is Reconnecting
+      state.profile?.isRemote == true ||
+          state.connection is Connected ||
+          state.connection is Reconnecting
       ? state.profile
       : null;
 

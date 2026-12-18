@@ -278,6 +278,24 @@ void main() {
     },
   );
 
+  test(
+    'restart can return from remote to local through a folder picker',
+    () async {
+      commands.running = ConnectionProfile.stdio(
+        id: 'ssh',
+        label: 'Remote',
+        command: 'ssh',
+        remoteCwd: RemoteCwd.parse('/srv/project'),
+      );
+      commands.target = embeddedConnectionProfile;
+      commands.restartDir = null;
+      final cubit = build();
+      expect((await ready(cubit)).canRestart, isTrue);
+      await cubit.restartAgent();
+      expect(commands.reconnects, 1);
+    },
+  );
+
   group('rows', () {
     test('the embedded agent goes first, then the file order; a missing '
         'file is just the embedded agent', () async {

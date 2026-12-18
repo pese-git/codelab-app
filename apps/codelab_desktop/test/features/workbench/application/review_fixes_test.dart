@@ -480,9 +480,10 @@ void main() {
     expect(h.cubit.state.activeSessionId, 's2');
   });
 
-  // M11: проверка проекта после ожидания профиля по умолчанию.
+  // M11. После D2 чтение снимка P допустимо только после загрузки профиля.
+  // Выбор Q за время ожидания по-прежнему вытесняет автозапуск.
   test(
-    'M11 (D19): P is restored, the default profile is still loading, Q '
+    'M11 (D19): P is stored, the default profile is still loading, Q '
     'is selected: the launch trigger does not start the agent in P',
     () async {
       final gate = Completer<void>();
@@ -497,14 +498,15 @@ void main() {
       );
       final cubit = binding.scope.resolve<CodeLabShellCubit>();
       final parts = binding.scope.resolve<CodeLabShellParts>();
-      await parts.settings.projectRestored;
       // Старт при выборе проекта отключён: проверяется именно триггер запуска.
       parts.settings.bindProjectStart(null);
 
       final launch = cubit.startOnLaunch();
       await pumpEventQueue();
+      expect(cubit.state.selectedProjectPath, isNull);
       await cubit.selectProject('/work/q');
       gate.complete();
+      await parts.settings.projectRestored;
       await launch;
       await pumpEventQueue();
 

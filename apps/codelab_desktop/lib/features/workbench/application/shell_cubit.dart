@@ -10,6 +10,7 @@ import 'package:codelab_client_core/codelab_client_core.dart'
         ConfigTransportResolver,
         ConnectionProfile,
         EmbeddedProfile,
+        ProfileWorkspace,
         ProfileSecretSource,
         RecentProjectsStore,
         SecretSource,
@@ -177,7 +178,7 @@ final class CodeLabShellParts {
       strings: strings,
     );
     settings.bindProjectStart(connection.startAgent);
-    return CodeLabShellParts._(
+    final parts = CodeLabShellParts._(
       clock: now,
       strings: strings,
       changes: changes,
@@ -203,6 +204,11 @@ final class CodeLabShellParts {
       ),
       transcriptView: TranscriptViewCubit(changes: changes),
     );
+    connection.onSwitch = () {
+      parts.sessions.retireWorkspace();
+      parts.transcriptView.retireWorkspace();
+    };
+    return parts;
   }
 
   /// Порт языка: фасад читает из него каталог для палитры, а Cubit-ы с
@@ -435,6 +441,8 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
       _connection.use(profile);
 
   /// «Restart agent» (D22): с подтверждением, если сессии в работе.
+  void reportDraft(bool present) => _connection.hasDraft = present;
+
   Future<void> restartAgent() => _connection.restart();
 
   /// «Retry» экрана и баннера сбоя (D13, п. 4).
@@ -1016,6 +1024,8 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
     final projectFilesAvailable =
         projectFilesBound && sessionFolderIsLocal(connection.shownProfile);
     return CodeLabShellState(
+      isRemote: connection.shownProfile.isRemote,
+      workspaceRevision: parts.connection.workspaceRevision,
       connectionStatus: connection.connectionStatus,
       transportLabel: connection.transportLabel,
       transportKind: switch (connection.shownProfile) {
@@ -1091,7 +1101,9 @@ final class CodeLabShellCubit extends Cubit<CodeLabShellState> {
       isRespondingToConfigOption: active.isRespondingToConfigOption,
       sessionsPaneWidth: layout.sessionsPaneWidth,
       dockWidth: layout.dockWidth,
-      selectedProjectPath: settings.selectedProjectPath,
+      selectedProjectPath:
+          connection.shownProfile.remoteCwd?.value ??
+          settings.selectedProjectPath,
       dropRejection: settings.dropRejection,
       recentProjects: settings.recentProjects,
       hasMoreSessions: sessions.hasMoreSessions,

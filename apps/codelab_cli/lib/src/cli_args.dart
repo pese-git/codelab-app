@@ -1,4 +1,5 @@
 import 'package:args/args.dart';
+import 'package:codelab_client_core/codelab_client_core.dart' show RemoteCwd;
 import 'package:codelab_setup/codelab_setup.dart' show before1Note;
 
 /// Версия клиента; печатается `codelab --version`.
@@ -92,6 +93,7 @@ final class CliOptions {
     required this.positional,
     required this.agent,
     required this.cwd,
+    required this.remoteCwd,
     required this.model,
     required this.configMode,
     required this.resume,
@@ -121,6 +123,7 @@ final class CliOptions {
 
   /// Рабочая папка сессии; `null` — текущая.
   final String? cwd;
+  final RemoteCwd? remoteCwd;
 
   /// Значение опции конфигурации `model`.
   final String? model;
@@ -204,6 +207,12 @@ ArgParser _parser() {
           'Agent profile id, "embedded", "default" (the embedded agent), '
           '"stdio:<command> [args]", ws:// or wss:// URL (default: the '
           'embedded agent).',
+    )
+    ..addOption(
+      'remote-cwd',
+      valueHelp: 'path',
+      help:
+          'Absolute folder on the agent, with explicit -a or profiles add. Requires agent-side tools (CodeLab: --local-exec --workspace-root <root>). Do not combine with -C.',
     )
     ..addOption('cwd', abbr: 'C', valueHelp: 'dir', help: 'Session folder.')
     ..addOption('model', abbr: 'm', valueHelp: 'id', help: 'Model option.')
@@ -503,6 +512,7 @@ Usage:
   codelab [options] [first message]   interactive REPL
   codelab -p "<prompt>" [options]     headless: one turn, answer in stdout
   codelab profiles list|show <id>|add <id> <agent>|remove <id>
+  codelab profiles add <id> <agent> --remote-cwd <path>
   codelab config check [--cwd <dir>]
   codelab config path|get|set|unset ...   read and edit config files
   codelab provider add|list|remove ...    manage LLM providers in config
@@ -526,6 +536,11 @@ CliOptions parseCliArgs(List<String> args) {
   // `codelab -v serve` и `codelab -- serve` — первое сообщение REPL (change
   // `retire-python-agent`, D8, решение Q2).
   if (args.firstOrNull == 'serve') {
+    if (args.any(
+      (arg) => arg == '--remote-cwd' || arg.startsWith('--remote-cwd='),
+    )) {
+      throw const UsageError('--remote-cwd is not supported with serve.');
+    }
     return _options(
       CliCommand.serveAlias,
       _parser().parse(const []),
@@ -608,7 +623,30 @@ CliOptions parseCliArgs(List<String> args) {
     return _secretOptions(results, command);
   }
   if (results.command case final command?) {
-    return _options(CliCommand.profiles, results, positional: command.rest);
+    // profiles сохраняет командную строку агента как одно значение.
+    // Разбираем только суффикс add, не переосмысливая аргументы агента.
+    final words = command.rest;
+    if (words.firstOrNull == 'add' && words.length > 3) {
+      final path = switch (words.skip(3).toList()) {
+        ['--remote-cwd', final value] => value,
+        [final arg] when arg.startsWith('--remote-cwd=') => arg.substring(
+          '--remote-cwd='.length,
+        ),
+        _ => null,
+      };
+      if (path != null) {
+        if (results.wasParsed('remote-cwd')) {
+          throw const UsageError('Pass --remote-cwd only once.');
+        }
+        return _options(
+          CliCommand.profiles,
+          results,
+          positional: words.take(3).toList(),
+          remotePath: path,
+        );
+      }
+    }
+    return _options(CliCommand.profiles, results, positional: words);
   }
 
   final positional = results.rest;
@@ -910,11 +948,41 @@ CliOptions _secretOptions(ArgResults results, ArgResults secret) {
   );
 }
 
+RemoteCwd? _remoteFolder(
+  CliCommand command,
+  ArgResults results,
+  List<String> positional,
+  String? suffix,
+) {
+  final path = suffix ?? results.option('remote-cwd');
+  if (path == null) return null;
+  if (results.wasParsed('cwd')) {
+    throw const UsageError('Cannot combine --remote-cwd with --cwd.');
+  }
+  final agent = results.option('agent');
+  final allowed = switch (command) {
+    CliCommand.repl || CliCommand.headless =>
+      agent != null && agent != 'embedded' && agent != 'default',
+    CliCommand.profiles => positional.firstOrNull == 'add',
+    _ => false,
+  };
+  if (!allowed) {
+    throw const UsageError(
+      '--remote-cwd requires an external --agent or profiles add.',
+    );
+  }
+  return RemoteCwd.tryParse(path) ??
+      (throw const UsageError(
+        'Invalid --remote-cwd. Use an absolute project path on the agent.',
+      ));
+}
+
 CliOptions _options(
   CliCommand command,
   ArgResults results, {
   List<String> positional = const [],
   String? cwd,
+  String? remotePath,
   String? agent,
   String? filter,
   String? junit,
@@ -928,6 +996,7 @@ CliOptions _options(
   filter: filter,
   junit: junit,
   cwd: cwd ?? results.option('cwd'),
+  remoteCwd: _remoteFolder(command, results, positional, remotePath),
   model: results.option('model'),
   configMode: results.option('mode'),
   resume: results.option('resume'),

@@ -4,6 +4,7 @@ import 'package:codelab_client_acp/codelab_client_acp.dart' show Logger;
 import 'package:codelab_client_core/codelab_client_core.dart'
     show
         ClientWorkspace,
+        ProfileWorkspace,
         DirectoryListing,
         ProjectEntry,
         ProjectEntryKind,
@@ -38,6 +39,7 @@ import 'project_tree_state.dart';
 /// сессии, ни проекта. Ничего не проверяет на диске: существование папки
 /// решает `ProjectFiles.canonicalRoot`.
 String? projectFolderOf(WorkspaceState state) {
+  if (state.profile?.isRemote == true) return null;
   final active = state.activeSessionId;
   if (active != null) {
     for (final session in state.sessions) {
@@ -190,6 +192,13 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
   final _selectedByRoot = <String, String>{};
 
   void _onWorkspace(WorkspaceState workspaceState) {
+    // D6. Уведомление о смене доступности от оболочки может прийти
+    // позже снимка kit. Даже совпадающий путь принадлежит другой машине.
+    if (workspaceState.profile?.isRemote == true) {
+      _selectedByRoot.clear();
+      _expandedByRoot.clear();
+      _projectRoots.clear();
+    }
     _latest = workspaceState;
     _retarget();
   }
@@ -201,7 +210,7 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
     final workspaceState = _latest;
     if (workspaceState == null) return;
     final folder = _available ? projectFolderOf(workspaceState) : null;
-    final project = workspaceState.projectDirectory;
+    final project = folder == null ? null : workspaceState.projectDirectory;
     final projectChanged = project != _project;
     _project = project;
     if (folder == _folder && _generation > 0) {
@@ -226,7 +235,7 @@ final class ProjectFilesCubit extends Cubit<ProjectTreeState> {
     if (base == null) {
       try {
         base = await _files.canonicalRoot(project);
-        _projectRoots[project] = base;
+        if (project == _project) _projectRoots[project] = base;
       } on Object {
         return true;
       }

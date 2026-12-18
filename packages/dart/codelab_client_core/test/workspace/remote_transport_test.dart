@@ -8,6 +8,57 @@ import 'package:codelab_client_core/codelab_client_core.dart';
 import 'package:test/test.dart';
 
 void main() {
+  for (final supported in [true, false]) {
+    test(
+      'сбой закрытия не блокирует повтор (есть резолвер: $supported)',
+      () async {
+        final app = AcpClientApplication(transport: FakeAcpTransport());
+        addTearDown(app.dispose);
+        var opens = 0;
+        final kit = ClientWorkspace(
+          backend: AcpClientBackend(app),
+          resolvers: [
+            ConfigTransportResolver(
+              stdio: (_) =>
+                  ++opens == 1 ? _FailFirstClose() : FakeAcpTransport(),
+            ),
+          ],
+        );
+        addTearDown(kit.dispose);
+        const local = StdioProfile(
+          id: 'local',
+          label: 'Local',
+          command: 'agent',
+        );
+        final cwd = RemoteCwd.parse('/work');
+        final remote = local.copyWith(remoteCwd: cwd);
+        final target = supported
+            ? remote
+            : WebSocketProfile(
+                id: 'ws',
+                label: 'WS',
+                uri: Uri.parse('wss://example.test'),
+                remoteCwd: cwd,
+              );
+        await kit.connect(local, projectDirectory: '/work');
+        final failure = kit.diagnostics.firstWhere(
+          (d) => d.source == 'disconnect',
+        );
+        await expectLater(
+          kit.connect(target, projectDirectory: '/work'),
+          supported
+              ? throwsStateError
+              : throwsA(isA<UnsupportedConnectionProfileException>()),
+        );
+        expect(opens, 1);
+        await failure.timeout(const Duration(seconds: 3));
+        await kit.connect(remote, projectDirectory: '/work');
+        expect(kit.current.connection, isA<Connected>());
+        expect(opens, 2);
+      },
+    );
+  }
+
   test(
     'SSH, reconnect и возврат к локальному профилю выбирают адаптеры заново',
     () async {
@@ -75,4 +126,29 @@ final class _Files implements TextFileReader, TextFileWriter {
   @override
   Future<void> writeText({required String path, required String content}) =>
       throw StateError('unexpected write');
+}
+
+/// Транспорт закрыт, но первая попытка сообщает об ошибке завершения.
+final class _FailFirstClose implements AcpTransport {
+  final _inner = FakeAcpTransport();
+  var _failed = false;
+
+  @override
+  Stream<JsonRpcMessage> get inbound => _inner.inbound;
+  @override
+  Stream<AcpTransportEvent> get events => _inner.events;
+  @override
+  AcpTransportState get state => _inner.state;
+  @override
+  Future<void> start() => _inner.start();
+  @override
+  Future<void> send(JsonRpcMessage message) => _inner.send(message);
+  @override
+  Future<void> close({Duration? timeout}) async {
+    await _inner.close(timeout: timeout);
+    if (!_failed) {
+      _failed = true;
+      throw StateError('close failed');
+    }
+  }
 }

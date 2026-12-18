@@ -108,6 +108,11 @@ final class ConfigTransportResolver implements TransportResolver {
   }) async {
     switch (profile) {
       case StdioProfile(:final command, :final args, :final env):
+        if (profile.isRemote && profile.runInProjectDirectory) {
+          throw const ClientWorkspaceException(
+            'Remote profiles cannot set the local process directory.',
+          );
+        }
         final factory = stdio;
         if (factory == null) {
           throw UnsupportedConnectionProfileException(profile);

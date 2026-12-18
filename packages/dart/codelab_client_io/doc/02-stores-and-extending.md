@@ -70,13 +70,17 @@ Saved profile remote.
 |---|---|---|
 | `version` | число | сейчас `1`; другое значение — `FormatException` |
 | `profiles` | список | порядок хранения сохраняется |
-| `type` | строка | `stdio` или `webSocket`; другой, в том числе `embedded`, — `FormatException` |
+| `type` | строка | `stdio`, `webSocket`, `remoteStdio` или `remoteWebSocket`; другой, в том числе `embedded`, — `FormatException` |
+| `remoteCwd`, `instanceId` | строки | только у удалённых записей, оба обязательны. Абсолютный путь на сервере и случайный идентификатор из 16 байт в шестнадцатеричной записи |
 | `id`, `label` | строки | обязательны |
-| `command`, `args`, `env`, `runInProjectDirectory` | у `stdio` | `args` и `env` приводятся к строкам; `runInProjectDirectory` читается как `true`, только если значение равно `true` |
-| `uri`, `tokenRef` | у `webSocket` | `tokenRef` необязателен |
+| `command`, `args`, `env`, `runInProjectDirectory` | у `stdio` и `remoteStdio` | для удалённой записи обязательно `runInProjectDirectory: false`. У локальной записи `args` и `env` приводятся к строкам. `runInProjectDirectory` читается как `true`, только если значение равно `true` |
+| `uri`, `tokenRef` | у `webSocket` и `remoteWebSocket` | `tokenRef` необязателен |
+
+Имя `remote` в примере выше — произвольный id обычного WebSocket. Только тип записи выбирает режим. У локальной записи запрещены даже пустые ключи `remoteCwd` и `instanceId`. Совпадение id без учёта регистра с удалённой записью делает файл нечитаемым. Старые клиенты отклонят файл с новым типом целиком. См. [обновление и откат](../../../../docs/ops/codelab-home.md#общие-файлы).
 
 Операции:
 
+- `ProfileCreationStore.create` добавляет запись без замены и возвращает сохранённый профиль. При создании или смене назначения хранилище генерирует новый `instanceId`. Изменение одной метки его сохраняет. При ручной смене адресата замените идентификатор, иначе Desktop может принять запись за прежний выбор. Идентификатор не удостоверяет сервер.
 - `load` — порядок как в файле, записи прежнего вида `default` возвращаются как есть.
 - `save` заменяет профиль с тем же `id` на месте или добавляет в конец. `EmbeddedProfile` и id `embedded` и `default` (`reservedProfileIds`) отклоняются `ArgumentError` до чтения файла, файл не меняется.
 - `remove` возвращает `true`, если профиль был; без профиля возвращает `false` и файл не трогает. Так удаляется и старая запись `default`.

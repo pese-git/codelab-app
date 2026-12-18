@@ -157,6 +157,23 @@ class TerminalTabsCubit extends Cubit<TerminalTabsState> {
   // --- владелец ---
 
   void _resolveOwner(WorkspaceState ws) {
+    if (ws.profile?.isRemote == true) {
+      // D6. Удалённое назначение завершает все локальные вкладки, даже
+      // скрытые. closeAll навсегда запрещает запуск, а здесь пользователь
+      // может вернуться к локальному проекту в том же окне.
+      _remembered = _rememberedHandle = null;
+      _shown = null;
+      final ids = [
+        for (final tabs in _entries.values)
+          for (final tab in tabs) tab.id,
+      ];
+      for (final id in ids) {
+        closeTab(id);
+      }
+      _entries.clear();
+      _active.clear();
+      return;
+    }
     final id = ws.activeSessionId;
     // Сессия без `SessionHandle` — «нет сессии» (Q17).
     final handle = id == null ? null : _workspace.session(id);
@@ -213,7 +230,12 @@ class TerminalTabsCubit extends Cubit<TerminalTabsState> {
   /// каждое действие даёт ровно одну вкладку (D4).
   Future<void> newTab() async {
     final owner = _shown;
-    if (isClosed || _shuttingDown || owner == null) return;
+    if (isClosed ||
+        _shuttingDown ||
+        owner == null ||
+        _workspace.current.profile?.isRemote == true) {
+      return;
+    }
     final handle = _workspace.session(owner.sessionId);
     if (handle == null) return;
     // Снимок папки в момент создания (Q19).
@@ -244,7 +266,11 @@ class TerminalTabsCubit extends Cubit<TerminalTabsState> {
       _failStart(entry, UserShellStartFailure.ptyUnavailable, error: error);
       return;
     }
-    if (entry.closed || _shuttingDown) return;
+    if (entry.closed ||
+        _shuttingDown ||
+        _workspace.current.profile?.isRemote == true) {
+      return;
+    }
     if (!exists) {
       _fail(entry, UserShellStartFailure.folderNotFound);
       return;
@@ -350,12 +376,11 @@ class TerminalTabsCubit extends Cubit<TerminalTabsState> {
           if (shell != null) _logClosed(entry);
         } else {
           _closing.add(entry);
-          shell.hangUp();
+          _signal(entry, 'hangup', shell.hangUp);
           entry.killTimer = Timer(_hangUpGrace, () {
             if (entry.exited) return;
             entry.forced = true;
-            shell.kill();
-            _logClosed(entry);
+            if (_signal(entry, 'kill', shell.kill)) _logClosed(entry);
           });
         }
         final owner = entry.owner;

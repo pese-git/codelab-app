@@ -53,7 +53,17 @@ final class SessionViewMsg extends TuiMsg {
 /// ревизия заменяет транскрипт без сравнения номеров — у каждой сессии свой
 /// счётчик ревизий (D10).
 final class SessionAttachedMsg extends TuiMsg {
-  const SessionAttachedMsg(this.view, {required this.at});
+  const SessionAttachedMsg(
+    this.view, {
+    required this.at,
+    this.profile,
+    this.cwd,
+    this.clearDraft = false,
+  });
+
+  final bool clearDraft;
+  final String? profile;
+  final String? cwd;
 
   final SessionView view;
   final DateTime at;

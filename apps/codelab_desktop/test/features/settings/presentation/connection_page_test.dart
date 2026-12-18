@@ -111,9 +111,16 @@ void main() {
     CodeLabWebSocketTransportFactory? webSocketTransportFactory,
     FakeProfileSecrets? secrets,
     String? project = '/workspace',
+    void Function(String)? onEmbeddedStart,
   }) async {
     final binding = CodeLabTestBinding(
       project: project,
+      embeddedOpener: onEmbeddedStart == null
+          ? null
+          : ({required cwd, required hostProfile}) async {
+              onEmbeddedStart(cwd);
+              throw StateError('opening intercepted by the test');
+            },
       profileStore: store ?? InMemoryProfileStore(stored),
       profileSecrets: secrets,
       stdioDefault: false,
@@ -156,6 +163,38 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await closeCodeLabRootScopeInTest();
   }
+
+  testWidgets(
+    'missing remote default permits explicit embedded selection and a local project',
+    (tester) async {
+      final opened = <String>[];
+      await openPage(
+        tester,
+        preferences: const {
+          'codelab.connection.default_profile':
+              'remote:removed:0123456789abcdef0123456789abcdef',
+        },
+        onEmbeddedStart: opened.add,
+      );
+      final shell = codeLabDependenciesOf(
+        tester.element(find.byType(CodeLabApp)),
+      ).shellCubit;
+      await shell.startOnLaunch();
+      expect(opened, isEmpty);
+      expect(shell.state.selectedProjectPath, isNull);
+      final use = _key('connection-profile-use-embedded');
+      expect(use, findsOneWidget);
+      await tester.tap(use);
+      await tester.pumpAndSettle();
+      expect(use, findsNothing);
+      expect(opened, isEmpty);
+      await shell.selectProject('/local');
+      await tester.pumpAndSettle();
+      expect(shell.state.selectedProjectPath, '/local');
+      expect(opened, ['/local']);
+      await tearDownApp(tester);
+    },
+  );
 
   group('rows and their actions', () {
     testWidgets('a stored profile has the row, default, use, '

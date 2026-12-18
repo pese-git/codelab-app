@@ -64,6 +64,76 @@ void main() {
     expect((prompt.params! as Map<String, Object?>)['sessionId'], 's2');
   });
 
+  test('/profile preserves a running turn and queue until --confirm', () async {
+    final remote = _other.copyWith(remoteCwd: RemoteCwd.parse('/remote'));
+    repl = ReplHarness(profiles: {'other': remote});
+    await repl.start();
+    repl.line('first');
+    await repl.agent.next(sessionPromptMethod);
+    repl.line('second');
+    await repl.waitText('queued: 1');
+
+    repl.line('/profile other');
+    await repl.waitText('/profile <id> --confirm');
+    expect(repl.lastOutput, contains('Remote work may continue'));
+    expect(repl.agent.workspace.current.profile, FakeAgent.profile);
+    repl.line('/queue');
+    await repl.waitText('1. second');
+
+    repl.agent.restartAgent();
+    repl.line('/profile other --confirm');
+    await repl.agent.acceptNewSession('next');
+    await repl.waitText('Connected to other');
+    expect(repl.agent.workspace.current.profile, remote);
+    expect(repl.agent.workspace.session(const SessionId('s1')), isNull);
+  });
+
+  for (final afterFailure in [false, true]) {
+    test(
+      'only clears text entered before switching (after failure: $afterFailure)',
+      () async {
+        final remote = _other.copyWith(remoteCwd: RemoteCwd.parse('/remote'));
+        repl = ReplHarness(
+          profiles: {
+            'other': remote,
+            'broken': remote.copyWith(
+              id: 'broken',
+              remoteCwd: RemoteCwd.parse('/broken'),
+            ),
+          },
+        );
+        await repl.start();
+        if (afterFailure) {
+          repl.agent.openError = StateError('cannot spawn');
+          repl.line('/profile broken');
+          await repl.waitText('cannot connect to');
+          repl.agent.openError = null;
+        }
+
+        repl.agent.restartAgent();
+        repl.agent.transport.autoRespondToInitialize = false;
+        // Один пакет ввода. До разрешения id профиля в редактор уже
+        // попал черновик, относящийся к старому назначению.
+        repl.type('/profile other --confirm\rold');
+        final init = await repl.agent.next(initializeMethod);
+        repl.type('new');
+        await repl.waitText('new');
+        repl.agent.respond(
+          init,
+          InitializeResponse(
+            protocolVersion: repl.agent.transport.initializeProtocolVersion,
+            agentCapabilities: const AgentCapabilities(),
+          ).toJson(),
+        );
+        await repl.agent.acceptNewSession('next');
+        await repl.waitText('Connected to other');
+        repl.line(' text');
+        final prompt = await repl.agent.next(sessionPromptMethod);
+        expect(promptTextOf(prompt), 'new text');
+      },
+    );
+  }
+
   test('/profile with an unknown id says so', () async {
     repl = ReplHarness();
     await repl.start();
@@ -131,6 +201,43 @@ void main() {
     );
     expect(repl.lastOutput, isNot(contains(_marker)));
   });
+
+  for (final toLocal in [true, false]) {
+    test(
+      'failed /profile then /reconnect uses the accepted folder (local: $toLocal)',
+      () async {
+        final remote = _other.copyWith(
+          remoteCwd: RemoteCwd.parse('/srv/project'),
+        );
+        final target = toLocal ? FakeAgent.profile : remote;
+        repl = ReplHarness(
+          profile: toLocal ? remote : FakeAgent.profile,
+          profiles: {target.id: target},
+        );
+        await repl.start();
+        repl.line('/sessions');
+        await repl.waitText('s1');
+        repl.agent.openError = StateError('cannot spawn');
+        repl.line('/profile ${target.id}');
+        await repl.waitText('cannot connect to');
+        repl.line('/profile');
+        await repl.waitText('Profile ${target.id}');
+        repl.line('/resume 1');
+        await repl.waitText('No session 1');
+        repl.agent
+          ..openError = null
+          ..restartAgent();
+        repl.line('/reconnect');
+        final request = await repl.agent.next(sessionNewMethod);
+        expect(
+          request.params,
+          containsPair('cwd', toLocal ? '/work' : '/srv/project'),
+        );
+        repl.agent.respond(request, const <String, Object?>{'sessionId': 's2'});
+        await repl.waitText('new session s2');
+      },
+    );
+  }
 
   test('/reconnect reloads the active session', () async {
     repl = ReplHarness(agent: FakeAgent(capabilities: _withLoad));

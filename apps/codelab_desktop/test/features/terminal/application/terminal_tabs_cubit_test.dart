@@ -165,6 +165,34 @@ void main() {
       expect(status(), isA<TerminalTabRunning>());
     });
 
+    testWidgets('remoteCwd закрывает также фоновые PTY и запрещает запуск '
+        'до возврата на эту машину', (tester) async {
+      launcher.shellsExitOnHangUp = true;
+      workspace.openSession(_p1, _s1);
+      final first = await openTab();
+      workspace.openSession(_p1, _s2);
+      final second = await openTab();
+      final ssh = ConnectionProfile.stdio(
+        id: _p1.id,
+        label: 'SSH',
+        command: 'ssh',
+        remoteCwd: RemoteCwd.parse('/work/a'),
+      );
+      workspace.openSession(ssh, _s1);
+      await tester.pump();
+      expect(first.hangUps, 1);
+      expect(second.hangUps, 1);
+      expect(cubit.state.tabs, isEmpty);
+      await cubit.ensureTab();
+      await cubit.newTab();
+      expect(terminals, hasLength(2));
+      expect(launcher.starts, hasLength(2));
+      workspace.openSession(_p1, _s1);
+      expect(cubit.state.tabs, isEmpty);
+      await cubit.ensureTab();
+      expect(launcher.starts, hasLength(3));
+    });
+
     testWidgets('одинаковый sessionId у двух профилей — разные владельцы', (
       tester,
     ) async {

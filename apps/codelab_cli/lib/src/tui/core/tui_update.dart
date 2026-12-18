@@ -50,20 +50,30 @@ const exitWindow = Duration(seconds: 1);
   ResizeMsg(:final size) => (model.copyWith(size: size), const []),
   SessionViewMsg(:final view, :final at) => (_view(model, view, at), const []),
   // Заметки и прокрутка относились к прошлой сессии.
-  SessionAttachedMsg(:final view, :final at) => (
-    _view(
-      model.copyWith(
-        notes: const [],
-        scroll: const ScrollState(),
-        detailsFor: () => null,
-        turnStartedAt: () => null,
+  SessionAttachedMsg(
+    :final view,
+    :final at,
+    :final profile,
+    :final cwd,
+    :final clearDraft,
+  ) =>
+    (
+      _view(
+        model.copyWith(
+          profile: profile,
+          cwd: cwd,
+          composer: clearDraft ? model.composer.clear() : null,
+          notes: const [],
+          scroll: const ScrollState(),
+          detailsFor: () => null,
+          turnStartedAt: () => null,
+        ),
+        view,
+        at,
+        attached: true,
       ),
-      view,
-      at,
-      attached: true,
+      const [],
     ),
-    const [],
-  ),
   NoteMsg(:final text) => (_note(model, text), const []),
   EffectFailedMsg(:final error) => (
     _note(model, 'codelab: ${describeFailure(error)}'),

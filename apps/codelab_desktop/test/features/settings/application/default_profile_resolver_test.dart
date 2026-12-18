@@ -1,8 +1,8 @@
 // `DefaultProfileResolver`: события D17 (находка L4 ревью итерации 2,
 // задача 2.16.8 change `add-app-settings-shell`).
 //
-// Резолвер не бросает исключений, но не должен и молчать: потеря выбора
-// пользователя или нечитаемый файл попадают в журнал (AGENTS.md §16).
+// При смене удалённого назначения требуется явный выбор (D2).
+// Потеря выбора или нечитаемый файл попадают в журнал (AGENTS.md §16).
 
 import 'package:codelab_client_core/codelab_client_core.dart';
 import 'package:codelab_desktop/core/platform/connection_preferences.dart';

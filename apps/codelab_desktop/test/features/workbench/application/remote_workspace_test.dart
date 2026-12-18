@@ -78,7 +78,10 @@ FakeAcpTransport _server({bool reject = false}) {
         );
       case sessionLoadMethod:
         transport.emitInbound(
-          JsonRpcMessage.response(id: message.id, result: const {}),
+          JsonRpcMessage.response(
+            id: message.id,
+            result: const <String, Object?>{},
+          ),
         );
     }
   });
@@ -146,6 +149,7 @@ void main() {
               ).cwd,
               _folder,
             );
+            expect(shell.state.activeSessionId, 'saved');
           }
           await shell.createSession();
           await pumpEventQueue();
@@ -212,6 +216,29 @@ void main() {
       expect(binding.scope.resolve<ClientWorkspace>().current.profile, _remote);
     },
   );
+
+  test('a failed remote switch retires the previous local context', () async {
+    final h = ShellHarness(
+      webSocketTransportFactory: (_) {
+        throw StateError('unavailable');
+      },
+    );
+    await h.connect();
+    await h.createSession('local');
+    await h.cubit.useProfile(_remote);
+    await h.cubit.restartAgent();
+    await h.settle();
+
+    final parts = h.binding.scope.resolve<CodeLabShellParts>();
+    expect(parts.connection.runningProfile, isNull);
+    expect(parts.connection.restartTarget, _remote);
+    expect(h.cubit.state.connectionMessage, isNotEmpty);
+    expect(h.cubit.state.activeSessionId, isNull);
+    expect(h.cubit.state.sessions, isEmpty);
+    expect(h.cubit.state.selectedProjectPath, _folder);
+    expect(h.cubit.state.isRemote, isTrue);
+    expect(h.stdioStarts, 1);
+  });
 
   test(
     'a draft keeps the old project until confirmation, then clears on switch',

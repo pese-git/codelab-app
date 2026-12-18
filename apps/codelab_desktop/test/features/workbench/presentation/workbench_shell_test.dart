@@ -6,6 +6,8 @@ import 'dart:async';
 
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
+import 'package:codelab_client_core/codelab_client_core.dart'
+    show ConnectionProfile, RemoteCwd;
 import 'package:codelab_desktop/app/codelab_app_widget.dart';
 import 'package:codelab_desktop/app/navigation/settings_page.dart';
 import 'package:codelab_desktop/core/platform/project_folder_picker.dart';
@@ -102,6 +104,61 @@ void main() {
 
     await tearDownApp(tester);
   });
+
+  testWidgets(
+    'remote replacement with the same id clears typed text only on confirmation',
+    (tester) async {
+      setWindow(tester, const Size(1440, 900));
+      final opened = <FakeAcpTransport>[];
+      final cubit = await pumpApp(
+        tester,
+        CodeLabTestBinding(
+          webSocketTransportFactory: (_) {
+            final agent = FakeAcpTransport();
+            opened.add(agent);
+            return agent;
+          },
+        ),
+      );
+      ConnectionProfile target(String host) => ConnectionProfile.webSocket(
+        id: 'build',
+        label: 'Build',
+        uri: Uri.parse('wss://$host.example.test/acp'),
+        remoteCwd: RemoteCwd.parse('/shared'),
+      );
+      await driveInFakeZone(tester, () => cubit.startWith(target('alpha')));
+      await tester.pumpAndSettle();
+      final composer = find.byKey(const ValueKey('composer-text-box'));
+      await tester.enterText(composer, 'private draft');
+      await tester.pump();
+      await cubit.useProfile(target('beta'));
+      await cubit.restartAgent();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('restart-agent-cancel')));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextBox>(composer).controller!.text,
+        'private draft',
+      );
+      expect(opened, hasLength(1));
+      await cubit.restartAgent();
+      await tester.pumpAndSettle();
+      // Замена транспорта затрагивает реальную очередь событий. Ждём
+      // подключения к новой цели, а не окончания анимации индикатора.
+      final revision = cubit.state.workspaceRevision;
+      final switched = cubit.stream.firstWhere(
+        (state) =>
+            state.workspaceRevision != revision &&
+            state.connectionStatus == CodeLabConnectionStatus.connected,
+      );
+      await tester.tap(find.byKey(const ValueKey('restart-agent-confirm')));
+      await driveInFakeZone(tester, () => switched);
+      await tester.pumpAndSettle();
+      expect(opened, hasLength(2));
+      expect(tester.widget<TextBox>(composer).controller!.text, isEmpty);
+      await tearDownApp(tester);
+    },
+  );
 
   testWidgets('resizing across layout classes keeps the composer draft '
       '(MOB-3)', (tester) async {

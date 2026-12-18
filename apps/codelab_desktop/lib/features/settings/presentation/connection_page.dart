@@ -182,11 +182,14 @@ class _ConnectionPageState extends State<ConnectionPage> {
             // Радиокнопки строк образуют одну группу: выбранная — профиль по
             // умолчанию, а не текущий; «Use» профиль по умолчанию не
             // меняет (D5, D18).
+            if (!rows.any((row) => row.isDefault))
+              Text(l10n.shellRemoteUnavailable),
             RadioGroup<String>(
               groupValue: switch (state) {
                 ConnectionSettingsReady(:final defaultProfileId) =>
                   defaultProfileId,
-                ConnectionSettingsUnreadable() => rows.first.id,
+                ConnectionSettingsUnreadable() =>
+                  rows.first.isDefault ? rows.first.id : null,
               },
               onChanged: (id) {
                 if (id != null) {

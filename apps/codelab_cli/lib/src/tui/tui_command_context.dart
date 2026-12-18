@@ -57,6 +57,8 @@ final class TuiCommandContext implements ReplContext {
     required void Function(TuiMsg msg) send,
     required void Function(int code) onExit,
     Future<ConnectionProfile> Function(String id)? resolveProfile,
+    Future<String> Function()? localFolder,
+    bool Function()? hasDraft,
     List<ReplCommand> commands = replCommands,
     DateTime Function()? clock,
     SecretSource? tokenSource,
@@ -67,17 +69,21 @@ final class TuiCommandContext implements ReplContext {
        _send = send,
        _onExit = onExit,
        _resolveProfile = resolveProfile,
+       _localFolder = localFolder,
+       _hasDraft = hasDraft,
        _commands = commands,
        _clock = clock ?? DateTime.now,
        _tokenSource = tokenSource,
        _setup = setup;
 
   final ClientWorkspace _workspace;
-  ConnectionProfile _profile;
+  final ConnectionProfile _profile;
   final String _cwd;
   final void Function(TuiMsg msg) _send;
   final void Function(int code) _onExit;
   final Future<ConnectionProfile> Function(String id)? _resolveProfile;
+  final Future<String> Function()? _localFolder;
+  final bool Function()? _hasDraft;
   final List<ReplCommand> _commands;
   final DateTime Function() _clock;
 
@@ -97,6 +103,9 @@ final class TuiCommandContext implements ReplContext {
   /// turn…») относится только к построчному REPL, где вопросы мастера
   /// смешались бы с выводом хода. В TUI мастер модальный, а запрос разрешения
   /// ждёт его закрытия.
+  @override
+  bool get hasDraft => _hasDraft?.call() ?? false;
+
   @override
   bool get turnRunning => false;
 
@@ -293,7 +302,14 @@ final class TuiCommandContext implements ReplContext {
     unawaited(_views?.cancel());
     _session = handle;
     _workspace.activate(handle.id);
-    _send(SessionAttachedMsg(handle.current, at: _clock()));
+    _send(
+      SessionAttachedMsg(
+        handle.current,
+        at: _clock(),
+        profile: profile.id,
+        cwd: handle.cwd,
+      ),
+    );
     _views = handle.view.listen(
       (view) => _send(SessionViewMsg(view, at: _clock())),
     );
@@ -318,13 +334,16 @@ final class TuiCommandContext implements ReplContext {
   ClientWorkspace get workspace => _workspace;
 
   @override
-  SessionHandle get session => _session!;
+  SessionHandle get session =>
+      _session ?? (throw StateError('No active session. Use /reconnect.'));
+
+  SessionHandle? get attached => _session;
 
   @override
-  String get cwd => _cwd;
+  String get cwd => _workspace.current.projectDirectory ?? _cwd;
 
   @override
-  ConnectionProfile get profile => _profile;
+  ConnectionProfile get profile => _workspace.current.profile ?? _profile;
 
   @override
   KeyBindings get keys => KeyBindings.tui;
@@ -381,7 +400,38 @@ final class TuiCommandContext implements ReplContext {
   @override
   Future<void> switchProfile(ConnectionProfile profile) async {
     try {
-      await _workspace.connect(profile, projectDirectory: _cwd);
+      // При возврате к локальному профилю проверяем исходную папку
+      // клиента заново. Путь от агента не должен попасть в локальный IO.
+      final folder =
+          profile.remoteCwd?.value ??
+          (this.profile.isRemote
+              ? await _localFolder?.call() ??
+                    (throw const UsageError('Local folder unavailable.'))
+              : cwd);
+      // Kit публикует принятое назначение синхронно, до открытия
+      // транспорта. Черновик принадлежит цели, даже если у неё нет
+      // сессии после отказа. Набранное во время открытия уже новое.
+      final previous = this.profile;
+      final opening = _workspace.connect(profile, projectDirectory: folder);
+      listedSessions = const [];
+      final old = _session;
+      if (old != null && !identical(_workspace.session(old.id), old)) {
+        unawaited(_views?.cancel());
+        _views = null;
+        _session = null;
+      }
+      if (!this.profile.sameWorkspaceAs(previous)) {
+        _send(
+          SessionAttachedMsg(
+            const SessionView(revision: 0, status: SessionStatusView.detached),
+            clearDraft: true,
+            at: _clock(),
+            profile: this.profile.id,
+            cwd: cwd,
+          ),
+        );
+      }
+      await opening;
     } on Object catch (error) {
       say(
         'codelab: cannot connect to ${describeProfile(profile)}: '
@@ -389,7 +439,7 @@ final class TuiCommandContext implements ReplContext {
       );
       return;
     }
-    _profile = profile;
+
     await _reopenIfDetached();
     say(connectedTo(profile.id));
   }
@@ -401,7 +451,7 @@ final class TuiCommandContext implements ReplContext {
     } on Object catch (error) {
       say(
         'codelab: cannot reconnect: '
-        '${await describeStartFailure(error, _profile, tokenSource: _tokenSource)}',
+        '${await describeStartFailure(error, profile, tokenSource: _tokenSource)}',
       );
       return;
     }
@@ -413,10 +463,13 @@ final class TuiCommandContext implements ReplContext {
   /// После переподключения агент мог не знать активную сессию: открыть
   /// новую в той же папке. `true` — открыта новая.
   Future<bool> _reopenIfDetached() async {
-    if (session.current.status != SessionStatusView.detached) {
+    final old = _session;
+    if (old != null &&
+        identical(_workspace.session(old.id), old) &&
+        old.current.status != SessionStatusView.detached) {
       return false;
     }
-    final handle = await _workspace.newSession(cwd: _cwd);
+    final handle = await _workspace.newSession();
     attach(handle);
     say(openedNewSession(handle.id.value));
     return true;

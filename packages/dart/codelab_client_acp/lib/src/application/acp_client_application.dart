@@ -140,8 +140,8 @@ final class AcpClientApplication {
        _requestTimeout = requestTimeout,
        _reconnectTransport = reconnectTransport,
        _clientInfo = clientInfo,
-       _textFileReader = textFileReader,
-       _textFileWriter = textFileWriter,
+       _constructorReader = textFileReader,
+       _constructorWriter = textFileWriter,
        _terminalProcessRunner = terminalProcessRunner,
        _constructorTerminalRunner = terminalProcessRunner,
        _showBackgroundOutput = showBackgroundOutput,
@@ -165,12 +165,15 @@ final class AcpClientApplication {
   final AcpTransportFactory? _reconnectTransport;
   final Implementation? _clientInfo;
 
-  /// `null` when the composition root did not wire an fs adapter — in that
-  /// case `initialize` honestly announces `clientCapabilities.fs.*` as
-  /// `false` (see `_establishConnection`) and any inbound `fs/*` request is
-  /// answered with a protocol error rather than acted on.
-  final TextFileReader? _textFileReader;
-  final TextFileWriter? _textFileWriter;
+  // D3 add-client-remote-workspace: решение едино для initialize и RPC.
+  // Адаптеры конструктора сохраняются до следующего локального подключения.
+  final TextFileReader? _constructorReader;
+  final TextFileWriter? _constructorWriter;
+  bool _remoteWorkspace = false;
+  TextFileReader? get _textFileReader =>
+      _remoteWorkspace ? null : _constructorReader;
+  TextFileWriter? get _textFileWriter =>
+      _remoteWorkspace ? null : _constructorWriter;
 
   /// Раннер терминалов текущего поколения соединения; `null` — терминалов нет.
   ///
@@ -516,16 +519,19 @@ final class AcpClientApplication {
     AcpTransport transport, {
     Duration? closeTimeout,
     TerminalRunnerChoice terminal = const ApplicationTerminalRunner(),
+    bool remoteWorkspace = false,
   }) async {
     final generation = await _replaceTransport(
       transport,
       closeTimeout: closeTimeout,
       terminalRunner: _runnerFor(terminal),
+      remoteWorkspace: remoteWorkspace,
     );
     return _establishConnection(generation);
   }
 
   Future<AcpSession> createSession(CreateSessionCommand command) async {
+    final generation = _generation;
     _sessionsBeingCreated += 1;
     final NewSessionResponse response;
     try {
@@ -540,6 +546,7 @@ final class AcpClientApplication {
     } finally {
       _sessionsBeingCreated -= 1;
     }
+    _requireCurrentGeneration(generation);
     final early = _earlyUpdates.remove(response.sessionId) ?? const [];
     if (_sessionsBeingCreated == 0) {
       _earlyUpdates.clear();
@@ -571,6 +578,7 @@ final class AcpClientApplication {
   }
 
   Future<AcpSession> loadSession(LoadSessionCommand command) async {
+    final generation = _generation;
     // Буфер заводится до отправки: реплей может прийти раньше, чем `await`
     // вернёт управление.
     final replay = <_BufferedUpdate>[];
@@ -594,6 +602,7 @@ final class AcpClientApplication {
       }
     }
 
+    _requireCurrentGeneration(generation);
     final replayed = SessionStateMachine.replayHistory(
       AcpSession(
         id: command.sessionId,
@@ -1018,6 +1027,35 @@ final class AcpClientApplication {
     return cancelled.turns.last;
   }
 
+  /// Отключает прежнее назначение до открытия следующего (D4).
+  /// Даже отказ фабрики нового транспорта не должен оставить агенту доступ
+  /// к локальным операциям или привязать его сессии к другому проекту.
+  Future<void> disconnectWorkspace({Duration? closeTimeout}) async {
+    if (_disposed) return;
+    _generation++;
+    final previous = _transport;
+    _dropPendingApprovals('ACP workspace was disconnected.');
+    _pendingPermissionRequests.clear();
+    _handledPermissionRequests.clear();
+    _failPendingRequests(
+      const AcpClientApplicationException('ACP workspace was disconnected.'),
+    );
+    _resetTerminalOutputs(reason: 'connection_changed', publish: false);
+    _sessions.clear();
+    _sessionReplays.clear();
+    _earlyUpdates.clear();
+    _interruptedTurns.clear();
+    if (_connectionState is! ClientConnectionDisconnected) {
+      _transitionConnection(const ConnectionStateEvent.disconnect());
+    }
+    await Future.wait([
+      _inboundSubscription.cancel(),
+      _eventSubscription.cancel(),
+      previous.close(timeout: closeTimeout),
+      ..._pendingTerminalKills,
+    ]);
+  }
+
   /// Переподключение на транспорт из фабрики.
   ///
   /// Параллельные вызовы не сериализуются очередью. Начиная с
@@ -1074,6 +1112,7 @@ final class AcpClientApplication {
       replacement,
       closeTimeout: command.closeTimeout,
       terminalRunner: _runnerFor(command.terminal),
+      remoteWorkspace: command.remoteWorkspace,
     );
 
     return _establishConnection(generation);
@@ -1327,6 +1366,7 @@ final class AcpClientApplication {
     AcpTransport transport, {
     Duration? closeTimeout,
     TerminalProcessRunner? terminalRunner,
+    required bool remoteWorkspace,
   }) async {
     // Поколение растёт до первого `await` ниже: операции, ещё идущие на
     // старом транспорте, увидят новое поколение, как только продолжатся,
@@ -1391,7 +1431,8 @@ final class AcpClientApplication {
     _transport = transport;
     // Раннер меняется вместе с транспортом и поколением: `initialize` нового
     // соединения и `terminal/create` нового агента видят один раннер (D6).
-    _terminalProcessRunner = terminalRunner;
+    _remoteWorkspace = remoteWorkspace;
+    _terminalProcessRunner = remoteWorkspace ? null : terminalRunner;
     _bindTransport();
     return generation;
   }
@@ -2018,10 +2059,14 @@ final class AcpClientApplication {
   /// `openspec/changes/add-acp-fs-client-support/design.md`, Decision 1):
   /// working-directory containment is the only gate.
   Future<void> _handleReadTextFileRequest(JsonRpcRequest request) async {
+    final generation = _generation;
+    final lossEpoch = _connectionLossEpoch;
     final reader = _textFileReader;
     if (reader == null) {
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsReadTextFileMethod,
         error: const AcpProtocolError.internalError(
           'fs/read_text_file is not supported by this client.',
@@ -2037,6 +2082,8 @@ final class AcpClientApplication {
       if (session == null) {
         await _sendAcpMethodError(
           request.id,
+          generation: generation,
+          lossEpoch: lossEpoch,
           method: fsReadTextFileMethod,
           error: AcpProtocolError.invalidAcpParams(
             method: fsReadTextFileMethod,
@@ -2055,12 +2102,15 @@ final class AcpClientApplication {
         line: readRequest.line,
         limit: readRequest.limit,
       );
-      await _sendTracedMessage(
+      await _sendOperationResponse(
+        generation,
+        fsReadTextFileMethod,
         encodeAcpResponse(
           id: request.id,
           method: fsReadTextFileMethod,
           result: ReadTextFileResponse(content: content),
         ),
+        lossEpoch: lossEpoch,
       );
     } on PathOutsideWorkingDirectoryFailure catch (error) {
       _recordDiagnostic(
@@ -2071,6 +2121,8 @@ final class AcpClientApplication {
       );
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsReadTextFileMethod,
         error: AcpProtocolError.invalidAcpParams(
           method: fsReadTextFileMethod,
@@ -2080,12 +2132,16 @@ final class AcpClientApplication {
     } on FsNotFoundFailure catch (error) {
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsReadTextFileMethod,
         error: AcpProtocolError.resourceNotFound('$error'),
       );
     } on FsIoFailure catch (error) {
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsReadTextFileMethod,
         error: AcpProtocolError.internalError(error.message),
       );
@@ -2099,6 +2155,8 @@ final class AcpClientApplication {
       );
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsReadTextFileMethod,
         error: AcpProtocolError.internalError('Failed to read file: $error'),
       );
@@ -2108,10 +2166,14 @@ final class AcpClientApplication {
   /// Handles an incoming `fs/write_text_file` request — see
   /// [_handleReadTextFileRequest] for why there is no approval step.
   Future<void> _handleWriteTextFileRequest(JsonRpcRequest request) async {
+    final generation = _generation;
+    final lossEpoch = _connectionLossEpoch;
     final writer = _textFileWriter;
     if (writer == null) {
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsWriteTextFileMethod,
         error: const AcpProtocolError.internalError(
           'fs/write_text_file is not supported by this client.',
@@ -2127,6 +2189,8 @@ final class AcpClientApplication {
       if (session == null) {
         await _sendAcpMethodError(
           request.id,
+          generation: generation,
+          lossEpoch: lossEpoch,
           method: fsWriteTextFileMethod,
           error: AcpProtocolError.invalidAcpParams(
             method: fsWriteTextFileMethod,
@@ -2150,12 +2214,15 @@ final class AcpClientApplication {
           'requestId': request.id.toJsonValue(),
         },
       );
-      await _sendTracedMessage(
+      await _sendOperationResponse(
+        generation,
+        fsWriteTextFileMethod,
         encodeAcpResponse(
           id: request.id,
           method: fsWriteTextFileMethod,
           result: const WriteTextFileResponse(),
         ),
+        lossEpoch: lossEpoch,
       );
     } on PathOutsideWorkingDirectoryFailure catch (error) {
       _recordDiagnostic(
@@ -2166,6 +2233,8 @@ final class AcpClientApplication {
       );
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsWriteTextFileMethod,
         error: AcpProtocolError.invalidAcpParams(
           method: fsWriteTextFileMethod,
@@ -2175,6 +2244,8 @@ final class AcpClientApplication {
     } on FsIoFailure catch (error) {
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsWriteTextFileMethod,
         error: AcpProtocolError.internalError(error.message),
       );
@@ -2188,6 +2259,8 @@ final class AcpClientApplication {
       );
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsWriteTextFileMethod,
         error: AcpProtocolError.internalError('Failed to write file: $error'),
       );
@@ -2356,7 +2429,7 @@ final class AcpClientApplication {
         },
       );
 
-      final responseSent = _sendTerminalResponse(
+      final responseSent = _sendOperationResponse(
         generation,
         terminalCreateMethod,
         encodeAcpResponse(
@@ -2448,7 +2521,7 @@ final class AcpClientApplication {
         outputRequest.terminalId,
       );
 
-      await _sendTerminalResponse(
+      await _sendOperationResponse(
         generation,
         terminalOutputMethod,
         encodeAcpResponse(
@@ -2550,7 +2623,7 @@ final class AcpClientApplication {
           'running.',
         ),
       };
-      await _sendTerminalResponse(
+      await _sendOperationResponse(
         generation,
         lossEpoch: lossEpoch,
         terminalWaitForExitMethod,
@@ -2643,7 +2716,7 @@ final class AcpClientApplication {
 
       await handle.kill();
 
-      await _sendTerminalResponse(
+      await _sendOperationResponse(
         generation,
         lossEpoch: lossEpoch,
         terminalKillMethod,
@@ -2744,7 +2817,7 @@ final class AcpClientApplication {
         handle,
       );
 
-      await _sendTerminalResponse(
+      await _sendOperationResponse(
         generation,
         lossEpoch: lossEpoch,
         terminalReleaseMethod,
@@ -2870,7 +2943,7 @@ final class AcpClientApplication {
     }
   }
 
-  /// Отправляет ответ на `terminal/*`, только если он ещё нужен (D15).
+  /// Отправляет ответ на `fs/*` или `terminal/*`, только если он ещё нужен (D15).
   ///
   /// Почему: обработчики `kill`/`release`/`wait_for_exit` ждут процесс, и за
   /// это время Reconnect может заменить транспорт. Нумерация JSON-RPC id у
@@ -2881,18 +2954,18 @@ final class AcpClientApplication {
   /// Обрыв без смены поколения (Failed/Disconnected на том же транспорте)
   /// поколение не меняет, поэтому обработчик передаёт [lossEpoch] — значение
   /// `_connectionLossEpoch` на момент запроса; если счётчик вырос, ответ
-  /// устарел (см. [_isStaleTerminalResponse]). `null` — сверяется только
+  /// устарел (см. [_isStaleOperationResponse]). `null` — сверяется только
   /// поколение.
   ///
   /// [method] и id ответа попадают в запись `event_ignored` (§16): по ним
   /// видно, какой именно запрос остался без ответа; секретов в них нет.
-  Future<void> _sendTerminalResponse(
+  Future<void> _sendOperationResponse(
     int generation,
     String method,
     JsonRpcResponse message, {
     int? lossEpoch,
   }) {
-    if (_isStaleTerminalResponse(
+    if (_isStaleOperationResponse(
       generation,
       method,
       message.id,
@@ -2914,7 +2987,7 @@ final class AcpClientApplication {
   /// Счётчик [_connectionLossEpoch] растёт при каждой потере соединения (§9, D15) и не путает «обрыв после запроса»
   /// с запросом, принятым уже в новом соединении: тот несёт свежую эпоху.
   /// `null` — вызывающий не ждал и сверяет только поколение.
-  bool _isStaleTerminalResponse(
+  bool _isStaleOperationResponse(
     int generation,
     String method,
     JsonRpcId id, {
@@ -2927,7 +3000,9 @@ final class AcpClientApplication {
       return false;
     }
     _logStaleEvent(
-      'terminal_response',
+      method == fsReadTextFileMethod || method == fsWriteTextFileMethod
+          ? 'fs_response'
+          : 'terminal_response',
       generation,
       method: method,
       requestId: id,
@@ -2943,10 +3018,10 @@ final class AcpClientApplication {
     int? generation,
     int? lossEpoch,
   }) async {
-    // Ошибка на `terminal/*` тоже принадлежит соединению запроса (D15);
-    // [generation] и [lossEpoch] передают только обработчики `terminal/*`.
+    // Ошибка локальной операции тоже принадлежит соединению запроса (D15);
+    // [generation] и [lossEpoch] передают обработчики `fs/*` и `terminal/*`.
     if (generation != null &&
-        _isStaleTerminalResponse(
+        _isStaleOperationResponse(
           generation,
           method,
           id,

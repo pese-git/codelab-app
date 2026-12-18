@@ -23,6 +23,7 @@ import 'package:codelab_client_core/codelab_client_core.dart'
         ConfigTransportResolver,
         InMemoryThemeLibrary,
         ThemeLibrary,
+        ProfileWorkspace,
         ProfileSecretSource,
         ProfileSecrets,
         ProfileStore,
@@ -2606,6 +2607,8 @@ AcpTransport _createWebSocketTransport(WebSocketAcpTransportConfig config) =>
 /// нет, поэтому выбирается проект.
 String? _focusFolder(Scope scope) {
   final workspace = scope.resolve<ClientWorkspace>().current;
+  // Путь агента никогда не образует слой локальной конфигурации (D3).
+  if (workspace.profile?.isRemote == true) return null;
   final active = workspace.activeSessionId;
   if (active != null) {
     for (final summary in workspace.sessions) {

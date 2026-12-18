@@ -18,6 +18,7 @@ class CodeLabPromptComposer extends StatefulWidget {
     this.onCancel,
     this.initialPrompt = '',
     this.draftRevision = 0,
+    this.onDraftPresenceChanged,
     this.placeholder,
     this.isSubmitting = false,
     this.canCancel = false,
@@ -49,6 +50,10 @@ class CodeLabPromptComposer extends StatefulWidget {
   /// осталось бы пустым (найдено e2e R-20, change
   /// `add-command-palette-agent-commands`).
   final int draftRevision;
+
+  /// Хосту для предупреждения о потере ввода при смене проекта (D4).
+  /// Содержимое черновика остаётся у контроллера.
+  final ValueChanged<bool>? onDraftPresenceChanged;
 
   /// Подсказка пустого поля; `null` — текст кита («Message the agent»,
   /// `add-desktop-localization`, D4).
@@ -386,6 +391,7 @@ class _AcpPromptComposerState extends State<CodeLabPromptComposer> {
   }
 
   void _handleTextChanged() {
+    widget.onDraftPresenceChanged?.call(_controller.text.isNotEmpty);
     if (_inlineTriggerEnabled) {
       final detected = _detectTriggerStart();
       if (detected != _triggerStart) {

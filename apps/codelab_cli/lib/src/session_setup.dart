@@ -34,6 +34,12 @@ Future<SessionHandle> openCliSession(
   String? resume,
   bool last = false,
 }) async {
+  if (resume != null || last) {
+    await pageRemoteSessions(
+      workspace,
+      until: resume == null ? null : SessionId(resume),
+    );
+  }
   if (resume != null) {
     return workspace.loadSession(SessionId(resume), cwd: cwd);
   }
@@ -42,7 +48,9 @@ Future<SessionHandle> openCliSession(
   }
   final sessions = [
     for (final summary in workspace.current.sessions)
-      if (summary.cwd == cwd) summary,
+      if (workspace.current.profile?.remoteCwd?.matches(summary.cwd) ??
+          (summary.cwd == cwd))
+        summary,
   ];
   if (sessions.isEmpty) {
     throw SessionSetupError('No session to continue in $cwd.');
@@ -53,6 +61,27 @@ Future<SessionHandle> openCliSession(
         : a,
   );
   return workspace.loadSession(latest.id, cwd: cwd);
+}
+
+/// Клиент загружает только подтверждённые для этой цели id. Даже пустая
+/// после фильтрации страница может вести к нужной сессии. Ограничиваем
+/// цепочку курсоров, как /sessions, чтобы агент не зациклил запуск.
+Future<void> pageRemoteSessions(
+  ClientWorkspace workspace, {
+  SessionId? until,
+}) async {
+  final target = workspace.current.profile;
+  if (target?.isRemote != true) return;
+  for (var page = 0; page < 10 && workspace.current.hasMoreSessions; page++) {
+    if (until != null &&
+        workspace.current.sessions.any((row) => row.id == until)) {
+      return;
+    }
+    await workspace.loadMoreSessions();
+    if (workspace.current.profile != target) {
+      throw const SessionSetupError('The agent profile changed.');
+    }
+  }
 }
 
 /// Устанавливает опцию конфигурации [name] (`model`, `mode`) значением

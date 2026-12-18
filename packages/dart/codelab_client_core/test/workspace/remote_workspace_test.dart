@@ -22,6 +22,63 @@ final _other = _remote.copyWith(args: ['-T', 'two']);
 
 void main() {
   test(
+    'у WebSocket метка меняется без смены цели, адрес, ссылка и экземпляр — со сменой',
+    () {
+      final profile = WebSocketProfile(
+        id: 'agent',
+        label: 'remote',
+        uri: Uri.parse('wss://one.test/acp'),
+        remoteCwd: _remote.remoteCwd,
+        instanceId: '0123456789abcdef0123456789abcdef',
+      );
+      expect(profile.sameWorkspaceAs(profile.copyWith(label: 'new')), isTrue);
+      for (final target in [
+        profile.copyWith(uri: Uri.parse('wss://two.test/acp')),
+        profile.copyWith(tokenRef: 'env:TEST'),
+        profile.copyWith(id: 'other'),
+        profile.copyWith(instanceId: 'abcdef0123456789abcdef0123456789'),
+        profile.copyWith(remoteCwd: RemoteCwd.parse('/other')),
+        profile.copyWith(remoteCwd: null, instanceId: null),
+        _remote,
+      ]) {
+        expect(profile.sameWorkspaceAs(target), isFalse);
+        expect(target.sameWorkspaceAs(profile), isFalse);
+      }
+    },
+  );
+
+  test(
+    'принятые параметры ssh нельзя заменить через исходный список и окружение',
+    () async {
+      final rig = GatedWorkspace();
+      addTearDown(rig.dispose);
+      final args = ['one'];
+      final env = {'host': 'one'};
+      final target = _remote.copyWith(args: args, env: env);
+      await rig.workspace.connect(target, projectDirectory: '/work');
+      args[0] = 'two';
+      env['host'] = 'two';
+      final accepted = rig.workspace.current.profile! as StdioProfile;
+      expect(accepted.args, ['one']);
+      expect(accepted.env, {'host': 'one'});
+      await rig.workspace.ensureAgent('/work', profile: target);
+      expect(rig.resolver.directories, hasLength(2));
+    },
+  );
+
+  test('смена на локальный профиль требует явного выбора папки', () async {
+    final rig = GatedWorkspace();
+    addTearDown(rig.dispose);
+    await rig.workspace.connect(_remote, projectDirectory: '/work');
+    await expectLater(
+      rig.workspace.reconnect(profile: gatedProfile),
+      throwsA(isA<ClientWorkspaceException>()),
+    );
+    expect(rig.workspace.current.profile, _remote);
+    expect(rig.resolver.directories, ['/work']);
+  });
+
+  test(
     'разные цели не делят ensureAgent и позднее открытие не возвращает старую',
     () async {
       final rig = GatedWorkspace();
@@ -78,6 +135,51 @@ void main() {
     expect(kit.current.projectDirectory, '/work');
   });
 
+  test(
+    'старый список завершается уже после перехода на нового агента',
+    () async {
+      final agent = KitAgent(
+        capabilities: const AgentCapabilities(
+          sessionCapabilities: SessionCapabilities(
+            list: SessionListCapabilities(),
+          ),
+        ),
+      );
+      addTearDown(agent.dispose);
+      final kit = agent.workspace;
+      final requested = agent.next(sessionListMethod);
+      final first = kit.connect(_remote, projectDirectory: '/work');
+      await requested;
+      agent.restartAgent();
+      await kit.connect(_other, projectDirectory: '/work');
+      await first;
+      expect(kit.current.profile, _other);
+      expect(kit.current.hasMoreSessions, isFalse);
+      expect(kit.current.sessions, isEmpty);
+      expect(agent.diagnostics, isEmpty);
+    },
+  );
+
+  test(
+    'запись локального снимка завершается до открытия удалённого транспорта',
+    () async {
+      final store = _LocalStore()..writeGate = Completer<void>();
+      final agent = KitAgent(snapshots: store);
+      addTearDown(agent.dispose);
+      final kit = agent.workspace;
+      kit.startWithoutRestore();
+      await agent.start();
+      expect(store.calls, ['write']);
+      agent.restartAgent();
+      final switching = kit.connect(_remote, projectDirectory: '/work');
+      expect(agent.transport.sentMessages, isEmpty);
+      store.writeGate!.complete();
+      await switching;
+      expect(store.calls, ['write']);
+      expect(kit.current.profile, _remote);
+    },
+  );
+
   test('чужая страница не даёт прав на id и не теряет курсор', () async {
     final agent = KitAgent(
       capabilities: const AgentCapabilities(
@@ -130,7 +232,7 @@ void main() {
     final loading = kit.loadSession(const SessionId('ok'), cwd: '/work/');
     final request = await load;
     expect(request.params, containsPair('cwd', '/work'));
-    agent.respond(request, {});
+    agent.respond(request, const LoadSessionResponse().toJson());
     await loading;
   });
 
@@ -171,6 +273,7 @@ void main() {
       final kit = agent.workspace;
       await kit.connect(_remote, projectDirectory: '/work');
       final old = await agent.newSession('same');
+      final operations = kit.sessionOperations;
       final turn = await agent.prompt(old, 'running');
       expect(await old.send('queued'), isA<PromptQueued>());
       agent.restartAgent(capabilities: _withLoad);
@@ -182,6 +285,16 @@ void main() {
       final fresh = await agent.newSession('same');
       expect(fresh, isNot(same(old)));
       expect(fresh.current.queue, isEmpty);
+      final denied = throwsA(isA<ClientWorkspaceException>());
+      await expectLater(old.send('stale'), denied);
+      await expectLater(old.cancel(), denied);
+      await expectLater(operations.load(_id, cwd: '/work'), denied);
+      await expectLater(kit.sessionOperations.load(_id, cwd: '/other'), denied);
+      await expectLater(
+        kit.sessionOperations.delete(const SessionId('foreign'), cwd: '/work'),
+        denied,
+      );
+
       expect(
         agent.transport.sentMessages.whereType<JsonRpcRequest>().map(
           (r) => r.method,
@@ -262,6 +375,7 @@ final class _LocalStore
     implements WorkspaceSnapshotStore, SessionOrganizationStore {
   final calls = <String>[];
   Completer<String?>? readGate;
+  Completer<void>? writeGate;
   @override
   Future<String?> read() async {
     calls.add('read');
@@ -269,7 +383,11 @@ final class _LocalStore
   }
 
   @override
-  Future<void> write(String snapshot) async => calls.add('write');
+  Future<void> write(String snapshot) async {
+    calls.add('write');
+    await writeGate?.future;
+  }
+
   @override
   Future<void> clear() async => calls.add('clear');
   @override

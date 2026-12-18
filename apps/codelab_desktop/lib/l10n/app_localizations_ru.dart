@@ -1127,6 +1127,39 @@ class AppLocalizationsRu extends AppLocalizations {
       'Разбираются как в командной оболочке: кавычки и экранирование работают.';
 
   @override
+  String shellRemoteProject(String path) {
+    return 'Удалённо · $path';
+  }
+
+  @override
+  String get shellRemoteApproval => 'Выполняется на машине агента';
+
+  @override
+  String get shellRemoteUnavailable =>
+      'Выберите другой профиль в настройках подключения.';
+
+  @override
+  String get shellSwitchWorkspace =>
+      'Смена проекта закроет сессии и удалит черновики и очередь сообщений. Удалённые задачи могут продолжить работу.';
+
+  @override
+  String get addProfileWorkspace => 'Проект';
+
+  @override
+  String get addProfileRemote => 'Использовать папку на машине агента';
+
+  @override
+  String get addProfileRemotePath => 'Удалённая папка';
+
+  @override
+  String get addProfileRemoteNote =>
+      'Агент должен сам работать с файлами и командами. Перед сохранением обновите CLI и Desktop вместе и сделайте копию profiles.json. Старые версии не смогут прочитать файл.';
+
+  @override
+  String get addProfileRemoteError =>
+      'Введите абсолютный путь к папке ниже корня без сегментов . и ..';
+
+  @override
   String get addProfileRunInProject => 'Запускать в папке проекта';
 
   @override

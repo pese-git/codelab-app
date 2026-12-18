@@ -102,6 +102,9 @@ abstract interface class ReplContext {
   /// в это время не место (решение Q14, D17).
   bool get turnRunning;
 
+  /// Неотправленный текст после ввода команды или в редакторе под пикером.
+  bool get hasDraft;
+
   /// Есть терминал с посимвольным вводом; без него мастер невозможен.
   bool get hasTerminal;
 

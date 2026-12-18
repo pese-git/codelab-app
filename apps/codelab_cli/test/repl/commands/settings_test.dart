@@ -641,7 +641,7 @@ void accessTests() {
 
       for (final line in ['/settings agent.effort high', '/provider list']) {
         repl.line(line);
-        await repl.waitText('read-only for a remote agent');
+        await repl.waitText('managed by codelab-agent');
       }
       expect(repl.setup.scopeSeen, isEmpty);
       expect(repl.setup.listCalls, isEmpty);

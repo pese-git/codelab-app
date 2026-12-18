@@ -75,7 +75,11 @@ abstract interface class AgentBackend {
   Future<ClientConnectionState> connect(
     AcpTransport transport, {
     TerminalRunnerChoice terminal = const ApplicationTerminalRunner(),
+    bool remoteWorkspace = false,
   });
+
+  /// D4. Отвязать старую сторону ещё до попытки открытия нового транспорта.
+  Future<void> disconnectWorkspace();
 
   Future<ClientConnectionState> reconnect(ReconnectCommand command);
 
@@ -196,7 +200,15 @@ final class AcpClientBackend implements AgentBackend {
   Future<ClientConnectionState> connect(
     AcpTransport transport, {
     TerminalRunnerChoice terminal = const ApplicationTerminalRunner(),
-  }) => _application.connect(transport, terminal: terminal);
+    bool remoteWorkspace = false,
+  }) => _application.connect(
+    transport,
+    terminal: terminal,
+    remoteWorkspace: remoteWorkspace,
+  );
+
+  @override
+  Future<void> disconnectWorkspace() => _application.disconnectWorkspace();
 
   @override
   Future<ClientConnectionState> reconnect(ReconnectCommand command) =>

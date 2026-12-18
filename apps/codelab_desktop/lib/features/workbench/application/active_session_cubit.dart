@@ -346,18 +346,32 @@ final class ActiveSessionCubit extends ShellPartCubit<ActiveSessionState> {
     _stoppingJobs.removeWhere(
       (key) => key.$1 == session.id.value && !_liveJobs.containsKey(key.$2),
     );
+    // D4. Отложенный обработчик прежнего виджета не может отвечать
+    // одноимённой сессии на следующем сервере.
+    final owner = _workspace.session(session.id);
+    bool current() =>
+        owner != null && identical(owner, _workspace.session(session.id));
     return transcriptRowsOf(
       view?.transcript ?? const [],
       cwd: session.cwd,
       isRunning: view?.status == SessionStatusView.running,
       approvalsEnabled: approvalsEnabled ?? !state.isRespondingToApproval,
-      onApprovalSelected: _onApprovalSelected,
-      onRetry: canRetry ? () => unawaited(retryTurn()) : null,
+      onApprovalSelected: (approval, optionId) {
+        if (current()) _onApprovalSelected(approval, optionId);
+      },
+      onRetry: canRetry
+          ? () {
+              if (current()) unawaited(retryTurn());
+            }
+          : null,
       l10n: _l10n,
       // Сессия фиксируется при сборке строки: нажатие остановит задачу
       // именно этой ленты, даже если пользователь успел переключиться.
-      onStopBackground: (toolCallId) =>
-          unawaited(stopBackgroundJob(session.id.value, toolCallId)),
+      onStopBackground: (toolCallId) {
+        if (current()) {
+          unawaited(stopBackgroundJob(session.id.value, toolCallId));
+        }
+      },
       isStoppingBackground: (toolCallId) =>
           _stoppingJobs.contains((session.id.value, toolCallId.value)),
     );
@@ -720,7 +734,7 @@ final class ActiveSessionCubit extends ShellPartCubit<ActiveSessionState> {
     } on Object {
       // Ошибка уже записана диагностикой kit.
     }
-    if (isClosed) return;
+    if (isClosed || !identical(handle, _workspace.session(sessionId))) return;
     // Кнопки других одобрений гасились на время ответа (`approvalsEnabled`),
     // а лента пересобирается только по `sessionChanges`. Если после ответа
     // нового кадра нет, оставшееся одобрение так и осталось бы выключенным и

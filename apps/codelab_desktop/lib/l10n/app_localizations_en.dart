@@ -1110,6 +1110,39 @@ class AppLocalizationsEn extends AppLocalizations {
       'Parsed like a shell: quotes and escapes work.';
 
   @override
+  String shellRemoteProject(String path) {
+    return 'Remote · $path';
+  }
+
+  @override
+  String get shellRemoteApproval => 'Runs on the agent machine';
+
+  @override
+  String get shellRemoteUnavailable =>
+      'Choose another profile in Connection settings.';
+
+  @override
+  String get shellSwitchWorkspace =>
+      'Switching projects closes all sessions and discards drafts and queued prompts. Remote tasks may keep running.';
+
+  @override
+  String get addProfileWorkspace => 'Project';
+
+  @override
+  String get addProfileRemote => 'Use a folder on the agent machine';
+
+  @override
+  String get addProfileRemotePath => 'Remote folder';
+
+  @override
+  String get addProfileRemoteNote =>
+      'The agent must handle files and commands. Update CLI and Desktop together and back up profiles.json before saving. Older versions cannot read the file.';
+
+  @override
+  String get addProfileRemoteError =>
+      'Enter an absolute folder path below the root without . or .. segments.';
+
+  @override
   String get addProfileRunInProject => 'Run in the project folder';
 
   @override

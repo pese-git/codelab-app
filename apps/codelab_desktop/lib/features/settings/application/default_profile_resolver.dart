@@ -1,32 +1,53 @@
 import 'package:codelab_client_acp/codelab_client_acp.dart' show Logger;
 import 'package:codelab_client_core/codelab_client_core.dart'
-    show ConnectionProfile, ProfileStore, usableStoredProfiles;
+    show
+        ConnectionProfile,
+        ProfileStore,
+        ProfileWorkspace,
+        usableStoredProfiles;
 
 import '../../../core/platform/connection_preferences.dart';
 import 'embedded_profile.dart';
 
-/// Выбор профиля по умолчанию: сохранённый id или встроенный агент.
-///
-/// Почему отдельный класс: правило D5 нужно и рабочему месту (профиль до
-/// первого старта агента), и странице «Connection»; одно
-/// правило в одном месте не даёт им разойтись. Без явного выбора
-/// (`codelab.connection.default_profile`) профиль по умолчанию — встроенный
-/// агент, как у CLI без `--agent` (решение Q1; design.md change
-/// `add-app-settings-shell`, D5, D21).
-///
-/// Для чего: [resolve] читает сохранённый id и ищет профиль среди пригодных
-/// записей `profiles.json` (`usableStoredProfiles`: запись `default` не
-/// участвует). Файл читается только когда id задан, поэтому новая установка
-/// не трогает диск.
-///
-/// Как использовать: [resolve] не бросает исключений. Сбой чтения файла или
-/// настроек — тоже встроенный агент: подключаться при этом можно, а правка
-/// файла и сброс ключа — только явное действие пользователя на странице.
-/// Исключение — id, которого в читаемом файле больше нет: ключ удаляется
-/// (spec app-settings «Список профилей на странице «Connection»»). Оба
-/// случая пишутся в журнал: `connection_profile.default_reset` (info) и
-/// `connection_profile.default_unresolved` (warning, только имя типа
-/// ошибки; D17, AGENTS.md §16).
+/// Автостарт другого назначения мог бы открыть локальные ресурсы агенту.
+/// До явного выбора блокируем запуск, не стирая ключ (D2).
+final class DefaultProfileUnavailable implements Exception {
+  const DefaultProfileUnavailable();
+}
+
+final _marker = RegExp(r'^remote:([^:]+):([a-f0-9]{32})$');
+
+/// В preferences попадает только идентификатор записи, без пути и адреса.
+String defaultProfileKey(ConnectionProfile profile) {
+  if (!profile.isRemote) return profile.id;
+  final instance = profile.instanceId;
+  if (instance == null) throw const DefaultProfileUnavailable();
+  return 'remote:${profile.id}:$instance';
+}
+
+/// Возвращает null только для исчезнувшего обычного id. Для старых профилей
+/// с двоеточием важен весь ключ, а не один префикс.
+ConnectionProfile? storedDefault(String key, List<ConnectionProfile> stored) {
+  final exact = stored.where((p) => p.id == key).firstOrNull;
+  final match = _marker.firstMatch(key);
+  if (exact != null) {
+    if (exact.isRemote || match != null) {
+      throw const DefaultProfileUnavailable();
+    }
+    return exact;
+  }
+  if (match != null) {
+    final remote = stored.where((p) => p.id == match[1]).firstOrNull;
+    if (remote != null && remote.isRemote && remote.instanceId == match[2]) {
+      return remote;
+    }
+  }
+  if (key.startsWith('remote:')) throw const DefaultProfileUnavailable();
+  return null;
+}
+
+/// Единый выбор профиля для автозапуска и страниц настроек. Недоступная
+/// удалённая цель требует явного решения пользователя (D2).
 final class DefaultProfileResolver {
   DefaultProfileResolver({
     required ProfileStore store,
@@ -41,27 +62,27 @@ final class DefaultProfileResolver {
   final Logger? _logger;
 
   Future<ConnectionProfile> resolve() async {
+    String? id;
     try {
-      final id = await _preferences.loadDefaultProfileId();
+      id = await _preferences.loadDefaultProfileId();
       if (id == null || id == embeddedProfileId) {
         return embeddedConnectionProfile;
       }
       final stored = usableStoredProfiles(await _store.load()).usable;
-      for (final profile in stored) {
-        if (profile.id == id) {
-          return profile;
-        }
-      }
+      final profile = storedDefault(id, stored);
+      if (profile != null) return profile;
       // Профиль удалили (например, из CLI): ключ без профиля сбрасывается.
       await _preferences.saveDefaultProfileId(null);
       _logger?.info('connection_profile.default_reset');
     } on Object catch (error) {
-      // Битый файл или недоступное хранилище не мешают подключиться к
-      // встроенному агенту; причину покажет страница «Connection».
       _logger?.warning(
         'connection_profile.default_unresolved',
         context: {'error_type': error.runtimeType.toString()},
       );
+      if (error is DefaultProfileUnavailable ||
+          id?.startsWith('remote:') == true) {
+        throw const DefaultProfileUnavailable();
+      }
     }
     return embeddedConnectionProfile;
   }

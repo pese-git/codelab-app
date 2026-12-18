@@ -209,9 +209,8 @@ final class SessionsCubit extends ShellPartCubit<SessionsState> {
     // Та же функция ожидания, что у старта (D3): сессия в первые
     // миллисекунды после запуска не должна открывать выбор папки, пока
     // проект восстанавливается.
-    final project = _settings.projectRestoreFinished
-        ? _settings.projectDirectory
-        : await _settings.awaitProject();
+    if (!_settings.projectRestoreFinished) await _settings.awaitProject();
+    final project = _connection.sessionProject;
     if (isClosed) return;
     if (project == null) {
       _diagnostics.record(
@@ -248,6 +247,8 @@ final class SessionsCubit extends ShellPartCubit<SessionsState> {
       session = _application.sessionById(handle.id);
     } on Object catch (error) {
       if (isClosed) return;
+      if (_connection.generation != generation) return;
+      _connection.reportRemoteFailure();
       _diagnostics.recordFailure(
         'Failed to create ACP session',
         error,
@@ -665,7 +666,9 @@ final class SessionsCubit extends ShellPartCubit<SessionsState> {
   ) async {
     // Папка WebSocket-агента — путь на его стороне, локально её не проверить
     // (как в `ConnectionCubit._failIfProjectDirectoryMissing`).
-    final remote = _connection.state.shownProfile is WebSocketProfile;
+    final remote =
+        _connection.isRemote ||
+        _connection.state.shownProfile is WebSocketProfile;
     final missing = remote
         ? null
         : await _settings.missingProjectDirectory(cwd);
@@ -711,6 +714,9 @@ final class SessionsCubit extends ShellPartCubit<SessionsState> {
     try {
       await _workspace.loadSession(SessionId(sessionId), cwd: cwd);
     } on Object {
+      if (_connection.generation == generation) {
+        _connection.reportRemoteFailure();
+      }
       return;
     }
     if (isClosed) return;
@@ -719,6 +725,25 @@ final class SessionsCubit extends ShellPartCubit<SessionsState> {
       return;
     }
     _select(sessionId, byUser: false);
+  }
+
+  // D4. Совпадающие id двух серверов не означают, что это одна сессия.
+  void retireWorkspace() {
+    _focusIntent++;
+    _openSessions = const [];
+    _availableSummaries = const [];
+    _availableCwd = const {};
+    _deleted.clear();
+    _detached = const {};
+    _workspaceRows = '';
+    _hasMore = false;
+    _pendingRoot = null;
+    emit(
+      SessionsState(
+        currentSessionLabel: _l10n.workbenchNoActiveSession,
+        currentSessionDetail: '',
+      ),
+    );
   }
 
   void _handleWorkspaceState(WorkspaceState workspace) {

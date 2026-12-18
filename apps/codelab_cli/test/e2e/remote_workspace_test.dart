@@ -131,6 +131,7 @@ void main() async {
       ['-a', address, '--remote-cwd', cwd, '-f', 'prompt'],
       environment: env,
       workingDirectory: temp.path,
+      entry: CliEntry.production,
     );
     expect(result.exitCode, 0);
     expect(result.stdout, 'remote answer\n');
@@ -145,24 +146,18 @@ void main() async {
   test(
     'temporary remote override pages before resume and preserves the profile',
     () async {
-      final added = await CliProcess.run([
-        'profiles',
-        'add',
-        'dev',
-        address,
-      ], environment: env);
+      final added = await CliProcess.run(
+        ['profiles', 'add', 'dev', address],
+        environment: env,
+        entry: CliEntry.production,
+      );
       expect(added.exitCode, 0);
       final before = await profiles.readAsString();
-      final result = await CliProcess.run([
-        '-a',
-        'dev',
-        '--remote-cwd',
-        cwd,
-        '--resume',
-        'saved',
-        '-p',
-        'hi',
-      ], environment: env);
+      final result = await CliProcess.run(
+        ['-a', 'dev', '--remote-cwd', cwd, '--resume', 'saved', '-p', 'hi'],
+        environment: env,
+        entry: CliEntry.production,
+      );
       expect(result.exitCode, 0);
       expect(result.stdout, 'remote answer\n');
       verifyRemote();
@@ -177,16 +172,21 @@ void main() async {
 
   for (final tui in [false, true]) {
     test(
-      'remote --continue in ${tui ? "TUI" : "REPL"} leaves recents alone',
+      'saved remote stdio --continue in ${tui ? "TUI" : "REPL"} leaves recents alone',
       () async {
-        final added = await CliProcess.run([
-          'profiles',
-          'add',
-          'build',
-          address,
-          '--remote-cwd',
-          cwd,
-        ], environment: env);
+        final relay = '$appDirectory/test/e2e/support/remote_stdio.dart';
+        final added = await CliProcess.run(
+          [
+            'profiles',
+            'add',
+            'build',
+            'stdio:"${dartExecutable()}" "$relay" ${Uri.parse(address).port}',
+            '--remote-cwd',
+            cwd,
+          ],
+          environment: env,
+          entry: CliEntry.production,
+        );
         expect(added.exitCode, 0);
         final process = await PtyProcess.start(dartExecutable(), [
           await CliProcess.kernelOf(CliEntry.production),
