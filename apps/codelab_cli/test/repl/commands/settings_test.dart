@@ -13,7 +13,7 @@
 import 'package:codelab_cli/codelab_cli.dart';
 import 'package:codelab_cli/src/setup/settings_screen.dart';
 import 'package:codelab_client_core/codelab_client_core.dart'
-    show ConnectionProfile, StdioProfile;
+    show ConnectionProfile, RemoteCwd, StdioProfile;
 import 'package:codelab_setup/codelab_setup.dart';
 import 'package:test/test.dart';
 
@@ -626,6 +626,26 @@ void accessTests() {
         isNull,
         reason: 'нет runInProjectDirectory',
       );
+    });
+
+    test('удалённый stdio не даёт доступа к локальным настройкам', () async {
+      await open(
+        StdioProfile(
+          id: 'remote',
+          label: 'Remote',
+          command: 'codelab-agent',
+          args: const ['serve', '--stdio'],
+          remoteCwd: RemoteCwd.parse('/work'),
+        ),
+      );
+
+      for (final line in ['/settings agent.effort high', '/provider list']) {
+        repl.line(line);
+        await repl.waitText('read-only for a remote agent');
+      }
+      expect(repl.setup.scopeSeen, isEmpty);
+      expect(repl.setup.listCalls, isEmpty);
+      expect(repl.store.applied, isEmpty);
     });
 
     test('runInProjectDirectory даёт папку проекта', () async {
