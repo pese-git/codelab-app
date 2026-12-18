@@ -311,6 +311,11 @@ abstract interface class SessionStore {
   Future<void> append(SessionId id, SessionRecord record, {bool durable = false});
   /// Сброс записанного на носитель без новой записи — на TurnEnded (таблица ниже).
   Future<void> flush(SessionId id);
+  /// Читает исходный заголовок корневого журнала до допуска (§13.5).
+  /// Сохраняет журнал, карантин, индекс и дескриптор живого писателя без изменений.
+  /// Нет журнала — SessionNotFound. Нет достоверного заголовка с этим id —
+  /// SessionOpenException. Синтез заголовка и подстановка папки из кеша запрещены.
+  Future<SessionHeader> readHeader(SessionId id);
   /// Читает, ремонтирует (§8.6) и возвращает снимок. SessionNotFound, если файла нет.
   Future<SessionSnapshot> open(SessionId id);
   /// Сводки для session/list (§8.10), отсортированы по updatedAt по убыванию.

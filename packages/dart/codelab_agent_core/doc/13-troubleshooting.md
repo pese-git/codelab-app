@@ -22,9 +22,9 @@
 
 | Нет инструмента | Возможность выключена, потому что |
 |---|---|
-| `exec` | `shellExec`: в профиле `agent-serve` она включена (транспорты `acp-terminal` и `local`), бинарь её не сужает; выключена, если профиль сужен в конфигурации (`profile.agent-serve`) или хостом. В `serve` команды выполняет терминал клиента. Флага `--local-exec` нет |
-| `ls`, `search` | `fileListing`: `baseEnv` не реализует `DirectoryListing` (причина `env без листинга каталога`) |
-| инструменты `mcp__…` | `mcp`: в `AgentCoreServices` нет коннектора (`сервис MCP не передан`) |
+| `exec` | `shellExec`: в профиле `agent-serve` она включена (транспорты `acp-terminal` и `local`), бинарь её не сужает; выключена, если профиль сужен в конфигурации (`profile.agent-serve`) или хостом. В `serve` по умолчанию команды выполняет терминал клиента, с `--local-exec` их запускает агент |
+| `ls`, `search` | `fileListing` выключен в `serve --ws` без `--local-exec`. Другая причина — `baseEnv` не реализует `DirectoryListing` (причина `env без листинга каталога`) |
+| инструменты `mcp__…` | `mcp` выключен в `serve --ws` без `--local-exec`, либо в `AgentCoreServices` нет коннектора (`сервис MCP не передан`) |
 | навыки | профиль выключил `profile.<имя>.skills: off`; настройка `skills.enabled` возможность не сужает (HOST-4) |
 
 **Что сделать.** Найти запись `host.plan` (уровень `info`, пишется один раз при сборке): поле `off` называет каждую выключенную возможность и причину, поле `tools` — итоговый набор. Пример из теста `CoreHarness` с профилем `agent-serve` без shell (список `tools` сокращён):
@@ -93,7 +93,7 @@ info host.plan {"profile":"agent-serve","tools":["read","write","edit",…,"sear
 | `reason` | Что значит | Что сделать |
 |---|---|---|
 | `config_disabled` | `jobs.enabled: false` в конфигурации (в том числе из недоверенного проекта: он может только выключать) | включите ключ в глобальном `config.yaml` и перезапустите агента: ключ применяется после перезапуска |
-| `env_unsupported` | env сессии не реализует `BackgroundShell`: клиент ACP без `terminal` (`serve --stdio`, `--ws`), `MemoryExecutionEnv`, чужой env. У `serve` рядом лог `acp.session.background_off` с `reason: client_terminal_not_declared` | во встроенном режиме и с `LocalExecutionEnv` порт есть; у `serve` фон появляется, когда клиент объявляет `terminal: true` (`AcpClientBackgroundEnv`); для остальных сред фона нет |
+| `env_unsupported` | env сессии не реализует `BackgroundShell`: клиент ACP без `terminal` (`serve --stdio`, `--ws` без `--local-exec`), `MemoryExecutionEnv`, чужой env. У `serve` рядом лог `acp.session.background_off` с `reason: client_terminal_not_declared` | во встроенном режиме и с `LocalExecutionEnv` порт есть; у `serve` без `--local-exec` фон появляется, когда клиент объявляет `terminal: true` (`AcpClientBackgroundEnv`); для остальных сред фона нет |
 | `exec_replaced` | хост зарегистрировал свой `exec` вместо встроенного `ExecTool` | схему и поведение хоста ядро не меняет: реализуйте фон в своём инструменте или верните встроенный |
 
 Записи нет, если фон выключен профилем (`profile.<name>.background_jobs: off`) или нет `shellExec`. У дочерних сессий (субагентов) фона нет по правилу. Закрывающаяся сессия отказывает новым запускам текстом `…the session is closing.`

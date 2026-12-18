@@ -76,7 +76,7 @@
 | список задач | операции `task` на ветке | `buildTaskList` |
 | `cwd` | заголовок | `SessionHeader.cwd` |
 
-**Хранилища.** Порт `SessionStore` (`core/session/session_store.dart`): `create`, `append`, `flush`, `open`, `list`, `close`, `delete`, а для субагентов `createChild`, `openChild`, `openChildReadOnly`. Реализации:
+**Хранилища.** Порт `SessionStore` (`core/session/session_store.dart`): `create`, `append`, `flush`, `readHeader`, `open`, `list`, `close`, `delete`, а для субагентов `createChild`, `openChild`, `openChildReadOnly`. Реализации:
 
 | Реализация | Где | Когда |
 |---|---|---|
@@ -253,7 +253,10 @@ sessionLoad(params) -> LoadSessionResponse
 loadSession(id, ports, cwd?, model?, mcpServers, admitJournalCwd?) -> AgentSession
   // core/runtime/agent_runtime.dart: AgentRuntimeImpl.loadSession
   1. start = applied
-  2. snapshot = await store.open(id)
+  2. if admitJournalCwd != null:
+         header = await store.readHeader(id)
+         if not await admitJournalCwd(header.cwd): throw SessionCwdNotAdmitted(id)
+     snapshot = await store.open(id)
      // JsonlSessionStore.open: writeQueue.run(path):
      //   а) drop(path): закрыть дескриптор (rename при ремонте подменяет inode)
      //   б) файла нет -> SessionNotFound
@@ -264,7 +267,8 @@ loadSession(id, ports, cwd?, model?, mcpServers, admitJournalCwd?) -> AgentSessi
      //        - повтор id -> карантин, reason duplicate id
      //        - лист = id последней записи; указывает в пустоту -> последняя запись не leaf, healedLeafFrom (SES-6)
      //   д) repair(file, parsed)                   // раздел «Ремонт»
-     if admitJournalCwd != null and not await admitJournalCwd(snapshot.header.cwd):
+     if admitJournalCwd != null and (snapshot.header.cwd != header.cwd or
+          snapshot.header.id != id or snapshot.repair.headerMissing):
          throw SessionCwdNotAdmitted(id)
   3. restored = buildLlmContext(snapshot)          // модель, режим, config{effort, agent}
   4. canonical = realpath(cwd ?? header.cwd)
@@ -731,7 +735,7 @@ a2c {"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"cwd does not exist
 
 ## Операции по id: переименование, архив, удаление
 
-Клиент работает с сессиями из списка, не загружая их, поэтому три операции идут по `sessionId` и не требуют открытой сессии (change `add-session-management-actions`, D14). Они доступны через `AgentRuntime` (`renameSession`, `archiveSession`, `deleteSession`; `core/runtime/agent_runtime.dart`) и не являются инструментами модели. Параметр `cwd` проверяется только на абсолютность (`_checkTarget`): сессию ищут по id.
+Клиент работает с сессиями из списка, не загружая их, поэтому три операции идут по `sessionId` и не требуют открытой сессии (change `add-session-management-actions`, D14). Они доступны через `AgentRuntime` (`renameSession`, `archiveSession`, `deleteSession`; `core/runtime/agent_runtime.dart`) и не являются инструментами модели. Ядро проверяет абсолютность `cwd` в `_checkTarget`. При заданных `workspaceRoots` ACP-сервер проверяет папку запроса и передаёт `admitJournalCwd`. В очереди операций по id ядро перед каждым действием сверяет с корнями исходную папку из `readHeader`, даже если сессия открыта. При отказе журнал и состояние сессии сохраняются.
 
 | Операция | Что пишет в журнал | Что видит клиент |
 |---|---|---|

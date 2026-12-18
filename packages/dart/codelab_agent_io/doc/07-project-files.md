@@ -34,7 +34,7 @@ final loader = ProjectFilesLoader(
 - Тип `local` сужен до `LocalExecutionEnv` намеренно: граница чтения опирается на его `realpath` (`PathResolver`). Окружение без него оставило бы границу лексической, и ссылка наружу прошла бы незамеченной (приоритет 1).
 - Пустая строка вместо `home` и `userHome` считается отсутствием: `'$home/skills'` при пустом `home` указывал бы на `/skills`. `parseServeArgs` под `--llm-script` отдаёт `codelabHome == ''`; хост при этом передаёт загрузчику `home: null, userHome: null`.
 - Тестовый конструктор `ProjectFilesLoader.testing(...)` (`@visibleForTesting`) принимает любое окружение и хук `beforeOpen` — для веток fail-closed, недостижимых иначе: окружение без `PathResolver` и подмена файла между проверкой и открытием.
-- `load(ProjectFilesQuery)` **не бросает** на ошибках файлов. Каждая ошибка — запись `ExtensionDiagnostic` с путём, уровнем и кодом; содержимое файлов в диагностику не попадает (D14). Хост серверного режима `serve --ws` загрузчик не передаёт.
+- `load(ProjectFilesQuery)` **не бросает** на ошибках файлов. Каждая ошибка — запись `ExtensionDiagnostic` с путём, уровнем и кодом; содержимое файлов в диагностику не попадает (D14). Хост `serve --ws` передаёт загрузчик только с `--local-exec`.
 
 ## Что читается
 

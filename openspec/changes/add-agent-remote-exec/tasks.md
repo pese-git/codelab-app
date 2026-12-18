@@ -37,7 +37,7 @@
 - [x] 1.1 `[agent]` Тест `codelab_agent_core`: `normalizePath` и `isInside` доступны из `package:codelab_agent_core/codelab_agent_core.dart`; `/w/../etc` лежит вне `/w`, `/proj_evil` — вне `/proj`. Красный.
 - [x] 1.2 `[agent]` Экспорт `normalizePath` и `isInside` (`show`) из основного бареля; doc-комментарии функций по-русски (§15). 1.1 зелёный, `web-compile` зелёный.
 - [x] 1.3 `[agent]` Тесты рантайма по agent-runtime «Допуск папки журнала при загрузке»: «Журнал чужой папки не открывается» (функция вызвана один раз с `cwd` заголовка; нет `AgentSession`, подключения MCP и вызова модели), «Без параметра». Красные.
-- [x] 1.4 `[agent]` Параметр `admitJournalCwd` у `AgentRuntime.loadSession` и исключение `SessionCwdNotAdmitted`; вызов сразу после `_store.open`. 1.3 зелёные.
+- [x] 1.4 `[agent]` Параметр `admitJournalCwd` у `AgentRuntime.loadSession` и исключение `SessionCwdNotAdmitted`; момент вызова уточняется в 4.2. 1.3 зелёные.
 - [x] 1.5 `[agent]` Тест `codelab_agent_mcp`: сценарий «Источник сервера в логе» (agent-mcp-client «Наблюдаемость MCP без секретов»). Красный. Проверить также `mcp.server.failed` при сбое до создания MCP-клиента и при подключении. В `mcp_reconnect_test.dart` добавить `origin` в ожидаемую карту полей `mcp.server.failed`, сохранив строгое сравнение. Затем передать `origin` для `mcp.server.connect` и `mcp.server.failed` в обоих `_log` (`lib/src/mcp_client.dart`, `lib/src/connector.dart`). Зелёный.
 
 ## 2. ACP-сервер: корни рабочих папок (agent-acp-server «Корни рабочих папок сервера», «session/list»)
@@ -73,15 +73,15 @@
   Красные.
 - [x] 3.2 `[protocol]` Проверка владельца в `_bridge` (параметр соединения) и в `_cancel`, до первого `await`; `AcpRequestError.notFound` с `data.codelab.reason: "sessionNotOwned"`; события `acp.session.not_owned` и `acp.session.owner_changed` (в `reattach` при смене живого или отсоединённого владельца). 3.1 зелёные. В `session_load_test.dart` сохранить сценарий `a load during a slow MCP replace does not take a running turn`. При медленной замене MCP ход начинает и отменяет текущий владелец (повторная загрузка на том же соединении или новый владелец после `reattach`). Попытка третьего соединения загрузить сессию во время хода по-прежнему даёт `-32602` с причиной `sessionBusy`. Остальные тесты пакета остаются зелёными без изменений.
 
-## 4. ACP-сервер: журнал стороны исполнения (agent-acp-server «Сторона исполнения сессии в журнале»)
+## 4. Действия по id и журнал стороны исполнения (agent-acp-server «Сторона исполнения сессии в журнале»)
 
-- [ ] 4.1 `[protocol]` Красные тесты всех веток `_wire` по требованию «Сторона исполнения сессии в журнале». В `shell_through_client_test.dart` заменить ожидание отсутствия события при `shellThroughClient: false` на одну запись с `exec: "local"`, `listing: "local"` без `reason`. Сохранить проверки локальной команды и отсутствия `terminal/*`. Добавить открытие через `session/load` и отсутствие повторной записи при `reattach`.
-- [ ] 4.2 `[protocol]` Дополнить результат `_wire` значением `listing` и возвращать сторону команд для всех веток. Расширить `_logExecution` в `agent_server.dart`, сохранив существующие места вызова при открытии моста. Проверить, что событие одно и не содержит команды, путей и аргументов.
-- [ ] 4.3 `[protocol]` Проверить совместимость с `show-embedded-exec-output` в тестах 4.1. Для `ClientShellOverlayEnv` и для клиента с `localListing` ожидать `exec: "client"`, `listing: "local"`. Без обоих локальных окружений ожидать `client/none`. При локальном исполнении по правилам 1–3 `shellThroughClient` сохранить соответствующий `reason` (`sandbox_required`, `host_shell_unsupported`, `client_no_terminal`). Все тесты 4.1 и `shell_through_client_test.dart` зелёные.
+- [x] 4.1 `[protocol]` Совместно с `[agent]` добавить красные тесты D2 для `sessionActions` и методов ядра по id. Проверить допуск и отказ по исходной папке открытого и закрытого журнала, подмену папки запроса, повторное удаление и сохранность оборванного журнала при отказе. Красные тесты всех веток `_wire` по требованию «Сторона исполнения сессии в журнале». В `shell_through_client_test.dart` заменить ожидание отсутствия события при `shellThroughClient: false` на одну запись с `exec: "local"`, `listing: "local"` без `reason`. Сохранить проверки локальной команды и отсутствия `terminal/*`. Добавить открытие через `session/load` и отсутствие повторной записи при `reattach`.
+- [x] 4.2 `[protocol]` Совместно с `[agent]` реализовать `SessionStore.readHeader(id)` без ремонта и синтеза заголовка для проверки до `open` в `loadSession` и действиях по id, добавить `admitJournalCwd` в три метода ядра по id под сериализацией и включить проверки обеих папок в согласованных `sessionActions` при заданных корнях (D2). Дополнить результат `_wire` значением `listing` и возвращать сторону команд для всех веток. Расширить `_logExecution` в `agent_server.dart`, сохранив существующие места вызова при открытии моста. Проверить, что событие одно и не содержит команды, путей и аргументов.
+- [x] 4.3 `[protocol]` Проверить совместимость с `show-embedded-exec-output` в тестах 4.1. Для `ClientShellOverlayEnv` и для клиента с `localListing` ожидать `exec: "client"`, `listing: "local"`. Без обоих локальных окружений ожидать `client/none`. При локальном исполнении по правилам 1–3 `shellThroughClient` сохранить соответствующий `reason` (`sandbox_required`, `host_shell_unsupported`, `client_no_terminal`). Все тесты 4.1 и `shell_through_client_test.dart` зелёные.
 
 ## 5. Бинарь: красные тесты до кода (agent-binary, agent-skills)
 
-- [ ] 5.1 `[agent]` Тесты разбора `serve` в `apps/codelab_agent/test/`:
+- [x] 5.1 `[agent]` Тесты разбора `serve` в `apps/codelab_agent/test/`:
   - «Без корня», «Корень без флага режима»;
   - несуществующий корень и файл вместо каталога;
   - относительный корень от каталога процесса, повторяемый `--workspace-root`, пара `path`/`resolved` для корня за ссылкой;
@@ -90,12 +90,12 @@
   - справка содержит оба флага.
 
   Красные.
-- [ ] 5.2 `[agent]` Тесты `serve_ws` (S3, S5):
+- [x] 5.2 `[agent]` Тесты `serve_ws` (S3, S5):
   - «Короткий токен»: значение не в stderr и не в логе;
   - адрес после привязки не loopback (шов: подставной результат `bind`) — сокет закрыт, код `64`, подключений нет.
 
   Красные.
-- [ ] 5.3 `[agent]` Тесты `agent_host_local_exec_test.dart` (уровень `AgentHost.build`):
+- [x] 5.3 `[agent]` Тесты `agent_host_local_exec_test.dart` (уровень `AgentHost.build`):
   - таблица D5 для четырёх сочетаний транспорта и флага: `localEnv`, `localListing`, `workspaceRoots`, `fileListing`, `mcp`, `projectFiles`, `skillFiles`, `hostFiles`, `projectConfig`, `configCommand`;
   - «WebSocket с локальным исполнением читает файлы проекта»;
   - «WebSocket с локальным исполнением видит навыки» (agent-skills, A1);
@@ -104,7 +104,7 @@
   - без `--local-exec` поведение прежнее: существующие тесты `agent_host_*` и сценарий «WebSocket без навыков» не меняются.
 
   Красные.
-- [ ] 5.4 `[agent]` Процессные тесты (Dart VM, `--llm-script`), красные до разделов 6–7:
+- [x] 5.4 `[agent]` Процессные тесты (Dart VM, `--llm-script`), красные до разделов 6–7:
   - `local_exec_ws_process_test.dart` — настоящий процесс `serve --ws --port 0 --local-exec` и клиент `WebSocketAcpTransport` на loopback:
     - «Файлы и команды на машине агента по WebSocket»;
     - «Вопрос о разрешении остаётся у клиента»;
@@ -116,16 +116,16 @@
   - сценарий «MCP по WebSocket с локальным исполнением» в `config_mcp_ws_test.dart` — fake stdio-сервер, pid после `SIGTERM`. Сценарий «WS-профиль не запускает MCP-серверы» без флага остаётся зелёным;
   - сценарий «serve --ws --local-exec читает конфиг папки сессии» в `agent_host_project_config_test.dart`.
 
-- [ ] 5.5 `[agent]` Сквозной тест фоновой задачи (перенос задачи 1.26 change `add-background-jobs`, его D19 и D5) в `local_exec_stdio_process_test.dart`: `serve --stdio --local-exec` со сценарием модели запускает `exec` с `run_in_background: true` (долгая команда, pid пишется в файл), затем клиент закрывает stdin; процесс агента завершается, и pid задачи не жив ≤ 5 с. Сценарий «Завершение фоновой задачи при закрытии stdin». Красный до разделов 6–7.
+- [x] 5.5 `[agent]` Сквозной тест фоновой задачи (перенос задачи 1.26 change `add-background-jobs`, его D19 и D5) в `local_exec_stdio_process_test.dart`: `serve --stdio --local-exec` со сценарием модели запускает `exec` с `run_in_background: true` (долгая команда, pid пишется в файл), затем клиент закрывает stdin; процесс агента завершается, и pid задачи не жив ≤ 5 с. Сценарий «Завершение фоновой задачи при закрытии stdin». Красный до разделов 6–7.
 
 ## 6. Бинарь: флаги и сеть (D1, D3)
 
-- [ ] 6.1 `[agent]` `ServeOptions.localExec`, `ServeOptions.workspaceRoots`; разбор и проверки в `serve_args.dart`: коды `64`, loopback до привязки, раскрытие корней и перевод в путь ядра через `HostPaths.toCore` / `toCoreResolved` (корень, отклонённый `HostPaths`, — код `64`) до сборки ядра. 5.1 зелёные.
-- [ ] 6.2 `[agent]` `serve_ws.dart`: длина токена под `--local-exec` и проверка `HttpServer.address.isLoopback` после привязки. 5.2 зелёные.
+- [x] 6.1 `[agent]` `ServeOptions.localExec`, `ServeOptions.workspaceRoots`; разбор и проверки в `serve_args.dart`: коды `64`, loopback до привязки, раскрытие корней и перевод в путь ядра через `HostPaths.toCore` / `toCoreResolved` (корень, отклонённый `HostPaths`, — код `64`) до сборки ядра. 5.1 зелёные.
+- [x] 6.2 `[agent]` `serve_ws.dart`: длина токена под `--local-exec` и проверка `HttpServer.address.isLoopback` после привязки. 5.2 зелёные.
 
 ## 7. Бинарь: сборка хоста (D5)
 
-- [ ] 7.1 `[agent]` `AgentHost.build`:
+- [x] 7.1 `[agent]` `AgentHost.build`:
   - признак `agentSide = stdio || localExec` для сужений;
   - `localEnv` и `workspaceRoots` в `AcpServerConfig` при `localExec`, без `localListing` и с `shellThroughClient: false`;
   - `skillFiles` и `hostFiles` по `--ws --local-exec`;

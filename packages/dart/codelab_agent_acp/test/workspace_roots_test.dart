@@ -18,7 +18,10 @@ void main() {
     paths = _Paths();
   });
 
-  Future<void> open({List<WorkspaceRoot> allowed = roots}) async {
+  Future<void> open({
+    List<WorkspaceRoot> allowed = roots,
+    bool actions = false,
+  }) async {
     h = await ServerHarness.start(
       localEnv: paths.env,
       configure: (base) => AcpServerConfig(
@@ -28,7 +31,17 @@ void main() {
       ),
     );
     addTearDown(h.dispose);
-    await h.initialize();
+    await h.initialize(
+      clientCapabilities: actions
+          ? const {
+              '_meta': {
+                'codelab': {
+                  'sessionActions': {'version': 1},
+                },
+              },
+            }
+          : null,
+    );
     paths.calls.clear();
   }
 
@@ -186,6 +199,89 @@ void main() {
       expect(paths.calls, isEmpty);
     },
   );
+
+  for (final action in ['rename', 'archive', 'unarchive', 'delete']) {
+    final method = action == 'unarchive' ? 'archive' : action;
+    Future<JsonRpcResponse> mutate(String id, {String cwd = '/w/proj'}) =>
+        h.client.request('_codelab/session/$method', {
+          'sessionId': id,
+          'cwd': cwd,
+          if (method == 'rename') 'title': 'New title',
+          if (method == 'archive') 'archived': action == 'archive',
+        });
+
+    group('sessionActions: $action', () {
+      test('rejects an invalid id before filesystem access', () async {
+        await open(actions: true);
+        expect((await mutate('../x')).errorCode, jsonRpcInvalidParamsCode);
+        expect(paths.calls, isEmpty);
+      });
+
+      test(
+        'rejects the request directory before opening the journal',
+        () async {
+          await open(actions: true);
+          final id = await seed(1, '/w/proj');
+          h.store.openFailure = StateError('unexpected read');
+          expectOutside(await mutate(id, cwd: '/other'), id: id);
+          expect(paths.calls, isEmpty);
+        },
+      );
+
+      test('does not expose an inaccessible request directory', () async {
+        await open(actions: true);
+        final id = await seed(1, '/w/proj');
+        paths.errors['/w/private'] = FileErrorCode.notFound;
+        final response = await mutate(id, cwd: '/w/private');
+        expect(response.errorCode, jsonRpcInvalidParamsCode);
+        expect(response.error!.message, isNot(contains('/w/private')));
+        expect((await h.store.open(SessionId(id))).records, isEmpty);
+      });
+
+      test('an allowed request cannot mutate an outside journal', () async {
+        await open(actions: true);
+        final id = await seed(1, '/outside');
+        expectOutside(await mutate(id), id: id, journal: true);
+        expect((await h.store.open(SessionId(id))).records, isEmpty);
+      });
+
+      test('rechecks the original directory after session/load', () async {
+        await open(actions: true);
+        final id = await seed(1, '/w/link');
+        expect((await request('/w/proj', id: id)).error, isNull);
+        final before = (await h.store.open(SessionId(id))).records.length;
+        paths.links['/w/link'] = '/outside';
+
+        expectOutside(await mutate(id), id: id, journal: true);
+        expect((await h.store.open(SessionId(id))).records, hasLength(before));
+
+        paths.links.clear();
+        expect((await mutate(id)).error, isNull);
+      });
+
+      test('fails closed on unreadable journals', () async {
+        await open(actions: true);
+        final id = await seed(1, '/w/proj');
+        h.store.openFailure = StateError('secret-path');
+        final response = await mutate(id);
+        h.store.openFailure = null;
+        expect(response.errorCode, -32603);
+        expect(response.error!.message, isNot(contains('secret-path')));
+        expect((await h.store.open(SessionId(id))).records, isEmpty);
+      });
+
+      test('preserves missing-session semantics without deletion', () async {
+        await open(actions: true);
+        h.store.deleteFailure = StateError('unexpected delete');
+        final response = await mutate('01JB8Q2W6R9T3M5K7N1P4X8Z0C');
+        if (method == 'delete') {
+          expect(response.resultMap, isEmpty);
+        } else {
+          expect(response.errorCode, -32002);
+        }
+      });
+    });
+  }
 
   test('roots require localEnv, PathResolver and at least one entry', () async {
     Future<ServerHarness> build(

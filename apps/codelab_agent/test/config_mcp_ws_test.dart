@@ -7,6 +7,9 @@ import 'package:test/test.dart';
 
 import 'support/acp_peer.dart';
 import 'support/agent_process.dart';
+import 'support/client_acp_peer.dart';
+import 'support/local_exec.dart';
+import 'support/skills_rig.dart';
 
 /// `codelab-agent serve --ws` не запускает MCP-серверы ни из конфигурации, ни
 /// от клиента (задача 9.5; agent-binary «MCP-серверы в бинаре», сценарий
@@ -33,6 +36,60 @@ void main() {
     ],
     'env': <Object?>[],
   };
+
+  test(
+    'WS local execution runs configured MCP and stops it on SIGTERM',
+    () async {
+      final root = await workspace();
+      final pidFile = File('${temp.path}/server.pid');
+      final config = File('${temp.path}/mcp.yaml')
+        ..writeAsStringSync(
+          jsonEncode({
+            'mcp': {
+              'servers': [
+                {
+                  ...(stdioServer('fake', pidFile)..remove('env')),
+                  'type': 'stdio',
+                },
+              ],
+            },
+          }),
+        );
+      final agent = await startLocal(
+        root,
+        [
+          callJson('echo', 'mcp__fake__echo', {'text': 'hi'}),
+        ],
+        mode: 'standard',
+        config: config.path,
+      );
+      final peer = ClientAcpPeer(await connectLocal(agent));
+      addTearDown(peer.dispose);
+      peer.handlers[permission] = (request) => choose(request, 'allow_once');
+      final init = await peer.call('initialize', {'protocolVersion': 1});
+      final caps = init['agentCapabilities']! as Map;
+      expect(caps['mcpCapabilities'], containsPair('http', true));
+      final created = await peer.call('session/new', {
+        'cwd': root.path,
+        'mcpServers': <Object?>[],
+      });
+      final pid = await runningPid(pidFile);
+      expect(
+        await peer.prompt(created['sessionId']! as String, 'echo'),
+        'end_turn',
+      );
+      expect(peer.requestMethods, [permission]);
+      final update = peer.updates.singleWhere(
+        (u) => u['toolCallId'] == 'echo' && u['status'] == 'completed',
+      );
+      expect(jsonEncode(update['content']), contains('hi'));
+      final timer = Stopwatch()..start();
+      expect(agent.kill(ProcessSignal.sigterm), isTrue);
+      await expectGone([pid], timer, seconds: 10);
+      await agent.exitCode.timeout(const Duration(seconds: 10));
+    },
+    skip: Platform.isWindows ? 'POSIX SIGTERM and ps' : false,
+  );
 
   test('no server process starts; both servers are skipped with the profile '
       'reason', () async {

@@ -57,6 +57,9 @@ final class CwdTrackingStore implements SessionStore {
   Future<void> flush(SessionId id) => _inner.flush(id);
 
   @override
+  Future<SessionHeader> readHeader(SessionId id) => _inner.readHeader(id);
+
+  @override
   Future<SessionSnapshot> open(SessionId id) async {
     final snapshot = await _inner.open(id);
     _cwd[snapshot.header.id.value] = snapshot.header.cwd;

@@ -81,6 +81,9 @@ final class RecordingStore implements SessionStore {
   }
 
   @override
+  Future<SessionHeader> readHeader(SessionId id) => inner.readHeader(id);
+
+  @override
   Future<SessionSnapshot> open(SessionId id) => inner.open(id);
 
   @override

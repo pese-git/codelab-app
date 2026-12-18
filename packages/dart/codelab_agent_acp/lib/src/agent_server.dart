@@ -21,6 +21,9 @@ import 'session_paths.dart';
 import 'terminal_events.dart';
 import 'usage_accounting.dart';
 
+/// Наблюдаемая сторона команд и листинга для нового моста (D10).
+typedef _Execution = ({String exec, String listing, String? reason});
+
 /// Таймауты запросов агента к клиенту (§13.9).
 final class AcpTimeouts {
   const AcpTimeouts({
@@ -605,23 +608,20 @@ final class _Connection {
     );
   }
 
-  /// Лог выбора исполнения команд сессии `acp.session.execution` (design.md
-  /// change `show-embedded-exec-output`, D2, D10).
+  /// Сторона команд и листинга сессии (change `add-agent-remote-exec`, D10).
   ///
   /// Почему здесь, а не в `_wire`: `session_id` известен после создания
   /// сессии (как у [_logBackgroundOff]). Пишется один раз на открытие, не при
-  /// `reattach`. Только когда включён `shellThroughClient`: иначе выбора нет.
+  /// `reattach`.
   /// Команды, пути и аргументы в запись не попадают.
-  void _logExecution(String sessionId, ({String exec, String? reason})? e) {
-    if (e == null) {
-      return;
-    }
+  void _logExecution(String sessionId, _Execution e) {
     _logger.log(
       LogLevel.info,
       'acp.session.execution',
       fields: {
         'session_id': sessionId,
         'exec': e.exec,
+        'listing': e.listing,
         if (e.reason != null) 'reason': e.reason,
       },
     );
@@ -756,7 +756,7 @@ final class _Connection {
     ClientLink link,
     SessionBridge bridge,
     SessionHostPorts ports,
-    ({String exec, String? reason})? execution,
+    _Execution execution,
   })
   _wire(String cwd, String? driveLetter) {
     final link = ClientLink(requests: _requests, capabilities: _client!);
@@ -770,23 +770,22 @@ final class _Connection {
     final localEnv = _server.config.localEnv;
     if (localEnv != null) {
       // Выбор исполнения команд (D2): правило D12 проверяется первым, до
-      // `terminal`; без `shellThroughClient` выбора нет и лога нет.
-      ({String exec, String? reason})? execution;
+      // `terminal`. Файлы и листинг всегда локальны.
+      String? reason;
       var viaClient = false;
       if (_server.config.shellThroughClient) {
         if (_server.config.requireLocalShell?.call(cwd) ?? false) {
-          execution = (exec: 'local', reason: 'sandbox_required');
+          reason = 'sandbox_required';
         } else if (_server.config.hostPaths.isWindows) {
           // Хост Windows (D13): `terminal/create` несёт `/bin/sh -c`, а
           // оболочки по стилю хоста у env клиента нет; команды остаются
           // локальными (`cmd /d /s /c`), как до change. Стиль берётся из
           // `hostPaths`, а не из `Platform` (`AGENTS.md` §11).
-          execution = (exec: 'local', reason: 'host_shell_unsupported');
+          reason = 'host_shell_unsupported';
         } else if (!link.capabilities.terminal) {
-          execution = (exec: 'local', reason: 'client_no_terminal');
+          reason = 'client_no_terminal';
         } else {
           viaClient = true;
-          execution = (exec: 'client', reason: null);
         }
       }
       final AcpClientBackgroundEnv? clientEnv = viaClient
@@ -828,7 +827,16 @@ final class _Connection {
         execOnHost: clientEnv == null,
       );
       clientEnv?.terminalShown = bridge.terminalShown;
-      return (link: link, bridge: bridge, ports: ports, execution: execution);
+      return (
+        link: link,
+        bridge: bridge,
+        ports: ports,
+        execution: (
+          exec: viaClient ? 'client' : 'local',
+          listing: 'local',
+          reason: reason,
+        ),
+      );
     }
     // Фоновый режим — только при объявленном `terminal` (`10-Terminal.md`,
     // «Checking Support»; design.md change `add-background-jobs`, D15, D15.1).
@@ -882,7 +890,16 @@ final class _Connection {
       // видит каталог навыка агента (D17).
     );
     clientEnv.terminalShown = bridge.terminalShown;
-    return (link: link, bridge: bridge, ports: ports, execution: null);
+    return (
+      link: link,
+      bridge: bridge,
+      ports: ports,
+      execution: (
+        exec: 'client',
+        listing: listing == null ? 'none' : 'local',
+        reason: null,
+      ),
+    );
   }
 
   /// `session/load` (§13.5) в объёме MVP: реплей, хвост, затем ответ;
@@ -977,7 +994,6 @@ final class _Connection {
         throw _projectConfigInvalid(error, cwd: request.cwd, sessionId: id);
       }
       _logBackgroundOff(id);
-      _logExecution(id, wiring.execution);
       bridge = wiring.bridge..attach(session);
       // Засев суммы сессии журналом (D8): до реплея, пока событий хода нет.
       await bridge.seedUsage();
@@ -992,6 +1008,7 @@ final class _Connection {
         throw AcpRequestError.notFound('Session not found: $id');
       }
       _server._sessions[id] = bridge;
+      _logExecution(id, wiring.execution);
     }
     // Кадры живого хода, придержанные на время реплея дерева, уходят после
     // него; мост отпускает их сам, в том числе при ошибке.
@@ -1256,9 +1273,9 @@ final class _Connection {
   /// Почему по id без загрузки: действия идут из сайдбара над любой сессией,
   /// в том числе не загруженной (D14), поэтому мост сессии не нужен — рантайм
   /// пишет в журнал или стирает его сам (`AgentRuntime.renameSession`,
-  /// `archiveSession`, `deleteSession`). `cwd` — только проверка абсолютности
-  /// (`_translateCwd`, без `stat`): сессия ищется по id, а каталог проекта
-  /// удалённой сессии мог уже исчезнуть (D5, Q6).
+  /// `archiveSession`, `deleteSession`). Без корней достаточно абсолютности
+  /// `cwd` (D5, Q6). При заданных корнях проверяем также папку запроса и
+  /// исходную папку журнала, даже у живой сессии (add-agent-remote-exec, D2).
   ///
   /// Коды (D5 «Коды ошибок»): не согласовано — `-32601`; параметры неверного
   /// типа, не ULID, не абсолютный `cwd`, пустой `title` — `-32602`; нет сессии
@@ -1282,17 +1299,38 @@ final class _Connection {
       _ => throw AcpRequestError.invalidParams('$key must be a string'),
     };
     final sessionId = text('sessionId');
-    final cwd = _translateCwd(
-      text('cwd'),
-      method: method,
-      requestId: request.id,
-    );
+    final hostCwd = text('cwd');
+    if (!isSessionIdFormat(sessionId)) {
+      throw const AcpRequestError.invalidParams('sessionId must be a ULID');
+    }
+    final restricted = _server._roots != null;
+    final cwd = restricted
+        ? (await _checkCwd(
+            hostCwd,
+            method: method,
+            requestId: request.id,
+            sessionId: sessionId,
+            hidePath: true,
+          )).core
+        : _translateCwd(hostCwd, method: method, requestId: request.id);
+    late String headerCwd;
+    Future<bool> admit(String path) {
+      headerCwd = path;
+      return _admitJournalCwd(path);
+    }
+
+    final admitJournalCwd = restricted ? admit : null;
     final id = SessionId(sessionId);
     final runtime = _server._runtime;
     try {
       switch (method) {
         case sessionRenameMethod:
-          await runtime.renameSession(cwd, id, text('title'));
+          await runtime.renameSession(
+            cwd,
+            id,
+            text('title'),
+            admitJournalCwd: admitJournalCwd,
+          );
         case sessionArchiveMethod:
           final archived = params['archived'];
           if (archived is! bool) {
@@ -1300,15 +1338,26 @@ final class _Connection {
               'archived must be a boolean',
             );
           }
-          await runtime.archiveSession(cwd, id, archived);
+          await runtime.archiveSession(
+            cwd,
+            id,
+            archived,
+            admitJournalCwd: admitJournalCwd,
+          );
         default:
-          await runtime.deleteSession(cwd, id);
+          await runtime.deleteSession(
+            cwd,
+            id,
+            admitJournalCwd: admitJournalCwd,
+          );
           // Рантайм уже закрыл сессию и стёр журнал: мост снимается с
           // реестра сервера, иначе следующий `session/load` переподключился
           // бы к удалённой сессии, а не получил `-32002`. Занятая сессия
           // (`SessionBusy`) сюда не доходит, её мост остаётся.
           await _server._sessions.remove(sessionId)?.release();
       }
+    } on SessionCwdNotAdmitted {
+      throw _outsideRoots(headerCwd, sessionId: sessionId, journal: true);
     } on SessionNotFound {
       throw AcpRequestError.notFound('Session not found');
     } on SessionBusy {
@@ -1578,6 +1627,7 @@ final class _Connection {
     required String method,
     required acp.JsonRpcId requestId,
     String? sessionId,
+    bool hidePath = false,
   }) async {
     final cwd = _translateCwd(hostCwd, method: method, requestId: requestId);
     if (!_insideRoots(cwd)) {
@@ -1593,9 +1643,12 @@ final class _Connection {
     if (listing == null) {
       return result;
     }
+    final missing = hidePath
+        ? 'cwd does not exist'
+        : 'cwd does not exist: $hostCwd';
     final env = listing(cwd);
     if (_server._roots != null && env is! PathResolver) {
-      throw AcpRequestError.invalidParams('cwd does not exist: $hostCwd');
+      throw AcpRequestError.invalidParams(missing);
     }
     // Рабочая папка может быть ссылкой на каталог (/tmp на macOS): stat —
     // по разрешённому пути.
@@ -1606,7 +1659,7 @@ final class _Connection {
           target = value;
         case Err():
           if (_server._roots != null) {
-            throw AcpRequestError.invalidParams('cwd does not exist: $hostCwd');
+            throw AcpRequestError.invalidParams(missing);
           }
           final stat = await env.stat(cwd);
           if (stat case Ok(
@@ -1626,7 +1679,7 @@ final class _Connection {
       }
       return result;
     }
-    throw AcpRequestError.invalidParams('cwd does not exist: $hostCwd');
+    throw AcpRequestError.invalidParams(missing);
   }
 
   void _update(acp.SessionId sessionId, acp.SessionUpdate update) =>

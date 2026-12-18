@@ -44,6 +44,59 @@ void main() {
     return session.id;
   }
 
+  for (final live in [false, true]) {
+    test(
+      'проверка исходной папки перед каждым изменением (live=$live)',
+      () async {
+        final store = MemorySessionStore();
+        final id = await unloaded(store);
+        final runtime = build(store).core.runtime;
+        const other = '/other';
+        final events = <AgentEvent>[];
+        if (live) {
+          final session = await runtime.loadSession(
+            id,
+            const SessionHostPorts(),
+            cwd: other,
+          );
+          session.events.listen(events.add);
+        }
+        final before = store.textOf(id);
+        final checks = <String>[];
+        Future<bool> deny(String path) async {
+          checks.add(path);
+          return false;
+        }
+
+        for (final action in [
+          () => runtime.renameSession(other, id, 'New', admitJournalCwd: deny),
+          () => runtime.archiveSession(other, id, true, admitJournalCwd: deny),
+          () => runtime.deleteSession(other, id, admitJournalCwd: deny),
+        ]) {
+          await expectLater(action(), throwsA(isA<SessionCwdNotAdmitted>()));
+          expect(store.textOf(id), before);
+        }
+        expect(checks, [cwd, cwd, cwd]);
+        await pumpEventQueue();
+        expect(events, isEmpty);
+        await runtime.renameSession(
+          other,
+          id,
+          'Allowed',
+          admitJournalCwd: (path) async => path == cwd,
+        );
+        expect(records(store, id).last['title'], 'Allowed');
+        if (live) {
+          await pumpEventQueue();
+          expect(
+            events.whereType<SessionTitleChanged>().single.title,
+            'Allowed',
+          );
+        }
+      },
+    );
+  }
+
   group('renameSession', () {
     test('не загруженная сессия: запись session_info source user, '
         'нормализованный заголовок, сессия не загружается '
@@ -493,6 +546,9 @@ final class _OpenGateStore implements SessionStore {
 
   /// Первый удержанный `open` дошёл до ворот.
   Future<void> get opened => _reached.future;
+
+  @override
+  Future<SessionHeader> readHeader(SessionId id) => inner.readHeader(id);
 
   @override
   Future<SessionSnapshot> open(SessionId id) async {

@@ -358,8 +358,8 @@ llm, secrets:)` и `StaticModelCatalog(config.providers)`: `http.Client` и се
 
 ## 10.4. Профили
 
-> В таблице учтён целевой режим `add-agent-remote-exec`. До реализации §§6–7
-> этого change бинарь принимает только варианты без `--local-exec`.
+> Для `agent-serve` выбор возможностей зависит от транспорта и флага
+> `--local-exec`, который требует хотя бы один `--workspace-root <dir>` (§15.6).
 
 | Capability | `agent-serve` | `embedded-app-desktop` | `embedded-cli` | `mobile` | `web` |
 |---|---|---|---|---|---|

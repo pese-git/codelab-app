@@ -23,7 +23,29 @@ import 'session_store.dart';
 import 'tree.dart';
 
 /// Почему журнал не открывается.
-enum SessionOpenError { unsupportedVersion }
+enum SessionOpenError { unsupportedVersion, invalidHeader }
+
+/// Для проверки прав нужен именно исходный заголовок, а не восстановленный
+/// из имени файла и кеша как при обычном открытии журнала (§8.6).
+SessionHeader parseSessionHeader(String line, SessionId id) {
+  final decoded = _decode(line);
+  if (decoded != null && decoded['type'] == 'session') {
+    final version = decoded['version'];
+    if (version != sessionFormatVersion) {
+      throw SessionOpenException(
+        SessionOpenError.unsupportedVersion,
+        version: version,
+      );
+    }
+    try {
+      final header = SessionHeader.fromJson(decoded);
+      if (header.id == id && header.parent == null) return header;
+    } on FormatException {
+      // Отказ ниже одинаков для неверных полей и чужого id.
+    }
+  }
+  throw const SessionOpenException(SessionOpenError.invalidHeader);
+}
 
 /// Журнал нельзя открыть; файл не трогается.
 ///

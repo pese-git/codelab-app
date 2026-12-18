@@ -321,6 +321,8 @@ flowchart TD
 
 Выбор пишется один раз на открытие как `acp.session.execution`. `requireLocalShell` задаёт хост; `codelab_embedded` её пока не задаёт, поэтому правило 1 не срабатывает. Подробности — [`codelab_agent_acp`, команды встроенного агента через клиента](../../codelab_agent_acp/doc/03-projection-and-client-requests.md#команды-встроенного-агента-через-клиента).
 
+С `--local-exec` на обоих транспортах агент запускает фон в `LocalExecutionEnv`, даже если клиент не объявил терминал.
+
 Отдельно `codelab-agent serve --stdio` и `--ws` без `localEnv` дают сессии `AcpClientBackgroundEnv`, если клиент объявил `terminal` (тот же `AcpClientBackgroundEnv`, что лежит под `ClientShellOverlayEnv` при `exec: client`). Без `terminal` фона нет: `acp.session.background_off` с `reason: client_terminal_not_declared` и `job.session_off` с `reason: env_unsupported`.
 
 #### Запуск фона в терминале клиента
@@ -545,8 +547,8 @@ stateDiagram-v2
 | Событие | Что значит | Что смотреть |
 |---|---|---|
 | `job.session_off` | у корневой сессии нет фона | поле `reason`: `config_disabled`, `env_unsupported`, `exec_replaced` |
-| `acp.session.execution` | выбор места исполнения команд | `exec: local` или `client`, `reason` |
-| `acp.session.background_off` | клиент `serve` без `terminal` | `reason: client_terminal_not_declared` |
+| `acp.session.execution` | место исполнения команд и листинга при создании моста | `session_id`, `exec` (`local` или `client`), `listing` (`local` или `none`), `reason` при отказе от делегирования команд клиенту |
+| `acp.session.background_off` | клиент без `terminal` у `serve` без `--local-exec` | `reason: client_terminal_not_declared` |
 | `job.start`, `job.end` | жизнь задачи | `kind`, `pid`, `state`, `killed_by`, `duration_ms`, `output_bytes` |
 | `job.output_compacted` | кольцо завершённой задачи сжато до хвоста | `job_id`, `kept_bytes`, `output_bytes`; без вывода и команды |
 | `job.forgotten` | завершённая задача сверх 32 забыта | `job_id`; дальше `job_output` отвечает «неизвестная задача» |
@@ -581,7 +583,6 @@ stateDiagram-v2
 ## Известные пределы
 
 - Фоновые команды у субагентов не поддерживаются.
-- Локального исполнения в `serve` нет: флаг `--local-exec` запланирован в `add-agent-remote-exec`. Фон в `serve` идёт только в терминале клиента.
 - Ввода и изменения размера терминала у фона нет: ACP `terminal/*` их не даёт.
 - После сбоя приложения дерево команды в терминале клиента восстановление не находит: агент `pid` не знает.
 - Автоматического перевода запущенного обычного `exec` в фон нет.
