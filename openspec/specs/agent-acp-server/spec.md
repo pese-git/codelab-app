@@ -1,7 +1,7 @@
 # agent-acp-server Specification
 
 ## Purpose
-ACP-сервер Dart-агента: пакет `codelab_agent_acp` проецирует `AgentRuntime` в Agent Client Protocol поверх любого `AcpTransport`. Соединение с фоновым ходом и единой исходящей очередью, методы `initialize`, `session/new`, `session/load` с реплеем, `session/list`, `session/prompt`, `session/cancel`, `session/set_mode` и `session/set_config_option`, проекция событий ядра в `session/update`, подключение MCP-серверов `mcpServers` сессии через ядро, файлы, команды и разрешения через запросы агента к клиенту, правила протокольного уровня и переподключение. Через эту границу любой ACP-клиент — codelab-app, CLI, Zed — получает агента без прямого API ядра (`agent-core-architecture` §13). Известные отклонения от `docs/protocols/acp/protocol/` — в `codelab-agent serve --ws` capability `mcp` выключена и MCP-серверы клиента пропускаются с `mcp.server.skipped`, профиль без транспорта `stdio` (`mobile`) пропускает stdio-серверы, UNC и `\\?\` как `cwd` на Windows-хосте отклоняются с `-32602` — записаны в §13.15 документа ядра.
+ACP-сервер Dart-агента: пакет `codelab_agent_acp` проецирует `AgentRuntime` в Agent Client Protocol поверх любого `AcpTransport`. Соединение с фоновым ходом и единой исходящей очередью, методы `initialize`, `session/new`, `session/load` с реплеем, `session/list`, `session/prompt`, `session/cancel`, `session/set_mode` и `session/set_config_option`, проекция событий ядра в `session/update`, подключение MCP-серверов `mcpServers` сессии через ядро, работа с файлами и выполнение команд на стороне агента или клиента, запросы разрешений к клиенту, правила протокольного уровня и переподключение. Через эту границу любой ACP-клиент — codelab-app, CLI, Zed — получает агента без прямого API ядра (`agent-core-architecture` §13). Известные отклонения от `docs/protocols/acp/protocol/` — в `codelab-agent serve --ws` без флага `--local-exec` capability `mcp` выключена и MCP-серверы клиента пропускаются с `mcp.server.skipped`, профиль без транспорта `stdio` (`mobile`) пропускает stdio-серверы, UNC и `\\?\` как `cwd` на Windows-хосте отклоняются с `-32602` — записаны в §13.15 документа ядра.
 ## Requirements
 ### Requirement: Соединение ACP-сервера
 `AcpAgentServer.serve(AcpTransport)` SHALL обслуживать одно соединение до его закрытия; один сервер МОЖЕТ обслуживать несколько транспортов (§13.1 документа ядра). Соединение SHALL состоять из маршрутизатора входящих кадров, единой исходящей очереди и реестра исходящих запросов агента (design.md, D6):
@@ -200,12 +200,18 @@ ACP-сервер Dart-агента: пакет `codelab_agent_acp` проеци�
 ### Requirement: session/list
 `session/list` SHALL отдавать страницу `AgentRuntime.listSessions` (50 элементов): `sessionId`, `cwd`, `title`, `updatedAt` и `nextCursor`, если остались элементы. `cwd` не абсолютный или неразбираемый `cursor` → `-32602`; нет совпадений — пустой `sessions` без `nextCursor` (§13.5).
 
+Если у сервера заданы `workspaceRoots` (requirement «Корни рабочих папок сервера»), из страницы SHALL исключаться сессии, чей `cwd` лексически не лежит внутри ни одного корня (ни в форме `path`, ни в форме `resolved`). Файловая система при этом не трогается. `nextCursor` SHALL оставаться курсором хранилища, поэтому страница МОЖЕТ быть короче 50 элементов и даже пустой при непустом `nextCursor` (design.md change `add-agent-remote-exec`, D2).
+
 #### Scenario: Фильтр по папке
 - **WHEN** в хранилище сессии двух папок, а клиент запрашивает `session/list` с `cwd` одной из них
 - **THEN** ответ содержит только её сессии, новые первыми
 
+#### Scenario: Сессии вне корней не видны
+- **WHEN** у сервера корень `/w`, а в хранилище есть сессии с `cwd` `/w/a` и `/old`
+- **THEN** `session/list` без `cwd` возвращает только сессию `/w/a`; ни `cwd`, ни `title` сессии `/old` в ответе нет
+
 ### Requirement: session/prompt, проекция и итог хода
-`session/prompt` SHALL запускать ход в фоне (§13.7): неизвестная сессия → `-32002`; пустой `prompt` или блок `audio` → `-32602`; идущий ход → `-32602` с `data.codelab.reason: "turnActive"` и логом `acp.prompt.rejected`. Контент — по §13.4 (`resource` с `text` — текстовый блок с путём, `resource` с `blob` и `resource_link` — текстовые пометки).
+`session/prompt` SHALL запускать ход в фоне (§13.7): неизвестная сессия → `-32002`; сессия другого соединения → `-32002` с `data.codelab.reason: "sessionNotOwned"` (requirement «Сессия управляется соединением-владельцем»); пустой `prompt` или блок `audio` → `-32602`; идущий ход → `-32602` с `data.codelab.reason: "turnActive"` и логом `acp.prompt.rejected`. Контент — по §13.4 (`resource` с `text` — текстовый блок с путём, `resource` с `blob` и `resource_link` — текстовые пометки).
 
 События ядра SHALL проецироваться по таблице §13.7 исчерпывающим `switch` без `default` (ACP-6). Статусы вызова: `tool_call` уходит со `status: pending`, `in_progress` — из хука `markInProgress` после проверки разрешений, итог — `completed` или `failed`; `cancelled` и `rejected` — `failed` с `_meta.codelab.outcome` (ACP-1).
 
@@ -224,7 +230,7 @@ ACP-сервер Dart-агента: пакет `codelab_agent_acp` проеци�
 - **THEN** `tool_call_update` уходит со `status: failed` и `_meta.codelab.outcome: "rejected"`, ход продолжается
 
 ### Requirement: session/cancel
-`session/cancel` SHALL отменять токен хода; ожидающие `session/request_permission` этой сессии завершаются `cancelled` (отказ), `fs/*` — ошибкой `aborted`, `terminal/wait_for_exit` — `terminal/kill`, `terminal/output`, `terminal/release`. Ответ на `session/prompt` SHALL быть `stopReason: cancelled`, даже если отмена вызвала ошибки провайдера или инструментов (ACP-5). Отмена без хода SHALL логироваться `acp.cancel.no_turn` и ничего не отправлять.
+`session/cancel` от соединения-владельца сессии SHALL отменять токен хода; ожидающие `session/request_permission` этой сессии завершаются `cancelled` (отказ), `fs/*` — ошибкой `aborted`, `terminal/wait_for_exit` — `terminal/kill`, `terminal/output`, `terminal/release`. Ответ на `session/prompt` SHALL быть `stopReason: cancelled`, даже если отмена вызвала ошибки провайдера или инструментов (ACP-5). Отмена без хода SHALL логироваться `acp.cancel.no_turn` и ничего не отправлять. `session/cancel` от соединения, которое не владеет сессией, НЕ SHALL отменять ход и SHALL логироваться `acp.session.not_owned` (requirement «Сессия управляется соединением-владельцем»).
 
 #### Scenario: Отмена посреди команды
 - **WHEN** клиент отменяет ход, пока `exec` ждёт `terminal/wait_for_exit`
@@ -241,11 +247,11 @@ ACP-сервер Dart-агента: пакет `codelab_agent_acp` проеци�
 ### Requirement: Режимы и опции сессии
 `configOptions` SHALL идти в порядке `mode`, `model`, `effort`, `agent` (§13.6): `mode` — пять режимов `ModeId`; `model` — модели каталога ядра в формате `provider/model`; `effort` (`low`, `medium`, `high`, категория `thought_level`) — только если у текущей модели `supportsReasoning` (ACP-10); `agent` — только если у сессии есть хотя бы одно определение агента: вариант `default` (имя `Default`), затем `AgentSession.agents` по имени с `description` определения, `currentValue` — `AgentSession.agent`, без поля `category` (зарезервированные категории ACP — только `mode`, `model`, `thought_level`; design.md change `add-agent-project-files`, D12). Устаревшие синонимы режимов (`architect`, `debug`, `acceptEdits`, `code`) SHALL приниматься на входе и не отправляться наружу.
 
-`session/set_config_option` SHALL: неизвестная сессия → `-32002`; неизвестный `configId` или значение вне `options` → `-32602`; `mode` → `AgentSession.setMode` и `current_mode_update`; `model` → `AgentSession.setModel`; `effort` → `AgentSession.setEffort`; `agent` → `AgentSession.setAgent`, и если режим сессии изменился — `current_mode_update` до ответа. Ответ — полный список опций, в том числе изменённые `mode` и `model`; `config_option_update` в ответ на запрос клиента НЕ SHALL дублироваться (ACP-11). Смена модели через `agent` (выбор агента или возврат к `default`) SHALL ставить ту же заметку §2.12.3, что `configId: "model"`: переход на модель без `supportsReasoning` — заметка первым `agent_message_chunk` следующего хода, переход на модель с рассуждением — заметка снимается.
+`session/set_config_option` SHALL: неизвестная сессия → `-32002`; сессия другого соединения → `-32002` с `data.codelab.reason: "sessionNotOwned"` (requirement «Сессия управляется соединением-владельцем»); неизвестный `configId` или значение вне `options` → `-32602`; `mode` → `AgentSession.setMode` и `current_mode_update`; `model` → `AgentSession.setModel`; `effort` → `AgentSession.setEffort`; `agent` → `AgentSession.setAgent`, и если режим сессии изменился — `current_mode_update` до ответа. Ответ — полный список опций, в том числе изменённые `mode` и `model`; `config_option_update` в ответ на запрос клиента НЕ SHALL дублироваться (ACP-11). Смена модели через `agent` (выбор агента или возврат к `default`) SHALL ставить ту же заметку §2.12.3, что `configId: "model"`: переход на модель без `supportsReasoning` — заметка первым `agent_message_chunk` следующего хода, переход на модель с рассуждением — заметка снимается.
 
 `session/set_config_option` и `session/set_mode` одной сессии SHALL обрабатываться мостом строго по очереди в порядке прихода (design.md change `add-agent-project-files`, D12). Эхо `ModeChanged` SHALL относиться к запросу, чья смена его породила: оно проецируется только в `current_mode_update`, ответ на этот запрос уходит после него. На каждый запрос SHALL уходить ровно один ответ со снимком опций после своей смены; итоговое состояние сессии — результат последнего запроса. Ошибка одного запроса НЕ SHALL останавливать очередь.
 
-`session/set_mode` SHALL обрабатываться той же функцией, что `configId: "mode"`: ответ `{}`, затем `current_mode_update`.
+`session/set_mode` SHALL обрабатываться той же функцией, что `configId: "mode"`: ответ `{}`, затем `current_mode_update`; сессия другого соединения → `-32002` с `data.codelab.reason: "sessionNotOwned"`.
 
 #### Scenario: Смена режима опцией
 - **WHEN** клиент присылает `session/set_config_option` с `configId: "mode"` и `value: "plan"`
@@ -641,7 +647,7 @@ ACP-сервер агента SHALL пропускать такой сервер
 ### Requirement: Запрос `_codelab/session/usage/ledger`
 Сервер SHALL принимать запрос JSON-RPC `_codelab/session/usage/ledger` (клиент → агент, с `id`) с параметрами `sessionId` (строка) и необязательным `rebuild` (логическое, по умолчанию `false`); неизвестные поля параметров SHALL игнорироваться (design.md change `add-usage-ledger`, D6). Расширение SHALL соблюдать раздел «Custom Requests» `15-Extensibility.md`: имя с `_`, ответ с тем же `id`, поддержка объявлена ключом `usageLedger` блока `initialize`.
 
-Сессия ищется среди открытых в сервере тем же способом, что у `session/prompt`; незнакомый `sessionId` SHALL давать `-32002` «Session not found»; неверные типы параметров — `-32602`. Путь к файлам журнала из параметров НЕ SHALL строиться.
+Сессия ищется среди открытых в сервере тем же способом, что у `session/prompt`; незнакомый `sessionId` SHALL давать `-32002` «Session not found»; сессия другого соединения — `-32002` с `data.codelab.reason: "sessionNotOwned"` (requirement «Сессия управляется соединением-владельцем»); неверные типы параметров — `-32602`. Путь к файлам журнала из параметров НЕ SHALL строиться.
 
 Ответ SHALL строиться из отчёта журнала usage ядра (capability `agent-sessions`, «Журнал usage сессии»): без `rebuild` — свежий `usage.json` или пересчёт, если файла нет, он битый или устарел; с `rebuild` — пересчёт всегда. Результат SHALL иметь поля:
 - `sessionId`; `seq` — последний `seq`, потраченный на снимки `_codelab/session/usage` этой сессии сервера к моменту построения, `0` — снимков не было;
@@ -667,6 +673,10 @@ ACP-сервер агента SHALL пропускать такой сервер
 #### Scenario: Незнакомая сессия
 - **WHEN** `sessionId` не открыт в сервере
 - **THEN** ответ — `-32002`, файлы не читаются и не пишутся
+
+#### Scenario: Журнал чужой сессии
+- **WHEN** `sessionId` открыт в сервере другим соединением
+- **THEN** ответ — `-32002` с `data.codelab.reason: "sessionNotOwned"`, файлы не читаются и не пишутся
 
 #### Scenario: Запрос во время хода
 - **WHEN** запрос приходит, пока ход сессии идёт, и в журнале уже есть первый шаг хода
@@ -851,6 +861,8 @@ ACP-сервер агента SHALL пропускать такой сервер
 
 ACP-сервер агента SHALL объявлять расширение `agentCapabilities._meta.codelab.sessionActions: {"version": 1}` в ответе `initialize`, только если **оба** условия выполнены: клиент объявил `clientCapabilities._meta.codelab.sessionActions` с `version`, равным целому JSON-числу `1` (правило согласования D9 change `add-subagents-and-tasks`: не `1.0`, не `"1"`, не другое число), **и** у агента включён `sessionPersistence`. by-id методы пишут в журнал / удаляют его, а сайдбар, который их вызывает, существует только при `session/list`/`loadSession`, то есть при `sessionPersistence`; поэтому без персистентности `sessionActions` NOT SHALL объявляться (как не объявляются `loadSession` и `sessionCapabilities.list`), и `_codelab/session/*` SHALL давать `-32601` (design.md D3, D17). Одно согласование покрывает все три by-id метода. Расширения следуют правилам ACP `15-Extensibility.md`: методы начинаются с `_`, никаких полей вне `_meta` в типах протокола не добавляется, новых кодов ошибок не вводится.
 
+При заданных `workspaceRoots` сервер SHALL сохранять согласование `sessionActions`. Перед каждым действием он SHALL проверять `cwd` запроса по правилам `session/new` без путей в тексте ошибки и передавать ядру `admitJournalCwd` для проверки исходной папки журнала по правилам `session/load` (требование «Корни рабочих папок сервера»). Это относится и к открытым сессиям. Выход за корни в любой проверке SHALL давать `-32602` с `data.codelab.reason: "cwdOutsideWorkspaceRoots"` и предупреждение `acp.session.cwd_rejected` с причиной соответствующей проверки. Отказ НЕ SHALL менять журнал, закрывать сессию или отправлять обновления. При отсутствии корней остаётся проверка абсолютности `cwd`.
+
 Все три метода работают над сессией по `sessionId` **без её загрузки** (design.md change `add-session-management-actions`, D14), поэтому пригодны для действий из сайдбара над любой, в том числе фоновой, сессией:
 
 - `_codelab/session/rename` с параметрами `{sessionId, cwd, title}` — вызывает `AgentRuntime.renameSession`, в ответ — пустой результат. Пустой/пробельный `title` → `-32602`. Переименование не поднимает prompt turn и допустимо во время идущего хода;
@@ -865,7 +877,7 @@ ACP-сервер агента SHALL объявлять расширение `age
 
 - `sessionId` не ULID (`InvalidSessionId`) или `cwd` не абсолютный (`InvalidSessionCwd`) → `-32602`; пустой/пробельный `title` (`EmptySessionTitle`) → `-32602`;
 - `rename`/`archive` над несуществующей сессией (валидный ULID, в хранилище нет) → `SessionNotFound` → `-32002` (эти методы открывают журнал; неизвестная сессия — `-32002` по общей конвенции сервера, как `session/load`);
-- `delete` занятой сессии → `SessionBusy` → `-32602` с `data.codelab.reason: "sessionBusy"` (единственная причина `reason`; других не вводится);
+- `delete` занятой сессии → `SessionBusy` → `-32602` с `data.codelab.reason: "sessionBusy"`;
 - отказ хранилища → `-32603`.
 
 Сообщение ошибки — одна строка без заголовков, путей и значений секретов. Если расширение не согласовано (клиент не объявил `sessionActions` или у агента нет `sessionPersistence`), все три метода SHALL давать `-32601` (method not found).
@@ -921,6 +933,16 @@ ACP-сервер агента SHALL объявлять расширение `age
 
 - **WHEN** клиент объявил `sessionActions: {"version": 1}`, но у агента выключен `sessionPersistence`
 - **THEN** ответ `initialize` не содержит `_meta.codelab.sessionActions`, а вызовы `_codelab/session/*` дают `-32601`
+
+#### Scenario: Подмена папки запроса не разрешает действия над чужим журналом
+
+- **WHEN** при согласованном `sessionActions` с корнем `/w` клиент передаёт существующий `cwd` внутри `/w` и id журнала из `/old` при переименовании, установке или снятии архива либо удалении
+- **THEN** каждый вызов даёт `-32602` с `cwdOutsideWorkspaceRoots`, журнал не изменён, предупреждение содержит `journal_outside_workspace_roots`
+
+#### Scenario: Действия с разрешённым журналом
+
+- **WHEN** клиент согласовал `sessionActions`, папки запроса и журнала находятся внутри разрешённого корня
+- **THEN** переименование, архивирование и удаление простаивающей сессии доступны без её загрузки с теми же результатами, что и без корней
 
 ### Requirement: Проекция фоновых команд
 ACP-сервер SHALL проецировать фоновые команды стандартными кадрами без новых методов, полей и состояний ACP (design.md change `add-background-jobs`, D11, D18; §17.9.11):
@@ -1029,7 +1051,7 @@ ACP-сервер SHALL проецировать фоновые команды с
 
 При правиле 4 сервер SHALL сообщать ядру, что команды сессии исполняются не на машине агента (`SessionHostPorts.execOnHost: false`): `exec` с `cwd` в каталоге загруженного навыка вне рабочей папки SHALL отклоняться инструментом `exec` до env и без `terminal/create` (capability `agent-skills`, «Сопутствующие файлы и скрипты навыка»; design.md change `add-agent-skills`, Q23). При правилах 1–3 — `execOnHost: true`, как без поля.
 
-При `shellThroughClient: true` сервер SHALL писать `acp.session.execution {session_id, exec, reason?}` уровня info один раз при открытии сессии в сервере (не при `reattach`): `exec` — `client` (правило 4) или `local` с `reason` правила 1–3. При `shellThroughClient: false` этого события поле НЕ SHALL добавлять (D2, D10). Команды, пути и аргументы в запись НЕ SHALL попадать. Новых методов, полей и состояний ACP поле НЕ SHALL добавлять; ответ `initialize` не меняется.
+Сервер SHALL записывать выбор по требованию «Сторона исполнения сессии в журнале». При `shellThroughClient: true` правила 1–3 дают `exec: "local"` с соответствующим `reason`, правило 4 даёт `exec: "client"` без `reason`. Во всех четырёх случаях `listing: "local"`. Новых методов, полей и состояний ACP поле НЕ SHALL добавлять; ответ `initialize` не меняется.
 
 #### Scenario: Файлы локально, команда через клиента
 - **WHEN** сервер создан с `localEnv` и `shellThroughClient: true`, клиент объявил `fs.readTextFile` и `terminal`, а сценарий модели в режиме `bypass` зовёт `read` и `exec`
@@ -1063,9 +1085,9 @@ ACP-сервер SHALL проецировать фоновые команды с
 - **WHEN** сервер создан с `localEnv` и `shellThroughClient: true`, клиент объявил `terminal`, в сессии загружен навык с каталогом вне `cwd`, а модель зовёт `exec` с `cwd` в каталоге навыка
 - **THEN** вызов завершается ошибкой инструмента с подсказкой запустить скрипт по абсолютному пути из рабочей папки, запроса `terminal/create` нет
 
-#### Scenario: Без поля события нет
+#### Scenario: Локальное исполнение без перенаправления shell
 - **WHEN** сервер создан с `localEnv` и `shellThroughClient: false`, и клиент создаёт сессию
-- **THEN** env сессии — `localEnv(cwd)`; записи `acp.session.execution` с полем `reason` нет, а без change `add-agent-remote-exec` (событие на каждую сессию) нет и самой записи
+- **THEN** env сессии — `localEnv(cwd)`; лог содержит ровно одну запись `acp.session.execution` с `exec: "local"`, `listing: "local"` без поля `reason`
 
 ### Requirement: Расширение terminalEvents на стороне агента
 Сервер SHALL поддерживать расширение CodeLab `terminalEvents` по правилам `15-Extensibility.md` (имена с `_`, данные в `_meta`, поддержка объявляется в `_meta` capability-объектов; design.md change `stream-background-job-output`, D4). Новых методов и корневых полей самого ACP оно НЕ SHALL вводить. Расширение SHALL быть перечислено в §13.12 документа ядра со ссылкой на этот change (ACP-2).
@@ -1298,3 +1320,107 @@ ACP-сервер SHALL проецировать фоновые команды с
 - **WHEN** `serve` без `localEnv`, клиент объявил `terminal` без `terminalEvents`, задача сессии работает в терминале клиента с опросом, затем сессия закрывается (`terminal/kill`, финальный `terminal/output`, `terminal/release`), а соединение остаётся открытым
 - **THEN** после ответа на `terminal/release` `exited` процесса задачи завершён; `JobManager` сессии не держит задач; при последующем разрыве соединения запросов `terminal/*` нет, уведомлений и записей `job` по этой задаче не появляется (`codelab_agent_acp`, `background_terminal_test.dart`)
 
+### Requirement: Корни рабочих папок сервера
+`AcpServerConfig` SHALL иметь необязательное поле `workspaceRoots` — непустой список значений `WorkspaceRoot {path, resolved}`, где `path` — корень, заданный оператором, нормализованный и приведённый к виду путей ядра, а `resolved` — тот же корень после раскрытия символических ссылок (design.md change `add-agent-remote-exec`, D2). `null` — проверки корней нет, поведение прежнее. При создании сервера SHALL бросаться `HostWiringException`, если:
+- `workspaceRoots` задан без `localEnv`;
+- `localEnv('/')` не реализует `PathResolver` (по образцу проверки `DirectoryListing`);
+- список корней пуст.
+
+Внутри корня — значит, путь равен корню или лежит под ним по сегментам (`isInside` ядра).
+
+Если корни заданы, `session/new` и `session/load` SHALL до создания сессии и до переподключения открытого моста проверять `cwd` запроса так:
+1. `cwd` не абсолютный → `-32602` (как раньше);
+2. нормализованный `cwd` не лежит внутри ни одного корня ни в форме `path`, ни в форме `resolved` → `-32602` с текстом `cwd is outside the workspace roots of the agent` и `data.codelab.reason: "cwdOutsideWorkspaceRoots"`; на этом шаге файловая система НЕ SHALL трогаться;
+3. `realpath` через `PathResolver` окружения `localEnv(cwd)` вернул ошибку → `-32602` `cwd does not exist: <cwd>`; нераскрытый путь при заданных корнях НЕ SHALL использоваться (fail closed);
+4. раскрытый путь не каталог → `-32602` `cwd does not exist: <cwd>`;
+5. раскрытый путь не лежит внутри ни одного `resolved` → тот же ответ, что на шаге 2.
+
+`session/load` сессии, которой нет в памяти сервера, SHALL дополнительно проверять `cwd` из заголовка её журнала (agent-runtime «Допуск папки журнала при загрузке»). Заголовок проверяется лексически по шагу 2, а если каталог существует — ещё по шагу 5. Если `cwd` заголовка вне корней, ответ тот же `cwdOutsideWorkspaceRoots`, даже когда `cwd` запроса внутри корня: иначе клиент получил бы реплей сессии чужой папки.
+
+Ответ НЕ SHALL перечислять корни. Каждый отказ по корням SHALL писать событие `acp.session.cwd_rejected` уровня warning с полями `cwd` (до 256 символов по рунам), `session_id` (у `session/load` и методов `sessionActions`) и `reason` (`outside_workspace_roots` или `journal_outside_workspace_roots`). Новых кодов ошибок не вводится: `reason` — значение существующего расширения `data.codelab.reason`.
+
+#### Scenario: cwd внутри корня
+- **WHEN** сервер создан с `localEnv` и корнем `/w`, а клиент вызывает `session/new` с `cwd: "/w/proj"`, который существует
+- **THEN** сессия создаётся, как без корней
+
+#### Scenario: cwd вне корней
+- **WHEN** сервер создан с корнем `/w`, а клиент вызывает `session/new` с `cwd: "/etc"` или `cwd: "/w/../etc"`
+- **THEN** ответ — `-32602` с `data.codelab.reason: "cwdOutsideWorkspaceRoots"`, текст не содержит `/w`, окружение `localEnv` не получало `stat` и `realpath`, сессия не создана, лог содержит `acp.session.cwd_rejected`
+
+#### Scenario: Корень за символической ссылкой
+- **WHEN** корень задан как `/tmp/w`, а его раскрытая форма — `/private/tmp/w`; клиент вызывает `session/new` с `cwd: "/tmp/w/proj"`, а затем с `cwd: "/private/tmp/w/proj"`
+- **THEN** обе сессии создаются
+
+#### Scenario: Символическая ссылка наружу
+- **WHEN** `/w/link` — символическая ссылка на `/outside`, а клиент вызывает `session/new` с `cwd: "/w/link"`
+- **THEN** ответ — `-32602` с `data.codelab.reason: "cwdOutsideWorkspaceRoots"`, сессия не создана
+
+#### Scenario: Ошибка realpath при заданных корнях
+- **WHEN** `PathResolver` окружения возвращает ошибку для `cwd: "/w/proj"`, а `stat` того же пути успешен
+- **THEN** ответ — `-32602`, сессия не создана
+
+#### Scenario: Заголовок журнала вне корня, запрос внутри
+- **WHEN** журнал содержит сессию `s1`, созданную с `cwd: "/old"`, а клиент вызывает `session/load` с `sessionId: "s1"` и существующим `cwd: "/w/proj"` на сервере с корнем `/w`
+- **THEN** ответ — `-32602` с `data.codelab.reason: "cwdOutsideWorkspaceRoots"`, реплея нет, сессия не открыта, лог содержит `acp.session.cwd_rejected` с `reason: "journal_outside_workspace_roots"`
+
+#### Scenario: Нарушение проводки
+- **WHEN** сервер создаётся с `workspaceRoots` без `localEnv`, с `localEnv`, окружение которого не реализует `PathResolver`, или с пустым списком корней
+- **THEN** конструктор бросает `HostWiringException`
+
+### Requirement: Сессия управляется соединением-владельцем
+Владелец сессии — соединение, которое создало её `session/new` или последним загрузило `session/load` (design.md change `add-agent-remote-exec`, D4; дефект REV-35). Запросы `session/prompt`, `session/set_mode`, `session/set_config_option` и `_codelab/session/usage/ledger` к сессии, которая открыта в процессе, но принадлежит другому соединению (живому или отсоединённому), SHALL получать `-32002` `Session not found: <id>` с `data.codelab.reason: "sessionNotOwned"` и НЕ SHALL менять сессию. Уведомление `session/cancel` (и терпимый запрос `session/cancel`) от соединения, которое не владеет сессией, НЕ SHALL отменять её ход.
+
+Каждый такой отказ SHALL писать событие `acp.session.not_owned` уровня warning с полями `session_id` и `method`; `method` обрезается до 64 символов по рунам.
+
+Владелец SHALL проверяться синхронно при приёме запроса, до первого `await` обработчика. Запрос, принятый от владельца, доводится до конца, даже если за время его `await` сессию загрузило другое соединение: решение — по владельцу на момент приёма. Ответ уходит соединению, приславшему запрос. Уведомления о смене (`current_mode_update`, `config_option_update`) уходят текущему владельцу сессии.
+
+`session/load` и `session/list` правилом не ограничиваются: загрузка передаёт владение (правила «session/load и реплей» и `sessionBusy` не меняются). Если `session/load` забирает сессию у другого соединения, сервер SHALL писать событие `acp.session.owner_changed` уровня warning с полем `session_id`.
+
+#### Scenario: Промпт в чужую сессию
+- **WHEN** соединение A по WebSocket создаёт сессию `s1`, а соединение B того же сервера присылает `session/prompt` с `sessionId: s1`
+- **THEN** B получает `-32002` с `data.codelab.reason: "sessionNotOwned"`, ход в `s1` не начинается, A не получает ни `session/update`, ни `session/request_permission`
+
+#### Scenario: Отмена из чужого соединения
+- **WHEN** в сессии соединения A идёт ход, а соединение B присылает уведомление `session/cancel` с её id
+- **THEN** ход продолжается и завершается своим `stopReason`, лог содержит `acp.session.not_owned` с `method: "session/cancel"`
+
+#### Scenario: Загрузка передаёт владение
+- **WHEN** соединение B загружает простаивающую сессию соединения A через `session/load`, затем A присылает `session/set_mode`
+- **THEN** B получает реплей и управляет сессией, лог содержит `acp.session.owner_changed`, а A получает `-32002` с `data.codelab.reason: "sessionNotOwned"`
+
+#### Scenario: Загрузка во время смены режима
+- **WHEN** A присылает `session/set_mode`, и пока смена применяется, B загружает ту же сессию
+- **THEN** A получает ответ `{}`, режим сессии — режим из запроса A, `current_mode_update` получает B; следующий запрос A к сессии получает `sessionNotOwned`
+
+#### Scenario: Одно соединение не замечает правила
+- **WHEN** клиент по stdio создаёт сессию и шлёт `session/prompt`, `session/set_mode` и `session/cancel`
+- **THEN** все запросы обрабатываются, как раньше
+
+### Requirement: Сторона исполнения сессии в журнале
+При успешном открытии сессии через `session/new` или `session/load` с созданием моста сервер SHALL писать ровно одно событие `acp.session.execution` уровня info (design.md, D10). При повторной привязке открытой сессии (`reattach`) событие НЕ SHALL повторяться. Поля:
+- `session_id` — идентификатор открытой сессии;
+- `exec` — сторона исполнения команд. Значение `client` при отсутствии `localEnv` и при перенаправлении команд через `ClientShellOverlayEnv`, иначе `local`;
+- `listing` — `local` при наличии `localEnv` или `localListing`, иначе `none`;
+- `reason` SHALL присутствовать только при выборе локального исполнения по правилам 1–3 требования «Shell через клиента при локальных файлах» (`sandbox_required`, `host_shell_unsupported`, `client_no_terminal` соответственно).
+
+Команды, пути и аргументы в запись НЕ SHALL попадать.
+
+#### Scenario: Ветка хоста
+- **WHEN** сервер создан с `localEnv` и `shellThroughClient: false`, и клиент создаёт сессию
+- **THEN** лог содержит `acp.session.execution` с `session_id` этой сессии, `exec: "local"` и `listing: "local"`
+
+#### Scenario: Ветка клиента без листинга
+- **WHEN** сервер создан без `localEnv` и без `localListing`, и клиент создаёт сессию
+- **THEN** лог содержит `acp.session.execution` с `exec: "client"` и `listing: "none"`
+
+#### Scenario: Локальный листинг при командах клиента
+- **WHEN** сервер создан с `localListing` без `localEnv`, и клиент создаёт сессию
+- **THEN** запись содержит `exec: "client"`, `listing: "local"` без `reason`
+
+#### Scenario: Терминал клиента при локальных файлах
+- **WHEN** сервер с `localEnv` и `shellThroughClient: true` выбирает `ClientShellOverlayEnv` по правилу 4
+- **THEN** единственная запись содержит `exec: "client"`, `listing: "local"` без `reason`
+
+#### Scenario: Загрузка и повторная привязка
+- **WHEN** первое соединение загружает сессию из журнала с созданием моста, затем второе загружает ту же открытую сессию
+- **THEN** для этой сессии есть ровно одна запись `acp.session.execution`, созданная при первой загрузке
