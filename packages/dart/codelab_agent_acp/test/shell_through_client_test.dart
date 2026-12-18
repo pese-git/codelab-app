@@ -23,8 +23,8 @@ import 'support/server_harness.dart';
 /// Как устроены тесты: сервер собирается харнессом с `configure`, который
 /// задаёт новые поля конфигурации. Наблюдаемое берётся с провода (кадры
 /// клиента), из логгера сервера и по командам фейкового локального env.
-/// Красные до реализации: полей `shellThroughClient` и `requireLocalShell` в
-/// `AcpServerConfig` ещё нет (компиляция падает на недостающем символе).
+/// Полный состав полей события проверяем по требованию «Сторона исполнения
+/// сессии в журнале» (change `add-agent-remote-exec`, D10).
 void main() {
   late ServerHarness h;
   late MemoryExecutionEnv files;
@@ -125,6 +125,24 @@ void main() {
     for (final r in h.logger.eventsOf('acp.session.execution')) r.fields,
   ];
 
+  void expectExecution(
+    ServerHarness server,
+    String sessionId, {
+    required String exec,
+    required String listing,
+    String? reason,
+  }) {
+    final records = server.logger.eventsOf('acp.session.execution');
+    expect(records, hasLength(1));
+    expect(records.single.level, LogLevel.info);
+    expect(records.single.fields, {
+      'session_id': sessionId,
+      'exec': exec,
+      'listing': listing,
+      if (reason != null) 'reason': reason,
+    });
+  }
+
   Future<String> open({
     required List<Map<String, Object?>> steps,
     required _ExecEnv env,
@@ -188,11 +206,7 @@ void main() {
       expect(env.commands, isEmpty, reason: 'команда не идёт локально');
       expect(lastUpdate(h.client, 'call_1')['status'], 'completed');
       expect(lastUpdate(h.client, 'call_2')['status'], 'completed');
-      final logs = executionLogs();
-      expect(logs, hasLength(1));
-      expect(logs.single['exec'], 'client');
-      expect(logs.single['session_id'], sessionId);
-      expect(logs.single, isNot(contains('command')));
+      expectExecution(h, sessionId, exec: 'client', listing: 'local');
     });
 
     test(
@@ -361,10 +375,13 @@ void main() {
       expect(response.resultMap, {'stopReason': 'end_turn'});
       expect(terminalRequests(h.client), isEmpty);
       expect(env.commands, ['echo hi']);
-      final logs = executionLogs();
-      expect(logs, hasLength(1));
-      expect(logs.single['exec'], 'local');
-      expect(logs.single['reason'], 'client_no_terminal');
+      expectExecution(
+        h,
+        sessionId,
+        exec: 'local',
+        listing: 'local',
+        reason: 'client_no_terminal',
+      );
     });
   });
 
@@ -424,10 +441,13 @@ void main() {
       expect(response.resultMap, {'stopReason': 'end_turn'});
       expect(terminalRequests(h.client), isEmpty);
       expect(env.commands, ['echo hi']);
-      final logs = executionLogs();
-      expect(logs, hasLength(1));
-      expect(logs.single['exec'], 'local');
-      expect(logs.single['reason'], 'host_shell_unsupported');
+      expectExecution(
+        h,
+        sessionId,
+        exec: 'local',
+        listing: 'local',
+        reason: 'host_shell_unsupported',
+      );
     });
 
     test('requireLocalShell true on the same server wins: reason '
@@ -554,7 +574,7 @@ void main() {
   });
 
   group('без поля shellThroughClient (страж, задача 1.19)', () {
-    test('no acp.session.execution event, exec runs locally', () async {
+    test('logs local execution and listing without a reason', () async {
       final env = _ExecEnv(files);
       final sessionId = await open(
         env: env,
@@ -567,13 +587,50 @@ void main() {
 
       await h.prompt(sessionId, 'Run it');
 
-      expect(executionLogs(), isEmpty);
+      expectExecution(h, sessionId, exec: 'local', listing: 'local');
       expect(terminalRequests(h.client), isEmpty);
       expect(env.commands, ['echo hi']);
     });
   });
 
-  group('событие один раз на открытие (страж, задача 1.19)', () {
+  group('сторона исполнения без localEnv', () {
+    for (final listing in ['none', 'local']) {
+      test('session/new logs client execution with listing $listing', () async {
+        h = await ServerHarness.start(
+          localListing: listing == 'local' ? (_) => files : null,
+        );
+        opened = true;
+        await h.initialize();
+
+        final sessionId = await h.newSession();
+
+        expectExecution(h, sessionId, exec: 'client', listing: listing);
+      });
+    }
+  });
+
+  group('событие один раз на открытие', () {
+    test('session/load on a new server logs its own execution side', () async {
+      final sessionId = await open(env: _ExecEnv(files), steps: [text('Done')]);
+      expect((await h.prompt(sessionId, 'Hello')).error, isNull);
+      await h.client.drain();
+
+      final second = await ServerHarness.start(
+        sessions: h.store,
+        localEnv: (_) => files,
+      );
+      addTearDown(second.dispose);
+      await second.initialize();
+      final response = await second.client.request('session/load', {
+        'sessionId': sessionId,
+        'cwd': '/work/demo',
+        'mcpServers': <Object?>[],
+      });
+
+      expect(response.error, isNull);
+      expectExecution(second, sessionId, exec: 'local', listing: 'local');
+    });
+
     test('session/load of a live session by another connection is a '
         'reattach: no second acp.session.execution', () async {
       final env = _ExecEnv(files);
@@ -626,10 +683,13 @@ void main() {
       expect(asked, ['/work/demo'], reason: 'решение — при открытии сессии');
       expect(terminalRequests(h.client), isEmpty);
       expect(env.commands, ['echo hi']);
-      final logs = executionLogs();
-      expect(logs, hasLength(1));
-      expect(logs.single['exec'], 'local');
-      expect(logs.single['reason'], 'sandbox_required');
+      expectExecution(
+        h,
+        sessionId,
+        exec: 'local',
+        listing: 'local',
+        reason: 'sandbox_required',
+      );
     });
 
     test('the decision is taken once on open: a later change of the function '

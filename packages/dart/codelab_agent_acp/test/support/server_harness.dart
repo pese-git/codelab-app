@@ -562,6 +562,9 @@ final class JournalStore implements SessionStore {
   /// `add-session-management-actions`, D5 «Коды ошибок»).
   Object? appendFailure;
 
+  /// Ошибка чтения заголовка перед изменением сессии по идентификатору.
+  Object? openFailure;
+
   /// Сбой удаления: пока задан, `delete` бросает его (отказ хранилища в
   /// `_codelab/session/delete` — `-32603`).
   Object? deleteFailure;
@@ -627,8 +630,10 @@ final class JournalStore implements SessionStore {
   Future<void> flush(SessionId id) => inner.flush(id);
 
   @override
-  Future<SessionSnapshot> open(SessionId id) async =>
-      prebuilt[id] ?? await inner.open(id);
+  Future<SessionSnapshot> open(SessionId id) async {
+    if (openFailure case final failure?) throw failure;
+    return prebuilt[id] ?? await inner.open(id);
+  }
 
   @override
   Future<SessionPage> list({String? cwd, String? cursor, int pageSize = 50}) =>

@@ -16,7 +16,7 @@ import 'support/build_host.dart';
 
 /// Проектный конфиг сессий в `serve` (agent-binary «Проектный конфиг сессий в
 /// serve»; design.md change `require-project-folder`, D21, Q18): порт
-/// `ProjectConfigLoader` есть только у `serve --stdio` без `--llm-script`.
+/// `ProjectConfigLoader` есть у stdio и WS с локальным исполнением без `--llm-script`.
 ///
 /// Хост поднимается в процессе теста, HTTP — `MockClient`, функция модели
 /// сессии папки подменена швом `modelsFor`, который запоминает `CoreConfig`,
@@ -154,6 +154,20 @@ budget:
 
       expect(setup.built.where((c) => c.projectRoot == other), isEmpty);
       expect(logger.eventsOf('config.session.project'), isEmpty);
+    },
+  );
+
+  test(
+    'serve --ws --local-exec loads the trusted session folder config',
+    () async {
+      final (setup, _) = await start(
+        options(['--local-exec', '--workspace-root', other], transport: '--ws'),
+      );
+      await setup.peer.newSession(other);
+      expect(
+        setup.built.singleWhere((c) => c.projectRoot == other).budget.maxSteps,
+        3,
+      );
     },
   );
 

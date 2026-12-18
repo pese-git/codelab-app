@@ -147,6 +147,19 @@ void main() {
   });
 
   group('a missing header', () {
+    test('readHeader never substitutes cwd from the index', () async {
+      await journal('$header\n$a\n');
+      await storeAt(root).list();
+      file.writeAsStringSync('$a\n$b\n');
+      final before = bytesOf(file);
+
+      await expectLater(
+        storeAt(root).readHeader(sid),
+        throwsA(isA<SessionOpenException>()),
+      );
+      expect(bytesOf(file), before);
+    });
+
     test('is synthesised in memory and not written', () async {
       await journal('$a\n$b\n');
       final before = bytesOf(file);
