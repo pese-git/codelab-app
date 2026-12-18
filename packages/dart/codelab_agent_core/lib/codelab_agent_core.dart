@@ -145,7 +145,8 @@ export 'src/subagents/subagent_model.dart'
 export 'src/subagents/subagent_types.dart' show builtinSubagentTypes;
 export 'src/subagents/subagents_config.dart' show SubagentsConfig;
 export 'src/skills/skills_config.dart';
-export 'src/runtime/agent_runtime.dart' show AgentRuntime, coreAgentVersion;
+export 'src/runtime/agent_runtime.dart'
+    show AgentRuntime, SessionCwdNotAdmitted, coreAgentVersion;
 export 'src/runtime/agent_session.dart';
 export 'src/runtime/config_reload.dart';
 export 'src/runtime/session_actions.dart';
@@ -171,6 +172,7 @@ export 'src/util/canonical_json.dart' show canonicalJson;
 export 'src/util/clock.dart' show Clock, ClockTimer, SystemClock;
 export 'src/util/ids.dart';
 export 'src/util/logger.dart';
+export 'src/util/posix_path.dart' show isInside, normalizePath;
 export 'src/util/result.dart';
 
 const codelabAgentCorePackageName = 'codelab_agent_core';

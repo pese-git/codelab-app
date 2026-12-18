@@ -96,10 +96,10 @@ sequenceDiagram
 
 После чтения список проходит `_filter`: для HTTP отбрасываются инструменты с нарушением `x-mcp-header`, для legacy — «только задачи». Остальное остаётся в порядке сервера.
 
-Результат подключения логируется:
+Пример записи о подключении сервера, который клиент передал в сессии (`origin: "session"`).
 
 ```text
-info mcp.server.connect {"session_id":"s1","server":"fake","transport":"stdio","era":"modern","protocol_version":"2026-07-28","server_info":{"name":"fake-mcp-server","version":"1.0.0"},"tools":1,"duration_ms":0}
+info mcp.server.connect {"session_id":"s1","server":"fake","transport":"stdio","origin":"session","era":"modern","protocol_version":"2026-07-28","server_info":{"name":"fake-mcp-server","version":"1.0.0"},"tools":1,"duration_ms":0}
 ```
 
 Источник — прогон временного теста с `FakeMcpServer`. `server_info` берётся из ответа сервера и попадает в лог только как пара `name` и `version`.

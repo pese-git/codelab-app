@@ -135,6 +135,7 @@ final class _DeleteAfterLoadRuntime implements AgentRuntime {
     SessionHostPorts ports, {
     ModelRef? model,
     String? cwd,
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
     List<McpServerConfig> mcpServers = const [],
   }) async {
     final session = await inner.loadSession(
@@ -142,6 +143,7 @@ final class _DeleteAfterLoadRuntime implements AgentRuntime {
       ports,
       model: model,
       cwd: cwd,
+      admitJournalCwd: admitJournalCwd,
       mcpServers: mcpServers,
     );
     if (_armed) {

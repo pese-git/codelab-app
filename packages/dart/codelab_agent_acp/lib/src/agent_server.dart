@@ -38,6 +38,20 @@ final class AcpTimeouts {
   final Duration terminalRelease;
 }
 
+/// Разрешённая папка на машине агента (add-agent-remote-exec, D2).
+///
+/// Хост передаёт абсолютные нормализованные пути ядра. До обращения к ФС
+/// сервер принимает обе формы, после раскрытия ссылок — только [resolved].
+final class WorkspaceRoot {
+  const WorkspaceRoot({required this.path, required this.resolved});
+
+  /// Путь, заданный оператором, например `/tmp/w`.
+  final String path;
+
+  /// Путь после раскрытия ссылок, например `/private/tmp/w`.
+  final String resolved;
+}
+
 /// Настройки ACP-сервера, которые задаёт хост (§13.1).
 ///
 /// Как использовать: бинарь по stdio передаёт [localListing] — клиент и
@@ -55,6 +69,7 @@ final class AcpServerConfig {
     this.timeouts = const AcpTimeouts(),
     this.localListing,
     this.localEnv,
+    this.workspaceRoots,
     this.shellThroughClient = false,
     this.requireLocalShell,
     this.hostPaths = HostPaths.posix,
@@ -92,6 +107,12 @@ final class AcpServerConfig {
   /// Такой env заменяет [localListing]: листинг обязан дать сам `localEnv`,
   /// иначе `HostWiringException`. Без поля поведение прежнее (§13.9).
   final ExecutionEnv Function(String cwd)? localEnv;
+
+  /// Непустой список допустимых корней сессий (add-agent-remote-exec, D2).
+  ///
+  /// Хост задаёт его вместе с [localEnv], реализующим [PathResolver].
+  /// При `null` проверка корней отключена. Сервер фиксирует список при сборке.
+  final List<WorkspaceRoot>? workspaceRoots;
 
   /// Исполнять `exec` и фоновые команды через `terminal/*` клиента при
   /// локальных файлах (design.md change `show-embedded-exec-output`, D2).
@@ -167,7 +188,18 @@ final class AcpAgentServer {
     required Logger logger,
     required this.clock,
   }) : _core = core,
+       _roots = config.workspaceRoots == null
+           ? null
+           : List<WorkspaceRoot>.unmodifiable(config.workspaceRoots!),
        _logger = logger {
+    if (_roots case final roots?) {
+      if (roots.isEmpty || config.localEnv?.call('/') is! PathResolver) {
+        throw const HostWiringException(
+          'workspaceRoots requires a non-empty list and a localEnv '
+          'implementing PathResolver',
+        );
+      }
+    }
     if (config.shellThroughClient && config.localEnv == null) {
       throw const HostWiringException(
         'AcpServerConfig.shellThroughClient requires AcpServerConfig.localEnv: '
@@ -198,6 +230,7 @@ final class AcpAgentServer {
   }
 
   final BuiltAgentCore _core;
+  final List<WorkspaceRoot>? _roots;
   final AcpServerConfig config;
   final Logger _logger;
 
@@ -860,6 +893,7 @@ final class _Connection {
       request.cwd,
       method: acp.sessionLoadMethod,
       requestId: requestId,
+      sessionId: request.sessionId.value,
     );
     final cwd = checked.core;
     final id = request.sessionId.value;
@@ -919,13 +953,24 @@ final class _Connection {
     } else {
       final wiring = _wire(cwd, checked.driveLetter)..link.sessionId = id;
       final AgentSession session;
+      // Рантайм передаёт путь только функции допуска. Сохраняем его для
+      // диагностики отказа, клиенту пути журнала не раскрываем (D2).
+      late String headerCwd;
       try {
         session = await _server._runtime.loadSession(
           SessionId(id),
           wiring.ports,
           cwd: cwd,
           mcpServers: mcpServers,
+          admitJournalCwd: _server._roots == null
+              ? null
+              : (path) {
+                  headerCwd = path;
+                  return _admitJournalCwd(path);
+                },
         );
+      } on SessionCwdNotAdmitted {
+        throw _outsideRoots(headerCwd, sessionId: id, journal: true);
       } on SessionNotFound {
         throw AcpRequestError.notFound('Session not found: $id');
       } on ProjectConfigException catch (error) {
@@ -1009,7 +1054,7 @@ final class _Connection {
   /// ответ — полный список опций без дублирующего уведомления (ACP-11).
   Future<Reply> _setConfigOption(Object? params) async {
     final request = acp.acpSessionSetConfigOption.decodeParams(params);
-    final bridge = _bridge(request.sessionId);
+    final bridge = _bridge(request.sessionId, acp.sessionSetConfigOptionMethod);
     final value = request.value.value;
     switch (request.configId.value) {
       case 'mode':
@@ -1044,7 +1089,7 @@ final class _Connection {
   /// ответ `{}` после `current_mode_update`.
   Future<Reply> _setMode(Object? params) async {
     final request = acp.acpSessionSetMode.decodeParams(params);
-    final bridge = _bridge(request.sessionId);
+    final bridge = _bridge(request.sessionId, acp.sessionSetModeMethod);
     await bridge.setMode(_mode(request.modeId.value));
     return Reply(
       acp.acpSessionSetMode.encodeResult(const acp.SetSessionModeResponse()),
@@ -1089,23 +1134,24 @@ final class _Connection {
     final response = acp.ListSessionsResponse(
       sessions: [
         for (final summary in page.items)
-          acp.SessionInfo(
-            sessionId: acp.SessionId(summary.id.value),
-            cwd: SessionPaths(
-              hostPaths: _server.config.hostPaths,
-              root: summary.cwd,
-              logger: _logger,
-              sessionId: () => summary.id.value,
-              driveLetter: summary.cwd == cwd ? letter : null,
-            ).path(summary.cwd, 'SessionInfo.cwd'),
-            title: summary.title,
-            updatedAt: formatJournalTime(summary.updatedAt),
-            meta: withArchived
-                ? {
-                    'codelab': {'archived': summary.archived},
-                  }
-                : null,
-          ),
+          if (_insideRoots(summary.cwd))
+            acp.SessionInfo(
+              sessionId: acp.SessionId(summary.id.value),
+              cwd: SessionPaths(
+                hostPaths: _server.config.hostPaths,
+                root: summary.cwd,
+                logger: _logger,
+                sessionId: () => summary.id.value,
+                driveLetter: summary.cwd == cwd ? letter : null,
+              ).path(summary.cwd, 'SessionInfo.cwd'),
+              title: summary.title,
+              updatedAt: formatJournalTime(summary.updatedAt),
+              meta: withArchived
+                  ? {
+                      'codelab': {'archived': summary.archived},
+                    }
+                  : null,
+            ),
       ],
       nextCursor: page.nextCursor,
     );
@@ -1115,7 +1161,7 @@ final class _Connection {
   /// `session/prompt` (§13.7): ход в фоне, ответ — по `TurnEnded`.
   Future<Reply> _sessionPrompt(Object? params) async {
     final request = acp.acpSessionPrompt.decodeParams(params);
-    final bridge = _bridge(request.sessionId);
+    final bridge = _bridge(request.sessionId, acp.sessionPromptMethod);
     final content = promptContent(request.prompt);
     if (bridge.turnActive) {
       _logger.log(
@@ -1155,7 +1201,7 @@ final class _Connection {
     if (rebuild != null && rebuild is! bool) {
       throw const AcpRequestError.invalidParams('rebuild must be a boolean');
     }
-    final bridge = _bridge(acp.SessionId(sessionId));
+    final bridge = _bridge(acp.SessionId(sessionId), usageLedgerMethod);
     final started = _server.clock.now();
     final UsageLedgerResult built;
     try {
@@ -1369,6 +1415,9 @@ final class _Connection {
   void _cancel(Object? params) {
     final cancel = acp.acpSessionCancel.decodeParams(params);
     final bridge = _server._sessions[cancel.sessionId.value];
+    if (bridge != null && !_owns(bridge, acp.sessionCancelMethod)) {
+      return;
+    }
     if (bridge == null || !bridge.cancel()) {
       _logger.log(
         LogLevel.info,
@@ -1384,9 +1433,40 @@ final class _Connection {
     );
   }
 
-  SessionBridge _bridge(acp.SessionId id) =>
-      _server._sessions[id.value] ??
-      (throw AcpRequestError.notFound('Session not found: ${id.value}'));
+  /// Проверяем владельца до первого await обработчика (D4). Если во время
+  /// операции сессия перейдёт к другому соединению, уже принятый запрос
+  /// завершится с ответом прежнему владельцу.
+  SessionBridge _bridge(acp.SessionId id, String method) {
+    final bridge = _server._sessions[id.value];
+    if (bridge == null) {
+      throw AcpRequestError.notFound('Session not found: ${id.value}');
+    }
+    if (!_owns(bridge, method)) {
+      throw AcpRequestError.notFound(
+        'Session not found: ${id.value}',
+        data: const {
+          'codelab': {'reason': 'sessionNotOwned'},
+        },
+      );
+    }
+    return bridge;
+  }
+
+  /// У отмены и запросов общий журнал отказов, но разные ответы на проводе.
+  bool _owns(SessionBridge bridge, String method) {
+    if (identical(bridge.owner, this) && !bridge.detached) {
+      return true;
+    }
+    _logger.log(
+      LogLevel.warning,
+      'acp.session.not_owned',
+      fields: {
+        'session_id': bridge.session.id.value,
+        'method': capMethodForLog(method),
+      },
+    );
+    return false;
+  }
 
   /// Переводит `cwd` запроса в путь ядра по `AcpServerConfig.hostPaths` до
   /// любого IO (design.md change `unify-host-paths`, D6).
@@ -1428,6 +1508,57 @@ final class _Connection {
         },
       );
 
+  /// Проверка без IO, общая для запроса, журнала и страницы списка (D2).
+  /// Нормализуем только для сравнения: реальная ФС должна раскрывать
+  /// исходный путь, включая возможную ссылку перед `..`.
+  bool _insideRoots(String cwd, {bool resolved = false}) {
+    final roots = _server._roots;
+    if (roots == null) return true;
+    if (!cwd.startsWith('/')) return false;
+    final path = normalizePath('/', cwd)!;
+    return roots.any(
+      (root) =>
+          isInside(root.resolved, path) ||
+          (!resolved && isInside(root.path, path)),
+    );
+  }
+
+  /// Заголовок может ссылаться на уже удалённую папку. Только подтверждённое
+  /// отсутствие позволяет ограничиться лексической проверкой (D2).
+  Future<bool> _admitJournalCwd(String cwd) async {
+    if (!_insideRoots(cwd)) return false;
+    final env = _server.config.localEnv!(cwd);
+    if (env is! PathResolver) return false;
+    return switch (await (env as PathResolver).realpath(cwd)) {
+      Ok(:final value) => _insideRoots(value, resolved: true),
+      Err(:final error) => error.code == FileErrorCode.notFound,
+    };
+  }
+
+  AcpRequestError _outsideRoots(
+    String cwd, {
+    String? sessionId,
+    bool journal = false,
+  }) {
+    _logger.log(
+      LogLevel.warning,
+      'acp.session.cwd_rejected',
+      fields: {
+        'cwd': _capRunes(cwd, 256),
+        'session_id': ?sessionId,
+        'reason': journal
+            ? 'journal_outside_workspace_roots'
+            : 'outside_workspace_roots',
+      },
+    );
+    return const AcpRequestError.invalidParams(
+      'cwd is outside the workspace roots of the agent',
+      data: {
+        'codelab': {'reason': 'cwdOutsideWorkspaceRoots'},
+      },
+    );
+  }
+
   /// Переводит `cwd` в путь ядра; при локальном листинге или `localEnv`
   /// проверяет, что это существующий каталог. Возвращает путь ядра и букву
   /// диска запроса (D14).
@@ -1446,8 +1577,12 @@ final class _Connection {
     String hostCwd, {
     required String method,
     required acp.JsonRpcId requestId,
+    String? sessionId,
   }) async {
     final cwd = _translateCwd(hostCwd, method: method, requestId: requestId);
+    if (!_insideRoots(cwd)) {
+      throw _outsideRoots(cwd, sessionId: sessionId);
+    }
     final result = (
       core: cwd,
       driveLetter: SessionPaths.letterOf(_server.config.hostPaths, hostCwd),
@@ -1459,6 +1594,9 @@ final class _Connection {
       return result;
     }
     final env = listing(cwd);
+    if (_server._roots != null && env is! PathResolver) {
+      throw AcpRequestError.invalidParams('cwd does not exist: $hostCwd');
+    }
     // Рабочая папка может быть ссылкой на каталог (/tmp на macOS): stat —
     // по разрешённому пути.
     var target = cwd;
@@ -1467,6 +1605,9 @@ final class _Connection {
         case Ok(:final value):
           target = value;
         case Err():
+          if (_server._roots != null) {
+            throw AcpRequestError.invalidParams('cwd does not exist: $hostCwd');
+          }
           final stat = await env.stat(cwd);
           if (stat case Ok(
             value: FileStat(type: FileType.directory || FileType.link),
@@ -1480,6 +1621,9 @@ final class _Connection {
     }
     final stat = await env.stat(target);
     if (stat case Ok(value: FileStat(type: FileType.directory))) {
+      if (!_insideRoots(target, resolved: true)) {
+        throw _outsideRoots(cwd, sessionId: sessionId);
+      }
       return result;
     }
     throw AcpRequestError.invalidParams('cwd does not exist: $hostCwd');
@@ -1517,6 +1661,9 @@ final class _McpSkip {
   final String transport;
   final String reason;
 }
+
+/// Имя метода в журнале отказов ограничено 64 рунами (D4).
+String capMethodForLog(String method) => _capRunes(method);
 
 String _capRunes(String value, [int max = 64]) {
   final runes = value.runes;

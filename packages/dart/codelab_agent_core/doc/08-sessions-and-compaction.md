@@ -303,7 +303,9 @@ sequenceDiagram
     acp->>s: replay
 ```
 
-Порядок значим. Модель из журнала побеждает, если её знает каталог; иначе берётся модель конфигурации, пишется лог `session.model.not_restored` и новая запись `model_change`. Если сессию открыли в другой папке, чем записана в заголовке, пишется `custom` с типом `codelab.cwd_changed`. Конфигурацию папки сессии читает порт `ProjectConfigLoader` — см. [09-config-prompts-commands.md](09-config-prompts-commands.md).
+Хост может передать в `loadSession` функцию `Future<bool> Function(String journalCwd)` через параметр `admitJournalCwd`. Сразу после `open` ядро передаёт ей `cwd` заголовка журнала, даже если запрос задаёт другую папку. Если функция вернула `false`, ядро бросает `SessionCwdNotAdmitted(id)` до восстановления контекста, выбора конфигурации, модели и подключения MCP. Сессия не открывается, записи загрузки в журнал не добавляются. Без функции эта проверка пропускается.
+
+Модель из журнала побеждает, если её знает каталог; иначе берётся модель конфигурации, пишется лог `session.model.not_restored` и новая запись `model_change`. Если сессию открыли в другой папке, чем записана в заголовке, пишется `custom` с типом `codelab.cwd_changed`. Конфигурацию папки сессии читает порт `ProjectConfigLoader` — см. [09-config-prompts-commands.md](09-config-prompts-commands.md).
 
 Сессия без постоянного хранилища (`MemorySessionStore`) допустима только при выключенной capability `sessionPersistence`: `buildAgentCore` отвергает другую связку `HostWiringException` — см. [02-assembly-and-hosts.md](02-assembly-and-hosts.md).
 

@@ -97,13 +97,13 @@ state=failed retryIn=0:00:04.340000 err=process exited with code 1
 
 Каждый сбой увеличивает счётчик `failures`. Он обнуляется **только** если оборвавшееся соединение прожило не меньше 10 с (`_stableConnection`): сервер, который падает сразу после подключения, не дёргается раз в секунду. Неудачная попытка подключения, не дошедшая до `connected`, счётчик не сбрасывает.
 
-Записей в журнал меньше, чем сбоев. На 1-м и каждом 10-м сбое подряд пишется `mcp.server.failed` (`warning`, поля `transport` и `reason`), на остальных — `mcp.server.retry` (`info`, поля `attempt` и `delay_ms`). Реальный фрагмент того же прогона (`session_id` и `server` — поля каждой записи):
+Записей в журнал меньше, чем сбоев. На 1-м и каждом 10-м сбое подряд пишется `mcp.server.failed` (`warning`, поля `origin`, `transport` и `reason`), на остальных — `mcp.server.retry` (`info`, поля `attempt` и `delay_ms`). Пример для сервера из сессии.
 
 ```text
 debug mcp.server.state {"session_id":"s1","server":"docs","from":"connected","to":"failed"}
-warning mcp.server.failed {"session_id":"s1","server":"docs","transport":"stdio","reason":"process exited with code 1"}
+warning mcp.server.failed {"session_id":"s1","server":"docs","origin":"session","transport":"stdio","reason":"process exited with code 1"}
 debug mcp.server.state {"session_id":"s1","server":"docs","from":"failed","to":"connecting"}
-info mcp.server.connect {"session_id":"s1","server":"docs","transport":"stdio","era":"modern","protocol_version":"2026-07-28","server_info":{"name":"fake-mcp-server","version":"1.0.0"},"tools":1,"duration_ms":0}
+info mcp.server.connect {"session_id":"s1","server":"docs","transport":"stdio","origin":"session","era":"modern","protocol_version":"2026-07-28","server_info":{"name":"fake-mcp-server","version":"1.0.0"},"tools":1,"duration_ms":0}
 debug mcp.server.state {"session_id":"s1","server":"docs","from":"connecting","to":"connected"}
 debug mcp.server.state {"session_id":"s1","server":"docs","from":"connected","to":"failed"}
 info mcp.server.retry {"session_id":"s1","server":"docs","attempt":2,"delay_ms":2355}
@@ -149,12 +149,12 @@ info mcp.server.retry {"session_id":"s1","server":"docs","attempt":2,"delay_ms":
 | совпало с инструментом другого сервера, стоящего раньше | `tool name <имя> collides with MCP server "<другой>"` |
 | два инструмента одного сервера дают одно имя | `tool name <имя> collides with another tool of MCP server "<сервер>"` |
 
-В `lastError` попадает короткая форма `tool name collision: <имя>`. Реальный прогон: серверы `my.srv` и `my_srv` с инструментом `t` дали одно имя `mcp__my_srv__t`.
+В `lastError` попадает короткая форма `tool name collision: <имя>`. В примере два сервера из сессии `my.srv` и `my_srv` с инструментом `t` дали одно имя `mcp__my_srv__t`.
 
 ```text
 my.srv connected tools=1 err=null
 my_srv disabled tools=0 err=tool name collision: mcp__my_srv__t
-warning mcp.server.failed {"session_id":"s1","server":"my_srv","transport":"stdio","reason":"tool name mcp__my_srv__t collides with MCP server \"my.srv\""}
+warning mcp.server.failed {"session_id":"s1","server":"my_srv","origin":"session","transport":"stdio","reason":"tool name mcp__my_srv__t collides with MCP server \"my.srv\""}
 ```
 
 Порядок проверки при первом подключении — порядок списка. Для обновлений (`list_changed`, `reconnect`, новые серверы) сервер, приславший обновление, обрабатывается **последним**: коллизию получает он, а не более поздний по списку сервер, который уже работает. Отключённый коллизией сервер пробуется заново при `setEnabled(name, true)` и при `replaceServers`.
@@ -185,14 +185,16 @@ warning mcp.server.failed {"session_id":"s1","server":"my_srv","transport":"stdi
 
 ## События лога
 
+В `mcp.server.connect` и `mcp.server.failed` поле `origin` показывает источник настроек сервера. Значение `session` означает, что сервер передал клиент, `config` — что он задан в конфигурации агента. Коннектор указывает источник и при сбое запуска транспорта, когда `McpClient` ещё не создан.
+
 События, которые пишет коннектор и клиент. Общие поля — `session_id` и `server` (имя сервера из конфигурации); поле `transport` есть у записей `McpClient` (`mcp.server.connect`, `mcp.server.era`, `mcp.server.failed` клиента) и транспорта (`mcp.server.closed`); у `mcp.server.state` и `mcp.server.retry` его нет, а `mcp.server.failed` супервизора пишет `transport` сам.
 
 | Событие | Уровень | Когда | Поля сверх общих |
 |---|---|---|---|
-| `mcp.server.connect` | info | рукопожатие выполнено | `era`, `protocol_version`, `server_info`, `tools`, `duration_ms` |
+| `mcp.server.connect` | info | рукопожатие выполнено | `origin`, `era`, `protocol_version`, `server_info`, `tools`, `duration_ms` |
 | `mcp.server.era` | info | эпоха определена | `era`, `protocol_version`, `probe` |
 | `mcp.server.state` | debug | переход автомата | `from`, `to` |
-| `mcp.server.failed` | warning | 1-й и каждый 10-й сбой подряд; коллизия; сбой закрытия | `reason`, `transport` |
+| `mcp.server.failed` | warning | 1-й и каждый 10-й сбой подряд; коллизия; сбой закрытия | `origin`, `reason`, `transport` |
 | `mcp.server.retry` | info | остальные сбои | `attempt`, `delay_ms` |
 | `mcp.tools.changed` | info | набор сервера обновлён на границе шага | `added`, `removed` |
 | `mcp.tools.refresh_failed` | warning | перечитывание не удалось, прежний набор остался | `reason` |

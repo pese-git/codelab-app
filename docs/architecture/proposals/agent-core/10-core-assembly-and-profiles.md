@@ -226,7 +226,7 @@ change `require-project-folder`, D21).** `buildAgentCore` принимает о�
 - **без порта** прежнее поведение: ключи сессии (`defaultModel`, `effort`, `permissions`, `budget`,
   `compaction`, `mcpServers`, `redact`, `skills` — change `add-agent-skills`, Q44) берутся из `withoutProject`, пишется
   `config.session.outside_root` один раз на `cwd`. Так выглядят сторонние хосты, сценарный
-  открыватель, `serve --llm-script` и `serve --ws` (Q18). Ключи сборки (провайдеры и каталог,
+  открыватель, `serve --llm-script` и `serve --ws` без `--local-exec` (Q18). Ключи сборки (провайдеры и каталог,
   capability, сужение профиля, журналы) берутся из полного снимка процесса.
 
 `CoreConfig` строится на сессию, а `HostSettings` — на процесс: секреты и их бэкенд, журналы,
@@ -358,11 +358,14 @@ llm, secrets:)` и `StaticModelCatalog(config.providers)`: `http.Client` и се
 
 ## 10.4. Профили
 
+> В таблице учтён целевой режим `add-agent-remote-exec`. До реализации §§6–7
+> этого change бинарь принимает только варианты без `--local-exec`.
+
 | Capability | `agent-serve` | `embedded-app-desktop` | `embedded-cli` | `mobile` | `web` |
 |---|---|---|---|---|---|
 | `shellExec` | transport `acp-terminal` (клиент объявил `terminal`) или `local` (хост передал `localEnv` без `shellThroughClient`) | transport `local`; при `execThroughClient` — `terminal/*` клиента (ниже) | transport `local`; при `execThroughClient` — `terminal/*` клиента (ниже) | off: «на платформе нет shell» | off: «на платформе нет shell» |
-| `fileListing` | transport `local`: stdio-клиент всегда на той же машине; off для WebSocket-клиента: «в ACP нет листинга каталога» | transport `local` | transport `local` | transport `local`: `LocalExecutionEnv` с корнем в каталоге документов приложения | transport `memory` (`PersistentWebEnv`) |
-| `mcp` | transport `stdio`, `http` | transport `stdio`, `http` | transport `stdio`, `http` | transport `http`: «нет процессов» | transport `http`: «нет процессов» |
+| `fileListing` | transport `local` при stdio или `--local-exec`. По WebSocket без флага — off («в ACP нет листинга каталога») | transport `local` | transport `local` | transport `local`: `LocalExecutionEnv` с корнем в каталоге документов приложения | transport `memory` (`PersistentWebEnv`) |
+| `mcp` | transport `stdio`, `http` при stdio или `--local-exec`. По WebSocket без флага — off | transport `stdio`, `http` | transport `stdio`, `http` | transport `http`: «нет процессов» | transport `http`: «нет процессов» |
 | `compaction` | on | on | on | on | on |
 | `sessionPersistence` | transport `jsonl-file`; после MVP lease `file` (§17.6.8) | transport `jsonl-file`; lease `file` | transport `jsonl-file`; lease `file` | transport `app-documents`; lease `process`: один процесс приложения, достаточно реестра процесса | transport `indexeddb`; lease не поддерживается (`LeaseUnsupported`): вторую вкладку ловит только сравнение ревизии |
 | `interactiveApproval` | transport `acp` | transport `acp` | transport `acp` (`AcpPermissionGate`); в `codelab -p` без TTY вопрос тоже уходит по ACP, CLI отвечает по политике `--approve` (по умолчанию `reject`) | transport `acp` | transport `acp` |
@@ -376,7 +379,12 @@ llm, secrets:)` и `StaticModelCatalog(config.providers)`: `http.Client` и се
 | `userQuestions` (после MVP, §17.11.7) | transport `acp` при `_meta.codelab.ask` клиента | transport `acp` (встроенный `QuestionGate`) | transport `acp` (встроенный `QuestionGate`); off в `codelab -p` и `autopilot`: «нет человека» | transport `acp` | transport `acp` |
 | `userHooks` (после MVP, §17.14.2) | transport `local` | transport `local` | transport `local` | off: «нет процессов» | off: «нет процессов» |
 
-Как работает `fileListing` в `agent-serve`. Файлы читаются и пишутся через ACP `fs/*`, чтобы
+Как работает `fileListing` в `agent-serve`. С `--local-exec` на обоих транспортах
+`LocalExecutionEnv` хоста обслуживает и файлы, и листинг в пределах `cwd` сессии.
+Хост передаёт `localEnv` без `localListing`. На машине агента также работают MCP-серверы
+конфигурации и клиента (§13.15). Команда `/config` по WebSocket остаётся выключенной.
+
+Без флага файлы читаются и пишутся через ACP `fs/*`, чтобы
 агент видел несохранённые буферы редактора клиента. Листинга каталога в ACP нет. При stdio
 клиент запускает агента дочерним процессом, значит, они на одной машине, и `ls`/`search`
 работают через локальную файловую систему, ограниченную тем же `BoundedEnv` с корнем `cwd`
@@ -577,7 +585,7 @@ buildAgentCore(profile, services, config, streamFunction):
 | Режим | Базовый env сессии | `BackgroundShell` | Итерация change |
 |---|---|---|---|
 | `embedded-cli`, `embedded-app-desktop` | `LocalExecutionEnv` | да | 1 |
-| Хост с локальным исполнением по stdio или WebSocket | `localEnv(cwd)` хоста (`LocalExecutionEnv`) | да | 1 (в бинаре флаг `--local-exec` пока только запланирован в `add-agent-remote-exec`) |
+| Хост с локальным исполнением по stdio или WebSocket | `localEnv(cwd)` хоста (`LocalExecutionEnv`) | да | 1 (для бинаря — `--local-exec --workspace-root <dir>`, §15.6) |
 | `serve`, клиент объявил `clientCapabilities.terminal: true` | env клиента ACP с `BackgroundShell` | да | 3 |
 | `serve`, `terminal` не объявлен (поле нет или `false`) | env клиента ACP без `BackgroundShell` | нет | — |
 | `serve` до итерации 3 | env клиента ACP | нет | — |

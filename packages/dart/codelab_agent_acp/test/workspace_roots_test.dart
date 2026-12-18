@@ -34,7 +34,7 @@ void main() {
 
   Future<JsonRpcResponse> request(String cwd, {String? id}) => h.client.request(
     id == null ? 'session/new' : 'session/load',
-    {if (id != null) 'sessionId': id, 'cwd': cwd, 'mcpServers': <Object?>[]},
+    {'sessionId': ?id, 'cwd': cwd, 'mcpServers': <Object?>[]},
   );
 
   void expectOutside(
@@ -118,7 +118,7 @@ void main() {
   );
 
   test('a failed realpath rejects an existing directory', () async {
-    paths.fail = '/w/proj';
+    paths.errors['/w/proj'] = FileErrorCode.io;
     await open();
     final response = await request('/w/proj');
     expect(response.errorCode, jsonRpcInvalidParamsCode);
@@ -145,6 +145,25 @@ void main() {
       expect((await h.store.open(SessionId(id))).records, isEmpty);
     });
   }
+
+  test('load rejects an inaccessible journal directory', () async {
+    paths.errors['/w/private'] = FileErrorCode.permissionDenied;
+    await open();
+    final id = await seed(1, '/w/private');
+    expectOutside(await request('/w/proj', id: id), id: id, journal: true);
+    expect(paths.calls, contains('realpath /w/private'));
+    expect((await h.store.open(SessionId(id))).records, isEmpty);
+  });
+
+  test('load admits a deleted journal directory inside the root', () async {
+    paths.errors['/w/deleted'] = FileErrorCode.notFound;
+    await open();
+    final id = await seed(1, '/w/deleted');
+    final response = await request('/w/proj', id: id);
+    expect(response.error, isNull);
+    expect(paths.calls, contains('realpath /w/deleted'));
+    expect(h.logger.eventsOf('acp.session.cwd_rejected'), isEmpty);
+  });
 
   test(
     'list filters a page without consuming or changing its cursor',
@@ -194,7 +213,7 @@ void main() {
 final class _Paths {
   final calls = <String>[];
   final links = <String, String>{};
-  String? fail;
+  final errors = <String, FileErrorCode>{};
 
   ExecutionEnv env(String cwd) => _Env(this, cwd);
 }
@@ -210,13 +229,16 @@ final class _Env implements ExecutionEnv, DirectoryListing, PathResolver {
   @override
   Future<Result<String, FileError>> realpath(String path) async {
     paths.calls.add('realpath $path');
-    if (paths.fail == path) return Err(FileError(FileErrorCode.io, path));
+    if (paths.errors[path] case final code?) return Err(FileError(code, path));
     return Ok(paths.links[path] ?? path);
   }
 
   @override
   Future<Result<FileStat, FileError>> stat(String path) async {
     paths.calls.add('stat $path');
+    if (paths.errors[path] == FileErrorCode.notFound) {
+      return Err(FileError(FileErrorCode.notFound, path));
+    }
     if (paths.links.containsValue(path)) {
       return Ok(FileStat(path: path, type: FileType.directory));
     }

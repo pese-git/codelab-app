@@ -3,4 +3,4 @@
 library;
 
 export 'src/agent_server.dart'
-    show AcpAgentServer, AcpServerConfig, AcpTimeouts;
+    show AcpAgentServer, AcpServerConfig, AcpTimeouts, WorkspaceRoot;

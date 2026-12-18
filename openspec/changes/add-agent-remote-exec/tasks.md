@@ -19,7 +19,7 @@
 
 ## 0. Документы до кода
 
-- [ ] 0.1 `[agent]` Документ ядра:
+- [x] 0.1 `[agent]` Документ ядра:
   - §10.4 — строки `fileListing`, `mcp` и абзац «Как работает `fileListing`»: исключение `--local-exec`;
   - §13.1 — `AcpServerConfig.workspaceRoots`, `WorkspaceRoot`, `localEnv` бинаря и единая запись `acp.session.execution` для всех веток D10;
   - §13.5 — допуск заголовка журнала, фильтр `session/list`;
@@ -34,15 +34,15 @@
 
 ## 1. Ядро: функции путей и допуск журнала (D2, D12)
 
-- [ ] 1.1 `[agent]` Тест `codelab_agent_core`: `normalizePath` и `isInside` доступны из `package:codelab_agent_core/codelab_agent_core.dart`; `/w/../etc` лежит вне `/w`, `/proj_evil` — вне `/proj`. Красный.
-- [ ] 1.2 `[agent]` Экспорт `normalizePath` и `isInside` (`show`) из основного бареля; doc-комментарии функций по-русски (§15). 1.1 зелёный, `web-compile` зелёный.
-- [ ] 1.3 `[agent]` Тесты рантайма по agent-runtime «Допуск папки журнала при загрузке»: «Журнал чужой папки не открывается» (функция вызвана один раз с `cwd` заголовка; нет `AgentSession`, подключения MCP и вызова модели), «Без параметра». Красные.
-- [ ] 1.4 `[agent]` Параметр `admitJournalCwd` у `AgentRuntime.loadSession` и исключение `SessionCwdNotAdmitted`; вызов сразу после `_store.open`. 1.3 зелёные.
-- [ ] 1.5 `[agent]` Тест `codelab_agent_mcp`: сценарий «Источник сервера в логе» (agent-mcp-client «Наблюдаемость MCP без секретов»). Красный. Проверить также `mcp.server.failed` при сбое до создания MCP-клиента и при подключении. Затем передать `origin` для `mcp.server.connect` и `mcp.server.failed` в обоих `_log` (`lib/src/mcp_client.dart`, `lib/src/connector.dart`). Зелёный.
+- [x] 1.1 `[agent]` Тест `codelab_agent_core`: `normalizePath` и `isInside` доступны из `package:codelab_agent_core/codelab_agent_core.dart`; `/w/../etc` лежит вне `/w`, `/proj_evil` — вне `/proj`. Красный.
+- [x] 1.2 `[agent]` Экспорт `normalizePath` и `isInside` (`show`) из основного бареля; doc-комментарии функций по-русски (§15). 1.1 зелёный, `web-compile` зелёный.
+- [x] 1.3 `[agent]` Тесты рантайма по agent-runtime «Допуск папки журнала при загрузке»: «Журнал чужой папки не открывается» (функция вызвана один раз с `cwd` заголовка; нет `AgentSession`, подключения MCP и вызова модели), «Без параметра». Красные.
+- [x] 1.4 `[agent]` Параметр `admitJournalCwd` у `AgentRuntime.loadSession` и исключение `SessionCwdNotAdmitted`; вызов сразу после `_store.open`. 1.3 зелёные.
+- [x] 1.5 `[agent]` Тест `codelab_agent_mcp`: сценарий «Источник сервера в логе» (agent-mcp-client «Наблюдаемость MCP без секретов»). Красный. Проверить также `mcp.server.failed` при сбое до создания MCP-клиента и при подключении. В `mcp_reconnect_test.dart` добавить `origin` в ожидаемую карту полей `mcp.server.failed`, сохранив строгое сравнение. Затем передать `origin` для `mcp.server.connect` и `mcp.server.failed` в обоих `_log` (`lib/src/mcp_client.dart`, `lib/src/connector.dart`). Зелёный.
 
 ## 2. ACP-сервер: корни рабочих папок (agent-acp-server «Корни рабочих папок сервера», «session/list»)
 
-- [ ] 2.1 `[protocol]` Тесты `codelab_agent_acp/test/workspace_roots_test.dart` на `MemoryExecutionEnv` с шпионом `PathResolver`. Сценарии:
+- [x] 2.1 `[protocol]` Тесты `codelab_agent_acp/test/workspace_roots_test.dart` на `MemoryExecutionEnv` с шпионом `PathResolver`. Сценарии:
   - «cwd внутри корня»;
   - «cwd вне корней»: нет `stat` и `realpath`, корни не в тексте;
   - «Корень за символической ссылкой»;
@@ -54,11 +54,11 @@
   - событие `acp.session.cwd_rejected`, оба значения `reason`.
 
   Красные.
-- [ ] 2.2 `[protocol]` Тип `WorkspaceRoot`, поле `AcpServerConfig.workspaceRoots`, проверки в конструкторе, шаги 1–5 в `_checkCwd` (fail closed при ошибке `realpath`), `admitJournalCwd` в `_sessionLoad` (сопоставление `SessionCwdNotAdmitted` → `-32602`), фильтр в `_sessionList`. Doc-комментарии по §15 и D2. 2.1 зелёные.
+- [x] 2.2 `[protocol]` Тип `WorkspaceRoot`, поле `AcpServerConfig.workspaceRoots`, проверки в конструкторе, шаги 1–5 в `_checkCwd` (fail closed при ошибке `realpath`), `admitJournalCwd` в `_sessionLoad` (сопоставление `SessionCwdNotAdmitted` → `-32602`), фильтр в `_sessionList`. Doc-комментарии по §15 и D2. 2.1 зелёные.
 
 ## 3. ACP-сервер: владелец сессии (agent-acp-server «Сессия управляется соединением-владельцем» и MODIFIED-требования; REV-35, #514)
 
-- [ ] 3.1 `[protocol]` Тесты `codelab_agent_acp/test/session_owner_test.dart` с двумя соединениями на паре транспортов в памяти. Сценарии:
+- [x] 3.1 `[protocol]` Тесты `codelab_agent_acp/test/session_owner_test.dart` с двумя соединениями на паре транспортов в памяти. Сценарии:
   - «Промпт в чужую сессию»;
   - «Отмена из чужого соединения»: уведомление и терпимый запрос `session/cancel`, ход не отменён;
   - «Загрузка передаёт владение» с событием `acp.session.owner_changed`;
@@ -71,7 +71,7 @@
   - поле `method` события `acp.session.not_owned` обрезается до 64 рун — модульный тест функции обрезки.
 
   Красные.
-- [ ] 3.2 `[protocol]` Проверка владельца в `_bridge` (параметр соединения) и в `_cancel`, до первого `await`; `AcpRequestError.notFound` с `data.codelab.reason: "sessionNotOwned"`; события `acp.session.not_owned` и `acp.session.owner_changed` (в `reattach` при смене живого или отсоединённого владельца). 3.1 зелёные. Остальные тесты пакета (`detach_test.dart`, `session_load_*` и прочие) остаются зелёными без изменений.
+- [x] 3.2 `[protocol]` Проверка владельца в `_bridge` (параметр соединения) и в `_cancel`, до первого `await`; `AcpRequestError.notFound` с `data.codelab.reason: "sessionNotOwned"`; события `acp.session.not_owned` и `acp.session.owner_changed` (в `reattach` при смене живого или отсоединённого владельца). 3.1 зелёные. В `session_load_test.dart` сохранить сценарий `a load during a slow MCP replace does not take a running turn`. При медленной замене MCP ход начинает и отменяет текущий владелец (повторная загрузка на том же соединении или новый владелец после `reattach`). Попытка третьего соединения загрузить сессию во время хода по-прежнему даёт `-32602` с причиной `sessionBusy`. Остальные тесты пакета остаются зелёными без изменений.
 
 ## 4. ACP-сервер: журнал стороны исполнения (agent-acp-server «Сторона исполнения сессии в журнале»)
 

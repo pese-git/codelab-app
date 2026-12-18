@@ -123,7 +123,7 @@ return switch (method) {
 
 Future<Reply> _sessionXxx(Object? params) async {
   final request = acp.acpSessionXxx.decodeParams(params);
-  final bridge = _bridge(request.sessionId); // -32002, если сессии нет
+  final bridge = _bridge(request.sessionId, acp.sessionXxxMethod); // проверяет владельца
   // … вызов ядра через мост …
   return Reply(acp.acpSessionXxx.encodeResult(response));
 }
@@ -152,7 +152,7 @@ Future<Reply> _something(Object? params) async {
   if (sessionId is! String) {
     throw const AcpRequestError.invalidParams('sessionId must be a string');
   }
-  final bridge = _bridge(acp.SessionId(sessionId));
+  final bridge = _bridge(acp.SessionId(sessionId), somethingMethod);
   // … чтение состояния через мост …
   return Reply(<String, Object?>{ /* результат */ });
 }
@@ -211,6 +211,9 @@ final response = acp.acpXxx.decodeResult(raw);
 | `acp.subagent.subtree_closed` | info | закрыты висящие вызовы поддерева | `session_id`, `tool_call_id`, `closed_calls` |
 | `acp.permission.unknown_option` | warning | клиент выбрал вариант, которого не предлагали | `session_id`, `tool_call_id`, `option_id` |
 | `acp.permission.failed` | warning | сбой запроса разрешения, итог — отказ | `session_id`, `tool_call_id`, `reason` |
+| `acp.session.cwd_rejected` | warning | отказ по корням рабочей папки | `cwd` (до 256 рун), `session_id` при загрузке, `reason` (`outside_workspace_roots` или `journal_outside_workspace_roots`) |
+| `acp.session.not_owned` | warning | соединение не владеет сессией | `session_id`, `method` (до 64 рун) |
+| `acp.session.owner_changed` | warning | сессию загрузило другое соединение | `session_id` |
 | `acp.session.execution` | info | открыта сессия сервера с `localEnv` и `shellThroughClient: true` (не при `reattach`) | `session_id`, `exec` (`local` или `client`), `reason` (`sandbox_required`, `host_shell_unsupported`, `client_no_terminal`; только у `local`) |
 | `acp.terminal.kill_failed`, `…output_failed`, `…release_failed` | warning | сбой шага терминала | `session_id`, `terminal_id`, `reason` |
 | `acp.send.failed`, `acp.send.failed_handler` | warning | транспорт не принял кадр; сбой обработчика этого сбоя | ошибка и стек |
@@ -264,7 +267,7 @@ final response = acp.acpXxx.decodeResult(raw);
 ### `Session not found`
 
 **Симптом.** `-32002 Session not found: <id>`.
-**Причина.** Сервер не знает `sessionId`: процесс перезапущен, сессия не открыта в этом сервере, а `session/prompt` и опции работают только с открытыми. Для закрытой сессии нужен `session/load`; он, в свою очередь, возможен, если профиль включил `sessionPersistence`.
+**Причина.** При `data.codelab.reason: "sessionNotOwned"` сессия открыта, но запрос пришёл не от активного владельца. Проверьте, какое соединение последним выполнило `session/load` ([мост сессии](02-session-bridge.md)). Другая возможная причина — сервер не знает `sessionId`: процесс перезапущен, сессия не открыта в этом сервере, а `session/prompt` и опции работают только с открытыми. Для закрытой сессии нужен `session/load`; он, в свою очередь, возможен, если профиль включил `sessionPersistence`.
 **Что сделать.** Сначала `session/new` или `session/load`. Если `loadSession: false` в ответе `initialize`, журнал сессий хост не хранит.
 
 ### `Turn failed: …`

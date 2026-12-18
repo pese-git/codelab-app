@@ -521,7 +521,7 @@ api_key_secret are mutually exclusive`: конфликт источников (�
 | `default_timeout` | duration | `"120s"` | таймаут `exec` без явного аргумента |
 | `max_timeout` | duration | `"30m"` | верхняя граница аргумента `timeout` |
 | `secrets` | `{env, secret}`[] | `[]` | секреты, которые передаются командам переменными окружения: `env` — имя переменной (`^[A-Z_][A-Z0-9_]*$`), `secret` — имя секрета `SecretStore` (правило `SecretNames`, §17.5.2); значения редактируются (§12.4) |
-| `local_fallback` | bool | `false` | Схема распознаёт ключ, но `serve` его не применяет. Флаг `--local-exec` запланирован в `add-agent-remote-exec` независимо от ключа |
+| `local_fallback` | bool | `false` | Схема распознаёт ключ, но `serve` его не применяет. Локальное исполнение включает только явный флаг (§15.6) |
 
 **`exec.env`** — постоянные переменные окружения команд (`NAME: value`), поверх базового
 набора §4.5 (`PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR`, `SHELL` из окружения хоста и
@@ -922,6 +922,10 @@ skills (§17.2.2); набор и типы полей frontmatter задают и
 
 ## 15.6. Переменные окружения и флаги
 
+> `--local-exec` и `--workspace-root` описывают контракт `add-agent-remote-exec`.
+> Бинарь получит эти флаги в задачах 6–7. Их нужно задавать вместе.
+> Ошибки корней, привязки вне loopback и короткий токен дают код `64`.
+
 | Переменная | Флаг | Ключ |
 |---|---|---|
 | `CODELAB_HOME` | — | корень состояния; по умолчанию `~/.codelab`. Значение `~` или `~/…` (тильду не раскрыла оболочка: unit launchd/systemd, `env` профиля, кавычки) раскрывается в домашний каталог — `HOME`, иначе `USERPROFILE`, — тем же правилом, что `trusted_projects` (§15.3). Прочие формы с `~` в начале (`~user/…`, `~\…`) — ошибка использования `CODELAB_HOME: ~user is not supported, use an absolute path`, код `64`; `~`/`~/…` без домашнего каталога — ошибка использования `CODELAB_HOME: cannot expand ~ without HOME or USERPROFILE, use an absolute path`, код `64`; одинаково у агента и CLI. Пустое значение — как незаданное. Со сценарием `--llm-script` `$CODELAB_HOME` не читается, поэтому значение не раскрывается и не проверяется (кода `64` нет, D16). Одно правило у `codelabHomeOf` (агент) и `CodelabHome` (CLI) (change `add-agent-project-files`, D17) |
@@ -931,6 +935,8 @@ skills (§17.2.2); набор и типы полей frontmatter задают и
 | — | `--base-url <url>` (с этапа 4) | `providers.cli.base_url` |
 | `CODELAB_API_KEY` | — (с этапа 4) | ключ провайдера `cli`: `providers.cli.api_key_env = "CODELAB_API_KEY"`, только если переменная задана и непуста (иначе провайдер без ключа, как Ollama и LM Studio на этапе 4); значение в флаги и логи не попадает |
 | — | `--llm-script <file.json>` (с этапа 4, только тесты) | вместо провайдера — `ScriptedStreamFunction` из файла `{"llm": {...}}` формата §14.7; провайдер `scripted`, `--model` — его модели; слои 2–4 (`$CODELAB_HOME` и проектные файлы) не читаются — конфиг подаётся явно `--config`, окружением и флагами; в справке бинаря скрыт |
+| — | `--local-exec` | `serve --stdio` или `serve --ws` запускает команды и работает с файлами на машине агента. Для WebSocket только loopback (до и после привязки), токен из переменной `--token-env` минимум 32 байта UTF-8 |
+| — | `--workspace-root <dir>` | Обязателен хотя бы один существующий каталог, флаг повторяем. Относительный путь берётся от каталога процесса, обе формы пути до и после раскрытия ссылок приводятся к путям ядра (§13.1) |
 | — | `--sessions-dir <path>` (только тесты, только с `--llm-script`) | корень `JsonlSessionStore` сессий сценария вместо памяти: `loadSession` и `session/list` объявлены, `$CODELAB_HOME` не трогается; в справке бинаря скрыт (change `add-llm-script-session-store`). Со сценарием это единственный источник журнала: `sessions.dir` и `sessions.fsync` из `--config` не применяются и дают `config.key.not_applied {key, source}` (change `add-agent-configuration`, D4) |
 | `CODELAB_PERMISSION_MODE` | `--permission-mode <mode>` | `permissions.mode` (`plan`, `ask`, `standard`, `accept-edits`, `bypass`); флаг допускает `autopilot` |
 | `CODELAB_PROFILE` | `--profile <name>` | профиль хоста (`agent-serve` у бинаря) |

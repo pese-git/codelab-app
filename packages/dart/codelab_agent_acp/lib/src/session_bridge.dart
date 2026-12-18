@@ -712,6 +712,13 @@ final class SessionBridge {
     _grace?.cancel();
     _grace = null;
     _detached = false;
+    if (!identical(this.owner, owner)) {
+      _logger.log(
+        LogLevel.warning,
+        'acp.session.owner_changed',
+        fields: {'session_id': _id.value},
+      );
+    }
     this.owner = owner;
     this.sink = sink;
     this.usageSink = usageSink;

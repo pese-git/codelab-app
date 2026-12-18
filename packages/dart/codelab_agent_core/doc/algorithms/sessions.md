@@ -235,7 +235,9 @@ sessionLoad(params) -> LoadSessionResponse
          bridge.session.setMcpServers(mcpServers)
      2.2 иначе:                                    // сессии в памяти нет: открыть из файла
          wiring = wire(cwd)
-         session = runtime.loadSession(SessionId(id), ports, cwd: cwd, mcpServers)   // раздел Г.1
+         admitJournalCwd = заданные корни ? проверка папки заголовка : null
+         session = runtime.loadSession(SessionId(id), ports, cwd: cwd, mcpServers, admitJournalCwd)   // раздел Г.1
+         отказ хоста -> SessionCwdNotAdmitted -> -32602 data.codelab.reason = cwdOutsideWorkspaceRoots
          нет файла -> SessionNotFound -> -32002 'Session not found: <id>'
          bridge = wiring.bridge; bridge.attach(session)
          await bridge.seedUsage()                  // сумма usage сессии из журнала, до реплея
@@ -248,7 +250,7 @@ sessionLoad(params) -> LoadSessionResponse
 Г.1. Открытие в ядре:
 
 ```text
-loadSession(id, ports, cwd?, model?, mcpServers) -> AgentSession
+loadSession(id, ports, cwd?, model?, mcpServers, admitJournalCwd?) -> AgentSession
   // core/runtime/agent_runtime.dart: AgentRuntimeImpl.loadSession
   1. start = applied
   2. snapshot = await store.open(id)
@@ -262,6 +264,8 @@ loadSession(id, ports, cwd?, model?, mcpServers) -> AgentSession
      //        - повтор id -> карантин, reason duplicate id
      //        - лист = id последней записи; указывает в пустоту -> последняя запись не leaf, healedLeafFrom (SES-6)
      //   д) repair(file, parsed)                   // раздел «Ремонт»
+     if admitJournalCwd != null and not await admitJournalCwd(snapshot.header.cwd):
+         throw SessionCwdNotAdmitted(id)
   3. restored = buildLlmContext(snapshot)          // модель, режим, config{effort, agent}
   4. canonical = realpath(cwd ?? header.cwd)
      scope = sessionConfig(start, id, cwd ?? header.cwd, canonical)   // конфигурация папки

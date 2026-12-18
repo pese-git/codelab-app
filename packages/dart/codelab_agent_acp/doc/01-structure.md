@@ -4,13 +4,14 @@
 
 ## Публичное API
 
-Барель `lib/codelab_agent_acp.dart` экспортирует ровно три типа (`show AcpAgentServer, AcpServerConfig, AcpTimeouts`). Всё остальное в `lib/src/` — внутренности. Тесты пакета импортируют их напрямую (`package:codelab_agent_acp/src/...`), хосты — нет.
+Барель `lib/codelab_agent_acp.dart` экспортирует четыре типа. Всё остальное в `lib/src/` — внутренности. Тесты пакета импортируют их напрямую (`package:codelab_agent_acp/src/...`), хосты — нет.
 
 | Тип | Что делает |
 |---|---|
 | `AcpAgentServer` | Принимает соединения. `serve(transport)` обслуживает один транспорт, пока он не закроется; `shutdown({grace})` отменяет ходы, закрывает сессии и транспорты |
-| `AcpServerConfig` | Настройки хоста: `agentInfo`, `detachGrace`, `timeouts`, `localListing`, `localEnv`, `hostPaths` (стиль путей хоста: `HostPaths.windows` или `HostPaths.posix`, по умолчанию POSIX; хост передаёт тот же экземпляр, что окружению сессии) |
+| `AcpServerConfig` | Настройки хоста: `agentInfo`, `detachGrace`, `timeouts`, `localListing`, `localEnv`, `workspaceRoots`, `hostPaths` (стиль путей хоста: `HostPaths.windows` или `HostPaths.posix`, по умолчанию POSIX; хост передаёт тот же экземпляр, что окружению сессии) |
 | `AcpTimeouts` | Таймауты запросов агента к клиенту |
+| `WorkspaceRoot` | Разрешённый корень в формате путей ядра. `path` — нормализованный путь, `resolved` — путь после раскрытия ссылок |
 
 Как хост создаёт сервер — [в README пакета](../README.md#как-использовать) и [в главе ядра о хостах](../../codelab_agent_core/doc/02-assembly-and-hosts.md). Конструктор проверяет согласованность: если профиль включил `fileListing`, нужен `localListing` или `localEnv`, который сам реализует `DirectoryListing`; иначе — `HostWiringException` с текстом `capability fileListing requires AcpServerConfig.localListing: ls and search have nowhere to go without it` (или `… requires the env from AcpServerConfig.localEnv to implement DirectoryListing: …`).
 
@@ -18,8 +19,8 @@
 
 | Файл | Ответственность | Строк |
 |---|---|---|
-| `agent_server.dart` | `AcpAgentServer`, `AcpServerConfig`, `AcpTimeouts`, закрытый `_Connection`: все обработчики методов | 1290 |
-| `session_bridge.dart` | `SessionBridge`: состояние одной ACP-сессии над `AgentSession` | 1202 |
+| `agent_server.dart` | `AcpAgentServer`, `AcpServerConfig`, `AcpTimeouts`, `WorkspaceRoot`, закрытый `_Connection`: все обработчики методов | 1671 |
+| `session_bridge.dart` | `SessionBridge`: состояние одной ACP-сессии над `AgentSession` | 1349 |
 | `event_projection.dart` | `projectEvent`, `projectionTable`, `turnResponse`: чистые функции без состояния | 604 |
 | `replay.dart` | `replayUpdates`: история сессии для `session/load` | 163 |
 | `acp_permission_gate.dart` | `AcpPermissionGate`: `PermissionGate` ядра поверх `session/request_permission` | 232 |
@@ -92,7 +93,7 @@ flowchart TD
 |---|---|---|
 | `initialize` | `_initialize` | ничего сессионного: читает план профиля (`BuiltAgentCore.plan.profile`) и геттер `AgentRuntime.subagents` |
 | `session/new` | `_sessionNew` | `_checkCwd`, `_mapMcpServers`, `_wire`, затем `AgentRuntime.createSession(SessionSpec)`; `SessionBridge.attach`; после ответа — `available_commands_update` |
-| `session/load` | `_sessionLoad` | открытая сессия: `SessionBridge.reattach` и `AgentSession.setMcpServers`; закрытая: `AgentRuntime.loadSession(id, ports, cwd:, mcpServers:)` и `SessionBridge.seedUsage`; затем `replayInto`; после ответа — снимок usage и `resume` |
+| `session/load` | `_sessionLoad` | открытая сессия: `SessionBridge.reattach` и `AgentSession.setMcpServers`; закрытая: `AgentRuntime.loadSession(id, ports, cwd:, mcpServers:, admitJournalCwd:)` и `SessionBridge.seedUsage`; затем `replayInto`; после ответа — снимок usage и `resume` |
 | `session/list` | `_sessionList` | `AgentRuntime.listSessions(cwd:, cursor:)` |
 | `session/prompt` | `_sessionPrompt` | `promptContent`, `SessionBridge.prompt` → `AgentSession.prompt(content, cancel:)` |
 | `session/cancel` (уведомление) | `_onNotification` → `_cancel` | `SessionBridge.cancel` → `AgentSession.cancel()` |
@@ -109,9 +110,11 @@ flowchart TD
 
 Параметры любого метода декодирует `acp.<метод>.decodeParams`. Если кодек отверг параметры (`JsonRpcProtocolException`), маршрутизатор отвечает `-32602 Invalid params: <причина>`.
 
+Если хост задал `AcpServerConfig.workspaceRoots`, ему нужны непустой список корней и фабрика `localEnv`, которая возвращает окружение с `PathResolver`. Нарушение этих условий при создании сервера даёт `HostWiringException`. При `workspaceRoots: null` сервер не ограничивает выбор папки корнями.
+
 ### `session/new` по шагам
 
-1. `_checkCwd`: `cwd` запроса переводится в путь ядра через `AcpServerConfig.hostPaths` (`HostPaths.toCore`) до любого обращения к диску. На POSIX-хосте путь абсолютный, если начинается с `/`; на Windows-хосте принимается `C:\proj` и отклоняются UNC, `\?\…`, `C:proj`, `\proj` и сегменты, которые Win32 читает иначе. Дальше пакет работает с путём ядра: в рантайм, в `localEnv`/`localListing` и в проверку каталога уходит он, а не строка клиента. При локальном листинге (`localEnv`, иначе `localListing`) каталог должен существовать. Если окружение умеет `realpath` (`PathResolver`), проверяется разрешённый путь: рабочая папка может быть ссылкой (`/tmp` на macOS). Если `realpath` не удался, а `stat` каталога прошёл (junction на UNC), сессия не открывается: `-32602 cwd is not supported: cannot resolve real path`. Без листинга (WebSocket) проверить каталог нечем: в ACP нет `stat`. Шаг запоминает и букву диска `cwd` запроса (`SessionPaths.letterOf`): исходящие пути сессии идут с этой буквой в её регистре ([глава 3](03-projection-and-client-requests.md#пути-для-клиента)).
+1. `_checkCwd`: `cwd` запроса переводится в путь ядра через `AcpServerConfig.hostPaths` (`HostPaths.toCore`) до любого обращения к диску. На POSIX-хосте путь абсолютный, если начинается с `/`; на Windows-хосте принимается `C:\proj` и отклоняются UNC, `\?\…`, `C:proj`, `\proj` и сегменты, которые Win32 читает иначе. Дальше пакет работает с путём ядра: в рантайм, в `localEnv`/`localListing` и в проверку каталога уходит он, а не строка клиента. При локальном листинге (`localEnv`, иначе `localListing`) каталог должен существовать. Если окружение умеет `realpath` (`PathResolver`), проверяется разрешённый путь: рабочая папка может быть ссылкой (`/tmp` на macOS). Если корни не заданы, `realpath` не удался, а `stat` каталога прошёл (junction на UNC), сессия не открывается: `-32602 cwd is not supported: cannot resolve real path`. Без листинга (WebSocket) проверить каталог нечем: в ACP нет `stat`. Шаг запоминает и букву диска `cwd` запроса (`SessionPaths.letterOf`): исходящие пути сессии идут с этой буквой в её регистре ([глава 3](03-projection-and-client-requests.md#пути-для-клиента)).
 2. `_mapMcpServers`: серверы запроса в `McpServerConfig`. Транспорт `sse` и неизвестный `type` пропускаются, `http` с неразбираемым адресом — тоже; в лог идёт `mcp.server.skipped {session_id, server, transport, reason}` (имена обрезаны до 64 рун). Остальные правила (возможность `mcp`, дубликаты имён) применяет ядро.
 3. `_wire(cwd)` создаёт `ClientLink`, `SessionBridge`, окружение и шлюз сессии ([глава 3](03-projection-and-client-requests.md#что-получает-ядро-при-создании-сессии)).
 4. `createSession`. Ошибка конфигурации папки (`ProjectConfigException`) — `-32603` с `data.codelab.reason: "projectConfigInvalid"`, в лог `acp.session.project_config_invalid {cwd, issues}` (только число проблем: тексты могут содержать секреты).
@@ -145,9 +148,13 @@ flowchart TD
 
 ## Остальные методы
 
+При заданных корнях `session/new` и `session/load` проверяют папку запроса даже перед повторной привязкой. До обращения к диску нормализованный `cwd` должен лежать внутри `path` или `resolved` одного из корней. Затем сервер проверяет, что `realpath` вернул путь к каталогу внутри одного из `resolved`. Ошибка раскрытия пути даёт `-32602 cwd does not exist: <cwd>`. При выходе за корни клиент получает `-32602` с `data.codelab.reason` равным `cwdOutsideWorkspaceRoots`, без списка корней.
+
 **`session/load`** различает два случая. Сессия уже открыта в сервере (`_sessions[id]`): если ход идёт и соединение не отсоединено — `-32602 the session is busy in another connection` с `data.codelab.reason: "sessionBusy"`; иначе мост переходит к новому владельцу (`reattach`), а набор MCP-серверов заменяется (`setMcpServers`; сбой пишется `mcp.servers.replace_failed`, `session/load` не падает). Сессия закрыта: `AgentRuntime.loadSession`, неизвестный id — `-32002 Session not found: <id>`. Дальше общая часть: `replayInto` ставит кадры истории, ответ несёт `modes` и `configOptions`, а в `after` уходят снимок usage (`sendLoadSnapshot`) и, при переподключении идущего хода, `resume`. Подробно — [глава 2](02-session-bridge.md#реплей-при-sessionload).
 
-**`session/list`**: `cwd` (если задан) — абсолютный путь, `cursor` — как выдало хранилище; неверный курсор — `-32602 invalid cursor`. Ответ — `SessionInfo` с `sessionId`, `cwd`, `title`, `updatedAt` и `nextCursor`; клиенту с согласием `sessionActions` каждый элемент несёт ещё `_meta.codelab.archived` (булево), остальным ответ прежний. Метод не проверяет `sessionCapabilities.list`: без хранилища (как на сценарии) он отвечает `{"sessions":[]}`.
+Если сервер открывает журнал при заданных корнях, он передаёт ядру `admitJournalCwd` и проверяет также папку из заголовка. Если `realpath` вернул `notFound`, достаточно проверки самого пути. Любая другая ошибка раскрытия или выход за корни даёт `cwdOutsideWorkspaceRoots` до реплея.
+
+**`session/list`**: `cwd` (если задан) — абсолютный путь, `cursor` — как выдало хранилище; неверный курсор — `-32602 invalid cursor`. Ответ — `SessionInfo` с `sessionId`, `cwd`, `title`, `updatedAt` и `nextCursor`; клиенту с согласием `sessionActions` каждый элемент несёт ещё `_meta.codelab.archived` (булево), остальным ответ прежний. Метод не проверяет `sessionCapabilities.list`: без хранилища (как на сценарии) он отвечает `{"sessions":[]}`. При заданных корнях сервер фильтрует каждую страницу по пути без обращения к файловой системе. Курсор хранилища сохраняется. Даже после пустой страницы запрашивайте следующую, если ответ содержит `nextCursor`.
 
 **`session/prompt`**: `promptContent` переводит блоки ACP в блоки ядра (`prompt_content.dart`): `text` и `image` — как есть, встроенный текстовый ресурс — `<resource uri="…">текст</resource>`, бинарный — пометка `Binary resource <uri>, <N> bytes, not passed`, ссылка — `Resource link <uri> (<name>)`. Пустой список — `-32602 prompt must not be empty`; `audio` — `-32602`. Если ход уже идёт, ответ `-32602 a turn is already running` с `data.codelab.reason: "turnActive"` и запись `acp.prompt.rejected`. Дальше — `SessionBridge.prompt`.
 
