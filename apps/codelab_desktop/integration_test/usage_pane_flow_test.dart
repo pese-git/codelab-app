@@ -85,9 +85,43 @@ void main() {
   ) async {
     final deadline = DateTime.now().add(const Duration(seconds: 15));
     while (!done() && DateTime.now().isBefore(deadline)) {
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester
+          .pump(const Duration(milliseconds: 100))
+          .timeout(
+            deadline.difference(DateTime.now()),
+            onTimeout: () => fail('No frame while waiting for: $reason'),
+          );
     }
     expect(done(), isTrue, reason: reason);
+  }
+
+  Future<void> openUsage(WidgetTester tester) async {
+    final shellCubit = codeLabDependenciesOf(
+      tester.element(find.byType(CodeLabApp)),
+    ).shellCubit;
+    final previous = shellCubit.state.activeSessionId;
+    await tester.tap(find.byKey(const ValueKey('new-session-button')));
+    await waitFor(
+      tester,
+      () =>
+          shellCubit.state.activeSessionId != null &&
+          shellCubit.state.activeSessionId != previous,
+      'the new session must be active before submitting',
+    );
+    await shellCubit.submitPrompt('first').timeout(const Duration(seconds: 15));
+    final usage = find.byKey(const ValueKey('status-bar-usage'));
+    await waitFor(
+      tester,
+      () =>
+          !shellCubit.state.isPromptSubmitting &&
+          shellCubit.state.turnState == null &&
+          find.byKey(const ValueKey('status-bar-cost')).evaluate().isNotEmpty &&
+          usage.hitTestable().evaluate().isNotEmpty,
+      'the completed turn must have a clickable usage snapshot',
+    );
+    // Вся строка статуса — вход в панель (D6).
+    expect(find.byKey(const ValueKey('usage-budget')), findsNothing);
+    await tester.tap(usage);
   }
 
   Future<Directory> tempDir(String prefix) async {
@@ -119,22 +153,12 @@ void main() {
       ).shellCubit;
       await launch.connect(tester, shellCubit);
 
-      await tester.tap(find.byKey(const ValueKey('new-session-button')));
-      await tester.pumpAndSettle();
-      await shellCubit.submitPrompt('first');
+      await openUsage(tester);
       await waitFor(
         tester,
-        () =>
-            shellCubit.state.turnState == null &&
-            find.byKey(const ValueKey('status-bar-cost')).evaluate().isNotEmpty,
-        'the usage snapshot must reach the status bar',
+        () => find.text('Last turn').evaluate().isNotEmpty,
+        'the finished turn budget must be visible',
       );
-      await tester.pump(const Duration(milliseconds: 300));
-
-      // Вся строка статуса — вход в панель (D6); панель ещё закрыта.
-      expect(find.byKey(const ValueKey('usage-budget')), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('status-bar-usage')));
-      await tester.pumpAndSettle();
 
       // Ход закончился (`ended`): блок называется `Last turn` (Q11 (а)).
       expect(find.text('Last turn'), findsOneWidget);
@@ -173,42 +197,41 @@ void main() {
       ).shellCubit;
       await launch.connect(tester, shellCubit);
 
-      await tester.tap(find.byKey(const ValueKey('new-session-button')));
-      await tester.pumpAndSettle();
-      await shellCubit.submitPrompt('first');
-      await waitFor(
-        tester,
-        () =>
-            shellCubit.state.turnState == null &&
-            find.byKey(const ValueKey('status-bar-cost')).evaluate().isNotEmpty,
-        'the usage snapshot must reach the status bar',
-      );
-      await tester.pump(const Duration(milliseconds: 300));
-
-      await tester.tap(find.byKey(const ValueKey('status-bar-usage')));
-      await tester.pumpAndSettle();
+      await openUsage(tester);
 
       // Журнал приезжает отдельным запросом при открытии панели (D3).
       await waitFor(
         tester,
-        () => _turnRows.evaluate().isNotEmpty,
+        () =>
+            !shellCubit.state.usage.busy &&
+            _turnRows.hitTestable().evaluate().isNotEmpty,
         'the ledger must list the finished turn',
       );
-      await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('usage-ledger-status')), findsOne);
 
       // Раскрытие хода до шагов (D2 п. 4).
       expect(_stepRows, findsNothing);
-      await tester.tap(_turnRows.first);
-      await tester.pumpAndSettle();
+      await tester.tap(_turnRows.hitTestable().first);
+      await waitFor(
+        tester,
+        () => _stepRows.evaluate().isNotEmpty,
+        'the expanded turn must list its steps',
+      );
       expect(_stepRows, findsWidgets);
 
       // «Rebuild from log»: запрос журнала с `rebuild`; ход остаётся в таблице.
-      await tester.tap(find.byKey(const ValueKey('usage-rebuild')));
-      await tester.pumpAndSettle();
+      // Быстрый ответ может прийти до следующего кадра. Подписываемся
+      // до нажатия, чтобы отличить новый запрос от прежней таблицы.
+      final rebuild = find.byKey(const ValueKey('usage-rebuild')).hitTestable();
+      expect(rebuild, findsOneWidget);
+      final started = shellCubit.stream.firstWhere((state) => state.usage.busy);
+      await tester.tap(rebuild);
+      await started.timeout(const Duration(seconds: 15));
+      await tester.pump().timeout(const Duration(seconds: 15));
       await waitFor(
         tester,
         () =>
+            !shellCubit.state.usage.busy &&
             find.byKey(const ValueKey('usage-progress')).evaluate().isEmpty &&
             _turnRows.evaluate().isNotEmpty,
         'the rebuild must finish with the turn still listed',
@@ -237,7 +260,7 @@ void main() {
 
       // Экспорт CSV: порт пишет файл во временный каталог теста.
       await tester.tap(find.byKey(const ValueKey('usage-export')));
-      await tester.pumpAndSettle();
+      await tester.pump().timeout(const Duration(seconds: 15));
       await waitFor(
         tester,
         () => saver.file != null,
