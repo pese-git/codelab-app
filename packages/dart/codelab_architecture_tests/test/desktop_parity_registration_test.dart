@@ -32,7 +32,7 @@ void main() {
       expect(fixture, isNot(contains(RegExp(r'\bskip\s*:'))));
       expect(real, isNot(contains(RegExp(r'\btags\s*:'))));
       final skips = RegExp(r'\bskip\s*:\s*([^,]+),').allMatches(real);
-      expect(skips.map((m) => m[1]?.trim()), [if (realSkip != null) realSkip]);
+      expect(skips.map((m) => m[1]?.trim()), [?realSkip]);
     });
   }
 

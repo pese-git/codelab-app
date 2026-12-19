@@ -1,6 +1,8 @@
 // Парная проверка Desktop (clarify-desktop-parity-coverage, D3–D4).
 // В каждом отчёте есть и успешный сосед. Он не должен скрывать потерю
 // сценария ни по прямой ссылке на файл, ни при свёртке app:*.
+import 'dart:convert';
+
 import 'package:test/test.dart';
 
 import 'allowed_skips.dart';
@@ -25,6 +27,12 @@ const _reasons = {
   'stdio-mcp': 'stdio-process',
 };
 const _legacy = 'the embedded agent starts no stdio child process';
+const _usage = {
+  'usage_display':
+      'two turns: the turn and the session cost, five counters in the hint, context 85% in warning',
+  'usage_pane':
+      'the ledger pane expands a turn to steps, rebuilds from the log and exports CSV through the port',
+};
 const _modes = ['dart-agent', 'embedded'];
 
 T _record(String id, String mode) {
@@ -49,8 +57,10 @@ void main() {
     String mode = 'embedded',
     String? replace,
     List<T> withTests = const [],
+    String Function(String)? editReport,
     bool nightly = false,
     bool omit = false,
+    bool empty = false,
     bool truncate = false,
     bool failed = false,
   }) {
@@ -60,7 +70,9 @@ void main() {
       final target = mode == source;
       if (target && omit) continue;
       final json = jsonReport([
-        const T('successful neighbour'),
+        if (!target || !empty) const T('successful neighbour'),
+        if (_usage.containsKey(file) && (!target || replace == null))
+          T(_usage[file]!),
         for (final id in _files[file] ?? const <String>[])
           if (!target || id != replace) _record(id, source),
         if (target) ...withTests,
@@ -69,6 +81,8 @@ void main() {
         'app/$source/$filename.json',
         target && truncate
             ? json.substring(0, json.lastIndexOf('{"type":"done"'))
+            : target && editReport != null
+            ? editReport(json)
             : json,
       );
     }
@@ -94,6 +108,37 @@ void main() {
   }
 
   final rejected = isNot(anyOf(EvidenceStatus.pass, EvidenceStatus.deferred));
+  for (final file in _usage.keys) {
+    test('$file проходит в двух режимах', () {
+      check(evaluate(file: file), EvidenceStatus.pass);
+    });
+    for (final mode in _modes) {
+      test('$file требует полного отчёта $mode', () {
+        check(evaluate(file: file, mode: mode, omit: true), rejected);
+        check(evaluate(file: file, mode: mode, truncate: true), rejected);
+        check(
+          evaluate(file: file, mode: mode, empty: true, replace: file),
+          rejected,
+        );
+      });
+      test('$file: сосед не заменяет проверку в $mode', () {
+        check(evaluate(file: file, mode: mode, replace: file), rejected);
+        check(
+          evaluate(
+            file: file,
+            mode: mode,
+            replace: file,
+            withTests: [T(_usage[file]!, skip: '')],
+          ),
+          rejected,
+        );
+        check(
+          evaluate(file: file, mode: mode, withTests: [T(_usage[file]!)]),
+          rejected,
+        );
+      });
+    }
+  }
   for (final MapEntry(key: file, value: ids) in _files.entries) {
     group(file, () {
       test('все обязательные результаты есть', () {
@@ -195,6 +240,96 @@ void main() {
       check(evaluate(replace: 'ws-reconnect', withTests: [record]), rejected);
     });
   }
+
+  group('metadata, print и testDone', () {
+    // Меняем только данные о пропуске у ws-reconnect. В исходном наборе
+    // он успешен в dart-agent и имеет точную пометку пропуска в embedded.
+    void verify({
+      required bool declared,
+      String? reason,
+      List<String> messages = const [],
+      String mode = 'embedded',
+      bool valid = false,
+    }) {
+      final verdicts = evaluate(
+        mode: mode,
+        editReport: (json) {
+          final edited = StringBuffer();
+          for (final line in const LineSplitter().convert(json)) {
+            final event = jsonDecode(line) as Map<String, dynamic>;
+            final scenario = event['test'] as Map<String, dynamic>?;
+            if (scenario != null &&
+                (scenario['name'] as String).startsWith(
+                  '[desktop:ws-reconnect]',
+                )) {
+              scenario['metadata'] = {'skip': declared, 'skipReason': reason};
+              edited.writeln(jsonEncode(event));
+              for (final message in messages) {
+                edited.writeln(
+                  jsonEncode({
+                    'type': 'print',
+                    'testID': scenario['id'],
+                    'messageType': 'skip',
+                    'message': message,
+                  }),
+                );
+              }
+            } else {
+              edited.writeln(line);
+            }
+          }
+          return edited.toString();
+        },
+      );
+      check(verdicts, valid ? EvidenceStatus.pass : rejected);
+      for (final verdict in verdicts) {
+        expect(verdict.toLine(), isNot(contains('private-text')));
+      }
+    }
+
+    test('объявленный skip без причины нельзя завершить как pass', () {
+      verify(mode: 'dart-agent', declared: true);
+    });
+    test('причина без skip не может сопровождать pass', () {
+      verify(mode: 'dart-agent', declared: false, reason: 'private-text');
+    });
+    test('print о пропуске не может сопровождать pass', () {
+      verify(mode: 'dart-agent', declared: false, messages: ['private-text']);
+    });
+    test('причина при skip false не теряется', () {
+      verify(declared: false, reason: 'private-text');
+    });
+    test('пустая metadata не скрывает чужую причину print', () {
+      verify(declared: true, reason: '', messages: ['private-text']);
+    });
+    test('противоречие metadata и print', () {
+      verify(declared: true, reason: 'ws-process', messages: ['private-text']);
+    });
+    test('второй print не может подменить первый', () {
+      verify(declared: false, messages: ['private-text', 'ws-process']);
+    });
+    test('динамический markTestSkipped с точной причиной', () {
+      verify(declared: false, messages: ['ws-process'], valid: true);
+    });
+    test('совпадающие причины не противоречат друг другу', () {
+      verify(
+        declared: true,
+        reason: 'ws-process',
+        messages: ['ws-process'],
+        valid: true,
+      );
+    });
+  });
+
+  test('флаг skipped не скрывает ошибку в том же testDone', () {
+    check(
+      evaluate(
+        replace: 'ws-reconnect',
+        withTests: const [T('$name $note', skip: '', result: 'failure')],
+      ),
+      EvidenceStatus.failed,
+    );
+  });
 
   test('чужой id рядом с корректным результатом', () {
     check(
