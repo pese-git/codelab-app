@@ -181,9 +181,17 @@ ReportSource readJsonReport(File file) {
     // переход недопустим. Все непустые причины должны совпадать, иначе
     // последний print мог бы подменить причину разрешённым значением (D4).
     final messages = skipMessages[id];
+    // Для статического skip репортёр package:test повторяет причину в print.
+    // Только точный повтор из metadata можно исключить из сравнения.
+    final reason = start.skipReason;
+    final echo = start.skipped && reason != null && reason.isNotEmpty
+        ? 'Skip: $reason'
+        : null;
     final reasons = <String>{
-      if (start.skipReason case final reason? when reason.isNotEmpty) reason,
-      if (messages != null) ...messages.where((value) => value.isNotEmpty),
+      if (reason != null && reason.isNotEmpty) reason,
+      if (messages != null)
+        for (final message in messages)
+          if (message.isNotEmpty && message != echo) message,
     };
     final inconsistent =
         reasons.length > 1 ||
