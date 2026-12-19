@@ -61,19 +61,43 @@ List<String?> _transcript(WidgetTester tester) => [
 
 final _composer = find.byKey(const ValueKey('composer-text-box'));
 
-String _composerText(WidgetTester tester) => tester
-    .widget<EditableText>(
-      find.descendant(of: _composer, matching: find.byType(EditableText)),
-    )
-    .controller
-    .text;
+EditableText _composerField(WidgetTester tester) => tester.widget<EditableText>(
+  find.descendant(of: _composer, matching: find.byType(EditableText)),
+);
+
+String _composerText(WidgetTester tester) =>
+    _composerField(tester).controller.text;
+
+/// После смены сессии или выбора команды фокус может остаться на кнопке.
+/// Перед отправкой клавиши проверяем именно получателя события.
+Future<void> _focusComposer(WidgetTester tester) async {
+  await tester.showKeyboard(_composer);
+  await tester.pump();
+  expect(
+    _composerField(tester).focusNode.hasPrimaryFocus,
+    isTrue,
+    reason:
+        'Expected composer focus, got ${FocusManager.instance.primaryFocus}',
+  );
+}
 
 /// Открывает палитру сочетанием `Cmd+K` (тест идёт на macOS).
 Future<void> _openPalette(WidgetTester tester) async {
+  await _focusComposer(tester);
   await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
-  await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
-  await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
-  await tester.pumpAndSettle();
+  try {
+    expect(
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyK),
+      isTrue,
+      reason: 'Cmd+K must be handled',
+    );
+  } finally {
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+  }
+  await _waitFor(
+    tester,
+    () => find.byType(CodeLabCommandPaletteSurface).evaluate().isNotEmpty,
+  );
   expect(find.byType(CodeLabCommandPaletteSurface), findsOneWidget);
 }
 
@@ -144,15 +168,33 @@ Future<void> _shutdown(WidgetTester tester) async {
 /// Вводит [text] в композер, как пользователь, и выбирает подсвеченную
 /// команду inline-палитры клавишей `Enter`.
 Future<void> _pickInline(WidgetTester tester, String text) async {
-  await tester.showKeyboard(_composer);
+  await _focusComposer(tester);
   await tester.enterText(_composer, text);
-  await tester.pumpAndSettle();
+  await _waitFor(
+    tester,
+    () => find
+        .byKey(CodeLabPromptComposer.inlineCommandPaletteKey)
+        .evaluate()
+        .isNotEmpty,
+  );
+  expect(_composerText(tester), text);
   expect(
     find.byKey(CodeLabPromptComposer.inlineCommandPaletteKey),
     findsOneWidget,
   );
-  await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-  await tester.pumpAndSettle();
+  await _focusComposer(tester);
+  expect(
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter),
+    isTrue,
+    reason: 'Enter must select the inline command for $text',
+  );
+  await _waitFor(
+    tester,
+    () => find
+        .byKey(CodeLabPromptComposer.inlineCommandPaletteKey)
+        .evaluate()
+        .isEmpty,
+  );
 }
 
 void main() {
@@ -225,6 +267,11 @@ void main() {
     'search finds them inline',
     tags: scriptedOnly,
     (tester) async {
+      // integration_test оставляет системный IME подключённым. При enterText
+      // его обновления могут перезаписать тестовый текст или позицию курсора.
+      tester.testTextInput.register();
+      addTearDown(tester.testTextInput.unregister);
+
       final project = await Directory.systemTemp.createTemp(
         'codelab_command_palette_e2e_',
       );
