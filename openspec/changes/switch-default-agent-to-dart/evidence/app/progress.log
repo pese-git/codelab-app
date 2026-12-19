@@ -1,0 +1,119 @@
+2026-12-19T13:21:10Z START sha=0cb0a630ff94f85536895660444f983374e25756 macOS=27.0.1 arch=arm64
+2026-12-19T13:21:10Z run=1 START stdio
+2026-12-19T13:22:04Z run=1 DONE stdio rc=0 seconds=54
+2026-12-19T13:22:04Z run=1 START permission
+2026-12-19T13:22:52Z run=1 DONE permission rc=0 seconds=48
+2026-12-19T13:22:52Z run=1 START fs
+2026-12-19T13:23:37Z run=1 DONE fs rc=0 seconds=45
+2026-12-19T13:23:37Z run=1 START open-project
+2026-12-19T13:24:43Z run=1 DONE open-project rc=0 seconds=66
+2026-12-19T13:24:44Z run=1 START terminal
+2026-12-19T13:25:36Z run=1 DONE terminal rc=0 seconds=52
+2026-12-19T13:25:36Z run=1 START plan-checklist
+2026-12-19T13:26:22Z run=1 DONE plan-checklist rc=0 seconds=46
+2026-12-19T13:26:22Z run=1 START prompt-queue
+2026-12-19T13:27:07Z run=1 DONE prompt-queue rc=0 seconds=45
+2026-12-19T13:27:07Z run=1 START multi-session
+2026-12-19T13:27:52Z run=1 DONE multi-session rc=0 seconds=45
+2026-12-19T13:27:52Z run=1 START command-palette
+2026-12-19T13:28:45Z run=1 DONE command-palette rc=0 seconds=53
+2026-12-19T13:28:45Z run=1 START transcript-rendering
+2026-12-19T13:29:32Z run=1 DONE transcript-rendering rc=0 seconds=47
+2026-12-19T13:29:32Z run=1 START language
+2026-12-19T13:30:19Z run=1 DONE language rc=0 seconds=47
+2026-12-19T13:30:19Z run=1 START appearance
+2026-12-19T13:31:06Z run=1 DONE appearance rc=0 seconds=47
+2026-12-19T13:31:06Z run=1 START onboarding
+2026-12-19T13:31:56Z run=1 DONE onboarding rc=0 seconds=50
+2026-12-19T13:31:56Z run=1 START legal
+2026-12-19T13:32:42Z run=1 DONE legal rc=0 seconds=46
+2026-12-19T13:32:42Z run=1 START usage
+2026-12-19T13:34:04Z run=1 DONE usage rc=0 seconds=82
+2026-12-19T13:34:04Z run=1 START macos
+2026-12-19T13:50:20Z run=1 DONE macos rc=0 seconds=976
+2026-12-19T13:50:20Z run=1 START dart-agent
+2026-12-19T14:07:35Z run=1 DONE dart-agent rc=0 seconds=1035
+2026-12-19T14:07:35Z run=1 START embedded
+2026-12-19T14:23:22Z run=1 DONE embedded rc=0 seconds=947
+2026-12-19T14:23:22Z run=1 dart-agent reports=24
+2026-12-19T14:23:22Z run=1 embedded reports=24
+2026-12-19T14:23:22Z run=1 PASS seconds=3732
+2026-12-19T14:23:22Z run=2 START stdio
+2026-12-19T14:24:15Z run=2 DONE stdio rc=0 seconds=53
+2026-12-19T14:24:15Z run=2 START permission
+2026-12-19T14:25:02Z run=2 DONE permission rc=0 seconds=47
+2026-12-19T14:25:02Z run=2 START fs
+2026-12-19T14:25:49Z run=2 DONE fs rc=0 seconds=47
+2026-12-19T14:25:49Z run=2 START open-project
+2026-12-19T14:26:35Z run=2 DONE open-project rc=0 seconds=46
+2026-12-19T14:26:35Z run=2 START terminal
+2026-12-19T14:27:23Z run=2 DONE terminal rc=0 seconds=48
+2026-12-19T14:27:23Z run=2 START plan-checklist
+2026-12-19T14:28:09Z run=2 DONE plan-checklist rc=0 seconds=46
+2026-12-19T14:28:09Z run=2 START prompt-queue
+2026-12-19T14:28:54Z run=2 DONE prompt-queue rc=0 seconds=45
+2026-12-19T14:28:54Z run=2 START multi-session
+2026-12-19T14:29:40Z run=2 DONE multi-session rc=0 seconds=46
+2026-12-19T14:29:40Z run=2 START command-palette
+2026-12-19T14:30:35Z run=2 DONE command-palette rc=0 seconds=55
+2026-12-19T14:30:35Z run=2 START transcript-rendering
+2026-12-19T14:31:20Z run=2 DONE transcript-rendering rc=0 seconds=45
+2026-12-19T14:31:20Z run=2 START language
+2026-12-19T14:32:07Z run=2 DONE language rc=0 seconds=47
+2026-12-19T14:32:08Z run=2 START appearance
+2026-12-19T14:32:53Z run=2 DONE appearance rc=0 seconds=45
+2026-12-19T14:32:54Z run=2 START onboarding
+2026-12-19T14:33:41Z run=2 DONE onboarding rc=0 seconds=47
+2026-12-19T14:33:41Z run=2 START legal
+2026-12-19T14:34:28Z run=2 DONE legal rc=0 seconds=47
+2026-12-19T14:34:28Z run=2 START usage
+2026-12-19T14:35:53Z run=2 DONE usage rc=0 seconds=85
+2026-12-19T14:35:53Z run=2 START macos
+2026-12-19T14:51:28Z run=2 DONE macos rc=0 seconds=935
+2026-12-19T14:51:28Z run=2 START dart-agent
+2026-12-19T15:07:26Z run=2 DONE dart-agent rc=0 seconds=958
+2026-12-19T15:07:26Z run=2 START embedded
+2026-12-19T15:22:20Z run=2 DONE embedded rc=0 seconds=894
+2026-12-19T15:22:20Z run=2 dart-agent reports=24
+2026-12-19T15:22:20Z run=2 embedded reports=24
+2026-12-19T15:22:20Z run=2 PASS seconds=3538
+2026-12-19T15:22:20Z run=3 START stdio
+2026-12-19T15:23:12Z run=3 DONE stdio rc=0 seconds=52
+2026-12-19T15:23:12Z run=3 START permission
+2026-12-19T15:23:59Z run=3 DONE permission rc=0 seconds=47
+2026-12-19T15:23:59Z run=3 START fs
+2026-12-19T15:24:44Z run=3 DONE fs rc=0 seconds=45
+2026-12-19T15:24:44Z run=3 START open-project
+2026-12-19T15:25:29Z run=3 DONE open-project rc=0 seconds=45
+2026-12-19T15:25:29Z run=3 START terminal
+2026-12-19T15:26:17Z run=3 DONE terminal rc=0 seconds=48
+2026-12-19T15:26:17Z run=3 START plan-checklist
+2026-12-19T15:27:01Z run=3 DONE plan-checklist rc=0 seconds=44
+2026-12-19T15:27:01Z run=3 START prompt-queue
+2026-12-19T15:27:45Z run=3 DONE prompt-queue rc=0 seconds=44
+2026-12-19T15:27:45Z run=3 START multi-session
+2026-12-19T15:28:30Z run=3 DONE multi-session rc=0 seconds=45
+2026-12-19T15:28:30Z run=3 START command-palette
+2026-12-19T15:29:24Z run=3 DONE command-palette rc=0 seconds=54
+2026-12-19T15:29:24Z run=3 START transcript-rendering
+2026-12-19T15:30:09Z run=3 DONE transcript-rendering rc=0 seconds=45
+2026-12-19T15:30:09Z run=3 START language
+2026-12-19T15:30:55Z run=3 DONE language rc=0 seconds=46
+2026-12-19T15:30:55Z run=3 START appearance
+2026-12-19T15:31:43Z run=3 DONE appearance rc=0 seconds=48
+2026-12-19T15:31:43Z run=3 START onboarding
+2026-12-19T15:32:30Z run=3 DONE onboarding rc=0 seconds=47
+2026-12-19T15:32:30Z run=3 START legal
+2026-12-19T15:33:26Z run=3 DONE legal rc=0 seconds=56
+2026-12-19T15:33:26Z run=3 START usage
+2026-12-19T15:34:49Z run=3 DONE usage rc=0 seconds=83
+2026-12-19T15:34:49Z run=3 START macos
+2026-12-19T15:52:08Z run=3 DONE macos rc=0 seconds=1039
+2026-12-19T15:52:08Z run=3 START dart-agent
+2026-12-19T16:08:38Z run=3 DONE dart-agent rc=0 seconds=990
+2026-12-19T16:08:38Z run=3 START embedded
+2026-12-19T16:23:49Z run=3 DONE embedded rc=0 seconds=911
+2026-12-19T16:23:49Z run=3 dart-agent reports=24
+2026-12-19T16:23:49Z run=3 embedded reports=24
+2026-12-19T16:23:49Z run=3 PASS seconds=3689
+2026-12-19T16:23:49Z END rc=0 elapsed=10959s

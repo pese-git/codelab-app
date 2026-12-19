@@ -813,21 +813,26 @@ void main() {
 
       // cli-scenario-driver, «Команда test-scenario»: у фоновых команд
       // часы и id контролирует только агентский прогон корпуса (Q5).
-      for (final (fixture, reason) in const [
-        (
-          'tool-exec-background-terminal',
+      const terminalSkip =
           'background commands through the client terminal depend on the '
-              'harness clock and job ids',
-        ),
-        (
-          'tool-exec-background-local-stream',
-          'background output stream depends on the harness clock and job ids',
-        ),
+          'harness clock and job ids';
+      const streamSkip =
+          'background output stream depends on the harness clock and job ids';
+      for (final (fixture, reason) in const [
+        ('tool-exec-background-terminal', terminalSkip),
+        ('tool-exec-background-terminal-stream', terminalSkip),
+        ('tool-exec-background-local-stream', streamSkip),
       ]) {
         group(fixture, () {
-          EvidenceVerdict check({String? agentSkip, String? embeddedSkip}) {
-            _fixture(fixture);
-            final id = 'acp/$fixture';
+          EvidenceVerdict check({
+            String? agentSkip,
+            String? embeddedSkip,
+            String? clientSkip,
+            String? otherFixture,
+          }) {
+            final name = otherFixture ?? fixture;
+            _fixture(name);
+            final id = 'acp/$name';
             _results
               ..put(
                 'dart/codelab_agent_acp.conformance.json',
@@ -837,6 +842,12 @@ void main() {
                 'scenario-embedded.xml',
                 junitReport([J(id, skipped: embeddedSkip)]),
               );
+            if (clientSkip != null) {
+              _results.put(
+                'dart/codelab_client_acp.json',
+                jsonReport([T(id, skip: clientSkip)]),
+              );
+            }
             return pattern(
               _verdicts([_row('H-04', '`acp/*`')], allowed: real.allowedSkips),
             );
@@ -844,6 +855,26 @@ void main() {
 
           test('точная причина в embedded разрешена', () {
             expect(check(embeddedSkip: reason).status, EvidenceStatus.pass);
+          });
+
+          test('причина embedded не разрешает пропуск у клиента', () {
+            final v = check(clientSkip: reason);
+            expect(v.status, EvidenceStatus.skipped);
+            expect(v.source, 'codelab_client_acp.json');
+          });
+
+          test('причина не распространяется на фоновую команду без потока '
+              'в локальном режиме', () {
+            final v = check(
+              embeddedSkip: reason,
+              otherFixture: 'tool-exec-background-local',
+            );
+            expect(v.status, EvidenceStatus.skipped);
+          });
+
+          test('причина другой фоновой фикстуры открывает строку', () {
+            final other = reason == terminalSkip ? streamSkip : terminalSkip;
+            expect(check(embeddedSkip: other).status, EvidenceStatus.skipped);
           });
 
           test('лишний текст в причине embedded открывает строку', () {
