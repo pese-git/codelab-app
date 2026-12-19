@@ -16,7 +16,7 @@
 //
 // Сценарий «агент без расширения» возможен только со scripted-агентом
 // (Dart-агент и встроенный объявляют `usage` всегда, D3), поэтому
-// `skip: !e2e.isScripted`.
+// помечен тегом `scripted-only` и исключён из обоих реальных прогонов.
 //
 // В `feature/*` файл не запускается (AGENTS.md §21): его проверяет только
 // `fvm flutter analyze`; прогон — `test:e2e:app:usage` в `release/*`.
@@ -58,9 +58,8 @@ void main() {
   }
 
   testWidgets(
-    'an agent without the extension shows «usage: —» and no numbers'
-    '${e2e.isScripted ? '' : ' [skipped: the Dart and embedded agents always declare usage]'}',
-    skip: !e2e.isScripted,
+    'an agent without the extension shows «usage: —» and no numbers',
+    tags: scriptedOnly,
     (tester) async {
       await tester.pumpWidget(e2e.bootstrap());
       await tester.pumpAndSettle();

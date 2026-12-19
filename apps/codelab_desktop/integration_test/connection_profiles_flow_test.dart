@@ -64,9 +64,11 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'WebSocket agent with a token from env: Save, the file keeps only the '
-    'reference, Use and start give Connected, Remove of the active profile '
-    'is unavailable',
+    DesktopScenario.wsEnv.title(
+      'WebSocket agent with a token from env: Save, the file keeps only the '
+      'reference, Use and start give Connected, Remove of the active profile '
+      'is unavailable',
+    ),
     (tester) async {
       await tester.pumpWidget(E2eAgent.current.bootstrap());
       await tester.pumpAndSettle();
@@ -142,8 +144,10 @@ void main() {
   );
 
   testWidgets(
-    'WebSocket agent with "Store a new token": the token lies in the test '
-    'store, profiles.json keeps secret: and no value, Use and start read it',
+    DesktopScenario.wsStore.title(
+      'WebSocket agent with "Store a new token": the token lies in the test '
+      'store, profiles.json keeps secret: and no value, Use and start read it',
+    ),
     (tester) async {
       final secrets = await E2eAgent.current.openFileSecrets();
       await tester.pumpWidget(

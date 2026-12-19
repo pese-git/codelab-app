@@ -102,9 +102,8 @@ void main() {
 
   testWidgets(
     'a click on the status row opens the pane without a ledger; '
-    'the Last turn block shows the turn budget'
-    '${e2e.isScripted ? '' : ' [skipped: the Dart and embedded agents have no budget limits in e2e]'}',
-    skip: !e2e.isScripted,
+    'the Last turn block shows the turn budget',
+    tags: scriptedOnly,
     (tester) async {
       await tester.pumpWidget(e2e.bootstrap());
       await tester.pumpAndSettle();
