@@ -112,6 +112,50 @@ void main() {
       },
     );
 
+    group('пропуск из metadata и print в cli-embedded.json', () {
+      const reason =
+          'the embedded agent is built in and cannot be stored in profiles.json';
+
+      // Форма событий теста 95 из ночного отчёта от 19.12.2026.
+      TestRecord readSkip(String message, {bool withMetadata = true}) {
+        final metadata = withMetadata
+            ? ',"metadata":{"skip":true,"skipReason":"$reason"}'
+            : '';
+        final file = _tree.put('cli-embedded.json', '''
+{"type":"suite","suite":{"id":0,"platform":"vm","path":"test/e2e/connect_profiles_test.dart"}}
+{"type":"testStart","test":{"id":95,"name":"cli/connect-profiles-stdio-ws-embedded: stdio profile from profiles.json","suiteID":0,"groupIDs":[]$metadata}}
+{"type":"print","testID":95,"messageType":"skip","message":"$message"}
+{"type":"testDone","testID":95,"result":"success","skipped":true,"hidden":false}
+{"type":"done","success":true}
+''');
+        return readJsonReport(file).tests.single;
+      }
+
+      test('точный повтор с префиксом Skip: сохраняет причину metadata', () {
+        final record = readSkip('Skip: $reason');
+        expect(record.outcome, TestOutcome.skipped);
+        expect(record.skipReason, reason);
+      });
+
+      for (final (label, message) in [
+        ('другая причина', 'Skip: other'),
+        ('двойной префикс', 'Skip: Skip: $reason'),
+        ('пробел до префикса', ' Skip: $reason'),
+        ('лишний пробел после префикса', 'Skip:  $reason'),
+        ('пробел в конце', 'Skip: $reason '),
+      ]) {
+        test('$label означает конфликт с metadata', () {
+          expect(readSkip(message).outcome, TestOutcome.failed);
+        });
+      }
+
+      test('без metadata префикс остаётся частью причины', () {
+        final record = readSkip('Skip: $reason', withMetadata: false);
+        expect(record.outcome, TestOutcome.skipped);
+        expect(record.skipReason, 'Skip: $reason');
+      });
+    });
+
     test('битая строка JSON — ошибка с именем файла', () {
       final file = _tree.put('broken.json', '{"type":"start"}\n{not json\n');
 
