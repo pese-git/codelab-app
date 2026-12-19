@@ -20,6 +20,23 @@ final allowedSkips = <AllowedSkip>[
     'cli-scenario-driver «Команда test-scenario»: фикстура с setup.mcp '
         'не играется процессом агента',
   ),
+  const AllowedSkip(
+    'background commands through the client terminal depend on the harness '
+        'clock and job ids',
+    'cli-scenario-driver «Команда test-scenario», «Фон через терминал клиента»',
+    source: 'scenario-embedded.xml',
+    testNames: {
+      'acp/tool-exec-background-terminal',
+      'acp/tool-exec-background-terminal-stream',
+    },
+  ),
+  const AllowedSkip(
+    'background output stream depends on the harness clock and job ids',
+    'cli-scenario-driver «Команда test-scenario», '
+        '«Поток вывода фоновых задач»',
+    source: 'scenario-embedded.xml',
+    testNames: {'acp/tool-exec-background-local-stream'},
+  ),
   AllowedSkip(
     RegExp(r'embedded: .+ cannot be played by the embedded agent'),
     'cli-scenario-driver «Команда test-scenario»: setup.config, '
