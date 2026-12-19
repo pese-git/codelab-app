@@ -184,8 +184,10 @@ void main() {
   // (`detachGrace` ноль), а клиент после `session/load` показывает прерванный
   // ход отменённым, а не завершённым.
   testWidgets(
-    'Reconnect over WebSocket cancels the running turn, and the session '
-    'accepts the next prompt',
+    DesktopScenario.wsReconnect.title(
+      'Reconnect over WebSocket cancels the running turn, and the session '
+      'accepts the next prompt',
+    ),
     skip: E2eAgent.current.skipWebSocketAgent,
     (tester) async {
       final project = await Directory.systemTemp.createTemp(

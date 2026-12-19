@@ -15,8 +15,7 @@
 // без провайдера»; design.md D7, D26): пустой дом → баннер → «Add provider» →
 // мастер → переподключение; «Edit» с `KeepStoredSecret`; конфликт записи.
 // Им нужен настоящий открыватель встроенного агента на временном
-// `CODELAB_HOME`, поэтому в режиме `CODELAB_E2E_AGENT=embedded` (сценарий
-// модели вместо конфига) они пропускаются.
+// `CODELAB_HOME` во всех режимах.
 
 import 'dart:io';
 
@@ -206,16 +205,18 @@ providers:
   );
 
   testWidgets(
-    'an empty home: the banner offers Add provider, the wizard saves the '
-    'provider with the key in the store, the embedded agent is reconnected '
-    'and the model is in the composer',
+    DesktopScenario.homeProvider.title(
+      'an empty home: the banner offers Add provider, the wizard saves the '
+      'provider with the key in the store, the embedded agent is reconnected '
+      'and the model is in the composer',
+    ),
     (tester) async {
       final (server, requests) = await _modelsOkServer();
-      final secrets = await E2eAgent.current.openFileSecrets();
+      final secrets = await E2eAgent.current.openFileSecrets(localHome: true);
       final home = File(E2eAgent.current.profilesPath).parent.path;
 
       await tester.pumpWidget(
-        E2eAgent.current.bootstrap(profileSecrets: secrets),
+        E2eAgent.current.bootstrap(localHome: true, profileSecrets: secrets),
       );
       await tester.pumpAndSettle();
       final shellCubit = codeLabDependenciesOf(
@@ -262,7 +263,7 @@ providers:
       expect(config, isNot(contains(_marker)));
       final access = await ClientSecretAccess.open(
         codelabHome: home,
-        environment: {...Platform.environment, 'CODELAB_HOME': home},
+        environment: E2eAgent.current.localEnvironment,
         logger: CodeLabEmbeddedLogger(),
       );
       // Имя секрета выводится из адреса: у локального хоста — `local-<порт>`
@@ -318,9 +319,7 @@ providers:
       await tester.pumpAndSettle();
       await closeCodeLabRootScope();
     },
-    skip:
-        E2eAgent.current.kind == E2eAgentKind.embedded ||
-        E2eAgent.current.skipFileSecrets,
+    skip: E2eAgent.current.skipFileSecrets,
   );
 
   testWidgets(
@@ -453,8 +452,10 @@ providers:
   );
 
   testWidgets(
-    'a WebSocket profile: read-only banner, no write controls and no rows '
-    'of the local config',
+    DesktopScenario.wsReadonly.title(
+      'a WebSocket profile: read-only banner, no write controls and no rows '
+      'of the local config',
+    ),
     (tester) async {
       await tester.pumpWidget(E2eAgent.current.bootstrap());
       await tester.pumpAndSettle();

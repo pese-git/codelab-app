@@ -34,6 +34,34 @@ import 'package:flutter_test/flutter_test.dart';
 /// `add-embedded-agent-mode`, D8, D10).
 enum E2eAgentKind { scripted, dart, embedded }
 
+/// Идентификаторы отчётов Desktop (clarify-desktop-parity-coverage, D2–D4).
+/// Причина нужна только для пяти проверок внешнего транспорта в embedded.
+enum DesktopScenario {
+  homeModes('home-modes'),
+  homeProvider('home-provider'),
+  homeMcpAdd('home-mcp-add'),
+  homeMcpDisable('home-mcp-disable'),
+  homeOnboarding('home-onboarding'),
+  homeSkills('home-skills'),
+  homeSkillDisable('home-skill-disable'),
+  wsEnv('ws-env', 'ws-process'),
+  wsStore('ws-store', 'ws-process'),
+  wsReadonly('ws-readonly', 'ws-process'),
+  wsReconnect('ws-reconnect', 'ws-process'),
+  stdioMcp('stdio-mcp', 'stdio-process');
+
+  const DesktopScenario(this.id, [this._reason]);
+
+  final String id;
+  final String? _reason;
+
+  String title(String description, {E2eAgentKind? kind}) {
+    final name = '[desktop:$id] $description';
+    final embedded = (kind ?? E2eAgent.current.kind) == E2eAgentKind.embedded;
+    return embedded && _reason != null ? '$name [skipped: $_reason]' : name;
+  }
+}
+
 /// Тег тестов, которые проверяют поведение именно scripted-агента; в режиме
 /// `dart` прогон идёт с `--exclude-tags scripted-only` (`dart_test.yaml`).
 const scriptedOnly = 'scripted-only';
@@ -56,7 +84,13 @@ const scriptedOnly = 'scripted-only';
 /// D6, D7; форма подключения и диалог удалены). Режим без сценария
 /// Dart-агента — [StateError]: такой тест помечается [scriptedOnly].
 final class E2eAgent {
-  E2eAgent._(this.kind);
+  E2eAgent._(this.kind) : _inherited = Platform.environment;
+
+  /// Позволяет проверить оба режима и изоляцию окружения без устройства.
+  E2eAgent.forTesting(this.kind, {required Map<String, String> environment})
+    : _inherited = environment;
+
+  final Map<String, String> _inherited;
 
   static final E2eAgent current = E2eAgent._(
     switch (const String.fromEnvironment(
@@ -234,7 +268,11 @@ void main() {
   /// «Appearance» (change `add-app-appearance-page`, задача 5.7): настоящий
   /// выбор файла открыл бы системный диалог, а перезапуск app в тесте должен
   /// получить оформление, прочитанное так же, как в `main`.
+  ///
+  /// [localHome] явно включает штатный открыватель для сценариев настроек.
+  /// Остальные тесты embedded по-прежнему требуют [launch].
   Widget bootstrap({
+    bool localHome = false,
     ProfileSecrets? profileSecrets,
     UsageCsvSaver? usageCsvSaver,
     AppAppearanceStart? appearance,
@@ -243,6 +281,7 @@ void main() {
     OnboardingStart? onboarding,
     ProjectFolderPicker? projectFolderPicker,
   }) => _bootstrap(
+    localHome,
     profileSecrets,
     usageCsvSaver,
     appearance,
@@ -254,9 +293,17 @@ void main() {
 
   /// Окружение app теста: временный `CODELAB_HOME` и токен WebSocket-агента.
   Map<String, String> get _environment => {
-    ...Platform.environment,
+    ..._inherited,
     'CODELAB_HOME': _homeDirectory.path,
     webSocketTokenVariable: E2eWebSocketAgent.token,
+  };
+
+  /// В тестах реальной конфигурации не наследуем CODELAB_CONFIG,
+  /// секреты и пути пользователя, в том числе при повторном чтении ключей.
+  Map<String, String> get localEnvironment => {
+    'CODELAB_HOME': _homeDirectory.path,
+    'HOME': _homeDirectory.path,
+    'USERPROFILE': _homeDirectory.path,
   };
 
   /// Открывает хранилище секретов `file` во временном `CODELAB_HOME` теста
@@ -267,7 +314,7 @@ void main() {
   /// Настоящие `~/.codelab` и хранилище ОС не затрагиваются. Результат
   /// передаётся в `bootstrap(profileSecrets:)`; повторный вызов даёт ещё одно
   /// чтение того же хранилища — так тест проверяет, что записал app.
-  Future<ProfileSecrets> openFileSecrets() async {
+  Future<ProfileSecrets> openFileSecrets({bool localHome = false}) async {
     final home = _homeDirectory.path;
     // Бэкенд `file` требует закрытый от группы `$CODELAB_HOME`. На Windows
     // нет ни `/bin/chmod`, ни режимов POSIX: права каталога задаёт ACL
@@ -280,7 +327,9 @@ void main() {
       config.writeAsStringSync('secrets:\n  backend: file\n');
     }
     return openProfileSecrets(
-      environment: ConnectionEnvironment.of(_environment),
+      environment: ConnectionEnvironment.of(
+        localHome ? localEnvironment : _environment,
+      ),
       logger: CodeLabEmbeddedLogger(),
     );
   }
@@ -289,6 +338,7 @@ void main() {
   /// профилями теста и токен WebSocket-агента (D7, D15); открыватель со
   /// сценарием нужен только встроенному режиму (D9).
   Widget _bootstrap(
+    bool localHome,
     ProfileSecrets? profileSecrets,
     UsageCsvSaver? usageCsvSaver,
     AppAppearanceStart? appearance,
@@ -298,8 +348,10 @@ void main() {
     ProjectFolderPicker? projectFolderPicker,
   ) => CodeLabBootstrap(
     scope: createCodeLabRootScope(
-      embeddedOpener: kind == E2eAgentKind.embedded ? _embeddedOpener : null,
-      environment: _environment,
+      embeddedOpener: !localHome && kind == E2eAgentKind.embedded
+          ? _embeddedOpener
+          : null,
+      environment: localHome ? localEnvironment : _environment,
       profileSecrets: profileSecrets,
       usageCsvSaver: usageCsvSaver,
       appearance: appearance,

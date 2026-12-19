@@ -10,8 +10,7 @@
 // Cubit и порта.
 //
 // Встроенный агент открывается настоящим открывателем на временном
-// `CODELAB_HOME`, поэтому в режиме `CODELAB_E2E_AGENT=embedded` (сценарий
-// модели вместо конфига) тест пропускается.
+// `CODELAB_HOME` во всех режимах.
 
 import 'dart:async';
 import 'dart:io';
@@ -101,8 +100,10 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'bypass needs a confirmation, a broken definition shows in the table '
-    'and Reload picks up the fix',
+    DesktopScenario.homeModes.title(
+      'bypass needs a confirmation, a broken definition shows in the table '
+      'and Reload picks up the fix',
+    ),
     (tester) async {
       final home = File(E2eAgent.current.profilesPath).parent.path;
       File('$home/config.yaml').writeAsStringSync(_config);
@@ -111,7 +112,7 @@ void main() {
       final migrator = File('$home/agents/migrator.md')
         ..writeAsStringSync(_migratorBroken);
 
-      await tester.pumpWidget(E2eAgent.current.bootstrap());
+      await tester.pumpWidget(E2eAgent.current.bootstrap(localHome: true));
       await tester.pumpAndSettle();
       final shellCubit = codeLabDependenciesOf(
         tester.element(find.byType(CodeLabApp)),
@@ -168,6 +169,5 @@ void main() {
       await tester.pumpAndSettle();
       await closeCodeLabRootScope();
     },
-    skip: E2eAgent.current.kind == E2eAgentKind.embedded,
   );
 }
