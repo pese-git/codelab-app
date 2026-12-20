@@ -4,7 +4,7 @@ name: release
 # требования release-pipeline «Workflow выпуска», «Проверка тега до сборки»,
 # «Артефакты выпуска»). D8, D20: до настройки Authenticode режим signed
 # останавливает verify. Пробный запуск и явный unsigned на 0.x проверяют ZIP.
-# До подключения attest выпуск по тегу блокирует последний шаг checksums.
+# D26: черновик создаётся только после аттестации файлов из SHA256SUMS.
 #
 # События (D9): тег `v*`, который мейнтейнер ставит вручную на merge commit в
 # `master` (тег от GITHUB_TOKEN не запускает workflow), и `workflow_dispatch` —
@@ -830,26 +830,42 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # D8, D26: снять блокировку только вместе с подключением attest
-      # к зависимостям publish (задача 3.5).
-      - name: Выпуск без аттестаций запрещён
-        if: github.event_name == 'push'
-        shell: bash
-        run: |
-          echo "::error::Публикация заблокирована до подключения attest"
-          exit 1
+  # D26. На отдельном раннере без checkout и секретов выпуска сверяем
+  # скачанные файлы. Список субъектов берём из того же манифеста D13,
+  # чтобы не аттестовать сам SHA256SUMS и промежуточные артефакты.
+  attest:
+    needs: [checksums]
+    # Пропуск одной из ветвей Windows не должен останавливать аттестацию.
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.checksums.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+          path: release
+      - name: Проверка контрольных сумм перед аттестацией
+        run: cd release && sha256sum -c SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: release/SHA256SUMS
+          # Запись в каталог хранилищ потребовала бы artifact-metadata: write.
+          create-storage-record: false
 
   # Черновик GitHub Release (D14): владелец публикует его вручную. Только для
   # тега (D9), в защищённом окружении release (D21). Единственное место с
   # `contents: write` (D4). `gh` есть в образе, сторонний action не нужен.
-  # TODO(фаза 3, D26): когда появится `attest`, добавить его в `needs` — тогда
-  # выпуск не создаётся без аттестаций (правило сторожа требует `attest` в
-  # `needs`, только если джоб есть).
   publish:
-    needs: [verify, checksums]
+    needs: [verify, checksums, attest]
     if: >-
       !cancelled() && github.event_name == 'push' &&
       needs.verify.result == 'success' && needs.checksums.result == 'success' &&
+      needs.attest.result == 'success' &&
       (needs.verify.outputs.macos_signing_mode == 'signed' || needs.verify.outputs.macos_signing_mode == 'unsigned') &&
       (needs.verify.outputs.windows_signing_mode == 'signed' || needs.verify.outputs.windows_signing_mode == 'unsigned')
     runs-on: ubuntu-24.04
@@ -933,17 +949,17 @@ jobs:
             echo "::error::release_check --notes не прошёл, подробности — в журнале шага"
             exit 1
           fi
-          cat >> "$RUNNER_TEMP/notes.md" <<'NOTE'
+          cat >> "$RUNNER_TEMP/notes.md" <<NOTE
 
           ## Проверка файлов
 
-          - Целостность: `sha256sum -c SHA256SUMS` (Linux, macOS) или `Get-FileHash -Algorithm SHA256 <файл>` (Windows) и сверка со строкой в `SHA256SUMS`.
-          - Перед запуском проверьте аттестацию происхождения каждого файла из `SHA256SUMS`.
+          - Целостность: \`sha256sum -c SHA256SUMS\` (Linux, macOS) или \`Get-FileHash -Algorithm SHA256 <файл>\` (Windows) и сверка со строкой в \`SHA256SUMS\`.
+          - Перед запуском проверьте происхождение каждого файла из \`SHA256SUMS\` командой \`gh attestation verify <файл> --repo $GITHUB_REPOSITORY\`. Подставьте путь к скачанному файлу вместо \`<файл>\`.
 
           ## Форматы для Windows
 
-          Распакуйте архив приложения целиком и запустите `codelab_desktop.exe`.
-          В архиве CLI находятся клиент `codelab.exe` и агент `codelab-agent.exe`.
+          Распакуйте архив приложения целиком и запустите \`codelab_desktop.exe\`.
+          В архиве CLI находятся клиент \`codelab.exe\` и агент \`codelab-agent.exe\`.
 
           | ПК | Приложение | CLI и агент |
           |---|---|---|

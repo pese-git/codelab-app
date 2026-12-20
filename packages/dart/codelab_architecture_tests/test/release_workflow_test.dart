@@ -1,8 +1,7 @@
 // Сторож workflow выпуска: требования `release-pipeline` «Workflow выпуска»,
 // «Артефакты выпуска» (параметры `msix:create`), «Подпись и нотаризация
 // артефактов» (секреты через `env:`, очистка), «Аттестации происхождения»
-// (права) — change `harden-ci-and-add-release-pipeline`, D4, D8, D9, D15,
-// D21, задача 2.6.
+// — change `harden-ci-and-add-release-pipeline`, D4, D8, D9, D15, D21, D26.
 //
 // Почему сторож: выпуск подписывает и публикует артефакты, а секрет не в
 // том джобе или событие `pull_request` ломают цепочку поставки молча.
@@ -18,6 +17,7 @@ import 'package:test/test.dart';
 
 import 'support/release_workflow.dart';
 import 'support/repo_root.dart';
+import 'support/workflow_hygiene.dart';
 
 const _sha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 
@@ -36,6 +36,31 @@ const _publish =
     '        run: gh api "repos/\$REPO/git/ref/tags/\$TAG"\n'
     '      - name: Суммы\n'
     '        run: sha256sum -c SHA256SUMS\n';
+
+/// D26. Изменяем по одному свойству в заведомо допустимом образце.
+/// Единственный источник субъектов — проверенный список файлов D13.
+const _attest =
+    '''
+  attest:
+    needs: [checksums]
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.checksums.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@$_sha # v4.3.0
+        with:
+          name: release-files
+          path: release
+      - run: cd release && sha256sum -c SHA256SUMS
+      - uses: actions/attest-build-provenance@$_sha # v4.2.2
+        with:
+          subject-checksums: release/SHA256SUMS
+          create-storage-record: false
+''';
 
 /// Образец `checksums`: явные имена артефактов и перечень полноты D12.
 const _checksums =
@@ -142,8 +167,8 @@ String _armDesktop({
     '        run: |\n$check'
     '${msixStep ? '      - name: Архитектура пакета MSIX\n        $msixIf\n$msixExtra        shell: pwsh\n        run: |\n$msix' : ''}';
 
-/// Минимально верный образец workflow выпуска (фаза 2б: `verify`,
-/// `build-cli`, `build-desktop`, `checksums`, `publish`) плюс добавки джобов.
+/// Основа временных файлов. Для полного графа D26 передайте `_attest`
+/// в `extraJobs` и соответствующий ему `publish`.
 String _release({
   String on = "  push:\n    tags: ['v*']\n  workflow_dispatch:\n",
   String extraJobs = '',
@@ -199,11 +224,26 @@ void main() {
         ..createSync(recursive: true)
         ..writeAsStringSync(text);
 
+  final publishGate = _publish
+      .replaceFirst('[checksums]', '[checksums, attest]')
+      .replaceFirst(
+        "== 'push'",
+        "== 'push' && needs.attest.result == 'success'",
+      );
+  const verifyCommand =
+      r'gh attestation verify <файл> --repo $GITHUB_REPOSITORY';
+  final publishWithAttest =
+      '$publishGate      - run: |\n'
+      '          cat >> "\$RUNNER_TEMP/notes.md" <<NOTE\n'
+      '          - Проверка происхождения: $verifyCommand\n'
+      '          NOTE\n';
+
   group('образец (временные файлы)', () {
     test('образец до D20 проходит базовые проверки', () {
       final f = write(
         _release(
-          extraJobs: _signMac,
+          extraJobs: _signMac + _attest,
+          publish: publishWithAttest,
           checksums: _checksums.replaceFirst(
             '[build-cli, build-desktop]',
             '[build-cli, build-desktop, sign-macos]',
@@ -276,6 +316,109 @@ void main() {
     });
   });
 
+  group('Аттестации происхождения (D26)', () {
+    String sample(String job) =>
+        _release(extraJobs: job, publish: publishWithAttest);
+
+    List<String> violations(String text) {
+      final file = write(text);
+      return [
+        ...pinViolations([file], root: root),
+        ...releaseJobsViolations(file, root: root),
+        ...releasePermissionsViolations(file, root: root),
+        ...releaseSafetyViolations(file, root: root),
+      ];
+    }
+
+    test('допустим комплект из манифеста без дополнительных прав', () {
+      expect(violations(sample(_attest)), isEmpty);
+    });
+
+    test('отсутствие attest недопустимо даже без упоминания в publish', () {
+      expect(
+        releaseJobsViolations(write(_release()), root: root),
+        contains(contains('`attest`')),
+      );
+    });
+
+    for (final (before, after) in [
+      ('needs: [checksums]', 'needs: [verify]'),
+      ('!cancelled() && ', ''),
+      ('path: release', 'path: release\n          run-id: 123'),
+      ('path: release', 'path: elsewhere'),
+      ("== 'push'", "== 'workflow_dispatch'"),
+      ("== 'push'", "== 'push' || true"),
+      ("== 'success'", "== 'failure'"),
+      ('    steps:', '    continue-on-error: true\n    steps:'),
+      ('id-token: write', 'id-token: read'),
+      ('attestations: write', 'attestations: read'),
+      ('contents: read', 'contents: write'),
+      ('name: release-files', 'name: sign-macos'),
+      ('sha256sum -c SHA256SUMS', 'echo ok'),
+      ('attest-build-provenance@$_sha', 'attest-build-provenance@v4'),
+      ('attest-build-provenance', 'attest-sbom'),
+      ('subject-checksums: release/SHA256SUMS', 'subject-path: release/*'),
+      ('subject-checksums: release/SHA256SUMS', 'subject-checksums: other'),
+      ('create-storage-record: false', 'create-storage-record: true'),
+      (
+        '        with:\n          subject-checksums:',
+        '        if: false\n        with:\n          subject-checksums:',
+      ),
+      (
+        '        with:\n          subject-checksums:',
+        '        continue-on-error: true\n        with:\n          subject-checksums:',
+      ),
+    ]) {
+      final mutation = '$before → $after'.replaceAll(RegExp(r'\s+'), ' ');
+      test('attest отклоняет замену $mutation', () {
+        final changed = _attest.replaceFirst(before, after);
+        expect(changed, isNot(_attest));
+        expect(violations(sample(changed)), isNotEmpty);
+      });
+    }
+
+    test('примечание выпуска объясняет проверку происхождения', () {
+      final changed = sample(
+        _attest,
+      ).replaceFirst('gh attestation verify', 'gh version');
+      expect(violations(changed), isNotEmpty);
+    });
+
+    test('команда в журнале после NOTE не попадает в примечание выпуска', () {
+      final changed = sample(_attest)
+          .replaceFirst(verifyCommand, 'gh version')
+          .replaceFirst(
+            '          NOTE\n',
+            '          NOTE\n          echo "$verifyCommand"\n',
+          );
+      expect(violations(changed), contains(contains('gh attestation verify')));
+    });
+
+    test(
+      'настоящий release.yml требует успешный attest и снимает временную блокировку',
+      () {
+        final workflow = File(
+          p.join(repoRoot(), '.github', 'workflows', 'release.yml'),
+        ).readAsStringSync();
+        expect(workflow, contains('\n  attest:\n'));
+        expect(workflow, isNot(contains('Выпуск без аттестаций запрещён')));
+        const passed = "needs.attest.result == 'success'";
+        for (final bypass in [
+          "needs.attest.result == 'skipped'",
+          "needs.attest.result == 'failure'",
+          "($passed || true)",
+        ]) {
+          final changed = workflow.replaceFirst(passed, bypass);
+          expect(changed, isNot(workflow));
+          expect(
+            releaseWindowsModeViolations(write(changed), root: root),
+            contains(contains('`publish`')),
+          );
+        }
+      },
+    );
+  });
+
   group('форма джобов (временные файлы)', () {
     test('нет обязательных джобов', () {
       final f = write(
@@ -335,8 +478,7 @@ void main() {
       final v = releaseJobsViolations(f, root: root);
       expect(v, contains(contains('`build-cli` не зависит от `verify`')));
       expect(v, contains(contains("github.event_name == 'push'")));
-      // attest в файле нет (фаза 3): зависимость от него не требуется.
-      expect(v, isNot(contains(contains('от `attest`'))));
+      expect(v, contains(contains('от `attest`')));
     });
 
     test('publish без needs: attest, когда attest есть, — нарушение', () {
@@ -823,7 +965,7 @@ void main() {
     });
 
     // D13 и D26: к аттестациям и публикации допускается только комплект
-    // checksums. До фазы 3 проверяем attest на временном образце.
+    // checksums. Изолированно проверяем выбор входа каждого джоба.
     String downstream(String job, String name, {String step = ''}) {
       final steps =
           '      - uses: actions/download-artifact@$_sha # v4.3.0\n'
@@ -1239,13 +1381,12 @@ void main() {
       }
     });
 
-    test('до подключения attest тег не открывает публикацию', () {
+    test('checksums не должен допускать ошибки', () {
       rejects(
         'checksums',
         '    steps:',
         '    continue-on-error: true\n    steps:',
       );
-      rejects('checksums', RegExp(r'exit 1(?![\s\S]*exit 1)'), 'exit 0');
     });
   });
 
@@ -1384,7 +1525,8 @@ void main() {
         "needs.checksums.result == 'failure'",
         "($passed || true)",
       ]) {
-        rejects(passed, bypass, 'publish');
+        const prefix = "needs.verify.result == 'success' && ";
+        rejects('$prefix$passed', '$prefix$bypass', 'publish');
       }
     });
   });
