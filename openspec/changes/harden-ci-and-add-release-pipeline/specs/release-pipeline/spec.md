@@ -57,7 +57,7 @@
   - `site-deploy` — `id-token: write` и `attestations: write`, только если включена аттестация образа сайта (project-site «Публикация сайта при выпуске»);
   - `sign-windows` — `id-token: write`, только если подпись Authenticode идёт через OIDC (design.md, Q11 (а)).
 - `verify` — `actions: read`.
-- Ссылки `${{ secrets.… }}`, кроме `secrets.GITHUB_TOKEN`, SHALL встречаться только в джобах `sign-macos`, `sign-windows` и `site-deploy`. Только эти джобы и `publish` SHALL объявлять окружение `release` для события `push`.
+- Ссылки `${{ secrets.… }}`, кроме `secrets.GITHUB_TOKEN`, SHALL встречаться только в джобах `sign-macos`, `sign-windows` и `site-deploy`. Окружение `release` SHALL использоваться только на теге в `publish`, `site-deploy` и при подписи в режиме `signed` соответствующей платформы.
 
 **Раннеры и порядок.**
 - `runs-on` каждого джоба SHALL быть образом с явной версией, без `-latest`.
@@ -65,9 +65,9 @@
 - Тестов app на устройстве в workflow НЕ SHALL быть (`testing-quality`, «Приёмка app только в своих workflow»).
 - Порядок джобов:
   - джобы сборки зависят от `verify`;
-  - `sign-macos` зависит от сборок, `sign-windows` и `pack-windows` зависят от сборок и получают режим из `verify`;
+  - `sign-macos`, `sign-windows` и `pack-windows` зависят от сборок и получают режим своей платформы из `verify`;
   - `checksums` зависит от `verify`, всех сборок, `sign-macos` и обеих ветвей Windows. Условие запуска SHALL явно требовать успеха `verify`, сборок, `sign-macos` и выбранной ветви Windows, статус `skipped` у второй ветви и отсутствие отмены запуска;
-  - `attest` зависит от успешного `checksums`, `publish` — от успешных `checksums` и `attest` и получает режим от `verify`. Пропуск невыбранной ветви НЕ SHALL блокировать эти джобы.
+  - `attest` зависит от успешного `checksums`, `publish` — от успешных `checksums` и `attest` и получает оба режима от `verify`. Пропуск невыбранной ветви НЕ SHALL блокировать эти джобы.
 - `publish`, `attest` и `site-deploy` SHALL выполняться только для события `push` тега.
 
 #### Scenario: Форма workflow выпуска
@@ -120,6 +120,35 @@
 #### Scenario: Красный ci на коммите тега
 - **WHEN** запуск `ci` по push в `master` для коммита тега завершился `failure`
 - **THEN** `verify` красный и называет запуск `ci`, джобы сборки не запускаются
+
+### Requirement: Режим подписи macOS
+Джоб `verify` SHALL один раз определить режим macOS и передать его как выход `macos_signing_mode` для приложения, DMG, CLI и агента (design.md, D19а). Для тега решение SHALL зависеть только от числа `MAJOR` проверенной версии и точного значения `vars.MACOS_SIGNING_MODE` с учётом регистра. Суффикс версии, признак GitHub pre-release, наличие секретов и режим Windows НЕ SHALL влиять на это решение.
+
+| Событие | `vars.MACOS_SIGNING_MODE` | Результат |
+|---|---|---|
+| Тег с `MAJOR = 0` | `unsigned` | `unsigned` |
+| Тег с `MAJOR ≥ 1` | `unsigned` | `signed` и аннотация `::warning::` об обязательной подписи |
+| Любой тег | `signed`, пусто или не задана | `signed` |
+| Любой тег | другое значение | ошибка `verify` до сборки с указанием `MACOS_SIGNING_MODE` |
+| `workflow_dispatch` | переменная не читается | `dry-run` |
+
+Последующие джобы SHALL использовать только выход `verify`. Пустой, неизвестный или несовместимый с событием либо версией режим SHALL блокировать выпуск. `dry-run` НЕ SHALL использоваться на теге. Режим macOS НЕ SHALL менять выбор режима Windows.
+
+#### Scenario: Режимы macOS и Windows независимы
+- **WHEN** для тега `v0.2.0` или `v0.2.0-beta.1` только одна из двух переменных равна `unsigned`, а другая отсутствует, пуста или равна `signed`
+- **THEN** `verify` выбирает `unsigned` только для явно указанной платформы. Для второй обязателен `signed`, включая отказ до сборки при выборе подписанной Windows до реализации `sign-windows`
+
+#### Scenario: Обязательная подпись macOS с 1.0
+- **WHEN** для `v1.0.0-rc.1`, `v1.0.0` или `v2.0.0-beta.1` задано `MACOS_SIGNING_MODE=unsigned`
+- **THEN** `verify` предупреждает об игнорировании настройки macOS и выбирает `signed` для всех файлов macOS
+
+#### Scenario: Ошибка настройки macOS
+- **WHEN** на теге задано `MACOS_SIGNING_MODE=UNSIGNED`, `dry-run` или иное недопустимое значение
+- **THEN** `verify` завершается ошибкой до сборки и называет `MACOS_SIGNING_MODE`
+
+#### Scenario: Сторож проверяет режим macOS
+- **WHEN** образец workflow повторно читает `vars.MACOS_SIGNING_MODE` после `verify`, разрешает `dry-run` на теге, допускает упаковку при пустом выходе, предоставляет окружение `release` или секреты Apple джобу `sign-macos` вне `signed` либо позволяет подменить итоговые файлы промежуточными
+- **THEN** сторож отклоняет workflow (`release_workflow_test.dart`)
 
 ### Requirement: Режим подписи Windows
 Джоб `verify` SHALL один раз определить режим всех файлов Windows для всех архитектур и передать его как output `windows_signing_mode`. На теге используется число `MAJOR` из проверенной версии выпуска. Признак GitHub pre-release и суффикс версии на выбор режима НЕ SHALL влиять.
@@ -179,7 +208,9 @@
 - Windows — `codelab-app-<версия>-windows-x64.zip`: весь каталог `build/windows/x64/runner/Release` (`codelab_desktop.exe`, `flutter_windows.dll`, `data\`, DLL плагинов), архив собирает выбранный джоб Windows;
 - Linux — `codelab-app-<версия>-linux-x64.tar.gz` и `codelab-app_<версия>_amd64.deb`.
 
-На теге `.dmg` SHALL собираться из подписанного содержимого. Оба Windows ZIP каждой цели SHALL содержать файлы из выбранного джоба («Подпись и нотаризация артефактов»). Сами архивы ZIP не подписываются. Оба SHALL входить в `SHA256SUMS` и в аттестации независимо от режима подписи на теге.
+Джоб `checksums` SHALL принимать универсальный DMG и оба бинарника `macos-arm64` только из успешного `sign-macos`. Все три файла SHALL входить в `SHA256SUMS` при любом режиме и в аттестации на теге. Промежуточный ZIP с `.app` НЕ SHALL входить в выпуск.
+
+Оба Windows ZIP каждой цели SHALL содержать файлы из выбранного джоба («Подпись и нотаризация артефактов»). Сами архивы ZIP не подписываются. Оба SHALL входить в `SHA256SUMS` и в аттестации независимо от режима подписи на теге.
 
 Публикация MSIX отложена до отдельного решения. Пакет `.msix` SHALL собираться джобом `build-desktop` на нативном раннере только для `workflow_dispatch` как отдельный диагностический артефакт запуска. Ни он, ни промежуточные сборки Windows НЕ SHALL попадать в перечень выпуска, входные файлы `checksums`, `SHA256SUMS`, аттестации или вложения GitHub Release. Проверка `msix_version` остаётся обязательной.
 
@@ -188,6 +219,10 @@
 - перевод строки LF, сортировка по имени файла.
 
 До записи `SHA256SUMS` джоб `checksums` SHALL сверять файлы выпуска с полным перечнем имён этого требования. Для события `push` тега недостающий файл SHALL делать `checksums` красным с аннотацией `::error::`, которая называет недостающие имена, и `publish` при этом НЕ SHALL выполняться; для `workflow_dispatch` — аннотация `::warning::` с теми же именами. Обнаружение постороннего файла в наборе выпуска SHALL завершать проверку ошибкой.
+
+#### Scenario: Полный набор при независимом выборе подписи
+- **WHEN** на теге `v0.2.0` с обеими целями Windows (`x64` и `arm64`) успешно подготовлены все файлы при любой допустимой комбинации режимов macOS и Windows
+- **THEN** в `SHA256SUMS` и аттестациях присутствуют все 13 файлов, включая DMG, CLI и агента macOS из `sign-macos`. Подмена любого из этих трёх файлов промежуточным артефактом блокирует выпуск
 
 #### Scenario: Неполный выпуск по тегу
 - **WHEN** `release.yml` запущен push тега, а среди артефактов нет `CodeLab-<версия>-macos-universal.dmg`
@@ -218,15 +253,19 @@
 - **THEN** `SHA256SUMS` содержит ровно по строке на каждый файл, кроме себя, строки отсортированы по имени, а `sha256sum -c SHA256SUMS` в каталоге выпуска проходит
 
 ### Requirement: Подпись и нотаризация артефактов
-На теге `sign-macos` и, в режиме `signed`, `sign-windows` SHALL подписывать артефакты сертификатами владельца (design.md, D19, D21, D22).
+На теге каждый из джобов `sign-macos` и `sign-windows` SHALL подписывать артефакты сертификатами владельца только в режиме `signed` своей платформы (design.md, D19, D21, D22).
 
-**`sign-macos`** (`macos-15`):
-- подписывает Developer ID Application по порядку:
+**`sign-macos`** (`macos-15`) SHALL готовить все три файла macOS в одном джобе при любом режиме. Сборка приложения SHALL проверять наличие обеих архитектур `x86_64` и `arm64` до упаковки. После очистки временных файлов и до загрузки артефакта он SHALL повторно проверить версию CLI через `--version` и агента через `initialize` по требованию «Артефакты выпуска».
+
+В режимах `unsigned` и `dry-run` джоб SHALL собрать DMG из приложения с сохранённой подписью ad hoc, подготовить исходные бинарники CLI и агента и выдать `::warning::` об отсутствии подписи Developer ID и нотаризации. Джоб НЕ SHALL получать окружение `release`, запрашивать или проверять секреты Apple, выполнять подпись Developer ID, нотаризацию, прикрепление тикета или проверки этих операций.
+
+В режиме `signed` джоб SHALL выполнить следующие действия:
+- подписать сертификатом Developer ID Application по порядку:
   - вложенный код `.app`;
   - сам `.app` — с `--options runtime --timestamp` и `macos/Runner/Release.entitlements`, без `--deep`;
   - бинари `codelab` и `codelab-agent` цели `macos-arm64`;
-- отправляет `.app` и бинари в `xcrun notarytool submit --wait`, сшивает тикет с `.app` (`xcrun stapler staple`);
-- собирает `.dmg`, подписывает, нотаризует и сшивает его.
+- отправить `.app` и бинари в `xcrun notarytool submit --wait`, прикрепить тикет к `.app` (`xcrun stapler staple`);
+- собрать `.dmg` из подписанного приложения, подписать образ, нотаризовать и прикрепить к нему тикет.
 
 **`sign-windows`** (`windows-2022`, только `signed`):
 - подписывает Authenticode с отметкой времени RFC 3161 в каталоге `Release` `codelab_desktop.exe` и DLL плагинов, собранные сборкой (кроме `flutter_windows.dll`); подписывает `codelab.exe` и `codelab-agent.exe`;
@@ -235,7 +274,7 @@
 **`pack-windows`** (`windows-2022`, только `unsigned` и `dry-run`) SHALL собирать те же два ZIP из исходных сборок без Authenticode и выдавать `::warning::` об отсутствии подписи Windows. Джоб НЕ SHALL получать окружение `release`, секреты выпуска или права записи, включая `id-token: write`. Выбор провайдера Authenticode (Q11) не требуется для этой упаковки.
 
 **Проверка подписи** — до загрузки артефактов:
-- macOS:
+- macOS только в режиме `signed`:
   - `codesign --verify --strict -vv` для `.app`;
   - `codesign -dvv` содержит `Authority=Developer ID Application` и флаг `runtime`;
   - `spctl -a -vv -t exec` для `.app` — `accepted`;
@@ -243,25 +282,33 @@
 - Windows — `signtool verify /pa` для каждого обязательного файла в режиме `signed` и проверка наличия отметки времени RFC 3161 у каждой подписи.
 
 **Секреты и окружение.**
-- Для события `push` тега подписывающие джобы SHALL работать в окружении `release` и получать секреты только оттуда.
+- Для события `push` тега подписывающие джобы в режиме `signed` своей платформы SHALL работать в окружении `release` и получать секреты только оттуда.
 - Если хотя бы один нужный секрет пуст, джоб SHALL падать до подписи с аннотацией `::error::`, которая называет имена отсутствующих секретов, но не значения. `checksums` и `publish` при этом НЕ SHALL выполняться.
 - Для `workflow_dispatch` джобы `sign-macos` и `pack-windows` SHALL работать без окружения `release` и без секретов. Первый собирает `.dmg` из ad-hoc `.app` без подписи Developer ID, нотаризации и их проверки, второй упаковывает Windows ZIP. Оба выдают `::warning::` о неподписанной пробной сборке.
 - Значения секретов, файлы сертификатов и временная связка ключей НЕ SHALL попадать в журналы и артефакты. Связка ключей и файлы сертификатов SHALL удаляться шагом `if: always()`.
 
+#### Scenario: macOS без Developer ID до 1.0
+- **WHEN** на теге `v0.2.0` обе переменные равны `unsigned` и секретов Apple нет
+- **THEN** `sign-macos` без окружения `release` и без ключей Apple выдаёт предупреждение, собирает DMG из приложения с подписью ad hoc и проверяет оба бинарника. При успехе всех обязательных проверок выполняются `checksums`, `attest` и `publish`. Сам `publish` по-прежнему требует окружение `release`
+
+#### Scenario: Подмена результата подписи macOS исключена
+- **WHEN** для macOS выбран `signed`, но подпись, нотаризация, прикрепление тикета или проверка пропущены либо завершились ошибкой, или джоб отменён
+- **THEN** повторной упаковки в `unsigned` или `dry-run` нет. `checksums`, `attest` и `publish` не выполняются
+
 #### Scenario: Выпуск без секрета подписи
-- **WHEN** `release.yml` запущен push тега `v0.2.0`, а в окружении `release` нет секрета `MACOS_CERTIFICATE_P12_BASE64`
+- **WHEN** `release.yml` запущен push тега `v0.2.0`, для macOS выбран `signed`, для Windows — `unsigned`, а в окружении `release` нет секрета `MACOS_CERTIFICATE_P12_BASE64`
 - **THEN** `sign-macos` красный с аннотацией, которая называет `MACOS_CERTIFICATE_P12_BASE64`; `checksums` и `publish` не запускаются, GitHub Release не создаётся
 
 #### Scenario: Пробный прогон без секретов
-- **WHEN** `release.yml` запущен через `workflow_dispatch`
-- **THEN** `sign-macos` и `pack-windows` зелёные с аннотацией `::warning::` о неподписанной сборке; `.dmg`, `.msix`, архив app Windows и архив CLI Windows есть среди артефактов запуска
+- **WHEN** `release.yml` запущен через `workflow_dispatch` при ошибочном значении `MACOS_SIGNING_MODE`
+- **THEN** `verify` выдаёт `dry-run` для обеих платформ. `sign-macos` и `pack-windows` зелёные с аннотацией `::warning::` о неподписанной сборке; `.dmg`, `.msix`, архив app Windows и архив CLI Windows есть среди артефактов запуска
 
 #### Scenario: Подпись macOS проверена
-- **WHEN** `sign-macos` выполнен для события `push` с секретами
+- **WHEN** `sign-macos` выполнен на теге в режиме `signed` с секретами Apple
 - **THEN** журнал содержит успешные `codesign --verify`, `spctl` с `accepted` и `stapler validate` для `.app` и `.dmg`, иначе джоб красный
 
 #### Scenario: Подпись Windows проверена
-- **WHEN** выбран режим `signed`
+- **WHEN** для Windows выбран режим `signed`
 - **THEN** `signtool verify /pa` проходит для `codelab_desktop.exe`, DLL плагинов, `codelab.exe` и `codelab-agent.exe`, каждая подпись имеет отметку времени RFC 3161, иначе джоб красный
 
 #### Scenario: Секрет не печатается
@@ -286,7 +333,9 @@
 - тело:
   - текст раздела `CHANGELOG.md` этой версии без заголовка раздела, извлечённый `tool/release/release_check.dart --notes`;
   - примечание о проверке `SHA256SUMS` и аттестаций;
-  - для режима `unsigned` — явное предупреждение, что файлы Windows в ZIP не подписаны Authenticode и Windows может предупредить пользователя или заблокировать запуск;
+  - выбранные режимы подписи macOS и Windows по выходам `verify`;
+  - для macOS в режиме `unsigned` — предупреждение об отсутствии подписи Developer ID и нотаризации и о том, что Gatekeeper может заблокировать запуск;
+  - для Windows в режиме `unsigned` — явное предупреждение, что файлы Windows в ZIP не подписаны Authenticode и Windows может предупредить пользователя или заблокировать запуск;
 - вложения — только файлы из `SHA256SUMS` и сам `SHA256SUMS`;
 - версии ниже `1.0.0` и версии с суффиксом пре-релиза SHALL получать признак pre-release.
 
@@ -300,9 +349,13 @@ GitHub Releases — единственный канал распростране
 - **WHEN** `publish` создаёт выпуск `0.2.0`
 - **THEN** GitHub Release — черновик с признаком pre-release, и до ручной публикации владельцем он не виден публично
 
+#### Scenario: Предупреждение об отсутствии подписи macOS
+- **WHEN** `publish` создаёт черновик при `macos_signing_mode=unsigned`
+- **THEN** в тексте есть предупреждение о Developer ID, нотаризации и Gatekeeper и инструкция проверки сумм и аттестаций. При `macos_signing_mode=signed` предупреждение о macOS отсутствует. Предупреждение о Windows определяется независимо
+
 #### Scenario: Предупреждение об отсутствии подписи Windows
-- **WHEN** `publish` создаёт черновик для режима `unsigned`
-- **THEN** текст предупреждает об отсутствии подписи Windows и содержит инструкцию проверки сумм и аттестаций. В режиме `signed` предупреждение об отсутствии подписи не добавляется
+- **WHEN** `publish` создаёт черновик при `windows_signing_mode=unsigned`
+- **THEN** текст предупреждает об отсутствии подписи Windows и содержит инструкцию проверки сумм и аттестаций. При `windows_signing_mode=signed` предупреждение о Windows отсутствует
 
 #### Scenario: Выпуск уже существует
 - **WHEN** GitHub Release для `v0.2.0` уже есть, и `publish` перезапущен
