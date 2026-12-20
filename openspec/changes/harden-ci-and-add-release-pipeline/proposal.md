@@ -21,7 +21,7 @@
 
 ## What Changes
 
-Решения владельца от 2026-12-07 (design.md, D17, D19–D27) включают в охват подпись Developer ID и нотаризацию macOS (ключ API App Store Connect), Authenticode для Windows (способ — Q11), подписанный MSIX, образ сайта в Harbor и аттестации происхождения. Учётные данные заводит владелец по runbook `docs/ops/ci-and-release.md` (D25); агенты их не создают.
+Решения владельца от 2026-12-07 (design.md, D17, D19–D27) включают в охват подпись Developer ID и нотаризацию macOS (ключ API App Store Connect), Authenticode для Windows (способ — Q11), первоначально подписанный MSIX, образ сайта в Harbor и аттестации происхождения. Учётные данные заводит владелец по runbook `docs/ops/ci-and-release.md` (D25); агенты их не создают.
 
 **Фаза 1 — укрепление существующего CI.** Поставляется независимо от фазы 2.
 - Все внешние actions закрепляются по полному SHA с комментарием-тегом (D2). Dependabot обновляет `github-actions` и `npm` в `site/`.
@@ -34,7 +34,7 @@
 
 **Фаза 2 — выпуск по git flow `AGENTS.md` §22.** Новый `.github/workflows/release.yml`:
 - **Запуски:** `push` тега `v*` и `workflow_dispatch` — пробный прогон без публикации (D9).
-- **Джобы:** `verify` → `build-cli` и `build-desktop` → `sign-macos` и `sign-windows` → `checksums` → `publish` (D8).
+- **Джобы:** `verify` → `build-cli` и `build-desktop` → `sign-macos` и одна из веток Windows (`sign-windows` или `pack-windows`) → `checksums` → `attest` → `publish` (D8, D26).
 - **`verify`** до сборки проверяет (D10):
   - тег аннотированный;
   - коммит тега есть в `master`;
@@ -42,12 +42,12 @@
   - версия тега совпадает с версией продуктов.
 - **Подпись и упаковка** (D19–D22). Подписывающие джобы работают в защищённом окружении `release`: только теги `v*`, обязательный ревьюер-владелец. Секреты есть только там.
   - macOS: Developer ID с hardened runtime, нотаризация и сшивание тикета (`.app`, `.dmg`, бинари CLI и агента).
-  - Windows: Authenticode для `.exe` и пакета `.msix`. `Publisher` манифеста MSIX совпадает с Subject сертификата.
-  - Без секретов пробный прогон собирает неподписанные артефакты с предупреждением. Выпуск по тегу без секретов падает до публикации.
+  - Windows (решение 2026-12-20, D20): только для `0.x` на теге можно явно разрешить ZIP без Authenticode через `vars.WINDOWS_SIGNING_MODE=unsigned`. По умолчанию и при major ≥ 1, включая `1.0.0-rc.1`, подпись обязательна. Ошибка подписи блокирует выпуск. Режим общий для всех архитектур, о неподписанных файлах предупреждаем в примечании выпуска.
+  - На теге обязательны учётные данные выбранных подписывающих джобов. Пробный прогон всегда идёт без секретов и публикации.
 - **Артефакты** (D12, D20):
   - `codelab` и `codelab-agent` для `linux-x64`, `linux-arm64`, `macos-arm64` и `windows-x64`;
-  - Windows: CLI и агент — zip с подписанными `.exe`;
-  - app: macOS `.dmg`; Windows — `.msix` (существующий пакет `msix`, релизные параметры аргументами `msix:create`, без тестового сертификата) и `.zip` подписанного каталога `Release` для неупакованного запуска (D20а); Linux `.tar.gz` и `.deb`;
+  - Windows: CLI и агент — один ZIP с обоими `.exe` на каждую архитектуру;
+  - app: macOS `.dmg`, Windows ZIP всего каталога `Release` (D20а), Linux `.tar.gz` и `.deb`. Публикация MSIX отложена до отдельного решения. Только `workflow_dispatch` проверяет упаковку MSIX вне файлов выпуска, `SHA256SUMS` и аттестаций;
   - `SHA256SUMS`.
 - **GitHub Release** (D14): черновик с признаком pre-release до 1.0 и телом из `CHANGELOG.md`. Публикует владелец вручную. Канал распространения один — GitHub Releases.
 - **Согласованность версии** проверяет `tool/release/release_version.dart` в каждом прогоне `guard` (D11). Правка `CHANGELOG.md` и новостей запускает `guard`.
@@ -65,7 +65,7 @@
 **Документы.**
 - Новый `docs/ops/ci-and-release.md`.
 - `docs/architecture/testing.md` §74.
-- `12-7-release-and-distribution.md` §12.7.8: переходный этап до 1.0, MSIX вместо Inno Setup, решения 2026-12-07.
+- `12-7-release-and-distribution.md` §12.7.8 и REL-4: явное исключение для Windows `0.x`, поставка ZIP, отложенный MSIX (решение 2026-12-20).
 - `AGENTS.md` §22 — после одобрения пользователя.
 
 ## Не входит
@@ -94,7 +94,7 @@
   - новые `.github/workflows/release.yml` и `.github/dependabot.yml`;
   - файлы вне пакетов дают полный прогон `ci.yml` — ожидаемо.
 - **Инструменты:** новый каталог `tool/release/` (`release_version.dart`, `release_check.dart`; только `dart:io`). Правило `guard` в `tool/ci/ci_scope.dart`.
-- **Упаковка:** релизные параметры MSIX передаются аргументами `msix:create` (D20). `msix_config` для разработки не меняется, кроме возможного ключа `publisher` по задаче 2.9. Новый `site/Dockerfile` — образ сайта (D17). `project.pbxproj`, entitlements и `lib/` не меняются.
+- **Упаковка:** параметры диагностической сборки MSIX передаются аргументами `msix:create` (D20). `msix_config` для разработки не меняется, кроме возможного ключа `publisher` по задаче 2.9. Новый `site/Dockerfile` — образ сайта (D17). `project.pbxproj`, entitlements и `lib/` не меняются.
 - **Тесты:** в `packages/dart/codelab_architecture_tests/test/` — новые `workflow_hygiene_test.dart`, `release_version_test.dart`, `release_workflow_test.dart`, правки `ci_scope_test.dart`. `rules.dart` и `pubspec_allowlist_test.dart` не меняются.
 - **Граф пакетов** в `README.md` не меняется.
 - **Документы:** `docs/ops/ci-and-release.md` (новый), `docs/ops/README.md`, `docs/architecture/testing.md` §74, §12.7.2 и §12.7.8, README сторожа и `apps/codelab_desktop/{macos,windows,linux}/README.md`, `AGENTS.md` §22 (после одобрения).

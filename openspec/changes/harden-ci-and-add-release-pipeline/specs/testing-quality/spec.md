@@ -61,6 +61,10 @@
 - **WHEN** `app-e2e-linux.yml` вызывает `./.github/actions/prepare` без `link-sdk: 'true'` или содержит свой шаг `fvm use --force` либо `fvm flutter doctor -v`
 - **THEN** сторож падает (`workflow_hygiene_test.dart`) с путём файла, номером строки и правилом общих шагов приёмки
 
+#### Scenario: Упаковка Windows без привилегий
+- **WHEN** джоб `pack-windows` в `release.yml` получает окружение `release`, ссылается на секреты подписи или объявляет любое право записи, включая `id-token: write`
+- **THEN** сторож отклоняет workflow (`release_workflow_test.dart`)
+
 #### Scenario: Подпись Windows получает только OIDC-токен
 - **WHEN** джоб `sign-windows` в `release.yml` объявляет `contents: write` или `attestations: write`
 - **THEN** сторож падает: у `sign-windows` допустимо только `id-token: write` (`release_workflow_test.dart`)
