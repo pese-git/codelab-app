@@ -45,7 +45,7 @@
   - Windows (решение 2026-12-20, D20): только для `0.x` на теге можно явно разрешить ZIP без Authenticode через `vars.WINDOWS_SIGNING_MODE=unsigned`. По умолчанию и при major ≥ 1, включая `1.0.0-rc.1`, подпись обязательна. Ошибка подписи блокирует выпуск. Режим общий для всех архитектур, о неподписанных файлах предупреждаем в примечании выпуска. До подключения Authenticode `verify` отклоняет Windows `signed` до сборки, без перехода к `unsigned`.
   - На теге обязательны учётные данные выбранных подписывающих джобов. Пробный прогон всегда идёт без секретов и публикации.
 - **Артефакты** (D12, D20):
-  - `codelab` и `codelab-agent` для `linux-x64`, `linux-arm64`, `macos-arm64` и `windows-x64`;
+  - `codelab` и `codelab-agent` для `linux-x64`, `linux-arm64`, `macos-arm64`, `windows-x64` и `windows-arm64`;
   - Windows: CLI и агент — один ZIP с обоими `.exe` на каждую архитектуру;
   - app: macOS `.dmg`, Windows ZIP всего каталога `Release` (D20а), Linux `.tar.gz` и `.deb`. Публикация MSIX отложена до отдельного решения. Только `workflow_dispatch` проверяет упаковку MSIX вне файлов выпуска, `SHA256SUMS` и аттестаций;
   - `SHA256SUMS`.
@@ -56,7 +56,7 @@
 **Фаза 3** (D26) добавляет аттестации происхождения файлов выпуска через `actions/attest-build-provenance`.
 
 **Настройки GitHub** выполняет владелец по `docs/ops/ci-and-release.md` (D27):
-- раздельные rulesets: `develop` — `ci`; `master` — `ci` и три `app-e2e-*`, только merge commit;
+- раздельные rulesets: `develop` — `ci`; `master` — `ci` и четыре `app-e2e-*` (Windows x64 и arm64, macOS, Linux), только merge commit;
 - ruleset тегов `v*`;
 - окружение `release`.
 

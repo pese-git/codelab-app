@@ -53,10 +53,13 @@ fvm dart run melos run build:windows
 Приложение запускается только вместе с соседними файлами каталога `Release`: `flutter_windows.dll`, `data\`, библиотеками плагинов. Для переноса на другой компьютер заархивируйте весь каталог:
 
 ```powershell
-Compress-Archive -Path apps\codelab_desktop\build\windows\x64\runner\Release\* -DestinationPath codelab_desktop-windows-x64.zip -Force
+$arch = 'x64'  # На ARM-хосте укажите arm64.
+$version = ((Select-String -Pattern '^version:' -Path apps\codelab_desktop\pubspec.yaml).Line -split '\s+')[1].Split('+')[0]
+$bundle = "apps\codelab_desktop\build\windows\$arch\runner\Release"
+Compress-Archive -Path "$bundle\*" -DestinationPath "codelab-app-$version-windows-$arch.zip" -Force
 ```
 
-Отдельного скрипта Melos для `.zip` нет.
+Создавайте архив сразу после сборки, до локальной упаковки MSIX. В корне ZIP должны лежать файлы приложения без внешнего каталога `Release`. В CI `pack-windows` упаковывает такой же комплект через `[IO.Compression.ZipFile]::CreateFromDirectory` и отклоняет `.msix` и `AppxManifest.xml`.
 
 В CI (`release.yml`, джоб `build-desktop`) выполняется тот же `melos run build:windows` на нативном раннере каждой архитектуры: `windows-2022` для `windows-x64` и `windows-11-arm` для `windows-arm64`. Кросс-компиляции нет: у `flutter build windows` нет флага целевой платформы, архитектуру задаёт хост. Джоб проверяет наличие `codelab_desktop.exe`, читает поле `Machine` у каждого `.exe` и `.dll` каталога `Release` (`8664` для x64, `AA64` для arm64) и загружает каталог целиком в промежуточный артефакт `build-desktop-windows-x64` или `build-desktop-windows-arm64`. Каталог загружается до диагностической упаковки MSIX, чтобы добавленный упаковщиком `AppxManifest.xml` не попал в ZIP.
 
@@ -64,16 +67,32 @@ Compress-Archive -Path apps\codelab_desktop\build\windows\x64\runner\Release\* -
 
 ### Какой файл выпуска выбрать
 
-В ручном прогоне `release.yml` (`workflow_dispatch`) джоб `pack-windows` на `windows-2022` собирает четыре ZIP без подписи Authenticode. Скачайте артефакт `release-files` и сверьте контрольную сумму выбранного архива с `SHA256SUMS`. Это пробная сборка без публикации.
+В GitHub Release приложение и CLI для Windows распространяются только в ZIP. Публикация MSIX отложена, установщик Inno Setup в выпуск не входит.
 
-Распакуйте архив приложения целиком и запустите `codelab_desktop.exe`. Для работы из терминала выберите архив CLI с `codelab.exe` и `codelab-agent.exe`.
+В ручном прогоне `release.yml` (`workflow_dispatch`) джоб `pack-windows` на `windows-2022` собирает четыре ZIP без подписи Authenticode. Скачайте артефакт `release-files` и сверьте контрольную сумму выбранного архива с `SHA256SUMS`. Это пробная сборка без публикации.
 
 | Компьютер | Приложение | CLI и агент |
 |---|---|---|
 | Процессор Intel или AMD | `codelab-app-<версия>-windows-x64.zip` | `codelab-cli-<версия>-windows-x64.zip` |
 | ПК на ARM с Windows 11 | `codelab-app-<версия>-windows-arm64.zip` | `codelab-cli-<версия>-windows-arm64.zip` |
 
-Заявлена только Windows 11 на ARM. Windows 10 на ARM не поддерживается.
+Для ARM заявлена только Windows 11. Windows 10 на ARM не поддерживается.
+
+Перед запуском файлов из GitHub Release скачайте `SHA256SUMS` и проверьте каждый выбранный ZIP. В PowerShell укажите путь к архиву, сверьте результат `Get-FileHash` со строкой для этого файла в `SHA256SUMS` и проверьте происхождение через GitHub CLI.
+
+```powershell
+$file = Read-Host 'Путь к ZIP'
+Get-FileHash -Algorithm SHA256 -LiteralPath $file
+gh attestation verify "$file" --repo pese-git/codelab-app
+```
+
+Если сумма не совпала или проверка происхождения не прошла, не запускайте файлы. Для пробной сборки аттестации не создаются.
+
+После проверки распакуйте архив приложения целиком и запустите `codelab_desktop.exe`. Для работы из терминала выберите архив CLI с `codelab.exe` и `codelab-agent.exe`.
+
+Приложение из ZIP не обновляется автоматически. Закройте приложение и распакуйте новую версию в отдельную папку. Настройки и журналы остаются в пользовательских каталогах Windows без перенаправления MSIX (`%APPDATA%`, `%LOCALAPPDATA%`). Общие с CLI профили и конфигурация агента хранятся в [`CODELAB_HOME`](../../../docs/ops/codelab-home.md) (по умолчанию `~/.codelab`). Удаление папки распакованного приложения не удаляет эти данные.
+
+### Режим подписи в CI
 
 Джоб `verify` выбирает один режим для обеих архитектур. Только для версий `0.x` переменная репозитория `WINDOWS_SIGNING_MODE=unsigned` разрешает упаковку без подписи. При пустом значении или `signed` подпись обязательна. Начиная с основной версии 1, включая `1.0.0-rc.1`, значение `unsigned` игнорируется с предупреждением. Другие значения вызывают ошибку. Ручной прогон всегда использует `dry-run`.
 
@@ -113,7 +132,7 @@ fvm dart run melos run build:agent
 | `sign_msix` | `true` |
 | `install_certificate` | `false` |
 
-Версия `msix_version` не берётся из `version`: при выпуске новой версии меняйте её вручную.
+Обновляйте `msix_version` вручную по правилу `MAJOR.MINOR.PATCH.N`. Суффикс предварительной версии исключается, `N` равен номеру сборки после `+` в `version` приложения. Например, `0.1.0+1` даёт `0.1.0.1`. Каждая часть должна быть не больше 65535. Шаг `verify` сверяет эти поля и на теге, даже когда сам MSIX не собирается.
 
 Сборка (скрипт Melos запускает `fvm dart run msix:create`; приложение собирается внутри этого шага):
 
@@ -175,7 +194,7 @@ Add-AppxPackage $msix
 
 Такой сертификат годится только для локальной проверки: после проверки удалите его из хранилища «Доверенные корневые центры сертификации».
 
-## Установщик `Setup.exe` (необязательно)
+## Локальный установщик `Setup.exe` (вне выпуска)
 
 В репозитории нет сценария установщика. Если для распространения вне Microsoft Store нужен мастер установки, его можно собрать из каталога `Release` в Inno Setup (`winget install JRSoftware.InnoSetup`). Минимальный сценарий `windows\installer.iss`:
 
