@@ -107,4 +107,4 @@
 - **Сторож.** Меняются `packages/dart/codelab_architecture_tests/test/support/release_workflow.dart` и `release_workflow_test.dart`; возможно, `test/support/workflow_lines.dart` (разбор `matrix.include`). `ci_scope_test.dart` получает тест arm64-приёмки и исключение в «Приёмка app только в своих workflow» (D15). Не меняются `rules.dart`, `pubspec_allowlist_test.dart`, `workflow_hygiene_test.dart`.
 - **Пакеты и граф** в `README.md` не меняются (ADR-0002 не затронут).
 - **ACP, разрешения, containment, данные пользователя, allowlist ядра (PKG-2), web-безопасность** не затрагиваются.
-- **Зависимость от changes.** Общую политику Windows задаёт `harden-ci-and-add-release-pipeline`. Для упаковки ZIP и пробного MSIX выбор провайдера Q11 не требуется. Для подписанного выпуска нужна Windows-часть задачи 2.10 родительского change.
+- **Зависимость от changes.** Общую политику Windows задаёт `harden-ci-and-add-release-pipeline`. Для упаковки ZIP и пробного MSIX выбор провайдера Q11 не требуется. Для подписанного выпуска нужна задача 2.10 отдельного change `add-windows-authenticode-signing`.

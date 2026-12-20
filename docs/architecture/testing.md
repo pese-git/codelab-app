@@ -1393,8 +1393,9 @@ dev-зависимости `codelab_embedded`), а дальше обход ид�
   требованием «Workflow выпуска» (change, фаза 2): `publish` — `contents: write`; `attest` и
   `site-deploy` (последний — только при аттестации образа сайта) — `id-token: write` и
   `attestations: write`; `sign-windows` — только `id-token: write`, и только если Authenticode идёт
-  через OIDC (Q11 (а)): токен нужен для входа в службу подписи, а писать в репозиторий и в аттестации
-  этому джобу незачем. Каждый `actions/checkout` задаёт `persist-credentials: false`: ни один джоб не
+  через OIDC (вариант (а) в Q11 change `add-windows-authenticode-signing`). Токен нужен для входа
+  в службу подписи. Запись в репозиторий и в аттестации этому джобу не нужна.
+  Каждый `actions/checkout` задаёт `persist-credentials: false`: ни один джоб не
   пушит, а токен в `.git/config` доступен любому следующему шагу. `scope` это не мешает: `fetch-depth: 0`
   скачивает историю на checkout, и `git diff origin/<base>...HEAD` читает локальные объекты без сети.
   `timeout-minutes` у каждого джоба — правило сторожа, а не соглашение: зависший прогон иначе держит

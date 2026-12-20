@@ -11,7 +11,7 @@
   Для Windows `codelab.exe` и `codelab-agent.exe` уходят без архива в `build-cli-windows-x64`. Архив собирает будущий `sign-windows`.
 - `build-desktop` — матрица `macos-universal` (`macos-15`), `windows-x64` (`windows-2022`), `linux-x64` (`ubuntu-22.04`). В шагах Windows путь `apps/codelab_desktop/build/windows/x64/runner/Release` записан литералом: «Проверка каталога Release» и `upload-artifact`.
 - Временный шаг «Упаковка MSIX без подписи» (задача 2.9) живёт в `build-desktop` и вызывает `msix:create` без `--architecture`, с `--output-name codelab-app-$VERSION-windows-x64`. Имя артефакта `build-desktop-windows-x64-msix` тоже записано литералом.
-- `sign-windows` ещё нет: задача 2.10 ждёт ответа на Q11 о способе Authenticode.
+- На момент снимка `sign-windows` отсутствовал. Выбор провайдера (Q11) и реализация подписи теперь относятся к `add-windows-authenticode-signing`.
 - `checksums` сверяет перечень полноты: `codelab-app-$VERSION-windows-x64.{msix,zip}`, `codelab-cli-$VERSION-windows-x64.zip` и остальные. Выпуск по тегу до фазы 3 закрыт этой проверкой (D8 `harden-…`).
 - Ключ кэша `prepare` содержит `runner.arch` (D6 `harden-…`), а выпуск кэш не использует.
 
@@ -71,7 +71,7 @@
 
 ### D1. Отдельный change поверх `harden-ci-and-add-release-pipeline`; дельта — ADDED, а не MODIFIED
 
-Capability `release-pipeline` вводит активный change `harden-ci-and-add-release-pipeline`, в `openspec/specs/` её ещё нет. Тексты «Артефакты выпуска» и «Подпись и нотаризация артефактов» ещё будут правиться задачами 2.9 и 2.10 того change.
+Capability `release-pipeline` вводит активный change `harden-ci-and-add-release-pipeline`, в `openspec/specs/` её ещё нет. Общие требования «Артефакты выпуска» и «Подпись и нотаризация артефактов» остаются в нём. Реализация Authenticode для Windows выделена в `add-windows-authenticode-signing` с отдельным требованием ADDED.
 
 Этот change добавляет шесть требований, по одному поведению на требование (лимит длины текста `openspec validate --strict`):
 - «Цель выпуска windows-arm64»;
@@ -85,7 +85,7 @@ Capability `release-pipeline` вводит активный change `harden-ci-an
 
 Альтернативы:
 - MODIFIED двух требований с полным текстом — отклонена: копия устареет при первой правке 2.9 или 2.10, и при архивации одна из редакций молча потеряет норму;
-- влить работу в `harden-…` — отклонена: тот change почти закрыт и ждёт решений владельца (Q11, Q4b). Новая цель — самостоятельное решение с собственным откатом.
+- влить работу в `harden-…` — отклонена: новая цель — самостоятельное решение с собственным откатом.
 
 Порядок архивации: `harden-…` раньше этого change (задача 0.2).
 
@@ -192,7 +192,7 @@ Flutter 3.47.0 выбирает цель Windows по архитектуре с�
 
 Только `sign-windows` из этих двух джобов получает окружение `release` и доступ к удостоверению издателя, а при выборе OIDC — `id-token: write`. Одна точка одобрения окружения на всю подпись Windows (D21 `harden-…`).
 
-Обе архитектуры подписываются одним сертификатом. На первом подписанном выпуске по тегу владелец проверяет Authenticode для обеих архитектур по D22 родительского change. Пробный прогон этот шаг не подтверждает.
+Обе архитектуры подписываются одним сертификатом. На первом подписанном выпуске по тегу владелец проверяет Authenticode для обеих архитектур в рамках приёмки `add-windows-authenticode-signing`. Пробный прогон этот шаг не подтверждает.
 
 Альтернативы:
 - **матрица подписи** усложнила бы управление учётными данными и одобрениями. При несовместимости `signtool` с arm64 на x64-хосте потребуется отдельное решение до выпуска;
@@ -200,7 +200,7 @@ Flutter 3.47.0 выбирает цель Windows по архитектуре с�
 
 #### Выбор Authenticode для обеих архитектур (Q11, 2026-12-20)
 
-Владелец ещё не выбрал способ подписи в [Q11 родительского change](../harden-ci-and-add-release-pipeline/design.md#open-questions). Для решения нужны страна и тип издателя (физическое лицо или организация) и сведения о наличии действующего сертификата. Ключи, пароли и токены для этого не нужны. Совместимость с прежним `Publisher` проверяется при возвращении MSIX.
+Владелец ещё не выбрал способ подписи в [Q11 отдельного change](../add-windows-authenticode-signing/design.md#open-questions). Для решения нужны страна и тип издателя (физическое лицо или организация) и сведения о наличии действующего сертификата. Ключи, пароли и токены для этого не нужны. Совместимость с прежним `Publisher` проверяется при возвращении MSIX.
 
 | Вариант | Когда подходит | Что потребуется в `sign-windows` |
 |---|---|---|
@@ -208,7 +208,7 @@ Flutter 3.47.0 выбирает цель Windows по архитектуре с�
 | (б) Облачный удостоверяющий центр | Если (а) недоступен, запросить у провайдера подтверждение доступности, подходящего `Subject` и стоимости подписи обеих архитектур. | Например, [DigiCert KeyLocker через KSP](https://docs.digicert.com/en/digicert-keylocker/ci-cd-integrations-and-deployment-pipelines/scripts/github/scripts-for-signing-using-ksp-library-on-github.html) использует API-токен, клиентский сертификат и пароль в окружении `release`. Клиентский сертификат служит для аутентификации, ключ подписи остаётся у провайдера. |
 | (в) Локальный `.pfx` с экспортируемым ключом подписи | Не подходит для нового публично доверенного сертификата. [CA/Browser Forum, §6.2.7.4.2](https://cabforum.org/working-groups/code-signing/requirements/) требует аппаратной защиты ключа. | Экспортируемый ключ подписи в GitHub не загружаем. |
 
-При настройке повторно проверить условия провайдера и цены по [инструкции по выпуску](../../../docs/ops/ci-and-release.md#windows-способ-подписи-authenticode). Выбор Q11 нужен для реализации подписи в Windows-части задачи 2.10 родительского change. Упаковка ZIP без подписи, диагностические MSIX и локальные проверки 2.10 этого change от него не зависят. При возобновлении публикации MSIX [`Subject` должен совпадать с `Publisher`](https://learn.microsoft.com/windows/msix/package/create-certificate-package-signing).
+При настройке повторно проверить условия провайдера и цены по [инструкции по выпуску](../../../docs/ops/ci-and-release.md#windows-способ-подписи-authenticode). Выбор Q11 нужен для задачи 2.10 `add-windows-authenticode-signing`. Упаковка ZIP без подписи, диагностические MSIX и локальные проверки 2.10 этого change от него не зависят. При возобновлении публикации MSIX [`Subject` должен совпадать с `Publisher`](https://learn.microsoft.com/windows/msix/package/create-certificate-package-signing).
 
 ### D8. `codelab` и `codelab-agent` под `windows-arm64`: предположение с обязательной проверкой
 
