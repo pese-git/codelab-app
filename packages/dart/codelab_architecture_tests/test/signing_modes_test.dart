@@ -8,12 +8,7 @@ import 'package:test/test.dart';
 import 'support/repo_root.dart';
 
 void main() {
-  final script = p.join(
-    repoRoot(),
-    'tool',
-    'release',
-    'windows_signing_mode.dart',
-  );
+  final script = p.join(repoRoot(), 'tool', 'release', 'signing_modes.dart');
   late File config;
 
   setUpAll(() {

@@ -828,12 +828,46 @@ const _checksumsGate =
     "(($_mode=='signed'&&needs.sign-windows.result=='success'&&needs.pack-windows.result=='skipped')||"
     "(($_mode=='unsigned'||$_mode=='dry-run')&&needs.pack-windows.result=='success'&&needs.sign-windows.result=='skipped'))";
 
-/// D8, D19–D22. На теге нужны все секреты в первом шаге и при подписи.
-/// Пробный запуск собирает DMG без окружения release и без доступа к ключам.
+const _macMode = 'needs.verify.outputs.macos_signing_mode';
+const _macTag = "($_macMode=='signed'||$_macMode=='unsigned')";
+const _publishGate =
+    "!cancelled()&&github.event_name=='push'&&"
+    "needs.verify.result=='success'&&needs.checksums.result=='success'&&"
+    "$_macTag&&($_mode=='signed'||$_mode=='unsigned')";
+
+// D19а, D20. Для обеих платформ режим определяется один раз общим шагом.
+// Проверяем связь переменной с одноимённым выходом, чтобы не перепутать их.
+bool _selectsMode(WorkflowLines wf, WorkflowJob verify, String platform) {
+  final output = '${platform}_signing_mode';
+  final key = output.toUpperCase();
+  final selector = verify.steps
+      .where((s) => s.text('id') == 'signing-modes')
+      .singleOrNull;
+  return selector != null &&
+      selector.text('if') == null &&
+      selector.text('continue-on-error') == null &&
+      _data(
+        verify.body,
+      ).contains('$output: \${{ steps.signing-modes.outputs.$output }}') &&
+      selector.envValue(key) ==
+          "\${{ github.event_name == 'push' && vars.$key || '' }}" &&
+      (selector.text('run') ?? '').endsWith(
+        r'tool/release/signing_modes.dart >> "$GITHUB_OUTPUT"',
+      ) &&
+      'vars.$key'.allMatches(_data(wf.lines).join('\n')).length == 1;
+}
+
+/// D8, D19–D22. Только подписываемый тег требует доступа к ключам Apple.
+/// Пробный запуск и unsigned собирают DMG без окружения release.
 /// Проверяем рабочий граф и копии с подменой одного условия в каждом тесте.
 List<String> releaseMacosViolations(File file, {required String root}) {
   final rel = p.relative(file.path, from: root);
-  final jobs = {for (final job in WorkflowLines.read(file).jobs) job.id: job};
+  final wf = WorkflowLines.read(file);
+  final jobs = {for (final job in wf.jobs) job.id: job};
+  final verify = jobs['verify'];
+  final publish = jobs['publish'];
+  if (verify == null) return ['$rel:1: нет `verify`'];
+  if (publish == null) return ['$rel:1: нет `publish`'];
   final mac = jobs['sign-macos'];
   final sums = jobs['checksums'];
   if (mac == null) return ['$rel:1: нет `sign-macos`'];
@@ -844,12 +878,20 @@ List<String> releaseMacosViolations(File file, {required String root}) {
   }
 
   const push = "github.event_name=='push'";
+  const apple = "$push&&$_macMode=='signed'";
+  const dryRun = "github.event_name=='workflow_dispatch'&&$_macMode=='dry-run'";
+  if (!_selectsMode(wf, verify, 'macos')) {
+    issue(verify, 'нужен независимый выбор macos_signing_mode');
+  }
   if (!_needs(mac).containsAll(['verify', 'build-cli', 'build-desktop']) ||
       mac.scalar('runs-on') != 'macos-15' ||
-      _condition(mac.environment) != "$push&&'release'||''" ||
-      _jobKey(mac, 'if') != null ||
+      _condition(mac.environment) != "$apple&&'release'||''" ||
+      _condition(_jobKey(mac, 'if')) != '($push&&$_macTag)||($dryRun)' ||
       _data(mac.body).any((line) => line.startsWith('continue-on-error:'))) {
-    issue(mac, 'нужны обе сборки, macos-15 и окружение release только на теге');
+    issue(
+      mac,
+      'нужны обе сборки, macos-15 и окружение release только при подписи',
+    );
   }
 
   bool artifact(WorkflowJob job, String action, String name, String path) =>
@@ -881,13 +923,16 @@ List<String> releaseMacosViolations(File file, {required String root}) {
   final first = steps.firstOrNull;
   final check = first?.text('run') ?? '';
   if (first == null ||
-      _condition(first.text('if')) != push ||
+      _condition(first.text('if')) != apple ||
       !check.contains('::error::') ||
       !check.contains('missing=1') ||
       !check.endsWith(r'exit "$missing"') ||
       !check.contains('APPLE_TEAM_ID') ||
       !secrets.every(check.contains)) {
-    issue(mac, 'на теге первый шаг обязан отклонить отсутствие секретов D21');
+    issue(
+      mac,
+      'при подписи первый шаг обязан отклонить отсутствие секретов D21',
+    );
   }
   final checkout = steps.indexWhere(
     (step) =>
@@ -900,6 +945,9 @@ List<String> releaseMacosViolations(File file, {required String root}) {
   final smoke = steps.indexWhere(
     (s) =>
         s.text('if') == null &&
+        (s.text('run') ?? '').contains(
+          r'"dist/codelab-$VERSION-macos-arm64" --version',
+        ) &&
         (s.text('run') ?? '').contains('tool/release/smoke_agent.dart'),
   );
   if (checkout < 1 ||
@@ -912,8 +960,9 @@ List<String> releaseMacosViolations(File file, {required String root}) {
     );
   }
   for (final mode in const {
-    'signed': push,
-    'dry-run': "github.event_name=='workflow_dispatch'",
+    'signed': apple,
+    'unsigned': "$push&&$_macMode=='unsigned'",
+    'dry-run': dryRun,
     'cleanup': _macCleanup,
   }.entries) {
     final calls = steps.where((s) => s.text('run') == '$script ${mode.key}');
@@ -973,6 +1022,21 @@ List<String> releaseMacosViolations(File file, {required String root}) {
   )) {
     issue(sums, 'ожидаются только DMG и два бинарника из sign-macos');
   }
+  if (!_needs(publish).contains('verify') ||
+      _condition(_jobKey(publish, 'if')) != _publishGate ||
+      !publish.steps.any((step) {
+        final run = step.text('run') ?? '';
+        return _condition(step.envValue('MACOS_SIGNING_MODE')) == _macMode &&
+            run.contains(r'Режим подписи macOS: $MACOS_SIGNING_MODE') &&
+            run.contains(r'if [ "$MACOS_SIGNING_MODE" = "unsigned" ]; then') &&
+            run.contains('Gatekeeper') &&
+            run.contains('Developer ID');
+      })) {
+    issue(
+      publish,
+      'ожидаются режим macOS из verify и предупреждение Gatekeeper',
+    );
+  }
   // С появлением всех файлов D12 полнота уже не блокирует первый тег.
   // До 3.5 явно останавливаем выпуск до publish.
   final last = sums.steps.lastOrNull;
@@ -1000,26 +1064,10 @@ List<String> releaseWindowsModeViolations(File file, {required String root}) {
     result.add('$rel:${jobs[id]?.line ?? 1}: Windows D20: `$id` $reason');
   }
 
-  const modeStep = 'steps.windows-mode.outputs.windows_signing_mode';
+  const modeStep = 'steps.signing-modes.outputs.windows_signing_mode';
   final verify = jobs['verify'];
   if (verify == null) return ['$rel:1: нет verify для windows_signing_mode'];
-  final selector = verify.steps
-      .where((s) => s.text('id') == 'windows-mode')
-      .firstOrNull;
-  final source = selector?.envValue('WINDOWS_SIGNING_MODE');
-  final script = selector?.text('run') ?? '';
-  if (!_data(verify.body).contains('windows_signing_mode: \${{ $modeStep }}') ||
-      source !=
-          r"${{ github.event_name == 'push' && vars.WINDOWS_SIGNING_MODE || '' }}" ||
-      !script.endsWith(
-        r'tool/release/windows_signing_mode.dart >> "$GITHUB_OUTPUT"',
-      ) ||
-      'vars.WINDOWS_SIGNING_MODE'
-              .allMatches(_data(wf.lines).join('\n'))
-              .length !=
-          1 ||
-      selector?.text('if') != null ||
-      selector?.text('continue-on-error') != null) {
+  if (!_selectsMode(wf, verify, 'windows')) {
     issue('verify', 'не определяет единственный windows_signing_mode');
   }
   if (!verify.steps.any(
@@ -1140,13 +1188,9 @@ List<String> releaseWindowsModeViolations(File file, {required String root}) {
     issue('checksums', 'источник ZIP должен соответствовать режиму');
   }
   final publish = jobs['publish'];
-  const publishGate =
-      "!cancelled()&&github.event_name=='push'&&"
-      "needs.verify.result=='success'&&needs.checksums.result=='success'&&"
-      "($_mode=='signed'||$_mode=='unsigned')";
   if (publish != null &&
       (!_needs(publish).contains('verify') ||
-          _condition(_jobKey(publish, 'if')) != publishGate ||
+          _condition(_jobKey(publish, 'if')) != _publishGate ||
           !publish.steps.any((s) {
             final run = s.text('run') ?? '';
             return s.envValue('WINDOWS_SIGNING_MODE') == modeEnv &&

@@ -62,7 +62,7 @@
 
 | `target` | Раннер | Подпись ОС |
 |---|---|---|
-| `macos-arm64` | `macos-15` | Developer ID Application, `--options runtime`, нотаризация |
+| `macos-arm64` | `macos-15` | Developer ID Application, `--options runtime`, нотаризация по REL-4 |
 | `macos-x64` | целевая сборка 1.0, в текущем workflow отсутствует | то же |
 | `linux-x64` | `ubuntu-22.04` (glibc 2.35 — нижняя граница) | — |
 | `linux-arm64` | `ubuntu-22.04-arm` | — |
@@ -71,7 +71,7 @@
 
 На Windows один ZIP для каждой архитектуры содержит `codelab.exe` и `codelab-agent.exe`.
 На macOS и Linux каждый бинарь поставляется отдельно без архива. Голый Mach-O нельзя
-сшить (`stapler`) с тикетом нотаризации: бинарь отправляется в `notarytool` в zip, тикет
+сшить (`stapler`) с тикетом нотаризации. В режиме `signed` бинарь отправляется в `notarytool` в zip, тикет
 проверяется Gatekeeper онлайн; `curl` не ставит атрибут карантина, поэтому установка скриптом
 без сети тикета не требует. musl (Alpine) не поддерживается: бинарь `dart compile exe` связан с
 glibc.
@@ -94,8 +94,10 @@ Git Bash на ARM-раннере видят `AMD64`. Без переменной
 постоянными (обратный домен владельца — [§11](11-assumptions-and-open-questions.md)); каталоги `windows/` и `linux/` создаются
 `flutter create --platforms windows,linux`.
 
-* **macOS** — `flutter build macos --release` (universal), подпись `codesign --deep` запрещена:
-  подписываются по порядку вложенные фреймворки, затем `.app`, с `--options runtime --timestamp`
+* **macOS** — `flutter build macos --release` (universal). В `unsigned` и `dry-run` образ DMG
+  содержит приложение с исходной подписью ad hoc без Developer ID и нотаризации.
+  В `signed` подпись `codesign --deep` запрещена.
+  Подписываются по порядку вложенные фреймворки, затем `.app`, с `--options runtime --timestamp`
   и `macos/Runner/Release.entitlements` без песочницы (app запускает агентов и терминалы, D-26);
   JIT и `disable-library-validation` не включаются. `.app` нотаризуется и сшивается, затем
   собирается `.dmg` (`hdiutil create -format UDZO`), подписывается, нотаризуется
@@ -513,11 +515,16 @@ Change `add-app-legal-page` его не расширяет: адреса стр�
     перенос в хранилище — `codelab secret migrate` (или кнопка `Migrate secrets` в codelab-app).
 * **Тег.** Мейнтейнер ставит аннотированный тег `vX.Y.Z` на зелёный коммит `master` и пушит.
 
-**Режим Windows** (`harden-ci-and-add-release-pipeline`, D20). На теге `verify` после сверки
-версии один раз читает `vars.WINDOWS_SIGNING_MODE`. Пустое значение и `signed` требуют
-подписи. Явное `unsigned` разрешено только для `0.x`. Для major ≥ 1, включая `v1.0.0-rc.1`,
-оно даёт предупреждение и режим `signed`. Прочие значения приводят к ошибке. При ручном
-`workflow_dispatch` переменную не читают, режим всегда `dry-run` без подписи и публикации.
+**Режимы подписи** (`harden-ci-and-add-release-pipeline`, D19а, D20). На теге `verify` после сверки
+версии один раз читает `vars.MACOS_SIGNING_MODE` и `vars.WINDOWS_SIGNING_MODE`. Выбор независим
+для каждой платформы. Пустое значение и `signed` требуют подписи. Явное `unsigned` разрешено
+только для `0.x`. Для major ≥ 1, включая `v1.0.0-rc.1`, оно даёт предупреждение и режим `signed`.
+Прочие значения приводят к ошибке. При ручном `workflow_dispatch` обе переменные игнорируются,
+режим всегда `dry-run` без подписи владельца и публикации.
+
+Для macOS `checksums` принимает DMG, CLI и агента только из успешного `sign-macos`.
+Все три файла входят в `SHA256SUMS` и подлежат аттестации при выпуске. В `unsigned` примечание
+предупреждает об отсутствии Developer ID и нотаризации и возможной блокировке запуска Gatekeeper.
 
 `checksums` принимает четыре ZIP только из выбранного джоба Windows при успехе обязательных
 сборок и пропуске второго джоба. Переход на `unsigned` при ошибке подписи запрещён.
@@ -525,15 +532,15 @@ Change `add-app-legal-page` его не расширяет: адреса стр�
 предупреждает об отсутствии подписи и возможной блокировке запуска Windows.
 
 Ниже целевая схема. Текущее состояние `release.yml` описано в §74.2 `testing.md`. Пока
-провайдер Authenticode не выбран (Q11), `verify` блокирует `signed`. В `unsigned` можно
-подготовить ZIP. На теге подпись Developer ID и нотаризация macOS обязательны в том числе для `0.x`.
+провайдер Authenticode не выбран (Q11), `verify` блокирует `signed` для Windows. В `unsigned` можно
+подготовить ZIP.
 До подключения `attest` последний шаг `checksums` на теге блокирует публикацию.
 
 | Джоб | Окружение | Что делает |
 |---|---|---|
-| `verify` | — | аннотированный тег, коммит в `master`, зелёный CI, проверка версии и CHANGELOG, единый `windows_signing_mode` |
+| `verify` | — | аннотированный тег, коммит в `master`, зелёный CI, проверка версии и CHANGELOG, выходы `macos_signing_mode` и `windows_signing_mode` |
 | `build-cli`, `build-desktop` | — | нативные сборки, проверка архитектуры Windows, загрузка через `actions/upload-artifact` |
-| `sign-macos` | `release` только для тега | Сборка `.dmg` и подготовка CLI и агента. На теге применяются `codesign`, `notarytool` и `stapler` |
+| `sign-macos` | `release` только для тега с `signed` для macOS | Сборка `.dmg` и подготовка CLI и агента. Только в `signed` применяются `codesign`, `notarytool` и `stapler` |
 | `sign-windows` | `release` | `signed`, подпись и проверка по REL-4, затем четыре ZIP |
 | `pack-windows` | — | `unsigned` и `dry-run`, четыре ZIP без секретов подписи и OIDC |
 | `checksums` | — | проверка комплекта, `SHA256SUMS` |
@@ -555,12 +562,13 @@ Change `add-app-legal-page` его не расширяет: адреса стр�
 2. **REL-2.** Доверенные ключи установщика — только вшитые в опубликованный скрипт; ни
    переменные окружения, ни аргументы не меняют ключи и `<base>` опубликованного скрипта.
 3. **REL-3.** Установщик не повышает права и не пишет вне домашнего каталога пользователя.
-4. **REL-4.** Для каждого публичного выпуска обязательны Developer ID с hardened runtime и
+4. **REL-4.** По умолчанию обязательны Developer ID с hardened runtime и
    нотаризация артефактов macOS (для `.app` и `.dmg` — со сшитым тикетом). Для обеих архитектур
    Windows обязательна подпись Authenticode SHA-256 с отметкой времени RFC 3161 до упаковки
    `codelab_desktop.exe`, DLL плагинов нашей сборки, `codelab.exe` и `codelab-agent.exe`.
-   Готовый движок `flutter_windows.dll` нашим сертификатом не подписывается. Единственное
-   исключение для Windows — явный режим `unsigned` для проверенного тега `0.x` (§12.7.8, D20).
+   Готовый движок `flutter_windows.dll` нашим сертификатом не подписывается.
+   Для проверенного тега `0.x` владелец может явно выбрать `unsigned` отдельно для macOS
+   (без Developer ID и нотаризации) и Windows (без Authenticode) по §12.7.8, D19а и D20.
    С major 1 подпись обязательна и для предварительных версий независимо от флага GitHub
    pre-release. Ошибка подписи или её проверки останавливает выпуск.
 5. **REL-5.** Каждый файл каталога версии перечислен в `SHA256SUMS`; `sha256` в
@@ -586,7 +594,7 @@ Change `add-app-legal-page` его не расширяет: адреса стр�
 | `cli/install-script-rejects-bad-sums` | `apps/codelab_cli/test/e2e/install_script_test.dart` | U-29: «бинарь без пройденной проверки не устанавливается» |
 | `cli/install-script-pins-version` | то же | U-29: «каналы: `stable` … `pinned` — версия закреплена» |
 | `cli/update-respects-pinned` | `apps/codelab_cli/test/e2e/update_test.dart` | U-29: «`codelab update` без `--version` её не меняет» |
-| `release/macos-signature-and-notarization` | джоб `sign-macos`, шаг проверки | D-16: «подпись и нотаризация macOS-сборки» |
+| `release/macos-signature-and-notarization` | джоб `sign-macos`, шаг проверки в режиме `signed` | D-16: «подпись и нотаризация macOS-сборки» |
 | `release/windows-authenticode` | джоб `sign-windows`, до упаковки в режиме `signed` | D-16: «подпись файлов Windows в ZIP» |
 | `release/sums-and-provenance` | джоб `assemble`, `attest` | U-29, D-16: «суммы SHA-256 и происхождение сборки» |
 | `release/legal-documents-published` | джоб `smoke` | D-18, D-29: «документ опубликован, ссылки в app и CLI ведут на него» |
@@ -607,11 +615,12 @@ Change `add-app-legal-page` его не расширяет: адреса стр�
 * **`update-respects-pinned`**: `install.json` с `pinned` — `codelab update` код `0`, бинарь не
   тронут, HTTP-сервер не получил ни одного запроса; `--version` ставит и закрепляет новую
   версию.
-* **macOS**: `codesign --verify --strict -vv` для `.app`, `codesign -dvv` содержит
+* **macOS**. В `signed` проверить `codesign --verify --strict -vv` для `.app`, `codesign -dvv` содержит
   `flags=0x10000(runtime)` и `Authority=Developer ID Application`, `spctl -a -vv -t exec` для
   `.app` и `spctl -a -vv -t open --context context:primary-signature` для `.dmg` — `accepted`,
-  `xcrun stapler validate` для обоих. Для CLI и агента — `codesign --verify`, затем
-  проверка версии через `codelab --version` и ACP `initialize` соответственно.
+  `xcrun stapler validate` для обоих. Для CLI и агента — `codesign --verify`.
+  В `unsigned` проверить предупреждение о возможной блокировке Gatekeeper.
+  Во всех режимах проверить версии через `codelab --version` и ACP `initialize` соответственно.
 * **Windows**. В `signed` до упаковки проверить `signtool verify /pa /v` и наличие отметки
   времени RFC 3161 у каждого файла из REL-4 на обеих архитектурах. В `unsigned` проверить
   предупреждение об отсутствии подписи и возможной блокировке запуска Windows.

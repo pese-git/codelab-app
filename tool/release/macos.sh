@@ -1,6 +1,6 @@
 #!/bin/bash
 # D19–D22. Вызывать из корня после загрузки артефактов macOS в inputs/.
-# signed — только для тега, dry-run — для ручного запуска без ключей Apple.
+# signed и unsigned — только для тегов, dry-run — для ручного запуска.
 # Шаг always() вызывает cleanup даже при сбое подписи или отмене задания.
 set +x
 set -euo pipefail
@@ -37,11 +37,18 @@ case "$mode" in
       export -n "${name?}"
     done
     ;;
+  unsigned)
+    # D19а. Проверяем границу повторно перед упаковкой без ключей Apple.
+    [[ ${GITHUB_EVENT_NAME:-} == push && ${VERSION:-} == 0.* &&
+       ${GITHUB_REF:-} == "refs/tags/v$VERSION" ]] ||
+      fail 'Unsigned release requires a verified 0.x tag'
+    echo '::warning::macOS release without Developer ID or notarization'
+    ;;
   dry-run)
     [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]] || fail 'Manual runs only'
     echo '::warning::unsigned dry-run build'
     ;;
-  *) fail 'Expected signed, dry-run or cleanup' ;;
+  *) fail 'Expected signed, unsigned, dry-run or cleanup' ;;
 esac
 
 [[ ${VERSION:-} =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail 'Invalid VERSION'
