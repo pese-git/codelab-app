@@ -47,10 +47,10 @@ const _checksums =
     '      - uses: actions/download-artifact@$_sha # v4.3.0\n'
     '        with:\n          name: build-cli-linux-x64\n          path: artifacts/x\n'
     '      - run: |\n'
-    '          for n in codelab-app-\$VERSION-windows-x64.msix \\\n'
+    '          for n in \\\n'
     '            CodeLab-\$VERSION-macos-universal.dmg codelab-app-\$VERSION-windows-x64.zip \\\n'
     '            codelab-cli-\$VERSION-windows-x64.zip codelab-app_\${VERSION}_amd64.deb \\\n'
-    '            codelab-app-\$VERSION-windows-arm64.msix codelab-app-\$VERSION-windows-arm64.zip \\\n'
+    '            codelab-app-\$VERSION-windows-arm64.zip \\\n'
     '            codelab-cli-\$VERSION-windows-arm64.zip \\\n'
     '            codelab-app-\$VERSION-linux-x64.tar.gz; do echo \$n; done\n';
 
@@ -77,6 +77,8 @@ const _msixRun =
     "          if (\$Matches[1] -ne \$env:ARCH) { Write-Host 'ProcessorArchitecture'; exit 1 }\n";
 
 /// Условие шага по умолчанию (допустимое по D11.3).
+const _msixIf =
+    "if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && needs.verify.outputs.windows_signing_mode == 'dry-run'";
 const _winIf = "if: runner.os == 'Windows'";
 
 /// Образец `build-cli` с матрицей Windows (D3, D8). Параметры — места, где
@@ -119,7 +121,7 @@ String _armDesktop({
   String checkExtra = '',
   bool msixStep = true,
   String msix = _msixRun,
-  String msixIf = _winIf,
+  String msixIf = _msixIf,
   String msixExtra = '',
   String path = 'apps/codelab_desktop/build/windows/\$ARCH/runner/Release',
 }) =>
@@ -199,7 +201,7 @@ void main() {
         ..writeAsStringSync(text);
 
   group('образец (временные файлы)', () {
-    test('минимально верный образец проходит все правила', () {
+    test('образец до D20 проходит базовые проверки', () {
       final f = write(
         _release(
           extraJobs: _signMac,
@@ -215,7 +217,13 @@ void main() {
       expect(releaseSecretScopeViolations(f, root: root), isEmpty);
       expect(releaseMsixViolations(f, root: root), isEmpty);
       expect(releaseSecretHandlingViolations(f, root: root), isEmpty);
-      expect(releaseSafetyViolations(f, root: root), isEmpty);
+      expect(
+        releaseSafetyViolations(
+          f,
+          root: root,
+        ).where((s) => s.contains(releaseSafetyRule)),
+        isEmpty,
+      );
     });
   });
 
@@ -583,7 +591,7 @@ void main() {
     String release({
       String run = goodRun,
       String cond =
-          "        if: runner.os == 'Windows'\n"
+          "        $_msixIf\n"
           '        working-directory: apps/codelab_desktop\n',
       String env =
           '        env:\n          MSIX_PUBLISHER: \${{ vars.MSIX_PUBLISHER }}\n'
@@ -625,7 +633,6 @@ void main() {
         '--output-path',
         '`--publisher` не из переменной',
         'заглушки',
-        '::error::',
       ]) {
         expect(v, contains(part));
       }
@@ -654,7 +661,7 @@ void main() {
     test('cd в apps/codelab_desktop вместо working-directory допустим', () {
       final f = write(
         release(
-          cond: "        if: runner.os == 'Windows'\n",
+          cond: "        $_msixIf\n",
           run: goodRun.replaceFirst(
             '          fvm dart run msix:create',
             '          cd apps/codelab_desktop\n          fvm dart run msix:create',
@@ -820,10 +827,11 @@ void main() {
     });
 
     // add-windows-arm64-release, D5, D11.1; сценарий «Неполный выпуск без
-    // arm64»: перечень полноты называет каждое из трёх arm64-имён.
-    test('в перечне полноты нет arm64-имени — нарушение называет имя', () {
+    // arm64»: перечень полноты называет каждый из четырёх ZIP.
+    test('в перечне полноты нет имени ZIP — нарушение называет имя', () {
       for (final name in [
-        'codelab-app-\$VERSION-windows-arm64.msix',
+        'codelab-app-\$VERSION-windows-x64.zip',
+        'codelab-cli-\$VERSION-windows-x64.zip',
         'codelab-app-\$VERSION-windows-arm64.zip',
         'codelab-cli-\$VERSION-windows-arm64.zip',
       ]) {
@@ -1010,14 +1018,9 @@ void main() {
         check(desktop: _armDesktop(msixIf: bad)),
         contains(contains('произвольным `if')),
       );
-      // Допустимые условия нарушением не считаются.
-      expect(check(desktop: _armDesktop(msixIf: 'if: always()')), isEmpty);
-      expect(
-        check(
-          desktop: _armDesktop(msixIf: "if: \${{ runner.os == 'Windows' }}"),
-        ),
-        isEmpty,
-      );
+      for (final cond in ['if: always()', _winIf]) {
+        expect(check(desktop: _armDesktop(msixIf: cond)), isNotEmpty);
+      }
     });
 
     test('нет шага ProcessorArchitecture с \$env:ARCH в build-desktop', () {
@@ -1057,6 +1060,123 @@ void main() {
         ),
         isEmpty,
       );
+    });
+  });
+
+  group('Режим подписи Windows (D8, D20)', () {
+    // Проверяем копии рабочего графа. Если имя шага изменилось, мутация
+    // обязана действительно изменить YAML, иначе тест даёт ложный успех.
+    final workflow = File(
+      p.join(repoRoot(), '.github', 'workflows', 'release.yml'),
+    ).readAsStringSync();
+
+    void rejects(String original, String replacement) {
+      final changed = workflow.replaceFirst(original, replacement);
+      expect(changed != workflow, isTrue, reason: original);
+      expect(
+        releaseSafetyViolations(write(changed), root: root),
+        isNotEmpty,
+        reason: original,
+      );
+    }
+
+    test('диагностический MSIX запрещён в перечне полноты', () {
+      const name = r'codelab-app-$VERSION-windows-arm64.zip';
+      final sample = _checksums.replaceFirst(name, '$name $name.msix');
+      expect(
+        releaseSafetyViolations(write(_release(checksums: sample)), root: root),
+        contains(contains('MSIX')),
+      );
+    });
+
+    test('без выбора режима и ветвей упаковки выпуск недопустим', () {
+      expect(
+        releaseSafetyViolations(write(_release()), root: root),
+        contains(contains('windows_signing_mode')),
+      );
+    });
+
+    test('источник режима и запрет неподдерживаемой подписи', () {
+      rejects('tool/release/windows_signing_mode.dart', 'other.dart');
+      rejects(
+        "steps.windows-mode.outputs.windows_signing_mode == 'signed'",
+        'false',
+      );
+      rejects('vars.WINDOWS_SIGNING_MODE', 'vars.OTHER');
+    });
+
+    test('упаковка без окружения, секретов, OIDC и перехода при сбое', () {
+      const job = '  pack-windows:\n';
+      for (final addition in [
+        '    environment: release',
+        r'    env: { TOKEN: ${{ secrets.TOKEN }} }',
+        '    permissions:\n      id-token: write',
+        '    continue-on-error: true',
+      ]) {
+        rejects(job, '$job$addition\n');
+      }
+    });
+
+    test('ошибка или пропуск выбранной ветки не открывают checksums', () {
+      for (final job in [
+        'verify',
+        'build-cli',
+        'build-desktop',
+        'pack-windows',
+      ]) {
+        rejects(
+          "needs.$job.result == 'success'",
+          "needs.$job.result != 'failure'",
+        );
+      }
+      rejects("needs.sign-windows.result == 'skipped'", 'true');
+      rejects("needs.pack-windows.result == 'skipped'", 'true');
+    });
+
+    test('checksums не может взять архивы чужого джоба', () {
+      rejects(
+        'name: pack-windows\n          path: artifacts/',
+        'name: sign-windows\n          path: artifacts/',
+      );
+    });
+
+    test('MSIX не меняет каталог Release до загрузки для ZIP', () {
+      final path = workflow.indexOf(
+        r'path: apps/codelab_desktop/build/windows/${{ matrix.arch }}/runner/Release/',
+      );
+      expect(path, greaterThan(0));
+      final start = workflow.lastIndexOf(
+        '      - uses: actions/upload-artifact@',
+        path,
+      );
+      final end = workflow.indexOf('\n      - ', path);
+      expect(end, greaterThan(path));
+      final raw = workflow.substring(start, end);
+      final removed = workflow.replaceFirst(raw, '');
+      final create = removed.indexOf('fvm dart run msix:create');
+      final next = removed.indexOf('\n      - ', create);
+      expect(next, greaterThan(create));
+      final moved = removed.replaceRange(next, next, '\n$raw');
+      expect(
+        releaseSafetyViolations(write(moved), root: root),
+        contains(contains('Release')),
+      );
+    });
+
+    test('создание, проверка и загрузка MSIX только в dry-run', () {
+      final steps = _msixIf.allMatches(workflow).toList();
+      expect(steps, hasLength(3));
+      for (final step in steps) {
+        final changed = workflow.replaceRange(step.start, step.end, _winIf);
+        expect(
+          releaseSafetyViolations(write(changed), root: root),
+          contains(contains('MSIX')),
+        );
+      }
+    });
+
+    test('нельзя скрывать предупреждение о неподписанной сборке', () {
+      rejects('SmartScreen', '...');
     });
   });
 
