@@ -11,7 +11,7 @@
 | `ci.yml` | pull request, push в `master` и `develop`, ночью (03:00 UTC), `workflow_dispatch` | Проверка кода и сайта; итоговый статус `ci` |
 | `app-e2e-linux.yml`, `app-e2e-macos.yml`, `app-e2e-windows.yml` | pull request в `master`, `workflow_dispatch` | Приёмка настольного приложения на реальном устройстве своей ОС. Статусы — `app-e2e-linux`, `app-e2e-macos`, `app-e2e-windows` |
 | `app-e2e-windows-arm64.yml` | pull request в `master`, `workflow_dispatch` | Приёмка настольного приложения на Windows arm64 (раннер `windows-11-arm`). После прогона тестов шаг проверяет поле `Machine` собранного `codelab_desktop.exe`: должно быть `AA64`. Статус — `app-e2e-windows-arm64` |
-| `release.yml` | push тега `v*`, `workflow_dispatch` | Сборка выпуска: джобы `verify`, `build-cli`, `build-desktop`, `sign-macos`, `pack-windows`, `sign-windows`, `checksums`, `attest`, `publish`. **Тег `v*` ставить нельзя** — см. «Выпуск по тегу». На pull request не запускается |
+| `release.yml` | push тега `v*`, `workflow_dispatch` | Сборка выпуска: джобы `verify`, `build-cli`, `build-desktop`, `sign-macos`, `pack-windows`, `sign-windows`, `checksums`, `attest`, `publish`. Перед первым тегом см. [Выпуск по тегу](#выпуск-по-тегу). На pull request не запускается |
 
 Приёмка не запускается на pull request в `develop` и не входит в итоговый статус `ci`. Приёмка Windows arm64 (`app-e2e-windows-arm64.yml`) — такое же условие pull request в `master`, как у трёх других: она запускается на pull request в `master` и вручную. Образ раннера не закреплён версией (метка `windows-11-arm`), поэтому его смена видна только по строке `Image:` в журнале. Приёмку приложения можно описывать только в четырёх файлах `app-e2e-*.yml`: сторож `codelab_architecture_tests` падает, если её признаки найдены в другом workflow или composite action.
 
@@ -145,7 +145,9 @@ fvm dart test packages/dart/codelab_architecture_tests/test/dependabot_test.dart
 
 Workflow `.github/workflows/release.yml` реализует выпуск по change `harden-ci-and-add-release-pipeline` (решения D8–D14 и D26). Подпись macOS и аттестации происхождения реализованы. Проверка аттестаций всех 13 файлов на реальном выпуске остаётся задачей первого запуска по тегу.
 
-> **До завершения фазы 3 не ставьте тег `v*`.** В режиме Windows `signed` выпуск останавливается в `verify`, пока не подключён провайдер Authenticode. При `unsigned` после успешной аттестации workflow уже может создать черновик выпуска. Публикация сайта ещё не подключена. Для проверки используйте [пробный прогон](#пробный-прогон).
+> **Перед первым тегом** владелец настраивает защиту веток и тегов, окружение `release` с обязательным одобрением владельца и учётные данные для выбранных режимов подписи. Пока не подключён провайдер Authenticode, `verify` останавливает выпуск в режиме Windows `signed`. Для выпуска `0.x` в этих условиях задайте `WINDOWS_SIGNING_MODE=unsigned`. Режим macOS выбирается независимо.
+
+Выпуск приложений не требует доступа к Harbor. Публикация образа сайта вынесена в отдельный change `add-site-harbor-deployment`.
 
 ### Джобы
 
@@ -239,9 +241,9 @@ gh variable set DEBEMAIL --body "you@example.com"
 
 ### Порядок выпуска и разбор сбоев
 
-Описано то, что `release.yml` делает сейчас. Ставить тег до завершения фазы 3 нельзя (см. предупреждение выше), поэтому порядок ниже — это то, как workflow поведёт себя по тегу, а не инструкция к действию сегодня. Для проверки используйте [пробный прогон](#пробный-прогон).
+Для проверки упаковки без создания тега используйте [пробный прогон](#пробный-прогон). Он пропускает `attest` и `publish`.
 
-**Как идёт выпуск по тегу.** Мейнтейнер вручную ставит аннотированный тег `v<версия>` на merge commit в `master` и отправляет его. Тег от `GITHUB_TOKEN` workflow не запускает, поэтому тег ставит человек. Дальше:
+**Как идёт выпуск по тегу.** Владелец вручную ставит аннотированный тег `v<версия>` на merge commit в `master` и отправляет его. Тег от `GITHUB_TOKEN` workflow не запускает.
 
 1. `verify` проверяет тег, версию, достижимость коммита из `origin/master` и зелёный `ci`. Затем `tool/release/signing_modes.dart` один раз читает переменные репозитория `MACOS_SIGNING_MODE` и `WINDOWS_SIGNING_MODE`. Следующие джобы получают независимые результаты через выходы `macos_signing_mode` и `windows_signing_mode`.
    - Для каждой платформы отсутствие переменной, пустая строка и `signed` требуют подписи.
@@ -302,7 +304,7 @@ gh release delete <тег>
 
 ### Что здесь пока не описано
 
-Подпись Windows и публикация сайта остаются задачами следующих этапов. Публикацию MSIX отложили до отдельного решения.
+Подпись Windows остаётся задачей следующего этапа. Публикацию MSIX отложили до отдельного решения.
 
 ## Подпись: настройка учётных данных
 
