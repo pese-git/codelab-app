@@ -61,6 +61,10 @@
 - **WHEN** `app-e2e-linux.yml` вызывает `./.github/actions/prepare` без `link-sdk: 'true'` или содержит свой шаг `fvm use --force` либо `fvm flutter doctor -v`
 - **THEN** сторож падает (`workflow_hygiene_test.dart`) с путём файла, номером строки и правилом общих шагов приёмки
 
+#### Scenario: Упаковка macOS без привилегий
+- **WHEN** в образце `release.yml` джоб `sign-macos` может получить окружение `release` или секреты Apple в режиме `unsigned` либо `dry-run`, в том числе через проверку наличия ключей на любом теге
+- **THEN** сторож отклоняет workflow. Для доступа к окружению и секретам нужны одновременно событие `push` тега и `macos_signing_mode=signed` из `verify` независимо от режима Windows (`release_workflow_test.dart`)
+
 #### Scenario: Упаковка Windows без привилегий
 - **WHEN** джоб `pack-windows` в `release.yml` получает окружение `release`, ссылается на секреты подписи или объявляет любое право записи, включая `id-token: write`
 - **THEN** сторож отклоняет workflow (`release_workflow_test.dart`)
