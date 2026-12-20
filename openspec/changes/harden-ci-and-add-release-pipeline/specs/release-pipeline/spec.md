@@ -205,17 +205,17 @@
 Джобы сборки SHALL собирать артефакты на нативном раннере каждой цели, без кросс-компиляции (design.md, D12, D20).
 
 **Терминальный клиент и агент.**
-- Сборка — скриптами `build:cli` и `build:agent` для целей `linux-x64`, `linux-arm64`, `macos-arm64`, `windows-x64`.
+- Сборка — скриптами `build:cli` и `build:agent` для целей `linux-x64`, `linux-arm64`, `macos-arm64`, `windows-x64`, `windows-arm64`.
 - Имена:
   - для `linux-*` и `macos-arm64` — `codelab-<версия>-<цель>` и `codelab-agent-<версия>-<цель>` без архива;
-  - для `windows-x64` — архив `codelab-cli-<версия>-windows-x64.zip` с `codelab.exe` и `codelab-agent.exe`.
+  - для Windows — архивы `codelab-cli-<версия>-windows-x64.zip` и `codelab-cli-<версия>-windows-arm64.zip` с `codelab.exe` и `codelab-agent.exe`.
 - До загрузки артефакта:
   - `codelab --version` SHALL печатать `codelab <версия>`;
   - `codelab-agent serve --stdio` SHALL отвечать на `initialize` ответом, где версия агента равна `<версия>`.
 
 **App** — `flutter build <ОС> --release` в `apps/codelab_desktop`:
 - macOS — `CodeLab-<версия>-macos-universal.dmg`;
-- Windows — `codelab-app-<версия>-windows-x64.zip`: весь каталог `build/windows/x64/runner/Release` (`codelab_desktop.exe`, `flutter_windows.dll`, `data\`, DLL плагинов), архив собирает выбранный джоб Windows;
+- Windows — `codelab-app-<версия>-windows-x64.zip` и `codelab-app-<версия>-windows-arm64.zip`. В каждый архив входит весь каталог `build/windows/<архитектура>/runner/Release` (`codelab_desktop.exe`, `flutter_windows.dll`, `data\`, DLL плагинов). Оба архива собирает выбранный джоб Windows.
 - Linux — `codelab-app-<версия>-linux-x64.tar.gz` и `codelab-app_<версия>_amd64.deb`.
 
 Джоб `checksums` SHALL принимать универсальный DMG и оба бинарника `macos-arm64` только из успешного `sign-macos`. Все три файла SHALL входить в `SHA256SUMS` при любом режиме и в аттестации на теге. Промежуточный ZIP с `.app` НЕ SHALL входить в выпуск.
@@ -228,15 +228,29 @@
 - строка на каждый файл выпуска, кроме самого `SHA256SUMS`, в виде `<sha256>  <имя файла>`;
 - перевод строки LF, сортировка по имени файла.
 
-До записи `SHA256SUMS` джоб `checksums` SHALL сверять файлы выпуска с полным перечнем имён этого требования. Для события `push` тега недостающий файл SHALL делать `checksums` красным с аннотацией `::error::`, которая называет недостающие имена, и `publish` при этом НЕ SHALL выполняться; для `workflow_dispatch` — аннотация `::warning::` с теми же именами. Обнаружение постороннего файла в наборе выпуска SHALL завершать проверку ошибкой.
+При `push` тега и `workflow_dispatch` джоб `checksums` SHALL до записи `SHA256SUMS` проверить ровно 13 файлов по именам из этого требования (design.md, D13). Джоб SHALL сверять количество и имена файлов отдельно для каждого источника.
+
+- `build-cli-linux-x64` и `build-cli-linux-arm64` поставляют по два бинарника своей архитектуры, `build-desktop-linux-x64` — DEB и TAR.GZ.
+- Выбранный джоб Windows поставляет четыре ZIP.
+- `sign-macos` поставляет DMG и два бинарника.
+
+При неверном количестве файлов в источнике `checksums` SHALL завершиться с `::error::`, указав каталог и ожидаемые имена. При совпадении количества отсутствие обычного файла по ожидаемому пути, символическая ссылка или повтор имени в каталоге выпуска SHALL завершать проверку с `::error::` и указанием пути в источнике. При любой из этих ошибок джоб НЕ SHALL перезаписывать файлы, формировать `SHA256SUMS` или загружать `release-files`. Джобы `attest` и `publish` НЕ SHALL запускаться.
 
 #### Scenario: Полный набор при независимом выборе подписи
 - **WHEN** на теге `v0.2.0` с обеими целями Windows (`x64` и `arm64`) успешно подготовлены все файлы при любой допустимой комбинации режимов macOS и Windows
 - **THEN** в `SHA256SUMS` и аттестациях присутствуют все 13 файлов, включая DMG, CLI и агента macOS из `sign-macos`. Подмена любого из этих трёх файлов промежуточным артефактом блокирует выпуск
 
 #### Scenario: Неполный выпуск по тегу
-- **WHEN** `release.yml` запущен push тега, а среди артефактов нет `CodeLab-<версия>-macos-universal.dmg`
-- **THEN** `checksums` красный с аннотацией `::error::`, которая называет `CodeLab-<версия>-macos-universal.dmg`; `publish` не запускается, GitHub Release не создаётся
+- **WHEN** при `push` тега в скачанном артефакте `sign-macos` есть оба бинарника, но нет `CodeLab-<версия>-macos-universal.dmg`
+- **THEN** `checksums` завершается с `::error::`. В списке ожидаемых файлов `sign-macos` есть имя DMG. `attest` и `publish` не запускаются, GitHub Release не создаётся
+
+#### Scenario: Неполный комплект при ручном запуске
+- **WHEN** при `workflow_dispatch` в `pack-windows` есть только три ZIP из четырёх, отсутствует `codelab-cli-<версия>-windows-arm64.zip`
+- **THEN** `checksums` завершается с `::error::`, указывает каталог `pack-windows` и все четыре ожидаемых имени. `SHA256SUMS` и `release-files` не создаются
+
+#### Scenario: Файлы получены из неверных источников
+- **WHEN** при `push` тега или `workflow_dispatch` бинарники CLI Linux x64 и arm64 поменяли местами между артефактами сборки, сохранив имена и общее число файлов
+- **THEN** `checksums` завершается с `::error::` и указывает ожидаемый путь к бинарнику в первом источнике, где обнаружена ошибка. Манифест не создаётся
 
 #### Scenario: Версия бинаря не совпадает
 - **WHEN** собранный `codelab` печатает `codelab 0.1.0`, а выпуск — `0.2.0`
@@ -255,8 +269,8 @@
 - **THEN** отсутствие MSIX не мешает проверке полноты. Добавленный `.msix` или отсутствие любого ZIP делает `checksums` красным и блокирует выпуск
 
 #### Scenario: Каждый файл в SHA256SUMS
-- **WHEN** `checksums` собрал файлы выпуска, включая ZIP выбранного джоба Windows
-- **THEN** `SHA256SUMS` содержит ровно по строке на каждый файл, кроме себя, строки отсортированы по имени, а `sha256sum -c SHA256SUMS` в каталоге выпуска проходит
+- **WHEN** при `push` тега или `workflow_dispatch` джоб `checksums` получил все 13 файлов из ожидаемых источников
+- **THEN** `SHA256SUMS` содержит ровно 13 строк, по одной на каждый файл выпуска, кроме самого манифеста. Строки отсортированы по имени, а `sha256sum -c SHA256SUMS` в каталоге выпуска проходит
 
 ### Requirement: Подпись и нотаризация артефактов
 На теге `sign-macos` SHALL подписывать артефакты сертификатом владельца только в режиме `signed` для macOS (design.md, D19, D21, D22). Реализация Authenticode для Windows вынесена в `add-windows-authenticode-signing`.
