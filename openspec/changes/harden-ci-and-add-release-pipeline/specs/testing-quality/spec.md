@@ -9,7 +9,7 @@
 
   Обе экосистемы — с `target-branch: develop`. Экосистему `pub` файл НЕ SHALL объявлять;
 - активация FVM SHALL указывать явную версию, заданную в одном месте — `prepare`;
-- каждый workflow SHALL задавать `permissions:` на верхнем уровне без прав записи; права записи (`write`) SHALL встречаться только на уровне джоба и только в джобах `release.yml`, названных требованием `release-pipeline` «Workflow выпуска»: `publish` — `contents: write`, `attest` — `attestations: write` и `id-token: write`, те же два права для `site-deploy` допустимы только при подключении аттестации образа сайта, `sign-windows` — только `id-token: write` (Authenticode через OIDC, design.md, Q11 (а));
+- каждый workflow SHALL задавать `permissions:` на верхнем уровне без прав записи; права записи (`write`) SHALL встречаться только на уровне джоба и только в джобах `release.yml`, названных требованием `release-pipeline` «Workflow выпуска»: `publish` — `contents: write`, `attest` — `attestations: write` и `id-token: write`, те же два права для `site-deploy` допустимы только при подключении аттестации образа сайта, `sign-windows` — только `id-token: write` (Authenticode через OIDC, Q11 в `add-windows-authenticode-signing`);
 - каждый шаг `actions/checkout` SHALL задавать `persist-credentials: false`;
 - каждый джоб SHALL задавать `timeout-minutes`;
 - в workflow с событием `workflow_dispatch` группа `concurrency` SHALL включать `github.run_id` для этого события: два ручных запуска одной ветки не вытесняют и не отменяют друг друга;
@@ -71,7 +71,7 @@
 
 #### Scenario: Подпись Windows получает только OIDC-токен
 - **WHEN** джоб `sign-windows` в `release.yml` объявляет `contents: write` или `attestations: write`
-- **THEN** сторож падает: у `sign-windows` допустимо только `id-token: write` (`release_workflow_test.dart`)
+- **THEN** сторож падает: из прав записи у `sign-windows` допустимо только `id-token: write` при использовании OIDC (`release_workflow_test.dart`)
 
 ## MODIFIED Requirements
 

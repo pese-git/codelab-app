@@ -57,7 +57,7 @@
   - `publish` — `contents: write`;
   - `attest` — `id-token: write` и `attestations: write`;
   - `site-deploy` — `id-token: write` и `attestations: write`, только если включена аттестация образа сайта;
-  - `sign-windows` — `id-token: write`, только если подпись Authenticode идёт через OIDC (design.md, Q11 (а)).
+  - `sign-windows` — `id-token: write`, только если подпись Authenticode идёт через OIDC (Q11 в `add-windows-authenticode-signing`).
 - `verify` — `actions: read`.
 - Ссылки `${{ secrets.… }}`, кроме `secrets.GITHUB_TOKEN`, SHALL встречаться только в джобах `sign-macos`, `sign-windows` и `site-deploy`. Окружение `release` SHALL использоваться только на теге в `publish`, `site-deploy` и при подписи в режиме `signed` соответствующей платформы.
 
@@ -169,6 +169,10 @@
 
 Значения переменной SHALL сравниваться точно, с учётом регистра. До реализации `sign-windows` выбор `signed` SHALL завершать `verify` ошибкой до сборки. Последующие джобы SHALL использовать только выход `verify` для выбора режима. Отсутствие или недопустимое значение выхода, недоступность подписи, ошибка выбранного джоба или проверки подписи НЕ SHALL приводить к переходу в другой режим или созданию выпуска.
 
+#### Scenario: Обязательная подпись до подключения провайдера
+- **WHEN** для Windows выбран `signed`, а реализация Authenticode ещё не подключена
+- **THEN** `verify` завершается ошибкой до сборки. Защитный `sign-windows` не получает окружение `release`, секреты или права записи и при неожиданном запуске завершается ошибкой. Переход к `pack-windows` запрещён
+
 #### Scenario: Явный отказ от подписи до 1.0
 - **WHEN** тег `v0.2.0` или `v0.2.0-beta.1` проверен и задано `unsigned`
 - **THEN** только `pack-windows` готовит Windows ZIP, без подписи и без учётных данных Windows. При успехе остальных обязательных джобов `checksums`, `attest` и `publish` выполняются, несмотря на `skipped` у `sign-windows`
@@ -250,16 +254,12 @@
 - **WHEN** на теге любого режима в наборе выпуска есть оба Windows ZIP каждой цели и все обязательные файлы остальных платформ
 - **THEN** отсутствие MSIX не мешает проверке полноты. Добавленный `.msix` или отсутствие любого ZIP делает `checksums` красным и блокирует выпуск
 
-#### Scenario: Zip app собран из подписанного каталога
-- **WHEN** `sign-windows` выполнен в режиме `signed`, и архив `codelab-app-<версия>-windows-x64.zip` распакован
-- **THEN** в нём есть `codelab_desktop.exe`, `flutter_windows.dll` и каталог `data`, а `signtool verify /pa` для `codelab_desktop.exe` из архива проходит
-
 #### Scenario: Каждый файл в SHA256SUMS
 - **WHEN** `checksums` собрал файлы выпуска, включая ZIP выбранного джоба Windows
 - **THEN** `SHA256SUMS` содержит ровно по строке на каждый файл, кроме себя, строки отсортированы по имени, а `sha256sum -c SHA256SUMS` в каталоге выпуска проходит
 
 ### Requirement: Подпись и нотаризация артефактов
-На теге каждый из джобов `sign-macos` и `sign-windows` SHALL подписывать артефакты сертификатами владельца только в режиме `signed` своей платформы (design.md, D19, D21, D22).
+На теге `sign-macos` SHALL подписывать артефакты сертификатом владельца только в режиме `signed` для macOS (design.md, D19, D21, D22). Реализация Authenticode для Windows вынесена в `add-windows-authenticode-signing`.
 
 **`sign-macos`** (`macos-15`) SHALL готовить все три файла macOS в одном джобе при любом режиме. Сборка приложения SHALL проверять наличие обеих архитектур `x86_64` и `arm64` до упаковки. После очистки временных файлов и до загрузки артефакта он SHALL повторно проверить версию CLI через `--version` и агента через `initialize` по требованию «Артефакты выпуска».
 
@@ -273,19 +273,13 @@
 - отправить `.app` и бинари в `xcrun notarytool submit --wait`, прикрепить тикет к `.app` (`xcrun stapler staple`);
 - собрать `.dmg` из подписанного приложения, подписать образ, нотаризовать и прикрепить к нему тикет.
 
-**`sign-windows`** (`windows-2022`, только `signed`):
-- подписывает Authenticode с отметкой времени RFC 3161 в каталоге `Release` `codelab_desktop.exe` и DLL плагинов, собранные сборкой (кроме `flutter_windows.dll`); подписывает `codelab.exe` и `codelab-agent.exe`;
-- только после успешной проверки всех этих подписей собирает из подписанного содержимого архив app и архив CLI.
+**`pack-windows`** (`windows-2022`, только `unsigned` и `dry-run`) SHALL собирать те же два ZIP из исходных сборок без Authenticode и выдавать `::warning::` об отсутствии подписи Windows. Джоб НЕ SHALL получать окружение `release`, секреты выпуска или права записи, включая `id-token: write`. Выбор провайдера Authenticode (Q11 в `add-windows-authenticode-signing`) не требуется для этой упаковки.
 
-**`pack-windows`** (`windows-2022`, только `unsigned` и `dry-run`) SHALL собирать те же два ZIP из исходных сборок без Authenticode и выдавать `::warning::` об отсутствии подписи Windows. Джоб НЕ SHALL получать окружение `release`, секреты выпуска или права записи, включая `id-token: write`. Выбор провайдера Authenticode (Q11) не требуется для этой упаковки.
-
-**Проверка подписи** — до загрузки артефактов:
-- macOS только в режиме `signed`:
+**Проверка подписи macOS** в режиме `signed` SHALL выполняться до загрузки артефактов:
   - `codesign --verify --strict -vv` для `.app`;
   - `codesign -dvv` содержит `Authority=Developer ID Application` и флаг `runtime`;
   - `spctl -a -vv -t exec` для `.app` — `accepted`;
-  - `xcrun stapler validate` для `.app` и `.dmg`;
-- Windows — `signtool verify /pa` для каждого обязательного файла в режиме `signed` и проверка наличия отметки времени RFC 3161 у каждой подписи.
+  - `xcrun stapler validate` для `.app` и `.dmg`.
 
 **Секреты и окружение.**
 - Для события `push` тега подписывающие джобы в режиме `signed` своей платформы SHALL работать в окружении `release` и получать секреты только оттуда.
@@ -313,12 +307,8 @@
 - **WHEN** `sign-macos` выполнен на теге в режиме `signed` с секретами Apple
 - **THEN** журнал содержит успешные `codesign --verify`, `spctl` с `accepted` и `stapler validate` для `.app` и `.dmg`, иначе джоб красный
 
-#### Scenario: Подпись Windows проверена
-- **WHEN** для Windows выбран режим `signed`
-- **THEN** `signtool verify /pa` проходит для `codelab_desktop.exe`, DLL плагинов, `codelab.exe` и `codelab-agent.exe`, каждая подпись имеет отметку времени RFC 3161, иначе джоб красный
-
 #### Scenario: Секрет не печатается
-- **WHEN** тест сторожа читает шаги `sign-macos` и `sign-windows`
+- **WHEN** тест сторожа читает шаги `sign-macos`
 - **THEN** секреты передаются через `env:` шага, а не подставляются в текст команды `run:`, и есть шаг очистки с `if: always()` (`release_workflow_test.dart`)
 
 ### Requirement: Аттестации происхождения

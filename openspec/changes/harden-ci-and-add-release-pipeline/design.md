@@ -130,7 +130,7 @@
   - `publish` — `contents: write`;
   - `attest` — `id-token: write`, `attestations: write`;
   - для будущего `site-deploy` сторож резервирует `id-token: write` и `attestations: write`. Выдать их можно только при подключении аттестации образа в отдельном change (D17). В текущем workflow такого задания нет;
-  - `sign-windows` — только `id-token: write` и только если Authenticode идёт через OIDC (Q11 (а)); `contents: write` и `attestations: write` у него нет.
+  - `sign-windows` — только `id-token: write` и только если Authenticode идёт через OIDC (Q11 в `add-windows-authenticode-signing`); `contents: write` и `attestations: write` у него нет.
 
   Перечень совпадает с дельтой `release-pipeline` «Workflow выпуска»; сторож проверяет его в `release_workflow_test.dart` (D15).
 - `actions/checkout` — всегда `persist-credentials: false`. Ни один джоб не пушит; `scope` делает `git diff` по уже полученной истории.
@@ -165,7 +165,7 @@
 | `build-cli` | матрица целей D12 | `contents: read` | `prepare`, `build:cli`, `build:agent`, дымовая проверка, переименование, `upload-artifact` |
 | `build-desktop` | `macos-15`, `windows-2022`, `ubuntu-22.04` | `contents: read` | `flutter build <ос> --release`. Linux — упаковка `.tar.gz` и `.deb`; macOS и Windows — неупакованный бандл в артефакт. Только в `dry-run` на нативной цели Windows также диагностический MSIX |
 | `sign-macos` | `macos-15` | `contents: read`, `release` только на теге с `signed` для macOS | Всегда DMG и два бинарника `macos-arm64`. Developer ID, нотаризация и их проверки только в `signed` (D19–D22) |
-| `sign-windows` | `windows-2022` | `contents: read`, окружение `release`, OIDC только по D21 | Только тег `signed`. Подпись и проверка файлов, затем ZIP приложения и CLI |
+| `sign-windows` | `windows-2022` | `contents: read`, без окружения и секретов | Защитный джоб для `signed` до подключения Authenticode. Любой запуск завершается ошибкой |
 | `pack-windows` | `windows-2022` | `contents: read`, без окружения, секретов и OIDC | `unsigned` и `dry-run`. Только оба ZIP без подписи |
 | `checksums` | `ubuntu-24.04` | `contents: read` | D13 |
 | `attest` | `ubuntu-24.04` | `id-token: write`, `attestations: write` | D26, только `push` |
@@ -175,7 +175,7 @@
 
 Упаковка `.dmg` идёт в `sign-macos`. Ветку Windows определяет только выход `verify` по D20. Сборка не повторяет `melos run test`: коммит тега прошёл полный `ci` на `master` (D10) и приёмку app на pull request в `master`.
 
-**Промежуточное состояние.** Для первого тега нужны `sign-macos`, `attest` и поддержка выбранных режимов macOS и Windows (D19а, D20). Пока `sign-windows` не реализован, `verify` отклоняет режим Windows `signed` до сборки. До подключения провайдера объявить в графе `sign-windows` без секретов и прав записи, с тем же условием выбора и безусловной ошибкой при неожиданном запуске. Так `checksums` может требовать именно `skipped` для этой ветки в `unsigned` и `dry-run` уже с 2.8б.
+**Промежуточное состояние.** Для первого тега нужны `sign-macos`, `attest` и поддержка выбранных режимов macOS и Windows (D19а, D20). Пока не реализована подпись Windows, `verify` отклоняет режим Windows `signed` до сборки. В графе остаётся защитный `sign-windows` без секретов и прав записи. Выпуск Windows в этот период возможен только на теге `0.x` с явным `WINDOWS_SIGNING_MODE=unsigned`. Так `checksums` может требовать именно `skipped` для этой ветки в `unsigned` и `dry-run` уже с 2.8б.
 - До появления всех обязательных файлов D12 `checksums` останавливает выпуск по тегу и называет недостающие файлы. MSIX в этот перечень не входит.
 - для `workflow_dispatch` та же проверка даёт `::warning::` о неполном перечне, и пробный прогон проверяет сборку Linux-файлов и `SHA256SUMS` (2.13);
 - с 3.5 сторож требует наличия `attest` и прямых зависимостей `publish` от `checksums` и `attest` (D26). Ошибка, отмена или пропуск аттестации исключают создание черновика.
@@ -344,7 +344,7 @@ gh release create "$TAG" --draft --title "CodeLab $V" --notes-file notes.md [--p
 
 ### D25. Учётные данные подписи создаёт владелец; runbook — в `docs/ops/`
 
-Учётные записи создаёт и настраивает только владелец: Apple Developer Program, сертификат Developer ID, ключ API App Store Connect, сертификат или облачная подпись Authenticode (Q11). Для этого нужны его личные учётные записи и платёжные данные. Агенты эти учётные данные не создают, не запрашивают и не хранят; они пишут workflow и документацию.
+Учётные записи создаёт и настраивает только владелец: Apple Developer Program, сертификат Developer ID, ключ API App Store Connect, сертификат или облачная подпись Authenticode (Q11 в `add-windows-authenticode-signing`). Для этого нужны его личные учётные записи и платёжные данные. Агенты эти учётные данные не создают, не запрашивают и не хранят; они пишут workflow и документацию.
 
 Пошаговый runbook с проверочными командами и без значений секретов — раздел «Подпись: настройка учётных данных» в `docs/ops/ci-and-release.md` (задача 2.16а, `docs-writer`). Настройка не блокирует фазу 1.
 
@@ -352,7 +352,7 @@ gh release create "$TAG" --draft --title "CodeLab $V" --notes-file notes.md [--p
 
 Решение владельца 2026-12-07 по Q1:
 - **macOS** в `signed` — Developer ID Application, hardened runtime, нотаризация `notarytool` и `stapler`, порядок §12.7.2 (без `--deep`, вложенный код раньше `.app`).
-- **Windows** в `signed` — Authenticode SHA-256 с отметкой времени RFC 3161 на `codelab_desktop.exe`, DLL плагинов, `codelab.exe` и `codelab-agent.exe` до упаковки.
+- **Windows** в `signed` требует Authenticode. Подпись с отметкой времени RFC 3161, проверка и упаковка подписанных файлов относятся к `add-windows-authenticode-signing`. До подключения провайдера действует защита D8.
 
 Что не подписывается:
 - `flutter_windows.dll` — готовый бинарь движка Flutter, мы его не собираем, поэтому нашим сертификатом не подписывается. DLL плагинов, собранные нашей сборкой из исходников, подписываются вместе с `codelab_desktop.exe` (решение владельца 2026-12-07, D20а);
@@ -413,13 +413,6 @@ gh release create "$TAG" --draft --title "CodeLab $V" --notes-file notes.md [--p
 
 Только `build-desktop` при `workflow_dispatch` на нативной цели Windows (`matrix.arch`) собирает такой пакет с `vars.MSIX_PUBLISHER` или `CN=CodeLab Dry Run` и проверяет архитектуру манифеста. Пакет остаётся отдельным артефактом Actions без установки. На тегах MSIX не собирается. Ни один режим не включает его в `SHA256SUMS`, аттестации или GitHub Release. Возобновление публикации требует отдельного решения об идентичности пакета, проверке соответствия `Publisher` и Subject, подписи, обновлении и приёмке.
 
-**Порядок в `sign-windows`:**
-1. Подписать в каталоге `Release` всё, что собирает наша сборка: `codelab_desktop.exe` и DLL плагинов (кроме `flutter_windows.dll`, D19). Подписать `codelab.exe` и `codelab-agent.exe`.
-2. Проверить подписи шага 1: `signtool verify /pa /v` и наличие отметки времени (D22).
-3. Собрать из подписанного каталога:
-   - `codelab-app-<v>-windows-x64.zip` (D20а);
-   - zip CLI.
-
 **Версия MSIX** — `MAJOR.MINOR.PATCH.N`, четыре числа до 65535. `N` равен номеру сборки из `version` desktop (`0.1.0+1` → `0.1.0.1`). Суффикс пре-релиза в версию MSIX не входит. Номер сборки обязан расти между сборками одной `MAJOR.MINOR.PATCH` (например, `0.2.0-beta.1+1` → `0.2.0.1`, `0.2.0-beta.2+2` → `0.2.0.2`), иначе MSIX не обновится поверх. Правило — в D11 и требовании «Согласованность версии выпуска».
 
 ### D20а. ZIP каталога `Release` для запуска без установки
@@ -447,13 +440,13 @@ gh release create "$TAG" --draft --title "CodeLab $V" --notes-file notes.md [--p
 | `MACOS_CERTIFICATE_PASSWORD` | пароль `.p12` | `sign-macos` |
 | `APPSTORE_API_KEY_P8_BASE64` | ключ API App Store Connect для `notarytool`, `.p8` в base64 | `sign-macos` |
 | `APPSTORE_KEY_ID`, `APPSTORE_ISSUER_ID` | идентификаторы ключа API (те же имена, что у `deploy:macos:appstore`) | `sign-macos` |
-| набор Authenticode по Q11 | (а) Trusted Signing — секретов нет: OIDC, идентификаторы в `vars.`; (б) облачная подпись УЦ — учётные данные провайдера, имена по его документации; (в) `WINDOWS_CERTIFICATE_PFX_BASE64`, `WINDOWS_CERTIFICATE_PASSWORD` | `sign-windows` |
 
 Не секреты, а переменные репозитория (`vars.`):
 - `MACOS_SIGNING_MODE` (D19а) и `APPLE_TEAM_ID` (только для `signed` на macOS);
 - `WINDOWS_SIGNING_MODE` — выбор по D20 на уровне репозитория. `MSIX_PUBLISHER` необязателен для диагностики и не нужен на теге;
-- идентификаторы Azure при Q11 (а);
 - `DEBFULLNAME`, `DEBEMAIL` (Q5a).
+
+Параметры провайдера и имена учётных данных Windows определяются в `add-windows-authenticode-signing` после решения Q11. В этом change защитный джоб `sign-windows` не получает учётных данных.
 
 Пароль временной связки ключей macOS генерируется в джобе и нигде не хранится.
 
@@ -469,7 +462,7 @@ gh release create "$TAG" --draft --title "CodeLab $V" --notes-file notes.md [--p
   - `.dmg` собирается из ad-hoc `.app`, диагностический `.msix` в `build-desktop` — из неподписанных `.exe` с `--sign-msix false` (D20);
   - подпись, нотаризация и их проверка пропускаются с `::warning::unsigned dry-run build`.
 
-  В CI подпись каждой платформы впервые проверяется на первом подписанном для неё выпуске по тегу (2.14). До него владелец проверяет учётные данные по runbook (D25).
+  В CI подпись macOS впервые проверяется на первом подписанном для неё выпуске по тегу (2.14). До него владелец проверяет учётные данные по runbook (D25). Приёмка подписи Windows входит в `add-windows-authenticode-signing`.
 - **Окружение macOS.** Окружение `release`, проверка и передача секретов Apple допустимы только при `github.event_name == 'push' && needs.verify.outputs.macos_signing_mode == 'signed'`. Иначе имя окружения пустое. GitHub принял пустое имя окружения при ручном запуске [до 2.10б](https://github.com/pese-git/codelab-app/actions/runs/50654265410/job/156307184226) и [после 2.10б](https://github.com/pese-git/codelab-app/actions/runs/50665664127/job/156343110669). В обоих случаях проверка учётных данных и подпись пропущены. Режимы на теге проверяются по 2.14.
 
 **Ревью.** Окружение требует одобрения владельца на каждое развёртывание. Одобрение подписи нужно только платформам с `signed`. Даже при двух `unsigned` сохраняются окружение `release` и одобрение для `publish`. Джоб `publish` не запрашивает секретов Apple.
@@ -485,8 +478,7 @@ gh release create "$TAG" --draft --title "CodeLab $V" --notes-file notes.md [--p
   - `spctl -a -vv -t exec` для `.app` и `spctl -a -vv -t open --context context:primary-signature` для `.dmg` — `accepted`;
   - `xcrun stapler validate` для обоих;
   - `codesign --verify` и запуск `--version` для бинарей CLI.
-- **Windows (`signed`)** — `signtool verify /pa /v` для `codelab_desktop.exe`, DLL плагинов, `codelab.exe` и `codelab-agent.exe` перед упаковкой.
-  - Наличие отметки времени RFC 3161 проверяется тоже, но **ключ `signtool verify` для неё не зафиксирован**: ключ `/tsp` в прежней редакции не подтверждён документацией. Проверка отметки времени — по документации `signtool` на дату реализации 2.10 (ключ сверить); выбранный способ (ключ `signtool` или чтение отметки времени из `Get-AuthenticodeSignature`, поле `TimeStamperCertificate`) записывается в этот D с источником.
+- **Windows (`signed`)** — проверка Authenticode и отметки времени для обеих архитектур до упаковки перенесена в `add-windows-authenticode-signing` вместе с реализацией подписи.
 
 Падение проверки делает джоб красным до загрузки артефактов.
 
@@ -532,7 +524,6 @@ gh release create "$TAG" --draft --title "CodeLab $V" --notes-file notes.md [--p
 - **Подпись бинарей `dart compile exe`.** Если формат бинаря несовместим с `codesign` на закреплённом SDK, это красный `sign-macos` с причиной в журнале, а не тихий дефект.
 - **Windows без Authenticode.** Неподписанный ZIP `0.x` может быть заблокирован политиками пользователя. Указываем режим и проверку происхождения архива в примечании выпуска. Для исключения случайного ослабления защиты по умолчанию выбран `signed`. Настройка `unsigned` действует на все теги `0.x` до её удаления.
 - **Отложенный MSIX.** Пробная упаковка не проверяет установку, обновление, виртуализацию AppData, работу с внешним агентом и терминалом. Эти сценарии и непрерывность идентичности издателя нужно проверить до возобновления публикации.
-- **Authenticode (Q11).** Условия Trusted Signing и УЦ меняются. Выбранный вариант может оказаться недоступен владельцу — тогда переход к (б) меняет только шаг `sign-windows` и набор секретов, но не структуру workflow.
 - **Отзыв или истечение сертификатов** — выпуск падает в `sign-*` с понятной причиной. Отметка времени сохраняет действительность уже выпущенных подписей.
 - **Утечка секретов.** Секреты только в окружении с ревьюером и только для тегов `v*`, через `env:`, с очисткой `if: always()`, без загрузки временных файлов в артефакты. Сторож проверяет форму; GitHub маскирует значения в журнале.
 - **Закреплённое без обновлений устаревает.** Снижение — Dependabot. Его pull request не запускают приёмку app и `release.yml`; обновление action подписи пробный прогон не проверит (он не подписывает, D21) — оно проверится на ближайшем подписанном выпуске по тегу, который остаётся черновиком до ручной проверки.
@@ -559,27 +550,4 @@ gh release create "$TAG" --draft --title "CodeLab $V" --notes-file notes.md [--p
 - Q12 → D24;
 - Q13 → D20а.
 
-Остаётся открытым вопрос Q11.
-
-- **Q11. Способ подписи Authenticode.** Всё ниже — по общедоступным условиям провайдеров на момент подготовки. **Применимость к владельцу или организации проверить на дату настройки:** страна, тип владельца, возраст организации, цены. Варианты:
-  - **(а) Azure Trusted Signing (Artifact Signing).**
-    - Как работает: сервис Microsoft, сертификат выпускает и хранит Microsoft, ключ в HSM. Вход из GitHub — OIDC (федеративное удостоверение Microsoft Entra ID): секретов в GitHub не хранится.
-    - Ограничения: требования к стране и типу владельца (организация или индивидуальный разработчик), к проверке личности или организации; для организаций — к сроку существования. Ежемесячная плата.
-    - Workflow: `azure/login` и action подписи Trusted Signing, закреплённые по SHA.
-    - Переменные `vars.`: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_SUBSCRIPTION_ID`, адрес сервиса (endpoint), имя учётной записи подписи, имя профиля сертификата.
-    - У `sign-windows` появляется `id-token: write` — правка дельты «Workflow выпуска» и сторожа в задаче 2.10.
-  - **(б) Облачная подпись сертификатом OV/EV удостоверяющего центра** (SSL.com eSigner, DigiCert KeyLocker и аналоги).
-    - Как работает: ключ в HSM УЦ, подпись через утилиту или KSP провайдера с `signtool`.
-    - Секреты: учётные данные провайдера в окружении `release`, имена по документации провайдера. Например, для eSigner — логин, пароль, идентификатор учётных данных, секрет TOTP; для KeyLocker — API-ключ, клиентский сертификат и пароль, отпечаток сертификата.
-    - Годовая плата за сертификат и подписи. Меньше ограничений по стране.
-  - **(в) Локальный `.pfx`.**
-    - Секреты: `WINDOWS_CERTIFICATE_PFX_BASE64`, `WINDOWS_CERTIFICATE_PASSWORD`.
-    - Только если УЦ ещё выдаёт сертификат с экспортируемым ключом. По требованиям CA/B Forum с 2023 года новые OV/EV-сертификаты для подписи кода выдаются с ключом в аппаратном хранилище, так что вариант, скорее всего, недоступен.
-
-  Шаг `sign-windows` (2.10) при любом варианте:
-  - подпись файлов по D19 с SHA-256 и отметкой времени RFC 3161;
-  - проверка `signtool verify /pa /v` и наличия отметки времени — по документации `signtool` на дату реализации 2.10 (ключ сверить; `/tsp` не подтверждён, D22).
-
-  **Рекомендация: (а), если владелец проходит по условиям Trusted Signing**: нет хранимых секретов, ключ у Microsoft, низкая цена. **Иначе (б).** (в) — только при подтверждённой доступности.
-
-  Q11 требуется для реализации `sign-windows` в 2.10. Он не блокирует `pack-windows`, проверку режима и выпуск `0.x` с явным `unsigned` при выполнении остальных условий D8.
+Вопрос Q11, варианты подключения Authenticode и приёмка подписанных ZIP перенесены в [`add-windows-authenticode-signing`](../add-windows-authenticode-signing/proposal.md) (0.1б и часть 2.10 для Windows). Выбор провайдера не требуется для архивации этого change. Исключение для неподписанных выпусков ограничено D20.
