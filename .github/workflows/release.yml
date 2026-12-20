@@ -4,7 +4,7 @@ name: release
 # требования release-pipeline «Workflow выпуска», «Проверка тега до сборки»,
 # «Артефакты выпуска»). D8, D20: до настройки Authenticode режим signed
 # останавливает verify. Пробный запуск и явный unsigned на 0.x проверяют ZIP.
-# До sign-macos и attest первый выпуск по тегу блокирует полнота D13.
+# До подключения attest выпуск по тегу блокирует последний шаг checksums.
 #
 # События (D9): тег `v*`, который мейнтейнер ставит вручную на merge commit в
 # `master` (тег от GITHUB_TOKEN не запускает workflow), и `workflow_dispatch` —
@@ -355,8 +355,15 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          app=$(ls -d apps/codelab_desktop/build/macos/Build/Products/Release/*.app | head -n 1)
-          bin=$(ls "$app"/Contents/MacOS/* | head -n 1)
+          shopt -s nullglob
+          apps=(apps/codelab_desktop/build/macos/Build/Products/Release/*.app)
+          if [ "${#apps[@]}" -ne 1 ]; then
+            echo "::error::В каталоге Release ожидался один пакет .app"
+            exit 1
+          fi
+          app=${apps[0]}
+          executable=$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")
+          bin="$app/Contents/MacOS/$executable"
           archs=$(lipo -archs "$bin")
           echo "lipo -archs: $archs"
           for a in arm64 x86_64; do
@@ -547,6 +554,92 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # D19, D21: только для тега открываем окружение release и читаем
+  # секреты в двух шагах. Пробный прогон упаковывает ad-hoc приложение.
+  sign-macos:
+    needs: [verify, build-cli, build-desktop]
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: ${{ github.event_name == 'push' && 'release' || '' }}
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - name: Проверка учётных данных macOS
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPSTORE_API_KEY_P8_BASE64: ${{ secrets.APPSTORE_API_KEY_P8_BASE64 }}
+          APPSTORE_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
+          APPSTORE_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          missing=0
+          for name in MACOS_CERTIFICATE_P12_BASE64 MACOS_CERTIFICATE_PASSWORD \
+                      APPSTORE_API_KEY_P8_BASE64 APPSTORE_KEY_ID APPSTORE_ISSUER_ID APPLE_TEAM_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Не задано значение $name"
+              missing=1
+            fi
+          done
+          exit "$missing"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        id: checkout-macos
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: build-desktop-macos-universal
+          path: inputs/build-desktop-macos-universal
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: build-cli-macos-arm64
+          path: inputs/build-cli-macos-arm64
+      - name: Пробная упаковка DMG без Developer ID
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: bash tool/release/macos.sh dry-run
+      - name: Подпись Developer ID и нотаризация приложения, CLI, агента и DMG
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPSTORE_API_KEY_P8_BASE64: ${{ secrets.APPSTORE_API_KEY_P8_BASE64 }}
+          APPSTORE_KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
+          APPSTORE_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: bash tool/release/macos.sh signed
+      - name: Удаление временной связки ключей и файлов подписи
+        if: always() && steps.checkout-macos.outcome == 'success'
+        shell: bash
+        run: bash tool/release/macos.sh cleanup
+      # D19: повторно запускаем итоговые бинарники после удаления ключей,
+      # чтобы обнаружить ошибки hardened runtime до загрузки артефактов.
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        with:
+          problem-matcher: false
+      - name: Дымовая проверка CLI и агента macOS
+        shell: bash
+        run: |
+          out=$("dist/codelab-$VERSION-macos-arm64" --version)
+          if [ "$out" != "codelab $VERSION" ]; then
+            echo "::error::Версия codelab не совпала с $VERSION"
+            exit 1
+          fi
+          echo '{"configVersion":2,"packages":[]}' > "$RUNNER_TEMP/package_config.json"
+          dart --packages="$RUNNER_TEMP/package_config.json" tool/release/smoke_agent.dart \
+            "dist/codelab-agent-$VERSION-macos-arm64" "$VERSION"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sign-macos
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
   # До выбора провайдера Q11 сохраняем ветку в графе. Даже при ошибке
   # в verify она не может произвести файлы для публикации (D8).
   sign-windows:
@@ -625,10 +718,11 @@ jobs:
   # D13: отмена и отказ обязательного джоба закрывают выпуск. Только
   # альтернативный путь Windows должен иметь результат skipped.
   checksums:
-    needs: [verify, build-cli, build-desktop, pack-windows, sign-windows]
+    needs: [verify, build-cli, build-desktop, sign-macos, pack-windows, sign-windows]
     if: >-
       !cancelled() && needs.verify.result == 'success' &&
       needs.build-cli.result == 'success' && needs.build-desktop.result == 'success' &&
+      needs.sign-macos.result == 'success' &&
       ((needs.verify.outputs.windows_signing_mode == 'signed' &&
         needs.sign-windows.result == 'success' && needs.pack-windows.result == 'skipped') ||
        ((needs.verify.outputs.windows_signing_mode == 'unsigned' || needs.verify.outputs.windows_signing_mode == 'dry-run') &&
@@ -654,6 +748,10 @@ jobs:
         with:
           name: build-desktop-linux-x64
           path: artifacts/build-desktop-linux-x64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sign-macos
+          path: artifacts/sign-macos
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: needs.pack-windows.result == 'success'
         with:
@@ -705,18 +803,9 @@ jobs:
           stage "$windows" \
             "codelab-app-$VERSION-windows-x64.zip" "codelab-cli-$VERSION-windows-x64.zip" \
             "codelab-app-$VERSION-windows-arm64.zip" "codelab-cli-$VERSION-windows-arm64.zip"
-
-          # D8: до sign-macos и attest нет источника обязательных файлов macOS.
-          # Заменить на stage для подписанных файлов при подключении sign-macos.
-          missing=(
-            "codelab-$VERSION-macos-arm64" "codelab-agent-$VERSION-macos-arm64"
+          stage artifacts/sign-macos \
+            "codelab-$VERSION-macos-arm64" "codelab-agent-$VERSION-macos-arm64" \
             "CodeLab-$VERSION-macos-universal.dmg"
-          )
-          if [ "$EVENT" = "push" ]; then
-            echo "::error::В выпуске нет файлов: ${missing[*]}"
-            exit 1
-          fi
-          echo "::warning::Пробный прогон: в выпуске нет файлов: ${missing[*]}"
           cd release
           LC_ALL=C sha256sum -- * | LC_ALL=C sort -k 2 > ../SHA256SUMS
           mv ../SHA256SUMS .
@@ -730,6 +819,15 @@ jobs:
           path: release/*
           if-no-files-found: error
           retention-days: 7
+
+      # D8, D26: снять блокировку только вместе с подключением attest
+      # к зависимостям publish (задача 3.5).
+      - name: Выпуск без аттестаций запрещён
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          echo "::error::Публикация заблокирована до подключения attest"
+          exit 1
 
   # Черновик GitHub Release (D14): владелец публикует его вручную. Только для
   # тега (D9), в защищённом окружении release (D21). Единственное место с

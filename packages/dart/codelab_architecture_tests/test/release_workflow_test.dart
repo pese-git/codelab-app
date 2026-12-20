@@ -8,9 +8,8 @@
 // том джобе или событие `pull_request` ломают цепочку поставки молча.
 //
 // Негативные пути идут на временных файлах, а не на настоящем workflow.
-// Правила `msix:create` и обращения с секретами условные («если есть такой
-// джоб или шаг»): их джобы появятся в 2.9–2.10, и до тех пор правила
-// выполняются пустым множеством шагов. Свойства безопасности (ревью 2б):
+// Общие правила секретов и MSIX проверяют существующие шаги, а отдельные
+// тесты D19–D22 требуют их наличия. Свойства безопасности (ревью 2б):
 // `prepare` без кэша, артефакты по явным именам, проверка тега и сумм.
 import 'dart:io';
 
@@ -1106,7 +1105,7 @@ void main() {
       expect(mutated, isNot(block), reason: original.toString());
       final file = write(workflow.replaceFirst(block, mutated));
       expect(
-        releaseSafetyViolations(file, root: root),
+        releaseMacosViolations(file, root: root),
         contains(contains('`$job`')),
         reason: original.toString(),
       );
@@ -1149,6 +1148,10 @@ void main() {
       rejects('sign-macos', '$command dry-run', '$command signed');
       rejects('sign-macos', '$command cleanup', 'echo done');
       rejects('sign-macos', 'if: always()', 'if: success()');
+      rejects('sign-macos', 'id: checkout-macos', 'id: other');
+      rejects('sign-macos', 'tool/release/smoke_agent.dart', 'other.dart');
+      rejects('sign-macos', 'missing=1', 'missing=0');
+      rejects('sign-macos', 'vars.APPLE_TEAM_ID', 'vars.OTHER');
       rejects(
         'sign-macos',
         'secrets.MACOS_CERTIFICATE_PASSWORD',
@@ -1180,6 +1183,11 @@ void main() {
     });
 
     test('до подключения attest тег не открывает публикацию', () {
+      rejects(
+        'checksums',
+        '    steps:',
+        '    continue-on-error: true\n    steps:',
+      );
       rejects('checksums', RegExp(r'exit 1(?![\s\S]*exit 1)'), 'exit 0');
     });
   });
@@ -1351,9 +1359,7 @@ void main() {
     });
 
     test('подпись macOS, пробный DMG и полнота выпуска', () {
-      final yaml = file.readAsStringSync();
-      expect(yaml.split('\n'), contains('  sign-macos:'));
-      expect(yaml, contains('stage artifacts/sign-macos'));
+      expect(releaseMacosViolations(file, root: repoRoot()), isEmpty);
     });
 
     test('единый режим подписи Windows и выбор ZIP', () {

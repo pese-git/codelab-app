@@ -34,7 +34,14 @@ fvm dart run melos run build:macos:dmg
 
 ### Сборка в CI
 
-Джоб `build-desktop` workflow `release.yml` собирает приложение на раннере `macos-15` (`fvm flutter build macos --release`) с ad-hoc подписью без секретов, проверяет `lipo -archs` (в бинаре должны быть `arm64` и `x86_64`, то есть бинарь универсальный) и кладёт `.app` в промежуточный артефакт `build-desktop-macos-universal` (файл `codelab-app-macos-universal.app.zip`). Подпись Developer ID, нотаризация и `.dmg` выпуска появятся в задаче 2.10; сейчас их в CI нет. Подробности — [CI и выпуск](../../../docs/ops/ci-and-release.md#выпуск-по-тегу).
+В `release.yml` джоб `build-desktop` на `macos-15` собирает `codelab_app.app` с подписью ad hoc без секретов. Он проверяет через `lipo -archs`, что исполняемый файл содержит обе архитектуры (`arm64` и `x86_64`), и передаёт приложение в `codelab-app-macos-universal.app.zip`. Архив сохраняет права файлов и символьные ссылки фреймворков.
+
+Джоб `sign-macos` запускает `tool/release/macos.sh`. Скрипт собирает образ `CodeLab-<версия>-macos-universal.dmg` через `hdiutil` в двух режимах.
+
+- **Пробный запуск** (`workflow_dispatch`) сохраняет подпись ad hoc. Секреты Apple не нужны. Подпись Developer ID и нотаризация пропускаются, в журнале появляется предупреждение.
+- **Выпуск по тегу** требует Developer ID Application и ключ API App Store Connect даже для версий 0.x. Скрипт подписывает вложенный код, приложение с `Runner/Release.entitlements` и оба бинарника CLI. Он отправляет приложение и бинарники на нотаризацию через `notarytool`, прикрепляет билет к приложению, затем собирает, подписывает и нотаризует образ. Для `.app` и `.dmg` проверяются подпись, допуск Gatekeeper и прикреплённый билет. Ошибка подписи или нотаризации останавливает выпуск.
+
+В артефакт `sign-macos` и в `SHA256SUMS` входят образ и два отдельных файла для Apple Silicon — `codelab-<версия>-macos-arm64` и `codelab-agent-<версия>-macos-arm64`. До подключения `attest` публикация по тегу заблокирована. Подробности — [CI и выпуск](../../../docs/ops/ci-and-release.md#выпуск-по-тегу).
 
 Обычная сборка без упаковки, из `apps/codelab_desktop`:
 
