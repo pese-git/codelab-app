@@ -12,9 +12,9 @@
 //
 // Для чего: каждая функция возвращает строки `путь:номер: правило: …`;
 // пустой список — правило выполнено. Правила, относящиеся к ещё не
-// реализованным джобам (подпись `sign-*`, `attest`), проверяются только у
+// реализованным джобам (`attest`, `site-deploy`), проверяются только у
 // джобов, которые есть в файле; обязательны `verify`, `build-cli`,
-// `build-desktop`, `checksums`, `publish` (фазы 2а–2б).
+// `build-desktop`, `sign-macos`, обе ветки Windows, `checksums`, `publish`.
 //
 // Как использовать: `releaseXxxViolations(File, root: …)` для одного файла.
 import 'dart:io';
@@ -724,8 +724,9 @@ List<String> releaseSecretHandlingViolations(
           '$rel:${step.line}: $releaseSecretHandlingRule: секрет в тексте `run:` джоба `${job.id}`',
         );
       }
-      final cond = step.text('if') ?? '';
-      if (RegExp(r'^(\$\{\{\s*)?always\(\)(\s*\}\})?$').hasMatch(cond)) {
+      final cond = _condition(step.text('if'));
+      if (cond == 'always()' ||
+          (job.id == 'sign-macos' && cond == _macCleanup)) {
         cleanup = true;
       }
     }
@@ -817,6 +818,173 @@ String _condition(String? value) => (value ?? '')
     .replaceFirst(RegExp(r'^\$\{\{'), '')
     .replaceFirst(RegExp(r'\}\}$'), '')
     .replaceAll(RegExp(r'\s'), '');
+
+// Если checkout не состоялся, ещё нет ни скрипта очистки, ни ключей.
+const _macCleanup = "always()&&steps.checkout-macos.outcome=='success'";
+
+const _checksumsGate =
+    "!cancelled()&&needs.verify.result=='success'&&"
+    "needs.build-cli.result=='success'&&needs.build-desktop.result=='success'&&needs.sign-macos.result=='success'&&"
+    "(($_mode=='signed'&&needs.sign-windows.result=='success'&&needs.pack-windows.result=='skipped')||"
+    "(($_mode=='unsigned'||$_mode=='dry-run')&&needs.pack-windows.result=='success'&&needs.sign-windows.result=='skipped'))";
+
+/// D8, D19–D22. На теге нужны все секреты в первом шаге и при подписи.
+/// Пробный запуск собирает DMG без окружения release и без доступа к ключам.
+/// Проверяем рабочий граф и копии с подменой одного условия в каждом тесте.
+List<String> releaseMacosViolations(File file, {required String root}) {
+  final rel = p.relative(file.path, from: root);
+  final jobs = {for (final job in WorkflowLines.read(file).jobs) job.id: job};
+  final mac = jobs['sign-macos'];
+  final sums = jobs['checksums'];
+  if (mac == null) return ['$rel:1: нет `sign-macos`'];
+  if (sums == null) return ['$rel:1: нет `checksums`'];
+  final result = <String>[];
+  void issue(WorkflowJob job, String reason) {
+    result.add('$rel:${job.line}: macOS D19: `${job.id}` $reason');
+  }
+
+  const push = "github.event_name=='push'";
+  if (!_needs(mac).containsAll(['verify', 'build-cli', 'build-desktop']) ||
+      mac.scalar('runs-on') != 'macos-15' ||
+      _condition(mac.environment) != "$push&&'release'||''" ||
+      _jobKey(mac, 'if') != null ||
+      _data(mac.body).any((line) => line.startsWith('continue-on-error:'))) {
+    issue(mac, 'нужны обе сборки, macos-15 и окружение release только на теге');
+  }
+
+  bool artifact(WorkflowJob job, String action, String name, String path) =>
+      job.steps.any(
+        (s) =>
+            s.uses?.target.startsWith('actions/$action-artifact@') == true &&
+            s.text('if') == null &&
+            s.withValue('name') == name &&
+            s.withValue('path') == path,
+      );
+  for (final id in ['build-cli-macos-arm64', 'build-desktop-macos-universal']) {
+    if (!artifact(mac, 'download', id, 'inputs/$id')) {
+      issue(mac, 'нужен вход `$id`');
+    }
+  }
+  if (!artifact(mac, 'upload', mac.id, 'dist/*')) {
+    issue(mac, 'нужен артефакт sign-macos из dist');
+  }
+
+  const script = 'bash tool/release/macos.sh';
+  const secrets = {
+    'MACOS_CERTIFICATE_P12_BASE64',
+    'MACOS_CERTIFICATE_PASSWORD',
+    'APPSTORE_API_KEY_P8_BASE64',
+    'APPSTORE_KEY_ID',
+    'APPSTORE_ISSUER_ID',
+  };
+  final steps = mac.steps;
+  final first = steps.firstOrNull;
+  final check = first?.text('run') ?? '';
+  if (first == null ||
+      _condition(first.text('if')) != push ||
+      !check.contains('::error::') ||
+      !check.contains('missing=1') ||
+      !check.endsWith(r'exit "$missing"') ||
+      !check.contains('APPLE_TEAM_ID') ||
+      !secrets.every(check.contains)) {
+    issue(mac, 'на теге первый шаг обязан отклонить отсутствие секретов D21');
+  }
+  final checkout = steps.indexWhere(
+    (step) =>
+        step.text('id') == 'checkout-macos' &&
+        step.uses?.target.startsWith('actions/checkout@') == true &&
+        step.text('if') == null,
+  );
+  final signed = steps.indexWhere((s) => s.text('run') == '$script signed');
+  final cleanup = steps.indexWhere((s) => s.text('run') == '$script cleanup');
+  final smoke = steps.indexWhere(
+    (s) =>
+        s.text('if') == null &&
+        (s.text('run') ?? '').contains('tool/release/smoke_agent.dart'),
+  );
+  if (checkout < 1 ||
+      signed <= checkout ||
+      cleanup <= signed ||
+      smoke <= cleanup) {
+    issue(
+      mac,
+      'ожидается порядок checkout → подпись → очистка → дымовая проверка',
+    );
+  }
+  for (final mode in const {
+    'signed': push,
+    'dry-run': "github.event_name=='workflow_dispatch'",
+    'cleanup': _macCleanup,
+  }.entries) {
+    final calls = steps.where((s) => s.text('run') == '$script ${mode.key}');
+    if (calls.length != 1 ||
+        _condition(calls.single.text('if')) != mode.value) {
+      issue(mac, 'нужен один вызов `${mode.key}` при `${mode.value}`');
+    }
+  }
+
+  // Попадание даже одного дополнительного секрета в job.env или чужой шаг
+  // расширяет доступ, даже если ожидаемые пять переменных тоже на месте.
+  final secretRefs = RegExp(
+    r'\bsecrets\b',
+    caseSensitive: false,
+  ).allMatches(_data(mac.body).join('\n'));
+  if (secretRefs.length != 2 * secrets.length) {
+    issue(mac, 'секреты допустимы только в проверке и подписи');
+  }
+  for (final step in steps) {
+    if (step != first && step.text('run') != '$script signed') continue;
+    if (_condition(step.envValue('APPLE_TEAM_ID')) != 'vars.APPLE_TEAM_ID') {
+      issue(mac, 'не передан APPLE_TEAM_ID');
+    }
+    for (final key in secrets) {
+      if (_condition(step.envValue(key)) != 'secrets.$key') {
+        issue(mac, 'секрет `$key` должен поступать через env шага');
+      }
+    }
+  }
+
+  if (_jobKey(sums, 'continue-on-error') != null ||
+      !_needs(sums).contains(mac.id) ||
+      _condition(_jobKey(sums, 'if')) != _checksumsGate ||
+      !artifact(sums, 'download', mac.id, 'artifacts/sign-macos')) {
+    issue(sums, 'нужен успешный sign-macos и его артефакт');
+  }
+  // Имена должны участвовать в одном вызове stage, а не только встречаться
+  // в сообщении об ошибке или в перечне для другого источника.
+  final runs = sums.steps
+      .where((s) => s.text('run') != null && s.text('if') == null)
+      .map((s) => s.body.join('\n'));
+  final staging = runs
+      .expand((run) => run.replaceAll('\\\n', ' ').split('\n'))
+      .map((line) => line.trim().split(RegExp(r'\s+')))
+      .where(
+        (words) =>
+            words.length == 5 &&
+            words[0] == 'stage' &&
+            words[1] == 'artifacts/sign-macos',
+      );
+  if (!staging.any(
+    (words) => words.toSet().containsAll(const [
+      r'"codelab-$VERSION-macos-arm64"',
+      r'"codelab-agent-$VERSION-macos-arm64"',
+      r'"CodeLab-$VERSION-macos-universal.dmg"',
+    ]),
+  )) {
+    issue(sums, 'ожидаются только DMG и два бинарника из sign-macos');
+  }
+  // С появлением всех файлов D12 полнота уже не блокирует первый тег.
+  // До 3.5 явно останавливаем выпуск до publish.
+  final last = sums.steps.lastOrNull;
+  if (!jobs.containsKey('attest') &&
+      (last == null ||
+          _condition(last.text('if')) != push ||
+          last.text('continue-on-error') != null ||
+          !(last.text('run') ?? '').trim().endsWith('exit 1'))) {
+    issue(sums, 'до подключения attest выпуск по тегу должен останавливаться');
+  }
+  return result;
+}
 
 /// Проверка режима Windows от единственного решения в verify до публикации.
 ///
@@ -941,13 +1109,8 @@ List<String> releaseWindowsModeViolations(File file, {required String root}) {
   final sums = jobs['checksums'];
   if (sums != null) {
     final gate = _condition(_jobKey(sums, 'if'));
-    const requiredGate =
-        "!cancelled()&&needs.verify.result=='success'&&"
-        "needs.build-cli.result=='success'&&needs.build-desktop.result=='success'&&"
-        "(($_mode=='signed'&&needs.sign-windows.result=='success'&&needs.pack-windows.result=='skipped')||"
-        "(($_mode=='unsigned'||$_mode=='dry-run')&&needs.pack-windows.result=='success'&&needs.sign-windows.result=='skipped'))";
     if (!_needs(sums).containsAll(['verify', 'pack-windows', 'sign-windows']) ||
-        gate != requiredGate) {
+        gate != _checksumsGate) {
       issue(
         'checksums',
         'ожидаются success выбранной ветки, skipped другой и успех всех сборок',

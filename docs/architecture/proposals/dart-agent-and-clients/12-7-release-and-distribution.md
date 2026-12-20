@@ -62,8 +62,8 @@
 
 | `target` | Раннер | Подпись ОС |
 |---|---|---|
-| `macos-arm64` | `macos-14` | Developer ID Application, `--options runtime`, нотаризация |
-| `macos-x64` | `macos-13` | то же |
+| `macos-arm64` | `macos-15` | Developer ID Application, `--options runtime`, нотаризация |
+| `macos-x64` | целевая сборка 1.0, в текущем workflow отсутствует | то же |
 | `linux-x64` | `ubuntu-22.04` (glibc 2.35 — нижняя граница) | — |
 | `linux-arm64` | `ubuntu-22.04-arm` | — |
 | `windows-x64` | `windows-2022` | Authenticode по REL-4 |
@@ -526,14 +526,14 @@ Change `add-app-legal-page` его не расширяет: адреса стр�
 
 Ниже целевая схема. Текущее состояние `release.yml` описано в §74.2 `testing.md`. Пока
 провайдер Authenticode не выбран (Q11), `verify` блокирует `signed`. В `unsigned` можно
-подготовить ZIP, но выпуск по тегу блокирует отсутствие подписанных файлов macOS.
-Для публикации также предстоит реализовать `attest`.
+подготовить ZIP. На теге подпись Developer ID и нотаризация macOS обязательны в том числе для `0.x`.
+До подключения `attest` последний шаг `checksums` на теге блокирует публикацию.
 
 | Джоб | Окружение | Что делает |
 |---|---|---|
 | `verify` | — | аннотированный тег, коммит в `master`, зелёный CI, проверка версии и CHANGELOG, единый `windows_signing_mode` |
 | `build-cli`, `build-desktop` | — | нативные сборки, проверка архитектуры Windows, загрузка через `actions/upload-artifact` |
-| `sign-macos` | `release` | `codesign`, `notarytool`, `stapler`, сборка `.dmg` |
+| `sign-macos` | `release` только для тега | Сборка `.dmg` и подготовка CLI и агента. На теге применяются `codesign`, `notarytool` и `stapler` |
 | `sign-windows` | `release` | `signed`, подпись и проверка по REL-4, затем четыре ZIP |
 | `pack-windows` | — | `unsigned` и `dry-run`, четыре ZIP без секретов подписи и OIDC |
 | `checksums` | — | проверка комплекта, `SHA256SUMS` |
@@ -607,10 +607,11 @@ Change `add-app-legal-page` его не расширяет: адреса стр�
 * **`update-respects-pinned`**: `install.json` с `pinned` — `codelab update` код `0`, бинарь не
   тронут, HTTP-сервер не получил ни одного запроса; `--version` ставит и закрепляет новую
   версию.
-* **macOS**: `codesign --verify --strict --deep -vv` для `.app`, `codesign -dvv` содержит
+* **macOS**: `codesign --verify --strict -vv` для `.app`, `codesign -dvv` содержит
   `flags=0x10000(runtime)` и `Authority=Developer ID Application`, `spctl -a -vv -t exec` для
   `.app` и `spctl -a -vv -t open --context context:primary-signature` для `.dmg` — `accepted`,
-  `xcrun stapler validate` для обоих, `codesign --verify` и запуск `--version` для бинарей CLI.
+  `xcrun stapler validate` для обоих. Для CLI и агента — `codesign --verify`, затем
+  проверка версии через `codelab --version` и ACP `initialize` соответственно.
 * **Windows**. В `signed` до упаковки проверить `signtool verify /pa /v` и наличие отметки
   времени RFC 3161 у каждого файла из REL-4 на обеих архитектурах. В `unsigned` проверить
   предупреждение об отсутствии подписи и возможной блокировке запуска Windows.

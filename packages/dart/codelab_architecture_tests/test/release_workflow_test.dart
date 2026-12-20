@@ -8,9 +8,8 @@
 // том джобе или событие `pull_request` ломают цепочку поставки молча.
 //
 // Негативные пути идут на временных файлах, а не на настоящем workflow.
-// Правила `msix:create` и обращения с секретами условные («если есть такой
-// джоб или шаг»): их джобы появятся в 2.9–2.10, и до тех пор правила
-// выполняются пустым множеством шагов. Свойства безопасности (ревью 2б):
+// Общие правила секретов и MSIX проверяют существующие шаги, а отдельные
+// тесты D19–D22 требуют их наличия. Свойства безопасности (ревью 2б):
 // `prepare` без кэша, артефакты по явным именам, проверка тега и сумм.
 import 'dart:io';
 
@@ -1090,6 +1089,109 @@ void main() {
     });
   });
 
+  group('Подпись macOS и состав выпуска (D8, D13, D19–D22)', () {
+    final workflow = File(
+      p.join(repoRoot(), '.github', 'workflows', 'release.yml'),
+    ).readAsStringSync();
+
+    // Временная копия настоящего джоба позволяет проверить отказ при
+    // изменении одного условия, не дублируя граф и секреты в фикстуре.
+    void rejects(String job, Pattern original, String replacement) {
+      final start = workflow.indexOf('  $job:\n');
+      expect(start, greaterThan(0), reason: job);
+      final end = workflow.indexOf(RegExp(r'\n  [\w-]+:\n'), start);
+      final block = workflow.substring(start, end < 0 ? null : end);
+      final mutated = block.replaceFirst(original, replacement);
+      expect(mutated, isNot(block), reason: original.toString());
+      final file = write(workflow.replaceFirst(block, mutated));
+      expect(
+        releaseMacosViolations(file, root: root),
+        contains(contains('`$job`')),
+        reason: original.toString(),
+      );
+    }
+
+    test('обрыв сборки, неверный вход или выход запрещены', () {
+      rejects('sign-macos', 'build-cli, build-desktop', 'build-cli');
+      rejects('sign-macos', 'macos-15', 'ubuntu-24.04');
+      for (final name in [
+        'build-desktop-macos-universal',
+        'build-cli-macos-arm64',
+        'sign-macos',
+      ]) {
+        rejects('sign-macos', 'name: $name', 'name: other');
+      }
+      rejects('sign-macos', 'path: dist/*', 'path: inputs/*');
+      rejects(
+        'sign-macos',
+        '    steps:',
+        '    continue-on-error: true\n    steps:',
+      );
+    });
+
+    test('в пробном прогоне нет доступа к окружению и секретам', () {
+      rejects('sign-macos', RegExp(r'environment: .*'), 'environment: release');
+      rejects('sign-macos', "if: github.event_name == 'push'", 'if: always()');
+      rejects('sign-macos', '    steps:', r'''    env:
+      KEY: ${{ secrets.APPSTORE_KEY_ID }}
+    steps:''');
+      rejects(
+        'sign-macos',
+        "if: github.event_name == 'workflow_dispatch'",
+        'if: always()',
+      );
+    });
+
+    test('нет подмены подписи пробной сборкой и пропуска очистки', () {
+      const command = 'bash tool/release/macos.sh';
+      rejects('sign-macos', '$command signed', '$command dry-run');
+      rejects('sign-macos', '$command dry-run', '$command signed');
+      rejects('sign-macos', '$command cleanup', 'echo done');
+      rejects('sign-macos', 'if: always()', 'if: success()');
+      rejects('sign-macos', 'id: checkout-macos', 'id: other');
+      rejects('sign-macos', 'tool/release/smoke_agent.dart', 'other.dart');
+      rejects('sign-macos', 'missing=1', 'missing=0');
+      rejects('sign-macos', 'vars.APPLE_TEAM_ID', 'vars.OTHER');
+      rejects(
+        'sign-macos',
+        'secrets.MACOS_CERTIFICATE_PASSWORD',
+        'secrets.OTHER',
+      );
+    });
+
+    test('checksums требует успеха подписи и все три файла из sign-macos', () {
+      for (final bypass in ["'skipped'", "'failure'", "'success' || true"]) {
+        rejects(
+          'checksums',
+          "needs.sign-macos.result == 'success'",
+          "needs.sign-macos.result == $bypass",
+        );
+      }
+      rejects('checksums', 'name: sign-macos', 'name: build-cli-macos-arm64');
+      rejects(
+        'checksums',
+        'stage artifacts/sign-macos',
+        'stage artifacts/build-cli-macos-arm64',
+      );
+      for (final name in [
+        r'CodeLab-$VERSION-macos-universal.dmg',
+        r'codelab-$VERSION-macos-arm64',
+        r'codelab-agent-$VERSION-macos-arm64',
+      ]) {
+        rejects('checksums', name, 'other');
+      }
+    });
+
+    test('до подключения attest тег не открывает публикацию', () {
+      rejects(
+        'checksums',
+        '    steps:',
+        '    continue-on-error: true\n    steps:',
+      );
+      rejects('checksums', RegExp(r'exit 1(?![\s\S]*exit 1)'), 'exit 0');
+    });
+  });
+
   group('Режим подписи Windows (D8, D20)', () {
     // Проверяем копии рабочего графа. Если имя шага изменилось, мутация
     // обязана действительно изменить YAML, иначе тест даёт ложный успех.
@@ -1254,6 +1356,10 @@ void main() {
     // publish сверяет тег и суммы.
     test('свойства безопасности выпуска', () {
       expect(releaseSafetyViolations(file, root: repoRoot()), isEmpty);
+    });
+
+    test('подпись macOS, пробный DMG и полнота выпуска', () {
+      expect(releaseMacosViolations(file, root: repoRoot()), isEmpty);
     });
 
     test('единый режим подписи Windows и выбор ZIP', () {
