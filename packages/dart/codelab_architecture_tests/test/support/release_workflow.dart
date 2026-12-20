@@ -12,9 +12,9 @@
 //
 // Для чего: каждая функция возвращает строки `путь:номер: правило: …`;
 // пустой список — правило выполнено. Правила, относящиеся к ещё не
-// реализованным джобам (`attest`, `site-deploy`), проверяются только у
+// реализованным джобам (`site-deploy`), проверяются только у
 // джобов, которые есть в файле; обязательны `verify`, `build-cli`,
-// `build-desktop`, `sign-macos`, обе ветки Windows, `checksums`, `publish`.
+// `build-desktop`, `sign-macos`, обе ветки Windows, `checksums`, `attest`, `publish`.
 //
 // Как использовать: `releaseXxxViolations(File, root: …)` для одного файла.
 import 'dart:io';
@@ -74,13 +74,13 @@ const releaseWriteGrants = <String, Set<String>>{
 /// Правило свойств безопасности выпуска (D8, D14, D21).
 const releaseSafetyRule = 'свойства безопасности выпуска (D8, D14, D21)';
 
-/// Джобы, обязательные в фазе 2б (D8): `sign-*` и `attest` проверяются, если
-/// есть (фазы 2в и 3).
+/// Общий граф D8 и D26. Ветви подписи проверяются отдельно по D19а и D20.
 const requiredReleaseJobs = [
   'verify',
   'build-cli',
   'build-desktop',
   'checksums',
+  'attest',
   'publish',
 ];
 
@@ -217,10 +217,7 @@ List<String> releaseJobsViolations(File file, {required String root}) {
     for (final s in signs) s: builds,
     if (jobs.containsKey('checksums')) 'checksums': [...builds, ...signs],
     if (jobs.containsKey('attest')) 'attest': ['checksums'],
-    // `attest` — фаза 3 (D26): пока его нет, publish зависит только от
-    // checksums; когда он появится, правило потребует и его.
-    if (jobs.containsKey('publish'))
-      'publish': ['checksums', if (jobs.containsKey('attest')) 'attest'],
+    if (jobs.containsKey('publish')) 'publish': ['checksums', 'attest'],
   };
   requiredNeeds.forEach((id, deps) {
     final job = jobs[id]!;
@@ -233,7 +230,83 @@ List<String> releaseJobsViolations(File file, {required String root}) {
       }
     }
   });
+  final attest = jobs['attest'];
+  if (attest != null) {
+    final at = '$rel:${attest.line}: $releaseJobsRule: `attest`';
+    if (_condition(_jobKey(attest, 'if')) !=
+            "!cancelled()&&github.event_name=='push'&&needs.checksums.result=='success'" ||
+        _jobKey(attest, 'continue-on-error') != null) {
+      result.add('$at требует push, успешного checksums и отсутствия отмены');
+    }
+    if (!_attestationSteps(attest)) {
+      result.add(
+        '$at должен проверить release-files и аттестовать файлы из SHA256SUMS',
+      );
+    }
+    if (_publishMissingVerification(jobs['publish'])) {
+      result.add(
+        '$at требует инструкции gh attestation verify в примечании выпуска',
+      );
+    }
+  }
   return result;
+}
+
+// D14. Учитываем только текст внутри блока записи notes.md. В том же
+// шаге могут быть диагностические echo, которые читатель выпуска не увидит.
+bool _publishMissingVerification(WorkflowJob? publish) {
+  if (publish == null) return false;
+  for (final step in publish.steps) {
+    if (step.text('run') == null) continue;
+    final lines = step.body.map((line) => line.trim()).toList();
+    final start = lines.indexOf(r'cat >> "$RUNNER_TEMP/notes.md" <<NOTE');
+    if (start < 0) continue;
+    final end = lines.indexOf('NOTE', start + 1);
+    if (end > start &&
+        lines
+            .sublist(start + 1, end)
+            .any(
+              (line) => line.contains(
+                r'gh attestation verify <файл> --repo $GITHUB_REPOSITORY',
+              ),
+            )) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// D26. Загружаем манифест только из текущего запуска. Дополнительные
+// входы download-artifact (например, run-id) могут подменить источник.
+// Внешние actions закрепляет общий pinViolations (D2).
+bool _attestationSteps(WorkflowJob job) {
+  final steps = job.steps;
+  if (steps.length != 3 ||
+      steps.any(
+        (step) =>
+            step.text('if') != null || step.text('continue-on-error') != null,
+      )) {
+    return false;
+  }
+  final [download, verify, attest] = steps;
+  bool action(WorkflowStep step, String name, String inputs) {
+    final target = step.uses?.target;
+    return target != null &&
+        target.startsWith('actions/$name@') &&
+        step.text('with') == inputs;
+  }
+
+  return action(
+        download,
+        'download-artifact',
+        'name: release-files path: release',
+      ) &&
+      verify.text('run') == 'cd release && sha256sum -c SHA256SUMS' &&
+      action(
+        attest,
+        'attest-build-provenance',
+        'subject-checksums: release/SHA256SUMS create-storage-record: false',
+      );
 }
 
 /// Нарушения прав записи: `permissions:` верхнего уровня — только
@@ -250,6 +323,14 @@ List<String> releasePermissionsViolations(File file, {required String root}) {
     );
   }
   for (final job in wf.jobs) {
+    if (job.id == 'attest' &&
+        !_data(
+          job.permissions,
+        ).toSet().containsAll(['id-token: write', 'attestations: write'])) {
+      result.add(
+        '$rel:${job.line}: $releasePermissionsRule: `attest` требует id-token: write и attestations: write',
+      );
+    }
     final grants = releaseWriteGrants[job.id] ?? const <String>{};
     for (final l in _data(job.permissions)) {
       if (l.contains('write-all')) {
@@ -833,6 +914,7 @@ const _macTag = "($_macMode=='signed'||$_macMode=='unsigned')";
 const _publishGate =
     "!cancelled()&&github.event_name=='push'&&"
     "needs.verify.result=='success'&&needs.checksums.result=='success'&&"
+    "needs.attest.result=='success'&&"
     "$_macTag&&($_mode=='signed'||$_mode=='unsigned')";
 
 // D19а, D20. Для обеих платформ режим определяется один раз общим шагом.
@@ -1036,16 +1118,6 @@ List<String> releaseMacosViolations(File file, {required String root}) {
       publish,
       'ожидаются режим macOS из verify и предупреждение Gatekeeper',
     );
-  }
-  // С появлением всех файлов D12 полнота уже не блокирует первый тег.
-  // До 3.5 явно останавливаем выпуск до publish.
-  final last = sums.steps.lastOrNull;
-  if (!jobs.containsKey('attest') &&
-      (last == null ||
-          _condition(last.text('if')) != push ||
-          last.text('continue-on-error') != null ||
-          !(last.text('run') ?? '').trim().endsWith('exit 1'))) {
-    issue(sums, 'до подключения attest выпуск по тегу должен останавливаться');
   }
   return result;
 }

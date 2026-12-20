@@ -1,8 +1,7 @@
 // Сторож workflow выпуска: требования `release-pipeline` «Workflow выпуска»,
 // «Артефакты выпуска» (параметры `msix:create`), «Подпись и нотаризация
 // артефактов» (секреты через `env:`, очистка), «Аттестации происхождения»
-// (права) — change `harden-ci-and-add-release-pipeline`, D4, D8, D9, D15,
-// D21, задача 2.6.
+// — change `harden-ci-and-add-release-pipeline`, D4, D8, D9, D15, D21, D26.
 //
 // Почему сторож: выпуск подписывает и публикует артефакты, а секрет не в
 // том джобе или событие `pull_request` ломают цепочку поставки молча.
@@ -18,6 +17,7 @@ import 'package:test/test.dart';
 
 import 'support/release_workflow.dart';
 import 'support/repo_root.dart';
+import 'support/workflow_hygiene.dart';
 
 const _sha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 
@@ -43,7 +43,8 @@ const _attest =
     '''
   attest:
     needs: [checksums]
-    if: github.event_name == 'push' && needs.checksums.result == 'success'
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.checksums.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -166,8 +167,8 @@ String _armDesktop({
     '        run: |\n$check'
     '${msixStep ? '      - name: Архитектура пакета MSIX\n        $msixIf\n$msixExtra        shell: pwsh\n        run: |\n$msix' : ''}';
 
-/// Минимально верный образец workflow выпуска (фаза 2б: `verify`,
-/// `build-cli`, `build-desktop`, `checksums`, `publish`) плюс добавки джобов.
+/// Основа временных файлов. Для полного графа D26 передайте `_attest`
+/// в `extraJobs` и соответствующий ему `publish`.
 String _release({
   String on = "  push:\n    tags: ['v*']\n  workflow_dispatch:\n",
   String extraJobs = '',
@@ -229,8 +230,13 @@ void main() {
         "== 'push'",
         "== 'push' && needs.attest.result == 'success'",
       );
+  const verifyCommand =
+      r'gh attestation verify <файл> --repo $GITHUB_REPOSITORY';
   final publishWithAttest =
-      '$publishGate      - run: echo "gh attestation verify FILE --repo OWNER/REPO"\n';
+      '$publishGate      - run: |\n'
+      '          cat >> "\$RUNNER_TEMP/notes.md" <<NOTE\n'
+      '          - Проверка происхождения: $verifyCommand\n'
+      '          NOTE\n';
 
   group('образец (временные файлы)', () {
     test('образец до D20 проходит базовые проверки', () {
@@ -317,6 +323,7 @@ void main() {
     List<String> violations(String text) {
       final file = write(text);
       return [
+        ...pinViolations([file], root: root),
         ...releaseJobsViolations(file, root: root),
         ...releasePermissionsViolations(file, root: root),
         ...releaseSafetyViolations(file, root: root),
@@ -336,6 +343,9 @@ void main() {
 
     for (final (before, after) in [
       ('needs: [checksums]', 'needs: [verify]'),
+      ('!cancelled() && ', ''),
+      ('path: release', 'path: release\n          run-id: 123'),
+      ('path: release', 'path: elsewhere'),
       ("== 'push'", "== 'workflow_dispatch'"),
       ("== 'push'", "== 'push' || true"),
       ("== 'success'", "== 'failure'"),
@@ -372,6 +382,16 @@ void main() {
         _attest,
       ).replaceFirst('gh attestation verify', 'gh version');
       expect(violations(changed), isNotEmpty);
+    });
+
+    test('команда в журнале после NOTE не попадает в примечание выпуска', () {
+      final changed = sample(_attest)
+          .replaceFirst(verifyCommand, 'gh version')
+          .replaceFirst(
+            '          NOTE\n',
+            '          NOTE\n          echo "$verifyCommand"\n',
+          );
+      expect(violations(changed), contains(contains('gh attestation verify')));
     });
 
     test(
@@ -945,7 +965,7 @@ void main() {
     });
 
     // D13 и D26: к аттестациям и публикации допускается только комплект
-    // checksums. До фазы 3 проверяем attest на временном образце.
+    // checksums. Изолированно проверяем выбор входа каждого джоба.
     String downstream(String job, String name, {String step = ''}) {
       final steps =
           '      - uses: actions/download-artifact@$_sha # v4.3.0\n'
@@ -1505,7 +1525,8 @@ void main() {
         "needs.checksums.result == 'failure'",
         "($passed || true)",
       ]) {
-        rejects(passed, bypass, 'publish');
+        const prefix = "needs.verify.result == 'success' && ";
+        rejects('$prefix$passed', '$prefix$bypass', 'publish');
       }
     });
   });
