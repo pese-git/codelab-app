@@ -49,12 +49,14 @@
 
 **События.** Только `push` тегов `v*` и `workflow_dispatch`. События `pull_request`, `schedule` и `push` веток НЕ SHALL встречаться.
 
+**Независимость выпуска приложений.** Создание черновика НЕ SHALL требовать настройки реестра образов сайта или выполнения `site-deploy`. Указанные ниже ограничения для `site-deploy` действуют только при подключении публикации сайта по отдельному change `add-site-harbor-deployment`.
+
 **Права и секреты.**
 - `permissions:` верхнего уровня — `contents: read`.
 - Права записи SHALL получать только:
   - `publish` — `contents: write`;
   - `attest` — `id-token: write` и `attestations: write`;
-  - `site-deploy` — `id-token: write` и `attestations: write`, только если включена аттестация образа сайта (project-site «Публикация сайта при выпуске»);
+  - `site-deploy` — `id-token: write` и `attestations: write`, только если включена аттестация образа сайта;
   - `sign-windows` — `id-token: write`, только если подпись Authenticode идёт через OIDC (design.md, Q11 (а)).
 - `verify` — `actions: read`.
 - Ссылки `${{ secrets.… }}`, кроме `secrets.GITHUB_TOKEN`, SHALL встречаться только в джобах `sign-macos`, `sign-windows` и `site-deploy`. Окружение `release` SHALL использоваться только на теге в `publish`, `site-deploy` и при подписи в режиме `signed` соответствующей платформы.
@@ -68,7 +70,7 @@
   - `sign-macos`, `sign-windows` и `pack-windows` зависят от сборок и получают режим своей платформы из `verify`;
   - `checksums` зависит от `verify`, всех сборок, `sign-macos` и обеих ветвей Windows. Условие запуска SHALL явно требовать успеха `verify`, сборок, `sign-macos` и выбранной ветви Windows, статус `skipped` у второй ветви и отсутствие отмены запуска;
   - `attest` зависит от успешного `checksums`, `publish` — от успешных `checksums` и `attest` и получает оба режима от `verify`. Пропуск невыбранной ветви НЕ SHALL блокировать эти джобы.
-- `publish`, `attest` и `site-deploy` SHALL выполняться только для события `push` тега.
+- `publish` и `attest` SHALL выполняться только для события `push` тега.
 
 #### Scenario: Форма workflow выпуска
 - **WHEN** тест сторожа читает `.github/workflows/release.yml`
@@ -80,6 +82,10 @@
   - ни один `runs-on` не оканчивается на `-latest`;
   - у `publish` есть условие на событие `push`
 
+#### Scenario: Выпуск приложений без публикации сайта
+- **WHEN** отправлен корректный тег выпуска, выполнены условия `verify`, `checksums` и `attest`, а публикация сайта не подключена
+- **THEN** `publish` может создать черновик без настроек сайта, секретов реестра и результата `site-deploy`
+
 #### Scenario: Секрет вне подписывающего джоба
 - **WHEN** джоб `build-desktop` ссылается на `secrets.MACOS_CERTIFICATE_P12_BASE64`
 - **THEN** `fvm dart run melos run guard` падает и называет джоб и секрет
@@ -90,7 +96,7 @@
 
 #### Scenario: Пробный прогон ничего не публикует
 - **WHEN** `release.yml` запущен через `workflow_dispatch` на ветке `develop`
-- **THEN** джобы сборки, `sign-macos` в пробном режиме, `pack-windows` и `checksums` выполняются без секретов выпуска, `sign-windows` пропущен, а артефакты доступны как артефакты запуска. `publish`, `attest` и `site-deploy` пропущены (`skipped`), GitHub Release не создаётся
+- **THEN** джобы сборки, `sign-macos` в пробном режиме, `pack-windows` и `checksums` выполняются без секретов выпуска, `sign-windows` пропущен, а артефакты доступны как артефакты запуска. `publish` и `attest` пропущены (`skipped`), GitHub Release не создаётся
 
 ### Requirement: Проверка тега до сборки
 Джоб `verify` SHALL до запуска джобов сборки проверять для события `push` тега (design.md, D10):
@@ -316,7 +322,7 @@
 - **THEN** секреты передаются через `env:` шага, а не подставляются в текст команды `run:`, и есть шаг очистки с `if: always()` (`release_workflow_test.dart`)
 
 ### Requirement: Аттестации происхождения
-Джоб `attest` SHALL после `checksums` и до `publish` создавать аттестацию происхождения `actions/attest-build-provenance` для каждого файла из `SHA256SUMS` (design.md, D26; §12.7.6). Права `id-token: write` и `attestations: write` SHALL быть только у этого джоба; исключения — названные в «Workflow выпуска» `site-deploy` (аттестация образа сайта) и `sign-windows` (только `id-token: write` при OIDC). Для `workflow_dispatch` джоб НЕ SHALL выполняться. SBOM НЕ SHALL создаваться.
+Джоб `attest` SHALL после `checksums` и до `publish` создавать аттестацию происхождения `actions/attest-build-provenance` для каждого файла из `SHA256SUMS` (design.md, D26; §12.7.6). Права `id-token: write` и `attestations: write` SHALL быть только у этого джоба; исключения — названные в «Workflow выпуска» `site-deploy` (только при включённой аттестации образа сайта) и `sign-windows` (только `id-token: write` при OIDC). Для `workflow_dispatch` джоб НЕ SHALL выполняться. SBOM НЕ SHALL создаваться.
 
 #### Scenario: Аттестация каждого файла
 - **WHEN** выпуск `v0.2.0` опубликован
@@ -324,7 +330,7 @@
 
 #### Scenario: Права аттестации только у attest
 - **WHEN** тест сторожа читает `release.yml`
-- **THEN** `attestations: write` есть только у `attest` и `site-deploy`, а `id-token: write` — только у `attest`, `site-deploy` и `sign-windows` (`release_workflow_test.dart`)
+- **THEN** `attestations: write` и `id-token: write` есть у `attest`. Для `sign-windows` допустим только `id-token: write` при OIDC, для `site-deploy` оба права допустимы только при аттестации образа сайта. Другим джобам оба права запрещены (`release_workflow_test.dart`)
 
 ### Requirement: GitHub Release выпуска
 Джоб `publish` SHALL работать в окружении `release` и создавать GitHub Release тега командой `gh release create`, без сторонних actions (design.md, D14):

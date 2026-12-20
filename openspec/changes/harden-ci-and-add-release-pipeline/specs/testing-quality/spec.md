@@ -9,7 +9,7 @@
 
   Обе экосистемы — с `target-branch: develop`. Экосистему `pub` файл НЕ SHALL объявлять;
 - активация FVM SHALL указывать явную версию, заданную в одном месте — `prepare`;
-- каждый workflow SHALL задавать `permissions:` на верхнем уровне без прав записи; права записи (`write`) SHALL встречаться только на уровне джоба и только в джобах `release.yml`, названных требованием `release-pipeline` «Workflow выпуска»: `publish`, `attest` и `site-deploy` — `contents`/`attestations`/`id-token` по этому требованию, `sign-windows` — только `id-token: write` (Authenticode через OIDC, design.md, Q11 (а));
+- каждый workflow SHALL задавать `permissions:` на верхнем уровне без прав записи; права записи (`write`) SHALL встречаться только на уровне джоба и только в джобах `release.yml`, названных требованием `release-pipeline` «Workflow выпуска»: `publish` — `contents: write`, `attest` — `attestations: write` и `id-token: write`, те же два права для `site-deploy` допустимы только при подключении аттестации образа сайта, `sign-windows` — только `id-token: write` (Authenticode через OIDC, design.md, Q11 (а));
 - каждый шаг `actions/checkout` SHALL задавать `persist-credentials: false`;
 - каждый джоб SHALL задавать `timeout-minutes`;
 - в workflow с событием `workflow_dispatch` группа `concurrency` SHALL включать `github.run_id` для этого события: два ручных запуска одной ветки не вытесняют и не отменяют друг друга;

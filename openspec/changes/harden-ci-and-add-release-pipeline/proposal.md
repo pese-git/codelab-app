@@ -21,7 +21,7 @@
 
 ## What Changes
 
-Решения владельца от 2026-12-07 (design.md, D17, D19–D27) включают в охват подпись Developer ID и нотаризацию macOS (ключ API App Store Connect), Authenticode для Windows (способ — Q11), первоначально подписанный MSIX, образ сайта в Harbor и аттестации происхождения. Учётные данные заводит владелец по runbook `docs/ops/ci-and-release.md` (D25); агенты их не создают.
+Решения владельца от 2026-12-07 (design.md, D19–D27) включают в охват подпись Developer ID и нотаризацию macOS (ключ API App Store Connect), Authenticode для Windows (способ — Q11), первоначально подписанный MSIX и аттестации происхождения. Учётные данные заводит владелец по runbook `docs/ops/ci-and-release.md` (D25); агенты их не создают.
 
 **Фаза 1 — укрепление существующего CI.** Поставляется независимо от фазы 2.
 - Все внешние actions закрепляются по полному SHA с комментарием-тегом (D2). Dependabot обновляет `github-actions` и `npm` в `site/`.
@@ -53,9 +53,7 @@
 - **Согласованность версии** проверяет `tool/release/release_version.dart` в каждом прогоне `guard` (D11). Правка `CHANGELOG.md` и новостей запускает `guard`.
 - Сторож проверяет форму `release.yml`. Правило «macOS только в `app-e2e-macos.yml`» расширяется на `release.yml` (D15).
 
-**Фаза 3** (D17, D26):
-- публикация сайта джобом `site-deploy` после `publish` (`[site]`): образ OCI со статикой `site/` пушится в Harbor владельца под robot-учётной записью, тег — версия выпуска. Доставка образа на хост — вне репозитория (Q4b);
-- аттестации происхождения `actions/attest-build-provenance`.
+**Фаза 3** (D26) добавляет аттестации происхождения файлов выпуска через `actions/attest-build-provenance`.
 
 **Настройки GitHub** выполняет владелец по `docs/ops/ci-and-release.md` (D27):
 - раздельные rulesets: `develop` — `ci`; `master` — `ci` и три `app-e2e-*`, только merge commit;
@@ -70,6 +68,7 @@
 
 ## Не входит
 
+- Публикация сайта в Harbor перенесена в [`add-site-harbor-deployment`](../add-site-harbor-deployment/proposal.md) (D17). Первый выпуск приложений и архивация этого change от неё не зависят. Проверка сайта в CI и новость выпуска сохраняются.
 - Подпись `SHA256SUMS` ключом P-256, каналы `stable`/`beta`/`pinned`, `<base>`, `install.sh`/`install.ps1`, самообновление, App Store и App Sandbox — задача 9.4 по §12.7, отдельный change.
 - Версии пакетов через `melos version` по пакетам — отдельный change (решение владельца). Общего файла версии и проверки версий библиотек здесь нет.
 - Автоматическая постановка тега и автоматический обратный merge в `develop` (D9).
@@ -85,7 +84,6 @@
 ### Modified Capabilities
 
 - `testing-quality` — ADDED «Гигиена workflow CI»; MODIFIED «Непрерывная интеграция» (macOS-хосты допустимы и в `release.yml`).
-- `project-site` — ADDED «Публикация сайта при выпуске».
 
 ## Impact
 
@@ -94,7 +92,7 @@
   - новые `.github/workflows/release.yml` и `.github/dependabot.yml`;
   - файлы вне пакетов дают полный прогон `ci.yml` — ожидаемо.
 - **Инструменты:** новый каталог `tool/release/` (`release_version.dart`, `release_check.dart`; только `dart:io`). Правило `guard` в `tool/ci/ci_scope.dart`.
-- **Упаковка:** параметры диагностической сборки MSIX передаются аргументами `msix:create` (D20). `msix_config` для разработки не меняется, кроме возможного ключа `publisher` по задаче 2.9. Новый `site/Dockerfile` — образ сайта (D17). `project.pbxproj`, entitlements и `lib/` не меняются.
+- **Упаковка:** параметры диагностической сборки MSIX передаются аргументами `msix:create` (D20). `msix_config` для разработки не меняется, кроме возможного ключа `publisher` по задаче 2.9. `project.pbxproj`, entitlements и `lib/` не меняются.
 - **Тесты:** в `packages/dart/codelab_architecture_tests/test/` — новые `workflow_hygiene_test.dart`, `release_version_test.dart`, `release_workflow_test.dart`, правки `ci_scope_test.dart`. `rules.dart` и `pubspec_allowlist_test.dart` не меняются.
 - **Граф пакетов** в `README.md` не меняется.
 - **Документы:** `docs/ops/ci-and-release.md` (новый), `docs/ops/README.md`, `docs/architecture/testing.md` §74, §12.7.2 и §12.7.8, README сторожа и `apps/codelab_desktop/{macos,windows,linux}/README.md`, `AGENTS.md` §22 (после одобрения).

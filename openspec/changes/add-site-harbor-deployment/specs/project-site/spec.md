@@ -1,9 +1,9 @@
 ## ADDED Requirements
 
 ### Requirement: Публикация сайта при выпуске
-Сайт SHALL выпускаться только джобом `site-deploy` workflow `.github/workflows/release.yml` — образом OCI в реестр Harbor владельца (design.md change `harden-ci-and-add-release-pipeline`, D17).
+Сайт SHALL выпускаться только джобом `site-deploy` workflow `.github/workflows/release.yml` — образом OCI в реестр Harbor владельца (design.md change `add-site-harbor-deployment`, D17).
 
-**Когда запускается.** Только для события `push` тега `v*` и только после успешного джоба `publish`. Пробный прогон `workflow_dispatch` НЕ SHALL публиковать сайт. Джоб `site` в `ci.yml` по-прежнему НЕ SHALL публиковать сайт («Проверка сайта в CI»).
+**Когда запускается.** Только для события `push` тега `v*` и только после успешного джоба `publish`. Создание черновика выпуска приложений НЕ SHALL зависеть от доступности Harbor или результата `site-deploy`. Пробный прогон `workflow_dispatch` НЕ SHALL публиковать сайт. Джоб `site` в `ci.yml` по-прежнему НЕ SHALL публиковать сайт («Проверка сайта в CI»).
 
 **Сборка сайта.** `npm ci --ignore-scripts` и `npm run verify` в `site/` на Node из `site/.nvmrc`. `SITE_URL` и `SITE_BASE` берутся из переменных репозитория (`vars.`).
 
@@ -11,6 +11,8 @@
 - базовый образ закреплён по digest (`@sha256:`);
 - сервер работает не от root;
 - внутри — только содержимое `site/dist` и конфигурация сервера.
+
+Сервер SHALL отдавать статику с учётом `SITE_BASE`.
 
 **Теги:**
 - тег версии выпуска `<версия>` обязателен;
@@ -24,7 +26,7 @@
 
 **Результат.** После push джоб SHALL записать в Step Summary ссылку на образ по digest.
 
-**Аттестация образа** — опциональна; если включена, права `id-token: write` и `attestations: write` есть только у `site-deploy`.
+**Аттестация образа** опциональна. Джоб `site-deploy` НЕ SHALL получать права `id-token: write` и `attestations: write` без аттестации образа. Права задания `attest` для файлов выпуска приложений остаются прежними.
 
 Доставка образа на хост — вне репозитория (design.md, Q4b).
 
@@ -39,6 +41,10 @@
 #### Scenario: Базовый образ закреплён
 - **WHEN** тест сторожа читает `site/Dockerfile`
 - **THEN** каждая строка `FROM` содержит `@sha256:` и есть инструкция `USER` с непривилегированным пользователем (`release_workflow_test.dart`)
+
+#### Scenario: Публикация сайта не блокирует создание черновика
+- **WHEN** `publish` создал черновик, а отправка образа в Harbor завершилась ошибкой
+- **THEN** `site-deploy` завершается ошибкой, созданный черновик остаётся доступен владельцу
 
 #### Scenario: Красный publish не публикует сайт
 - **WHEN** `publish` завершился ошибкой
