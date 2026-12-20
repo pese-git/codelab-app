@@ -503,7 +503,7 @@ gh release create "$TAG" --draft --title "CodeLab $V" --notes-file notes.md [--p
   - подпись, нотаризация и их проверка пропускаются с `::warning::unsigned dry-run build`.
 
   В CI подпись каждой платформы впервые проверяется на первом подписанном для неё выпуске по тегу (2.14). До него владелец проверяет учётные данные по runbook (D25).
-- **Окружение macOS.** Окружение `release`, проверка и передача секретов Apple допустимы только при `github.event_name == 'push' && needs.verify.outputs.macos_signing_mode == 'signed'`. Иначе имя окружения пустое. До 2.10б существующее выражение проверяет только `push`. В [пробном прогоне 50654265410](https://github.com/pese-git/codelab-app/actions/runs/50654265410/job/156307184226) GitHub принял пустое имя окружения. Режимы на теге проверяются по 2.14.
+- **Окружение macOS.** Окружение `release`, проверка и передача секретов Apple допустимы только при `github.event_name == 'push' && needs.verify.outputs.macos_signing_mode == 'signed'`. Иначе имя окружения пустое. GitHub принял пустое имя окружения при ручном запуске [до 2.10б](https://github.com/pese-git/codelab-app/actions/runs/50654265410/job/156307184226) и [после 2.10б](https://github.com/pese-git/codelab-app/actions/runs/50665664127/job/156343110669). В обоих случаях проверка учётных данных и подпись пропущены. Режимы на теге проверяются по 2.14.
 
 **Ревью.** Окружение требует одобрения владельца на каждое развёртывание. Одобрение подписи нужно только платформам с `signed`. Даже при двух `unsigned` сохраняются окружение `release` и одобрение для `publish` и `site-deploy`. Джоб `publish` не запрашивает секретов Apple.
 
