@@ -31,6 +31,10 @@
 Одна версия на релиз для всех артефактов: `codelab`, `codelab-agent` и app выпускаются вместе из
 одного тега `vX.Y.Z` (версия ACP и схемы конфигурации — отдельные и в номер не входят).
 
+В текущем `release.yml` пять целей CLI и агента и четыре цели приложения. В черновик GitHub
+Release входят 13 файлов и манифест `SHA256SUMS` (§12.7.8). Ниже показана целевая раскладка
+для 1.0 с каналами обновления и отдельными подписями манифестов.
+
 **Раскладка источника релизов.** `<base>` — константа сборки `kUpdateBaseUrl` (§12.6.4),
 статический HTTPS-хостинг без серверной логики (конкретный домен — открытый вопрос, [§11](11-assumptions-and-open-questions.md)).
 
@@ -63,15 +67,15 @@
 | `target` | Раннер | Подпись ОС |
 |---|---|---|
 | `macos-arm64` | `macos-15` | Developer ID Application, `--options runtime`, нотаризация по REL-4 |
-| `macos-x64` | целевая сборка 1.0, в текущем workflow отсутствует | то же |
 | `linux-x64` | `ubuntu-22.04` (glibc 2.35 — нижняя граница) | — |
 | `linux-arm64` | `ubuntu-22.04-arm` | — |
 | `windows-x64` | `windows-2022` | Authenticode по REL-4 |
 | `windows-arm64` | `windows-11-arm`, `PROCESSOR_ARCHITECTURE=ARM64` на уровне джоба | Authenticode по REL-4 |
 
 На Windows один ZIP для каждой архитектуры содержит `codelab.exe` и `codelab-agent.exe`.
-На macOS и Linux каждый бинарь поставляется отдельно без архива. Голый Mach-O нельзя
-сшить (`stapler`) с тикетом нотаризации. В режиме `signed` бинарь отправляется в `notarytool` в zip, тикет
+На macOS и Linux каждый бинарь поставляется отдельно без архива. Для macOS отдельно
+выпускаются только бинарники arm64. Приложение в DMG поддерживает arm64 и x86_64.
+Отдельный Mach-O нельзя сшить (`stapler`) с тикетом нотаризации. В режиме `signed` бинарь отправляется в `notarytool` в zip, тикет
 проверяется Gatekeeper онлайн; `curl` не ставит атрибут карантина, поэтому установка скриптом
 без сети тикета не требует. musl (Alpine) не поддерживается: бинарь `dart compile exe` связан с
 glibc.
@@ -89,10 +93,9 @@ Git Bash на ARM-раннере видят `AMD64`. Без переменной
 в `AppxManifest.xml` диагностического MSIX (D4, D6).
 Как это устроено в workflow — [`testing.md` §74.2](../../testing.md).
 
-**App.** До первого релиза: идентификатор пакета `com.example.codelabApp` и
-`PRODUCT_COPYRIGHT` в `apps/codelab_desktop/macos/Runner/Configs/AppInfo.xcconfig` заменяются
-постоянными (обратный домен владельца — [§11](11-assumptions-and-open-questions.md)); каталоги `windows/` и `linux/` создаются
-`flutter create --platforms windows,linux`.
+**App.** Идентификатор приложения `com.openidealab.codelab` задан для macOS в
+`apps/codelab_desktop/macos/Runner/Configs/AppInfo.xcconfig` и для Linux в
+`apps/codelab_desktop/linux/CMakeLists.txt`.
 
 * **macOS** — `flutter build macos --release` (universal). В `unsigned` и `dry-run` образ DMG
   содержит приложение с исходной подписью ad hoc без Developer ID и нотаризации.
@@ -112,10 +115,10 @@ Git Bash на ARM-раннере видят `AMD64`. Без переменной
   Публикация MSIX отложена до отдельного решения. Только в ручном пробном прогоне после
   загрузки исходного каталога для ZIP нативный раннер собирает отдельный диагностический
   MSIX без подписи. В суммы, аттестации и выпуск он не входит.
-* **Linux** — `flutter build linux --release`; `.tar.gz` с каталогом `bundle/` и `.deb`
-  (`Depends: libgtk-3-0, libstdc++6`, установка в `/opt/codelab`, `.desktop` и значок). Подписи
-  уровня ОС нет: целостность — подписанный `SHA256SUMS` и происхождение (§12.7.6). AppImage —
-  Could, после первого релиза.
+* **Linux** — `flutter build linux --release`. Скрипт `scripts/package_linux.sh` упаковывает
+  содержимое `bundle/` в `.tar.gz` и собирает `.deb` с установкой в `/opt/codelab-app`,
+  файлом `.desktop` и значком. Подписи уровня ОС нет. Для проверки файлов выпуска служат
+  `SHA256SUMS` и аттестация происхождения (§12.7.6). AppImage в комплект не входит.
 
 App (`apps/codelab_desktop`) не использует `google_fonts` с загрузкой шрифтов во время работы: шрифты — ассеты
 сборки (иначе app делает сетевой запрос, не описанный в политике, §12.7.7).
@@ -280,15 +283,15 @@ Actions из тега, подписанное происхождение, кот
 сборка выносится в отдельный переиспользуемый workflow без секретов, подпись — в джоб окружения
 `release`, который получает только артефакты.
 
-* Происхождение — in-toto statement с предикатом SLSA v1 через
-  `actions/attest-build-provenance` на каждый файл из `SHA256SUMS`: коммит, тег, путь и ref
-  workflow, id запуска, образ раннера, версии Flutter и Dart из `.fvmrc`, SHA-256 `pubspec.lock`.
-* Файл `provenance.intoto.jsonl` лежит в каталоге релиза и попадает в `SHA256SUMS`.
-  Проверка пользователем — `gh attestation verify <файл> --repo <владелец>/<репозиторий>`
-  (документирована в `docs/release/verify.md`); установщик и самообновление её не вызывают.
-* Тег — аннотированный, на коммит в `main` с зелёными обязательными джобами CI (§9.5);
-  иначе `release.yml` падает до сборки.
-* Побитовая воспроизводимость не обещается; ночной джоб `release-rebuild-diff` пересобирает
+* В текущем workflow `actions/attest-build-provenance` создаёт одну аттестацию происхождения
+  с предикатом SLSA v1 для всех файлов из `SHA256SUMS`. Сам манифест в неё не входит.
+  Проверка каждого файла — `gh attestation verify <файл> --repo <владелец>/<репозиторий>`
+  ([инструкция](../../../ops/ci-and-release.md#выпуск-по-тегу)).
+* В целевой схеме 1.0 предусмотрены дополнительные сведения о раннере, версиях Flutter и Dart
+  и SHA-256 `pubspec.lock`, файл `provenance.intoto.jsonl` в каталоге версии и его контрольная сумма.
+* Владелец ставит аннотированный тег на merge commit в `master` (§9.5). До сборки `verify`
+  проверяет тип тега, вхождение коммита в `master` и успешный статус `ci` для его SHA.
+* Побитовая воспроизводимость не обещается; в целевой схеме ночной джоб `release-rebuild-diff` пересобирает
   CLI из последнего тега и публикует отличия как отчёт без блокировки.
 
 ## 12.7.7. Конфиденциальность
@@ -502,18 +505,19 @@ Change `add-app-legal-page` его не расширяет: адреса стр�
   minor-версией, но не patch-версией. Сейчас это одна команда — `codelab serve` → `codelab-agent
   serve`; она снимается первой minor-версией после условия удаления Python-агента (change
   `retire-python-agent`, D11; решение пользователя 2026-11-10, Q3).
-* **CHANGELOG.md** в формате Keep a Changelog: раздел `## [X.Y.Z] - YYYY-MM-DD` обязателен для
-  тега; `RELEASE_NOTES.md` релиза — этот раздел. Раздел «Privacy» — при любой правке
-  `PRIVACY.md`, раздел «Terms» — при любой правке `TERMS.md` (D-29, §12.7.7а).
-* **«Известные ограничения» до 1.0** (решение пользователя 2026-11-04 R8-7; design.md change
-  `add-config-literal-secrets-and-migrate`, D13). `CHANGELOG.md` в репозитории пока нет: его и
-  раздел «Известные ограничения» создаёт ветка `release/<version>`, а не `feature/*`. Раздел
+* **CHANGELOG.md** содержит раздел `## X.Y.Z — YYYY-MM-DD` для версии тега. Для версий
+  с суффиксом его сохраняют в заголовке. Из текста раздела `publish` готовит примечания к выпуску.
+  Раздел «Privacy» нужен при любой правке `PRIVACY.md`, раздел «Terms» — при правке
+  `TERMS.md` (D-29, §12.7.7а).
+* **«Известные ограничения» до 1.0** (решение пользователя 2026-11-04 R8-7, design.md change
+  `add-config-literal-secrets-and-migrate`, D13). В ветке `release/<version>` сначала заполняют
+  раздел выпуска в `CHANGELOG.md`, затем пишут новость сайта с той же датой. Раздел ограничений
   обязателен в каждом выпуске до 1.0 и в `RELEASE_NOTES.md` и называет:
   * вывод инструментов, промпты и журналы сессий не редактируются: секреты в них уходят провайдеру
     модели и в файлы сессий как есть (редакция P-10 — после 1.0, R8-1);
   * литеральный секрет в файле конфига — предупреждение `config.secret.in_file`, а не ошибка;
     перенос в хранилище — `codelab secret migrate` (или кнопка `Migrate secrets` в codelab-app).
-* **Тег.** Мейнтейнер ставит аннотированный тег `vX.Y.Z` на зелёный коммит `master` и пушит.
+* **Тег.** Владелец ставит аннотированный тег `vX.Y.Z` на зелёный merge commit в `master` и пушит.
 
 **Режимы подписи** (`harden-ci-and-add-release-pipeline`, D19а, D20). На теге `verify` после сверки
 версии один раз читает `vars.MACOS_SIGNING_MODE` и `vars.WINDOWS_SIGNING_MODE`. Выбор независим
@@ -531,7 +535,7 @@ Change `add-app-legal-page` его не расширяет: адреса стр�
 Все четыре ZIP входят в `SHA256SUMS` и подлежат аттестации. В `unsigned` примечание выпуска
 предупреждает об отсутствии подписи и возможной блокировке запуска Windows.
 
-Ниже целевая схема. Текущее состояние `release.yml` описано в §74.2 `testing.md`. Выбор провайдера
+Ниже приведены задания текущего `release.yml` (см. §74.2 `testing.md`). Выбор провайдера
 (Q11) и подключение Authenticode вынесены в `add-windows-authenticode-signing`. До подключения
 подписи `verify` блокирует `signed` для Windows. В `unsigned` можно подготовить ZIP.
 На теге `attest` сверяет файлы из `release-files` и создаёт одну аттестацию для всех 13 записей
@@ -543,11 +547,22 @@ Change `add-app-legal-page` его не расширяет: адреса стр�
 | `verify` | — | аннотированный тег, коммит в `master`, зелёный CI, проверка версии и CHANGELOG, выходы `macos_signing_mode` и `windows_signing_mode` |
 | `build-cli`, `build-desktop` | — | нативные сборки, проверка архитектуры Windows, загрузка через `actions/upload-artifact` |
 | `sign-macos` | `release` только для тега с `signed` для macOS | Сборка `.dmg` и подготовка CLI и агента. Только в `signed` применяются `codesign`, `notarytool` и `stapler` |
-| `sign-windows` | `release` | `signed`, подпись и проверка по REL-4, затем четыре ZIP |
+| `sign-windows` | — | Защитное задание до подключения Authenticode. Любой запуск завершается ошибкой |
 | `pack-windows` | — | `unsigned` и `dry-run`, четыре ZIP без секретов подписи и OIDC |
 | `checksums` | — | проверка комплекта, `SHA256SUMS` |
+| `attest` | — (`id-token: write`, `attestations: write`) | проверка сумм и аттестация файлов по §12.7.6 |
+| `publish` | `release` | повторная сверка тега и сумм, создание черновика GitHub Release с признаком pre-release для major 0 и версий с суффиксом |
+
+Владелец одобряет развёртывание в настроенном окружении `release`. После проверки файлов
+он публикует черновик вручную. Для обратного слияния ветки выпуска в `develop` открывают
+отдельный pull request.
+
+**Целевая схема 1.0.** Дополнительные задания для каналов обновления в текущем
+`release.yml` отсутствуют.
+
+| Джоб | Окружение | Что делает |
+|---|---|---|
 | `assemble` | `release` | подпись `SHA256SUMS` ключом P-256, подписи ed25519 артефактов CLI, `manifest.json` версии, скрипты из шаблонов, `PRIVACY.md`, `TERMS.md` |
-| `attest` | — (`id-token: write`, `attestations: write`) | происхождение §12.7.6 |
 | `publish-staging` | `release` | загрузка в `<base>/releases/<v>/` и GitHub Release (черновик) |
 | `smoke` (macOS, Ubuntu, Windows) | — | установка опубликованным скриптом с `--version <v>`, `codelab --version`, `codelab update --check` на тестовом канале |
 | `promote` | `release`, ручное одобрение | `sequence` = `sequence` текущего манифеста канала + 1; новые `manifest.json`, `latest.txt` канала и `install.*` в корне (только `stable`); GitHub Release перестаёт быть черновиком |
@@ -578,7 +593,7 @@ Change `add-app-legal-page` его не расширяет: адреса стр�
    переподписи `SHA256SUMS.sig` при компрометации ключа.
 6. **REL-6.** Указатели каналов (`manifest.json`, `latest.txt`) обновляются только после
    публикации каталога версии и успешного `smoke`; `sequence` канала строго растёт.
-7. **REL-7.** Публичный артефакт собран CI из аннотированного тега на коммите `main` и имеет
+7. **REL-7.** Публичный артефакт собран CI из аннотированного тега на merge commit в `master` и имеет
    аттестацию происхождения; локальные сборки не публикуются.
 8. **REL-8.** На канале `pinned` версия меняется только командой с явным `--version` или сменой
    канала; фоновая проверка обновлений не выполняется.
@@ -591,14 +606,16 @@ Change `add-app-legal-page` его не расширяет: адреса стр�
 
 ## 12.7.10. Тесты и проверки
 
+Таблица включает целевые проверки 1.0. Состав действующего workflow приведён в §12.7.8.
+
 | Проверка | Где | Критерий (строка матрицы) |
 |---|---|---|
 | `cli/install-script-rejects-bad-sums` | `apps/codelab_cli/test/e2e/install_script_test.dart` | U-29: «бинарь без пройденной проверки не устанавливается» |
 | `cli/install-script-pins-version` | то же | U-29: «каналы: `stable` … `pinned` — версия закреплена» |
 | `cli/update-respects-pinned` | `apps/codelab_cli/test/e2e/update_test.dart` | U-29: «`codelab update` без `--version` её не меняет» |
 | `release/macos-signature-and-notarization` | джоб `sign-macos`, шаг проверки в режиме `signed` | D-16: «подпись и нотаризация macOS-сборки» |
-| `release/windows-authenticode` | джоб `sign-windows`, до упаковки в режиме `signed` | D-16: «подпись файлов Windows в ZIP» |
-| `release/sums-and-provenance` | джоб `assemble`, `attest` | U-29, D-16: «суммы SHA-256 и происхождение сборки» |
+| `release/windows-authenticode` | после подключения Authenticode — джоб `sign-windows` до упаковки в режиме `signed` | D-16: «подпись файлов Windows в ZIP» |
+| `release/sums-and-provenance` | джобы `checksums` и `attest` | U-29, D-16: «суммы SHA-256 и происхождение сборки» |
 | `release/legal-documents-published` | джоб `smoke` | D-18, D-29: «документ опубликован, ссылки в app и CLI ведут на него» |
 | `legal_documents_test` | `packages/dart/codelab_architecture_tests/test/` | D-18, D-29: обязательные разделы и дата редакции |
 | `privacy_network_inventory_test` | `packages/dart/codelab_architecture_tests/test/` | D-18, E-21 |

@@ -110,7 +110,13 @@ sudo apt install ./apps/codelab_desktop/build/linux/packages/codelab-app_<вер
 
 ## Сборка в CI
 
-Джоб `build-desktop` workflow `release.yml` собирает на `ubuntu-22.04` два файла: `codelab-app-<версия>-linux-x64.tar.gz` и `codelab-app_<версия>_amd64.deb`. Имя архива отличается от локального `build/linux/codelab_app-linux-<uname -m>.tar.gz`. Подписи на Linux нет. Что делает CI, откуда берётся `Maintainer` (переменные `DEBFULLNAME` и `DEBEMAIL`) и как проверить суммы — в [CI и выпуск: Linux, сборка и целостность](../../../docs/ops/ci-and-release.md#linux-сборка-и-целостность) и [переменные репозитория для `.deb`](../../../docs/ops/ci-and-release.md#переменные-репозитория-для-deb).
+Джоб `build-desktop` workflow `release.yml` собирает на `ubuntu-22.04` два файла: `codelab-app-<версия>-linux-x64.tar.gz` и `codelab-app_<версия>_amd64.deb`. Имя архива отличается от локального `build/linux/codelab_app-linux-<uname -m>.tar.gz`.
+
+`build-cli` отдельно собирает `codelab-<версия>-linux-<arch>` и `codelab-agent-<версия>-linux-<arch>` для `x64` и `arm64`. В выпуск входят эти четыре файла и оба пакета Desktop x64. Файлы Linux не подписываются на уровне ОС.
+
+На теге `DEBFULLNAME` и `DEBEMAIL` обязательны для поля `Maintainer` в `.deb`. В ручном прогоне при отсутствии хотя бы одной переменной CI подставляет тестовые значения и выдаёт предупреждение. См. [переменные репозитория для `.deb`](../../../docs/ops/ci-and-release.md#переменные-репозитория-для-deb).
+
+Перед запуском сверьте контрольные суммы с `SHA256SUMS`. Для файлов из GitHub Release проверьте также [аттестации происхождения](../../../docs/ops/ci-and-release.md#linux-сборка-и-целостность). При ручном запуске `release.yml` задания `attest` и `publish` пропускаются.
 
 ## Совместимость со старыми дистрибутивами
 

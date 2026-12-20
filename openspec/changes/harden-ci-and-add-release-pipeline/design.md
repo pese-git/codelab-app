@@ -49,10 +49,10 @@
 - Исключения из REL-4 §12.7.9 для `0.x` включаются явным выбором `unsigned` отдельно для каждой платформы. Согласовать архитектурный документ до первого такого выпуска (2.15).
 - App Sandbox и App Store по-прежнему отложены: `Release.entitlements` без песочницы, как в §12.7.2.
 
-**Расхождения §12.7 с текущим состоянием.** Исправляются задачей документов, а не копируются:
+**Исходные расхождения §12.7.** Сверка по 2.15 от 2026-12-21 учла следующие изменения.
 1. В §12.7 ветка выпуска называется `main`, в репозитории — `master` (§22).
 2. §12.7.8 требует заголовок Keep a Changelog `## [X.Y.Z] - YYYY-MM-DD`. Настоящий формат — `## X.Y.Z — YYYY-MM-DD` (D10 `add-astro-site`).
-3. Раннер `macos-13` (`macos-x64`) выведен; цели по решению владельца — четыре (D12).
+3. Раннер `macos-13` (`macos-x64`) выведен; с добавлением Windows arm64 у CLI и агента пять целей, у Desktop четыре (D12).
 4. Идентификатор `com.example.codelabApp` уже заменён на `com.openidealab.codelab`.
 5. Владелец выбрал MSIX вместо Inno Setup 2026-12-07 и отложил его публикацию 2026-12-20. Путь поставки Windows — ZIP (D20а).
 
@@ -163,10 +163,10 @@
 |---|---|---|---|
 | `verify` | `ubuntu-24.04` | `contents: read`, `actions: read` | D10, D19а, D20. Выводит `macos_signing_mode` и `windows_signing_mode` |
 | `build-cli` | матрица целей D12 | `contents: read` | `prepare`, `build:cli`, `build:agent`, дымовая проверка, переименование, `upload-artifact` |
-| `build-desktop` | `macos-15`, `windows-2022`, `ubuntu-22.04` | `contents: read` | `flutter build <ос> --release`. Linux — упаковка `.tar.gz` и `.deb`; macOS и Windows — неупакованный бандл в артефакт. Только в `dry-run` на нативной цели Windows также диагностический MSIX |
+| `build-desktop` | `macos-15`, `windows-2022`, `windows-11-arm`, `ubuntu-22.04` | `contents: read` | `flutter build <ос> --release`. Linux — упаковка `.tar.gz` и `.deb`; macOS и Windows — неупакованный бандл в артефакт. Только в `dry-run` на нативной цели Windows также диагностический MSIX |
 | `sign-macos` | `macos-15` | `contents: read`, `release` только на теге с `signed` для macOS | Всегда DMG и два бинарника `macos-arm64`. Developer ID, нотаризация и их проверки только в `signed` (D19–D22) |
 | `sign-windows` | `windows-2022` | `contents: read`, без окружения и секретов | Защитный джоб для `signed` до подключения Authenticode. Любой запуск завершается ошибкой |
-| `pack-windows` | `windows-2022` | `contents: read`, без окружения, секретов и OIDC | `unsigned` и `dry-run`. Только оба ZIP без подписи |
+| `pack-windows` | `windows-2022` | `contents: read`, без окружения, секретов и OIDC | `unsigned` и `dry-run`. По два ZIP без подписи для x64 и arm64 |
 | `checksums` | `ubuntu-24.04` | `contents: read` | D13 |
 | `attest` | `ubuntu-24.04` | `id-token: write`, `attestations: write` | D26, только `push` |
 | `publish` | `ubuntu-24.04` | `contents: write`; `release` | D14, только `push` |
@@ -177,7 +177,7 @@
 
 **Промежуточное состояние.** Для первого тега нужны `sign-macos`, `attest` и поддержка выбранных режимов macOS и Windows (D19а, D20). Пока не реализована подпись Windows, `verify` отклоняет режим Windows `signed` до сборки. В графе остаётся защитный `sign-windows` без секретов и прав записи. Выпуск Windows в этот период возможен только на теге `0.x` с явным `WINDOWS_SIGNING_MODE=unsigned`. Так `checksums` может требовать именно `skipped` для этой ветки в `unsigned` и `dry-run` уже с 2.8б.
 - До появления всех обязательных файлов D12 `checksums` останавливает выпуск по тегу и называет недостающие файлы. MSIX в этот перечень не входит.
-- для `workflow_dispatch` та же проверка даёт `::warning::` о неполном перечне, и пробный прогон проверяет сборку Linux-файлов и `SHA256SUMS` (2.13);
+- на промежуточном этапе для `workflow_dispatch` проверка давала `::warning::` о неполном перечне. Теперь пробный прогон проверяет все 13 файлов (2.13, D13);
 - с 3.5 сторож требует наличия `attest` и прямых зависимостей `publish` от `checksums` и `attest` (D26). Ошибка, отмена или пропуск аттестации исключают создание черновика.
 
 До реализации 3.5 последний шаг `checksums` блокировал публикацию по тегу. Теперь действуют проверки D26. Публикация сайта и настройка Harbor не требуются для первого тега (2.14). Фактическую проверку аттестаций проводят на первом выпуске и фиксируют до архивации (4.1).
@@ -244,13 +244,14 @@
 | `linux-arm64` | `ubuntu-22.04-arm` |
 | `macos-arm64` | `macos-15` |
 | `windows-x64` | `windows-2022` |
+| `windows-arm64` | `windows-11-arm` |
 
 **App:**
 - macOS — `macos-15`, universal; `lipo -archs` в журнале;
-- Windows — `windows-2022`, x64;
+- Windows — `windows-2022` для x64 и `windows-11-arm` для arm64 (`add-windows-arm64-release`);
 - Linux — `ubuntu-22.04`, x64; пакеты — перечень `apps/codelab_desktop/linux/README.md`.
 
-Образы релизных сборок закреплены: нижняя граница glibc и SDK Xcode — свойство артефакта.
+Версии образов определяют нижнюю границу glibc и SDK Xcode. Для Windows arm64 метка `windows-11-arm` не фиксирует версию образа. Сборка проверяет архитектуру PE-файлов.
 
 `build-desktop` для macOS собирает с ad-hoc подписью (`FLUTTER_XCODE_*`, без секретов, как в приёмке). В режиме `signed` Developer ID ставит `sign-macos` поверх (`codesign --force`), поэтому сборочный джоб секретов не получает.
 
@@ -265,8 +266,8 @@
 **Имена:**
 - `codelab-<v>-<цель>`, `codelab-agent-<v>-<цель>` — цели `linux-*` и `macos-arm64`;
 - `CodeLab-<v>-macos-universal.dmg`;
-- `codelab-app-<v>-windows-x64.zip` — весь каталог `Release` (D20а);
-- CLI и агент Windows — `codelab-cli-<v>-windows-x64.zip` с `codelab.exe` и `codelab-agent.exe`. Для остальных целей бинари идут без архива, как в §12.7.2.
+- `codelab-app-<v>-windows-<arch>.zip` для `x64` и `arm64` — весь каталог `Release` (D20а);
+- CLI и агент Windows — `codelab-cli-<v>-windows-<arch>.zip` для каждой архитектуры с `codelab.exe` и `codelab-agent.exe`. Для остальных целей бинари идут без архива, как в §12.7.2.
 - `codelab-app-<v>-linux-x64.tar.gz`, `codelab-app_<v>_amd64.deb`.
 
 ### D13. `SHA256SUMS` без подписи P-256
@@ -274,6 +275,8 @@
 Формат — §12.7.4: `sha256sum` с `LC_ALL=C`, `<hex>  <имя>`, LF, сортировка по имени. Подпись `SHA256SUMS.sig` ключом P-256 — задача 9.4 (`assemble`), владелец её в охват не включал. Для всех файлов обязательны суммы и аттестации (D26). Authenticode и Developer ID применяются в соответствующем режиме `signed`.
 
 До `SHA256SUMS` `checksums` сверяет файлы с полным перечнем имён D12: для `push` тега недостающий файл — `::error::`, для `workflow_dispatch` — `::warning::` (D8, промежуточное состояние фазы 2). Одноимённый файл в двух артефактах — ошибка, перезаписи нет.
+
+**Расхождение при неполном комплекте.** В текущем `release.yml` функция `stage` завершает проверку ошибкой при неверном количестве файлов или отсутствии ожидаемого имени и на теге, и при ручном запуске. Дельта «Артефакты выпуска» для ручного запуска ещё предусматривает предупреждение. Прогон 50679456677 проверял полный комплект. До архивации нужно согласовать поведение при недостающих файлах отдельно.
 
 Для Windows `checksums` принимает артефакты только выбранного по D20 джоба. После успешных `verify`, сборок и macOS обязательны `success` у выбранной ветки и `skipped` у другой. В условии запуска учитывать пропуск альтернативы явно, проверять отсутствие отмены и результаты всех обязательных зависимостей. Любая ошибка, отмена, пропуск выбранной ветки или запуск обеих блокирует выпуск. Имена ZIP берутся из D12 с дополнениями целей из `add-windows-arm64-release`. Запрещено подтягивать промежуточные сборки и диагностический MSIX общим шаблоном. Посторонний файл в наборе выпуска, включая MSIX, — ошибка.
 
@@ -286,7 +289,7 @@ gh release create "$TAG" --draft --title "CodeLab $V" --notes-file notes.md [--p
 ```
 
 - `--prerelease` — для `<1.0.0` и версий с суффиксом.
-- `notes.md` состоит из `release_check.dart --notes "$V"` и фиксированного примечания:
+- `notes.md` состоит из `release_check.dart --notes` и фиксированного примечания:
   - проверка `SHA256SUMS` (`sha256sum -c`, `Get-FileHash`) и `gh attestation verify`;
   - режим macOS из `verify` для DMG, CLI и агента. В `unsigned` предупредить об отсутствии Developer ID и нотаризации, возможной блокировке запуска Gatekeeper и необходимости сверить суммы и аттестации. Не предлагать отключать защиту. При двух режимах `unsigned` нужны оба предупреждения;
   - режим из `verify` для Windows ZIP и обе архитектуры. В `unsigned` явно предупредить об отсутствии Authenticode, возможном предупреждении SmartScreen или блокировке политиками Windows. Указать проверку архива по суммам и аттестации, не предлагать отключать защиту.
@@ -417,9 +420,9 @@ gh release create "$TAG" --draft --title "CodeLab $V" --notes-file notes.md [--p
 
 ### D20а. ZIP каталога `Release` для запуска без установки
 
-`codelab-app-<v>-windows-x64.zip` содержит весь `apps/codelab_desktop/build/windows/x64/runner/Release` с `codelab_desktop.exe`, `flutter_windows.dll`, `data` и DLL плагинов. По решению от 2026-12-20 это единственный формат поставки приложения Windows до возобновления MSIX.
+`codelab-app-<v>-windows-<arch>.zip` содержит весь `apps/codelab_desktop/build/windows/<arch>/runner/Release` для соответствующей архитектуры (`x64` или `arm64`) с `codelab_desktop.exe`, `flutter_windows.dll`, `data` и DLL плагинов. По решению от 2026-12-20 это единственный формат поставки приложения Windows до возобновления MSIX.
 
-Для обоих ZIP используется `Compress-Archive` в выбранном джобе. В `signed` упаковка начинается только после проверки подписи.
+Для каждой архитектуры `pack-windows` создаёт два ZIP через `[IO.Compression.ZipFile]::CreateFromDirectory`. В корне архивов лежит содержимое каталогов приложения и CLI без внешнего каталога. В `signed` упаковка начинается только после проверки подписи.
 
 **Чем отличается от MSIX.** Zip запускается неупакованным, ровно как сборка, которую проверяет приёмка app:
 - запись в `%APPDATA%`/`%LOCALAPPDATA%` не перенаправляется;
@@ -490,12 +493,15 @@ gh release create "$TAG" --draft --title "CodeLab $V" --notes-file notes.md [--p
 
 ### D27. Требуемая конфигурация GitHub
 
-Решения владельца по Q3 и Q7. Настраивает владелец; change описывает конфигурацию в `docs/ops/ci-and-release.md` и не меняет её сам.
+**Проверено 2026-12-21 (Asia/Singapore).** Через GitHub API виден один активный ruleset `25658192` для обеих веток. Он требует pull request и только статус `ci`, запрещает удаление и force push, допускает merge, squash и rebase. Отдельного ruleset для тегов и окружения `release` нет.
+
+**Целевые настройки** применяет владелец (Q3, Q7 и пункт 8.8 `add-windows-arm64-release`). Инструкции приведены в `docs/ops/ci-and-release.md`. Обязательные статусы приёмки нужны для pull request в `master`, поскольку `verify` при отправке тега не повторяет эти проверки.
+
 - **Ruleset `develop`:**
   - pull request, обязательный статус `ci`;
   - запрет удаления и force push.
 - **Ruleset `master`:**
-  - pull request, обязательные статусы `ci`, `app-e2e-windows`, `app-e2e-macos`, `app-e2e-linux`;
+  - pull request, обязательные статусы `ci`, `app-e2e-windows`, `app-e2e-windows-arm64`, `app-e2e-macos`, `app-e2e-linux`;
   - только метод merge commit;
   - запрет удаления и force push.
 
@@ -504,7 +510,7 @@ gh release create "$TAG" --draft --title "CodeLab $V" --notes-file notes.md [--p
 - **Окружение `release`:**
   - правило развёртывания — только теги `v*`;
   - обязательный ревьюер — владелец;
-  - секреты D21.
+  - секреты D21 для выбранных режимов подписи. Даже при двух `unsigned` владельцу нужно одобрить создание черновика в `publish`.
 
 ### D18. Что не меняется
 
