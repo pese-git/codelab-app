@@ -1111,6 +1111,63 @@ void main() {
       );
     }
 
+    const mode = 'needs.verify.outputs.macos_signing_mode';
+    const signed = "github.event_name == 'push' && $mode == 'signed'";
+
+    test('D19а: выбор только в verify, независимо от Windows', () {
+      rejects('verify', 'vars.MACOS_SIGNING_MODE', 'vars.WINDOWS_SIGNING_MODE');
+      rejects(
+        'verify',
+        'steps.signing-modes.outputs.macos_signing_mode',
+        'steps.signing-modes.outputs.windows_signing_mode',
+      );
+      rejects('verify', 'tool/release/signing_modes.dart', 'other.dart');
+      rejects('publish', mode, 'vars.MACOS_SIGNING_MODE');
+    });
+
+    test('D19а: ошибочный режим или событие не допускают упаковку', () {
+      rejects('sign-macos', "$mode == 'unsigned'", "$mode != 'signed'");
+      rejects('sign-macos', "$mode == 'dry-run'", 'true');
+      rejects('sign-macos', 'macos.sh unsigned', 'macos.sh dry-run');
+      rejects('sign-macos', 'macos.sh signed', 'macos.sh unsigned');
+      rejects(
+        'sign-macos',
+        "if: github.event_name == 'push' && $mode == 'unsigned'",
+        "if: failure()",
+      );
+    });
+
+    test('D21: секреты и окружение доступны только для подписанного тега', () {
+      rejects(
+        'sign-macos',
+        "$signed && 'release'",
+        "github.event_name == 'push' && 'release'",
+      );
+      rejects('sign-macos', 'if: $signed', "if: github.event_name == 'push'");
+      rejects(
+        'sign-macos',
+        RegExp('if: $signed(?![\\s\\S]*if: $signed)'),
+        'if: always()',
+      );
+    });
+
+    test('D19а: обязательны проверка CLI и предупреждение Gatekeeper', () {
+      rejects('sign-macos', '--version', '--help');
+      rejects('publish', 'Gatekeeper', '...');
+      rejects('publish', r'Режим подписи macOS: $MACOS_SIGNING_MODE', '...');
+      rejects(
+        'publish',
+        r'if [ "$MACOS_SIGNING_MODE" = "unsigned" ]',
+        'if false',
+      );
+      rejects('publish', "$mode == 'unsigned'", 'true');
+      rejects(
+        'publish',
+        r'MACOS_SIGNING_MODE: ${{ needs.verify.outputs.macos_signing_mode }}',
+        'MACOS_SIGNING_MODE: signed',
+      );
+    });
+
     test('обрыв сборки, неверный вход или выход запрещены', () {
       rejects('sign-macos', 'build-cli, build-desktop', 'build-cli');
       rejects('sign-macos', 'macos-15', 'ubuntu-24.04');
@@ -1226,9 +1283,9 @@ void main() {
     });
 
     test('источник режима и запрет неподдерживаемой подписи', () {
-      rejects('tool/release/windows_signing_mode.dart', 'other.dart', 'verify');
+      rejects('tool/release/signing_modes.dart', 'other.dart', 'verify');
       rejects(
-        "steps.windows-mode.outputs.windows_signing_mode == 'signed'",
+        "steps.signing-modes.outputs.windows_signing_mode == 'signed'",
         'false',
         'verify',
       );
