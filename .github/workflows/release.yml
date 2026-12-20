@@ -2,13 +2,9 @@ name: release
 
 # Выпуск CodeLab по тегу (change harden-ci-and-add-release-pipeline, D8–D12;
 # требования release-pipeline «Workflow выпуска», «Проверка тега до сборки»,
-# «Артефакты выпуска»). Сейчас: `verify`, `build-cli` (2.7) и
-# `build-desktop` (2.8), `checksums`, `publish` (2.12). Подпись (2.10), `attest`
-# добавляются отдельными джобами, меняя только `needs` у `checksums` и `publish`.
-#
-# Первый выпуск по тегу возможен только после фазы 3: пока нет `sign-*`,
-# проверка полноты в `checksums` по тегу заведомо падает (D21, 2.10, 3.5), и
-# `publish` не запускается. Это намеренно: неподписанный выпуск не создаётся.
+# «Артефакты выпуска»). D8, D20: до настройки Authenticode режим signed
+# останавливает verify. Пробный запуск и явный unsigned на 0.x проверяют ZIP.
+# До sign-macos и attest первый выпуск по тегу блокирует полнота D13.
 #
 # События (D9): тег `v*`, который мейнтейнер ставит вручную на merge commit в
 # `master` (тег от GITHUB_TOKEN не запускает workflow), и `workflow_dispatch` —
@@ -39,6 +35,9 @@ jobs:
     runs-on: ubuntu-24.04
     # Ожидание ci до 60 минут (D10) плюс запас на остальные шаги.
     timeout-minutes: 75
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      windows_signing_mode: ${{ steps.windows-mode.outputs.windows_signing_mode }}
     permissions:
       contents: read
       actions: read
@@ -71,6 +70,7 @@ jobs:
       # workspace, а ему нужен Flutter SDK; скрипт использует только dart:io.
       # Для workflow_dispatch проверяется только дерево (без --tag).
       - name: Версия выпуска согласована
+        id: version
         env:
           EVENT: ${{ github.event_name }}
           TAG: ${{ github.ref_name }}
@@ -82,6 +82,8 @@ jobs:
             echo "::error::Версия выпуска не согласована с деревом или тегом, подробности — в журнале шага"
             exit 1
           fi
+          version=$(sed -n 's/^version: *//p' apps/codelab_cli/pubspec.yaml | head -n 1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       # D10 п.3: выпускается только то, что уже в master.
       - name: Коммит тега в master
         if: github.event_name == 'push'
@@ -122,6 +124,19 @@ jobs:
             sleep 60
           done
           echo "::error::ci на коммите тега не завершился за 60 минут"
+          exit 1
+
+      # D20: решение едино для обеих архитектур и не зависит от наличия ключа.
+      - name: Режим подписи Windows
+        id: windows-mode
+        env:
+          WINDOWS_SIGNING_MODE: ${{ github.event_name == 'push' && vars.WINDOWS_SIGNING_MODE || '' }}
+        run: |
+          dart --packages="$RUNNER_TEMP/package_config.json" tool/release/windows_signing_mode.dart >> "$GITHUB_OUTPUT"
+      - name: До подключения Authenticode подписанный выпуск запрещён
+        if: steps.windows-mode.outputs.windows_signing_mode == 'signed'
+        run: |
+          echo "::error::Подпись Windows ещё не настроена (Q11)"
           exit 1
 
   # Терминальный клиент и агент: нативный раннер на цель, без
@@ -241,7 +256,7 @@ jobs:
           fi
       # Имена по D12: без архива. Итоговыми в выпуск идут только linux-*;
       # macos-arm64 подписывает и делает итоговым sign-macos, Windows кладётся
-      # как есть, архив с подписанными .exe собирает sign-windows.
+      # как есть, архивы обеих архитектур собирает выбранный джоб D20.
       - name: Имена артефактов
         shell: bash
         env:
@@ -264,8 +279,7 @@ jobs:
 
   # App на трёх ОС: нативный раннер на цель, образы закреплены (D12, D8).
   # Секретов нет: macOS собирается с ad-hoc подписью, Developer ID ставит
-  # `sign-macos` поверх (`codesign --force`), Windows подписывает
-  # `sign-windows` (zip и MSIX собираются там, D20, D20а), Linux не подписывается.
+  # `sign-macos` поверх (`codesign --force`), для Windows действует D20, Linux не подписывается.
   # Это сборка, а не тест на устройстве: приёмка app идёт отдельно на pull
   # request в `master` (§21), здесь `test:e2e:app:*` запрещён сторожем.
   #
@@ -365,8 +379,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: fvm dart run melos run build:windows
-      # Каталог Release целиком уходит в артефакт; zip и MSIX собирает
-      # sign-windows из подписанного (D20, D20а). Путь — по `matrix.arch`
+      # Каталог Release целиком уходит в артефакт; архив собирается
+      # в отдельном джобе (D20, D20а). Путь — по `matrix.arch`
       # через env: в `run:` выражений нет (D3).
       - name: Проверка каталога Release
         if: runner.os == 'Windows'
@@ -444,37 +458,37 @@ jobs:
           tar -czf "dist/codelab-app-$VERSION-linux-x64.tar.gz" \
             -C apps/codelab_desktop/build/linux/x64/release/bundle .
           cp "apps/codelab_desktop/build/linux/packages/codelab-app_${VERSION}_amd64.deb" dist/
-      # Временная упаковка MSIX (задача 2.9, D20): до `sign-windows` (2.10)
-      # проверяем, что пакет собирается. Подписи нет: `--sign-msix false`,
-      # `--build-windows false` берёт уже собранный каталог Release.
-      # `--output-name` — без расширения (msix добавляет `.msix`), имя по D12.
-      # Публикатор — `vars.MSIX_PUBLISHER` через `env:` (D20): на
-      # workflow_dispatch пустая переменная даёт заглушку, и неподписанный
-      # пакет проверяет только упаковку; по тегу пустая переменная — ошибка.
+      # Сохраняем исходный Release до msix:create: тот пишет AppxManifest.xml
+      # в каталог сборки. В ZIP не должно быть диагностических файлов (D6).
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: runner.os == 'Windows'
+        with:
+          name: build-desktop-${{ matrix.target }}
+          path: apps/codelab_desktop/build/windows/${{ matrix.arch }}/runner/Release/
+          # Восстанавливаем всё дерево, включая скрытые ресурсы Flutter.
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+      # Нативная диагностика только при ручном запуске (D20).
       # Запуск из `apps/codelab_desktop` напрямую, не через `melos exec`: он
       # склеивает команду в строку и режет по пробелам, и DN с пробелом
       # (`CN=CodeLab Dry Run`, реальный `CN=…, O=…`) обрезается (прогон
       # 47836322530). `--output-path` абсолютный, т.к. каталог шага другой.
-      # В 2.10 шаг переезжает в `sign-windows`.
       # add-windows-arm64-release, D6: `--architecture "$ARCH"` обязателен, у
       # `msix` по умолчанию `x64` и пакет искал бы каталог `x64` (факт 4);
       # имя — `codelab-app-$VERSION-$TARGET` (`windows-x64`, `windows-arm64`).
       # `ARCH` и `TARGET` — из матрицы через `env:` шага.
       - name: Упаковка MSIX без подписи
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && needs.verify.outputs.windows_signing_mode == 'dry-run'
         shell: bash
         working-directory: apps/codelab_desktop
         env:
           MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
-          EVENT: ${{ github.event_name }}
           ARCH: ${{ matrix.arch }}
           TARGET: ${{ matrix.target }}
         run: |
           if [ -z "$MSIX_PUBLISHER" ]; then
-            if [ "$EVENT" = "push" ]; then
-              echo "::error::Не задана переменная репозитория MSIX_PUBLISHER (Subject сертификата, D20)"
-              exit 1
-            fi
             echo "::warning::MSIX_PUBLISHER не задана; пробный прогон упаковывает MSIX с заглушкой публикатора"
             MSIX_PUBLISHER="CN=CodeLab Dry Run"
           fi
@@ -485,7 +499,7 @@ jobs:
       # `AppxManifest.xml` должен совпасть с `ARCH`; иначе пакет упакован не
       # для той цели.
       - name: Архитектура пакета MSIX
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && needs.verify.outputs.windows_signing_mode == 'dry-run'
         shell: pwsh
         env:
           ARCH: ${{ matrix.arch }}
@@ -515,11 +529,11 @@ jobs:
             Write-Host "::error::${pkg}: ProcessorArchitecture $got, ожидалось $env:ARCH"
             exit 1
           }
-      # Отдельный артефакт: `build-desktop-windows-<arch>` — вход `sign-windows`
+      # Отдельный артефакт: `build-desktop-windows-<arch>` — вход упаковки ZIP
       # (каталог Release), `.msix` туда не кладём. `checksums` его не скачивает
       # (явные имена), поэтому пробный `.msix` в выпуск не попадает (D13).
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && needs.verify.outputs.windows_signing_mode == 'dry-run'
         with:
           name: build-desktop-${{ matrix.target }}-msix
           path: dist/*.msix
@@ -532,36 +546,93 @@ jobs:
           path: dist/*
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: runner.os == 'Windows'
+
+  # До выбора провайдера Q11 сохраняем ветку в графе. Даже при ошибке
+  # в verify она не может произвести файлы для публикации (D8).
+  sign-windows:
+    needs: [verify, build-cli, build-desktop]
+    if: github.event_name == 'push' && needs.verify.outputs.windows_signing_mode == 'signed'
+    runs-on: windows-2022
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Подпись Windows недоступна
+        run: |
+          Write-Host "::error::Провайдер Authenticode ещё не настроен"
+          exit 1
+
+  # D20а: только проверенные нативные сборки. Не выполняем их при упаковке.
+  pack-windows:
+    needs: [verify, build-cli, build-desktop]
+    if: >-
+      (github.event_name == 'push' && needs.verify.outputs.windows_signing_mode == 'unsigned') ||
+      (github.event_name == 'workflow_dispatch' && needs.verify.outputs.windows_signing_mode == 'dry-run')
+    runs-on: windows-2022
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: build-desktop-${{ matrix.target }}
-          path: apps/codelab_desktop/build/windows/${{ matrix.arch }}/runner/Release/
+          name: build-desktop-windows-x64
+          path: inputs/build-desktop-windows-x64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: build-cli-windows-x64
+          path: inputs/build-cli-windows-x64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: build-desktop-windows-arm64
+          path: inputs/build-desktop-windows-arm64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: build-cli-windows-arm64
+          path: inputs/build-cli-windows-arm64
+      - name: Портативные ZIP для Desktop и CLI
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          Write-Host "::warning::Файлы Windows в ZIP без подписи Authenticode"
+          if (-not $env:VERSION) { throw 'Нет проверенной версии выпуска' }
+          $dist = (New-Item -ItemType Directory -Path dist).FullName
+          foreach ($arch in 'x64', 'arm64') {
+            $app = (Get-Item "inputs/build-desktop-windows-$arch").FullName
+            $cli = (Get-Item "inputs/build-cli-windows-$arch").FullName
+            foreach ($exe in 'codelab_desktop.exe', 'flutter_windows.dll') {
+              if (-not (Test-Path "$app/$exe" -PathType Leaf)) { throw "$arch — нет $exe" }
+            }
+            if (-not (Test-Path "$app/data" -PathType Container)) { throw "$arch — нет data/" }
+            if (Get-ChildItem $app -Force -Recurse -Include *.msix,AppxManifest.xml) {
+              throw "$arch — файлы MSIX в сборке Desktop"
+            }
+            if (@(Get-ChildItem $cli -Force).Count -ne 2) { throw "$arch — неверный состав CLI" }
+            foreach ($exe in 'codelab.exe', 'codelab-agent.exe') {
+              if (-not (Test-Path "$cli/$exe" -PathType Leaf)) { throw "$arch — нет $exe" }
+            }
+            # Архивируем содержимое, без внешних каталогов Release и dist.
+            [IO.Compression.ZipFile]::CreateFromDirectory($app, "$dist/codelab-app-$env:VERSION-windows-$arch.zip")
+            [IO.Compression.ZipFile]::CreateFromDirectory($cli, "$dist/codelab-cli-$env:VERSION-windows-$arch.zip")
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pack-windows
+          path: dist/*.zip
           if-no-files-found: error
           retention-days: 7
 
-  # Итоговые файлы выпуска и SHA256SUMS (D13). Формат — §12.7.4: `sha256sum`
-  # с `LC_ALL=C`, `<hex>  <имя>`, сортировка по имени, без самого SHA256SUMS.
-  # Выполняется и в пробном прогоне (D9). Секретов и записи нет.
-  #
-  # Артефакты скачиваются по явным именам, не по маске: новый артефакт
-  # сборки не попадёт в выпуск молча. Из `build-*` в выпуск идёт только то,
-  # что итоговое без подписи (Linux): `build-cli-macos-arm64`,
-  # `build-cli-windows-x64`, `build-desktop-macos-universal` и
-  # `build-desktop-windows-x64` и их `windows-arm64`-пары (D5) — входы
-  # `sign-*`, их итоговыми делает подпись.
-  #
-  # TODO(2.10): когда появятся `sign-macos` и `sign-windows`, добавить их в
-  # `needs` (правило сторожа: checksums идёт после всех `build-*` и `sign-*`) и
-  # по одному шагу скачивания с явным именем их артефакта. Файлы подписи
-  # дополняют Linux-файлы; одноимённых файлов быть не должно (копирование
-  # падает на дубликате), Windows-архивы и .dmg войдут в SHA256SUMS сами.
-  # Для Windows `sign-windows` отдаёт итоговые файлы обеих архитектур (D5,
-  # D7): `codelab-app-$VERSION-windows-{x64,arm64}.{msix,zip}` и
-  # `codelab-cli-$VERSION-windows-{x64,arm64}.zip`; их скачивание — шаг с
-  # явным именем артефакта, как для остальных итоговых файлов.
+  # D13: отмена и отказ обязательного джоба закрывают выпуск. Только
+  # альтернативный путь Windows должен иметь результат skipped.
   checksums:
-    needs: [build-cli, build-desktop]
+    needs: [verify, build-cli, build-desktop, pack-windows, sign-windows]
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      needs.build-cli.result == 'success' && needs.build-desktop.result == 'success' &&
+      ((needs.verify.outputs.windows_signing_mode == 'signed' &&
+        needs.sign-windows.result == 'success' && needs.pack-windows.result == 'skipped') ||
+       ((needs.verify.outputs.windows_signing_mode == 'unsigned' || needs.verify.outputs.windows_signing_mode == 'dry-run') &&
+        needs.pack-windows.result == 'success' && needs.sign-windows.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -583,52 +654,69 @@ jobs:
         with:
           name: build-desktop-linux-x64
           path: artifacts/build-desktop-linux-x64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.pack-windows.result == 'success'
+        with:
+          name: pack-windows
+          path: artifacts/pack-windows
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.sign-windows.result == 'success'
+        with:
+          name: sign-windows
+          path: artifacts/sign-windows
       - name: Сборка файлов выпуска и SHA256SUMS
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
+          WINDOWS_SIGNING_MODE: ${{ needs.verify.outputs.windows_signing_mode }}
         run: |
           VERSION=$(sed -n 's/^version: *//p' apps/codelab_cli/pubspec.yaml | head -n 1)
+          case "$EVENT:$WINDOWS_SIGNING_MODE" in
+            push:signed) windows=artifacts/sign-windows ;;
+            push:unsigned|workflow_dispatch:dry-run) windows=artifacts/pack-windows ;;
+            *) echo "::error::Неверный режим упаковки Windows"; exit 1 ;;
+          esac
+          # D13: список файлов задаём отдельно для каждого источника. Чужой
+          # архив (в т.ч. macOS из Linux) не должен закрывать пробел в выпуске.
           mkdir release
-          for d in artifacts/build-cli-linux-x64 artifacts/build-cli-linux-arm64 \
-            artifacts/build-desktop-linux-x64; do
-            for f in "$d"/*; do
-              name=$(basename "$f")
-              if [ -e "release/$name" ]; then
-                echo "::error::Файл $name есть в двух артефактах выпуска; перезапись запрещена"
-                exit 1
-              fi
-              cp "$f" "release/$name"
-            done
-          done
-          # Полнота выпуска (D12, D21): полный перечень имён из версии. Пока
-          # нет sign-* (2.10, фаза 3.5), по тегу проверка заведомо падает —
-          # неподписанный выпуск не создаётся. В пробном прогоне — предупреждение.
-          expected=(
-            "codelab-$VERSION-linux-x64" "codelab-agent-$VERSION-linux-x64"
-            "codelab-$VERSION-linux-arm64" "codelab-agent-$VERSION-linux-arm64"
-            "codelab-$VERSION-macos-arm64" "codelab-agent-$VERSION-macos-arm64"
-            "codelab-cli-$VERSION-windows-x64.zip"
-            "CodeLab-$VERSION-macos-universal.dmg"
-            "codelab-app-$VERSION-windows-x64.msix"
-            "codelab-app-$VERSION-windows-x64.zip"
-            "codelab-cli-$VERSION-windows-arm64.zip"
-            "codelab-app-$VERSION-windows-arm64.msix"
-            "codelab-app-$VERSION-windows-arm64.zip"
-            "codelab-app_${VERSION}_amd64.deb"
-            "codelab-app-$VERSION-linux-x64.tar.gz"
-          )
-          missing=()
-          for name in "${expected[@]}"; do
-            [ -f "release/$name" ] || missing+=("$name")
-          done
-          if [ "${#missing[@]}" -gt 0 ]; then
-            if [ "$EVENT" = "push" ]; then
-              echo "::error::В выпуске нет файлов: ${missing[*]}"
+          shopt -s nullglob dotglob
+          stage() {
+            local dir=$1 name
+            shift
+            local files=("$dir"/*)
+            if [ "${#files[@]}" -ne "$#" ]; then
+              echo "::error::Неверное число файлов в $dir, ожидаются: $*"
               exit 1
             fi
-            echo "::warning::Пробный прогон: в выпуске нет файлов: ${missing[*]}"
+            for name in "$@"; do
+              if [[ ! -f "$dir/$name" || -L "$dir/$name" || -e "release/$name" ]]; then
+                echo "::error::Файл $dir/$name отсутствует, подменён или уже есть в выпуске"
+                exit 1
+              fi
+              cp "$dir/$name" "release/$name"
+            done
+          }
+          stage artifacts/build-cli-linux-x64 \
+            "codelab-$VERSION-linux-x64" "codelab-agent-$VERSION-linux-x64"
+          stage artifacts/build-cli-linux-arm64 \
+            "codelab-$VERSION-linux-arm64" "codelab-agent-$VERSION-linux-arm64"
+          stage artifacts/build-desktop-linux-x64 \
+            "codelab-app_${VERSION}_amd64.deb" "codelab-app-$VERSION-linux-x64.tar.gz"
+          stage "$windows" \
+            "codelab-app-$VERSION-windows-x64.zip" "codelab-cli-$VERSION-windows-x64.zip" \
+            "codelab-app-$VERSION-windows-arm64.zip" "codelab-cli-$VERSION-windows-arm64.zip"
+
+          # D8: до sign-macos и attest нет источника обязательных файлов macOS.
+          # Заменить на stage для подписанных файлов при подключении sign-macos.
+          missing=(
+            "codelab-$VERSION-macos-arm64" "codelab-agent-$VERSION-macos-arm64"
+            "CodeLab-$VERSION-macos-universal.dmg"
+          )
+          if [ "$EVENT" = "push" ]; then
+            echo "::error::В выпуске нет файлов: ${missing[*]}"
+            exit 1
           fi
+          echo "::warning::Пробный прогон: в выпуске нет файлов: ${missing[*]}"
           cd release
           LC_ALL=C sha256sum -- * | LC_ALL=C sort -k 2 > ../SHA256SUMS
           mv ../SHA256SUMS .
@@ -650,8 +738,11 @@ jobs:
   # выпуск не создаётся без аттестаций (правило сторожа требует `attest` в
   # `needs`, только если джоб есть).
   publish:
-    needs: checksums
-    if: github.event_name == 'push'
+    needs: [verify, checksums]
+    if: >-
+      !cancelled() && github.event_name == 'push' &&
+      needs.verify.result == 'success' && needs.checksums.result == 'success' &&
+      (needs.verify.outputs.windows_signing_mode == 'signed' || needs.verify.outputs.windows_signing_mode == 'unsigned')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release
@@ -720,13 +811,12 @@ jobs:
             exit 1
           fi
       # Тело — раздел CHANGELOG.md (--notes) и фиксированное примечание D14.
-      # TODO(фаза 3, D26): абзац про `gh attestation verify` добавить вместе с
-      # джобом `attest`; сторож не пропустит его раньше. Абзац про форматы
-      # Windows идёт только если в выпуске есть .msix или .zip; он называет
-      # архитектуры и порядок перехода x64 -> arm64 (add-windows-arm64-release,
-      # D5; решения Q6 и Q7: удалить x64-пакет, только Windows 11 на ARM).
+      # Режим из verify, а не из переменной репозитория на момент одобрения.
       - name: Описание выпуска
         shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          WINDOWS_SIGNING_MODE: ${{ needs.verify.outputs.windows_signing_mode }}
         run: |
           echo '{"configVersion":2,"packages":[]}' > "$RUNNER_TEMP/package_config.json"
           if ! dart --packages="$RUNNER_TEMP/package_config.json" tool/release/release_check.dart --notes > "$RUNNER_TEMP/notes.md"; then
@@ -738,18 +828,24 @@ jobs:
           ## Проверка файлов
 
           - Целостность: `sha256sum -c SHA256SUMS` (Linux, macOS) или `Get-FileHash -Algorithm SHA256 <файл>` (Windows) и сверка со строкой в `SHA256SUMS`.
-          NOTE
-          if ls release/*.msix release/*.zip > /dev/null 2>&1; then
-            cat >> "$RUNNER_TEMP/notes.md" <<'NOTE'
 
           ## Форматы для Windows
 
-          - `.msix` — установка с проверкой подписи и чистым удалением; нужен доверенный сертификат публикатора.
-          - `.zip` — портативный архив без установщика; запуск `codelab_desktop.exe` из распакованного каталога.
-          - Архитектура — часть имени файла (app и CLI): `windows-x64` — для процессоров Intel и AMD, `windows-arm64` — для ПК на ARM с Windows 11.
-          - Переход с `windows-x64` на `windows-arm64`: сначала удалите установленный x64-`.msix`, затем установите arm64-`.msix`; устанавливать поверх нельзя.
+          Распакуйте архив приложения целиком и запустите `codelab_desktop.exe`.
+          В архиве CLI находятся клиент `codelab.exe` и агент `codelab-agent.exe`.
+
+          | ПК | Приложение | CLI и агент |
+          |---|---|---|
           NOTE
-          fi
+          {
+            printf '| Intel или AMD | codelab-app-%s-windows-x64.zip | codelab-cli-%s-windows-x64.zip |\n' "$VERSION" "$VERSION"
+            printf '| ARM с Windows 11 | codelab-app-%s-windows-arm64.zip | codelab-cli-%s-windows-arm64.zip |\n' "$VERSION" "$VERSION"
+            echo
+            echo "Режим подписи Windows: $WINDOWS_SIGNING_MODE"
+            if [ "$WINDOWS_SIGNING_MODE" = "unsigned" ]; then
+              echo "Файлы Windows в ZIP обеих архитектур не подписаны Authenticode. SmartScreen может показать предупреждение, а политика Windows — заблокировать запуск."
+            fi
+          } >> "$RUNNER_TEMP/notes.md"
       # `--draft` всегда; `--prerelease` для версий до 1.0.0 и с суффиксом.
       # Версия — из pubspec CLI (verify уже сверил её с тегом).
       - name: Создание черновика выпуска

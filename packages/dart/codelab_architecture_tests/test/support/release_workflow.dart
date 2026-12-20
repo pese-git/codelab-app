@@ -40,7 +40,7 @@ const releaseSecretScopeRule =
 /// Правило параметров `msix:create` (D20).
 const releaseMsixRule = 'msix:create без тестового сертификата (D20)';
 
-/// Правило временной упаковки MSIX в `build-desktop` (задача 2.9, D20, D21).
+/// Правило диагностической упаковки MSIX в `build-desktop` (задача 2.9, D20, D21).
 const releaseMsixDryRunRule =
     'MSIX в build-desktop без подписи, публикатор из vars (D20, 2.9)';
 
@@ -87,6 +87,8 @@ const requiredReleaseJobs = [
 /// Артефакты сборки, которые `checksums` НЕ ДОЛЖЕН брать в выпуск: итоговыми
 /// их делают `sign-*` (D8), а сборка отдаёт неподписанное или ad-hoc.
 const intermediateArtifacts = {
+  'build-desktop-windows-x64-msix',
+  'build-desktop-windows-arm64-msix',
   'build-cli-macos-arm64',
   'build-cli-windows-x64',
   'build-desktop-windows-x64',
@@ -100,11 +102,9 @@ const intermediateArtifacts = {
 /// ожидаемых файлов выпуска (проверка полноты).
 const expectedReleaseNameParts = [
   'macos-universal.dmg',
-  'windows-x64.msix',
   'codelab-app-\$VERSION-windows-x64.zip',
   'codelab-cli-\$VERSION-windows-x64.zip',
   // add-windows-arm64-release, D5, D11.1: полный перечень включает arm64.
-  'codelab-app-\$VERSION-windows-arm64.msix',
   'codelab-app-\$VERSION-windows-arm64.zip',
   'codelab-cli-\$VERSION-windows-arm64.zip',
   'amd64.deb',
@@ -295,7 +295,9 @@ List<String> releaseSecretScopeViolations(File file, {required String root}) {
   for (final job in jobs) {
     final env = job.environment;
     if (env == null) {
-      if (environmentJobs.contains(job.id) && job.id != 'site-deploy') {
+      if (environmentJobs.contains(job.id) &&
+          job.id != 'site-deploy' &&
+          !_disabledSigner(job)) {
         result.add(
           '$rel:${job.line}: $releaseSecretScopeRule: у `${job.id}` нет окружения `release`',
         );
@@ -316,8 +318,9 @@ List<String> releaseSecretScopeViolations(File file, {required String root}) {
 /// Нарушения свойств безопасности выпуска (ревью фазы 2б):
 /// - каждый вызов `prepare` в `release.yml` — с `cache: 'false'` (кэш,
 ///   записанный другим workflow, не должен попасть в подписываемую сборку);
-/// - `download-artifact` без маски `pattern:`, а в `checksums` — без
-///   промежуточных артефактов ([intermediateArtifacts]);
+/// - без скачивания всех артефактов или маски `pattern:`, в `checksums` без
+///   промежуточных сборок, в `attest` и `publish` только `release-files`;
+/// - MSIX остаётся диагностическим артефактом запуска (D20);
 /// - `checksums` сверяет полноту выпуска по перечню D12
 ///   ([expectedReleaseNameParts]);
 /// - `publish` сверяет тег с `github.sha` и проверяет `SHA256SUMS`;
@@ -329,10 +332,17 @@ List<String> releaseSafetyViolations(File file, {required String root}) {
   final result = <String>[];
   String unquote(String? v) => (v ?? '').replaceAll(RegExp('''["']'''), '');
   for (final job in wf.jobs) {
+    final finalStage = job.id == 'attest' || job.id == 'publish';
     for (final step in job.steps) {
+      final at = '$rel:${step.line}: $releaseSafetyRule';
+      if (finalStage &&
+          _data(
+            step.body,
+          ).any((line) => line.toLowerCase().contains('.msix'))) {
+        result.add('$at: MSIX в `${job.id}`');
+      }
       final u = step.uses;
       if (u == null) continue;
-      final at = '$rel:${step.line}: $releaseSafetyRule';
       if (u.target == './.github/actions/prepare' &&
           unquote(step.withValue('cache')) != 'false') {
         result.add("$at: `prepare` в `${job.id}` без `cache: 'false'`");
@@ -344,8 +354,13 @@ List<String> releaseSafetyViolations(File file, {required String root}) {
           );
         }
         final name = unquote(step.withValue('name'));
-        if (job.id == 'checksums' && intermediateArtifacts.contains(name)) {
-          result.add('$at: `checksums` берёт промежуточный артефакт `$name`');
+        if ((finalStage || job.id == 'checksums') &&
+            intermediateArtifacts.contains(name)) {
+          result.add('$at: `${job.id}` берёт промежуточный артефакт `$name`');
+        } else if (finalStage && name != 'release-files') {
+          result.add('$at: `${job.id}` принимает только `release-files`');
+        } else if (name.isEmpty) {
+          result.add('$at: `download-artifact` без явного имени в `${job.id}`');
         }
       }
     }
@@ -353,6 +368,11 @@ List<String> releaseSafetyViolations(File file, {required String root}) {
   final checksums = jobs['checksums'];
   if (checksums != null) {
     final run = checksums.steps.map((s) => s.text('run') ?? '').join('\n');
+    if (run.toLowerCase().contains('.msix')) {
+      result.add(
+        '$rel:${checksums.line}: $releaseSafetyRule: MSIX в проверке полноты',
+      );
+    }
     for (final part in expectedReleaseNameParts) {
       if (!run.contains(part)) {
         result.add(
@@ -394,7 +414,7 @@ List<String> releaseSafetyViolations(File file, {required String root}) {
 
 /// Нарушения параметров `msix:create`: условие «если есть такой шаг».
 ///
-/// Вызов допустим только в `sign-windows` и содержит `--build-windows false`,
+/// Вызов допустим только в `build-desktop` и содержит `--build-windows false`,
 /// `--sign-msix false` и `--publisher` со значением из `vars.MSIX_PUBLISHER`:
 /// прямо `${{ vars.MSIX_PUBLISHER }}` или переменная `env:` шага, значение
 /// которой — это выражение (в `run:` выражения запрещены правилом D4).
@@ -407,12 +427,8 @@ List<String> releaseMsixViolations(File file, {required String root}) {
       final run = step.text('run');
       if (run == null || !run.contains('msix:create')) continue;
       final at = '$rel:${step.line}: $releaseMsixRule';
-      // Решение владельца (2.9): до 2.10 упаковка идёт в `build-desktop`.
-      if (job.id != 'sign-windows' && job.id != 'build-desktop') {
-        result.add(
-          '$at: `msix:create` в `${job.id}`, а не в `sign-windows` '
-          'или `build-desktop`',
-        );
+      if (job.id != 'build-desktop') {
+        result.add('$at: `msix:create` в `${job.id}`, а не в `build-desktop`');
       }
       if (!RegExp(r'--build-windows\s+false\b').hasMatch(run)) {
         result.add('$at: нет `--build-windows false`');
@@ -431,7 +447,7 @@ List<String> releaseMsixViolations(File file, {required String root}) {
       if (!fromVars) {
         result.add('$at: `--publisher` не из `vars.MSIX_PUBLISHER`');
       }
-      final arch = _architectureViolation(step, run, strict: false);
+      final arch = _architectureViolation(step, run);
       if (arch != null) result.add('$at: $arch');
     }
   }
@@ -443,16 +459,8 @@ List<String> releaseMsixViolations(File file, {required String root}) {
 ///
 /// Почему: у пакета `msix` по умолчанию `x64`, и без флага arm64-цель
 /// упакует не тот каталог (факт 4). Значение — переменная шага (`"$ARCH"`);
-/// литерал `x64`/`arm64` запрещён, чтобы цель матрицы не разошлась с
-/// пакетом. При [strict] (джоб с матрицей — `build-desktop`) у шага обязан
-/// быть `env:` с этой переменной из `matrix.arch`; без строгости
-/// (`sign-windows`, переменная цикла по архитектурам, D7) достаточно самой
-/// переменной.
-String? _architectureViolation(
-  WorkflowStep step,
-  String run, {
-  required bool strict,
-}) {
+/// литерал `x64`/`arm64` запрещён. Архитектура приходит из матрицы.
+String? _architectureViolation(WorkflowStep step, String run) {
   final m = RegExp(r'--architecture(?:\s+(\S+))?').firstMatch(run);
   if (m == null) return 'нет `--architecture` (D6)';
   final value = (m.group(1) ?? '').replaceAll(RegExp('''["']'''), '');
@@ -462,17 +470,17 @@ String? _architectureViolation(
         'из `matrix.arch` (D6)';
   }
   final env = step.envValue(v.group(1)!);
-  if (env == null ? strict : !env.contains('matrix.arch')) {
+  if (env == null || !env.contains('matrix.arch')) {
     return '`--architecture` не из `matrix.arch`: у шага нет '
         '`env: ${v.group(1)}: \${{ matrix.arch }}` (D6)';
   }
   return null;
 }
 
-/// Нарушения временного шага упаковки MSIX в `build-desktop` (задача 2.9).
+/// Нарушения диагностического шага упаковки MSIX в `build-desktop` (задача 2.9).
 ///
-/// Почему: решение владельца — до `sign-windows` (2.10) проверять упаковку
-/// пробным прогоном без подписи и сертификата (D20, D21). Шаг ОБЯЗАН быть:
+/// Почему: решение владельца — проверять упаковку только при ручном
+/// запуске без подписи и сертификата (D20, D21). Шаг ОБЯЗАН быть:
 /// только для Windows; `fvm dart run msix:create`, запущенный из
 /// `apps/codelab_desktop` (`working-directory:` шага или `cd` в `run:`), с
 /// `--build-windows false`, `--sign-msix false`,
@@ -480,8 +488,7 @@ String? _architectureViolation(
 /// `matrix.target`; прежний литерал `…-windows-x64` допустим),
 /// `--architecture "$ARCH"` (`ARCH` из `matrix.arch`, D6) и `--output-path`; `--publisher "$MSIX_PUBLISHER"`, где переменная шага из
 /// `vars.MSIX_PUBLISHER` (в `run:` выражений нет, D4). Заглушка
-/// `CN=CodeLab Dry Run` допустима для не-`push`; для `push` пустая
-/// переменная — `::error::` с именем. Условие «есть `build-desktop`»: без
+/// `CN=CodeLab Dry Run` допустима для диагностики. Условие «есть `build-desktop`»: без
 /// джоба нарушений нет (его требует `releaseJobsViolations`).
 ///
 /// `melos exec` запрещён: он склеивает команду в строку и режет по пробелам,
@@ -551,7 +558,7 @@ List<String> releaseMsixDryRunViolations(File file, {required String root}) {
         '(`TARGET` из `matrix.target`) или `…-windows-x64`',
       );
     }
-    final arch = _architectureViolation(step, run, strict: true);
+    final arch = _architectureViolation(step, run);
     if (arch != null) result.add('$at: $arch');
     if (!RegExp(r'--output-path\s+\S+').hasMatch(run)) {
       result.add('$at: нет `--output-path`');
@@ -569,14 +576,6 @@ List<String> releaseMsixDryRunViolations(File file, {required String root}) {
     }
     if (!run.contains('CN=CodeLab Dry Run')) {
       result.add('$at: нет заглушки `CN=CodeLab Dry Run` для пробного прогона');
-    }
-    if (!run.contains('::error::') || !run.contains('MSIX_PUBLISHER')) {
-      result.add('$at: нет `::error::` с именем `MSIX_PUBLISHER` для тега');
-    }
-    if (!(step.envValue('EVENT') ?? '').contains('github.event_name')) {
-      result.add(
-        '$at: нет `env: EVENT: \${{ github.event_name }}` (push или нет)',
-      );
     }
   }
   return result;
@@ -653,7 +652,7 @@ List<String> releaseWindowsArm64Violations(File file, {required String root}) {
     }
     // Шаг проверки не должен молча отключаться: `continue-on-error` делает
     // ошибку архитектуры предупреждением, а произвольное `if` пропускает
-    // проверку (D4, D11.3). Допустимы только Windows-условие и `always()`.
+    // проверку (D4, D11.3). Для MSIX допустима только диагностика.
     final msixStep = job.steps.any(_isMsixArchStep);
     for (final s in job.steps) {
       if (!_isMachineStep(s) && !_isMsixArchStep(s)) continue;
@@ -663,14 +662,13 @@ List<String> releaseWindowsArm64Violations(File file, {required String root}) {
         result.add('$sat шаг проверки архитектуры с `continue-on-error: $coe`');
       }
       final cond = (s.text('if') ?? '').replaceAll(RegExp(r'\s'), '');
-      if (cond.isNotEmpty &&
-          !RegExp(
-            r"^(\$\{\{)?(runner\.os=='Windows'|always\(\))(\}\})?$",
-          ).hasMatch(cond)) {
-        result.add(
-          '$sat шаг проверки архитектуры с произвольным `if: $cond` '
-          '(допустимы `runner.os == \'Windows\'` и `always()`)',
-        );
+      if (_isMsixArchStep(s)
+          ? cond != _msixCondition
+          : cond.isNotEmpty &&
+                !RegExp(
+                  r"^(\$\{\{)?(runner\.os=='Windows'|always\(\))(\}\})?$",
+                ).hasMatch(cond)) {
+        result.add('$sat шаг проверки архитектуры с произвольным `if: $cond`');
       }
     }
     if (desktop && !msixStep) {
@@ -718,6 +716,7 @@ List<String> releaseSecretHandlingViolations(
   final result = <String>[];
   for (final job in WorkflowLines.read(file).jobs) {
     if (job.id != 'sign-macos' && job.id != 'sign-windows') continue;
+    if (_disabledSigner(job)) continue;
     var cleanup = false;
     for (final step in job.steps) {
       if (step.text('run')?.contains('secrets.') ?? false) {
@@ -785,3 +784,220 @@ List<String> _data(List<String> block) => [
   for (final l in block)
     if (l.split('#').first.trim().isNotEmpty) l.split('#').first.trim(),
 ];
+
+const _mode = 'needs.verify.outputs.windows_signing_mode';
+const _msixCondition =
+    "runner.os=='Windows'&&github.event_name=='workflow_dispatch'&&$_mode=='dry-run'";
+
+/// До подключения Q11 только аварийной заглушке без доступа к секретам
+/// не нужны окружение release и очистка временных сертификатов (D8).
+bool _disabledSigner(WorkflowJob job) =>
+    job.id == 'sign-windows' &&
+    job.environment == null &&
+    job.steps.length == 1 &&
+    _failsClosed(job.steps.single) &&
+    !_privileged(job);
+
+bool _failsClosed(WorkflowStep step) =>
+    step.text('if') == null &&
+    step.text('continue-on-error') == null &&
+    (step.text('run') ?? '').endsWith('exit 1');
+
+bool _privileged(WorkflowJob job) =>
+    job.scalar('environment') != null ||
+    _data(job.body).any(
+      (l) => RegExp(r'secrets\b|: *write\b|continue-on-error:').hasMatch(l),
+    );
+
+/// D8, D20. Проверяем каноническую форму условий целиком: поиск одного
+/// предиката не обнаружит приписанное к нему `|| true`.
+String _condition(String? value) => (value ?? '')
+    .replaceFirst(RegExp(r'^[>|]-?'), '')
+    .trim()
+    .replaceFirst(RegExp(r'^\$\{\{'), '')
+    .replaceFirst(RegExp(r'\}\}$'), '')
+    .replaceAll(RegExp(r'\s'), '');
+
+/// Проверка режима Windows от единственного решения в verify до публикации.
+///
+/// Почему: ошибку подписи нельзя превращать в разрешение на выпуск без
+/// подписи. Вызвать на release.yml и его временных копиях, где изменён
+/// один из переходов (D8, D13, D20, add-windows-arm64-release D7).
+List<String> releaseWindowsModeViolations(File file, {required String root}) {
+  final rel = p.relative(file.path, from: root);
+  final wf = WorkflowLines.read(file);
+  final jobs = {for (final j in wf.jobs) j.id: j};
+  final result = <String>[];
+  void issue(String id, String reason) {
+    result.add('$rel:${jobs[id]?.line ?? 1}: Windows D20: `$id` $reason');
+  }
+
+  const modeStep = 'steps.windows-mode.outputs.windows_signing_mode';
+  final verify = jobs['verify'];
+  if (verify == null) return ['$rel:1: нет verify для windows_signing_mode'];
+  final selector = verify.steps
+      .where((s) => s.text('id') == 'windows-mode')
+      .firstOrNull;
+  final source = selector?.envValue('WINDOWS_SIGNING_MODE');
+  final script = selector?.text('run') ?? '';
+  if (!_data(verify.body).contains('windows_signing_mode: \${{ $modeStep }}') ||
+      source !=
+          r"${{ github.event_name == 'push' && vars.WINDOWS_SIGNING_MODE || '' }}" ||
+      !script.endsWith(
+        r'tool/release/windows_signing_mode.dart >> "$GITHUB_OUTPUT"',
+      ) ||
+      'vars.WINDOWS_SIGNING_MODE'
+              .allMatches(_data(wf.lines).join('\n'))
+              .length !=
+          1 ||
+      selector?.text('if') != null ||
+      selector?.text('continue-on-error') != null) {
+    issue('verify', 'не определяет единственный windows_signing_mode');
+  }
+  if (!verify.steps.any(
+    (s) =>
+        _condition(s.text('if')) == "$modeStep=='signed'" &&
+        s.text('continue-on-error') == null &&
+        (s.text('run') ?? '').endsWith('exit 1'),
+  )) {
+    issue('verify', 'до Q11 требуется отказ при signed');
+  }
+
+  const signed = "github.event_name=='push'&&$_mode=='signed'";
+  const packed =
+      "(github.event_name=='push'&&$_mode=='unsigned')||"
+      "(github.event_name=='workflow_dispatch'&&$_mode=='dry-run')";
+  for (final id in ['pack-windows', 'sign-windows']) {
+    final job = jobs[id];
+    final sign = id == 'sign-windows';
+    if (job == null ||
+        job.runsOn != 'windows-2022' ||
+        !_needs(job).containsAll(['verify', 'build-cli', 'build-desktop']) ||
+        _condition(_jobKey(job, 'if')) != (sign ? signed : packed) ||
+        (sign ? !_disabledSigner(job) : _privileged(job))) {
+      issue(
+        id,
+        'нужен изолированный джоб с условием выбора режима и без прав записи',
+      );
+    }
+  }
+
+  final pack = jobs['pack-windows'];
+  if (pack != null) {
+    for (final arch in ['x64', 'arm64']) {
+      for (final kind in ['desktop', 'cli']) {
+        final input = 'build-$kind-windows-$arch';
+        if (!pack.steps.any(
+          (s) =>
+              s.withValue('name') == input &&
+              s.withValue('path') == 'inputs/$input',
+        )) {
+          issue('pack-windows', 'нет входа $input');
+        }
+      }
+    }
+    if (!pack.steps.any(
+      (s) =>
+          s.withValue('name') == 'pack-windows' &&
+          s.withValue('path') == 'dist/*.zip' &&
+          s.withValue('if-no-files-found') == 'error',
+    )) {
+      issue('pack-windows', 'нужна отдельная загрузка ZIP');
+    }
+  }
+  final desktop = jobs['build-desktop'];
+  if (desktop != null) {
+    final steps = desktop.steps;
+    final raw = steps
+        .where(
+          (s) => s.withValue('path')?.endsWith('/runner/Release/') ?? false,
+        )
+        .firstOrNull;
+    final create = steps
+        .where((s) => (s.text('run') ?? '').contains('msix:create'))
+        .firstOrNull;
+    if (raw == null || create == null || raw.line >= create.line) {
+      issue(
+        'build-desktop',
+        'загрузка Release должна предшествовать упаковке MSIX',
+      );
+    }
+    final msix = steps.where(
+      (s) =>
+          s == create ||
+          _isMsixArchStep(s) ||
+          (s.withValue('name') ?? '').endsWith('-msix'),
+    );
+    if (msix.length != 3 ||
+        msix.any(
+          (s) =>
+              _condition(s.text('if')) != _msixCondition ||
+              s.text('continue-on-error') != null,
+        )) {
+      issue('build-desktop', 'все три шага MSIX обязательны только в dry-run');
+    }
+  }
+
+  final sums = jobs['checksums'];
+  if (sums != null) {
+    final gate = _condition(_jobKey(sums, 'if'));
+    const requiredGate =
+        "!cancelled()&&needs.verify.result=='success'&&"
+        "needs.build-cli.result=='success'&&needs.build-desktop.result=='success'&&"
+        "(($_mode=='signed'&&needs.sign-windows.result=='success'&&needs.pack-windows.result=='skipped')||"
+        "(($_mode=='unsigned'||$_mode=='dry-run')&&needs.pack-windows.result=='success'&&needs.sign-windows.result=='skipped'))";
+    if (!_needs(sums).containsAll(['verify', 'pack-windows', 'sign-windows']) ||
+        gate != requiredGate) {
+      issue(
+        'checksums',
+        'ожидаются success выбранной ветки, skipped другой и успех всех сборок',
+      );
+    }
+    for (final id in ['pack-windows', 'sign-windows']) {
+      if (!sums.steps.any(
+        (s) =>
+            s.withValue('name') == id &&
+            s.withValue('path') == 'artifacts/$id' &&
+            _condition(s.text('if')) == "needs.$id.result=='success'",
+      )) {
+        issue('checksums', 'нет загрузки артефакта $id');
+      }
+    }
+  }
+  const modeEnv = r'${{ needs.verify.outputs.windows_signing_mode }}';
+  if (sums != null &&
+      !sums.steps.any((s) {
+        final run = s.text('run') ?? '';
+        return s.envValue('WINDOWS_SIGNING_MODE') == modeEnv &&
+            run.contains('push:signed) windows=artifacts/sign-windows') &&
+            run.contains(
+              'push:unsigned|workflow_dispatch:dry-run) windows=artifacts/pack-windows',
+            );
+      })) {
+    issue('checksums', 'источник ZIP должен соответствовать режиму');
+  }
+  final publish = jobs['publish'];
+  const publishGate =
+      "!cancelled()&&github.event_name=='push'&&"
+      "needs.verify.result=='success'&&needs.checksums.result=='success'&&"
+      "($_mode=='signed'||$_mode=='unsigned')";
+  if (publish != null &&
+      (!_needs(publish).contains('verify') ||
+          _condition(_jobKey(publish, 'if')) != publishGate ||
+          !publish.steps.any((s) {
+            final run = s.text('run') ?? '';
+            return s.envValue('WINDOWS_SIGNING_MODE') == modeEnv &&
+                run.contains('SmartScreen') &&
+                run.contains('windows-x64') &&
+                run.contains('windows-arm64') &&
+                run.contains('Windows 11') &&
+                run.contains('unsigned') &&
+                !run.toLowerCase().contains('msix');
+          }))) {
+    issue(
+      'publish',
+      'нужны успех checksums, режим из verify и предупреждение SmartScreen',
+    );
+  }
+  return result;
+}

@@ -1584,10 +1584,22 @@ app, попадающие в репозиторий, проверяются ещ
   `workflow_dispatch` (пробный прогон). Джобы: `verify` (D10: аннотированный тег, согласованность версии,
   коммит в `origin/master`, зелёный `ci` на нём) → `build-cli` (пять целей: `linux-x64`, `linux-arm64`,
   `macos-arm64`, `windows-x64`, `windows-arm64`; дымовые `--version` и `initialize`) и `build-desktop`
-  (macOS universal, Windows `x64` и `arm64`, Linux `.deb` и `.tar.gz`) → `checksums` (`SHA256SUMS` по D13 и
-  проверка полноты по перечню имён D12) → `publish` (черновик GitHub Release через `gh`, окружение
-  `release`, только `push`, D14). Каждый `prepare` в выпуске — с `cache: 'false'` (D6). Фаза 2в добавит
-  `sign-macos` и `sign-windows` (D19–D22), фаза 3 — `attest` (D26) и `site-deploy` (D17).
+  (macOS universal, Windows `x64` и `arm64`, Linux `.deb` и `.tar.gz`). Каждый `prepare` в выпуске
+  использует `cache: 'false'` (D6). После сборки выбранный джоб Windows передаёт ZIP в `checksums`
+  (полнота и `SHA256SUMS`, D12–D13). Только для тега при успехе проверок `publish` создаёт черновик
+  GitHub Release в окружении `release` (D14). Ограничения до фазы 3 приведены ниже.
+* **Режим Windows (D20).** `verify` вызывает `tool/release/windows_signing_mode.dart` и передаёт
+  `windows_signing_mode` всем потребителям. На проверенном теге пустая настройка или `signed` требует
+  подписи. Только при major 0 разрешено явное `vars.WINDOWS_SIGNING_MODE=unsigned`. Начиная с major 1,
+  включая `v1.0.0-rc.1`, оно даёт предупреждение и режим `signed`. Неизвестное значение блокирует сборку.
+  При `workflow_dispatch` настройка игнорируется, режим всегда `dry-run`. Эти случаи проверяет
+  `windows_signing_mode_test.dart` на настоящем CLI.
+* **Упаковка Windows.** В `unsigned` и `dry-run` джоб `pack-windows` на `windows-2022` без окружения
+  `release`, секретов подписи и OIDC собирает четыре файла. Для каждой цели `windows-x64` и
+  `windows-arm64` это `codelab-app-<версия>-<цель>.zip` и `codelab-cli-<версия>-<цель>.zip`.
+  `checksums` требует успеха `verify`, обеих сборок и выбранного джоба Windows. Второй джоб должен
+  иметь статус `skipped`. При ошибке подписи переход на неподписанные ZIP запрещён. В режиме
+  `unsigned` примечание выпуска предупреждает о возможной блокировке запуска Windows.
 * **Windows arm64 (change `add-windows-arm64-release`, D2–D9).** В `include` матриц `build-cli` и
   `build-desktop` — цель `windows-arm64` на `windows-11-arm`, нативно, без кросс-компиляции. У обеих целей
   Windows есть поле `processor-architecture` (`AMD64` у `windows-x64`, `ARM64` у `windows-arm64`), у
@@ -1595,12 +1607,11 @@ app, попадающие в репозиторий, проверяются ещ
   `PROCESSOR_ARCHITECTURE: ${{ matrix.processor-architecture }}`: Flutter из `.fvmrc` ставит arm64 Dart SDK
   только при `ARM64`, а `build_bin.dart` компилирует CLI тем же Dart из Flutter SDK, поэтому переменная
   нужна обоим джобам; у `windows-x64` значение совпадает с собственным значением раннера, у macOS и Linux
-  поле не задано. Путь `build/windows/<arch>/runner/Release`, `--architecture "$ARCH"` и
-  `--output-name "codelab-app-$VERSION-$TARGET"` у временного `msix:create` берутся из матрицы через
-  `env:` шагов. Артефакты — `build-cli-${{ matrix.target }}`, `build-desktop-${{ matrix.target }}` и
-  `build-desktop-${{ matrix.target }}-msix`. Перечень полноты `checksums` дополнен
-  `codelab-app-$VERSION-windows-arm64.{msix,zip}` и `codelab-cli-$VERSION-windows-arm64.zip`. Для целей
-  Windows до сборки печатаются `dart --version` и `fvm dart --version` (диагностика D9, предупреждения
+  поле не задано. Сначала загружают исходный каталог `build/windows/<arch>/runner/Release` для ZIP.
+  Только при ручном `dry-run` затем выполняют `msix:create --sign-msix false`, проверяют архитектуру
+  и загружают `build-desktop-${{ matrix.target }}-msix`. Это отдельный диагностический артефакт.
+  Его не включают в `SHA256SUMS`, аттестации или GitHub Release. До сборки Windows печатаются
+  `dart --version` и `fvm dart --version` (диагностика D9, предупреждения
   `Can't load Kernel binary` не подавляются).
 * **Проверка архитектуры (D4).** Ошибка выбора Dart сборку не роняет, а даёт x64-файл на ARM-раннере,
   поэтому архитектура проверяется на артефакте до загрузки. Шаги `pwsh` читают смещение PE-заголовка
@@ -1623,31 +1634,30 @@ app, попадающие в репозиторий, проверяются ещ
   `-latest`, права записи по джобам, `secrets.*` и окружение `release` только у названных джобов, секреты
   через `env:` и шаг очистки, параметры `msix:create`, свойства безопасности (`cache: 'false'`, явные имена
   артефактов, перечень полноты в `checksums`, сверка тега с `github.sha` в `publish`). Правила к ещё не
-  реализованным джобам (`sign-*`, `attest`) действуют, только если джоб есть в файле (D15, D26). Негативные
-  случаи — на временных образцах, как у гигиены. Change `add-windows-arm64-release` (D11) дополняет их:
-  * перечни `expectedReleaseNameParts` и `intermediateArtifacts` — три arm64-имени выпуска и промежуточные
-    `build-cli-windows-arm64`, `build-desktop-windows-arm64` (D11.1);
-  * каждый вызов `msix:create` — с `--architecture` из переменной шага, а не литералом; в `build-desktop`
-    переменная обязана браться из `matrix.arch` (строго), в джобах без матрицы (`sign-windows`) достаточно
-    переменной шага; `--output-name` — `codelab-app-$VERSION-$TARGET` с `TARGET` из `matrix.target` или прежний
-    литерал `…-windows-x64` (D11.2);
+  реализованным джобам (`sign-macos`, `attest`) действуют, только если джоб есть в файле (D15, D26).
+  Отрицательные случаи проверяются на временных образцах. Для Windows проверяются также:
+  * четыре имени ZIP в перечне, изоляция промежуточных артефактов и MSIX, выбор источника ZIP по
+    выходу `verify`, условия запуска `checksums` и `publish` и предупреждение о неподписанных файлах;
+  * загрузка содержимого `Release` до упаковки MSIX, ограничение трёх шагов MSIX ручным прогоном,
+    явный `--architecture "$ARCH"` из `matrix.arch` в `build-desktop` (D11.2);
   * правило «Windows arm64 в сборке (D3, D4, D8)» (`releaseWindowsArm64Rule`) для `build-desktop` и
     `build-cli` (D11.3): в `include` есть `target: windows-arm64` с `os: windows-11-arm` и
     `processor-architecture: ARM64` (у `build-desktop` ещё `arch: arm64`); у `windows-x64` —
     `processor-architecture: AMD64`; `PROCESSOR_ARCHITECTURE` джоба — из `matrix.processor-architecture`;
     есть шаг Windows с проверкой `Machine`, содержащий `AA64` и `8664`; в шагах `build-desktop` нет литерала
-    `build/windows/x64`; у шагов проверки архитектуры нет `continue-on-error`, `if` — только
-    `runner.os == 'Windows'` или `always()`; в `build-desktop` есть шаг, сверяющий `ProcessorArchitecture`
+    `build/windows/x64`. У проверок архитектуры нет `continue-on-error`. У проверки PE условие
+    `runner.os == 'Windows'` или `always()`. В пробном прогоне `build-desktop` сверяет `ProcessorArchitecture`
     манифеста MSIX с `$env:ARCH`. Сообщение нарушения называет джоб и недостающее.
 
   Правила сторожа проверяют форму workflow, а не результат на хосте: что на `windows-11-arm` действительно
   выходят `Machine: 0xAA64` и `ProcessorArchitecture="arm64"`, доказывает только пробный прогон выпуска
-  (задача 3.1 `add-windows-arm64-release`, отчёт со ссылкой на запуск).
-* **Выпуск по тегу невозможен до фазы 3 (D8).** Решение владельца: первый выпуск — только когда есть
-  подпись (2.10) и `attest` (3.5). До этого `checksums` по тегу красный на проверке полноты: подписанных
-  файлов macOS и Windows нет, и `publish` не запускается; пробный прогон получает `::warning::` о неполном
-  перечне. Что проверяется только на хосте GitHub (пробный прогон, подпись, аттестации, первый выпуск), —
-  отчёты задач 2.13, 2.14, 3.5 со ссылками на запуски.
+  (исходный прогон 3.1 и повторная проверка 4.3 в `add-windows-arm64-release`).
+* **Выпуск по тегу невозможен до фазы 3 (D8).** Пока провайдер Authenticode не подключён,
+  `verify` отклоняет `signed` до сборки. Защитный джоб `sign-windows` при неожиданном запуске
+  завершается с ошибкой. В режиме `unsigned` формируются ZIP, но `checksums` на теге останавливает
+  выпуск из-за отсутствия подписанных файлов macOS. В пробном прогоне об их отсутствии выводится
+  предупреждение. Для первого выпуска ещё необходимы `sign-macos` и `attest` (задачи 2.10 и 3.5
+  `harden-ci-and-add-release-pipeline`).
 
 ---
 

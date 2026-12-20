@@ -43,10 +43,13 @@
   releases/<version>/
     SHA256SUMS, SHA256SUMS.sig                                     # P-256, §12.7.4
     manifest.json, manifest.json.sig                               # манифест версии, для --version
-    codelab-<version>-<target>[.exe]                               # 6 целей
-    codelab-agent-<version>-<target>[.exe]
+    codelab-<version>-<target>                                     # macOS и Linux
+    codelab-agent-<version>-<target>                               # macOS и Linux
     CodeLab-<version>-macos-universal.dmg
-    CodeLab-<version>-windows-x64-setup.exe, CodeLab-<version>-windows-arm64-setup.exe
+    codelab-app-<version>-windows-x64.zip
+    codelab-app-<version>-windows-arm64.zip
+    codelab-cli-<version>-windows-x64.zip
+    codelab-cli-<version>-windows-arm64.zip
     codelab-app-<version>-linux-x64.tar.gz, codelab-app_<version>_amd64.deb
     install.sh, install.ps1                                        # с вшитой версией по умолчанию
     provenance.intoto.jsonl, RELEASE_NOTES.md, PRIVACY.md, TERMS.md
@@ -63,10 +66,11 @@
 | `macos-x64` | `macos-13` | то же |
 | `linux-x64` | `ubuntu-22.04` (glibc 2.35 — нижняя граница) | — |
 | `linux-arm64` | `ubuntu-22.04-arm` | — |
-| `windows-x64` | `windows-2022` | Authenticode |
-| `windows-arm64` | `windows-11-arm`, `PROCESSOR_ARCHITECTURE=ARM64` на уровне джоба | Authenticode |
+| `windows-x64` | `windows-2022` | Authenticode по REL-4 |
+| `windows-arm64` | `windows-11-arm`, `PROCESSOR_ARCHITECTURE=ARM64` на уровне джоба | Authenticode по REL-4 |
 
-Артефакт — сам бинарь без архива (так его скачивает §12.6.4, шаг 4). Голый Mach-O нельзя
+На Windows один ZIP для каждой архитектуры содержит `codelab.exe` и `codelab-agent.exe`.
+На macOS и Linux каждый бинарь поставляется отдельно без архива. Голый Mach-O нельзя
 сшить (`stapler`) с тикетом нотаризации: бинарь отправляется в `notarytool` в zip, тикет
 проверяется Gatekeeper онлайн; `curl` не ставит атрибут карантина, поэтому установка скриптом
 без сети тикета не требует. musl (Alpine) не поддерживается: бинарь `dart compile exe` связан с
@@ -81,7 +85,8 @@ Git Bash на ARM-раннере видят `AMD64`. Без переменной
 `scripts/build_bin.dart` компилирует CLI и агента Dart-ом из Flutter SDK (`fvm dart run`), а не
 из `setup-dart`, поэтому переменная нужна и CLI, а не только app. Архитектура — свойство
 артефакта: `release.yml` до загрузки сверяет поле `Machine` PE-заголовка каждого Windows-бинаря
-(`AA64` — arm64, `8664` — x64) и `ProcessorArchitecture` в `AppxManifest.xml` пакета MSIX (D4).
+(`AA64` — arm64, `8664` — x64). В пробном прогоне отдельно проверяется `ProcessorArchitecture`
+в `AppxManifest.xml` диагностического MSIX (D4, D6).
 Как это устроено в workflow — [`testing.md` §74.2](../../testing.md).
 
 **App.** До первого релиза: идентификатор пакета `com.example.codelabApp` и
@@ -99,14 +104,12 @@ Git Bash на ARM-раннере видят `AMD64`. Без переменной
 * **Windows** — `flutter build windows --release` на раннере каждой архитектуры (`windows-2022`
   для `x64`, `windows-11-arm` для `arm64`): флага целевой платформы у `flutter build windows` нет,
   архитектуру задаёт хост, каталог сборки — `build/windows/<arch>/runner/Release`
-  (`add-windows-arm64-release`, D2, D3). Установщик Inno Setup
-  (`tool/release/windows/codelab.iss`): установка для текущего пользователя в
-  `%LOCALAPPDATA%\Programs\CodeLab` без прав администратора, ярлык в меню «Пуск», удаление
-  через «Приложения». Authenticode (SHA-256, отметка времени RFC 3161) ставится на
-  `codelab_app.exe`, собственные DLL, сам установщик и деинсталлятор (`SignTool` в `.iss`).
-  MSIX отклонён: виртуализация файловой системы и идентичность пакета мешают запуску внешних
-  агентов, `codelab` из `PATH` и записи в `~/.codelab`; Inno Setup — инструмент сборки, не
-  зависимость рантайма.
+  (`add-windows-arm64-release`, D2, D3, D12). В корне ZIP приложения лежит содержимое
+  `Release` целиком, включая `codelab_desktop.exe`, `flutter_windows.dll`, `data/` и DLL плагинов.
+  Для обоих ZIP каждой архитектуры действует единый режим подписи (§12.7.8, REL-4).
+  Публикация MSIX отложена до отдельного решения. Только в ручном пробном прогоне после
+  загрузки исходного каталога для ZIP нативный раннер собирает отдельный диагностический
+  MSIX без подписи. В суммы, аттестации и выпуск он не входит.
 * **Linux** — `flutter build linux --release`; `.tar.gz` с каталогом `bundle/` и `.deb`
   (`Depends: libgtk-3-0, libstdc++6`, установка в `/opt/codelab`, `.desktop` и значок). Подписи
   уровня ОС нет: целостность — подписанный `SHA256SUMS` и происхождение (§12.7.6). AppImage —
@@ -240,6 +243,8 @@ curl -fsSL <base>/install.sh | sh -s -- [--version <x.y.z>] [--channel stable|be
    `releases/<v>/` по умолчанию ставит `<v>`.
 3. **Загрузка во временную папку** (`mktemp -d`, удаляется по `trap … EXIT`): `SHA256SUMS`,
    `SHA256SUMS.sig`, `codelab-<v>-<target>` и, без `--cli-only`, `codelab-agent-<v>-<target>`.
+   На Windows всегда загружается один `codelab-cli-<v>-<target>.zip`. После проверки архива
+   по шагу 4 извлекается `codelab.exe` и, без `--cli-only`, `codelab-agent.exe`.
    Только `https://`, `curl --proto '=https' --tlsv1.2 -fsSL`, таймаут 300 с на файл.
 4. **Проверка до записи.** Подпись `SHA256SUMS` вшитым ключом → строка файла есть в
    `SHA256SUMS` (иначе `E_NOT_LISTED`) → SHA-256 совпадает. Любая неудача — код `1`.
@@ -506,16 +511,33 @@ Change `add-app-legal-page` его не расширяет: адреса стр�
     модели и в файлы сессий как есть (редакция P-10 — после 1.0, R8-1);
   * литеральный секрет в файле конфига — предупреждение `config.secret.in_file`, а не ошибка;
     перенос в хранилище — `codelab secret migrate` (или кнопка `Migrate secrets` в codelab-app).
-* **Тег.** Мейнтейнер ставит `git tag -a vX.Y.Z` на зелёный коммит `main` и пушит.
+* **Тег.** Мейнтейнер ставит аннотированный тег `vX.Y.Z` на зелёный коммит `master` и пушит.
 
-`.github/workflows/release.yml` (на `push: tags: ['v*']`):
+**Режим Windows** (`harden-ci-and-add-release-pipeline`, D20). На теге `verify` после сверки
+версии один раз читает `vars.WINDOWS_SIGNING_MODE`. Пустое значение и `signed` требуют
+подписи. Явное `unsigned` разрешено только для `0.x`. Для major ≥ 1, включая `v1.0.0-rc.1`,
+оно даёт предупреждение и режим `signed`. Прочие значения приводят к ошибке. При ручном
+`workflow_dispatch` переменную не читают, режим всегда `dry-run` без подписи и публикации.
+
+`checksums` принимает четыре ZIP только из выбранного джоба Windows при успехе обязательных
+сборок и пропуске второго джоба. Переход на `unsigned` при ошибке подписи запрещён.
+Все четыре ZIP входят в `SHA256SUMS` и подлежат аттестации. В `unsigned` примечание выпуска
+предупреждает об отсутствии подписи и возможной блокировке запуска Windows.
+
+Ниже целевая схема. Текущее состояние `release.yml` описано в §74.2 `testing.md`. Пока
+провайдер Authenticode не выбран (Q11), `verify` блокирует `signed`. В `unsigned` можно
+подготовить ZIP, но выпуск по тегу блокирует отсутствие подписанных файлов macOS.
+Для публикации также предстоит реализовать `attest`.
 
 | Джоб | Окружение | Что делает |
 |---|---|---|
-| `verify-tag` | — | тег аннотированный, коммит в `main`, CI зелёный, версия в `pubspec.yaml` CLI и app = тег, раздел CHANGELOG есть |
-| `build` (матрица 6 целей + app ×4: macOS, Windows x64 и arm64, Linux) | — | `fvm` из `.fvmrc`, `melos run test`, `dart compile exe`, `flutter build`; артефакты — в `actions/upload-artifact` |
-| `sign` (матрица macOS, Windows) | `release`, ручное одобрение | `codesign`, `notarytool`, `stapler`; облачный Authenticode; сборка `.dmg` и установщика |
-| `assemble` | `release` | `SHA256SUMS` + подпись P-256, подписи ed25519 артефактов CLI, `manifest.json` версии, скрипты из шаблонов, `PRIVACY.md`, `TERMS.md` |
+| `verify` | — | аннотированный тег, коммит в `master`, зелёный CI, проверка версии и CHANGELOG, единый `windows_signing_mode` |
+| `build-cli`, `build-desktop` | — | нативные сборки, проверка архитектуры Windows, загрузка через `actions/upload-artifact` |
+| `sign-macos` | `release` | `codesign`, `notarytool`, `stapler`, сборка `.dmg` |
+| `sign-windows` | `release` | `signed`, подпись и проверка по REL-4, затем четыре ZIP |
+| `pack-windows` | — | `unsigned` и `dry-run`, четыре ZIP без секретов подписи и OIDC |
+| `checksums` | — | проверка комплекта, `SHA256SUMS` |
+| `assemble` | `release` | подпись `SHA256SUMS` ключом P-256, подписи ed25519 артефактов CLI, `manifest.json` версии, скрипты из шаблонов, `PRIVACY.md`, `TERMS.md` |
 | `attest` | — (`id-token: write`, `attestations: write`) | происхождение §12.7.6 |
 | `publish-staging` | `release` | загрузка в `<base>/releases/<v>/` и GitHub Release (черновик) |
 | `smoke` (macOS, Ubuntu, Windows) | — | установка опубликованным скриптом с `--version <v>`, `codelab --version`, `codelab update --check` на тестовом канале |
@@ -533,9 +555,14 @@ Change `add-app-legal-page` его не расширяет: адреса стр�
 2. **REL-2.** Доверенные ключи установщика — только вшитые в опубликованный скрипт; ни
    переменные окружения, ни аргументы не меняют ключи и `<base>` опубликованного скрипта.
 3. **REL-3.** Установщик не повышает права и не пишет вне домашнего каталога пользователя.
-4. **REL-4.** Публичный релиз не выпускается, если хотя бы один артефакт macOS не подписан
-   Developer ID с hardened runtime и не нотаризован (для `.app` и `.dmg` — со сшитым тикетом)
-   или хотя бы один исполняемый файл Windows не подписан Authenticode с отметкой времени.
+4. **REL-4.** Для каждого публичного выпуска обязательны Developer ID с hardened runtime и
+   нотаризация артефактов macOS (для `.app` и `.dmg` — со сшитым тикетом). Для обеих архитектур
+   Windows обязательна подпись Authenticode SHA-256 с отметкой времени RFC 3161 до упаковки
+   `codelab_desktop.exe`, DLL плагинов нашей сборки, `codelab.exe` и `codelab-agent.exe`.
+   Готовый движок `flutter_windows.dll` нашим сертификатом не подписывается. Единственное
+   исключение для Windows — явный режим `unsigned` для проверенного тега `0.x` (§12.7.8, D20).
+   С major 1 подпись обязательна и для предварительных версий независимо от флага GitHub
+   pre-release. Ошибка подписи или её проверки останавливает выпуск.
 5. **REL-5.** Каждый файл каталога версии перечислен в `SHA256SUMS`; `sha256` в
    `manifest.json` совпадает со строкой `SHA256SUMS`; опубликованный каталог не меняется, кроме
    переподписи `SHA256SUMS.sig` при компрометации ключа.
@@ -559,8 +586,8 @@ Change `add-app-legal-page` его не расширяет: адреса стр�
 | `cli/install-script-rejects-bad-sums` | `apps/codelab_cli/test/e2e/install_script_test.dart` | U-29: «бинарь без пройденной проверки не устанавливается» |
 | `cli/install-script-pins-version` | то же | U-29: «каналы: `stable` … `pinned` — версия закреплена» |
 | `cli/update-respects-pinned` | `apps/codelab_cli/test/e2e/update_test.dart` | U-29: «`codelab update` без `--version` её не меняет» |
-| `release/macos-signature-and-notarization` | джоб `sign`, шаг проверки | D-16: «подпись и нотаризация macOS-сборки» |
-| `release/windows-authenticode` | джоб `sign`, шаг проверки | D-16: «подпись установщика Windows» |
+| `release/macos-signature-and-notarization` | джоб `sign-macos`, шаг проверки | D-16: «подпись и нотаризация macOS-сборки» |
+| `release/windows-authenticode` | джоб `sign-windows`, до упаковки в режиме `signed` | D-16: «подпись файлов Windows в ZIP» |
 | `release/sums-and-provenance` | джоб `assemble`, `attest` | U-29, D-16: «суммы SHA-256 и происхождение сборки» |
 | `release/legal-documents-published` | джоб `smoke` | D-18, D-29: «документ опубликован, ссылки в app и CLI ведут на него» |
 | `legal_documents_test` | `packages/dart/codelab_architecture_tests/test/` | D-18, D-29: обязательные разделы и дата редакции |
@@ -584,8 +611,9 @@ Change `add-app-legal-page` его не расширяет: адреса стр�
   `flags=0x10000(runtime)` и `Authority=Developer ID Application`, `spctl -a -vv -t exec` для
   `.app` и `spctl -a -vv -t open --context context:primary-signature` для `.dmg` — `accepted`,
   `xcrun stapler validate` для обоих, `codesign --verify` и запуск `--version` для бинарей CLI.
-* **Windows**: `signtool verify /pa /all /tsp /v` для `codelab.exe`, `codelab-agent.exe`,
-  `codelab_app.exe`, установщика и деинсталлятора.
+* **Windows**. В `signed` до упаковки проверить `signtool verify /pa /v` и наличие отметки
+  времени RFC 3161 у каждого файла из REL-4 на обеих архитектурах. В `unsigned` проверить
+  предупреждение об отсутствии подписи и возможной блокировке запуска Windows.
 * **Суммы и происхождение**: каждый файл каталога есть в `SHA256SUMS`, подпись проверяется
   `openssl` опубликованным ключом из `docs/release/keys.md`, `sha256` манифеста совпадает с
   `SHA256SUMS`, `gh attestation verify` проходит для каждого файла.
