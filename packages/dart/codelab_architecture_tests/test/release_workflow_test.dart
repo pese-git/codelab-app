@@ -217,13 +217,7 @@ void main() {
       expect(releaseSecretScopeViolations(f, root: root), isEmpty);
       expect(releaseMsixViolations(f, root: root), isEmpty);
       expect(releaseSecretHandlingViolations(f, root: root), isEmpty);
-      expect(
-        releaseSafetyViolations(
-          f,
-          root: root,
-        ).where((s) => s.contains(releaseSafetyRule)),
-        isEmpty,
-      );
+      expect(releaseSafetyViolations(f, root: root), isEmpty);
     });
   });
 
@@ -478,8 +472,8 @@ void main() {
       expect(releaseMsixViolations(write(_release()), root: root), isEmpty);
     });
 
-    test('верный вызов через env и напрямую проходит', () {
-      final viaEnv = write(
+    test('упаковка в sign-windows на тегах запрещена', () {
+      final f = write(
         _release(
           extraJobs: sign(
             r'fvm dart run msix:create --build-windows false --sign-msix false --publisher "$MSIX_PUBLISHER" --architecture "$ARCH"',
@@ -489,17 +483,10 @@ void main() {
           ),
         ),
       );
-      expect(releaseMsixViolations(viaEnv, root: root), isEmpty);
-      // `sign-windows` без матрицы (D7): `ARCH` — переменная цикла по
-      // архитектурам, env у шага не нужен.
-      final direct = write(
-        _release(
-          extraJobs: sign(
-            'fvm dart run msix:create --build-windows false --sign-msix false --publisher \${{ vars.MSIX_PUBLISHER }} --architecture "\$ARCH"',
-          ),
-        ),
+      expect(
+        releaseMsixViolations(f, root: root),
+        contains(contains('`sign-windows`')),
       );
-      expect(releaseMsixViolations(direct, root: root), isEmpty);
     });
 
     // add-windows-arm64-release, D6, D11.2; сценарий «msix:create без явной
@@ -559,7 +546,7 @@ void main() {
       expect(v, contains(contains('vars.MSIX_PUBLISHER')));
     });
 
-    test('msix:create вне sign-windows — нарушение', () {
+    test('msix:create вне build-desktop — нарушение', () {
       final f = write(
         _release().replaceFirst(
           'echo build',
@@ -577,10 +564,6 @@ void main() {
   group('MSIX в build-desktop (временные файлы)', () {
     const goodRun =
         '          if [ -z "\$MSIX_PUBLISHER" ]; then\n'
-        '            if [ "\$EVENT" = "push" ]; then\n'
-        '              echo "::error::Не задана переменная репозитория MSIX_PUBLISHER"\n'
-        '              exit 1\n'
-        '            fi\n'
         '            MSIX_PUBLISHER="CN=CodeLab Dry Run"\n'
         '          fi\n'
         '          fvm dart run msix:create '
@@ -595,7 +578,6 @@ void main() {
           '        working-directory: apps/codelab_desktop\n',
       String env =
           '        env:\n          MSIX_PUBLISHER: \${{ vars.MSIX_PUBLISHER }}\n'
-          '          EVENT: \${{ github.event_name }}\n'
           '          ARCH: \${{ matrix.arch }}\n'
           '          TARGET: \${{ matrix.target }}\n',
     }) => _release().replaceFirst(
@@ -692,7 +674,6 @@ void main() {
         release(
           env:
               '        env:\n          MSIX_PUBLISHER: \${{ vars.MSIX_PUBLISHER }}\n'
-              '          EVENT: \${{ github.event_name }}\n'
               '          TARGET: \${{ matrix.target }}\n',
         ),
       );
@@ -718,7 +699,6 @@ void main() {
         release(
           env:
               '        env:\n          MSIX_PUBLISHER: \${{ vars.MSIX_PUBLISHER }}\n'
-              '          EVENT: \${{ github.event_name }}\n'
               '          ARCH: \${{ matrix.arch }}\n'
               '          TARGET: windows-x64\n',
         ),
@@ -742,7 +722,6 @@ void main() {
       final v = releaseMsixDryRunViolations(f, root: root).join('\n');
       expect(v, contains('не из `vars.MSIX_PUBLISHER`'));
       expect(v, contains('в `run:`'));
-      expect(v, contains('EVENT'));
     });
   });
 
@@ -844,24 +823,72 @@ void main() {
       }
     });
 
-    // Сценарий «Промежуточный артефакт arm64 в выпуске».
-    test('checksums берёт промежуточный артефакт arm64 — нарушение', () {
-      for (final name in [
-        'build-cli-windows-arm64',
-        'build-desktop-windows-arm64',
-      ]) {
-        final f = write(
-          _release(
-            checksums: _checksums.replaceFirst('build-cli-linux-x64', name),
-          ),
-        );
+    // D13 и D26: к аттестациям и публикации допускается только комплект
+    // checksums. До фазы 3 проверяем attest на временном образце.
+    String downstream(String job, String name, {String step = ''}) {
+      final steps =
+          '      - uses: actions/download-artifact@$_sha # v4.3.0\n'
+          '        with:\n          name: $name\n          path: release\n$step';
+      return job == 'publish'
+          ? _release(publish: '$_publish$steps')
+          : _release(
+              extraJobs: '  attest:\n    needs: checksums\n    steps:\n$steps',
+            );
+    }
+
+    for (final job in ['checksums', 'attest', 'publish']) {
+      test('$job отклоняет промежуточные сборки и диагностический MSIX', () {
+        for (final name in [
+          for (final arch in ['x64', 'arm64']) ...[
+            'build-cli-windows-$arch',
+            'build-desktop-windows-$arch',
+            'build-desktop-windows-$arch-msix',
+          ],
+        ]) {
+          final source = job == 'checksums'
+              ? _release(
+                  checksums: _checksums.replaceFirst(
+                    'build-cli-linux-x64',
+                    name,
+                  ),
+                )
+              : downstream(job, name);
+          expect(
+            releaseSafetyViolations(write(source), root: root),
+            contains(contains('`$job` берёт промежуточный артефакт `$name`')),
+          );
+        }
+      });
+    }
+
+    for (final job in ['attest', 'publish']) {
+      test('$job скачивает только release-files', () {
+        final good = downstream(job, 'release-files');
+        expect(releaseSafetyViolations(write(good), root: root), isEmpty);
+        for (final name in ['', 'pack-windows', 'sign-windows']) {
+          final bad = good.replaceFirst(
+            'name: release-files',
+            name.isEmpty ? '' : 'name: $name',
+          );
+          expect(
+            releaseSafetyViolations(write(bad), root: root),
+            contains(contains('`$job` принимает только `release-files`')),
+          );
+        }
+      });
+
+      test('$job не принимает MSIX даже при загрузке release-files', () {
+        final step = job == 'attest'
+            ? '      - uses: actions/attest-build-provenance@$_sha # v2.0.0\n'
+                  '        with:\n          subject-path: release/*.msix\n'
+            : '      - run: gh release create "\$TAG" release/*.msix\n';
+        final bad = downstream(job, 'release-files', step: step);
         expect(
-          releaseSafetyViolations(f, root: root),
-          contains(contains('промежуточный артефакт `$name`')),
-          reason: name,
+          releaseSafetyViolations(write(bad), root: root),
+          contains(contains('MSIX в `$job`')),
         );
-      }
-    });
+      });
+    }
 
     test('publish без сверки тега и сумм — нарушения', () {
       final f = write(
@@ -1070,12 +1097,12 @@ void main() {
       p.join(repoRoot(), '.github', 'workflows', 'release.yml'),
     ).readAsStringSync();
 
-    void rejects(String original, String replacement) {
+    void rejects(String original, String replacement, String job) {
       final changed = workflow.replaceFirst(original, replacement);
       expect(changed != workflow, isTrue, reason: original);
       expect(
-        releaseSafetyViolations(write(changed), root: root),
-        isNotEmpty,
+        releaseWindowsModeViolations(write(changed), root: root),
+        contains(contains("`$job`")),
         reason: original,
       );
     }
@@ -1091,18 +1118,19 @@ void main() {
 
     test('без выбора режима и ветвей упаковки выпуск недопустим', () {
       expect(
-        releaseSafetyViolations(write(_release()), root: root),
+        releaseWindowsModeViolations(write(_release()), root: root),
         contains(contains('windows_signing_mode')),
       );
     });
 
     test('источник режима и запрет неподдерживаемой подписи', () {
-      rejects('tool/release/windows_signing_mode.dart', 'other.dart');
+      rejects('tool/release/windows_signing_mode.dart', 'other.dart', 'verify');
       rejects(
         "steps.windows-mode.outputs.windows_signing_mode == 'signed'",
         'false',
+        'verify',
       );
-      rejects('vars.WINDOWS_SIGNING_MODE', 'vars.OTHER');
+      rejects('vars.WINDOWS_SIGNING_MODE', 'vars.OTHER', 'verify');
     });
 
     test('упаковка без окружения, секретов, OIDC и перехода при сбое', () {
@@ -1113,7 +1141,7 @@ void main() {
         '    permissions:\n      id-token: write',
         '    continue-on-error: true',
       ]) {
-        rejects(job, '$job$addition\n');
+        rejects(job, '$job$addition\n', 'pack-windows');
       }
     });
 
@@ -1127,16 +1155,27 @@ void main() {
         rejects(
           "needs.$job.result == 'success'",
           "needs.$job.result != 'failure'",
+          'checksums',
         );
       }
-      rejects("needs.sign-windows.result == 'skipped'", 'true');
-      rejects("needs.pack-windows.result == 'skipped'", 'true');
+      rejects("needs.sign-windows.result == 'skipped'", 'true', 'checksums');
+      rejects("needs.pack-windows.result == 'skipped'", 'true', 'checksums');
+    });
+
+    test('нельзя подменить архитектуру и архивы в pack-windows', () {
+      rejects(
+        'name: build-cli-windows-arm64\n          path: inputs/',
+        'name: build-cli-windows-x64\n          path: inputs/',
+        'pack-windows',
+      );
+      rejects('path: dist/*.zip', 'path: dist/*', 'pack-windows');
     });
 
     test('checksums не может взять архивы чужого джоба', () {
       rejects(
         'name: pack-windows\n          path: artifacts/',
         'name: sign-windows\n          path: artifacts/',
+        'checksums',
       );
     });
 
@@ -1158,7 +1197,7 @@ void main() {
       expect(next, greaterThan(create));
       final moved = removed.replaceRange(next, next, '\n$raw');
       expect(
-        releaseSafetyViolations(write(moved), root: root),
+        releaseWindowsModeViolations(write(moved), root: root),
         contains(contains('Release')),
       );
     });
@@ -1169,14 +1208,25 @@ void main() {
       for (final step in steps) {
         final changed = workflow.replaceRange(step.start, step.end, _winIf);
         expect(
-          releaseSafetyViolations(write(changed), root: root),
+          releaseWindowsModeViolations(write(changed), root: root),
           contains(contains('MSIX')),
         );
       }
     });
 
     test('нельзя скрывать предупреждение о неподписанной сборке', () {
-      rejects('SmartScreen', '...');
+      rejects('SmartScreen', '...', 'publish');
+    });
+
+    test('публикация требует успешного checksums без обхода', () {
+      const passed = "needs.checksums.result == 'success'";
+      for (final bypass in [
+        "needs.checksums.result == 'skipped'",
+        "needs.checksums.result == 'failure'",
+        "($passed || true)",
+      ]) {
+        rejects(passed, bypass, 'publish');
+      }
     });
   });
 
@@ -1204,6 +1254,10 @@ void main() {
     // publish сверяет тег и суммы.
     test('свойства безопасности выпуска', () {
       expect(releaseSafetyViolations(file, root: repoRoot()), isEmpty);
+    });
+
+    test('единый режим подписи Windows и выбор ZIP', () {
+      expect(releaseWindowsModeViolations(file, root: repoRoot()), isEmpty);
     });
 
     test('MSIX без тестового сертификата (если есть шаг msix:create)', () {

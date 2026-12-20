@@ -1,6 +1,6 @@
 # Сборка и упаковка CodeLab Desktop для Windows
 
-Документ описывает, как собрать приложение под Windows, упаковать его в `.msix` и подготовить к распространению. Он для тех, кто собирает дистрибутивы: разработчиков и CI. Здесь же — сборка терминального клиента `codelab` и агента `codelab-agent` на Windows.
+Документ описывает, как собрать приложение под Windows, подготовить портативные ZIP и проверить упаковку MSIX. Он для тех, кто собирает дистрибутивы: разработчиков и CI. Здесь же — сборка терминального клиента `codelab` и агента `codelab-agent` на Windows.
 
 Сборка выполняется только на Windows. Кросс-компиляция с macOS или Linux не поддерживается. Общая картина сборки, данных и журналов приложения — в [эксплуатации приложения](../doc/operations.md).
 
@@ -58,22 +58,26 @@ Compress-Archive -Path apps\codelab_desktop\build\windows\x64\runner\Release\* -
 
 Отдельного скрипта Melos для `.zip` нет.
 
-В CI (`release.yml`, джоб `build-desktop`) выполняется тот же `melos run build:windows` на нативном раннере каждой архитектуры: `windows-2022` для `windows-x64` и `windows-11-arm` для `windows-arm64`. Кросс-компиляции нет: у `flutter build windows` нет флага целевой платформы, архитектуру задаёт хост. Джоб проверяет наличие `codelab_desktop.exe`, читает поле `Machine` у каждого `.exe` и `.dll` каталога `Release` (`8664` для x64, `AA64` для arm64) и загружает каталог целиком в промежуточный артефакт `build-desktop-windows-x64` или `build-desktop-windows-arm64`. Подписи и `.zip` для выпуска этот джоб не создаёт: они появятся вместе с джобом `sign-windows` (задача 2.10).
+В CI (`release.yml`, джоб `build-desktop`) выполняется тот же `melos run build:windows` на нативном раннере каждой архитектуры: `windows-2022` для `windows-x64` и `windows-11-arm` для `windows-arm64`. Кросс-компиляции нет: у `flutter build windows` нет флага целевой платформы, архитектуру задаёт хост. Джоб проверяет наличие `codelab_desktop.exe`, читает поле `Machine` у каждого `.exe` и `.dll` каталога `Release` (`8664` для x64, `AA64` для arm64) и загружает каталог целиком в промежуточный артефакт `build-desktop-windows-x64` или `build-desktop-windows-arm64`. Каталог загружается до диагностической упаковки MSIX, чтобы добавленный упаковщиком `AppxManifest.xml` не попал в ZIP.
 
 Подробности и разбор сбоя проверки архитектуры — в разделе [«Windows: архитектуры и файлы выпуска»](../../../docs/ops/ci-and-release.md#windows-архитектуры-и-файлы-выпуска) руководства по CI.
 
 ### Какой файл выпуска выбрать
 
-Архитектура входит в имя файла. Выбирайте по процессору компьютера:
+В ручном прогоне `release.yml` (`workflow_dispatch`) джоб `pack-windows` на `windows-2022` собирает четыре ZIP без подписи Authenticode. Скачайте артефакт `release-files` и сверьте контрольную сумму выбранного архива с `SHA256SUMS`. Это пробная сборка без публикации.
 
-| Компьютер | Файлы |
-|---|---|
-| Процессор Intel или AMD | `codelab-app-<версия>-windows-x64.msix` или `.zip`; `codelab-cli-<версия>-windows-x64.zip` |
-| ПК на ARM с Windows 11 | `codelab-app-<версия>-windows-arm64.msix` или `.zip`; `codelab-cli-<версия>-windows-arm64.zip` |
+Распакуйте архив приложения целиком и запустите `codelab_desktop.exe`. Для работы из терминала выберите архив CLI с `codelab.exe` и `codelab-agent.exe`.
+
+| Компьютер | Приложение | CLI и агент |
+|---|---|---|
+| Процессор Intel или AMD | `codelab-app-<версия>-windows-x64.zip` | `codelab-cli-<версия>-windows-x64.zip` |
+| ПК на ARM с Windows 11 | `codelab-app-<версия>-windows-arm64.zip` | `codelab-cli-<версия>-windows-arm64.zip` |
 
 Заявлена только Windows 11 на ARM. Windows 10 на ARM не поддерживается.
 
-Если на ПК на ARM уже установлен x64-`.msix`, сначала удалите его, затем установите arm64-`.msix`. Ставить arm64-пакет поверх x64 нельзя.
+**Выпуск по тегу пока заблокирован.** Джоб `verify` выбирает один режим для обеих архитектур. Только для версий `0.x` переменная репозитория `WINDOWS_SIGNING_MODE=unsigned` разрешает упаковку без подписи. При пустом значении или `signed` подпись обязательна. Начиная с основной версии 1, включая `1.0.0-rc.1`, значение `unsigned` игнорируется с предупреждением. Другие значения вызывают ошибку. Ручной прогон всегда использует `dry-run`.
+
+Пока Authenticode не подключён, `verify` останавливает запуск в режиме `signed` до сборки. В режиме `unsigned` проверка `checksums` на теге блокирует публикацию из-за отсутствия обязательных файлов macOS. В ручном прогоне она выдаёт предупреждение и проверяет суммы доступных файлов.
 
 Если после обновления SDK сборка падает с ошибками `C1083` о файлах в `windows\flutter\ephemeral\`, очистите сборку:
 
@@ -87,7 +91,7 @@ cd ..\..
 
 ## Сборка `codelab.exe` и `codelab-agent.exe`
 
-Скрипты `build:cli` и `build:agent` вызывают `scripts/build_bin.dart`: он создаёт `build/bin` и добавляет `.exe` на Windows. Архитектура бинарей — архитектура Dart SDK, которым запущен скрипт; на ARM-хосте она должна быть arm64 (в CI это обеспечивает `PROCESSOR_ARCHITECTURE=ARM64` джоба `build-cli`). Это предположение пока не подтверждено прогоном: оно подтверждается пробным прогоном выпуска (задача 3.1 change `add-windows-arm64-release`).
+Скрипты `build:cli` и `build:agent` вызывают `scripts/build_bin.dart`: он создаёт `build/bin` и добавляет `.exe` на Windows. Архитектура бинарей — архитектура Dart SDK, которым запущен скрипт; на ARM-хосте она должна быть arm64 (в CI это обеспечивает `PROCESSOR_ARCHITECTURE=ARM64` джоба `build-cli`). Для обоих файлов джоб проверяет поле `Machine` перед загрузкой артефакта.
 
 ```powershell
 fvm dart run melos run build:cli
@@ -129,11 +133,11 @@ fvm dart run msix:create --architecture arm64
 
 ### Сборка MSIX в CI
 
-В `release.yml` шаг «Упаковка MSIX без подписи» (джоб `build-desktop`, на раннере своей архитектуры) берёт уже собранный каталог `Release` и вызывает `msix:create` с параметрами `--build-windows false`, `--sign-msix false`, `--publisher`, `--architecture` (`x64` или `arm64` из матрицы), `--output-name codelab-app-<версия>-<цель>` и `--output-path` в `dist`. Цель — `windows-x64` или `windows-arm64`. Результат — `codelab-app-<версия>-<цель>.msix` в отдельном артефакте `build-desktop-<цель>-msix`. Следующий шаг сверяет `ProcessorArchitecture` в `AppxManifest.xml` с архитектурой цели. Флаг `--architecture` обязателен у каждого вызова `msix:create` в `release.yml`: без него пакет ищет каталог `x64`; это проверяет сторож.
+Только при ручном запуске `release.yml` в режиме `dry-run` шаг «Упаковка MSIX без подписи» (джоб `build-desktop`, на раннере своей архитектуры) берёт уже собранный каталог `Release` и вызывает `msix:create` с параметрами `--build-windows false`, `--sign-msix false`, `--publisher`, `--architecture` (`x64` или `arm64` из матрицы), `--output-name codelab-app-<версия>-<цель>` и `--output-path` в `dist`. Цель — `windows-x64` или `windows-arm64`. Результат — `codelab-app-<версия>-<цель>.msix` в отдельном артефакте `build-desktop-<цель>-msix`. Следующий шаг сверяет `ProcessorArchitecture` в `AppxManifest.xml` с архитектурой цели. Флаг `--architecture` обязателен у каждого вызова `msix:create` в `release.yml`: без него пакет ищет каталог `x64`; это проверяет сторож.
 
-`Publisher` берётся из переменной репозитория `MSIX_PUBLISHER`: в ней записан Subject сертификата подписи без изменений ([CI и выпуск](../../../docs/ops/ci-and-release.md#публикатор-msix-varsmsix_publisher)). Если она не задана, пробный прогон (`workflow_dispatch`) упаковывает с заглушкой `CN=CodeLab Dry Run` и печатает предупреждение, а запуск по тегу падает с ошибкой.
+`Publisher` берётся из переменной репозитория `MSIX_PUBLISHER`. При пустом значении шаг использует `CN=CodeLab Dry Run` и печатает предупреждение. На тегах сборка, проверка и загрузка MSIX пропускаются.
 
-Пакет из CI не подписан и не устанавливается: шаг проверяет только упаковку. Минимальная версия Windows (1809) в его манифесте прогоном CI ещё не проверена.
+Диагностический пакет предназначен только для проверки упаковки. Он не входит в ZIP, `SHA256SUMS` или GitHub Release. Минимальная версия Windows (1809) в его манифесте прогоном CI ещё не проверена.
 
 ### Локальная установка пакета
 
@@ -203,4 +207,4 @@ iscc windows\installer.iss
 
 ## SmartScreen
 
-При скачивании неподписанного `.exe`, `.zip` или установщика из интернета Windows Defender SmartScreen показывает предупреждение «Система Windows защитила ваш компьютер». Чтобы его не было при распространении вне Microsoft Store, подпишите бинарники и установщик сертификатом подписи кода (Code Signing) или через Azure Trusted Signing.
+При запуске неподписанных файлов из скачанного ZIP Windows может показать предупреждение SmartScreen или заблокировать запуск по правилам безопасности компьютера. Проверка `SHA256SUMS` подтверждает совпадение архива с контрольной суммой, но не удостоверяет издателя.

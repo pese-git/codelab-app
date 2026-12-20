@@ -31,9 +31,10 @@ void main() {
       ['--packages=${config.path}', script],
       includeParentEnvironment: false,
       environment: {
+        'PATH': Platform.environment['PATH'] ?? '',
         'GITHUB_EVENT_NAME': event,
         'GITHUB_REF_NAME': ref,
-        if (mode != null) 'WINDOWS_SIGNING_MODE': mode,
+        'WINDOWS_SIGNING_MODE': ?mode,
       },
     );
   }
