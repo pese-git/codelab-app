@@ -1,6 +1,6 @@
 ## Why
 
-Выпуск собирает приложение `codelab_desktop`, терминальный клиент `codelab` и Dart-агент `codelab-agent` для Windows только под x64. Сборку задают `release.yml` (`build-desktop` и `build-cli` на `windows-2022`) и требование `release-pipeline` «Артефакты выпуска» в дельте change `harden-ci-and-add-release-pipeline`. ПК на ARM64 запускают всё через эмуляцию x64 — так записано в `12-7-release-and-distribution.md` §12.7.2: «Windows на ARM64 получает `windows-x64` (эмуляция)». Эмуляция стоит пользователю времени запуска, отклика и батареи. Встроенный агент работает в процессе app или CLI (`codelab_embedded`), поэтому эмулируется вместе с ними.
+До фазы A выпуск собирал Desktop, CLI и агента для Windows только под x64. На ARM-ПК они требовали эмуляции. Нативная цель снимает эту зависимость.
 
 Пробный workflow `windows-arm64-probe.yml` (PR #608, ветка `feature/windows-arm64-build`) проверил на GitHub Actions сборку **app**. Что доказано прогонами:
 1. Раннер `windows-11-arm` (образ `windows-11-vs2026-arm64`) существует, и `dart-lang/setup-dart` ставит на нём нативный Dart `windows_arm64`. Для публичного репозитория раннер бесплатен; условия для приватного не проверялись.
@@ -11,7 +11,7 @@
 4. `msix` 3.18.0 по умолчанию берёт `architecture = x64` и ищет `build\windows\x64\...`. С `--build-windows false --architecture arm64` пакет собирается с `ProcessorArchitecture="arm64"`.
 5. В журнале arm64-прогонов шесть раз встретилось `Can't load Kernel binary: Invalid kernel binary format version (expected 141, found 138)`. Сборку это не ломало, причина не выяснена.
 
-`codelab` и `codelab-agent` проба не собирала. Их сборку под arm64 change вводит как предположение с обязательной проверкой (design.md, D8).
+Сборку CLI и агента на ARM подтвердил прогон фазы A (tasks.md, 2.2).
 
 ## What Changes
 
@@ -23,18 +23,13 @@
 - **Доказательство архитектуры — свойство артефакта** (D4), как `lipo -archs` у macOS. До загрузки артефакта шаг читает поле `Machine` PE-заголовка и сверяет его с целью: `0xAA64` для arm64, `0x8664` для x64. Проверяются:
   - каждый `.exe` и `.dll` каталога `Release` app, включая нативную библиотеку `pty2`, которую собирает hook;
   - `codelab.exe` и `codelab-agent.exe`;
-  - у `.msix` — `ProcessorArchitecture` в `AppxManifest.xml`.
+  - в пробном прогоне у диагностических `.msix` — `ProcessorArchitecture` в `AppxManifest.xml`.
 
   Тихая x64-сборка на ARM-раннере делает джоб красным. Дымовые проверки CLI и агента (`--version`, `initialize`) идут на самом ARM-раннере, то есть запускают arm64-бинари.
-- **Новые файлы выпуска** (D5):
-  - `codelab-app-<версия>-windows-arm64.zip` — весь подписанный каталог `Release`;
-  - `codelab-app-<версия>-windows-arm64.msix` — те же `identity_name`, `Publisher` и `msix_version`, что у x64;
-  - `codelab-cli-<версия>-windows-arm64.zip` — подписанные `codelab.exe` и `codelab-agent.exe`.
-
-  Все три входят в перечень полноты `checksums`, в `SHA256SUMS` и в аттестации.
-- **`msix:create` всегда с явным `--architecture`** (`x64` или `arm64`, D6): по умолчанию пакет `msix` берёт x64.
-- **Подпись** (D7). `sign-windows` подписывает arm64 `codelab_desktop.exe`, DLL плагинов (кроме `flutter_windows.dll`), `codelab.exe`, `codelab-agent.exe` и `.msix` тем же сертификатом и с теми же проверками. Реализация идёт вместе с задачей 2.10 change `harden-ci-and-add-release-pipeline` или после неё. Новых секретов и окружений нет.
-- **Примечание выпуска** (D5) говорит, какой файл Windows для какого процессора ПК.
+- **Файлы выпуска** (D5). Для arm64 к двум x64-архивам добавляются `codelab-app-<версия>-windows-arm64.zip` со всем каталогом `Release` и `codelab-cli-<версия>-windows-arm64.zip` с `codelab.exe` и `codelab-agent.exe`. Четыре ZIP обязательны в перечне полноты, `SHA256SUMS` и аттестациях.
+- **Подпись Windows** (решение владельца 2026-12-20, D7). Только для проверенной версии 0.x допускается явный `vars.WINDOWS_SIGNING_MODE=unsigned`. По умолчанию подпись обязательна. С major 1, включая `1.0.0-rc.1`, пропуск подписи запрещён. Оба варианта едины для x64 и arm64. Ошибка подписи останавливает выпуск.
+- **MSIX** (D6). Публикация отложена до отдельного решения. Только `workflow_dispatch` проверяет упаковку неподписанных пакетов с явным `--architecture`, отдельно от файлов выпуска.
+- **Примечание выпуска** (D5) указывает архитектуру ZIP и предупреждает, если файлы Windows не подписаны.
 - **Сторож** (D11), правки `test/support/release_workflow.dart`:
   - перечень полноты и промежуточные артефакты;
   - `--architecture` и имя `.msix` по цели;
@@ -76,18 +71,17 @@
 
 ## Влияние на пользователя
 
-- **ПК на ARM64 (Windows 11)** получают нативные `codelab_desktop.exe` (`.zip` и `.msix`), `codelab.exe` и `codelab-agent.exe` без эмуляции x64. Встроенный агент тоже нативный: он в процессе app или CLI.
-- **Пользователь x64** ничего не замечает: имена и содержимое x64-файлов прежние.
-- **Пользователь ARM64, у которого уже стоит x64-пакет MSIX,** сначала удаляет x64-пакет, затем ставит arm64-пакет; ставить поверх нельзя (решение Q6). Так говорят примечание выпуска, `docs/ops/ci-and-release.md` и README Windows. Удаление пакета, вероятно, удаляет и настройки app — это проверяется чек-листом 6.1. Данные zip- и MSIX-установок по-прежнему разные (D20а `harden-ci-and-add-release-pipeline`).
+- На ARM-ПК с Windows 11 пользователь распаковывает ZIP для `windows-arm64`. Для x64 доступны ZIP с прежними именами.
+- В неподписанных предварительных выпусках возможны предупреждения Windows. Контрольные суммы и аттестации доступны для обоих вариантов.
+- Установочные пакеты MSIX не публикуются.
 - Поддерживается только Windows 11 на ARM (решение Q7).
 - Внешний агент, которого app запускает процессом, может быть любой архитектуры: ACP по stdio от архитектуры не зависит.
 
 ## Риски (подробно — design.md, «Risks / Trade-offs»)
 
 - Запуск arm64-сборок на настоящем ARM-ПК не проверялся. Не проверены app, встроенный агент, терминал ConPTY (`pty2`), плагины, `codelab` с TUI (`dart_tui` через FFI к `kernel32.dll`). Снижение — приёмка arm64 (D10) и чек-лист 6.1 на ARM-ПК владельца до публикации (решение Q5).
-- Приёмка arm64 на `windows-11-arm` не проверялась: смена разрешения экрана, канал окна, плагины. Базовая линия может потребовать разбора.
-- `dart compile exe` под arm64 на `windows-11-arm` не проверялся (D8). Проверка обязательна: PE `0xAA64` и дымовые проверки до загрузки.
-- Подпись arm64-файлов `signtool` на `windows-2022` и упаковка arm64 `.msix` на x64-хосте не проверялись.
+- Проверка на раннере (задачи 2.2 и 8.5) не заменяет приёмку на ARM-ПК.
+- Подпись arm64-файлов на `windows-2022` проверяется при первом подписанном выпуске (D7).
 - Причина предупреждений `Can't load Kernel binary` не выяснена.
 - Метка `windows-11-arm` не закрепляет версию образа.
 - Время и стоимость: `prepare` на arm64 идёт 11–15 минут, выпуск собирается без кэша, ARM-джобов в выпуске два, плюс около часа на приёмку. Полные длительности не измерены. Условия для приватного репозитория не проверены — принятый риск (решение Q2). Метка образа без версии — тоже принятый риск (решение Q3).
@@ -106,11 +100,11 @@
 ## Impact
 
 - **CI:**
-  - меняется `.github/workflows/release.yml`: `build-cli`, `build-desktop`, `checksums`, примечание `publish`, позже `sign-windows`;
+  - меняется `.github/workflows/release.yml` — матрицы сборки, выбор `pack-windows` или `sign-windows`, `checksums` и примечание `publish`.
   - новый `.github/workflows/app-e2e-windows-arm64.yml` (этапами, D10);
   - удаляется `.github/workflows/windows-arm64-probe.yml`;
   - файлы `.github/` дают полный прогон `ci.yml` — ожидаемо.
 - **Сторож.** Меняются `packages/dart/codelab_architecture_tests/test/support/release_workflow.dart` и `release_workflow_test.dart`; возможно, `test/support/workflow_lines.dart` (разбор `matrix.include`). `ci_scope_test.dart` получает тест arm64-приёмки и исключение в «Приёмка app только в своих workflow» (D15). Не меняются `rules.dart`, `pubspec_allowlist_test.dart`, `workflow_hygiene_test.dart`.
 - **Пакеты и граф** в `README.md` не меняются (ADR-0002 не затронут).
 - **ACP, разрешения, containment, данные пользователя, allowlist ядра (PKG-2), web-безопасность** не затрагиваются.
-- **Зависимость от changes.** Этот change опирается на `harden-ci-and-add-release-pipeline`. Сборка, проверка архитектуры и перечень (фаза A) можно влить раньше задачи 2.10. Подпись arm64 (фаза B) — с задачей 2.10 или после неё.
+- **Зависимость от changes.** Общую политику Windows задаёт `harden-ci-and-add-release-pipeline`. Для упаковки ZIP и пробного MSIX выбор провайдера Q11 не требуется. Для подписанного выпуска нужна Windows-часть задачи 2.10 родительского change.
