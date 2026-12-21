@@ -981,6 +981,8 @@ flutter:
             '-c',
             r'''
 xdpyinfo() { return "$DISPLAY_RC"; }
+# При сбое xdpyinfo именно явный exit 1 должен определять код шага.
+cat() { [[ "$#" == 1 && "$1" == "$RUNNER_TEMP/xvfb.log" ]] || return 2; }
 pgrep() {
   [[ "$*" == "-a -x Xvfb" && -n "$PROCESSES" ]] || return 1
   printf '%s\n' "$PROCESSES"
@@ -991,6 +993,7 @@ pgrep() {
           includeParentEnvironment: false,
           environment: {
             'PATH': '/usr/bin:/bin',
+            'RUNNER_TEMP': '/runner-temp',
             'XVFB_PID': pid,
             'PROCESSES': processes,
             'DISPLAY_RC': '$display',
