@@ -39,8 +39,9 @@ jobs:
   app-e2e-linux:
     # Образ не закрепляется (Q1): сдвиг ubuntu-latest виден по диагностике.
     runs-on: ubuntu-latest
-    # Как у Windows и macOS (Q4); после двух зелёных прогонов сузить (5.5).
-    timeout-minutes: 120
+    # Q4, 5.5. Из первых двух успешных заданий дольше шло второе (23:13).
+    # Удвоенную длительность округляем вверх до целой минуты.
+    timeout-minutes: 47
     steps:
       # persist-credentials: false — токен не нужен ни сборке, ни тестам (D2).
       # Actions по полному SHA с комментарием версии, как в остальных workflow (D2).
@@ -76,7 +77,7 @@ jobs:
           echo "XVFB_PID=$!" >> "$GITHUB_ENV"
           echo "DISPLAY=:99" >> "$GITHUB_ENV"
           # Ждать готовности сервера, не дольше 30 с.
-          for i in $(seq 1 30); do DISPLAY=:99 xdpyinfo >/dev/null 2>&1 && break; sleep 1; done
+          for _ in $(seq 1 30); do DISPLAY=:99 xdpyinfo >/dev/null 2>&1 && break; sleep 1; done
           # Явная проверка до dims=$(…): под -eo pipefail упавший xdpyinfo в
           # подстановке оборвал бы шаг без ::error:: и журнала сервера.
           DISPLAY=:99 xdpyinfo >/dev/null 2>&1 || { echo '::error::Xvfb не поднялся за 30 с'; cat "$RUNNER_TEMP/xvfb.log"; exit 1; }
@@ -113,7 +114,21 @@ jobs:
       # журналом xvfb.log, а не 24 падения тестов.
       - name: Check virtual display before tests
         shell: bash
-        run: xdpyinfo >/dev/null || { echo '::error::Xvfb не отвечает'; cat "$RUNNER_TEMP/xvfb.log"; exit 1; }
+        run: |
+          # На DISPLAY может отвечать другой сервер. Проверяем сохранённый
+          # PID по первому полю, чтобы не принять аргумент процесса за PID.
+          echo "XVFB_PID=${XVFB_PID:-}"
+          if ! processes=$(pgrep -a -x Xvfb); then
+            echo '::error::Не удалось найти процесс Xvfb'
+            exit 1
+          fi
+          printf '%s\n' "$processes"
+          if [[ ! ${XVFB_PID:-} =~ ^[1-9][0-9]*$ ]] ||
+             ! awk -v pid="$XVFB_PID" '$1 == pid { found=1 } END { exit !found }' <<<"$processes"; then
+            echo '::error::Сохранённый PID отсутствует в списке процессов Xvfb'
+            exit 1
+          fi
+          xdpyinfo >/dev/null || { echo '::error::Xvfb не отвечает'; cat "$RUNNER_TEMP/xvfb.log"; exit 1; }
       - name: Run app e2e tests
         shell: bash
         # Критерий полной приёмки D2 (сводка, FAILED, SKIPPED, нулевой прогон,
