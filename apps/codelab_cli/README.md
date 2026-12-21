@@ -24,6 +24,10 @@ embedded · standard · lmstudio/qwen/qwen3-1.7b
 
 ## Быстрый старт
 
+Скачайте готовую программу из [GitHub Releases](https://github.com/pese-git/codelab-app/releases). [Проверьте загрузку](../../docs/user/run-from-source.md#проверка-загрузки) и следуйте [инструкции по установке CLI](../../docs/user/run-from-source.md#установка-cli) без FVM.
+
+### Запуск из исходников
+
 Для проекта на сервере укажите [`--remote-cwd` с внешним агентом](doc/user/05-folder-model-agent.md). CodeLab на сервере запускают с `--local-exec` и `--workspace-root`.
 
 Команды выполняются из корня репозитория.

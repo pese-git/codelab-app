@@ -33,6 +33,7 @@ import { pageUrl, withBase } from '../lib/urls';
 
 const base = import.meta.env.BASE_URL;
 const install = pageUrl('docs/user/run-from-source.md', base);
+const downloads = withBase('downloads/', base);
 
 const products = [
   {
@@ -71,7 +72,8 @@ const products = [
       </p>
       <Badges />
       <p class="cta">
-        <a class="btn accent" href={install}>Установка</a>
+        <a class="btn accent" href={downloads}>Скачать</a>
+        <a class="btn" href={install}>Установка</a>
         <a class="btn" href="#features">Возможности</a>
       </p>
     </section>
@@ -141,12 +143,12 @@ const products = [
   <section class="home-section" id="install" aria-labelledby="install-title">
     <h2 class="t-subtitle" id="install-title">Установка</h2>
     <p class="lead">
-      Установщика нет: <code>codelab</code>, <code>codelab-agent</code> и CodeLab app собираются из репозитория.
-      Понадобятся FVM, а для app на macOS — Xcode с командной строкой. Шаги: подготовить репозиторий, собрать CLI и
-      агента, запустить CLI или app.
+      Выберите приложение, терминальный клиент или отдельного агента для своей системы.
+      Для готовых файлов не нужны Flutter и FVM. Перед установкой проверьте контрольную сумму и происхождение файла.
     </p>
-    <p>
-      <a class="btn accent" href={install}>Установка и быстрый старт</a>
+    <p class="cta">
+      <a class="btn accent" href={downloads}>Скачать</a>
+      <a class="btn" href={install}>Установка и быстрый старт</a>
       <a class="btn" href={withBase('docs/', base)}>Вся документация</a>
     </p>
   </section>

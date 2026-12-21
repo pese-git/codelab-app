@@ -19,7 +19,7 @@
 import CliKeysDemo from '../../components/showcase/CliKeysDemo.astro';
 import Feature from '../../components/Feature.astro';
 import BaseLayout from '../../layouts/BaseLayout.astro';
-import { pageUrl } from '../../lib/urls';
+import { pageUrl, withBase } from '../../lib/urls';
 
 const base = import.meta.env.BASE_URL;
 const dir = 'apps/codelab_cli/doc/user/';
@@ -36,9 +36,10 @@ const dir = 'apps/codelab_cli/doc/user/';
     настройка агента — провайдеров модели, MCP-серверов, секретов и профилей подключения.
   </p>
   <p class="lead">
-    Как и CodeLab app, по умолчанию <code>codelab</code> запускает встроенного агента в своём процессе. Установщика
-    нет: клиент собирается из исходников —{' '}
-    <a href={pageUrl('docs/user/run-from-source.md', base) + '#2-сборка-cli-и-агента'}>запуск из исходников</a>.
+    Как и CodeLab app, по умолчанию <code>codelab</code> запускает встроенного агента в своём процессе.
+  </p>
+  <p>
+    <a class="btn accent" href={withBase('downloads/#cli', base)}>Скачать</a>
   </p>
 
   <section class="demo-section">

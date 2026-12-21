@@ -56,12 +56,12 @@ fvm flutter build macos
 |---|---|---|
 | имя приложения | `codelab_app` | `macos/Runner/Configs/AppInfo.xcconfig` |
 | идентификатор бандла | `com.openidealab.codelab` | `macos/Runner/Configs/AppInfo.xcconfig`, `macos/Runner.xcodeproj/project.pbxproj` |
-| версия | `0.1.0` | `pubspec.yaml` |
+| версия | значение поля `version` до знака `+` | `pubspec.yaml` |
 | минимальная macOS | 12.0 | `macos/Runner.xcodeproj` |
 
 ### Платформы
 
-Приложение собирается и проверяется на macOS. Для остальных платформ в репозитории есть скрипты Melos сборки и упаковки и описание к ним: [Linux](../linux/README.md) (`.tar.gz`, `.deb`, `.AppImage`), [Windows](../windows/README.md) (`.exe`, MSIX), [iOS](../ios/README.md), [Web](../web/README.md) и Android (`build:android:apk`, `build:android:playstore`). Эти сборки в проекте не проверяются, поддержка платформ не заявлена, готового установщика нет: приложение собирается из исходников.
+В [выпуске для настольных систем](../../../docs/user/run-from-source.md#установка-desktop) есть DMG для macOS на Intel и Apple Silicon, DEB и TAR.GZ для [Linux x64](../linux/README.md), ZIP для [Windows x64 и ARM64](../windows/README.md). На этих трёх ОС CI проверяет приложение в режиме отладки. В репозитории также есть скрипты для [iOS](../ios/README.md), [Web](../web/README.md) и Android. Они не входят в этот выпуск.
 
 ### Ресурсы сборки
 

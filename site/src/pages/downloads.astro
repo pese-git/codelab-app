@@ -1,0 +1,190 @@
+---
+/**
+ * Каталог готовых файлов по продукту (add-release-downloads D1–D4).
+ * Рендерится при сборке по проверенному выпуску. При отсутствии новости
+ * сохраняет якоря и инструкции, чтобы ссылки со страниц продуктов работали.
+ */
+import { getCollection } from 'astro:content';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { downloadView } from '../lib/downloads-view';
+import { installDocPath } from '../lib/nav';
+import { loadReleaseDownloads, type DownloadFile } from '../lib/release-downloads';
+import { pageUrl } from '../lib/urls';
+
+const base = import.meta.env.BASE_URL;
+const guide = pageUrl(installDocPath, base);
+const news = await getCollection('news');
+const release = loadReleaseDownloads(news.map((item) => item.data.version));
+const { warnings, releaseUrl, newsUrl } = downloadView(release, base);
+
+const products = [
+  {
+    id: 'desktop',
+    title: 'Приложение',
+    about: 'Рабочее место с чатом, файлами проекта и терминалом.',
+    anchor: 'установка-desktop',
+    guideTitle: 'Как установить приложение',
+  },
+  {
+    id: 'cli',
+    title: 'Терминальный клиент',
+    about: 'Команда codelab для диалога в терминале и запросов из скриптов.',
+    anchor: 'установка-cli',
+    guideTitle: 'Как установить CLI',
+  },
+  {
+    id: 'agent',
+    title: 'Отдельный агент',
+    about: 'Процесс codelab-agent для подключения по ACP, например из Zed.',
+    anchor: 'установка-агента',
+    guideTitle: 'Как установить агента',
+  },
+] as const;
+const platforms = [
+  ['macos', 'macOS'],
+  ['windows', 'Windows'],
+  ['linux', 'Linux'],
+] as const;
+
+// Для двух сборок Desktop Linux одного процессора нужен и формат пакета.
+function targetLabel(file: DownloadFile) {
+  if (file.os === 'macos') return file.arch === 'universal' ? 'Apple Silicon и Intel' : 'Apple Silicon (ARM64)';
+  if (file.os === 'linux' && file.product === 'desktop') {
+    return file.name.endsWith('.deb') ? 'x64 · DEB' : 'x64 · TAR.GZ';
+  }
+  return file.arch === 'arm64' ? 'ARM64' : 'x64';
+}
+---
+
+<BaseLayout title="Скачать CodeLab" description="Готовые сборки приложения, терминального клиента и агента CodeLab для macOS, Windows и Linux.">
+  <header>
+    <div class="title">
+      <h1 class="t-title-large">Скачать CodeLab</h1>
+      {release && <span class="version">{release.tag}{release.prerelease && ' · Pre-release'}</span>}
+    </div>
+    <p class="lead t-body-large">
+      В приложении и терминальном клиенте агент уже встроен. Скачайте его отдельно,
+      если хотите подключить другой клиент.
+    </p>
+    <nav aria-label="Выбор продукта">
+      {products.map(({ id, title }) => <a class="btn" href={'#' + id}>{title}</a>)}
+    </nav>
+  </header>
+
+  <aside class="card verify" id="verification" aria-label="Перед установкой">
+    {release ? (
+      <>
+        <p>
+          До распаковки или запуска сверьте SHA-256 с <a href={release.checksumsUrl}>SHA256SUMS</a>
+          {' '}и проверьте происхождение файла через GitHub CLI.
+          Если проверка не прошла, остановитесь и сверьте источник, тег и имя файла.
+        </p>
+        {warnings.length > 0 && <div class="warnings">{warnings.map((warning) => <p>{warning}</p>)}</div>}
+      </>
+    ) : (
+      <p>Файлы и контрольные суммы доступны на странице соответствующего выпуска в GitHub Releases.</p>
+    )}
+    <div class="links">
+      <a href={guide + '#проверка-загрузки'}>Как проверить загрузку</a>
+      <a href={releaseUrl}>{release ? 'Выпуск на GitHub' : 'GitHub Releases'}</a>
+      {newsUrl && <a href={newsUrl}>Что изменилось</a>}
+    </div>
+  </aside>
+
+  <div class="catalog">
+    {products.map(({ id, title, about, anchor, guideTitle }) => (
+      <section class="card product" id={id} aria-labelledby={id + '-title'}>
+        <h2 class="t-subtitle" id={id + '-title'}>{title}</h2>
+        <p class="t2">{about} <a href="#verification">Перед установкой</a></p>
+        {release && platforms.map(([os, label]) => (
+          <div class="platform">
+            <h3>{label}</h3>
+            {os === 'macos' && release.macos === 'unsigned' && (
+              <p class="t-caption caution">Без подписи Developer ID. Gatekeeper может заблокировать запуск.</p>
+            )}
+            {os === 'windows' && release.windows === 'unsigned' && (
+              <p class="t-caption caution">Без подписи Authenticode. SmartScreen может заблокировать запуск.</p>
+            )}
+            <ul>
+              {release.files.filter((f) => f.product === id && f.os === os).map((file) => (
+                <li>
+                  <a href={file.url} aria-label={title + ', ' + label + ', ' + targetLabel(file) + ' — скачать ' + file.name}>
+                    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M8 1v9m-4-4 4 4 4-4M2 11v3h12v-3" />
+                    </svg>
+                    <span>
+                      <strong>{targetLabel(file)}</strong>
+                      <code class="t-caption">{file.name}</code>
+                    </span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+            {os === 'windows' && id !== 'desktop' && (
+              <p class="t-caption t2">В ZIP клиента находятся оба файла — <code>codelab.exe</code> и <code>codelab-agent.exe</code>. Проверяйте сам ZIP.</p>
+            )}
+            {os === 'macos' && id !== 'desktop' && <p class="t-caption t2">Для Intel Mac готовой сборки нет.</p>}
+            {os === 'linux' && id === 'desktop' && <p class="t-caption t2">Для Linux ARM64 готовой сборки приложения нет.</p>}
+          </div>
+        ))}
+        <a class="card-link" href={guide + '#' + anchor}>{guideTitle}</a>
+      </section>
+    ))}
+  </div>
+  <p>Не нашли подходящий файл? Изучите <a href={guide + '#1-подготовка'}>инструкцию по сборке из исходников</a>.</p>
+</BaseLayout>
+
+<style>
+  .title, nav, .links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+  }
+  h1 { margin: 0; }
+  .version {
+    padding: 4px 10px;
+    border-radius: var(--radius-control);
+    background: var(--accent-weak);
+    color: var(--accent-text);
+    overflow-wrap: anywhere;
+  }
+  .verify { margin: 20px 0; gap: 12px; }
+  .warnings {
+    display: grid;
+    gap: 4px;
+    padding: 10px 12px;
+    border-inline-start: 3px solid var(--warn);
+    border-radius: var(--radius-control);
+    background: var(--warn-bg);
+  }
+  .catalog { display: grid; gap: 16px; }
+  .product { min-width: 0; overflow-wrap: anywhere; scroll-margin-top: 12px; }
+  .product:target { border-color: var(--accent); }
+  .platform { border-top: 1px solid var(--divider); padding: 12px 0 4px; }
+  h3 { font-size: inherit; }
+  .caution { margin-top: 4px; color: var(--warn); }
+  ul { margin: 4px 0; padding: 0; list-style: none; }
+  li a {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    padding: 8px;
+    border-radius: var(--radius-control);
+    text-decoration: none;
+  }
+  li a:hover { background: var(--hover); }
+  svg { flex: none; }
+  li code { display: block; color: var(--text2); }
+  li strong { font-weight: 600; text-decoration: underline; }
+  @media (min-width: 960px) {
+    .catalog { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .product {
+      display: grid;
+      grid-template-rows: subgrid;
+      grid-row: span 6;
+      align-content: start;
+    }
+    .platform { min-width: 0; }
+  }
+</style>

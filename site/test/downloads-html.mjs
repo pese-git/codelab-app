@@ -43,6 +43,20 @@ test('Статические разделы, файлы и предупрежд�
   assert.equal(page.includes('Pre-release'), release.prerelease);
   assert.equal(page.includes('Gatekeeper'), release.macos === 'unsigned');
   assert.equal(page.includes('SmartScreen'), release.windows === 'unsigned');
+  // При переходе на якорь продукта верх страницы уже вне поля зрения.
+  for (const id of ['desktop', 'cli', 'agent']) {
+    const product = page.split('id="' + id + '"')[1]?.split('</section>')[0];
+    assert.ok(product, id);
+    for (const [os, warning, mode] of [
+      ['macOS', 'Gatekeeper', release.macos],
+      ['Windows', 'SmartScreen', release.windows],
+    ]) {
+      const platform = product.split('>' + os + '</h3>')[1]?.split('<h3')[0];
+      assert.ok(platform && links(platform).length, id + ' ' + os);
+      const beforeFiles = platform.split('<a ')[0];
+      assert.equal(beforeFiles.includes(warning), mode === 'unsigned', id + ' ' + warning);
+    }
+  }
   for (const { product, url } of release.files) {
     const section = page.split('id="' + product + '"')[1]?.split('</section>')[0];
     assert.ok(section && links(section).includes(url), product + ' ' + url);
