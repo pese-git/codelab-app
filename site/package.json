@@ -12,7 +12,7 @@
     "test": "vitest run",
     "build": "ASTRO_TELEMETRY_DISABLED=1 astro build && pagefind --site dist && node scripts/prune-pagefind.mjs",
     "check:links": "node scripts/check-links.mjs",
-    "verify": "npm run check:versions && npm run check && npm run test && npm run build && npm run check:links",
+    "verify": "npm run check:versions && npm run check && npm run test && npm run build && npm run check:links && node --test test/downloads-html.mjs",
     "check:versions": "node scripts/check-exact-versions.mjs"
   },
   "dependencies": {

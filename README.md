@@ -2,7 +2,7 @@
 
 Monorepo CodeLab на Dart и Flutter: desktop-клиент (`apps/codelab_desktop`) для работы с AI-агентами по ACP (Agent Client Protocol) и встраиваемое ядро Dart-агента, которое подключается к клиентам через ACP. Решение и план — ADR-0001 (`docs/architecture/adr/0001-embed-dart-agent-core-behind-acp.md`) и дорожная карта `docs/architecture/proposals/delivery-roadmap.md`.
 
-Статус: выпусков пока нет (тегов нет, в [`CHANGELOG.md`](CHANGELOG.md) разделов выпусков нет); приложения `codelab_desktop`, `codelab_cli` и `codelab_agent` имеют версию 0.1.0. Собирать приходится из исходников — [`docs/user/run-from-source.md`](docs/user/run-from-source.md); установщик появится с выпуском 1.0.
+Готовые сборки для macOS, Windows и Linux доступны в [GitHub Releases](https://github.com/pese-git/codelab-app/releases). Выберите выпуск и архитектуру, затем [проверьте файл перед установкой](docs/user/run-from-source.md#проверка-загрузки). История выпусков — в [CHANGELOG.md](CHANGELOG.md).
 
 ## Структура
 
@@ -109,7 +109,9 @@ flowchart TD
 
 ## Начало работы
 
-Пользовательская документация (сборка из исходников, настройка, переход с Python-агента, Zed) — в [`docs/user/README.md`](docs/user/README.md). Ниже — шаги для разработчиков репозитория.
+Для работы с [приложением](docs/user/run-from-source.md#установка-desktop) или [терминальным клиентом](docs/user/run-from-source.md#установка-cli) достаточно встроенного агента. Для подключения стороннего клиента по ACP [установите отдельный агент](docs/user/run-from-source.md#установка-агента). В Windows он входит в ZIP терминального клиента.
+
+Настройка, переход с Python-агента и подключение Zed описаны в [руководстве пользователя](docs/user/README.md). Ниже — шаги для разработчиков репозитория.
 
 Flutter SDK закреплён в `.fvmrc` и ставится через [FVM](https://fvm.app); monorepo управляется [Melos](https://melos.invertase.dev) из секции `melos:` корневого `pubspec.yaml`.
 

@@ -1,0 +1,59 @@
+# add-release-downloads D5. Публикация, включая Pre-release из черновика,
+# запускает сборку до обратного PR. Размещение на хосте остаётся у владельца.
+name: site-downloads
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Опубликованный тег для сборки сайта из develop
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Ручная пересборка и выпуск не вытесняют друг друга, даже для одного тега.
+concurrency:
+  group: site-downloads-${{ github.event_name == 'workflow_dispatch' && 'manual' || 'release' }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name == 'release' || github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: site
+    env:
+      ASTRO_TELEMETRY_DISABLED: "1"
+      SITE_URL: https://codelab.openidealab.com
+      SITE_BASE: /
+      SITE_RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      # SHA из события фиксирует дерево тега либо выбранного develop.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: site/.nvmrc
+      - run: npm ci --ignore-scripts
+      # Файл вне dist. Не передаём ввод в shell, скрипт сверяет тег и
+      # вложения до сборки. При ошибке артефакт сайта не загружается.
+      - run: node scripts/prepare-downloads.ts
+        env:
+          SITE_RELEASE_FILE: ${{ runner.temp }}/downloads.json
+      - run: npm run verify
+        env:
+          SITE_RELEASE_FILE: ${{ runner.temp }}/downloads.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: site-${{ env.SITE_RELEASE_TAG }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: site/dist/
+          if-no-files-found: error
+          retention-days: 7

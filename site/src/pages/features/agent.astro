@@ -18,7 +18,7 @@
 import Feature from '../../components/Feature.astro';
 import ModesDemo from '../../components/showcase/ModesDemo.astro';
 import BaseLayout from '../../layouts/BaseLayout.astro';
-import { pageUrl } from '../../lib/urls';
+import { pageUrl, withBase } from '../../lib/urls';
 
 const base = import.meta.env.BASE_URL;
 ---
@@ -36,8 +36,10 @@ const base = import.meta.env.BASE_URL;
   <p class="lead">
     В CodeLab app и <code>codelab</code> тот же агент встроен: отдельная программа для них не нужна.{' '}
     <code>codelab-agent</code> нужен, когда агент подключается к стороннему клиенту или работает как отдельный
-    процесс. Установщика нет: агент собирается из исходников —{' '}
-    <a href={pageUrl('docs/user/run-from-source.md', base) + '#2-сборка-cli-и-агента'}>запуск из исходников</a>.
+    процесс.
+  </p>
+  <p>
+    <a class="btn accent" href={withBase('downloads/#agent', base)}>Скачать</a>
   </p>
 
   <section class="demo-section" aria-labelledby="modes-title">

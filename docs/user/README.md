@@ -14,7 +14,7 @@ CodeLab — рабочее место для работы с AI-агентами
 
 ## Оглавление
 
-1. [Запуск из исходников](run-from-source.md) — сборка `codelab` и `codelab-agent`, запуск app и CLI. Установщик — с выпуском 1.0.
+1. [Установка и быстрый старт](run-from-source.md) — выбор готовой программы, [проверка загрузки](run-from-source.md#проверка-загрузки), установка [Desktop](run-from-source.md#установка-desktop), [CLI](run-from-source.md#установка-cli) или [агента](run-from-source.md#установка-агента) и [сборка из исходников](run-from-source.md#требования).
 2. [Настройка](configuration.md) — `config.yaml`, секреты, MCP-серверы, навыки, `codelab config check`, LiteLLM Proxy.
 3. [Переход с Python-агента](migrating-from-python-agent.md) — что изменилось и как перенести настройки.
    - Сессии Python-агента не переносятся — [подробности](migrating-from-python-agent.md#сессии-python-агента-не-переносятся).
