@@ -941,6 +941,71 @@ flutter:
     );
   });
 
+  group('Linux-приёмка (D3, Q4)', () {
+    final job = WorkflowLines.read(
+      File(p.join(repoRoot(), '.github', 'workflows', 'app-e2e-linux.yml')),
+    ).jobs.single;
+
+    test('лимит равен удвоенной длительности с округлением вверх', () {
+      // Самый долгий из первых двух успешных прогонов занял 23 мин 13 с.
+      expect(job.scalar('timeout-minutes'), '47');
+    });
+
+    test('перед тестами отвечает Xvfb именно с сохранённым PID', () async {
+      final steps = job.steps;
+      final check = steps.singleWhere(
+        (s) => s.text('name') == 'Check virtual display before tests',
+      );
+      final tests = steps.singleWhere(
+        (s) => s.text('run')?.contains('test:e2e:app:linux') ?? false,
+      );
+      expect(check.line, lessThan(tests.line));
+      // WorkflowStep.text склеивает строки, а Bash нужны границы команд.
+      final script = check.body
+          .skipWhile((line) => !line.trimLeft().startsWith('run:'))
+          .join('\n')
+          .replaceFirst(RegExp(r'^\s*run:\s*\|?'), '');
+      const server = '42 Xvfb :99 -screen 0 1920x1080x24';
+      for (final (pid, processes, display, ok) in [
+        ('42', '17 Xvfb :98\n$server', 0, true),
+        ('42', '142 Xvfb :42\n420 Xvfb :99', 0, false),
+        ('42', '', 0, false),
+        ('', server, 0, false),
+        ('42', server, 1, false),
+      ]) {
+        final result = await Process.run(
+          '/bin/bash',
+          [
+            '-eo',
+            'pipefail',
+            '-c',
+            r'''
+xdpyinfo() { return "$DISPLAY_RC"; }
+# При сбое xdpyinfo именно явный exit 1 должен определять код шага.
+cat() { [[ "$#" == 1 && "$1" == "$RUNNER_TEMP/xvfb.log" ]] || return 2; }
+pgrep() {
+  [[ "$*" == "-a -x Xvfb" && -n "$PROCESSES" ]] || return 1
+  printf '%s\n' "$PROCESSES"
+}
+''' +
+                script,
+          ],
+          includeParentEnvironment: false,
+          environment: {
+            'PATH': '/usr/bin:/bin',
+            'RUNNER_TEMP': '/runner-temp',
+            'XVFB_PID': pid,
+            'PROCESSES': processes,
+            'DISPLAY_RC': '$display',
+          },
+        );
+        final reason = 'pid=$pid, процессы=$processes, xdpyinfo=$display';
+        expect(result.exitCode, ok ? 0 : 1, reason: reason);
+        if (!ok) expect(result.stdout, contains('::error::'), reason: reason);
+      }
+    }, skip: Platform.isWindows ? 'Нужен /bin/bash' : false);
+  });
+
   // Требование «Приёмка приложения на Linux в CI», сценарий «Pull request в
   // develop не запускает Linux-приёмку» (add-linux-e2e-ci, D8, задача 1.3).
   //

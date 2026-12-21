@@ -66,7 +66,13 @@ enum EvidenceStatus {
 /// (`testWidgets(skip: true)`): шаблон с [onName] проверяется по имени и
 /// только когда причина пуста, остальные — только по причине.
 class AllowedSkip {
-  const AllowedSkip(this.reason, this.requirement, {this.onName = false});
+  const AllowedSkip(
+    this.reason,
+    this.requirement, {
+    this.onName = false,
+    this.source,
+    this.testNames,
+  });
 
   /// Формат причины (или имени теста при [onName]), полное совпадение.
   final Pattern reason;
@@ -77,8 +83,16 @@ class AllowedSkip {
   /// Шаблон относится к имени теста без причины, а не к причине.
   final bool onName;
 
-  /// Совпадает ли [text] с шаблоном целиком.
-  bool matches(String text) {
+  /// Имя отчёта, если пропуск допустим только в одном источнике.
+  final String? source;
+
+  /// Точные имена тестов, если причина относится к конкретным сценариям.
+  final Set<String>? testNames;
+
+  /// Совпадает ли [text] целиком с учётом ограничений источника и теста.
+  bool matches(String text, {String? report, String? testName}) {
+    if (source != null && source != report) return false;
+    if (testNames?.contains(testName) == false) return false;
     final pattern = reason;
     if (pattern is RegExp) {
       return RegExp(
@@ -638,7 +652,7 @@ class _Judge {
           if (s.belongs(test) &&
               !(evidence.kind == EvidenceKind.testFile &&
                   test.outcome == TestOutcome.skipped &&
-                  _isAllowedSkip(test, evidence)))
+                  _isAllowedSkip(source, test, evidence)))
             (source, test),
     ];
     if (required.isEmpty) return verdict(EvidenceStatus.notRun);
@@ -661,7 +675,7 @@ class _Judge {
         if (paired && test.name.startsWith('[desktop:')) continue;
         if (s.belongs(test) &&
             test.outcome == TestOutcome.skipped &&
-            !_isAllowedSkip(test, evidence)) {
+            !_isAllowedSkip(source, test, evidence)) {
           return verdict(
             EvidenceStatus.skipped,
             source: source.name,
@@ -678,13 +692,19 @@ class _Judge {
   /// Запасной признак по имени (заметка `[skipped: …]`) — только когда
   /// причины нет и только не для доказательства-пути: у файла-доказательства
   /// пропуск без причины перечнем не оправдывается (Q8).
-  bool _isAllowedSkip(TestRecord test, Evidence evidence) {
+  bool _isAllowedSkip(ReportSource source, TestRecord test, Evidence evidence) {
     final reason = test.skipReason ?? '';
-    if (reason.isNotEmpty) {
-      return allowedSkips.any((a) => !a.onName && a.matches(reason));
-    }
-    if (evidence.kind == EvidenceKind.testFile) return false;
-    return allowedSkips.any((a) => a.onName && a.matches(test.name));
+    final onName = reason.isEmpty;
+    if (onName && evidence.kind == EvidenceKind.testFile) return false;
+    return allowedSkips.any(
+      (a) =>
+          a.onName == onName &&
+          a.matches(
+            onName ? test.name : reason,
+            report: source.name,
+            testName: test.name,
+          ),
+    );
   }
 
   /// Сводит вердикты фикстур или файлов шаблона в один: берётся худший.

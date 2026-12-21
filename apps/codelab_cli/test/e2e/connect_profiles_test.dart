@@ -194,20 +194,23 @@ void main() {
         },
       ],
     );
-    final denied = await CliProcess.run(
-      [
-        '-a',
-        'ws://127.0.0.1:$port/acp',
-        '--remote-cwd',
-        await dir.resolveSymbolicLinks(),
-        '-p',
-        'hi',
-      ],
-      environment: {
-        'CODELAB_HOME': '${dir.path}/client-home',
-        'CODELAB_AGENT_TOKEN': token,
-      },
-    );
+    // Точка входа embedded читает сценарий до разбора -a. Для WebSocket
+    // модель запускается на сервере, локальный сценарий не должен отвечать.
+    final clientEnvironment = {
+      'CODELAB_HOME': '${dir.path}/client-home',
+      'CODELAB_AGENT_TOKEN': token,
+      if (CliProcess.embeddedVariant)
+        'CODELAB_E2E_LLM_SCRIPT':
+            '$appDirectory/test/e2e/llm_scripts/normal.json',
+    };
+    final denied = await CliProcess.run([
+      '-a',
+      'ws://127.0.0.1:$port/acp',
+      '--remote-cwd',
+      await dir.resolveSymbolicLinks(),
+      '-p',
+      'hi',
+    ], environment: clientEnvironment);
     expect(denied.exitCode, 1);
     expect(denied.stdout, isEmpty);
     expect(denied.stderr, contains('outside the workspace roots'));
@@ -225,11 +228,7 @@ void main() {
           '-p',
           'go',
         ],
-        environment: {
-          'CODELAB_HOME': '${dir.path}/client-home',
-          'CODELAB_AGENT_TOKEN': token,
-          'USER': 'client-side',
-        },
+        environment: {...clientEnvironment, 'USER': 'client-side'},
       );
     } on TimeoutException {
       // CliProcess добавляет к ошибке весь вывод процесса.
@@ -249,7 +248,7 @@ void main() {
     expect(result.stderr, contains('allow_once'));
     expect(result.stderr, isNot(contains('terminal/')));
     expect(result.stderr, isNot(contains('fs/')));
-  }, skip: E2eCliAgent.current.kind != E2eAgentKind.dart);
+  });
 
   test('cli/connect-profiles-stdio-ws-embedded: WebSocket with the token '
       'from CODELAB_AGENT_TOKEN', () async {

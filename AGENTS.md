@@ -833,7 +833,9 @@ GitHub CI на pull request из `feature/*` и `hotfix/*` в `develop` тоже
 * Слияние в `develop` выполняется после ревью; агент НЕ ДОЛЖЕН сливать pull request без явного разрешения пользователя.
 * После слияния ветку `feature/*` СЛЕДУЕТ удалить локально и в `origin`.
 * Подготовка выпуска в `release/<version>`: сначала раздел выпуска в `CHANGELOG.md`, затем новость на сайте — её пишет `docs-writer` по этому разделу и `proposal.md` архивированных changes выпуска (`add-astro-site` D10).
-* Выпуск: `release/<version>` вливается в `master`, merge commit в `master` помечается тегом версии, затем `release/<version>` вливается обратно в `develop`.
+* Ветку `release/<version>` вливают в `master` через pull request с merge commit. После успешного `ci` на этом коммите владелец вручную ставит на него аннотированный тег `v<version>`. Отправка тега запускает `.github/workflows/release.yml`.
+* Владелец одобряет задания окружения `release` для выбранных режимов подписи и создания черновика GitHub Release. После проверки файлов, контрольных сумм и аттестаций владелец публикует черновик вручную.
+* Для обратного слияния владелец вручную открывает pull request из `release/<version>` в `develop`. Порядок выпуска и разбор сбоев описаны в [руководстве по выпуску](docs/ops/ci-and-release.md#выпуск-по-тегу).
 * `hotfix/*` после слияния в `master` ДОЛЖЕН быть влит и в `develop` (или в активную `release/*`, если она существует).
 * Сообщения commits — Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `test:`), как в существующей истории.
 

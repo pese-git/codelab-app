@@ -1300,7 +1300,8 @@ macOS-приёмка app устроена так же — отдельный wor
 `add-macos-e2e-ci`, D1): шаги различаются (смена режима дисплея есть только у Windows, ad-hoc подпись
 `FLUTTER_XCODE_*` — только у macOS), базовая линия и момент включения на pull request в `master` у
 каждой ОС свои, а статус в защите `master` раздельный — красный macOS не маскирует зелёный Windows.
-Поэтому macOS-джобы разрешены только в `app-e2e-macos.yml`, в `ci.yml` и остальных workflow их нет.
+Раннеры macOS разрешены для приёмки в `app-e2e-macos.yml` и для выпуска в `release.yml` (§74.2).
+В `ci.yml` их нет.
 Когда запускается workflow, как проверяется журнал и подписывается сборка — требование «Приёмка
 приложения на macOS в CI».
 
@@ -1393,8 +1394,9 @@ dev-зависимости `codelab_embedded`), а дальше обход ид�
   требованием «Workflow выпуска» (change, фаза 2): `publish` — `contents: write`; `attest` и
   `site-deploy` (последний — только при аттестации образа сайта) — `id-token: write` и
   `attestations: write`; `sign-windows` — только `id-token: write`, и только если Authenticode идёт
-  через OIDC (Q11 (а)): токен нужен для входа в службу подписи, а писать в репозиторий и в аттестации
-  этому джобу незачем. Каждый `actions/checkout` задаёт `persist-credentials: false`: ни один джоб не
+  через OIDC (вариант (а) в Q11 change `add-windows-authenticode-signing`). Токен нужен для входа
+  в службу подписи. Запись в репозиторий и в аттестации этому джобу не нужна.
+  Каждый `actions/checkout` задаёт `persist-credentials: false`: ни один джоб не
   пушит, а токен в `.git/config` доступен любому следующему шагу. `scope` это не мешает: `fetch-depth: 0`
   скачивает историю на checkout, и `git diff origin/<base>...HEAD` читает локальные объекты без сети.
   `timeout-minutes` у каждого джоба — правило сторожа, а не соглашение: зависший прогон иначе держит
@@ -1415,8 +1417,8 @@ dev-зависимости `codelab_embedded`), а дальше обход ид�
   которые тест «Приёмка app только в своих workflow» ищет в composite actions, в этих строках нет,
   поэтому вынос не противоречит правилу выше. Linux-приёмка вызывает `prepare` после установки
   apt-пакетов и запуска Xvfb: `doctor` проверяет окружение, которое workflow готовит до вызова.
-  Reusable workflow отклонён: он прячет `on:` и `runs-on` от сторожа и меняет имена статусов, а статусы
-  `app-e2e-*` обязательны в защите `master` (D27); матрица по ОС отклонена раньше (D1
+  Reusable workflow отклонён: он прячет `on:` и `runs-on` от сторожа и меняет имена статусов, а защита
+  `master` по D27 опирается на имена статусов. Матрица по ОС отклонена раньше (D1
   `add-macos-e2e-ci`).
 
 Сторож разбирает workflow построчно (`test/support/workflow_lines.dart`): пакета `yaml` в зависимостях
@@ -1466,12 +1468,12 @@ pull request с ней идёт полным прогоном, и `guard` в н�
 * Статус — группа `matrix evidence passed`. Идёт только при `CODELAB_PARITY_RESULTS=<каталог отчётов>`;
   без переменной она пропущена с причиной `CODELAB_PARITY_RESULTS is not set: status is checked by the
   nightly parity job`. Каталог без `meta.json` — ошибка, а не пропуск. Статус доказательства (D5):
-  `pass`, `failed` (упал тест или набор в любом источнике), `skipped` (пропуск не из `allowedSkips`),
+  `pass`, `failed` (упал тест или набор в любом источнике), `skipped` (недопустимый пропуск),
   `not-run` (в обязательном источнике нет теста id), `missing` (доказательства нет), `deferred`
   (доказательство `app:` без отчётов app). Открытыми считаются все статусы, кроме `pass` и `deferred`.
 
 **Источники статуса (D5).** Каждому виду соответствует обязательный источник (нужен `pass`) и
-дополнительные (падение — `failed`, пропуск не из перечня — `skipped`):
+дополнительные (падение — `failed`, недопустимый пропуск — `skipped`):
 
 | Вид | Обязательный | Дополнительные |
 |---|---|---|
@@ -1486,13 +1488,54 @@ pull request с ней идёт полным прогоном, и `guard` в н�
 проверяет всё, кроме app; полный статус app собирают ворота MVP по отчётам прогона на macOS из
 `release/<version>` (D9).
 
-**`allowedSkips` (Q5, Q8).** В обязательном источнике любой пропуск открывает строку. В
-дополнительном источнике и в доказательстве-пути допустим только пропуск, причина которого есть в
+**Парные результаты Desktop на macOS.** Для прямой ссылки `app:<файл>` и для каждого файла в
+`app:*` (D-04) сторож сначала сверяет сценарии в двух отчётах, затем подводит итог по файлу.
+Список пар задаёт `_desktopPairs` в `test/support/parity/verdict.dart` пакета
+`codelab_architecture_tests`. В каждом наборе для каждого ID нужна ровно одна завершённая запись
+с началом имени `[desktop:<id>] ` в указанном файле. Все 12 сценариев должны пройти в `dart-agent`.
+
+| Файл в `integration_test/` | Должны пройти и в `embedded` | Требуют внешнего процесса и пропускаются в `embedded` |
+|---|---|---|
+| `agents_modes_settings_flow_test.dart` | `home-modes` | — |
+| `connection_profiles_flow_test.dart` | — | `ws-env`, `ws-store` |
+| `embedded_provider_settings_flow_test.dart` | `home-provider` | `ws-readonly` |
+| `mcp_settings_flow_test.dart` | `home-mcp-add`, `home-mcp-disable` | `stdio-mcp` |
+| `onboarding_flow_test.dart` | `home-onboarding` | — |
+| `session_list_load_flow_test.dart` | — | `ws-reconnect` |
+| `skills_settings_flow_test.dart` | `home-skills`, `home-skill-disable` | — |
+
+Семь тестов `home-…` в обоих наборах запускают встроенного агента через штатный открыватель.
+Тест явно выбирает этот режим при запуске приложения, в том числе при перезапуске. Дом агента
+и проект временные. Унаследованный `CODELAB_CONFIG` исключён, сервисы локальные, секреты тестовые.
+Ограничения файлового хранилища на Windows сохраняются. Пропуск `home-config` недопустим.
+В сценарном режиме `embedded` вызов открывателя без подготовки через `launch` остаётся ошибкой.
+
+Для четырёх тестов `ws-…` в `embedded` нужны флаг пропуска и точный суффикс
+` [skipped: ws-process]`, для `stdio-mcp` — флаг и ` [skipped: stdio-process]`.
+Если отчёт содержит непустое поле причины, оно должно совпадать с причиной в имени.
+Успешная запись не содержит пометки о пропуске. Сторож отклоняет повторы ID или пометки,
+подмену файла, потерю записи, падение теста и обрыв отчёта даже при успехе остальных тестов.
+Эти пять исключений действуют только для указанных пар и не расширяют `allowedSkips`.
+
+**Проверки Usage.** В `usage_display_flow_test.dart` тег `scripted-only` отмечает проверку отсутствия
+расширения usage, в `usage_pane_flow_test.dart` — проверку бюджета хода без журнала. Оба теста
+выполняются в `scripted`. В `dart-agent` и `embedded` скрипты исключают тег и выполняют в первом
+файле проверку стоимости и контекста за два хода, во втором — журнала, его перестроения и экспорта CSV.
+При приёмке проверяют результаты этих сценариев в каждом режиме.
+
+**`allowedSkips` (Q5, Q8).** В обязательном источнике любой пропуск открывает строку. Для остальных
+тестов в дополнительном источнике и в доказательстве-пути допустим только пропуск, причина которого есть в
 перечне `test/support/parity/allowed_skips.dart`: шаблон причины и ссылка на требование спецификации
 (например, `setup.mcp` у `test-scenario`; `fs/*` и `terminal/*`, которых нет у встроенного агента;
 фикстура с ролью только `client` в агентском прогоне). Пропуск по перечню не считается ни `pass`, ни
 открытием строки: файл-доказательство, все тесты которого пропущены по перечню, — `not-run`. Расширять
 перечень МОЖНО только записью со ссылкой на требование спецификации; пропуск «чтобы позеленело» — `skipped`.
+
+**Причина пропуска в JSON.** При `metadata.skip: true` репортёр может повторить непустую
+`metadata.skipReason` в событии `print` с `messageType: skip`. Точное сообщение `Skip: <причина>`
+для того же теста считается повтором этой причины. Без объявленной причины префикс сохраняется.
+Разные непустые причины или объявленный пропуск с итогом `skipped: false` дают `failed`.
+Динамический пропуск через `markTestSkipped` после начала теста допустим.
 
 **Отчёты: `CODELAB_TEST_REPORT_DIR` (D6).** Если переменная задана и не пуста, скрипты Melos добавляют
 машинный репортёр; без неё команды, вывод и коды выхода прежние. Значение — **абсолютный** путь: `melos exec`
@@ -1536,17 +1579,41 @@ app, попадающие в репозиторий, проверяются ещ
 Почему: выпуск подписывает и публикует артефакты, поэтому ошибка формы workflow (секрет не в том джобе,
 лишнее право записи, событие `pull_request`, чужой кэш в сборке) — риск цепочки поставки, а расхождение
 версий находится только после тега. Обе вещи проверяет сторож на каждом коммите, а не ревью
-(change `harden-ci-and-add-release-pipeline`, фаза 2, D8–D15; нормы — спецификация `release-pipeline`,
+(change `harden-ci-and-add-release-pipeline`, фазы 2–3, D8–D15, D26; нормы — спецификация `release-pipeline`,
 до архивации — дельта change).
 
 * **`.github/workflows/release.yml` (D8, D9).** События — `push` тегов `v*` (тег мейнтейнера) и
   `workflow_dispatch` (пробный прогон). Джобы: `verify` (D10: аннотированный тег, согласованность версии,
   коммит в `origin/master`, зелёный `ci` на нём) → `build-cli` (пять целей: `linux-x64`, `linux-arm64`,
   `macos-arm64`, `windows-x64`, `windows-arm64`; дымовые `--version` и `initialize`) и `build-desktop`
-  (macOS universal, Windows `x64` и `arm64`, Linux `.deb` и `.tar.gz`) → `checksums` (`SHA256SUMS` по D13 и
-  проверка полноты по перечню имён D12) → `publish` (черновик GitHub Release через `gh`, окружение
-  `release`, только `push`, D14). Каждый `prepare` в выпуске — с `cache: 'false'` (D6). Фаза 2в добавит
-  `sign-macos` и `sign-windows` (D19–D22), фаза 3 — `attest` (D26) и `site-deploy` (D17).
+  (macOS universal, Windows `x64` и `arm64`, Linux `.deb` и `.tar.gz`). Каждый `prepare` в выпуске
+  использует `cache: 'false'` (D6). В `checksums` поступают файлы Linux, три файла из `sign-macos` и четыре ZIP Windows
+  (полнота и `SHA256SUMS`, D12–D13). Только на теге после успешных `verify`, `checksums` и `attest` джоб `publish` создаёт черновик
+  GitHub Release в окружении `release` (D14).
+* **Режимы подписи (D19а, D20).** На проверенном теге `verify` вызывает `tool/release/signing_modes.dart`.
+  Скрипт независимо читает `MACOS_SIGNING_MODE` и `WINDOWS_SIGNING_MODE` из переменных репозитория.
+  Пустая или отсутствующая настройка и `signed` требуют подписи соответствующей платформы.
+  Только при major 0 разрешено явное `unsigned`. Начиная с major 1, включая `v1.0.0-rc.1`,
+  оно даёт предупреждение и режим `signed`. Неизвестное значение блокирует обе сборки до записи
+  выходов `macos_signing_mode` и `windows_signing_mode`. При `workflow_dispatch` настройки
+  игнорируются, оба режима равны `dry-run`. Эти случаи проверяет `signing_modes_test.dart`.
+* **macOS (D19, D19а, D21, D22).** На `macos-15` джоб `sign-macos` распаковывает универсальное приложение
+  и восстанавливает права запуска CLI и агента arm64. В `unsigned` и `dry-run` имя окружения пустое.
+  Скрипт `tool/release/macos.sh` собирает DMG из приложения с подписью ad hoc без секретов Apple.
+  Режим `unsigned` требует события `push` тега `v0.x.y` с проверенной версией, а `dry-run` — ручного запуска.
+  Доступ к окружению `release` нужен этому джобу только на теге с `signed` для macOS.
+  Нехватка учётных данных останавливает джоб до подписи. Переход на `unsigned` при ошибке запрещён.
+  В режиме `signed` скрипт подписывает вложенный код, приложение и бинарники Developer ID, отправляет
+  их на нотаризацию и прикрепляет тикет к приложению. Затем он создаёт DMG, подписывает его,
+  отправляет на нотаризацию и прикрепляет тикет. После успешного checkout шаг с `always()` удаляет
+  временную связку ключей и файлы даже при ошибке. До загрузки трёх итоговых файлов джоб проверяет
+  версию CLI через `--version`, агента — через ACP `initialize` (`smoke_agent.dart`).
+* **Упаковка Windows.** В `unsigned` и `dry-run` джоб `pack-windows` на `windows-2022` без окружения
+  `release`, секретов подписи и OIDC собирает четыре файла. Для каждой цели `windows-x64` и
+  `windows-arm64` это `codelab-app-<версия>-<цель>.zip` и `codelab-cli-<версия>-<цель>.zip`.
+  `checksums` требует успеха `verify`, обеих сборок, `sign-macos` и выбранного джоба Windows. Второй джоб должен
+  иметь статус `skipped`. При ошибке подписи переход на неподписанные ZIP запрещён. В режиме
+  `unsigned` примечание выпуска предупреждает о возможной блокировке запуска Windows.
 * **Windows arm64 (change `add-windows-arm64-release`, D2–D9).** В `include` матриц `build-cli` и
   `build-desktop` — цель `windows-arm64` на `windows-11-arm`, нативно, без кросс-компиляции. У обеих целей
   Windows есть поле `processor-architecture` (`AMD64` у `windows-x64`, `ARM64` у `windows-arm64`), у
@@ -1554,12 +1621,11 @@ app, попадающие в репозиторий, проверяются ещ
   `PROCESSOR_ARCHITECTURE: ${{ matrix.processor-architecture }}`: Flutter из `.fvmrc` ставит arm64 Dart SDK
   только при `ARM64`, а `build_bin.dart` компилирует CLI тем же Dart из Flutter SDK, поэтому переменная
   нужна обоим джобам; у `windows-x64` значение совпадает с собственным значением раннера, у macOS и Linux
-  поле не задано. Путь `build/windows/<arch>/runner/Release`, `--architecture "$ARCH"` и
-  `--output-name "codelab-app-$VERSION-$TARGET"` у временного `msix:create` берутся из матрицы через
-  `env:` шагов. Артефакты — `build-cli-${{ matrix.target }}`, `build-desktop-${{ matrix.target }}` и
-  `build-desktop-${{ matrix.target }}-msix`. Перечень полноты `checksums` дополнен
-  `codelab-app-$VERSION-windows-arm64.{msix,zip}` и `codelab-cli-$VERSION-windows-arm64.zip`. Для целей
-  Windows до сборки печатаются `dart --version` и `fvm dart --version` (диагностика D9, предупреждения
+  поле не задано. Сначала загружают исходный каталог `build/windows/<arch>/runner/Release` для ZIP.
+  Только при ручном `dry-run` затем выполняют `msix:create --sign-msix false`, проверяют архитектуру
+  и загружают `build-desktop-${{ matrix.target }}-msix`. Это отдельный диагностический артефакт.
+  Его не включают в `SHA256SUMS`, аттестации или GitHub Release. До сборки Windows печатаются
+  `dart --version` и `fvm dart --version` (диагностика D9, предупреждения
   `Can't load Kernel binary` не подавляются).
 * **Проверка архитектуры (D4).** Ошибка выбора Dart сборку не роняет, а даёт x64-файл на ARM-раннере,
   поэтому архитектура проверяется на артефакте до загрузки. Шаги `pwsh` читают смещение PE-заголовка
@@ -1581,32 +1647,46 @@ app, попадающие в репозиторий, проверяются ещ
   `test/support/release_workflow.dart`: события, обязательные джобы и порядок `needs`, `runs-on` без
   `-latest`, права записи по джобам, `secrets.*` и окружение `release` только у названных джобов, секреты
   через `env:` и шаг очистки, параметры `msix:create`, свойства безопасности (`cache: 'false'`, явные имена
-  артефактов, перечень полноты в `checksums`, сверка тега с `github.sha` в `publish`). Правила к ещё не
-  реализованным джобам (`sign-*`, `attest`) действуют, только если джоб есть в файле (D15, D26). Негативные
-  случаи — на временных образцах, как у гигиены. Change `add-windows-arm64-release` (D11) дополняет их:
-  * перечни `expectedReleaseNameParts` и `intermediateArtifacts` — три arm64-имени выпуска и промежуточные
-    `build-cli-windows-arm64`, `build-desktop-windows-arm64` (D11.1);
-  * каждый вызов `msix:create` — с `--architecture` из переменной шага, а не литералом; в `build-desktop`
-    переменная обязана браться из `matrix.arch` (строго), в джобах без матрицы (`sign-windows`) достаточно
-    переменной шага; `--output-name` — `codelab-app-$VERSION-$TARGET` с `TARGET` из `matrix.target` или прежний
-    литерал `…-windows-x64` (D11.2);
+  артефактов, перечень полноты в `checksums`, сверка тега с `github.sha` в `publish`). Сторож требует
+  `sign-macos`, проверяет разделение режимов, загрузку трёх файлов macOS из этого джоба и
+  предупреждение Gatekeeper для `unsigned`. Тесты `release_macos_test.dart` проверяют ограничение
+  упаковки `unsigned` по событию, ссылке и версии и обработку ответа о нотаризации.
+  Для `attest` сторож проверяет права, запуск только на теге после `checksums`, загрузку `release-files`,
+  проверку сумм и передачу манифеста в закреплённый по SHA action. Для `publish` обязательны успех
+  `attest` и инструкция `gh attestation verify` в примечании выпуска (D8, D14, D26).
+  Отрицательные случаи проверяются на временных образцах. Для Windows проверяются также:
+  * четыре имени ZIP в перечне, изоляция промежуточных артефактов и MSIX, выбор источника ZIP по
+    выходу `verify`, условия запуска `checksums` и `publish` и предупреждение о неподписанных файлах;
+  * загрузка содержимого `Release` до упаковки MSIX, ограничение трёх шагов MSIX ручным прогоном,
+    явный `--architecture "$ARCH"` из `matrix.arch` в `build-desktop` (D11.2);
   * правило «Windows arm64 в сборке (D3, D4, D8)» (`releaseWindowsArm64Rule`) для `build-desktop` и
     `build-cli` (D11.3): в `include` есть `target: windows-arm64` с `os: windows-11-arm` и
     `processor-architecture: ARM64` (у `build-desktop` ещё `arch: arm64`); у `windows-x64` —
     `processor-architecture: AMD64`; `PROCESSOR_ARCHITECTURE` джоба — из `matrix.processor-architecture`;
     есть шаг Windows с проверкой `Machine`, содержащий `AA64` и `8664`; в шагах `build-desktop` нет литерала
-    `build/windows/x64`; у шагов проверки архитектуры нет `continue-on-error`, `if` — только
-    `runner.os == 'Windows'` или `always()`; в `build-desktop` есть шаг, сверяющий `ProcessorArchitecture`
+    `build/windows/x64`. У проверок архитектуры нет `continue-on-error`. У проверки PE условие
+    `runner.os == 'Windows'` или `always()`. В пробном прогоне `build-desktop` сверяет `ProcessorArchitecture`
     манифеста MSIX с `$env:ARCH`. Сообщение нарушения называет джоб и недостающее.
 
   Правила сторожа проверяют форму workflow, а не результат на хосте: что на `windows-11-arm` действительно
   выходят `Machine: 0xAA64` и `ProcessorArchitecture="arm64"`, доказывает только пробный прогон выпуска
-  (задача 3.1 `add-windows-arm64-release`, отчёт со ссылкой на запуск).
-* **Выпуск по тегу невозможен до фазы 3 (D8).** Решение владельца: первый выпуск — только когда есть
-  подпись (2.10) и `attest` (3.5). До этого `checksums` по тегу красный на проверке полноты: подписанных
-  файлов macOS и Windows нет, и `publish` не запускается; пробный прогон получает `::warning::` о неполном
-  перечне. Что проверяется только на хосте GitHub (пробный прогон, подпись, аттестации, первый выпуск), —
-  отчёты задач 2.13, 2.14, 3.5 со ссылками на запуски.
+  (исходный прогон 3.1 и повторная проверка 4.3 в `add-windows-arm64-release`).
+* **Защита веток и тегов (D27).** Владелец настраивает отдельные правила для обеих веток.
+  Обе требуют pull request и защиты от удаления и принудительной отправки. Для `develop`
+  нужен статус `ci`. Для `master` нужны `ci`, `app-e2e-windows`, `app-e2e-windows-arm64`,
+  `app-e2e-macos` и `app-e2e-linux`, слияние допускается только через merge commit.
+  Теги `v*` создаёт только владелец, удаление и перемещение запрещены. Фактические настройки
+  приведены в [руководстве по выпуску](../ops/ci-and-release.md#требуемая-конфигурация-github).
+* **Первый тег (D8).** Владелец настраивает защиту веток и тегов, окружение `release` и выбранные
+  режимы подписи. Публикация сайта в Harbor ведётся отдельно в `add-site-harbor-deployment`
+  и не блокирует выпуск приложений. Пока провайдер Authenticode не подключён,
+  `verify` отклоняет `signed` для Windows до сборки. Защитный джоб `sign-windows` при неожиданном запуске
+  завершается с ошибкой. Выбор `unsigned` для Windows не влияет на режим macOS.
+* **Аттестации происхождения (D26).** На теге `attest` скачивает `release-files` и сверяет суммы.
+  Через `subject-checksums` действие `actions/attest-build-provenance` получает все 13 записей
+  `SHA256SUMS` для одной аттестации. При приёмке выпуска проверяют каждый файл командой
+  `gh attestation verify <файл> --repo <владелец>/<репозиторий>`. При `workflow_dispatch` оба
+  джоба `attest` и `publish` пропускаются.
 
 ---
 
