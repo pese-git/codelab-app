@@ -5,7 +5,7 @@ CodeLab SHALL запускать тесты `apps/codelab_desktop/integration_te
 
 #### Scenario: Pull request в develop не запускает Linux-приёмку
 - **WHEN** тест сторожа читает `.github/workflows/app-e2e-linux.yml`
-- **THEN** в блоке `on:` есть `workflow_dispatch` и `pull_request` только с `branches: [master]`, нет `push` и `schedule`, все `runs-on` начинаются с `ubuntu-`, а джоб вызывает `test:e2e:app:linux`, задаёт экран `-screen 0`, печатает экран `xdpyinfo`, проверяет сводку журнала после `== Summary` на `^FAILED integration_test/`, `^SKIPPED integration_test/` и `^PASSED integration_test/`, задаёт `permissions:` с `contents: read` и не ссылается на `${{ secrets.` — секретов джоб не получает (`ci_scope_test.dart`, «Linux-приёмка не идёт на pull request в develop»)
+- **THEN** в блоке `on:` есть `workflow_dispatch` и `pull_request` только с `branches: [master]`, нет `push` и `schedule`, все `runs-on` начинаются с `ubuntu-`, а джоб вызывает `test:e2e:app:linux`, задаёт экран `-screen 0`, печатает экран `xdpyinfo`, через `tool/e2e/ci_run_app_e2e.sh` проверяет сводку журнала после `== Summary` на `^FAILED integration_test/`, `^SKIPPED integration_test/` и `^PASSED integration_test/`, задаёт `permissions:` с `contents: read` и не ссылается на `${{ secrets.` — секретов джоб не получает (`ci_scope_test.dart`, «Linux-приёмка не идёт на pull request в develop»)
 
 #### Scenario: Выпуск запускает Linux-приёмку
 - **WHEN** открыт pull request из `release/<version>` в `master`
@@ -58,7 +58,9 @@ CodeLab SHALL запускать тесты `apps/codelab_desktop/integration_te
 ## MODIFIED Requirements
 
 ### Requirement: Интеграционные тесты stdio
-CodeLab SHALL тестировать stdio-интеграцию с `codelab-agent` либо совместимым тестовым двойником, использующим ту же семантику запуска/профиля. E2E-тесты `apps/codelab_desktop/integration_test/` SHALL параметризоваться агентом (`scripted` или `dart`), а тесты поведения именно scripted-агента — иметь тег `scripted-only`; код `apps/codelab_desktop/lib` для этого НЕ SHALL меняться. Прогон `test:e2e:app:*` SHALL быть приёмкой выпуска; в feature-ветке — статический анализ.
+CodeLab SHALL тестировать stdio-интеграцию с `codelab-agent` либо совместимым тестовым двойником, использующим ту же семантику запуска/профиля. E2E-тесты `apps/codelab_desktop/integration_test/` SHALL параметризоваться агентом через `--dart-define=CODELAB_E2E_AGENT=scripted|dart` (по умолчанию `scripted`) и помощник `integration_test/support/e2e_agent.dart`; в режиме `dart` агент — бинарь `CODELAB_E2E_AGENT_BIN` со сценарием `integration_test/llm_scripts/<режим>.json`. Тесты поведения именно scripted-агента SHALL иметь тег `scripted-only` и исключаться в режиме `dart`. Код `apps/codelab_desktop/lib` для этого НЕ SHALL меняться.
+
+Скрипты прогона на устройстве `melos run test:e2e:app:*` НЕ SHALL входить в `check` и в `ci.yml` (требования «Проверки workspace», «Непрерывная интеграция»); сами тесты SHALL проходить `fvm dart analyze` в составе `analyze`. Приёмкой выпуска прогон SHALL быть локально на macOS и в CI на macOS, Windows и Linux отдельными workflow («Приёмка приложения на macOS в CI», «Приёмка приложения на Windows в CI», «Приёмка приложения на Linux в CI»). В каких ветках запускать прогон на устройстве — `AGENTS.md` §21.
 
 #### Scenario: Референсный агент инициализируется
 - **WHEN** тест stdio-интеграции запускает настроенную команду
@@ -68,14 +70,6 @@ CodeLab SHALL тестировать stdio-интеграцию с `codelab-agen
 - **WHEN** интеграционный тест отправляет `session/prompt`
 - **THEN** CodeLab получает потоковые `session/update` и финальный ответ на prompt
 
-#### Scenario: Агент e2e по умолчанию — scripted
-- **WHEN** e2e-тест app запускается без `--dart-define=CODELAB_E2E_AGENT` или с `--dart-define=CODELAB_E2E_AGENT=scripted`
-- **THEN** помощник `integration_test/support/e2e_agent.dart` запускает scripted-агента
-
-#### Scenario: Режим Dart-агента в e2e
-- **WHEN** e2e-прогон идёт с `--dart-define=CODELAB_E2E_AGENT=dart`
-- **THEN** помощник `integration_test/support/e2e_agent.dart` запускает бинарь `CODELAB_E2E_AGENT_BIN` со сценарием `integration_test/llm_scripts/<режим>.json`, а тесты с тегом `scripted-only` исключаются
-
 #### Scenario: Тест в режиме Dart-агента
 - **WHEN** `permission_flow_test.dart` запускается с `CODELAB_E2E_AGENT=dart`
 - **THEN** карточка одобрения показывает команду `echo hello` из аргументов вызова `exec` — она же заголовок вызова
@@ -84,53 +78,73 @@ CodeLab SHALL тестировать stdio-интеграцию с `codelab-agen
 - **WHEN** e2e-прогон идёт с `--exclude-tags scripted-only`
 - **THEN** тест `agent dying mid-turn` не запускается
 
+#### Scenario: Интеграционные тесты app анализируются в каждом прогоне
+- **WHEN** выполняется `fvm dart run melos run analyze`
+- **THEN** файлы `apps/codelab_desktop/integration_test/` проходят статический анализ без запуска на устройстве
+
+#### Scenario: Агент e2e по умолчанию — scripted
+- **WHEN** e2e-тест app запускается без `--dart-define=CODELAB_E2E_AGENT` или с `--dart-define=CODELAB_E2E_AGENT=scripted`
+- **THEN** помощник `integration_test/support/e2e_agent.dart` запускает scripted-агента
+
+#### Scenario: Режим Dart-агента в e2e
+- **WHEN** e2e-прогон идёт с `--dart-define=CODELAB_E2E_AGENT=dart`
+- **THEN** помощник `integration_test/support/e2e_agent.dart` запускает бинарь `CODELAB_E2E_AGENT_BIN` со сценарием `integration_test/llm_scripts/<режим>.json`, а тесты с тегом `scripted-only` исключаются
+
 #### Scenario: Где идёт приёмка выпуска
 - **WHEN** выпуск проходит приёмку `test:e2e:app:*`
-- **THEN** она идёт локально на macOS и в CI на macOS, Windows и Linux («Приёмка приложения на macOS в CI», «Приёмка приложения на Windows в CI», «Приёмка приложения на Linux в CI»), а в feature-ветке e2e-тесты app только проходят статический анализ
+- **THEN** она идёт локально на macOS и в CI на macOS, Windows и Linux («Приёмка приложения на macOS в CI», «Приёмка приложения на Windows в CI», «Приёмка приложения на Linux в CI»).
 
 ### Requirement: Непрерывная интеграция
-CodeLab SHALL запускать CI (`.github/workflows/ci.yml`) на каждый pull request, на push в `master` и `develop` и ночью по расписанию с теми же обязательными джобами `format`, `analyze`, `test`, `conformance`, `guard`, `web-compile`, `e2e-cli-dart` и `site`. Джобы `ci.yml` SHALL идти на `ubuntu-latest`, интеграционные тесты в нём — на Dart VM; тесты app на устройстве SHALL идти только в `app-e2e-windows.yml`, `app-e2e-macos.yml` и `app-e2e-linux.yml`.
+CodeLab SHALL запускать CI (`.github/workflows/ci.yml`) на push в `master` и `develop`, на каждый pull request, ночью по расписанию (`schedule`) и вручную (`workflow_dispatch`). Все джобы `ci.yml` SHALL выполняться на `ubuntu-latest`: прогонов `test:e2e:app:*` в нём нет, macOS-джобы допустимы только в `app-e2e-macos.yml`, а тесты app на Windows, macOS и Linux идут вне `ci.yml` («Приёмка приложения на Windows в CI», «Приёмка приложения на macOS в CI», «Приёмка приложения на Linux в CI»). Python-агента в CI нет.
+
+Охват прогона SHALL считать `ciScope` (`tool/ci/ci_scope.dart`, вызов — `tool/ci/affected.dart` в джобе `scope`):
+- **Полный прогон** — джобы `fullJobs` со всеми шагами `check` (требование «Проверки workspace») и джоб `site`. Он выполняется, если `ci.yml` передал причину полного прогона (любое событие, кроме `pull_request`; pull request в `master`; pull request из `release/*`) или изменён файл вне пакетов workspace, вне документации и вне `site/`.
+- **Только документация** (`docs/`, `openspec/`, `.claude/`, `*.md` в корне; `AGENTS.md`, `README.md`, `CHANGELOG.md` в любом каталоге) — без Dart-джобов. Исключение — матрица целей `docs/architecture/proposals/agent-parity-goals.md`: её правка добавляет `guard` (требование «Ночная проверка доказательств в CI»).
+- **Затронутое** — остальные pull request:
+  - `format` — по всему репозиторию;
+  - `analyze` и `test` — для изменённых пакетов и всех, кто от них зависит транзитивно по `dependencies` и `dev_dependencies`;
+  - `guard` — всегда, с `prompts:check`, если изменено ядро агента;
+  - `conformance` — корпуса затронутых ACP-слоёв, а `conformance:embedded` — если затронуты `codelab_cli` или `codelab_embedded`;
+  - `l10n` — при изменении файлов локализации `codelab_desktop` или `codelab_ui`;
+  - `web-compile` — при изменении пакета с web-smoke точкой входа (ядро агента, мост встроенного агента, мост настроек) или пакета, который попадает в сборку этой точки: зависимости и dev-зависимости самого пакета, дальше — транзитивно только `dependencies`;
+  - `e2e-cli-dart` — если затронуты `codelab_cli` или `codelab_agent`;
+  - `e2e-cli-embedded` — если затронуты `codelab_cli` или `codelab_embedded`.
+- Признак джоба `site` SHALL считаться независимо от Dart-матрицы (project-site «Проверка сайта в CI»).
+
+Итоговый джоб `ci` SHALL быть единственным обязательным статусом: он красный, если `scope` не `success` или если `checks`, `site` или `parity` не `success` и не `skipped`. Пропущенные джобы матрицы merge не блокируют. Процессные правила проверки перед pull request и чек-лист pull request — `AGENTS.md` §21 и `.github/pull_request_template.md`.
 
 #### Scenario: Pull request с нарушением
-- **WHEN** открыт pull request, в котором нарушен формат, анализ, тест, сторож или web-компиляция
-- **THEN** соответствующий джоб CI красный
+- **WHEN** открыт pull request, в котором нарушен формат, анализ, тест, сторож или web-компиляция затронутого
+- **THEN** соответствующий джоб матрицы красный, и итоговый джоб `ci` красный
 
-#### Scenario: Обязательные джобы на Melos-скриптах
-- **WHEN** CI запускает обязательные джобы `format`, `analyze`, `test`, `conformance`, `guard`, `web-compile` и `e2e-cli-dart`
-- **THEN** каждый из них вызывает соответствующий Melos-скрипт на FVM-закреплённом SDK, а `e2e-cli-dart` — `test:e2e:cli:dart-agent`
+#### Scenario: Изменение пакета сужает проверки
+- **WHEN** pull request в `develop` меняет только `packages/flutter/codelab_ui/lib/`
+- **THEN** `ciScope` возвращает джобы `format`, `analyze`, `test` и `guard`, а `analyze` и `test` идут для `codelab_desktop` и `codelab_ui` (`ci_scope_test.dart`, «a package change scopes analyze and test to it and its dependents»)
 
-#### Scenario: Ночной запуск
-- **WHEN** `ci.yml` запускается по расписанию
-- **THEN** прогоняются те же обязательные джобы, что на pull request
+#### Scenario: Только документация
+- **WHEN** pull request меняет только `docs/architecture/testing.md`, `openspec/changes/x/tasks.md`, `.claude/commands/check.md`, `apps/codelab_cli/AGENTS.md` и `README.md`
+- **THEN** `ciScope` не возвращает ни одного Dart-джоба (`ci_scope_test.dart`, «documentation only needs no code jobs»)
 
-#### Scenario: Python-агента в CI нет
-- **WHEN** CI запускается на pull request, push или по расписанию
-- **THEN** ни один джоб не запускает прогон против Python-агента
+#### Scenario: Файл вне пакетов даёт полный прогон
+- **WHEN** pull request меняет `pubspec.lock`, `analysis_options.yaml`, `.github/workflows/ci.yml` или `tool/ci/ci_scope.dart`
+- **THEN** `ciScope` возвращает все джобы `fullJobs` без сужения по пакетам и называет файл в причине (`ci_scope_test.dart`, «a file outside the packages runs everything unscoped»)
 
-#### Scenario: Интеграционные тесты на Dart VM
-- **WHEN** `ci.yml` запускается на pull request, push или по расписанию
-- **THEN** интеграционные тесты чистых Dart-пакетов (реальные процессы и сокеты `codelab_acp_transports`) выполняются в джобе `test` на `ubuntu-latest`, а джобов на macOS в `ci.yml` нет
+#### Scenario: Причина полного прогона
+- **WHEN** `ciScope` получает причину полного прогона `push to develop`, а изменён только `docs/x.md`
+- **THEN** прогон полный, причина — `push to develop`, джобов столько же, сколько в `fullJobs` (`ci_scope_test.dart`, «an explicit full reason runs everything»)
+
+#### Scenario: e2e CLI по затронутому
+- **WHEN** pull request в `develop` меняет `packages/dart/codelab_client_acp/lib/` или `packages/dart/codelab_agent_core/lib/`, от которых транзитивно зависят `codelab_cli` или `codelab_agent`
+- **THEN** матрица содержит `e2e-cli-dart`, а pull request, затрагивающий только `packages/flutter/codelab_ui/lib/`, его не содержит (`ci_scope_test.dart`, «the CLI e2e runs when the CLI or the agent binary is affected»)
 
 #### Scenario: macOS-джобы только в приёмке app
 - **WHEN** тест сторожа читает `.github/workflows/ci.yml` и остальные файлы `.github/workflows/*.yml`
-- **THEN** у каждого джоба `ci.yml` `runs-on` — `ubuntu-latest`, и ни в одном workflow, кроме `app-e2e-macos.yml`, нет `runs-on` с `macos` (`ci_scope_test.dart`, «macOS-джобы только в app-e2e-macos.yml»)
-
-#### Scenario: Приёмка app только в своих workflow
-- **WHEN** тест сторожа читает строки-не-комментарии всех `.github/workflows/*.yml`, кроме `app-e2e-windows.yml`, `app-e2e-macos.yml` и `app-e2e-linux.yml`, и всех composite actions `.github/actions/**/action.yml`
-- **THEN** ни в одной нет `test:e2e:app:`, `run_app_e2e.dart`, `Xvfb`, `xvfb-run`, строки с `integration_test/` вместе с `-d linux`, `-d macos` или `-d windows` и строки по шаблону `flutter test .* -d ` — тесты app на Windows, macOS и Linux и виртуальный дисплей идут вне `ci.yml` (`ci_scope_test.dart`, «Приёмка app только в своих workflow»)
-
-#### Scenario: Шаблон pull request
-- **WHEN** автор открывает pull request на GitHub
-- **THEN** описание заполнено чек-листом из `.github/pull_request_template.md` с пунктами об OpenSpec change, тестах и стороннем коде
-
-#### Scenario: e2e CLI против Dart-агента в CI
-- **WHEN** CI запускается на pull request
-- **THEN** джоб `e2e-cli-dart` на `ubuntu-latest` прогоняет e2e терминального клиента против Dart-агента, и его падение делает pull request красным
+- **THEN** у каждого джоба `ci.yml` `runs-on` — `ubuntu-latest`, и ни в одном workflow, кроме `app-e2e-macos.yml`, нет `runs-on` с `macos` (`ci_scope_test.dart`, «macOS-джобы только в app-e2e-macos.yml»), а скрипты джобов `checks` — только скрипты `fullJobs` без `test:e2e:app:*` (сценарий «Полный прогон CI совпадает с check»)
 
 #### Scenario: Сайт в CI
 - **WHEN** CI запускается на pull request, который меняет `site/**` или опубликованную документацию
 - **THEN** джоб `site` на `ubuntu-latest` собирает и проверяет сайт, и его падение делает итоговый джоб `ci` и pull request красными
 
-#### Scenario: Сайт на Node из site/.nvmrc
-- **WHEN** джоб `site` проверяет `site/`
-- **THEN** он идёт на Node из `site/.nvmrc` (project-site «Проверка сайта в CI»; design.md change `add-astro-site`, D13), а итоговый джоб `ci` ждёт его наравне с джобами матрицы
+#### Scenario: Приёмка app только в своих workflow
+- **WHEN** тест сторожа читает строки-не-комментарии всех `.github/workflows/*.{yml,yaml}`, кроме `app-e2e-windows.yml`, `app-e2e-windows-arm64.yml`, `app-e2e-macos.yml` и `app-e2e-linux.yml`, и всех composite actions `.github/actions/**/action.{yml,yaml}`
+- **THEN** ни в одной нет `test:e2e:app:`, `run_app_e2e.dart`, `Xvfb`, `xvfb-run`, строки с `integration_test/` вместе с `-d linux`, `-d macos` или `-d windows` и строки по шаблону `flutter test .* -d ` — тесты app на Windows, macOS и Linux и виртуальный дисплей идут вне `ci.yml` (`ci_scope_test.dart`, «Приёмка app только в своих workflow»)
