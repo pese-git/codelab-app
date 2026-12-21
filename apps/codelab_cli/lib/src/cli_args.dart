@@ -3,7 +3,7 @@ import 'package:codelab_client_core/codelab_client_core.dart' show RemoteCwd;
 import 'package:codelab_setup/codelab_setup.dart' show before1Note;
 
 /// Версия клиента; печатается `codelab --version`.
-const cliVersion = '0.1.0';
+const cliVersion = '0.1.1';
 
 /// Ошибка использования: неверные флаги, аргументы, профиль или промпт.
 ///

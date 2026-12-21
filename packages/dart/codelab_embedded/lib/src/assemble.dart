@@ -22,7 +22,7 @@ import 'embedded_agent_config.dart';
 /// поэтому равенство проверит фикстура `initialize-capabilities` через
 /// `test-scenario --agent embedded` (change `add-embedded-agent-mode`,
 /// итерация 3).
-const embeddedAgentVersion = '0.1.0';
+const embeddedAgentVersion = '0.1.1';
 
 /// Собирает ядро, ACP-сервер и пару транспортов (design.md change
 /// `add-embedded-agent-mode`, D2, D4, D6).

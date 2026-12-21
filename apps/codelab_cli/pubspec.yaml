@@ -1,6 +1,6 @@
 name: codelab_cli
 description: CodeLab terminal client — REPL and headless `codelab -p` over ACP.
-version: 0.1.0
+version: 0.1.1
 publish_to: none
 resolution: workspace
 

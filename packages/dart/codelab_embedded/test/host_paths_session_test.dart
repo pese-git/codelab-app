@@ -34,8 +34,7 @@ void main() {
 
   setUp(() {
     temp = Directory.systemTemp.createTempSync('codelab_host_paths_');
-    // Форма ОС как есть: без `resolveSymbolicLinksSync` (на macOS `/var` —
-    // ссылка, на Windows короткие имена 8.3 — сервер канонизирует сам).
+    // Сохраняем путь запроса, включая возможную ссылку /var на macOS.
     project = Directory('${temp.path}${Platform.pathSeparator}proj')
       ..createSync();
     sessionsDir = '${temp.path}${Platform.pathSeparator}sessions';
@@ -48,9 +47,6 @@ void main() {
     agent = client = null;
     temp.deleteSync(recursive: true);
   });
-
-  /// Корень сессии, как его видит сервер: `realpath` каталога запуска.
-  String canonicalRoot() => project.resolveSymbolicLinksSync();
 
   /// Строка пути в форме ОС; на Windows регистр сегментов и буквы диска
   /// зависит от `realpath` и от клиента, поэтому сравнение без регистра
@@ -116,7 +112,9 @@ void main() {
     expect('${client!.lastUpdateOf('call_r')}', contains('marker-in'));
 
     // `ToolCallLocation.path` — в форме ОС (D6, D14).
-    final root = canonicalRoot();
+    // realpath нужен для проверки доступа и доверия к проекту. В журнал
+    // и ACP попадает исходный cwd сессии (AgentRuntime.createSession).
+    final root = project.path;
     final sep = Platform.pathSeparator;
     for (final (id, name) in [('call_w', 'out.txt'), ('call_r', 'in.txt')]) {
       final locations = [

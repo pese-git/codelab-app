@@ -1,6 +1,6 @@
 name: codelab_agent
 description: CodeLab Dart agent binary — `codelab-agent serve --stdio | --ws`.
-version: 0.1.0
+version: 0.1.1
 publish_to: none
 resolution: workspace
 

@@ -104,7 +104,7 @@ import 'session_actions.dart';
 /// Предел фазы чтения файлов проекта в `session/new` (D6).
 const _projectFilesTimeout = Duration(seconds: 5);
 
-const coreAgentVersion = '0.1.0';
+const coreAgentVersion = '0.1.1';
 
 const coreAgentInfo = AgentInfo(
   name: 'codelab-agent',

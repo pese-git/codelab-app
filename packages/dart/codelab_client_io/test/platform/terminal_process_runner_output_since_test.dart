@@ -289,7 +289,9 @@ void main() {
     test('неверные байты и вытеснение: total — 300, буфер — 21 целый '
         'U+FFFD (63 байта), from — 237, to — 300', () async {
       final handle = await _run(
-        "head -c 100 /dev/zero | tr '\\0' '\\377'",
+        // В локали UTF-8 tr на macOS может закодировать 0xFF как U+00FF.
+        // Для проверки замены неверных байтов нужен ровно один 0xFF на ноль.
+        "head -c 100 /dev/zero | LC_ALL=C tr '\\0' '\\377'",
         byteLimit: 64,
       );
 
