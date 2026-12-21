@@ -1,6 +1,6 @@
 ## Context
 
-**Что есть (проверено по файлам и API GitHub 2026-12-07).**
+**Исходное состояние по файлам и API GitHub на 2026-12-07.**
 
 - `ci.yml` — проверка кода:
   - джобы `scope` → `checks` (матрица из `tool/ci/affected.dart`) и `site` → `parity` → итоговый `ci`;
@@ -175,7 +175,7 @@
 
 Упаковка `.dmg` идёт в `sign-macos`. Ветку Windows определяет только выход `verify` по D20. Сборка не повторяет `melos run test`: коммит тега прошёл полный `ci` на `master` (D10) и приёмку app на pull request в `master`.
 
-**Промежуточное состояние.** Для первого тега нужны `sign-macos`, `attest` и поддержка выбранных режимов macOS и Windows (D19а, D20). Пока не реализована подпись Windows, `verify` отклоняет режим Windows `signed` до сборки. В графе остаётся защитный `sign-windows` без секретов и прав записи. Выпуск Windows в этот период возможен только на теге `0.x` с явным `WINDOWS_SIGNING_MODE=unsigned`. Так `checksums` может требовать именно `skipped` для этой ветки в `unsigned` и `dry-run` уже с 2.8б.
+**До подключения Authenticode (D20).** Пока не реализована подпись Windows, `verify` отклоняет режим Windows `signed` до сборки. В графе остаётся защитный `sign-windows` без секретов и прав записи. Выпуск Windows в этот период возможен только на теге `0.x` с явным `WINDOWS_SIGNING_MODE=unsigned`. Так `checksums` может требовать именно `skipped` для этой ветки в `unsigned` и `dry-run` уже с 2.8б.
 
 - На теге и при ручном запуске `checksums` требует все 13 файлов D12 без MSIX. Неполный комплект останавливает оба прогона до записи `SHA256SUMS` (D13).
 - С 3.5 сторож требует наличия `attest` и прямых зависимостей `publish` от `checksums` и `attest` (D26). Ошибка, отмена или пропуск аттестации исключают создание черновика.
@@ -514,7 +514,11 @@ gh release create "$TAG" --draft --title "CodeLab $V" --notes-file notes.md [--p
   - Единственный обязательный ревьюер — владелец `pese-git`. Он может одобрить собственный запуск. Обход проверки администраторами отключён.
   - Секреты D21 нужны для платформ в режиме `signed`.
 
-Для первого выпуска `0.x` заданы `MACOS_SIGNING_MODE=unsigned` и `WINDOWS_SIGNING_MODE=unsigned`. Переменные пакета Linux указаны в D23. В ручном прогоне обе платформы используют `dry-run`. На теге нужно подтвердить выбор режимов и одобрить создание черновика в `publish` (2.14).
+**Проверка на теге `v0.1.1` (2026-12-21).** После слияния [PR #689](https://github.com/pese-git/codelab-app/pull/689) и успешного [CI на `master`](https://github.com/pese-git/codelab-app/actions/runs/50794174198) владелец поставил аннотированный тег на `5ed7813d`. В [прогоне 50800353134](https://github.com/pese-git/codelab-app/actions/runs/50800353134) подтвердились оба режима из переменных репозитория (`MACOS_SIGNING_MODE=unsigned` и `WINDOWS_SIGNING_MODE=unsigned`). Переменные пакета Linux указаны в D23. При `workflow_dispatch` обе платформы по-прежнему используют `dry-run`.
+
+- `sign-macos` собрал DMG без обращения к окружению `release`. Шаги проверки учётных данных Apple, подписи Developer ID и нотаризации пропущены. Для Windows успешно выполнен `pack-windows`, а `sign-windows` пропущен.
+- После `checksums` и `attest` задание [`publish`](https://github.com/pese-git/codelab-app/actions/runs/50800353134/job/156782423216) дождалось одобрения `pese-git` в окружении `release` и создало черновик. Владелец вручную опубликовал [предварительный выпуск](https://github.com/pese-git/codelab-app/releases/tag/v0.1.1). В примечаниях указаны оба режима и предупреждения Gatekeeper и SmartScreen.
+- Обратное слияние в `develop` выполнено через [PR #690](https://github.com/pese-git/codelab-app/pull/690) (`bb1a666d`). Результаты и границы проверки по пунктам 2.14 и 3.5 приведены в [отчёте](release-0.1.1.md).
 
 ### D18. Что не меняется
 
