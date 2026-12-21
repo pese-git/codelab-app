@@ -10,6 +10,33 @@
 - Раздел выпуска пишется в ветке `release/<version>` при подготовке выпуска, а не в каждой `feature/*` (`AGENTS.md` §22).
 - Файл не публикуется на сайте. Новость выпуска на сайте (`site/src/content/news/<version>.md`) пишется по разделу выпуска и ссылается на этот файл.
 
+## 0.1.1 — 2026-12-21
+
+### Добавлено
+
+- В Desktop и CLI можно открыть проект на машине агента без локальной копии. Перед сохранением удалённого профиля обновите оба клиента — старые версии не прочитают общий файл `profiles.json` с такой записью. [Подробнее](openspec/changes/archive/2026-12-18-add-client-remote-workspace/proposal.md)
+- Агент поддерживает `serve --local-exec` с одним или несколькими `--workspace-root`. Корни ограничивают выбор рабочей папки, но не изолируют команды. [Подробнее](openspec/changes/archive/2026-12-18-add-agent-remote-exec/proposal.md)
+- Агент может запускать команды в фоне и сообщать об их завершении. [Подробнее](openspec/changes/archive/2026-12-13-add-background-jobs/proposal.md)
+- В Desktop можно следить за выводом фоновой команды и остановить её из ленты. [Подробнее](openspec/changes/archive/2026-12-16-stream-background-job-output/proposal.md)
+- В боковой панели можно переименовать, закрепить, архивировать или удалить сессию. [Подробнее](openspec/changes/archive/2026-12-09-add-session-management-actions/proposal.md)
+- Панель Files показывает изменения файлов локального проекта.
+
+### Изменено
+
+- В поле сообщения Enter отправляет текст, а Shift+Enter добавляет новую строку. При открытой палитре Enter выбирает команду. [Подробнее](openspec/changes/archive/2026-12-18-composer-enter-to-send/proposal.md)
+- Панель Protocol показывает обмен сообщениями ACP. В релизной сборке доступны только метаданные сообщений. [Подробнее](openspec/changes/archive/2026-12-07-redesign-protocol-pane/proposal.md)
+- При ошибке провайдера в ленте видна причина сбоя, если её удалось извлечь из ответа. [Подробнее](openspec/changes/archive/2026-12-16-log-provider-error-body/proposal.md)
+
+### Исправлено
+
+- В ленте больше не появляются пустые сообщения ассистента. [Подробнее](openspec/changes/archive/2026-12-01-skip-empty-assistant-message/proposal.md)
+- При остановке команды клиент завершает и её дочерние процессы. [Подробнее](openspec/changes/archive/2026-12-16-add-client-process-tree-termination/proposal.md)
+
+### Безопасность
+
+- Правка конфигурации агента требует отдельного подтверждения. В режиме `codelab -p` даже `--approve allow-all` не разрешает её автоматически. [Подробнее](openspec/changes/archive/2026-12-18-mark-agent-config-edits-critical/proposal.md)
+- Строка вызова `fetch` скрывает логин и пароль из адреса. [Подробнее](openspec/changes/archive/2026-11-30-strip-fetch-url-userinfo/proposal.md)
+
 ## 0.1.0 — 2026-11-29
 
 Первый релиз CodeLab: desktop-приложение, терминальный клиент `codelab`, встраиваемый Dart-агент `codelab-agent` и протокольный слой ACP.

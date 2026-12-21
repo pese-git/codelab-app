@@ -11,7 +11,7 @@ library;
 
 /// Версия сборки desktop; тест сверяет её с `version` в `pubspec.yaml`.
 /// При выпуске обновляется вместе с `pubspec.yaml`.
-const codelabDesktopVersion = '0.1.0';
+const codelabDesktopVersion = '0.1.1';
 
 /// Адрес `CHANGELOG.md` репозитория CodeLab на ветке `master`; `<repo>` — тот
 /// же адрес, что `repoUrl` в `site/src/site.config.ts` (тест сверяет).

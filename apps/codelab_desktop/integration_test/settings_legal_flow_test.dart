@@ -66,6 +66,11 @@ void main() {
     '${E2eAgent.current.skipStdioProcessNote}',
     skip: E2eAgent.current.skipStdioProcess,
     (tester) async {
+      // Системный IME может вернуть предыдущий запрос после второго enterText.
+      // Как в command_palette_flow_test, изолируем ввод на время сценария.
+      tester.testTextInput.register();
+      addTearDown(tester.testTextInput.unregister);
+
       // Тестовый биндинг сбрасывает `LicenseRegistry`: без своих записей список
       // пакетов пуст, и поиск проверял бы только `0 of 0`.
       for (final package in ['flutter', 'flutter_bloc', 'http']) {

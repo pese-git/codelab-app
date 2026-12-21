@@ -15,7 +15,7 @@ import '../cli/serve_args.dart';
 import 'serve_config.dart';
 
 /// Версия бинаря в `agentInfo` ответа `initialize`.
-const agentVersion = '0.1.0';
+const agentVersion = '0.1.1';
 
 /// Хост ядра в бинаре `codelab-agent`: собранное ядро и конфиг ACP-сервера.
 ///
