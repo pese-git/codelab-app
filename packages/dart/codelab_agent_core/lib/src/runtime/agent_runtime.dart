@@ -23,7 +23,8 @@ import '../config/core_config.dart';
 import '../config/folder_session_config.dart';
 import '../config/host_settings.dart';
 import '../config/project_config.dart';
-import '../config/key_path.dart' show pathComponents, samePath;
+import '../config/key_path.dart' show isAbsolutePath, pathComponents, samePath;
+import '../env/background_shell.dart';
 import '../env/bounded_env.dart';
 import '../env/execution_env.dart';
 import '../llm/event_stream.dart';
@@ -70,7 +71,15 @@ import '../session/session_writer.dart';
 import '../session/summary.dart';
 import '../session/tree.dart';
 import '../tools/agent_tool.dart';
+import '../jobs/job_manager.dart';
+import '../jobs/job_recovery.dart';
+import '../jobs/job_notice_text.dart';
+import '../jobs/job_types.dart' show JobId, JobNotice;
+import '../jobs/session_background_jobs.dart';
+import '../jobs/jobs_config.dart';
 import '../tools/builtin/exec.dart';
+import '../tools/builtin/job_kill.dart';
+import '../tools/builtin/job_output.dart';
 import '../tools/builtin/read.dart';
 import '../tools/builtin/skill.dart';
 import '../tools/executor.dart';
@@ -89,17 +98,30 @@ import '../host/services.dart';
 import 'agent_session.dart';
 import 'config_reload.dart';
 import 'select_session_model.dart';
+import 'session_actions.dart';
 
 /// Кто пишет журналы этого ядра (поле `agent` заголовка, §8.2.1).
 /// Предел фазы чтения файлов проекта в `session/new` (D6).
 const _projectFilesTimeout = Duration(seconds: 5);
 
-const coreAgentVersion = '0.1.0';
+const coreAgentVersion = '0.1.1';
 
 const coreAgentInfo = AgentInfo(
   name: 'codelab-agent',
   version: coreAgentVersion,
 );
+
+/// Хост запретил загрузку или изменение сессии [id] по папке из заголовка журнала.
+///
+/// Путь к папке в исключение не попадает (add-agent-remote-exec, D2).
+final class SessionCwdNotAdmitted implements Exception {
+  const SessionCwdNotAdmitted(this.id);
+
+  final SessionId id;
+
+  @override
+  String toString() => 'SessionCwdNotAdmitted: ${id.value}';
+}
 
 /// Среда выполнения ядра (`agent-core-architecture` §5.6): создаёт,
 /// открывает и перечисляет сессии этого процесса.
@@ -128,6 +150,10 @@ abstract interface class AgentRuntime {
   /// она не совпадает с заголовком, сессия работает в ней и пишет `custom`
   /// `codelab.cwd_changed` (§13.5, шаг 2).
   ///
+  /// Если задана [admitJournalCwd], до открытия и ремонта журнала хост
+  /// проверяет папку из заголовка независимо от переданной [cwd]. При
+  /// отказе бросает [SessionCwdNotAdmitted] до сборки сессии и записи в журнал.
+  ///
   /// [mcpServers] — серверы MCP, которые клиент прислал в `session/load`
   /// (`origin: session`); описания серверов в журнал не пишутся, поэтому
   /// клиент присылает их заново (§13.5; design.md change
@@ -137,6 +163,7 @@ abstract interface class AgentRuntime {
     SessionHostPorts ports, {
     ModelRef? model,
     String? cwd,
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
     List<McpServerConfig> mcpServers = const [],
   });
 
@@ -183,6 +210,62 @@ abstract interface class AgentRuntime {
   /// `null` — сессия неизвестна или закрыта. Поток закрывается вместе с
   /// сессией и с `dispose()`.
   McpStatusPort? mcpStatus(SessionId id);
+
+  /// Задаёт пользовательский заголовок сессии [id] без её загрузки: дописывает
+  /// в журнал `session_info` с `source: "user"` (agent-runtime
+  /// «Переименование, архивирование и удаление сессии по id»; design.md change
+  /// `add-session-management-actions`, D1, D14; SESM-6).
+  ///
+  /// Почему на рантайме, а не слэш-командой: действие из сайдбара идёт над
+  /// любой сессией по id и не должно поднимать ход, занимать его слот или
+  /// грузить транскрипт. Допустимо во время идущего хода: запись встаёт в
+  /// очередь журнала (SES-4, SES-16). У сессии, открытой в процессе, запись
+  /// идёт через её писателя, и она эмитит `SessionTitleChanged`.
+  ///
+  /// Как использовать: [cwd] — абсолютный путь ядра (ACP-адаптер переводит
+  /// путь хоста через `HostPaths`), [title] нормализуется как автоматический
+  /// (пробелы схлопнуты, до 80 символов). Отказы: [InvalidSessionId],
+  /// [InvalidSessionCwd], [EmptySessionTitle] — до обращения к хранилищу;
+  /// нет сессии — `SessionNotFound`. Это не инструмент модели.
+  /// При заданном [admitJournalCwd] хост проверяет исходную папку журнала
+  /// перед каждым действием по id, в том числе над открытой сессией.
+  /// Отказ — [SessionCwdNotAdmitted] без изменения сессии и журнала.
+  Future<void> renameSession(
+    String cwd,
+    SessionId id,
+    String title, {
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
+  });
+
+  /// Ставит или снимает признак архива сессии [id] без её загрузки: дописывает
+  /// `custom codelab.archived` (agent-sessions «Признак архива сессии»,
+  /// latest-wins; D4).
+  ///
+  /// Для чего: архив — свойство сессии на агенте, его видят все клиенты
+  /// (`SessionSummary.archived`). Идемпотентно по значению, допустимо во
+  /// время хода, у открытой сессии эмитит `SessionArchivedChanged`. Отказы и
+  /// предусловия — как у [renameSession]. Не инструмент модели.
+  Future<void> archiveSession(
+    String cwd,
+    SessionId id,
+    bool archived, {
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
+  });
+
+  /// Необратимо удаляет сессию [id] и весь её след (`SessionStore.delete`,
+  /// DEL-1) без её загрузки.
+  ///
+  /// Если сессия открыта и в ней идёт ход или она ещё открывается —
+  /// [SessionBusy], файлы не тронуты (DEL-2). Открытая простаивающая сессия
+  /// сперва закрывается и снимается с реестра, и только потом стираются
+  /// файлы: живой писатель иначе воссоздал бы журнал. Неизвестный id — без
+  /// ошибки. Отказы ввода — как у [renameSession]. Не инструмент модели:
+  /// модель не должна уметь стереть журнал (D2).
+  Future<void> deleteSession(
+    String cwd,
+    SessionId id, {
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
+  });
 
   /// Возможность субагентов по применённому конфигу: `null` — в нём
   /// `subagents.enabled: false`, иначе значение с `maxDepth`
@@ -537,8 +620,16 @@ final class AgentRuntimeImpl implements AgentRuntime {
     }
     final registry = ToolRegistry();
     for (final tool in spec.tools) {
+      // Фон — только у корня (JOB-10, D3): `job_*` в набор ребёнка не
+      // попадают (`selectChildTools`), а `exec` пересобирается здесь без
+      // `run_in_background`.
       registry.register(
-        tool is SubagentTool && nested != null
+        tool is ExecTool && tool.backgroundEnabled
+            ? ExecTool(
+                readOnlyRoots: tool.readOnlyRoots,
+                execInReadOnlyRoots: tool.execInReadOnlyRoots,
+              )
+            : tool is SubagentTool && nested != null
             ? tool.nested(
                 manager: nested,
                 parentSessionId: childId,
@@ -699,16 +790,72 @@ final class AgentRuntimeImpl implements AgentRuntime {
     }
   }
 
+  /// Загрузка идёт в той же цепочке по id, что `renameSession`,
+  /// `archiveSession` и `deleteSession` (design.md change
+  /// `add-session-management-actions`, D5).
+  ///
+  /// Почему: между `SessionStore.open` и добавлением сессии в реестр она
+  /// невидима для операций по id. Удаление в этом окне ничего бы не закрыло и
+  /// стёрло файлы под открывающейся сессией (DEL-2), а запись по id взяла бы
+  /// лист журнала, который загрузка тут же продолжит, и раздвоила бы дерево.
+  /// В цепочке операция по id видит либо ещё не начатую загрузку, либо уже
+  /// отданную сессию.
   @override
   Future<AgentSession> loadSession(
     SessionId id,
     SessionHostPorts ports, {
     ModelRef? model,
     String? cwd,
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
+    List<McpServerConfig> mcpServers = const [],
+  }) => _serialById(
+    id,
+    () => _loadSessionNow(
+      id,
+      ports,
+      model: model,
+      cwd: cwd,
+      admitJournalCwd: admitJournalCwd,
+      mcpServers: mcpServers,
+    ),
+  );
+
+  Future<AgentSession> _loadSessionNow(
+    SessionId id,
+    SessionHostPorts ports, {
+    ModelRef? model,
+    String? cwd,
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
     List<McpServerConfig> mcpServers = const [],
   }) async {
     final start = _applied;
-    final snapshot = await _store.open(id);
+    // D13.8, «Гонка `close()` и `loadSession`»: закрывающаяся сессия того же
+    // id считается открытой, пока `close()` не завершён, — журнал читается
+    // после её итоговых записей, и задачи закрываемой сессии не принимаются
+    // за сирот. Отдельного срока нет (Q16): сроки задаёт сам `close()`.
+    for (final closing in [
+      for (final s in _sessions)
+        if (s.id == id && s._closing != null) s._closing!,
+    ]) {
+      try {
+        await closing;
+      } on Object {
+        // Ошибка закрытия — дело вызвавшего `close()`; для нас важен конец.
+      }
+    }
+    // D13.8, «Гонка `close()` и `loadSession`»: ответ «в рантайме открыта
+    // другая сессия с тем же id» фиксируется СИНХРОННО сразу после ожидания и
+    // до чтения журнала — он описывает состояние не позже снимка. Ленивое
+    // вычисление после `_store.open` принимало задачи сессии, закрытой между
+    // чтением и проверкой, за сирот. Закрытая сессия (`_closeDone`) открытой
+    // не считается: её итог уже в журнале; начавшая закрываться после
+    // ожидания остаётся живым владельцем (безопасная сторона). Открываемой
+    // сессии в `_sessions` ещё нет, поэтому `identical` не нужен.
+    final ownerSessionOpen = _sessions.any((s) => s.id == id && !s._closeDone);
+    final admitted = admitJournalCwd == null
+        ? null
+        : await _admitHeader(id, admitJournalCwd);
+    final snapshot = await _openAdmitted(id, admitted);
     final restored = buildLlmContext(snapshot);
     final resolved = await _canonicalCwd(cwd ?? snapshot.header.cwd);
     final canonicalCwd = resolved.path;
@@ -760,6 +907,9 @@ final class AgentRuntimeImpl implements AgentRuntime {
     );
     try {
       await session._heal();
+      // Задачи, оставшиеся `running` после сбоя, — до выдачи сессии, а не
+      // лениво на первом `prompt()` (D13.5).
+      await session._recoverJobs(ownerSessionOpen: ownerSessionOpen);
       if (restored.model case final journal?
           when journal.provider != chosen.provider ||
               journal.modelId != chosen.id) {
@@ -1196,6 +1346,217 @@ final class AgentRuntimeImpl implements AgentRuntime {
     int pageSize = 50,
   }) => _store.list(cwd: cwd, cursor: cursor, pageSize: pageSize);
 
+  // ---- операции над сессией по id (design.md change
+  // `add-session-management-actions`, D1, D4, D5, D14) ----------------------
+
+  /// Хвост цепочки операций по id: две операции над одной не открытой сессией
+  /// читают лист журнала одна за другой, иначе обе взяли бы один `parentId` и
+  /// вторая запись ушла бы на боковую ветку (SES-16 для сессий без писателя).
+  final _byIdTails = <SessionId, Future<void>>{};
+
+  Future<T> _serialById<T>(SessionId id, Future<T> Function() operation) {
+    final previous = _byIdTails[id] ?? Future<void>.value();
+    final run = previous.then((_) => operation());
+    final tail = run.then<void>((_) {}, onError: (Object _) {});
+    _byIdTails[id] = tail;
+    unawaited(
+      tail.then((_) {
+        if (identical(_byIdTails[id], tail)) {
+          _byIdTails.remove(id);
+        }
+      }),
+    );
+    return run;
+  }
+
+  /// Ввод операции по id до хранилища: ULID и абсолютный путь ядра (DEL-3).
+  void _checkTarget(String cwd, SessionId id) {
+    if (!isSessionIdFormat(id.value)) {
+      throw const InvalidSessionId();
+    }
+    if (!isAbsolutePath(cwd)) {
+      throw const InvalidSessionCwd();
+    }
+  }
+
+  /// Открытая в процессе сессия [id] (не закрытая и отданная вызывающему);
+  /// `null` — сессии в памяти нет.
+  _Session? _openById(SessionId id) {
+    for (final session in _sessions) {
+      if (session.id == id && session._handedOut && !session._closed) {
+        return session;
+      }
+    }
+    return null;
+  }
+
+  /// Только внутри очереди по id. Обычный open может чинить журнал,
+  /// поэтому до разрешения хоста читаем строго исходную первую строку.
+  Future<SessionHeader> _admitHeader(
+    SessionId id,
+    Future<bool> Function(String) admit,
+  ) async {
+    final header = await _store.readHeader(id);
+    if (header.id != id || !await admit(header.cwd)) {
+      throw SessionCwdNotAdmitted(id);
+    }
+    return header;
+  }
+
+  /// Не использовать снимок другой папки, если в ходе проверки хостом
+  /// заголовок заменили вне очереди рантайма.
+  Future<SessionSnapshot> _openAdmitted(
+    SessionId id,
+    SessionHeader? admitted,
+  ) async {
+    final snapshot = await _store.open(id);
+    if (admitted != null &&
+        (snapshot.header.id != id ||
+            snapshot.header.cwd != admitted.cwd ||
+            snapshot.repair.headerMissing)) {
+      throw SessionCwdNotAdmitted(id);
+    }
+    return snapshot;
+  }
+
+  /// Дописывает запись в журнал не открытой сессии: снимок читается, лист —
+  /// родитель, запись уходит `append`, дескриптор закрывается. Ошибка
+  /// хранилища (в том числе `SessionNotFound`) уходит вызывающему.
+  Future<R> _appendDetached<R extends SessionRecord>(
+    SessionId id,
+    SessionHeader? admitted,
+    RecordBuilder<R> build,
+  ) async {
+    final snapshot = await _openAdmitted(id, admitted);
+    final record = build(
+      newRecordId(services.ids, snapshot.byId.containsKey),
+      snapshot.leafId,
+      services.clock.now(),
+    );
+    try {
+      await _store.append(id, record, durable: true);
+    } finally {
+      await _store.close(id);
+    }
+    return record;
+  }
+
+  @override
+  Future<void> renameSession(
+    String cwd,
+    SessionId id,
+    String title, {
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
+  }) async {
+    _checkTarget(cwd, id);
+    final normalized = sessionTitleFrom(title);
+    if (normalized == null) {
+      throw const EmptySessionTitle();
+    }
+    await _serialById(id, () async {
+      final admitted = admitJournalCwd == null
+          ? null
+          : await _admitHeader(id, admitJournalCwd);
+      if (_openById(id) case final open?) {
+        await open._renameByUser(normalized);
+        return;
+      }
+      await _appendDetached(
+        id,
+        admitted,
+        (rid, parent, at) => SessionInfoRecord(
+          id: rid,
+          parentId: parent,
+          timestamp: at,
+          title: normalized,
+          source: TitleSource.user.name,
+        ),
+      );
+      // Текст заголовка — пользовательские данные, в лог не идёт (§16).
+      services.logger.log(
+        LogLevel.info,
+        'session.rename',
+        fields: {'session_id': id.value, 'source': TitleSource.user.name},
+      );
+    });
+  }
+
+  @override
+  Future<void> archiveSession(
+    String cwd,
+    SessionId id,
+    bool archived, {
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
+  }) async {
+    _checkTarget(cwd, id);
+    await _serialById(id, () async {
+      final admitted = admitJournalCwd == null
+          ? null
+          : await _admitHeader(id, admitJournalCwd);
+      if (_openById(id) case final open?) {
+        await open._archive(archived);
+        return;
+      }
+      await _appendDetached(
+        id,
+        admitted,
+        (rid, parent, at) => archivedRecord(rid, parent, at, archived),
+      );
+      services.logger.log(
+        LogLevel.info,
+        'session.archive',
+        fields: {'session_id': id.value, 'archived': archived},
+      );
+    });
+  }
+
+  @override
+  Future<void> deleteSession(
+    String cwd,
+    SessionId id, {
+    Future<bool> Function(String journalCwd)? admitJournalCwd,
+  }) async {
+    _checkTarget(cwd, id);
+    await _serialById(id, () async {
+      if (admitJournalCwd != null) {
+        try {
+          await _admitHeader(id, admitJournalCwd);
+        } on SessionNotFound {
+          // Повторный delete успешен без удаления остатков на диске.
+          // Если сессия жива, успех снял бы её мост без допуска.
+          if (_sessions.any((s) => s.id == id && !s._closed)) rethrow;
+          return;
+        }
+      }
+      final inMemory = [
+        for (final session in _sessions)
+          if (session.id == id) session,
+      ];
+      // Открывающаяся сессия (ещё не отдана вызывающему) занята так же, как
+      // идущий ход: её журнал вот-вот будет писаться.
+      if (inMemory.any((s) => !s._closed && (!s._handedOut || s._isBusy))) {
+        services.logger.log(
+          LogLevel.warning,
+          'session.delete.refused',
+          fields: {'session_id': id.value, 'reason': 'sessionBusy'},
+        );
+        throw SessionBusy(id);
+      }
+      // Сначала закрыть и снять с реестра, потом стирать файлы: живой писатель
+      // воссоздал бы журнал следующей записью (DEL-2).
+      for (final session in inMemory) {
+        _sessions.remove(session);
+        await session.close();
+      }
+      await _store.delete(id);
+      services.logger.log(
+        LogLevel.info,
+        'session.delete',
+        fields: {'session_id': id.value},
+      );
+    });
+  }
+
   @override
   Future<void> dispose() async {
     // Сначала отказ от сигналов и отбрасывание идущей перезагрузки: её
@@ -1584,6 +1945,29 @@ final class AgentRuntimeImpl implements AgentRuntime {
     baseUrl: model.baseUrl.toString(),
   );
 
+  /// Причина, по которой корневая сессия остаётся без фона, или `null`, если
+  /// он включён (design.md change `add-background-jobs`, D3, D12, Q9).
+  ///
+  /// Порядок проверок: `jobs.enabled`, env без `BackgroundShell`, `exec`
+  /// реестра не встроенный (хост подменил инструмент — схему и поведение
+  /// хоста не меняем).
+  static String? _backgroundOffReason({
+    required JobsConfig jobsConfig,
+    required ExecutionEnv env,
+    required ToolRegistry registry,
+  }) {
+    if (!jobsConfig.enabled) {
+      return 'config_disabled';
+    }
+    if (env is! BackgroundShell) {
+      return 'env_unsupported';
+    }
+    if (registry.lookup('exec') is! ExecTool) {
+      return 'exec_replaced';
+    }
+    return null;
+  }
+
   /// Общая сборка новой и загруженной сессии: env, политика, агент,
   /// писатель журнала.
   Future<_Session> _open({
@@ -1687,11 +2071,60 @@ final class AgentRuntimeImpl implements AgentRuntime {
         sessionRegistry.lookup('read') is ReadTool) {
       sessionRegistry.register(ReadTool(skills: skills, root: canonicalCwd));
     }
-    if (readOnlyRoots.isNotEmpty &&
+    // Фоновые команды (change `add-background-jobs`, D3, D12): решение
+    // принимается один раз при открытии корневой сессии по снимку
+    // конфигурации; схема `exec` и `JobManager` берут лимиты из него, поэтому
+    // `reloadConfig` открытую сессию не меняет. Дочерние сессии идут другим
+    // путём (`_createChildSession`) и фона не получают (JOB-10).
+    final jobsConfig = settingsOf().jobs;
+    final backgroundOff = _backgroundOffReason(
+      jobsConfig: jobsConfig,
+      env: env,
+      registry: sessionRegistry,
+    );
+    final jobsOn =
+        profile.isOn(HostCapability.backgroundJobs) &&
+        profile.isOn(HostCapability.shellExec) &&
+        backgroundOff == null;
+    if (profile.isOn(HostCapability.backgroundJobs) &&
+        profile.isOn(HostCapability.shellExec) &&
+        backgroundOff != null) {
+      logger.log(
+        LogLevel.info,
+        'job.session_off',
+        fields: {'session_id': id.value, 'reason': backgroundOff},
+      );
+    }
+    final jobs = jobsOn
+        ? JobManager(
+            clock: services.clock,
+            ids: services.ids,
+            logger: BoundLogger(logger, {'session_id': id.value}),
+            maxRunning: jobsConfig.maxRunning,
+            bufferBytes: jobsConfig.bufferBytes,
+            pollInterval: jobsConfig.pollInterval,
+            // Журнал задач (D13.3): ожидаемый вызов через очередь агента, как у
+            // субагентов; `session` появится ниже, замыкание читает его позже.
+            sessionId: id,
+            probe: services.processProbe,
+            emit: (event) => session._agent.emit(event),
+          )
+        : null;
+    if ((readOnlyRoots.isNotEmpty || jobsOn) &&
         sessionRegistry.lookup('exec') is ExecTool) {
       sessionRegistry.register(
-        ExecTool(readOnlyRoots: readOnlyRoots, execInReadOnlyRoots: execOnHost),
+        ExecTool(
+          readOnlyRoots: readOnlyRoots,
+          execInReadOnlyRoots: execOnHost,
+          backgroundEnabled: jobsOn,
+          backgroundMaxDuration: jobsConfig.maxDuration,
+        ),
       );
+    }
+    if (jobsOn) {
+      sessionRegistry
+        ..register(JobOutputTool())
+        ..register(JobKillTool());
     }
     // Субагенты (change `add-subagents-and-tasks`, D37, D36 Т5): `agent`
     // регистрируется в копии реестра сессии после `skill` и до MCP, только если
@@ -1801,6 +2234,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       clock: services.clock,
       logger: logger,
       tasks: taskList,
+      jobs: jobs,
     );
     final gate = profile.isOn(HostCapability.interactiveApproval)
         ? ports.gate ?? services.gate
@@ -1971,6 +2405,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       skillsConfig: settings.skills,
       modeFloor: settings.permissions.mode ?? profile.defaultMode,
       subagents: subagentManager,
+      jobs: jobs,
     );
     session._subagentsShown = windowOk;
     if (subagentManager != null) {
@@ -2981,7 +3416,9 @@ final class _Session implements AgentSession {
     required this.skillsConfig,
     required ModeId modeFloor,
     SubagentManager? subagents,
+    JobManager? jobs,
   }) : _subagents = subagents,
+       _jobs = jobs,
        _mode = mode,
        _modeFloor = modeFloor,
        agents = List.unmodifiable(agents),
@@ -3035,6 +3472,11 @@ final class _Session implements AgentSession {
     // Писатель — первый подписчик агента: запись идёт до того, как событие
     // увидят остальные (§8.3, SES-8).
     _agent.subscribe(_onEvent);
+    // Уведомления о задачах: постановка в очередь менеджера во время хода
+    // уходит в `steer` (D8); отписка — в `close()`.
+    _noticeSubscription = _jobs?.noticesChanged.listen(
+      (_) => _steerPendingNotices(),
+    );
     _builtin = BuiltinCommands(
       usageReport: (rebuild) async =>
           formatUsageReport(await _usage.report(rebuild: rebuild)),
@@ -3067,6 +3509,7 @@ final class _Session implements AgentSession {
       currentModel: () => '${_model.provider}/${_model.id}',
       hasModel: (model) => _catalog.resolve(ModelId(model)) != null,
       setModel: _setModelFromCommand,
+      rename: _renameFromCommand,
       workingDirectory: cwd,
       commands: () => commands,
       servers: () => _mcp.tools?.servers ?? const [],
@@ -3143,6 +3586,25 @@ final class _Session implements AgentSession {
   /// Менеджер потомков сессии; `null` — субагенты выключены в её конфигурации
   /// на момент создания (D37).
   final SubagentManager? _subagents;
+
+  /// Фоновые задачи сессии; `null` — фонового режима нет (D3, D12).
+  final JobManager? _jobs;
+
+  @override
+  late final SessionBackgroundJobs? backgroundJobs = _jobs == null
+      ? null
+      : SessionBackgroundJobs(_jobs);
+
+  /// Подписка на `JobManager.noticesChanged`; снимается в `close()`.
+  StreamSubscription<void>? _noticeSubscription;
+
+  /// Уведомления, уже переданные в `steer` и ещё не подтверждённые записью
+  /// (D8, «без дублей»): очередь steering переживает конец хода и отдаёт их
+  /// первым опросом следующего, поэтому `prompt()` второй раз их не вставляет.
+  final _steeredNotices = <JobId>{};
+
+  /// Сообщение уведомления → задача: подтверждение по записи сообщения.
+  final _noticeMessages = Expando<JobId>('job notice');
 
   /// Выбранный агент; `null` — `default`.
   AgentDefinition? _activeAgent;
@@ -3557,9 +4019,26 @@ final class _Session implements AgentSession {
     _applyMcpUpdate();
     cancel?.onCancel.then((_) => _agent.abort(cancel.reason));
     final message = _expandCommand(content);
+    // Уведомления о задачах — перед словами пользователя, в том же ходе (D8).
+    final leading = _leadingNotices();
+    // `_noticeMessages` заполняет `_acknowledgeNotice` по `MessageStarted`.
+    for (final (_, origin) in leading) {
+      _steeredNotices.add((origin as JobNoticeOrigin).jobId);
+    }
     try {
-      await _agent.prompt([message]);
+      await _agent.prompt([message], leading: leading);
     } finally {
+      // Вставленное перед словами, но не записанное (ход оборвался раньше)
+      // снова ждёт `prompt()`: в steering оно не передавалось (D8).
+      final pending = {
+        for (final n in _jobs?.pendingNotices ?? <JobNotice>[]) n.id,
+      };
+      for (final (_, origin) in leading) {
+        final id = (origin as JobNoticeOrigin).jobId;
+        if (pending.contains(id)) {
+          _steeredNotices.remove(id);
+        }
+      }
       // `TurnEnded` уже опубликован: набор, присланный во время хода,
       // применяется теперь, а не в ответе на запрос (D11).
       _startPendingMcp();
@@ -4320,6 +4799,9 @@ final class _Session implements AgentSession {
   }
 
   @override
+  List<JobRecord> get jobRecords => latestJobRecords(_writer.snapshot);
+
+  @override
   Iterable<AgentEvent> replay() =>
       buildReplay(_writer.snapshot, logger: _logger);
 
@@ -4332,7 +4814,21 @@ final class _Session implements AgentSession {
   );
 
   @override
-  Future<void> close() async {
+  bool get isClosed => _closed;
+
+  /// Закрытие, начатое первым вызовом [close]; `null` — не начато. Нужен
+  /// `loadSession` того же id (D13.8, «Гонка `close()` и `loadSession`»).
+  Future<void>? _closing;
+
+  /// `close()` завершён целиком (включая `jobs.closeAll()` и сброс писателя).
+  var _closeDone = false;
+
+  /// Идемпотентно: повторный вызов возвращает тот же `Future`.
+  @override
+  Future<void> close() =>
+      _closing ??= _close().whenComplete(() => _closeDone = true);
+
+  Future<void> _close() async {
     _closed = true;
     _pendingMcp = null;
     _cancelBuiltin();
@@ -4341,6 +4837,11 @@ final class _Session implements AgentSession {
     _agent.abort(const ShutdownCancel());
     _backgroundCancel?.cancel(const ShutdownCancel());
     await _subagents?.closeAll(const ShutdownCancel());
+    // Задачи не переживают сессию (JOB-3, D5): после субагентов, потому что
+    // ребёнок мог бы ещё запускать команды. Подписка снимается раньше остановки:
+    // закрытие уведомлений не ставит, но и слушать больше некого.
+    await _noticeSubscription?.cancel();
+    await _jobs?.closeAll();
     await _agent.waitForIdle();
     await _background;
     // Сжатие или смена по команде не должны писать в журнал после его
@@ -4405,6 +4906,99 @@ final class _Session implements AgentSession {
     for (final template in interruptedChildren) {
       await _healChild(template, healer: id, depth: 1, visited: visited);
     }
+  }
+
+  /// Восстановление фоновых задач после сбоя (`agent-sessions`
+  /// «Восстановление фоновых задач после сбоя»; design.md change
+  /// `add-background-jobs`, D13.5–D13.7): сироты опознаются и завершаются
+  /// пробой, для каждой дописывается `interrupted` с исходом, затем
+  /// ожидающие уведомления журнала встают в очередь менеджера (если он есть;
+  /// иначе остаются ожидающими в журнале до открытия с фоновым режимом).
+  /// Вызывается один раз из `loadSession` после [_heal].
+  ///
+  /// Задачи и уведомления живого владельца (`ownerPid`, D13.8) не трогаются:
+  /// лог `job.recovery action: owner_alive` без pid, записи нет.
+  Future<void> _recoverJobs({required bool ownerSessionOpen}) async {
+    final probe = _services.processProbe;
+    final owner = OwnerLiveness(
+      probe: probe,
+      ownerSessionOpen: () => ownerSessionOpen,
+      clock: _services.clock,
+    );
+    final result = await recoverOrphans(
+      snapshot: _writer.snapshot,
+      probe: probe,
+      owner: owner,
+      clock: _services.clock,
+      logger: _logger,
+    );
+    final recovered = result.jobs;
+    if (result.skipped > 0) {
+      // Один лог на открытие, без `job_id` и полей записей (D13.9, мера 8).
+      _logger.log(
+        LogLevel.warning,
+        'job.recovery_skipped',
+        fields: {
+          'session_id': id.value,
+          'skipped': result.skipped,
+          'limit': recoveryMaxRecords,
+          'owner_limit': recoveryMaxOwners,
+        },
+      );
+    }
+    for (final job in recovered) {
+      final outcome = job.outcome;
+      if (outcome == null) {
+        _logger.log(
+          LogLevel.info,
+          'job.recovery',
+          fields: {
+            'session_id': id.value,
+            'job_id': job.running.jobId,
+            'action': 'owner_alive',
+          },
+        );
+        continue;
+      }
+      await _writer.append(
+        (rid, parent, at) => interruptedRecord(
+          job.running,
+          outcome,
+          id: rid,
+          parentId: parent,
+          timestamp: at,
+          // Владелец уведомления — мы, если его примет наш менеджер (D13.8).
+          ownerPid: _jobs == null ? null : probe?.pid,
+          pidConfirmed: job.pidConfirmed,
+        ),
+        durable: true,
+      );
+      // Без команды, `cwd` и `pid` (D9, D13.6).
+      _logger.log(
+        LogLevel.info,
+        'job.recovery',
+        fields: {
+          'session_id': id.value,
+          'job_id': job.running.jobId,
+          'action': outcome.wire,
+        },
+      );
+    }
+    final jobs = _jobs;
+    if (jobs == null) return;
+    final snapshot = _writer.snapshot;
+    jobs.restoreFromJournal(
+      knownIds: knownJobIds(snapshot),
+      notices: await pendingJobNotices(
+        snapshot,
+        owner: owner,
+        // Записи этого открытия проверку владельца не проходят (D13.7).
+        recoveredJobIds: {
+          for (final job in recovered)
+            if (job.outcome != null) job.running.jobId,
+        },
+      ),
+    );
   }
 
   /// Предел глубины лечения: `subagents.max_depth` не больше 3 (D3), журнал
@@ -4750,16 +5344,154 @@ final class _Session implements AgentSession {
 
   Future<void> _onEvent(AgentEvent event) async {
     await _writer.handle(event);
+    _acknowledgeNotice(event);
     _publish(event);
     if (event is TurnEnded) {
       await _afterTurn();
     }
   }
 
+  /// Передаёт ожидающие уведомления в `steer`, если идёт ход; вне хода они
+  /// ждут `prompt()` (D8, SUB-13: агент ход сам не начинает). Уже переданные
+  /// не повторяются.
+  void _steerPendingNotices() {
+    final jobs = _jobs;
+    if (jobs == null || _closed || !_agent.isRunning) {
+      return;
+    }
+    for (final notice in jobs.pendingNotices) {
+      if (_steeredNotices.add(notice.id)) {
+        _agent.steer(
+          _noticeMessage(notice),
+          origin: JobNoticeOrigin(notice.id),
+        );
+      }
+    }
+  }
+
+  UserMessage _noticeMessage(JobNotice notice) => UserMessage([
+    TextContent(formatJobNotice(notice)),
+  ], timestamp: _services.clock.now());
+
+  /// Уведомления, которые `prompt()` вставляет перед словами пользователя:
+  /// ожидающие и ещё не переданные в `steer` (D8).
+  List<(Message, MessageOrigin)> _leadingNotices() => [
+    for (final notice in _jobs?.pendingNotices ?? const <JobNotice>[])
+      if (!_steeredNotices.contains(notice.id))
+        (_noticeMessage(notice), JobNoticeOrigin(notice.id)),
+  ];
+
+  /// Подтверждает уведомление в менеджере, когда его сообщение попало в
+  /// транскрипт (`MessageEnded`, D8): до этого оно остаётся в очереди и не
+  /// теряется при обрыве хода.
+  ///
+  /// Сбой записи журнала подтверждение не отменяет: сообщение уже в памяти
+  /// агента и попадёт в контекст модели, а сам сбой отдельно доходит до
+  /// клиента как `AgentError(storage)`. Иначе steer-путь оставлял бы уведомление в
+  /// `_steeredNotices` навсегда, а leading-путь вставлял бы его в следующий
+  /// `prompt()` второй раз (§12).
+  void _acknowledgeNotice(AgentEvent event) {
+    switch (event) {
+      case MessageStarted(:final message, origin: final JobNoticeOrigin origin):
+        _noticeMessages[message] = origin.jobId;
+      case MessageEnded(:final message):
+        final jobId = _noticeMessages[message];
+        if (jobId == null) {
+          return;
+        }
+        _steeredNotices.remove(jobId);
+        _jobs?.acknowledgeNotice(jobId);
+      default:
+    }
+  }
+
+  /// Сессия занята: идёт ход модели или встроенная команда (слот хода).
+  ///
+  /// Для `deleteSession`: стирать файлы под живой записью нельзя (DEL-2).
+  /// Потомок, остановленный по `cancel_grace` и ещё не закрытый, тоже
+  /// занятость: он дописывает свой журнал под каталогом сессии.
+  bool get _isBusy =>
+      _agent.isRunning ||
+      _builtinRunning ||
+      (_subagents?.hasLingeringChildren ?? false);
+
+  /// Записывает пользовательский заголовок [title] (уже нормализованный) и
+  /// публикует `SessionTitleChanged` с `source: user`: общая операция для
+  /// `AgentRuntime.renameSession` над открытой сессией и ярлыка `/rename`
+  /// (design.md change `add-session-management-actions`, D1).
+  ///
+  /// Почему `append` писателя, а не событие через `_sessionEvent`: запись идёт
+  /// в той же очереди журнала, что остальные (SES-16), но ошибка хранилища
+  /// должна дойти до вызывающего, а не остановить ход через `onFailure`.
+  /// Слот хода не занимается: допустимо во время идущего хода. После записи
+  /// автозаголовок не пишется (`_titled`, SESM-6).
+  Future<void> _renameByUser(String title) async {
+    final record = await _writer.append(
+      (id, parent, at) => SessionInfoRecord(
+        id: id,
+        parentId: parent,
+        timestamp: at,
+        title: title,
+        source: TitleSource.user.name,
+      ),
+      durable: true,
+    );
+    _titled = true;
+    _publish(
+      SessionTitleChanged(
+        id,
+        title: title,
+        updatedAt: record.timestamp,
+        source: TitleSource.user,
+      ),
+    );
+    // Текст заголовка — пользовательские данные, в лог не идёт (§16).
+    _logger.log(
+      LogLevel.info,
+      'session.rename',
+      fields: {'session_id': id.value, 'source': TitleSource.user.name},
+    );
+  }
+
+  /// Порт `/rename`: нормализует аргумент и пишет заголовок общей операцией
+  /// [_renameByUser]; пустой после нормализации — `null`, без записи.
+  Future<String?> _renameFromCommand(String raw) async {
+    final title = sessionTitleFrom(raw);
+    if (title == null) {
+      return null;
+    }
+    await _renameByUser(title);
+    return title;
+  }
+
+  /// Записывает признак архива и публикует `SessionArchivedChanged`; как
+  /// [_renameByUser], в очереди журнала и без слота хода.
+  Future<void> _archive(bool archived) async {
+    final record = await _writer.append(
+      (id, parent, at) => archivedRecord(id, parent, at, archived),
+      durable: true,
+    );
+    _publish(
+      SessionArchivedChanged(
+        id,
+        archived: archived,
+        updatedAt: record.timestamp,
+      ),
+    );
+    _logger.log(
+      LogLevel.info,
+      'session.archive',
+      fields: {'session_id': id.value, 'archived': archived},
+    );
+  }
+
   /// Автоматический заголовок после первого хода со словами пользователя
   /// (§8.10, design.md D6).
   Future<void> _afterTurn() async {
-    if (_titled) {
+    // Пользовательский заголовок мог лечь в журнал во время хода (по id, без
+    // слота хода): автоматика его не перезаписывает (SESM-6).
+    if (_titled || _hasTitle(_writer.snapshot)) {
+      _titled = true;
       return;
     }
     final title = summarize(_writer.snapshot, logger: _logger).title;

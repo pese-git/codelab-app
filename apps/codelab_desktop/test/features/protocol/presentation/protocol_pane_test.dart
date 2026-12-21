@@ -102,7 +102,7 @@ final class _Env {
     await tester.pump();
     shell = binding.scope.resolve<CodeLabShellCubit>();
     if (connect) {
-      await tester.runAsync(() => shell.startWith());
+      await driveInFakeZone(tester, () => shell.startWith());
       await tester.pump();
     }
   }
@@ -164,7 +164,21 @@ final class _Env {
 /// попадаемость.
 Finder _inlineAction(String label) => find.text(label).hitTestable();
 
-Finder get _moreButton => find.byIcon(FluentIcons.more).hitTestable();
+/// «⋯» дока Protocol, без кнопки действий строки сессии в сайдбаре
+/// (`add-session-management-actions`, D14): у неё тот же значок.
+Finder get _moreButton => find.byElementPredicate((element) {
+  final widget = element.widget;
+  if (widget is! Icon || widget.icon != FluentIcons.more) return false;
+  var inSessionRow = false;
+  element.visitAncestorElements((ancestor) {
+    if (ancestor.widget.key == CodeLabSessionSidebar.rowActionsKey) {
+      inSessionRow = true;
+      return false;
+    }
+    return true;
+  });
+  return !inSessionRow;
+}).hitTestable();
 
 /// Открывает «⋯», если действие [label] не на виду; возвращает, нашлось ли
 /// оно. Меню остаётся открытым.

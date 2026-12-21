@@ -123,7 +123,7 @@ return switch (method) {
 
 Future<Reply> _sessionXxx(Object? params) async {
   final request = acp.acpSessionXxx.decodeParams(params);
-  final bridge = _bridge(request.sessionId); // -32002, если сессии нет
+  final bridge = _bridge(request.sessionId, acp.sessionXxxMethod); // проверяет владельца
   // … вызов ядра через мост …
   return Reply(acp.acpSessionXxx.encodeResult(response));
 }
@@ -152,7 +152,7 @@ Future<Reply> _something(Object? params) async {
   if (sessionId is! String) {
     throw const AcpRequestError.invalidParams('sessionId must be a string');
   }
-  final bridge = _bridge(acp.SessionId(sessionId));
+  final bridge = _bridge(acp.SessionId(sessionId), somethingMethod);
   // … чтение состояния через мост …
   return Reply(<String, Object?>{ /* результат */ });
 }
@@ -197,6 +197,8 @@ final response = acp.acpXxx.decodeResult(raw);
 | `acp.client_capabilities.absent` | warning | в `initialize` нет `clientCapabilities` | — |
 | `acp.extensions.negotiated` | debug | сразу после `initialize` | `keys` |
 | `acp.session.project_config_invalid` | warning | ошибка конфигурации папки | `cwd`, `session_id`, `issues` |
+| `acp.cwd.rejected` | info | `cwd` запроса `session/new`, `session/load` или `session/list` отклонён | `method`, `request_id`, `reason` (имя причины `HostPathRejection` или `realpath`); путь в лог не пишется |
+| `acp.path.unrepresentable` | warning | исходящий путь не представим в форме хоста | `field`, `session_id`; путь в лог не пишется |
 | `mcp.server.skipped` | info | сервер из запроса пропущен | `session_id`, `server`, `transport`, `reason` |
 | `mcp.servers.replace_failed` | warning | сбой замены серверов при `session/load` | `session_id`, `error` |
 | `acp.prompt.rejected` | info | `session/prompt` во время хода | `session_id`, `reason` |
@@ -209,6 +211,10 @@ final response = acp.acpXxx.decodeResult(raw);
 | `acp.subagent.subtree_closed` | info | закрыты висящие вызовы поддерева | `session_id`, `tool_call_id`, `closed_calls` |
 | `acp.permission.unknown_option` | warning | клиент выбрал вариант, которого не предлагали | `session_id`, `tool_call_id`, `option_id` |
 | `acp.permission.failed` | warning | сбой запроса разрешения, итог — отказ | `session_id`, `tool_call_id`, `reason` |
+| `acp.session.cwd_rejected` | warning | отказ по корням рабочей папки | `cwd` (до 256 рун), `session_id` при загрузке и действиях `sessionActions`, `reason` (`outside_workspace_roots` или `journal_outside_workspace_roots`) |
+| `acp.session.not_owned` | warning | соединение не владеет сессией | `session_id`, `method` (до 64 рун) |
+| `acp.session.owner_changed` | warning | сессию загрузило другое соединение | `session_id` |
+| `acp.session.execution` | info | создан мост при `session/new` или `session/load` (один раз, без `reattach`) | `session_id`, `exec` (`local` или `client`), `listing` (`local` или `none`), `reason` (`sandbox_required`, `host_shell_unsupported`, `client_no_terminal`; только при отказе от `shellThroughClient` в пользу локальной команды) |
 | `acp.terminal.kill_failed`, `…output_failed`, `…release_failed` | warning | сбой шага терминала | `session_id`, `terminal_id`, `reason` |
 | `acp.send.failed`, `acp.send.failed_handler` | warning | транспорт не принял кадр; сбой обработчика этого сбоя | ошибка и стек |
 | `acp.usage.sent` | debug | отправлен снимок usage | `session_id`, `seq`, `trigger`, `turn_id` |
@@ -232,11 +238,19 @@ final response = acp.acpXxx.decodeResult(raw);
 **Причина.** `initialize` повторён на том же соединении: состояние `_client` уже задано.
 **Что сделать.** Не повторять `initialize`; для новой договорённости о возможностях открыть новое соединение.
 
-### `cwd must be an absolute path` или `cwd does not exist`
+### `cwd must be an absolute path`, `cwd is not supported` или `cwd does not exist`
 
-**Симптом.** `session/new` или `session/load` отвечает `-32602`.
-**Причина.** Первая ошибка: путь не начинается с `/` (проверка `startsWith('/')`, поэтому путь Windows вида `C:\…` не проходит: пакет принимает только POSIX-пути). Вторая: хост дал локальный листинг (`localListing` или `localEnv`) и каталога нет на машине агента. Без листинга (WebSocket) существование не проверяется.
-**Что сделать.** Передать абсолютный путь на машине агента. Если клиент и агент на разных машинах, каталога на стороне агента нет и stdio-сценарий неприменим.
+**Симптом.** `session/new`, `session/load` или `session/list` с `cwd` отвечает `-32602`. Тексты:
+
+- `cwd must be an absolute path` — путь не абсолютный для стиля хоста;
+- `cwd is not supported: UNC and device paths` — на Windows-хосте `cwd` в форме UNC (`\server\share\proj`) или пространства имён устройств (`\?\C:\proj`, `\.\…`);
+- `cwd is not supported: invalid Windows path segment` — сегмент, который Win32 читает иначе, чем агент (`a\..\x`, завершающая точка, `nul.txt`);
+- `cwd is not supported: cannot resolve real path` — каталог существует, но ОС не раскрыла его настоящий путь (например, junction или сетевой диск, ведущий на UNC);
+- `cwd does not exist: <путь>` — хост дал локальный листинг (`localListing` или `localEnv`), и каталога нет на машине агента. Без листинга (WebSocket) существование не проверяется.
+
+**Причина.** `cwd` переводится в путь ядра через `AcpServerConfig.hostPaths` до обращения к диску. Стиль задаёт хост, а не сервер: по умолчанию `HostPaths.posix`, и тогда `C:\proj` отвергается как не абсолютный (`cwd must be an absolute path`). Хост на Windows должен передать `localHostPaths` (пакет `codelab_agent_io`) тем же экземпляром, что окружению сессии. Первые три отказа записываются в лог событием `acp.cwd.rejected`, `cannot resolve real path` — тем же событием с `reason: realpath`.
+
+**Что сделать.** Передать абсолютный путь на машине агента в форме `C:\proj`; UNC и `\\?\…` как `cwd` на Windows-хосте не поддерживаются. Если клиент и агент на разных машинах, каталога на стороне агента нет и stdio-сценарий неприменим. Хосту на Windows проверить, что `hostPaths` передан: без него `C:\…` не проходит.
 
 ### `a turn is already running`
 
@@ -253,7 +267,7 @@ final response = acp.acpXxx.decodeResult(raw);
 ### `Session not found`
 
 **Симптом.** `-32002 Session not found: <id>`.
-**Причина.** Сервер не знает `sessionId`: процесс перезапущен, сессия не открыта в этом сервере, а `session/prompt` и опции работают только с открытыми. Для закрытой сессии нужен `session/load`; он, в свою очередь, возможен, если профиль включил `sessionPersistence`.
+**Причина.** При `data.codelab.reason: "sessionNotOwned"` сессия открыта, но запрос пришёл не от активного владельца. Проверьте, какое соединение последним выполнило `session/load` ([мост сессии](02-session-bridge.md)). Другая возможная причина — сервер не знает `sessionId`: процесс перезапущен, сессия не открыта в этом сервере, а `session/prompt` и опции работают только с открытыми. Для закрытой сессии нужен `session/load`; он, в свою очередь, возможен, если профиль включил `sessionPersistence`.
 **Что сделать.** Сначала `session/new` или `session/load`. Если `loadSession: false` в ответе `initialize`, журнал сессий хост не хранит.
 
 ### `Turn failed: …`
@@ -278,7 +292,7 @@ final response = acp.acpXxx.decodeResult(raw);
 
 **Симптом.** Результат инструмента — `the client does not support terminals`; чтение возвращает «unsupported».
 **Причина.** Клиент не объявил `terminal` или `fs.readTextFile` / `fs.writeTextFile` в `initialize`; окружение отвечает отказом без кадра. В профиле `agent-serve` инструмент `exec` зарегистрирован всегда; без `terminal` у клиента `AcpClientExecutionEnv.exec` отвечает `shellUnavailable` без кадра (`acp_client_env.dart`). Про отсутствие других инструментов — [в разделе ядра «Инструмент не виден модели»](../../codelab_agent_core/doc/13-troubleshooting.md#инструмент-не-виден-модели).
-**Что сделать.** Объявить возможности в клиенте или использовать встроенный режим с `localEnv`.
+**Что сделать.** Объявить возможности в клиенте или использовать встроенный режим с `localEnv`. Если сессия встроенная с `shellThroughClient`, причину выбора исполнения покажет событие `acp.session.execution` (`reason: client_no_terminal` — клиент не объявил `terminal`; команды при этом идут локально и ошибки не дают).
 
 ### Ход ждёт и не движется
 
@@ -310,6 +324,8 @@ final response = acp.acpXxx.decodeResult(raw);
 **Причина.** Профиль включил `fileListing`, а хост не дал ни `localListing`, ни `localEnv` с `DirectoryListing`.
 **Что сделать.** Для stdio передать `localListing` (клиент и агент на одной машине); для WebSocket выключить `fileListing` при сборке ядра; для встроенного режима реализовать `DirectoryListing` в `localEnv`.
 
+**Второй случай.** Сообщение `AcpServerConfig.shellThroughClient requires AcpServerConfig.localEnv: …`. Хост включил `shellThroughClient`, но не задал `localEnv`. Либо задать `localEnv`, либо убрать флаг: для процесса `codelab-agent` он не нужен, команды и так идут клиенту.
+
 ### Красный тест проекции или фикстуры
 
 **Симптом.** `every_agent_event_is_projected_test.dart` падает; фикстура падает с `FormatException … config.<ключ>`.
@@ -328,5 +344,6 @@ final response = acp.acpXxx.decodeResult(raw);
 
 - [Устройство пакета](01-structure.md), [мост сессии](02-session-bridge.md), [проекция и запросы](03-projection-and-client-requests.md), [тестирование](04-testing.md).
 - [Частые проблемы ядра](../../codelab_agent_core/doc/13-troubleshooting.md) — сборка, инструменты, конфигурация, контекст.
+- [Фоновые команды: сквозной разбор](../../codelab_agent_core/doc/14-background-exec.md) — схемы запуска, остановки и выхода, события журнала.
 - [Расширение ядра](../../codelab_agent_core/doc/11-extending.md) — инструмент, провайдер, команда, хук, режим, настройка.
 - Спецификация [`agent-acp-server`](../../../../openspec/specs/agent-acp-server/spec.md) и [`docs/architecture/acp-boundary.md`](../../../../docs/architecture/acp-boundary.md).

@@ -49,7 +49,7 @@ export 'src/config/inline_secrets.dart'
         hasInlineSecret,
         literalSecretTag;
 export 'src/config/key_path.dart'
-    show KeyPath, KeyPathSegment, nearestKey, splitKeyPath;
+    show KeyPath, KeyPathSegment, nearestKey, samePath, splitKeyPath;
 export 'src/config/mask_url.dart'
     show
         displaySafeConfigValue,
@@ -61,8 +61,11 @@ export 'src/config/mask_url.dart'
 export 'src/config/redact_settings.dart';
 export 'src/config/secret_name_rule.dart';
 export 'src/config/settings_registry.dart' hide coveringDescriptors;
+export 'src/env/background_shell.dart';
+export 'src/env/process_probe.dart';
 export 'src/env/bounded_env.dart' show BoundedEnv;
 export 'src/env/execution_env.dart';
+export 'src/env/host_paths.dart';
 export 'src/env/listing_overlay_env.dart';
 export 'src/env/memory_env.dart'
     show MemoryExecutionEnv, decodeUtf8Strict, sliceLines;
@@ -73,6 +76,14 @@ export 'src/host/services.dart';
 export 'src/llm/decorators/fallback.dart';
 export 'src/llm/decorators/retry.dart' show RetryPolicy, withTransientRetry;
 export 'src/llm/decorators/watchdog.dart';
+// Фоновые задачи сессии (change `add-background-jobs`, D4). Приёмник вывода
+// `JobOutputSink` внутренний и не экспортируется.
+export 'src/jobs/job_manager.dart' show JobManager;
+export 'src/jobs/job_output_sink.dart' show JobOutputSlice;
+export 'src/jobs/job_types.dart';
+export 'src/jobs/terminal_mirror.dart' show terminalGapNote;
+export 'src/jobs/session_background_jobs.dart' show SessionBackgroundJobs;
+export 'src/jobs/jobs_config.dart' show JobsConfig;
 export 'src/llm/builtin_models.dart'
     show builtinModelInfo, safeDefaultContextWindow;
 export 'src/llm/errors.dart';
@@ -134,9 +145,11 @@ export 'src/subagents/subagent_model.dart'
 export 'src/subagents/subagent_types.dart' show builtinSubagentTypes;
 export 'src/subagents/subagents_config.dart' show SubagentsConfig;
 export 'src/skills/skills_config.dart';
-export 'src/runtime/agent_runtime.dart' show AgentRuntime, coreAgentVersion;
+export 'src/runtime/agent_runtime.dart'
+    show AgentRuntime, SessionCwdNotAdmitted, coreAgentVersion;
 export 'src/runtime/agent_session.dart';
 export 'src/runtime/config_reload.dart';
+export 'src/runtime/session_actions.dart';
 export 'src/runtime/select_session_model.dart';
 export 'src/secrets/before_1_note.dart';
 export 'src/secrets/memory_secret_store.dart';
@@ -145,6 +158,7 @@ export 'src/secrets/secret_names.dart';
 export 'src/secrets/secret_resolver.dart';
 export 'src/secrets/secret_store.dart';
 export 'src/secrets/secret_template.dart';
+export 'src/session/ids.dart' show isSessionIdFormat;
 export 'src/session/memory_session_store.dart';
 export 'src/session/parse.dart';
 export 'src/session/records.dart';
@@ -159,6 +173,7 @@ export 'src/util/canonical_json.dart' show canonicalJson;
 export 'src/util/clock.dart' show Clock, ClockTimer, SystemClock;
 export 'src/util/ids.dart';
 export 'src/util/logger.dart';
+export 'src/util/posix_path.dart' show isInside, normalizePath;
 export 'src/util/result.dart';
 
 const codelabAgentCorePackageName = 'codelab_agent_core';

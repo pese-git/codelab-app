@@ -38,6 +38,7 @@ void main() {
           'usage',
           'config',
           'mcp',
+          'rename',
           'help',
           'review',
         ],
@@ -45,7 +46,7 @@ void main() {
       expect(
         [for (final c in session.commands) c.source],
         [
-          ...List.filled(8, SlashCommandSource.builtin),
+          ...List.filled(9, SlashCommandSource.builtin),
           SlashCommandSource.template,
         ],
       );
@@ -63,7 +64,7 @@ void main() {
 
       expect(
         [for (final c in session.commands) c.name],
-        ['mode', 'model', 'status', 'usage', 'help'],
+        ['mode', 'model', 'status', 'usage', 'rename', 'help'],
       );
     });
 
@@ -105,6 +106,10 @@ void main() {
         'description': 'List, reload, enable or disable MCP servers',
         'hint': 'list | reload [<id>] | enable <id> | disable <id>',
       });
+      expect(of('rename'), {
+        'description': 'Set a custom title for this session',
+        'hint': '<title>',
+      });
       expect(of('help'), {'description': 'List commands', 'hint': null});
     });
 
@@ -135,7 +140,16 @@ void main() {
 
       expect(
         [for (final c in session.commands) c.name],
-        ['compact', 'mode', 'model', 'status', 'usage', 'mcp', 'help'],
+        [
+          'compact',
+          'mode',
+          'model',
+          'status',
+          'usage',
+          'mcp',
+          'rename',
+          'help',
+        ],
       );
       final reply = await rig.ask(session, '/config check');
 
@@ -470,6 +484,7 @@ void main() {
         '/config reload | check - Reload or check the agent config\n'
         '/mcp list | reload [<id>] | enable <id> | disable <id> - '
         'List, reload, enable or disable MCP servers\n'
+        '/rename <title> - Set a custom title for this session\n'
         '/help - List commands\n'
         '/review <path> [focus] - Do review (template)',
       );
@@ -495,6 +510,7 @@ void main() {
         '/model provider/model - Switch the model',
         '/status - Show the model, mode, working directory and MCP servers',
         '/usage [rebuild] - Show token usage and cost of the session',
+        '/rename <title> - Set a custom title for this session',
         '/help - List commands',
       ]);
     });

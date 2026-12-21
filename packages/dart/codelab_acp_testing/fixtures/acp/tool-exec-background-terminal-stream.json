@@ -1,0 +1,555 @@
+{
+  "id": "acp/tool-exec-background-terminal-stream",
+  "spec": [
+    "10-Terminal.md#checking-support",
+    "10-Terminal.md#executing-commands",
+    "10-Terminal.md#embedding-in-tool-calls",
+    "10-Terminal.md#getting-output",
+    "10-Terminal.md#killing-commands",
+    "10-Terminal.md#releasing-terminals",
+    "08-Tool Calls.md#terminals",
+    "08-Tool Calls.md#updating",
+    "17-Schema.md#terminal-release",
+    "15-Extensibility.md#advertising-custom-capabilities",
+    "15-Extensibility.md#custom-notifications",
+    "15-Extensibility.md#the-_meta-field"
+  ],
+  "description": "Поток вывода фоновой задачи через терминал клиента (change stream-background-job-output, задача 2.11, D4, D8; agent-acp-server «Фоновая задача с потоком», «Остановка с потоком», acp-terminal-client «Поток вывода и выхода терминала по запросу агента»): как acp/tool-exec-background-terminal, но клиент объявил clientCapabilities._meta.codelab.terminalEvents, а агент ответил тем же ключом. terminal/create фоновой задачи несёт _meta.codelab.terminalEvents.stream (строка, выданная агентом), ответ — только terminalId. Клиент шлёт уведомления _codelab/terminal/output (offset 0, ready) и после остановки _codelab/terminal/exit; агент не отправляет ни одного terminal/output (ни внеочередного опроса перед job_output и job_kill, ни финального чтения), job_kill шлёт terminal/kill и после exit ровно один terminal/release. Дубль и перекрытие смещений в фикстуру не входят: в клиентской роли уведомления шлёт сам клиент, а он повторов не отправляет — эти случаи закрывают тесты codelab_agent_acp (задача 2.9). acp/tool-exec-background-terminal (клиент без terminalEvents, опрос) не меняется.",
+  "goals": [
+    "T-10"
+  ],
+  "setup": {
+    "cwd": "/work/demo",
+    "profile": "agent-serve",
+    "mode": "bypass",
+    "terminal": {
+      "/bin/sh -c sleep 600": {
+        "output": "ready\n"
+      }
+    },
+    "clientCapabilities": {
+      "fs": {
+        "readTextFile": true,
+        "writeTextFile": true
+      },
+      "terminal": true,
+      "_meta": {
+        "codelab": {
+          "terminalEvents": {
+            "version": 1
+          }
+        }
+      }
+    }
+  },
+  "llm": {
+    "model": {
+      "provider": "scripted",
+      "modelId": "scripted-1",
+      "contextWindow": 32768
+    },
+    "steps": [
+      {
+        "expect": {
+          "lastMessage": {
+            "role": "user",
+            "$textContains": "sleep 600"
+          }
+        },
+        "reply": [
+          {
+            "toolCall": {
+              "id": "call_1",
+              "name": "exec",
+              "arguments": {
+                "command": "sleep 600",
+                "run_in_background": true
+              }
+            }
+          }
+        ],
+        "stopReason": "toolUse"
+      },
+      {
+        "expect": {
+          "toolResult": {
+            "toolCallId": "call_1",
+            "isError": false
+          }
+        },
+        "reply": [
+          {
+            "toolCall": {
+              "id": "call_2",
+              "name": "job_output",
+              "arguments": {
+                "id": "job_00000005"
+              }
+            }
+          }
+        ],
+        "stopReason": "toolUse"
+      },
+      {
+        "expect": {
+          "toolResult": {
+            "toolCallId": "call_2",
+            "isError": false
+          }
+        },
+        "reply": [
+          {
+            "toolCall": {
+              "id": "call_3",
+              "name": "job_kill",
+              "arguments": {
+                "id": "job_00000005"
+              }
+            }
+          }
+        ],
+        "stopReason": "toolUse"
+      },
+      {
+        "expect": {
+          "toolResult": {
+            "toolCallId": "call_3",
+            "isError": false
+          }
+        },
+        "reply": [
+          {
+            "text": "Задача остановлена."
+          }
+        ],
+        "stopReason": "stop"
+      }
+    ]
+  },
+  "frames": [
+    {
+      "dir": "c2a",
+      "note": "пользователь отправляет промпт",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": {
+          "$capture": "promptId"
+        },
+        "method": "session/prompt",
+        "params": {
+          "sessionId": "${sessionId}",
+          "prompt": [
+            {
+              "type": "text",
+              "text": "Запусти sleep 600 в фоне, прочитай вывод и останови"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_1",
+            "title": "Run in background: sleep 600",
+            "kind": "execute",
+            "status": "pending",
+            "rawInput": {
+              "command": "sleep 600",
+              "run_in_background": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_1",
+            "status": "in_progress"
+          }
+        }
+      },
+      "note": "режим bypass: без запроса разрешения"
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": {
+          "$capture": "createId"
+        },
+        "method": "terminal/create",
+        "params": {
+          "$partial": {
+            "sessionId": "${sessionId}",
+            "command": "/bin/sh",
+            "args": [
+              "-c",
+              "sleep 600"
+            ],
+            "cwd": "${cwd}",
+            "outputByteLimit": 1048576,
+            "_meta": {
+              "codelab": {
+                "terminalEvents": {
+                  "stream": {
+                    "$capture": "streamId"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "note": "outputByteLimit = jobs.buffer_bytes (D15 add-background-jobs); _meta.codelab.terminalEvents.stream — строка агента, зарегистрированная до запроса (D4)"
+    },
+    {
+      "dir": "c2a",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "${createId}",
+        "result": {
+          "terminalId": {
+            "$capture": "terminalId"
+          }
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "note": "ответ на terminal/create уходит раньше первого уведомления терминала (acp-terminal-client); offset 0 — байты UTF-8 с начала вывода процесса, без повторов и пропусков (D4)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "_codelab/terminal/output",
+        "params": {
+          "sessionId": "${sessionId}",
+          "terminalId": "${terminalId}",
+          "stream": "${streamId}",
+          "offset": 0,
+          "text": "ready\n"
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_1",
+            "status": "in_progress",
+            "content": [
+              {
+                "type": "terminal",
+                "terminalId": "${terminalId}"
+              }
+            ]
+          }
+        }
+      },
+      "note": "терминал встраивается в вызов; terminal/wait_for_exit для фоновой задачи не отправляется (D15) — лишний кадр провалит прогон"
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_1",
+            "status": "completed",
+            "content": [
+              {
+                "type": "terminal",
+                "terminalId": "${terminalId}"
+              },
+              {
+                "type": "content",
+                "content": {
+                  "type": "text",
+                  "text": {
+                    "$contains": ": sleep 600. You will receive a notice when it exits."
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "note": "вызов завершён сразу после запуска, процесс ещё работает; content заменяет коллекцию (17-Schema.md, ToolCallUpdate), поэтому блок терминала повторяется; порядок блоков [терминал, текст] закреплён design.md D15.5 (блок терминала стоит там же, где в in_progress), кадр сравнивается строго"
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_2",
+            "title": "Read output of job_00000005",
+            "kind": "read",
+            "status": "pending",
+            "rawInput": {
+              "id": "job_00000005"
+            }
+          }
+        }
+      },
+      "note": "id задачи — job_ плюс 8 символов от генератора id хоста; значение 00000005 даёт SequentialIdGenerator сборки conformance:agent и зависит от числа вызовов nextChars до первой задачи — изменение сборки уронит фикстуру громко; у бинаря и встроенного агента id случайный, поэтому test-scenario фикстуру пропускает (D15.6)"
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_2",
+            "status": "in_progress"
+          }
+        }
+      },
+      "note": "job_output читает кольцо агента: ни внеочередного terminal/output, ни таймера опроса (D4)"
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_2",
+            "status": "completed",
+            "content": [
+              {
+                "type": "content",
+                "content": {
+                  "type": "text",
+                  "text": {
+                    "$contains": "ready"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_3",
+            "title": "Stop background job job_00000005",
+            "kind": "other",
+            "status": "pending",
+            "rawInput": {
+              "id": "job_00000005"
+            }
+          }
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_3",
+            "status": "in_progress"
+          }
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": {
+          "$capture": "killId"
+        },
+        "method": "terminal/kill",
+        "params": {
+          "sessionId": "${sessionId}",
+          "terminalId": "${terminalId}"
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "note": "ответ на kill и уведомление exit — в любом порядке: клиент шлёт exit после завершения процесса и дочитывания вывода (D4); агент ждёт exited в killTimeout, финального terminal/output нет",
+      "unordered": [
+        {
+          "jsonrpc": "2.0",
+          "id": "${killId}",
+          "result": {
+            "$oneOf": [
+              null,
+              {}
+            ]
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "method": "_codelab/terminal/exit",
+          "params": {
+            "$partial": {
+              "sessionId": "${sessionId}",
+              "terminalId": "${terminalId}",
+              "stream": "${streamId}",
+              "outputBytes": 6,
+              "exitStatus": {
+                "signal": "SIGTERM"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": {
+          "$capture": "releaseId"
+        },
+        "method": "terminal/release",
+        "params": {
+          "sessionId": "${sessionId}",
+          "terminalId": "${terminalId}"
+        }
+      },
+      "note": "release ровно один раз (ACP-9, ENV-7, JOB-8)"
+    },
+    {
+      "dir": "c2a",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "${releaseId}",
+        "result": {
+          "$oneOf": [
+            null,
+            {}
+          ]
+        }
+      },
+      "note": "09-File System.md показывает \"result\": null, 17-Schema.md описывает ответ объектом — принимаются оба прочтения"
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_3",
+            "status": "completed",
+            "content": {
+              "$any": [
+                {
+                  "type": "content",
+                  "content": {
+                    "type": "text",
+                    "text": "Stopped."
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "note": "текст остановки зависит от хвоста вывода и фраз ядра — содержимое не закреплено"
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {
+              "type": "text",
+              "text": {
+                "$any": true
+              }
+            }
+          }
+        }
+      },
+      "repeat": "+",
+      "match": {
+        "$text": "Задача остановлена."
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "session_info_update",
+            "title": {
+              "$any": "Fixture"
+            },
+            "updatedAt": "<ts>"
+          }
+        }
+      },
+      "note": "агент может назвать сессию после первого хода",
+      "optional": true
+    },
+    {
+      "dir": "a2c",
+      "note": "ответ последним кадром хода (ACP-3)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "${promptId}",
+        "result": {
+          "stopReason": "end_turn"
+        }
+      }
+    }
+  ],
+  "extensions": [
+    "terminalEvents"
+  ]
+}

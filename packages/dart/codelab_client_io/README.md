@@ -16,6 +16,7 @@ flowchart LR
   io --> acp["codelab_client_acp"]
   io --> proto["codelab_acp_protocol"]
   io --> transports["codelab_acp_transports (io.dart)"]
+  io --> process["codelab_process"]
 ```
 
 Стрелки — зависимости из `pubspec.yaml`; `path` — служебная. Обратные зависимости — `apps/codelab_cli` и `apps/codelab_desktop`. Расширять список зависимостей пакета можно только через OpenSpec change (сторож `melos run guard`).
@@ -27,8 +28,8 @@ flowchart LR
 | Часть | Для чего | Порт |
 |---|---|---|
 | `IoTextFileIo` | чтение и запись текстовых файлов для `fs/read_text_file` и `fs/write_text_file` | `TextFileReader`, `TextFileWriter` (`codelab_client_acp`) |
-| `IoTerminalProcessRunner` | запуск процессов для `terminal/*`, сбор вывода, `SIGTERM` и `SIGKILL` | `TerminalProcessRunner` (`codelab_client_acp`) |
-| `ioTransportResolver` | профиль подключения превращается в stdio- или WebSocket-транспорт | `TransportResolver` (`codelab_client_core`) |
+| `IoTerminalProcessRunner` | запуск процессов для `terminal/*`, сбор вывода, хвост вывода `outputTail`, сигнал `changes` об изменении вывода и выходе, завершение процесса вместе с потомками (`SIGTERM`, затем `SIGKILL`) | `TerminalProcessRunner` (`codelab_client_acp`) |
+| `ioTransportResolver`, `stdioTreeLogger` | профиль подключения превращается в stdio- или WebSocket-транспорт; с `logger` пишет `stdio_agent_tree_terminated` при закрытии stdio-агента. `stdioTreeLogger(logger)` — готовый `onTreeTerminated` для приложений со своими фабриками транспорта | `TransportResolver` (`codelab_client_core`) |
 | `IoProjectFiles` | дерево и просмотр файлов проекта | `ProjectFiles` (`codelab_client_core`) |
 | `JsonFileProfileStore` | профили подключения в `profiles.json` | `ProfileStore` (`codelab_client_core`) |
 | `JsonFileRecentProjectsStore` | недавние проекты в `recent_projects.json`, общий у CLI и app | `RecentProjectsStore` (`codelab_client_core`) |
@@ -56,10 +57,19 @@ final application = AcpClientApplication(
 
 final home = resolveCodelabHome(Platform.environment);
 final profiles = JsonFileProfileStore('$home/profiles.json');
-final resolver = ioTransportResolver(secrets: mySecretSource);
+final resolver = ioTransportResolver(secrets: mySecretSource, logger: myLogger);
 ```
 
 `resolver` передают в `ClientWorkspace(resolvers: [...])`. Живой пример — `apps/codelab_cli/lib/src/composition_root.dart`.
+
+Свой запуск процесса для `IoTerminalProcessRunner`:
+
+- `IoTerminalProcessRunner({TerminalProcessStart? start, Logger? logger})`. `kill()` запуска по умолчанию завершает процесс команды и его потомков (`SIGTERM`, общий срок 2 с, затем `SIGKILL`; не позже ~3 с). С `logger` после каждой остановки пишется событие `terminal_process_tree_terminated` с полями `descendants`, `killed`, `snapshot` (без pid, команды и `cwd`; `warning` при `snapshot: failed`). Без `start` раннер запускает команду через `Process.start` и наследует окружение приложения целиком (пустой `env` запроса означает «окружение приложения без добавок»). Буфер вывода, `outputByteLimit`, хвост `outputTail`, `changes`, `waitForExit` и `kill` — одна реализация при любом запуске.
+- Для приложений со своими фабриками stdio-транспорта: `stdioTreeLogger(logger)` даёт обратный вызов `onTreeTerminated` для `StdioAcpTransport`.
+- `TerminalProcessStart` — функция запуска с именованными аргументами `command`, `args`, `env`, `cwd`; она возвращает `TerminalProcessIo`: потоки `stdout` и `stderr`, `exit` (сырой код выхода, как `Process.exitCode`) и `kill()`. Ошибка запуска превращается в `TerminalStartFailure`.
+- Зачем: раннер встроенного агента не должен наследовать окружение приложения (там лежат переменные, из которых конфигурация подставляет ключи провайдеров). Composition root клиента передаёт `start`, который запускает процесс через `hostProcessLauncher` моста [`codelab_embedded`](../codelab_embedded/README.md), и адаптирует его `EmbeddedProcess` к `TerminalProcessIo`. Клиентский слой при этом не импортирует `package:codelab_agent_*`.
+- Срок `kill()`: `Future` завершается за время, которое задаёт запуск. У запуска по умолчанию это не позже около 3 секунд (SIGTERM дереву, затем SIGKILL выжившим). Запуск моста останавливает дерево тем же `ProcessTree` (в `HostProcess` пакета `codelab_agent_io`): не позже около 2,5 секунд (общий срок дерева 2 с плюс остаток бюджета `ps` 500 мс). Срок не обрезается по таймеру: обрезка оставила бы остановку без владельца.
+- Для профиля встроенного агента `start` передают composition root CLI (`apps/codelab_cli/lib/src/embedded_transport_resolver.dart`) и desktop (`apps/codelab_desktop/lib/app/embedded_transport_resolver.dart`): они включают `execThroughClient: true`. Для внешних профилей `start` не задаётся.
 
 Что вернётся при ошибках:
 

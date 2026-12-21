@@ -152,6 +152,8 @@ InfoBar SHALL исчезать, когда ожидающих запросов �
 - **THEN** пункты навигации настроек расположены сверху, а не панелью слева
 
 ### Requirement: Список профилей на странице «Connection»
+В том же порядке файла app SHALL показывать и удалённые записи. Для удалённого выбора значение ключа SHALL иметь вид `remote:<id>:<instanceId>` по D2. Простой id, включая старый id с двоеточием, SHALL обозначать только локальный профиль. Совпадение прежнего id с полным маркером SHALL блокировать автоматическое подключение до явного выбора. Несовпадение режима или экземпляра и некорректный маркер SHALL требовать явного выбора до автоматического запуска. Описанный ниже сброс отсутствующего локального id не распространяется на удалённый выбор по умолчанию. Для удалённого выбора действует требование «Выбор папки на машине агента».
+
 Страница «Connection» SHALL показывать профили подключения в таком порядке:
 1. встроенный агент — первым, всегда, независимо от файла; в `profiles.json` он НЕ SHALL сохраняться;
 2. профили `ProfileStore` из `$CODELAB_HOME/profiles.json` в порядке файла. Это тот же файл и тот же `JsonFileProfileStore`, что у CLI. `CODELAB_HOME` SHALL разрешаться той же функцией `codelab_client_io`, что у CLI (design.md, D7): по умолчанию `~/.codelab`, `~` и `~/…` раскрываются через `HOME`, а `~user/…` и `~` без `HOME` — ошибка.
@@ -263,6 +265,8 @@ InfoBar SHALL исчезать, когда ожидающих запросов �
 - **THEN** ни у одной строки нет кнопки `connection-profile-test-<id>`, исхода `connection-profile-probe-<id>` и метки «Not tested»; у `dev` и `remote` есть «Use», «Rename» и «Remove»
 
 ### Requirement: Блок «Behavior» страницы «Connection»
+При смене назначения с участием удалённого проекта правила D4 и D6 SHALL иметь приоритет над выбором папки из текущего фокуса, переносом очередей и обещанием их сохранить. Диалог SHALL предупреждать о потере очереди и ввода, его отмена сохраняет прежнюю цель. При неизменном назначении применяются обычные правила переподключения.
+
 Блок «Behavior» SHALL содержать одну строку — «Restart agent». Строки «Connect on start» НЕ SHALL быть: ключ `codelab.connection.connect_on_start` app не читает и не пишет, а агент стартует сам по триггерам рабочего места (spec agent-workbench-ui «Агент стартует сам»; design.md change `require-project-folder`, D19).
 
 **«Restart agent».** Строка SHALL перезапускать агента окна с выбранным профилем окна (метка «Selected» или «Current»). Корень процесса SHALL выбираться так: папка сессии в фокусе, если она не корень диска; иначе выбранный проект; иначе прежний корень; папка сессии в корне диска (открытой после подтверждения, spec agent-workbench-ui «Подтверждение открытия сессии в корне диска») — только если других кандидатов нет (design.md change `require-project-folder`, D18, Q27 (a)). Перезапуск НЕ SHALL менять выбранный проект. Это то же действие, что «Restart agent» диалога переноса секретов (design.md change `add-app-settings-shell`, D9) и пункт палитры `/reconnect` (spec agent-workbench-ui «Командная палитра открывается и выполняет доступные действия»). Перезапуск — единственный способ сменить профиль работающего агента и восстановиться после сбоя (design.md change `require-project-folder`, D22).
@@ -1537,11 +1541,14 @@ Composition root SHALL делать видимой страницу «Keyboard»
 | Global | `leave-settings` | Back to the workbench | Esc | Esc | Settings |
 | Navigation | `toggle-sidebar` | Show or hide the sidebar | ⌘ B | Ctrl B | Workbench |
 | Navigation | `toggle-files` | Show or hide the Files pane | ⇧ ⌘ E | Ctrl Shift E | Workbench, when the Files pane is available |
+| Navigation | `toggle-protocol` | Show or hide the Protocol pane | ⇧ ⌘ I | Ctrl Shift I | Workbench |
 | Navigation | `file-tree-move` | Move through files | ↑ / ↓ | ↑ / ↓ | Files tree |
 | Navigation | `file-tree-fold` | Expand or collapse a folder | → / ← | → / ← | Files tree, on a folder |
 | Navigation | `file-tree-open` | Open a file or expand a folder | ⏎ | Enter | Files tree |
+| Navigation | `protocol-frame-move` | Previous or next frame | ⌥ ← / ⌥ → | Alt ← / Alt → | Protocol pane, Frames view |
+| Navigation | `protocol-record-move` | Previous or next log record | ⌥ ↑ / ⌥ ↓ | Alt ↑ / Alt ↓ | Protocol pane, Log view |
 | Transcript | `cancel-turn` | Cancel the running turn | Esc | Esc | Workbench or composer, while a turn runs |
-| Composer | `send` | Send the message; it is queued while the session is busy | ⌘ ⏎ | Ctrl Enter | Composer |
+| Composer | `send` | Send the message; it is queued while the session is busy | ⏎ / ⌘ ⏎ | Enter / Ctrl Enter | Composer |
 | Composer | `command-menu-move` | Move through commands | ↑ / ↓ | ↑ / ↓ | Command menu after / |
 | Composer | `command-menu-run` | Run the highlighted command | ⏎ | Enter | Command menu after / |
 | Composer | `command-menu-close` | Close the command menu | Esc | Esc | Command menu after / |
@@ -1551,15 +1558,25 @@ Composition root SHALL делать видимой страницу «Keyboard»
 | Approvals | `reject-once` | Reject once | ⌥ ⌘ Z | Alt Shift X | Workbench, earliest pending approval, if it offers this option |
 | Approvals | `reject-always` | Reject always | ⌥ ⇧ ⌘ Z | Alt Shift W | Workbench, earliest pending approval, if it offers this option |
 
-Сочетаний, которых нет среди привязок сборки, на странице НЕ SHALL быть. В этой сборке это Cmd/Ctrl+/, Cmd/Ctrl+Shift+I, Cmd/Ctrl+Shift+F, Cmd/Ctrl+\\, Cmd/Ctrl+Shift+D, Cmd/Ctrl+Shift+Enter, Alt+Enter, Ctrl+\` и Ctrl+Shift+\`; Alt+←/→ тоже не привязаны. Alt+←/→ зарезервированы за навигацией инспектора (DSK-18) и строкой НЕ SHALL быть, пока не привязаны (решение пользователя Q2, 2026-11-19). Навигация дерева Files и меню команд после `/` — привязки app и показываются строками (решение пользователя Q3). Строка `go-to-approval` — привязка рабочего места, которая ставит клавиатурный фокус на полосу решения активного одобрения (spec agent-workbench-ui «Переход к ожидающему одобрению с клавиатуры»). Строки `allow-once`, `allow-always`, `reject-once`, `reject-always` — сочетания ответа, которые действуют с любого места рабочего места и отвечают самому раннему ожидающему одобрению активной сессии (spec agent-workbench-ui «Ответ на одобрение сочетанием с любого места рабочего места»); их клавиши различаются по платформам не только обозначениями. Стандартное поведение элементов управления строками НЕ SHALL показываться: Tab, Space и Enter на кнопке, правка и копирование текста в полях.
+Строка `send` SHALL показывать две альтернативы: plain Enter (`⏎` / `Enter`) первой и Cmd/Ctrl+Enter (`⌘ ⏎` / `Ctrl Enter`) второй; обе отправляют prompt (spec agent-workbench-ui «Enter отправляет prompt, Shift+Enter переносит строку»; design.md change `composer-enter-to-send`, D1, D2, D6). Numpad Enter действует как Enter у строк `send` и `command-menu-run` и отдельной нотации на странице SHALL NOT добавлять (как numpad Enter у `file-tree-open`; D4). Shift+Enter в композере — стандартный перенос строки многострочного поля и строкой страницы SHALL NOT быть.
+
+Сочетаний, которых нет среди привязок сборки, на странице НЕ SHALL быть. В этой сборке это Cmd/Ctrl+/, Cmd/Ctrl+Shift+F, Cmd/Ctrl+\\, Cmd/Ctrl+Shift+D, Cmd/Ctrl+Shift+Enter, Alt+Enter, Ctrl+\` и Ctrl+Shift+\`. Alt+←/→, зарезервированные за навигацией инспектора (DSK-18; решение пользователя Q2, 2026-11-19), привязаны навигацией кадров панели Protocol и показываются строкой `protocol-frame-move`; Alt+↑/↓ — навигация записей вида Log, строка `protocol-record-move`. Строка `toggle-protocol` — переключатель панели Protocol, как `toggle-files` для Files (spec agent-workbench-ui «Клавиатура панели Protocol»; design.md change `redesign-protocol-pane`, D11). Навигация дерева Files и меню команд после `/` — привязки app и показываются строками (решение пользователя Q3). Строка `go-to-approval` — привязка рабочего места, которая ставит клавиатурный фокус на полосу решения активного одобрения (spec agent-workbench-ui «Переход к ожидающему одобрению с клавиатуры»). Строки `allow-once`, `allow-always`, `reject-once`, `reject-always` — сочетания ответа, которые действуют с любого места рабочего места и отвечают самому раннему ожидающему одобрению активной сессии (spec agent-workbench-ui «Ответ на одобрение сочетанием с любого места рабочего места»); их клавиши различаются по платформам не только обозначениями. Стандартное поведение элементов управления строками НЕ SHALL показываться: Tab, Space и Enter на кнопке, правка и копирование текста в полях, перенос строки по Shift+Enter в композере.
 
 #### Scenario: Полный список на Linux
 - **WHEN** платформа — Linux, и пользователь открывает «Keyboard» без запроса поиска
-- **THEN** таблица показывает пять групп и 21 строку таблицы выше в том же порядке, с клавишами из колонки «Windows, Linux»
+- **THEN** таблица показывает пять групп и 24 строки таблицы выше в том же порядке, с клавишами из колонки «Windows, Linux»
+
+#### Scenario: Строка «Send» показывает Enter и Cmd/Ctrl+Enter
+- **WHEN** платформа — macOS, и пользователь открывает «Keyboard»
+- **THEN** в группе `Composer` строка `send` показывает кейкапы `⏎` и `⌘ ⏎` как две альтернативы с действием `Send the message; it is queued while the session is busy` и местом `Composer`; отдельной строки для Shift+Enter нет
+
+#### Scenario: Поиск строки «Send» по Enter
+- **WHEN** пользователь вводит `enter`
+- **THEN** среди найденных строк есть `send` (а также `file-tree-open` и `command-menu-run`, у которых тоже клавиша Enter)
 
 #### Scenario: Сочетаний без поведения нет
 - **WHEN** пользователь открывает «Keyboard»
-- **THEN** на странице нет строк с клавишами `/`, `I`, `F`, `\`, `D`, `` ` `` и строки steering, а также строки Alt+← и Alt+→
+- **THEN** на странице нет строк с клавишами `/`, `F`, `\`, `D`, `` ` `` и строки steering
 
 #### Scenario: Строка «Agent commands»
 - **WHEN** пользователь открывает «Keyboard»
@@ -1584,6 +1601,14 @@ Composition root SHALL делать видимой страницу «Keyboard»
 #### Scenario: Поиск строки «Open folder»
 - **WHEN** пользователь вводит `ctrl o`
 - **THEN** видна только группа `Global` со строкой `open-folder`
+
+#### Scenario: Строки панели Protocol
+- **WHEN** платформа — macOS, и пользователь открывает «Keyboard»
+- **THEN** в группе `Navigation` сразу после `toggle-files` стоит `toggle-protocol` с кейкапами `⇧`, `⌘`, `I` и местом `Workbench`, а после `file-tree-open` — `protocol-frame-move` с кейкапами `⌥`, `←` или `⌥`, `→` и местом `Protocol pane, Frames view` и `protocol-record-move` с кейкапами `⌥`, `↑` или `⌥`, `↓` и местом `Protocol pane, Log view`
+
+#### Scenario: Поиск строки панели Protocol
+- **WHEN** пользователь вводит `ctrl shift i`
+- **THEN** видна только группа `Navigation` со строкой `toggle-protocol`
 
 ### Requirement: Страница «Keyboard»: обозначения клавиш
 Клавиши SHALL показываться кейкапами: каждая клавиша — отдельная плашка с рамкой, текст моноширинным шрифтом (`CodeLabTextRole.mono`). Обозначения выбираются по платформе app:
@@ -1709,41 +1734,33 @@ Change, который вводит, меняет или убирает соче
 - **THEN** в первом случае ничего не выбрано, во втором сообщение поставлено в очередь, а одобрение по-прежнему ждёт; ⌘Y (Alt+Shift+Y на Windows и Linux) в обоих местах выбирает `allow_once`
 
 ### Requirement: Страница «General»: состав и порядок
-Страница «General» группы «App» SHALL показывать блоки в таком порядке (артборд «26 Settings — General»; design.md change `add-app-general-page`, D17; design.md change `add-app-legal-page`, D9):
+Страница «General» группы «App» SHALL показывать блоки в таком порядке (артборд «26 Settings — General»; design.md change `add-app-general-page`, D17; design.md change `add-app-legal-page`, D9; design.md change `add-session-management-actions`, D6):
 1. InfoBar `settings-general-shared-info` и блок «Agent defaults» (`settings-general-agent-defaults`) — требования «Умолчания агента на странице «General»: …»;
 2. блок «Interface» со строкой «Language» (`settings-general-language`, spec app-settings «Язык интерфейса app»); строка и её поведение этим требованием не меняются;
-3. блок «Startup and files» со строкой «Reopen the last project and its tabs» (`settings-general-reopen-last-project`);
+3. блок «Startup and files» со строками «Reopen the last project and its tabs» (`settings-general-reopen-last-project`) и «Keep the computer awake while a session is working» (`settings-general-keep-awake`, требование «Запрет сна во время активной сессии на странице General»); на платформе без поддержки wake lock (`isSupported == false`) вторая строка недоступна с пояснением, но из состава не исчезает;
 4. блок «Privacy» (`settings-general-privacy`) со строкой «No telemetry» (`settings-general-no-telemetry`): описание `The app, the CLI and the agent send no usage analytics or crash reports. Prompts and files go only to the provider and tools you set up.` и ссылка «Privacy policy» (`settings-general-privacy-policy`), которая открывает страницу «Legal» на вкладке «Privacy policy»;
 5. раздел «About» (`settings-general-about`).
 
 Строка без поведения в текущей сборке НЕ SHALL показываться (SETUP-17). Строки «When I press Enter during a turn», «Sidebar opens on» и «Send crash reports» НЕ SHALL показываться (design.md change `add-app-general-page`, D8, D17; E-21). У строки «No telemetry» нет переключателя: телеметрии нет, и выключать нечего. Блок, в котором не осталось видимых строк, SHALL быть скрыт вместе с заголовком.
 
-Поиск «Find a setting» SHALL находить «General» по английским ключевым словам `language`, `budget`, `steps`, `compaction`, `subagent`, `log level`, `startup`, `reopen`, `ignored`, `about`, `version`, `license`, `diagnostics`, `telemetry` при любом языке интерфейса, а при русском интерфейсе — ещё по русским `язык`, `бюджет`, `шаги`, `сжатие`, `субагент`, `уровень журнала`, `запуск`, `открывать`, `игнорируемые`, `о программе`, `версия`, `лицензия`, `диагностика`, `телеметрия`. Слова обоих языков SHALL храниться в каталогах ARB `en` и `ru` (`settingsSearchKeywordsGeneral`, список через запятую; spec app-settings «Навигация настроек», change `add-desktop-localization`).
+Поиск «Find a setting» SHALL находить «General» по английским ключевым словам `language`, `budget`, `steps`, `compaction`, `subagent`, `log level`, `startup`, `reopen`, `ignored`, `about`, `version`, `license`, `diagnostics`, `telemetry`, `keep awake`, `sleep` при любом языке интерфейса, а при русском интерфейсе — ещё по русским `язык`, `бюджет`, `шаги`, `сжатие`, `субагент`, `уровень журнала`, `запуск`, `открывать`, `игнорируемые`, `о программе`, `версия`, `лицензия`, `диагностика`, `телеметрия`, `не спать`, `сон`. Слова обоих языков SHALL храниться в каталогах ARB `en` и `ru` (`settingsSearchKeywordsGeneral`, список через запятую; spec app-settings «Навигация настроек», change `add-desktop-localization`).
 
 Все тексты страницы SHALL браться из каталогов ARB `en` и `ru` (spec app-settings «Локализация интерфейса app»). Ключи конфигурации, значения, источники `default`, `user`, `project`, `local`, `config`, `env`, пути и версии SHALL показываться как есть.
 
 #### Scenario: Порядок блоков
 - **WHEN** встроенный агент подключён, проект выбран, и пользователь открывает «General»
-- **THEN** сверху вниз идут `settings-general-shared-info`, `settings-general-agent-defaults`, `settings-general-language`, `settings-general-reopen-last-project`, `settings-general-no-telemetry`, `settings-general-about`; строк Enter во время хода, «Sidebar opens on» и «Send crash reports» нет
+- **THEN** сверху вниз идут `settings-general-shared-info`, `settings-general-agent-defaults`, `settings-general-language`, `settings-general-reopen-last-project`, `settings-general-keep-awake`, `settings-general-no-telemetry`, `settings-general-about`; строк Enter во время хода, «Sidebar opens on» и «Send crash reports» нет
 
-#### Scenario: «No telemetry» ведёт на политику
-- **WHEN** пользователь нажимает `settings-general-privacy-policy`
-- **THEN** экран настроек показывает страницу «Legal» с выбранной вкладкой `settings-legal-tab-privacy-policy`, пункт навигации `settings-nav-legal` выбран, сеть не используется
-
-#### Scenario: Поиск по ключевому слову
-- **WHEN** пользователь вводит `compaction` в «Find a setting»
+#### Scenario: Поиск по ключевому слову keep awake
+- **WHEN** пользователь вводит `keep awake` в «Find a setting»
 - **THEN** в навигации остаётся «General», а выбор результата открывает её
-
-#### Scenario: Русское ключевое слово «General» зависит от языка интерфейса
-- **WHEN** пользователь вводит `сжатие` в «Find a setting» сначала на русском интерфейсе, затем на английском
-- **THEN** на русском в навигации остаётся «General», на английском ни одной страницы не найдено и показано `No settings match "сжатие"`
 
 ### Requirement: Умолчания агента на странице «General»: доступ и строки
 Блок «Agent defaults» SHALL вычислять доступ так же, как «Providers», «MCP servers» и «Agents & modes»: `resolveSettingsAccess` для профиля текущего подключения, без подключения — для профиля по умолчанию; папка — папка сессии в фокусе, иначе выбранный проект, иначе без папки (требование «Доступ к настройкам агента на страницах Providers и MCP servers»). Смена подключения или папки SHALL перечитывать доступ и снимок. Снимок и запись SHALL идти через `AgentConfigStore` сессии страницы, строки — через `settingFieldsOf` моста `codelab_setup` (spec client-agent-setup «Состав моста codelab_setup для настройки агента»).
 
-Блок SHALL показывать строки ключей реестра со `scope: shared` из разделов реестра Budget, Agent, Subagents и Logging, кроме ключей, у которых есть своя страница: `budget.max_steps`, `budget.max_tokens`, `budget.max_cost`, `budget.max_duration`, `compaction.enabled`, ключи `subagents.*` и `logging.level`. Ключи `agent.default_model`, `providers.*` («Providers»), `permissions.mode`, `agent.effort` («Agents & modes»), `mcp.servers` («MCP servers»), `permissions.deny`, `permissions.tools` (будущая «Permissions & tools») и `trusted_projects` (граница доверия) НЕ SHALL показываться на «General» (design.md, D2). Ключ реестра `scope: shared`, который не отнесён ни к «General», ни к странице-владельцу, SHALL ронять тест классификации, а не появляться на странице сам.
+Блок SHALL показывать строки ключей реестра со `scope: shared` из разделов реестра Budget, Agent, Subagents, Background jobs и Logging, кроме ключей, у которых есть своя страница: `budget.max_steps`, `budget.max_tokens`, `budget.max_cost`, `budget.max_duration`, `compaction.enabled`, ключи `subagents.*`, `jobs.enabled` и `logging.level`. Остальные ключи раздела `jobs` (`jobs.max_running`, `jobs.max_duration`, `jobs.buffer_bytes`, `jobs.poll_interval`, `jobs.log_max_bytes`) имеют `scope: fileOnly` и на странице не показываются (change `add-background-jobs`, D12). Ключи `agent.default_model`, `providers.*` («Providers»), `permissions.mode`, `agent.effort` («Agents & modes»), `mcp.servers` («MCP servers»), `permissions.deny`, `permissions.tools` (будущая «Permissions & tools») и `trusted_projects` (граница доверия) НЕ SHALL показываться на «General» (design.md, D2). Ключ реестра `scope: shared`, который не отнесён ни к «General», ни к странице-владельцу, SHALL ронять тест классификации, а не появляться на странице сам.
 
-Строки SHALL группироваться по разделу реестра в порядке Budget, Agent, Subagents, Logging; внутри раздела — в порядке реестра. Над каждой непустой группой SHALL быть подзаголовок раздела на языке интерфейса (`Budget`, `Agent`, `Subagents`, `Logging`) с ключом `settings-general-agent-group-<section>` (`budget`, `agent`, `subagents`, `logging`). Строка SHALL показывать подпись ключа на языке интерфейса, ключ (`budget.max_steps`), итоговое значение (`SettingFieldView.displayValue`; для незаданного ключа без умолчания — `Not set`), источник `default`, `user`, `project`, `local`, `config` или `env` и тег `shared`. Ключ с `restartRequired` SHALL нести пометку `(applies after restart)`. Ключ строки — `settings-general-agent-row-<key>`. Описание строки НЕ SHALL обрезаться: при нехватке ширины оно переносится. Ключ SHALL переноситься только после `.` или `_` и SHALL быть доступен скринридеру целиком одной меткой.
+Строки SHALL группироваться по разделу реестра в порядке Budget, Agent, Subagents, Background jobs, Logging; внутри раздела — в порядке реестра. Над каждой непустой группой SHALL быть подзаголовок раздела на языке интерфейса (`Budget`, `Agent`, `Subagents`, `Background jobs`, `Logging`) с ключом `settings-general-agent-group-<section>` (`budget`, `agent`, `subagents`, `background-jobs`, `logging`; пробел в имени раздела заменяется `-`). Строка SHALL показывать подпись ключа на языке интерфейса, ключ (`budget.max_steps`), итоговое значение (`SettingFieldView.displayValue`; для незаданного ключа без умолчания — `Not set`), источник `default`, `user`, `project`, `local`, `config` или `env` и тег `shared`. Ключ с `restartRequired` SHALL нести пометку `(applies after restart)`. Ключ строки — `settings-general-agent-row-<key>`. Описание строки НЕ SHALL обрезаться: при нехватке ширины оно переносится. Ключ SHALL переноситься только после `.` или `_` и SHALL быть доступен скринридеру целиком одной меткой.
 
 Над блоком SHALL быть InfoBar уровня `info` `settings-general-shared-info`: `Shared with the codelab CLI. Rows marked shared come from the agent's settings registry and are saved to <home>/config.yaml; codelab /settings shows them too.`, где `<home>` — `$CODELAB_HOME` с `~` вместо домашнего каталога.
 
@@ -1778,6 +1795,10 @@ Change, который вводит, меняет или убирает соче
 #### Scenario: Битый конфиг
 - **WHEN** `$CODELAB_HOME/config.yaml` не разбирается как YAML
 - **THEN** блок показывает `settings-general-agent-unreadable` и не показывает редакторов; файл не изменён
+
+#### Scenario: Фоновые команды на General
+- **WHEN** встроенный агент подключён, и пользователь открывает «General»
+- **THEN** строка `settings-general-agent-row-jobs.enabled` («Background commands», на русском «Фоновые команды») со значением `true`, источником `default`, переключателем и пометкой `(applies after restart)` стоит под подзаголовком `settings-general-agent-group-background-jobs` (`Background jobs`, на русском «Фоновые задачи») после группы Subagents и перед Logging; строк `jobs.max_running`, `jobs.max_duration`, `jobs.buffer_bytes`, `jobs.poll_interval`, `jobs.log_max_bytes` нет
 
 ### Requirement: Умолчания агента на странице «General»: запись
 Редактор строки SHALL соответствовать типу дескриптора: `bool` — переключатель, `enumeration` — выпадающий список `enumValues`, `int`, `float` и `duration` — поле ввода. Поле ввода SHALL применять значение по Enter и при потере фокуса. Введённую строку SHALL разбирать `SettingsRegistry.parseCliValue`. При ошибке разбора запись НЕ SHALL выполняться, а под полем SHALL показываться подсказка формата на языке интерфейса, построенная по типу и границам дескриптора: `Enter a whole number of 1 or greater.`, `Enter a whole number from 1 to 3.`, `Enter a number.`, `Enter a duration like 500ms, 30s, 2m or 1h.`. Введённое значение в подсказку НЕ SHALL попадать. Пустое поле у ключа, заданного в слое `user`, SHALL записывать `UnsetValue`; у ключа, не заданного в `user`, пустое поле SHALL возвращать показанное значение без записи.
@@ -1840,6 +1861,8 @@ Change, который вводит, меняет или убирает соче
 - **THEN** блок показывает `settings-general-agent-read-only`, баннера о записи нет
 
 ### Requirement: Открытие последнего проекта при запуске
+При удалённом профиле по умолчанию app SHALL вместо локального восстановления следовать требованию «Выбор папки на машине агента». Значение настройки по умолчанию не меняется.
+
 Строка «Reopen the last project and its tabs» (`settings-general-reopen-last-project`) SHALL быть переключателем настройки app `codelab.workspace.reopen_last_project` в `shared_preferences` (`bool`, по умолчанию включено; во включённом состоянии ключ удаляется). Подпись строки SHALL быть `On: open the last project and its open sessions. Off: start with recent projects in the sidebar. Applies at the next start.` «Its tabs» в этой сборке — открытые сессии снимка рабочего пространства (spec acp-client-kit «Восстановление после перезапуска»).
 
 При старте app SHALL читать настройку до восстановления проекта прошлого запуска:
@@ -2312,3 +2335,66 @@ Change, который вводит, меняет или убирает соче
 - **WHEN** пользователь открывает страницу, выключает навык `code-review`, а тело навыка и `AGENTS.md` содержат маркер `sk-test-leak-0123456789`
 - **THEN** журнал содержит `skills_settings.loaded` с числами и `skills_settings.skill_toggled` с `name: code-review` и `layer: user`, и не содержит маркера и путей файлов
 
+### Requirement: Запрет сна во время активной сессии на странице General
+
+Страница «Settings › General» SHALL иметь переключатель «Keep the computer awake while a session is working» (`settings-general-keep-awake`) — настройку app `codelab.keep_awake.during_turn` в `shared_preferences` (`bool`, по умолчанию включено; во включённом состоянии ключ удаляется, как у `codelab.workspace.reopen_last_project`). Подпись SHALL пояснять: `On: prevent system sleep while a session's turn is running. Off: let the system sleep as usual.`
+
+Настройка влияет только на машину, где работает desktop: лок держит бодрым локальный компьютер. В режиме WebSocket к удалённому агенту настройка НЕ SHALL пытаться влиять на сон удалённого хоста — это вне объёма и вне контроля клиента (design.md D6). Лок берётся, когда в любой сессии этого окна (включая фоновые ws-сессии) идёт ход или ждёт approval, чтобы пользователь не терял локальный стриминг и UI.
+
+Когда настройка включена, desktop SHALL удерживать системный wake lock через порт `SystemSleepBlocker` (platform-integration), пока хотя бы в одной сессии идёт ход или сессия ждёт approval (активная сессия для keep-awake — ход ИЛИ ожидание approval, design.md D6/Q2); лок SHALL освобождаться, когда таких сессий не осталось, а также при удалении сессии, разрыве соединения и выходе из app (`AppExitHandler`). Контроллер лока SHALL быть идемпотентным и ref-counted: один системный лок на любое число активных сессий. Выключение настройки SHALL немедленно освобождать лок. Сбой `SystemSleepBlocker` SHALL логироваться (`keepawake.acquire.failed`, без путей) и НЕ SHALL ронять ход и НЕ SHALL показывать ошибку пользователю. На платформе без поддержки (`isSupported == false`) переключатель SHALL быть недоступен с пояснением.
+
+Переключение SHALL сразу записывать значение. Сбой записи SHALL оставлять переключатель в выбранном положении и показывать `Couldn't save this setting.` с кнопкой `Retry` (`settings-general-keep-awake-retry`).
+
+#### Scenario: Лок берётся на время хода
+
+- **WHEN** настройка включена, и в сессии начинается ход
+- **THEN** `SystemSleepBlocker.acquire` вызван, и после завершения хода (когда активных сессий не осталось) вызван `release`
+
+#### Scenario: Один лок на несколько сессий
+
+- **WHEN** ход идёт в двух сессиях одновременно, затем один завершается
+- **THEN** лок остаётся удержанным, пока не завершится и второй ход (ref-counted, один системный лок)
+
+#### Scenario: Выключение освобождает лок
+
+- **WHEN** лок удержан, и пользователь выключает «Keep the computer awake …»
+- **THEN** лок немедленно освобождается, значение записано
+
+#### Scenario: Сбой блокировщика не роняет ход
+
+- **WHEN** `SystemSleepBlocker.acquire` бросает ошибку при старте хода
+- **THEN** ход продолжается, записан лог `keepawake.acquire.failed`, пользователю ошибка не показана
+
+### Requirement: Выбор папки на машине агента
+
+В диалоге добавления профиля app SHALL предлагать для WebSocket и stdio явный режим удалённой папки, по умолчанию выключенный. При включении SHALL требоваться абсолютный путь по D1, без локальной проверки диска и сети. Удалённый stdio SHALL отключать запуск процесса в папке проекта. UI SHALL указывать, что агент должен работать с файлами и командами сам, и отличать выбранный профиль от подключённого.
+
+#### Scenario: Профиль SSH
+
+- **WHEN** в диалоге stdio включили удалённую папку и указали `/srv/project`
+- **THEN** запуск в проекте выключен и недоступен, сохранение не запускает ssh, после чтения профиль показывает режим и путь
+
+#### Scenario: Профиль по умолчанию недоступен
+
+- **WHEN** удалённый профиль по умолчанию исчез, конфликтует, не читается либо заменён другим профилем с тем же id
+- **THEN** окно требует явного выбора, без старта агента другого назначения, без чтения локального проекта из удалённого пути, без изменения файлов
+
+#### Scenario: Двоеточие в старом id
+
+- **WHEN** в старом файле есть локальный профиль с id `remote:build` или id полностью совпадает с маркером удалённой записи
+- **THEN** в первом случае сохранённый выбор открывает локальный профиль, во втором окно требует явного выбора до запуска
+
+#### Scenario: Старый выбор
+
+- **WHEN** обычный id локального профиля по умолчанию теперь указывает на удалённую запись
+- **THEN** приложение не подключается автоматически и предлагает выбрать профиль, а для отсутствующего в файле обычного id сохраняется прежний сброс на встроенный профиль
+
+#### Scenario: Перезапуск и выбор
+
+- **WHEN** в настройках выбрана новая цель при активной сессии старой и пользователь отменяет диалог перезапуска
+- **THEN** работающая сессия, её очередь и контекст действий остаются у старого соединения
+
+#### Scenario: Повторный запуск приложения
+
+- **WHEN** удалённый профиль выбран по умолчанию и сохранён локальный снимок
+- **THEN** при включённом восстановлении запрашивается список агента для пути профиля без чтения локального снимка, при выключенном приложение ждёт явного действия

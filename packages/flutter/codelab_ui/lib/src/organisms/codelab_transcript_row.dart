@@ -92,6 +92,10 @@ final class CodeLabToolCallRow extends CodeLabTranscriptRow {
     this.childApprovals = const [],
     this.children = const [],
     this.awaitsRootDecision = false,
+    this.terminals = const [],
+    this.stopLabel,
+    this.onStop,
+    this.stopping = false,
   });
 
   @override
@@ -123,6 +127,25 @@ final class CodeLabToolCallRow extends CodeLabTranscriptRow {
   /// ожидание и сама кнопок не несёт — один запрос, одна панель.
   final bool awaitsRootDecision;
 
+  /// Терминалы, встроенные агентом в вызов (design D9 change
+  /// `show-terminal-output-in-tool-call`): по блоку на терминал, в порядке
+  /// списка; у остальных вызовов пусто.
+  final List<CodeLabToolCallTerminal> terminals;
+
+  /// Подпись кнопки остановки фоновой задачи вызова («Stop», уже переведена
+  /// app). Действие относится к строке, а не к блоку терминала (design D21
+  /// change `stream-background-job-output`): у вызова блоков может быть
+  /// несколько, а остановка — одна. Кнопка видна, только если заданы и
+  /// [stopLabel], и [onStop]; доступность («задачу можно остановить»)
+  /// решает app, кит её не вычисляет (§10 `AGENTS.md`).
+  final String? stopLabel;
+
+  /// Нажатие «Stop»; `null` — действия нет, кнопки нет.
+  final VoidCallback? onStop;
+
+  /// Запрос остановки отправлен, ответа ещё нет: кнопка видна, но неактивна.
+  final bool stopping;
+
   /// Потомок под этой строкой ждёт решения: строка не крутит индикатор
   /// работы, решение принимается в блоке под ней.
   bool get awaitsChildApproval =>
@@ -136,7 +159,56 @@ final class CodeLabToolCallRow extends CodeLabTranscriptRow {
       approval != null ||
       secondary != null ||
       output.isNotEmpty ||
-      children.isNotEmpty;
+      children.isNotEmpty ||
+      terminals.isNotEmpty;
+}
+
+/// Данные блока терминала в строке вызова.
+///
+/// Почему: ACP позволяет встроить терминал в вызов, и пользователь должен
+/// видеть его вывод, в том числе после `terminal/release` (change
+/// `show-terminal-output-in-tool-call`, D9; spec agent-workbench-ui «Вывод
+/// терминала в строке вызова»).
+///
+/// Для чего: готовые данные от маппера app; кит не разбирает ACP, не
+/// локализует и не делит сырой вывод на строки. [title] — переведённый
+/// заголовок состояния («Running», «Exited with code 2», «Output
+/// unavailable»), [note] — пометка обрезки или `null`, [lines] — строки
+/// текста без хвостовой пустой, [running] — процесс ещё работает (только
+/// тогда свёрнутая строка показывает хвост).
+///
+/// Как использовать: передать списком в [CodeLabToolCallRow.terminals].
+final class CodeLabToolCallTerminal {
+  const CodeLabToolCallTerminal({
+    required this.title,
+    required this.running,
+    this.note,
+    this.lines = const [],
+  });
+
+  final String title;
+  final String? note;
+  final List<String> lines;
+  final bool running;
+
+  @override
+  bool operator ==(Object other) =>
+      other is CodeLabToolCallTerminal &&
+      other.title == title &&
+      other.note == note &&
+      other.running == running &&
+      _sameLines(other.lines, lines);
+
+  @override
+  int get hashCode => Object.hash(title, note, running, Object.hashAll(lines));
+
+  static bool _sameLines(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
 }
 
 /// Данные компактной строки вызова `agent`: итог справа и строка прогресса.

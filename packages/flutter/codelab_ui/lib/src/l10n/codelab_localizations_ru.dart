@@ -549,4 +549,37 @@ class CodeLabLocalizationsRu extends CodeLabLocalizations {
 
   @override
   String get codeLabDockMoreActions => 'Ещё действия';
+
+  @override
+  String get codeLabSessionActionRename => 'Переименовать';
+
+  @override
+  String get codeLabSessionActionPin => 'Закрепить';
+
+  @override
+  String get codeLabSessionActionUnpin => 'Открепить';
+
+  @override
+  String get codeLabSessionActionArchive => 'В архив';
+
+  @override
+  String get codeLabSessionActionUnarchive => 'Из архива';
+
+  @override
+  String get codeLabSessionActionDelete => 'Удалить';
+
+  @override
+  String get codeLabSessionPinned => 'Закреплена';
+
+  @override
+  String get codeLabSessionUnread => 'Не прочитана';
+
+  @override
+  String get codeLabSidebarArchived => 'Архив';
+
+  @override
+  String get codeLabSidebarArchivedBack => 'К списку сессий';
+
+  @override
+  String get codeLabSidebarNoArchived => 'Нет архивных сессий';
 }

@@ -58,6 +58,9 @@ void main() {
           // Задача 2.1 change `add-usage-extension` (D3, D21 Т1): согласие
           // получать `_codelab/session/usage`.
           'usage': {'version': 1},
+          // Задача 6.7 change `add-session-management-actions` (D3):
+          // согласие на `_codelab/session/rename|archive|delete`.
+          'sessionActions': {'version': 1},
         },
       });
       // Других полей вне `_meta` для этого нет, прежние — как раньше.

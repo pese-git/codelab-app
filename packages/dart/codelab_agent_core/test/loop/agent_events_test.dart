@@ -23,11 +23,14 @@ String kindOf(AgentEvent event) => switch (event) {
   ContextCompacted() => 'compacted',
   CompactionDiscarded() => 'compaction.discarded',
   SessionTitleChanged() => 'title',
+  SessionArchivedChanged() => 'archived',
   ModelOptionsChanged() => 'model.options',
   SubagentStarted() => 'subagent.start',
   SubagentProgress() => 'subagent.progress',
   SubagentFinished() => 'subagent.finish',
   SubagentActivity() => 'subagent.activity',
+  JobStarted() => 'job.start',
+  JobSettled() => 'job.settled',
 };
 
 void main() {

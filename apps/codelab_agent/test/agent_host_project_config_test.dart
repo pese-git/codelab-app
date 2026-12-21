@@ -6,6 +6,7 @@ import 'package:codelab_acp_transports/codelab_acp_transports.dart';
 import 'package:codelab_agent/codelab_agent.dart';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/testing.dart';
+import 'package:codelab_agent_io/codelab_agent_io.dart' show localHostPaths;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:test/test.dart';
@@ -15,7 +16,7 @@ import 'support/build_host.dart';
 
 /// Проектный конфиг сессий в `serve` (agent-binary «Проектный конфиг сессий в
 /// serve»; design.md change `require-project-folder`, D21, Q18): порт
-/// `ProjectConfigLoader` есть только у `serve --stdio` без `--llm-script`.
+/// `ProjectConfigLoader` есть у stdio и WS с локальным исполнением без `--llm-script`.
 ///
 /// Хост поднимается в процессе теста, HTTP — `MockClient`, функция модели
 /// сессии папки подменена швом `modelsFor`, который запоминает `CoreConfig`,
@@ -156,6 +157,20 @@ budget:
     },
   );
 
+  test(
+    'serve --ws --local-exec loads the trusted session folder config',
+    () async {
+      final (setup, _) = await start(
+        options(['--local-exec', '--workspace-root', other], transport: '--ws'),
+      );
+      await setup.peer.newSession(other);
+      expect(
+        setup.built.singleWhere((c) => c.projectRoot == other).budget.maxSteps,
+        3,
+      );
+    },
+  );
+
   test('serve --ws: no port, the session of another folder gets '
       'withoutProject (Q18)', () async {
     final (setup, logger) = await start(options(const [], transport: '--ws'));
@@ -170,7 +185,9 @@ budget:
     );
     expect(logger.eventsOf('config.session.project'), isEmpty);
     final outside = logger.eventsOf('config.session.outside_root').single;
-    expect(outside.fields['cwd'], other);
+    // Событие рантайма пишет `cwd` сессии в форме ядра (design.md change
+    // `unify-host-paths`, D10, исключение для существующих событий).
+    expect(outside.fields['cwd'], _corePath(other));
   });
 
   test('--llm-script: no port', () async {
@@ -388,3 +405,10 @@ final class AgentPeerSetup {
   final AcpPeer peer;
   final List<CoreConfig> built;
 }
+
+/// Путь хоста в форме ядра: так его пишут события рантайма (`/c/Users/x/b` на
+/// Windows; на POSIX без изменений).
+String _corePath(String hostPath) => switch (localHostPaths.toCore(hostPath)) {
+  Ok(:final value) => value,
+  Err() => throw StateError('not a host path: $hostPath'),
+};

@@ -4,10 +4,15 @@ import 'package:codelab_client_acp/codelab_client_acp.dart';
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 
 import '../backend/agent_backend.dart';
+import '../background/background_events.dart';
+import '../background/background_outputs.dart';
 import '../connection/connection_profile.dart';
 import '../connection/connection_view.dart';
 import '../connection/transport_resolver.dart';
 import '../diagnostics/diagnostics.dart';
+import '../operations/session_operations.dart';
+import '../organization/archive_resolution.dart';
+import '../organization/session_organization.dart';
 import '../protocol/protocol_frame_log.dart';
 import '../queue/prompt_queue.dart';
 import '../restore/workspace_restorer.dart';
@@ -23,6 +28,7 @@ import '../usage/usage_ledger_models.dart';
 import '../usage/usage_models.dart';
 import 'client_workspace_exception.dart';
 import 'workspace_state.dart';
+import 'workspace_target.dart';
 
 /// Рабочее пространство клиента ACP: одно соединение с агентом и его сессии.
 ///
@@ -48,6 +54,16 @@ abstract interface class ClientWorkspace {
     required List<TransportResolver> resolvers,
     WorkspaceSnapshotStore? snapshots,
 
+    /// Хранилище организации сессий (закрепление, `archivedLocal`; change
+    /// `add-session-management-actions`, D4). Без него организация живёт
+    /// только в памяти запуска.
+    SessionOrganizationStore? organization,
+
+    /// Выбор провайдера session-операций по профилю (D12). По умолчанию —
+    /// ACP-провайдер для любого профиля: embedded, stdio и ws идут одним
+    /// путём поверх соединения.
+    SessionOperationsResolver? sessionOperations,
+
     /// Часы kit для времени работающих строк панели Agents (D49 Т3); по
     /// умолчанию `DateTime.now`, тесты передают поддельные.
     DateTime Function()? clock,
@@ -57,6 +73,10 @@ abstract interface class ClientWorkspace {
     /// `AcpClientApplication`; секретов, сумм и текста уведомлений в записях
     /// нет.
     Logger? logger,
+
+    /// Окно публикации вывода фоновых задач (D17, Q22): по умолчанию то же,
+    /// что окно STO (`AcpClientApplication.defaultTerminalOutputInterval`).
+    Duration? backgroundOutputInterval,
   }) = DefaultClientWorkspace;
 
   WorkspaceState get current;
@@ -74,8 +94,10 @@ abstract interface class ClientWorkspace {
   /// — диагностика, а не ошибка подключения (design D3 change
   /// `add-session-list-and-reload`).
   ///
-  /// Если сессии уже открыты (повторный Connect, в том числе к другому
-  /// агенту), они, как после [reconnect], загружаются заново через
+  /// При смене назначения с участием удалённого профиля хост до вызова
+  /// подтверждает закрытие текущих вкладок и потерю очередей (D4).
+  /// В пределах [WorkspaceTarget.sameWorkspaceAs] открытые сессии, как
+  /// после [reconnect], загружаются заново через
   /// `session/load` или становятся [SessionStatusView.detached].
   ///
   /// Повторный [connect] или [reconnect], пока прежний ещё идёт (например,
@@ -98,7 +120,10 @@ abstract interface class ClientWorkspace {
   /// * [profile] — профиль старта, иначе профиль текущего или последнего
   ///   соединения; без профиля — [ClientWorkspaceException], резолверы не
   ///   вызываются.
-  /// * `Connected` — no-op для любой [directory], без запросов к агенту.
+  /// * Для удалённого назначения [directory] обязана совпасть с папкой
+  ///   профиля. Смена назначения с участием удалённого профиля начинает
+  ///   новую попытку через [connect]. Далее — правила для одной цели.
+  /// * `Connected` — no-op, без запросов к агенту.
   /// * Идёт попытка (`Connecting`, `Reconnecting`) — возвращается её
   ///   `Future` (single-flight, `concurrency.md` §29–§30); корень процесса
   ///   задаёт первый триггер, [directory] повторного вызова не важна. Если
@@ -148,6 +173,58 @@ abstract interface class ClientWorkspace {
   Future<SessionHandle> newSession({String? cwd, bool activate = true});
 
   SessionHandle? session(SessionId id);
+
+  /// Закрепляет или открепляет сессию [id] на этом клиенте: работает по
+  /// `sessionId` без загрузки сессии и без смены активной (D14). Состояние
+  /// ведёт и персистит ядро клиента (`SessionOrganizationStore`), хост только
+  /// вызывает метод и читает `isPinned` из [WorkspaceState.sessions] и
+  /// `SessionView`. Закрепление сохраняет снимок `{title, cwd, updatedAt}`,
+  /// по которому закреплённая, но не подгруженная сессия показывается строкой
+  /// [SessionStatusView.notLoaded] (D7).
+  ///
+  /// Без соединения (нет идентичности агента) или для неизвестной сессии —
+  /// [ClientWorkspaceException]. Сбой записи — диагностика, а не исключение:
+  /// состояние в памяти уже применено.
+  Future<void> setSessionPinned(SessionId id, bool pinned);
+
+  /// Провайдер агент-сторонних операций над сессией (list/load/rename/
+  /// archive/delete) и набор возможностей текущего соединения (design.md
+  /// change `add-session-management-actions`, D12). Хост по
+  /// `capabilities` решает, предлагать ли пункт для не загруженной строки,
+  /// у которой нет `SessionView`; набор пересчитывается на каждом поколении
+  /// соединения, поэтому его читают заново, а не хранят.
+  SessionOperationsProvider get sessionOperations;
+
+  /// Переименовывает сессию [id] по `sessionId` БЕЗ загрузки и без смены
+  /// активной (D14): `_codelab/session/rename` с `cwd` сессии.
+  ///
+  /// Заголовок открытой сессии обновляется из `session_info_update` агента;
+  /// для не открытой живого события нет, поэтому по ответу kit
+  /// подменяет заголовок в строке `session/list` (тот же единственный
+  /// источник; второго не заводится), а следующий `session/list` его
+  /// согласует. Пустой заголовок, неизвестная сессия и агент без
+  /// `sessionActions` — [ClientWorkspaceException] без обращения к агенту;
+  /// ошибка агента — `SessionActionException`.
+  Future<void> renameSession(SessionId id, String title);
+
+  /// Архивирует или возвращает из архива сессию [id] без загрузки (D4, D14).
+  ///
+  /// При подтверждённом `sessionActions` — `_codelab/session/archive`, и
+  /// `isArchived` берётся из признака агента; без расширения запрос не
+  /// отправляется, а в `SessionOrganizationStore` ставится client-local
+  /// `archivedLocal` (деградация, нужен профиль подключения). Активную сессию
+  /// метод не меняет: стартовый экран при архиве активной — дело хоста.
+  Future<void> archiveSession(SessionId id, bool archived);
+
+  /// Удаляет сессию [id] по `sessionId` без загрузки (D2, D14):
+  /// `_codelab/session/delete` с `cwd` сессии.
+  ///
+  /// При успехе сессия уходит из списка и состояния, её запись очищается из
+  /// `SessionOrganizationStore`, активная становится «нет активной», а её id
+  /// попадает в tombstone поколения: поздний `session_info_update` и страница
+  /// `session/list` её не воскрешают (§9). Занятая сессия —
+  /// `SessionActionException` с `isBusy`; список не меняется.
+  Future<void> deleteSession(SessionId id);
 
   /// Открывает сессию агента [id] через `session/load`: транскрипт строится
   /// из реплея с нуля, строка списка из [SessionStatusView.notLoaded]
@@ -223,6 +300,18 @@ abstract interface class ClientWorkspace {
   /// загрузки сессии. Ошибки агента не бросаются: они — состояние `failed`.
   Future<void> refreshUsageLedger(SessionId id, {bool rebuild = false});
 
+  /// Останавливает фоновую задачу вызова [toolCallId] сессии [sessionId] по
+  /// просьбе пользователя: `_codelab/background/kill` с `jobId` из метки
+  /// вызова (change `stream-background-job-output`, D13, D14).
+  ///
+  /// Почему здесь, а не только на [SessionHandle]: хосту достаточно
+  /// `ToolCallView.canStopBackground` и пары id строки вызова; `jobId` UI не
+  /// знает. Запрос уходит только при `canStopBackground == true`; для
+  /// неизвестной сессии или вызова, которому остановка недоступна, —
+  /// [ClientWorkspaceException] без запроса. Ошибка агента —
+  /// `BackgroundKillException` (диагностика пишется).
+  Future<void> stopBackgroundJob(SessionId sessionId, ToolCallId toolCallId);
+
   /// Исходы ходов всех сессий — и отправленных хостом, и ушедших из
   /// очереди сами; доставляются синхронно.
   Stream<PromptOutcome> get promptOutcomes;
@@ -296,6 +385,16 @@ abstract interface class SessionHandle {
   /// no-op. Показываемое значение приходит из ответа агента, а не
   /// выставляется заранее. Ошибка — диагностика и исключение вызывающему.
   Future<void> setConfigOption(String configId, String valueId);
+
+  /// Останавливает фоновую задачу вызова [toolCallId] по просьбе
+  /// пользователя: `_codelab/background/kill` (change
+  /// `stream-background-job-output`, D13, D14).
+  ///
+  /// Только при `ToolCallView.canStopBackground` вызова; иначе
+  /// [ClientWorkspaceException] без запроса. Результат на представление не
+  /// влияет напрямую: завершение показывает `_codelab/background/exit`.
+  /// Ошибка агента — `BackgroundKillException` (диагностика пишется).
+  Future<void> stopBackgroundJob(ToolCallId toolCallId);
 }
 
 /// Реализация [ClientWorkspace] по умолчанию.
@@ -304,9 +403,19 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     required AgentBackend backend,
     required List<TransportResolver> resolvers,
     WorkspaceSnapshotStore? snapshots,
+    SessionOrganizationStore? organization,
+    SessionOperationsResolver? sessionOperations,
     DateTime Function()? clock,
     Logger? logger,
+    Duration? backgroundOutputInterval,
   }) : clock = clock ?? DateTime.now,
+       _backgroundOutputInterval =
+           backgroundOutputInterval ??
+           AcpClientApplication.defaultTerminalOutputInterval,
+       _localOrganization = organization,
+       _snapshots = snapshots,
+       _operationsResolver =
+           sessionOperations ?? const AcpSessionOperationsResolver(),
        _backend = backend,
        _resolvers = List.unmodifiable(resolvers),
        _logger = (logger ?? StructuredLogLogger('codelab_client_core')).bind({
@@ -320,6 +429,9 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     );
     _sessionSubscription = backend.sessionChanges.listen(_handleSession);
     _usageSubscription = backend.usageNotifications.listen(_handleUsage);
+    _backgroundSubscription = backend.backgroundNotifications.listen(
+      _handleBackground,
+    );
     protocolFrames = ProtocolFrameLog(backend: backend, logger: _logger);
   }
 
@@ -331,6 +443,152 @@ final class DefaultClientWorkspace implements ClientWorkspace {
 
   /// Восстановление и запись снимка; `null` — хранилища снимка нет.
   WorkspaceRestorer? _restorer;
+
+  /// Хранилище организации сессий; `null` — только память запуска.
+  final SessionOrganizationStore? _localOrganization;
+  final WorkspaceSnapshotStore? _snapshots;
+  SessionOrganizationStore? get _organizationStore =>
+      _current.profile?.isRemote == true ? null : _localOrganization;
+
+  /// Поколение назначения, в отличие от попытки, переживает reconnect.
+  int _destination = 0;
+  Future<void>? _retiring;
+
+  /// D4. Запоминаем параметры до первого await. Обёртки Freezed запрещают
+  /// менять список через геттер, но исходная коллекция остаётся у хоста.
+  ConnectionProfile _freeze(ConnectionProfile profile) =>
+      profile is StdioProfile
+      ? profile.copyWith(
+          args: List.unmodifiable(profile.args),
+          env: Map.unmodifiable(profile.env),
+        )
+      : profile;
+
+  String _directory(ConnectionProfile? profile, String path) {
+    final remote = profile?.remoteCwd;
+    if (remote == null) return path;
+    if (!remote.matches(path) ||
+        profile is StdioProfile && profile.runInProjectDirectory) {
+      throw const ClientWorkspaceException(
+        'The remote profile requires its own project directory.',
+      );
+    }
+    return remote.value;
+  }
+
+  /// Отвязка синхронна: подписчик первой публикации с новым профилем
+  /// никогда не увидит старый id. Завершения записей ждём до открытия.
+  void _switchDestination(ConnectionProfile profile) {
+    _destination++;
+    _listRequest++;
+    _listing = null;
+    _nextCursor = null;
+    _listed.clear();
+    _loading.clear();
+    _reloading.clear();
+    _ledgerFlights.clear();
+    _pendingUsage.clear();
+    _pendingBackground.clear();
+    _pendingBackgroundBytes.clear();
+    _operations = null;
+    _operationsProfile = null;
+    _orgEntries.clear();
+    _orgIdentity = null;
+    _unread.clear();
+    _agentArchived.clear();
+    _tombstones.clear();
+    _capabilities = const AgentCapabilities();
+    _order.clear();
+    final retiring = <Future<void>>[
+      ?_retiring,
+      if (_backendAttempt > 0) Future<void>.sync(_backend.disconnectWorkspace),
+      ?_restorer?.retire(),
+      for (final handle in _handles.values) handle.close(),
+    ];
+    _backendAttempt = 0;
+    _handles.clear();
+    protocolFrames.setTrace(false);
+    protocolFrames.clear();
+    _restorer = null;
+    final snapshots = _snapshots;
+    if (!profile.isRemote && snapshots != null) {
+      // Хост явно выбрал локальный проект. Восстановление старых вкладок
+      // без его участия могло бы вернуть другой проект.
+      _restorer = WorkspaceRestorer(snapshots, _RestoreHostAdapter(this))
+        ..skip();
+    }
+    if (retiring.isNotEmpty) {
+      final barrier = Future.wait(retiring).then<void>((_) {});
+      _retiring = barrier;
+      unawaited(_observeRetirement(barrier));
+    }
+  }
+
+  /// Наблюдаем сразу: без резолвера connect завершается до ожидания.
+  /// Активная попытка получает ошибку из самого barrier. Следующий запуск
+  /// ждёт только незавершённое закрытие, включая параллельную смену цели.
+  Future<void> _observeRetirement(Future<void> barrier) async {
+    Object? failure;
+    try {
+      await barrier;
+    } on Object catch (error) {
+      failure = error;
+    } finally {
+      if (identical(_retiring, barrier)) _retiring = null;
+    }
+    // Поток синхронный: подписчик может повторить connect уже в обработчике
+    // диагностики. Завершённое закрытие к этому моменту отвязано.
+    if (failure != null) {
+      _report(
+        WorkspaceDiagnostic(
+          severity: DiagnosticSeverity.error,
+          source: 'disconnect',
+          message:
+              'Failed to close workspace: ${_diagnosticFailureText(failure)}',
+        ),
+      );
+    }
+  }
+
+  /// Организация сессий текущей идентичности агента ([_orgIdentity] — id
+  /// профиля): кэш, потому что проекция в `SessionView` синхронна, а порт
+  /// асинхронный. Владелец — это рабочее пространство, Cubit-ы app только
+  /// читают флаги (D4).
+  final _orgEntries = <SessionId, SessionOrganizationEntry>{};
+  String? _orgIdentity;
+
+  /// Хвост очереди записей организации: записи не накладываются и идут по
+  /// порядку; ошибка записи уходит в диагностику, очередь продолжается.
+  Future<void> _orgTail = Future<void>.value();
+
+  /// Фоновые сессии с непрочитанным результатом. Только память запуска:
+  /// выводится из живого статуса и не персистится (D9).
+  final _unread = <SessionId>{};
+
+  /// Провайдер session-операций текущего профиля (D12): кэшируется, потому
+  /// что `_summaries` обращается к нему на каждую строку.
+  SessionOperationsProvider? _operations;
+  ConnectionProfile? _operationsProfile;
+  final SessionOperationsResolver _operationsResolver;
+
+  /// Признак `archived` по агенту и «номер изменения», при котором он
+  /// получен: страница `session/list`, начатая ДО изменения, не откатывает
+  /// его (§9). Не сбрасывается обрывом и переподключением: пока идёт
+  /// реконнект, архив на агенте не должен «разархивироваться» в списке;
+  /// первая страница нового соединения перезаписывает значения.
+  final _agentArchived = <SessionId, ({bool value, int seq})>{};
+
+  /// Удалённые на этом поколении сессии (сбрасываются со сменой поколения): их кадры и строки страниц
+  /// отбрасываются до смены поколения (spec acp-client-kit, tombstone).
+  final _tombstones = <SessionId>{};
+
+  /// Счётчик изменений признака архива/удаления; страница фиксирует его при
+  /// отправке запроса.
+  var _mutationSeq = 0;
+
+  /// Поколение соединения, к которому относятся [_tombstones]; при
+  /// расхождении с бэкендом они сбрасываются ([_syncActionsGeneration]).
+  var _actionsGeneration = -1;
   var _disposed = false;
   final _states = StreamController<WorkspaceState>.broadcast(sync: true);
   final _outcomes = StreamController<PromptOutcome>.broadcast(sync: true);
@@ -403,6 +661,37 @@ final class DefaultClientWorkspace implements ClientWorkspace {
   /// Подписка на `_codelab/session/usage`: владелец — рабочее пространство,
   /// `dispose` её отменяет (`AGENTS.md` §9).
   late final StreamSubscription<UsageNotification> _usageSubscription;
+
+  /// Подписка на `_codelab/background/output|exit` (D14, D17): владелец —
+  /// рабочее пространство, отменяется в [dispose].
+  late final StreamSubscription<BackgroundNotification> _backgroundSubscription;
+
+  static const _backgroundDecoder = BackgroundEventDecoder();
+
+  /// Уведомления вывода фоновых задач сессии, которую ещё грузят и которой
+  /// нет в рабочем пространстве: догон агента приходит сразу за ответом
+  /// `session/load`, раньше регистрации сессии. Применяются в [_track];
+  /// при сбое загрузки отбрасываются.
+  final _pendingBackground = <SessionId, List<BackgroundEvent>>{};
+
+  /// Окно публикации вывода фоновых задач сессий (D17, Q22).
+  final Duration _backgroundOutputInterval;
+
+  /// Объём ожидающего догона по сессиям (сумма байт текста и условная цена
+  /// события), параллельно [_pendingBackground].
+  final _pendingBackgroundBytes = <SessionId, int>{};
+
+  /// Предел [_pendingBackground] на сессию по объёму, а не по числу событий:
+  /// загрузка короткая, а вывод недоверенный (D18), и 1024 события по 64 КиБ
+  /// дали бы 64 МиБ на загружаемую сессию. 2 МиБ с запасом покрывают кольцо
+  /// агента за короткое окно загрузки; лишнее отбрасывается с
+  /// `background.dropped` (`reason: pending_overflow`), а недостающее
+  /// показывается как пропуск по `offset` (`truncated`).
+  static const _maxPendingBackgroundBytes = 2 * 1024 * 1024;
+
+  /// Условная цена события без текста (`exit`) в [_pendingBackgroundBytes]:
+  /// поток `exit` тоже не может расти без предела.
+  static const _pendingEventCost = 512;
   final Logger _logger;
   static const _usageDecoder = UsageDecoder();
 
@@ -482,6 +771,14 @@ final class DefaultClientWorkspace implements ClientWorkspace {
         ),
       );
     }
+    if (target.remoteCwd?.matches(directory) == false) {
+      return Future.error(
+        const ClientWorkspaceException('Invalid remote project directory.'),
+      );
+    }
+    if (!target.sameWorkspaceAs(_current.profile)) {
+      return connect(target, projectDirectory: directory);
+    }
     switch (_current.connection) {
       case Connected():
         return Future.value();
@@ -515,6 +812,31 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     return attempt;
   }
 
+  /// Выбор раннера терминалов соединения профиля (D6 change
+  /// `show-embedded-exec-output`): раннер от [TerminalRunnerSource] —
+  /// [ConnectionTerminalRunner]; без него встроенный профиль получает
+  /// [NoTerminalRunner] (раннер приложения встроенному агенту не подставляется,
+  /// ENV-6), остальные — [ApplicationTerminalRunner].
+  ///
+  /// Может бросить исключение источника: вызывающий обязан вызывать метод
+  /// внутри `try`, чтобы сбой стал опубликованным состоянием, а не потерялся.
+  TerminalRunnerChoice _terminalChoice(
+    TransportResolver resolver,
+    ConnectionProfile profile,
+  ) {
+    if (profile.isRemote) return const NoTerminalRunner();
+    final source = resolver is TerminalRunnerSource
+        ? resolver as TerminalRunnerSource
+        : null;
+    final runner = source?.terminalRunnerFor(profile);
+    if (runner != null) {
+      return ConnectionTerminalRunner(runner);
+    }
+    return profile is EmbeddedProfile
+        ? const NoTerminalRunner()
+        : const ApplicationTerminalRunner();
+  }
+
   /// Общее тело [connect] и [ensureAgent].
   ///
   /// [agentDirectory] — корень процесса, его получает резолвер;
@@ -524,13 +846,19 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     required String agentDirectory,
     String? projectDirectory,
   }) async {
+    profile = _freeze(profile);
+    agentDirectory = _directory(profile, agentDirectory);
+    if (profile.isRemote) projectDirectory = agentDirectory;
+    final switched = !profile.sameWorkspaceAs(_current.profile);
+    final attempt = ++_attempt;
+    if (switched) _switchDestination(profile);
     final resolver = _resolverFor(profile);
     if (resolver == null) {
       throw _rejectUnsupported(profile, agentDirectory, projectDirectory);
     }
 
     _publish(
-      _current.copyWith(
+      (switched ? const WorkspaceState() : _current).copyWith(
         connection: const ConnectionView.connecting(),
         profile: profile,
         agentDirectory: agentDirectory,
@@ -538,7 +866,6 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       ),
     );
     _transition = _Transition.connecting;
-    final attempt = ++_attempt;
     final baseGeneration = _backend.generation;
     _coreFailure = null;
     // Повторный Connect — новый процесс агента, а то и другой агент из
@@ -551,6 +878,13 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       handle.suspend();
     }
     try {
+      if (_retiring case final retiring?) {
+        await retiring;
+        if (_isStale(attempt)) return;
+      }
+      // До открытия транспорта: сбой источника раннера не должен оставить
+      // открытый транспорт без владельца (§9).
+      final choice = _terminalChoice(resolver, profile);
       final transport = await resolver.open(
         profile,
         projectDirectory: agentDirectory,
@@ -561,7 +895,11 @@ final class DefaultClientWorkspace implements ClientWorkspace {
         return;
       }
       _backendAttempt = attempt;
-      final connectionState = await _backend.connect(transport);
+      final connectionState = await _backend.connect(
+        transport,
+        terminal: choice,
+        remoteWorkspace: profile.isRemote,
+      );
       if (_isStale(attempt)) {
         // Транспорт уже у бэкенда: следующая попытка заменит и закроет его.
         return;
@@ -612,7 +950,27 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     String? projectDirectory,
     String? agentDirectory,
   }) async {
-    final target = profile ?? _current.profile;
+    final requested = profile ?? _current.profile;
+    final target = requested == null ? null : _freeze(requested);
+    if (target != null && target.isRemote) {
+      if (agentDirectory != null) _directory(target, agentDirectory);
+      if (projectDirectory != null) _directory(target, projectDirectory);
+      projectDirectory = target.remoteCwd!.value;
+      agentDirectory = projectDirectory;
+    }
+    if (target != null &&
+        (_retiring != null || !target.sameWorkspaceAs(_current.profile))) {
+      if (projectDirectory == null) {
+        throw const ClientWorkspaceException(
+          'Select a local project before switching.',
+        );
+      }
+      return _connect(
+        target,
+        agentDirectory: projectDirectory,
+        projectDirectory: projectDirectory,
+      );
+    }
     // Корень процесса (D15): явный `agentDirectory`, затем папка проекта из
     // параметра (путь CLI задаёт обе), затем прежний корень и проект.
     final directory =
@@ -648,8 +1006,13 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       handle.suspend();
     }
     try {
+      // Внутри `try`: сбой источника раннера публикуется как ошибка
+      // переподключения, а не теряется после `suspend` сессий (§9, §12).
+      final choice = _terminalChoice(resolver, target);
       final connectionState = await _backend.reconnect(
         ReconnectCommand(
+          terminal: choice,
+          remoteWorkspace: target.isRemote,
           transportFactory: () async {
             final transport = await resolver.open(
               target,
@@ -772,9 +1135,13 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       );
     }
 
+    final destination = _destination;
     final session = await _backend.createSession(
-      CreateSessionCommand(cwd: directory),
+      CreateSessionCommand(cwd: _directory(_current.profile, directory)),
     );
+    if (_destination != destination) {
+      throw const ClientWorkspaceException('Workspace changed.');
+    }
     final handle = _track(session);
     _publish(
       _current.copyWith(
@@ -789,6 +1156,17 @@ final class DefaultClientWorkspace implements ClientWorkspace {
 
   @override
   SessionHandle? session(SessionId id) => _handles[id];
+
+  @override
+  Future<void> stopBackgroundJob(SessionId sessionId, ToolCallId toolCallId) {
+    final handle = _handles[sessionId];
+    if (handle == null) {
+      return Future.error(
+        ClientWorkspaceException('Unknown session ${sessionId.value}.'),
+      );
+    }
+    return handle.stopBackgroundJob(toolCallId);
+  }
 
   @override
   Future<void> refreshUsageLedger(SessionId id, {bool rebuild = false}) {
@@ -849,6 +1227,7 @@ final class DefaultClientWorkspace implements ClientWorkspace {
         // же поколении. Оставлена на случай будущего источника возможностей
         // без смены поколения; отдельного теста у неё нет (недостижима).
         if (_disposed ||
+            !identical(_handles[handle.id], handle) ||
             !_ledgerDeclared ||
             handle.ledgerEpoch != epoch ||
             _backend.generation != generation) {
@@ -868,7 +1247,9 @@ final class DefaultClientWorkspace implements ClientWorkspace {
         }
       }
     } finally {
-      _ledgerFlights.remove(handle.id);
+      if (identical(_ledgerFlights[handle.id], flight)) {
+        _ledgerFlights.remove(handle.id);
+      }
       flight.queued?.complete();
     }
   }
@@ -976,6 +1357,14 @@ final class DefaultClientWorkspace implements ClientWorkspace {
 
   @override
   Future<SessionHandle> loadSession(SessionId id, {required String cwd}) {
+    if (_current.profile?.isRemote == true) {
+      try {
+        _cwdOf(id);
+        cwd = _directory(_current.profile, cwd);
+      } on ClientWorkspaceException catch (error) {
+        return Future.error(error);
+      }
+    }
     final inFlight = _loading[id];
     if (inFlight != null) {
       return inFlight;
@@ -994,7 +1383,9 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     }
     final loading = _loadAndResume(id, cwd);
     _loading[id] = loading;
-    return loading.whenComplete(() => _loading.remove(id));
+    return loading.whenComplete(() {
+      if (identical(_loading[id], loading)) _loading.remove(id);
+    });
   }
 
   /// Загрузка по запросу хоста. `detached`-сессия после успешного
@@ -1005,8 +1396,10 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     final attempt = _attempt;
     final wasDetached = _handles[id]?.isDetached ?? false;
     final handle = await _load(id, cwd);
-    // Соединение могло смениться во время загрузки: новая попытка сама
-    // перезагрузит сессию (§9).
+    // Соединение могло смениться во время загрузки: `_load` тогда уже бросил
+    // `_StaleSessionLoadException`, досюда управление не доходит. Проверка
+    // остаётся для смены поколения уже после возврата `_load`; новая попытка
+    // сама перезагрузит сессию (§9).
     if (wasDetached && !_isStale(attempt)) {
       _handles[id]?.resume();
       _publish(_current.copyWith(sessions: _summaries()));
@@ -1015,20 +1408,45 @@ final class DefaultClientWorkspace implements ClientWorkspace {
   }
 
   Future<SessionHandle> _load(SessionId id, String cwd) async {
+    final destination = _destination;
     _reloading.add(id);
     // Сброс расхода и журнала — В НАЧАЛЕ загрузки, до отправки запроса (D10):
     // снимок `load` приходит после ответа, но может быть обработан раньше
     // обновления сессии по ответу, и сброс по ответу его стёр бы.
     _handles[id]?.beginLoad();
+    // Поколение отправки: ответ прежнего соединения не применяется (§9).
+    _syncActionsGeneration();
+    final generation = _backend.generation;
     try {
       final session = await _backend.loadSession(
         LoadSessionCommand(sessionId: id, cwd: cwd),
       );
+      // Сессию могли удалить (tombstone) или соединение сменилось, пока
+      // шёл `session/load`: поздний ответ не регистрирует handle и не
+      // возвращает строку в список (§9, D22). AcpSession — значение без
+      // ресурсов, закрывать нечего; вызывающий получает типизированную
+      // ошибку, а не handle удалённой сессии.
+      if (destination != _destination || _isStaleAction(id, generation)) {
+        throw _StaleSessionLoadException(
+          'Session ${id.value} was deleted or the connection changed '
+          'while it was loading.',
+        );
+      }
       // Строка `session/list` остаётся: из неё заголовок и время изменения,
       // а дубля нет — открытая сессия в [_summaries] вытесняет её.
       final handle = _track(session);
       _publish(_current.copyWith(sessions: _summaries()));
       return handle;
+    } on _StaleSessionLoadException {
+      // Ожидаемая гонка с удалением пользователя или со сменой соединения:
+      // не сбой, поэтому без error-диагностики (§16); след — debug-лог.
+      _logger
+          .withCorrelation(
+            sessionId: id.value,
+            connectionGeneration: generation,
+          )
+          .debug('session.load.stale');
+      rethrow;
     } on Object catch (error) {
       _report(
         WorkspaceDiagnostic(
@@ -1036,22 +1454,26 @@ final class DefaultClientWorkspace implements ClientWorkspace {
           source: 'session',
           message:
               'Failed to load ACP session ${id.value}: '
-              '${describeFailure(error)}',
+              '${_diagnosticFailureText(error)}',
         ),
       );
       rethrow;
     } finally {
-      _reloading.remove(id);
-      // Сессия не зарегистрирована (сбой загрузки): ожидавший снимок
-      // отбрасывается, состояние рабочего пространства не меняется (D10).
-      final dropped = _pendingUsage.remove(id);
-      if (dropped != null) {
-        _logger
-            .withCorrelation(
-              sessionId: id.value,
-              connectionGeneration: dropped.generation,
-            )
-            .debug('usage.unknown_session');
+      if (destination == _destination) {
+        _reloading.remove(id);
+        // Сессия не зарегистрирована (сбой загрузки): ожидавший снимок
+        // отбрасывается, состояние рабочего пространства не меняется (D10).
+        _pendingBackground.remove(id);
+        _pendingBackgroundBytes.remove(id);
+        final dropped = _pendingUsage.remove(id);
+        if (dropped != null) {
+          _logger
+              .withCorrelation(
+                sessionId: id.value,
+                connectionGeneration: dropped.generation,
+              )
+              .debug('usage.unknown_session');
+        }
       }
     }
   }
@@ -1084,6 +1506,10 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     _listing = null;
     _listed.clear();
     _nextCursor = null;
+    await _loadOrganization(request);
+    if (request != _listRequest) {
+      return;
+    }
     if (_capabilities.sessionCapabilities.list == null ||
         _current.projectDirectory == null) {
       _publish(
@@ -1095,6 +1521,9 @@ final class DefaultClientWorkspace implements ClientWorkspace {
   }
 
   Future<void> _fetchPage(String? cursor, int request) async {
+    // Номер изменения на момент запроса: страница не откатывает то, что
+    // изменилось позже (признак архива из апдейта или ответа, §9).
+    final startSeq = _mutationSeq;
     try {
       final page = await _backend.listSessions(
         cwd: _current.projectDirectory,
@@ -1103,9 +1532,21 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       if (request != _listRequest) {
         return;
       }
+      _syncActionsGeneration();
       for (final info in page.sessions) {
+        if (_current.profile?.remoteCwd?.matches(info.cwd) == false) continue;
+        // Удалённая на этом поколении сессия не возвращается поздней
+        // страницей (tombstone).
+        if (_tombstones.contains(info.sessionId)) {
+          continue;
+        }
         _listed.putIfAbsent(info.sessionId, () => info);
+        final known = _agentArchived[info.sessionId];
+        if (known == null || known.seq <= startSeq) {
+          _agentArchived[info.sessionId] = (value: info.archived, seq: 0);
+        }
       }
+      _syncAllOrganization();
       _nextCursor = page.nextCursor;
     } on Object catch (error) {
       if (request != _listRequest) {
@@ -1115,7 +1556,8 @@ final class DefaultClientWorkspace implements ClientWorkspace {
         WorkspaceDiagnostic(
           severity: DiagnosticSeverity.error,
           source: 'session',
-          message: 'Failed to list ACP sessions: ${describeFailure(error)}',
+          message:
+              'Failed to list ACP sessions: ${_diagnosticFailureText(error)}',
         ),
       );
     }
@@ -1136,13 +1578,477 @@ final class DefaultClientWorkspace implements ClientWorkspace {
   }
 
   @override
-  Future<String?> restoreProject() async => await _restorer?.readProject();
+  Future<void> setSessionPinned(SessionId id, bool pinned) async {
+    final identity = _requireOrgIdentity('pin a session');
+    final row = _summaries().where((row) => row.id == id).firstOrNull;
+    if (row == null) {
+      throw ClientWorkspaceException('Unknown session ${id.value}.');
+    }
+    final base =
+        _orgEntries[id] ??
+        SessionOrganizationEntry(identity: identity, sessionId: id);
+    _putEntry(
+      base.copyWith(
+        pinned: pinned,
+        snapshot: pinned
+            ? SessionRowSnapshot(
+                title: row.title,
+                cwd: row.cwd,
+                updatedAt: row.updatedAt,
+              )
+            : null,
+        clearSnapshot: !pinned,
+      ),
+    );
+    _syncOrganization(id);
+    _publish(_current.copyWith(sessions: _summaries()));
+    await _orgTail;
+  }
+
+  /// Идентичность агента для записи организации; без профиля —
+  /// [ClientWorkspaceException]. Смена идентичности сбрасывает кэш записей.
+  String _requireOrgIdentity(String action) {
+    final identity = _current.profile?.id;
+    if (identity == null) {
+      throw ClientWorkspaceException(
+        'Cannot $action: no agent connection profile.',
+      );
+    }
+    if (_orgIdentity != identity) {
+      _orgEntries.clear();
+      _orgIdentity = identity;
+    }
+    return identity;
+  }
+
+  /// Каталог сессии [id] для by-id запроса: открытая, строка `session/list`
+  /// или снимок закреплённой. Неизвестная — [ClientWorkspaceException]:
+  /// `cwd` агент проверяет на абсолютность, подставлять его самим нельзя.
+  String _cwdOf(SessionId id) {
+    _syncActionsGeneration();
+    final cwd =
+        _handles[id]?.cwd ?? _listed[id]?.cwd ?? _entryOf(id)?.snapshot?.cwd;
+    if (cwd == null || _tombstones.contains(id)) {
+      throw ClientWorkspaceException('Unknown session ${id.value}.');
+    }
+    return _directory(_current.profile, cwd);
+  }
+
+  /// Ответ запроса принадлежит прежнему соединению или сессия удалена:
+  /// результат не применяется (§9).
+  bool _isStaleAction(SessionId id, int generation) {
+    _syncActionsGeneration();
+    return generation != _backend.generation || _tombstones.contains(id);
+  }
+
+  /// Debug-след by-id операции: `session.action.done` или
+  /// `session.action.stale` (ответ прежнего поколения или удалённой сессии
+  /// отброшен). Только `session_id`, поколение и операция, без заголовков и
+  /// секретов (§16). Ожидаемое — не сбой, поэтому не диагностика, как и
+  /// `session.load.stale`.
+  void _logSessionAction(
+    String event,
+    String operation,
+    SessionId id,
+    int generation,
+  ) {
+    _logger
+        .withCorrelation(sessionId: id.value, connectionGeneration: generation)
+        .debug(event, context: {'operation': operation});
+  }
+
+  /// Диагностика сбоя by-id операции. `sessionBusy` — ожидаемый отказ,
+  /// который хост показывает сам, шума в диагностике он не даёт.
+  void _reportSessionAction(String operation, SessionId id, Object error) {
+    if (error is SessionActionException && error.isBusy) {
+      return;
+    }
+    final cause = error is SessionActionException
+        ? (error.cause ?? error)
+        : error;
+    _report(
+      WorkspaceDiagnostic(
+        severity: DiagnosticSeverity.error,
+        source: 'session',
+        message:
+            'Failed to $operation session ${id.value}: '
+            '${_diagnosticFailureText(cause)}',
+      ),
+    );
+  }
+
+  @override
+  Future<void> renameSession(SessionId id, String title) async {
+    final trimmed = title.trim();
+    if (trimmed.isEmpty) {
+      throw const ClientWorkspaceException(
+        'A session title must not be empty.',
+      );
+    }
+    final destination = _destination;
+    final cwd = _cwdOf(id);
+    final SessionActionReply reply;
+    try {
+      reply = await sessionOperations.rename(id, cwd: cwd, title: trimmed);
+    } on SessionOperationUnsupportedException {
+      rethrow;
+    } on Object catch (error) {
+      _reportSessionAction('rename', id, error);
+      rethrow;
+    }
+    if (destination != _destination || _isStaleAction(id, reply.generation)) {
+      _logSessionAction('session.action.stale', 'rename', id, reply.generation);
+      return;
+    }
+    _logSessionAction('session.action.done', 'rename', id, reply.generation);
+    // Не открытая сессия живого `session_info_update` не получит: заголовок
+    // подменяется в той же строке списка, а следующий `session/list` его
+    // согласует (D1, D14).
+    final listed = _listed[id];
+    if (listed != null) {
+      _listed[id] = listed.copyWith(title: trimmed);
+    }
+    final entry = _entryOf(id);
+    final snapshot = entry?.snapshot;
+    if (entry != null &&
+        entry.pinned &&
+        snapshot != null &&
+        !_handles.containsKey(id) &&
+        listed == null) {
+      _putEntry(
+        entry.copyWith(
+          snapshot: SessionRowSnapshot(
+            title: trimmed,
+            cwd: snapshot.cwd,
+            updatedAt: snapshot.updatedAt,
+          ),
+        ),
+      );
+    }
+    _publish(_current.copyWith(sessions: _summaries()));
+  }
+
+  @override
+  Future<void> archiveSession(SessionId id, bool archived) async {
+    final destination = _destination;
+    final cwd = _cwdOf(id);
+    final SessionArchiveResult result;
+    try {
+      result = await sessionOperations.archive(
+        id,
+        cwd: cwd,
+        archived: archived,
+      );
+    } on Object catch (error) {
+      _reportSessionAction('archive', id, error);
+      rethrow;
+    }
+    if (destination != _destination) return;
+    switch (result.target) {
+      case SessionArchiveTarget.agent:
+        if (_isStaleAction(id, result.generation)) {
+          _logSessionAction(
+            'session.action.stale',
+            'archive',
+            id,
+            result.generation,
+          );
+          return;
+        }
+        _logSessionAction(
+          'session.action.done',
+          'archive',
+          id,
+          result.generation,
+        );
+        // Источник истины — агент: запись организации не трогается (D4).
+        _agentArchived[id] = (value: archived, seq: ++_mutationSeq);
+      case SessionArchiveTarget.clientLocal:
+        final identity = _requireOrgIdentity('archive a session locally');
+        _logSessionAction(
+          'session.action.done',
+          'archive',
+          id,
+          result.generation,
+        );
+        _putEntry(
+          (_orgEntries[id] ??
+                  SessionOrganizationEntry(identity: identity, sessionId: id))
+              .copyWith(archivedLocal: archived),
+        );
+    }
+    _syncOrganization(id);
+    // Архив активной сессии снимает активную в состоянии kit (как
+    // `deleteSession`): иначе хост сам показал бы стартовый экран, а
+    // `WorkspaceRestorer.observe` записал бы архивную сессию активной в снимок
+    // и после перезапуска она вернулась бы (change
+    // `add-session-management-actions`, spec acp-client-kit «Архив активной
+    // сессии снимает активную»; AGENTS.md клиента §8: хост только отображает).
+    // Разархивирование и архив неактивной активную сессию не трогают.
+    final clearsActive = archived && _current.activeSessionId == id;
+    _publish(
+      clearsActive
+          ? _current.copyWith(activeSessionId: null, sessions: _summaries())
+          : _current.copyWith(sessions: _summaries()),
+    );
+    await _orgTail;
+  }
+
+  @override
+  Future<void> deleteSession(SessionId id) async {
+    final destination = _destination;
+    final cwd = _cwdOf(id);
+    // Идентичность фиксируется ДО await: пока шёл запрос, профиль мог смениться,
+    // и очистка хранилища по новой идентичности стёрла бы чужую запись.
+    final identity = _orgIdentity ?? _current.profile?.id;
+    final SessionActionReply reply;
+    try {
+      reply = await sessionOperations.delete(id, cwd: cwd);
+    } on SessionOperationUnsupportedException {
+      rethrow;
+    } on Object catch (error) {
+      _reportSessionAction('delete', id, error);
+      rethrow;
+    }
+    if (destination != _destination) return;
+    final stale = _isStaleAction(id, reply.generation);
+    // Агент сессию уже удалил, поэтому персистентная очистка нужна и при
+    // устаревшем ответе (прежнее поколение или параллельный delete): иначе
+    // закрепление и запись снимка пережили бы удаление. Меняется только
+    // состояние в памяти — оно уже принадлежит новому поколению (§9), поэтому
+    // `_orgEntries` здесь не трогаем: строка в памяти относится к текущей
+    // идентичности, а очищается хранилище прежней (идентичность взята до await).
+    if (stale) {
+      _logSessionAction('session.action.stale', 'delete', id, reply.generation);
+      _restorer?.forget(id);
+      final store = _organizationStore;
+      if (store != null && identity != null) {
+        _enqueueOrganization(() => store.remove(identity, id));
+      }
+      await _orgTail;
+      return;
+    }
+    _logSessionAction('session.action.done', 'delete', id, reply.generation);
+    _tombstones.add(id);
+    // Снимок восстановления забывает id (D22): иначе строка из снимка
+    // прошлого запуска вернулась бы призраком `notLoaded` после перезапуска.
+    _restorer?.forget(id);
+    _mutationSeq++;
+    final handle = _handles.remove(id);
+    _order.remove(id);
+    _listed.remove(id);
+    _unread.remove(id);
+    _loading.remove(id);
+    _pendingUsage.remove(id);
+    _pendingBackground.remove(id);
+    _pendingBackgroundBytes.remove(id);
+    _ledgerFlights.remove(id);
+    _agentArchived.remove(id);
+    // Запись организации (закрепление, `archivedLocal`, снимок) стирается:
+    // иначе закреплённая удалённая сессия вернулась бы строкой «not loaded».
+    final store = _organizationStore;
+    _orgEntries.remove(id);
+    if (store != null && identity != null) {
+      _enqueueOrganization(() => store.remove(identity, id));
+    }
+    _publish(
+      _current.copyWith(
+        activeSessionId: _current.activeSessionId == id
+            ? null
+            : _current.activeSessionId,
+        sessions: _summaries(),
+      ),
+    );
+    await handle?.close();
+    await _orgTail;
+  }
+
+  /// Запись организации сессии в кэш и (через очередь) в хранилище; пустая
+  /// запись удаляется.
+  void _putEntry(SessionOrganizationEntry entry) {
+    final store = _organizationStore;
+    if (entry.isEmpty) {
+      _orgEntries.remove(entry.sessionId);
+      if (store != null) {
+        _enqueueOrganization(
+          () => store.remove(entry.identity, entry.sessionId),
+        );
+      }
+      return;
+    }
+    _orgEntries[entry.sessionId] = entry;
+    if (store != null) {
+      _enqueueOrganization(() => store.put(entry));
+    }
+  }
+
+  void _enqueueOrganization(Future<void> Function() operation) {
+    _orgTail = _orgTail
+        .then((_) => operation())
+        .then<void>(
+          (_) {},
+          onError: (Object error) => _report(
+            WorkspaceDiagnostic(
+              severity: DiagnosticSeverity.error,
+              source: 'session',
+              message:
+                  'Failed to save session organization: '
+                  '${_diagnosticFailureText(error)}',
+            ),
+          ),
+        );
+  }
+
+  /// Загружает организацию сессий идентичности текущего профиля до первой
+  /// страницы списка: закреплённые строки «not loaded» должны попасть в тот
+  /// же снимок состояния. Поздний результат прежней попытки ([request] не
+  /// текущий) кэш не трогает (`AGENTS.md` §9).
+  Future<void> _loadOrganization(int request) async {
+    final identity = _current.profile?.id;
+    if (identity == null) {
+      return;
+    }
+    if (_orgIdentity != identity) {
+      _orgEntries.clear();
+      _orgIdentity = identity;
+    }
+    final store = _organizationStore;
+    if (store == null) {
+      return;
+    }
+    // После записей, поставленных в очередь раньше: загрузка не воскрешает
+    // только что снятое закрепление.
+    await _orgTail;
+    final List<SessionOrganizationEntry> loaded;
+    try {
+      loaded = await store.load(identity);
+    } on Object catch (error) {
+      _report(
+        WorkspaceDiagnostic(
+          severity: DiagnosticSeverity.error,
+          source: 'session',
+          message:
+              'Failed to load session organization: '
+              '${_diagnosticFailureText(error)}',
+        ),
+      );
+      return;
+    }
+    if (request != _listRequest || _orgIdentity != identity) {
+      return;
+    }
+    for (final entry in loaded) {
+      _orgEntries.putIfAbsent(entry.sessionId, () => entry);
+    }
+    for (final id in _handles.keys) {
+      _syncOrganization(id);
+    }
+  }
+
+  /// Запись организации, если она принадлежит текущему агенту.
+  SessionOrganizationEntry? _entryOf(SessionId id, {String? identity}) =>
+      _orgIdentity != null && _orgIdentity == (identity ?? _current.profile?.id)
+      ? _orgEntries[id]
+      : null;
+
+  @override
+  SessionOperationsProvider get sessionOperations {
+    final cached = _operations;
+    if (cached != null && _operationsProfile == _current.profile) {
+      return cached;
+    }
+    _operationsProfile = _current.profile;
+    return _operations = _DestinationOperations(
+      this,
+      _destination,
+      _operationsResolver.resolve(_current.profile, _backend),
+    );
+  }
+
+  /// Агент подтвердил `sessionActions` (D3): архив — его состояние, а не
+  /// клиентское. Источник — возможности последнего `Ready` ([_capabilities]):
+  /// они переживают обрыв и заменяются на следующем `Ready`, поэтому архив
+  /// агента не откатывается к `archivedLocal` на время реконнекта.
+  /// Живой набор `sessionOperations.capabilities` для этого не годится: без
+  /// `Ready` он пуст.
+  bool get _agentConfirmsSessionActions =>
+      CodelabExtensions.parse(_capabilities.meta).sessionActions;
+
+  /// Признак `archived` агента: из страницы `session/list`,
+  /// `session_info_update` и ответа на `archive`; `null` — не присылал.
+  bool? _agentArchivedFlag(SessionId id) {
+    _syncActionsGeneration();
+    return _agentArchived[id]?.value;
+  }
+
+  /// Новое поколение соединения — tombstone прежнего соединения не
+  /// действует (список строится заново из `session/list`).
+  void _syncActionsGeneration() {
+    final generation = _backend.generation;
+    if (generation == _actionsGeneration) {
+      return;
+    }
+    _actionsGeneration = generation;
+    _tombstones.clear();
+  }
+
+  bool _isPinned(SessionId id) => _entryOf(id)?.pinned ?? false;
+
+  bool _isArchived(SessionId id) => resolveArchived(
+    agentConfirmed: _agentConfirmsSessionActions,
+    agentFlag: _agentArchivedFlag(id),
+    archivedLocal: _entryOf(id)?.archivedLocal ?? false,
+  );
+
+  /// Переносит флаги организации в представление открытой сессии.
+  void _syncOrganization(SessionId id) => _handles[id]?.applyOrganization(
+    isPinned: _isPinned(id),
+    isArchived: _isArchived(id),
+    isUnread: _unread.contains(id),
+    canRename: sessionOperations.capabilities.rename,
+    canArchive: _canArchive,
+  );
+
+  /// Архив возможен только на `Ready` (D21): провайдер операций зовёт
+  /// `_requireReady` до выбора агента или client-local пути, поэтому без
+  /// соединения недоступен и локальный архив. Не константа.
+  bool get _canArchive => _backend.connectionState is ClientConnectionReady;
+
+  /// Пересчёт производных флагов всех открытых сессий: подтверждение агента
+  /// и признаки меняются со сменой соединения, а не только сессии.
+  void _syncAllOrganization() {
+    for (final id in _handles.keys.toList()) {
+      _syncOrganization(id);
+    }
+  }
+
+  /// Активация сессии снимает «непрочитано» (D9): делается здесь, а не в
+  /// `activate`, чтобы любой путь смены активной сессии (`newSession`,
+  /// восстановление) был покрыт и снимок состояния вышел одной ревизией.
+  WorkspaceState _withActiveRead(WorkspaceState next) {
+    final active = next.activeSessionId;
+    if (active == null || !_unread.remove(active)) {
+      return next;
+    }
+    _syncOrganization(active);
+    return next.copyWith(
+      sessions: _summaries(projectDirectory: next.projectDirectory),
+    );
+  }
+
+  @override
+  Future<String?> restoreProject() async {
+    final active = _restorer;
+    final project = await active?.readProject();
+    return identical(active, _restorer) ? project : null;
+  }
 
   @override
   void startWithoutRestore() => _restorer?.skip();
 
   @override
   void selectProject(String path) {
+    path = _directory(_current.profile, path);
     final changed = _current.projectDirectory != path;
     _publish(_current.copyWith(projectDirectory: path));
     // Агент уже работает: список нового проекта нужен сразу. Без агента его
@@ -1158,8 +2064,10 @@ final class DefaultClientWorkspace implements ClientWorkspace {
 
   /// Добавляет сессии снимка строками `notLoaded`, если их нет в списке.
   void _rememberSessions(List<SessionRef> sessions) {
+    _syncActionsGeneration();
     for (final session in sessions) {
-      if (!_handles.containsKey(session.id)) {
+      if (!_handles.containsKey(session.id) &&
+          !_tombstones.contains(session.id)) {
         _listed.putIfAbsent(
           session.id,
           () => SessionInfo(sessionId: session.id, cwd: session.cwd),
@@ -1194,10 +2102,19 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     _disposed = true;
     _attempt++;
     // Последняя запись снимка не теряется при закрытии хоста (design D6).
+    try {
+      await _retiring;
+    } on Object {
+      // _observeRetirement уже сообщает об ошибке. Остальные ресурсы
+      // закрываем и при одновременном dispose и смене назначения.
+    }
     await _restorer?.flush();
+    // Последняя запись организации сессий тоже не теряется.
+    await _orgTail;
     await _connectionSubscription.cancel();
     await _sessionSubscription.cancel();
     await _usageSubscription.cancel();
+    await _backgroundSubscription.cancel();
     await protocolFrames.dispose();
     for (final handle in _handles.values) {
       await handle.close();
@@ -1225,15 +2142,18 @@ final class DefaultClientWorkspace implements ClientWorkspace {
   ) {
     final error = UnsupportedConnectionProfileException(profile);
     _publish(
-      _current.copyWith(
-        connection: ConnectionView.failed(
-          reason: ConnectionFailureReason.startFailed,
-          message: error.message,
-        ),
-        profile: profile,
-        agentDirectory: agentDirectory,
-        projectDirectory: projectDirectory ?? _current.projectDirectory,
-      ),
+      (profile.sameWorkspaceAs(_current.profile)
+              ? _current
+              : const WorkspaceState())
+          .copyWith(
+            connection: ConnectionView.failed(
+              reason: ConnectionFailureReason.startFailed,
+              message: error.message,
+            ),
+            profile: profile,
+            agentDirectory: agentDirectory,
+            projectDirectory: projectDirectory ?? _current.projectDirectory,
+          ),
     );
     return error;
   }
@@ -1302,6 +2222,19 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     _publishConnection(view);
   }
 
+  /// Текст сбоя для записи диагностики ([WorkspaceDiagnostic]), а не для
+  /// пользователя (design.md change `redesign-protocol-pane`, D3, «Текст
+  /// ошибки агента»).
+  ///
+  /// Почему: `JsonRpcError.message` и `data` агента — payload (пути,
+  /// фрагменты данных). При базовой `metadataOnly` диагностика несёт только
+  /// метаданные (`describeFailureMetadata`), при `full` — замаскированный
+  /// текст (`describeFailure`). Политику читает порт у ядра клиента — второго
+  /// источника нет. Текст для пользователя (`PromptFailed.error`, заметка
+  /// транскрипта, баннер) по-прежнему строит `describeFailure`.
+  String _diagnosticFailureText(Object error) =>
+      describeFailureForDiagnostic(error, _backend.protocolPayloads);
+
   /// Публикует диагностику после редакции секретов.
   void _report(WorkspaceDiagnostic diagnostic) {
     if (_diagnostics.isClosed) {
@@ -1340,7 +2273,91 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     _ledgerWarned.clear();
     for (final handle in _handles.values) {
       handle.resetUsage();
+      // Согласование `background` — свойство соединения: представления
+      // пересобираются по новому (D14). Принятый вывод сохраняется.
+      handle.refreshBackground();
     }
+  }
+
+  /// Уведомление `_codelab/background/output|exit` (D14, D17, D18): проверка
+  /// формы, поколения и сессии, затем идемпотентное применение по `offset`.
+  ///
+  /// Во всех записях — только коды причин и счётчики, без текста вывода
+  /// (`AGENTS.md` §16, D18).
+  void _handleBackground(BackgroundNotification notification) {
+    final log = _logger.withCorrelation(
+      connectionGeneration: notification.generation,
+    );
+    // Кадры прежнего соединения ядро клиента отсеивает до маршрутизации;
+    // здесь страховка от уведомления, пережившего замену транспорта.
+    if (notification.generation != _backend.generation) {
+      log.debug('background.dropped', context: {'reason': 'stale_generation'});
+      return;
+    }
+    final event = _backgroundDecoder.decode(
+      notification.method,
+      notification.params,
+      onReject: (reason) =>
+          log.debug('background.dropped', context: {'reason': reason}),
+    );
+    if (event == null) {
+      return;
+    }
+    final sessionId = SessionId(event.sessionId);
+    final sessionLog = log.withCorrelation(
+      sessionId: event.sessionId,
+      connectionGeneration: notification.generation,
+    );
+    final handle = _handles[sessionId];
+    if (handle == null) {
+      if (_reloading.contains(sessionId)) {
+        final waiting = _pendingBackground.putIfAbsent(sessionId, () => []);
+        final cost = switch (event) {
+          BackgroundOutputEvent(:final bytes) => bytes + _pendingEventCost,
+          BackgroundExitEvent() => _pendingEventCost,
+        };
+        final used = _pendingBackgroundBytes[sessionId] ?? 0;
+        if (used + cost <= _maxPendingBackgroundBytes) {
+          _pendingBackgroundBytes[sessionId] = used + cost;
+          waiting.add(event);
+        } else {
+          sessionLog.debug(
+            'background.dropped',
+            context: {'reason': 'pending_overflow'},
+          );
+        }
+        return;
+      }
+      sessionLog.debug(
+        'background.dropped',
+        context: {'reason': 'unknown_session'},
+      );
+      return;
+    }
+    _deliverBackground(handle, event, sessionLog);
+  }
+
+  void _deliverBackground(
+    _SessionHandle handle,
+    BackgroundEvent event,
+    Logger log,
+  ) {
+    final result = handle.applyBackground(event);
+    if (result == BackgroundDelivery.applied) {
+      return;
+    }
+    log.debug(
+      'background.dropped',
+      context: {
+        'reason': switch (result) {
+          BackgroundDelivery.duplicate => 'duplicate',
+          BackgroundDelivery.afterExit => 'after_exit',
+          BackgroundDelivery.unknownJob => 'unknown_job',
+          BackgroundDelivery.applied => 'applied',
+        },
+        'job_id': event.jobId,
+      },
+    );
   }
 
   /// Снимок `_codelab/session/usage` (D7, D14, D21 Т4, Т5): разбор, свёртка
@@ -1397,11 +2414,54 @@ final class DefaultClientWorkspace implements ClientWorkspace {
   }
 
   void _handleSession(AcpSession session) {
+    if (_current.profile?.remoteCwd?.matches(session.cwd) == false) return;
+    // Поздний кадр удалённой сессии не воскрешает её (tombstone).
+    _syncActionsGeneration();
+    if (_tombstones.contains(session.id)) {
+      return;
+    }
     final previous = _handles[session.id];
+    final previousArchived = previous?._session.archived;
     final previousStatus = previous?.current.status;
     final previousTitle = previous?.title;
+    final hadApprovals = previous?.current.pendingApprovals.isNotEmpty ?? false;
+    // Реплей `session/load` — не новая работа агента, непрочитанным не
+    // считается.
+    final replaying = _reloading.contains(session.id);
     final handle = _track(session);
-    if (previousStatus != handle.current.status ||
+    // Признак архива из `session_info_update`: меняется только при смене
+    // значения в самом AcpSession, иначе старое значение перебивало бы
+    // свежий ответ на `archive` на любом следующем кадре.
+    var archivedChanged = false;
+    final archived = session.archived;
+    if (archived != null &&
+        archived != previousArchived &&
+        _agentArchived[session.id]?.value != archived) {
+      _agentArchived[session.id] = (value: archived, seq: ++_mutationSeq);
+      archivedChanged = true;
+      _syncOrganization(session.id);
+    }
+    var unreadChanged = false;
+    if (previous != null &&
+        !replaying &&
+        _current.activeSessionId != session.id) {
+      final now = handle.current;
+      final wasBusy =
+          previousStatus == SessionStatusView.running ||
+          previousStatus == SessionStatusView.cancelling;
+      final turnFinished =
+          wasBusy &&
+          (now.status == SessionStatusView.idle ||
+              now.status == SessionStatusView.failed);
+      final approvalAppeared = !hadApprovals && now.pendingApprovals.isNotEmpty;
+      if ((turnFinished || approvalAppeared) && _unread.add(session.id)) {
+        unreadChanged = true;
+        _syncOrganization(session.id);
+      }
+    }
+    if (unreadChanged ||
+        archivedChanged ||
+        previousStatus != handle.current.status ||
         previousTitle != handle.title) {
       _publish(_current.copyWith(sessions: _summaries()));
     }
@@ -1419,52 +2479,136 @@ final class DefaultClientWorkspace implements ClientWorkspace {
       }
       return existing;
     }
+    final destination = _destination;
     final handle = _SessionHandle(
       session,
       backend: _backend,
       nextQueuedPromptId: () => 'queued-${_nextQueuedPromptId++}',
       onOutcome: (outcome) {
-        if (!_outcomes.isClosed) {
+        if (destination == _destination && !_outcomes.isClosed) {
           _outcomes.add(outcome);
         }
       },
-      onDiagnostic: _report,
+      onDiagnostic: (value) {
+        if (destination == _destination) _report(value);
+      },
+      failureText: _diagnosticFailureText,
       isConnected: () => _current.connection is Connected,
       clock: clock,
       usageDeclared: () => _usageDeclared,
       ledgerDeclared: () => _ledgerDeclared,
+      backgroundNegotiated: () => _backend.backgroundNegotiated,
+      backgroundOutputInterval: _backgroundOutputInterval,
     );
     _handles[session.id] = handle;
     _order.insert(0, session.id);
+    _syncOrganization(session.id);
     // Снимок `load`, пришедший до регистрации сессии (D10).
     final waiting = _pendingUsage.remove(session.id);
     if (waiting != null) {
       handle.applyUsage(waiting.snapshot, generation: waiting.generation);
     }
+    // Догон вывода фоновых задач, пришедший до регистрации сессии (D14).
+    final pendingBackground = _pendingBackground.remove(session.id);
+    _pendingBackgroundBytes.remove(session.id);
+    if (pendingBackground != null) {
+      for (final event in pendingBackground) {
+        _deliverBackground(
+          handle,
+          event,
+          _logger.withCorrelation(sessionId: session.id.value),
+        );
+      }
+    }
     return handle;
   }
 
-  /// Строки списка: открытые сессии, затем неоткрытые из `session/list`;
-  /// сессия, которая есть и там и там, показывается один раз — открытой.
-  List<SessionSummaryView> _summaries() => [
-    for (final id in _order)
-      SessionSummaryView(
-        id: id,
-        cwd: _handles[id]!.cwd,
-        status: _handles[id]!.current.status,
-        title: _handles[id]!.title ?? _listed[id]?.title,
-        updatedAt: _parseTime(_listed[id]?.updatedAt),
-      ),
-    for (final info in _listed.values)
-      if (!_handles.containsKey(info.sessionId))
-        SessionSummaryView(
-          id: info.sessionId,
-          cwd: info.cwd,
-          status: SessionStatusView.notLoaded,
-          title: info.title,
-          updatedAt: _parseTime(info.updatedAt),
+  /// Строки списка: открытые сессии, затем неоткрытые из `session/list`,
+  /// затем закреплённые из снимка, которых агент не вернул; сессия, которая
+  /// есть в нескольких источниках, показывается один раз (открытая важнее
+  /// списка, список важнее снимка).
+  ///
+  /// Заодно освежает снимки закреплённых сессий по живым данным (запись
+  /// идёт только при изменении) — иначе «not loaded» после перезапуска
+  /// показывала бы устаревший заголовок (D7). Закреплённые из снимка
+  /// ограничены проектом [projectDirectory] (по умолчанию текущим): список
+  /// агента тоже посчитан по его `cwd`.
+  List<SessionSummaryView> _summaries({String? projectDirectory}) {
+    final project = projectDirectory ?? _current.projectDirectory;
+    SessionSummaryView row(
+      SessionId id, {
+      required String cwd,
+      required SessionStatusView status,
+      String? title,
+      DateTime? updatedAt,
+    }) => SessionSummaryView(
+      id: id,
+      cwd: cwd,
+      status: status,
+      title: title,
+      updatedAt: updatedAt,
+      isPinned: _isPinned(id),
+      isArchived: _isArchived(id),
+      isUnread: _unread.contains(id),
+      canRename: sessionOperations.capabilities.rename,
+      canArchive: _canArchive,
+    );
+    final rows = [
+      for (final id in _order)
+        row(
+          id,
+          cwd: _handles[id]!.cwd,
+          status: _handles[id]!.current.status,
+          title: _handles[id]!.title ?? _listed[id]?.title,
+          updatedAt: _parseTime(_listed[id]?.updatedAt),
         ),
-  ];
+      for (final info in _listed.values)
+        if (!_handles.containsKey(info.sessionId))
+          row(
+            info.sessionId,
+            cwd: info.cwd,
+            status: SessionStatusView.notLoaded,
+            title: info.title,
+            updatedAt: _parseTime(info.updatedAt),
+          ),
+    ];
+    final shown = {for (final live in rows) live.id};
+    for (final live in rows) {
+      final entry = _entryOf(live.id);
+      if (entry == null || !entry.pinned) {
+        continue;
+      }
+      final snapshot = SessionRowSnapshot(
+        title: live.title ?? entry.snapshot?.title,
+        cwd: live.cwd,
+        updatedAt: live.updatedAt ?? entry.snapshot?.updatedAt,
+      );
+      if (snapshot != entry.snapshot) {
+        _putEntry(entry.copyWith(snapshot: snapshot));
+      }
+    }
+    if (_orgIdentity != null && _orgIdentity == _current.profile?.id) {
+      for (final entry in _orgEntries.values) {
+        final snapshot = entry.snapshot;
+        if (!entry.pinned ||
+            snapshot == null ||
+            shown.contains(entry.sessionId) ||
+            (project != null && snapshot.cwd != project)) {
+          continue;
+        }
+        rows.add(
+          row(
+            entry.sessionId,
+            cwd: snapshot.cwd,
+            status: SessionStatusView.notLoaded,
+            title: snapshot.title,
+            updatedAt: snapshot.updatedAt,
+          ),
+        );
+      }
+    }
+    return rows;
+  }
 
   static DateTime? _parseTime(String? value) =>
       value == null ? null : DateTime.tryParse(value);
@@ -1507,24 +2651,26 @@ final class DefaultClientWorkspace implements ClientWorkspace {
     _publishConnection(
       ConnectionView.failed(
         reason: ConnectionFailureReason.startFailed,
-        message: switch (error) {
-          AcpClientApplicationException(:final message) ||
-          AcpTransportException(:final message) ||
-          ClientWorkspaceException(:final message) => message,
-          _ => '$error',
-        },
+        // Текст для пользователя (баннер): `describeFailure` берёт сообщение
+        // известных исключений и маскирует секреты в любом тексте, в том
+        // числе в `toString()` прочего объекта (D3).
+        message: describeFailure(error),
       ),
     );
   }
 
   void _publishConnection(ConnectionView connection) {
-    if (connection == _current.connection) {
-      return;
-    }
-    _publish(_current.copyWith(connection: connection));
+    // Согласованные расширения зависят от соединения: `canRename`/`canDelete`
+    // и источник `isArchived` пересчитываются для уже открытых сессий.
+    _syncAllOrganization();
+    // Признаки строк (`canRename`/`canArchive`/`canDelete`) зависят от
+    // соединения и у неоткрытых строк (D21): список пересчитывается на каждой
+    // смене соединения, `_publish` сама отбрасывает неизменившееся состояние.
+    _publish(_current.copyWith(connection: connection, sessions: _summaries()));
   }
 
-  void _publish(WorkspaceState next) {
+  void _publish(WorkspaceState candidate) {
+    final next = _withActiveRead(candidate);
     if (next == _current) {
       return;
     }
@@ -1588,6 +2734,10 @@ final class _RestoreHostAdapter implements RestoreHost {
 
   @override
   void report(WorkspaceDiagnostic diagnostic) => _workspace._report(diagnostic);
+
+  @override
+  String diagnosticFailureText(Object error) =>
+      _workspace._diagnosticFailureText(error);
 }
 
 enum _Transition { none, connecting, reconnecting }
@@ -1620,10 +2770,13 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     required String Function() nextQueuedPromptId,
     required void Function(PromptOutcome outcome) onOutcome,
     required void Function(WorkspaceDiagnostic diagnostic) onDiagnostic,
+    required String Function(Object error) failureText,
     required bool Function() isConnected,
     required DateTime Function() clock,
     required bool Function() usageDeclared,
     required bool Function() ledgerDeclared,
+    required bool Function() backgroundNegotiated,
+    required Duration backgroundOutputInterval,
   }) : id = session.id,
        cwd = session.cwd,
        _session = session,
@@ -1631,12 +2784,15 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
        _nextQueuedPromptId = nextQueuedPromptId,
        _onOutcome = onOutcome,
        _onDiagnostic = onDiagnostic,
+       _failureText = failureText,
        _isConnected = isConnected,
        _clock = clock,
        _usageDeclared = usageDeclared,
        _ledgerDeclared = ledgerDeclared,
+       _backgroundWindowLength = backgroundOutputInterval,
+       _background = BackgroundOutputs(negotiated: backgroundNegotiated),
        _usage = UsageFold.initial(declared: usageDeclared()) {
-    _projector.apply(session);
+    _project(session);
     _current = _sessionFields(
       SessionView(
         revision: 0,
@@ -1658,6 +2814,10 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
   final String Function() _nextQueuedPromptId;
   final void Function(PromptOutcome outcome) _onOutcome;
   final void Function(WorkspaceDiagnostic diagnostic) _onDiagnostic;
+
+  /// Текст сбоя для диагностики по базовой политике payload (D3);
+  /// `ClientWorkspace._diagnosticFailureText`.
+  final String Function(Object error) _failureText;
 
   /// Установлено ли соединение рабочего пространства.
   ///
@@ -1684,6 +2844,20 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
 
   /// Объявил ли агент текущего соединения `usageLedger` (D7, D10).
   final bool Function() _ledgerDeclared;
+
+  /// Состояние вывода фоновых задач сессии (D14, D17): владелец буферов;
+  /// живёт, пока жива сессия в клиенте, и удаляется вместе с ней.
+  final BackgroundOutputs _background;
+
+  /// Окно публикации вывода фоновых задач (D17, правило STO D5): первое
+  /// после паузы — сразу, остальные склеиваются до конца окна; `null` —
+  /// окно закрыто. Отменяется в [close].
+  Timer? _backgroundWindow;
+  var _closed = false;
+
+  /// Длина окна публикации вывода фоновых задач (по умолчанию число STO,
+  /// Q22; задаёт `ClientWorkspace(backgroundOutputInterval:)`).
+  final Duration _backgroundWindowLength;
 
   /// Номер «эпохи» журнала: растёт при сбросе (смена соединения,
   /// `session/load`). Ответ запроса, отправленного в прежней эпохе, не
@@ -1797,14 +2971,20 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     );
   }
 
+  void _requireOpen() {
+    if (_closed) throw const ClientWorkspaceException('Session is closed.');
+  }
+
   @override
   Future<PromptOutcome> send(String text) async {
+    _requireOpen();
     if (_link == _Link.detached) {
       final error = ClientWorkspaceException(
         'Session ${id.value} is detached from the agent.',
       );
       final outcome = PromptFailed(id, error);
-      _error('prompt', 'Failed to send prompt: ${describeFailure(error)}');
+      // Оба места `Failed to send prompt` идут через метаданные (D3).
+      _error('prompt', 'Failed to send prompt: ${_failureText(error)}');
       _onOutcome(outcome);
       return outcome;
     }
@@ -1818,6 +2998,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
 
   @override
   Future<PromptOutcome> retry() async {
+    _requireOpen();
     if (!_current.canRetry || _link != _Link.attached) {
       throw ClientWorkspaceException(
         'Session ${id.value} has no failed turn to retry.',
@@ -1828,15 +3009,13 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
 
   @override
   Future<PromptTurn> cancel() async {
+    _requireOpen();
     try {
       final turn = await _backend.cancelTurn(CancelTurnCommand(sessionId: id));
       _info('prompt', 'Cancelled prompt turn ${turn.id.value}.');
       return turn;
     } on Object catch (error) {
-      _error(
-        'prompt',
-        'Failed to cancel prompt turn: ${describeFailure(error)}',
-      );
+      _error('prompt', 'Failed to cancel prompt turn: ${_failureText(error)}');
       rethrow;
     }
   }
@@ -1846,6 +3025,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     ApprovalRequestId approval,
     PermissionOptionId option,
   ) async {
+    _requireOpen();
     try {
       final resolved = await _backend.respondToPermission(
         RespondToPermissionCommand.selected(
@@ -1862,7 +3042,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     } on Object catch (error) {
       _error(
         'approval',
-        'Failed to respond to approval request: ${describeFailure(error)}',
+        'Failed to respond to approval request: ${_failureText(error)}',
       );
       rethrow;
     }
@@ -1870,6 +3050,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
 
   @override
   Future<void> setConfigOption(String configId, String valueId) async {
+    _requireOpen();
     if (_current.configOptionInFlight != null) {
       return;
     }
@@ -1893,7 +3074,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
       _clearConfigOptionInFlight();
       _error(
         'session',
-        'Failed to set config option $configId: ${describeFailure(error)}',
+        'Failed to set config option $configId: ${_failureText(error)}',
       );
       rethrow;
     }
@@ -1937,6 +3118,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
 
   @override
   Future<PromptOutcome?> sendNow(String itemId) async {
+    _requireOpen();
     if (!_canDrain) {
       return null;
     }
@@ -1974,7 +3156,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
       );
     } on Object catch (error) {
       outcome = PromptFailed(id, error);
-      _error('prompt', 'Failed to send prompt: ${describeFailure(error)}');
+      _error('prompt', 'Failed to send prompt: ${_failureText(error)}');
     }
     _onOutcome(outcome);
     await _drainIfFree();
@@ -1984,7 +3166,8 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
   /// Можно ли отправлять из очереди: сессия свободна, связана с агентом,
   /// и соединение установлено. После переподключения очередь сливает
   /// `resume`, когда сессия загружена.
-  bool get _canDrain => !_isBusy && _link == _Link.attached && _isConnected();
+  bool get _canDrain =>
+      !_closed && !_isBusy && _link == _Link.attached && _isConnected();
 
   Future<void> _drainIfFree() async {
     if (!_canDrain || _current.queue.isEmpty) {
@@ -2002,13 +3185,23 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
       return;
     }
     _session = session;
-    _projector.apply(session);
+    _project(session);
     _publish(
       _sessionFields(
         _current.copyWith(revision: _current.revision + 1),
         session,
       ),
     );
+  }
+
+  /// Проецирует [session] в транскрипт вместе с выводом фоновых задач.
+  ///
+  /// Задачи синхронизируются с вызовами до проекции: проектор строит
+  /// `ToolCallView.backgroundOutput` из опубликованного состояния (D17), а
+  /// буферы существующих задач реплей `session/load` не трогает.
+  void _project(AcpSession session) {
+    _background.sync(session);
+    _projector.apply(session, background: _background.projection);
   }
 
   /// Снимок после `session/load`: проекция транскрипта строится заново,
@@ -2022,7 +3215,7 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     }
     _projector.reset();
     _session = session;
-    _projector.apply(session);
+    _project(session);
     // Расход и журнал сброшены в начале загрузки ([beginLoad], D10): снимок
     // `load` мог прийти и быть применён до этого обновления.
     _publish(
@@ -2077,6 +3270,144 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     _publish(
       _current.copyWith(revision: _current.revision + 1, usageLedger: state),
     );
+  }
+
+  /// Применяет уведомление вывода фоновой задачи (D14, D17).
+  ///
+  /// Публикация — по правилу STO (D5): первое изменение после паузы уходит
+  /// сразу и открывает окно, остальные публикуются одним разом в конце окна;
+  /// `exit` — без ожидания окна. Публикация меняет только `revision` и
+  /// транскрипт: статус, непрочитанность и снимок восстановления не
+  /// затрагиваются, потому что вывод не идёт через `sessionChanges`.
+  BackgroundDelivery applyBackground(BackgroundEvent event) {
+    if (_closed) {
+      return BackgroundDelivery.unknownJob;
+    }
+    final result = switch (event) {
+      BackgroundOutputEvent() => _background.applyOutput(event),
+      BackgroundExitEvent() => _background.applyExit(event),
+    };
+    if (result != BackgroundDelivery.applied) {
+      return result;
+    }
+    if (event is BackgroundExitEvent) {
+      _publishBackground();
+    } else if (_backgroundWindow == null) {
+      _publishBackground();
+      _openBackgroundWindow();
+    }
+    return result;
+  }
+
+  void _openBackgroundWindow() {
+    _backgroundWindow = Timer(_backgroundWindowLength, () {
+      _backgroundWindow = null;
+      if (_closed || !_background.hasPending) {
+        return;
+      }
+      _publishBackground();
+      // Публикация сама открывает следующее окно: не чаще раза за окно.
+      _openBackgroundWindow();
+    });
+  }
+
+  void _publishBackground() {
+    if (!_background.publish()) {
+      return;
+    }
+    _projector.apply(_session, background: _background.projection);
+    _publish(
+      _sessionFields(
+        _current.copyWith(revision: _current.revision + 1),
+        _session,
+      ),
+    );
+  }
+
+  /// Согласование `background` изменилось с новым соединением: проекция
+  /// пересобирается; ревизия растёт, только если вид изменился.
+  void refreshBackground() {
+    final before = _projector.items;
+    _projector.apply(_session, background: _background.projection);
+    if (identical(before, _projector.items)) {
+      return;
+    }
+    _publish(
+      _sessionFields(
+        _current.copyWith(revision: _current.revision + 1),
+        _session,
+      ),
+    );
+  }
+
+  @override
+  Future<void> stopBackgroundJob(ToolCallId toolCallId) async {
+    _requireOpen();
+    final jobId = _stoppableJobOf(toolCallId);
+    if (jobId == null) {
+      throw ClientWorkspaceException(
+        'Background job of call ${toolCallId.value} cannot be stopped.',
+      );
+    }
+    final BackgroundKillReply reply;
+    try {
+      reply = await _backend.requestKillBackgroundJob(
+        sessionId: id,
+        jobId: jobId,
+      );
+    } on Object catch (error) {
+      _error(
+        'background',
+        'Failed to stop background job $jobId: ${_failureText(error)}',
+      );
+      rethrow;
+    }
+    // Итог остановки приходит уведомлением `exit` (D14); ответ нового
+    // соединения на запрос старого сюда не доходит: ожидающий запрос
+    // завершается ошибкой при замене транспорта.
+    _info(
+      'background',
+      'Stopped background job $jobId (state: ${reply.state}).',
+    );
+  }
+
+  /// `jobId` метки вызова [toolCallId], если `ToolCallView.canStopBackground`
+  /// вызова истинно; иначе `null`.
+  ///
+  /// Почему по опубликованному виду: остановка предлагается тем же
+  /// значением, что видит пользователь, — проверка не расходится с кнопкой
+  /// (D17). Берётся последний вызов с таким id: после reconnect id
+  /// нумеруются заново.
+  String? _stoppableJobOf(ToolCallId toolCallId) {
+    final view = _callViewOf(_current.transcript, toolCallId);
+    if (view == null || !view.canStopBackground) {
+      return null;
+    }
+    for (final turn in _session.turns.reversed) {
+      final jobId = turn.toolCalls[toolCallId]?.backgroundMeta?['jobId'];
+      if (jobId is String && jobId.isNotEmpty) {
+        return jobId;
+      }
+    }
+    return null;
+  }
+
+  /// Представление последнего вызова [toolCallId], в том числе вложенного в
+  /// дерево вызовов потомков.
+  ToolCallView? _callViewOf(List<TranscriptItem> items, ToolCallId toolCallId) {
+    for (final item in items.reversed) {
+      if (item is! ToolCallItem) {
+        continue;
+      }
+      final nested = _callViewOf(item.children, toolCallId);
+      if (nested != null) {
+        return nested;
+      }
+      if (item.toolCallId == toolCallId) {
+        return item.details;
+      }
+    }
+    return null;
   }
 
   /// Применяет [snapshot] соединения поколения [generation]; `false` —
@@ -2170,6 +3501,36 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     ),
   );
 
+  /// Применяет флаги организации сессии (закрепление, архив, «непрочитано»),
+  /// которые ведёт рабочее пространство. Публикует новую ревизию, только
+  /// если что-то изменилось; `_sessionFields` флаги не трогает, поэтому
+  /// стрим-обновления их не стирают.
+  void applyOrganization({
+    required bool isPinned,
+    required bool isArchived,
+    required bool isUnread,
+    required bool canRename,
+    required bool canArchive,
+  }) {
+    if (_current.isPinned == isPinned &&
+        _current.canArchive == canArchive &&
+        _current.isArchived == isArchived &&
+        _current.isUnread == isUnread &&
+        _current.canRename == canRename) {
+      return;
+    }
+    _publish(
+      _current.copyWith(
+        revision: _current.revision + 1,
+        isPinned: isPinned,
+        isArchived: isArchived,
+        isUnread: isUnread,
+        canRename: canRename,
+        canArchive: canArchive,
+      ),
+    );
+  }
+
   void _publish(SessionView next) {
     _current = next;
     if (!_views.isClosed) {
@@ -2177,5 +3538,90 @@ final class _SessionHandle implements SessionHandle, PromptQueue {
     }
   }
 
-  Future<void> close() => _views.close();
+  /// Закрывает сессию в клиенте: отменяет окно публикации вывода фоновых
+  /// задач (владелец таймера — эта сессия, `AGENTS.md` §9) и поток видов.
+  Future<void> close() {
+    _closed = true;
+    _backgroundWindow?.cancel();
+    _backgroundWindow = null;
+    return _views.close();
+  }
+}
+
+/// Поздний ответ `session/load` устарел: сессию удалили (tombstone) или
+/// соединение сменилось (§9, D22).
+///
+/// Почему: это ожидаемая гонка с действием самого пользователя, а не сбой
+/// загрузки; общий обработчик `_load` не должен публиковать для неё
+/// error-диагностику (AGENTS.md §16). Вызывающий по-прежнему получает
+/// [ClientWorkspaceException], подкласс приватен и нужен только `_load`.
+class _StaleSessionLoadException extends ClientWorkspaceException {
+  const _StaleSessionLoadException(super.message);
+}
+
+/// Ссылка на публичный провайдер не должна переживать назначение (D4).
+/// Отдельно проверяем прямые вызовы хоста, минующие методы workspace.
+final class _DestinationOperations implements SessionOperationsProvider {
+  _DestinationOperations(this._workspace, this._destination, this._delegate);
+
+  final DefaultClientWorkspace _workspace;
+  final int _destination;
+  final SessionOperationsProvider _delegate;
+
+  @override
+  ConnectionProfile? get profile => _delegate.profile;
+
+  @override
+  SessionOperationCapabilities get capabilities =>
+      _destination == _workspace._destination
+      ? _delegate.capabilities
+      : SessionOperationCapabilities(
+          generation: _workspace._backend.generation,
+        );
+
+  String? _check(String? path, [SessionId? id]) {
+    if (_destination != _workspace._destination || _workspace._disposed) {
+      throw const ClientWorkspaceException('Workspace changed.');
+    }
+    final target = _workspace.current.profile;
+    final remote = target?.remoteCwd;
+    if (remote == null) return path;
+    if (id != null) _workspace._cwdOf(id);
+    return _workspace._directory(target, path ?? remote.value);
+  }
+
+  @override
+  Future<SessionListPage> list({String? cwd, String? cursor}) async {
+    final page = await _delegate.list(cwd: _check(cwd), cursor: cursor);
+    _check(cwd);
+    final remote = _workspace.current.profile?.remoteCwd;
+    if (remote == null) return page;
+    return page.copyWith(
+      sessions: page.sessions.where((s) => remote.matches(s.cwd)).toList(),
+    );
+  }
+
+  @override
+  Future<AcpSession> load(SessionId id, {required String cwd}) async =>
+      _delegate.load(id, cwd: _check(cwd, id)!);
+
+  @override
+  Future<SessionActionReply> rename(
+    SessionId id, {
+    required String cwd,
+    required String title,
+  }) async => _delegate.rename(id, cwd: _check(cwd, id)!, title: title);
+
+  @override
+  Future<SessionArchiveResult> archive(
+    SessionId id, {
+    required String cwd,
+    required bool archived,
+  }) async => _delegate.archive(id, cwd: _check(cwd, id)!, archived: archived);
+
+  @override
+  Future<SessionActionReply> delete(
+    SessionId id, {
+    required String cwd,
+  }) async => _delegate.delete(id, cwd: _check(cwd, id)!);
 }

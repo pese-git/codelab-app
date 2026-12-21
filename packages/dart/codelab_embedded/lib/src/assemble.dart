@@ -22,7 +22,7 @@ import 'embedded_agent_config.dart';
 /// поэтому равенство проверит фикстура `initialize-capabilities` через
 /// `test-scenario --agent embedded` (change `add-embedded-agent-mode`,
 /// итерация 3).
-const embeddedAgentVersion = '0.1.0';
+const embeddedAgentVersion = '0.1.1';
 
 /// Собирает ядро, ACP-сервер и пару транспортов (design.md change
 /// `add-embedded-agent-mode`, D2, D4, D6).
@@ -81,6 +81,7 @@ Future<EmbeddedAgent> assembleEmbeddedAgent({
       ids: services.ids,
       sessions: services.sessions,
       usageLedger: services.usageLedger,
+      processProbe: services.processProbe,
       platform: services.platform,
       models: models,
       secrets: services.secrets,
@@ -138,7 +139,12 @@ Future<EmbeddedAgent> _assemble(
       ),
       // Переподключаться к прежнему агенту некому: kit открывает нового (D4).
       detachGrace: Duration.zero,
+      // Тот же стиль, что у окружений `services` (D7): иначе сервер передал бы
+      // ядру `/c/proj`, а окружение отдало бы его ОС как `\c\proj`.
+      hostPaths: config.hostPaths,
       localEnv: embedded ? services.localEnv : null,
+      // Только вместе с `localEnv` (профили `embedded-*`): D3.
+      shellThroughClient: embedded && config.execThroughClient,
       localListing: embedded ? null : services.localEnv,
     ),
   );

@@ -40,7 +40,9 @@ class RestartConfirmationDialog extends StatelessWidget {
             key: const ValueKey('restart-agent-dialog'),
             title: Text(l10n.workbenchRestartTitle),
             content: Text(
-              pending.embedded
+              pending.switching
+                  ? l10n.shellSwitchWorkspace
+                  : pending.embedded
                   ? l10n.workbenchRestartMessageEmbedded(
                       pending.sessions.length,
                       pending.sessions.join(', '),

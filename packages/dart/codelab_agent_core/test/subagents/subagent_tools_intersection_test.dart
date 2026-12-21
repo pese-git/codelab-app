@@ -359,4 +359,29 @@ void main() {
       );
     });
   });
+
+  // JOB-10 (design.md change `add-background-jobs`, D3): фон — только у
+  // корня, поэтому `job_output` и `job_kill` не входят в набор ребёнка ни при
+  // `tools == null`, ни при явном списке типа.
+  group('JOB-10: инструменты фона не наследуются', () {
+    List<AgentTool> select(AgentDefinition t) => selectChildTools(
+      parentTools: parent(['read', 'exec', 'job_output', 'job_kill']),
+      type: t,
+      depth: 1,
+      maxDepth: 2,
+    );
+
+    test('тип без списка инструментов: job_output и job_kill исключены', () {
+      expect(names(select(general)), ['read', 'exec']);
+    });
+
+    test('тип, перечисляющий job_*, их тоже не получает', () {
+      final listed = type(
+        'bg',
+        tools: const ['read', 'job_output', 'job_kill'],
+      );
+
+      expect(names(select(listed)), ['read']);
+    });
+  });
 }

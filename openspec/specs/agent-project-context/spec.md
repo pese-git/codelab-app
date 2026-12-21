@@ -62,6 +62,10 @@ Env сессии ACP (`AcpClientExecutionEnv`) для этих файлов НЕ
 - **WHEN** `<cwd>/AGENTS.md` — symlink на файл вне корня репозитория
 - **THEN** файл не читается, в промпте его содержимого нет, есть диагностика `outside_root` с путём
 
+#### Scenario: Висячая ссылка в корне
+- **WHEN** `<cwd>/AGENTS.md` — symlink на несуществующий файл (`stat` видит ссылку, `realpath` даёт `notFound`)
+- **THEN** файл не читается, `ProjectFiles.context` пуст, есть одна диагностика `outside_root` с путём `<cwd>/AGENTS.md`: `BoundedEnv` отклоняет цель с неразрешимым `realpath`, а не проверяет её лексически (design.md change `unify-host-paths`, D6 «Ошибка `realpath`»; `project_context_loader_test.dart`, «the boundary of reading (D2)»)
+
 #### Scenario: Чтение не идёт через клиента ACP
 - **WHEN** ACP-клиент создаёт сессию в каталоге с `AGENTS.md`
 - **THEN** до ответа `session/new` агент не отправляет клиенту `fs/read_text_file`, а системный промпт первого хода содержит правила файла

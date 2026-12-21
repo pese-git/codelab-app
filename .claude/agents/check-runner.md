@@ -8,7 +8,7 @@ model: haiku
 
 ## Что запускать
 По умолчанию — проверка затронутого (AGENTS.md §21, «Проверка перед pull request»): оркестратор передаёт список изменённых файлов или `git diff --name-only develop...HEAD` плюс незакоммиченные. По нему запусти:
-1. `fvm dart format --set-exit-if-changed <изменённые .dart-файлы>`;
+1. `fvm dart format --output=none --set-exit-if-changed <изменённые .dart-файлы>`;
 2. `fvm dart analyze` в каждом изменённом пакете (и в зависимых, если оркестратор сказал, что менялся публичный API);
 3. тесты изменённых пакетов: `fvm dart test` (или `fvm flutter test` для Flutter-пакетов) в каталоге пакета;
 4. Melos-скрипты по границе из §21: `guard`, `conformance:*`/`protocol-conformance`, `prompts:check`, `l10n:check`, `test:e2e:cli:dart-agent`, `test:e2e:cli:embedded`, `web-compile` — только те, чьё условие выполнено.
@@ -34,7 +34,7 @@ fvm dart run melos run check
 fvm dart run melos exec -c 1 --depends-on=build_runner -- "fvm dart run build_runner build --delete-conflicting-outputs"
 ```
 
-НЕ запускай `test:e2e:app:*` вне `release/*` (AGENTS.md §21); в `release/*` — только по указанию оркестратора и не используй глобальный `flutter`/`dart` без `fvm`.
+НЕ запускай `test:e2e:app:*` вне `release/*` (AGENTS.md §21); в `release/*` — только по указанию оркестратора и не используй глобальный `flutter`/`dart` без `fvm`. `test:e2e:app:windows` запускается локально только на Windows и только по указанию оркестратора. `test:e2e:app:macos` запускается локально только в `release/*` и только по указанию оркестратора. `test:e2e:app:linux` локально не запускается (нужен Linux с X-сервером): только CI (`app-e2e-linux.yml`) по указанию оркестратора.
 
 ## Отчёт
 Таблица: шаг → OK / FAIL / НЕ ЗАПУСКАЛСЯ (с причиной). При проверке затронутого — отдельной строкой: «полный `melos run check` не запускался; CI проверяет pull request по затронутому, полностью — после merge в `develop`».

@@ -1,0 +1,563 @@
+## Context
+
+**Что есть (проверено по файлам и API GitHub 2026-12-07).**
+
+- `ci.yml` — проверка кода:
+  - джобы `scope` → `checks` (матрица из `tool/ci/affected.dart`) и `site` → `parity` → итоговый `ci`;
+  - события: pull request, push в `master`/`develop`, ночь, `workflow_dispatch`;
+  - права `contents: read`, `timeout-minutes` у каждого джоба;
+  - concurrency с `run_id` для `workflow_dispatch` и `sha` для push.
+- `app-e2e-{windows,macos,linux}.yml` — приёмка app на pull request в `master` и по `workflow_dispatch`:
+  - права `contents: read`, лимит 120 минут;
+  - группа concurrency — `app-e2e-<ос>-${{ github.ref }}` без `run_id`;
+  - `persist-credentials: false` — только у Linux;
+  - `brew install displayplacer` и `apt-get install` без версий;
+  - debug-сборка macOS подписывается ad-hoc (`FLUTTER_XCODE_*`, D4 `add-macos-e2e-ci`).
+- `.github/actions/prepare` — `setup-dart`, кэш `~/fvm` и pub-cache по ключу `fvm-<os>-hash(.fvmrc, pubspec.lock)`, `dart pub global activate fvm` без версии, `fvm install`, `flutter pub get`, генерация кода.
+- Все внешние actions подключены по тегу. Закрепление по SHA отложено решением Q9 `add-linux-e2e-ci` на отдельную задачу для всех файлов `.github/`. `.github/dependabot.yml` нет.
+- PR #592 (`feature/e2e-ci-shared-gate`, открыт) выносит критерий сводки раннера в `tool/e2e/ci_run_app_e2e.sh`. Этот change считает PR влитым (задача 0.2) и критерий не трогает.
+- Сторож CI: `ci_scope_test.dart` проверяет правила:
+  - «Полный прогон CI совпадает с check»;
+  - «macOS-джобы только в app-e2e-macos.yml»;
+  - три теста «…-приёмка не идёт на pull request в develop»;
+  - «Приёмка app только в своих workflow» — по всем workflow и composite actions.
+
+  `testing.md` §74: логика приёмки в общий action не выносится.
+- Защита веток — один ruleset «git-flow: master и develop», общий для обеих веток:
+  - запрет удаления и force push;
+  - pull request обязателен, одобрений — 0, обсуждения должны быть закрыты;
+  - обязательный статус — только `ci`;
+  - методы merge — merge, squash и rebase.
+
+  Защиты тегов, окружений и Pages нет. Репозиторий публичный, ветка по умолчанию — `develop`.
+- Выпуск 0.1.0 собран вручную:
+  - аннотированный тег `v0.1.0` на `master` (`a656d46e`);
+  - `## 0.1.0 — 2026-11-29` в `CHANGELOG.md`;
+  - новость `site/src/content/news/0.1.0.md` с той же датой;
+  - во всех источниках версии — `0.1.0`: desktop `0.1.0+1`, `msix_version: 0.1.0.1`, `cliVersion`, `agentVersion`, `embeddedAgentVersion`.
+
+  Артефактов нет.
+- Сборка в скриптах Melos:
+  - `build:cli` и `build:agent` — `scripts/build_bin.dart`;
+  - `build:windows`, `build:windows:msix` (тестовый сертификат);
+  - `build:macos:dmg` (`create-dmg` из Homebrew), `build:macos:appstore`;
+  - `build:linux` (`.tar.gz`), `build:linux:deb` (`dpkg-deb`, `DEBFULLNAME`/`DEBEMAIL`), `build:linux:appimage`.
+- Целевой выпуск 1.0 описан и принят: `12-7-release-and-distribution.md`. Там `release.yml` с джобами `verify-tag`, `build`, `sign`, `assemble`, `attest`, `publish-staging`, `smoke`, `promote`, окружение `release` с ручным одобрением, подписанный `SHA256SUMS`, каналы, `<base>` и инварианты REL-1…REL-11.
+
+**Решения владельца 2026-12-07** (ответы на Q1–Q10 первой редакции; оформлены как D19–D27):
+- Решение 2026-12-07 о сертификатах владельца применяется в режиме `signed`. Границы обязательности уточнены 2026-12-20 для Windows (D20) и 2026-12-21 для macOS (D19а).
+- Исключения из REL-4 §12.7.9 для `0.x` включаются явным выбором `unsigned` отдельно для каждой платформы. Согласовать архитектурный документ до первого такого выпуска (2.15).
+- App Sandbox и App Store по-прежнему отложены: `Release.entitlements` без песочницы, как в §12.7.2.
+
+**Исходные расхождения §12.7.** Сверка по 2.15 от 2026-12-21 учла следующие изменения.
+1. В §12.7 ветка выпуска называется `main`, в репозитории — `master` (§22).
+2. §12.7.8 требует заголовок Keep a Changelog `## [X.Y.Z] - YYYY-MM-DD`. Настоящий формат — `## X.Y.Z — YYYY-MM-DD` (D10 `add-astro-site`).
+3. Раннер `macos-13` (`macos-x64`) выведен; с добавлением Windows arm64 у CLI и агента пять целей, у Desktop четыре (D12).
+4. Идентификатор `com.example.codelabApp` уже заменён на `com.openidealab.codelab`.
+5. Владелец выбрал MSIX вместо Inno Setup 2026-12-07 и отложил его публикацию 2026-12-20. Путь поставки Windows — ZIP (D20а).
+
+**Ограничения, не пересматриваются.**
+- `melos version` по пакетам — отдельным change.
+- Сторож и `tool/ci` — в охвате: правило нового workflow добавляется вместе с ним.
+- Device- и simulator-джобов на pull request в `develop` нет (§21).
+- Секреты только в защищённом окружении, никогда в репозитории; права — минимальные по джобам.
+
+## Goals / Non-Goals
+
+**Goals:**
+- закрепить всё, что исполняется с токеном репозитория, и дать закреплённому механизм обновления;
+- минимальные права и безопасные умолчания во всех workflow, проверяемые сторожем;
+- выпуск по тегу:
+  - проверенный тег;
+  - артефакты трёх ОС и CLI/агента;
+  - подпись и нотаризация;
+  - суммы и аттестации;
+  - черновик GitHub Release с разделом `CHANGELOG.md`;
+- согласованность версии выпуска — инвариант каждого коммита;
+- структура `release.yml`, которую задача 9.4 расширит до §12.7 (`assemble`, подпись `SHA256SUMS`, `smoke`, `promote`) без переписывания;
+- фаза 1 поставляется и откатывается независимо от фазы 2.
+
+**Non-Goals:**
+- подпись `SHA256SUMS` P-256, установщики-скрипты, каналы, `<base>`, самообновление, App Store — задача 9.4;
+- `melos version`, общий файл версии, версии библиотек;
+- изменение состава проверок `ci.yml` и событий приёмки app;
+- SBOM.
+
+## Decisions
+
+### D1. Три фазы, первая независима
+
+- **Фаза 1** меняет только существующие файлы `.github/`, добавляет `dependabot.yml` и `workflow_hygiene_test.dart`. Поведение проверок не меняется.
+- **Фаза 2** добавляет `release.yml` с подписью, `tool/release/`, параметры диагностической сборки MSIX и тесты к ним.
+- **Фаза 3** добавляет аттестации происхождения файлов выпуска (D26).
+
+Альтернатива — один большой pull request. Отклонена: укрепление CI полезно без выпуска, а подпись зависит от заведённых владельцем секретов.
+
+### D2. Actions закрепляются по полному SHA, обновления — Dependabot
+
+Каждая ссылка на внешний action имеет вид `owner/repo@<40 hex> # vX.Y.Z`, включая actions внутри `prepare`.
+
+`.github/dependabot.yml` (решение владельца по Q10):
+- `github-actions` с `directories: ["/", "/.github/actions/prepare"]` — composite actions Dependabot по `/` не находит;
+- `npm` с каталогом `/site`: точные версии и lock сохраняются, `npm run verify` в джобе `site` проверяет `check:versions`;
+- обе экосистемы с `target-branch: develop` и группировкой; расписание — `weekly` для actions, `monthly` для npm;
+- `pub` не объявляется: обновление зависимостей Dart — решение по §4 и §19, Flutter закреплён `.fvmrc`.
+
+Альтернативы:
+- теги — отклонена: тег переносим, а action исполняется с `GITHUB_TOKEN`;
+- Renovate — отклонена: второй инструмент там, где хватает Dependabot (§4);
+- сторонние «харденеры» — отклонены: ещё одна внешняя зависимость.
+
+### D3. Что закрепляется, а что печатается
+
+Закрепляется:
+- SHA actions;
+- версия FVM — одна переменная в `prepare`;
+- версия пакета `msix` — уже `pubspec.lock` (D20);
+- Flutter (`.fvmrc`), Node (`site/.nvmrc`), npm (lock);
+- образы раннеров релизных сборок (D12).
+
+Системные пакеты apt и формулы Homebrew по версии не закрепляются: версии apt исчезают из архива при обновлении образа, у Homebrew нет простого закрепления. Вместо этого:
+- на Linux — `dpkg-query -W` для перечня пакетов в диагностике;
+- на macOS — `HOMEBREW_NO_AUTO_UPDATE=1` и печать версии `displayplacer`.
+
+Образы приёмки остаются `-latest`: решения Q1 `add-linux-e2e-ci` и Q3 `add-macos-e2e-ci` не пересматриваются.
+
+### D4. Минимальные права и токен
+
+- `permissions:` верхнего уровня — у каждого workflow, без `write`.
+- `write` — только на уровне джоба и только в `release.yml`:
+  - `publish` — `contents: write`;
+  - `attest` — `id-token: write`, `attestations: write`;
+  - для будущего `site-deploy` сторож резервирует `id-token: write` и `attestations: write`. Выдать их можно только при подключении аттестации образа в отдельном change (D17). В текущем workflow такого задания нет;
+  - `sign-windows` — только `id-token: write` и только если Authenticode идёт через OIDC (Q11 в `add-windows-authenticode-signing`); `contents: write` и `attestations: write` у него нет.
+
+  Перечень совпадает с дельтой `release-pipeline` «Workflow выпуска»; сторож проверяет его в `release_workflow_test.dart` (D15).
+- `actions/checkout` — всегда `persist-credentials: false`. Ни один джоб не пушит; `scope` делает `git diff` по уже полученной истории.
+- `verify` получает `actions: read`.
+
+### D5. Concurrency приёмки как в `ci.yml`
+
+Группа — `app-e2e-<ос>-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'pr' }}`, `cancel-in-progress` только для `pull_request`.
+
+### D6. Кэш и лимиты
+
+- В ключ кэша `prepare` добавляется `runner.arch` — для целей `linux-arm64` и `macos-arm64`.
+- Других кэшей не добавляется.
+- `timeout-minutes` — правило сторожа.
+- **Сборка выпуска идёт без кэша.** Каждый вызов `prepare` в `release.yml` — с `cache: 'false'`; это правило сторожа (`releaseSafetyViolations`). Почему: кэш `actions/cache` общий для workflow ветки, и его может записать любой джоб `ci.yml` или pull request, исполняющий чужой код (зависимости, actions). Восстановленный в релизную сборку кэш SDK и `pub` — путь отравления подписываемых артефактов (cache poisoning). Цена — минуты на скачивание Flutter и пакетов на каждой цели; для выпуска она приемлема.
+
+  Альтернатива — отдельный ключ кэша для выпуска. Отклонена: ключ не изолирует запись, а `restore-keys` по префиксу подхватили бы кэш других workflow.
+
+### D7. Общие шаги приёмки — вход `link-sdk` у `prepare`
+
+Вход `link-sdk` (по умолчанию `'false'`) делает `fvm use --skip-pub-get --force`, `git checkout -- .fvmrc .gitignore` и `fvm flutter doctor -v`. Признаков приёмки, запрещённых сторожем, в этих строках нет. В файлах `app-e2e-*.yml` остаются события, `runs-on`, экран, ad-hoc подпись и шаг `ci_run_app_e2e.sh`.
+
+Альтернативы:
+- reusable workflow — отклонён: прячет `on:`/`runs-on` от сторожа и меняет имена статусов, а они обязательны в ruleset `master` (D27);
+- матрица по ОС — отклонена ранее (D1 `add-macos-e2e-ci`).
+
+### D8. Структура `release.yml`
+
+| Джоб | Раннер | Права / окружение | Что делает |
+|---|---|---|---|
+| `verify` | `ubuntu-24.04` | `contents: read`, `actions: read` | D10, D19а, D20. Выводит `macos_signing_mode` и `windows_signing_mode` |
+| `build-cli` | матрица целей D12 | `contents: read` | `prepare`, `build:cli`, `build:agent`, дымовая проверка, переименование, `upload-artifact` |
+| `build-desktop` | `macos-15`, `windows-2022`, `windows-11-arm`, `ubuntu-22.04` | `contents: read` | `flutter build <ос> --release`. Linux — упаковка `.tar.gz` и `.deb`; macOS и Windows — неупакованный бандл в артефакт. Только в `dry-run` на нативной цели Windows также диагностический MSIX |
+| `sign-macos` | `macos-15` | `contents: read`, `release` только на теге с `signed` для macOS | Всегда DMG и два бинарника `macos-arm64`. Developer ID, нотаризация и их проверки только в `signed` (D19–D22) |
+| `sign-windows` | `windows-2022` | `contents: read`, без окружения и секретов | Защитный джоб для `signed` до подключения Authenticode. Любой запуск завершается ошибкой |
+| `pack-windows` | `windows-2022` | `contents: read`, без окружения, секретов и OIDC | `unsigned` и `dry-run`. По два ZIP без подписи для x64 и arm64 |
+| `checksums` | `ubuntu-24.04` | `contents: read` | D13 |
+| `attest` | `ubuntu-24.04` | `id-token: write`, `attestations: write` | D26, только `push` |
+| `publish` | `ubuntu-24.04` | `contents: write`; `release` | D14, только `push` |
+
+Имена соответствуют §12.7.8: `verify` ≈ `verify-tag`, `build-*` ≈ `build`, `sign-*` ≈ `sign`, `publish` ≈ `publish-staging`. Задача 9.4 добавит `assemble` (подпись `SHA256SUMS`), `smoke` и `promote`, не меняя существующих.
+
+Упаковка `.dmg` идёт в `sign-macos`. Ветку Windows определяет только выход `verify` по D20. Сборка не повторяет `melos run test`: коммит тега прошёл полный `ci` на `master` (D10) и приёмку app на pull request в `master`.
+
+**Промежуточное состояние.** Для первого тега нужны `sign-macos`, `attest` и поддержка выбранных режимов macOS и Windows (D19а, D20). Пока не реализована подпись Windows, `verify` отклоняет режим Windows `signed` до сборки. В графе остаётся защитный `sign-windows` без секретов и прав записи. Выпуск Windows в этот период возможен только на теге `0.x` с явным `WINDOWS_SIGNING_MODE=unsigned`. Так `checksums` может требовать именно `skipped` для этой ветки в `unsigned` и `dry-run` уже с 2.8б.
+
+- На теге и при ручном запуске `checksums` требует все 13 файлов D12 без MSIX. Неполный комплект останавливает оба прогона до записи `SHA256SUMS` (D13).
+- С 3.5 сторож требует наличия `attest` и прямых зависимостей `publish` от `checksums` и `attest` (D26). Ошибка, отмена или пропуск аттестации исключают создание черновика.
+
+До реализации 3.5 последний шаг `checksums` блокировал публикацию по тегу. Теперь действуют проверки D26. Публикация сайта и настройка Harbor не требуются для первого тега (2.14). Фактическую проверку аттестаций проводят на первом выпуске и фиксируют до архивации (4.1).
+
+Альтернативы:
+- выпуск по тегу без подписи до фазы 3 (сначала GitHub Release неподписанных Linux-файлов) — отклонена владельцем: противоречит REL-4 и D21;
+- отложить `publish` до фазы 3 — отклонена: `publish` и его проверки (тег = `github.sha`, `sha256sum -c`, существующий выпуск) проверяются сторожем и ревью уже сейчас, а фаза 3 добавляет только `needs`.
+
+### D9. События: тег мейнтейнера и пробный прогон
+
+`push: tags: ['v*']` и `workflow_dispatch`.
+
+Тег ставит мейнтейнер вручную: `git tag -a vX.Y.Z` на merge commit в `master`. Тег, созданный `GITHUB_TOKEN`, не запускает workflow, а PAT — лишний секрет с правом записи. Обратный merge в `develop` — ручной pull request: pull request от `GITHUB_TOKEN` не запускает `ci.yml`. Step Summary `publish` напоминает об этом шаге.
+
+`workflow_dispatch` — пробный прогон с любой ветки:
+- `verify` проверяет только версию;
+- сборка выполняется полностью;
+- подпись идёт в режиме без секретов (D21);
+- `checksums` выполняется;
+- `attest` и `publish` пропущены.
+
+Сборка на трёх ОС — не тест на устройстве, и на pull request `release.yml` не идёт, поэтому §21 соблюдён.
+
+### D10. `verify`: что проверяется до сборки
+
+Для `push` тега:
+1. `git cat-file -t "refs/tags/$TAG"` = `tag`.
+2. `dart tool/release/release_check.dart --tag "$TAG"` с пустым package config, как `affected.dart`.
+3. `git merge-base --is-ancestor "$SHA" origin/master`.
+4. `gh api` — запуск `ci` с `event=push`, `head_sha=$SHA`, ветка `master`, итог `success`. Пока запуск идёт, опрос раз в 60 с не дольше 60 минут (лимит джоба — 75).
+
+Приёмку app `verify` не перепроверяет: она шла на pull request в `master`. Гарантию даёт обязательный статус ruleset `master` (D27).
+
+Альтернативы:
+- искать pull request коммита и его статусы — отклонена: хрупко для `hotfix/*`;
+- падать сразу при идущем `ci` — отклонена: каждый выпуск начинался бы с перезапуска.
+
+### D11. Согласованность версии — `tool/release/`, инвариант сторожа
+
+`tool/release/release_version.dart` — логика на `dart:io`, по образцу `tool/ci/ci_scope.dart`. Он читает источники требования «Согласованность версии выпуска», сравнивает их и извлекает тело раздела `CHANGELOG.md`. `tool/release/release_check.dart` — CLI: `--tag`, `--notes`, коды `0`/`1`/`64`.
+
+Тесты — `release_version_test.dart` в стороже: модульные на временном дереве и один тест на настоящем дереве (инвариант каждого коммита). Чтение `site/src/content/news/<версия>.md` по точному пути не противоречит сценарию «Сторож не видит сайт»: сторож не обходит `site/`. Правило `ci_scope.dart`: `CHANGELOG.md` и `site/src/content/news/**` добавляют `guard`.
+
+Версии библиотечных пакетов не проверяются: это зона будущего `melos version`. `embeddedAgentVersion` проверяется: это версия агента, которую видит клиент в `initialize`.
+
+Правило `msix_version`:
+- ровно четыре числа `MAJOR.MINOR.PATCH.N`, каждое не больше 65535;
+- первые три равны версии выпуска без суффикса пре-релиза;
+- `N` равен номеру сборки после `+` в `version` desktop, а он обязателен (D20).
+
+Каждый выпуск, включая `hotfix/*`, — раздел `CHANGELOG.md` и новость (project-site «Новости выпусков»).
+
+Альтернативы:
+- файл `VERSION` с генерацией констант — отклонена: предрешает change о `melos version`;
+- проверка только в `release.yml` — отклонена: ошибка находилась бы после тега.
+
+### D12. Цели сборки и образы раннеров
+
+**CLI и агент** — решение владельца по Q8, нативный раннер на цель:
+
+| Цель | Раннер |
+|---|---|
+| `linux-x64` | `ubuntu-22.04` (glibc 2.35 — нижняя граница, §12.7.2) |
+| `linux-arm64` | `ubuntu-22.04-arm` |
+| `macos-arm64` | `macos-15` |
+| `windows-x64` | `windows-2022` |
+| `windows-arm64` | `windows-11-arm` |
+
+**App:**
+- macOS — `macos-15`, universal; `lipo -archs` в журнале;
+- Windows — `windows-2022` для x64 и `windows-11-arm` для arm64 (`add-windows-arm64-release`);
+- Linux — `ubuntu-22.04`, x64; пакеты — перечень `apps/codelab_desktop/linux/README.md`.
+
+Версии образов определяют нижнюю границу glibc и SDK Xcode. Для Windows arm64 метка `windows-11-arm` не фиксирует версию образа. Сборка проверяет архитектуру PE-файлов.
+
+`build-desktop` для macOS собирает с ad-hoc подписью (`FLUTTER_XCODE_*`, без секретов, как в приёмке). В режиме `signed` Developer ID ставит `sign-macos` поверх (`codesign --force`), поэтому сборочный джоб секретов не получает.
+
+**Сборка и упаковка:**
+- сборка — скрипты Melos, где они не тянут незакреплённых утилит: `build:cli`, `build:agent`, `build:windows`, `build:linux:deb`;
+- `.dmg` — `hdiutil create -format UDZO` в `sign-macos`. `build:macos:dmg` с `create-dmg` в CI не используется и остаётся для локальной сборки.
+
+**Дымовая проверка CLI и агента:**
+- `codelab --version`;
+- `initialize` агенту по stdio с проверкой версии агента. Метод и поле существуют в ACP и в `agent_host.dart`, новых методов нет.
+
+**Имена:**
+- `codelab-<v>-<цель>`, `codelab-agent-<v>-<цель>` — цели `linux-*` и `macos-arm64`;
+- `CodeLab-<v>-macos-universal.dmg`;
+- `codelab-app-<v>-windows-<arch>.zip` для `x64` и `arm64` — весь каталог `Release` (D20а);
+- CLI и агент Windows — `codelab-cli-<v>-windows-<arch>.zip` для каждой архитектуры с `codelab.exe` и `codelab-agent.exe`. Для остальных целей бинари идут без архива, как в §12.7.2.
+- `codelab-app-<v>-linux-x64.tar.gz`, `codelab-app_<v>_amd64.deb`.
+
+### D13. `SHA256SUMS` без подписи P-256
+
+Формат — §12.7.4: `sha256sum` с `LC_ALL=C`, `<hex>  <имя>`, LF, сортировка по имени. Подпись `SHA256SUMS.sig` ключом P-256 — задача 9.4 (`assemble`), владелец её в охват не включал. Для всех файлов обязательны суммы, а на теге ещё и аттестации (D26). Authenticode и Developer ID применяются в соответствующем режиме `signed`.
+
+При `push` тега и `workflow_dispatch` джоб `checksums` требует ровно 13 файлов D12. Так пробный прогон выявляет ошибки упаковки до выпуска. Для каждого источника функция `stage` в `release.yml` отдельно сверяет количество файлов и ожидаемые имена. Например, если поменять местами бинарники Linux x64 и arm64 между двумя источниками, общий перечень имён сохранится, но проверка завершится ошибкой.
+
+При неверном количестве файлов `stage` выводит `::error::` с каталогом источника и списком ожидаемых имён. При верном количестве она проверяет каждый ожидаемый путь. Отсутствие обычного файла, символическая ссылка или повтор имени в каталоге выпуска дают `::error::` с путём к файлу в источнике. При первой ошибке проверка останавливается без перезаписи файлов, создания `SHA256SUMS` и загрузки `release-files`.
+
+Для Windows `checksums` принимает артефакты только выбранного по D20 джоба. После успешных `verify`, сборок и macOS обязательны `success` у выбранной ветки и `skipped` у другой. В условии запуска учитывать пропуск альтернативы явно, проверять отсутствие отмены и результаты всех обязательных зависимостей. Любая ошибка, отмена, пропуск выбранной ветки или запуск обеих блокирует выпуск. Имена ZIP берутся из D12 с дополнениями целей из `add-windows-arm64-release`. Запрещено подтягивать промежуточные сборки и диагностический MSIX общим шаблоном. Посторонний файл в наборе выпуска, включая MSIX, — ошибка.
+
+### D14. Черновик GitHub Release через `gh`, pre-release до 1.0
+
+Решения владельца по Q2 и Q9. `publish` вызывает:
+
+```
+gh release create "$TAG" --draft --title "CodeLab $V" --notes-file notes.md [--prerelease] <файлы>
+```
+
+- `--prerelease` — для `<1.0.0` и версий с суффиксом.
+- `notes.md` состоит из `release_check.dart --notes` и фиксированного примечания:
+  - проверка `SHA256SUMS` (`sha256sum -c`, `Get-FileHash`) и `gh attestation verify`;
+  - режим macOS из `verify` для DMG, CLI и агента. В `unsigned` предупредить об отсутствии Developer ID и нотаризации, возможной блокировке запуска Gatekeeper и необходимости сверить суммы и аттестации. Не предлагать отключать защиту. При двух режимах `unsigned` нужны оба предупреждения;
+  - режим из `verify` для Windows ZIP и обе архитектуры. В `unsigned` явно предупредить об отсутствии Authenticode, возможном предупреждении SmartScreen или блокировке политиками Windows. Указать проверку архива по суммам и аттестации, не предлагать отключать защиту.
+
+  Примечание выпуска обязательно содержит инструкции по проверке `SHA256SUMS` и происхождения каждого файла через `gh attestation verify`, а также сведения о режимах обеих платформ.
+- Публикует черновик владелец вручную. Канал один — GitHub Releases.
+- Существующий выпуск тега — ошибка, не перезапись (по духу REL-5).
+
+`gh` есть в образе — сторонний action публикации не нужен.
+
+### D15. Сторож
+
+- **`workflow_hygiene_test.dart`** — требование «Гигиена workflow CI», построчный разбор; правила — `test/support/workflow_hygiene.dart`. Сюда же входит правило D7: каждый `app-e2e-*.yml` вызывает `./.github/actions/prepare` с `link-sdk: 'true'` и не содержит своих `fvm use` и `flutter doctor`. Правило `.github/dependabot.yml` вынесено в `dependabot_test.dart` (`test/support/dependabot.dart`): другой файл и другой формат записей. Общий помощник `test/support/workflow_lines.dart` забирает и повторяющийся разбор из `ci_scope_test.dart`.
+- **`release_workflow_test.dart`** — требования «Workflow выпуска», «Подпись и нотаризация артефактов» (секреты через `env:`, шаг очистки, окружение), «Аттестации происхождения» (права), «Артефакты выпуска» (параметры `msix:create`: `--sign-msix false`, `--publisher` из `vars.MSIX_PUBLISHER`).
+- **`release_version_test.dart`** — D11.
+- До реализации подписи Windows сторож требует явного отказа `verify` для `signed`. После реализации двух путей он проверяет выбор ветки, права, обязательные зависимости и отбрасывание MSIX из набора выпуска. С 3.5 проверки D26 обязательны.
+- **`ci_scope_test.dart`:**
+  - «macOS-джобы только в app-e2e-macos.yml и release.yml»;
+  - правило `guard` для `CHANGELOG.md` и новостей.
+- `rules.dart` и `pubspec_allowlist_test.dart` не меняются.
+
+### D16. Документы
+
+- **`docs/ops/ci-and-release.md`** — новый, `docs-writer`; публикуется на сайте. Разделы:
+  - workflow;
+  - процесс выпуска по §22;
+  - пробный прогон;
+  - секреты окружения `release`: только имена и кто их создаёт, без значений;
+  - требуемая конфигурация GitHub (D27) и текущее фактическое состояние;
+  - Dependabot;
+  - «Подпись: настройка учётных данных» — runbook владельца (D25, задача 2.16а).
+- **`docs/architecture/testing.md`** — §74 (гигиена) и §74.2 «Выпуск».
+- **`12-7-release-and-distribution.md`** — §12.7.8 «Переходный этап до 1.0»:
+  - решения об исключениях из REL-4 для macOS и Windows `0.x` (D19а, D20),
+  - расхождения 1–5 из «Context»;
+  - §12.7.2 — ZIP для Windows, MSIX оставлен для диагностики (D20).
+- **`AGENTS.md` §22** — после одобрения пользователя.
+- **README:** сторожа, `apps/codelab_desktop/{macos,windows,linux}/README.md`. В macOS README раздел про DMG и Developer ID сверяется с подписью в CI.
+
+### D17. Публикация сайта вынесена в отдельный change
+
+Решения по Q4 и Q4a, вопрос доставки на хост и задачи 0.1в, 3.1–3.3 перенесены в [`add-site-harbor-deployment`](../add-site-harbor-deployment/proposal.md). Первый выпуск и архивация текущего change от них не зависят. Джоб `site` в `ci.yml` продолжает проверять сайт без публикации (ADR-0003 §6). Сверка новости с версией выпуска остаётся в D11.
+
+### D23. Поле `Maintainer` пакета `.deb` — переменные репозитория
+
+Решение владельца по Q5a (2026-12-07): имя и адрес берутся из `vars.DEBFULLNAME` и `vars.DEBEMAIL`. Это не секреты, и в коде и workflow личных данных нет. Значения задаёт владелец.
+
+Для первого выпуска владелец выбрал `DEBFULLNAME=OpenIdeaLab` и `DEBEMAIL=support@openidealab.com`. В [прогоне 50685363676](https://github.com/pese-git/codelab-app/actions/runs/50685363676) проверено поле `Maintainer` внутри итогового пакета (2.13).
+
+Без переменных:
+- пробный прогон собирает `.deb` с заглушкой (`CodeLab CI <noreply@invalid>`) и выводит `::warning::`;
+- выпуск по тегу падает в `build-desktop` для Linux с `::error::`, которая называет отсутствующую переменную.
+
+### D24. Нотаризация — ключ API App Store Connect
+
+Решение владельца по Q12 (2026-12-07): ключ API App Store Connect (`.p8`, Key ID, Issuer ID), а не Apple ID с паролем приложения. Ключ отзывается отдельно и не привязан к личной учётной записи. Имена `APPSTORE_KEY_ID`/`APPSTORE_ISSUER_ID` уже используются в `deploy:macos:appstore`. Роль ключа — минимальная, достаточная для `notarytool`.
+
+### D25. Учётные данные подписи создаёт владелец; runbook — в `docs/ops/`
+
+Учётные записи создаёт и настраивает только владелец: Apple Developer Program, сертификат Developer ID, ключ API App Store Connect, сертификат или облачная подпись Authenticode (Q11 в `add-windows-authenticode-signing`). Для этого нужны его личные учётные записи и платёжные данные. Агенты эти учётные данные не создают, не запрашивают и не хранят; они пишут workflow и документацию.
+
+Пошаговый runbook с проверочными командами и без значений секретов — раздел «Подпись: настройка учётных данных» в `docs/ops/ci-and-release.md` (задача 2.16а, `docs-writer`). Настройка не блокирует фазу 1.
+
+### D19. Подпись входит в pipeline; сертификаты предоставляет владелец
+
+Решение владельца 2026-12-07 по Q1:
+- **macOS** в `signed` — Developer ID Application, hardened runtime, нотаризация `notarytool` и `stapler`, порядок §12.7.2 (без `--deep`, вложенный код раньше `.app`).
+- **Windows** в `signed` требует Authenticode. Подпись с отметкой времени RFC 3161, проверка и упаковка подписанных файлов относятся к `add-windows-authenticode-signing`. До подключения провайдера действует защита D8.
+
+Что не подписывается:
+- `flutter_windows.dll` — готовый бинарь движка Flutter, мы его не собираем, поэтому нашим сертификатом не подписывается. DLL плагинов, собранные нашей сборкой из исходников, подписываются вместе с `codelab_desktop.exe` (решение владельца 2026-12-07, D20а);
+- `codelab` и `codelab-agent` для Linux — подписи уровня ОС на Linux нет (§12.7.2), целостность дают суммы и аттестации.
+
+В `signed` бинари CLI `macos-arm64` подписываются с hardened runtime и нотаризуются в zip без сшивания: голый Mach-O тикет не принимает (§12.7.2).
+
+**Entitlements бинарей CLI под hardened runtime.** По умолчанию — без entitlements. Если AOT-бинарь `dart compile exe` под hardened runtime не стартует, минимальное нужное право выбирается по журналу первого выпуска с `signed` для macOS (2.14) и записывается в этот D с причиной. Пробный прогон `workflow_dispatch` идёт без окружения и без секретов (D21) и ничего не подписывает, поэтому «прогона с подписью» до 2.14 не бывает; до него владелец МОЖЕТ проверить запуск AOT-бинаря под hardened runtime локально своим сертификатом (runbook, D25). JIT и `disable-library-validation` у app не включаются (§12.7.2).
+
+### D19а. Независимый выбор режима macOS
+
+Решение владельца от 2026-12-21 разрешает выпуск `0.x` до получения сертификата Apple. Общий флаг с Windows исключён, поскольку готовность одного провайдера не должна снимать защиту другой платформы. Linux сохраняет действующий порядок.
+
+После проверки тега D10 и до доступа к учётным данным `verify` один раз определяет `macos_signing_mode`. Значения переменной сравниваются точно, с учётом регистра. Остальные джобы используют только этот выход. Флаг GitHub pre-release и наличие секретов на выбор не влияют.
+
+| Событие | `vars.MACOS_SIGNING_MODE` | Результат |
+|---|---|---|
+| Тег | Не задано, пусто или `signed` | `signed` |
+| Тег с major 0 | `unsigned` | `unsigned` |
+| Тег с major ≥ 1, включая `v1.0.0-rc.1` | `unsigned` | `signed` с предупреждением об игнорировании настройки |
+| Тег | Иное значение, включая `dry-run` | Ошибка `verify` с именем `MACOS_SIGNING_MODE` до сборок |
+| `workflow_dispatch` | Не читается | `dry-run` без публикации |
+
+Единый `sign-macos` обязателен во всех режимах. Для `signed` действуют D19, D21 и D22. Ошибка, пропуск или отмена обязательного шага блокируют выпуск без повторной упаковки в `unsigned`. В `unsigned` и `dry-run` сохраняются исходная подпись ad hoc приложения и собранные бинарники CLI и агента. Джоб выдаёт предупреждение, не открывает окружение `release`, не читает ключи Apple, не применяет подпись Developer ID, не отправляет файлы на нотаризацию и не выполняет связанные с ними проверки. Только `unsigned` на разрешённом теге может продолжить выпуск без этих операций (D14).
+
+Во всех режимах обязательны проверка архитектур, упаковка универсального DMG, `codelab --version` и сверка версии агента через ACP `initialize`. `checksums` принимает три файла macOS только из успешного `sign-macos`. Все 13 файлов входят в `SHA256SUMS` и на теге подлежат аттестации до публикации. Пропуск джоба, неизвестный режим или несогласованность режима с событием блокируют выпуск.
+
+### D20. Windows — режим подписи и диагностический MSIX
+
+Решение владельца от 2026-12-20 заменяет обязательную подпись Windows в каждом выпуске 0.x и откладывает публикацию MSIX. `verify` определяет единый режим для всех архитектур и обоих ZIP по проверенной версии D10 и переменной репозитория. Выход джоба — `windows_signing_mode`. Остальные джобы читают только его. Признак GitHub pre-release (D14) не управляет защитой.
+
+| Событие | `vars.WINDOWS_SIGNING_MODE` | Результат |
+|---|---|---|
+| Тег любой допустимой версии | Пусто или `signed` | `signed` |
+| Тег с major 0 | `unsigned` | `unsigned` |
+| Тег с major ≥ 1, включая `v1.0.0-rc.1` | `unsigned` | `signed` с предупреждением об игнорировании настройки |
+| Тег | Иное непустое значение | Ошибка до сборки |
+| `workflow_dispatch` | Не читается | `dry-run`, без подписи и публикации |
+
+Решение принимается до чтения учётных данных. В `signed` отсутствие провайдера, сбой подписи или проверки любой архитектуры блокируют выпуск. Переход к `pack-windows` при ошибке запрещён. В `unsigned` и `dry-run` джоб `pack-windows` упаковывает исходные результаты сборки каждой архитектуры без доступа к ключам. Архивы во всех режимах имеют одинаковые имена. На теге в обоих режимах для ZIP обязательны суммы и аттестации. Они подтверждают целостность и происхождение архива, но не заменяют Authenticode.
+
+**MSIX только для диагностики.** Для разработки остаётся `build:windows:msix` с параметрами `msix_config` из `apps/codelab_desktop/pubspec.yaml`:
+- `identity_name: com.openidealab.codelab`;
+- `publisher_display_name: CodeLab`;
+- `msix_version: 0.1.0.1`;
+- `sign_msix: true` — для разработки подписывает тестовым сертификатом пакета;
+- `install_certificate: false`.
+
+`.msi`/WiX и Inno Setup не используются.
+
+**Диагностическая сборка переопределяется параметрами командной строки, без правки `pubspec.yaml` для разработки.** `msix:create` читает аргументы раньше `msix_config` (проверено по `msix` 3.18.0, `lib/src/configuration.dart`):
+- `--sign-msix false` — пакет не подписывает тестовым сертификатом;
+- `--publisher "<DN>"` — при `sign_msix=false` обязателен: пакет падает без публикатора;
+- `--build-windows false --architecture <arch>` — использовать уже собранный неподписанный каталог `Release` нужной архитектуры;
+- `--output-name` и `--output-path` — диагностический `.msix` отдельно от ZIP и каталога `checksums`.
+
+`--version` не передаётся: источник — `msix_version` в pubspec, его сверяет D11. Вызов идёт из `apps/codelab_desktop` напрямую (`working-directory`), **не** через `melos exec`: он режет аргументы по пробелам, и публикатор `CN=CodeLab Dry Run` обрезался до `CN=CodeLab` (найдено пробным прогоном 47836322530); `--publisher` передаётся в двойных кавычках. Локальный `build:windows:msix` остаётся прежним и по-прежнему подписывает тестовым сертификатом.
+
+Только `build-desktop` при `workflow_dispatch` на нативной цели Windows (`matrix.arch`) собирает такой пакет с `vars.MSIX_PUBLISHER` или `CN=CodeLab Dry Run` и проверяет архитектуру манифеста. Пакет остаётся отдельным артефактом Actions без установки. На тегах MSIX не собирается. Ни один режим не включает его в `SHA256SUMS`, аттестации или GitHub Release. Возобновление публикации требует отдельного решения об идентичности пакета, проверке соответствия `Publisher` и Subject, подписи, обновлении и приёмке.
+
+**Версия MSIX** — `MAJOR.MINOR.PATCH.N`, четыре числа до 65535. `N` равен номеру сборки из `version` desktop (`0.1.0+1` → `0.1.0.1`). Суффикс пре-релиза в версию MSIX не входит. Номер сборки обязан расти между сборками одной `MAJOR.MINOR.PATCH` (например, `0.2.0-beta.1+1` → `0.2.0.1`, `0.2.0-beta.2+2` → `0.2.0.2`), иначе MSIX не обновится поверх. Правило — в D11 и требовании «Согласованность версии выпуска».
+
+### D20а. ZIP каталога `Release` для запуска без установки
+
+`codelab-app-<v>-windows-<arch>.zip` содержит весь `apps/codelab_desktop/build/windows/<arch>/runner/Release` для соответствующей архитектуры (`x64` или `arm64`) с `codelab_desktop.exe`, `flutter_windows.dll`, `data` и DLL плагинов. По решению от 2026-12-20 это единственный формат поставки приложения Windows до возобновления MSIX.
+
+Для каждой архитектуры `pack-windows` создаёт два ZIP через `[IO.Compression.ZipFile]::CreateFromDirectory`. В корне архивов лежит содержимое каталогов приложения и CLI без внешнего каталога. В `signed` упаковка начинается только после проверки подписи.
+
+**Чем отличается от MSIX.** Zip запускается неупакованным, ровно как сборка, которую проверяет приёмка app:
+- запись в `%APPDATA%`/`%LOCALAPPDATA%` не перенаправляется;
+- данные app (`shared_preferences`, журналы) лежат там же, где у сборки из исходников;
+- обновления нет — новая версия распаковывается поверх или рядом;
+- удаление — удаление каталога;
+- работает на Windows ниже 1809 в пределах поддержки Flutter;
+- права администратора не нужны;
+- SmartScreen может предупредить пользователя, а системная политика — запретить запуск неподписанных файлов.
+
+### D21. Секреты только в окружении `release`; поведение без секретов
+
+Секреты создаёт владелец в окружении `release`. В репозитории, переменных репозитория и журналах их нет. Имена:
+
+| Секрет | Для чего | Джоб |
+|---|---|---|
+| `MACOS_CERTIFICATE_P12_BASE64` | сертификат Developer ID Application с ключом, `.p12` в base64 | `sign-macos` |
+| `MACOS_CERTIFICATE_PASSWORD` | пароль `.p12` | `sign-macos` |
+| `APPSTORE_API_KEY_P8_BASE64` | ключ API App Store Connect для `notarytool`, `.p8` в base64 | `sign-macos` |
+| `APPSTORE_KEY_ID`, `APPSTORE_ISSUER_ID` | идентификаторы ключа API (те же имена, что у `deploy:macos:appstore`) | `sign-macos` |
+
+Не секреты, а переменные репозитория (`vars.`):
+- `MACOS_SIGNING_MODE` (D19а) и `APPLE_TEAM_ID` (только для `signed` на macOS);
+- `WINDOWS_SIGNING_MODE` — выбор по D20 на уровне репозитория. `MSIX_PUBLISHER` необязателен для диагностики и не нужен на теге;
+- `DEBFULLNAME`, `DEBEMAIL` (Q5a).
+
+Параметры провайдера и имена учётных данных Windows определяются в `add-windows-authenticode-signing` после решения Q11. В этом change защитный джоб `sign-windows` не получает учётных данных.
+
+Пароль временной связки ключей macOS генерируется в джобе и нигде не хранится.
+
+**Обращение с секретами:**
+- передаются в шаг через `env:`, не подставляются в текст `run:`;
+- файлы сертификатов пишутся в `$RUNNER_TEMP`;
+- временная связка ключей и файлы удаляются шагом `if: always()`;
+- сторож проверяет `env:` и шаг очистки (D15).
+
+**Поведение без секретов:**
+- **`push` тега.** Первый шаг каждого выбранного подписывающего джоба проверяет обязательные учётные данные. При их отсутствии — `::error::` только с именами. Упаковка без подписи исключена как запасной вариант. `checksums`, `attest` и `publish` блокируются. В `unsigned` учётные данные соответствующей платформы не запрашиваются. Режим второй платформы сохраняется.
+- **`workflow_dispatch`.** Окружение `release` разрешено только тегам `v*` (D27), поэтому пробный прогон идёт без окружения и без секретов:
+  - `.dmg` собирается из ad-hoc `.app`, диагностический `.msix` в `build-desktop` — из неподписанных `.exe` с `--sign-msix false` (D20);
+  - подпись, нотаризация и их проверка пропускаются с `::warning::unsigned dry-run build`.
+
+  В CI подпись macOS впервые проверяется на первом подписанном для неё выпуске по тегу (2.14). До него владелец проверяет учётные данные по runbook (D25). Приёмка подписи Windows входит в `add-windows-authenticode-signing`.
+- **Окружение macOS.** Окружение `release`, проверка и передача секретов Apple допустимы только при `github.event_name == 'push' && needs.verify.outputs.macos_signing_mode == 'signed'`. Иначе имя окружения пустое. GitHub принял пустое имя окружения при ручном запуске [до 2.10б](https://github.com/pese-git/codelab-app/actions/runs/50654265410/job/156307184226) и [после 2.10б](https://github.com/pese-git/codelab-app/actions/runs/50665664127/job/156343110669). В обоих случаях проверка учётных данных и подпись пропущены. Режимы на теге проверяются по 2.14.
+
+**Ревью.** Окружение требует одобрения владельца на каждое развёртывание. Одобрение подписи нужно только платформам с `signed`. Даже при двух `unsigned` сохраняются окружение `release` и одобрение для `publish`. Джоб `publish` не запрашивает секретов Apple.
+
+Альтернатива — проверить секреты до сборки отдельным джобом в окружении. Отклонена: лишняя точка одобрения; цена позднего падения — минуты сборки.
+
+### D22. Проверка подписи — шаги подписывающих джобов
+
+Проверки по §12.7.10:
+- **macOS (`signed`):**
+  - `codesign --verify --strict -vv` для `.app`;
+  - `codesign -dvv` содержит `flags=0x10000(runtime)` и `Authority=Developer ID Application`;
+  - `spctl -a -vv -t exec` для `.app` и `spctl -a -vv -t open --context context:primary-signature` для `.dmg` — `accepted`;
+  - `xcrun stapler validate` для обоих;
+  - `codesign --verify` и запуск `--version` для бинарей CLI.
+- **Windows (`signed`)** — проверка Authenticode и отметки времени для обеих архитектур до упаковки перенесена в `add-windows-authenticode-signing` вместе с реализацией подписи.
+
+Падение проверки делает джоб красным до загрузки артефактов.
+
+### D26. Аттестации происхождения — да, SBOM — нет
+
+Решение владельца по Q6. Только на `push` тега после успешного `checksums` джоб `attest` скачивает `release-files` и повторно проверяет суммы. Закреплённый по SHA `actions/attest-build-provenance` получает `subject-checksums: release/SHA256SUMS`. Одна аттестация охватывает все 13 файлов из манифеста. Сам манифест, промежуточные сборки и диагностические MSIX в этот перечень не входят. SBOM не создаётся.
+
+Права джоба — `contents: read`, `id-token: write` и `attestations: write` (D4). Параметр `create-storage-record: false` позволяет обойтись без `artifact-metadata: write`. Джобу не нужны окружение `release` и секреты подписи. Сторож проверяет порядок и условия запуска (D8) и наличие инструкции в примечании выпуска (D14). На первом выпуске проверяют каждый файл отдельно командой `gh attestation verify <файл> --repo <владелец>/<репозиторий>` (§12.7.6).
+
+### D27. Требуемая конфигурация GitHub
+
+**Проверено 2026-12-21 (Asia/Singapore).** По пункту 1.19 включены четыре набора правил. GitHub API подтвердил действующие правила обеих веток и списки исключений для тегов. Через API также проверены настройки окружения `release` и четыре переменные репозитория для первого выпуска `0.x`.
+
+Инструкции приведены в `docs/ops/ci-and-release.md`. Обязательные статусы приёмки нужны для pull request в `master`, поскольку `verify` при отправке тега не повторяет эти проверки.
+
+- **Ruleset `develop` (25658192):**
+  - pull request, обязательный статус `ci`;
+  - запрет удаления и force push.
+- **Ruleset `master` (30070716):**
+  - pull request, обязательные статусы `ci`, `app-e2e-windows`, `app-e2e-windows-arm64`, `app-e2e-macos`, `app-e2e-linux`;
+  - только метод merge commit;
+  - запрет удаления и force push.
+
+  Ruleset отдельный: в общем pull request в `develop` ждали бы статусов приёмки, которые там не запускаются.
+- **Теги `refs/tags/v*`.** Правило 30070725 разрешает создание только владельцу `pese-git` (GitHub ID `480418`). Отдельное правило 30070721 запрещает удаление и перемещение без исключений, в том числе для владельца.
+- **Окружение `release`:**
+  - Действует одно правило развёртывания для тегов `v*`. Ветки не допускаются.
+  - Единственный обязательный ревьюер — владелец `pese-git`. Он может одобрить собственный запуск. Обход проверки администраторами отключён.
+  - Секреты D21 нужны для платформ в режиме `signed`.
+
+Для первого выпуска `0.x` заданы `MACOS_SIGNING_MODE=unsigned` и `WINDOWS_SIGNING_MODE=unsigned`. Переменные пакета Linux указаны в D23. В ручном прогоне обе платформы используют `dry-run`. На теге нужно подтвердить выбор режимов и одобрить создание черновика в `publish` (2.14).
+
+### D18. Что не меняется
+
+- `ci.yml`: состав, `fullJobs`, `check`, итоговый `ci`, события.
+- Приёмка app: события, критерий сводки (PR #592), экран, лимиты, ad-hoc подпись debug-сборки.
+- Текст скриптов Melos сборки, `project.pbxproj`, entitlements, код `lib/`. `msix_config` меняется только по задаче 2.9: возможный ключ `publisher` для локальной сборки без подписи — по итогам; пробный прогон переопределяет параметры аргументами (D20).
+- Граф пакетов `README.md`.
+
+**Пакеты по ADR-0002.** Библиотечные пакеты `codelab_<сторона>_<слой>` не меняются, меняются только тесты `codelab_architecture_tests`. Новый код вне pub workspace находится в `tool/release/`. Направление зависимостей прежнее: сторож импортирует `tool/release/` относительным путём, как `tool/ci/`.
+
+(Решения по Q2, Q8, Q9 и Q10 вошли в D14, D12 и D2; по Q4a — в D17, по Q5a — в D23, по Q12 — в D24.)
+
+## Risks / Trade-offs
+
+- **Release-сборка app не проходила приёмку** (приёмка — debug). Снижение: пробный прогон (неподписанные release-артефакты), ручной запуск артефактов первого выпуска по тегу (2.14) на трёх ОС по чек-листу, черновик выпуска до ручной публикации.
+- **Hardened runtime и AOT-бинари Dart.** `dart compile exe` под hardened runtime может потребовать entitlement. Пробный прогон этого не покажет: он идёт без секретов и не подписывает (D21). Подпись и нотаризация в CI впервые проверяются на первом теге с `signed` для macOS (2.14); до него — локальные проверки владельца по runbook (D25): подпись своим сертификатом с `--options runtime` и запуск `--version`. Решение пишется в D19 с причиной; выпуск 2.14 остаётся черновиком до ручной проверки, поэтому красный `sign-macos` ничего не публикует.
+- **Подпись бинарей `dart compile exe`.** Если формат бинаря несовместим с `codesign` на закреплённом SDK, это красный `sign-macos` с причиной в журнале, а не тихий дефект.
+- **Windows без Authenticode.** Неподписанный ZIP `0.x` может быть заблокирован политиками пользователя. Указываем режим и проверку происхождения архива в примечании выпуска. Для исключения случайного ослабления защиты по умолчанию выбран `signed`. Настройка `unsigned` действует на все теги `0.x` до её удаления.
+- **Отложенный MSIX.** Пробная упаковка не проверяет установку, обновление, виртуализацию AppData, работу с внешним агентом и терминалом. Эти сценарии и непрерывность идентичности издателя нужно проверить до возобновления публикации.
+- **Отзыв или истечение сертификатов** — выпуск падает в `sign-*` с понятной причиной. Отметка времени сохраняет действительность уже выпущенных подписей.
+- **Утечка секретов.** Секреты только в окружении с ревьюером и только для тегов `v*`, через `env:`, с очисткой `if: always()`, без загрузки временных файлов в артефакты. Сторож проверяет форму; GitHub маскирует значения в журнале.
+- **Закреплённое без обновлений устаревает.** Снижение — Dependabot. Его pull request не запускают приёмку app и `release.yml`; обновление action подписи пробный прогон не проверит (он не подписывает, D21) — оно проверится на ближайшем подписанном выпуске по тегу, который остаётся черновиком до ручной проверки.
+- **Гонка `verify` и `ci`.** Опрос до 60 минут; повторный запуск `verify` — штатный путь.
+- **Отмена и повтор.** Без `cancel-in-progress`. Существующий выпуск не перезаписывается. Частичный черновик удаляет владелец.
+- **Раннеры с конечным сроком** (`ubuntu-22.04-arm`, `windows-2022`) — сдвиг виден по пробному прогону.
+- **Строковый разбор YAML в стороже** — общий помощник и негативные тесты.
+- **ACP, разрешения, containment и данные пользователя** не затрагиваются: код продуктов не меняется, дымовая проверка — существующий `initialize`.
+- **Allowlist ядра (PKG-2) и web-безопасность** не затрагиваются.
+
+## Open Questions
+
+Решения получены 2026-12-07 и оформлены выше:
+- Q1 → D19, D21, D22;
+- Q2, Q9 → D14;
+- Q3, Q7 → D27;
+- Q4 → D17;
+- Q5 → D12, D20;
+- Q6 → D26;
+- Q8 → D12;
+- Q10 → D2;
+- Q4a → D17;
+- Q5a → D23;
+- Q12 → D24;
+- Q13 → D20а.
+
+Вопрос Q11, варианты подключения Authenticode и приёмка подписанных ZIP перенесены в [`add-windows-authenticode-signing`](../add-windows-authenticode-signing/proposal.md) (0.1б и часть 2.10 для Windows). Выбор провайдера не требуется для архивации этого change. Исключение для неподписанных выпусков ограничено D20.

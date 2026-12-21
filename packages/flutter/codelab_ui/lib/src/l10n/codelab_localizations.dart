@@ -1042,6 +1042,72 @@ abstract class CodeLabLocalizations {
   /// In en, this message translates to:
   /// **'More actions'**
   String get codeLabDockMoreActions;
+
+  /// Пункт меню строки сессии: переименовать.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename'**
+  String get codeLabSessionActionRename;
+
+  /// Пункт меню строки сессии: закрепить сверху списка.
+  ///
+  /// In en, this message translates to:
+  /// **'Pin'**
+  String get codeLabSessionActionPin;
+
+  /// Пункт меню строки сессии: открепить.
+  ///
+  /// In en, this message translates to:
+  /// **'Unpin'**
+  String get codeLabSessionActionUnpin;
+
+  /// Пункт меню строки сессии: убрать в архив.
+  ///
+  /// In en, this message translates to:
+  /// **'Archive'**
+  String get codeLabSessionActionArchive;
+
+  /// Пункт меню строки сессии: вернуть из архива в основной список.
+  ///
+  /// In en, this message translates to:
+  /// **'Unarchive'**
+  String get codeLabSessionActionUnarchive;
+
+  /// Пункт меню строки сессии: удалить безвозвратно.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get codeLabSessionActionDelete;
+
+  /// Подсказка иконки закрепления на строке сессии.
+  ///
+  /// In en, this message translates to:
+  /// **'Pinned'**
+  String get codeLabSessionPinned;
+
+  /// Подсказка точки «непрочитано» на строке сессии.
+  ///
+  /// In en, this message translates to:
+  /// **'Unread'**
+  String get codeLabSessionUnread;
+
+  /// Строка сайдбара, открывающая представление архивных сессий; справа число сессий.
+  ///
+  /// In en, this message translates to:
+  /// **'Archived'**
+  String get codeLabSidebarArchived;
+
+  /// Строка возврата из представления архивных сессий к основному списку.
+  ///
+  /// In en, this message translates to:
+  /// **'Back to sessions'**
+  String get codeLabSidebarArchivedBack;
+
+  /// Подпись пустого представления архивных сессий.
+  ///
+  /// In en, this message translates to:
+  /// **'No archived sessions'**
+  String get codeLabSidebarNoArchived;
 }
 
 class _CodeLabLocalizationsDelegate

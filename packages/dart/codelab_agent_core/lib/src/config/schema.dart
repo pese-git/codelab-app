@@ -142,7 +142,6 @@ const _strListU = ListNode(ScalarType.string, applied: false);
 const afterMvpSections = [
   'llm',
   'images',
-  'jobs',
   'hooks',
   'plugins',
   'a2a',
@@ -273,6 +272,17 @@ final SectionNode rootSchema = SectionNode({
     'progress_interval': _dur,
     'heartbeat_interval': _dur,
     'cancel_grace': _dur,
+  }),
+  // Фоновые команды (change `add-background-jobs`, D12): ключи итераций 1 и 3
+  // (`poll_interval`, D15.3). `log_max_bytes` читается без потребителя в этом
+  // change.
+  'jobs': SectionNode({
+    'enabled': _bool,
+    'max_running': _int,
+    'max_duration': _dur,
+    'buffer_bytes': _int,
+    'poll_interval': _dur,
+    'log_max_bytes': _intU,
   }),
   'loop': SectionNode({
     'empty_response_retries': _intU,

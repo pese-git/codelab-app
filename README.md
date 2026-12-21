@@ -15,6 +15,7 @@ Monorepo CodeLab на Dart и Flutter: desktop-клиент (`apps/codelab_deskt
 | [`apps/codelab_agent`](apps/codelab_agent/README.md) | бинарь Dart-агента: `codelab-agent serve --stdio \| --ws` |
 | [`packages/dart/codelab_acp_protocol`](packages/dart/codelab_acp_protocol/README.md) | типизированные модели ACP JSON-RPC, кодеки и валидация |
 | [`packages/dart/codelab_acp_transports`](packages/dart/codelab_acp_transports/README.md) | транспорты ACP; `io.dart` — stdio и WebSocket |
+| [`packages/dart/codelab_process`](packages/dart/codelab_process/README.md) | завершение дерева дочерних процессов (`ProcessTree`): `SIGTERM`, общий срок, `SIGKILL`, `taskkill` на Windows; лист графа без стороны, `dart:io` |
 | [`packages/dart/codelab_acp_testing`](packages/dart/codelab_acp_testing/README.md) | fake-транспорты, фикстуры и помощники conformance-тестов |
 | [`packages/dart/codelab_client_acp`](packages/dart/codelab_client_acp/README.md) | протокольный клиент `AcpClientApplication`: domain, состояние и use cases |
 | [`packages/dart/codelab_client_core`](packages/dart/codelab_client_core/README.md) | общий клиентский слой без UI и IO для desktop и CLI, web-безопасный: рабочее пространство, соединение, сессии, транскрипт, очередь промптов, одобрения, инспектор, формат пользовательских тем |
@@ -60,6 +61,7 @@ flowchart TD
   transports[codelab_acp_transports]
   arch[codelab_architecture_tests]
   protocol[codelab_acp_protocol]
+  process[codelab_process]
 
   desktop --> ui
   desktop --> client_io
@@ -85,16 +87,21 @@ flowchart TD
   testing --> client_acp
   client_acp --> transports
   transports --> protocol
+  transports --> process
+  client_io --> process
+  agent_io --> process
 
   classDef testonly stroke-dasharray:1 3
 
   class testing,arch testonly
 ```
 
-Сторону пакета видно по имени: `codelab_acp_*` — общий протокольный слой, `codelab_client_*` и `codelab_ui` — клиент, `codelab_agent_*` — агент; приложения, сторож и мосты — без стороны. Точечная рамка — пакет только для тестов. Схема без цветов, чтобы читаться в светлой и тёмной теме. Мосты между сторонами (ADR-0002, без префикса `codelab_agent_`):
+Сторону пакета видно по имени: `codelab_acp_*` — общий протокольный слой, `codelab_client_*` и `codelab_ui` — клиент, `codelab_agent_*` — агент; приложения, сторож, мосты и `codelab_process` — без стороны. Точечная рамка — пакет только для тестов. Схема без цветов, чтобы читаться в светлой и тёмной теме. Мосты между сторонами (ADR-0002, без префикса `codelab_agent_`):
 
 - `codelab_cli` → `codelab_setup` и `codelab_desktop` → `codelab_setup` — мост настроек (change `add-agent-configuration`, D14; ребро app — change `add-provider-setup-ui`, D20): клиенты получают типы и подкоманды `config` и хранилище секретов агента через него, а не импортом `codelab_agent_*`. В app его IO-барель `codelab_setup/io.dart` импортирует только composition root `lib/app/`, а `dart:io` и этот барель запрещены в `lib/features/settings/presentation/` (SETUP-9);
 - `codelab_desktop` → `codelab_embedded` и `codelab_cli` → `codelab_embedded` — мост встроенного агента (change `add-embedded-agent-mode`, D1–D3). Рёбра `codelab_embedded` к `codelab_agent_core`, `codelab_acp_protocol` и `codelab_acp_transports` транзитивны (через `codelab_agent_acp` и `codelab_agent_io`) и не рисуются.
+
+- `codelab_acp_transports`, `codelab_client_io`, `codelab_agent_io` → `codelab_process` — завершение дерева процессов (change `add-client-process-tree-termination`, D1, D10). `codelab_process` — лист: ни от одного пакета `codelab_*` он не зависит, а зависеть от него вправе только эти три пакета (обратный allowlist сторожа); из транспорта его видит только `lib/src/io/`, поэтому основной барель `codelab_acp_transports` остаётся web-безопасным.
 
 Кроме показанного, dev-зависимости: `codelab_agent_acp` берёт `codelab_client_acp`, `codelab_agent_io` и `codelab_agent_mcp` — conformance-тест агента гоняет настоящий клиент против настоящего сервера; `codelab_embedded` берёт `codelab_client_acp` и `codelab_client_core` для замера 7.8 (`benchmark/`).
 

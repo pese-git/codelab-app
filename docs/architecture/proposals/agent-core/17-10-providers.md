@@ -176,7 +176,8 @@ Map<String, Object?> simplifyToolSchema(Map<String, Object?> schema);
 `ToolResultMessage` → часть `{"functionResponse":{"name": toolName,"response":{"content": "<тексты через \n>"}}}`
 (при `isError` — ключ `"error"` вместо `"content"`) в сообщении `user`, картинки результата —
 частями `inlineData` после неё. Соседние сообщения одной роли сливаются в одно (API требует
-чередования). Сообщение `error`/`aborted` без контента пропускается.
+чередования). Сообщение `model` без частей (без текста и без вызовов, в том числе из одних
+рассуждений) пропускается при любом `stopReason`: API отвергает сообщение с пустым `parts`.
 
 **Разбор потока.** Заголовки 200 и `text/event-stream` → `StartEvent`. Каждое событие SSE — JSON
 `GenerateContentResponse`:

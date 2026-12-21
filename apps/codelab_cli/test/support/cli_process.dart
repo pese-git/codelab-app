@@ -109,6 +109,20 @@ final class CliProcess {
 
   void writeStdin(String text) => _process.stdin.write(text);
 
+  /// Pid процесса `dart`, в котором работает CLI (и встроенный агент):
+  /// сквозные тесты восстановления сверяют его с `ownerPid` журнала и шлют
+  /// процессу `SIGKILL` (design.md change `add-background-jobs`, D17.1).
+  int get pid => _process.pid;
+
+  /// Код выхода процесса; завершается и после [kill]. После `SIGKILL` тест
+  /// обязан его дождаться: до этого процесс зомби, `kill -0` его видит, и
+  /// следующий процесс счёл бы владельца живым (D17.1, «Синхронизация»).
+  Future<int> get exitCode => _process.exitCode;
+
+  /// Закрывает stdin процесса из [start]: headless `-p` без читателя stdin не
+  /// должен ждать ввода (D17.1).
+  Future<void> closeStdin() => _process.stdin.close();
+
   bool kill(ProcessSignal signal) => _process.kill(signal);
 
   String get stdoutText => _stdout.toString();
@@ -291,4 +305,64 @@ String dartExecutable() {
     }
   }
   return name;
+}
+
+/// Записи JSONL-журнала сессии из каталога [sessionsDir] (design.md change
+/// `add-background-jobs`, D17.1).
+///
+/// Почему помощник: сквозные тесты восстановления сверяются по журналу, а не
+/// по выводу процесса. Ожидается ровно один `*.jsonl` под каталогом (одна
+/// сессия теста); иначе — [StateError], чтобы не читать чужой журнал молча.
+/// Пропускается только недописанная последняя строка (без завершающего `\n`:
+/// процесс убит посреди записи или писатель ещё пишет). Писатель журнала при
+/// следующем открытии сессии сам карантинит обрывок и обрезает файл до
+/// последнего `\n` (`JsonlSessionStore._repair`, `jsonl_session_store.dart`),
+/// а если хвост цел, но без `\n` — дописывает перевод строки, поэтому
+/// склейки записей нет. Битая строка в середине файла — [StateError] с
+/// номером строки.
+List<Map<String, Object?>> readSessionJournal(Directory sessionsDir) {
+  final files = sessionsDir.existsSync()
+      ? [
+          for (final entity in sessionsDir.listSync(recursive: true))
+            if (entity is File && entity.path.endsWith('.jsonl')) entity,
+        ]
+      : <File>[];
+  if (files.isEmpty) {
+    return const [];
+  }
+  if (files.length > 1) {
+    throw StateError(
+      'expected one session journal in ${sessionsDir.path}, '
+      'got ${files.map((f) => f.path).toList()}',
+    );
+  }
+  final records = <Map<String, Object?>>[];
+  final lines = files.single.readAsStringSync().split('\n');
+  // Последний элемент после `split('\n')` — хвост после последнего перевода
+  // строки: пустой при целом файле, иначе недописанная запись.
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    if (line.trim().isEmpty) {
+      continue;
+    }
+    final isTail = i == lines.length - 1;
+    try {
+      final decoded = jsonDecode(line);
+      if (decoded is Map<String, Object?>) {
+        records.add(decoded);
+      }
+    } on FormatException catch (e) {
+      if (isTail) {
+        // Строка ещё пишется (опрос во время работы писателя) или процесс
+        // убит посреди записи: писатель при открытии сессии сам карантинит и
+        // отрезает такой хвост (`JsonlSessionStore._repair`).
+        continue;
+      }
+      // Битая строка в середине — дефект журнала, прятать её нельзя.
+      throw StateError(
+        'битая строка журнала ${files.single.path}:${i + 1}: ${e.message}',
+      );
+    }
+  }
+  return records;
 }

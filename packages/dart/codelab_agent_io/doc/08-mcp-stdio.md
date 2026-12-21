@@ -2,7 +2,7 @@
 
 Глава про одну вещь, которую пакет делает для MCP: запускает сервер как дочерний процесс и передаёт ему строки. Протокол MCP (`initialize`, `tools/list`, `tools/call`), клиент, проекция MCP-инструментов в инструменты ядра и streamable HTTP живут в `codelab_agent_mcp` и ядре ([MCP в главе 6 ядра](../../codelab_agent_core/doc/06-tools.md#mcp), [README `codelab_agent_mcp`](../../codelab_agent_mcp/README.md)). Пакет `codelab_agent_mcp` не знает `dart:io`, поэтому процесс приходит к нему портом ядра `McpTransportFactory`.
 
-Нормы: [`agent-mcp-client`](../../../../openspec/specs/agent-mcp-client/spec.md). Код: `lib/src/mcp/stdio_process_transport.dart` (381 строка), общие `env/host_variables.dart` и `env/process_tree.dart`.
+Нормы: [`agent-mcp-client`](../../../../openspec/specs/agent-mcp-client/spec.md). Код: `lib/src/mcp/stdio_process_transport.dart` (381 строка), общий `env/host_variables.dart`; завершение дерева — `ProcessTree` из пакета [`codelab_process`](../../codelab_process/README.md).
 
 ## Два класса
 
@@ -53,23 +53,27 @@ sequenceDiagram
     cl->>tr: close
     tr->>kid: снимок потомков по таблице процессов
     tr->>pr: закрыть stdin, EOF
-    alt сервер вышел за 2 с
+    alt сервер вышел за 2 с, потомков нет
         pr-->>tr: код выхода
-    else не вышел
-        tr->>pr: SIGTERM всему дереву
-        tr->>pr: ждать 5 с, затем SIGKILL
+    else сервер не вышел или потомки живы
+        tr->>pr: SIGTERM корню и потомкам
+        tr->>kid: общий срок 5 с
+        tr->>pr: SIGKILL выжившим
     end
-    tr->>kid: пережившим корень SIGTERM, 5 с, SIGKILL
     tr-->>cl: done
 ```
 
-1. **Снимок потомков до закрытия stdin** (`descendantsOf`). Если корень выйдет по EOF, потомки отдадутся init, и найти их по дереву уже нельзя. Типичный случай — обёртка `npx`, которая порождает настоящий сервер, переживающий корень.
+1. **Снимок потомков до закрытия stdin** (`ProcessTree.snapshot`; срок чтения таблицы до 500 мс). Если корень выйдет по EOF, потомки отдадутся init, и найти их по дереву уже нельзя. Типичный случай — обёртка `npx`, которая порождает настоящий сервер, переживающий корень. Если снимок не получился (нет `ps` в системных путях, ненулевой код, срок), закрытие идёт дальше: EOF сервер получает всегда ([система без `ps`](13-troubleshooting.md#система-без-ps-в-системных-путях)).
 2. **EOF в stdin.** Закрытие stdin не ждётся: при полном канале и сервере, который не читает, оно зависло бы навсегда.
 3. **До 2 секунд** на выход корня.
-4. Не вышел — `terminateTree`: `SIGTERM` дереву, до 5 секунд, `SIGKILL`. Затем ещё до 2 секунд на код выхода; если процесс его так и не отдал (после `SIGKILL` не бывает), закрытие завершается без кода, чтобы не подвешивать закрытие сессии.
-5. **Потомки, пережившие корень** (проигнорировали EOF), — `terminatePids`: `SIGTERM`, до 5 секунд по таблице процессов, `SIGKILL`. На Windows `descendantsOf` возвращает пустой список, а `terminateTree` вызывает `taskkill /T /F` (ветка проверяется вручную, см. [главу 13](13-troubleshooting.md#после-закрытия-остались-процессы)).
+4. Корень вышел и потомков в снимке нет — на этом всё. Иначе — `ProcessTree.terminate(process, snapshot: …, grace: 5 с)`: `SIGTERM` корню (если он жив) и потомкам из снимка, общий срок 5 секунд на всё дерево, затем `SIGKILL` выжившим. Одна ветка заменила две прежние (дерево живого корня и потомки, пережившие корень): потомок, проигнорировавший EOF и `SIGTERM`, получает `SIGKILL` в тот же срок. Потомок опознаётся парой (pid, время старта), поэтому pid, ушедший чужому процессу, сигнала не получает.
+5. **Код выхода после `SIGKILL`.** Ждут не больше 2 секунд и не дольше 9 секунд от начала закрытия: с дочиткой каналов (1 с) закрытие укладывается в 10 секунд. Если процесс код так и не отдал, закрытие завершается без него, чтобы не подвешивать закрытие сессии.
 
-Тесты: `a server that ignores EOF and SIGTERM is killed with its descendants within 10 s` и `a descendant that ignores EOF and SIGTERM does not outlive a root that left on EOF`.
+На Windows снимок не нужен: `ProcessTree` запускает `taskkill /T /F` по абсолютному пути (форма вызова не проверена на Windows, см. [главу 13](13-troubleshooting.md#после-закрытия-остались-процессы)).
+
+Если снимок потомков или остановка по таблице процессов не удались (статус `failed`), закрытие всё равно доводится до конца: корень остановлен по handle, а в лог пишется один `mcp.server.tree_walk_failed` (`warning`, поле `server`, без текста ошибки) на закрытие.
+
+Тесты: `a server that ignores EOF and SIGTERM is killed with its descendants within 10 s` и `a descendant that ignores EOF and SIGTERM does not outlive a root that left on EOF` (`stdio_process_transport_test.dart`); сервер, у которого `ps` зависает, закрывается не позже 10 с, а снимок `failed` читает таблицу один раз (`stdio_process_transport_tree_test.dart`).
 
 Когда процесс вышел (сам, по `close` или после слишком длинной строки), `_complete` дочитывает каналы не дольше 1 секунды (потомок мог унаследовать канал), отменяет подписки, закрывает поток, пишет `mcp.server.closed` (info, поля `server`, `transport: stdio`, `exit_code`) и завершает `done` значением `McpTransportClosed(reason, exitCode)`. Причина: `message too large`, `closed` (запрошено `close`) или `process exited`.
 

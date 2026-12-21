@@ -29,6 +29,10 @@ bool subagentWindowOk(ModelRef model, int? cap) =>
 /// - `task_create` ребёнку не даётся, остальные `task_*` — детский вариант
 ///   (его создаёт `SubagentTaskList`) на любой глубине и независимо от
 ///   списка типа;
+/// - `job_output` и `job_kill` не входят никогда: фон только у корня, а у
+///   ребёнка `exec` без `run_in_background` (JOB-10, design.md change
+///   `add-background-jobs`, D3); сам `ExecTool` без фонового режима
+///   пересобирает фабрика дочерней сессии;
 /// - `skill` входит, только если ребёнку передан снимок каталога [skills]:
 ///   без снимка инструмент с этим именем убирается (инвариант «нет снимка —
 ///   нет `skill`»), поэтому окна «`skill` без каталога и без границы» нет.
@@ -48,7 +52,7 @@ List<AgentTool> selectChildTools({
   return [
     for (final tool in parentTools)
       if (switch (tool.name) {
-        'task_create' => false,
+        'task_create' || 'job_output' || 'job_kill' => false,
         'agent' => agentVisible && depth < maxDepth && type.allowsTool('agent'),
         'skill' => skills != null && type.allowsTool('skill'),
         final name when childTaskTools.contains(name) => true,

@@ -20,11 +20,16 @@
 /// `readOnlyBackend` — бэкенд `env`, `items[i].describe()` — строки без
 /// значений. `force` в app не используется.
 ///
+/// Запуск процессов хоста для терминалов клиента: [hostProcessLauncher]
+/// (change `show-embedded-exec-output`, D4, D5) — окружение и остановка дерева
+/// по правилам агента, интерфейс `EmbeddedProcessLauncher` — в основном бареле.
+///
 /// Как использовать: composition root клиента (CLI, desktop) вызывает
 /// [localEmbeddedAgentOpener] один раз и передаёт результат резолверу
 /// транспорта; импорт разрешён сторожем только composition root клиента.
 library;
 
+export 'src/io/host_process_launcher.dart' show hostProcessLauncher;
 export 'src/io/local_opener.dart' show localEmbeddedAgentOpener;
 export 'package:codelab_agent_io/codelab_agent_io.dart'
     show

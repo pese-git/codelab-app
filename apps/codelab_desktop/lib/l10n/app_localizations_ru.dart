@@ -747,6 +747,25 @@ class AppLocalizationsRu extends AppLocalizations {
   }
 
   @override
+  String toolCallTerminalExitedWithCode(int code) {
+    return 'Завершён с кодом $code';
+  }
+
+  @override
+  String toolCallTerminalTerminatedBy(String signal) {
+    return 'Завершён сигналом $signal';
+  }
+
+  @override
+  String get toolCallTerminalUnavailable => 'Вывод недоступен';
+
+  @override
+  String get toolCallTerminalOutputOmitted => 'Начало вывода опущено';
+
+  @override
+  String get toolCallStopBackground => 'Остановить';
+
+  @override
   String get terminalFailureShellNotFound => 'Оболочка не найдена';
 
   @override
@@ -787,6 +806,9 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get projectFilesRefresh => 'Обновить';
+
+  @override
+  String get projectFilesChangesNotTracked => 'Изменения не отслеживаются';
 
   @override
   String get projectFilesSelectFile => 'Выберите файл для просмотра.';
@@ -1103,6 +1125,39 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get addProfileArgumentsNote =>
       'Разбираются как в командной оболочке: кавычки и экранирование работают.';
+
+  @override
+  String shellRemoteProject(String path) {
+    return 'Удалённо · $path';
+  }
+
+  @override
+  String get shellRemoteApproval => 'Выполняется на машине агента';
+
+  @override
+  String get shellRemoteUnavailable =>
+      'Выберите другой профиль в настройках подключения.';
+
+  @override
+  String get shellSwitchWorkspace =>
+      'Смена проекта закроет сессии и удалит черновики и очередь сообщений. Удалённые задачи могут продолжить работу.';
+
+  @override
+  String get addProfileWorkspace => 'Проект';
+
+  @override
+  String get addProfileRemote => 'Использовать папку на машине агента';
+
+  @override
+  String get addProfileRemotePath => 'Удалённая папка';
+
+  @override
+  String get addProfileRemoteNote =>
+      'Агент должен сам работать с файлами и командами. Перед сохранением обновите CLI и Desktop вместе и сделайте копию profiles.json. Старые версии не смогут прочитать файл.';
+
+  @override
+  String get addProfileRemoteError =>
+      'Введите абсолютный путь к папке ниже корня без сегментов . и ..';
 
   @override
   String get addProfileRunInProject => 'Запускать в папке проекта';
@@ -2045,6 +2100,13 @@ class AppLocalizationsRu extends AppLocalizations {
       'Сколько вызов ждёт остановки субагентов после отмены.';
 
   @override
+  String get agentSettingLabel_jobs_enabled => 'Фоновые команды';
+
+  @override
+  String get agentSettingDescription_jobs_enabled =>
+      'Разрешить агенту запускать команды в фоне (нужен перезапуск).';
+
+  @override
   String get agentSettingLabel_compaction_enabled => 'Автоматическое сжатие';
 
   @override
@@ -2175,6 +2237,13 @@ class AppLocalizationsRu extends AppLocalizations {
       'Включено: открывать последний проект и его открытые сессии. Выключено: начинать с недавних проектов в боковой панели. Применится при следующем запуске.';
 
   @override
+  String get settingsGeneralWatchLimitTitle => 'Лимит наблюдаемых папок';
+
+  @override
+  String get settingsGeneralWatchLimitDescription =>
+      'Панель Files следит за обновлениями не более чем в таком числе открытых папок; остальные обновляются по запросу.';
+
+  @override
   String get settingsGeneralStartupSaveFailed =>
       'Не удалось сохранить настройку. При следующем запуске применится прежнее значение.';
 
@@ -2259,7 +2328,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get settingsSearchKeywordsGeneral =>
-      'язык, бюджет, шаги, сжатие, субагент, уровень журнала, запуск, открывать, игнорируемые, о программе, версия, лицензия, диагностика, телеметрия';
+      'язык, бюджет, шаги, сжатие, субагент, уровень журнала, запуск, открывать, игнорируемые, наблюдение, лимит, о программе, версия, лицензия, диагностика, телеметрия, не спать, сон';
 
   @override
   String get settingsGeneralGroupBudget => 'Бюджет';
@@ -2269,6 +2338,9 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get settingsGeneralGroupSubagents => 'Субагенты';
+
+  @override
+  String get settingsGeneralGroupBackgroundJobs => 'Фоновые задачи';
 
   @override
   String get settingsGeneralGroupLogging => 'Журнал агента';
@@ -4439,4 +4511,50 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get settingsKeyboardWhereProtocolLog =>
       'Панель «Протокол», вид «Журнал»';
+
+  @override
+  String get sessionRenameTitle => 'Переименовать сессию';
+
+  @override
+  String get sessionRenameFieldPlaceholder => 'Название сессии';
+
+  @override
+  String get sessionRenameConfirm => 'Переименовать';
+
+  @override
+  String get sessionRenameFailed => 'Не удалось переименовать сессию.';
+
+  @override
+  String get sessionDeleteTitle => 'Удалить сессию?';
+
+  @override
+  String sessionDeleteBody(String title) {
+    return 'Удалить «$title»? Действие необратимо: журнал сессии будет стёрт.';
+  }
+
+  @override
+  String get sessionDeleteConfirm => 'Удалить';
+
+  @override
+  String get sessionDeleteBusy =>
+      'Отмените идущий ход, прежде чем удалять эту сессию.';
+
+  @override
+  String get sessionDeleteFailed => 'Не удалось удалить сессию.';
+
+  @override
+  String get settingsGeneralKeepAwakeTitle =>
+      'Не давать компьютеру засыпать, пока сессия работает';
+
+  @override
+  String get settingsGeneralKeepAwakeDescription =>
+      'Включено: не давать системе уснуть, пока в сессии идёт ход. Выключено: система засыпает как обычно.';
+
+  @override
+  String get settingsGeneralKeepAwakeUnsupported =>
+      'Недоступно на этой платформе.';
+
+  @override
+  String get settingsGeneralKeepAwakeSaveFailed =>
+      'Не удалось сохранить настройку.';
 }

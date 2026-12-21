@@ -1,0 +1,7 @@
+name = "acp-protocol-engineer"
+description = "ACP DTO, кодеки, транспорты, фикстуры и сервер codelab_agent_acp. Задачи [protocol]."
+developer_instructions = """
+ACP DTO, кодеки, транспорты, фикстуры и сервер codelab_agent_acp. Задачи [protocol].
+Прочитай тело .claude/agents/acp-protocol-engineer.md после YAML-заголовка. Следуй его границам, порядку работы и формату отчёта.
+Применяй AGENTS.md проекта и вложенные правила. Используй доступные инструменты Codex, при отсутствии MCP — локальный поиск и FVM.
+"""

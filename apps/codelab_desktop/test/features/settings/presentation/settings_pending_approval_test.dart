@@ -116,7 +116,7 @@ void main() {
     );
     await tester.pump();
     cubit = binding.scope.resolve<CodeLabShellCubit>();
-    await tester.runAsync(() => cubit.startWith());
+    await driveInFakeZone(tester, () => cubit.startWith());
     await tester.pump();
   }
 
@@ -284,7 +284,7 @@ void main() {
     );
     await tester.pump();
     cubit = binding.scope.resolve<CodeLabShellCubit>();
-    await tester.runAsync(() => cubit.startWith());
+    await driveInFakeZone(tester, () => cubit.startWith());
     await tester.pump();
     await createSession(tester, 'session-1');
     await startTurn(tester);
@@ -293,9 +293,9 @@ void main() {
     expect(cubit.sessionIdsWithPendingApproval, ['session-1']);
 
     // Ход идёт и ждёт одобрения: перезапуск спрашивает подтверждение (D22).
-    await tester.runAsync(() => cubit.restartAgent());
+    await driveInFakeZone(tester, () => cubit.restartAgent());
     expect(cubit.state.pendingRestart, isNotNull);
-    await tester.runAsync(() => cubit.confirmRestart());
+    await driveInFakeZone(tester, () => cubit.confirmRestart());
     await settle(tester);
     await openSettings(tester);
 

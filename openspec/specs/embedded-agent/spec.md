@@ -71,15 +71,55 @@
 - **THEN** ход использует этот ключ, `secrets.backend.selected` называет бэкенд `file`; без define та же переменная даёт `config.env.unknown`, и каталог не читается
 
 ### Requirement: Локальное исполнение и containment
-В профилях `embedded-app-desktop` и `embedded-cli` файлы и команды встроенного агента SHALL исполняться через `LocalExecutionEnv` хоста (`AcpServerConfig.localEnv`), даже если клиент объявил `fs` и `terminal`: `fs/*` и `terminal/*` клиенту НЕ SHALL отправляться (design.md, D4). Каждый путь и каталог команды SHALL ограничиваться корнем `cwd` сессии через `BoundedEnv` ядра (ENV-2). Выход за корень SHALL давать результат инструмента с ошибкой `outsideWorkspace`, без чтения, записи и запуска процесса.
+В профилях `embedded-app-desktop` и `embedded-cli` файлы встроенного агента SHALL исполняться через `LocalExecutionEnv` хоста (`AcpServerConfig.localEnv`), даже если клиент объявил `fs`: `fs/*` клиенту НЕ SHALL отправляться (design.md change `add-embedded-agent-mode`, D4).
+
+Команды (`exec`, обычный и фоновый) SHALL исполняться:
+- через `LocalExecutionEnv` хоста с песочницей записи, если действующее для папки сессии значение `permissions.exec_sandbox` — `required` (design.md change `show-embedded-exec-output`, D12), — даже при `execThroughClient` и `terminal` клиента;
+- иначе через `LocalExecutionEnv` хоста, если стиль путей хоста — Windows (`EmbeddedAgentConfig.hostPaths.isWindows`, D13): оболочки по стилю хоста у команд через клиента нет;
+- иначе через `terminal/*` клиента, если хост открыл агента с `EmbeddedAgentConfig.execThroughClient: true` и клиент соединения объявил `terminal: true` (D2, D3);
+- иначе — через `LocalExecutionEnv` хоста, и `terminal/*` клиенту НЕ SHALL отправляться.
+
+Пока ключа `permissions.exec_sandbox` в схеме конфигурации нет (change `add-exec-os-write-sandbox` не влит), первое правило не действует: мост не задаёт `AcpServerConfig.requireLocalShell`. Проводку и сценарий «Обязательная песочница — локальное исполнение» добавляет тот из двух changes, который вольётся вторым (D12). Реализацию песочницы это требование не задаёт.
+
+При исполнении через `terminal/*` клиента `exec` с `cwd` в каталоге загруженного навыка вне рабочей папки SHALL отклоняться инструментом `exec` с подсказкой, без `terminal/create` (D2, `execOnHost: false`); при локальном исполнении такой `cwd` допустим, как раньше (capability `agent-skills`, Q17, Q23).
+
+`execThroughClient` по умолчанию SHALL быть `false`. Каждый путь и каталог команды SHALL ограничиваться корнем `cwd` сессии через `BoundedEnv` ядра (ENV-2) при любом способе исполнения. Выход за корень SHALL давать результат инструмента с ошибкой `outsideWorkspace`, без чтения, записи, запроса `terminal/*` и запуска процесса.
 
 #### Scenario: Файлы без fs/* клиента
-- **WHEN** клиент объявил `fs.readTextFile`, `fs.writeTextFile` и `terminal`, а сценарий модели в профиле `embedded-cli` с режимом `bypass` зовёт `read` и `exec` в `cwd` сессии
+- **WHEN** клиент объявил `fs.readTextFile`, `fs.writeTextFile` и `terminal`, а сценарий модели в профиле `embedded-cli` с режимом `bypass` и `execThroughClient: false` зовёт `read` и `exec` в `cwd` сессии
 - **THEN** клиент не получает ни одного запроса `fs/*` и `terminal/*`, а результаты вызовов содержат содержимое файла и вывод команды
 
+#### Scenario: Команда через терминал клиента
+- **WHEN** агент открыт с `execThroughClient: true`, клиент объявил `fs.readTextFile` и `terminal`, а сценарий модели в режиме `bypass` зовёт `read` и `exec` с командой `echo hi`
+- **THEN** `read` исполняется без `fs/*`; для `exec` клиент получает `terminal/create` с `cwd` сессии, вызов получает кадр `tool_call_update` с блоком `{"type":"terminal","terminalId"}`, затем `terminal/wait_for_exit`, `terminal/output` и `terminal/release`, а результат вызова содержит `hi`
+
+#### Scenario: Фоновая команда через терминал клиента
+- **WHEN** агент открыт с `execThroughClient: true`, клиент объявил `terminal`, а сценарий модели зовёт `exec` с `run_in_background: true`
+- **THEN** клиент получает `terminal/create`, итоговый кадр вызова — `completed` с `content`, где блок терминала стоит первым, а ход завершается, пока процесс работает (design.md change `add-background-jobs`, D15.5)
+
+#### Scenario: Клиент без terminal
+- **WHEN** агент открыт с `execThroughClient: true`, а клиент не объявил `terminal`
+- **THEN** `exec` исполняется локально без `terminal/*`, лог `acp.session.execution` с `exec: "local"` и `reason: "client_no_terminal"`
+
+#### Scenario: Обязательная песочница — локальное исполнение
+- **WHEN** ключ `permissions.exec_sandbox` существует (change `add-exec-os-write-sandbox` влит), конфигурация папки сессии задаёт `required`, агент открыт с `execThroughClient: true`, клиент объявил `terminal`, и модель зовёт `exec`
+- **THEN** команда исполняется локально под песочницей, клиент не получает `terminal/*`, лог `acp.session.execution` с `exec: "local"`, `reason: "sandbox_required"`
+
+#### Scenario: Песочница auto — через клиента
+- **WHEN** тот же агент, а `permissions.exec_sandbox` — `auto` (или ключа нет)
+- **THEN** `exec` идёт через `terminal/create`, песочница к процессу не применяется
+
+#### Scenario: Хост Windows — команды локально
+- **WHEN** агент открыт с `execThroughClient: true` и `hostPaths: HostPaths.windows`, клиент объявил `terminal`, и модель зовёт `exec`
+- **THEN** команда исполняется локально без `terminal/*`, лог `acp.session.execution` с `exec: "local"` и `reason: "host_shell_unsupported"`
+
+#### Scenario: Скрипт навыка при исполнении через клиента
+- **WHEN** агент открыт с `execThroughClient: true`, клиент объявил `terminal`, в сессии загружен навык из каталога вне `cwd`, и модель зовёт `exec` с `cwd` в каталоге навыка
+- **THEN** вызов завершается ошибкой инструмента с подсказкой запустить скрипт по абсолютному пути из рабочей папки, запроса `terminal/create` нет, ход продолжается
+
 #### Scenario: Путь вне рабочей папки
-- **WHEN** сценарий модели зовёт `read` с путём `../outside.txt` или через symlink, указывающий наружу `cwd`
-- **THEN** вызов завершается ошибкой `outsideWorkspace`, файл снаружи не прочитан, ход продолжается
+- **WHEN** сценарий модели зовёт `read` с путём `../outside.txt` или через symlink, указывающий наружу `cwd`, или `exec` с `cwd` вне корня
+- **THEN** вызов завершается ошибкой `outsideWorkspace`, файл снаружи не прочитан, запроса `terminal/create` нет, ход продолжается
 
 ### Requirement: Разрешения во встроенном режиме
 Встроенный агент SHALL спрашивать одобрение тем же `session/request_permission` через клиентский конец (`AcpPermissionGate`), что и внешний агент. Решение SHALL применяться только к своему `toolCallId` (PERM-4). Пакет НЕ SHALL принимать извне `PermissionGate` или режим разрешений через основной барель и `io.dart`. Режим новой сессии задаёт профиль или `permissions.mode` конфига (HOST-7), а `autopilot` через конфиг недоступен (CFG-4).
@@ -218,4 +258,93 @@
 #### Scenario: Барель остаётся web-безопасным
 - **WHEN** точка входа `packages/dart/codelab_embedded/test/web_smoke/main.dart` читает `embeddedAgentVersion`
 - **THEN** `fvm dart run melos run web-compile` компилирует её в JavaScript и WebAssembly без ошибок
+
+### Requirement: Папка запуска встроенного агента вне модели путей
+`localEmbeddedAgentOpener` SHALL проверять `cwd` открывателя `HostPaths.toCore` варианта ОС до загрузки конфига, чтения секретов и создания окружения (design.md change `unify-host-paths`, D6 «Рабочий каталог хоста»). Отказ SHALL давать `EmbeddedAgentConfigException` с проблемой источника `cwd` и текстом `the working directory is not supported: <причина>` (причины — как у бинаря: `UNC and device paths`, `invalid Windows path segment`, `not an absolute path`), без пути, а НЕ SHALL давать `ArgumentError` конструктора `LocalExecutionEnv`. Открыватели SHALL передавать один экземпляр стиля путей в `EmbeddedAgentConfig.hostPaths`, базовое окружение, фабрику окружения сессии и адаптеры конфигурации (design.md, D7 «Один стиль на хост»).
+
+#### Scenario: Папка запуска на UNC
+- **WHEN** desktop или CLI на Windows открывает встроенного агента с `cwd` `\\server\share\proj`
+- **THEN** открытие завершается `EmbeddedAgentConfigException`, в тексте `the working directory is not supported: UNC and device paths`, конфиг не читается, агент не создаётся (проверка — чистая функция с `HostPaths.windows`, тест идёт на Linux)
+
+#### Scenario: Один стиль путей у сервера и окружения
+- **WHEN** тест открывателя собирает встроенного агента
+- **THEN** `hostPaths` сервера, базового окружения и окружения сессии из фабрики — один и тот же вариант (`identical`)
+
+### Requirement: Встроенный агент останавливает фоновые задачи
+`EmbeddedAgent.dispose()` и закрытие клиентского конца SHALL останавливать процессы фоновых задач всех сессий через закрытие сессий (capability `agent-runtime`, «Фоновые команды сессии»), в пределах существующего порядка остановки встроенного агента (design.md change `add-background-jobs`, D5).
+
+#### Scenario: dispose при работающей задаче
+- **WHEN** встроенный агент с настоящим `LocalExecutionEnv` запустил фоновую задачу `sh -c 'sleep 300'`, и хост вызывает `dispose()`
+- **THEN** после завершения `dispose()` процесс задачи и его потомки не живы (`codelab_embedded`, Dart VM)
+
+### Requirement: Запуск процесса хоста для клиента
+Основной барель `codelab_embedded` SHALL экспортировать чистый интерфейс `EmbeddedProcessLauncher` без `dart:io`. `package:codelab_embedded/io.dart` SHALL давать `hostProcessLauncher({environment, hostPaths})`. Он запускает процесс по форме `terminal/create` (`command`, `args`, `env`, `cwd`) кодом `codelab_agent_io` (`startHostProcess`), общим с `LocalExecutionEnv` (design.md change `show-embedded-exec-output`, D4, D5):
+- `cwd` — путь ОС в проводной форме `terminal/create`; путь, непредставимый по `hostPaths` (не абсолютный, UNC, устройство, недопустимый сегмент; на Windows — путь ядра `/c/…`), SHALL отклоняться ошибкой запуска без запуска процесса;
+- код выхода SHALL отдаваться сырым (`EmbeddedProcess.exitCode: Future<int>`, как `Process.exitCode`); толкование кода (сигнал на POSIX, NTSTATUS на Windows) — правило клиента `terminalStateFromExitCode`, второе правило мост НЕ SHALL вводить;
+- окружение процесса — минимальный базовый набор из `environment` плюс явный `env` запроса; окружение процесса хоста целиком НЕ SHALL наследоваться (ENV-6);
+- `stdin` закрыт;
+- остановка SHALL завершать дерево процессов: SIGTERM, затем SIGKILL (ENV-5);
+- оболочка поверх `command` НЕ SHALL добавляться.
+
+Клиенты SHALL получать запуск только через мост; `package:codelab_agent_io` они не импортируют.
+
+#### Scenario: Окружение приложения не наследуется
+- **WHEN** тестовый процесс хоста имеет переменную `CODELAB_TEST_SECRET_VAR=x`, не входящую в минимальный набор, а `hostProcessLauncher` с `environment` этого процесса запускает `sh -c 'echo ${CODELAB_TEST_SECRET_VAR:-none}; echo $FOO'` с `env: {FOO: bar}`
+- **THEN** вывод — `none` и `bar`
+
+#### Scenario: Остановка дерева
+- **WHEN** запущенный процесс породил дочерний `sleep 600`, и вызывается остановка
+- **THEN** оба процесса завершены не позже срока ENV-5, `exitCode` на POSIX отрицательный (номер сигнала), и раннер клиента показывает `signal` по правилу `terminalStateFromExitCode`
+
+#### Scenario: Непредставимый cwd
+- **WHEN** `hostProcessLauncher` получает относительный `cwd` или, при `HostPaths.windows`, `cwd` вида `/c/proj` или `\\srv\share`
+- **THEN** запуск завершается ошибкой, процесс не создаётся
+
+#### Scenario: Основной барель без dart:io
+- **WHEN** выполняется `melos run web-compile`
+- **THEN** точка входа `codelab_embedded/test/web_smoke/main.dart`, импортирующая `EmbeddedProcessLauncher` из основного бареля, компилируется в JS и Wasm
+
+### Requirement: Вывод и остановка фоновых задач встроенного агента
+Где исполняется фоновая команда встроенного агента, SHALL определять требование «Локальное исполнение и containment» в редакции change `show-embedded-exec-output`; этот change его не меняет (design.md change `stream-background-job-output`, D3, D16). Если клиент согласовал расширение `background`, вывод и остановка SHALL идти по требованию `agent-acp-server` «Расширение background на стороне агента» через `InProcessAcpLink` (D13, D14):
+- **команды исполняются локально** (`execThroughClient: false`, клиент без `terminal`, обязательная песочница записи) — задача `kind: local`; вывод и выход SHALL идти клиенту уведомлениями `_codelab/background/output` и `_codelab/background/exit`, запросы `fs/*` и `terminal/*` клиенту НЕ SHALL отправляться;
+- **команды исполняются через `terminal/*` клиента** (`execThroughClient` и `terminal` клиента) — задача `kind: terminal`; финальный кадр вызова SHALL нести `_meta.codelab.background` с `kind: "terminal"` рядом с блоком `terminal`, уведомления `_codelab/background/output` и `/exit` по задаче НЕ SHALL отправляться (вывод клиент показывает снимком своего терминала), а `_codelab/background/kill` SHALL останавливать задачу через `terminal/kill` и ровно один `terminal/release`.
+
+Закрытие клиентского конца (Reconnect, выход клиента) и `EmbeddedAgent.dispose()` SHALL останавливать задачи `kind: local` прежним правилом локальной задачи и переводить задачи `kind: terminal` в `lost` (терминалы завершает клиент); поток `_codelab/background/*` после закрытия конца НЕ SHALL отправляться.
+
+#### Scenario: Вывод фоновой задачи встроенного агента
+- **WHEN** агент открыт без `execThroughClient`, клиент объявил `terminal` и `background`, а сценарий модели в профиле `embedded-cli` с режимом `bypass` вызывает `exec` с `run_in_background: true` для команды, которая печатает строку и продолжает работать
+- **THEN** процесс запущен локально, запись `job` — `kind: "local"`; клиент получает финальный `tool_call_update` с `_meta.codelab.background` (`kind: "local"`) и затем `_codelab/background/output` с этой строкой; ни одного `terminal/*` и `fs/*` (`codelab_embedded`; фикстура `acp/tool-exec-background-local-stream`)
+
+#### Scenario: Остановка из клиента встроенного агента
+- **WHEN** задача из предыдущего сценария работает, и клиент отправляет `_codelab/background/kill` с её `jobId`
+- **THEN** процесс задачи и его потомок не живы, ответ `{"state": "killed"}`, затем `_codelab/background/exit` с `killedBy: "user"` (`codelab_embedded`, Dart VM, настоящий `LocalExecutionEnv`)
+
+#### Scenario: Фоновая задача через терминал клиента
+- **WHEN** агент открыт с `execThroughClient: true` (change `show-embedded-exec-output`), клиент объявил `terminal` и `background`, модель запускает фоновую задачу, а затем клиент отправляет `_codelab/background/kill` с её `jobId`
+- **THEN** финальный кадр вызова несёт блок `terminal` первым и `_meta.codelab.background` с `kind: "terminal"`; ни одного `_codelab/background/output` и `_codelab/background/exit`; на остановку клиент получает `terminal/kill` и ровно один `terminal/release`, ответ — `{"state": "killed"}`, итоговая запись `job` — `killedBy: "user"` (`codelab_embedded`, тестовый ACP-клиент, отвечающий на `terminal/*`)
+
+#### Scenario: Закрытие клиентского конца
+- **WHEN** встроенный агент с согласованным `background` и локальным исполнением ведёт работающую фоновую задачу, и клиент закрывает свой конец
+- **THEN** задача остановлена, после закрытия конца ни одного `_codelab/background/*` не отправлено, ошибок отправки в лог не попало
+
+### Requirement: Режим диагностики ошибок провайдера встроенного агента
+`localEmbeddedAgentOpener` SHALL получить необязательный параметр `debugLlmErrors` (по умолчанию `false`), по образцу `debugSecrets`. Открыватель SHALL включать `CoreLlmServices.logProviderErrorBodies` у функции модели встроенного агента, только если `debugLlmErrors` равен `true` или параметр `environment` содержит `CODELAB_DEBUG_LLM_ERRORS=1` (capability `agent-llm`, «Тело HTTP-ошибки провайдера в режиме диагностики»; design.md change `log-provider-error-body`, D3, D11). Признак SHALL доходить до сервисов LLM каждого снимка конфигурации, в том числе после перезагрузки конфига. Остальные параметры открывателя НЕ SHALL меняться. Без параметра и переменной режим SHALL быть выключен в app и CLI в любой сборке. Если режим включён, открыватель SHALL писать в лог агента одну запись `llm.provider_error.body_enabled` уровня `warning`.
+
+Записи `llm.provider_error` и `llm.provider_error.body` встроенного агента SHALL проходить существующее маскирование журнала клиента (`CodeLabEmbeddedLogger`, `CliEmbeddedLogger`) без изменений клиентов.
+
+#### Scenario: Встроенный агент без переменной
+- **WHEN** открыватель получает окружение без `CODELAB_DEBUG_LLM_ERRORS`, а `MockClient` провайдера отвечает на ход `400` с маркером в `metadata.raw`
+- **THEN** лог агента содержит `llm.provider_error` без маркера, записей `llm.provider_error.body` и `llm.provider_error.body_enabled` нет
+
+#### Scenario: Встроенный агент с переменной
+- **WHEN** тот же ход, окружение содержит `CODELAB_DEBUG_LLM_ERRORS=1`
+- **THEN** лог агента содержит одну запись `llm.provider_error.body_enabled` и запись `llm.provider_error.body` с маркером; события клиента и ответ `session/prompt` маркера не содержат
+
+#### Scenario: Параметр открывателя
+- **WHEN** открыватель вызван с `debugLlmErrors: true` и окружением без переменной
+- **THEN** режим включён так же, как с `CODELAB_DEBUG_LLM_ERRORS=1`
+
+#### Scenario: Режим переживает перезагрузку конфига
+- **WHEN** с `CODELAB_DEBUG_LLM_ERRORS=1` конфиг перезагружается, и следующий ход получает `400`
+- **THEN** запись `llm.provider_error.body` пишется и после перезагрузки
 

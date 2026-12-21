@@ -21,9 +21,9 @@ final scriptedModel = ModelRef(
 /// Встроенные команды в кадре `available_commands_update` (agent-slash-commands
 /// «Встроенные команды MVP», «Список команд сессии»; design.md change
 /// `add-agent-builtin-slash-commands`, D2): порядок `compact`, `mode`,
-/// `model`, `status`, `usage`, `config`, `mcp`, `help`, затем шаблоны. Профиль
+/// `model`, `status`, `usage`, `config`, `mcp`, `rename`, `help`, затем шаблоны. Профиль
 /// `agent-serve` включает capability `compaction`; `config` и `mcp` тест
-/// вставляет сам между [builtinCommandsBeforeConfig] и [builtinHelpCommand].
+/// вставляет сам между [builtinCommandsBeforeConfig] и [builtinRenameCommand].
 const builtinCommandsBeforeConfig = <Map<String, Object?>>[
   {
     'name': 'compact',
@@ -52,6 +52,15 @@ const builtinCommandsBeforeConfig = <Map<String, Object?>>[
     'input': {'hint': '[rebuild]'},
   },
 ];
+
+/// Команда-ярлык `rename` стоит после `mcp` и перед `help` (§13.4;
+/// design.md change `add-session-management-actions`, D1, D17): объявляется
+/// всегда, независимо от `sessionPersistence`.
+const builtinRenameCommand = <String, Object?>{
+  'name': 'rename',
+  'description': 'Set a custom title for this session',
+  'input': {'hint': '<title>'},
+};
 
 /// Команда `help` — последняя из встроенных (D2).
 const builtinHelpCommand = <String, Object?>{
@@ -98,6 +107,10 @@ final class ServerHarness {
   /// из него признак «обычный файл» (`FileSystem.stat`), без которого
   /// исключения E1–E3 для скриптов навыков не действуют (fail closed, D17).
   ///
+  /// [hostFiles] — `AgentCoreServices.hostFiles`: без него корни навыков вне
+  /// рабочей папки не строятся, и `exec` в каталоге навыка не отличается от
+  /// любого другого `cwd` вне корня (design.md `add-agent-skills`, D5, D17).
+  ///
   /// [localEnv] — `AcpServerConfig.localEnv`: env сессии от хоста вместо
   /// `fs/*` и `terminal/*` клиента (design.md change
   /// `add-embedded-agent-mode`, D4).
@@ -130,6 +143,16 @@ final class ServerHarness {
   /// запись определённого события бросить исключение (сбой в `after:` ответа).
   /// `ServerHarness.logger` остаётся внутренним `RecordingLogger`.
   ///
+  /// [provider] — настоящий адаптер провайдера вместо сценария модели:
+  /// тест подаёт `MockClient` и проверяет, что доходит до ACP (design.md
+  /// change `log-provider-error-body`, D9, задача 2.4).
+  ///
+  /// [configure] — подмена `AcpServerConfig` целиком: получает конфигурацию,
+  /// собранную из остальных параметров, и возвращает свою. Так тест задаёт
+  /// поля, которых харнесс не знает (`shellThroughClient`, `requireLocalShell`;
+  /// design.md change `show-embedded-exec-output`, D2, D12), без правки
+  /// харнесса под каждое.
+  ///
   /// [defaultModel] и [compaction] — модель по умолчанию (например, с ценами
   /// `ModelCost`) и пороги сжатия для `CoreConfig`, когда нет
   /// [configSource] и [rootConfig] (design.md change `add-usage-extension`,
@@ -145,10 +168,12 @@ final class ServerHarness {
     bool slow = false,
     ModelCatalog? models,
     Duration detachGrace = const Duration(seconds: 30),
+    HostPaths hostPaths = HostPaths.posix,
     McpConnector Function(Clock clock)? mcp,
     ProjectFilesSource? projectFiles,
     SkillFilesSource? skillFiles,
     ExecutionEnv? baseEnv,
+    ExecutionEnv? hostFiles,
     List<String> trustedProjects = const [],
     ConfigSource? configSource,
     ProjectConfigLoader? projectConfig,
@@ -160,6 +185,8 @@ final class ServerHarness {
     CompactionOverrides compaction = const CompactionOverrides(),
     UsageLedgerStore? usageLedger,
     Logger Function(RecordingLogger inner)? wrapLogger,
+    StreamFunction Function(Clock clock, Logger logger)? provider,
+    AcpServerConfig Function(AcpServerConfig base)? configure,
   }) async {
     final clock = FakeClock();
     final recording = RecordingLogger();
@@ -176,6 +203,7 @@ final class ServerHarness {
     final initial = configSource?.initial.config ?? rootConfig;
     ModelCatalog catalogOf(CoreConfig config) =>
         StaticModelCatalog(config.providers, logger: logger);
+    final providerStream = provider?.call(clock, logger);
     final core = buildAgentCore(
       profile: HostProfile.of(profile).narrowed({
         if (localListing == null && localEnv == null)
@@ -198,6 +226,7 @@ final class ServerHarness {
         mcp: mcp?.call(clock),
         projectFiles: projectFiles,
         skillFiles: skillFiles,
+        hostFiles: hostFiles,
         lastModel: lastModel,
       ),
       config:
@@ -216,21 +245,26 @@ final class ServerHarness {
                   model.call(model_, context, cancel: cancel),
               catalog: catalogOf(config),
             ),
-      streamFunction: (model_, context, {cancel}) {
-        toolsSeen.add([for (final tool in context.tools) tool.name]);
-        return model.call(model_, context, cancel: cancel);
-      },
+      streamFunction:
+          providerStream ??
+          (model_, context, {cancel}) {
+            toolsSeen.add([for (final tool in context.tools) tool.name]);
+            return model.call(model_, context, cancel: cancel);
+          },
     );
+    final baseConfig = AcpServerConfig(
+      agentInfo: testAgentInfo,
+      localListing: localListing,
+      localEnv: localEnv,
+      detachGrace: detachGrace,
+      hostPaths: hostPaths,
+    );
+    final serverConfig = configure == null ? baseConfig : configure(baseConfig);
     final server = AcpAgentServer(
       core: wrapRuntime == null
           ? core
           : BuiltAgentCore(plan: core.plan, runtime: wrapRuntime(core.runtime)),
-      config: AcpServerConfig(
-        agentInfo: testAgentInfo,
-        localListing: localListing,
-        localEnv: localEnv,
-        detachGrace: detachGrace,
-      ),
+      config: serverConfig,
       logger: logger,
       clock: clock,
     );
@@ -262,12 +296,19 @@ final class ServerHarness {
   final List<List<String>> toolsSeen;
 
   /// Новое соединение к тому же серверу, уже после `initialize`.
-  Future<TestClient> connect() async {
+  ///
+  /// [clientCapabilities] — `clientCapabilities` этого соединения вместо
+  /// умолчания (fs и terminal): так тест подключает к открытой сессии клиента
+  /// без `terminal` (agent-acp-server «Клиент без terminal», `reattach`).
+  Future<TestClient> connect({Object? clientCapabilities}) async {
     final link = InProcessAcpLink();
     unawaited(server.serve(link.agent));
     final other = TestClient(link.client);
     await other.start();
-    await other.request('initialize', initializeParams());
+    await other.request(
+      'initialize',
+      initializeParams(clientCapabilities: clientCapabilities),
+    );
     return other;
   }
 
@@ -515,6 +556,19 @@ final class JournalStore implements SessionStore {
   /// минутами, а замеряется не запись журнала, а ответ по нему.
   final prebuilt = <SessionId, SessionSnapshot>{};
 
+  /// Сбой хранилища: пока задан, `append` бросает его. Так тест проверяет
+  /// отказ записи как `-32603` без текста исключения в ответе
+  /// (`session_actions_test.dart`; design.md change
+  /// `add-session-management-actions`, D5 «Коды ошибок»).
+  Object? appendFailure;
+
+  /// Ошибка чтения заголовка перед изменением сессии по идентификатору.
+  Object? openFailure;
+
+  /// Сбой удаления: пока задан, `delete` бросает его (отказ хранилища в
+  /// `_codelab/session/delete` — `-32603`).
+  Object? deleteFailure;
+
   /// Ворота записи: пока задан, `append` ждёт его завершения. Так тест
   /// держит ход начавшимся (`turnActive`), а его запись `user` — ещё не в
   /// журнале (`usage_ledger_request_test.dart`, `running`).
@@ -557,6 +611,9 @@ final class JournalStore implements SessionStore {
     SessionRecord record, {
     bool durable = false,
   }) async {
+    if (appendFailure case final failure?) {
+      throw failure;
+    }
     if (appendGate case final gate?) {
       await gate.future;
     }
@@ -573,8 +630,16 @@ final class JournalStore implements SessionStore {
   Future<void> flush(SessionId id) => inner.flush(id);
 
   @override
-  Future<SessionSnapshot> open(SessionId id) async =>
-      prebuilt[id] ?? await inner.open(id);
+  Future<SessionHeader> readHeader(SessionId id) async {
+    if (openFailure case final failure?) throw failure;
+    return prebuilt[id]?.header ?? await inner.readHeader(id);
+  }
+
+  @override
+  Future<SessionSnapshot> open(SessionId id) async {
+    if (openFailure case final failure?) throw failure;
+    return prebuilt[id] ?? await inner.open(id);
+  }
 
   @override
   Future<SessionPage> list({String? cwd, String? cursor, int pageSize = 50}) =>
@@ -582,6 +647,14 @@ final class JournalStore implements SessionStore {
 
   @override
   Future<void> close(SessionId id) => inner.close(id);
+
+  @override
+  Future<void> delete(SessionId id) async {
+    if (deleteFailure case final failure?) {
+      throw failure;
+    }
+    await inner.delete(id);
+  }
 }
 
 /// Env хоста для сборки: сессии сервера его не используют — они получают env

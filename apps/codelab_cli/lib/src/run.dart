@@ -12,6 +12,7 @@ import 'package:codelab_client_core/codelab_client_core.dart'
         ProfileSecretDelete,
         ProfileSecretWrite,
         ConnectionProfile,
+        ProfileWorkspace,
         EmbeddedProfile,
         ProfileSecretSource,
         ProfileSecrets,
@@ -122,6 +123,7 @@ Future<int> _run(
       await home.ensureExists();
       return runProfilesCommand(
         options.positional,
+        remoteCwd: options.remoteCwd,
         store: JsonFileProfileStore(home.profilesFile),
         stdout: io.stdout,
         stderr: io.stderr,
@@ -129,13 +131,17 @@ Future<int> _run(
       );
     case CliCommand.testScenario:
       final home = CodelabHome.resolve(environment);
+      final target = await resolveAgentProfile(
+        options.agent,
+        store: JsonFileProfileStore(home.profilesFile),
+        onWarning: io.stderr.writeln,
+      );
+      if (target.isRemote) {
+        throw const UsageError('test-scenario requires a local profile.');
+      }
       return runTestScenario(
         options,
-        profile: await resolveAgentProfile(
-          options.agent,
-          store: JsonFileProfileStore(home.profilesFile),
-          onWarning: io.stderr.writeln,
-        ),
+        profile: target,
         environment: environment,
         stdout: io.stdout,
         stderr: io.stderr,
@@ -621,13 +627,9 @@ Future<int> _runRepl(
   EmbeddedAgentOpener? embeddedOpener,
   SignalSeam signalSeam,
 ) async {
-  final cwd = await _sessionFolder(options.cwd);
   final home = CodelabHome.resolve(environment);
-  final profile = await resolveAgentProfile(
-    options.agent,
-    store: JsonFileProfileStore(home.profilesFile),
-    onWarning: io.stderr.writeln,
-  );
+  final profile = await _sessionProfile(options, home, io);
+  final cwd = profile.remoteCwd?.value ?? await _sessionFolder(options.cwd);
   await home.ensureExists();
 
   // Один поток stdin на мастер первого запуска и следующий за ним REPL
@@ -654,13 +656,18 @@ Future<int> _runRepl(
     stderr: io.stderr,
     verbose: options.verbose,
     debugSecrets: options.debugSecrets,
+    debugLlmErrors: options.debugLlmErrors,
     embeddedOpener: embeddedOpener,
     profileSecrets: profileSecrets,
+    sessionOrganization: JsonFileSessionOrganizationStore(
+      home.sessionOrganizationFile,
+    ),
   );
   final repl = Repl(
     setup: _setupCommands(options, environment, io, home),
-    onConnected: () =>
-        _recordRecentProject(home, cwd, io, verbose: options.verbose),
+    onConnected: profile.isRemote
+        ? null
+        : () => _recordRecentProject(home, cwd, io, verbose: options.verbose),
     tokenSource: ProfileSecretSource(environment, stored: profileSecrets),
     workspace: runtime.workspace,
     terminal: terminal,
@@ -682,6 +689,7 @@ Future<int> _runRepl(
     mode: options.configMode,
     // `/profile <id>` — те же формы, что у `--agent`, и профили
     // `profiles.json` (spec codelab-cli «Профили подключения CLI»).
+    localFolder: () => _sessionFolder(options.cwd),
     resolveProfile: (id) => resolveAgentProfile(
       id,
       store: JsonFileProfileStore(home.profilesFile),
@@ -722,13 +730,9 @@ Future<int> _runTui(
   EmbeddedAgentOpener? embeddedOpener,
   SignalSeam signalSeam,
 ) async {
-  final cwd = await _sessionFolder(options.cwd);
   final home = CodelabHome.resolve(environment);
-  final profile = await resolveAgentProfile(
-    options.agent,
-    store: JsonFileProfileStore(home.profilesFile),
-    onWarning: io.stderr.writeln,
-  );
+  final profile = await _sessionProfile(options, home, io);
+  final cwd = profile.remoteCwd?.value ?? await _sessionFolder(options.cwd);
   await home.ensureExists();
 
   // Первый запуск в `--ui tui` построчный и идёт до экрана; тот же поток
@@ -763,16 +767,21 @@ Future<int> _runTui(
     stderr: io.stderr,
     verbose: options.verbose,
     debugSecrets: options.debugSecrets,
+    debugLlmErrors: options.debugLlmErrors,
     embeddedOpener: embeddedOpener,
     profileSecrets: profileSecrets,
+    sessionOrganization: JsonFileSessionOrganizationStore(
+      home.sessionOrganizationFile,
+    ),
   );
   final tui = TuiRunner(
     input: stdinStream,
     // Порт пробрасывается в контекст; команд `/provider` и `/settings` в
     // TUI 4a нет, оверлеи — 4b (D17).
     setup: _setupCommands(options, environment, io, home),
-    onConnected: () =>
-        _recordRecentProject(home, cwd, io, verbose: options.verbose),
+    onConnected: profile.isRemote
+        ? null
+        : () => _recordRecentProject(home, cwd, io, verbose: options.verbose),
     tokenSource: ProfileSecretSource(environment, stored: profileSecrets),
     workspace: runtime.workspace,
     profile: profile,
@@ -785,6 +794,7 @@ Future<int> _runTui(
     continueLast: options.continueLast,
     model: options.model,
     mode: options.configMode,
+    localFolder: () => _sessionFolder(options.cwd),
     resolveProfile: (id) => resolveAgentProfile(
       id,
       store: JsonFileProfileStore(home.profilesFile),
@@ -831,15 +841,11 @@ Future<int> _runHeadless(
   EmbeddedAgentOpener? embeddedOpener,
   SignalSeam signalSeam,
 ) async {
-  final prompt = await readPrompt(options, io);
-  final cwd = await _sessionFolder(options.cwd);
   final home = CodelabHome.resolve(environment);
-  final profile = await resolveAgentProfile(
-    options.agent,
-    store: JsonFileProfileStore(home.profilesFile),
-    onWarning: io.stderr.writeln,
-  );
+  final profile = await _sessionProfile(options, home, io);
+  final cwd = profile.remoteCwd?.value ?? await _sessionFolder(options.cwd);
 
+  final prompt = await readPrompt(options, io);
   final profileSecrets = await _openProfileSecrets(
     environment,
     io,
@@ -857,8 +863,12 @@ Future<int> _runHeadless(
     stderr: io.stderr,
     verbose: options.verbose,
     debugSecrets: options.debugSecrets,
+    debugLlmErrors: options.debugLlmErrors,
     embeddedOpener: embeddedOpener,
     profileSecrets: profileSecrets,
+    sessionOrganization: JsonFileSessionOrganizationStore(
+      home.sessionOrganizationFile,
+    ),
   );
   final runner = HeadlessRunner(
     tokenSource: ProfileSecretSource(environment, stored: profileSecrets),
@@ -896,6 +906,23 @@ Future<int> _runHeadless(
       await signals.cancel();
     }
   }
+}
+
+/// Режим задаёт профиль до любой проверки папки на клиентской ФС.
+Future<ConnectionProfile> _sessionProfile(
+  CliOptions options,
+  CodelabHome home,
+  CliIo io,
+) async {
+  final profile = await resolveAgentProfile(
+    options.agent,
+    store: JsonFileProfileStore(home.profilesFile),
+    onWarning: io.stderr.writeln,
+  );
+  if (profile.isRemote && options.cwd != null) {
+    throw const UsageError('Cannot use --cwd with a remote profile.');
+  }
+  return withRemoteFolder(profile, options.remoteCwd);
 }
 
 /// Абсолютный путь рабочей папки сессии; несуществующая папка — ошибка

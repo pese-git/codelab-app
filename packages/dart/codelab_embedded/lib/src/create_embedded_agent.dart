@@ -55,6 +55,9 @@ Future<EmbeddedAgent> createEmbeddedAgent({
         clock: services.clock,
         random: services.random,
         logger: services.logger,
+        // Признак на каждый снимок конфигурации: режим переживает
+        // перезагрузку (embedded-agent, D3).
+        logProviderErrorBodies: services.logProviderErrorBodies,
       ),
       secrets: services.secrets,
     ),

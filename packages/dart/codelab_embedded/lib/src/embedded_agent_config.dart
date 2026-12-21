@@ -11,12 +11,20 @@ import 'package:http/http.dart' as web;
 ///
 /// Как использовать: открыватель хоста берёт [core] и [host] из
 /// `ConfigLoadResult` и передаёт вместе с [hostProfile] в
-/// `createEmbeddedAgent`.
+/// `createEmbeddedAgent`. [hostPaths] — стиль путей хоста для сервера ACP
+/// (`AcpServerConfig.hostPaths`): настольные открыватели кладут сюда тот же
+/// экземпляр `localHostPaths`, что и в базовое окружение и фабрику `localEnv`
+/// (design.md change `unify-host-paths`, D7 «Один стиль на хост»).
+///
+/// [execThroughClient] включает вывод команд встроенного агента в терминале
+/// клиента (design.md change `show-embedded-exec-output`, D3).
 final class EmbeddedAgentConfig {
   const EmbeddedAgentConfig({
     required this.hostProfile,
     required this.core,
     required this.host,
+    this.hostPaths = HostPaths.posix,
+    this.execThroughClient = false,
   });
 
   /// `embedded-app-desktop` или `embedded-cli` (`mobile` и `web` — этап 10).
@@ -27,6 +35,24 @@ final class EmbeddedAgentConfig {
 
   /// `secretsBackend`, `sessionsDir`, `fsync` и сужение профилей.
   final HostSettings host;
+
+  /// Правила перевода путей хоста и ядра для сервера ACP. По умолчанию POSIX:
+  /// основной барель web-безопасен и ОС не угадывает (PKG-6); Windows задаёт
+  /// только настольный открыватель.
+  final HostPaths hostPaths;
+
+  /// Исполнять `exec` и фон через `terminal/*` клиента, файлы — локально.
+  ///
+  /// Почему флаг, а не всегда: корректность зависит от клиентской половины
+  /// (раннер терминалов моста с окружением по ENV-6): если клиент объявит
+  /// `terminal` с раннером, наследующим окружение приложения, путь станет
+  /// небезопасным. Включение — согласованное решение composition root,
+  /// который проводит обе половины (D3). По умолчанию `false`: фикстуры и
+  /// сценарии прежние.
+  ///
+  /// Для чего: `assembleEmbeddedAgent` передаёт значение в
+  /// `AcpServerConfig.shellThroughClient` профилей `embedded-*`.
+  final bool execThroughClient;
 }
 
 /// Ресурсы хоста встроенного агента; создаёт `io.dart` (настольные хосты) или
@@ -62,7 +88,19 @@ final class EmbeddedHostServices {
     this.projectConfig,
     this.closeConfigSource,
     this.usageLedger,
+    this.processProbe,
+    this.logProviderErrorBodies = false,
   });
+
+  /// Режим диагностики ошибок провайдера (design.md change
+  /// `log-provider-error-body`, D3, D11): `true` — сервисы LLM каждого снимка
+  /// конфигурации получают `CoreLlmServices.logProviderErrorBodies`, и вслед
+  /// за `llm.provider_error` пишется `llm.provider_error.body` с телом
+  /// ответа после маскирования. Выключен по умолчанию; настольный открыватель
+  /// включает его по параметру `debugLlmErrors` или `CODELAB_DEBUG_LLM_ERRORS=1`
+  /// и сам пишет `llm.provider_error.body_enabled`. Основной барель окружения
+  /// не читает (web-безопасность).
+  final bool logProviderErrorBodies;
 
   /// Локальный env хоста: базовое окружение инструментов ядра.
   final ExecutionEnv baseEnv;
@@ -80,6 +118,14 @@ final class EmbeddedHostServices {
   /// открывателя и тестов: отчёт `/usage` строится в памяти. Тип из ядра:
   /// основной барель остаётся web-безопасным.
   final UsageLedgerStore? usageLedger;
+
+  /// Проба процессов ОС для фоновых задач (change `add-background-jobs`,
+  /// D13.1): настольный открыватель передаёт `LocalProcessProbe()`; по ней
+  /// `JobManager` пишет `host` и время старта процесса в запись `job`, а
+  /// восстановление опознаёт и завершает сирот. `null` — у основного барела
+  /// (web) и сценарного открывателя без `localProcessProbe`: процессы не
+  /// проверяются. Тип из ядра: основной барель остаётся web-безопасным.
+  final ProcessProbe? processProbe;
 
   final SecretResolver secrets;
 

@@ -34,7 +34,14 @@
 - Поздний ответ или кадр прежнего соединения, проекта или запроса состояние не меняет (`AGENTS.md` §9): ниже каждое такое место названо.
 - Снимок и список недавних проектов не содержат транскриптов, очередей, токенов и ключей.
 
-Чего клиент не делает: не удаляет, не переименовывает, не закрывает и не ветвит сессии. В `codelab_acp_protocol` для этого нет методов (есть `session/new`, `session/load`, `session/list`, `session/prompt`, `session/cancel`, `session/set_config_option`, `session/set_mode`), и `SessionHandle` не имеет `close`. Открытая сессия живёт в памяти до `dispose` рабочего пространства. Заголовок сессии клиент не задаёт: он приходит от агента в `session_info_update` и в `session/list`.
+Чего клиент не делает: не закрывает и не ветвит сессии; `SessionHandle` не имеет `close`, открытая сессия живёт в памяти до `dispose` рабочего пространства. Стандартного ACP-метода для переименования, архивирования и удаления нет, поэтому клиент использует расширение CodeLab `sessionActions` (`_codelab/session/rename`, `archive`, `delete`): `ClientWorkspace.renameSession`, `archiveSession`, `deleteSession` действуют по `sessionId` без `session/load` и без смены активной сессии, а доступность задаёт набор возможностей `ClientWorkspace.sessionOperations.capabilities` (`SessionOperationsProvider`, один ACP-путь для встроенного, stdio- и ws-агента без обращения к файловой системе клиента). Заголовок и признак архива по-прежнему принадлежат агенту: для открытой сессии они приходят в `session_info_update`, для не открытой kit подменяет строку `session/list` по ответу, а следующий `session/list` её согласует.
+
+Что делает kit при действиях над сессией:
+
+- `canRename` и `canDelete` в `SessionView` истинны, когда агент подтвердил `sessionActions` (удаление — и пока сессия не занята ходом); `canArchive` всегда истинно. Без подтверждения `renameSession` и `deleteSession` бросают `SessionOperationUnsupportedException` без кадра.
+- Архив при подтверждённом `sessionActions` уходит агенту, и `isArchived` берётся из его признака; без расширения кадр не отправляется, а в `SessionOrganizationStore` ставится client-local `archivedLocal` (виден только на этом клиенте).
+- Успешное `deleteSession` убирает сессию из списка, очищает её запись организации и делает активной «никакую»; id попадает в tombstone поколения соединения: поздний `session_info_update` и страница `session/list` её не воскрешают, до смены поколения. Занятая сессия — `SessionActionException` с `isBusy`, список не меняется.
+- Страница `session/list`, запрошенная до изменения признака архива, не откатывает его.
 
 ## Вход и выход
 

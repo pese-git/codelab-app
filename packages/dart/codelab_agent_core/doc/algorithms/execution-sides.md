@@ -18,10 +18,10 @@
 1. **Решает агент.** Нужно ли спрашивать человека, решает `PermissionPolicy` ядра агента, в любом транспорте и до любого побочного эффекта (PERM-1). Ответ на вопрос даёт клиент: человек или, в headless, правило `--approve` (`apps/codelab_cli/lib/src/headless/approval_policy.dart`: `decideApproval`); ACP это допускает (`MAY`, `08-Tool Calls.md`). Но «нужно ли спрашивать» клиент не определяет.
 2. **Спрашивает агент, показывает клиент.** Вопрос всегда один и тот же запрос ACP `session/request_permission`, его отправляет `AcpPermissionGate`. Диалог рисует клиент: REPL и TUI `codelab`, окно app. Во встроенном агенте обхода нет: вопрос идёт по `InProcessAcpLink`, как по проводу.
 3. **Запоминает агент.** «Разрешить всегда» и «отклонить всегда» лежат в памяти сессии агента (`PermissionDecisionStore`). Клиент ничего не хранит: он передаёт выбранный вариант.
-4. **Исполняет по-разному.** Встроенный агент (`embedded-*`) читает, пишет и запускает команды сам, в процессе клиента (`LocalExecutionEnv`), и `fs/*` с `terminal/*` клиенту не шлёт. `serve --stdio` и `serve --ws` идут через клиента: `fs/read_text_file`, `fs/write_text_file`, `terminal/*`. Внешний агент делает то же, если выберет возможности клиента: это его решение.
-5. **Листинг каталога** клиентом не делается: в ACP такого метода нет. Его выполняет сам агент на своей файловой системе: во встроенном режиме и по stdio. По WebSocket инструментов `ls` и `search` нет.
+4. **Исполняет по-разному.** Встроенный агент (`embedded-*`) по умолчанию читает, пишет и запускает команды сам, в процессе клиента (`LocalExecutionEnv`), и `fs/*` с `terminal/*` клиенту не шлёт. `serve --stdio` и `serve --ws` без `--local-exec` идут через клиента: `fs/read_text_file`, `fs/write_text_file`, `terminal/*`. Внешний агент делает то же, если выберет возможности клиента: это его решение.
+5. **Листинг каталога** клиентом не делается: в ACP такого метода нет. Его выполняет сам агент на своей файловой системе: во встроенном режиме, по stdio и по WebSocket с `--local-exec`. По WebSocket без этого флага инструментов `ls` и `search` нет.
 6. **Containment два.** Агент отклоняет путь вне рабочей папки в `BoundedEnv` до обращения к env (всегда). Клиент отклоняет путь и `cwd` вне рабочей папки в запросах `fs/*` и `terminal/create`. Для внешнего агента клиентский рубеж единственный.
-7. **MCP исполняет агент** (процесс stdio-сервера или HTTP-клиент агента), и вызов проходит тот же `PermissionPolicy`. По WebSocket MCP выключен.
+7. **MCP исполняет агент** (процесс stdio-сервера или HTTP-клиент агента), и вызов проходит тот же `PermissionPolicy`. По WebSocket без `--local-exec` MCP выключен.
 
 ## Вход и выход
 
@@ -35,29 +35,45 @@
 
 ## Матрица: кто и где
 
-Ветка «хост исполняет» — встроенный агент (профили `embedded-cli`, `embedded-app-desktop`). Ветка «через клиента» — `serve --stdio`, `serve --ws` и внешний агент. Агент и клиент встроенного режима живут в одном процессе, но это две стороны с `InProcessAcpLink` между ними, поэтому строки ниже различают их.
+Ветка «хост исполняет» — встроенный агент по умолчанию и `serve --local-exec` на обоих транспортах. В столбцах `serve --stdio` и `serve --ws` флаг выключен. Агент и клиент встроенного режима живут в одном процессе, но это две стороны с `InProcessAcpLink` между ними, поэтому строки ниже различают их.
 
-| Действие | Встроенный агент | `serve --stdio` | `serve --ws` | Внешний агент (не `codelab-agent`) |
-|---|---|---|---|---|
-| Решение «нужно ли спрашивать» | агент: `PermissionPolicy._decide` (`core/permissions/policy.dart`) | агент: он же | агент: он же | агент по своим правилам; ACP делает вопрос необязательным (`MAY`, `08-Tool Calls.md`, «Requesting Permission») |
-| Отправка вопроса | агент: `AcpPermissionGate.request` (`acp/acp_permission_gate.dart`) по `InProcessAcpLink` | агент: он же по stdio | агент: он же по WebSocket | агент своим кодом, тот же метод `session/request_permission` |
-| Показ диалога, выбор человека | клиент: `ApprovalPrompt` (REPL, TUI), `CodeLabApprovalPrompt` (app); без человека `decideApproval` (`codelab -p --approve`) | клиент: то же | клиент: то же | клиент: то же; ACP разрешает клиенту отвечать без человека (`MAY`) |
-| Запоминание «всегда» | агент: `PermissionDecisionStore` в памяти сессии; клиент ничего не хранит | агент: то же | агент: то же | агент, как реализует; клиент ничего не хранит |
-| Исполнение инструмента: проверки, хуки, `execute` | агент: `ToolCallExecutor` (`core/tools/executor.dart`) | агент: он же | агент: он же | агент |
-| `read`, чтение внутри `edit`, `present` для diff | агент-хост: `LocalExecutionEnv.readText` в процессе клиента | клиент: `fs/read_text_file` → `IoTextFileIo.readText` | клиент: то же | агент выбирает: сам или `fs/read_text_file` к клиенту |
-| `write`, запись внутри `edit` | агент-хост: `LocalExecutionEnv.writeText` | клиент: `fs/write_text_file` → `IoTextFileIo.writeText` | клиент: то же | агент выбирает: сам или `fs/write_text_file` |
-| `exec` | агент-хост: `LocalExecutionEnv.exec`, `/bin/sh -c`, окружение по allowlist (ENV-6) | клиент: `terminal/create` → `IoTerminalProcessRunner`, `/bin/sh -c`, окружение клиента целиком | клиент: то же | агент выбирает: сам или `terminal/*` к клиенту |
-| `ls`, `search`: листинг и `stat` | агент-хост: `LocalExecutionEnv.listDir` | агент, на своей ФС: `ListingOverlayEnv` над `LocalExecutionEnv`; содержимое для `search` читает клиент по `fs/read_text_file` | инструментов нет: `fileListing` выключена | агент, свой код; в ACP метода листинга нет |
-| Файлы проекта (`AGENTS.md`), навыки | агент-хост: `ProjectFilesLoader`, ФС процесса | агент: `ProjectFilesLoader`, ФС процесса агента | не читаются (`project_files.skipped`) | агент |
-| MCP-инструмент | агент: процесс stdio-сервера и HTTP-клиент хоста; тот же `PermissionPolicy` | агент: то же | выключен (`mcp` off); пропускаются серверы клиента и серверы из конфигурации (`agent_host.dart`, `narrowing[mcp]`) | агент, свой код |
-| Containment по `cwd` | агент: `BoundedEnv`; клиент `fs/*` не получает | агент: `BoundedEnv`; клиент: `resolveWithinWorkingDirectory` | агент: то же; клиент: то же | клиент: `resolveWithinWorkingDirectory` — единственный рубеж CodeLab |
-| Клиент не объявил `fs` или `terminal` | неважно: запросов нет | агент: `unsupported` или `shellUnavailable` без кадра | агент: то же | агент решает сам |
+| Действие | Встроенный агент | `serve --stdio` | `serve --ws` | `serve --local-exec` (оба транспорта) | Внешний агент (не `codelab-agent`) |
+|---|---|---|---|---|---|
+| Решение «нужно ли спрашивать» | агент: `PermissionPolicy._decide` (`core/permissions/policy.dart`) | агент: он же | агент: он же | агент, та же политика | агент по своим правилам; ACP делает вопрос необязательным (`MAY`, `08-Tool Calls.md`, «Requesting Permission») |
+| Отправка вопроса | агент: `AcpPermissionGate.request` (`acp/acp_permission_gate.dart`) по `InProcessAcpLink` | агент: он же по stdio | агент: он же по WebSocket | агент по выбранному транспорту | агент своим кодом, тот же метод `session/request_permission` |
+| Показ диалога, выбор человека | клиент: `ApprovalPrompt` (REPL, TUI), `CodeLabApprovalPrompt` (app); без человека `decideApproval` (`codelab -p --approve`) | клиент: то же | клиент: то же | клиент, как без флага | клиент: то же; ACP разрешает клиенту отвечать без человека (`MAY`) |
+| Запоминание «всегда» | агент: `PermissionDecisionStore` в памяти сессии; клиент ничего не хранит | агент: то же | агент: то же | агент в памяти сессии | агент, как реализует; клиент ничего не хранит |
+| Исполнение инструмента: проверки, хуки, `execute` | агент: `ToolCallExecutor` (`core/tools/executor.dart`) | агент: он же | агент: он же | агент через `ToolCallExecutor` | агент |
+| `read`, чтение внутри `edit`, `present` для diff | агент-хост: `LocalExecutionEnv.readText` в процессе клиента | клиент: `fs/read_text_file` → `IoTextFileIo.readText` | клиент: то же | агент через `LocalExecutionEnv.readText` | агент выбирает: сам или `fs/read_text_file` к клиенту |
+| `write`, запись внутри `edit` | агент-хост: `LocalExecutionEnv.writeText` | клиент: `fs/write_text_file` → `IoTextFileIo.writeText` | клиент: то же | агент через `LocalExecutionEnv.writeText` | агент выбирает: сам или `fs/write_text_file` |
+| `exec` | агент-хост: `LocalExecutionEnv.exec`, `/bin/sh -c`, окружение по allowlist (ENV-6) | клиент: `terminal/create` → `IoTerminalProcessRunner`, `/bin/sh -c`, окружение клиента целиком | клиент: то же | агент через `LocalExecutionEnv.exec` | агент выбирает: сам или `terminal/*` к клиенту |
+| `exec` с `run_in_background` | агент-хост: `LocalExecutionEnv.spawn` (порт `BackgroundShell`), процессом владеет `JobManager` сессии | клиент: `terminal/create` без `wait_for_exit`, вывод потоком `_codelab/terminal/output` (`terminalEvents`) или опрос `terminal/output`, остановка `kill` и `release` (`AcpClientBackgroundEnv`); процессом владеет `JobManager`, терминалом — клиент. Без `terminal` у клиента фона нет (`job.session_off`, `env_unsupported`) | то же | агент через `LocalExecutionEnv.spawn`, задачей управляет `JobManager` | не относится: у внешнего агента свои возможности |
+| `ls`, `search`: листинг и `stat` | агент-хост: `LocalExecutionEnv.listDir` | агент, на своей ФС: `ListingOverlayEnv` над `LocalExecutionEnv`; содержимое для `search` читает клиент по `fs/read_text_file` | инструментов нет: `fileListing` выключена | агент и перечисляет, и читает файлы | агент, свой код; в ACP метода листинга нет |
+| Файлы проекта (`AGENTS.md`), навыки | агент-хост: `ProjectFilesLoader`, ФС процесса | агент: `ProjectFilesLoader`, ФС процесса агента | не читаются (`project_files.skipped`) | агент через `ProjectFilesLoader` | агент |
+| MCP-инструмент | агент: процесс stdio-сервера и HTTP-клиент хоста; тот же `PermissionPolicy` | агент: то же | выключен (`mcp` off); пропускаются серверы клиента и серверы из конфигурации (`agent_host.dart`, `narrowing[mcp]`) | агент, включая серверы из конфигурации | агент, свой код |
+| Containment по `cwd` | агент: `BoundedEnv`; клиент `fs/*` не получает | агент: `BoundedEnv`; клиент: `resolveWithinWorkingDirectory` | агент: то же; клиент: то же | агент проверяет корни сессии, затем `BoundedEnv` ограничивает операции | клиент: `resolveWithinWorkingDirectory` — единственный рубеж CodeLab |
+| Клиент не объявил `fs` или `terminal` | неважно: запросов нет | агент: `unsupported` или `shellUnavailable` без кадра | агент: то же | для исполнения не нужны | агент решает сам |
 
 Что следует из матрицы:
 
 - Столбцы различаются только строками исполнения и containment. Строки «решение», «вопрос», «диалог», «запоминание» одинаковы везде: это граница безопасности, и транспорт её не меняет.
-- Профиль `embedded-*` — единственный, где агент не обращается к `fs/*` и `terminal/*`. Встроенный агент идёт через клиента только в одном случае: сценарный открыватель `codelab_embedded/testing.dart` принимает ещё профиль `agent-serve` (так `codelab test-scenario` играет фикстуры). `createEmbeddedAgent` и `localEmbeddedAgentOpener` принимают только `embedded-*` (`checkEmbeddedProfile`), поэтому app и CLI до `fs/*` не доходят.
-- По WebSocket агент не читает листинг и файлы проекта, потому что `cwd` приходит из сети и клиент может быть на другой машине. Поэтому у модели нет `ls` и `search`, но есть `read`, `write`, `edit` и `exec` через клиента.
+- С `--local-exec` агент не обращается к `fs/*` и `terminal/*`, а разрешения по-прежнему запрашивает у клиента. Встроенный агент может передать команды клиенту через `execThroughClient`. Для тестов есть ещё один вариант — сценарный открыватель `codelab_embedded/testing.dart` принимает ещё профиль `agent-serve` (так `codelab test-scenario` играет фикстуры). `createEmbeddedAgent` и `localEmbeddedAgentOpener` принимают только `embedded-*` (`checkEmbeddedProfile`), поэтому app и CLI до `fs/*` не доходят.
+- По WebSocket без `--local-exec` агент не читает листинг и файлы проекта, потому что `cwd` приходит из сети и клиент может быть на другой машине. Поэтому у модели нет `ls` и `search`, но есть `read`, `write`, `edit` и `exec` через клиента.
+
+## Фоновые команды
+
+Фоновый запуск (`exec` с `run_in_background: true`, инструменты `job_output` и `job_kill`) есть в двух режимах: локально (встроенный агент по умолчанию или `serve --local-exec`) и через клиента, если он объявил `terminal` (процесс идёт в терминале клиента). Сессия получает фон, если env реализует порт `BackgroundShell`: `LocalExecutionEnv` из `codelab_agent_io` и `AcpClientBackgroundEnv` из `codelab_agent_acp`. Решение принимается один раз при открытии сессии (`_backgroundOffReason` в `core/runtime/agent_runtime.dart`).
+
+- **Решение, вопрос и «всегда» — как у обычного `exec`.** Политика та же, шаблон тот же; в вопросе заголовок `Run in background: <команда>` ([глава 07](../07-permissions.md#фоновые-команды)). Транспорт границу безопасности не меняет.
+- **Исполнение — на стороне агента.** Клиенту во встроенном режиме `terminal/*` не уходит, как и у обычного `exec`. Процесс живёт в процессе клиента, пока жива сессия агента; закрытие сессии (в том числе `dispose` встроенного агента, Reconnect, выход из приложения) останавливает задачи.
+- **`serve --stdio` и `serve --ws` без `--local-exec` — фон в терминале клиента, если клиент объявил `terminal: true`.** Сервер выбирает env при открытии сессии (`session/new`, `session/load` не открытой сессии). Команда идёт цепочкой: `terminal/create` (с `outputByteLimit`, без `terminal/wait_for_exit`), затем, если клиент согласовал расширение CodeLab `terminalEvents`, клиент сам шлёт уведомления `_codelab/terminal/output` и `exit` (агент в запросе `terminal/create` называет поток; `terminal/output` не шлётся), иначе — опрос `terminal/output` по таймеру `jobs.poll_interval` и перед `job_output` и `job_kill`. Остановка с потоком — `terminal/kill`, ожидание `exit`, `terminal/release`; опросом — `terminal/output → terminal/kill → terminal/output → terminal/release`. Терминал встроен в `tool_call`, клиент показывает живой вывод; финальное обновление вызова повторяет блок терминала. Клиент без `terminal`: у модели нет `run_in_background`, `job_output`, `job_kill`, текст таймаута без подсказки про фон, сервер пишет `acp.session.background_off` (`reason: client_terminal_not_declared`), агент — `job.session_off` (`reason: env_unsupported`).
+- **Вывод и остановка из клиента.** Клиент с согласием на расширение CodeLab `background` получает вывод задачи, которую запустил сам агент (`kind: local`), уведомлениями `_codelab/background/output` и `exit`, а остановку просит запросом `_codelab/background/kill`. Источник вывода — кольцо `jobs.buffer_bytes` в `JobManager`, хост читает его через `AgentSession.backgroundJobs` ([глава 06](../06-tools.md#фоновые-команды)). У задачи в терминале клиента вывод показывает сам клиент, агент его не пересылает; остановка по `_codelab/background/kill` идёт тем же путём, что `job_kill`: `terminal/kill` и `terminal/release`, а они завершают процесс терминала клиента вместе с потомками команды: `SIGTERM`, общий срок 2 с, затем `SIGKILL` выжившим ([`codelab_process`](../../../codelab_process/doc/01-algorithm.md)). Если клиент не смог прочитать таблицу процессов (например, на NixOS и Guix `ps` лежит вне `/bin` и `/usr/bin`), потомки остаются, а клиент пишет `terminal_process_tree_terminated` со `snapshot: failed`. Протокол — [`codelab_agent_acp`, глава 3](../../../codelab_agent_acp/doc/03-projection-and-client-requests.md#расширение-background-вывод-и-остановка-фоновых-задач).
+- **Внешний агент** — свой код и свои правила.
+- **Отсоединение клиента.** Серверу ACP с локальным env отсоединение `--ws` отменяет только идущий ход; задачи принадлежат сессии, а не соединению, и продолжают работать до `shutdown` сервера, срока `jobs.max_duration` или остановки. Задача в терминале клиента так не переживает разрыв: терминал принадлежит соединению, и сразу после разрыва задача получает состояние `lost` (см. [`codelab_agent_acp`](../../../codelab_agent_acp/doc/02-session-bridge.md#фоновые-задачи-и-отсоединение)).
+
+Восстановление задач после сбоя агента (порт `ProcessProbe`, записи `job`) не зависит от стороны исполнения: оно идёт при открытии сессии по журналу, даже без фонового режима; процесс опознаётся только у локальной задачи этой же машины, остальное (в том числе терминал клиента) получает исход `unknown` ([глава 08](../08-sessions-and-compaction.md#восстановление-после-сбоя)).
+
+Схемы потоков, решения и диагностика — [глава 14](../14-background-exec.md). Устройство задач, лимиты и тексты — [глава 06](../06-tools.md#фоновые-команды), настройки — [`jobs`](../09-config-prompts-commands.md#фоновые-команды-jobs).
 
 ## Выбор ветки по транспорту
 
@@ -66,7 +82,7 @@
 ```mermaid
 flowchart TD
   start["Сборка хоста: AcpServerConfig"] --> q1{"localEnv задан?"}
-  q1 -->|"да: профиль embedded-*"| a["Ветка 1: env = localEnv(cwd), LocalExecutionEnv в процессе клиента"]
+  q1 -->|"да: embedded-* или serve --local-exec"| a["Ветка 1: env = localEnv(cwd), LocalExecutionEnv на машине агента"]
   q1 -->|"нет"| q2{"localListing задан?"}
   q2 -->|"да: serve --stdio или профиль agent-serve сценарного открывателя"| b1["Ветка 2: AcpClientExecutionEnv + ListingOverlayEnv"]
   q2 -->|"нет: serve --ws"| b2["Ветка 3: AcpClientExecutionEnv, ls и search выключены"]
@@ -102,12 +118,19 @@ buildHost() -> AcpAgentServer
   2. бинарь: AgentHost.build(options, …)
      // host/agent_host.dart: AgentHost.build
      stdio = options.transport == stdio
-     если !stdio: narrowing[fileListing] = off ; narrowing[mcp] = off       // клиент может быть на другой машине
-     projectFiles = stdio ? ProjectFilesLoader : null
-     hostFiles    = stdio ? localEnv : null
+     agentSide = stdio || options.localExec
+     если !agentSide: narrowing[fileListing] = off ; narrowing[mcp] = off       // клиент может быть на другой машине
+     projectFiles = agentSide ? ProjectFilesLoader : null
+     skillFiles = projectFiles
+     projectConfig = agentSide ? source : null  // при --llm-script source отсутствует
+     configCommand = stdio
+     hostFiles    = agentSide ? localEnv : null
      AcpServerConfig(
          detachGrace: Duration.zero,
-         localListing: stdio ? (cwd) => LocalExecutionEnv(cwd: cwd) : null)   // localEnv не задаётся никогда
+         localEnv: options.localExec ? sessionEnv : null,
+         shellThroughClient: false,
+         workspaceRoots: options.localExec ? options.workspaceRoots : null,
+         localListing: stdio && !options.localExec ? sessionEnv : null)
   3. AcpAgentServer(core, config, …)
      // acp/agent_server.dart: AcpAgentServer (конструктор)
      если профиль включает fileListing:
@@ -221,7 +244,7 @@ exec(command, options) -> Result<ExecResult, ExecError>
 
 ## Пошаговое пояснение
 
-**А1–А3. Выбор ветки.** Ветку определяет не транспорт сам по себе, а то, что хост положил в `AcpServerConfig`. Встроенный хост кладёт `localEnv`: клиент и агент в одном процессе, и гонять файлы через `fs/*` того же процесса незачем. Объявленные клиентом `fs` и `terminal` разрешают агенту звать эти методы, но не обязывают: по ACP это возможность, а не требование. Поэтому `initialize` не меняется, а `fs/*` просто не уходит (`embedded-agent`, «Локальное исполнение и containment»). Бинарь `serve` не кладёт `localEnv` никогда: он не знает, куда смотрит клиент. По stdio клиент гарантированно на той же машине, потому что процесс агента — его дочерний, и хост добавляет `localListing`. По WebSocket клиент может быть где угодно, и хост отключает листинг и MCP.
+**А1–А3. Выбор ветки.** Ветку определяет не транспорт сам по себе, а то, что хост положил в `AcpServerConfig`. Встроенный хост кладёт `localEnv`: клиент и агент в одном процессе, и гонять файлы через `fs/*` того же процесса незачем. Объявленные клиентом `fs` и `terminal` разрешают агенту звать эти методы, но не обязывают: по ACP это возможность, а не требование. Поэтому `initialize` не меняется, а `fs/*` просто не уходит (`embedded-agent`, «Локальное исполнение и containment»). Бинарь `serve` задаёт `localEnv` при `--local-exec`. Без флага по stdio хост добавляет `localListing`, а по WebSocket отключает листинг и MCP.
 
 **Б2. `execOnHost: true`.** Команды `localEnv` идут на машине агента, и рантайм может разрешить `exec` с `cwd` в каталоге навыка вне рабочей папки. Клиентский терминал каталог навыка агента не видит, поэтому там флаг остаётся `false`.
 
@@ -452,6 +475,16 @@ A->C terminal/create     A->C terminal/wait_for_exit   A->C terminal/output   A-
 
 Последовательность, идентификаторы запросов (`fs-1`, `perm-2`, `fs-3`, `fs-4`, `perm-5`, `term-6`…) и содержимое кадров совпали с примером 1: серверный код один, меняется только транспорт. Файл `NOTES.md` записал клиент по `fs/write_text_file`. В примере клиент и агент на одной машине, поэтому `NOTES.md` оказался рядом с агентом. С удалённым клиентом `fs/*` и `terminal/*` исполнились бы на его машине, а не на машине агента: агент к ним не привязан.
 
+### Пример 3а. `serve --ws --local-exec`
+
+В процессном тесте `apps/codelab_agent/test/local_exec_ws_process_test.dart` сервер слушает loopback на свободном порту. Клиент объявляет `fs` и `terminal`. Сценарий записывает `local-marker` в `a.txt`, читает файл инструментом `read` и выводит содержимое командой `exec`. Оба результата содержат маркер, файл лежит в папке сессии на стороне агента. В этом тесте клиент не получил ни одного запроса от агента. Отдельная проверка в режиме `standard` показывает, что до ответа клиента на `session/request_permission` команда не стартует.
+
+Как проверить выбранную сторону по журналу живой сессии с теми же флагами (приведены только значимые поля):
+
+1. При запуске `serve.local_exec` сообщает `transport: ws` и раскрытые пути в `workspace_roots`. Сверьте их с папкой проекта.
+2. После открытия сессии найдите её `session_id` в `acp.session.execution`. В ручном прогоне поля `exec: local` и `listing: local` подтвердили, что команду и листинг обслуживает агент. Поля `reason` нет.
+3. Для сравнения, у сервера из примера 3 без флага ожидаются `exec: client` и `listing: none`. Одинаковый путь на обеих машинах сам по себе не показывает, кто выполнил команду.
+
 ### Пример 4. Отмена во время `exec`
 
 Источник: те же клиент и прокладка по stdio, сценарий — один вызов `exec` с `sleep 30`; клиент запущен с `--approve allow-all --timeout 3s`. Через 3 секунды headless-клиент отменяет ход:
@@ -529,10 +562,14 @@ A->C {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-
 
 ## Граничные случаи и отказы
 
+- После успешного `session/load` владельцем становится загрузившее соединение. Запрос хода от прежнего владельца получает `-32002` с причиной `sessionNotOwned`. Его поздний `session/cancel` сервер игнорирует.
+- При заданных `workspaceRoots` сервер проверяет папку запроса и перед открытием журнала проверяет исходную папку по `SessionStore.readHeader`. Разрешённая папка запроса не даёт менять журнал за пределами корней. Проверка заголовка повторяется при переименовании, архивировании и удалении даже для открытой сессии.
+- При `execOnHost` рабочей папкой команды может стать каталог загруженного навыка за пределами `--workspace-root`. Файловые инструменты читают его без права записи. Команда оболочки там действует с правами процесса агента.
+
 | Ситуация | Что происходит | Где в коде |
 |---|---|---|
-| Клиент не объявил `fs.readTextFile` или `fs.writeTextFile` | `Err(unsupported)` без кадра; модель видит `This operation is not supported in the current environment.`; вопрос пользователю уже задан (пример 6) | `acp/acp_client_env.dart`: `readText`, `writeText`; `core/tools/builtin/common.dart`: `unsupportedText` |
-| Клиент не объявил `terminal` | `Err(shellUnavailable)` без кадра; модель видит `Shell commands are not available in this environment.`; в лог идёт `the client does not support terminals` | `acp/acp_client_env.dart`: `exec`; `core/tools/builtin/exec.dart`: `_failure` |
+| Для исполнения на клиенте не объявлена возможность `fs.readTextFile` или `fs.writeTextFile` | `Err(unsupported)` без кадра; модель видит `This operation is not supported in the current environment.`; вопрос пользователю уже задан (пример 6) | `acp/acp_client_env.dart`: `readText`, `writeText`; `core/tools/builtin/common.dart`: `unsupportedText` |
+| Для исполнения на клиенте не объявлен `terminal` | `Err(shellUnavailable)` без кадра; модель видит `Shell commands are not available in this environment.`; в лог идёт `the client does not support terminals` | `acp/acp_client_env.dart`: `exec`; `core/tools/builtin/exec.dart`: `_failure` |
 | Путь или `cwd` вне рабочей папки в вызове модели | `BoundedEnv` возвращает `Err(outsideWorkspace)`, кадра клиенту нет; текст `Path is outside the workspace: <путь>` (для файлов) или `Path is outside the workspace: <cwd>` (для `cwd` команды); ход идёт дальше | `core/env/bounded_env.dart` (ENV-3); `core/tools/builtin/common.dart`: `fileErrorText`; `core/tools/builtin/exec.dart`: `_failure` |
 | Путь вне рабочей папки в запросе внешнего агента | клиент отвечает `-32602`, порт не вызывается, пишет `warning` | [клиентская сторона](../../../codelab_client_acp/doc/execution-on-client.md): `resolveWithinWorkingDirectory` |
 | Пользователь отказал: `reject_once` | `Denied('rejected by the user')`, вызов `failed` с `_meta.codelab.outcome: rejected`, ход продолжается (пример 5) | `core/permissions/policy.dart`: `_ask`, `asHook` (PERM-7) |
@@ -570,7 +607,7 @@ A->C {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-
 | `--approve` (`codelab`) | `reject`, `read-only`, `allow-all` | `reject` | как headless-клиент отвечает без человека |
 | `ExecOptions.outputByteLimit` | байты | 1 МиБ (`1 << 20`) | хвост вывода, который держит терминал клиента или `LocalExecutionEnv` |
 
-Не реализовано: флаг `codelab-agent serve --local-exec` и ключ `exec.local_fallback` (команды на машине агента по WebSocket) описаны в проектных документах [`docs/architecture/proposals/agent-core/`](../../../../../docs/architecture/proposals/agent-core/10-core-assembly-and-profiles.md), а флага в парсере `serve` нет. Профили `mobile` и `web` (этап 10) тоже не собираются: `HostProfile.of` знает три имени — `agent-serve`, `embedded-cli`, `embedded-app-desktop`.
+Для `serve --local-exec` укажите хотя бы один `--workspace-root <dir>`. Корни ограничивают выбор папки сессии, но не изолируют процессы. Команда может запускаться в каталоге навыка вне этих корней. Схема конфигурации распознаёт `exec.local_fallback`, но этот ключ не включает локальное исполнение. Профили `mobile` и `web` (этап 10) тоже не собираются: `HostProfile.of` знает три имени — `agent-serve`, `embedded-cli`, `embedded-app-desktop`.
 
 ## Как расширить
 
@@ -578,7 +615,7 @@ A->C {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-
 
 1. Задать уровень `tier` и `permissionPattern`: от них зависят вопрос и «разрешить всегда» (PERM-3).
 2. Если инструмент требует нового вида операции у env (как `ls` требует `DirectoryListing`), добавить опциональный интерфейс и реализовать его в `LocalExecutionEnv`, `MemoryExecutionEnv`, `ListingOverlayEnv` и, если ACP это позволяет, в `AcpClientExecutionEnv`. Для `BoundedEnv` это новая комбинация возможностей: сегодня восемь внутренних классов.
-3. Если инструмент возможен не везде, ввести `HostCapability` и состояние в трёх профилях `HostProfile.of` (`agent-serve`, `embedded-cli`, `embedded-app-desktop`; паритет двух последних закреплён тестом). Для WebSocket сузить в `AgentHost.build`, как `fileListing` и `mcp`.
+3. Если инструмент возможен не везде, ввести `HostCapability` и состояние в трёх профилях `HostProfile.of` (`agent-serve`, `embedded-cli`, `embedded-app-desktop`; паритет двух последних закреплён тестом). Для WebSocket без `--local-exec` сузить в `AgentHost.build`, как `fileListing` и `mcp`.
 4. Если инструменту нужно действие клиента, которого нет среди методов ACP (открыть вкладку, показать панель), сначала нужен метод протокола: придумывать его нельзя (`AGENTS.md` §3.4). Путь — OpenSpec change и расширение `_meta.codelab`/`_codelab/…` по образцу `usage`.
 
 **Новый клиентский метод ACP (агент → клиент).** Порядок: описание в `docs/protocols/acp/` (референс не менять; его обновляют отдельно) и `AcpMethodDefinition` в `codelab_acp_protocol`; поле в `ClientCapabilities`; на стороне агента — запрос через `ClientRequests.request` в env или порту с таймаутом в `AcpTimeouts` и ветка отказа «клиент не объявил»; на стороне клиента — новый `case` в `_handleInboundMessage`, порт в `domain/`, адаптер в `codelab_client_io`, containment, если в запросе есть путь; спецификации `acp-*-client` и `agent-acp-server`. Рецепт клиента — [глава 04 `codelab_client_acp`](../../../codelab_client_acp/doc/04-testing-extending-troubleshooting.md#рецепт-принять-новый-запрос-агента-к-клиенту).

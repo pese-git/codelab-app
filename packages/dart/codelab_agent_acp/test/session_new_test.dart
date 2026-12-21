@@ -98,6 +98,7 @@ void main() {
         'sessionUpdate': 'available_commands_update',
         'availableCommands': [
           ...builtinCommandsBeforeConfig,
+          builtinRenameCommand,
           builtinHelpCommand,
         ],
       },
@@ -425,6 +426,7 @@ void main() {
     final link = Link('${tmp.path}/link')..createSync(real.path);
     h = await ServerHarness.start(
       localListing: (cwd) => LocalExecutionEnv(cwd: cwd),
+      hostPaths: localHostPaths,
     );
     await h.initialize();
 
@@ -457,7 +459,7 @@ void main() {
 
   test(
     'without mcp and config the list is compact, mode, model, status, usage, '
-    'help (D2)',
+    'rename, help (D2)',
     () async {
       h = await ServerHarness.start();
       await h.initialize();
@@ -466,6 +468,7 @@ void main() {
 
       expect(await announcedCommands(), [
         ...builtinCommandsBeforeConfig,
+        builtinRenameCommand,
         builtinHelpCommand,
       ]);
     },
@@ -481,6 +484,7 @@ void main() {
     expect(await announcedCommands(), [
       ...builtinCommandsBeforeConfig,
       mcpCommand,
+      builtinRenameCommand,
       builtinHelpCommand,
     ]);
   });
@@ -499,6 +503,7 @@ void main() {
       ...builtinCommandsBeforeConfig,
       configCommand,
       mcpCommand,
+      builtinRenameCommand,
       builtinHelpCommand,
     ]);
   });

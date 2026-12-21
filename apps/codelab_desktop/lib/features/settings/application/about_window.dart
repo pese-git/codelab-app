@@ -59,6 +59,7 @@ AboutWindow aboutWindowOf({
       DiagnosticsConnection.stdio,
       switch (resolveSettingsAccess(
         kind: AgentLaunchKind.stdio,
+        remoteWorkspace: profile.remoteCwd != null,
         command: command,
         args: args,
         env: env,

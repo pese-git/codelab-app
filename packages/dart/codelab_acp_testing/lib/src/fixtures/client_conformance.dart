@@ -559,13 +559,31 @@ List<FixtureFrame> _handshake(AcpFixture fixture) {
       'result': {
         'protocolVersion': 1,
         'agentCapabilities': <String, Object?>{
-          // Метка `usageLedger` (FIX-4): агент объявляет запрос журнала, без
-          // чего клиент его не шлёт (design.md change `add-usage-ledger`, D7,
-          // D9; acp-golden-fixtures «Клиентский прогон журнала»).
-          if (fixture.extensions.contains('usageLedger'))
+          // Метки `usageLedger` (FIX-4) и `sessionActions`: агент объявляет
+          // запрос журнала и действия над сессией, без чего клиент их не шлёт
+          // (design.md changes `add-usage-ledger`, D7, D9, и
+          // `add-session-management-actions`, D3; acp-golden-fixtures
+          // «Клиентский прогон журнала», «Клиентский прогон действий над
+          // сессией»).
+          // `background` (change `stream-background-job-output`, D14): агент
+          // отвечает ключом, объявленным клиентом, без чего клиент не шлёт
+          // `_codelab/background/kill` и не принимает поток.
+          // `terminalEvents` (там же, D4): агент эхом подтверждает ключ
+          // клиента, без чего клиент не шлёт `_codelab/terminal/output|exit`.
+          if (fixture.extensions.contains('usageLedger') ||
+              fixture.extensions.contains('sessionActions') ||
+              fixture.extensions.contains('background') ||
+              fixture.extensions.contains('terminalEvents'))
             '_meta': {
               'codelab': {
-                'usageLedger': {'version': 1},
+                if (fixture.extensions.contains('usageLedger'))
+                  'usageLedger': {'version': 1},
+                if (fixture.extensions.contains('sessionActions'))
+                  'sessionActions': {'version': 1},
+                if (fixture.extensions.contains('background'))
+                  'background': {'version': 1},
+                if (fixture.extensions.contains('terminalEvents'))
+                  'terminalEvents': {'version': 1},
               },
             },
         },

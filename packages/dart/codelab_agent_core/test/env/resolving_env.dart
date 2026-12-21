@@ -128,3 +128,96 @@ FileErrorCode? fileErrorOf(Result<Object?, FileError> result) =>
       Ok() => null,
       Err(:final error) => error.code,
     };
+
+/// [MemoryExecutionEnv] с `PathResolver`, у которого `realpath` отказывает
+/// (`Err(FileError(unsupported))`) для путей под [failRealpathUnder], хотя
+/// `stat` этих путей проходит.
+///
+/// Почему: на Windows `LocalExecutionEnv.realpath` отказывает, когда
+/// `resolveSymbolicLinks` вернул путь, непредставимый в ядре (UNC,
+/// `\?\Volume{…}`; `HostPaths.toCoreResolved`, design.md change
+/// `unify-host-paths`, D3). `BoundedEnv` обязан считать это отказом, а не
+/// проверять лексический путь (D6 «Ошибка realpath»).
+///
+/// Как использовать: [failRealpathUnder] — пути, сами и всё под ними;
+/// остальные пути разрешаются как в обычной памяти. Все вызовы чтения и
+/// записи попадают в [operations] — по нему тест проверяет, что внутренний env
+/// операции не получил (ENV-3).
+final class FailingRealpathEnv
+    implements ExecutionEnv, DirectoryListing, PathResolver {
+  FailingRealpathEnv(
+    this.inner, {
+    this.failRealpathUnder = const {},
+    this.danglingLinks = const {},
+  });
+
+  final MemoryExecutionEnv inner;
+  final Set<String> failRealpathUnder;
+
+  /// Висячие ссылки: `stat` видит запись типа `link`, а `realpath` отвечает
+  /// `notFound` (как `LocalExecutionEnv` на POSIX для ссылки в никуда). Путь —
+  /// сама ссылка и всё под ней.
+  final Set<String> danglingLinks;
+  final operations = <String>[];
+
+  bool _isDangling(String path) =>
+      danglingLinks.any((link) => path == link || path.startsWith('$link/'));
+
+  @override
+  String get cwd => inner.cwd;
+
+  @override
+  Future<Result<String, FileError>> realpath(String path) async {
+    if (_isDangling(path)) return Err(FileError(FileErrorCode.notFound, path));
+    for (final bad in failRealpathUnder) {
+      if (path == bad || path.startsWith('$bad/')) {
+        return Err(FileError(FileErrorCode.unsupported, path));
+      }
+    }
+    return switch (await inner.stat(path)) {
+      Ok() => Ok(path),
+      Err(:final error) => Err(error),
+    };
+  }
+
+  @override
+  Future<Result<FileStat, FileError>> stat(String path) async {
+    // Сама ссылка видна как `link`; под ней `stat` отвечает как обычно: путь
+    // уже отклонён по `realpath` ссылки-префикса.
+    if (danglingLinks.contains(path)) {
+      return Ok(FileStat(path: path, type: FileType.link));
+    }
+    return inner.stat(path);
+  }
+
+  @override
+  Future<Result<String, FileError>> readText(
+    String path, {
+    int? line,
+    int? limit,
+  }) {
+    operations.add('readText $path');
+    return inner.readText(path, line: line, limit: limit);
+  }
+
+  @override
+  Future<Result<void, FileError>> writeText(String path, String content) {
+    operations.add('writeText $path');
+    return inner.writeText(path, content);
+  }
+
+  @override
+  Future<Result<List<FileStat>, FileError>> listDir(String path) {
+    operations.add('listDir $path');
+    return inner.listDir(path);
+  }
+
+  @override
+  Future<Result<ExecResult, ExecError>> exec(
+    String command,
+    ExecOptions options,
+  ) {
+    operations.add('exec ${options.cwd}');
+    return inner.exec(command, options);
+  }
+}

@@ -11,6 +11,8 @@ dependencies: # allowlist §1.2; расширение — только чере�
   async: ^2.12.0
   codelab_agent_core:
     path: ../codelab_agent_core
+  codelab_process:
+    path: ../codelab_process
   meta: ^1.16.0
   # Разбор config.yaml и frontmatter с позициями ошибок; единственная новая
   # прямая зависимость change `add-agent-configuration` (design.md, D2).

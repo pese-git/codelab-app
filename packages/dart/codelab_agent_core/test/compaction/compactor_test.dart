@@ -1013,6 +1013,14 @@ void main() {
               source: 'auto',
             ),
           ),
+          // Признак архива пишется по id и во время хода (change
+          // `add-session-management-actions`, D4): сообщений контекста не даёт,
+          // проход не должен становиться устаревшим.
+          (
+            'custom codelab.archived',
+            (id, parent) =>
+                archivedRecord(id, parent, DateTime.utc(2026), true),
+          ),
         ];
 
     /// Суммаризатор, который ждёт [release] после старта; [started] —

@@ -8,8 +8,7 @@
 // §21). Настоящие `~/.codelab` и хранилище ОС не затрагиваются: дом —
 // временный `CODELAB_HOME` с навыком пользователя, а `AGENTS.md` лежит в
 // временной папке проекта. Встроенный агент открывается настоящим
-// открывателем, поэтому тест в режиме `CODELAB_E2E_AGENT=embedded` (сценарий
-// модели вместо конфига) не имеет смысла. Второй тест (задача 5.3, D9):
+// открывателем во всех режимах. Второй тест (задача 5.3, D9):
 // выключатель «Enabled» пишет `skills.disabled`, а НОВАЯ сессия не объявляет
 // `skill:<name>` в `available_commands_update` (открытая сессия свой список
 // не меняет, SKL-4).
@@ -70,11 +69,9 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'the page shows the user skill and the AGENTS.md of the project folder',
-    // В режиме `embedded` открыватель — сценарий модели без конфига дома, а
-    // страница читает `config.yaml` и `skills/` дома: тест не имеет смысла
-    // (как mcp_settings_flow_test.dart).
-    skip: E2eAgent.current.kind == E2eAgentKind.embedded,
+    DesktopScenario.homeSkills.title(
+      'the page shows the user skill and the AGENTS.md of the project folder',
+    ),
     (tester) async {
       final home = File(E2eAgent.current.profilesPath).parent.path;
       File('$home/config.yaml').writeAsStringSync(_config);
@@ -83,7 +80,7 @@ void main() {
         '---\nname: notes\ndescription: Take short notes\n---\nBody of notes.\n',
       );
 
-      await tester.pumpWidget(E2eAgent.current.bootstrap());
+      await tester.pumpWidget(E2eAgent.current.bootstrap(localHome: true));
       await tester.pumpAndSettle();
       final shellCubit = codeLabDependenciesOf(
         tester.element(find.byType(CodeLabApp)),
@@ -118,10 +115,10 @@ void main() {
   );
 
   testWidgets(
-    'turning a skill off writes skills.disabled and a new session '
-    'does not announce skill:notes',
-    // Режим `embedded` — сценарий модели без конфига дома (см. выше).
-    skip: E2eAgent.current.kind == E2eAgentKind.embedded,
+    DesktopScenario.homeSkillDisable.title(
+      'turning a skill off writes skills.disabled and a new session '
+      'does not announce skill:notes',
+    ),
     (tester) async {
       final home = File(E2eAgent.current.profilesPath).parent.path;
       File('$home/config.yaml').writeAsStringSync(_config);
@@ -130,7 +127,7 @@ void main() {
         '---\nname: notes\ndescription: Take short notes\n---\nBody.\n',
       );
 
-      await tester.pumpWidget(E2eAgent.current.bootstrap());
+      await tester.pumpWidget(E2eAgent.current.bootstrap(localHome: true));
       await tester.pumpAndSettle();
       final shellCubit = codeLabDependenciesOf(
         tester.element(find.byType(CodeLabApp)),

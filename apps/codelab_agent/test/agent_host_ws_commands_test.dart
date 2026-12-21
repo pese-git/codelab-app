@@ -97,6 +97,7 @@ agent:
       'usage',
       'config',
       'mcp',
+      'rename',
       'help',
     ]);
   });
@@ -113,6 +114,7 @@ agent:
       'model',
       'status',
       'usage',
+      'rename',
       'help',
     ]);
   });

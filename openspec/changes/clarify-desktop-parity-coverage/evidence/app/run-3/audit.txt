@@ -1,0 +1,2 @@
+run 3: PASS; scripts 18/18; metadata OK; dart-agent: 24 complete, 38 passed, 0 skipped; embedded: 24 complete, 27 passed, 11 skipped
+Real embedded with local home 14/14; external pairs 5/5; usage scripted 2/2 in both scripts; real usage 4/4.

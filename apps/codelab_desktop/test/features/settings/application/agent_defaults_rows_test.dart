@@ -16,13 +16,15 @@ import 'package:codelab_desktop/features/settings/application/agent_defaults_row
 import 'package:codelab_setup/codelab_setup.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// Ключи блока `general` в порядке реестра (D2): 4 бюджета, 12 ключей
-/// субагентов, сжатие, уровень журнала.
+/// Ключи блока `general` в порядке реестра (D2): 4 бюджета, `jobs.enabled`
+/// (единственный `shared` ключ раздела `jobs`, change `add-background-jobs`,
+/// D12), 12 ключей субагентов, сжатие, уровень журнала.
 const _generalKeys = [
   'budget.max_steps',
   'budget.max_tokens',
   'budget.max_cost',
   'budget.max_duration',
+  'jobs.enabled',
   'subagents.enabled',
   'subagents.max_depth',
   'subagents.max_concurrent',
@@ -103,6 +105,11 @@ List<SettingFieldView> _allFields() => [
     if (!d.key.contains('*')) _field(d.key),
 ];
 
+/// Идентификатор сообщения подзаголовка группы: `Background jobs` ->
+/// `settingsGeneralGroupBackgroundJobs`.
+String _groupId(String section) =>
+    'settingsGeneralGroup${section.replaceAll(' ', '').replaceFirst('jobs', 'Jobs')}';
+
 Map<String, dynamic> _arb(String name) =>
     jsonDecode(File('lib/l10n/$name').readAsStringSync())
         as Map<String, dynamic>;
@@ -122,9 +129,12 @@ void main() {
       }
     });
 
-    test('на «General» ровно ключи бюджета, сжатия, субагентов и журнала', () {
-      expect([for (final d in _general()) d.key], _generalKeys);
-    });
+    test(
+      'на «General» ровно ключи бюджета, фоновых задач, сжатия, субагентов и журнала',
+      () {
+        expect([for (final d in _general()) d.key], _generalKeys);
+      },
+    );
 
     test('остальные ключи принадлежат страницам-владельцам', () {
       _notGeneral.forEach((key, owner) {
@@ -206,12 +216,18 @@ void main() {
   });
 
   // Подзаголовки групп (задача 7.1 change `add-app-general-page`, D2): раздел
-  // каждого ключа `general` — один из четырёх, подзаголовок на английском
+  // каждого ключа `general` — один из пяти, подзаголовок на английском
   // равен имени раздела реестра, на русском — по глоссарию.
   group('Подзаголовки групп (D2)', () {
-    const sections = ['Budget', 'Agent', 'Subagents', 'Logging'];
+    const sections = [
+      'Budget',
+      'Agent',
+      'Subagents',
+      'Background jobs',
+      'Logging',
+    ];
 
-    test('раздел каждого ключа general — один из четырёх', () {
+    test('раздел каждого ключа general — один из пяти', () {
       final general = _general();
       expect(general, hasLength(_generalKeys.length));
       for (final d in general) {
@@ -222,19 +238,21 @@ void main() {
     test('английские settingsGeneralGroup* равны разделу реестра', () {
       final en = _arb('app_en.arb');
       for (final section in sections) {
-        expect(en['settingsGeneralGroup$section'], section, reason: section);
-        expect(en['@settingsGeneralGroup$section'], isA<Map>());
+        final id = _groupId(section);
+        expect(en[id], section, reason: section);
+        expect(en['@$id'], isA<Map>());
       }
     });
 
     test('русские подзаголовки по глоссарию', () {
       final ru = _arb('app_ru.arb');
       expect(
-        {for (final s in sections) s: ru['settingsGeneralGroup$s']},
+        {for (final s in sections) s: ru[_groupId(s)]},
         {
           'Budget': 'Бюджет',
           'Agent': 'Агент',
           'Subagents': 'Субагенты',
+          'Background jobs': 'Фоновые задачи',
           'Logging': 'Журнал агента',
         },
       );
@@ -242,12 +260,12 @@ void main() {
   });
 
   group('Группировка строк (D2)', () {
-    test('Budget, Agent, Subagents, Logging; порядок реестра в группе', () {
+    test('Budget, Agent, Subagents, Background jobs, Logging', () {
       final groups = agentDefaultsGroupsOf(_allFields());
 
       expect(
         [for (final g in groups) g.section],
-        ['Budget', 'Agent', 'Subagents', 'Logging'],
+        ['Budget', 'Agent', 'Subagents', 'Background jobs', 'Logging'],
       );
       expect(
         [
@@ -256,7 +274,8 @@ void main() {
         [
           _generalKeys.sublist(0, 4),
           ['compaction.enabled'],
-          _generalKeys.sublist(4, 16),
+          _generalKeys.sublist(5, 17),
+          ['jobs.enabled'],
           ['logging.level'],
         ],
       );

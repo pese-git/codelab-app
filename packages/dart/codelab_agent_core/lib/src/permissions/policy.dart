@@ -8,6 +8,7 @@ import 'critical_patterns.dart';
 import '../util/logger.dart';
 import '../util/posix_path.dart';
 import 'agent_config_paths.dart';
+import 'agent_config_rules.dart' show agentConfigWriteLabel;
 import 'gate.dart';
 import 'modes.dart';
 import 'pattern.dart';
@@ -225,7 +226,8 @@ final class PermissionPolicy {
     // (§7.6.1, D8): каталог мог стать ссылкой после старта.
     final scope = await _scopeFor(tool, args);
     // Критический путь правки (§7.6.1, PERM-11): конфигурацию агента меняет
-    // только человек, «разрешить всегда» на неё не действует.
+    // только человек. Метка исключает автоодобрение в allow-all (design.md
+    // change `mark-agent-config-edits-critical`, D1).
     if (await _agentConfigTarget(tool, args, ctx.env.cwd, scope)
         case final path?) {
       if (effective == PermissionMode.autopilot || gate == null) {
@@ -237,6 +239,7 @@ final class PermissionPolicy {
         ctx,
         key,
         reason: 'agent configuration: $path',
+        criticalLabel: agentConfigWriteLabel,
         allowAlways: false,
       );
     }
@@ -370,7 +373,7 @@ final class PermissionPolicy {
         'tool_call_id': ctx.toolCallId,
         'tool': tool.name,
         'tier': tool.tierOf(args).name,
-        'critical': reason != null,
+        'critical': criticalLabel != null,
       },
     );
     final clock = ctx.services.clock;

@@ -19,6 +19,17 @@
 
 ---
 
+## Работа в Codex
+
+В Codex используй проектные навыки из `.agents/skills/` и роли из `.codex/agents/`.
+Для полного цикла задачи есть `$codelab-change`, для реализации готового change — `$codelab-implement`,
+для ревью — `$codelab-review`, для запуска проверок — `$codelab-check`, для подготовки документации — `$codelab-write-docs`.
+При вызове этих процессов делегируй этапы указанным в них ролям. Если именованные роли недоступны,
+используй доступного субагента с инструкцией соответствующей роли. Если делегирование недоступно,
+сообщи об ограничении и выполни доступные этапы сам. Самопроверку явно отличай от независимого ревью.
+Порядок работы, соответствие команд и настройки описаны в [README-codex.md](README-codex.md).
+Перед изменением файлов прочитай применимые вложенные `AGENTS.md`, включая каталоги вне текущего рабочего пути.
+
 ## 1. Терминология требований
 
 В этом документе используются нормативные формулировки:
@@ -188,6 +199,7 @@ AI-agent обязан интерпретировать эти формулиро
     │   ├── codelab_agent_mcp/
     │   ├── codelab_setup/
     │   ├── codelab_embedded/
+    │   ├── codelab_process/
     │   └── codelab_architecture_tests/
     └── flutter/
         └── codelab_ui/
@@ -197,6 +209,7 @@ AI-agent обязан интерпретировать эти формулиро
 
 * `codelab_acp_protocol` — типизированные модели ACP JSON-RPC, codecs и validation; правила — во вложенном `AGENTS.md` пакета.
 * `codelab_acp_transports` — заменяемые ACP transports (stdio, WebSocket, тестовые); правила — во вложенном `AGENTS.md` пакета.
+* `codelab_process` — завершение дерева дочерних процессов (`ProcessTree`: `SIGTERM`, общий срок, повторный снимок, `SIGKILL`; `taskkill` на Windows) для клиента и агента (ADR-0002: пакет без стороны, лист графа); чистый Dart с `dart:io`, `dependencies` — только `meta`, без `package:codelab_*`; зависеть от него могут только `codelab_acp_transports` (импорт только из `lib/src/io/`), `codelab_client_io` и `codelab_agent_io`; `package:codelab_process/` web-небезопасен (`webUnsafe` сторожа), основные барели web-безопасных пакетов его не импортируют; правила — во вложенном `AGENTS.md` пакета.
 * `codelab_acp_testing` — fixtures, fake transports и helpers для conformance-тестов; правила — во вложенном `AGENTS.md` пакета.
 * `codelab_client_acp` — протокольный клиент `AcpClientApplication`: domain, application state и use cases ACP-клиента; правила — во вложенном `AGENTS.md` пакета.
 * `codelab_client_core` — общий клиентский слой без UI для app и CLI, web-безопасный: рабочее пространство, соединение, сессии, транскрипт, очередь промптов, одобрения, опции и команды агента, инспектор, диагностика, порты хранилищ; владелец клиентского состояния — Cubit-ы app только отображают его; правила — во вложенном `AGENTS.md` пакета.
@@ -755,7 +768,7 @@ melos run check
 
 Полный `melos run check` идёт больше 10 минут, а GitHub CI полностью выполняет его после merge в `develop` и ночью; зелёный CI pull request остаётся условием merge. Поэтому локально перед pull request из `feature/*` и `hotfix/*` агент проверяет только затронутое изменением:
 
-1. `fvm dart format --set-exit-if-changed <изменённые файлы>`.
+1. `fvm dart format --output=none --set-exit-if-changed <изменённые файлы>`.
 2. `fvm dart analyze` в каждом изменённом пакете; если изменён публичный API пакета — ещё и в пакетах, которые от него зависят.
 3. Тесты, проверяющие изменённый код: тесты изменённых пакетов (`fvm dart test` или `fvm flutter test` в пакете; МОЖНО сузить до затронутых файлов тестов). Если изменён публичный API пакета — ещё и тесты пакетов, которые используют изменённые элементы.
 4. Скрипты Melos, которые относятся к изменённой границе:
@@ -776,14 +789,15 @@ melos run check
 
 GitHub CI на pull request из `feature/*` и `hotfix/*` в `develop` тоже проверяет только затронутое; полностью он проверяет push в `develop` и `master`, pull request из `release/*` и в `master`, ночной запуск и ручной `workflow_dispatch` (`docs/architecture/testing.md` §74).
 
-Ветка `release/<version>` — исключение: перед pull request в `master` агент ОБЯЗАН локально прогнать полный `melos run check` и приёмку на устройстве `test:e2e:app:*` (см. ниже), без отдельной просьбы.
+Ветка `release/<version>` — исключение: перед pull request в `master` агент ОБЯЗАН локально прогнать полный `melos run check` и приёмку на macOS `test:e2e:app:*` (см. ниже), без отдельной просьбы; Windows-, macOS- и Linux-приёмку против scripted-агента выполняет CI.
 
 ### Интеграционные тесты по типу ветки
 
 * В ветках `feature/*` и `hotfix/*` интеграционные тесты ДОЛЖНЫ выполняться только на Dart VM — локально и в GitHub CI (затронутые, «Проверка перед pull request»; все — после merge в `develop` и ночью): тесты пакетов с реальными процессами и сокетами, protocol conformance, корпус ACP-фикстур (всё это входит в `melos run check`).
 * В этих ветках НЕ СЛЕДУЕТ запускать прогоны на реальном устройстве или симуляторе (`melos run test:e2e:app:*`), и они НЕ ДОЛЖНЫ быть условием merge в `develop`.
-* Прогон на реальном устройстве или симуляторе добавляется только в ветке `release/<version>` как приёмка выпуска.
-* GitHub CI НЕ ДОЛЖЕН содержать device-, simulator- или macOS-джобов тестов для pull request в `develop`.
+* Прогон на реальном устройстве или симуляторе добавляется только в ветке `release/<version>` как приёмка выпуска: локально на macOS (`test:e2e:app:*`) и в CI на Windows (x64 и arm64), macOS и Linux (`app-e2e-windows.yml`, `app-e2e-windows-arm64.yml`, `app-e2e-macos.yml`, `app-e2e-linux.yml` на pull request в `master`).
+* GitHub CI НЕ ДОЛЖЕН содержать device-, simulator- или macOS-джобов тестов для pull request в `develop`. Приёмка приложения на Windows, macOS и Linux идёт отдельными workflow `app-e2e-windows.yml` (`windows-latest`), `app-e2e-windows-arm64.yml` (`windows-11-arm`), `app-e2e-macos.yml` (`macos-*`) и `app-e2e-linux.yml` (`ubuntu-*`, виртуальный дисплей Xvfb) — на pull request в `master` и по `workflow_dispatch`; в итоговый статус `ci` они не входят.
+* В `feature/*` и `hotfix/*` Windows-, macOS- и Linux-прогон по `workflow_dispatch` МОЖЕТ запускаться по явной просьбе пользователя для разбора; условием merge в `develop` он НЕ ДОЛЖЕН быть.
 
 Агент НЕ ДОЛЖЕН утверждать, что проверка прошла, если команда фактически не запускалась.
 
@@ -819,7 +833,9 @@ GitHub CI на pull request из `feature/*` и `hotfix/*` в `develop` тоже
 * Слияние в `develop` выполняется после ревью; агент НЕ ДОЛЖЕН сливать pull request без явного разрешения пользователя.
 * После слияния ветку `feature/*` СЛЕДУЕТ удалить локально и в `origin`.
 * Подготовка выпуска в `release/<version>`: сначала раздел выпуска в `CHANGELOG.md`, затем новость на сайте — её пишет `docs-writer` по этому разделу и `proposal.md` архивированных changes выпуска (`add-astro-site` D10).
-* Выпуск: `release/<version>` вливается в `master`, merge commit в `master` помечается тегом версии, затем `release/<version>` вливается обратно в `develop`.
+* Ветку `release/<version>` вливают в `master` через pull request с merge commit. После успешного `ci` на этом коммите владелец вручную ставит на него аннотированный тег `v<version>`. Отправка тега запускает `.github/workflows/release.yml`.
+* Владелец одобряет задания окружения `release` для выбранных режимов подписи и создания черновика GitHub Release. После проверки файлов, контрольных сумм и аттестаций владелец публикует черновик вручную.
+* Для обратного слияния владелец вручную открывает pull request из `release/<version>` в `develop`. Порядок выпуска и разбор сбоев описаны в [руководстве по выпуску](docs/ops/ci-and-release.md#выпуск-по-тегу).
 * `hotfix/*` после слияния в `master` ДОЛЖЕН быть влит и в `develop` (или в активную `release/*`, если она существует).
 * Сообщения commits — Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `test:`), как в существующей истории.
 

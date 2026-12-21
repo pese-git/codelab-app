@@ -10,6 +10,8 @@ import 'package:codelab_client_core/codelab_client_core.dart'
         ConnectionLost,
         ConnectionProfile,
         EmbeddedProfile,
+        ProfileWorkspace,
+        WorkspaceTarget,
         ProfileSecretSource,
         ProfileTokenRef,
         Reconnecting,
@@ -18,7 +20,6 @@ import 'package:codelab_client_core/codelab_client_core.dart'
         UnsupportedTokenRef,
         WebSocketProfile,
         WorkspaceState,
-        describeFailure,
         profileTokenSent,
         tokenRejectionStatus,
         secretMissingWarning;
@@ -107,6 +108,7 @@ final class RestartConfirmation {
     required this.title,
     required this.sessions,
     this.embedded = false,
+    this.switching = false,
   });
 
   /// Название профиля, который будет перезапущен.
@@ -117,6 +119,7 @@ final class RestartConfirmation {
   /// (на русском «Встроенный агент» посреди фразы выглядит ошибкой).
   /// Выбор — по типу профиля, не по сравнению строк.
   final bool embedded;
+  final bool switching;
 
   /// Названия сессий в ходе, ждущих одобрения или отменяемых.
   final List<String> sessions;
@@ -329,6 +332,38 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
     } else {
       _defaultLoaded = _loadDefault(defaultProfiles);
     }
+    _settings.profileReady = _defaultLoaded;
+    _settings.allowLocalProject = () => !_blocked && !state.profile.isRemote;
+  }
+
+  bool _blocked = false;
+
+  /// D4. Идентификатор контекста редактора. Меняется только при принятой
+  /// смене назначения, даже когда совпадают id, путь и начальный текст.
+  int _workspaceRevision = 0;
+  int get workspaceRevision => _workspaceRevision;
+  bool get isRemote => effectiveProfile.isRemote;
+  ConnectionProfile get effectiveProfile =>
+      _workspace.current.profile ?? state.profile;
+  String? get sessionProject =>
+      effectiveProfile.remoteCwd?.value ?? _settings.projectDirectory;
+  String? _returnPath;
+  bool hasDraft = false;
+  void Function()? onSwitch;
+
+  Future<void> _returnLocal(String path) async {
+    _returnPath = path;
+    await restart();
+  }
+
+  void reportRemoteFailure() {
+    if (!isClosed && isRemote) {
+      emit(
+        state._copyWith(
+          connectionMessage: _strings.current.shellRemoteUnavailable,
+        ),
+      );
+    }
   }
 
   final ClientWorkspace _workspace;
@@ -374,7 +409,7 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
 
   /// Выбранный профиль («Selected», D18): им стартует агент и перезапускается.
   @override
-  ConnectionProfile? get restartTarget => state.profile;
+  ConnectionProfile? get restartTarget => _blocked ? null : state.profile;
 
   /// Профиль работающего агента («Current»); `null` — агента не было.
   @override
@@ -384,10 +419,10 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
   Stream<ConnectionProfile?> get restartTargets => _restartTargets.stream;
 
   void _announceTarget() {
-    final pair = (state.profile, _accepted);
+    final pair = (restartTarget, _accepted);
     if (pair != _announced && !_restartTargets.isClosed) {
       _announced = pair;
-      _restartTargets.add(state.profile);
+      _restartTargets.add(restartTarget);
     }
   }
 
@@ -436,7 +471,23 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
   @override
   Future<void> use(ConnectionProfile profile) async {
     _profileChosen = true;
-    emit(state._copyWith(profile: profile));
+    final wasBlocked = _blocked;
+    _blocked = false;
+    if (!profile.sameWorkspaceAs(state.profile)) {
+      cancelRestart();
+      _settings.retireProjectIntent();
+      _returnPath = null;
+      _retry = null;
+    }
+    emit(
+      wasBlocked
+          ? state._copyWith(
+              profile: profile,
+              connectionStatus: CodeLabConnectionStatus.disconnected,
+              connectionMessage: null,
+            )
+          : state._copyWith(profile: profile),
+    );
     _announceTarget();
   }
 
@@ -445,6 +496,11 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
   /// без других кандидатов. `null` — перезапускать некуда.
   @override
   String? get restartDirectory {
+    if (_blocked) return null;
+    if (state.profile.remoteCwd case final remote?) return remote.value;
+    if (_workspace.current.profile?.isRemote == true) {
+      return _returnPath ?? _settings.projectDirectory;
+    }
     final workspace = _workspace.current;
     final focus =
         _activeSession.state.sessionId ?? workspace.activeSessionId?.value;
@@ -477,6 +533,11 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
   /// [retry] — намерение для «Retry» после сбоя; по умолчанию — повтор этого
   /// же старта. Ошибки наружу не бросаются: итог — `connectionStatus`.
   Future<void> startAgent(String directory, {Future<void> Function()? retry}) {
+    if (_blocked) return Future.value();
+    final existing = _workspace.current.profile;
+    if (existing != null && !state.profile.sameWorkspaceAs(existing)) {
+      return Future.value();
+    }
     final connection = _workspace.current.connection;
     if (connection is Connected) {
       return Future<void>.value();
@@ -508,9 +569,10 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
   /// папке; без проекта агент не стартует. App зовёт его один раз после
   /// первого кадра; тесты без виджета приложения — явно.
   Future<void> startOnLaunch() async {
+    final intent = _settings.projectIntent;
     // Та же функция ожидания, что у «New session» (D3): не дольше
     // `projectRestoreTimeout`, зависшее чтение снимка не держит триггер вечно.
-    final restored = await _settings.awaitProject();
+    await _settings.awaitProject();
     if (!_defaultResolved) {
       // Чтение профиля по умолчанию тоже ограничено тем же сроком.
       await _defaultLoaded.timeout(
@@ -520,9 +582,13 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
     }
     // Пока ждали профиль, пользователь мог выбрать другой проект и его старт
     // мог не удаться: стартовать в восстановленной папке уже нельзя.
+    final restored = sessionProject;
     if (isClosed ||
-        restored == null ||
-        _settings.projectDirectory != restored) {
+        intent != _settings.projectIntent ||
+        _blocked ||
+        !_defaultResolved ||
+        (isRemote && !_settings.reopen) ||
+        restored == null) {
       return;
     }
     if (_workspace.current.connection is! Connected) {
@@ -539,6 +605,7 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
   /// ответ пользователя; во время старта (Q25) и в покое — сразу.
   @override
   Future<void> restart() async {
+    if (_blocked) return;
     if (state.pendingRestart != null) {
       // Пока диалог открыт, другие перезапуски игнорируются (droppable,
       // `concurrency.md` §62).
@@ -550,6 +617,12 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
     if (restartDirectory == null && !_settings.projectRestoreFinished) {
       await _settings.awaitProject();
       if (isClosed) return;
+    }
+    if (restartDirectory == null &&
+        _workspace.current.profile?.isRemote == true &&
+        !state.profile.isRemote) {
+      await _settings.browseForProject();
+      return;
     }
     if (restartDirectory == null) {
       // Корня нет: ни проекта, ни прежнего корня. Событие без пути.
@@ -567,15 +640,28 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
     }
     final working = _runningSessionTitles();
     final connection = _workspace.current.connection;
-    if (working.isNotEmpty &&
-        connection is! Connecting &&
-        connection is! Reconnecting) {
+    final switching = !state.profile.sameWorkspaceAs(
+      _workspace.current.profile,
+    );
+    final pendingWork =
+        hasDraft ||
+        _activeSession.state.composerDraft.isNotEmpty ||
+        _workspace.current.sessions.any((summary) {
+          final view = _workspace.session(summary.id)?.current;
+          return view != null &&
+              (view.queue.isNotEmpty || view.pendingApprovals.isNotEmpty);
+        });
+    if ((switching && (pendingWork || working.isNotEmpty)) ||
+        working.isNotEmpty &&
+            connection is! Connecting &&
+            connection is! Reconnecting) {
       emit(
         state._copyWith(
           pendingRestart: RestartConfirmation(
             title: localizedProfileTitle(state.profile, _strings.current),
             embedded: state.profile is EmbeddedProfile,
             sessions: working,
+            switching: switching,
           ),
         ),
       );
@@ -598,6 +684,7 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
   /// «Cancel» диалога D22: ничего не меняется.
   void cancelRestart() {
     if (state.pendingRestart != null) {
+      _returnPath = null;
       emit(state._copyWith(pendingRestart: null));
     }
   }
@@ -669,7 +756,10 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
       );
       if (isClosed || intent != _intent) return;
     }
+    if (_blocked || (!_defaultResolved && !_profileChosen)) return;
     final target = state.profile;
+    directory = target.remoteCwd?.value ?? directory;
+    final switching = !target.sameWorkspaceAs(_workspace.current.profile);
     _profileChosen = true;
     final detail = WindowConnectionState._detailOf(target);
     final action = restart ? 'reconnecting' : 'connecting';
@@ -715,7 +805,30 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
     );
 
     try {
-      if (restart) {
+      if (switching) {
+        _settings.retireProjectIntent();
+        _settings.returnToLocal = target.isRemote ? _returnLocal : null;
+        _returnPath = null;
+        _workspaceRevision++;
+        hasDraft = false;
+        _accepted = null;
+        _announceTarget();
+        batch(() {
+          // Первый запуск из «New session» сам владеет намерением фокуса.
+          // Вытеснять его нужно только при наличии прежней цели (D4).
+          if (_workspace.current.profile != null) onSwitch?.call();
+          _activeSession.showNone();
+          emit(state._copyWith(runningProfile: target));
+        });
+        final connected = _workspace.connect(
+          target,
+          projectDirectory: directory,
+        );
+        if (!target.isRemote) {
+          unawaited(_settings.acceptLocalProject(directory, start: false));
+        }
+        await connected;
+      } else if (restart) {
         await _workspace.reconnect(profile: target, agentDirectory: directory);
       } else {
         await _workspace.ensureAgent(directory, profile: target);
@@ -777,26 +890,28 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
         return;
       }
       // В журнал — английский текст независимо от языка интерфейса (D5 п. 6).
-      final message =
-          (rejection == null
-              ? null
-              : _tokenRejectionText(rejection, AppLocalizationsEn())) ??
-          _byType(
-            target,
-            stdio: restart
-                ? 'Failed to reconnect stdio ACP agent: ${describeFailure(error)}'
-                : 'Failed to start stdio ACP agent: $error',
-            webSocket: restart
-                ? 'Failed to reconnect WebSocket ACP agent: ${describeFailure(error)}'
-                : 'Failed to connect WebSocket ACP agent: $error',
-            embedded: restart
-                ? 'Failed to reconnect embedded ACP agent: ${describeFailure(error)}'
-                : 'Failed to start embedded ACP agent: $error',
-          );
+      // Текст отказа по токену — постоянный текст CodeLab; остальные сбои
+      // идут через `recordFailure`: при `metadataOnly` без текста агента (D3).
+      final tokenText = rejection == null
+          ? null
+          : _tokenRejectionText(rejection, AppLocalizationsEn());
+      final what = _byType(
+        target,
+        stdio: restart
+            ? 'Failed to reconnect stdio ACP agent'
+            : 'Failed to start stdio ACP agent',
+        webSocket: restart
+            ? 'Failed to reconnect WebSocket ACP agent'
+            : 'Failed to connect WebSocket ACP agent',
+        embedded: restart
+            ? 'Failed to reconnect embedded ACP agent'
+            : 'Failed to start embedded ACP agent',
+      );
       // Одинаковый сбой старта не плодит записи (D13): счётчик растёт в
       // состоянии экрана, в журнал уходит debug-событие. Перезапуск пишет
-      // каждый сбой, как прежний reconnect.
-      final key = '${target.id}|$directory|$message';
+      // каждый сбой, как прежний reconnect. Ключ живёт в памяти и в журнал
+      // не попадает, поэтому в нём полный текст ошибки.
+      final key = '${target.id}|$directory|${tokenText ?? '$what|$error'}';
       final repeat = !restart && key == _lastFailureKey
           ? state.failureRepeat + 1
           : 0;
@@ -814,11 +929,15 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
         );
       }
       if (repeat == 0) {
-        _diagnostics.record(
-          message,
-          severity: DiagnosticSeverity.error,
-          source: 'transport',
-        );
+        if (tokenText != null) {
+          _diagnostics.record(
+            tokenText,
+            severity: DiagnosticSeverity.error,
+            source: 'transport',
+          );
+        } else {
+          _diagnostics.recordFailure(what, error, source: 'transport');
+        }
       }
     }
   }
@@ -903,6 +1022,7 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
             title: localizedProfileTitle(state.profile, l10n),
             embedded: state.profile is EmbeddedProfile,
             sessions: pending.sessions,
+            switching: pending.switching,
           );
     emit(
       state._copyWith(
@@ -915,12 +1035,34 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
 
   /// Подставляет профиль по умолчанию, пока пользователь ничего не выбрал.
   Future<void> _loadDefault(DefaultProfileResolver resolver) async {
-    final resolved = await resolver.resolve();
+    final ConnectionProfile resolved;
+    try {
+      // D2. Пока назначение не установлено, нельзя читать локальный
+      // снимок. По таймауту требуем явный выбор, как при утрате профиля.
+      resolved = await resolver.resolve().timeout(
+        _settings.projectRestoreTimeout,
+        onTimeout: () => throw const DefaultProfileUnavailable(),
+      );
+    } on DefaultProfileUnavailable {
+      _defaultResolved = true;
+      if (!isClosed && !_profileChosen) {
+        _blocked = true;
+        _announceTarget();
+        emit(
+          state._copyWith(
+            connectionStatus: CodeLabConnectionStatus.failed,
+            connectionMessage: _strings.current.shellRemoteUnavailable,
+          ),
+        );
+      }
+      return;
+    }
     _defaultResolved = true;
     if (isClosed || _profileChosen) {
       return;
     }
     emit(state._copyWith(profile: resolved));
+    _announceTarget();
   }
 
   /// Держит причину сбоя для баннера и реагирует на неожиданную потерю
@@ -948,7 +1090,7 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
     final lost =
         workspace.connection is ConnectionLost &&
         state.connectionStatus == CodeLabConnectionStatus.connected;
-    if (message == state.connectionMessage && !lost) {
+    if (_blocked || message == state.connectionMessage && !lost) {
       return;
     }
     batch(() {
@@ -1038,8 +1180,10 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
   }
 
   /// Сбой вытесненной попытки: статус не меняется, в журнал — уровнем info.
-  void _recordStaleAttempt(Object error) => _diagnostics.record(
-    'A superseded connection attempt ended: ${describeFailure(error)}',
+  void _recordStaleAttempt(Object error) => _diagnostics.recordFailure(
+    'A superseded connection attempt ended',
+    error,
+    severity: DiagnosticSeverity.info,
     source: 'transport',
   );
 
@@ -1063,7 +1207,7 @@ final class ConnectionCubit extends ShellPartCubit<WindowConnectionState>
     int intent,
     String project,
   ) async {
-    if (profile is WebSocketProfile) {
+    if (profile.isRemote || profile is WebSocketProfile) {
       return false;
     }
     final missing = await _settings.missingProjectDirectory(project);

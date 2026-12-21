@@ -1,0 +1,39 @@
+# Обновления закреплённых зависимостей CI и сайта (change
+# `harden-ci-and-add-release-pipeline`, D2, решение владельца по Q10).
+#
+# Почему: actions закреплены по полному SHA (D2), и без автоматических
+# обновлений закрепление устаревает. Сторож `dependabot_test.dart` проверяет,
+# что у каждого composite action есть своя запись.
+#
+# Для чего и как использовать:
+# - `github-actions` читает `directories`: composite actions по `/` Dependabot
+#   не находит, поэтому `/.github/actions/prepare` перечислен явно; новый
+#   composite action добавляется сюда же;
+# - `npm` для `/site`: точные версии и lock сохраняются, `npm run verify` в
+#   джобе `site` проверяет `check:versions`;
+# - все pull request идут в `develop` (git flow, AGENTS.md §22);
+# - экосистемы `pub` нет: обновление зависимостей Dart — решение по §4 и §19,
+#   Flutter закреплён `.fvmrc`.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - "/"
+      - "/.github/actions/prepare"
+    target-branch: develop
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  - package-ecosystem: npm
+    directory: "/site"
+    target-branch: develop
+    schedule:
+      interval: monthly
+    groups:
+      site-npm:
+        patterns:
+          - "*"

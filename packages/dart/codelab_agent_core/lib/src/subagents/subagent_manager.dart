@@ -1196,8 +1196,27 @@ final class SubagentManager {
       if (!handle.reportCompleter.isCompleted) {
         handle.reportCompleter.complete(report);
       }
-      unawaited(_closeChild(handle));
+      _closeInBackground(handle);
     }
+  }
+
+  /// Идущие фоновые закрытия дочерних сессий (почему: потомок, остановленный
+  /// по `cancel_grace`, уже отдал `report`, но его сессия ещё дописывает
+  /// журнал `subagents/<child>.jsonl`; см. [hasLingeringChildren]).
+  final _closing = <Future<void>>{};
+
+  /// Есть ли потомок, чья сессия ещё закрывается.
+  ///
+  /// Для чего: `AgentRuntime.deleteSession` считает такую сессию занятой
+  /// (`SessionBusy`, DEL-2), а не стирает каталог под живой записью потомка.
+  /// Закрытие не ждётся: застрявший инструмент потомка не должен вешать вызов.
+  bool get hasLingeringChildren => _closing.isNotEmpty;
+
+  void _closeInBackground(_Handle handle) {
+    late final Future<void> closing;
+    closing = _closeChild(handle).whenComplete(() => _closing.remove(closing));
+    _closing.add(closing);
+    unawaited(closing);
   }
 
   Future<void> _closeChild(_Handle handle) async {

@@ -137,4 +137,123 @@ void main() {
 
     expect(env.cwd, '/proj');
   });
+
+  // Ошибка realpath существующего пути — отказ, а не лексическая проверка
+  // (spec agent-execution-env, MODIFIED «Граница рабочей папки BoundedEnv»;
+  // design.md change `unify-host-paths`, D6 «Ошибка realpath»). Красные тесты
+  // задачи 1.6: до 1.7 `_Guard._resolve` откатывается к лексическому пути.
+  group('realpath failure of an existing path', () {
+    setUp(() async {
+      await memory.writeText('/proj/j/a.txt', 'a\n');
+    });
+
+    test('reading an existing file under it is outsideWorkspace', () async {
+      final fake = FailingRealpathEnv(memory, failRealpathUnder: {'/proj/j'});
+      final env = await BoundedEnv.wrap(fake, '/proj');
+
+      final result = await env.readText('j/a.txt');
+
+      expect(fileErrorOf(result), FileErrorCode.outsideWorkspace);
+      expect(fake.operations, isEmpty);
+    });
+
+    test('writing a new file under it is outsideWorkspace', () async {
+      final fake = FailingRealpathEnv(memory, failRealpathUnder: {'/proj/j'});
+      final env = await BoundedEnv.wrap(fake, '/proj');
+
+      final result = await env.writeText('j/new.txt', 'x');
+
+      expect(fileErrorOf(result), FileErrorCode.outsideWorkspace);
+      expect(fake.operations, isEmpty);
+    });
+
+    test('a target with a working realpath is still accepted', () async {
+      final fake = FailingRealpathEnv(memory, failRealpathUnder: {'/proj/j'});
+      final env = await BoundedEnv.wrap(fake, '/proj');
+
+      final result = await env.readText('src/a.dart');
+
+      expect(result, isA<Ok<String, FileError>>());
+      expect(fake.operations, ['readText /proj/src/a.dart']);
+    });
+
+    test('the same holds for listDir and stat of the prefix', () async {
+      final fake = FailingRealpathEnv(memory, failRealpathUnder: {'/proj/j'});
+      final env = await BoundedEnv.wrap(fake, '/proj');
+
+      expect(fileErrorOf(await env.stat('j')), FileErrorCode.outsideWorkspace);
+      expect(fake.operations, isEmpty);
+    });
+  });
+
+  // Висячая ссылка внутри корня: `stat` видит ссылку, `realpath` даёт
+  // `notFound`. Лексическая проверка пропустила бы запись через такую ссылку, а
+  // ОС создала бы файл по её цели вне корня; поэтому любая операция —
+  // `outsideWorkspace` (design.md change `unify-host-paths`, D6 «Ошибка
+  // realpath», следствие для висячей ссылки).
+  group('a dangling symlink inside the root', () {
+    test(
+      'writing through it is outsideWorkspace, nothing is written',
+      () async {
+        final fake = FailingRealpathEnv(memory, danglingLinks: {'/proj/link'});
+        final env = await BoundedEnv.wrap(fake, '/proj');
+
+        final result = await env.writeText('link', 'x');
+
+        expect(fileErrorOf(result), FileErrorCode.outsideWorkspace);
+        expect(fake.operations, isEmpty);
+      },
+    );
+
+    test('reading it is outsideWorkspace, not notFound', () async {
+      final fake = FailingRealpathEnv(memory, danglingLinks: {'/proj/link'});
+      final env = await BoundedEnv.wrap(fake, '/proj');
+
+      final result = await env.readText('link');
+
+      expect(fileErrorOf(result), FileErrorCode.outsideWorkspace);
+      expect(fake.operations, isEmpty);
+    });
+
+    test('a new file under it is outsideWorkspace', () async {
+      final fake = FailingRealpathEnv(memory, danglingLinks: {'/proj/link'});
+      final env = await BoundedEnv.wrap(fake, '/proj');
+
+      final result = await env.writeText('link/new.txt', 'x');
+
+      expect(fileErrorOf(result), FileErrorCode.outsideWorkspace);
+      expect(fake.operations, isEmpty);
+    });
+
+    test('a sibling file is not affected', () async {
+      final fake = FailingRealpathEnv(memory, danglingLinks: {'/proj/link'});
+      final env = await BoundedEnv.wrap(fake, '/proj');
+
+      final result = await env.readText('src/a.dart');
+
+      expect(result, isA<Ok<String, FileError>>());
+    });
+  });
+
+  group('realpath failure of the root', () {
+    test('a new file under an existing root is outsideWorkspace', () async {
+      final fake = FailingRealpathEnv(memory, failRealpathUnder: {'/proj'});
+      final env = await BoundedEnv.wrap(fake, '/proj');
+
+      final result = await env.writeText('newdir/new.dart', 'x');
+
+      expect(fileErrorOf(result), FileErrorCode.outsideWorkspace);
+      expect(fake.operations, isEmpty);
+    });
+
+    test('reading an existing file is outsideWorkspace', () async {
+      final fake = FailingRealpathEnv(memory, failRealpathUnder: {'/proj'});
+      final env = await BoundedEnv.wrap(fake, '/proj');
+
+      final result = await env.readText('src/a.dart');
+
+      expect(fileErrorOf(result), FileErrorCode.outsideWorkspace);
+      expect(fake.operations, isEmpty);
+    });
+  });
 }

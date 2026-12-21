@@ -85,7 +85,7 @@ Usage: codelab-agent serve (--stdio | --ws) [options]
 
 ### Что в `ServeOptions`, а что нет
 
-`ServeOptions` хранит только то, что относится к запуску: транспорт, адрес и порт WebSocket, имя переменной токена, модели каталога (`cli/<id>` у провайдера, `scripted/<id>` у сценария), путь `--llm-script`, `--sessions-dir`, уровень и файл лога, `CODELAB_HOME`, путь `--config`, `--debug-secrets`, предконфигурацию провайдера и слой флагов `flags`. Настройки ядра — провайдеры, режим разрешений, лимит шагов — в нём нет: они лежат в слое флагов и приходят из результата `loadServeConfig`. Ключ провайдера в `ServeOptions` не хранится вообще: слой флагов называет только переменную `api_key_env`, а значения переменных лежат в `environment`. В `toString` нет ни окружения, ни JSON из `--provider-config`.
+`ServeOptions` хранит только то, что относится к запуску: транспорт, список `workspaceRoots` (непустой при `localExec`), адрес и порт WebSocket, имя переменной токена, модели каталога (`cli/<id>` у провайдера, `scripted/<id>` у сценария), путь `--llm-script`, `--sessions-dir`, уровень и файл лога, `CODELAB_HOME`, путь `--config`, `--debug-secrets`, предконфигурацию провайдера и слой флагов `flags`. Настройки ядра — провайдеры, режим разрешений, лимит шагов — в нём нет: они лежат в слое флагов и приходят из результата `loadServeConfig`. Ключ провайдера в `ServeOptions` не хранится вообще: слой флагов называет только переменную `api_key_env`, а значения переменных лежат в `environment`. В `toString` нет ни окружения, ни JSON из `--provider-config`.
 
 ### Почему часть ошибок без цитат
 
@@ -117,7 +117,11 @@ Usage: codelab-agent secret set|delete|list|migrate
 
 `AgentHost.build(options, logger:, loaded:)` собирает ядро. Он не выбирает каталог проекта сам: `loaded` — результат `loadServeConfig`, а `cwd` — тот же корень (по умолчанию каталог процесса). Хост владеет ядром, источником конфигурации и общим `http.Client`; все три закрывает `shutdown`.
 
-Порядок сборки, `AcpServerConfig` и порядок `shutdown` описаны в [главе 2 руководства по ядру](../../../packages/dart/codelab_agent_core/doc/02-assembly-and-hosts.md#хост-1-бинарь-codelab-agent). Чем режимы отличаются друг от друга (все различия — в `agent_host.dart`):
+**Один стиль путей на хост.** `AgentHost.build` берёт стиль путей один раз (`hostPaths`, по умолчанию `localHostPaths`) и передаёт тот же экземпляр в `AcpServerConfig.hostPaths`, базовое окружение (`LocalExecutionEnv`), фабрику `localListing`, `StdioMcpTransportFactory` и `agentConfigPathsFor`. Если сервер и окружение получат разные стили, сервер отдаст ядру `/c/proj`, а окружение прочтёт его как `\c\proj`. Тест сверяет, что `hostPaths` сервера, базового окружения и окружения из фабрики — один и тот же объект (`AgentHost.baseEnv` для этого открыт `@visibleForTesting`). Рабочий каталог проверяется раньше, в `runCodelabAgent` (`workingDirectoryProblem` из `codelab_agent_io`): UNC-каталог — код `64` до `loadServeConfig`; параметры `workingDirectory` и `hostPaths` у `runCodelabAgent` — швы тестов ветки Windows. Путь защиты PERM-11, который стиль не переводит (абсолютный `skills.extra_roots` — UNC или с недопустимым сегментом), `AgentHost.build` сообщает как `UsageError`: код `64` и лог `serve.usage`, а не `serve.failed`.
+
+Порядок сборки, `AcpServerConfig` и порядок `shutdown` описаны в [главе 2 руководства по ядру](../../../packages/dart/codelab_agent_core/doc/02-assembly-and-hosts.md#хост-1-бинарь-codelab-agent). В `agent_host.dart` признак `agentSide = stdio || localExec` включает проектные файлы, навыки, `hostFiles`, конфигурацию папки сессии при наличии источника и возможности MCP и листинга. С `--local-exec` оба транспорта передают в `AcpServerConfig` фабрику `localEnv` и `workspaceRoots`, оставляют `shellThroughClient: false` и не передают `localListing`. Команда `/mcp` доступна, а `/config` требует `--stdio` и источник конфигурации.
+
+Таблица описывает запуск без `--local-exec`.
 
 | | `--stdio` | `--ws` | `--llm-script` |
 |---|---|---|---|
@@ -131,7 +135,7 @@ Usage: codelab-agent secret set|delete|list|migrate
 | Журнал сессий | `openHostSessions` (JSONL) | то же | память или `--sessions-dir` |
 | `lastModel`, `agentConfigPaths` | да | да | нет |
 
-Версия — константа `agentVersion` в `lib/src/host/agent_host.dart`; парная константа встроенного агента — `embeddedAgentVersion` в `codelab_embedded`, значения должны совпадать. Файлы и команды в этом хосте исполняет клиент (`fs/*`, `terminal/*`), во встроенном агенте — хост: [устройство моста](../../../packages/dart/codelab_embedded/doc/00-architecture-and-debugging.md).
+Версия — константа `agentVersion` в `lib/src/host/agent_host.dart`; парная константа встроенного агента — `embeddedAgentVersion` в `codelab_embedded`, значения должны совпадать. Без `--local-exec` файлы и команды в этом хосте исполняет клиент (`fs/*`, `terminal/*`), во встроенном агенте — хост: [устройство моста](../../../packages/dart/codelab_embedded/doc/00-architecture-and-debugging.md).
 
 ## Транспорты и сигналы
 
@@ -141,7 +145,7 @@ Usage: codelab-agent secret set|delete|list|migrate
 
 ### `serveWs`
 
-`lib/src/serve/serve_ws.dart`. Токен берётся из переменной `--token-env`; пустой — `serve.usage` и код `64`, до открытия порта, но уже после сборки ядра (в логе есть `host.config.loaded` и `host.plan`). Дальше порт: `HttpServer.bind`; ошибка — `serve.ws.bind_failed` и код `1`. Не loopback-адрес — предупреждение `serve.ws.non_loopback`. На каждый запрос:
+`lib/src/serve/serve_ws.dart`. Токен берётся из переменной `--token-env`; пустой — `serve.usage` и код `64`, до открытия порта, но уже после сборки ядра (в логе есть `host.config.loaded` и `host.plan`). Дальше порт: `HttpServer.bind`; ошибка — `serve.ws.bind_failed` и код `1`. Адрес вне loopback по умолчанию даёт предупреждение `serve.ws.non_loopback`. С `--local-exec` хост проверяет минимум 32 байта токена в UTF-8 до привязки и `HttpServer.address.isLoopback` после неё. При неверном адресе агент закрывает сокет до приёма запросов и возвращает `64`. На каждый запрос:
 
 1. не WebSocket upgrade — `426`;
 2. заголовок `Authorization` не равен `Bearer <token>` (сравнение за постоянное время, `_sameBytes`) — `401` с `WWW-Authenticate: Bearer realm="codelab-agent"` и `serve.ws.unauthorized`; присланный и верный токен в лог не пишутся;

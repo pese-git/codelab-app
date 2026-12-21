@@ -173,6 +173,9 @@ void main() {
       await closeCodeLabRootScope();
     },
     tags: scriptedOnly,
-    skip: E2eAgent.current.skipFsAndTerminal,
+    // Сценарий агента запускает POSIX `sleep 30` и ждёт имя сигнала в статусе
+    // выхода; на Windows нет ни `sleep`, ни сигналов (статус — NTSTATUS-код,
+    // `terminal_process_runner.dart`).
+    skip: Platform.isWindows || E2eAgent.current.skipFsAndTerminal,
   );
 }

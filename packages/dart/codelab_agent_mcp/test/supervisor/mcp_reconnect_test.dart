@@ -324,6 +324,7 @@ void main() {
       expect(failed.first.fields, {
         'session_id': 's1',
         'server': 'docs',
+        'origin': 'session',
         'transport': 'stdio',
         'reason': 'spawn failed: no such file',
       });

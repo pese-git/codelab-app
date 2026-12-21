@@ -271,6 +271,11 @@ final class ProfileCommitter {
                 orphanedSecret: orphan,
               );
       }
+      // IO назначает instanceId при записи. Повторная загрузка здесь
+      // могла бы вернуть уже другое назначение или вызвать ложный откат.
+      if (_store case final ProfileCreationStore store) {
+        return ProfileSaved(await store.create(profile));
+      }
       await _store.save(profile);
     } on Object catch (error) {
       final message = describeFailure(error);

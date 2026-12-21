@@ -19,20 +19,36 @@ import 'render/sanitize.dart';
 /// `CliLogger`.
 final class CliEmbeddedLogger implements Logger {
   /// Пишет записи с уровня `info` в [sink].
-  CliEmbeddedLogger(StringSink sink) : _sink = sink, _lookupsOnly = false;
+  CliEmbeddedLogger(StringSink sink) : _sink = sink, _allowed = null;
 
   /// Не пишет ничего.
-  const CliEmbeddedLogger.silent() : _sink = null, _lookupsOnly = false;
+  const CliEmbeddedLogger.silent() : _sink = null, _allowed = null;
 
-  /// Пишет только события `secrets.lookup` (имя, назначение, источник,
-  /// `found` — без значений): `--debug-secrets` без `--verbose`. Остальной лог
-  /// агента остаётся выключенным.
-  const CliEmbeddedLogger.secretLookupsOnly(StringSink sink)
+  /// Пишет только события из [events]: режимы диагностики без `--verbose`
+  /// (`--debug-secrets` — [secretLookupEvents], `--debug-llm-errors` —
+  /// [providerErrorEvents], вместе — их объединение). Остальной лог агента
+  /// остаётся выключенным (design.md change `log-provider-error-body`, D11:
+  /// обобщение прежнего `secretLookupsOnly` без нового класса).
+  const CliEmbeddedLogger.onlyEvents(StringSink sink, Set<String> events)
     : _sink = sink,
-      _lookupsOnly = true;
+      _allowed = events;
+
+  /// События `--debug-secrets`: имя, назначение, источник, `found` — без
+  /// значений.
+  static const secretLookupEvents = {'secrets.lookup'};
+
+  /// События `--debug-llm-errors`: метаданные ошибки провайдера, тело ответа
+  /// после маскирования ядром и одна запись при включении режима.
+  static const providerErrorEvents = {
+    'llm.provider_error',
+    'llm.provider_error.body',
+    'llm.provider_error.body_enabled',
+  };
 
   final StringSink? _sink;
-  final bool _lookupsOnly;
+
+  /// `null` — без фильтра (`--verbose`); иначе только перечисленные события.
+  final Set<String>? _allowed;
 
   static const _redactor = client.SecretRedactor();
 
@@ -52,7 +68,7 @@ final class CliEmbeddedLogger implements Logger {
     if (sink == null || !isEnabled(level)) {
       return;
     }
-    if (_lookupsOnly && event != 'secrets.lookup') {
+    if (_allowed case final allowed? when !allowed.contains(event)) {
       return;
     }
     final redacted = _redactor.redactMap(fields);

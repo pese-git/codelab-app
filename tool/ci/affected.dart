@@ -33,9 +33,13 @@ Future<void> main(List<String> args) async {
 
   var files = const <String>[];
   if (fullReason == null) {
+    // `--no-renames`: при обнаружении переименований git показывает только
+    // новый путь, и перенос файла из пакета в `docs/` выглядел бы правкой
+    // одной документации — старый пакет остался бы непроверенным.
     final diff = await Process.run('git', [
       'diff',
       '--name-only',
+      '--no-renames',
       '$base...HEAD',
     ]);
     if (diff.exitCode == 0) {

@@ -116,6 +116,44 @@ void main() {
     store = InMemoryProfileStore();
   });
 
+  testWidgets('SSH saves an explicit agent folder without a local launch cwd', (
+    tester,
+  ) async {
+    await openDialog(tester);
+    expect(_key('add-profile-remote-cwd'), findsNothing);
+    await tester.enterText(_key('add-profile-name'), 'Server');
+    await tester.enterText(_key('add-profile-command'), 'ssh');
+    await tester.tap(_key('add-profile-remote'));
+    await tester.pumpAndSettle();
+    final run = tester.widget<Checkbox>(_key('add-profile-run-in-project'));
+    expect(run.checked, isFalse);
+    expect(run.onChanged, isNull);
+    expect(
+      find.textContaining('profiles.json', findRichText: true),
+      findsWidgets,
+    );
+    expect(_enabled(tester, 'add-profile-save'), isFalse);
+    await tester.enterText(_key('add-profile-remote-cwd'), '/srv/project');
+    await tester.pumpAndSettle();
+    await tester.tap(_key('add-profile-save'));
+    await tester.pumpAndSettle();
+    final saved = store.profiles.single as StdioProfile;
+    expect(saved.remoteCwd?.value, '/srv/project');
+    expect(saved.runInProjectDirectory, isFalse);
+  });
+
+  testWidgets('WebSocket remote folder requires an absolute path', (
+    tester,
+  ) async {
+    await openDialog(tester, kinds: const [ProfileKind.webSocket]);
+    await tester.enterText(_key('add-profile-name'), 'Server');
+    await tester.tap(_key('add-profile-remote'));
+    await tester.pumpAndSettle();
+    await tester.enterText(_key('add-profile-remote-cwd'), '../work');
+    await tester.pumpAndSettle();
+    expect(_enabled(tester, 'add-profile-save'), isFalse);
+  });
+
   group('typography and layout of the mockup (fluent.css)', () {
     double? sizeOf(WidgetTester tester, Finder finder) =>
         tester.widget<Text>(finder).style?.fontSize;

@@ -303,34 +303,296 @@ void main() {
     },
   );
 
-  testWidgets('Enter outside the inline trigger is not hijacked', (
-    tester,
-  ) async {
-    CodeLabCommandAction? selected;
-    String? submitted;
-
-    await tester.pumpWidget(
-      FluentApp(
-        home: CodeLabPromptComposer(
-          onSubmit: (prompt) => submitted = prompt,
-          commandActions: CodeLabCommandAction.defaults,
-          onCommandSelected: (action) => selected = action,
+  // change `composer-enter-to-send` (D1–D4, D7): Enter отправляет prompt.
+  group('Enter в композере', () {
+    // Пробный `Focus` над композером видит только то, что композер не
+    // поглотил (`ignored`): так проверяется, поглощено ли событие.
+    Widget host({
+      required void Function(String) onSubmit,
+      List<LogicalKeyboardKey>? seen,
+      bool shortcutsEnabled = true,
+      bool withCommands = false,
+      ValueChanged<CodeLabCommandAction>? onCommand,
+    }) => FluentApp(
+      home: Focus(
+        canRequestFocus: false,
+        onKeyEvent: (_, event) {
+          if (event is KeyDownEvent) seen?.add(event.logicalKey);
+          return KeyEventResult.ignored;
+        },
+        child: CodeLabPromptComposer(
+          onSubmit: onSubmit,
+          shortcutsEnabled: shortcutsEnabled,
+          commandActions: withCommands
+              ? CodeLabCommandAction.defaults
+              : const [],
+          onCommandSelected: withCommands ? (onCommand ?? (_) {}) : null,
         ),
       ),
     );
 
-    await tester.enterText(find.byType(EditableText), 'hello');
-    await tester.pump();
+    String textOf(WidgetTester tester) =>
+        tester.widget<EditableText>(find.byType(EditableText)).controller.text;
 
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await tester.pump();
+    for (final (name, key) in [
+      ('Enter', LogicalKeyboardKey.enter),
+      ('numpad Enter', LogicalKeyboardKey.numpadEnter),
+    ]) {
+      testWidgets('$name отправляет prompt и очищает поле', (tester) async {
+        String? submitted;
+        final seen = <LogicalKeyboardKey>[];
+        await tester.pumpWidget(
+          host(onSubmit: (p) => submitted = p, seen: seen, withCommands: true),
+        );
+        await tester.enterText(find.byType(EditableText), 'hello');
+        await tester.pump();
 
-    expect(selected, isNull);
-    expect(submitted, isNull);
-    expect(
-      tester.widget<EditableText>(find.byType(EditableText)).controller.text,
-      'hello',
-    );
+        await tester.sendKeyEvent(key);
+        await tester.pump();
+
+        expect(submitted, 'hello');
+        expect(textOf(tester), isEmpty);
+        expect(seen, isEmpty, reason: 'событие поглощено композером');
+      });
+
+      testWidgets('$name при открытой палитре выбирает команду, а не '
+          'отправляет', (tester) async {
+        String? submitted;
+        CodeLabCommandAction? selected;
+        final seen = <LogicalKeyboardKey>[];
+        await tester.pumpWidget(
+          host(
+            onSubmit: (p) => submitted = p,
+            seen: seen,
+            withCommands: true,
+            onCommand: (a) => selected = a,
+          ),
+        );
+        await tester.enterText(find.byType(EditableText), '/ne');
+        await tester.pump();
+        expect(find.byType(CodeLabCommandPaletteSurface), findsOneWidget);
+
+        await tester.sendKeyEvent(key);
+        await tester.pump();
+
+        expect(selected?.id, 'new');
+        expect(submitted, isNull, reason: 'prompt "/ne" не отправляется');
+        expect(textOf(tester), isEmpty);
+        expect(seen, isEmpty, reason: 'перенос строки не вставляется');
+      });
+    }
+
+    testWidgets('автоповтор Enter при открытой палитре выбирает команду '
+        'один раз и не отправляет prompt', (tester) async {
+      const deploy = CodeLabCommandAction(
+        id: 'agent-deploy',
+        label: 'deploy',
+        slashCommand: '/deploy',
+        description: 'Deploy the app',
+        icon: FluentIcons.robot,
+        source: CodeLabCommandSource.agent,
+      );
+      var submits = 0;
+      var selections = 0;
+      final seen = <LogicalKeyboardKey>[];
+      await tester.pumpWidget(
+        FluentApp(
+          home: Focus(
+            canRequestFocus: false,
+            onKeyEvent: (_, event) {
+              if (event is! KeyUpEvent) seen.add(event.logicalKey);
+              return KeyEventResult.ignored;
+            },
+            child: CodeLabPromptComposer(
+              onSubmit: (_) => submits++,
+              commandActions: const [deploy],
+              onCommandSelected: (_) => selections++,
+            ),
+          ),
+        ),
+      );
+      await tester.enterText(find.byType(EditableText), '/dep');
+      await tester.pump();
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+
+      expect(selections, 1);
+      expect(submits, 0, reason: 'повтор не шлёт команду без аргументов');
+      expect(seen, isEmpty, reason: 'и down, и повтор поглощены');
+    });
+
+    testWidgets('автоповтор Enter после выбора команды (палитра закрыта, в '
+        'поле «/deploy ») не отправляет черновик', (tester) async {
+      var submits = 0;
+      await tester.pumpWidget(host(onSubmit: (_) => submits++));
+      await tester.enterText(find.byType(EditableText), '/deploy ');
+      await tester.pump();
+      // Палитра закрыта пробелом; первый Enter уже «выполнил действие»
+      // (в приложении это выбор команды), остаётся только удержание.
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+
+      expect(submits, 0);
+      expect(textOf(tester), '/deploy ');
+    });
+
+    testWidgets('Enter с фокусом на кнопке Cancel вызывает onCancel, а не '
+        'отправляет prompt', (tester) async {
+      // Оракул (ревью, п.2): `Focus(onKeyEvent)` обёрнут вокруг всего тела.
+      // Без гейта по primary-фокусу Enter на кнопке уходил в `_submit`
+      // (баг подтверждён), поэтому обработчик действует только в поле.
+      var submits = 0;
+      var cancels = 0;
+      await tester.pumpWidget(
+        FluentApp(
+          home: CodeLabPromptComposer(
+            onSubmit: (_) => submits++,
+            onCancel: () => cancels++,
+            canCancel: true,
+          ),
+        ),
+      );
+      await tester.enterText(find.byType(EditableText), 'hello');
+      await tester.pump();
+      // Фокус узла самой кнопки (Focus внутри неё), а не ближайшего предка.
+      final buttonFocus = tester.widget<Focus>(
+        find
+            .descendant(
+              of: find.byKey(const ValueKey('composer-cancel-button')),
+              matching: find.byType(Focus),
+            )
+            .first,
+      );
+      (buttonFocus.focusNode ??
+              Focus.of(
+                tester.element(
+                  find
+                      .descendant(
+                        of: find.byKey(
+                          const ValueKey('composer-cancel-button'),
+                        ),
+                        matching: find.byType(Focus),
+                      )
+                      .first,
+                ),
+              ))
+          .requestFocus();
+      await tester.pump();
+      expect(
+        tester
+            .widget<EditableText>(find.byType(EditableText))
+            .focusNode
+            .hasFocus,
+        isFalse,
+        reason: 'фокус действительно ушёл с поля на кнопку',
+      );
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      // Fluent-кнопка держит таймер подсветки нажатия.
+      await tester.pumpAndSettle();
+
+      expect(
+        FocusManager.instance.primaryFocus?.context?.widget,
+        isNot(isA<EditableText>()),
+      );
+      expect(submits, 0, reason: 'Enter на кнопке не отправляет prompt');
+      expect(cancels, 1);
+    });
+
+    testWidgets('Shift+Enter не отправляет prompt и не очищает поле', (
+      tester,
+    ) async {
+      String? submitted;
+      final seen = <LogicalKeyboardKey>[];
+      await tester.pumpWidget(
+        host(onSubmit: (p) => submitted = p, seen: seen, withCommands: true),
+      );
+      await tester.enterText(find.byType(EditableText), 'hello');
+      await tester.pump();
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+
+      expect(submitted, isNull);
+      expect(textOf(tester), 'hello');
+      // Событие не поглощено — перенос строки вставит само поле (реальную
+      // вставку виджет-тест не наблюдает, проверяется вручную, 5.1).
+      expect(seen, contains(LogicalKeyboardKey.enter));
+    });
+
+    testWidgets('Enter на пустом тексте ничего не отправляет, но событие '
+        'поглощается', (tester) async {
+      var submits = 0;
+      final seen = <LogicalKeyboardKey>[];
+      await tester.pumpWidget(host(onSubmit: (_) => submits++, seen: seen));
+      await tester.enterText(find.byType(EditableText), '   ');
+      await tester.pump();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+
+      expect(submits, 0);
+      expect(seen, isEmpty, reason: 'иначе поле вставило бы пустую строку');
+    });
+
+    testWidgets('Enter при IME-композиции не отправляет и не поглощается', (
+      tester,
+    ) async {
+      var submits = 0;
+      final seen = <LogicalKeyboardKey>[];
+      await tester.pumpWidget(host(onSubmit: (_) => submits++, seen: seen));
+      await tester.showKeyboard(find.byType(EditableText));
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: 'ni',
+          selection: TextSelection.collapsed(offset: 2),
+          composing: TextRange(start: 0, end: 2),
+        ),
+      );
+      await tester.pump();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+
+      expect(submits, 0);
+      expect(seen, contains(LogicalKeyboardKey.enter));
+    });
+
+    testWidgets('Cmd/Ctrl+Enter по-прежнему отправляет', (tester) async {
+      String? submitted;
+      await tester.pumpWidget(host(onSubmit: (p) => submitted = p));
+      await tester.enterText(find.byType(EditableText), 'both');
+      await tester.pump();
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+
+      expect(submitted, 'both');
+    });
+
+    testWidgets('при shortcutsEnabled: false Enter не отправляет', (
+      tester,
+    ) async {
+      var submits = 0;
+      await tester.pumpWidget(
+        host(onSubmit: (_) => submits++, shortcutsEnabled: false),
+      );
+      await tester.enterText(find.byType(EditableText), 'hello');
+      await tester.pump();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyEvent(LogicalKeyboardKey.numpadEnter);
+      await tester.pump();
+
+      expect(submits, 0);
+    });
   });
 
   testWidgets('selecting a command from the inline palette clears the '

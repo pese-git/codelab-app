@@ -7,7 +7,7 @@ import 'package:test/test.dart';
 /// `extensionsInHostForm`: перевод всех путей вида из формы ядра (`/c/p`) в
 /// форму хоста (`C:\p`) одним проходом (design.md change
 /// `add-app-skills-page`, D8 «Форма путей вида»). На POSIX хост тождественен,
-/// поэтому Windows-форма проверяется параметром `windows: true`.
+/// поэтому Windows-форма проверяется параметром `hostPaths: HostPaths.windows`.
 void main() {
   const roots = [
     SkillRootInfo(scope: ExtensionScope.project, path: '/c/p/.codelab/skills'),
@@ -129,7 +129,7 @@ void main() {
 
   test('корни, overrides, каталог навыка, openDir, шаблон и папка — в форме '
       'хоста Windows; путь для промпта и подписи не трогаются', () {
-    final view = extensionsInHostForm(build(), windows: true);
+    final view = extensionsInHostForm(build(), hostPaths: HostPaths.windows);
 
     expect(view.folder, r'C:\p');
     expect(view.context.files.single.openDir, r'C:\p');
@@ -147,7 +147,10 @@ void main() {
 
   test('согласие и пути диагностик во всех четырёх списках — в форме хоста; '
       'тексты, относительные пути и путь для промпта не трогаются', () {
-    final view = extensionsInHostForm(build(diagnostics: true), windows: true);
+    final view = extensionsInHostForm(
+      build(diagnostics: true),
+      hostPaths: HostPaths.windows,
+    );
 
     expect(view.skills.consents.single.path, r'C:\u\.claude\skills');
     expect(
@@ -180,7 +183,7 @@ void main() {
   });
 
   test('на POSIX перевод тождественен', () {
-    final view = extensionsInHostForm(build(), windows: false);
+    final view = extensionsInHostForm(build(), hostPaths: HostPaths.posix);
 
     expect(view.folder, '/c/p');
     expect(view.skills.entries.single.directory, '/c/p/.codelab/skills/alpha');

@@ -61,6 +61,7 @@
 | Перезагрузка конфигурации | `FileConfigSource` (он же `projectConfig`) | нет |
 | Файлы проекта и навыки | `ProjectFilesLoader` с `$CODELAB_HOME` и домашним каталогом пользователя | тот же загрузчик без обоих (`home: null`) |
 | Память последней модели | `FileLastModelStore` над `$CODELAB_HOME` | нет |
+| Проба процессов (`processProbe`) | `LocalProcessProbe()`: фоновые задачи пишут `host` и время старта, при открытии сессии после сбоя опознанный процесс-сирота завершается | `null` по умолчанию: процессы не проверяются, исход восстановления `unknown`; с параметром `localProcessProbe: true` — `LocalProcessProbe()` |
 | Пути PERM-11 | `agentConfigPathsFor` | нет |
 | MCP | `McpClientConnector`, `Random.secure()` | `McpClientConnector`, `Random(0)`; серверы фикстур в процесс не передаются |
 | Идентификаторы | `RandomIdGenerator(Random.secure())` | параметр `ids` или случайные |
@@ -78,6 +79,7 @@ sequenceDiagram
 
   client->>opener: cwd и hostProfile
   opener->>opener: checkEmbeddedProfile
+  opener->>opener: workingDirectoryProblem(cwd)
   opener->>loader: load(cwd, environment)
   loader-->>opener: конфигурация, предупреждения, проблемы
   opener->>opener: проблемы есть - EmbeddedAgentConfigException
@@ -91,6 +93,7 @@ sequenceDiagram
 
 1. `checkEmbeddedProfile` — до всего. Чужой профиль даёт `HostWiringException` и не открывает ни файла, ни сокета.
 2. `CODELAB_HOME`: `_homeOf` раскрывает `~` через `codelabHomeOf` ещё до загрузки; `~user/...` даёт `EmbeddedAgentConfigException`.
+   Затем открыватель берёт `localHostPaths` (или `hostPaths`, переданный тестом) один раз и проверяет `cwd` функцией `workingDirectoryProblem` из `codelab_agent_io`. Папка, которая не переводится в путь ядра (UNC, `C:proj`, недопустимый сегмент Windows), даёт `EmbeddedAgentConfigException` с источником `cwd` до `ConfigLoader`.
 3. `ConfigLoader().load`. Ошибка использования (`~user` в `CODELAB_HOME`, чужое имя файла в `CODELAB_CONFIG`) и проблемы конфигурации превращаются в `EmbeddedAgentConfigException`. Предупреждения (`logConfigWarnings`) пишутся и при невалидной конфигурации, до исключения.
 4. Секреты. Недоступное хранилище — тоже `EmbeddedAgentConfigException` (ключ `secrets.backend`).
 5. Журнал сессий.
@@ -109,7 +112,7 @@ Configure the embedded agent in ~/demo/home/config.yaml; check it with: codelab 
 
 ## Жизненный цикл агента
 
-Один `EmbeddedAgent` обслуживает одно соединение. Клиент закрыл свой конец пары — агент останавливается. Чтобы переподключиться, клиент открывает нового агента: резолвер клиента сначала освобождает прежнего (`dispose`), потом зовёт открыватель, и два агента не пишут один журнал сессий одновременно.
+Один `EmbeddedAgent` обслуживает одно соединение. Клиент закрыл свой конец пары — агент останавливается. Фоновые команды при этом закрываются вместе с сессией; если процесс клиента упал, их восстановит следующее открытие сессии ([восстановление после сбоя](../../codelab_agent_core/doc/08-sessions-and-compaction.md#восстановление-после-сбоя)). Чтобы переподключиться, клиент открывает нового агента: резолвер клиента сначала освобождает прежнего (`dispose`), потом зовёт открыватель, и два агента не пишут один журнал сессий одновременно.
 
 ```mermaid
 stateDiagram-v2

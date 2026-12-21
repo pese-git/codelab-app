@@ -118,13 +118,19 @@
                 },
                 "usage": {
                   "version": 1
+                },
+                "sessionActions": {
+                  "version": 1
+                },
+                "terminalEvents": {
+                  "version": 1
                 }
               }
             }
           }
         }
       },
-      "note": "клиент CodeLab объявляет расширения tasks, subagents, subagentToolCalls и usage (D9, D21 Т7)"
+      "note": "клиент CodeLab объявляет расширения tasks, subagents, subagentToolCalls и usage (D9, D21 Т7) и, поскольку объявляет terminal, terminalEvents (change stream-background-job-output, D4)"
     },
     {
       "dir": "a2c",

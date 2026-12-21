@@ -80,7 +80,7 @@ CodeLab SHALL поддерживать сайдбар сессий/задач, c
 
 #### Scenario: Переключение сессий показывает только состояние этой сессии
 - **WHEN** пользователь переключает активную сессию (через сайдбар или создав новую)
-- **THEN** CodeLab показывает собственные transcript, записи инспектора и pending approval этой сессии (если есть) — никогда не состояние, оставшееся от предыдущей активной сессии
+- **THEN** CodeLab показывает собственные transcript и pending approval этой сессии (если есть) — никогда не состояние, оставшееся от предыдущей активной сессии; панель Protocol показывает кадры и записи журнала этой сессии и элементы соединения (требование «Панель Protocol: виды Frames и Log»)
 
 ### Requirement: Tool call появляется в transcript в хронологической позиции
 CodeLab SHALL добавлять запись transcript для каждого tool call, полученного в активном или последнем prompt turn, в позицию потока, соответствующую моменту его создания агентом (`SessionUpdate.toolCall`) относительно окружающих текстовых записей — а не только показывать его в инспекторе.
@@ -157,6 +157,39 @@ CodeLab SHALL открывать `CodeLabCommandPaletteSurface` при вызо�
 - **WHEN** командная палитра открыта, и пользователь выбирает `/logs`
 - **THEN** CodeLab открывает полноэкранный log viewer (master-detail, поверх притемнённого workbench) и закрывает палитру
 
+### Requirement: Enter отправляет prompt, Shift+Enter переносит строку
+Когда фокус в поле ввода prompt composer и inline-палитра команд закрыта, нажатие Enter (а также numpad Enter) SHALL отправлять prompt тем же способом, что Cmd/Ctrl+Enter: непустой текст уходит через существующий флоу отправки или ставится в очередь, если сессия занята (spec «Клавиатурный десктопный UX»; design.md change `composer-enter-to-send`, D1, D4). Пустой или состоящий из пробелов текст SHALL NOT отправляться.
+
+Shift+Enter SHALL вставлять перенос строки в поле ввода и SHALL NOT отправлять prompt (D5). Это стандартная правка многострочного поля: отдельной привязки и строки страницы «Keyboard» у Shift+Enter нет.
+
+Cmd/Ctrl+Enter SHALL оставаться отправкой prompt (вторая комбинация записи `send`; D2), чтобы требование «Одобрение получает клавиатурный фокус только по действию пользователя» (его правило «Cmd/Ctrl+Enter остаётся отправкой композера») и сценарии ответа на одобрение оставались в силе.
+
+Enter, подтверждающий кандидата метода ввода (IME-композиция активна), SHALL NOT отправлять prompt и SHALL NOT поглощаться клиентом: событие уходит системе ввода для подтверждения кандидата (D3, D7). Поэтому отправку по plain/numpad Enter клиент решает на уровне события клавиши, а не привязкой, которая поглощает клавишу при любом совпадении.
+
+#### Scenario: Enter в композере отправляет prompt
+- **WHEN** фокус в поле ввода композера с текстом `run tests`, inline-палитра закрыта, и пользователь нажимает Enter
+- **THEN** CodeLab отправляет prompt `run tests` тем же способом, что при Cmd/Ctrl+Enter, и очищает поле ввода
+
+#### Scenario: Numpad Enter в композере отправляет prompt
+- **WHEN** фокус в поле ввода композера с текстом `run tests`, inline-палитра закрыта, и пользователь нажимает numpad Enter
+- **THEN** CodeLab отправляет prompt `run tests`
+
+#### Scenario: Shift+Enter переносит строку и не отправляет
+- **WHEN** фокус в поле ввода композера с текстом `line one`, и пользователь нажимает Shift+Enter
+- **THEN** CodeLab не отправляет prompt, фокус остаётся в поле ввода, а Enter без модификатора после этого отправляет накопленный многострочный текст
+
+#### Scenario: Пустой композер — Enter ничего не отправляет и не переносит строку
+- **WHEN** поле ввода композера пусто или содержит только пробелы, inline-палитра закрыта, и пользователь нажимает Enter
+- **THEN** CodeLab не отправляет prompt и не вставляет перенос строки: plain Enter при закрытой палитре и без композиции IME — всегда действие отправки (которое на пустом тексте ничего не делает), а не правка поля
+
+#### Scenario: Enter подтверждения IME не отправляет
+- **WHEN** фокус в поле ввода композера, активна композиция метода ввода (есть неподтверждённый кандидат), и пользователь нажимает Enter, чтобы подтвердить кандидата
+- **THEN** CodeLab не отправляет prompt и не поглощает клавишу: Enter подтверждает кандидата в системе ввода
+
+#### Scenario: Cmd/Ctrl+Enter по-прежнему отправляет
+- **WHEN** фокус в поле ввода композера с текстом `run tests`, inline-палитра закрыта, и пользователь нажимает Cmd/Ctrl+Enter
+- **THEN** CodeLab отправляет prompt `run tests`
+
 ### Requirement: Командная палитра открывается inline из prompt composer
 CodeLab SHALL открывать командную палитру inline, привязанную над prompt composer и без переноса фокуса клавиатуры с него, когда пользователь вводит `/` как первый символ нового слова в поле ввода composer, и SHALL фильтровать видимые команды вживую по мере того, как пользователь продолжает печатать в composer.
 
@@ -173,8 +206,8 @@ CodeLab SHALL открывать командную палитру inline, пр�
 - **THEN** CodeLab фильтрует видимые команды по тексту, набранному после триггерного `/`
 
 #### Scenario: Enter выбирает подсвеченную команду, пока открыта inline-палитра
-- **WHEN** inline-палитра открыта, и пользователь нажимает `Enter`
-- **THEN** CodeLab выбирает текущую подсвеченную команду вместо вставки переноса строки в composer
+- **WHEN** inline-палитра открыта, и пользователь нажимает Enter или numpad Enter
+- **THEN** CodeLab выбирает текущую подсвеченную команду вместо отправки prompt
 
 #### Scenario: Выбор команды из inline-палитры очищает текст триггера
 - **WHEN** пользователь выбирает команду из inline-палитры
@@ -262,7 +295,7 @@ CodeLab SHALL отправлять `session/set_config_option` при выбор
 
 #### Scenario: Селектор не смешивается с client-side permission mode
 - **WHEN** активная сессия объявляет `SessionConfigOption` с `category: "mode"`
-- **THEN** CodeLab отображает его название и варианты как есть, присланные агентом, не подставляя названия локальных режимов `readOnly`/`ask`/`plan`/`autoEdits` из `approval-safety` и не смешивая эти два понятия
+- **THEN** CodeLab отображает его название и варианты как есть, присланные агентом, и не подставляет собственных названий режимов: режимы разрешений принадлежат агенту (`agent-permissions` «Режимы и уровни»), клиентских режимов разрешений нет (`approval-safety`, REMOVED «Режимы разрешений»)
 
 ### Requirement: Workbench честно отражает спонтанную потерю соединения
 CodeLab SHALL отражать спонтанную (не вызванную стартом или перезапуском агента) потерю ACP-соединения как отдельное состояние `lost` в UI, отличное от неудачного старта `failed`, и SHALL очищать состояние активного запроса, которое больше не может считаться достоверным, вместо того чтобы бесконечно показывать `Connected` и зависший `running` turn.
@@ -326,6 +359,8 @@ CodeLab SHALL отображать подряд идущие потоковые 
 - **THEN** CodeLab показывает уже полученную часть текста в соответствующей записи transcript, не дожидаясь завершения turn
 
 ### Requirement: Project selection is independent of the connection type
+The rules below apply to profiles without `remoteCwd`. A remote profile SHALL instead supply the selected project according to «Проект на машине агента».
+
 CodeLab SHALL let the user select the working directory ("project") for sessions as an action independent of the connection profile, and SHALL apply the currently selected project to the next session created regardless of whether the window's profile is the embedded agent, stdio or WebSocket. A project is selected only explicitly: via "Open folder…" (including Cmd/Ctrl+O), a recent project, a folder dropped onto the no-project screen (requirement «Открытие папки перетаскиванием»; design.md change `add-empty-project-screen`, D4), or the project restored from the previous run's workspace snapshot. CodeLab SHALL NOT substitute the CodeLab process's own current directory (or any other implicit directory) for a project that has not been selected; without a selected project there is no directory for an agent or a session (requirement «Без выбранного проекта нет папки агента и сессий»; design.md change `require-project-folder`, D1, replacing Decision 1 of change `add-open-project-picker`). Whether a stdio agent process starts in its process root (the directory of the trigger that started it) SHALL be the `Run in the project folder` field of that stdio profile (`runInProjectDirectory`, default on in the "Add connection profile" dialog), not a separate workbench toggle (design.md change `add-app-settings-shell`, D6). The application has no separate profile check that would start an agent process outside these triggers, so the rule "no project — no directory" has no exception for it (design.md change `remove-test-connection`, D7, removing D7 of change `require-project-folder`).
 
 #### Scenario: Project applies to a WebSocket session
@@ -518,31 +553,8 @@ CodeLab SHALL automatically send the oldest queued message once the active sessi
 - **WHEN** a non-active session's turn completes or its pending approval is resolved while a different session is active, and that non-active session's own queue is non-empty
 - **THEN** CodeLab automatically sends that session's oldest queued message, without requiring the user to switch to it first
 
-### Requirement: Debug log — отдельная докнутая панель, не вложенная в Inspector
-CodeLab SHALL отображать протокольные записи текущей сессии и debug log в панели Protocol дока инструментов как два отдельных раздела одной панели, а не как постоянные колонки workbench.
-
-#### Scenario: Панель Protocol открывается переключателем
-- **WHEN** пользователь нажимает переключатель Protocol в app bar или выбирает `/logs` в палитре
-- **THEN** в доке открывается и становится активной вкладка Protocol
-
-#### Scenario: Разделы панели не дублируют друг друга
-- **WHEN** пользователь просматривает панель Protocol
-- **THEN** раздел протокола показывает только approval/tool-call/protocol-записи текущей сессии, а раздел debug log — только structured-log события; ни одна запись не показана в обоих разделах
-
-#### Scenario: Раздел debug log даёт поиск и фильтр по уровню
-- **WHEN** пользователь вводит текст в поле поиска или выбирает минимальный уровень в разделе debug log
-- **THEN** список записей ограничивается совпадающими по тексту и/или не ниже выбранного уровня
-
-#### Scenario: Кнопка Expand открывает полноэкранный log viewer
-- **WHEN** пользователь нажимает кнопку "Expand" в разделе debug log
-- **THEN** CodeLab открывает тот же полноэкранный log viewer, что и раньше
-
-#### Scenario: Селектор типа фильтрует записи по категории, когда их несколько
-- **WHEN** в разделе debug log одновременно присутствуют записи двух и более категорий (например, `application` и `protocol`)
-- **THEN** CodeLab показывает селектор по типу записи, позволяющий ограничить список одной категорией или снять ограничение
-
 ### Requirement: Полноэкранный log viewer — master-detail
-CodeLab SHALL открывать полноэкранный log viewer (список записей слева, detail-панель выбранной записи справа) поверх притемнённого workbench при вызове через `/logs` или кнопку "Expand" докнутой панели, и SHALL закрывать его без потери состояния workbench под ним.
+CodeLab SHALL открывать полноэкранный log viewer (список записей слева, detail-панель выбранной записи справа) поверх притемнённого workbench при нажатии кнопки `Expand` вида `Log` панели Protocol и SHALL закрывать его без потери состояния workbench под ним. Viewer SHALL читать тот же буфер журнала, что и вид `Log`, со своими фильтрами: фильтры вида `Log` в нём не применяются, а его фильтры не меняют вид `Log` (design.md change `redesign-protocol-pane`, D8).
 
 #### Scenario: Detail-панель показывает correlation-поля выбранной записи
 - **WHEN** пользователь выбирает запись в списке полноэкранного log viewer
@@ -550,11 +562,11 @@ CodeLab SHALL открывать полноэкранный log viewer (спис
 
 #### Scenario: Закрытие возвращает к workbench без изменений
 - **WHEN** полноэкранный log viewer открыт, и пользователь нажимает кнопку закрытия либо `Esc`
-- **THEN** CodeLab скрывает log viewer и возвращает workbench к состоянию, в котором он был до открытия (активная сессия, transcript, docked-панели не меняются)
+- **THEN** CodeLab скрывает log viewer и возвращает workbench к состоянию, в котором он был до открытия (активная сессия, transcript, docked-панели и вид, фильтры и выбор панели Protocol не меняются)
 
 #### Scenario: Секреты замаскированы и в списке, и в detail-панели
 - **WHEN** запись, отображаемая в полноэкранном log viewer (в списке или в detail-панели), содержит значение, подпадающее под существующее правило редактирования секретов
-- **THEN** это значение показано замаскированным — то же самое правило, что уже действует для docked debug-лога (см. `approval-safety`, требование "Редактирование секретов"), не дублируется отдельным набором правил
+- **THEN** это значение показано замаскированным — то же самое правило, что уже действует для вида `Log` панели Protocol (см. `approval-safety`, требование "Редактирование секретов"), не дублируется отдельным набором правил
 
 ### Requirement: Отменяемый ход в workbench
 CodeLab SHALL показывать вызов инструмента, отменённый клиентом при отправке `session/cancel`, со статусом «Cancelled», а не «Failed» или «Running». Пока ход «отменяется», сессия SHALL считаться занятой: кнопка отмены недоступна, очередь промптов не отправляет следующее сообщение до ответа агента на `session/prompt`.
@@ -1192,6 +1204,8 @@ Without a session in focus, the session pane SHALL show a start screen instead o
 - **THEN** обе картинки показаны заглушками без кнопки «Show image», сетевых запросов нет
 
 ### Requirement: Без выбранного проекта нет папки агента и сессий
+Выбор удалённого профиля для подключения SHALL означать выбор его проекта без проверки клиентского диска. Правила отсутствующего проекта и локального выбора ниже относятся к профилям без `remoteCwd`.
+
 Агент (процесс stdio, встроенный агент, соединение WebSocket) и сессия в desktop SHALL получать папку только из выбранного проекта или из `cwd` существующей сессии (требование «Project selection is independent of the connection type»; design.md change `require-project-folder`, D1, D2, D3, D5, D9).
 
 - **«New session» без проекта** НЕ SHALL создавать сессию, НЕ SHALL запускать агента и НЕ SHALL отправлять агенту сообщений. Вместо этого она SHALL открывать системный выбор папки, как «Open folder…». Выбранная папка становится проектом (это триггер старта агента), а сессия автоматически не создаётся.
@@ -1225,6 +1239,8 @@ Without a session in focus, the session pane SHALL show a start screen instead o
 - **THEN** он завершается `ClientWorkspaceException`, а открыватель встроенного агента не вызывается
 
 ### Requirement: Агент стартует сам
+Для удалённого профиля триггеры SHALL использовать только его папку по требованию «Проект на машине агента». Запуск процесса в папке проекта, произвольная смена папки и проверка существования на клиенте относятся только к профилям без `remoteCwd`.
+
 Отдельного шага подключения в рабочем месте НЕ SHALL быть. Агент профиля окна SHALL стартовать, если он не работает (в том числе после сбоя старта), на одном из триггеров (design.md change `require-project-folder`, D11–D17):
 1. выбор проекта — «Open folder…» (и Cmd/Ctrl+O), недавний проект, папка, перетащенная на экран без проекта (требование «Открытие папки перетаскиванием»; design.md change `add-empty-project-screen`, D4), проект, восстановленный при запуске, папка, выбранная на шаге onboarding «Open a project» (spec app-onboarding «Шаг «Open a project»»). Если при запуске показан onboarding (spec app-onboarding «Показ onboarding при первом запуске»), выбор проекта и восстановленный проект становятся триггером только после завершения onboarding (spec app-onboarding «Завершение onboarding и старт рабочего места»), а до этого агент окна НЕ SHALL стартовать: выбор на шаге делает папку выбранным проектом сразу, а старт агента откладывается до перехода на рабочее место, где триггер старта при запуске стартует агента в выбранном проекте ровно один раз (design.md change `add-app-onboarding`, D5; design.md change `add-onboarding-project-step`, D5);
 2. «New session» в выбранном проекте;
@@ -2266,6 +2282,8 @@ CodeLab SHALL предлагать в доке панель Usage (`ToolPane.usa
 - **THEN** выбран проект `/Applications/Foo.app`, текста отказа нет, журнал содержит `project.drop` с `outcome: opened`
 
 ### Requirement: Cmd/Ctrl+O открывает выбор папки
+В удалённом проекте сочетание НЕ SHALL открывать локальный выбор папки. Следующие правила относятся к обычным профилям.
+
 На рабочем месте сочетание Cmd/Ctrl+O (запись каталога `CodeLabShortcut.openFolder`; основной модификатор привязан и к Ctrl, и к ⌘ на всех платформах) SHALL открывать системный выбор папки, как «Open folder…» сайдбара (design.md change `add-empty-project-screen`, D7). Сочетание работает при любом состоянии соединения, с проектом и без него. Выбранная папка — выбор проекта (триггер 1 требования «Агент стартует сам»), закрытый без выбора диалог ничего не меняет. На шаге onboarding «Open a project» сочетание SHALL открывать тот же системный выбор папки по правилам spec app-onboarding «Шаг «Open a project»»; на остальных шагах onboarding и в настройках сочетание ничего не делает (design.md change `add-onboarding-project-step`, D7).
 
 Пока открыт выбор папки, запрошенный app, повторный запрос («Open folder…», Cmd/Ctrl+O, «New session» без проекта) НЕ SHALL открывать второй диалог. Подсказки сочетания у «Open folder…» на экране без проекта и в сайдбаре SHALL браться из той же записи каталога для платформы.
@@ -2294,3 +2312,435 @@ CodeLab SHALL предлагать в доке панель Usage (`ToolPane.usa
 - **WHEN** показан шаг onboarding «Privacy», и пользователь нажимает Ctrl+O
 - **THEN** выбор папки не открывается, проект не меняется
 
+### Requirement: Панель Protocol: виды Frames и Log
+Панель Protocol дока SHALL показывать один из двух видов: `Frames` — кадры ACP соединения из буфера кадров kit (acp-client-kit «Буфер кадров протокола»), и `Log` — записи встроенного журнала app (тот же буфер, что у полноэкранного просмотра). Переключатель видов SHALL показывать у каждого вида число элементов его области (ниже) без учёта поиска и переключателей и справа — подсказку навигации активного вида: `Alt+← / Alt+→ previous / next frame` или `Alt+↑ / Alt+↓ previous / next record` в обозначениях платформы (design.md change `redesign-protocol-pane`, D1).
+
+Пока активна вкладка Protocol, строка вкладок дока SHALL показывать справа действия `Pause`, `Clear` и `Export…` (требование «Pause, Clear и Export панели Protocol»), а в release-сборке перед ними — переключатель `Trace` (требование «Режим Trace панели Protocol»). Переключатель `Trace` SHALL быть виден всегда. Действия `Pause`, `Clear` и `Export…`, которые не помещаются в строку, SHALL быть доступны из меню «⋯» строки вкладок (подсказка `More actions`), недоступное действие в меню SHALL быть отключено; горизонтальной прокрутки действий SHALL NOT быть. Тело вида SHALL состоять из строки фильтров, таблицы, горизонтального перетаскиваемого разделителя, панели выбранного элемента и подвала `Panes follow the focused session · <сочетание>`, где сочетание — привязка `toggle-protocol` в обозначениях платформы. Разделитель SHALL менять долю таблицы и панели выбранного, не сжимая ни одну из них меньше 96 px. Без выбранного элемента панель выбранного SHALL показывать `Select a frame to see its details.` или `Select a record to see its fields.`.
+
+Область обоих видов SHALL быть сессией в фокусе рабочего места и элементами соединения (решение пользователя 2026-11-22; design.md change `redesign-protocol-pane`, D6). Элемент — кадр или запись журнала. Элемент входит в область, если его сессия (`sessionId` кадра, `session_id` записи) — сессия в фокусе, или если сессии у него нет: такой элемент — **элемент соединения** (`initialize`, `authenticate`, `session/list` и ответы на них, события подключения и транспорта). Элементы соединения SHALL показываться в области любой сессии с тегом `connection`. Элементы других сессий SHALL NOT показываться. Запрос `session/new` SHALL относиться к сессии из своего результата, когда результат получен (acp-client-kit «Буфер кадров протокола»); до результата и при ответе-ошибке он — элемент соединения. Выбора сессии в панели SHALL NOT быть.
+
+При смене сессии в фокусе оба вида SHALL сразу показывать область новой сессии: поиск и переключатели сохраняются, выбор снимается, если выбранный элемент не входит в новую область (выбранный элемент соединения остаётся), таблица прокручивается к последнему элементу, пауза вида сохраняется. Без сессии в фокусе область SHALL состоять только из элементов соединения, а над таблицей SHALL стоять строка `No session in focus. Showing connection frames only.` (в `Log` — `No session in focus. Showing connection records only.`).
+
+Вид, фильтры, выбор и положение разделителя SHALL сохраняться при закрытии и повторном открытии вкладки в том же окне и SHALL NOT сохраняться между запусками.
+
+`/logs` в палитре SHALL открывать панель Protocol и делать активным вид `Log`. Переключатель Protocol в app bar и Cmd/Ctrl+Shift+I SHALL открывать панель с последним активным видом (при первом открытии — `Frames`).
+
+Содержимое кадров и записей журнала (методы, id, поля, JSON, тексты событий) SHALL NOT переводиться, как содержимое прежних панелей «Debug log» и «Inspector» (spec app-settings, перечень непереводимого); подписи элементов управления панели SHALL браться из каталогов app на языке интерфейса.
+
+#### Scenario: Виды и счётчики
+- **WHEN** в буфере кадров 412 кадров, в журнале 1284 записи, и пользователь открывает панель Protocol впервые
+- **THEN** активен вид `Frames`, переключатель показывает `Frames` со счётчиком 412 и `Log` со счётчиком 1284, а строка вкладок дока даёт `Pause`, `Clear`, `Export…` — на виду или в меню «⋯»
+
+#### Scenario: Действия только у активной вкладки Protocol
+- **WHEN** открыты Plan и Protocol, и пользователь делает активной вкладку Plan
+- **THEN** действий `Pause`, `Clear`, `Export…` нет ни в строке вкладок, ни в меню «⋯»
+
+#### Scenario: Узкий док прячет действия в меню
+- **WHEN** в доке шириной 360 px открыты четыре вкладки, и активна Protocol в release-сборке
+- **THEN** вкладки прокручиваются, а активная видна целиком; `Trace` виден в строке; `Pause`, `Clear` и `Export…` доступны на виду или из меню «⋯» без горизонтальной прокрутки
+
+#### Scenario: /logs открывает вид Log
+- **WHEN** активен вид `Frames`, панель закрыта, и пользователь выбирает `/logs` в палитре
+- **THEN** док показывает вкладку Protocol активной с видом `Log`; полноэкранный просмотр не открывается
+
+#### Scenario: Область — сессия в фокусе и соединение
+- **WHEN** в соединении две сессии `s_7f3a` и `s_91c0`, сессия в фокусе — `s_7f3a`, и пользователь открывает вид `Frames`
+- **THEN** таблица показывает кадры `s_7f3a` и кадры `initialize` с тегом `connection`, кадров `s_91c0` нет; выбора сессии в панели нет
+
+#### Scenario: Панель следует за фокусом
+- **WHEN** в виде `Frames` выбран кадр `s_7f3a`, в поиске `prompt`, и пользователь переводит фокус на сессию `s_91c0`
+- **THEN** таблица показывает кадры `s_91c0` и соединения, совпадающие с `prompt`; выбора нет; поиск остался `prompt`
+
+#### Scenario: Выбранный элемент соединения переживает смену фокуса
+- **WHEN** выбран кадр `initialize`, и пользователь переводит фокус на другую сессию
+- **THEN** кадр `initialize` остаётся выбранным и показан в панели под разделителем
+
+#### Scenario: Запрос session/new относится к своей сессии
+- **WHEN** клиент отправил `session/new` с id 1, агент ответил `sessionId` `s_91c0`, а в фокусе — `s_7f3a`
+- **THEN** ни запрос, ни ответ не показаны в области `s_7f3a`; после перевода фокуса на `s_91c0` показаны оба без тега `connection`
+
+#### Scenario: Нет сессии в фокусе
+- **WHEN** проект выбран, агент подключён, сессий ещё нет, и пользователь открывает вид `Frames`
+- **THEN** над таблицей строка `No session in focus. Showing connection frames only.`, таблица показывает `initialize`, его ответ и `session/list` с тегом `connection`
+
+#### Scenario: Разделитель ограничен
+- **WHEN** пользователь тянет разделитель панели Protocol вниз до края панели
+- **THEN** панель выбранного не становится ниже 96 px
+
+#### Scenario: Фильтры переживают закрытие вкладки
+- **WHEN** пользователь ввёл в поиск Frames `prompt`, закрыл вкладку Protocol и открыл её снова переключателем
+- **THEN** поиск содержит `prompt`, а таблица отфильтрована по нему
+
+### Requirement: Таблица кадров
+Вид `Frames` SHALL показывать кадры своей области в порядке записи, старые сверху, таблицей с колонками: направление (`→` — клиент агенту, `←` — агент клиенту), `Method`, `Id`, `Time` (локальное время `HH:mm:ss`). Колонки `Session` нет: у кадра области либо сессия в фокусе, либо тег `connection` в колонке `Method`. Отсутствующее значение SHALL показываться как `—`.
+
+Подпись `Method` SHALL строиться приложением по полям кадра, без разбора JSON в виджете (design.md change `redesign-protocol-pane`, D2, D13):
+- запрос и уведомление — `<method>`, с подробностью — `<method> · <detail>` (`session/update · tool_call`);
+- результат — `<method> · result`, с подробностью — `<method> · result · <detail>` (`session/request_permission · result · allow_once`); метод неизвестен — `result`;
+- ошибка — `error <code> · <detail>` (`error -32603 · Internal error`), без подробности — `error <code>`; тоном опасности.
+
+Строка фильтров SHALL содержать поиск с подсказкой `Filter by method, id or text`, переключатели `Requests` (запросы и ответы на них), `Notifications` и `Errors only`. Поиск SHALL отбирать кадры, у которых подстрока без учёта регистра есть в подписи метода, id или тексте замаскированного payload. `Errors only` SHALL оставлять только ошибки независимо от `Requests` и `Notifications`. По умолчанию `Requests` и `Notifications` включены, `Errors only` выключен. Если фильтры скрывают все кадры, таблица SHALL показывать `No frames match the filters.`; пустая область — `No frames yet.`.
+
+Пока пользователь не прокрутил таблицу вверх и вид не на паузе, новые кадры SHALL прокручивать таблицу к последнему. Обновление таблицы SHALL происходить не чаще раза в 100 мс при любой частоте кадров.
+
+#### Scenario: Подписи кадров
+- **WHEN** сборка с политикой `metadataOnly`, сессия в фокусе — `s_7f3a`, и в её области по порядку: исходящий `session/new` с id 1, входящий его результат с `sessionId` `s_7f3a`, входящее уведомление `session/update` с `sessionUpdate` `tool_call`, исходящий результат на `session/request_permission` с `optionId` `allow_once` и входящая ошибка с кодом -32603 на запрос `session/prompt` с id 5
+- **THEN** колонка направления по строкам — `→`, `←`, `←`, `→`, `←`; колонка `Method` — `session/new`, `session/new · result`, `session/update · tool_call`, `session/request_permission · result · allow_once`, `error -32603 · Internal error` (последняя тоном опасности); колонка `Id` у уведомления — `—`, у ошибки — `5`
+
+#### Scenario: Errors only
+- **WHEN** пользователь включает `Errors only`
+- **THEN** таблица показывает только кадры-ошибки, даже если `Requests` выключен
+
+#### Scenario: Поиск по id
+- **WHEN** пользователь вводит в поиск `a9`
+- **THEN** таблица показывает запрос `session/request_permission` с id `a9` и ответ на него
+
+#### Scenario: Тег соединения
+- **WHEN** в области есть кадр `initialize` и кадр `session/prompt` сессии в фокусе
+- **THEN** строка `initialize` несёт тег `connection` в колонке `Method`, строка `session/prompt` — нет
+
+#### Scenario: Хвост не отнимает прокрутку
+- **WHEN** пользователь прокрутил таблицу вверх, и приходят новые кадры
+- **THEN** таблица остаётся на прежнем месте, а счётчик `Frames` растёт
+
+#### Scenario: Хвост возвращается у низа
+- **WHEN** пользователь прокрутил таблицу вверх, затем вернул её к последней строке, и приходят новые кадры
+- **THEN** таблица снова прокручивается к последнему кадру
+
+#### Scenario: Повторное открытие вкладки показывает выбранный кадр
+- **WHEN** выбран кадр в середине таблицы, пользователь закрывает и снова открывает вкладку Protocol, и приходят новые кадры
+- **THEN** таблица прокручена так, что выбранный кадр виден, и новые кадры её не двигают; без выбранного кадра таблица открывается у последнего кадра
+
+#### Scenario: Хвост не сбрасывает выбор
+- **WHEN** выбран кадр, таблица у последней строки, вид не на паузе, и приходят новые кадры
+- **THEN** таблица прокручивается к последнему кадру, а выбранный кадр остаётся выбранным и показан в панели под разделителем
+
+#### Scenario: Поток не перегружает отрисовку
+- **WHEN** за секунду приходит 500 кадров `session/update`
+- **THEN** состояние панели публикуется не больше 10 раз за эту секунду, и последний кадр виден после последней публикации
+
+### Requirement: Выбранный кадр
+По выбору строки таблицы кадров панель под разделителем SHALL показывать: заголовок `<→|←> <подпись метода> · id <id>` (без `· id`, если id нет); тег направления `client → agent` или `agent → client`; тег размера кадра (`2.0 KB`, по `size` кадра); кнопку `Copy`; InfoBar политики сборки; тело кадра.
+
+В debug-сборке (базовая политика payload `full`) InfoBar SHALL быть предупреждением `Debug build: full payloads.` с текстом `Release builds keep metadata only. Secrets are masked before a frame is stored.`, а тело — отформатированный JSON замаскированного payload, где каждое замаскированное значение показано как `••••••• (masked)` выделенным тоном. В release-сборке с включённым Trace InfoBar SHALL быть предупреждением `Trace on: full payloads.` с текстом `Prompts, file contents and tool output are kept in memory until Trace is turned off. Secrets are masked.`, а тело — как в debug-сборке; кадр без payload по политике (записанный до включения Trace) SHALL показывать поля кадра и строку `Recorded before Trace was turned on: metadata only.`. В release-сборке с выключенным Trace InfoBar SHALL быть информационным `Release build: metadata only.` с текстом `Payloads are not stored. Secrets are masked before a frame is stored.`, а тело — поля кадра ключ — значение: `direction`, `kind`, `method`, `id`, `session_id`, `connection_generation`, `error_code`, `detail`, `size`, `time`; поле `time` — местное время `yyyy-MM-dd HH:mm:ss.SSS`, как у записи журнала. Замаскированное значение SHALL подсвечиваться как `••••••• (masked)` и там, где маркер маскирования стоит внутри строки (`"API_TOKEN=<redacted>"`), а кавычки и остальной текст строки — показываться обычным текстом. Кадр, payload которого не сохранён из-за размера, SHALL показывать вместо JSON `The payload is larger than 256 KB and was not stored.` и поля кадра.
+
+`Copy` SHALL копировать в буфер обмена ровно показанное тело: замаскированный JSON или поля кадра в JSON. Выбранный кадр SHALL оставаться в панели, даже если буфер его вытеснил или фильтр скрыл его строку.
+
+#### Scenario: Кадр с секретами в debug-сборке
+- **WHEN** сборка с политикой `full`, и пользователь выбирает исходящий `session/new` с id 1, где у MCP-сервера заголовок `{"name": "Authorization", "value": "ghp_abc"}`, а в `_meta` — `apiKey`
+- **THEN** заголовок панели — `→ session/new · id 1`, теги `client → agent` и размер, InfoBar `Debug build: full payloads.`, в JSON оба значения показаны как `••••••• (masked)`, а `ghp_abc` нигде в панели нет
+
+#### Scenario: Кадр в release-сборке
+- **WHEN** release-сборка с выключенным Trace, и пользователь выбирает тот же кадр
+- **THEN** InfoBar — `Release build: metadata only.`, тело — поля кадра без JSON payload; `Copy` копирует только эти поля
+
+#### Scenario: Выбранный кадр вытеснен
+- **WHEN** выбран кадр, и буфер вытесняет его новыми кадрами
+- **THEN** панель продолжает показывать этот кадр, а строки в таблице у него больше нет
+
+### Requirement: Вид Log панели Protocol
+Вид `Log` SHALL показывать записи своей области из того же буфера журнала, что и полноэкранный просмотр, таблицей с колонками `Time` (`HH:mm:ss.SSS`), `Level` (тег: TRACE и DEBUG нейтральные, INFO акцентный, WARNING предупреждающий, ERROR и CRITICAL опасные), `Category`, `Event` (текст события, компонент — в полях записи; для `protocol_message` — `<→|←> <method> · id <id>`; у записи соединения — тег `connection`). Колонки `Session` нет.
+
+Строка фильтров SHALL содержать поиск `Search events and fields`, выбор категории (`All categories` и категории буфера), выбор минимального уровня (по умолчанию — все уровни, подпись `All levels`); при значении «все» выбор SHALL показывать подпись `All categories` или `All levels`, а не пустое поле и кнопку-иконку `Expand`. Поиск SHALL отбирать записи, у которых подстрока без учёта регистра есть в любом поле, кроме уровня и времени. `Expand` SHALL открывать полноэкранный просмотр (требование «Полноэкранный log viewer — master-detail»). Прокрутка таблицы записей к последней SHALL следовать тем же правилам, что у таблицы кадров (требование «Таблица кадров»).
+
+По выбору строки панель под разделителем SHALL показывать: заголовок — текст события; теги уровня и категории; `Copy` (запись в JSON); поля записи ключ — значение, первым `time` с датой, далее в порядке записи; InfoBar `Same buffer as /logs and Expand.` с текстом `Secrets are masked before a record is stored; protocol_message records carry the full frame only in debug builds.`. У поля `request_id` SHALL быть ссылка `Show frame in Frames`: она переключает вид на `Frames` и выбирает кадр с этим id того же `connection_generation` (без поколения в записи — последний такой кадр); если фильтры Frames скрывают кадр, они сбрасываются к умолчанию. Если кадра в буфере нет, ссылка SHALL быть недоступна с подсказкой `The frame is no longer in the buffer.`.
+
+Значения в таблице и панели записи SHALL показываться уже замаскированными так же, как в полноэкранном просмотре (approval-safety «Редактирование секретов»), без отдельного набора правил.
+
+#### Scenario: Область в Log
+- **WHEN** в журнале записи сессий `s_7f3a`, `s_91c0` и записи без сессии, а в фокусе — `s_91c0`
+- **THEN** таблица показывает записи `s_91c0` и записи без сессии с тегом `connection`, записей `s_7f3a` нет
+
+#### Scenario: Переход к кадру
+- **WHEN** пользователь выбирает запись ошибки с `request_id` 5 и `connection_generation` 2 и нажимает `Show frame in Frames`
+- **THEN** активен вид `Frames`, выбран кадр с id 5 поколения 2, его строка видна в таблице
+
+#### Scenario: Кадра уже нет
+- **WHEN** буфер кадров очищен, и пользователь выбирает запись с `request_id`
+- **THEN** ссылка `Show frame in Frames` недоступна и показывает подсказку `The frame is no longer in the buffer.`
+
+#### Scenario: Expand
+- **WHEN** пользователь нажимает `Expand` в виде `Log`
+- **THEN** открывается полноэкранный просмотр с теми же записями журнала; фильтры вида `Log` в нём не применяются
+
+### Requirement: Pause, Clear и Export панели Protocol
+Действия строки вкладок — на виду или в меню «⋯» (требование «Панель Protocol: виды Frames и Log») — SHALL относиться к активному виду панели Protocol (design.md change `redesign-protocol-pane`, D10):
+- `Pause` SHALL замораживать таблицу вида: новые элементы в неё не добавляются, но продолжают сохраняться в буфер, и счётчик вида растёт; кнопка SHALL называться `Resume`, пока вид на паузе; `Resume` SHALL показывать накопленное, кроме вытесненного буфером;
+- `Clear` SHALL очищать буфер вида целиком, включая элементы других сессий (в `Frames` — буфер кадров соединения, в `Log` — общий буфер журнала, который видит и полноэкранный просмотр), снимать выбор и паузу вида;
+- `Export…` SHALL сохранять элементы, видимые в таблице вида — область сессии в фокусе с текущими фильтрами, — в один файл JSON Lines в место, выбранное пользователем в системном диалоге сохранения; при пустой таблице кнопка SHALL быть недоступна.
+
+Файл SHALL быть UTF-8 без BOM, строки разделены LF. Первая строка — заголовок `{"type":"codelab.protocol_export","format":1,"view":…,"build":…,"app_version":…,"platform":…,"exported_at":…,"session_id":…,"count":…}` (`session_id` — сессия в фокусе или `null`); далее по строке на элемент: `{"type":"frame",…}` с полями кадра (`seq`, `time`, `direction`, `connection_generation`, `kind`, `method`, `id`, `session_id`, `error_code`, `detail`, `size`, `payload`, `payload_omitted`; поля без значения опускаются) или `{"type":"record",…}` с полями записи журнала. В файл SHALL попадать только уже замаскированные данные буфера; в сборке с политикой `metadataOnly` поле `payload` SHALL отсутствовать. Имя файла по умолчанию — `codelab-protocol-<frames|log>-<yyyyMMdd-HHmmss>.jsonl`.
+
+Если среди экспортируемых кадров есть хоть один с payload (debug-сборка или release-сборка в режиме Trace), экспорт вида `Frames` SHALL сначала спрашивать подтверждение `Export full payloads?` с текстом `The file will contain prompts, file contents and tool output from these frames. Secrets are masked.` и кнопками `Export` и `Cancel`. Отказ в подтверждении или в диалоге сохранения SHALL ничего не записывать и не показывать ошибку. Сбой записи SHALL показывать в панели заметку `Couldn't save the file.` и SHALL NOT оставлять обрезанный файл на месте существующего. Журнал событий SHALL получать `protocol_pane.export` с `view`, исходом (`saved`, `cancelled`, `failed`) и числом элементов (при `failed` — `error_class`), а `Clear` — `protocol_pane.clear` с `view` и числом удалённых элементов; путей, payload и значений фильтров в записях НЕ SHALL быть.
+
+#### Scenario: Пауза не теряет кадры
+- **WHEN** вид `Frames` на паузе, приходят 20 кадров, и пользователь нажимает `Resume`
+- **THEN** на паузе таблица не менялась, а счётчик `Frames` вырос на 20; после `Resume` таблица показывает эти 20 кадров
+
+#### Scenario: Clear в Log очищает и полноэкранный просмотр
+- **WHEN** активен вид `Log`, и пользователь нажимает `Clear`, затем `Expand`
+- **THEN** таблица вида пуста, полноэкранный просмотр тоже не показывает прежних записей, а буфер кадров не изменился
+
+#### Scenario: Экспорт отфильтрованных кадров в release-сборке
+- **WHEN** сборка с политикой `metadataOnly`, в виде `Frames` включён `Errors only` и видно 3 ошибки, и пользователь экспортирует их в выбранный файл
+- **THEN** подтверждения нет; файл содержит заголовок с `"view":"frames"`, `"build":"release"`, `"count":3` и три строки `{"type":"frame",…}` без поля `payload`; журнал событий содержит `protocol_pane.export` с исходом `saved` и числом 3
+
+#### Scenario: Подтверждение в debug-сборке
+- **WHEN** сборка с политикой `full`, и пользователь нажимает `Export…` в виде `Frames`, затем `Cancel` в подтверждении
+- **THEN** диалог сохранения не открывается, файл не записан, журнал событий содержит `protocol_pane.export` с исходом `cancelled`
+
+#### Scenario: Сбой записи
+- **WHEN** запись файла экспорта завершается ошибкой файловой системы
+- **THEN** панель показывает `Couldn't save the file.`, существующий файл по этому пути не изменён, журнал событий содержит `protocol_pane.export` с исходом `failed` и `error_class`
+
+### Requirement: Режим Trace панели Protocol
+В release-сборке панель Protocol SHALL давать переключатель `Trace` в строке вкладок дока перед `Pause`, `Clear` и `Export…`. Включённый Trace SHALL хранить и показывать полные payload кадров, записанных, пока он включён (acp-client-kit «Буфер кадров протокола»), — в том числе сырые аргументы и результаты вызовов инструментов в кадрах `session/update`. Записи журнала (вид `Log`, полноэкранный просмотр, `protocol.log`) Trace SHALL NOT менять. Секреты SHALL маскироваться и в режиме Trace (approval-safety «Редактирование секретов», «Секрет в паре name/value»). В debug-сборке переключателя SHALL NOT быть: payload и так полные (design.md change `redesign-protocol-pane`, D17; решение пользователя 2026-11-22).
+
+Trace SHALL быть выключен при каждом запуске app и SHALL NOT сохраняться между запусками; переподключение и смена профиля SHALL NOT его выключать. Trace SHALL включаться только нажатием переключателя, никогда автоматически. Пока Trace включён, переключатель SHALL быть нажат, а InfoBar выбранного кадра — `Trace on: full payloads.` (требование «Выбранный кадр»).
+
+Выключение Trace SHALL снимать payload со всех кадров буфера, с выбранного кадра и со снимка паузы: после выключения полных payload в панели нет. Журнал событий SHALL получать `protocol_pane.trace` с `enabled` при каждом включении и выключении, без payload и путей.
+
+#### Scenario: Trace выключен после запуска
+- **WHEN** пользователь включил Trace, перезапустил app и открыл панель Protocol
+- **THEN** переключатель `Trace` не нажат, новые кадры без payload, InfoBar — `Release build: metadata only.`
+
+#### Scenario: Включение Trace
+- **WHEN** release-сборка, пользователь нажимает `Trace`, затем агент вызывает инструмент
+- **THEN** кадр `session/update · tool_call` показывает JSON с `rawInput` вызова, InfoBar — `Trace on: full payloads.`; журнал событий содержит `protocol_pane.trace` с `enabled: true`
+
+#### Scenario: Кадр до включения Trace
+- **WHEN** пользователь выбирает кадр, записанный до включения Trace
+- **THEN** панель показывает поля кадра и строку `Recorded before Trace was turned on: metadata only.`
+
+#### Scenario: Выключение Trace снимает payload
+- **WHEN** в режиме Trace выбран кадр с payload, вид `Frames` на паузе, и пользователь выключает Trace
+- **THEN** выбранный кадр и все кадры таблицы показывают только поля кадра, InfoBar — `Release build: metadata only.`; журнал событий содержит `protocol_pane.trace` с `enabled: false`
+
+#### Scenario: Выключение Trace у выбранного кадра-ошибки
+- **WHEN** в режиме Trace выбран кадр-ошибка с подробностью — текстом агента, вид `Frames` на паузе, и пользователь выключает Trace
+- **THEN** подпись строки и поле `detail` выбранного кадра и кадра в снимке паузы — стандартное имя кода (`error -32603 · Internal error`), текста агента в панели нет
+
+#### Scenario: Экспорт в режиме Trace
+- **WHEN** release-сборка в режиме Trace, и пользователь нажимает `Export…` в виде `Frames` с кадрами, у которых есть payload
+- **THEN** перед диалогом сохранения показано подтверждение `Export full payloads?`
+
+#### Scenario: Нет переключателя в debug-сборке
+- **WHEN** debug-сборка, и активна вкладка Protocol
+- **THEN** в строке вкладок только `Pause`, `Clear`, `Export…`
+
+### Requirement: Клавиатура панели Protocol
+Cmd/Ctrl+Shift+I SHALL открывать панель Protocol и делать её активной, а если она уже активна — закрывать её, как переключатель app bar (`dart-agent-and-clients` §12.3, шаг 3). Alt+← и Alt+→ SHALL выбирать предыдущий и следующий видимый кадр в виде `Frames`, Alt+↑ и Alt+↓ — предыдущую и следующую видимую запись в виде `Log`, когда фокус внутри панели Protocol и не в текстовом поле. Без выбора Alt+→ и Alt+↓ SHALL выбирать первый видимый элемент, Alt+← и Alt+↑ — последний; на краю списка выбор SHALL NOT меняться. Выбранная строка SHALL прокручиваться в видимую область. Сочетания SHALL браться из каталога `CodeLabShortcut` и SHALL NOT переназначать существующие (DSK-18).
+
+#### Scenario: Переключение панели с клавиатуры
+- **WHEN** панель Protocol закрыта, и пользователь нажимает Cmd/Ctrl+Shift+I дважды
+- **THEN** после первого нажатия вкладка Protocol открыта и активна, после второго — закрыта
+
+#### Scenario: Следующий кадр
+- **WHEN** в виде `Frames` выбран третий видимый кадр, фокус в таблице, и пользователь нажимает Alt+→
+- **THEN** выбран четвёртый видимый кадр, и панель под разделителем показывает его
+
+#### Scenario: Сочетание в поле поиска не перехватывается
+- **WHEN** фокус в поле поиска вида `Frames`, и пользователь нажимает Alt+←
+- **THEN** выбор кадра не меняется, поле обрабатывает нажатие как обычно
+
+#### Scenario: Запись лога с клавиатуры
+- **WHEN** в виде `Log` ничего не выбрано, фокус в таблице, и пользователь нажимает Alt+↓
+- **THEN** выбрана первая видимая запись
+
+### Requirement: Контекстное меню сессии
+
+Строка сессии в сайдбаре SHALL предлагать меню действий (кнопка `…` / правый клик, ключ `session-row-actions`), открываемое и управляемое с клавиатуры, с пунктами: `Rename` (`session-action-rename`), `Pin`/`Unpin` (`session-action-pin`), `Archive`/`Unarchive` (`session-action-archive`), `Delete` (`session-action-delete`). Меню и его действия SHALL работать над сессией по `sessionId` **без её загрузки** (design.md change `add-session-management-actions`, D14): открытие меню и выбор `Rename`/`Delete`/`Pin`/`Archive` SHALL NOT менять активную сессию и SHALL NOT открывать транскрипт целевой сессии. Пункты `Rename` и `Delete` SHALL показываться только когда агент подтвердил расширение `sessionActions`; иначе они SHALL быть скрыты (D1, D2, D3). `Pin` SHALL быть доступен всегда (клиентское действие поверх `SessionOrganizationStore`, провайдера не трогает). `Archive` SHALL быть доступен при активном соединении (`Ready`), не завися от расширения: при подтверждённом `sessionActions` он идёт состоянием сессии на агенте, иначе деградирует к client-local «скрыть только здесь» (D4); без `Ready` он недоступен, как `Rename`/`Delete`, потому что провайдер требует `Ready` и для client-local ветки (design.md D21). Этот change НЕ SHALL вводить новых глобальных сочетаний клавиш.
+
+Доступность пунктов SHALL определяться признаками `canRename`/`canArchive`/`canDelete` **строки сайдбара**: у загруженной сессии — из её `SessionView`, у не загруженной строки — из `SessionSummaryView` (те же признаки, выведенные ядром клиента; design.md D21, capability acp-client-kit «Переименование, архивирование и удаление сессии через kit»). Хост NOT SHALL вычислять доступность сам и NOT SHALL читать `ClientWorkspace.sessionOperations` для меню — так меню работает над любой строкой, в том числе не загруженной, одинаково.
+
+#### Scenario: Меню доступно с клавиатуры и не меняет активную сессию
+
+- **WHEN** фокус на строке фоновой сессии, и пользователь открывает её меню действий и выбирает `Rename` или `Delete`
+- **THEN** показаны пункты, доступные для этой сессии, действие идёт по `sessionId` без загрузки сессии, активная сессия и транскрипт не меняются, пункты проходятся клавиатурой
+
+#### Scenario: Rename и Delete скрыты без поддержки агента
+
+- **WHEN** агент не подтвердил расширение `sessionActions`
+- **THEN** меню строки сессии не содержит `Rename` и `Delete`, а `Pin` и `Archive` присутствуют
+
+#### Scenario: Меню не загруженной строки
+
+- **WHEN** открыто меню действий у не загруженной строки сессии (`SessionView` у неё нет), и агент подтвердил `sessionActions`
+- **THEN** пункты `Rename`/`Archive`/`Delete` показаны по признакам `canRename`/`canArchive`/`canDelete` самой строки `SessionSummaryView`, без загрузки сессии и без обращения хоста к `ClientWorkspace.sessionOperations`
+
+### Requirement: Закрепление сессий
+
+Сайдбар SHALL показывать закреплённые сессии проекта над остальными, отдельной группой/секцией сверху списка сессий проекта; внутри закреплённых порядок — по `updatedAt` по убыванию, как у незакреплённых. Строка закреплённой сессии SHALL нести признак закрепления (иконка, ключ `session-row-pinned`). Закрепление SHALL персистить между запусками (capability acp-client-kit «Организация сессий клиента»). Закреплённая, но не подгруженная в текущем соединении сессия SHALL показываться строкой «not loaded» из снимка заголовка и открываться обычным `session/load` при выборе (требование «Selecting a not-loaded session restores its transcript»; D7).
+
+#### Scenario: Закреплённая сессия поднимается наверх
+
+- **WHEN** в группе проекта три сессии, и пользователь закрепляет вторую
+- **THEN** закреплённая сессия показана сверху группы с признаком закрепления, остальные — ниже в порядке `updatedAt`
+
+#### Scenario: Закрепление переживает перезапуск
+
+- **WHEN** сессия закреплена и клиент перезапущен
+- **THEN** после старта она снова показана закреплённой сверху группы, даже если её нет в первой странице `session/list`
+
+### Requirement: Архивные сессии
+
+Архивирование SHALL убирать сессию из основного списка группы проекта, не удаляя её журнал. Признак архива берётся из `SessionView.isArchived`: при подтверждённом `sessionActions` это состояние сессии на агенте (`_codelab/session/archive`, виден и другим клиентам того же агента), иначе — client-local `archivedLocal`, действующий только на этом клиенте (design.md D4; capability acp-client-kit «Организация сессий клиента»). Выбор `Archive`/`Unarchive` в обоих случаях SHALL идти by-id без загрузки сессии. Архивные сессии SHALL быть доступны в отдельном представлении «Archived» (`session-archived-view`) со списком и действием `Unarchive`. Основной список SHALL NOT показывать строку `session/list` архивной сессии. Архивирование или удаление **активной** сессии SHALL переводить панель сессии на стартовый экран проекта. Архивная сессия с идущим фоновым ходом SHALL оставаться видимой по живому статусу (требование «Sessions sidebar shows live status for background sessions»), пока ход не завершится.
+
+#### Scenario: Архивная сессия уходит из списка
+
+- **WHEN** пользователь архивирует сессию из группы проекта
+- **THEN** она исчезает из основного списка и появляется в представлении «Archived» с действием `Unarchive`
+
+#### Scenario: Архив на агенте виден другому клиенту
+
+- **WHEN** агент подтвердил `sessionActions`, и пользователь архивирует сессию
+- **THEN** `Archive` идёт `_codelab/session/archive`, строка уходит в «Archived» из признака агента, и другой клиент того же агента после `session/list` видит её архивной
+
+#### Scenario: Архив без поддержки агента скрывает только здесь
+
+- **WHEN** агент не подтвердил `sessionActions`, и пользователь архивирует сессию
+- **THEN** строка уходит в «Archived» client-local (`archivedLocal`), `_codelab/session/archive` не отправляется, на другом клиенте сессия остаётся в основном списке
+
+#### Scenario: Unarchive возвращает в список
+
+- **WHEN** пользователь выбирает `Unarchive` для архивной сессии
+- **THEN** она возвращается в основной список группы проекта в порядке `updatedAt`
+
+#### Scenario: Архив активной сессии показывает стартовый экран
+
+- **WHEN** пользователь архивирует активную сессию
+- **THEN** панель сессии показывает стартовый экран проекта, активной сессии нет
+
+### Requirement: Непрочитанные фоновые сессии
+
+Строка фоновой (не активной) сессии SHALL нести признак «непрочитано» (точка, ключ `session-row-unread`), когда со времени последнего просмотра у неё завершился ход или появился pending approval (`SessionView.isUnread`). Активация сессии SHALL снимать признак. Признак SHALL выводиться в памяти из живого фонового статуса и НЕ SHALL персиститься между запусками в этой волне (design.md D9).
+
+#### Scenario: Завершение фонового хода помечает непрочитанным
+
+- **WHEN** у не активной сессии завершился ход
+- **THEN** её строка показывает признак «непрочитано»
+
+#### Scenario: Активация снимает признак
+
+- **WHEN** пользователь активирует сессию с признаком «непрочитано»
+- **THEN** признак снимается с её строки
+
+### Requirement: Переименование сессии в сайдбаре
+
+Пункт `Rename` SHALL открывать inline-правку или диалог (`session-rename-field`) с текущим заголовком; подтверждение SHALL вызывать `renameSession` (capability acp-client-kit), которое идёт by-id операцией провайдера `_codelab/session/rename` **без загрузки** сессии (design.md D1, D14). Ввод заголовка — клиентская UX, исполнение — агент. Переименование SHALL быть доступно для любой сессии из сайдбара, включая фоновую и занятую ходом: оно не поднимает транскрипт, не занимает слот хода целевой сессии и НЕ оставляет записи в ленте. Пустой или пробельный заголовок SHALL NOT отправляться: подтверждение недоступно.
+
+Успех SHALL обновлять заголовок в сайдбаре и в шапке панели сессии (если она активна) из живого `session_info_update` или следующего `session/list` (требование «Session pane header»), без второго источника истины. Сбой SHALL показывать InfoBar `session-rename-failed`: `Couldn't rename this session.` без текста исключения и путей; заголовок при этом остаётся прежним.
+
+#### Scenario: Переименование применяется без загрузки
+
+- **WHEN** пользователь переименовывает фоновую сессию в «Release prep» и подтверждает
+- **THEN** kit шлёт `_codelab/session/rename` по `sessionId`, сессия не загружается и не становится активной, строка сайдбара показывает «Release prep», записи в ленте нет
+
+#### Scenario: Пустой заголовок не отправляется
+
+- **WHEN** пользователь стирает весь текст заголовка в поле переименования
+- **THEN** подтверждение недоступно, запрос не отправляется
+
+### Requirement: Удаление сессии из сайдбара
+
+Пункт `Delete` SHALL открывать диалог подтверждения (`session-delete-dialog`), который называет заголовок сессии и предупреждает, что действие необратимо и стирает журнал сессии. Фокус по умолчанию SHALL быть на `Cancel` (`session-delete-cancel`); Enter SHALL NOT подтверждать удаление — подтверждение только явным выбором `Delete` (`session-delete-confirm`). Подтверждение SHALL вызывать `deleteSession` (capability acp-client-kit) — by-id операцию провайдера без загрузки сессии (D14). Успех SHALL убирать сессию из сайдбара; если она была активной — показывать стартовый экран проекта. Ошибку `sessionBusy` диалог SHALL показывать как InfoBar `session-delete-busy`: `Cancel the running turn before deleting this session.`, не удаляя сессию. Прочий сбой SHALL показывать InfoBar `session-delete-failed`: `Couldn't delete this session.` без текста исключения и путей.
+
+#### Scenario: Подтверждение удаляет сессию
+
+- **WHEN** пользователь открывает диалог удаления сессии «Old spike» и выбирает `Delete`
+- **THEN** вызывается `deleteSession`, сессия исчезает из сайдбара
+
+#### Scenario: Enter не подтверждает удаление
+
+- **WHEN** открыт диалог удаления, и пользователь нажимает Enter
+- **THEN** удаление не выполняется (фокус на `Cancel`), сессия остаётся в сайдбаре
+
+#### Scenario: Удаление занятой сессии подсказывает отменить ход
+
+- **WHEN** пользователь подтверждает удаление сессии, в которой идёт ход
+- **THEN** показан InfoBar `session-delete-busy`, сессия не удалена
+
+### Requirement: Вывод терминала в строке вызова
+Строка вызова SHALL показывать терминалы `ToolCallView.terminals` блоком под заголовком строки — по блоку на терминал, в порядке списка (design.md change `show-terminal-output-in-tool-call`, D9). Заголовок блока SHALL называть состояние: «Running» у работающего процесса, «Exited with code N» у вышедшего с кодом, «Terminated by SIGNAL» у завершённого сигналом, «Output unavailable» у `TerminalOutputView.unavailable`; у обрезанного вывода блок SHALL показывать пометку «Earlier output omitted». Тексты заголовка и пометки SHALL переводиться каталогом app.
+
+Пока процесс терминала работает, под свёрнутой строкой SHALL показываться заголовок блока и три последние строки вывода — независимо от статуса вызова, в том числе у вызова в статусе `Done` (фоновая команда, D10). Строка с терминалом SHALL быть раскрываемой; раскрытая строка SHALL показывать весь текст `TerminalOutputView` моноширинно в блоке высотой не больше 16 строк с прокруткой, прижатой к концу, пока пользователь не прокрутил блок вверх. У свёрнутой строки с вышедшим процессом вывод SHALL NOT показываться.
+
+Вывод терминала SHALL обновляться в той же строке, а не новой строкой ленты; изменение вывода SHALL NOT менять тег статуса вызова и SHALL NOT раскрывать или сворачивать строку. Виджет SHALL получать готовые строки и SHALL NOT разбирать ACP или сырой вывод.
+
+#### Scenario: Живой вывод команды
+- **WHEN** агент через терминал клиента выполняет `exec` с командой, печатающей строку раз в секунду, и встроил терминал в вызов
+- **THEN** под свёрнутой строкой «Run <команда>» с тегом «Running» стоит блок «Running» с тремя последними строками вывода, и они меняются по мере вывода, без новых строк ленты
+
+#### Scenario: Код выхода после release
+- **WHEN** команда терминала вышла с кодом 2, агент освободил терминал, а `content` вызова по-прежнему содержит блок терминала, и пользователь раскрывает строку
+- **THEN** раскрытая строка показывает блок «Exited with code 2» и весь хранимый вывод
+
+#### Scenario: Фоновая команда после завершения вызова
+- **WHEN** вызов `exec` с `run_in_background: true` завершился со статусом `completed`, его финальный кадр повторяет блок терминала, а процесс ещё работает
+- **THEN** в ленте одна строка этого вызова с тегом «Done», под ней блок «Running» с хвостом вывода, который продолжает обновляться
+
+#### Scenario: Терминал загруженной сессии
+- **WHEN** пользователь открывает сессию из списка, и реплей содержит вызов с блоком терминала
+- **THEN** раскрытая строка вызова показывает «Output unavailable», а лента не падает
+
+### Requirement: Вывод команд встроенного агента
+С профилем встроенного агента по умолчанию desktop SHALL открывать агента с `execThroughClient: true` и раннером терминалов из моста `codelab_embedded` (design.md change `show-embedded-exec-output`, D8). Вывод команд встроенного агента SHALL показываться в строке вызова по требованию «Вывод терминала в строке вызова» (change `show-terminal-output-in-tool-call`), как у внешнего агента через терминал клиента. Процесс команды НЕ SHALL получать окружение приложения целиком (embedded-agent «Запуск процесса хоста для клиента»). На хосте Windows встроенный агент исполняет команды локально (embedded-agent «Локальное исполнение и containment», design.md change `show-embedded-exec-output`, D13), и строка вызова показывает текст результата, как до этого change.
+
+#### Scenario: Обычная команда
+- **WHEN** встроенный агент выполняет `exec` с командой, печатающей строку раз в секунду
+- **THEN** под свёрнутой строкой «Run <команда>» стоит блок «Running» с тремя последними строками вывода, которые обновляются по мере вывода; после завершения строка показывает текст результата
+
+#### Scenario: Фоновая команда после ответа агента
+- **WHEN** встроенный агент запустил `exec` с `run_in_background: true`, ход завершился, а процесс продолжает печатать
+- **THEN** строка вызова с тегом «Done» показывает блок «Running» с обновляющимся хвостом вывода; после остановки задачи `job_kill` блок показывает «Terminated by SIGNAL» и сохраняет вывод
+
+### Requirement: Вывод фоновой задачи агента и остановка в строке вызова
+Строка вызова SHALL показывать `ToolCallView.backgroundOutput` (вывод фоновой задачи на машине агента, capability `acp-client-kit`, «Вывод фоновых задач в клиенте») тем же блоком и по тем же правилам, что терминалы `ToolCallView.terminals` в требовании «Вывод терминала в строке вызова» change `show-terminal-output-in-tool-call` (design.md change `stream-background-job-output`, D21): заголовки «Running», «Exited with code N», «Terminated by SIGNAL», «Output unavailable», пометка «Earlier output omitted»; три последние строки под свёрнутой строкой, пока задача работает, в том числе у вызова в статусе `Done`; весь текст в раскрытой строке в блоке не выше 16 строк с прокруткой, прижатой к концу. Блок фоновой задачи SHALL идти после блоков терминалов. Отдельной карточки или виджета для вывода фоновой задачи НЕ SHALL быть.
+
+Если `ToolCallView.canStopBackground` — `true`, строка SHALL показывать кнопку «Stop». Нажатие SHALL вызывать остановку задачи вызова через клиентское ядро; до ответа кнопка SHALL быть неактивна. Когда `canStopBackground` становится `false` (задача завершилась), кнопка SHALL пропадать. Ошибка остановки SHALL NOT менять строку и SHALL показываться существующим способом показа ошибок действий рабочего места. Тексты кнопки и блока SHALL переводиться каталогом app. Виджет SHALL получать доступность действия и готовые строки и SHALL NOT разбирать ACP, метки `_meta` или сырой вывод.
+
+Изменение вывода фоновой задачи SHALL NOT менять тег статуса вызова и SHALL NOT раскрывать или сворачивать строку.
+
+#### Scenario: Живой вывод задачи на машине агента
+- **WHEN** агент с локальным исполнением запустил `exec` с `run_in_background: true`, ход завершился, а процесс продолжает печатать строку раз в секунду
+- **THEN** в ленте одна строка этого вызова с тегом «Done» и кнопкой «Stop»; под ней блок «Running» с тремя последними строками вывода, которые меняются по мере вывода, без новых строк ленты
+
+#### Scenario: Остановка пользователем
+- **WHEN** пользователь нажимает «Stop» в строке работающей фоновой задачи
+- **THEN** кнопка неактивна до ответа агента; после выхода задачи блок показывает «Terminated by SIGTERM» (или иной сигнал выхода), вывод сохранён, кнопки «Stop» нет
+
+#### Scenario: Остановка задачи терминала клиента
+- **WHEN** фоновый `exec` идёт через терминал клиента, вызов несёт метку фоновой задачи, а процесс работает
+- **THEN** строка показывает блок терминала по требованию «Вывод терминала в строке вызова» и кнопку «Stop»; второго блока вывода нет
+
+#### Scenario: Терминал без метки фоновой задачи
+- **WHEN** агент встроил терминал в вызов без метки фоновой задачи (расширение `background` не согласовано)
+- **THEN** строка показывает блок терминала, кнопки «Stop» нет
+
+#### Scenario: Задача из журнала
+- **WHEN** пользователь открывает сессию из списка, и вызов фоновой задачи помечен как завершённый до перезапуска агента
+- **THEN** раскрытая строка показывает «Output unavailable», кнопки «Stop» нет, лента не падает
+
+### Requirement: Проект на машине агента
+
+Для явного удалённого профиля desktop SHALL использовать выбранный путь агента как проект, включая первое подключение, создание сессии, фокус и восстановление соединения. Проект SHALL быть заметно отмечен как удалённый, включая заголовок и контекст разрешения. Клиент НЕ SHALL обращаться по этому пути к локальному диску или передавать его в системные обработчики. Локальные команды выбора папки, открытия файлов, автодополнения путей и перетаскивания НЕ SHALL менять удалённую цель. UI SHALL предоставлять явный путь возврата к локальному профилю. Входящие ссылки на файлы SHALL оставаться текстом без запуска, включая абсолютные, относительные и `file:` ссылки. Обычные веб-ссылки сохраняют ограничения действующей политики.
+
+#### Scenario: Работа без локального проекта
+
+- **WHEN** выбран удалённый профиль и пользователь создаёт первую сессию в пустом окне
+- **THEN** системный выбор папки не вызывается, клиент отправляет `session/new` с удалённым путём и пустым массивом `mcpServers`, метка удалённой цели видна
+
+#### Scenario: Совпадающие пути
+
+- **WHEN** агент прислал расположение изменения и ссылку на файл, существующий также на диске клиента
+- **THEN** можно скопировать путь, но нет чтения, открытия редактора, навигации в локальное дерево, вызова shell или системного обработчика
+
+#### Scenario: Путь отвергнут агентом
+
+- **WHEN** создание или загрузка завершается отказом по папке
+- **THEN** desktop показывает ошибку и действие для выбора другого профиля, не создаёт папку на клиенте и не запускает другого агента
+
+#### Scenario: Переключение при ожидании ответа
+
+- **WHEN** в локальной сессии ожидается разрешение, а в настройках выбран удалённый профиль
+- **THEN** решение до смены соединения относится только к локальному запросу, отмена смены сохраняет состояние, после подтверждённой смены прежнее решение не отправляется новому агенту

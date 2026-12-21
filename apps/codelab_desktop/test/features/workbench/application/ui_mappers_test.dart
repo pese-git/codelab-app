@@ -260,6 +260,56 @@ void main() {
       expect(tool.status, CodeLabToolCallStatus.running);
     });
 
+    // unify-client-host-paths, задача 2.1: «Место вызова Windows в детали
+    // строки» — деталь относительна cwd в стиле Windows.
+    test('read with Windows path shows detail relative to cwd', () {
+      final rows = transcriptRowsOf(
+        const [
+          TranscriptItem.toolCall(
+            id: 't1/tool-call-1',
+            toolCallId: ToolCallId('call-1'),
+            title: 'Read',
+            details: ToolCallView(
+              kind: ToolKind.read,
+              status: ToolCallStatusView.succeeded,
+              rawInput: {'path': r'C:\proj\src\a.dart'},
+            ),
+          ),
+        ],
+        cwd: r'C:\proj',
+        approvalsEnabled: true,
+        onApprovalSelected: (_, _) {},
+        l10n: AppLocalizationsEn(),
+      );
+
+      expect((rows.single as CodeLabToolCallRow).detail, r'src\a.dart');
+    });
+
+    // unify-client-host-paths: путь приходит только в `ToolCallView.paths`
+    // (локации вызова), без `rawInput` — деталь всё равно относительна cwd.
+    test('Windows path from ToolCallView.paths gives relative detail', () {
+      final rows = transcriptRowsOf(
+        const [
+          TranscriptItem.toolCall(
+            id: 't1/tool-call-1',
+            toolCallId: ToolCallId('call-1'),
+            title: 'Read',
+            details: ToolCallView(
+              kind: ToolKind.read,
+              status: ToolCallStatusView.succeeded,
+              paths: [r'C:\proj\src\a.dart'],
+            ),
+          ),
+        ],
+        cwd: r'C:\proj',
+        approvalsEnabled: true,
+        onApprovalSelected: (_, _) {},
+        l10n: AppLocalizationsEn(),
+      );
+
+      expect((rows.single as CodeLabToolCallRow).detail, r'src\a.dart');
+    });
+
     test('only the last thought of a running turn is streaming', () {
       List<CodeLabTranscriptRow> rows({
         required bool isRunning,
@@ -997,6 +1047,57 @@ void main() {
       expect([for (final s in other.sessions) s.id], ['sa']);
       // Идущая сессия раскрывает свою группу (Q23).
       expect(other.expanded, isTrue);
+    });
+  });
+
+  // Красные тесты задачи 5.3 change `show-terminal-output-in-tool-call`
+  // (design.md D9): деление текста терминала на строки — в маппере, без
+  // хвостовой пустой строки; текст уже очищен `terminalDisplayText` в kit.
+  group('terminal text lines (show-terminal-output-in-tool-call, 5.3)', () {
+    List<String> linesOf(String text) {
+      final rows = transcriptRowsOf(
+        [
+          TranscriptItem.toolCall(
+            id: 't1/tool-call-1',
+            toolCallId: const ToolCallId('call-1'),
+            title: 'exec',
+            details: ToolCallView(
+              kind: ToolKind.execute,
+              status: ToolCallStatusView.running,
+              terminals: [
+                TerminalOutputView.available(
+                  terminalId: 'term-1',
+                  text: text,
+                  truncated: false,
+                  status: const TerminalStatusView.running(),
+                ),
+              ],
+            ),
+          ),
+        ],
+        cwd: '/work',
+        approvalsEnabled: true,
+        onApprovalSelected: (_, _) {},
+        l10n: AppLocalizationsEn(),
+      );
+      return (rows.single as CodeLabToolCallRow).terminals.single.lines;
+    }
+
+    test('splits on newlines and drops the trailing empty line', () {
+      expect(linesOf('one\ntwo\n'), ['one', 'two']);
+      expect(linesOf('one\ntwo'), ['one', 'two']);
+    });
+
+    test('keeps empty lines inside the text', () {
+      expect(linesOf('one\n\ntwo\n'), ['one', '', 'two']);
+    });
+
+    test('empty text gives no lines', () {
+      expect(linesOf(''), isEmpty);
+    });
+
+    test('a text of a single newline gives one empty line, not two', () {
+      expect(linesOf('\n'), ['']);
     });
   });
 }

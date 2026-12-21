@@ -1,4 +1,6 @@
 import 'package:codelab_agent_core/codelab_agent_core.dart';
+import 'package:codelab_agent_core/src/permissions/agent_config_paths.dart'
+    show AgentConfigScope;
 import 'package:codelab_agent_core/src/tools/builtin/edit.dart';
 import 'package:codelab_agent_core/src/tools/builtin/exec.dart';
 import 'package:codelab_agent_core/src/tools/builtin/read.dart';
@@ -86,9 +88,10 @@ void main() {
 
   test('without a gate and in autopilot the edit is denied', () async {
     final (headless, _) = await _harness();
+    final gate = FakeGate();
     final (autopilot, _) = await _harness(
       modeOverride: PermissionMode.autopilot,
-      gate: FakeGate(),
+      gate: gate,
     );
 
     final a = await headless.run('write', {
@@ -101,6 +104,12 @@ void main() {
       'newText': 'new',
     });
 
+    final c = await autopilot.run('write', {
+      'path': '.codelab/config.yaml',
+      'content': 'new',
+    }, id: 'call_2');
+    expect(gate.requests, isEmpty);
+    expect(textOf(c), _requiresHuman('write', '.codelab/config.yaml'));
     expect(textOf(a), _requiresHuman('write', '.codelab/agents/x.md'));
     expect(textOf(b), _requiresHuman('edit', '.codelab/config.yaml'));
   });
@@ -152,6 +161,91 @@ void main() {
   });
 
   group('paths from the host (agentConfigPaths, D8)', _hostPathsTests);
+  group(
+    'lexical form when realpath fails (unify-host-paths, D6)',
+    _realpathFailureTests,
+  );
+}
+
+/// Резолвер, у которого `realpath` любого пути — `Err(unsupported)`.
+///
+/// Почему: на Windows `resolveSymbolicLinks` может вернуть путь, который не
+/// представим в форме ядра (UNC, `\\?\Volume{…}`), и `LocalExecutionEnv.realpath`
+/// тогда отказывает (`HostPaths.toCoreResolved`, design.md change
+/// `unify-host-paths`, D3). Защита PERM-11 не должна терять путь из-за этого.
+final class _NoRealpath implements PathResolver {
+  @override
+  Future<Result<String, FileError>> realpath(String path) async =>
+      Err(FileError(FileErrorCode.unsupported, path));
+}
+
+// Характеризационные тесты PERM-11 (spec agent-configuration, сценарий
+// «Лексическая форма PERM-11 при ошибке realpath»; design.md change
+// `unify-host-paths`, D6 «Ошибка realpath»): код `AgentConfigScope` не
+// меняется, тесты закрепляют, что при отказе `realpath` защищается
+// лексическая форма пути и его предков.
+void _realpathFailureTests() {
+  const protectedFile = '/c/proj/.codelab/config.local.yaml';
+
+  test('the lexical form and its ancestors stay protected', () async {
+    final scope = await AgentConfigScope.resolve(
+      AgentConfigPaths(paths: const [protectedFile]),
+      _NoRealpath(),
+    );
+
+    expect(scope.covers(protectedFile), isTrue);
+    expect(scope.isAncestor('/c/proj/.codelab'), isTrue);
+    expect(scope.isAncestor('/c/proj'), isTrue);
+    expect(scope.isAncestor('/c'), isTrue);
+    expect(scope.covers('/c/proj/.codelab/other.yaml'), isFalse);
+    // Каноническая форма цели при ошибке тоже остаётся лексической.
+    await scope.canonicalizeSeen(_NoRealpath());
+    expect(scope.covers(protectedFile), isTrue);
+  });
+
+  test('the canonical form of a path is its lexical form', () async {
+    expect(
+      await AgentConfigScope.canonicalForm(_NoRealpath(), protectedFile),
+      protectedFile,
+    );
+  });
+
+  test(
+    'write stays a PERM-11 call: a human is asked, autopilot denies',
+    () async {
+      final config = AgentConfigPaths(paths: const [protectedFile]);
+      final gate = FakeGate();
+      final (asking, _) = await _hostHarness(
+        gate: gate,
+        config: config,
+        cwd: '/c/proj',
+        policyResolver: _NoRealpath(),
+      );
+      final (autopilot, _) = await _hostHarness(
+        modeOverride: PermissionMode.autopilot,
+        gate: FakeGate(),
+        config: config,
+        cwd: '/c/proj',
+        policyResolver: _NoRealpath(),
+      );
+
+      await asking.run('write', {
+        'path': '.codelab/config.local.yaml',
+        'content': 'x',
+      });
+      final denied = await autopilot.run('write', {
+        'path': '.codelab/config.local.yaml',
+        'content': 'x',
+      });
+
+      expect(gate.requests, hasLength(1));
+      expect(gate.requests.single.allowAlwaysOffered, isFalse);
+      expect(
+        textOf(denied),
+        _requiresHuman('write', '.codelab/config.local.yaml'),
+      );
+    },
+  );
 }
 
 // Пути конфигурации агента от хоста (PERM-11, §7.6.1, design.md change
@@ -190,6 +284,7 @@ Future<(PolicyHarness, ResolvingEnv)> _hostHarness({
   bool withConfig = true,
   Map<String, String>? links,
   String cwd = '/proj',
+  PathResolver? policyResolver,
 }) async {
   final memory = MemoryExecutionEnv(cwd: cwd);
   final env = ResolvingEnv(memory, links: links ?? {});
@@ -205,7 +300,7 @@ Future<(PolicyHarness, ResolvingEnv)> _hostHarness({
     modeOverride: modeOverride,
     gate: gate,
     agentConfigPaths: withConfig ? config ?? _hostConfig() : null,
-    pathResolver: env,
+    pathResolver: policyResolver ?? env,
   );
   return (p, env);
 }
@@ -240,6 +335,10 @@ void _hostPathsTests() {
       }
 
       expect(gate.requests, hasLength(targets.length * 2));
+      expect(
+        gate.requests.map((r) => r.criticalLabel),
+        everyElement('write to agent configuration'),
+      );
       expect(
         gate.requests.map((r) => r.allowAlwaysOffered),
         everyElement(isFalse),

@@ -56,9 +56,9 @@ final class PermissionRequest {
   /// For example `critical command: recursive delete of a protected path`.
   final String? reason;
 
-  /// Метка правила критической команды (§7.6), например
-  /// `recursive delete of a protected path`; `null` — команда не
-  /// критическая. ACP-адаптер ставит по ней `_meta.codelab.critical` (§7.8).
+  /// Метка критической команды (§7.6) или правки конфигурации агента
+  /// (§7.6.1, PERM-11). ACP-адаптер ставит по ней `_meta.codelab.critical`
+  /// (§7.8). У обычного запроса метка отсутствует.
   final String? criticalLabel;
 
   /// `false` for critical patterns.

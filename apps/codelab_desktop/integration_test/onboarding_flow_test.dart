@@ -18,8 +18,7 @@
 // устройстве или симуляторе его запускает `release/<version>` скриптом
 // `test:e2e:app:onboarding` (AGENTS.md §21; веха M4, design.md D17). Настоящие
 // `~/.codelab` и хранилище ОС не затрагиваются. Встроенному агенту нужен
-// настоящий открыватель на временном `CODELAB_HOME`, поэтому в режиме
-// `CODELAB_E2E_AGENT=embedded` (сценарий модели) тест пропускается.
+// настоящий открыватель на временном `CODELAB_HOME` во всех режимах.
 
 import 'dart:io';
 
@@ -82,9 +81,11 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'first run: wizard saves the provider, the Open a project step opens the '
-    'workbench, the agent starts once in the chosen folder without the Add '
-    'provider banner, the log has no key and no paths',
+    DesktopScenario.homeOnboarding.title(
+      'first run: wizard saves the provider, the Open a project step opens the '
+      'workbench, the agent starts once in the chosen folder without the Add '
+      'provider banner, the log has no key and no paths',
+    ),
     (tester) async {
       // Пустые `shared_preferences`: флага нет, onboarding должен показаться.
       SharedPreferences.setMockInitialValues({});
@@ -106,11 +107,12 @@ void main() {
       );
       addTearDown(() => project.delete(recursive: true));
 
-      final secrets = await E2eAgent.current.openFileSecrets();
+      final secrets = await E2eAgent.current.openFileSecrets(localHome: true);
       final home = File(E2eAgent.current.profilesPath).parent.path;
 
       await tester.pumpWidget(
         E2eAgent.current.bootstrap(
+          localHome: true,
           profileSecrets: secrets,
           onboarding: OnboardingStart.fromLoad(load),
           projectFolderPicker: _FixedFolderPicker(project.path),
@@ -155,7 +157,7 @@ void main() {
       expect(config, isNot(contains(_marker)));
       final access = await ClientSecretAccess.open(
         codelabHome: home,
-        environment: {...Platform.environment, 'CODELAB_HOME': home},
+        environment: E2eAgent.current.localEnvironment,
         logger: CodeLabEmbeddedLogger(),
       );
       expect(await access.isSet('codelab/local-${server.port}'), isTrue);
@@ -239,6 +241,6 @@ void main() {
       await tester.pumpAndSettle();
       await closeCodeLabRootScope();
     },
-    skip: E2eAgent.current.kind == E2eAgentKind.embedded,
+    skip: E2eAgent.current.skipFileSecrets,
   );
 }

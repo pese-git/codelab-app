@@ -97,6 +97,14 @@ AI-agent НЕ ДОЛЖЕН придумывать новую classification са
 
 Требование — spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Review-first изменения»: что клиент показывает до ответа на `session/request_permission`, исключение для `fs/*` и `terminal/*` и сценарий «Запись файла без одобрения клиента».
 
+**Встроенный агент и `terminal/*`** (change `show-embedded-exec-output`, D1, D2, D4, D6, D12). При `execThroughClient` встроенный агент шлёт `terminal/*` клиенту того же процесса по `InProcessAcpLink`, и исключение действует без изменений: клиентского одобрения нет, разрешение спрашивает агент (`session/request_permission` до `terminal/create`, PERM-1). Containment двойной — `BoundedEnv` ядра до запроса и проверка `cwd` клиентом до запуска; так как клиент и агент — один процесс, проверка клиента повторная, а не независимая. Отличия от внешнего агента:
+
+* процесс запускает не раннер приложения (`IoTerminalProcessRunner` с наследуемым окружением приложения), а раннер хоста из моста `codelab_embedded` (`hostProcessLauncher`): минимальное окружение плюс явный `env` запроса (ENV-6), поэтому переменные процесса агента, которые конфиг подставляет в ключи провайдеров, в команду не попадают; остановка — дерево процессов (ENV-5);
+* встроенный профиль без раннера моста объявляет `terminal: false` (`NoTerminalRunner`), и агент исполняет сам: подставить раннер приложения встроенному агенту нельзя ни по ошибке проводки, ни по умолчанию;
+* при `permissions.exec_sandbox: required` встроенный агент исполняет локально с песочницей записи ОС: защищаемые пути и снятие защиты по одобренному `toolCallId` (PERM-4, PERM-11) не передать через `terminal/create`. При `auto` и `off` команды через клиента идут без песочницы, только с проверкой ядра до запроса (решение пользователя Q5). Пока ключа нет (change `add-exec-os-write-sandbox` не влит), правило не действует;
+* `exec` с `cwd` в каталоге навыка вне рабочей папки при исполнении через клиента отклоняется инструментом ядра до запроса (`execOnHost: false`): клиент такой `cwd` всё равно отклонил бы;
+* диагностика клиента о запуске `terminal/create` пишет `sessionId`, `terminalId`, `command` и `cwd`, но не `args` и `env`: у встроенного и внешнего агента команда модели целиком лежит в `args` (§44).
+
 ### Терминал пользователя — не действие агента
 
 Панель Terminal десктопного клиента (D-28; change [`add-integrated-terminal`](../../openspec/changes/archive/2026-11-22-add-integrated-terminal/design.md), D8) запускает интерактивный shell **пользователя**. Формально это «shell/process execution» из списка выше, но permission policy охраняет действия агента, а не человека: policy не решает, можно ли человеку набрать команду в собственном shell.
@@ -610,7 +618,7 @@ Duplicate/replayed tool call не должен показывать второй
 
 Нужна deduplication по stable identity.
 
-В коде повторный `session/request_permission` с тем же id JSON-RPC не создаёт второго ожидающего одобрения. Требование — spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Поток разрешений ACP». Ответ `cancelled` на запрос, пришедший во время отмены хода, задаёт spec [`acp-protocol-client`](../../openspec/specs/acp-protocol-client/spec.md) «Отмена prompt turn» (сценарий «Запрос разрешения во время отмены»). Запрос без активного хода `_handlePermissionRequest` тоже отвечает `cancelled`, но ни требования, ни теста на этот случай нет — кандидат (design.md change [`align-cross-cutting-specs`](../../openspec/changes/align-cross-cutting-specs/design.md), D14).
+В коде повторный `session/request_permission` с тем же id JSON-RPC не создаёт второго ожидающего одобрения. Требование — spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Поток разрешений ACP». Ответ `cancelled` на запрос, пришедший во время отмены хода, задаёт spec [`acp-protocol-client`](../../openspec/specs/acp-protocol-client/spec.md) «Отмена prompt turn» (сценарий «Запрос разрешения во время отмены»). Запрос без активного хода `_handlePermissionRequest` тоже отвечает `cancelled`, но ни требования, ни теста на этот случай нет — кандидат (design.md change [`align-cross-cutting-specs`](../../openspec/changes/archive/2026-12-07-align-cross-cutting-specs/design.md), D14).
 
 ---
 
@@ -800,7 +808,7 @@ deny
 allow because policy failed
 ```
 
-В коде клиента внутренняя ошибка обработки `session/request_permission` (`_handlePermissionRequest`, `acp_client_application.dart`) даёт ответ `cancelled` и диагностику `Failed to handle ACP permission request.`. Требование — spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Поток разрешений ACP», сценарий «Внутренняя ошибка обработки запроса разрешения» (тест «answers cancelled when handling a permission request fails internally», `application_use_cases_test.dart`; change [`align-cross-cutting-specs`](../../openspec/changes/align-cross-cutting-specs/design.md), D10).
+В коде клиента внутренняя ошибка обработки `session/request_permission` (`_handlePermissionRequest`, `acp_client_application.dart`) даёт ответ `cancelled` и диагностику `Failed to handle ACP permission request.`. Требование — spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Поток разрешений ACP», сценарий «Внутренняя ошибка обработки запроса разрешения» (тест «answers cancelled when handling a permission request fails internally», `application_use_cases_test.dart`; change [`align-cross-cutting-specs`](../../openspec/changes/archive/2026-12-07-align-cross-cutting-specs/design.md), D10).
 
 ---
 
@@ -1086,7 +1094,7 @@ evaluate policy
 * Проектный конфиг (`agent-core/15-configuration.md` §15.3): `permissions.mode` из `<проект>/.codelab/config.yaml` только ужесточает режим нижних слоёв — независимо от доверия к проекту. Пока проект не в `trusted_projects`, то же правило действует для `config.local.yaml`, `permissions.deny` добавляется к спискам нижних слоёв, а `permissions.tools.<t>` применяется, только если он строже нижних слоёв.
 * Нет `PermissionGate` (ядро без ACP-клиента и без UI) — любое «спросить» превращается в отказ `no approval interface is available` (PERM-5, fail closed, §7.7 п. 1). Это не `autopilot`: без gate отклоняется всё, что требует вопроса; общее с `autopilot` только то, что правка конфигурации агента отклоняется без вопроса (`PermissionPolicy`, ветка PERM-11). Headless-запуск `codelab -p` — ACP-клиент, gate у агента есть; CLI отвечает по `--approve`: `reject` по умолчанию, `read-only` и `allow-all` задаёт пользователь явно, критические запросы отклоняются при любой политике.
 * Неизвестная опасная capability запрещена по умолчанию (раздел 12): инструмент без явного уровня получает `exec` (§7.3 `agent-core/07-permissions.md`, «команды и всё неизвестное (MCP)»). Поэтому в `plan` он запрещён, в `ask`, `standard` и `accept-edits` спрашивается; без вопроса он выполняется только в явно выбранных `bypass` и `autopilot`.
-* Правка конфигурационных файлов самого агента спрашивается в любом режиме, не принимает «разрешить всегда» и в `autopilot` отклоняется без вопроса (PERM-11).
+* Правка конфигурационных файлов самого агента спрашивается в любом режиме, не принимает «разрешить всегда» и в `autopilot` отклоняется без вопроса (PERM-11). Вопрос критический — та же пометка `_meta.codelab.critical` с меткой `write to agent configuration`, что у записи в конфигурацию через `exec`, поэтому headless `allow-all` его отклоняет (change `mark-agent-config-edits-critical`).
 
 ### Что показывает и возвращает клиент
 
@@ -1094,6 +1102,6 @@ evaluate policy
 * Решение относится к одному `toolCallId`; повторный или поздний ответ игнорируется (PERM-4 агента, PERM-003/004 этого документа). `cancelled` — отказ, он не завершает ход (PERM-7).
 * Для критической команды варианта `allow_always` нет; клиент не должен подставлять его сам (PERM-9).
 * «Всегда» живёт до закрытия сессии и в журнал не пишется: после `session/load` агент спросит снова. Хранение стабильных разрешений на стороне клиента этим не отменяется и описано в разделах 23–24.
-* Встроенный агент использует тот же путь: запрос идёт по `InProcessAcpLink`, клиентский слой не знает, встроен агент или внешний, а отдельного обхода одобрения у встроенного режима нет.
+* Встроенный агент использует тот же путь: запрос идёт по `InProcessAcpLink`, клиентский слой не знает, встроен агент или внешний, а отдельного обхода одобрения у встроенного режима нет. Это верно и для команд, которые встроенный агент исполняет через `terminal/*` клиента (`execThroughClient`, раздел 2, «Встроенный агент и `terminal/*`»): раннер терминалов соединения выбирает composition root, а не policy.
 
 Подробности: `docs/architecture/proposals/agent-core/07-permissions.md` (§7.8 `AcpPermissionGate`, §7.9 инварианты PERM-1…PERM-11).

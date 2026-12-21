@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart' as acp;
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 
+import '../terminal_events.dart';
 import 'outbound_queue.dart';
 import 'pending_requests.dart';
 
@@ -25,13 +26,36 @@ final class ClientRequests {
     required OutboundQueue outbound,
     required PendingRequests pending,
     required Clock clock,
+    Logger? logger,
   }) : _outbound = outbound,
        _pending = pending,
-       _clock = clock;
+       _clock = clock,
+       streams = TerminalStreams(logger: logger) {
+    // Потоки `terminalEvents` не переживают соединение (design.md change
+    // `stream-background-job-output`, D4): новое соединение их не наследует.
+    unawaited(_pending.closed.then((_) => streams.clear()));
+  }
 
   final OutboundQueue _outbound;
   final PendingRequests _pending;
   final Clock _clock;
+
+  /// Реестр потоков `terminalEvents` этого соединения (D4): `stream` →
+  /// приёмник фоновой задачи; очищается при закрытии соединения.
+  final TerminalStreams streams;
+
+  /// Завершается, когда соединение этих запросов закрыто.
+  ///
+  /// Почему: терминал фоновой задачи принадлежит соединению, которое его
+  /// создало (design.md change `add-background-jobs`, D15.1, D15.4); процесс
+  /// задачи захватывает эти запросы при запуске и по сигналу сразу сообщает
+  /// менеджеру `lost`, не дожидаясь очередного опроса. Как использовать:
+  /// `requests.disconnected.then(...)`; сигнал один на соединение и не
+  /// переключается на запросы нового соединения после `reattach`.
+  Future<void> get disconnected => _pending.closed;
+
+  /// Соединение уже закрыто: запросы по нему не отправляются (кадра нет).
+  bool get isDisconnected => _pending.isClosed;
 
   /// Отправляет запрос [method] с id `<prefix>-<n>` и возвращает `result`
   /// ответа как JSON. [timeout] — `null` без собственного таймаута;

@@ -20,6 +20,8 @@ import 'package:codelab_client_core/codelab_client_core.dart'
         ProfileTokenRef,
         WebSocketProfile,
         WorkspaceState,
+        ProfileWorkspace,
+        WorkspaceTarget,
         usableStoredProfiles;
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -27,6 +29,7 @@ import '../../../app/language/app_language_cubit.dart' show AppStrings;
 import '../../../core/platform/connection_preferences.dart';
 import '../../../l10n/app_localizations.dart';
 import 'connection_commands.dart';
+import 'default_profile_resolver.dart';
 import 'connection_settings_state.dart';
 import 'embedded_profile.dart';
 import 'profiles_unavailable.dart';
@@ -141,7 +144,7 @@ class ConnectionSettingsCubit extends Cubit<ConnectionSettingsState> {
 
   // Загруженные данные; состояние собирается из них и из `WorkspaceState`.
   List<ConnectionProfile> _stored = const [];
-  var _defaultId = embeddedProfileId;
+  String? _defaultId = embeddedProfileId;
   var _ignoredDefault = false;
   ConnectionSettingsFailure? _failure;
   var _readable = false;
@@ -187,7 +190,7 @@ class ConnectionSettingsCubit extends Cubit<ConnectionSettingsState> {
     } on Object catch (error) {
       loadError = error;
     }
-    var savedDefault = await _readOrNull(_preferences.loadDefaultProfileId);
+    final savedDefault = await _readOrNull(_preferences.loadDefaultProfileId);
     if (isClosed || attempt != _loadAttempt) {
       return;
     }
@@ -196,7 +199,9 @@ class ConnectionSettingsCubit extends Cubit<ConnectionSettingsState> {
       _readable = false;
       _stored = const [];
       _ignoredDefault = false;
-      _defaultId = embeddedProfileId;
+      _defaultId = savedDefault?.startsWith('remote:') == true
+          ? null
+          : embeddedProfileId;
       _unreadableReason = _reasonOf(loadError!);
       // Один раз за жизнь страницы: после каждой собственной записи файл
       // перечитывается, и событие повторялось бы.
@@ -213,13 +218,20 @@ class ConnectionSettingsCubit extends Cubit<ConnectionSettingsState> {
 
     final (:usable, :ignoredDefault) = usableStoredProfiles(loaded);
     final secretStatus = await _loadSecretStatus(usable);
-    if (savedDefault != null &&
-        savedDefault != embeddedProfileId &&
-        !usable.any((profile) => profile.id == savedDefault)) {
-      // Профиль удалили (например, из CLI): выбор без профиля сбрасывается.
-      await _tryDropDefault();
-      _logger?.info('connection_profile.default_reset');
-      savedDefault = null;
+    String? selectedDefault = embeddedProfileId;
+    if (savedDefault != null && savedDefault != embeddedProfileId) {
+      try {
+        final profile = storedDefault(savedDefault, usable);
+        if (profile == null) {
+          if (isClosed || attempt != _loadAttempt) return;
+          await _tryDropDefault();
+          _logger?.info('connection_profile.default_reset');
+        } else {
+          selectedDefault = profile.id;
+        }
+      } on DefaultProfileUnavailable {
+        selectedDefault = null;
+      }
     }
     if (isClosed || attempt != _loadAttempt) {
       return;
@@ -227,7 +239,7 @@ class ConnectionSettingsCubit extends Cubit<ConnectionSettingsState> {
     _readable = true;
     _stored = usable;
     _secretSet = secretStatus;
-    _defaultId = savedDefault ?? embeddedProfileId;
+    _defaultId = selectedDefault;
     _ignoredDefault = ignoredDefault;
     _failure = null;
     if (ignoredDefault && !_ignoredReported) {
@@ -258,7 +270,11 @@ class ConnectionSettingsCubit extends Cubit<ConnectionSettingsState> {
     }
     try {
       await _preferences.saveDefaultProfileId(
-        id == embeddedProfileId ? null : id,
+        id == embeddedProfileId
+            ? null
+            : defaultProfileKey(
+                _stored.firstWhere((profile) => profile.id == id),
+              ),
       );
     } on Object catch (error) {
       _fail(id, error.runtimeType.toString(), stage: 'default');
@@ -502,10 +518,20 @@ class ConnectionSettingsCubit extends Cubit<ConnectionSettingsState> {
     // (D18). Это разные профили, пока пользователь не нажал «Restart agent».
     final running = _commands.runningProfile;
     final attempt = workspace.profile;
+    // При возврате с удалённого проекта папку спросит ConnectionCubit.
+    final restartAvailable =
+        _commands.restartDirectory != null ||
+        target?.isRemote == true ||
+        (target?.isRemote == false &&
+            (running?.isRemote == true || attempt?.isRemote == true));
     final live =
         workspace.connection is Connected ||
         workspace.connection is Reconnecting;
-    final current = live && running != null && attempt?.id == running.id
+    final current =
+        live &&
+            running != null &&
+            attempt?.id == running.id &&
+            running.sameWorkspaceAs(attempt)
         ? running
         : null;
     bool selected(String id) => target?.id == id;
@@ -535,7 +561,7 @@ class ConnectionSettingsCubit extends Cubit<ConnectionSettingsState> {
           restartTarget: target,
           currentProfile: current,
           connection: workspace.connection,
-          restartAvailable: _commands.restartDirectory != null,
+          restartAvailable: restartAvailable,
           l10n: l10n,
           path: _profilesPath,
           reason: _unreadableReason,
@@ -552,9 +578,12 @@ class ConnectionSettingsCubit extends Cubit<ConnectionSettingsState> {
           l10n: l10n,
           token: profile is WebSocketProfile ? _tokenView(profile) : null,
           isDefault: _defaultId == profile.id,
-          isCurrent: current?.id == profile.id,
-          isSelected: selected(profile.id),
-          status: statusOf(profile.id),
+          isCurrent:
+              current?.id == profile.id && profile.sameWorkspaceAs(current),
+          isSelected: selected(profile.id) && profile.sameWorkspaceAs(target),
+          status: profile.sameWorkspaceAs(attempt)
+              ? statusOf(profile.id)
+              : null,
         ),
     ];
     if (current != null &&
@@ -577,7 +606,7 @@ class ConnectionSettingsCubit extends Cubit<ConnectionSettingsState> {
         restartTarget: target,
         currentProfile: current,
         connection: workspace.connection,
-        restartAvailable: _commands.restartDirectory != null,
+        restartAvailable: restartAvailable,
         l10n: l10n,
         ignoredDefaultEntry: _ignoredDefault,
         failure: _failure,

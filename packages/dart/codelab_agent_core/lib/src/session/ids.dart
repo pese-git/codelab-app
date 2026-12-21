@@ -48,3 +48,13 @@ String newRecordId(IdGenerator ids, bool Function(String id) taken) {
     }
   }
 }
+
+/// `value` — `SessionId` в формате ULID: 26 символов алфавита Crockford
+/// ([crockfordAlphabet]).
+///
+/// Почему отдельная проверка: id операций по id (`rename`, `archive`,
+/// `delete`) приходит от клиента и идёт к хранилищу, которое ищет журнал по
+/// суффиксу имени; строка вида `../x` не должна дойти до файловой системы
+/// (DEL-3, agent-sessions «Идентификаторы и дерево записей»).
+bool isSessionIdFormat(String value) =>
+    value.length == 26 && value.split('').every(crockfordAlphabet.contains);

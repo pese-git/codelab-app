@@ -42,13 +42,20 @@ SITE_URL=https://openidealab.com npm run build
 ```
 
 ### 2. Соберите и отправьте образ в реестр (Harbor)
-Убедитесь, что вы авторизованы в реестре (`docker login ://example.com`), и выполните команду из папки `site/`:
+Задайте адрес реестра (`harbor.example.com` — пример, подставьте свой) и авторизуйтесь в нём:
+
+```bash
+REGISTRY=harbor.example.com
+docker login "$REGISTRY"
+```
+
+Затем в той же сессии терминала выполните команду из папки `site/`:
 
 ```bash
 docker buildx build \
   --platform linux/amd64 \
-  -t ://example.com/codelab/website:0.2.0-landing \
-  -t ://example.com/codelab/website:latest \
+  -t "$REGISTRY/codelab/website:0.2.0-landing" \
+  -t "$REGISTRY/codelab/website:latest" \
   --push \
   .
 ```

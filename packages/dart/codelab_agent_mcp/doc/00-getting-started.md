@@ -47,11 +47,11 @@ fvm dart test test/supervisor/mcp_reconnect_test.dart --name "delays"
 {"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{…}}}
 ```
 
-Записи лога того же подключения:
+Пример записей для такого подключения с источником `session`.
 
 ```text
 info mcp.server.era {"session_id":"s1","server":"fake","transport":"stdio","era":"modern","protocol_version":"2026-07-28","probe":"discover_result"}
-info mcp.server.connect {"session_id":"s1","server":"fake","transport":"stdio","era":"modern","protocol_version":"2026-07-28","server_info":{"name":"fake-mcp-server","version":"1.0.0"},"tools":1,"duration_ms":0}
+info mcp.server.connect {"session_id":"s1","server":"fake","transport":"stdio","origin":"session","era":"modern","protocol_version":"2026-07-28","server_info":{"name":"fake-mcp-server","version":"1.0.0"},"tools":1,"duration_ms":0}
 ```
 
 Тот же клиент против `FakeMcpServer(era: FakeMcpEra.legacy, …)`. Клиент пробует `server/discover`, не получает ответа modern и переходит на `initialize`:

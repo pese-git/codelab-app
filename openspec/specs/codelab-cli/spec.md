@@ -35,7 +35,7 @@ Id `embedded` и `default` зарезервированы (`reservedProfileIds` 
 
 Токен WebSocket-профиля SHALL разрешать общий источник kit `ProfileSecretSource` по правилу `ProfileTokenRef` (design.md change `add-app-settings-shell`, D15). Ссылка `env:<NAME>` читает переменную окружения процесса для любого допустимого имени, поэтому профиль, созданный в codelab-app со ссылкой `env:DEVBOX_TOKEN`, работает в CLI. Ссылка `secret:<имя>` читает секрет из того же хранилища секретов агента, что codelab-app (`ClientSecretAccess` через `codelab_setup/io.dart`, порт `ProfileSecrets`; design.md change `add-provider-setup-ui`, D4, D13): переменная `CODELAB_SECRET_<…>`, затем бэкенд `secrets.backend`. Пустая или отсутствующая переменная, отсутствующий секрет и ссылка другого вида дают подключение без токена, как раньше. Для отсутствующего секрета `secret:` CLI SHALL перед подключением писать в stderr `codelab: profile <id> has no stored secret value; connecting without a token.` (с `--verbose` — и событие `connection_profile.token_secret_missing` с единственным полем `profile_id`; design.md change `add-provider-setup-ui`, D13). Правило одно для REPL, `--ui tui`, `-p` и `codelab test-scenario`: драйвер фикстур читает `secret:` из того же хранилища (`ClientSecretAccess`). У `codelab test-scenario` нет флага `--verbose`, поэтому драйвер фикстур выводит только строку предупреждения в stderr, без события журнала. Значение токена в stdout, stderr и журнал НЕ SHALL попадать. `codelab profiles show` SHALL печатать `token: env <NAME>`, `token: secret <имя> (set)` или `token: secret <имя> (missing)` (наличие — без чтения значения). Значение ссылки другого вида НЕ SHALL выводиться: `codelab profiles show` печатает `token: unrecognized token reference (not supported in this version)`, а диагностика называет только id профиля.
 
-Команда `codelab profiles list|show <id>|add <id> <значение --agent>|remove <id>` SHALL работать без запуска агента; значение токена в `profiles.json` НЕ SHALL записываться. Id нового профиля в `profiles add` SHALL проходить общее правило kit `isValidProfileId` (`^[a-z0-9][a-z0-9._-]{0,63}$`); нарушение — код `64` с текстом правила. Профили, сохранённые раньше с другими id (например, с заглавными буквами), SHALL читаться, показываться и выбираться `-a <id>` как прежде, а формат `profiles.json` НЕ SHALL меняться. `embedded` в `profiles add` — ни как id, ни как значение — SHALL давать код `64` и `embedded is built in; use --agent embedded`; `default` — так же, код `64` и `default is the built-in agent; use --agent embedded`. Ошибка подключения SHALL давать понятное сообщение в stderr и код `1` (U-06); stdio-профиль в нём описывается командой и числом аргументов, без их значений (требование «Аргументы stdio-профиля в выводе CLI»).
+Команда `codelab profiles list|show <id>|add <id> <значение --agent>|remove <id>` SHALL работать без запуска агента; значение токена в `profiles.json` НЕ SHALL записываться. Id нового профиля в `profiles add` SHALL проходить общее правило kit `isValidProfileId` (`^[a-z0-9][a-z0-9._-]{0,63}$`); нарушение — код `64` с текстом правила. Профили, сохранённые раньше с другими id (например, с заглавными буквами), SHALL читаться, показываться и выбираться `-a <id>` как прежде, а формат их локальных записей НЕ SHALL меняться. Новые удалённые записи SHALL добавляться по требованию «Хранилище удалённых профилей» спецификации acp-client-kit. `embedded` в `profiles add` — ни как id, ни как значение — SHALL давать код `64` и `embedded is built in; use --agent embedded`; `default` — так же, код `64` и `default is the built-in agent; use --agent embedded`. Ошибка подключения SHALL давать понятное сообщение в stderr и код `1` (U-06); stdio-профиль в нём описывается командой и числом аргументов, без их значений (требование «Аргументы stdio-профиля в выводе CLI»).
 
 #### Scenario: Без профиля по умолчанию запускается встроенный агент
 - **WHEN** CLI из тестовой точки входа со сценарием модели (design.md change `add-embedded-agent-mode`, D8) запускается как `codelab -p hi` с временным `CODELAB_HOME` без `profiles.json`
@@ -196,7 +196,16 @@ REPL SHALL печатать ответ агента по мере прихода
 - **THEN** печатается `queued: 1`, а после `end_turn` агент получает `session/prompt` с `second`
 
 ### Requirement: Сессии в REPL
-REPL SHALL создавать новую сессию в `--cwd` (по умолчанию — текущая папка) или загружать сессию по `--resume <id>` (`session/load`) или последнюю сессию папки по `--continue` (`session/list`). `/sessions` SHALL печатать сессии папки с номерами и заголовками из `SessionSummaryView`; `/resume <n или id>` — загружать сессию; `/new` — создавать новую в той же папке; `/reconnect` — переподключаться и перезагружать активную сессию; `/profile <id>` — подключаться к другому профилю. Без поддержки `session/load` у агента `--resume`, `--continue` и `/resume` SHALL давать сообщение без запроса.
+REPL SHALL создавать новую сессию в папке удалённого профиля, а в локальном режиме в `--cwd` (по умолчанию — текущая папка) или загружать сессию по `--resume <id>` (`session/load`) или последнюю сессию папки по `--continue` (`session/list`). `/sessions` SHALL печатать сессии папки с номерами и заголовками из `SessionSummaryView`; `/resume <n или id>` — загружать сессию; `/new` — создавать новую в той же папке; `/reconnect` — переподключаться и перезагружать активную сессию; `/profile <id> [--confirm]` — подключаться к другому профилю. Без поддержки `session/load` у агента `--resume`, `--continue` и `/resume` SHALL давать сообщение без запроса.
+
+При смене назначения в REPL и TUI, если есть неотправленный ввод или хотя бы в одной открытой сессии идёт работа, есть очередь промптов либо ожидается одобрение, клиент SHALL требовать явного подтверждения командой `/profile <id> --confirm`.
+
+#### Scenario: Подтверждение смены назначения при активном ходе
+- **GIVEN** идёт ход, следующий промпт стоит в очереди, профиль `build` ведёт к другому удалённому проекту
+- **WHEN** пользователь вводит `/profile build`
+- **THEN** клиент сохраняет подключение, ход и очередь, предупреждает о потере состояния и возможном продолжении работы на сервере и подсказывает синтаксис `/profile <id> --confirm`
+- **WHEN** пользователь вводит `/profile build --confirm`
+- **THEN** клиент переключается на `build` без переноса прежних сессий, очереди и ответов на запросы разрешений
 
 #### Scenario: Продолжить последнюю сессию
 - **WHEN** в папке есть две сессии, и запускается `codelab --continue`
@@ -782,6 +791,8 @@ REPL SHALL печатать план (требование «Рендер ход
 - **THEN** строка статуса не содержит символа ESC (`0x1B`) и других управляющих символов C0 и C1
 
 ### Requirement: Недавние проекты CLI
+Требование записи применяется только в локальном режиме. В удалённом режиме CLI НЕ SHALL записывать проект в список недавних, даже если такой же каталог есть на клиенте.
+
 Интерактивные режимы `codelab` — построчный REPL и `--ui tui` — SHALL записывать папку сессии в общий список недавних проектов `$CODELAB_HOME/recent_projects.json` через `JsonFileRecentProjectsStore` (acp-client-kit «Хранилище недавних проектов в CODELAB_HOME»). Запись SHALL выполняться один раз за запуск, в том числе с `--resume` и `--continue`: после мастера первого запуска и успешного подключения к агенту (`ClientWorkspace.connect` завершился без ошибки), до открытия или загрузки сессии. Если мастер завершил процесс или старт агента не удался (ошибка конфигурации встроенного агента, сбой запуска или подключения), записи нет. С `--resume` и `--continue` папка записывается и тогда, когда сессия не найдена или не загрузилась. Папка — проверенная папка сессии: `-C`/`--cwd` или текущая, абсолютный нормализованный путь (design.md change `share-recent-projects-store`, D6).
 
 Headless (`-p`, `-f`, промпт из stdin без TTY), `test-scenario`, `config`, `provider`, `mcp`, `secret`, `profiles`, алиас `serve`, `--version` и `--help` НЕ SHALL создавать или менять `recent_projects.json`. Сбой записи (нечитаемый файл, ошибка ФС) НЕ SHALL менять поведение и код выхода. С `--verbose` SHALL печататься одна строка в stderr: `codelab: cannot record a recent project: <тип ошибки>`, без текста ошибки. Без `--verbose` вывода нет. Нечитаемый файл НЕ SHALL перезаписываться. Список CLI не показывает.
@@ -814,3 +825,59 @@ Headless (`-p`, `-f`, промпт из stdin без TTY), `test-scenario`, `con
 - **WHEN** `<home>/recent_projects.json` содержит `{not json`, и `codelab --verbose` запускается на терминале с `CODELAB_HOME=<home>`
 - **THEN** REPL работает как обычно, в stderr одна строка `codelab: cannot record a recent project: FormatException`, код выхода прежний, байты файла не изменились
 
+### Requirement: Вывод терминала вызова в CLI
+REPL и TUI SHALL NOT печатать вывод терминалов `ToolCallView.terminals` (design.md change `show-terminal-output-in-tool-call`, D11): CLI не печатает и текстовый вывод инструментов, строка вызова остаётся одной строкой (требование «Рендер хода в REPL»). Публикация `SessionView`, в которой изменились только снимки терминалов, SHALL NOT порождать в REPL новых строк, а в TUI SHALL NOT менять строки ленты.
+
+#### Scenario: Изменение вывода терминала в REPL
+- **WHEN** во время хода REPL получает пять публикаций `SessionView`, в которых меняется только вывод терминала вызова `exec`
+- **THEN** вывод REPL за это время не меняется, а строка вызова печатается так же, как без терминала
+
+### Requirement: Команды встроенного агента в CLI
+С профилем встроенного агента CLI SHALL открывать агента с `execThroughClient: true` и раннером терминалов из моста `codelab_embedded`, как desktop (design.md change `show-embedded-exec-output`, D8, Q7). REPL и TUI вывод терминала не печатают (требование «Вывод терминала вызова в CLI»).
+
+#### Scenario: Команда в headless
+- **WHEN** `codelab -p "run echo hi"` со встроенным агентом и сценарием модели, вызывающим `exec` с `echo hi`
+- **THEN** команда исполняется через `terminal/*` клиента CLI, итоговая строка вызова и ответ агента печатаются как раньше, код выхода CLI — `0`
+
+### Requirement: Флаг --debug-llm-errors встроенного агента CLI
+Флаг `codelab --debug-llm-errors` (без значения) и переменная `CODELAB_DEBUG_LLM_ERRORS=1` SHALL включать режим диагностики ошибок провайдера встроенного агента. Composition root передаёт признак в `localEmbeddedAgentOpener(debugLlmErrors: …)` (capability `embedded-agent`, «Режим диагностики ошибок провайдера встроенного агента»; design.md change `log-provider-error-body`, D11). На внешнего агента флаг НЕ SHALL влиять. Справка флага SHALL говорить, что тело ответа может содержать фрагменты запроса.
+
+Без `--verbose` при включённом режиме CLI SHALL выводить в stderr только записи агента `llm.provider_error`, `llm.provider_error.body` и `llm.provider_error.body_enabled`. Если задан ещё и `--debug-secrets`, к ним добавляется `secrets.lookup`. Остальной лог агента от флага НЕ SHALL появляться. С `--verbose` лог выводится как раньше, записи режима входят в него. Записи SHALL проходить `SecretRedactor` и очистку управляющих символов, как у `CliEmbeddedLogger`. stdout headless НЕ SHALL меняться.
+
+#### Scenario: Флаг без --verbose
+- **WHEN** запускается `codelab -a embedded --debug-llm-errors -p hi`, и провайдер отвечает `400` с маркером в поле `param` у `metadata.raw`
+- **THEN** stderr содержит строки `llm.provider_error.body_enabled`, `llm.provider_error` и `llm.provider_error.body` с маркером и не содержит других событий агента; stdout маркера не содержит; текст ошибки хода содержит причину из `metadata.raw` (agent-llm «Классификация ошибок провайдера»)
+
+#### Scenario: Без флага
+- **WHEN** тот же запуск без `--debug-llm-errors`, без `--verbose` и без переменной
+- **THEN** stderr не содержит записей агента, кроме текста ошибки хода; маркера нет ни в stderr, ни в stdout
+
+#### Scenario: Флаг и --debug-secrets
+- **WHEN** запуск с `--debug-llm-errors --debug-secrets` без `--verbose`
+- **THEN** stderr содержит и `secrets.lookup`, и записи `llm.provider_error*`, других событий агента нет
+
+### Requirement: Папка удалённого профиля в CLI
+
+REPL, TUI и headless SHALL выбирать профиль до проверки локальной папки. `--remote-cwd <path>` с явно выбранным внешним профилем без сохранённой удалённой папки SHALL создавать удалённый профиль только на этот запуск. `codelab profiles add <id> <адрес или команда> --remote-cwd <path>` SHALL сохранять удалённый профиль. Список и просмотр SHALL отличать его от локального, показывая путь с очисткой терминала и без вывода секретов. Справка SHALL объяснять выбор папки и требования к агенту.
+
+Запрещены сочетания удалённого режима с `-C`/`--cwd`, флага с уже сохранённой удалённой папкой, встроенным агентом, отсутствующим `-a` при запуске сессии и неподдерживаемыми подкомандами. При неверных аргументах CLI SHALL завершиться с кодом 64 до запуска агента и записи профиля. Для `--resume` и `--continue` применяется та же папка. Путь к локальному входу `-f` и пользовательская история НЕ SHALL разрешаться относительно пути агента. Клиентские команды и подсказки НЕ SHALL обращаться по удалённому пути к локальному диску или оболочке.
+
+#### Scenario: WebSocket с проектом только у агента
+
+- **WHEN** клиент запускает `-a ws://127.0.0.1:18765 --remote-cwd /srv/project -p hi` и путь неизвестен клиентскому адаптеру папок
+- **THEN** в `session/new` приходит `/srv/project`, одобрения подчиняются политике headless, в stdout только ответ агента, нет локального создания папки
+
+#### Scenario: Сохранённый SSH
+
+- **WHEN** пользователь добавляет профиль `build` с командой `stdio:ssh -T host codelab-agent serve --stdio --local-exec --workspace-root /srv` и `--remote-cwd /srv/project`, затем запускает `-a build --continue` в каждом интерактивном режиме
+- **THEN** локальный процесс запускается без установки удалённого каталога, список и загрузка относятся к `/srv/project`, локальные недавние проекты не меняются
+
+#### Scenario: Конфликт параметров
+
+- **WHEN** клиенту передали `--remote-cwd` с `-C`, `-a embedded`, `config check`, `test-scenario` или неверным путём
+- **THEN** код 64, stderr объясняет отказ, stdout пуст, нет процесса агента, записи профиля и локального чтения конфигурации проекта
+
+#### Scenario: Агент отказал
+
+- **WHEN** агент отклоняет папку с `cwdOutsideWorkspaceRoots`
+- **THEN** CLI применяет существующий путь ошибки сессии, не переходит на локальную папку и не повторяет запуск со встроенным агентом

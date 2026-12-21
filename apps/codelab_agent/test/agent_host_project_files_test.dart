@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:codelab_agent/codelab_agent.dart';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/testing.dart';
+import 'package:codelab_agent_io/codelab_agent_io.dart' show localHostPaths;
 import 'package:test/test.dart';
 
 import 'support/build_host.dart';
@@ -14,6 +15,15 @@ import 'support/build_host.dart';
 /// `add-agent-project-files`, D16). Хост поднимается в процессе теста,
 /// настоящий `~/.codelab` не читается.
 void main() {
+  // Cwd сессии на границе ядра — путь ядра (`/c/Users/…` на Windows), а не
+  // форма хоста: ACP-сервер переводит его на входе (design.md change
+  // `unify-host-paths`, D6). Прямой вызов `runtime.createSession` обходит ACP,
+  // поэтому тест переводит путь сам.
+  String corePath(String hostPath) => switch (localHostPaths.toCore(hostPath)) {
+    Ok(:final value) => value,
+    Err() => throw StateError('not a host path: $hostPath'),
+  };
+
   test(r'the user file and the project file reach the session; the log '
       'names them and does not quote them', () async {
     final temp = await Directory.systemTemp.createTemp('codelab_host_pf_');
@@ -46,7 +56,7 @@ agent:
     );
     addTearDown(() => host.shutdown(grace: Duration.zero));
 
-    await host.core.runtime.createSession(SessionSpec(cwd: project));
+    await host.core.runtime.createSession(SessionSpec(cwd: corePath(project)));
 
     final loaded = logger.eventsOf('project_context.loaded').single;
     expect(loaded.fields['files'], [r'$CODELAB_HOME/AGENTS.md', 'AGENTS.md']);
@@ -93,7 +103,7 @@ agent:
     );
     addTearDown(() => host.shutdown(grace: Duration.zero));
 
-    await host.core.runtime.createSession(SessionSpec(cwd: project));
+    await host.core.runtime.createSession(SessionSpec(cwd: corePath(project)));
 
     final skipped = logger.eventsOf('project_files.skipped').single;
     expect(skipped.fields['transport'], 'ws');
@@ -135,7 +145,7 @@ $trust''');
       );
       addTearDown(() => host.shutdown(grace: Duration.zero));
       final session = await host.core.runtime.createSession(
-        SessionSpec(cwd: project),
+        SessionSpec(cwd: corePath(project)),
       );
       // Встроенные `config` и `mcp` идут первыми (D12); здесь проверяются
       // только шаблоны.
@@ -196,7 +206,7 @@ $trust''');
       );
       addTearDown(() => host.shutdown(grace: Duration.zero));
       final session = await host.core.runtime.createSession(
-        SessionSpec(cwd: project),
+        SessionSpec(cwd: corePath(project)),
       );
       return ([for (final a in session.agents) a.name], logger);
     }

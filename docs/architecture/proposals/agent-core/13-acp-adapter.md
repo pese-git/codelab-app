@@ -25,20 +25,75 @@ final class AcpAgentServer {
 final class AcpServerConfig {
   final Implementation agentInfo; final Duration detachGrace;   // по умолчанию 30 с; бинарь MVP — 0 (§13.10)
   final AcpTimeouts timeouts;
-  final ExecutionEnv Function(String cwd)? localListing;        // §10.4: бинарь по stdio
-  final ExecutionEnv Function(String cwd)? localEnv;            // §10.4: встроенные профили embedded-*
+  final ExecutionEnv Function(String cwd)? localListing;        // §10.4: stdio без --local-exec
+  final ExecutionEnv Function(String cwd)? localEnv;            // §10.4: embedded-* или --local-exec
+  final List<WorkspaceRoot>? workspaceRoots;                   // add-agent-remote-exec, D2
+  final bool shellThroughClient;                                // только с localEnv; по умолчанию false
+  final bool Function(String cwd)? requireLocalShell;           // песочница записи обязательна для cwd
+  final HostPaths hostPaths;                                    // стиль путей хоста, по умолчанию posix
 }
 ```
 
-`localEnv` задаёт хост встроенного агента (профили `embedded-*`, этап 7). Если поле задано, env
+**Корни хоста** (`add-agent-remote-exec`, D2, D5). В целевой сборке бинаря (§15.6)
+`--local-exec` на обоих транспортах задаёт `localEnv` и `workspaceRoots`, выключает
+`shellThroughClient` и не передаёт `localListing`. Каждый `WorkspaceRoot` хранит
+нормализованный путь `path` и раскрытый путь `resolved` в представлении ядра.
+При `workspaceRoots: null` ограничение корнями не применяется. Пустой список,
+отсутствие `localEnv` при заданных корнях или отсутствие `PathResolver` у
+`localEnv('/')` при заданных корнях дают `HostWiringException`.
+
+Для `session/new` и `session/load`, включая повторную привязку, сервер проверяет
+абсолютный `cwd`. При заданных корнях нормализованный путь должен лежать в одном из
+`path` или `resolved`. До прохождения этой проверки нет обращений к ФС. Затем
+сервер раскрывает путь через `realpath`, проверяет, что это каталог, и сверяет его
+с корнями `resolved`. Ошибка раскрытия или отсутствие каталога дают `-32602`
+(`cwd does not exist: <cwd>`). Выход за корни даёт `-32602` с
+`data.codelab.reason: "cwdOutsideWorkspaceRoots"` без списка корней.
+
+`localEnv` также задаёт хост встроенного агента (профили `embedded-*`, этап 7). Если поле задано, env
 сессии — `localEnv(cwd)`: файлы, команды и листинг исполняет хост, а `fs/*` и `terminal/*`
-клиенту не отправляются, даже если клиент объявил `fs` и `terminal`. Возможности клиента в ACP
+клиенту не отправляются, даже если клиент объявил `fs` и `terminal` (исключение для команд —
+`shellThroughClient`, ниже). Возможности клиента в ACP
 разрешают агенту вызывать его методы, но не обязывают к этому (`09-File System.md`,
 `10-Terminal.md`), поэтому ответ `initialize` не меняется. Gate остаётся `AcpPermissionGate`:
 одобрение спрашивается у клиента `session/request_permission`, containment даёт `BoundedEnv`
 ядра по `cwd` сессии (ENV-2). Без `localEnv` файлы и команды идут через клиента
 (`AcpClientExecutionEnv`, §13.9), а листинг — через `localListing`. Решение и альтернативы —
 design.md change `add-embedded-agent-mode`, D4.
+
+**Shell через клиента при локальных файлах** (change `show-embedded-exec-output`, D2, D10, D12, D13).
+`shellThroughClient: true` действует только вместе с `localEnv`; без него конструктор сервера
+бросает `HostWiringException`. При `session/new` и `session/load` не открытой сессии сервер
+выбирает исполнение команд, первое сработавшее правило решает:
+
+| # | Условие | Env сессии | `acp.session.execution` |
+|---|---|---|---|
+| 1 | `requireLocalShell(cwd)` вернула `true` (путь ядра) | `localEnv(cwd)` | `{exec: local, reason: sandbox_required}` |
+| 2 | хост Windows (`hostPaths.isWindows`) | `localEnv(cwd)` | `{exec: local, reason: host_shell_unsupported}` |
+| 3 | клиент не объявил `terminal` | `localEnv(cwd)` | `{exec: local, reason: client_no_terminal}` |
+| 4 | иначе | `ClientShellOverlayEnv(local: localEnv(cwd), shell: AcpClientBackgroundEnv)` | `{exec: client}` |
+
+Правило 2 стоит раньше правила 3: `terminal/create` несёт `command: "/bin/sh"`, а оболочки по
+стилю хоста у env клиента нет, поэтому на Windows команды остаются локальными (`cmd /d /s /c`)
+при любом клиенте. Стиль берётся из `hostPaths`, а не из `Platform`.
+
+`ClientShellOverlayEnv` — закрытый класс пакета по образцу `ListingOverlayEnv`: `Shell.exec` и
+`BackgroundShell.spawn` — от env клиента, файлы, листинг, `realpath` и бинарные файлы — от
+локального; возможности переносятся по `is` от того env, который их реализует. `ExecSandboxShell`
+обёртка не переносит. При правиле 4 `SessionHostPorts.execOnHost` — `false`: клиент ограничивает
+`cwd` `terminal/create` рабочей папкой, поэтому `exec` с `cwd` в каталоге навыка отклоняется
+инструментом до запроса клиенту; при правилах 1–3 — `true`, как у `localEnv` без флага.
+
+По D10 `add-agent-remote-exec` сервер пишет одно событие
+`acp.session.execution {session_id, exec, listing, reason?}` при создании моста
+через `session/new` или `session/load`. При `reattach` записи нет. Без `localEnv`
+и с `ClientShellOverlayEnv` сторона команд — `client`, в остальных случаях — `local`.
+При `localEnv` или `localListing` поле `listing` равно `local`, иначе `none`.
+Поле `reason` есть только для правил 1–3 выше. До задачи 4.2 событие пишется только
+при `shellThroughClient: true` без `listing`. Решение принимается при
+открытии сессии; перезагрузка конфигурации открытую сессию не переключает. `requireLocalShell`
+задаёт хост; `codelab_embedded` её пока не задаёт (ключа `permissions.exec_sandbox` нет до
+change `add-exec-os-write-sandbox`), и правило 1 не срабатывает.
 
 Сырые кадры разбирает транспорт: порт `AcpTransport` отдаёт `JsonRpcMessage`, поэтому ответы
 `-32700` и `-32600` на неразбираемый JSON или кадр не JSON-RPC 2.0 даёт серверный транспорт
@@ -78,7 +133,7 @@ design.md change `add-embedded-agent-mode`, D4.
 | `promptCapabilities.image` | `true` | картинки хранятся в транскрипте; для модели без `image` адаптер провайдера ставит плейсхолдер (§2.5) |
 | `promptCapabilities.audio` | `false` | аудио ни один адаптер провайдера MVP не передаёт |
 | `promptCapabilities.embeddedContext` | `true` | `resource` с `text` превращается в текстовый блок с путём (§13.4) |
-| `mcpCapabilities.http` | `true`, если в `plan.profile` capability `mcp` — `CapabilityTransport` с `http` (профили `agent-serve` по `--stdio`, `embedded-cli`); иначе `false` — в том числе у `serve --ws`, где capability `mcp` выключена (§13.15) | MCP-клиент (change `add-agent-mcp-client`, D11) подключает streamable HTTP. Флага stdio в ACP нет: stdio обязателен для любого агента (`03-Session Setup.md`), поэтому профиль без stdio — отклонение §13.15. Ожидаемый кадр `acp/initialize-capabilities` ссылается на `02-Initialization.md#mcp-capabilities` |
+| `mcpCapabilities.http` | `true`, если в `plan.profile` capability `mcp` — `CapabilityTransport` с `http` (профили `agent-serve` по `--stdio` или с `--local-exec`, `embedded-cli`); иначе `false` — в том числе у `serve --ws` без `--local-exec`, где capability `mcp` выключена (§13.15) | MCP-клиент (change `add-agent-mcp-client`, D11) подключает streamable HTTP. Флага stdio в ACP нет: stdio обязателен для любого агента (`03-Session Setup.md`), поэтому профиль без stdio — отклонение §13.15. Ожидаемый кадр `acp/initialize-capabilities` ссылается на `02-Initialization.md#mcp-capabilities` |
 | `mcpCapabilities.sse` | `false` | транспорт SSE устарел в MCP; клиент MVP умеет stdio и streamable HTTP |
 | `sessionCapabilities.list` | `{}` | `session/list` (§13.5); без `sessionPersistence` — поле `list` отсутствует, `sessionCapabilities` — `{}` |
 | `authMethods` | `[]`; после MVP при `services.login != null` — по методу `codelab-login-<id>` на провайдер с входом по подписке (§17.10.6) | аутентификации на уровне ACP нет (§13.3) |
@@ -93,7 +148,7 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
 агент проецирует вызовы потомков; design.md change, D36, Т12) и
 `tasks: {"version": 1}` (§17.16.5). Change `add-usage-extension` добавляет `usage: {"version": 1}` — всегда, когда агент
 отвечает блоком; уведомление `_codelab/session/usage` получает только соединение, объявившее
-`clientCapabilities._meta.codelab.usage` с `version`, равным целому JSON-числу `1` (правило согласования D9; §13.12). Change `add-usage-ledger` добавляет `usageLedger: {"version": 1}` — тоже всегда, когда агент отвечает блоком: агент принимает запрос `_codelab/session/usage/ledger` (§13.12); клиент этот ключ не объявляет. Дальше: `subagentBoard` (§17.3.7), `subagentWake` — агент поддерживает пробуждение
+`clientCapabilities._meta.codelab.usage` с `version`, равным целому JSON-числу `1` (правило согласования D9; §13.12). Change `add-usage-ledger` добавляет `usageLedger: {"version": 1}` — тоже всегда, когда агент отвечает блоком: агент принимает запрос `_codelab/session/usage/ledger` (§13.12); клиент этот ключ не объявляет. Change `add-session-management-actions` добавляет `sessionActions: {"version": 1}` — объявляется, **только если** клиент объявил `clientCapabilities._meta.codelab.sessionActions` с `version`, равным целому JSON-числу `1` (строгое сравнение по правилу D9: не `1.0`, не `"1"`), **и** у агента включён `sessionPersistence` (без него нет `list`/`loadSession` — by-id действовать не над чем, D3/D17); одно согласование покрывает весь набор by-id методов `_codelab/session/rename`, `_codelab/session/archive` и `_codelab/session/delete`, а также признак `archived` в `session/list`/`session_info_update` (§13.12). Дальше: `subagentBoard` (§17.3.7), `subagentWake` — агент поддерживает пробуждение
 (§17.3.8), `sessionTree: {"version": 1}` — методы `_codelab/session/*`
 (§17.6.10), `steering: {"maxBytes", "maxPending"}` — метод `_codelab/session/steer`, только при
 `steering.enabled` (§17.7.2.2), `jobs: {"version": 1}` — методы `_codelab/jobs/*` (§17.9.11), `sessionSearch: {"version": 1, "maxLimit": 50, "scopes": ["cwd", "all"]}` — метод `_codelab/session/search`, только при `sessions.search.enabled` и `sessionPersistence`; `"all"` — только при `sessions.search.allow_all` (§17.6.17). Это единственное исключение из правила «ровно эти поля»:
@@ -135,8 +190,32 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
 
 Алгоритм:
 
-1. `cwd` не абсолютный → `-32602` «cwd must be an absolute path». Каталог не существует
-   (проверка через env) → `-32602`.
+1. **`cwd` — путь хоста → путь ядра** (`_checkCwd`; design.md change `unify-host-paths`, D6,
+   D10). Стиль путей хоста — `AcpServerConfig.hostPaths` (по умолчанию `HostPaths.posix`: поведение
+   прежнее, `C:\…` → `-32602`); сервер не угадывает стиль по виду строки (D7) и не импортирует
+   `dart:io` и `package:path` (PKG-3). Шаги — до любого обращения к окружению и до создания
+   сессии:
+   1. `hostPaths.toCore(cwd)` (§4.4.1). Отказ → `-32602`: причины `unc` и `device` — «cwd is not
+      supported: UNC and device paths», `invalidSegment` — «cwd is not supported: invalid Windows
+      path segment», остальные (`empty`, `nul`, `notAbsolute`, `rootRelative`, `driveRelative`) —
+      «cwd must be an absolute path». На Windows-хосте `C:\proj` принимается как `/c/proj`, а форма
+      ядра `/c/proj` от клиента — `rootRelative` (решение Q2);
+   2. дальше сервер передаёт только путь ядра: `SessionSpec.cwd`, фабрики `localEnv`/`localListing`,
+      `stat`/`realpath` проверки каталога; поэтому `SessionHeader.cwd` и `cwdSlug` строятся от пути
+      ядра;
+   3. каталог не существует (`stat` через env) → `-32602` «cwd does not exist»;
+   4. env проверки реализует `PathResolver`, `stat(cwd)` — каталог или ссылка (`FileType.link`:
+      так выглядит junction на UNC), а `realpath(cwd)` вернул `Err`
+      (на Windows так `LocalExecutionEnv` отвечает на junction или подключённый диск, ведущий на
+      UNC) → `-32602` «cwd is not supported: cannot resolve real path». Сессия не открывается с
+      лексическим корнем: лексический откат был бы fail-open (D6 «Ошибка `realpath`», §4.4, шаг 2);
+   5. каждый отказ шагов 1, 3, 4 пишет лог `acp.cwd.rejected` (`info`) с `method`, `request_id`
+      (id JSON-RPC запроса: `_onRequest` передаёт его в `_checkCwd`) и `reason` (имя
+      `HostPathRejection` или `realpath`), **без пути**: это отвергнутая непроверенная строка клиента
+      (имя сервера UNC, имя пользователя в `C:\Users\<имя>`, управляющие символы).
+
+   При успехе мост сессии запоминает букву диска `cwd` запроса в регистре клиента — для исходящих
+   путей сессии (§13.7; D14).
 2. `mcpServers`: каждый декодируется моделью `McpServer` (`McpServerStdio`, `McpServerHttp`,
    `McpServerSse`, а для неизвестного `type` — `McpServer.unknown` с сохранением `raw`:
    совместимость вперёд, иначе весь запрос получил бы `-32602`; D11 change
@@ -170,7 +249,7 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
    отдельный change встроенных команд (решение пользователя 2026-10-30, OQ1). С этапа 8.10 список
    начинается со встроенных `config` (только при `services.config != null` и
    `configCommand: true`; у `serve --ws` её нет — R0-3) и `mcp` (при включённой capability `mcp`;
-   у `serve --ws` она выключена) — первыми, в порядке правила ниже, затем шаблоны (design.md change
+   у `serve --ws` без `--local-exec` она выключена) — первыми, в порядке правила ниже, затем шаблоны (design.md change
    `add-config-writer-and-reload`, D12; OQ1 (а) того change). Встроенные команды MVP добавил change
    `add-agent-builtin-slash-commands` (D2): список — `compact` (только при включённой capability
    `compaction`), `mode`, `model`, `status`, `config`, `mcp`, `help` в порядке правила ниже, затем
@@ -188,14 +267,17 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
 
 После MVP список дополняется командами `usage` (при `sessionPersistence`, §12.6.1) и `redact`
 (всегда, §12.4.3) — сразу после `status`, затем `config` (если `services.config != null`) и `mcp`
-(при включённой capability `mcp`) — между ними и `help` (§17.5.6, §17.5.7), а затем командами
-сессии `rename`, `branches`, `branch`, `rewind`, `fork`, `label` (при `sessionPersistence`,
+(при включённой capability `mcp`) — между ними и `help` (§17.5.6, §17.5.7), а затем командой
+`rename` (всегда — внутрисессионный ярлык к `AgentRuntime.renameSession`, change
+`add-session-management-actions`, agent-slash-commands «Команда /rename») и будущими командами
+сессии `branches`, `branch`, `rewind`, `fork`, `label` (при `sessionPersistence`,
 §17.6.10), затем `approve` (§17.12.4), `timer` (§17.12.5), `memory` (при capability `memory`,
 §17.11.4), затем `tasks` (при фоновых субагентах или фоновых командах, §17.3.8, §17.9.11).
 
 **Правило порядка** (единственное место, где оно задано; остальные разделы ссылаются сюда):
 встроенные команды — `compact`, `mode`, `model`, `status`, `usage`, `redact`, `config`, `mcp`,
-команды сессии (`rename`, `branches`, `branch`, `rewind`, `fork`, `label`), `approve`, `timer`,
+`rename` (всегда, change `add-session-management-actions`) и будущие команды сессии (`branches`,
+`branch`, `rewind`, `fork`, `label`, при `sessionPersistence`), `approve`, `timer`,
 `memory`, `tasks`, `help`; затем команды плагинов в порядке `plugins.enabled` (§17.14.3.3);
 затем шаблоны и skills (§17.2.9). Отсутствующая команда просто пропускается, порядок остальных не
 меняется. `/model --role` — форма команды `model`, отдельного элемента у неё нет. Пример полного
@@ -221,16 +303,34 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
 
 ## 13.5. `session/load` и `session/list`
 
+**Допуск журнала** (`add-agent-remote-exec`, D2). При заданных корнях и загрузке
+с диска `AgentRuntime.loadSession` читает исходный заголовок через `SessionStore.readHeader`
+(§8.3) и один раз передаёт его `cwd` в `admitJournalCwd`. Проверка предшествует
+`open` и ремонту журнала, сборке конфигурации, выбору модели, подключению MCP и реплею. Сервер сверяет путь с корнями лексически и для существующего каталога
+также после раскрытия (§13.1). Отказ даёт `SessionCwdNotAdmitted`, который сервер
+переводит в `-32602` с причиной `cwdOutsideWorkspaceRoots`. Проверка заголовка
+дополняет проверку `cwd` запроса. При `reattach` журнал повторно не открывается.
+
+`session/list` при заданных корнях исключает из страницы записи с лексически
+недопустимым `cwd`, сохраняя `nextCursor` хранилища даже для пустой страницы.
+
 ```json
 {"jsonrpc":"2.0","id":3,"method":"session/load","params":{"sessionId":"01JB8Q2W6R9T3M5K7N1P4X8Z0C","cwd":"/work/demo","mcpServers":[]}}
 ```
+
+До шагов алгоритма `cwd` запроса проверяется и переводится в путь ядра теми же шагами, что в
+`session/new` (§13.4, шаг 1): `hostPaths.toCore`, отказ при ошибке `realpath` существующего `cwd`,
+тексты `-32602`, лог `acp.cwd.rejected` с `request_id`. `runtime.loadSession(cwd:)` получает путь
+ядра; мост сессии запоминает букву диска `cwd` этого запроса — повтор истории и дальнейшие
+исходящие пути сессии берут её (§13.7; design.md change `unify-host-paths`, D14).
 
 Алгоритм `session/load`:
 
 1. Файла сессии нет → `-32002` «session not found».
 2. `cwd` запроса не совпадает с `cwd` заголовка → используется `cwd` запроса (так требует
    спецификация: рабочая папка задаётся клиентом), в журнал пишется `custom` с
-   `customType: "codelab.cwd_changed"`; граница `BoundedEnv` — по новому `cwd`.
+   `customType: "codelab.cwd_changed"`; граница `BoundedEnv` — по новому `cwd`. Сравниваются пути
+   ядра: `C:\proj` и `c:/proj/` на Windows-хосте — один `cwd` `/c/proj`.
 3. Сессия уже открыта в этом процессе:
    a. ход не идёт → открыть заново не нужно, перейти к шагу 5 с текущим снимком; набор
       `mcpServers` запроса применяется до ответа: `AgentSession.setMcpServers(servers)`;
@@ -304,7 +404,10 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
    запись `plan` → `plan`, если план был); затем `current_mode_update`,
    `config_option_update` (полный снимок; с этапа 8.8 — с опцией `agent` и восстановленным
    агентом, если она есть), `available_commands_update` (команды `AgentSession.commands`),
-   `session_info_update` (`title`, `updatedAt`) — если у сессии есть заголовок. Повторный
+   `session_info_update` (`title`, `updatedAt`) — если у сессии есть заголовок. Реплей
+   `session/load` этот кадр шлёт **title-only, без** `_meta.codelab.archived` (`session_bridge.dart`:
+   кадр несёт только `title`/`updatedAt`); признак архива клиент получает из `session/list`, а не из
+   реплея (change `add-session-management-actions`, D20). Повторный
    `session/load` уже открытой в процессе сессии идёт через `reattach` без
    `AgentRuntime.loadSession`: файлы проекта не перечитываются, команды и определения агентов
    остаются прежними до закрытия сессии (design.md change `add-agent-project-files`, D6).
@@ -347,11 +450,22 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
 {"jsonrpc":"2.0","id":4,"result":{"sessions":[{"sessionId":"01JB8Q2W6R9T3M5K7N1P4X8Z0C","cwd":"/work/demo","title":"Fix a_test","updatedAt":"2026-10-21T08:00:04.000Z"}],"nextCursor":"eyJ2IjoxLCJhZnRlciI6Ii4uLiJ9"}}
 ```
 
-Сводки — `SessionStore.list` (§8.10), страница 50. `cwd` не абсолютный или неразбираемый
-`cursor` → `-32602`. Нет совпадений — пустой `sessions`, без `nextCursor`. После MVP элементы
+Сводки — `SessionStore.list` (§8.10), страница 50. `cwd` запроса (`_sessionList`) проверяется и
+переводится, как в `session/new` (§13.4, шаг 1): отказ `toCore` → `-32602` с теми же текстами и лог
+`acp.cwd.rejected` с `method: session/list` и `request_id`, `runtime.listSessions` не вызывается;
+`listSessions(cwd:)` получает путь ядра. Неразбираемый `cursor` → `-32602`. `SessionInfo.cwd`
+уходит в форме хоста (`toHost`, §13.7): если путь ядра сессии совпадает с переведённым `cwd`
+запроса, буква диска берётся из `cwd` запроса (D14) — сессии `C:\proj` и `c:/proj/` обе
+возвращаются как `C:\proj` на запрос `C:\proj`, их журналы лежат в одном каталоге
+`cwdSlug('/c/proj')`. Нет совпадений — пустой `sessions`, без `nextCursor`. После MVP элементы
 получают `_meta.codelab.lease: {profile, pid, since}` (сессия открыта на запись другим
 процессом), `_meta.codelab.forkedFrom: {sessionId, recordId}` (§17.6.10) и
-`_meta.codelab.titleSource`: `"user"` \| `"auto"` \| `"derived"` (§8.10.2).
+`_meta.codelab.titleSource`: `"user"` \| `"auto"` \| `"derived"` (§8.10.2). Change
+`add-session-management-actions`: каждый элемент несёт `_meta.codelab.archived: <bool>`
+(из `summarize`, §8.10) — **только если** на соединении согласовано расширение `sessionActions`;
+без согласования ответ `session/list` остаётся прежним (никакого `_meta.codelab.archived`), чтобы
+стороннему клиенту ничего нового не появлялось (`15-Extensibility.md`; agent-acp-server
+«Расширения _codelab/session/rename, _codelab/session/archive и _codelab/session/delete»).
 
 ## 13.6. Режимы и опции: `session/set_mode`, `session/set_config_option`
 
@@ -601,6 +715,7 @@ change `switch-default-agent-to-dart`); до него `/<server>:<prompt>` — �
 | `CommandsChanged` | `available_commands_update` | `availableCommands` |
 | `ConfigOptionChanged` | `config_option_update` | полный снимок `configOptions` |
 | `SessionTitleChanged` | `session_info_update` | `title`, `updatedAt`; после MVP — всем подключённым соединениям (§17.6.4) |
+| `SessionArchivedChanged` (change `add-session-management-actions`, D4) | `session_info_update` | `_meta.codelab.archived: <bool>` (+ `updatedAt`) — **только** соединениям, согласовавшим `sessionActions`; у открытой сессии после `archiveSession` (у не открытой события нет — значение приходит следующим `session/list`) |
 | `BranchChanged` (после MVP) | `session_info_update` | при объявленном `sessionTree` — `_meta.codelab.branchChanged: {leafId, fromLeafId, reason}`, всем подключённым; без расширения не передаётся (ответ команды предлагает перезагрузить сессию, §17.6.10) |
 | `SessionAccessChanged` (после MVP) | `session_info_update` | при объявленном `sessionTree` — `_meta.codelab.readOnly: {owner}` или `null` (`leaseAvailable`); лог `session.lease.lost` при `leaseLost`/`foreignWrite` (§17.6.8) |
 | `ContextCompacted` | — | лог; при `/compact` — `agent_message_chunk` с итогом `Compacted: 118400 → 21950 tokens.`; соединениям, объявившим `usage`, — `_codelab/session/usage` с `trigger: "compaction"` (change `add-usage-extension`); `usage` суммаризатора из события входит в сумму сессии, но не в ход (change `add-usage-ledger`, D4) |
@@ -633,6 +748,35 @@ change `switch-default-agent-to-dart`); до него `/<server>:<prompt>` — �
 снимается строка прогресса. Пустые `locations` не отправляются (ключа нет). События сессии приходят
 подписчику асинхронно, поэтому запрос разрешения ждёт, пока `tool_call` его вызова встанет в
 очередь, а `terminal/wait_for_exit` — пока в очередь встанет `tool_call_update` с терминалом.
+
+**Исходящие пути — в форме хоста** (design.md change `unify-host-paths`, D6, D10, D14). Ядро
+отдаёт пути ядра (`/c/proj/a.dart`), а ACP требует абсолютные пути (`01-Overview.md`), и на
+Windows `/c/proj` абсолютным не является. Поэтому каждый путь, который сервер отправляет клиенту,
+переводит `hostPaths.toHost` (§4.4.1): `SessionInfo.cwd` (§13.5), `ToolCallLocation.path` и
+`Diff.path` — в `session/update`, в `session/request_permission` (§13.9) и при повторе истории
+`session/load`, пути в расширениях `_codelab/*` (`cwd` поиска сессий, пути выноса, `cwd` фоновых
+команд), а также `path` запросов `fs/read_text_file`/`fs/write_text_file` и `cwd` `terminal/create`
+у `AcpClientExecutionEnv`. Перевод выполняет одна функция пакета «исходящий путь сессии», её
+вызывают проекция, шлюз разрешений, повтор истории, `SessionInfo.cwd` и `AcpClientExecutionEnv`.
+
+* **Буква диска корня сессии.** Мост сессии (`_wire`/`SessionBridge`) запоминает букву диска `cwd`
+  запроса `session/new` или `session/load`, открывшего сессию, в регистре клиента. Путь ядра
+  внутри корня сессии (по сегментам, `isInside`) уходит как `toHost` с этой буквой, путь вне
+  корня — как `toHost` (заглавная буква). Причина: клиентская проверка containment `fs/*`
+  (`codelab_client_acp`, `resolveWithinWorkingDirectory`) сравнивает строки с учётом регистра, и
+  клиент с `cwd` `c:\proj` отклонил бы `C:\proj\a.dart`. Пример: при `cwd` `c:\proj` правка
+  `src/a.dart` даёт `locations[0].path`, `diff.path` и `fs/write_text_file.path`
+  `c:\proj\src\a.dart`, `terminal/create.cwd` — `c:\proj`; `/d/x.txt` → `D:\x.txt`. Для любого
+  исходящего пути `o` верно `toCore(o) == Ok(c)`. Публичного API это не добавляет; хранится только
+  буква, остальное восстанавливает `toHost`.
+* **Непредставимый путь** (`toHost` → `null`). `AcpClientExecutionEnv` запрос **не отправляет**:
+  `fs/*` → `Err(FileError(unsupported, path))`, `exec` → `Err(ExecError(spawnFailed))`. Прочие
+  поля уходят как есть (пути под корнем сессии всегда представимы: непредставимый путь возможен
+  только вне корней, а его `BoundedEnv` не пропускает). В обоих случаях — лог
+  `acp.path.unrepresentable` (`warning`) с `field` (`SessionInfo.cwd`, `ToolCallLocation.path`,
+  `Diff.path`, `fs/read_text_file.path`, `fs/write_text_file.path`, `terminal/create.cwd`, поле
+  расширения) и `session_id`, без пути.
+* На POSIX-хосте (`HostPaths.posix`) `toHost` тождественен: пути уходят без изменений.
 
 **Статусы вызова.** `ToolCallStarted` эмитится при входе вызова в единую точку исполнения, **до**
 проверки разрешений (§6.3.1), поэтому `tool_call` уходит со `status: "pending"`; запрос
@@ -711,6 +855,19 @@ JSON-RPC ошибку: ответ всегда `cancelled`, как требуе�
 {"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"Turn failed: provider authentication error","data":{"codelab":{"errorClass":"auth","message":"401 Unauthorized from openai: check api_key_env","retryable":false}}}}
 ```
 
+`data.codelab.message` — это `AgentError.message`, то есть `errorMessage` провайдера (§2.9); тот же
+текст стоит в `error.message` кадра после `Turn failed: ` (`event_projection.dart`, `_turnFailed`).
+С change [`log-provider-error-body`](../../../../openspec/changes/archive/2026-12-16-log-provider-error-body/design.md) (D9) в нём видна причина отказа вышестоящего провайдера у
+шлюза: `(upstream: <имя>)` и сообщение, извлечённое из `error.metadata.raw`, после маскирования и
+обрезки до 500 символов. Форма кадра не меняется: `message` остаётся строкой для показа, новых
+полей в `data.codelab` и `_meta` нет, клиенты текст не разбирают. Полное тело ошибки провайдера в
+ACP не попадает — только в лог агента в режиме диагностики (§12.3). Golden-фикстуры с ошибкой
+провайдера берут текст из сценария модели и от этого формата не зависят.
+
+```json
+{"jsonrpc":"2.0","id":9,"error":{"code":-32603,"message":"Turn failed: openrouter 400: Provider returned error (upstream: Anthropic): messages.1.content.0: tool_use input should be a valid dictionary","data":{"codelab":{"errorClass":"badRequest","message":"openrouter 400: Provider returned error (upstream: Anthropic): messages.1.content.0: tool_use input should be a valid dictionary","retryable":false}}}}
+```
+
 ## 13.9. Запросы агента к клиенту
 
 `AcpClientExecutionEnv` (§4.3) и `AcpPermissionGate` (§7) отправляют запросы через
@@ -726,6 +883,12 @@ JSON-RPC ошибку: ответ всегда `cancelled`, как требуе�
 | `terminal/kill` | отмена или таймаут | 10 с | лог, переход к `release` |
 | `terminal/release` | всегда в конце (ENV-7) | 10 с | лог `acp.terminal.release_failed` |
 | `session/request_permission` | `PermissionGate.request` | нет (ждёт человека); `permissions.timeout` в конфиге включает его | отмена хода, ожидание переподключения или таймаут → `cancelled` → отказ |
+
+Те же запросы `terminal/*` отправляет встроенный агент при правиле 4 §13.1 (`shellThroughClient`):
+`fs/*` при этом клиенту не уходят. Клиент запускает такой процесс раннером хоста из моста
+`codelab_embedded` (`hostProcessLauncher`: минимальное окружение ENV-6, `cwd` — путь ОС в проводной
+форме, остановка дерева ENV-5, сырой код выхода), а не раннером приложения (change
+`show-embedded-exec-output`, D4, D6).
 
 Ошибка JSON-RPC от клиента на `fs/*` (например, `-32602` «path outside cwd») — `Err(FileError)`
 с текстом ошибки клиента; ход продолжается.
@@ -747,6 +910,19 @@ JSON-RPC id исходящих запросов — строки `perm-<n>`, `fs
 
 ## 13.10. Правила протокольного уровня
 
+**Владелец сессии** (`add-agent-remote-exec`, D4). Для всех транспортов управляет
+сессией соединение, создавшее её или последним успешно загрузившее её. Сервер
+проверяет владение синхронно до первого `await`. Чужая или отсоединённая сессия
+для `session/prompt`, `session/set_mode`, `session/set_config_option` и
+`_codelab/session/usage/ledger` даёт `-32002` с `data.codelab.reason: "sessionNotOwned"`.
+Чужой `session/cancel` не отменяет ход, на запрос сервер отвечает `null`.
+У `_codelab/background/kill` сохраняется отдельный отказ без раскрытия сессии.
+
+`session/list` и `session/load` не требуют владения. Загрузка передаёт владение
+с сохранением проверки `sessionBusy`. Уже принятый запрос завершает работу
+и получает ответ на исходном соединении. Уведомления о смене режима и опций
+получает текущий владелец. События отказа и передачи владения описаны в §12.3.
+
 | Правило | Поведение |
 |---|---|
 | Плохой кадр не убивает соединение | неразбираемый JSON → ответ `-32700` с `id: null`; не JSON-RPC 2.0 → `-32600`; неизвестный метод запроса → `-32601`; неизвестное уведомление → лог и игнор; параметры не проходят декодер `codelab_acp_protocol` → `-32602`. Соединение и активные ходы живут (ACP-4) |
@@ -758,7 +934,7 @@ JSON-RPC id исходящих запросов — строки `perm-<n>`, `fs
 | Повторная доставка разрешения | при переподключении неотвеченный `session/request_permission` отправляется новым запросом на новом соединении с тем же `toolCallId`; счётчик JSON-RPC id — на соединение (§13.9), значение id может совпасть с прежним; решение принимается один раз (PERM-4; D44 change `add-subagents-and-tasks`) |
 | Безопасное завершение | `shutdown()`: новые запросы → `-32603` «shutting down»; ожидающие разрешения → `cancelled`; активные ходы отменяются и дожидаются `TurnEnded` (не дольше `grace`); журналы дописываются; после MVP освобождаются lease сессий (§17.6.8); затем `transport.close()` |
 | Нет тихих no-op | `session/cancel` без хода, `session/prompt` при активном ходе, ответ на устаревший запрос — каждое логируется отдельным событием |
-| MCP по WebSocket | в `codelab-agent serve --ws` capability `mcp` выключена: серверы `mcpServers` пропускаются `mcp.server.skipped` с причиной профиля, `mcpCapabilities.http: false`; держатель токена WebSocket не может запускать команды на машине агента (отклонение §13.15, D3 change `add-agent-mcp-client`) |
+| MCP по WebSocket | в `codelab-agent serve --ws` без `--local-exec` capability `mcp` выключена: серверы `mcpServers` пропускаются `mcp.server.skipped` с причиной профиля, `mcpCapabilities.http: false`; держатель токена WebSocket не может запускать команды на машине агента (отклонение §13.15, D3 change `add-agent-mcp-client`) |
 
 **Коды ошибок:**
 
@@ -859,7 +1035,7 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 | `data.codelab` (`errorClass`, `message`, `retryable`, `reason`) | JSON-RPC ошибки | машиночитаемая причина |
 | `data.codelab.rateLimit` `{kind, provider, model, retryAfterMs, resetAt, window}` (после MVP, OpenSpec `add-rate-limit-info`) | JSON-RPC ошибка `-32603` на `session/prompt` с `errorClass: "rateLimited"` | клиент локализует сообщение о лимите и показывает время сброса (L-32, §17.10.4.1) |
 | `_meta.codelab.turnEnded` | `session_info_update` после переподключения | итог хода, ответ на который отправить некуда |
-| `_meta.codelab.critical` (`critical`, `label`) | `toolCall` в `session/request_permission` критической команды (§7.8) | клиент выделяет опасный вызов; `allow_always` не предлагается |
+| `_meta.codelab.critical` (`critical`, `label`) | `toolCall` в `session/request_permission` с `criticalLabel`: критическая команда (§7.6) и правка конфигурации агента (§7.6.1, PERM-11; change `mark-agent-config-edits-critical`) (§7.8) | клиент выделяет опасный вызов, headless `allow-all` его отклоняет; `allow_always` не предлагается |
 | `SetSessionModeRequest` в `codelab_acp_protocol` | кодек | метод уже есть в спецификации, нет в модели |
 | `clientCapabilities._meta.codelab` (change `add-subagents-and-tasks`) | `initialize`, запрос клиента | клиент CodeLab просит блок объявлений агента; без него ответ `initialize` не меняется |
 | capability `subagents: {"version", "maxDepth"}`, `subagentToolCalls: {"version"}`, `tasks: {"version"}` (change `add-subagents-and-tasks`) | `agentCapabilities._meta.codelab` в `initialize` | агент поддерживает `agent` с вложенностью до `maxDepth` и `_meta.codelab.task` у plan entries; `tasks` объявляется всегда, `subagents` и `subagentToolCalls` — при `subagents.enabled` (`agent_server.dart`) |
@@ -873,7 +1049,7 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 | `data.codelab.reason: "subagentSession"` (после MVP) | ошибка `-32602` на `session/load` дочерней сессии | история ребёнка открывается только через родителя (§17.3.6) |
 | `_meta.codelab.spill: {"path", "bytes", "lines"}` (после 9, §17.4.5) | `tool_call_update` и `tool_call` реплея с вынесенным результатом | клиент показывает «полный вывод: <путь>» без разбора текста маркера; без расширения путь виден в `content` |
 | capability `sessionTree: {"version": 1}` (после MVP, §17.6.10) | `agentCapabilities._meta.codelab` в `initialize` | агент принимает методы `_codelab/session/*` |
-| `_codelab/session/rename`, `/branches`, `/leaf`, `/rewind`, `/fork`, `/label` (после MVP) | методы клиент → агент | переименование, список веток, переключение, перемотка, fork, метки со структурированным ответом (§17.6.10); без расширения — агентские slash-команды (SESM-14) |
+| `_codelab/session/branches`, `/leaf`, `/rewind`, `/fork`, `/label` (после MVP) | методы клиент → агент | список веток, переключение, перемотка, fork, метки со структурированным ответом (§17.6.10); без расширения — агентские slash-команды (SESM-14). **Коллизия имени разрешена (change `add-session-management-actions`, D16):** `_codelab/session/rename` принадлежит capability `sessionActions` (волна 1, строки ниже), поэтому `sessionTree` его **не содержит** — набор добавляет только методы дерева. Структурированный ответ rename, если понадобится волне 2, — forward-compatible расширение результата того же метода под `sessionActions`, а не второй контракт под `sessionTree` (две capability на один метод неоднозначны, ACP-2) |
 | `_meta.codelab.openMode` (после MVP) | параметры `session/load` | режим открытия: `write`, `readOnlyIfLocked`, `readOnly` (§17.6.8) |
 | `_meta.codelab.readOnly`, `_meta.codelab.branchChanged` (после MVP) | ответ `session/load`; `session_info_update` | режим только чтения и его владелец; смена ветки — клиент перезагружает сессию (§17.6.10) |
 | `_meta.codelab.recordId`, `_meta.codelab.userMessageId` (после MVP) | `user_message_chunk`/`agent_message_chunk` реплея и эхо промпта; ответ `session/prompt` | id записей для «перемотать сюда» (§17.6.10) |
@@ -885,8 +1061,8 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 | `_meta.codelab.steerReturned` (после MVP) | ответ `session/prompt` (`data.codelab` при ошибке); `_meta.codelab.turnEnded` | принятые, но не доставленные steering-сообщения (§17.7.3.3) |
 | `data.codelab.reason`: `noActiveTurn`, `steerLimit`, `steerTooLarge`, `steeringDisabled`, `sessionBusy` (после MVP) | ошибка `-32602` на `_codelab/session/steer` | причина отказа steering (§17.7.2.2) |
 | capability `jobs: {"version": 1}` и `jobBoard` (после MVP, §17.9.11) | `agentCapabilities._meta.codelab`, `clientCapabilities._meta.codelab` в `initialize` | согласование доски фоновых команд |
-| `_codelab/jobs/update`, `/list`, `/output`, `/kill` (после MVP) | уведомление и методы | снимки задач, `pendingNotices` (сумма с субагентами), чтение вывода, остановка (`reason: "drain"` для headless) |
-| `_meta.codelab.job: {id, state, exitCode}` (после MVP) | `tool_call_update` вызова `exec` после завершения задачи, в том числе вне хода | итог фоновой команды на исходном вызове |
+| `_codelab/jobs/update`, `/list`, `/output`, `/kill` (после MVP) | уведомление и методы | снимки задач, `pendingNotices` (сумма с субагентами), чтение вывода, остановка (`reason: "drain"` для headless). **Согласование с `background` (change `stream-background-job-output`, D19, решение пользователя 2026-12-13, Q14):** одно действие — один метод. Change `add-subagent-board` при создании убирает `_codelab/jobs/kill` из этого резерва и останавливает задачи через `_codelab/background/kill` (§13.12.1; `reason: "drain"` добавляется туда позже необязательным параметром без смены `version`); хвост вывода доска берёт из `_codelab/background/output` или терминала клиента, `_codelab/jobs/output` остаётся в резерве только для чтения с произвольной позиции. Сам change доски `stream-background-job-output` не правит |
+| `_meta.codelab.job: {id, state, exitCode}` (после MVP) | `tool_call_update` вызова `exec` после завершения задачи, в том числе вне хода | итог фоновой команды на исходном вызове; итог для карточки `exec` раньше дают `_codelab/background/exit` и `state` в `_meta.codelab.background` реплея (§13.12.1), поэтому форму `_meta.codelab.job` доска пересматривает сама (change `stream-background-job-output`, D19) |
 | `_meta.codelab.sealOnClose: true` (после MVP, §8.5.1) | параметры `session/new`, `session/load` | headless-клиент: закрыть и запечатать сессию при отсоединении (S-15) |
 | `_meta.codelab.titleSource` (после MVP, §8.10.2) | элементы `session/list` | откуда заголовок; клиент `--session` не сопоставляет заголовки `derived` |
 | capability `sessionSearch: {"version": 1, "maxLimit", "scopes"}` (после MVP, §17.6.17) | `agentCapabilities._meta.codelab` в `initialize` | агент принимает `_codelab/session/search`; нет поля — клиент фильтрует только по заголовку и дате (D-17) |
@@ -899,6 +1075,16 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 | `_codelab/session/usage` (change `add-usage-extension`, D1, D2; соответствие `15-Extensibility.md` — D17) | уведомление агент → клиент, только соединениям, объявившим `usage`; поводы `step`, `turn` (до ответа `session/prompt`), `compaction`, `load` (после ответа `session/load`, change `add-usage-ledger`, D8), `compactionDiscarded` (проход сжатия отброшен после оплаченного вызова суммаризатора, change `fix-discarded-compaction-usage`, D5; клиент v1 принимает его как незнакомый повод — снимок без шага) | снимок usage шага, хода и сессии (`tokens`, `cost` десятичной строкой с `currency`, `steps`, `turns`, `partial`), заполнение контекста (`used`, `size`, `compactAt`) и `seq` сессии для идемпотентности; для строки статуса клиента (L-11, U-13, D-09, §12.6); необязательное поле `budget` в снимках `step` и `turn` — прогресс бюджета хода C-13 (`steps`, `tokens`, `cost`, `duration` с `used` и `limit`) из `StepEnded`/`TurnEnded` (§5.2), только при заданных `max_tokens`, `max_cost` или `max_duration`, в снимках `compaction`, `compactionDiscarded` и `load` его нет, без смены версии `usage` по правилу совместимости D2 change `add-usage-extension` (change `add-desktop-usage-pane`, D7); невалидный `max_cost` (NaN, бесконечность, отрицательный, не представимый целыми микродолларами) — подполя `cost` нет, а без других необязательных лимитов нет и поля `budget`; новых корневых полей и видов `sessionUpdate` нет |
 | capability `usageLedger: {"version": 1}` (change `add-usage-ledger`, D7) | `agentCapabilities._meta.codelab` в `initialize` | агент принимает `_codelab/session/usage/ledger`; объявляется всегда, когда агент отвечает блоком D9; клиент ключ не объявляет |
 | `_codelab/session/usage/ledger` (change `add-usage-ledger`, D6; соответствие «Custom Requests» `15-Extensibility.md`: имя с `_`, ответ с тем же `id`, поддержка объявлена ключом) | запрос клиент → агент `{sessionId, rebuild?}`; ответ `{sessionId, seq, ledger, total, turns, models, subagents?, summaries?, currency?}`; `summaries` с необязательным целым `discarded` — число отброшенных вызовов суммаризатора, только при ненулевом значении, без смены `usageLedger.version` (change `fix-discarded-compaction-usage`, D5) | журнал usage сессии по ходам и шагам (§12.6.1) для панели Usage (D-09, L-29); деньги и причины — правила `_codelab/session/usage`; незнакомая сессия — `-32002`, сбой свёртки — `-32603` с `data.codelab.reason: "usageLedgerFailed"`; агент без ключа отвечает `-32601`; одновременные запросы сессии склеиваются в одно построение, присоединившийся пишет debug `acp.usage.ledger.coalesced {session_id, rebuild}` (без токенов, денег и подписей) |
+| capability `sessionActions: {"version": 1}` (change `add-session-management-actions`, D3) | `clientCapabilities._meta.codelab`, `agentCapabilities._meta.codelab` в `initialize` | by-id действия над сессией без её загрузки; агент эхом подтверждает ключ, **только если** клиент объявил его целым `version == 1` (строгое сравнение D9) **и** у агента включён `sessionPersistence` (без него нет `list`/`loadSession`, нечего действовать by-id; D3/D17). Одно согласование покрывает `_codelab/session/rename`, `_codelab/session/archive`, `_codelab/session/delete` и признак `archived` в `session/list`/`session_info_update`. Внутрисессионный ярлык `/rename` объявляется отдельно, обычной командой `available_commands` (§13.4), и **всегда** — он не зависит от `sessionActions`/`sessionPersistence` (живой ярлык над загруженной сессией, D17) |
+| `_codelab/session/rename`, `_codelab/session/archive`, `_codelab/session/delete` (change `add-session-management-actions`, D1, D2, D4; соответствие «Custom Requests» `15-Extensibility.md`: имя с `_`, params в `_meta`/без новых базовых полей) | методы клиент → агент; params сырым map в `codelab_agent_acp`/`codelab_client_acp` без типов в `codelab_acp_protocol` (образец `usageLedger`, D2); ответ — пустой результат | `rename {sessionId, cwd, title}` → `AgentRuntime.renameSession` (пустой `title` → `-32602`); `archive {sessionId, cwd, archived}` → `AgentRuntime.archiveSession` (запись `custom codelab.archived`); `delete {sessionId, cwd}` → `AgentRuntime.deleteSession`. Все три — без загрузки сессии (D14), допустимы во время хода, кроме `delete` занятой (`-32602` с `data.codelab.reason: "sessionBusy"`). Коды (матрица D5): не ULID `sessionId`/неабсолютный `cwd`/пустой `title` → `-32602`; `rename`/`archive` несуществующей сессии (валидный ULID, в хранилище нет) → `-32002`; `delete` несуществующей — пустой результат (идемпотентно, не `-32002`); отказ хранилища → `-32603`; расширение не согласовано → `-32601`. Сервер ищет сессию по id и проверяет абсолютность `cwd`. При заданных `workspaceRoots` перед каждым действием он проверяет папку запроса и через `admitJournalCwd` исходную папку журнала (§13.5), даже для открытой сессии. Выход за корни даёт `-32602` с причиной `cwdOutsideWorkspaceRoots` без изменения журнала и закрытия сессии. Как инструмент модели не доступны |
+| `_meta.codelab.archived` (change `add-session-management-actions`, D4, D20) | элементы `session/list`; `session_info_update` — **только** при согласованном `sessionActions` | `bool` из `summarize` (§8.10, custom `codelab.archived` latest-wins); без согласования поля нет и ответ прежний (`15-Extensibility.md`). Кадры заголовка и архива раздельны: `SessionTitleChanged`/реплей дают title-only `session_info_update` без этого ключа, `SessionArchivedChanged` — кадр с ключом без `title`. **Чтение клиентом различается по типу кадра (D20):** в элементе `session/list` (полный снимок) отсутствие ключа → `false`; в `session_info_update` (дельта) отсутствие ключа → «без изменений», иначе title-only кадр rename разархивировал бы сессию. Дельта-правило для ключа расширения `_meta.codelab.archived` задаёт `sessionActions` по аналогии с частичным обновлением ACP (`17-Schema.md` «All fields are optional…» — об объявленных `title`/`updatedAt`; для `_meta` ACP допущений не делает, `15-Extensibility.md`) |
+| capability `background: {"version": 1}` (change `stream-background-job-output`, итерация 1, D14; реализовано, влито в `develop`, PR #632) | `clientCapabilities._meta.codelab`, `agentCapabilities._meta.codelab` в `initialize` | модель B: клиент показывает вывод фоновых задач на машине агента и останавливает задачи пользователем; агент эхом подтверждает ключ, только если клиент объявил его целым `version == 1`. Подробно — §13.12.1 |
+| `_meta.codelab.background: {jobId, kind, state?}` (change `stream-background-job-output`, D14; реализовано, влито в `develop`) | финальный `tool_call_update` вызова `exec`, давшего `JobStarted` (`{jobId, kind}`); `tool_call` этого вызова при реплее `session/load` (ещё `state` последней записи `job`) — только при согласованном `background` | привязка карточки вызова `exec` к задаче: клиент выбирает источник вывода по `kind` и останавливает задачу по `jobId` (§13.12.1) |
+| `_codelab/background/output`, `_codelab/background/exit` (change `stream-background-job-output`, D14; реализовано, влито в `develop`) | уведомления **агент → клиент**, только задачи `kind: local`, только соединению, к которому сессия привязана | вывод (`offset` в байтах UTF-8, `text`) и итог фоновой задачи на машине агента (например, встроенный агент с локальным исполнением); объединение ≤ 1 уведомления в 50 мс и ≤ 64 КиБ, курсор по кольцу без очереди, догон после `session/load` (§13.12.1) |
+| `_codelab/background/kill` (change `stream-background-job-output`, D14; реализовано, влито в `develop`) | запрос **клиент → агент** `{sessionId, jobId}` → `{state}` | остановка задачи пользователем для задач обеих моделей (`JobKillReason.user`, `killedBy: "user"`, уведомление модели); ошибки `-32601`, `-32002`, `-32602` с `data.codelab.reason: "unknownJob"` (§13.12.1). Единственный метод остановки задачи пользователем, в том числе для будущей доски (D19, строка `_codelab/jobs/*` выше) |
+| capability `terminalEvents: {"version": 1}` (change `stream-background-job-output`, итерация 2, D4; реализовано, влито в `develop`, PR #633, вместе с исправлениями ревью — задача 2.10e) | `clientCapabilities._meta.codelab` (только вместе с `terminal: true`), `agentCapabilities._meta.codelab` в `initialize` | модель A: терминал клиента сообщает агенту вывод и выход фоновой задачи без опроса `terminal/output` (§13.12.1) |
+| `_meta.codelab.terminalEvents: {"stream"}` (change `stream-background-job-output`, D4; реализовано итерацией 2) | запрос `terminal/create` фоновой задачи — только при согласованном `terminalEvents`; ответ `terminal/create` не меняется (`pid` версия 1 не несёт, решение Q11) | подписка на поток одного терминала; `stream` выдаёт реестр потоков соединения счётчиком `ts-<n>` и регистрирует до отправки запроса; при неуспехе `terminal/create` поток снимается с реестра |
+| `_codelab/terminal/output`, `_codelab/terminal/exit` (change `stream-background-job-output`, D4; реализовано итерацией 2) | уведомления **клиент → агент**; пространство `_codelab/terminal/*` закреплено за этим направлением, терминал пользователя (PTY) его не использует | вывод терминала фоновой задачи (`offset` в байтах нормализованного UTF-8 вывода, `text`) и выход (`exitStatus` ACP, `outputBytes`); дубли и перекрытия отбрасываются по `offset`, пропуск — строка о потере; форма, длины и очередь до привязки ограничены (§13.12.1) |
 
 Агрегаты `_codelab/session/usage` считает `UsageAccounting` (`codelab_agent_acp/lib/src/usage_accounting.dart`)
 на сессию сервера: шаг — из `StepEnded`, итог хода — из `TurnEnded.usage`, сессия — засев свёрткой
@@ -916,6 +1102,224 @@ OpenSpec change `add-dart-agent-acp-server` (design.md, D10); фикстуры, 
 
 Вход по подписке (`authMethods` и `authenticate`, §13.3, §17.10.6) — стандартные поля ACP, не
 расширение. Хуки и плагины (§17.14) новых расширений протокола не вводят.
+
+### 13.12.1. Расширения фоновых задач: `background` и `terminalEvents`
+
+> **Статус: итерации 1 (`background`, модель B) и 2 (`terminalEvents`, модель A) change
+> `stream-background-job-output` реализованы и влиты в `develop` (PR #632, #633).** Итерация 2 —
+> `terminal_events.dart`, `acp_client_env.dart`, `client_requests.dart` в `codelab_agent_acp`;
+> отправитель в `AcpClientApplication`; `IoTerminalProcessRunner.outputSince`; исправления ревью
+> (нормализованные позиции, пределы формы и очереди, журнал пропусков) — задача 2.10e change.
+> Сверено с кодом 2026-12-15; 2026-12-16 — остаток после SEEO (PR #637): встроенный агент через терминал
+> клиента получает метку `kind: terminal`, остановку и поток без новой проводки (тесты-стражи задач 1.9a,
+> 2.10c). Change архивирован 2026-12-16. Источник решений — `openspec/changes/archive/2026-12-16-stream-background-job-output/design.md`, D4–D6, D12–D21.
+> **Пересмотрено 2026-12-14 (решения пользователя Q15–Q18):** встроенный агент с `execThroughClient`
+> исполняет `exec` через `terminal/*` клиента (change `show-embedded-exec-output`, SEEO) — это модель A;
+> показ вывода терминала клиента — change `show-terminal-output-in-tool-call` (STO, заархивирован,
+> PR #634).
+
+Оба расширения следуют `15-Extensibility.md`: имена методов с `_`, данные — в `_meta` типов ACP,
+поддержка объявляется в `_meta` capability-объектов, неизвестное уведомление получатель игнорирует.
+Новых методов и корневых полей самого ACP нет, `codelab_acp_protocol` не меняется: `_meta` у
+`CreateTerminalRequest`, `CreateTerminalResponse`, `ToolCall` и `ToolCallUpdate` уже есть, а
+`params` методов `_codelab/*` обе стороны разбирают сырыми map вне пакета протокола (образец
+`_codelab/session/usage`).
+
+**Две модели владения процессом** (D13). Модель выбирает не клиент, а место исполнения, которое
+задаёт хост (§17.9.8, D12):
+
+| | Модель A — терминал клиента | Модель B — процесс у агента |
+|---|---|---|
+| когда | `serve`, клиент объявил `terminal`; встроенный агент `embedded-*` с `execThroughClient` и `terminal` клиента (SEEO, правило 4 §13.1) | хост с `localEnv` без `shellThroughClient`, например встроенный агент с локальным исполнением (без `execThroughClient`; с ним — правила 1–3 §13.1: `exec_sandbox: required`, хост Windows, клиент без `terminal`) |
+| `kind` задачи | `terminal` | `local` |
+| вывод агенту | `_codelab/terminal/*` (`terminalEvents`) или опрос `terminal/output` | пайпы процесса |
+| вывод в UI | снимок терминала клиента (STO, `ToolCallView.terminals`) | `_codelab/background/output`, `/exit` → `ToolCallView.backgroundOutput` |
+| остановка из UI | `_codelab/background/kill` (через агента) | `_codelab/background/kill` |
+| привязка к карточке | блок `terminal` в `content` и `_meta.codelab.background` | `_meta.codelab.background` |
+| ввод, resize, PTY | нет | нет |
+
+Остановка из UI идёт через агента и в модели A: если клиент убьёт свой терминал сам, агент увидит
+выход по сигналу, а не остановку пользователем — модель не получит уведомления `stopped by the user`,
+а журнал и `max_running` посчитают иначе. Путь остановки один: `JobManager.kill(id, JobKillReason.user)`.
+
+**Расширение `background` (модель B, итерация 1).**
+
+*Согласование.*
+
+* Клиент CodeLab объявляет `clientCapabilities._meta.codelab.background: {"version": 1}`, только если
+  его хост показывает вывод фоновых задач (desktop — карточка вызова `exec`; `apps/codelab_cli` ключ не
+  объявляет, решение Q10). От `clientCapabilities.terminal` объявление не зависит.
+* Агент отвечает `agentCapabilities._meta.codelab.background: {"version": 1}`, только если клиент
+  объявил ключ с `version`, равным целому JSON-числу `1` (не `1.0`, не `"1"`; правило D9 change
+  `add-subagents-and-tasks`). От режима фона сессий ответ не зависит: режим решается при открытии сессии.
+* Согласовано — только при ключе у обеих сторон. Без согласования агент не шлёт ни
+  `_codelab/background/*`, ни `_meta.codelab.background`, а на `_codelab/background/kill` отвечает
+  `-32601`.
+
+*Привязка к вызову.* При согласовании мост добавляет `_meta.codelab.background` к кадрам вызова
+`exec`, который действительно запустил задачу (мост узнаёт его по `JobStarted`, D15.5 change
+`add-background-jobs`), и только к ним:
+
+* живой финальный `tool_call_update` — `{"jobId": "<id>", "kind": "local" | "terminal"}`;
+* `tool_call` этого вызова при реплее `session/load` — то же и `"state"`: статус последней записи `job`
+  задачи (`running`, `exited`, `killed`, `timed_out`, `lost`, `interrupted`). Записи `job` по-прежнему
+  не дают отдельных кадров реплея (§17.9.10).
+
+У `kind: "terminal"` метка идёт рядом с блоком `terminal` в `content`: вывод клиент показывает снимком
+своего терминала (STO), а `jobId` нужен для остановки. Так же для встроенного агента по SEEO: мост
+узнаёт вызов по `JobStarted`, отдельной проводки не нужно.
+
+*Уведомления агент → клиент* (Custom Notifications, без `id`; только задачи `kind: local`; только
+соединению, к которому сессия сейчас привязана — `SessionBridge.sink`):
+
+```json
+{"jsonrpc":"2.0","method":"_codelab/background/output",
+ "params":{"sessionId":"…","toolCallId":"call_5","jobId":"job_k3f9a1c2","offset":0,"text":"…"}}
+{"jsonrpc":"2.0","method":"_codelab/background/exit",
+ "params":{"sessionId":"…","toolCallId":"call_5","jobId":"job_k3f9a1c2","state":"killed",
+           "killedBy":"user","exitCode":null,"signal":"SIGTERM","outputBytes":18342}}
+```
+
+* `offset` — позиция начала `text` в байтах UTF-8 вывода задачи: та же позиция, что у `JobManager`
+  (§17.9.4; D7 change `add-background-jobs`). `text` содержит только целые символы.
+* `state` — `exited`, `killed` или `timed_out` (у локальной задачи `lost` не бывает); `killedBy` —
+  при `killed`, значение как в записи `job` (§17.9.10); `exitCode`, `signal` — как в записи
+  `job`; `outputBytes` — полный объём вывода задачи.
+* **Порядок** держит одна исходящая очередь соединения (ACP-3): первое `output` задачи уходит после
+  кадра с её `_meta.codelab.background`; `exit` — после последнего `output` задачи и не раньше
+  итоговой записи `job` (`JobSettled`); `exit` уходит ровно один раз на соединение.
+* **Объединение и предел.** На задачу и соединение — не чаще одного `output` в 50 мс по `Clock` агента
+  и не больше 64 КиБ `text` в уведомлении. Пределы — константы версии 1, а не ключи конфигурации:
+  проектный слой недоверенной папки на них не влияет (D18).
+* **Курсор вместо очереди.** Отправитель на сессию (в `codelab_agent_acp`) держит только курсор
+  `sent` на задачу и по сигналу `SessionBackgroundJobs.outputChanged` читает срез
+  `slice(jobId, from: sent, maxBytes: 64 КиБ)` из кольца `JobManager` (§17.9.2.2). Если кольцо
+  вытеснило позицию `sent`, срез начинается с начала кольца: `offset` следующего `output` больше `sent`,
+  и клиент видит пропуск. Память агента не растёт сверх кольца `jobs.buffer_bytes`; `exit`
+  не отбрасывается никогда (`docs/architecture/streaming.md` §14).
+
+*Переподключение и догон* (`AGENTS.md` §9):
+
+* Поток — только наблюдение. Разрыв соединения задачу не трогает (модель B), курсоры соединения
+  выбрасываются.
+* После ответа на `session/load` (сессия привязана к этому соединению) агент для каждой задачи
+  сессии, которую держит `JobManager` (`kind: local`, работающей или завершённой в этом процессе),
+  шлёт вывод с начала кольца кусками по правилам выше, затем `exit`, если задача завершена. Клиент
+  сливает догон с принятым по `offset` без удвоения.
+* Задачи, известные только по журналу (завершены до перезапуска агента, `interrupted`), потока не
+  получают: их итог несёт `state` в `_meta.codelab.background` реплея.
+* После `session/new` догона нет: задач ещё нет.
+* Двойной подписки нет: у сессии один `sink`, при `reattach` курсоры строятся заново.
+* Встроенный агент: закрытие клиентского конца останавливает задачи прежним правилом локальной
+  задачи, и после закрытия ни одного `_codelab/background/*` не отправляется.
+
+*Запрос клиент → агент* `_codelab/background/kill`:
+
+```json
+{"jsonrpc":"2.0","id":17,"method":"_codelab/background/kill",
+ "params":{"sessionId":"…","jobId":"job_k3f9a1c2"}}
+{"jsonrpc":"2.0","id":17,"result":{"state":"killed"}}
+```
+
+* Работает для задач обеих моделей: `SessionBackgroundJobs.stopByUser(jobId)` →
+  `JobManager.kill(jobId, JobKillReason.user)` — дерево процессов у `local`, `terminal/kill` и ровно
+  один `terminal/release` у `terminal`. Итоговая запись `job` — `killedBy: "user"`, следующий ход
+  модели получает уведомление `The background command was stopped by the user.` (§17.9.6).
+* Ответ — после остановки, не дольше `killTimeout`: `{"state": "killed"}`. Уже завершённая задача —
+  её состояние без действий (идемпотентно). Гонка с `job_kill` модели и выходом процесса — побеждает
+  первый переход `JobManager`, второй получает итоговое состояние (`killedBy` остаётся прежним).
+* Допустим во время хода и вне его. Разрешения не спрашивает: действие пользователя сужает, а не
+  расширяет то, что делает агент. Решение по одному `jobId` к другому не применяется (§10 `AGENTS.md`).
+* Ошибки:
+
+| Случай | Ответ |
+|---|---|
+| расширение `background` не согласовано на этом соединении | `-32601` |
+| сессия не привязана к этому соединению (чужая или незагруженная) | `-32002` |
+| `jobId` не из задач сессии в памяти `JobManager` (в том числе задача только из журнала) | `-32602` с `data.codelab.reason: "unknownJob"` |
+| неверная форма параметров (`sessionId` или `jobId` не строка) | `-32602` без причины |
+
+* Лог `acp.background.kill` (info: `session_id`, `job_id`, `state`). Логи расширения не содержат
+  текста вывода, команды и `cwd`.
+
+*Безопасность* (D18): только просмотр и остановка — ввода (`stdin` фонового процесса закрыт, §17.9.3),
+resize и PTY нет, методов `_codelab/background/input|resize` версия 1 не вводит. Процесс идёт на
+allowlist окружения ENV-6, поэтому секретов агента вывести не может. Вывод не маскируется ни на
+проводе, ни в UI (решение пользователя 2026-12-13, Q13; R8-1) — это тот же вывод, что видит модель;
+клиент показывает его простым текстом без исполнения управляющих и escape-последовательностей.
+
+**Расширение `terminalEvents` (модель A, итерация 2).**
+
+*Согласование.* Клиент CodeLab объявляет `clientCapabilities._meta.codelab.terminalEvents:
+{"version": 1}`, только если поддерживает поток и объявляет `terminal: true`. Агент отвечает тем же
+ключом, только если клиент объявил его с целым `version == 1` и `terminal: true`. Согласовано — только
+при ключе у обеих сторон; иначе — запасной путь: опрос `terminal/output` (§17.9.8, D5).
+
+*Подписка.* Поток идёт только для запрошенных терминалов: обычный `exec` ждёт
+`terminal/wait_for_exit` и в потоке не нуждается. Агент кладёт в `terminal/create` фоновой задачи
+`_meta.codelab.terminalEvents: {"stream": "<id>"}`; `stream` выдаёт реестр потоков соединения счётчиком
+`ts-<n>` (не `IdGenerator`: PKG-6 — инвариант ядра, а уникальность нужна только внутри реестра соединения;
+подделка ничего не даёт — проверяются ещё `sessionId` и `terminalId`; D4) и регистрирует **до** отправки запроса — уведомление может обработаться раньше,
+чем продолжение `await` ответа запишет `terminalId`. Ответ `terminal/create` не меняется: `pid`
+версия 1 не несёт (решение Q11; можно добавить позже необязательным полем без смены `version`).
+
+*Уведомления клиент → агент:*
+
+```json
+{"jsonrpc":"2.0","method":"_codelab/terminal/output",
+ "params":{"sessionId":"…","terminalId":"…","stream":"…","offset":0,"text":"…"}}
+{"jsonrpc":"2.0","method":"_codelab/terminal/exit",
+ "params":{"sessionId":"…","terminalId":"…","stream":"…","outputBytes":1234,
+           "exitStatus":{"exitCode":0,"signal":null}}}
+```
+
+* `offset` — смещение начала `text` в байтах UTF-8 **нормализованного** вывода процесса (stdout и stderr
+  в порядке поступления; адаптер терминала клиента заменяет неверные последовательности каждого пайпа на
+  U+FFFD при записи в буфер) с 0, до усечения `outputByteLimit`; незавершённая последовательность UTF-8
+  переносится в следующее уведомление. Конец уведомления — `offset + bytes(text)`; `outputBytes` — в той же
+  системе позиций (исправление ревью итерации 2, D4: позиции по исходным байтам при `text` с U+FFFD
+  уводили курсор вперёд и молча теряли вывод). `exitStatus` — тип ACP `TerminalExitStatus` без изменений.
+* Клиент объединяет вывод терминала: не чаще одного `output` в 50 мс и не больше 64 КиБ `text`.
+  Отправитель держит только курсор и читает буфер адаптера (`TerminalProcessHandle.outputSince`) по
+  сигналу `changes` (порт STO); если буфер `outputByteLimit` вытеснил ещё не отправленное, `offset`
+  следующего `output` больше курсора, и агент видит пропуск (пересмотрено 2026-12-14, D4). Ответ
+  `terminal/create` уходит раньше первого уведомления, `exit` — после дочитывания вывода (не дольше
+  2 с) и после последнего `output`. После `exit`, ответа на `terminal/release` и разрыва соединения
+  уведомлений по терминалу нет.
+
+*Приём у агента.*
+
+* Реестр потоков `stream → процесс` — у `ClientRequests` соединения, очищается при `disconnected`.
+  Уведомление с неизвестным `stream`, чужим `sessionId`, `terminalId`, не совпавшим с ответом
+  `terminal/create`, или неверной формы игнорируется с логом `acp.terminal.event_dropped` (debug,
+  `reason`, без текста; значение `stream` — только для потока из реестра). Форма проверяется до поиска
+  в реестре и до очереди: `stream` ≤ 64 символов, `sessionId` и `terminalId` ≤ 256, `signal` ≤ 32,
+  `offset` и `outputBytes` — целые от 0 до 2^53 − 1, `text` ≤ 64 КиБ UTF-8. Очередь до обработки ответа
+  `terminal/create` — ≤ 256 уведомлений и ≤ 256 КиБ (байты `text` + 512), `terminalId` сверяется при
+  привязке; `offset > received + 2^32` отбрасывается (`offset_jump`).
+* Процесс хранит `received`: `offset + bytes(text) <= received` — дубль, отбрасывается;
+  `offset < received` — перекрытие, принимается хвост после `received`; `offset > received` — пропуск
+  (вытеснение буфера терминала клиента или ошибка клиента): в вывод задачи идёт строка
+  `[Note: some output was dropped by the client terminal before this point.]` (та же константа, что у
+  `TerminalMirror`, экспорт из бареля ядра), приём продолжается. Журнал: первый пропуск потока —
+  `acp.terminal.stream_gap` (warning, без текста), остальные считаются и при закрытии потока дают одну
+  запись `acp.terminal.stream_gaps` (`gaps`, `dropped_bytes`).
+* `exit` применяется один раз; при `outputBytes > received` перед выходом добавляется та же строка о
+  потере; поздний `output` после `exit` отбрасывается.
+* Процесс с потоком — `BackgroundProcess.outputSource == stream` (§17.9.2.1): `JobManager` ведёт его
+  путём локальной задачи, без таймера и внеочередного опроса; остановка — `terminal/kill`, ожидание
+  `exit` в пределах `killTimeout`, ровно один `terminal/release`, финального `terminal/output` нет.
+* Разрыв соединения очищает реестр, задача переходит в `lost`, как с опросом. Новое соединение потоки
+  не наследует; повторного `terminal/create` для живой задачи не бывает.
+* При `AcpServerConfig.localEnv` ключ согласуется так же, но
+  `terminal/create` агент не отправляет; уведомление `_codelab/terminal/*` без запроса имеет неизвестный
+  `stream` и отбрасывается (D12).
+
+**Общее для обоих потоков.** Смещение — в байтах, а не номер сообщения: байтовая позиция совпадает с
+моделью позиций `JobManager` и даёт проверку и дублей, и перекрытий при объединении (у снимков
+`_codelab/session/usage` номер `seq` достаточен, потому что каждое сообщение — полное состояние, а
+здесь — приращение). Неизвестные поля уведомлений и `_meta.codelab.background` игнорируются; новые
+значения `state` клиент показывает как «завершено»; несовместимое изменение — новое значение `version`.
 
 ## 13.13. Последовательности
 
@@ -1045,8 +1449,8 @@ sequenceDiagram
 
 | Требование ACP | Отклонение | Почему и до каких пор |
 |---|---|---|
-| `03-Session Setup.md`: агент MUST подключать MCP-серверы по stdio | профиль без транспорта `stdio` в capability `mcp` (`mobile`) и WS-профиль бинаря (`codelab-agent serve --ws`, capability `mcp` выключена) пропускают серверы с логом `mcp.server.skipped` и причиной профиля | `mobile`: запуск процессов недоступен. `--ws`: безопасность выше протокола (`AGENTS.md` §2) — держатель токена WebSocket иначе запускал бы произвольные команды на машине агента, а клиент может быть на другой машине (решение пользователя, D3 change `add-agent-mcp-client`); включение явным флагом хоста — отдельный change. В `serve --stdio` stdio- и HTTP-серверы подключаются (R-24, E-02, E-03; `mcpCapabilities.http: true`), профиль `embedded-cli` их тоже разрешает (хост встроенного режима — этап 7); пропускаются только `sse` и неизвестный `type` (§13.4, шаг 2) |
-| `03-Session Setup.md`: `cwd` MUST быть абсолютным путём — на Windows это `C:\…` | абсолютным считается только путь с `/`; `C:\…` — `-32602` | ядро в MVP работает только с POSIX-путями (§4.4, §4.7); перевод путей Windows на границе ACP — открытый вопрос §16.3, до поддержки Windows-хоста |
+| `03-Session Setup.md`: агент MUST подключать MCP-серверы по stdio | профиль без транспорта `stdio` в capability `mcp` (`mobile`) и WS-профиль бинаря (`codelab-agent serve --ws` без `--local-exec`, capability `mcp` выключена) пропускают серверы с логом `mcp.server.skipped` и причиной профиля | `mobile`: запуск процессов недоступен. `--ws`: безопасность выше протокола (`AGENTS.md` §2) — держатель токена WebSocket иначе запускал бы произвольные команды на машине агента, а клиент может быть на другой машине (решение пользователя, D3 change `add-agent-mcp-client`); исключение задаёт `add-agent-remote-exec` (D5). В `serve --stdio` и `serve --ws --local-exec` stdio- и HTTP-серверы подключаются (R-24, E-02, E-03; `mcpCapabilities.http: true`), профиль `embedded-cli` их тоже разрешает (хост встроенного режима — этап 7); пропускаются только `sse` и неизвестный `type` (§13.4, шаг 2) |
+| `03-Session Setup.md`: `cwd` MUST быть абсолютным путём; UNC `\\server\share\…` и `\\?\…` на Windows — тоже абсолютные пути | UNC и `\\?\` (`\\.\`) как `cwd` на Windows-хосте — `-32602` «cwd is not supported: UNC and device paths» | у UNC нет формы пути ядра, а `\\?\` и `\\.\` — пространства имён устройств и путей без нормализации Win32, вне модели путей (§4.4.1). Решение Q1 change `unify-host-paths`; поддержка UNC — отдельный будущий change (§16.3). `codelab_acp_protocol` по-прежнему считает UNC абсолютным: это ограничение агента, а не протокольной проверки |
 
 ## 13.16. Как проверить
 

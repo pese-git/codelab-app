@@ -98,11 +98,16 @@ Duration? parseConfigDuration(String text) {
   };
 }
 
-/// Сегменты абсолютного пути без `.` и `..`: сравнение по компонентам
+/// Сегменты абсолютного пути ядра без `.` и `..`: сравнение по компонентам
 /// (D7, D9).
+///
+/// Почему режет только по `/`: это путь **ядра**, а не хоста. Путь ядра всегда
+/// POSIX (`/c/proj`), `\` в нём — обычный символ имени; пути Windows в эту
+/// форму переводит `HostPaths` на границе хоста (design.md change
+/// `unify-host-paths`, D6 «Абсолютный путь внутри ядра»).
 List<String> pathComponents(String path) {
   final out = <String>[];
-  for (final part in path.split(RegExp(r'[/\\]'))) {
+  for (final part in path.split('/')) {
     if (part.isEmpty || part == '.') {
       continue;
     }
@@ -117,16 +122,30 @@ List<String> pathComponents(String path) {
   return out;
 }
 
-/// Путь абсолютный: начинается с `/`, обратной косой черты или буквы диска
-/// (`C:`).
-bool isAbsolutePath(String path) =>
-    path.startsWith('/') ||
-    path.startsWith('\\') ||
-    RegExp(r'^[A-Za-z]:').hasMatch(path);
+/// Путь ядра абсолютный: начинается с `/`.
+///
+/// Почему не знает про `\` и `C:`: пути Windows (`C:\proj`, `\work`, `C:work`)
+/// — формы хоста, а не ядра. Хост переводит их через `HostPaths` до ядра,
+/// поэтому в ядре такая строка — относительный путь с необычным именем, а не
+/// абсолютный путь другого стиля (design.md change `unify-host-paths`, D6
+/// «Абсолютный путь внутри ядра»).
+bool isAbsolutePath(String path) => path.startsWith('/');
 
-/// Один и тот же путь по компонентам после нормализации. Хост передаёт
-/// канонические пути (symlink раскрывает он); ядро без `dart:io` их не
-/// раскрывает.
+/// Один и тот же путь по компонентам после нормализации.
+///
+/// Почему: доверие проекта, сверка корня сессии и `projectRoot` должны
+/// сравнивать пути одним правилом ядра, а не строками хоста: `/work/proj/` и
+/// `/work/proj` — один каталог, а `/x/a\b` и `/x/a/b` — разные (на POSIX `\` —
+/// часть имени) (design.md change `unify-host-paths`, D6).
+///
+/// Для чего: сравнивает ТОЛЬКО пути ядра (POSIX-формы). Путь хоста (`C:\proj`)
+/// сначала переводит `HostPaths.toCore`, иначе `\` станет частью имени.
+/// Канонические пути хост передаёт сам (symlink раскрывает он); ядро без
+/// `dart:io` их не раскрывает.
+///
+/// Как использовать: вызывают рантайм (`agent_runtime`, `resolveConfig`) и мост
+/// доверия `codelab_setup` (`projectTrustedIn`). Разная абсолютность
+/// (`/a` и `a`) или разные сегменты — `false`.
 bool samePath(String a, String b) {
   if (isAbsolutePath(a) != isAbsolutePath(b)) {
     return false;

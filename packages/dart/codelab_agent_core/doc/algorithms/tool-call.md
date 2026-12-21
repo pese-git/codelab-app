@@ -292,7 +292,7 @@ D6. target = await _agentConfigTarget(tool, args, cwd, scope)    // только
     if target != null:                                           // правка конфигурации агента (PERM-11)
         if effective == autopilot or gate == null:
             return Denied('Editing agent configuration requires a human: <target>')
-        return _ask(reason: 'agent configuration: <target>', allowAlways: false)
+        return _ask(reason: 'agent configuration: <target>', criticalLabel: agentConfigWriteLabel, allowAlways: false)
 D7. label = await _criticalLabel(tool, args, cwd, scope)         // только exec: findCritical(command)
     if label != null:                                            // критическая команда (PERM-9)
         if effective == autopilot:
@@ -323,7 +323,7 @@ Q1. if gate == null: return Denied('no approval interface is available')        
 Q2. offered = allowAlways and tool.offersAllowAlways(args)
 Q3. presentation = ctx.presentation ?? await tool.present(args, ctx)               // обычно уже готова из announce
         // при ошибке present: title = tool.name
-Q4. log debug permission.asked {tool_call_id, tool, tier, critical: reason != null}
+Q4. log debug permission.asked {tool_call_id, tool, tier, critical: criticalLabel != null}
 Q5. approvalWait.begin(now)                                                        // время ожидания не входит во время хода
     try:     decision = await raceCancel(gate.request(PermissionRequest(
                  toolCallId, tool, kind, tier, title, rawInput: args, locations, diffs,
@@ -367,7 +367,7 @@ G4. switch response.outcome:
                               иной optionId → rejectOnce, лог acp.permission.unknown_option   // не предлагали — не разрешение
 ```
 
-Параметры запроса: `toolCall` — `ToolCallUpdate` со статусом `pending`, `rawInput` (приведённые аргументы, то, что будет исполнено — `PERM-6`), `locations`, `content` (причина текстом и `diff` на каждый файл). Варианты: `allow_once`, `allow_always` (если предложен), `reject_once`, `reject_always`; `optionId` совпадает с `kind`. У критической команды в `_meta.codelab` лежат `critical: true` и `label`. Любой сбой превращается в отказ, а не в разрешение.
+Параметры запроса: `toolCall` — `ToolCallUpdate` со статусом `pending`, `rawInput` (приведённые аргументы, то, что будет исполнено — `PERM-6`), `locations`, `content` (причина текстом и `diff` на каждый файл). Варианты: `allow_once`, `allow_always` (если предложен), `reject_once`, `reject_always`; `optionId` совпадает с `kind`. У критической команды и правки конфигурации агента в `_meta.codelab` лежат `critical: true` и `label`. Любой сбой превращается в отказ, а не в разрешение.
 
 ### Уровень 7. Отмена и откат
 

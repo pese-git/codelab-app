@@ -653,7 +653,7 @@ ACP v2
 
 Транспорт ДОЛЖЕН работать с установленным протокольным представлением.
 
-В коде транспорты принимают и отдают `JsonRpcMessage` и вызывают кодек пакета (`encodeJsonRpcMessage`, `decodeJsonRpcMessage`); параметры и результаты методов кодирует `acpMethodRegistry`. Расширения CodeLab разбираются вне `codelab_acp_protocol`: блоки `_meta.codelab` — `CodelabExtensions.parse`, `data.codelab` ответа-ошибки — `PromptFailure.fromJsonRpcError`, уведомление `_codelab/session/usage` и запрос `_codelab/session/usage/ledger` маршрутизирует `codelab_client_acp` (`UsageNotification`, `UsageLedgerReply` хранят `params` и `result` сырыми), разбирают `UsageDecoder` и `UsageLedgerDecoder` (`codelab_client_core`), на стороне агента — `usage_accounting.dart` (`codelab_agent_acp`). Это прикладные расширения поверх `meta` и сырых `params`, а не модели ACP.
+В коде транспорты принимают и отдают `JsonRpcMessage` и вызывают кодек пакета (`encodeJsonRpcMessage`, `decodeJsonRpcMessage`); параметры и результаты методов кодирует `acpMethodRegistry`. Расширения CodeLab разбираются вне `codelab_acp_protocol`: блоки `_meta.codelab` — `CodelabExtensions.parse`, `data.codelab` ответа-ошибки — `PromptFailure.fromJsonRpcError`, уведомление `_codelab/session/usage` и запрос `_codelab/session/usage/ledger` маршрутизирует `codelab_client_acp` (`UsageNotification`, `UsageLedgerReply` хранят `params` и `result` сырыми), разбирают `UsageDecoder` и `UsageLedgerDecoder` (`codelab_client_core`), на стороне агента — `usage_accounting.dart` (`codelab_agent_acp`). Это прикладные расширения поверх `meta` и сырых `params`, а не модели ACP. Так же разбираются расширения фоновых задач `background` и `terminalEvents` (реализовано change `stream-background-job-output`, архив 2026-12-16, §49 «Расширения фоновых задач»).
 
 ---
 
@@ -873,6 +873,26 @@ session allows X
 
 В коде: клиент объявляет `fs.readTextFile`, `fs.writeTextFile` и `terminal` только при внедрённых `TextFileReader`, `TextFileWriter`, `TerminalProcessRunner`, а свои расширения — в `clientCapabilities._meta.codelab` (`codelabClientExtensionsMeta`). Возможности агента хранит `ClientConnectionReady.capabilities`, его расширения — `CodelabExtensions`. ACP требует считать неуказанную возможность неподдерживаемой (`02-Initialization.md`); `ClientWorkspace` не вызывает `session/load` без `loadSession`, а `session/list` — без `sessionCapabilities.list`.
 
+### Локальные возможности соединения с удалённым проектом
+
+Внешний профиль с `remoteCwd` выбирает проект на машине агента (`add-client-remote-workspace`, D3).
+При подключении и переподключении `ClientWorkspace` передаёт `remoteWorkspace`
+в `AcpClientApplication`. Это параметр клиента. По ACP передаётся обычный
+абсолютный `cwd` сессии, без преобразования под ОС клиента.
+
+С момента привязки транспорта и до смены поколения клиент отключает
+адаптеры чтения, записи и запуска процессов. В `initialize` значения
+`fs.readTextFile`, `fs.writeTextFile` и `terminal` равны `false`,
+расширение `terminalEvents` отсутствует. Даже до ответа на `initialize`
+запросы `fs/*` и `terminal/*` получают ошибку без обращения к локальным
+ресурсам. Ответ старого обработчика нельзя отправлять через новый транспорт.
+При возврате к локальному проекту клиент заново определяет возможности
+по доступным этому соединению адаптерам.
+
+Запросы `session/request_permission` и согласованные события фоновых задач
+продолжают работать. Разрешение на инструмент у агента не включает доступ
+к клиентским адаптерам.
+
 ---
 
 ## 33. Необязательная возможность
@@ -931,7 +951,7 @@ UI МОЖЕТ:
 
 ### 35а. Кадры протокола клиента (`ProtocolFrame`)
 
-Источник — change [`redesign-protocol-pane`](../../openspec/changes/redesign-protocol-pane/design.md), D2, D3, D5.
+Источник — change [`redesign-protocol-pane`](../../openspec/changes/archive/2026-12-07-redesign-protocol-pane/design.md), D2, D3, D5.
 
 Панель Protocol desktop показывает кадры ACP соединения. Граница для них та же, что для остального протокола (§10):
 
@@ -1274,8 +1294,36 @@ UI
 * Порядок на проводе: ответ на `session/prompt` идёт после последнего `session/update` хода, ответ на `session/load` — после реплея (ACP-3); после `session/cancel` ход завершается `stopReason: cancelled` (ACP-5), а сбой хода не выдаётся за `end_turn` (ACP-7).
 * Плохой кадр не закрывает соединение и не прерывает активные ходы (ACP-4); ошибки JSON-RPC несут причину в `data.codelab.reason`, собственных кодов нет.
 * Агент не выбирает транспорт сам (PKG-3): stdio и WebSocket подставляет `apps/codelab_agent`, пару `InProcessAcpLink` — `codelab_embedded`. Для клиента встроенный агент — обычный ACP-агент, отличается только транспорт, поэтому клиентский слой (`codelab_client_acp`) не знает, встроен агент или нет.
-* Встроенному агенту клиентские `fs/*` и `terminal/*` не нужны: он работает в процессе клиента, и `AcpServerConfig.localEnv` подставляет локальное окружение. Containment (`BoundedEnv`) и разрешения при этом остаются теми же, что у внешнего агента.
+* С `AcpServerConfig.localEnv` файлы обслуживает агент. Встроенный агент может передать команды клиенту через `terminal/*` при включённом `shellThroughClient`. В `serve --local-exec` и файлы, и команды остаются у агента на обоих транспортах. Во всех режимах сохраняются ограничения `BoundedEnv` и запросы разрешений через `AcpPermissionGate` (`session/request_permission`).
 
-В коде: неразбираемый JSON (`-32700` с `id: null`) и кадр не JSON-RPC 2.0 (`-32600`) отвечает серверный транспорт (`decodeServerFrame` в `codelab_acp_transports`), неизвестный метод (`-32601`) — `AcpAgentServer` через `AcpRequestError.methodNotFound`, параметры, не прошедшие декодер (`-32602`), — `InboundRouter`; исходящие идут через одну очередь `OutboundQueue` (ACP-3); отказ обработчика — `AcpRequestError`. Причину в `data.codelab.reason` несут ошибки, где она задана явно (`sessionBusy`, `turnActive`, `projectConfigInvalid`, `usageLedgerFailed`); остальные ошибки JSON-RPC — только код и сообщение. Внешнему агенту файлы и команды исполняет клиент через `AcpClientExecutionEnv`, вопрос о разрешении задаёт `AcpPermissionGate` (`session/request_permission`); при `localEnv` gate тот же. Методы расширений — `_codelab/session/usage` и `_codelab/session/usage/ledger` (`usage_accounting.dart`). Границы пакета держит сторож: `webUnsafe` запрещён в `rules.dart`, зависимости — allowlist `acpAllowlist` (`codelab_agent_core`, `codelab_acp_protocol`, `codelab_acp_transports`, `meta`, `async`).
+При отказе клиент различает причины по `data.codelab.reason` (решения D2 и D4 изменения `add-agent-remote-exec`).
+
+* `cwdOutsideWorkspaceRoots` (`-32602`) означает отказ по корням `workspaceRoots`. Сервер проверяет папку запроса при `session/new` и `session/load`, в том числе перед повторной привязкой. При загрузке из журнала он дополнительно проверяет исходную папку из заголовка. Для переименования, архивирования и удаления через `sessionActions` проверяются обе папки, даже если сессия открыта.
+* `sessionNotOwned` (`-32002`) означает, что открытая сессия принадлежит другому соединению. Владельцем становится соединение, которое создало сессию или последним успешно загрузило её. Сервер отклоняет чужие `session/prompt`, `session/set_mode`, `session/set_config_option` и `_codelab/session/usage/ledger`. Чужое уведомление `session/cancel` не прерывает ход. Это правило действует и без `--local-exec`.
+
+В коде: неразбираемый JSON (`-32700` с `id: null`) и кадр не JSON-RPC 2.0 (`-32600`) отвечает серверный транспорт (`decodeServerFrame` в `codelab_acp_transports`), неизвестный метод (`-32601`) — `AcpAgentServer` через `AcpRequestError.methodNotFound`, параметры, не прошедшие декодер (`-32602`), — `InboundRouter`; исходящие идут через одну очередь `OutboundQueue` (ACP-3); отказ обработчика — `AcpRequestError`. Другие примеры значений `data.codelab.reason` — `sessionBusy`, `turnActive`, `projectConfigInvalid` и `usageLedgerFailed`. Если причина не задана явно, сервер возвращает только код и сообщение. Без `localEnv` агент обращается к файлам и терминалу клиента через `AcpClientExecutionEnv`. Методы расширений — `_codelab/session/usage` и `_codelab/session/usage/ledger` (`usage_accounting.dart`). Границы пакета держит сторож: `webUnsafe` запрещён в `rules.dart`, зависимости — allowlist `acpAllowlist` (`codelab_agent_core`, `codelab_acp_protocol`, `codelab_acp_transports`, `meta`, `async`).
+
+### Расширения фоновых задач: где разбираются
+
+> **Статус: реализовано change `stream-background-job-output`** (итерация 1 — `background`, PR #632; итерация 2 — `terminalEvents`, PR #633; остаток после `show-embedded-exec-output` — PR #637; change архивирован 2026-12-16). Агентская сторона — `background_extension.dart`, `terminal_events.dart` в `codelab_agent_acp`. Форма кадров, коды ошибок и догон — `13-acp-adapter.md` §13.12.1; решения — `openspec/changes/archive/2026-12-16-stream-background-job-output/design.md`, D4, D13–D18, D20, D21. Показ вывода терминала клиента (модель A) — change `show-terminal-output-in-tool-call`: снимок в `AcpSession.terminals`, `ToolCallView.terminals`; этот change к нему не добавляет своего источника (решение пользователя 2026-12-14).
+
+Оба расширения идут по `15-Extensibility.md` и не меняют `codelab_acp_protocol`: `_meta` у `CreateTerminalRequest`, `ToolCall`, `ToolCallUpdate` уже есть, а `params` методов `_codelab/*` обе стороны держат сырыми map, как у `_codelab/session/usage`. Сырые данные расширения не поднимаются выше клиентского ядра: UI получает готовую модель (§10, §39).
+
+| Что | Сторона агента (`codelab_agent_acp`) | Протокольный клиент (`codelab_client_acp`) | Ядро клиента (`codelab_client_core`) |
+|---|---|---|---|
+| согласование `background` | ответ ключом в `initialize`, только если клиент объявил целый `version == 1` | объявляет ключ по флагу хоста (desktop; CLI — нет); результат — `CodelabExtensions.background` | — |
+| `_meta.codelab.background` на кадрах вызова `exec` | проекция финального `tool_call_update` по `JobStarted` и `tool_call` реплея со `state` из записи `job` | сохраняет `_meta.codelab.background` в записи вызова | по `kind`: `local` — вывод потока агента в `ToolCallView.backgroundOutput`; `terminal` — показ снимком терминала (`ToolCallView.terminals`), метка нужна только для `canStopBackground` |
+| `_codelab/background/output`, `/exit` (агент → клиент) | отправитель на сессию: курсор по `SessionBackgroundJobs.slice`, объединение по `Clock`, `exit` по `JobSettled`, догон после `session/load` | маршрутизирует уведомления сырыми `params` с поколением соединения (образец `UsageNotification`); без согласования — игнорирует с диагностикой без текста | `ClientWorkspace`: проверяет форму, ведёт идемпотентный хвост по `offset` на пару (`sessionId`, `jobId`), очищает текст по правилу снимков терминала с потоковым состоянием, отдаёт UI `ToolCallView.backgroundOutput` (пропуск — `truncated`) |
+| `_codelab/background/kill` (клиент → агент) | обработчик: `stopByUser`, коды `-32601`, `-32002`, `-32602` (`unknownJob`), лог `acp.background.kill` | use case остановки: запрос и типизированный результат или ошибка | `ToolCallView.canStopBackground` и `ClientWorkspace.stopBackgroundJob` для обеих моделей; UI только вызывает действие |
+| согласование `terminalEvents` | ответ ключом, только при `terminal: true` и целом `version == 1` у клиента | объявляет ключ только вместе с `terminal`; результат — `CodelabExtensions.terminalEvents` | — |
+| `_meta.codelab.terminalEvents.stream` в `terminal/create` | регистрирует `stream` в реестре соединения (`ClientRequests`) до отправки запроса | читает `_meta` запроса; поток только при согласовании и `stream` | — |
+| `_codelab/terminal/output`, `/exit` (клиент → агент) | приём в `_onNotification`: проверка `stream`, `sessionId`, `terminalId` и формы, `offset` против `received`, пределы формы и очереди до привязки, логи `acp.terminal.event_dropped`, `acp.terminal.stream_gap` и `acp.terminal.stream_gaps` | отправка из `AcpClientApplication`: курсор `sent = to` по `TerminalProcessHandle.outputSince` на сигнал `changes`, позиции — байты нормализованного UTF-8 вывода (нормализует `IoTerminalProcessRunner` при записи в буфер), целые символы UTF-8, объединение 50 мс / 64 КиБ, порядок «ответ → `output` → `exit`» | — (показ модели A — снимок терминала, независимый от потока) |
+
+Правила:
+
+* Данные другой стороны — недоверенный ввод. Уведомление неверной формы (`offset` не целое ≥ 0, `text` больше 64 КиБ, нет нужного id), незнакомой сессии, неизвестного `stream` или `jobId` игнорируется с диагностикой без текста вывода; соединение и активные ходы оно не прерывает (ACP-4).
+* Неизвестные поля уведомлений и `_meta.codelab.background` игнорируются (§18, §22); новое значение `state` клиент показывает как «завершено»; несовместимое изменение — новое значение `version`.
+* Без согласования ключа ни одна сторона не шлёт кадров расширения; агент на `_codelab/background/kill` отвечает `-32601`. Чужой клиент или агент без расширения получают прежнее поведение: опрос `terminal/output` и только `job_output` модели.
+* Вывод не маскируется (решение пользователя 2026-12-13, Q13): `SecretRedactor` к нему не применяется, как к снимкам терминала клиента. Очистка — одно правило со снимками терминала (acp-client-kit «Очистка текста терминала» change `show-terminal-output-in-tool-call`: ESC-последовательности, `\r` и `\b` с перезаписью строки, C0 кроме `\n`/`\t`, DEL, C1, bidi), для потока — с состоянием разбора между уведомлениями (D20 change).
 
 Подробно: `docs/architecture/proposals/agent-core/13-acp-adapter.md` (правила протокольного уровня §13.10, инварианты ACP-1…ACP-12 §13.14).

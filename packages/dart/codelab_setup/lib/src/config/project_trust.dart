@@ -2,7 +2,8 @@
 /// (design.md change `add-app-skills-page`, D5, Q43).
 library;
 
-import 'package:codelab_agent_core/codelab_agent_core.dart' show CoreConfig;
+import 'package:codelab_agent_core/codelab_agent_core.dart'
+    show CoreConfig, samePath;
 
 /// Ключи, которые недоверенный проект не заменяет, а объединяет с нижними
 /// слоями (Q43: запреты пользователя проект не снимает).
@@ -23,10 +24,10 @@ bool projectTrustedIn(CoreConfig? config) {
   if (config == null || root == null) {
     return false;
   }
-  final canonical = root.replaceAll('\\', '/');
-  return config.trustedProjects.any(
-    (r) => r.replaceAll('\\', '/') == canonical,
-  );
+  // Сравнение путей ядра правилом ядра (`samePath`, design.md change
+  // `unify-host-paths`, D6): `projectRoot` и `trusted_projects` уже в форме
+  // ядра, свой `replaceAll('\\', '/')` решал бы доверие иначе, чем рантайм.
+  return config.trustedProjects.any((r) => samePath(r, root));
 }
 
 /// Значения листьев без проектных слоёв для недоверенного проекта; `null` —

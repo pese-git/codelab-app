@@ -154,6 +154,7 @@ ConfigReloadPlan planConfigReload({
     disabledServersWithoutProject: snapshots.last.deferred.disabledServers,
     permissions: unionDeferred.permissions,
     defaultModel: unionDeferred.defaultModel,
+    jobsEnabled: unionDeferred.jobsEnabled,
   );
   final restart = <String>{for (final plan in snapshots) ...plan.restart};
   final reverted = <String>{};
@@ -256,6 +257,7 @@ _SnapshotPlan _planSnapshot(
   final disabledKeys = <String>{};
   var deferredPermissions = false;
   var deferredModel = false;
+  var deferredJobs = false;
 
   final previousProviders = {for (final p in previous.providers) p.config.name};
   final nextProviders = {for (final p in next.providers) p.config.name};
@@ -373,6 +375,9 @@ _SnapshotPlan _planSnapshot(
       if (key == 'agent.default_model') {
         deferredModel = true;
       }
+      if (key == 'jobs.enabled') {
+        deferredJobs = true;
+      }
     }
   }
 
@@ -390,6 +395,7 @@ _SnapshotPlan _planSnapshot(
       disabledServers: disabledServers,
       permissions: deferredPermissions,
       defaultModel: deferredModel,
+      jobsEnabled: deferredJobs,
     ),
   );
 }
@@ -406,6 +412,9 @@ String? _coveredDisplay(
     return key;
   }
   if (deferred.defaultModel && key == 'agent.default_model') {
+    return key;
+  }
+  if (deferred.jobsEnabled && key == 'jobs.enabled') {
     return key;
   }
   for (final id in deferred.providers) {

@@ -187,7 +187,7 @@ MCP-клиент Dart-агента SHALL жить в пакете `packages/dart
 - **Запуск.** Процесс `command` с `args` в рабочей папке сессии; родительское окружение не наследуется. Ошибка запуска — `McpTransportException` с причиной `spawn failed: …`, отменённый до запуска `cancel` — `cancelled`. `open` получает логгер сессии (с `session_id`) и пишет через него события транспорта.
 - **Окружение.** Только переменные базового набора §4.5 (`PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR`, `SHELL`) со значениями хоста и `env` сервера поверх них (ENV-6); список — общий allowlist `codelab_agent_io`.
 - **Кадры.** Одна строка UTF-8 на сообщение. Исходящее сообщение с переводом строки SHALL отклоняться до записи. Входящая строка ровно 16 МиБ SHALL приниматься, длиннее — закрывать транспорт с причиной `message too large`. stderr SHALL читаться всегда и попадать в лог `mcp.server.stderr` только уровнем debug, не больше 4 КиБ на строку.
-- **Закрытие.** Закрыть stdin, ждать выхода 2 с, отправить `SIGTERM` дереву процессов, через 5 с — `SIGKILL` оставшимся. Лог `mcp.server.closed {server, transport, exit_code}` с `session_id`.
+- **Закрытие.** Пока процесс сервера жив, снять его потомков (срок утилиты снимка 500 мс) до закрытия stdin; закрыть stdin, ждать выхода 2 с; затем завершить дерево через `ProcessTree` пакета `codelab_process` со снимком и сроком 5 с (spec process-tree-termination «Завершение дерева дочерних процессов»; design.md change `add-client-process-tree-termination`, D9): `SIGTERM` серверу, если он не вышел, и живым потомкам из снимка одним проходом, общий срок 5 с от `SIGTERM` для всего дерева, `SIGKILL` выжившим. Потомок SHALL NOT получать `SIGKILL` раньше срока из-за того, что сервер вышел раньше, и SHALL получать сигнал только после сверки пары (pid, время старта) по чтению таблицы того же прохода (D7). Снимок, не полученный до EOF, SHALL передаваться в завершение дерева, и утилита снимка в этом закрытии SHALL NOT вызываться повторно. После `SIGKILL` код выхода SHALL ждаться не дольше 2 с и не позже 9 с от начала закрытия, чтобы вместе с дочитыванием каналов (до 1 с) закрытие уложилось в 10 с (D4). Отказ снимка таблицы процессов — requirement «Остановка своего процесса без обхода дерева» spec `agent-execution-env`. Лог `mcp.server.closed {server, transport, exit_code}` с `session_id`.
 
 #### Scenario: Окружение по allowlist
 - **WHEN** тестовый процесс хоста имеет `SECRET_X=1`, а сервер запускается с `env: [{"name":"API_KEY","value":"k"}]`
@@ -195,11 +195,15 @@ MCP-клиент Dart-агента SHALL жить в пакете `packages/dart
 
 #### Scenario: Сервер не выходит по EOF
 - **WHEN** процесс сервера игнорирует закрытие stdin и `SIGTERM`
-- **THEN** `close()` завершает его `SIGKILL` вместе с потомками не позже 10 с
+- **THEN** `close()` завершает его `SIGKILL` вместе с потомками не позже 10 с, в том числе когда утилита снимка зависает (шов `ProcessTree`)
 
 #### Scenario: Ошибка запуска
 - **WHEN** `command` указывает на несуществующий файл
 - **THEN** подключение заканчивается `mcp.server.failed` с причиной `spawn failed: …`, сессия создаётся без инструментов сервера
+
+#### Scenario: Потомок переживает выход сервера по EOF
+- **WHEN** процесс сервера запустил в фоне потомка, игнорирующего EOF и `SIGTERM`, и сам выходит по закрытию stdin
+- **THEN** вышедший сервер сигналов не получает, потомок получает `SIGTERM` и через 5 с `SIGKILL`, потомка нет в таблице процессов, `close()` завершается не позже 10 с
 
 ### Requirement: Транспорт streamable HTTP
 `StreamableHttpTransport` пакета `codelab_agent_mcp` SHALL работать на `http.Client`, переданном хостом, по `basic/transports/streamable-http.md`.
@@ -292,7 +296,7 @@ MCP-клиент Dart-агента SHALL жить в пакете `packages/dart
 - **THEN** `tool_call_update` — `failed`, модель получает огороженный текст `not found`
 
 ### Requirement: Наблюдаемость MCP без секретов
-Клиент, транспорты и ядро SHALL писать события `mcp.server.skipped`, `mcp.server.era`, `mcp.server.connect`, `mcp.server.failed`, `mcp.server.closed`, `mcp.server.stderr` (debug), `mcp.tools.changed`, `mcp.tools.refresh_failed`, `mcp.tool.invalid`, `mcp.tool.description_truncated`, `mcp.call.cancelled`, `mcp.call.timeout`, `mcp.message.ignored` (debug) с полями design.md, D13, `session_id` и `server`. Значения `env`, `headers`, `args`, `Mcp-Session-Id`, `Mcp-Param-*` и тела сообщений НЕ SHALL попадать ни в одно поле лога. Поле `reason` SHALL содержать только текст кода CodeLab: `message` и `data` ошибки сервера, неизвестный `resultType` и `serverInfo` в него НЕ SHALL входить. Версии протокола от сервера (`protocolVersion`, `supportedVersions`) SHALL входить только после проверки формата `YYYY-MM-DD`; не прошедшие проверку SHALL отбрасываться. Имя метода запроса сервера SHALL попадать только в `mcp.message.ignored` с `kind: server_request` (debug), не длиннее 64 символов по рунам; ошибка JSON-RPC описывается как `'<method> failed (code N)'`, непредвиденное исключение — `unexpected error: <runtimeType>`; длина — не больше 200 символов с обрезкой по рунам. Описания серверов НЕ SHALL записываться в журнал сессии.
+Клиент, транспорты и ядро SHALL писать события `mcp.server.skipped`, `mcp.server.era`, `mcp.server.connect`, `mcp.server.failed`, `mcp.server.closed`, `mcp.server.stderr` (debug), `mcp.tools.changed`, `mcp.tools.refresh_failed`, `mcp.tool.invalid`, `mcp.tool.description_truncated`, `mcp.call.cancelled`, `mcp.call.timeout`, `mcp.message.ignored` (debug) с полями design.md, D13, `session_id` и `server`. События `mcp.server.connect` и `mcp.server.failed` MCP-клиента и коннектора для конкретного сервера SHALL нести и поле `origin` (`session` — сервер из `mcpServers` клиента, `config` — сервер конфигурации): по WebSocket с `--local-exec` процессы серверов клиента запускаются на машине агента, и источник запуска должен быть виден в логе (design.md change `add-agent-remote-exec`, D10, Q3). Значения `env`, `headers`, `args`, `Mcp-Session-Id`, `Mcp-Param-*` и тела сообщений НЕ SHALL попадать ни в одно поле лога. Поле `reason` SHALL содержать только текст кода CodeLab: `message` и `data` ошибки сервера, неизвестный `resultType` и `serverInfo` в него НЕ SHALL входить. Версии протокола от сервера (`protocolVersion`, `supportedVersions`) SHALL входить только после проверки формата `YYYY-MM-DD`; не прошедшие проверку SHALL отбрасываться. Имя метода запроса сервера SHALL попадать только в `mcp.message.ignored` с `kind: server_request` (debug), не длиннее 64 символов по рунам; ошибка JSON-RPC описывается как `'<method> failed (code N)'`, непредвиденное исключение — `unexpected error: <runtimeType>`; длина — не больше 200 символов с обрезкой по рунам. Описания серверов НЕ SHALL записываться в журнал сессии.
 
 #### Scenario: Секреты не в логе
 - **WHEN** сессия подключает stdio-сервер с `env` `API_KEY=sk-123` и HTTP-сервер с заголовком `Authorization: Bearer t-456`, оба сервера падают
@@ -301,6 +305,10 @@ MCP-клиент Dart-агента SHALL жить в пакете `packages/dart
 #### Scenario: Текст ошибки сервера не в логе
 - **WHEN** сервер отвечает на `tools/list` при подключении ошибкой `-32603` с `message` `token sk-789 expired`
 - **THEN** `mcp.server.failed` имеет причину `tools/list failed (code -32603)`, и ни одна запись лога не содержит `sk-789`
+
+#### Scenario: Источник сервера в логе
+- **WHEN** сессия подключает stdio-сервер `a` из `mcpServers` клиента и stdio-сервер `b` из конфигурации
+- **THEN** `mcp.server.connect` сервера `a` несёт `origin: "session"`, сервера `b` — `origin: "config"`
 
 ### Requirement: Fake MCP-сервер для тестов
 `codelab_agent_mcp` SHALL предоставлять в `lib/testing.dart` собственный `FakeMcpServer` с эпохой `modern`, `legacy` или `dualEra` (design.md, D15):

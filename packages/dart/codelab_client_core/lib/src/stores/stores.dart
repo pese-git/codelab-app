@@ -119,3 +119,11 @@ abstract interface class ProfileStore {
   /// `true` — профиль с [id] был и удалён; `false` — такого профиля нет.
   Future<bool> remove(String id);
 }
+
+/// Хранилище, которое назначает идентификатор при создании профиля.
+///
+/// [create] возвращает фактически записанную запись с instanceId и
+/// отклоняет занятый id, в отличие от обновления через [ProfileStore.save].
+abstract interface class ProfileCreationStore implements ProfileStore {
+  Future<ConnectionProfile> create(ConnectionProfile profile);
+}

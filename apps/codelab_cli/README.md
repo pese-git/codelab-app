@@ -24,6 +24,8 @@ embedded · standard · lmstudio/qwen/qwen3-1.7b
 
 ## Быстрый старт
 
+Для проекта на сервере укажите [`--remote-cwd` с внешним агентом](doc/user/05-folder-model-agent.md). CodeLab на сервере запускают с `--local-exec` и `--workspace-root`.
+
 Команды выполняются из корня репозитория.
 
 1. Подготовьте репозиторий и сгенерированный код — по шагу 1 из [запуска из исходников](../../docs/user/run-from-source.md#1-подготовка).

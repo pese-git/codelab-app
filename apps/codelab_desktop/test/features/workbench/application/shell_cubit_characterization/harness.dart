@@ -21,10 +21,14 @@ library;
 import 'dart:async';
 
 import 'package:codelab_client_acp/codelab_client_acp.dart';
+import 'package:codelab_client_core/codelab_client_core.dart'
+    show SessionOrganizationStore;
 import 'package:codelab_client_io/codelab_client_io.dart' show DirectoryExists;
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
 import 'package:codelab_ui/codelab_ui.dart';
+import 'package:codelab_desktop/core/platform/system_sleep_blocker.dart'
+    show SystemSleepBlocker;
 import 'package:codelab_desktop/features/workbench/application/shell_cubit.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -54,6 +58,10 @@ final class ShellHarness {
     CodeLabWebSocketTransportFactory? webSocketTransportFactory,
     Map<String, String>? environment,
     DirectoryExists? directoryExists,
+    bool? debugBuild,
+    SessionOrganizationStore? sessionOrganizationStore,
+    SystemSleepBlocker? systemSleepBlocker,
+    TerminalProcessRunner? terminalProcessRunner,
   }) : agent = agent ?? FakeAcpTransport() {
     // Проект выбран с самого начала: без него агент не стартует и сессию
     // создать нельзя (require-project-folder/design.md, D1, D20). Тесты,
@@ -72,6 +80,10 @@ final class ShellHarness {
       webSocketTransportFactory: webSocketTransportFactory,
       environment: environment,
       directoryExists: directoryExists,
+      debugBuild: debugBuild,
+      sessionOrganizationStore: sessionOrganizationStore,
+      systemSleepBlocker: systemSleepBlocker,
+      terminalProcessRunner: terminalProcessRunner,
     );
   }
 

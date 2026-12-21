@@ -210,6 +210,12 @@ flowchart TD
 | `verdict.dart` | свёртка отчётов в статусы `pass`, `failed`, `skipped`, `not-run`, `missing`, `deferred` |
 | `allowed_skips.dart` | перечень пропусков, допустимых по спецификации, у каждого — требование-источник |
 
+Для `app:<файл>` и `app:*` сторож сверяет 12 сценариев Desktop по имени файла и префиксу `[desktop:<id>]`. Каждый сценарий должен встретиться ровно один раз в каждом режиме. В `dart-agent` обязательны все 12 успешных результатов. В `embedded` семь сценариев `home-*` должны пройти, а для четырёх проверок WebSocket и одной stdio требуется пропуск с точной причиной.
+
+Например, для `ws-env` в `connection_profiles_flow_test.dart` нужен успешный тест в `dart-agent` и пропущенный тест с пометкой `[skipped: ws-process]` в `embedded`. Успех соседнего теста не компенсирует потерю записи. При добавлении сценария сверяйте `DesktopScenario` в `integration_test/support/e2e_agent.dart` приложения и таблицу пар в `verdict.dart`. Транспортные причины действуют только в этих парах.
+
+В файлах Usage сторож ищет по полному имени тест двух ходов и тест журнала с экспортом CSV. Каждый должен пройти ровно один раз в обоих режимах. При переименовании этих тестов обновите `_usageChecks` в `verdict.dart`. Два теста с тегом `scripted-only` проверяются отдельно в прогоне scripted.
+
 Переменные окружения:
 
 | Переменная | Эффект |
@@ -235,10 +241,14 @@ flowchart TD
 
 Новый пакет попадает в охват без правки `ci_scope.dart`: список членов берётся из секции `workspace:`, зависимости — из `pubspec.yaml`. Править файл нужно, когда появляется новый джоб или новая граница («изменён пакет X — запусти скрипт Y»).
 
-Две проверки в `ci_scope_test.dart` стерегут согласованность:
+Шесть проверок в `ci_scope_test.dart` стерегут согласованность:
 
 - «Полный прогон CI совпадает с check»: шаги `check` из корневого `pubspec.yaml` равны скриптам всех `fullJobs`; среди них нет `test:e2e:app:*` и `test:e2e:cli:python-agent`;
-- «Джобов на macOS нет»: все `runs-on` в `.github/workflows/ci.yml` — `ubuntu-latest`, а джобы `scope`, `checks`, `site`, `parity`, `ci` на месте.
+- «macOS-джобы только в app-e2e-macos.yml»: `runs-on` каждого джоба `.github/workflows/ci.yml` — `ubuntu-latest`, в `runs-on` остальных workflow, кроме `app-e2e-macos.yml`, нет `macos`; джобы `scope`, `checks`, `site`, `parity`, `ci` на месте;
+- «Windows-приёмка не идёт на pull request в develop»: `.github/workflows/app-e2e-windows.yml` подписан на `workflow_dispatch` и на `pull_request` только с `branches: [master]` (оба обязательны); `push` и `schedule` нет, все `runs-on` — `windows-latest`, есть шаг `test:e2e:app:windows`;
+- «macOS-приёмка не идёт на pull request в develop»: то же для `.github/workflows/app-e2e-macos.yml`: все `runs-on` начинаются с `macos-`, есть шаг `test:e2e:app:macos` и проверка журнала на строку `^FAILED integration_test/` (строки-комментарии YAML не считаются);
+- «Приёмка app только в своих workflow»: в `.github/workflows/*.yml`, кроме `app-e2e-windows.yml`, `app-e2e-macos.yml` и `app-e2e-linux.yml`, и во всех composite actions `.github/actions/**/action.yml` нет строк приёмки app: `test:e2e:app:`, `run_app_e2e.dart`, `xvfb`, `flutter test … -d <устройство>` (любое устройство), а также `integration_test/` вместе с `-d linux|macos|windows`. Признак — содержимое, а не `runs-on`: Linux-приёмка и `ci.yml` идут на одном `ubuntu-latest`, а шаг `uses: ./.github/actions/<имя>` исполняет строки action как свои;
+- «Linux-приёмка не идёт на pull request в develop»: `.github/workflows/app-e2e-linux.yml` подписан на `workflow_dispatch` и на `pull_request` только с `branches: [master]` (оба обязательны); `push` и `schedule` нет, все `runs-on` начинаются с `ubuntu-`, в коде есть `test:e2e:app:linux`, `-screen 0 `, `xdpyinfo`, разбор сводки раннера (`== Summary`, `^FAILED integration_test/`, `^SKIPPED integration_test/`, `^PASSED integration_test/`), `contents: read` в `permissions:` и нет `secrets.`.
 
 Добавили шаг в `check` — добавьте его и в `fullJobs`, иначе полный прогон CI разойдётся с локальным.
 

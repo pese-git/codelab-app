@@ -1,0 +1,147 @@
+name: app-e2e-linux
+
+# Приёмка приложения codelab_desktop на Linux: интеграционные тесты
+# integration_test/ настоящим приложением и scripted-агентом, по одному файлу
+# (change add-linux-e2e-ci, D1, D2, D3). Образцы — app-e2e-windows.yml и
+# app-e2e-macos.yml.
+#
+# Почему отдельный workflow при том же ubuntu-latest, что у ci.yml (D1):
+# шаги свои (apt-пакеты и Xvfb), приёмка не сужается по затронутому и не
+# входит в итоговый статус `ci`, а включение на выпуске и обязательный статус
+# у каждой ОС свои. Приёмка в ci.yml нарушила бы §21; сторож отличает её по
+# содержимому, а не по runs-on (ci_scope_test.dart, D8).
+#
+# Почему не на pull request в develop (D2, AGENTS.md §21): UI-тесты на хосте
+# не должны блокировать merge в develop. Этапы 1–2 D7 (workflow_dispatch) дали
+# базовую линию: три зелёных прогона подряд (2026-12-06). Этап 3 D7 (задача
+# 6.1): добавлен pull_request в master — приёмка выпуска. push и schedule не
+# используются.
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+# Секретов джоб не получает (D2), токен только на чтение.
+permissions:
+  contents: read
+
+# Группа: ref + (run_id для workflow_dispatch | 'pr' для остального) (D5).
+# Ручные запуски приёмки не вытесняют друг друга (как `dispatch-{run_id}` в
+# ci.yml); cancel-in-progress только для pull_request: новый push в ветку
+# выпуска делает старый прогон бессмысленным.
+concurrency:
+  group: >-
+    app-e2e-linux-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch'
+    && github.run_id || 'pr' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  app-e2e-linux:
+    # Образ не закрепляется (Q1): сдвиг ubuntu-latest виден по диагностике.
+    runs-on: ubuntu-latest
+    # Q4, 5.5. Из первых двух успешных заданий дольше шло второе (23:13).
+    # Удвоенную длительность округляем вверх до целой минуты.
+    timeout-minutes: 47
+    steps:
+      # persist-credentials: false — токен не нужен ни сборке, ни тестам (D2).
+      # Actions по полному SHA с комментарием версии, как в остальных workflow (D2).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # Пакеты сборки — список apps/codelab_desktop/linux/README.md (D5) плюс
+      # xvfb (сервер), x11-utils (xdpyinfo), mesa-utils (glxinfo). Без кэша
+      # apt и сторонних actions (Q5).
+      - name: Install system packages
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev \
+            xvfb x11-utils mesa-utils
+      # Виртуальный дисплей (D3, Q2): один явный сервер на весь прогон, чтобы
+      # диагностика, flutter doctor и тесты видели один экран. Размер задан
+      # явно и сверяется: тесты просят вид 1440x900, а умолчание хоста
+      # (на Windows — окно 1028x749, 22 из 25 файлов «too small») надёжным не
+      # было. Оконного менеджера нет (Q3): геометрия канала окна применяется
+      # как есть. Окно «не получало» размер из-за раннера (показ только по первому
+      # кадру, my_application.cc), а не из-за отсутствия оконного менеджера:
+      # прогон с openbox (47665469209) дал те же 23 падения, прогон 47668159886
+      # после правки канала прошёл все 24 файла (Q8, задача 4.3 в).
+      - name: Start virtual display
+        shell: bash
+        run: |
+          # Отдельная сессия и nohup: сервер не должен умереть вместе с
+          # оболочкой шага. $! — PID самого Xvfb только в неинтерактивном bash
+          # без управления заданиями; сверяется на первом прогоне (4.3).
+          setsid nohup Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp >"$RUNNER_TEMP/xvfb.log" 2>&1 &
+          echo "XVFB_PID=$!" >> "$GITHUB_ENV"
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+          # Ждать готовности сервера, не дольше 30 с.
+          for _ in $(seq 1 30); do DISPLAY=:99 xdpyinfo >/dev/null 2>&1 && break; sleep 1; done
+          # Явная проверка до dims=$(…): под -eo pipefail упавший xdpyinfo в
+          # подстановке оборвал бы шаг без ::error:: и журнала сервера.
+          DISPLAY=:99 xdpyinfo >/dev/null 2>&1 || { echo '::error::Xvfb не поднялся за 30 с'; cat "$RUNNER_TEMP/xvfb.log"; exit 1; }
+          dims=$(DISPLAY=:99 xdpyinfo | awk '/dimensions:/ {print $2}')
+          echo "screen: $dims"
+          if [ "$dims" != "1920x1080" ]; then
+            echo "::error::экран Xvfb $dims, ожидался 1920x1080"; cat "$RUNNER_TEMP/xvfb.log"; exit 1
+          fi
+      # link-sdk (D7): ссылка .fvm/flutter_sdk для раннера tool/e2e и
+      # `flutter doctor -v` — общие шаги всех трёх ОС живут в prepare. Вызов
+      # стоит ПОСЛЕ установки apt-пакетов и запуска Xvfb: doctor идёт внутри
+      # prepare последним шагом и должен видеть тулчейн и дисплей, как раньше.
+      - uses: ./.github/actions/prepare
+        with:
+          link-sdk: 'true'
+      # Диагностика (D5): версии образа и инструментов, экран и рендерер GL.
+      - name: Host diagnostics
+        shell: bash
+        run: |
+          cat /etc/os-release
+          clang --version
+          cmake --version
+          ninja --version
+          pkg-config --modversion gtk+-3.0
+          echo "DISPLAY=$DISPLAY"
+          xdpyinfo | grep dimensions
+          glxinfo -B
+          # Версии установленных apt-пакетов шага «Install system packages»
+          # (D3): сдвиг образа ubuntu-latest виден по журналу. Список — тот же.
+          dpkg-query -W -f='${Package} ${Version}\n' \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev \
+            xvfb x11-utils mesa-utils
+      # Сервер должен пережить границу шагов (D3): иначе красный шаг здесь, с
+      # журналом xvfb.log, а не 24 падения тестов.
+      - name: Check virtual display before tests
+        shell: bash
+        run: |
+          # На DISPLAY может отвечать другой сервер. Проверяем сохранённый
+          # PID по первому полю, чтобы не принять аргумент процесса за PID.
+          echo "XVFB_PID=${XVFB_PID:-}"
+          if ! processes=$(pgrep -a -x Xvfb); then
+            echo '::error::Не удалось найти процесс Xvfb'
+            exit 1
+          fi
+          printf '%s\n' "$processes"
+          if [[ ! ${XVFB_PID:-} =~ ^[1-9][0-9]*$ ]] ||
+             ! awk -v pid="$XVFB_PID" '$1 == pid { found=1 } END { exit !found }' <<<"$processes"; then
+            echo '::error::Сохранённый PID отсутствует в списке процессов Xvfb'
+            exit 1
+          fi
+          xdpyinfo >/dev/null || { echo '::error::Xvfb не отвечает'; cat "$RUNNER_TEMP/xvfb.log"; exit 1; }
+      - name: Run app e2e tests
+        shell: bash
+        # Критерий полной приёмки D2 (сводка, FAILED, SKIPPED, нулевой прогон,
+        # код melos) — в общем скрипте всех трёх ОС.
+        run: tool/e2e/ci_run_app_e2e.sh test:e2e:app:linux
+      # Журнал и состояние сервера: падение Xvfb посреди прогона отличимо от
+      # падения теста. При пустом XVFB_PID джоб упал до запуска сервера —
+      # исходную причину не подменяем.
+      - name: Virtual display log
+        if: always()
+        shell: bash
+        run: |
+          [ -n "${XVFB_PID:-}" ] || { echo 'Xvfb не запускался'; exit 0; }
+          cat "$RUNNER_TEMP/xvfb.log" || true
+          pgrep -a Xvfb || echo 'pgrep: процессов Xvfb нет'
+          if kill -0 "$XVFB_PID" 2>/dev/null; then echo "Xvfb alive (pid $XVFB_PID)"; else echo "::warning::Xvfb (pid $XVFB_PID) не жив к концу джоба"; fi

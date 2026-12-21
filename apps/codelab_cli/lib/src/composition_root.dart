@@ -11,6 +11,7 @@ import 'package:codelab_embedded/codelab_embedded.dart'
 // Единственное место CLI, где разрешён IO-барель встроенного агента
 // (правило сторожа, design.md change `add-embedded-agent-mode`, D3).
 import 'package:codelab_embedded/io.dart';
+import 'package:meta/meta.dart' show visibleForTesting;
 
 import 'cli_args.dart';
 import 'cli_logger.dart';
@@ -44,7 +45,16 @@ final class CliRuntime {
   final EmbeddedTransportResolver _embedded;
   final Duration _closeTimeout;
   final embedded.Logger _logger;
+
   final StringSink _stderr;
+
+  /// Источник раннеров терминалов резолвера встроенного профиля (D6, D8).
+  ///
+  /// Только для тестов: `ClientWorkspace` берёт раннер у резолвера сам; тест
+  /// получает тот же объект, чтобы проверить окружение и остановку дерева без
+  /// настоящего агента.
+  @visibleForTesting
+  TerminalRunnerSource get terminalRunners => _embedded;
 
   Future<void> dispose() async {
     // Цепочка try/finally: сбой одного шага не оставляет агента без владельца
@@ -87,7 +97,8 @@ final class CliRuntime {
 ///
 /// Встроенный агент (`EmbeddedProfile`) открывает [embeddedOpener]; по
 /// умолчанию — `localEmbeddedAgentOpener` с окружением процесса, логгером в
-/// [stderr] при [verbose] и [debugSecrets] (`--debug-secrets`). Тестовая точка
+/// [stderr] при [verbose], [debugSecrets] (`--debug-secrets`) и
+/// [debugLlmErrors] (`--debug-llm-errors`). Тестовая точка
 /// входа подменяет открыватель сценарием модели (D8): `testing.dart` в рабочий
 /// код не импортируется.
 ///
@@ -96,13 +107,23 @@ final class CliRuntime {
 /// поверх `ClientSecretAccess`, потому что IO-барель моста разрешён только
 /// там. Без него `secret:` читается как «секрета нет» и подключение идёт без
 /// токена.
+///
+/// [sessionOrganization] — хранилище организации сессий (закрепление,
+/// локальный архив; design.md change `add-session-management-actions`, D19):
+/// `run.dart` передаёт `JsonFileSessionOrganizationStore` на
+/// `$CODELAB_HOME/session_organization.json`. CLI в этой волне закрепление,
+/// архив и «непрочитано» не показывает, но хранилище подключено, чтобы ядро
+/// клиента владело состоянием и CLI переиспользовал его позже без правки
+/// composition root; без хранилища организация живёт только в памяти запуска.
 CliRuntime buildCliRuntime({
   required Map<String, String> environment,
   required StringSink stderr,
   required bool verbose,
   bool debugSecrets = false,
+  bool debugLlmErrors = false,
   embedded.EmbeddedAgentOpener? embeddedOpener,
   ProfileSecrets? profileSecrets,
+  SessionOrganizationStore? sessionOrganization,
   Duration embeddedCloseTimeout = const Duration(seconds: 10),
 }) {
   const textFileIo = IoTextFileIo();
@@ -115,7 +136,10 @@ CliRuntime buildCliRuntime({
     clientInfo: const Implementation(name: 'codelab-cli', version: cliVersion),
     textFileReader: textFileIo,
     textFileWriter: textFileIo,
-    terminalProcessRunner: const IoTerminalProcessRunner(),
+    // Логгер CLI доходит до остановки дерева процессов терминалов: при
+    // `--verbose` событие `terminal_process_tree_terminated` видно в stderr
+    // (без pid и аргументов; D8 change `add-client-process-tree-termination`).
+    terminalProcessRunner: IoTerminalProcessRunner(logger: clientLogger),
     logger: clientLogger,
     // Политика payload — решение хоста (design.md change
     // `redesign-protocol-pane`, D3): `--verbose` — явное согласие на полные
@@ -126,32 +150,55 @@ CliRuntime buildCliRuntime({
         ? ProtocolPayloadPolicy.full
         : ProtocolPayloadPolicy.metadataOnly,
   );
-  // Лог агента: полный с `--verbose`; `--debug-secrets` (или
-  // `CODELAB_DEBUG_SECRETS=1`) без `--verbose` пишет только `secrets.lookup`
-  // (имена и источник, без значений); иначе тишина — stdout и stderr
-  // headless не засоряются.
-  final debug = debugSecrets || environment['CODELAB_DEBUG_SECRETS'] == '1';
+  // Лог агента: полный с `--verbose`; иначе только события включённых режимов
+  // диагностики — `--debug-secrets` (или `CODELAB_DEBUG_SECRETS=1`):
+  // `secrets.lookup`; `--debug-llm-errors` (или `CODELAB_DEBUG_LLM_ERRORS=1`):
+  // `llm.provider_error*` (design.md change `log-provider-error-body`, D11);
+  // без режимов тишина — stdout и stderr headless не засоряются.
+  final allowedEvents = <String>{
+    if (debugSecrets || environment['CODELAB_DEBUG_SECRETS'] == '1')
+      ...CliEmbeddedLogger.secretLookupEvents,
+    if (debugLlmErrors || environment['CODELAB_DEBUG_LLM_ERRORS'] == '1')
+      ...CliEmbeddedLogger.providerErrorEvents,
+  };
   final embedded.Logger agentLogger = verbose
       ? CliEmbeddedLogger(stderr)
-      : debug
-      ? CliEmbeddedLogger.secretLookupsOnly(stderr)
+      : allowedEvents.isNotEmpty
+      ? CliEmbeddedLogger.onlyEvents(stderr, allowedEvents)
       : const CliEmbeddedLogger.silent();
+  // Одно окружение на открывателя агента и на запуск процессов терминалов
+  // (design.md change `show-embedded-exec-output`, D4, D8). Стиль путей
+  // composition root не вычисляет: оба берут `localHostPaths` моста, то есть
+  // один стиль на хост (`unify-host-paths` D7) — сервер ACP и раннер не
+  // разойдутся.
   final resolver = EmbeddedTransportResolver(
     embeddedOpener ??
         localEmbeddedAgentOpener(
           environment: environment,
           logger: agentLogger,
           debugSecrets: debugSecrets,
+          debugLlmErrors: debugLlmErrors,
+          // Команды встроенного агента идут через `terminal/*` клиента, а
+          // клиентская половина (раннер резолвера) проведена ниже (D3, D8).
+          execThroughClient: true,
         ),
+    processLauncher: hostProcessLauncher(
+      environment: environment,
+      logger: agentLogger,
+    ),
   );
   final workspace = ClientWorkspace(
     backend: AcpClientBackend(application),
     resolvers: [
+      // Тот же логгер: `close` stdio-транспорта пишет
+      // `stdio_agent_tree_terminated` (D8).
       ioTransportResolver(
         secrets: ProfileSecretSource(environment, stored: profileSecrets),
+        logger: clientLogger,
       ),
       resolver,
     ],
+    organization: sessionOrganization,
     logger: clientLogger,
   );
   return CliRuntime._(

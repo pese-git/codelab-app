@@ -534,4 +534,37 @@ class CodeLabLocalizationsEn extends CodeLabLocalizations {
 
   @override
   String get codeLabDockMoreActions => 'More actions';
+
+  @override
+  String get codeLabSessionActionRename => 'Rename';
+
+  @override
+  String get codeLabSessionActionPin => 'Pin';
+
+  @override
+  String get codeLabSessionActionUnpin => 'Unpin';
+
+  @override
+  String get codeLabSessionActionArchive => 'Archive';
+
+  @override
+  String get codeLabSessionActionUnarchive => 'Unarchive';
+
+  @override
+  String get codeLabSessionActionDelete => 'Delete';
+
+  @override
+  String get codeLabSessionPinned => 'Pinned';
+
+  @override
+  String get codeLabSessionUnread => 'Unread';
+
+  @override
+  String get codeLabSidebarArchived => 'Archived';
+
+  @override
+  String get codeLabSidebarArchivedBack => 'Back to sessions';
+
+  @override
+  String get codeLabSidebarNoArchived => 'No archived sessions';
 }

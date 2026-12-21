@@ -5,9 +5,10 @@ import 'dart:typed_data';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:meta/meta.dart';
 
-import '../config/agent_config_paths.dart' show sessionSkillRootsFor;
-import '../env/host_path.dart';
+import '../config/agent_config_paths.dart'
+    show protectedCorePathOrNull, sessionSkillRootsFor;
 import '../env/local_execution_env.dart';
+import '../env/local_host_paths.dart';
 import 'frontmatter.dart';
 import 'skill_roots.dart';
 
@@ -58,12 +59,20 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
   /// `realpath` (`PathResolver`), а окружение без резолвера оставило бы
   /// границу лексической, и symlink наружу прошёл бы незамеченным
   /// (приоритет 1). Поэтому тип сужен до реализации, которая резолвер имеет.
+  ///
+  /// [hostPaths] — стиль путей хоста: им переводятся `home`/`userHome` и корни
+  /// `skills.extra_roots` (D6 «Папка пользователя в адаптерах», change
+  /// `unify-host-paths`). По умолчанию `local.hostPaths` (стиль окружения: забытый
+  /// параметр не разойдётся с ним, D7); явное значение приоритетнее — тест
+  /// может задать стиль загрузчика отдельно.
   ProjectFilesLoader({
     required String? home,
     String? userHome,
     required LocalExecutionEnv local,
-  }) : home = _absentIfEmpty(home),
-       userHome = _absentIfEmpty(userHome),
+    HostPaths? hostPaths,
+  }) : _hostPaths = hostPaths ?? local.hostPaths,
+       home = _corePathOrNull(home, hostPaths ?? local.hostPaths),
+       userHome = _corePathOrNull(userHome, hostPaths ?? local.hostPaths),
        _local = local,
        _beforeOpen = null;
 
@@ -88,6 +97,9 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
   }) : home = _absentIfEmpty(home),
        userHome = _absentIfEmpty(userHome),
        _local = local,
+       _hostPaths = local is LocalExecutionEnv
+           ? local.hostPaths
+           : localHostPaths,
        _beforeOpen = beforeOpen;
 
   /// Пустая строка — «области нет», а не корень диска: `'$home/skills'` при
@@ -95,6 +107,30 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
   /// под `--llm-script` отдаёт `codelabHome == ''` (D16, D19).
   static String? _absentIfEmpty(String? value) =>
       value == null || value.isEmpty ? null : value;
+
+  /// [_absentIfEmpty] и перевод пути хоста в путь ядра (`C:\Users\x/.codelab`
+  /// → `/c/Users/x/.codelab`).
+  ///
+  /// Почему: хост отдаёт `home` и `userHome` в своём формате (`codelabHomeOf`),
+  /// а `BoundedEnv` и проверки границы работают только с путями ядра
+  /// (design.md `add-agent-core-loop-and-tools`, D3). Без перевода путь
+  /// `C:\…` считался «вне корня» и файлы `~/.codelab` не читались.
+  ///
+  /// Путь, который [hostPaths] не переводит (UNC, недопустимый сегмент),
+  /// означает «области нет»: каталог пользователя не читается, а не читается
+  /// по чужому пути (fail-closed; design.md change `unify-host-paths`, D6).
+  /// Защиту этого каталога PERM-11 при том же отказе даёт `agentConfigPathsFor`
+  /// (`ConfigUsageException`, хост не собирается).
+  static String? _corePathOrNull(String? value, HostPaths hostPaths) {
+    final present = _absentIfEmpty(value);
+    if (present == null) {
+      return null;
+    }
+    return switch (hostPaths.toCore(present)) {
+      Ok(:final value) => value,
+      Err() => null,
+    };
+  }
 
   /// `$CODELAB_HOME`; `null` или пустая строка — пользовательская область не
   /// читается.
@@ -106,6 +142,10 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
   /// читается (`--llm-script`).
   final String? userHome;
   final ExecutionEnv _local;
+
+  /// Стиль путей хоста загрузчика (параметр конструктора): им переводятся
+  /// корни навыков и пути проверки чтения (D7 «Один стиль на хост»).
+  final HostPaths _hostPaths;
 
   /// Тестовый хук между проверкой и открытием файла; `null` в продакшене.
   final Future<void> Function(String path)? _beforeOpen;
@@ -372,7 +412,7 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
     return SkillFiles(
       skills: skills,
       diagnostics: diagnostics,
-      sessionRoots: await _sessionRoots(query),
+      sessionRoots: await _sessionRoots(query, diagnostics),
     );
   }
 
@@ -381,18 +421,55 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
   /// абсолютные и `~`-элементы `extra_roots` этой папки: у сессии другой
   /// папки свои `extra_roots`, а путей хоста из конфига корня запуска для неё
   /// мало. Не зависит от доверия проекта и от существования каталогов.
-  Future<List<String>> _sessionRoots(SkillFilesQuery query) async {
+  ///
+  /// Не бросает: элемент, у которого не переводятся ни каноническая, ни
+  /// лексическая форма (UNC, недопустимый сегмент), попадает в список как есть
+  /// и получает диагностику `unresolved_root` (D6 «Ошибка `realpath`»,
+  /// change `unify-host-paths`). Исключение здесь было бы fail-open:
+  /// `_PhaseFailed` рантайма превратился бы в `_SkillsLoad.none`, и сессия
+  /// открылась бы вовсе без корней навыков под защитой PERM-11. Хост при сборке
+  /// такой элемент не пропускает (`agentConfigPathsFor` →
+  /// `ConfigUsageException`), так что сюда он доходит только у сессии другой
+  /// папки со своими `extra_roots`.
+  Future<List<String>> _sessionRoots(
+    SkillFilesQuery query,
+    List<ExtensionDiagnostic> diagnostics,
+  ) async {
     final roots = <String>{
       ...await sessionSkillRootsFor(
         cwd: query.cwd,
         extraRoots: query.extraRoots,
+        hostPaths: _hostPaths,
       ),
     };
     for (final raw in query.extraRoots) {
-      if (hostSkillRoot(raw, userHome) case final path?) {
-        roots.add(
-          toCorePath(canonicalPath(path), windows: io.Platform.isWindows),
-        );
+      if (hostSkillRoot(raw, userHome, _hostPaths) case final path?) {
+        // `toCore` строки ДО обращения к диску: `/c/skills` (от корня диска)
+        // `canonicalPath` раскрыл бы от текущего диска, и защитилась бы не та
+        // папка (D6, `rootRelative`); такой корень непредставим.
+        // Корень `~/…` собран из `userHome` в форме ядра: в `dart:io` он идёт
+        // формой хоста, иначе `canonicalPath` дописал бы к `/c/Users/x` диск ОС.
+        final hostPath = isHomeSkillRoot(raw) ? _hostPaths.toHost(path) : path;
+        final core = hostPath != null && _hostPaths.toCore(hostPath) is Ok
+            ? protectedCorePathOrNull(
+                canonicalPath(hostPath),
+                lexicalHostPath(hostPath, _hostPaths),
+                hostPaths: _hostPaths,
+              )
+            : null;
+        if (core == null) {
+          diagnostics.add(
+            ExtensionDiagnostic(
+              path: path,
+              level: DiagnosticLevel.warning,
+              code: 'unresolved_root',
+              message:
+                  'the skills root cannot be represented on this host; it is '
+                  'protected as written',
+            ),
+          );
+        }
+        roots.add(core ?? path);
       }
     }
     return roots.toList();
@@ -432,6 +509,7 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
       home: home,
       userHome: userHome,
       extraRoots: query.extraRoots,
+      hostPaths: _hostPaths,
     );
     for (final skipped in plan.skipped) {
       switch (skipped.reason) {
@@ -472,10 +550,50 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
           );
       }
     }
-    final roots = [
-      for (final r in plan.roots) _SkillRoot(r.path, r.scope, area: r.area),
-    ];
+    final roots = <_SkillRoot>[];
+    for (final r in plan.roots) {
+      final path = _readablePath(r);
+      if (path == null) {
+        // Корень непредставим на хосте: строку нельзя отдавать окружению как
+        // путь ядра (`/c/skills` окружение прочло бы как `C:\skills`), и он не
+        // читается. PERM-11 такого корня решает `_sessionRoots`.
+        diagnostics.add(
+          ExtensionDiagnostic(
+            path: r.path,
+            level: DiagnosticLevel.warning,
+            code: 'unresolved_root',
+            message:
+                'the skills root cannot be represented on this host; it is '
+                'not read',
+          ),
+        );
+        continue;
+      }
+      roots.add(_SkillRoot(path, r.scope, area: r.area));
+    }
     return roots;
+  }
+
+  /// Путь корня плана в форме ядра, как его принимают методы окружения;
+  /// `null` — корень на этом хосте непредставим.
+  ///
+  /// Почему: абсолютный элемент `skills.extra_roots` записан в форме хоста
+  /// (`C:\skills`), а `LocalExecutionEnv` принимает только пути ядра
+  /// (`/c/skills`, D6 «`LocalExecutionEnv`», change `unify-host-paths`);
+  /// без перевода корень на Windows перестал бы читаться. Остальные корни
+  /// плана уже в форме ядра. Элемент, который `isAbsoluteSkillRoot` назвал
+  /// абсолютным, а `toCore` отклонил (UNC, `\foo`, `C:x`, `/c/skills` на
+  /// Windows), не отдаётся окружению строкой: `/c/skills` оно приняло бы за
+  /// путь ядра другого диска.
+  String? _readablePath(PlannedSkillRoot root) {
+    // Корень `~/…` строится из `userHome` в форме ядра: перевод не нужен.
+    if (root.extraRoot == null || isHomeSkillRoot(root.extraRoot!)) {
+      return root.path;
+    }
+    return switch (_hostPaths.toCore(root.path)) {
+      Ok(:final value) => value,
+      Err() => null,
+    };
   }
 
   Future<bool> _isDirectory(String path) async =>
@@ -821,7 +939,7 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
     List<ExtensionDiagnostic> diagnostics,
   ) async {
     // Подъём общий с PERM-11 (`projectLevels`): списки корней не расходятся.
-    final result = projectLevels(cwd);
+    final result = projectLevels(cwd, hostPaths: _hostPaths);
     if (result.limitHit) {
       diagnostics.add(
         ExtensionDiagnostic(
@@ -1006,7 +1124,12 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
   /// (открытие FIFO на чтение блокируется).
   Future<Uint8List?> _readPrefix(String corePath, int count) async {
     await _beforeOpen?.call(corePath);
-    final host = toHostPath(corePath, windows: io.Platform.isWindows);
+    final host = _hostPaths.toHost(corePath);
+    if (host == null) {
+      // Путь ядра не выражается на хосте: окружение его не откроет, файл
+      // считается подменённым (fail-closed).
+      return null;
+    }
     final file = await io.File(host).open();
     try {
       if (await io.File(host).resolveSymbolicLinks() != host ||

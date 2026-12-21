@@ -65,6 +65,7 @@ final class SetupOnboardingProbe implements OnboardingProbe {
       StdioProfile(:final command, :final args, :final env) =>
         resolveSettingsAccess(
           kind: AgentLaunchKind.stdio,
+          remoteWorkspace: profile.remoteCwd != null,
           command: command,
           args: args,
           env: env,

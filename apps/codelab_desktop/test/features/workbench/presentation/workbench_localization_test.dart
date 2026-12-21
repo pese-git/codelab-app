@@ -143,7 +143,7 @@ void main() {
             ThrowingStartTransport(StateError('agent exited')),
         connect: false,
       );
-      await tester.runAsync(() => scene.cubit.startWith());
+      await driveInFakeZone(tester, () => scene.cubit.startWith());
       await scene.flush();
 
       expect(

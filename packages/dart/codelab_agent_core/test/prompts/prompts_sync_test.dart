@@ -51,4 +51,24 @@ void main() {
     expect(files, isNot(contains('tools/plan.md')));
     expect(files, isNot(contains('tool_descriptions/update_plan.md')));
   });
+
+  // agent-prompts «Промпты фоновых команд и таймаута»; design.md change
+  // `add-background-jobs`, D10: тексты о таймауте лежат в исходниках (а значит,
+  // после `gen_prompts` и в `prompts.g.dart`). Секция `tools/exec_background`
+  // и описания `job_*` проверяются задачами 1.x после появления инструментов.
+  test('exec prompts say that a timeout is a failure (D10)', () {
+    final files = readPromptFiles(Directory(corePath('prompts')));
+
+    expect(
+      files['tools/exec.md'],
+      contains(
+        'A timeout\n  is a failure, not a sign that the command is running',
+      ),
+    );
+    expect(
+      files['tool_descriptions/exec.md'],
+      contains('stopped'),
+      reason: 'описание exec упоминает остановку по таймауту',
+    );
+  });
 }

@@ -34,7 +34,7 @@ void main() {
     );
     await tester.pumpWidget(binding.bootstrap(child: const SizedBox.shrink()));
     final shell = binding.scope.resolve<CodeLabShellCubit>();
-    await tester.runAsync(() async {
+    await driveInFakeZone(tester, () async {
       await shell.selectProject('/work/a');
       if (shell.state.connectionStatus != CodeLabConnectionStatus.connected) {
         await shell.startWith();

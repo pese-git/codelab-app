@@ -2,6 +2,7 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 
 import 'prompt_failure.dart';
+import 'terminal_output.dart';
 
 part 'domain_models.freezed.dart';
 
@@ -219,6 +220,14 @@ sealed class ToolCallRecord with _$ToolCallRecord {
     /// `add-subagents-and-tasks`, D21, D47 Т9); `null` — вызов корня.
     /// Поздний кадр без поля родителя не стирает его (как `outcome`).
     String? parentToolCallId,
+
+    /// `_meta.codelab.background` вызова `exec`, запустившего фоновую задачу:
+    /// `{jobId, kind}`, в реплее `session/load` ещё и `state` (change
+    /// `stream-background-job-output`, D14, D17). Значения не проверяются:
+    /// терпимый разбор — у kit (`codelab_client_core`). Поздний кадр без
+    /// метки её не стирает (как `outcome`); `null` — вызов без метки
+    /// (агент без расширения или обычный вызов).
+    Map<String, Object?>? backgroundMeta,
   }) = _ToolCallRecord;
 
   factory ToolCallRecord.fromToolCall(
@@ -240,6 +249,7 @@ sealed class ToolCallRecord with _$ToolCallRecord {
           ? null
           : outcomeOf(toolCall.meta),
       parentToolCallId: parentToolCallIdOf(toolCall.meta),
+      backgroundMeta: backgroundMetaOf(toolCall.meta),
     );
   }
 }
@@ -250,6 +260,15 @@ Map<String, Object?>? subagentMetaOf(Map<String, Object?>? meta) {
   final codelab = meta?['codelab'];
   final subagent = codelab is Map ? codelab['subagent'] : null;
   return subagent is Map ? subagent.cast<String, Object?>() : null;
+}
+
+/// `_meta.codelab.background` кадра вызова как есть; `null` при любой
+/// неверной форме (терпимый разбор, как у [subagentMetaOf]: отказа обработки
+/// обновления нет). Форму `jobId`, `kind`, `state` проверяет клиентское ядро.
+Map<String, Object?>? backgroundMetaOf(Map<String, Object?>? meta) {
+  final codelab = meta?['codelab'];
+  final background = codelab is Map ? codelab['background'] : null;
+  return background is Map ? background.cast<String, Object?>() : null;
 }
 
 /// `_meta.codelab.outcome` кадра; `null` при отсутствии или неверной форме
@@ -306,6 +325,12 @@ sealed class AcpSession with _$AcpSession {
     required SessionId id,
     required String cwd,
     String? title,
+
+    /// Признак архива от агента (`session_info_update` с
+    /// `_meta.codelab.archived`, change `add-session-management-actions`,
+    /// D4). `null` — агент признак не присылал; кадр без ключа значение не
+    /// меняет (title-only апдейт не «разархивирует»).
+    bool? archived,
     @Default(SessionLifecycleStatus.idle) SessionLifecycleStatus status,
     @Default([]) List<PromptTurn> turns,
     SessionModeState? modes,
@@ -316,6 +341,11 @@ sealed class AcpSession with _$AcpSession {
     /// (`docs/protocols/acp/protocol/14-Slash Commands.md`), agents may send this "at
     /// any time during a session", including before any prompt turn exists.
     @Default([]) List<AvailableCommand> availableCommands,
+
+    /// Снимки вывода встроенных терминалов сессии (D1 change
+    /// `show-terminal-output-in-tool-call`). Не выводятся из ходов и не
+    /// меняют их; ведёт и заменяет только `AcpClientApplication`.
+    @Default({}) Map<TerminalId, TerminalOutput> terminals,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) = _AcpSession;

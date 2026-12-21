@@ -3,6 +3,12 @@
 library;
 
 /// URI prefixes that break web compilation or pull in Flutter.
+///
+/// `package:codelab_process/` — пакет завершения дерева процессов: `dart:io`
+/// по назначению (процессы ОС), поэтому он запрещён всем web-безопасным
+/// пакетам и основным барелям мостов и транспорта; у `codelab_acp_transports`
+/// его видят только `lib/io.dart` и `lib/src/io/` (design.md change
+/// `add-client-process-tree-termination`, D10).
 const webUnsafe = [
   'dart:io',
   'dart:isolate',
@@ -12,6 +18,7 @@ const webUnsafe = [
   'package:web/',
   'package:flutter/',
   'package:codelab_acp_transports/io.dart',
+  'package:codelab_process/',
 ];
 
 final class PackageRule {
@@ -76,6 +83,18 @@ const rules = [
       'package:toml/',
     ],
   ),
+  // PKG-2, D2 change `unify-host-paths`: `package:path` разрешён ядру только в
+  // `lib/src/env/host_paths.dart` и только явными контекстами
+  // (`show posix, windows, Context`): верхнеуровневые `p.join`/`p.normalize`
+  // берут стиль из ОС процесса. `exclude` считается от корня пакета вместе с
+  // `lib/` (как у `codelab_acp_transports`); `sealExclude: false` — остальные
+  // файлы могут ссылаться на сам модуль, запрещён только импорт `path`.
+  PackageRule(
+    'packages/dart/codelab_agent_core',
+    forbidden: ['package:path/'],
+    exclude: ['lib/src/env/host_paths.dart'],
+    sealExclude: false,
+  ),
   PackageRule(
     'packages/dart/codelab_acp_transports',
     forbidden: webUnsafe,
@@ -94,6 +113,23 @@ const rules = [
   PackageRule(
     'packages/dart/codelab_client_core',
     forbidden: [...webUnsafe, ...uiLanguageForbidden],
+  ),
+  // D4 change `unify-client-host-paths`: `package:path` разрешён kit только в
+  // двух файлах путей и только явными контекстами (`show posix, windows,
+  // Context`): верхнеуровневые функции берут стиль из `Uri.base`, то есть из
+  // ОС процесса. Саму форму `show posix, windows, Context` правило не выразит —
+  // её держит тест в `import_guard_test.dart` (D4). `exclude` считается от корня пакета вместе с `lib/`;
+  // `sealExclude: false` — остальные файлы kit по-прежнему импортируют оба.
+  // Правило стоит ПОСЛЕ основного правила kit: тесты берут правило пакета через
+  // `firstWhere`, и основное должно находиться первым.
+  PackageRule(
+    'packages/dart/codelab_client_core',
+    forbidden: ['package:path/'],
+    exclude: [
+      'lib/src/files/project_files_rules.dart',
+      'lib/src/transcript/tool_row.dart',
+    ],
+    sealExclude: false,
   ),
   // dart:io-адаптеры клиента для app и CLI: dart:io и IO-транспорты разрешены,
   // Flutter — нет (design D11 change `extract-acp-client-kit`).
@@ -139,6 +175,14 @@ const rules = [
   // ACP-сервер агента обслуживает любой транспорт: транспорты и локальный
   // листинг передаёт хост (PKG-3).
   PackageRule('packages/dart/codelab_agent_acp', forbidden: webUnsafe),
+  // Пакет завершения дерева процессов — лист графа без стороны (ADR-0002;
+  // design.md change `add-client-process-tree-termination`, D10): не знает ни
+  // Flutter, ни одного пакета `codelab_*`. Самоимпорт `package:codelab_process/`
+  // тоже запрещён: внутри `lib/` импорты относительные. `dart:io` разрешён.
+  PackageRule(
+    'packages/dart/codelab_process',
+    forbidden: ['package:flutter/', 'package:codelab_'],
+  ),
   PackageRule('apps/codelab_desktop', forbidden: ['package:codelab_agent_']),
   // Onboarding app — только application и presentation: файлы и хранилище он
   // получает портами (change `add-app-onboarding`, D15; SETUP-9).

@@ -52,10 +52,23 @@ final class _ManualKillHandle implements TerminalProcessHandle {
   String get output => '';
 
   @override
+  ({String text, bool cut}) outputTail(int maxBytes) => (text: '', cut: false);
+
+  /// Фейк без потока терминала: `outputSince` не читается (задачи 2.2a, 2.10e).
+  @override
+  ({int from, int to, String text, int total}) outputSince(
+    int offset,
+    int maxBytes,
+  ) => (from: offset, to: offset, text: '', total: 0);
+
+  @override
   bool get truncated => false;
 
   @override
   TerminalProcessState get state => const TerminalProcessState.running();
+
+  @override
+  Stream<void> get changes => const Stream<void>.empty();
 
   @override
   Future<TerminalProcessState> waitForExit() =>

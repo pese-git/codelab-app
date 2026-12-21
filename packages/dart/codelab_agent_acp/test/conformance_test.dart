@@ -266,13 +266,32 @@ Future<AgentUnderTest> startAgent(
         title: 'CodeLab Agent',
         version: '0.1.0',
       ),
+      // Профили `embedded-*` исполняют команды на машине агента (D19): у
+      // сервера есть `localEnv`, и фоновые задачи идут без `terminal/*`.
+      // Процесс — детерминированная пустышка: работает до `kill()`, реальная
+      // оболочка не нужна (`tool-exec-background-local`).
+      localEnv: setup.profile.startsWith('embedded-')
+          ? (cwd) => _FixtureBackgroundEnv(
+              LocalExecutionEnv(cwd: cwd),
+              // Фикстура `tool-exec-background-local-stream`: процесс
+              // выдаёт заданные чанки (D8, D14 change
+              // `stream-background-job-output`).
+              chunks:
+                  setup.fixture.id == 'acp/tool-exec-background-local-stream'
+                  ? const ['tick 1\n', 'tick 2\n']
+                  : const [],
+              clock: clock,
+            )
+          : null,
       localListing: (cwd) => LocalExecutionEnv(cwd: cwd),
+      // Рабочая папка прогона — настоящий каталог ОС (C:\... на Windows).
+      hostPaths: localHostPaths,
     ),
     logger: logger,
     clock: clock,
   );
   unawaited(server.serve(transport));
-  return _ServedAgent(server, model, mcp, home, sessionsDir);
+  return _ServedAgent(server, model, mcp, home, sessionsDir, setup.fixture.id);
 }
 
 final class _ServedAgent implements AgentUnderTest {
@@ -282,7 +301,11 @@ final class _ServedAgent implements AgentUnderTest {
     this._mcp,
     this._home,
     this._sessionsDir,
+    this._fixtureId,
   );
+
+  /// Идентификатор проигрываемой фикстуры.
+  final String _fixtureId;
 
   final AcpAgentServer _server;
   final ScriptedStreamFunction _model;
@@ -295,6 +318,16 @@ final class _ServedAgent implements AgentUnderTest {
   @override
   void verify() {
     _model.verify();
+    // Фикстура `tool-exec-background-local-stream`: уведомление об остановке
+    // пользователем (JOB-11) идёт отдельным сообщением перед словами
+    // пользователя, поэтому `lastMessage` шага его не видит — запросы модели
+    // проверяются напрямую.
+    if (_fixtureId == 'acp/tool-exec-background-local-stream') {
+      expect(
+        jsonEncode(_model.requests.last.messages),
+        contains('stopped by the user'),
+      );
+    }
     _mcp.verify();
   }
 
@@ -726,4 +759,121 @@ final class _ConfigServerRouting implements McpTransportFactory {
     };
     return _inner.open(routed, cwd: cwd, cancel: cancel, logger: logger);
   }
+}
+
+/// Локальный env фикстур `embedded-*`: файлы и листинг — настоящие, фоновый
+/// `spawn` — процесс-пустышка, живущий до `kill()` (design.md change
+/// `add-background-jobs`, D3, D19; фикстура `acp/tool-exec-background-local`).
+final class _FixtureBackgroundEnv
+    implements ExecutionEnv, DirectoryListing, BackgroundShell {
+  _FixtureBackgroundEnv(
+    this._inner, {
+    this.chunks = const [],
+    required this.clock,
+  });
+
+  final LocalExecutionEnv _inner;
+
+  /// Чанки вывода, которые процесс-пустышка отдаёт после запуска.
+  final List<String> chunks;
+
+  /// Часы прогона: продвигаются между чанками, чтобы окно объединения
+  /// вывода (50 мс, D14) не склеило чанки в один кадр.
+  final FakeClock clock;
+
+  @override
+  String get cwd => _inner.cwd;
+
+  @override
+  Future<Result<BackgroundProcess, ExecError>> spawn(
+    String command,
+    BackgroundExecOptions options,
+  ) async => Ok(_FixtureProcess(chunks, clock));
+
+  @override
+  Future<Result<String, FileError>> readText(
+    String path, {
+    int? line,
+    int? limit,
+  }) => _inner.readText(path, line: line, limit: limit);
+
+  @override
+  Future<Result<void, FileError>> writeText(String path, String content) =>
+      _inner.writeText(path, content);
+
+  @override
+  Future<Result<FileStat, FileError>> stat(String path) => _inner.stat(path);
+
+  @override
+  Future<Result<List<FileStat>, FileError>> listDir(String path) =>
+      _inner.listDir(path);
+
+  @override
+  Future<Result<ExecResult, ExecError>> exec(
+    String command,
+    ExecOptions options,
+  ) => _inner.exec(command, options);
+}
+
+/// Процесс-пустышка: не выходит сам, `kill()` завершает его сигналом.
+final class _FixtureProcess implements BackgroundProcess {
+  _FixtureProcess(List<String> chunks, FakeClock clock) {
+    if (chunks.isNotEmpty) {
+      unawaited(_emit(chunks, clock));
+    }
+  }
+
+  /// Чанки идут после реальной паузы: ход со скриптовой моделью к этому
+  /// времени уже завершён, поэтому `output` следует за ответом на
+  /// `session/prompt`, как в фикстуре. Между чанками — пауза, за которую
+  /// предыдущий уже отправлен, и сдвиг часов на окно объединения (50 мс,
+  /// D14): кадры `output` детерминированы — по одному на чанк, `offset` растёт
+  /// на 7 байт.
+  Future<void> _emit(List<String> chunks, FakeClock clock) async {
+    for (var i = 0; i < chunks.length; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      if (_chunks.isClosed) {
+        return;
+      }
+      _chunks.add(chunks[i]);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await clock.elapse(const Duration(milliseconds: 50));
+    }
+  }
+
+  final _chunks = StreamController<String>();
+  final _exited = Completer<ExecExit>();
+
+  @override
+  BackgroundEnvKind get kind => BackgroundEnvKind.local;
+
+  @override
+  BackgroundOutputSource get outputSource => BackgroundOutputSource.stream;
+
+  @override
+  Future<Result<TerminalSnapshot, ExecError>> snapshot() async =>
+      const Err(ExecError(ExecErrorCode.unknown));
+
+  @override
+  int? get pid => 4242;
+
+  @override
+  String? get terminalId => null;
+
+  @override
+  Stream<String> get chunks => _chunks.stream;
+
+  @override
+  Future<ExecExit> get exited => _exited.future;
+
+  @override
+  Future<void> kill() async {
+    if (!_exited.isCompleted) {
+      _exited.complete(const ExecExit(signal: 'SIGTERM'));
+      unawaited(_chunks.close());
+    }
+  }
+
+  @override
+  Future<void> release() async {}
 }

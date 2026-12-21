@@ -41,6 +41,7 @@ flowchart LR
 | `AgentConfigStore`, `AgentConfigSnapshot`, `ConfigSaveOutcome` | порт чтения и записи конфига агента; снимок слоёв и проблем загрузки; исходы записи |
 | `providerEntriesOf`, `mcpServerEntriesOf`, `settingFieldsOf`, `sessionDefaultsOf`, `agentDefinitionRowsOf` | модели представления для страниц настроек и `/settings`; значения секретов не раскрываются |
 | `SettingEditRefusal` (`UnknownSetting`, `TrustBoundarySetting`, `SecretSetting`, `ExternalSourceSetting`, `MaskedSetting`), `settingKeyEditRefusalOf`, `settingEditRefusalOf` | почему строку настроек нельзя править из клиента; `null` — править можно. Значений в причинах нет, тексты — дело клиента |
+| `HostPaths` (реэкспорт из ядра) | стиль путей хоста; его передают в `skillsListEdit(…, hostPaths:)`, значение выбирает composition root через `localHostPaths` |
 | `ProviderCheck`, `HttpProviderCheck` | проверка адреса провайдера запросом `/models` на переданном `http.Client` |
 | `ProviderSetupFlow`, `ProviderPresets`, `ProviderSetupPlan`, `ProviderSetupCommitter`, `ProviderKeys` | мастер подключения провайдера: автомат, пресеты, запись «секрет, затем конфиг» с откатом. Для клиентов с переводом состояния несут `ProviderSetupErrorCode? errorCode` рядом с текстом `error` (`EnteringBaseUrl`, `ChoosingKey`, `EnteringModelDetails`, `Reviewing`), `literalKeyInConfig` (правится провайдер с литеральным ключом в конфиге) и `notVerified` (вид пропущенной проверки: `unreachable`, `timeout`). Поля аддитивны: CLI по-прежнему печатает `error`; тексты хранилища секретов (`keyNotStored`, подсказка бэкенда) передаются как есть |
 | `ProviderRemover` | удаление провайдера одной записью конфига; секрет удаляется только после успешной записи |
@@ -64,6 +65,7 @@ flowchart LR
 | `FileAgentConfigStore` | файловая реализация порта `AgentConfigStore` |
 | `ioProviderCheck()` | `ProviderCheck` на `IOClient`; единственное место, где создаётся `IOClient` |
 | `providerKeysOf`, `secretDeleterOf` | реализации портов `ProviderKeys` и `SecretDeleter` |
+| `localHostPaths` | стиль путей этого процесса (`HostPaths`); читает ОС, поэтому живёт только в `io.dart` |
 | `readAgentExtensions`, `agentDefinitionRowsAt` | чтение файлов проекта, навыков и определений агентов с диска |
 
 Логика подкоманд и секретов живёт в `codelab_agent_io` ([README](../codelab_agent_io/README.md)), здесь её нет. Классы `EnvSecretStore`, `FileSecretStore` и функция `openHostSecrets` намеренно не экспортируются: они принадлежат хосту агента.

@@ -15,10 +15,12 @@ flowchart LR
   setup["codelab_setup"] --> io
   agentacp["codelab_agent_acp (dev)"] -.-> io
   io --> core["codelab_agent_core"]
+  io --> process["codelab_process"]
 ```
 
 - Клиенты (`apps/codelab_desktop`, `apps/codelab_cli`) пакет напрямую не импортируют. Они получают его через мосты `codelab_setup` и `codelab_embedded`.
 - Ядро от пакета не зависит. Хост передаёт реализации в ядро при сборке.
+- `codelab_process` — общий для клиента и агента пакет завершения дерева процессов ([README](../codelab_process/README.md)). `exec`, фоновые задачи, процесс `terminal/create` встроенного агента и stdio-серверы MCP останавливают процесс вместе с потомками через его `ProcessTree`.
 - Пунктир: `codelab_agent_acp` использует пакет только в `dev_dependencies`, для тестов.
 
 Правила слоёв — в [`docs/architecture/layers-and-dependencies.md`](../../../docs/architecture/layers-and-dependencies.md), архитектура агента — в [`agent-core-architecture.md`](../../../docs/architecture/proposals/agent-core-architecture.md).
@@ -31,14 +33,15 @@ flowchart LR
 
 | Реализация | Порт ядра | Для чего |
 |---|---|---|
-| `LocalExecutionEnv` | `ExecutionEnv` (а также `DirectoryListing`, `BinaryFiles`, `PathResolver`) | файлы и процессы локальной машины; пути ядра — POSIX, на Windows их переводят `toCorePath`/`toHostPath` |
+| `LocalExecutionEnv` | `ExecutionEnv` (а также `DirectoryListing`, `BinaryFiles`, `PathResolver`) | файлы и процессы локальной машины; `exec` по таймауту или отмене и `kill()` фоновой задачи останавливают процесс вместе с потомками; методы принимают только пути ядра (`/c/proj`), а перевод в путь ОС делает `HostPaths` (параметр и поле `hostPaths`, по умолчанию `localHostPaths`); непредставимый путь — `Err(FileError(unsupported))` |
 | `JsonlSessionStore` | `SessionStore` | журнал сессий в JSONL; `openHostSessions` открывает его по настройкам конфигурации |
 | `JsonlUsageLedgerStore` | `UsageLedgerStore` | журнал расхода токенов |
 | `FileConfigSource` | `ConfigSource` | загрузка конфигурации и наблюдение за файлами для перезагрузки |
+| `localHostPaths`, `workingDirectoryProblem` | — (функция и значение хоста) | `localHostPaths` — стиль путей этого процесса (`HostPaths.windows` на Windows, иначе `HostPaths.posix`); хост читает его один раз и передаёт одним экземпляром серверу ACP, окружению и источнику конфигурации. `workingDirectoryProblem(dir, hostPaths)` — `null` или строка причины, если рабочий каталог (UNC, `C:proj`, недопустимый сегмент) не переводится в путь ядра |
 | `ProjectFilesLoader` | `ProjectFilesSource`, `SkillFilesSource` | `AGENTS.md`/`CLAUDE.md`, шаблоны команд, определения агентов, навыки |
 | `EnvSecretStore`, `FileSecretStore` | `DescribedSecretStore` | хранилища секретов `env` и `file`; `openSecretStore` выбирает по `secrets.backend` |
 | `FileLastModelStore` | `LastModelStore` | память последней выбранной модели |
-| `StdioMcpTransportFactory` | `McpTransportFactory` | запуск stdio-серверов MCP как процессов |
+| `StdioMcpTransportFactory` | `McpTransportFactory` | запуск stdio-серверов MCP как процессов; `close()` завершает сервер вместе с потомками |
 
 ### Конфигурация
 
@@ -84,7 +87,7 @@ Future<void> main() async {
 
   // Сам по себе env рабочей папкой не ограничен: границу ставит ядро,
   // оборачивая env сессии в BoundedEnv.wrap.
-  final env = LocalExecutionEnv(cwd: cwd);
+  final env = LocalExecutionEnv(cwd: cwd, hostPaths: localHostPaths);
   print(env.cwd);
 
   // Та же проверка, что даёт `codelab config check`.

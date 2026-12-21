@@ -1,6 +1,6 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Ключ `shared_preferences`: id профиля по умолчанию.
+/// Ключ `shared_preferences`: локальный id или маркер удалённой записи (D2).
 const kConnectionDefaultProfileKey = 'codelab.connection.default_profile';
 
 /// Настройки подключения, которые живут в `shared_preferences`, а не в

@@ -28,7 +28,7 @@ MCP-сервер даёт агенту дополнительные инстру
 - «Reload» перечитывает определения.
 - Недоверенный проект: «Definitions in <проект>/.codelab/agents are not read: the project is not trusted.»
 - Если чтение не уложилось в 5 секунд: «Agent definitions were not read within 5 s.»; если упало — «Agent definitions could not be read.»
-- Для агента по WebSocket и чужого агента-программы таблицы нет: страница показывает только сообщение «только чтение» из предыдущего раздела.
+- Для агента по WebSocket и для стороннего или удалённого агента-программы таблицы нет: страница показывает только сообщение «только чтение» из предыдущего раздела.
 
 ## Навыки, файлы контекста и шаблоны
 
@@ -42,7 +42,7 @@ MCP-сервер даёт агенту дополнительные инстру
 - Если проект не назван в `trusted_projects`, агент не читает его навыки и шаблоны: страница предупреждает об этом и показывает только ваши навыки и файлы `AGENTS.md`.
 - Записи сопровождает баннер «Saved» или «Not saved» (конфликт с правкой файла на диске или ошибка записи). Раздел, который не прочитался за 5 секунд, заменяется строкой «<раздел> were not read within 5 s.». Если навыки выключены ключом `skills.enabled: false`, страница пишет «Skills are switched off: skills.enabled is false in <источник>.».
 - Нечитаемый конфиг страница не перезаписывает: «Cannot read the agent config. Fix or remove the file; CodeLab will not overwrite it.»
-- Для агента по WebSocket страница только показывает «Read-only: this agent runs on <адрес>.», для чужого агента-программы — «Skills are managed by <имя>.».
+- Для агента по WebSocket страница только показывает «Read-only: this agent runs on <адрес>.», для стороннего или удалённого агента-программы — «Skills are managed by <имя>.».
 
 ![Страница Skills & extensions: AGENTS.md, шаблон /review и навык release-notes](../images/settings-skills.png)
 

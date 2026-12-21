@@ -4,7 +4,7 @@
     "14-Slash Commands.md#advertising-commands",
     "14-Slash Commands.md#availablecommand"
   ],
-  "description": "Два навыка проекта .codelab/skills: release-notes с argument-hint и internal-checks с user-invocable: false. После session/new available_commands_update содержит встроенные compact, mode, model, status, mcp, help и затем ровно одну команду skill:release-notes с input.hint из argument-hint; команды для internal-checks нет, а имени инструмента skill и других инструментов модели в списке нет (E-06, R-07; design.md change add-agent-skills, D8; SKL-6).",
+  "description": "Два навыка проекта .codelab/skills: release-notes с argument-hint и internal-checks с user-invocable: false. После session/new available_commands_update содержит встроенные compact, mode, model, status, mcp, rename, help и затем ровно одну команду skill:release-notes с input.hint из argument-hint; команды для internal-checks нет, а имени инструмента skill и других инструментов модели в списке нет (E-06, R-07; design.md change add-agent-skills, D8; SKL-6).",
   "goals": [
     "E-06",
     "R-07"
@@ -148,6 +148,13 @@
                 "description": "List, reload, enable or disable MCP servers",
                 "input": {
                   "hint": "list | reload [<id>] | enable <id> | disable <id>"
+                }
+              },
+              {
+                "name": "rename",
+                "description": "Set a custom title for this session",
+                "input": {
+                  "hint": "<title>"
                 }
               },
               {

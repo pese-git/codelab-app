@@ -156,5 +156,16 @@
   "codeLabProtocolSelectFrame": "Выберите кадр, чтобы увидеть подробности.",
   "codeLabProtocolSelectRecord": "Выберите запись, чтобы увидеть её поля.",
   "codeLabProtocolMasked": "••••••• (замаскировано)",
-  "codeLabDockMoreActions": "Ещё действия"
+  "codeLabDockMoreActions": "Ещё действия",
+  "codeLabSessionActionRename": "Переименовать",
+  "codeLabSessionActionPin": "Закрепить",
+  "codeLabSessionActionUnpin": "Открепить",
+  "codeLabSessionActionArchive": "В архив",
+  "codeLabSessionActionUnarchive": "Из архива",
+  "codeLabSessionActionDelete": "Удалить",
+  "codeLabSessionPinned": "Закреплена",
+  "codeLabSessionUnread": "Не прочитана",
+  "codeLabSidebarArchived": "Архив",
+  "codeLabSidebarArchivedBack": "К списку сессий",
+  "codeLabSidebarNoArchived": "Нет архивных сессий"
 }

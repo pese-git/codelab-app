@@ -47,7 +47,7 @@ void main() {
     );
     await tester.pump();
     final cubit = binding.scope.resolve<CodeLabShellCubit>();
-    await tester.runAsync(() => cubit.startWith());
+    await driveInFakeZone(tester, () => cubit.startWith());
     await tester.pump();
   }
 

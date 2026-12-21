@@ -222,6 +222,7 @@ sealed class SessionRecord {
         origin: json['origin'] as String?,
         nudge: json['nudge'] as String?,
         attempt: json['attempt'] as int?,
+        jobId: json['jobId'] as String?,
         command: command,
         extra: extra(
           command == null
@@ -314,6 +315,34 @@ sealed class SessionRecord {
           'toolCalls',
           'durationMs',
         }),
+      ),
+      'job' => JobRecord(
+        id: id,
+        parentId: parentId,
+        timestamp: timestamp,
+        jobId: _string(json, 'jobId'),
+        toolCallId: json['toolCallId'] as String? ?? '',
+        command: json['command'] as String? ?? '',
+        cwd: json['cwd'] as String? ?? '',
+        kind: json['kind'] as String? ?? 'local',
+        status: _string(json, 'status'),
+        exitCode: json['exitCode'] as int?,
+        signal: json['signal'] as String?,
+        killedBy: json['killedBy'] as String?,
+        notice: json['notice'] as bool?,
+        recovery: json['recovery'] as String?,
+        // Пишется только `true` (D13.4): `false` и прочее читаются как
+        // отсутствие подтверждения.
+        pidConfirmed: json['pidConfirmed'] == true ? true : null,
+        pid: json['pid'] as int?,
+        procStart: _optionalTime(json['procStart']),
+        host: json['host'] as String?,
+        ownerPid: json['ownerPid'] as int?,
+        terminalId: json['terminalId'] as String?,
+        startedAt: _optionalTime(json['startedAt']) ?? timestamp,
+        endedAt: _optionalTime(json['endedAt']),
+        maxDurationMs: json['maxDurationMs'] as int? ?? 0,
+        extra: extra(JobRecord._fieldNames),
       ),
       'compaction' => CompactionRecord(
         id: id,
@@ -448,6 +477,7 @@ final class MessageRecord extends SessionRecord {
     this.origin,
     this.nudge,
     this.attempt,
+    this.jobId,
     this.command,
     super.extra,
   });
@@ -459,6 +489,7 @@ final class MessageRecord extends SessionRecord {
     'origin',
     'nudge',
     'attempt',
+    'jobId',
     'command',
     'message',
   };
@@ -484,6 +515,11 @@ final class MessageRecord extends SessionRecord {
   /// Номер повтора подсказки цикла, с 1.
   final int? attempt;
 
+  /// Задача, о завершении которой уведомление `origin: job_notice`
+  /// (`add-background-jobs`, D8): по нему восстановление отличает доставленное
+  /// уведомление от ожидающего.
+  final String? jobId;
+
   /// Исходная команда, если сообщение пользователя получено разворачиванием
   /// шаблона (§8.2.3; design.md change `add-agent-project-files`, D8).
   /// Модель поле не видит: оно не входит в [message]. Реплей показывает по
@@ -502,6 +538,7 @@ final class MessageRecord extends SessionRecord {
     'origin': ?origin,
     'nudge': ?nudge,
     'attempt': ?attempt,
+    'jobId': ?jobId,
     'command': ?command?.toJson(),
     'message': message.toJson(),
   };
@@ -750,6 +787,162 @@ final class SubagentRecord extends SessionRecord {
   };
 }
 
+/// Фоновая задача `exec` (`agent-core/17-9-background-commands.md`
+/// §17.9.10; design.md change `add-background-jobs`, D13.4).
+///
+/// Почему запись, а не часть сообщения: задача живёт дольше хода и принадлежит
+/// процессу агента, а не ветке. Последняя запись с данным [jobId] (по всем
+/// веткам) выигрывает: `running` при запуске, затем итоговая (`exited`,
+/// `killed`, `timed_out`) или `interrupted` от восстановления после сбоя.
+/// Итоговая и `interrupted` повторяют неизменяемые поля `running`, чтобы
+/// уведомление собиралось по одной записи (D13.4). Служебная: в контекст
+/// модели не входит; `running` пишется `durable` до `ToolCallFinished(exec)`
+/// (JOB-2), итоговая — `durable`.
+///
+/// Перечисления хранятся строками, как у [SubagentRecord]: имена —
+/// `JobStateWire`, `JobKillReasonWire`, `JobRecovery.wire`. `command` и
+/// [cwd] лежат как есть, без маскирования (R8-1, D13): та же команда уже
+/// лежит рядом в аргументах вызова `exec`. Незнакомые поля сохраняются в
+/// `extra` и пишутся обратно (`log`, `yielded` будущих changes).
+final class JobRecord extends SessionRecord {
+  JobRecord({
+    required super.id,
+    required super.parentId,
+    required super.timestamp,
+    required this.jobId,
+    required this.toolCallId,
+    required this.command,
+    required this.cwd,
+    this.kind = 'local',
+    required this.status,
+    this.exitCode,
+    this.signal,
+    this.killedBy,
+    this.notice,
+    this.recovery,
+    this.pidConfirmed,
+    this.pid,
+    this.procStart,
+    this.host,
+    this.ownerPid,
+    this.terminalId,
+    required this.startedAt,
+    this.endedAt,
+    required this.maxDurationMs,
+    super.extra,
+  });
+
+  static const _fieldNames = {
+    'jobId',
+    'toolCallId',
+    'command',
+    'cwd',
+    'kind',
+    'status',
+    'exitCode',
+    'signal',
+    'killedBy',
+    'notice',
+    'recovery',
+    'pidConfirmed',
+    'pid',
+    'procStart',
+    'host',
+    'ownerPid',
+    'terminalId',
+    'startedAt',
+    'endedAt',
+    'maxDurationMs',
+  };
+
+  final String jobId, toolCallId, command, cwd;
+
+  /// `local` или `terminal`.
+  final String kind;
+
+  /// `running`, `exited`, `killed`, `timed_out`, `lost`, `interrupted`.
+  final String status;
+  final int? exitCode;
+  final String? signal;
+
+  /// `model`, `session_close`, `timeout`.
+  final String? killedBy;
+
+  /// Пишется только `false` (остановка моделью): уведомления не будет.
+  /// `null` — уведомление положено.
+  final bool? notice;
+
+  /// `killed`, `left`, `gone`, `unknown`; только у `interrupted`.
+  final String? recovery;
+
+  /// Время старта процесса подтверждено пробой при восстановлении, и
+  /// уведомление `left` называет [pid] (решение Q17, D13.4, D13.6, D13.7).
+  /// Пишется только `true` и только у `interrupted` с `recovery: left`;
+  /// `null` — `pid` в уведомление не попадает. Незнакомое старому ядру поле
+  /// сохраняется в `extra`, поэтому добавление совместимо.
+  final bool? pidConfirmed;
+
+  /// Pid процесса задачи; только `local`.
+  final int? pid;
+
+  /// Время старта процесса от пробы, целые секунды UTC; только `local`.
+  final DateTime? procStart;
+
+  /// Машина агента-владельца.
+  final String? host;
+
+  /// Pid процесса агента, державшего в памяти то, что запись ещё не
+  /// завершила (D13.8, решение Q10): у `running` — ведущего задачу, у
+  /// итоговой записи — поставившего уведомление в очередь, у `interrupted` —
+  /// восстановившего задачу. Восстановление не трогает задачи и уведомления
+  /// живого владельца. `null` — без пробы, на Windows, у остановки моделью и
+  /// по закрытию сессии. Не входит в неизменяемые поля (D13.4).
+  final int? ownerPid;
+
+  /// Терминал клиента; только `terminal` (итерация 3).
+  final String? terminalId;
+  final DateTime startedAt;
+  final DateTime? endedAt;
+  final int maxDurationMs;
+
+  @override
+  String get type => 'job';
+
+  @override
+  Map<String, Object?> get _fields => {
+    'jobId': jobId,
+    'toolCallId': toolCallId,
+    'command': command,
+    'cwd': cwd,
+    'kind': kind,
+    'status': status,
+    'exitCode': ?exitCode,
+    'signal': ?signal,
+    'killedBy': ?killedBy,
+    'notice': ?notice,
+    'recovery': ?recovery,
+    'pidConfirmed': ?pidConfirmed,
+    'pid': ?pid,
+    'procStart': ?(procStart == null ? null : _formatSeconds(procStart!)),
+    'host': ?host,
+    'ownerPid': ?ownerPid,
+    'terminalId': ?terminalId,
+    'startedAt': formatJournalTime(startedAt),
+    'endedAt': ?(endedAt == null ? null : formatJournalTime(endedAt!)),
+    'maxDurationMs': maxDurationMs,
+  };
+}
+
+/// ISO-8601 UTC с целыми секундами (`2026-10-21T08:02:00Z`): формат
+/// `procStart` (D13.4).
+String _formatSeconds(DateTime time) {
+  final t = formatJournalTime(time);
+  return '${t.substring(0, 19)}Z';
+}
+
+DateTime? _optionalTime(Object? value) =>
+    value is String ? DateTime.tryParse(value) : null;
+
 /// Сжатие (§9.8): резюме заменяет в контексте записи до [firstKeptId].
 final class CompactionRecord extends SessionRecord {
   CompactionRecord({
@@ -917,7 +1110,9 @@ final class SessionInfoRecord extends SessionRecord {
 
   final String? title;
 
-  /// `auto` (по умолчанию) или, после MVP, `user`.
+  /// `auto` (по умолчанию) или `user` — заголовок, заданный пользователем
+  /// (`/rename`, `AgentRuntime.renameSession`); `user` автоматика не
+  /// перезаписывает (§17.6.4, SESM-6).
   final String? source;
 
   @override
@@ -937,6 +1132,37 @@ final class SessionInfoRecord extends SessionRecord {
 /// §8.2.4. Как использовать: значение `CustomRecord.customType`; поля
 /// `data` описаны в design.md D1.
 const compactionDiscardedCustomType = 'codelab.compaction_discarded';
+
+/// `customType` записи признака архива сессии (agent-sessions «Признак архива
+/// сессии»; design.md change `add-session-management-actions`, D4).
+///
+/// Почему `custom` в журнале, а не поле заголовка или `index.json`: заголовок
+/// пишется один раз при создании и неизменяем, а `index.json` — перестраиваемый
+/// кеш списка. Журнал — источник истины, поэтому признак переживает пересборку
+/// индекса и едет с сессией. Данные — `{"archived": true|false}`, действует
+/// последняя запись (latest-wins), как у `session_info` для заголовка.
+///
+/// Как использовать: `AgentRuntime.archiveSession` дописывает запись,
+/// `summarize` читает текущее значение (`SessionSummary.archived`).
+const archivedCustomType = 'codelab.archived';
+
+/// Запись признака архива: `custom codelab.archived` с `{"archived": value}`.
+///
+/// Почему функция: запись строят две точки — открытая сессия через свой
+/// писатель и рантайм для не открытой; один построитель не даёт форме данных
+/// разойтись с чтением в `isArchived`.
+CustomRecord archivedRecord(
+  String id,
+  String? parentId,
+  DateTime timestamp,
+  bool archived,
+) => CustomRecord(
+  id: id,
+  parentId: parentId,
+  timestamp: timestamp,
+  customType: archivedCustomType,
+  data: {'archived': archived},
+);
 
 /// Данные хоста или запись неизвестного типа.
 ///

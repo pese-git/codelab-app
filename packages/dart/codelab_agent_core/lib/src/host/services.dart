@@ -1,6 +1,7 @@
 import '../config/config_source.dart';
 import '../config/project_config.dart';
 import '../env/execution_env.dart';
+import '../env/process_probe.dart';
 import '../llm/model_catalog.dart';
 import '../llm/stream_function.dart';
 import 'last_model_store.dart';
@@ -51,6 +52,7 @@ final class AgentCoreServices {
     this.agentConfigPaths,
     this.lastModel,
     this.usageLedger,
+    this.processProbe,
   });
 
   /// Local | ACP client | memory (tests).
@@ -161,4 +163,15 @@ final class AgentCoreServices {
   /// чтения): отчёт `/usage` строится в памяти со статусом `inMemory`. Хост на `dart:io` передаёт реализацию
   /// `codelab_agent_io`.
   final UsageLedgerStore? usageLedger;
+
+  /// Проба процессов ОС для фоновых задач (design.md change
+  /// `add-background-jobs`, D13.1, D13.2; §10.1).
+  ///
+  /// Почему порт сервисов: ядро не знает ОС (PKG-1). Через него `JobManager`
+  /// узнаёт `host` и время старта процесса задачи для записи `job`, а
+  /// восстановление после `loadSession` опознаёт и завершает сироту. `null` —
+  /// web и тестовые хосты: процесс не трогается, исход восстановления
+  /// `unknown`, фраз с `pid` модель не получает. Хосты с `dart:io` передают
+  /// `LocalProcessProbe()`.
+  final ProcessProbe? processProbe;
 }

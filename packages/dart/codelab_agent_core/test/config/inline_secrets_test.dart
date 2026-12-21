@@ -1,6 +1,11 @@
+import 'dart:io';
+
 import 'package:codelab_agent_core/codelab_agent_core.dart';
+import 'package:codelab_agent_core/src/config/inline_secrets.dart'
+    show maskInlineSecretSpans;
 import 'package:test/test.dart';
 
+import '../support/package_dir.dart';
 import 'config_support.dart';
 
 // Заведомо фиктивные значения в формате шаблонов §12.4 (не настоящие ключи).
@@ -554,6 +559,49 @@ void main() {
           expect(text, isNot(contains(secret.substring(0, 12))));
         }
       }
+    });
+  });
+  group('maskInlineSecretSpans (внутренняя, D4)', () {
+    test('заменяет участок меткой формата', () {
+      expect(maskInlineSecretSpans('x $_github y'), 'x [REDACTED:github] y');
+      expect(
+        maskInlineSecretSpans('Bearer abcdefghijklmnop123'),
+        'Bearer [REDACTED:bearer]',
+      );
+    });
+
+    test('текст без секретов не меняется', () {
+      expect(maskInlineSecretSpans('plain text'), 'plain text');
+    });
+
+    test('\${…} в тексте не ссылка: секрет в обёртке маскируется', () {
+      expect(
+        maskInlineSecretSpans('x \${sk-ant-api03-abcdefghijklmnopqrstuvwx}'),
+        isNot(contains('abcdefghijklmnopqrstuvwx')),
+      );
+    });
+
+    test('не экспортируется из барели: набор show не изменился', () {
+      final barrel = File(
+        corePath('lib/codelab_agent_core.dart'),
+      ).readAsStringSync();
+      final export = RegExp(
+        r"export 'src/config/inline_secrets\.dart'\s+show([^;]*);",
+      ).firstMatch(barrel)!;
+      final names = export
+          .group(1)!
+          .split(',')
+          .map((n) => n.trim())
+          .where((n) => n.isNotEmpty)
+          .toSet();
+
+      expect(names, {
+        'InlineSecretFinding',
+        'InlineSecretKind',
+        'findInlineSecrets',
+        'hasInlineSecret',
+        'literalSecretTag',
+      });
     });
   });
 }

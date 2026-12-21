@@ -8,6 +8,7 @@ import 'package:codelab_client_core/codelab_client_core.dart'
         ConnectionProfile,
         EmbeddedProfile,
         Reconnecting,
+        ProfileWorkspace,
         StdioProfile,
         WebSocketProfile,
         WorkspaceState,
@@ -53,8 +54,10 @@ class SkillsSettingsCubit extends Cubit<SkillsSettingsState> {
     required String? codelabHome,
     required String? Function() projectDirectory,
     required LocalFolderOpener folderOpener,
+    required HostPaths hostPaths,
     Logger? logger,
   }) : _workspace = workspace,
+       _hostPaths = hostPaths,
        _defaultProfile = defaultProfile,
        _open = open,
        _environment = environment,
@@ -77,6 +80,15 @@ class SkillsSettingsCubit extends Cubit<SkillsSettingsState> {
   /// Папка страницы: папка сессии в фокусе, без неё — выбранный проект (D2).
   final String? Function() _projectDirectory;
   final LocalFolderOpener _folderOpener;
+
+  /// Стиль путей хоста, на котором лежат файлы конфигурации.
+  ///
+  /// Почему: без него `skillsListEdit` берёт `HostPaths.posix` и на Windows
+  /// отказывает в согласии на абсолютный корень `C:\skills` как на
+  /// относительный (fail-closed, но функциональный пробел). Значение берёт
+  /// composition root один раз (`localHostPaths`), Cubit ОС не читает
+  /// (`unify-client-host-paths`, D5; `AGENTS.md` §11).
+  final HostPaths _hostPaths;
   final Logger? _logger;
 
   late final StreamSubscription<WorkspaceState> _workspaceSubscription;
@@ -160,6 +172,7 @@ class SkillsSettingsCubit extends Cubit<SkillsSettingsState> {
       StdioProfile(:final command, :final args, :final env) =>
         resolveSettingsAccess(
           kind: AgentLaunchKind.stdio,
+          remoteWorkspace: profile.remoteCwd != null,
           command: command,
           args: args,
           env: env,
@@ -489,7 +502,13 @@ class SkillsSettingsCubit extends Cubit<SkillsSettingsState> {
         _finishSaving();
         return;
       }
-      switch (skillsListEdit(snapshot, key, element, present: present)) {
+      switch (skillsListEdit(
+        snapshot,
+        key,
+        element,
+        present: present,
+        hostPaths: _hostPaths,
+      )) {
         case SkillsListRefused(:final refusal):
           banner = SkillsBanner(
             SkillsBannerKind.error,
@@ -561,8 +580,11 @@ class SkillsSettingsCubit extends Cubit<SkillsSettingsState> {
 
   // --- Рабочее пространство -------------------------------------------------
 
+  // После обрыва удалённый проект не должен открывать локальный конфиг.
   static ConnectionProfile? _connectedProfile(WorkspaceState state) =>
-      state.connection is Connected || state.connection is Reconnecting
+      state.profile?.isRemote == true ||
+          state.connection is Connected ||
+          state.connection is Reconnecting
       ? state.profile
       : null;
 

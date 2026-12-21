@@ -731,6 +731,25 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String toolCallTerminalExitedWithCode(int code) {
+    return 'Exited with code $code';
+  }
+
+  @override
+  String toolCallTerminalTerminatedBy(String signal) {
+    return 'Terminated by $signal';
+  }
+
+  @override
+  String get toolCallTerminalUnavailable => 'Output unavailable';
+
+  @override
+  String get toolCallTerminalOutputOmitted => 'Earlier output omitted';
+
+  @override
+  String get toolCallStopBackground => 'Stop';
+
+  @override
   String get terminalFailureShellNotFound => 'Shell not found';
 
   @override
@@ -770,6 +789,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get projectFilesRefresh => 'Refresh';
+
+  @override
+  String get projectFilesChangesNotTracked => 'Changes are not tracked';
 
   @override
   String get projectFilesSelectFile => 'Select a file to preview it.';
@@ -1086,6 +1108,39 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get addProfileArgumentsNote =>
       'Parsed like a shell: quotes and escapes work.';
+
+  @override
+  String shellRemoteProject(String path) {
+    return 'Remote · $path';
+  }
+
+  @override
+  String get shellRemoteApproval => 'Runs on the agent machine';
+
+  @override
+  String get shellRemoteUnavailable =>
+      'Choose another profile in Connection settings.';
+
+  @override
+  String get shellSwitchWorkspace =>
+      'Switching projects closes all sessions and discards drafts and queued prompts. Remote tasks may keep running.';
+
+  @override
+  String get addProfileWorkspace => 'Project';
+
+  @override
+  String get addProfileRemote => 'Use a folder on the agent machine';
+
+  @override
+  String get addProfileRemotePath => 'Remote folder';
+
+  @override
+  String get addProfileRemoteNote =>
+      'The agent must handle files and commands. Update CLI and Desktop together and back up profiles.json before saving. Older versions cannot read the file.';
+
+  @override
+  String get addProfileRemoteError =>
+      'Enter an absolute folder path below the root without . or .. segments.';
 
   @override
   String get addProfileRunInProject => 'Run in the project folder';
@@ -2015,6 +2070,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'How long a call waits for subagents to stop after a cancel.';
 
   @override
+  String get agentSettingLabel_jobs_enabled => 'Background commands';
+
+  @override
+  String get agentSettingDescription_jobs_enabled =>
+      'Let the agent run commands in the background (needs a restart).';
+
+  @override
   String get agentSettingLabel_compaction_enabled => 'Automatic compaction';
 
   @override
@@ -2142,6 +2204,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'On: open the last project and its open sessions. Off: start with recent projects in the sidebar. Applies at the next start.';
 
   @override
+  String get settingsGeneralWatchLimitTitle => 'Limit watched folders';
+
+  @override
+  String get settingsGeneralWatchLimitDescription =>
+      'The Files pane watches at most this many open folders for live updates; the rest refresh on demand.';
+
+  @override
   String get settingsGeneralStartupSaveFailed =>
       'Couldn\'t save this setting. The previous value applies at the next start.';
 
@@ -2226,7 +2295,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsSearchKeywordsGeneral =>
-      'language, budget, steps, compaction, subagent, log level, startup, reopen, ignored, about, version, license, diagnostics, telemetry';
+      'language, budget, steps, compaction, subagent, log level, startup, reopen, ignored, watch, limit, about, version, license, diagnostics, telemetry, keep awake, sleep';
 
   @override
   String get settingsGeneralGroupBudget => 'Budget';
@@ -2236,6 +2305,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsGeneralGroupSubagents => 'Subagents';
+
+  @override
+  String get settingsGeneralGroupBackgroundJobs => 'Background jobs';
 
   @override
   String get settingsGeneralGroupLogging => 'Logging';
@@ -4365,4 +4437,50 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsKeyboardWhereProtocolLog => 'Protocol pane, Log view';
+
+  @override
+  String get sessionRenameTitle => 'Rename session';
+
+  @override
+  String get sessionRenameFieldPlaceholder => 'Session title';
+
+  @override
+  String get sessionRenameConfirm => 'Rename';
+
+  @override
+  String get sessionRenameFailed => 'Couldn\'t rename this session.';
+
+  @override
+  String get sessionDeleteTitle => 'Delete session?';
+
+  @override
+  String sessionDeleteBody(String title) {
+    return 'Delete “$title”? This can\'t be undone: the session log is erased.';
+  }
+
+  @override
+  String get sessionDeleteConfirm => 'Delete';
+
+  @override
+  String get sessionDeleteBusy =>
+      'Cancel the running turn before deleting this session.';
+
+  @override
+  String get sessionDeleteFailed => 'Couldn\'t delete this session.';
+
+  @override
+  String get settingsGeneralKeepAwakeTitle =>
+      'Keep the computer awake while a session is working';
+
+  @override
+  String get settingsGeneralKeepAwakeDescription =>
+      'On: prevent system sleep while a session\'s turn is running. Off: let the system sleep as usual.';
+
+  @override
+  String get settingsGeneralKeepAwakeUnsupported =>
+      'Not available on this platform.';
+
+  @override
+  String get settingsGeneralKeepAwakeSaveFailed =>
+      'Couldn\'t save this setting.';
 }

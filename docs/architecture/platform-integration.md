@@ -24,7 +24,7 @@
 * **`$CODELAB_HOME`** — каталог конфигурации и данных, общий для app, CLI и агента; по умолчанию `~/.codelab` (§12, §28).
 * **Процесс-сирота** (orphan process) — дочерний процесс, переживший своего владельца (§23).
 
-Где в коде. Клиент: порты файлов и процессов ACP `fs/*` и `terminal/*` — `TextFileReader`, `TextFileWriter` и лексическая проверка `resolveWithinWorkingDirectory` (`packages/dart/codelab_client_acp/lib/src/domain/fs_access.dart`), `TerminalProcessRunner`, `TerminalProcessHandle`, `TerminalProcessState` (`terminal_access.dart` того же каталога); их адаптеры на `dart:io` — `codelab_client_io`: `IoTextFileIo`, `IoTerminalProcessRunner`, `IoWorkingDirectoryProvider`, `resolveCodelabHome` (`lib/src/platform/`), хранилища `JsonFileProfileStore` и `JsonFileRecentProjectsStore` с атомарной записью `writeBytesAtomically` (`lib/src/stores/`), дерево файлов проекта `IoProjectFiles` (`lib/src/files/`), транспорты `ioTransportResolver` (`lib/src/transport/`). Процесс внешнего агента по stdio запускает и закрывает `StdioAcpTransport` (`package:codelab_acp_transports/io.dart`). Desktop: адаптеры платформы — `apps/codelab_desktop/lib/core/platform/` (`ProjectFolderPicker`, `ThemeFilePicker`, `ExternalLinkOpener`, `LocalFolderOpener`, `OsDropRegion`, `LocalPathKindOf`, `SystemThemeAccentSource`, `AppMenuBridge`, `UserShellLauncher` и `PtyUserShellLauncher`, хранилища настроек `SharedPreferences*`), сборка — `createCodeLabRootScope` и `CodeLabRootLifecycle` (`lib/app/app_scope.dart`), выход из app — `AppExitHandler` (`lib/app/app_exit_handler.dart`); плагины — `file_selector`, `path_provider`, `shared_preferences`, `url_launcher`, `desktop_drop`, `system_theme`, `pty2`; macOS собран без песочницы (`macos/Runner/*.entitlements`: `com.apple.security.app-sandbox` = `false`). CLI: каталог `CodelabHome` и история с правами `0700`/`0600` (`apps/codelab_cli/lib/src/home.dart`), сигналы (`signals.dart`). Агент: порт `ExecutionEnv` с возможностями `DirectoryListing`, `BinaryFiles`, `PathResolver` (`packages/dart/codelab_agent_core/lib/src/env/execution_env.dart`), граница рабочей папки `BoundedEnv` (`bounded_env.dart`, по `realpath`), тестовая `MemoryExecutionEnv`; реализации на `dart:io` — `codelab_agent_io`: `LocalExecutionEnv` (`lib/src/env/`: shell `/bin/sh -c` или `cmd.exe /d /s /c`, окружение по `hostEnvironmentAllowlist`, завершение дерева процессов `terminateTree`, пути ядра POSIX ↔ пути ОС `toCorePath`/`toHostPath`), stdio-серверы MCP `StdioProcessTransport` (`lib/src/mcp/`), `codelabHomeOf`, `ConfigLoader` и `ConfigWatcher` (`lib/src/config/`), хранилище секретов `openSecretStore` с бэкендами `env` и `file` (`lib/src/secrets/`). Встроенного агента клиенту отдаёт `codelab_embedded` (настольный открыватель — `lib/io.dart`). Проверки `Platform.is*` и `Platform.operatingSystem` есть только в адаптерах, хостах и composition root: `codelab_agent_io`, `codelab_client_io` (`IoTerminalProcessRunner`), `codelab_setup/lib/src/io/`, `codelab_embedded/lib/src/io/` и сценарный открыватель `codelab_embedded/lib/src/testing/scripted_opener.dart`, `apps/codelab_agent`, `apps/codelab_cli/lib/src/` (`home.dart`, `signals.dart`, `serve_alias.dart`, `input/io_terminal.dart`), `apps/codelab_desktop/lib/core/platform/` (`PtyUserShellLauncher`, `build_info.dart`), `lib/app/app_scope.dart` desktop (§5). `main.dart` desktop читает только `Platform.environment`.
+Где в коде. Клиент: порты файлов и процессов ACP `fs/*` и `terminal/*` — `TextFileReader`, `TextFileWriter` и лексическая проверка `resolveWithinWorkingDirectory` (`packages/dart/codelab_client_acp/lib/src/domain/fs_access.dart`), `TerminalProcessRunner`, `TerminalProcessHandle`, `TerminalProcessState` (`terminal_access.dart` того же каталога); их адаптеры на `dart:io` — `codelab_client_io`: `IoTextFileIo`, `IoTerminalProcessRunner`, `IoWorkingDirectoryProvider`, `resolveCodelabHome` (`lib/src/platform/`), хранилища `JsonFileProfileStore` и `JsonFileRecentProjectsStore` с атомарной записью `writeBytesAtomically` (`lib/src/stores/`), дерево файлов проекта `IoProjectFiles` (`lib/src/files/`), транспорты `ioTransportResolver` (`lib/src/transport/`). Процесс внешнего агента по stdio запускает и закрывает `StdioAcpTransport` (`package:codelab_acp_transports/io.dart`). Desktop: адаптеры платформы — `apps/codelab_desktop/lib/core/platform/` (`ProjectFolderPicker`, `ThemeFilePicker`, `ExternalLinkOpener`, `LocalFolderOpener`, `OsDropRegion`, `LocalPathKindOf`, `SystemThemeAccentSource`, `AppMenuBridge`, `UserShellLauncher` и `PtyUserShellLauncher`, порт запрета сна `SystemSleepBlocker` (change `add-session-management-actions`, §40а), хранилища настроек `SharedPreferences*`), сборка — `createCodeLabRootScope` и `CodeLabRootLifecycle` (`lib/app/app_scope.dart`), выход из app — `AppExitHandler` (`lib/app/app_exit_handler.dart`); плагины — `file_selector`, `path_provider`, `shared_preferences`, `url_launcher`, `desktop_drop`, `system_theme`, `pty2` и кандидат-плагин wake lock за портом `SystemSleepBlocker` (не добавлен в сборку до реализации и проверки платформ, `technology-stack.md` §20к); macOS собран без песочницы (`macos/Runner/*.entitlements`: `com.apple.security.app-sandbox` = `false`). CLI: каталог `CodelabHome` и история с правами `0700`/`0600` (`apps/codelab_cli/lib/src/home.dart`), сигналы (`signals.dart`). Агент: порт `ExecutionEnv` с возможностями `DirectoryListing`, `BinaryFiles`, `PathResolver` (`packages/dart/codelab_agent_core/lib/src/env/execution_env.dart`), граница рабочей папки `BoundedEnv` (`bounded_env.dart`, по `realpath`), тестовая `MemoryExecutionEnv`; реализации на `dart:io` — `codelab_agent_io`: `LocalExecutionEnv` (`lib/src/env/`: shell `/bin/sh -c` или `cmd.exe /d /s /c`, окружение по `hostEnvironmentAllowlist`, завершение дерева процессов `ProcessTree` пакета `codelab_process`, пути ядра POSIX ↔ пути ОС через `HostPaths` ядра (`packages/dart/codelab_agent_core/lib/src/env/host_paths.dart`), вариант хоста — `localHostPaths`, §11), stdio-серверы MCP `StdioProcessTransport` (`lib/src/mcp/`), `codelabHomeOf`, `ConfigLoader` и `ConfigWatcher` (`lib/src/config/`), хранилище секретов `openSecretStore` с бэкендами `env` и `file` (`lib/src/secrets/`). Встроенного агента клиенту отдаёт `codelab_embedded` (настольный открыватель — `lib/io.dart`). Проверки `Platform.is*` и `Platform.operatingSystem` есть только в адаптерах, хостах и composition root: `codelab_agent_io`, `codelab_client_io` (`IoTerminalProcessRunner`), `codelab_setup/lib/src/io/`, `codelab_embedded/lib/src/io/` и сценарный открыватель `codelab_embedded/lib/src/testing/scripted_opener.dart`, `apps/codelab_agent`, `apps/codelab_cli/lib/src/` (`home.dart`, `signals.dart`, `serve_alias.dart`, `input/io_terminal.dart`), `apps/codelab_desktop/lib/core/platform/` (`PtyUserShellLauncher`, `build_info.dart`, настольный адаптер `SystemSleepBlocker` — §40а), `lib/app/app_scope.dart` desktop (§5). `main.dart` desktop читает только `Platform.environment`.
 
 ---
 
@@ -217,7 +217,7 @@ Flutter plugin
 * изолировать различия платформ;
 * уменьшать связанность.
 
-В коде импорт части плагинов desktop ограничен одним файлом-адаптером правилами сторожа (`packages/dart/codelab_architecture_tests/test/support/rules.dart`): `pty2` — `user_shell_launcher.dart`, `system_theme` — `system_accent_source.dart`, `desktop_drop` — `os_drop_region.dart`, `file_selector` и `url_launcher` — адаптеры в `lib/core/platform/`.
+В коде импорт части плагинов desktop ограничен одним файлом-адаптером правилами сторожа (`packages/dart/codelab_architecture_tests/test/support/rules.dart`): `pty2` — `user_shell_launcher.dart`, `system_theme` — `system_accent_source.dart`, `desktop_drop` — `os_drop_region.dart`, кандидат-плагин wake lock — адаптер `SystemSleepBlocker` в `lib/core/platform/` (change `add-session-management-actions`, §40а), `file_selector` и `url_launcher` — адаптеры в `lib/core/platform/`.
 
 ### 8а. Нативное меню macOS и канал `codelab/app_menu`
 
@@ -275,7 +275,9 @@ abstract interface class FileStore {
 
 СЛЕДУЕТ использовать утверждённый в проекте механизм работы с путями.
 
-В коде клиенты используют `package:path` (`p.join`, `p.normalize`). Ядро агента хранит пути в POSIX-форме независимо от ОС; на Windows `LocalExecutionEnv` и `StdioProcessTransport` переводят их в пути ОС и обратно (`toHostPath`, `toCorePath` в `codelab_agent_io/lib/src/env/host_path.dart`). Ручная склейка через `/` и `Platform.pathSeparator` встречается в `codelab_agent_io` (например, `config_link_containment.dart`, `skill_roots.dart`, `jsonl_session_store.dart`) — внутри адаптеров, с явной веткой Windows.
+В коде клиенты используют `package:path` (`p.join`, `p.normalize`). Ядро агента хранит пути в POSIX-форме независимо от ОС (пути ядра: `C:\proj` → `/c/proj`). Путь хоста становится путём ядра и обратно только в одном модуле — `HostPaths` ядра (`codelab_agent_core/lib/src/env/host_paths.dart`; `toCore`, `toCoreResolved`, `toHost`; `agent-core/04-execution-env.md` §4.4.1, design.md change `unify-host-paths`, D1–D3). Его вызывают только границы: ACP-сервер (`AcpServerConfig.hostPaths`), адаптеры `codelab_agent_io` (`LocalExecutionEnv`, `StdioProcessTransport`, `ConfigLoader`, `ProjectFilesLoader`, пути PERM-11), `codelab_setup` и хосты; ядро и адаптеры не переводят пути и не определяют абсолютность пути хоста в обход него. `HostPaths` использует только явные контексты `package:path` — `p.windows` и `p.posix`, импорт `show posix, windows, Context`: верхнеуровневые функции `p.join`, `p.normalize`, `p.current` берут стиль из ОС процесса и в ядре запрещены. Стиль выбирает хост один раз (`localHostPaths` в `codelab_agent_io`) и передаёт **один экземпляр** серверу, окружению, фабрикам `localEnv`/`localListing` и адаптерам: разойдись они, сервер передал бы ядру `/c/proj`, а окружение отдало бы его `dart:io` как `\c\proj` (D7 «Один стиль на хост»). Ручная склейка через `/` и `Platform.pathSeparator` встречается в `codelab_agent_io` (например, `config_link_containment.dart`, `jsonl_session_store.dart`) — внутри адаптеров, над путями хоста; `config_link_containment.dart` приводит разделители хоста для сравнения двух путей хоста, это не перевод в форму ядра (D6 «Пути хоста, которые остаются вне `HostPaths`»).
+
+Клиентский kit (`codelab_client_core`) использует `package:path` только в двух файлах — `lib/src/files/project_files_rules.dart` (`relativeToRoot`, место вызова относительно рабочей папки) и `lib/src/transcript/tool_row.dart` (`ToolRowFormatter`, деталь строки инструмента) — и только через явные контексты `p.posix` и `p.windows` (импорт `show posix, windows, Context`; design.md change `unify-client-host-paths`, D4). Стиль выбирается по `cwd` сессии (корень диска `X:\` или UNC — `p.windows`, иначе `p.posix`), а не по ОС процесса: kit web-безопасен и ОС не знает, `cwd` он отправил агенту сам, а результат идёт только в отображение, не в containment (D1). `relative` вызывается только после `isWithin`, чтобы сырой путь из `rawInput` не ронял отрисовку ленты (D2). Список файлов держит правило сторожа (`codelab_architecture_tests/test/support/rules.dart`), остальным файлам kit импорт `package:path/` запрещён.
 
 ---
 
@@ -458,7 +460,22 @@ force kill
 
 Жизненный цикл приложения ДОЛЖЕН определять, когда используется каждый вариант.
 
-В CodeLab: штатное завершение (graceful shutdown) — закрытие stdin (stdio-агент, MCP stdio) или `hangUp` (терминал пользователя); terminate — `SIGTERM`; принудительное (force kill) — `SIGKILL` по истечении срока ожидания владельца (2 с у `terminal/*`, у stdio-агента после `SIGTERM` и у `exec` агента; у терминала пользователя — 2 с при закрытии вкладки и 3 с при выходе из app; у stdio-серверов MCP — EOF → 2 с → `SIGTERM` дереву → 5 с → `SIGKILL` → ожидание кода выхода до 2 с, затем потомкам, пережившим корень, `SIGTERM` → 5 с → `SIGKILL`; `codelab_agent_io/lib/src/mcp/stdio_process_transport.dart`). Ожидание выхода процесса без предела ЗАПРЕЩЕНО (`concurrency.md` §46; change [`add-client-process-shutdown-on-exit`](../../openspec/changes/archive/2026-11-13-add-client-process-shutdown-on-exit/design.md), D3, D4).
+В CodeLab: штатное завершение (graceful shutdown) — закрытие stdin (stdio-агент, MCP stdio) или `hangUp` (терминал пользователя); terminate — `SIGTERM`; принудительное (force kill) — `SIGKILL` по истечении срока ожидания владельца (2 с у `terminal/*`, у stdio-агента после `SIGTERM` и у `exec` агента; у терминала пользователя — 2 с при закрытии вкладки и 3 с при выходе из app; у stdio-серверов MCP — снимок потомков до EOF → EOF → 2 с → `SIGTERM` серверу, если он не вышел, и живым потомкам из снимка → 5 с общего срока → `SIGKILL` → ожидание кода выхода до 2 с, но не позже 9 с от начала закрытия; `codelab_agent_io/lib/src/mcp/stdio_process_transport.dart`). Ожидание выхода процесса без предела ЗАПРЕЩЕНО (`concurrency.md` §46; change [`add-client-process-shutdown-on-exit`](../../openspec/changes/archive/2026-11-13-add-client-process-shutdown-on-exit/design.md), D3, D4).
+
+Сигналы `terminal/*` и stdio-агента получает дерево процессов, а не только корень (change [`add-client-process-tree-termination`](../../openspec/changes/archive/2026-12-16-add-client-process-tree-termination/design.md), D1–D6):
+* снимок `ps -A -o pid=,ppid=,lstart=` (`LC_ALL=C`) берётся, пока корень жив: у `terminal/*` — в начале `kill()`, у stdio-агента и MCP-сервера — до закрытия stdin;
+* процесс в дереве — пара (pid, время старта); перед каждым `SIGTERM` и `SIGKILL` пара потомка сверяется по чтению таблицы того же прохода, иначе сигнала нет; корень сигналится по handle, пока его код выхода не получен (D7 change);
+* сигналы никогда не получают pid ≤ 1, свой процесс и его предки; неполное чтение (нет корня или своего pid) — отказ (D2 change);
+* `SIGTERM` уходит всему дереву одним проходом;
+* срок 2 с общий для дерева: потомок не получает `SIGKILL` раньше срока, даже если корень вышел сразу;
+* по сроку `SIGKILL` получают выжившие и новые потомки из повторного снимка;
+* потомки stdio-агента, пережившие его выход по EOF, завершаются тем же порядком;
+* `ps` запускается по абсолютному пути (первый существующий из `/bin/ps`, `/usr/bin/ps`), а не поиском по `PATH` (change [`add-background-jobs`](../../openspec/changes/archive/2026-12-13-add-background-jobs/design.md), D13.9, мера 3); на NixOS и Guix, где `ps` вне списка, обход потомков недоступен (решение Q6 change);
+* каждый вызов `ps` ограничен 500 мс, чтения вне срока делят один бюджет 500 мс на операцию (D4 change);
+* отказ чтения таблицы (нет утилиты из списка, ошибка, предел, неполное чтение) — потомки сигналов этого и следующих проходов не получают, корень получает, без исключения: отказ до `SIGTERM` — сигналы только корню, отказ только повторного снимка — `SIGKILL` только корню; исключение из «без исключения» — `kill()` фоновой задачи агента: корень остановлен, но вызов завершается типизированной ошибкой, и менеджер пишет `job.kill_failed` (D5, D9 change);
+* на Windows — `%SystemRoot%\System32\taskkill.exe /T /F` по абсолютному пути при живом корне, отказ — `Process.kill` корню (D6 change).
+
+Код — `ProcessTree` пакета без стороны `codelab_process` (`dart:io`, без зависимостей от `codelab_*`). Его используют `StdioAcpTransport` (только `lib/src/io/` транспорта), `IoTerminalProcessRunner` и агент: `exec` и `kill()` фоновой задачи (`LocalExecutionEnv`, срок 2 с) и MCP stdio (срок 5 с) в `codelab_agent_io`. Проба процессов для восстановления сирот (`LocalProcessProbe.terminateTree(pid)`) завершает дерево по pid, а не по handle, и в этот перевод не входит (D9 change). `package:codelab_process/` web-небезопасен и входит в `webUnsafe` сторожа (D1, D9, D10 change).
 
 ---
 
@@ -470,11 +487,12 @@ force kill
 
 Терминал пользователя (панель Terminal, change [`add-integrated-terminal`](../../openspec/changes/archive/2026-11-22-add-integrated-terminal/design.md), D4) закрывает свои shell при выходе из app явно: `SIGHUP`, затем принудительное завершение по таймауту. Страховка на случай краха или убийства app — сам PTY: при закрытии PTY-мастера ядро ОС шлёт `SIGHUP` сеансу shell. При штатном выходе страховка не срабатывает: `pty2` ждёт код выхода каждого shell блокирующим `waitpid` в отдельном isolate, Dart VM при остановке ждёт этот isolate, а shell ждёт закрытия мастера, который живёт вместе с процессом app. Поэтому закрытие при выходе ДОЛЖНО быть явным, без него app зависает (решение пользователя 2026-11-12; D4, D15 п. 9 change). Сиротами остаются только задания, которые пользователь намеренно отвязал (`nohup`, `disown`), — это намеренное поведение пользователя.
 
-Остальные дочерние процессы клиента — ACP `terminal/*`, внешний stdio-агент, процессы `exec` и stdio-серверы MCP встроенного агента — закрываются тем же обработчиком выхода через `CodeLabRootLifecycle.dispose()`, параллельно с терминалом, с общим пределом 5 с (`concurrency.md` §45–§46; change [`add-client-process-shutdown-on-exit`](../../openspec/changes/archive/2026-11-13-add-client-process-shutdown-on-exit/design.md)). Опираться на EOF stdin при смерти app ЗАПРЕЩЕНО: `terminal/*` stdin не читает, команды `exec` и внуки обёрток (`npx`) его не видят. Остаточный риск — потомки `terminal/*` и stdio-агента: сигнал получает только корень (design.md change, Q2), и аварийное завершение app, при котором обработчик не вызывается.
+Остальные дочерние процессы клиента — ACP `terminal/*`, внешний stdio-агент, процессы `exec` и stdio-серверы MCP встроенного агента — закрываются тем же обработчиком выхода через `CodeLabRootLifecycle.dispose()`, параллельно с терминалом, с общим пределом 5 с (`concurrency.md` §45–§46; change [`add-client-process-shutdown-on-exit`](../../openspec/changes/archive/2026-11-13-add-client-process-shutdown-on-exit/design.md)). Опираться на EOF stdin при смерти app ЗАПРЕЩЕНО: `terminal/*` stdin не читает, команды `exec` и внуки обёрток (`npx`) его не видят. Потомки `terminal/*`, stdio-агента, `exec`, фоновых задач и stdio-серверов MCP агента завершаются вместе с корнем (§22; change [`add-client-process-tree-termination`](../../openspec/changes/archive/2026-12-16-add-client-process-tree-termination/design.md)). Остаточный риск:
+* потомки корня, который вышел сам до начала завершения (`sh -c "server &"`), или stdio-агента, упавшего до `close`: связь с корнем теряется в момент его выхода;
+* процессы, намеренно ушедшие из дерева (`setsid`, двойной `fork`);
+* аварийное завершение app, при котором обработчик не вызывается.
 
-Ещё один принятый риск того же change — MCP-сервер встроенного агента, игнорирующий EOF и `SIGTERM`. Закрытие встроенного агента начинается с `AcpAgentServer.shutdown`: он ждёт завершения ходов до 5 с, затем по очереди закрывает сессии, и каждая (`_Session.close()`) после простоя агента закрывает свои MCP-серверы по цепочке сроков §22; `runtime.dispose()` закрывает только оставшиеся сессии. Вместе это больше общего предела выхода 5 с (`AppExitHandler.exitTimeout`), и такой сервер может остаться сиротой (design.md change, таблица владельцев и Risks «Встроенный агент с зависшим ходом»; смягчение отложено — Q3).
-
-В коде `exec` агента и stdio-серверы MCP завершают всё дерево процессов: `terminateTree` находит потомков по снимку таблицы процессов (`ps`), на Windows — `taskkill /T /F` (`codelab_agent_io/lib/src/env/process_tree.dart`).
+Ещё один принятый риск change `add-client-process-shutdown-on-exit` — MCP-сервер встроенного агента, игнорирующий EOF и `SIGTERM`. Закрытие встроенного агента начинается с `AcpAgentServer.shutdown`: он ждёт завершения ходов до 5 с, затем по очереди закрывает сессии, и каждая (`_Session.close()`) после простоя агента закрывает свои MCP-серверы по цепочке сроков §22; `runtime.dispose()` закрывает только оставшиеся сессии. Вместе это больше общего предела выхода 5 с (`AppExitHandler.exitTimeout`), и такой сервер может остаться сиротой (design.md change, таблица владельцев и Risks «Встроенный агент с зависшим ходом»; смягчение отложено — Q3).
 
 ---
 
@@ -586,6 +604,21 @@ abstract interface class RecentProjectsStore {
   незнакомой версии не перезаписывается. Порт не обещает межпроцессной
   сериализации «прочитать — изменить — записать»; если потеря одной записи
   при одновременной записи недопустима для темы, это решается отдельно.
+
+В общем `profiles.json` версии 1 типы `remoteStdio` и `remoteWebSocket`
+требуют `remoteCwd` и `instanceId` (`add-client-remote-workspace`, D2).
+Отдельные типы исключают открытие удалённой записи в локальном режиме
+старым клиентом. Такой клиент отвергнет весь файл, поэтому CLI и Desktop
+обновляют вместе до первой записи удалённого профиля. Для отката сначала
+выбирают локальный профиль по умолчанию и удаляют удалённые записи
+в новой версии.
+
+Desktop сохраняет в `codelab.connection.default_profile` идентификатор
+локального профиля либо `remote:<id>:<instanceId>`. Случайный идентификатор
+экземпляра меняется при повторном создании записи и сохраняется при смене
+метки. Он защищает от случайного выбора другого назначения под прежним id.
+При совпадении полного маркера со старым локальным id или недоступности
+отмеченного удалённого профиля требуется явный выбор.
 
 Порт `RecentProjectsStore` появился в `openspec/changes/archive/2026-09-04-add-open-project-picker/design.md`
 (Decision 4) с реализацией на `shared_preferences`. Change
@@ -787,6 +820,17 @@ UI НЕ ДОЛЖЕН показывать сырое `PlatformException.toString
 
 В коде так сделаны терминал пользователя (`UserShellLauncher.isSupported`) и бэкенд секретов `file` на Windows (`SecretStoreUnavailableException` с причиной, а не молчаливая подмена).
 
+### 40а. Запрет сна: порт `SystemSleepBlocker`
+
+Источник — change [`add-session-management-actions`](../../openspec/changes/archive/2026-12-09-add-session-management-actions/design.md), D6; spec `app-settings` «Запрет сна во время активной сессии на странице General». Кандидат-плагин wake lock и его проверка на Windows, macOS и Linux — `technology-stack.md` §20к (не проверен, проверка — задача адаптера).
+
+Пока в сессии идёт ход (и, по решению пользователя, пока сессия ждёт approval), desktop удерживает системный wake lock, чтобы ОС не усыпила машину посреди долгой работы. Возможность оформлена по схеме §8 (порт + адаптер платформы), а не прямым вызовом плагина из фичи:
+
+* **порт** — `apps/codelab_desktop/lib/core/platform/`, `SystemSleepBlocker` с `acquire()`/`release()` и `isSupported`. Это единственная абстракция возможности; `Platform.is*` и API плагина живут только в его настольном адаптере (§5, §8);
+* **контроллер лока** — объект application-слоя с явным владельцем и `dispose`. Он идемпотентен и ref-counted: держит **один** системный лок, пока счётчик активных сессий больше нуля (берёт лок на переходе 0→≥1, отпускает на ≥1→0). Лок освобождается, когда активных сессий не осталось, а также при удалении сессии, разрыве соединения и выходе из app (`AppExitHandler`, §32). «Активная сессия» для лока — идущий ход ИЛИ ожидание approval (design.md D6/Q2);
+* **fail-soft (важно).** Запрет сна — не критичная операция (§40): неподдержанную платформу порт выражает явным `isSupported == false` (переключатель недоступен с пояснением), а сбой `acquire` на поддержанной платформе НЕ ДОЛЖЕН ронять ход и показываться пользователю — он логируется `keepawake.acquire.failed` (warning, без путей) и остаётся безопасным fire-and-forget (§12, `observability.md`). Это допустимо именно потому, что возможность вспомогательная; тихого no-op для критичной операции §40 по-прежнему запрещает;
+* **область — только клиентская машина.** Лок держит бодрым локальный desktop. В ws-режиме агент на удалённом хосте; не давать уснуть удалённой машине — вне объёма (у клиента нет такого контроля), поэтому порт влияет только на хост, где открыт desktop, даже если ход идёт в фоновой ws-сессии (design.md D6).
+
 ---
 
 ## 41. Определение возможностей
@@ -861,7 +905,7 @@ macOS может требовать:
 
 Такой код ДОЛЖЕН быть локализован.
 
-В коде ветки Windows локализованы в адаптерах: `cmd.exe /d /s /c` и `taskkill /T /F` (`LocalExecutionEnv`, `terminateTree`), пути с буквой диска (`toCorePath`/`toHostPath`), нет `SIGTERM` (`apps/codelab_agent/lib/src/serve/signals.dart`, `apps/codelab_cli/lib/src/signals.dart`), нет `chmod` (`apps/codelab_cli/lib/src/home.dart`), бэкенд секретов `file` недоступен. Реестр и Credential Manager не используются.
+В коде ветки Windows локализованы в адаптерах: `cmd.exe /d /s /c` (`LocalExecutionEnv`) и `%SystemRoot%\System32\taskkill.exe /T /F` по абсолютному пути (`ProcessTree` пакета `codelab_process`, `LocalProcessProbe`), пути с буквой диска — только `HostPaths.windows` ядра (выбор варианта — `localHostPaths` в `codelab_agent_io`, §11): UNC, `\\?\` и `\\.\`, пути от корня текущего диска (`\foo`, `/c/proj`), от текущего каталога диска (`C:demo`) и сегменты, которые Win32 читает иначе, чем ядро (`\` внутри сегмента, `:`, завершающие точка и пробел, зарезервированные имена `CON`, `nul.txt`), отклоняются в обе стороны до обращения к диску; буква диска исходящих путей ACP под корнем сессии — в регистре `cwd` клиента (`agent-core/04-execution-env.md` §4.4.1), нет `SIGTERM` (`apps/codelab_agent/lib/src/serve/signals.dart`, `apps/codelab_cli/lib/src/signals.dart`), нет `chmod` (`apps/codelab_cli/lib/src/home.dart`), бэкенд секретов `file` недоступен. Реестр и Credential Manager не используются.
 
 ---
 
@@ -892,7 +936,7 @@ macOS может требовать:
 
 Чистые application-тесты НЕ ДОЛЖНЫ зависеть от ОС раннера CI.
 
-В коде адаптеры принимают платформу швом теста, а не читают её скрыто: `platform` вместо `Platform.operatingSystem` (`openSecretStore`, `ConfigLoader`, `FileSecretStore`), `windows:` у `toCorePath`/`toHostPath`, `isWindows:` у `chooseUserShell`.
+В коде адаптеры принимают платформу швом теста, а не читают её скрыто: `platform` вместо `Platform.operatingSystem` (`openSecretStore`, `ConfigLoader`, `FileSecretStore`), параметр `hostPaths` (вариант `HostPaths.posix` или `HostPaths.windows`, по умолчанию `localHostPaths`) у `LocalExecutionEnv`, `StdioMcpTransportFactory`, `agentConfigPathsFor` и `runCodelabAgent`, `isWindows:` у `chooseUserShell`. Поэтому правила путей Windows проверяются на Linux: таблица `HostPaths` (`host_paths_test.dart`) и тесты адаптеров с `HostPaths.windows` не зависят от ОС раннера; на хосте Windows проверяется только поведение самого `dart:io` и Win32 (design.md change `unify-host-paths`, D9).
 
 ---
 
@@ -1196,7 +1240,7 @@ operation-scoped
 
 Логика идентичности путей ДОЛЖНА учитывать это, если она влияет на корректность или безопасность.
 
-В коде регистр учитывает защита файлов конфигурации агента (`caseInsensitive` на macOS и Windows, `agent_config_paths.dart`); проверки рабочей папки (`BoundedEnv`, `resolveWithinWorkingDirectory`) сравнивают пути с учётом регистра.
+В коде регистр учитывает защита файлов конфигурации агента (`caseInsensitive` на macOS и Windows, `agent_config_paths.dart`); проверки рабочей папки (`BoundedEnv`, `resolveWithinWorkingDirectory`) сравнивают пути с учётом регистра. `HostPaths.toCore` приводит к нижнему регистру только букву диска (`C:\Proj` → `/c/Proj`), регистр сегментов сохраняется: строгое сравнение `BoundedEnv` поэтому fail-closed, а не мягче (`agent-core/04-execution-env.md` §4.4.1, design.md change `unify-host-paths`, D4). Исходящие пути ACP под корнем сессии получают букву диска в регистре `cwd` клиента: клиентская `resolveWithinWorkingDirectory` сравнивает с учётом регистра и иначе отклонила бы `C:\proj\a.dart` при `cwd` `c:\proj` (D14).
 
 ---
 
@@ -1211,6 +1255,8 @@ path.startsWith(root)
 без нормализации и канонизации.
 
 В коде нормализацию делают все проверки рабочей папки и сравнивают по границе сегмента; канонизацию по `realpath` — `BoundedEnv` и `IoProjectFiles`, а клиентский `resolveWithinWorkingDirectory` — только нормализацию, вопреки D3 `add-acp-fs-client-support` и спецификации `acp-fs-client` (§16).
+
+Агент сравнивает только пути ядра: путь хоста сначала переводится `HostPaths` (§11), затем сравнивается по сегментам `/` (`isInside`, `samePath`). Строки хоста напрямую не сравниваются — исключение одно: `config_link_containment.dart` сравнивает два пути хоста между собой (design.md change `unify-host-paths`, D6). Ошибка `realpath` существующего пути — отказ, а не откат к лексическому сравнению: результат ОС, непредставимый в ядре (UNC от junction или подключённого диска), иначе прошёл бы как путь внутри корня (`agent-core/04-execution-env.md` §4.4, шаг 2).
 
 ---
 
@@ -1342,12 +1388,26 @@ Flutter Plugin / dart:io / OS API
 
 Агент CodeLab запускается двумя способами. Клиент выбирает профиль подключения; ACP-контракт у обоих одинаков (`acp-boundary.md`, раздел 49).
 
+Место проекта задаёт `remoteCwd` внешнего профиля. Само подключение по
+WebSocket или запуск `ssh` по stdio оставляет проект локальным, пока
+пользователь не указал удалённую папку. Для удалённого проекта
+`ConfigTransportResolver` запускает локальный stdio-процесс с `cwd: null`.
+Путь получает агент в параметрах сессии. Для файлов и команд на его
+машине CodeLab требует `serve --local-exec` и разрешённый корень.
+Клиент не определяет флаги сервера по ACP.
+
+Desktop отключает для такого проекта локальные Files, наблюдение
+за файлами, открытие путей и встроенный терминал пользователя.
+`resolveSettingsAccess` закрывает доступ к локальной конфигурации агента
+даже при запуске команды с именем `codelab-agent`. Явно переданный
+через `-f` файл CLI читает в локальном контексте.
+
 | | Встроенный агент | `codelab-agent` как процесс |
 |---|---|---|
 | Где работает | в процессе клиента (app или `codelab`), в его isolate, пара `InProcessAcpLink` вместо сокета и пайпа | отдельный процесс: `codelab-agent serve --stdio` или `--ws` |
 | Кто владеет | `codelab_embedded` (хост ядра); клиент получает `EmbeddedAgent` и закрывает его при выходе | процесс запускает клиент по профилю stdio (раздел 20) или внешний клиент вроде Zed; для `--ws` — тот, кто запустил |
 | Профиль по умолчанию | да: app без выбора и `codelab` без `--agent` | нет: выбирается явно |
-| Файлы и команды | сам агент через `AcpServerConfig.localEnv` (профили `embedded-app-desktop`, `embedded-cli`); `fs/*` и `terminal/*` клиенту не уходят | через `fs/*` и `terminal/*` клиента (или локальный листинг по stdio); так редактор видит несохранённые буферы |
+| Файлы и команды | Файлы и листинг локальны (`AcpServerConfig.localEnv`). При `shellThroughClient` агент может передать команды терминалу клиента. | Без флага агент вызывает `fs/*` и `terminal/*` клиента, локальный листинг доступен только по stdio. С `--local-exec --workspace-root <dir>` агент сам работает с файлами, читает каталоги и запускает команды по stdio и WebSocket. Корень ограничивает выбор папки сессии и не изолирует процессы. |
 | Конфиг и состояние | `$CODELAB_HOME` (по умолчанию `~/.codelab`): `config.yaml`, сессии, секреты | то же, плюс `CODELAB_*` и флаги запуска |
 | Журналы | в `Logger` клиента; диагностика по разделу 65 | stderr процесса, при желании `--log-file`; stdout занят протоколом (раздел 21) |
 | Остановка | `dispose` встроенного агента: активные ходы отменяются, журнал дописывается | EOF stdin — код `0`, `SIGINT` — `130`, `SIGTERM` — `143`; ход отменяется, журнал дописывается |

@@ -167,6 +167,8 @@ final class DeferredConfigParts {
   final Set<String> servers;       // имена mcp.servers: прежний элемент, нового нет — исключается
   final bool permissions;          // раздел permissions прежний (R0-1)
   final bool defaultModel;         // agent.default_model прежняя
+  final bool jobsEnabled;          // jobs.enabled прежний (restartRequired), прочие jobs.* — новые
+                                   // (change add-background-jobs, D12)
   DeferredConfigParts union(DeferredConfigParts other);   // отложенное по любому из двух снимков
 }
 // static CoreConfig CoreConfig.withDeferred(CoreConfig previous, CoreConfig next,
@@ -1209,7 +1211,7 @@ reloadConfig():                          // ConfigSource.changes, /config reload
    план строится по обоим снимкам — полному и withoutProject (сессии вне корня запуска): ключ
    отложен, если отложен по любому из сравнений (ключ, перекрытый проектным слоем в полном снимке,
    может измениться в withoutProject; его листья — CoreConfig.withoutProjectValues); набор
-   отложенного — DeferredConfigParts {providers, servers, permissions, defaultModel} (план,
+   отложенного — DeferredConfigParts {providers, servers, permissions, defaultModel, jobsEnabled} (план,
    union по обоим снимкам) — передаётся в withDeferred структурированно, строки ключей показа
    повторно не разбираются (имя сервера может содержать ']': разбор дал бы null и оставил бы новый
    stdio-сервер в снимке — fail-open);

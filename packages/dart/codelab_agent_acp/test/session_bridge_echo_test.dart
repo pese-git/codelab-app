@@ -170,6 +170,9 @@ String _label(acp.SessionUpdate update) => switch (update) {
 /// Сессия, у которой тест решает, когда вернётся клиентский `setMode` и
 /// какие события выйдут раньше.
 final class _FakeSession implements AgentSession {
+  @override
+  bool get isClosed => false;
+
   final _events = StreamController<AgentEvent>.broadcast(sync: true);
   final _gate = Completer<ConfigChangeResult>();
 

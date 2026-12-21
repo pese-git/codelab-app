@@ -116,7 +116,7 @@ flowchart LR
 | Ключ | Константа | Что хранит | Чей порт |
 |---|---|---|---|
 | `codelab.workspace.snapshot` | `kWorkspaceSnapshotPrefsKey` | JSON: проект и открытые сессии окна | `WorkspaceSnapshotStore` |
-| `codelab.connection.default_profile` | `kConnectionDefaultProfileKey` | id профиля по умолчанию; нет ключа — встроенный агент | `ConnectionPreferences` |
+| `codelab.connection.default_profile` | `kConnectionDefaultProfileKey` | id локального профиля или `remote:<id>:<instanceId>` удалённого. Без ключа выбран встроенный агент | `ConnectionPreferences` |
 | `codelab.dock.open_panes`, `codelab.dock.active_pane`, `codelab.dock.width` | `_kOpenPanesKey`, `_kActivePaneKey`, `_kWidthKey` | раскладка дока: панели по имени, активная, ширина | `DockLayoutStore` |
 | `codelab.settings.last_page` | `_kLastPageKey` | последняя страница настроек | `SettingsPageStore` |
 | `codelab.app.language` | `kAppLanguageKey` | `en` или `ru`; для «System» ключа нет | `AppLanguagePreferences` |

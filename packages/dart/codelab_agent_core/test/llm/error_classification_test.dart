@@ -198,6 +198,422 @@ void main() {
     });
   });
 
+  group('describeHttpError — причина вышестоящего провайдера (D9)', () {
+    const key = 'sk-live-0123456789abcdefghij';
+    // Токен GitHub собран из частей: фикстура не должна выглядеть настоящей.
+    final token = 'ghp_${'a1B2c3D4e5' * 3}a1B2c3';
+
+    String openRouter({
+      String message = 'Provider returned error',
+      Object? raw,
+      Object? providerName = 'Anthropic',
+    }) => jsonEncode({
+      'error': {
+        'code': 400,
+        'message': message,
+        'metadata': {'provider_name': ?providerName, 'raw': ?raw},
+      },
+    });
+
+    test('JSON-строка raw Anthropic: upstream и причина', () {
+      final raw = jsonEncode({
+        'type': 'error',
+        'error': {
+          'type': 'invalid_request_error',
+          'message':
+              'messages.1.content.0: tool_use input should be a valid dictionary',
+        },
+      });
+
+      expect(
+        describeHttpError('openrouter', 400, openRouter(raw: raw)),
+        'openrouter 400: Provider returned error (upstream: Anthropic): '
+        'messages.1.content.0: tool_use input should be a valid dictionary',
+      );
+    });
+
+    test('raw — объект, а не строка', () {
+      expect(
+        describeHttpError(
+          'openrouter',
+          400,
+          openRouter(
+            raw: {
+              'error': {'message': 'bad field'},
+            },
+          ),
+        ),
+        'openrouter 400: Provider returned error (upstream: Anthropic): '
+        'bad field',
+      );
+    });
+
+    test('пути message и строкового error', () {
+      expect(
+        describeHttpError(
+          'openrouter',
+          400,
+          openRouter(raw: jsonEncode({'message': 'top-level'})),
+        ),
+        endsWith(': top-level'),
+      );
+      expect(
+        describeHttpError(
+          'openrouter',
+          400,
+          openRouter(raw: jsonEncode({'error': 'plain error'})),
+        ),
+        endsWith(': plain error'),
+      );
+    });
+
+    test('только поле сообщения, без остального raw', () {
+      final raw = jsonEncode({
+        'error': {
+          'message': 'bad tool input',
+          'param': 'PARAM-MARKER-5c1e',
+          'details': [
+            {'x': 'y'},
+          ],
+        },
+      });
+
+      final text = describeHttpError('openrouter', 400, openRouter(raw: raw));
+
+      expect(text, endsWith(': bad tool input'));
+      expect(text, isNot(contains('PARAM-MARKER-5c1e')));
+    });
+
+    test('текстовый raw: короткая первая строка', () {
+      final raw = '${'a' * 600}\nsecond-line\nthird-line';
+
+      final text = describeHttpError('openrouter', 502, openRouter(raw: raw));
+
+      final reason = text.substring(text.indexOf('): ') + 3);
+      expect(reason.length, lessThanOrEqualTo(200));
+      expect(text, isNot(contains('second-line')));
+      expect(text, isNot(contains('third-line')));
+    });
+
+    test('причина совпадает с message или входит в него — опускается', () {
+      expect(
+        describeHttpError(
+          'openrouter',
+          400,
+          openRouter(
+            message: 'bad tool input',
+            raw: jsonEncode({
+              'error': {'message': 'bad tool input'},
+            }),
+            providerName: null,
+          ),
+        ),
+        'openrouter 400: bad tool input',
+      );
+      expect(
+        describeHttpError(
+          'openrouter',
+          400,
+          openRouter(
+            message: 'Error: bad tool input here',
+            raw: jsonEncode({'message': 'bad tool input'}),
+            providerName: null,
+          ),
+        ),
+        'openrouter 400: Error: bad tool input here',
+      );
+    });
+
+    test('причина маскируется, сводится в строку и обрезается до 500', () {
+      final reason =
+          'k $key t $token u https://user:pa55w0rd@proxy.test/x '
+          'esc\u001b[1m line\nbreak ${'z' * 2000}';
+
+      final text = describeHttpError(
+        'openrouter',
+        400,
+        openRouter(raw: jsonEncode({'message': reason})),
+        secrets: const [key],
+      );
+
+      for (final leaked in [key, token, 'pa55w0rd', '\u001b', '\n']) {
+        expect(text, isNot(contains(leaked)));
+      }
+      expect(text, contains('proxy.test'));
+      final tail = text.substring(text.indexOf('(upstream: Anthropic): ') + 23);
+      expect(tail.length, 501);
+      expect(tail, endsWith('…'));
+    });
+
+    test('текстовый raw: секрет на границе 200 маскируется до обрезки', () {
+      const byok = 'sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789';
+      final raw = '${'a' * 185} $key $byok ${'b' * 400}\nsecond';
+
+      final text = describeHttpError(
+        'openrouter',
+        502,
+        openRouter(raw: raw),
+        secrets: const [key],
+      );
+
+      for (final secret in [key, byok]) {
+        for (var i = 0; i + 4 <= secret.length; i++) {
+          expect(text, isNot(contains(secret.substring(i, i + 4))));
+        }
+      }
+    });
+
+    test(
+      'токен ghp_ на позиции 190 текстового raw: причина ≤200, без токена',
+      () {
+        final token = 'ghp_${'a1B2c3D4e5' * 3}a1B2c3';
+        final raw = '${'a' * 189} $token tail\nsecond';
+
+        final text = describeHttpError('openrouter', 502, openRouter(raw: raw));
+
+        final reason = text.substring(text.indexOf('): ') + 3);
+        expect(reason.length, lessThanOrEqualTo(200));
+        expect(reason, isNot(contains('ghp_')));
+        for (var i = 0; i + 4 <= token.length; i++) {
+          expect(reason, isNot(contains(token.substring(i, i + 4))));
+        }
+      },
+    );
+
+    test('raw — массив с details: маркера нет', () {
+      final text = describeHttpError(
+        'openrouter',
+        429,
+        openRouter(
+          raw:
+              '[{"error":{"message":"quota exceeded","details":[{"reason":"DETAIL-MARKER-7a2b"}]}}]',
+        ),
+      );
+
+      expect(text, endsWith(': quota exceeded'));
+      expect(text, isNot(contains('DETAIL-MARKER-7a2b')));
+      expect(
+        describeHttpError('openrouter', 429, openRouter(raw: '["a","b"]')),
+        'openrouter 429: Provider returned error (upstream: Anthropic)',
+      );
+    });
+
+    test('JSON-причина: секрет на границе 500 маскируется до обрезки', () {
+      const byok = 'sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789';
+      final message = '${'a' * 480} $byok';
+
+      final text = describeHttpError(
+        'openrouter',
+        400,
+        openRouter(raw: jsonEncode({'message': message})),
+      );
+
+      for (var i = 0; i + 4 <= byok.length; i++) {
+        expect(text, isNot(contains(byok.substring(i, i + 4))));
+      }
+    });
+
+    test('raw, похожий на JSON, но не разобранный: причины нет', () {
+      const marker = 'PARAM-MARKER-5c1e';
+      for (final raw in [
+        '{"error":{"message":"bad","param":"$marker"',
+        '{"error":{"message":"bad\u0001","param":"$marker"}}',
+        '[{"error":"broken $marker"',
+      ]) {
+        final text = describeHttpError('openrouter', 400, openRouter(raw: raw));
+
+        expect(
+          text,
+          'openrouter 400: Provider returned error (upstream: Anthropic)',
+        );
+      }
+    });
+
+    test('raw — массив Google: причина из первого объекта', () {
+      const marker = 'PARAM-MARKER-5c1e';
+      final raw = jsonEncode([
+        {
+          'error': {'message': 'quota exceeded', 'param': marker},
+        },
+      ]);
+
+      final text = describeHttpError('openrouter', 429, openRouter(raw: raw));
+
+      expect(text, endsWith(': quota exceeded'));
+      expect(text, isNot(contains(marker)));
+      expect(
+        describeHttpError('openrouter', 429, openRouter(raw: '[1,2]')),
+        isNot(contains('1')),
+      );
+    });
+
+    test('provider_name, похожее на ключ, опускается', () {
+      final text = describeHttpError(
+        'openrouter',
+        400,
+        openRouter(
+          raw: jsonEncode({'message': 'm'}),
+          providerName: 'sk-proj-abcdefghijklmnopqrstuvwxyz0123',
+        ),
+      );
+      final exact = describeHttpError(
+        'openrouter',
+        400,
+        openRouter(
+          raw: jsonEncode({'message': 'm'}),
+          providerName: 'ProvName-secret-1',
+        ),
+        secrets: const ['ProvName-secret-1'],
+      );
+
+      expect(text, isNot(contains('(upstream:')));
+      expect(exact, isNot(contains('(upstream:')));
+    });
+
+    test('Bearer<NUL>токен в причине маскируется', () {
+      final text = describeHttpError(
+        'openrouter',
+        400,
+        openRouter(
+          raw: jsonEncode({'message': 'Bearer\u0000abcdefghijklmnop123'}),
+        ),
+      );
+
+      expect(text, isNot(contains('abcdefghijklmnop123')));
+    });
+
+    test('readErrorBodyBounded: тело ровно в предел не усечено', () async {
+      Future<({String text, bool truncated})> read(List<int> sizes) =>
+          readErrorBodyBounded(
+            http.StreamedResponse(
+              Stream.fromIterable([
+                for (final n in sizes) utf8.encode('x' * n),
+              ]),
+              400,
+            ),
+          );
+
+      expect((await read([2000, 2000])).truncated, isFalse);
+      expect((await read([2000, 2000, 1])).truncated, isTrue);
+      expect((await read([100])).truncated, isFalse);
+    });
+
+    test('неверное имя вышестоящего провайдера опускается', () {
+      final text = describeHttpError(
+        'openrouter',
+        400,
+        openRouter(
+          raw: jsonEncode({'message': 'm'}),
+          providerName: 'Anthropic\nfake=1',
+        ),
+      );
+
+      expect(text, isNot(contains('(upstream:')));
+      expect(text, endsWith(': m'));
+    });
+
+    test('без metadata текст прежний', () {
+      expect(
+        describeHttpError(
+          'openai',
+          401,
+          '{"error":{"message":"Incorrect API key provided"}}',
+        ),
+        'openai 401: Incorrect API key provided',
+      );
+    });
+
+    test('подсказка prompt_cache_key — и для причины', () {
+      expect(
+        describeHttpError(
+          'openrouter',
+          400,
+          openRouter(
+            raw: jsonEncode({
+              'message': 'Unrecognized request argument: prompt_cache_key',
+            }),
+          ),
+        ),
+        contains('set providers.openrouter.prompt_cache_key: false'),
+      );
+    });
+
+    test('переполнение у вышестоящего провайдера: класс по верхнему error', () {
+      final body = openRouter(
+        raw: jsonEncode({
+          'error': {
+            'message': 'prompt is too long: 250000 tokens > 200000 maximum',
+          },
+        }),
+      );
+      final text = describeHttpError('openrouter', 400, body);
+
+      expect(classifyHttpError(400, body), LlmErrorClass.badRequest);
+      expect(
+        isContextOverflow(
+          AssistantMessage(
+            content: const [],
+            model: ModelRef(
+              provider: 'openrouter',
+              id: 'm',
+              api: ProviderApi.openaiChat,
+              baseUrl: Uri.parse('https://openrouter.ai/api/v1'),
+              contextWindow: 200000,
+              maxOutputTokens: 4096,
+            ),
+            usage: Usage.zero,
+            stopReason: StopReason.error,
+            errorMessage: text,
+            errorClass: LlmErrorClass.badRequest,
+            timestamp: DateTime.utc(2026),
+          ),
+          contextWindow: 200000,
+        ),
+        isTrue,
+      );
+    });
+  });
+
+  group('streamErrorText (D9)', () {
+    final config = ProviderConfig(
+      name: 'openrouter',
+      api: ProviderApi.openaiChat,
+      baseUrl: Uri.parse('https://openrouter.ai/api/v1'),
+      apiKey: 'sk-live-0123456789abcdefghij',
+    );
+
+    test('форма без статуса с upstream и причиной', () {
+      expect(
+        streamErrorText(config, {
+          'code': 502,
+          'message': 'Provider returned error',
+          'metadata': {
+            'provider_name': 'Google AI Studio',
+            'raw': jsonEncode({
+              'error': {
+                'message': 'Internal error encountered.',
+                'status': 'INTERNAL',
+              },
+            }),
+          },
+        }),
+        'openrouter: Provider returned error (upstream: Google AI Studio): '
+        'Internal error encountered.',
+      );
+    });
+
+    test('без metadata текст прежний', () {
+      expect(
+        streamErrorText(config, {
+          'type': 'overloaded_error',
+          'message': 'Overloaded',
+        }),
+        'openrouter: Overloaded',
+      );
+      expect(streamErrorText(config, const {}), 'openrouter: provider error');
+    });
+  });
+
   group('parseRetryAfter (§2.10.4)', () {
     final now = DateTime.utc(2026, 10, 23, 8);
 

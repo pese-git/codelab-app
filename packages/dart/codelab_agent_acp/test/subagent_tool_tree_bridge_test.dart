@@ -686,6 +686,9 @@ String _outcome(Map<String, Object?> json) {
 
 /// Сессия, у которой тест решает, какие события выйдут и что отдаст реплей.
 final class _FakeSession implements AgentSession {
+  @override
+  bool get isClosed => false;
+
   final _events = StreamController<AgentEvent>.broadcast(sync: true);
 
   /// События `replay()` — корень без журналов потомков.

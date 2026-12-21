@@ -12,6 +12,7 @@ import 'package:codelab_client_core/codelab_client_core.dart'
         EmbeddedProfile,
         Reconnecting,
         SessionHandle,
+        ProfileWorkspace,
         StdioProfile,
         WebSocketProfile,
         WorkspaceState,
@@ -20,6 +21,7 @@ import 'package:codelab_client_core/codelab_client_core.dart'
 import 'package:codelab_setup/codelab_setup.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import 'default_profile_resolver.dart';
 import '../../../app/language/app_language_cubit.dart' show AppStrings;
 import '../../../core/platform/home_path_label.dart';
 import '../../../l10n/app_localizations.dart';
@@ -157,7 +159,15 @@ class ProviderSettingsCubit extends Cubit<ProviderSettingsState> {
   Future<void> reload() async {
     final attempt = ++_loadAttempt;
     _accessProfile = _connectedProfile(_workspace.current);
-    final profile = _accessProfile ?? await _defaultProfile();
+    final ConnectionProfile profile;
+    try {
+      profile = _accessProfile ?? await _defaultProfile();
+    } on DefaultProfileUnavailable {
+      if (!isClosed && attempt == _loadAttempt) {
+        _setUnreadable(const [_CannotReadSettingsProblem()]);
+      }
+      return;
+    }
     if (isClosed || attempt != _loadAttempt) {
       return;
     }
@@ -185,6 +195,7 @@ class ProviderSettingsCubit extends Cubit<ProviderSettingsState> {
       StdioProfile(:final command, :final args, :final env) =>
         resolveSettingsAccess(
           kind: AgentLaunchKind.stdio,
+          remoteWorkspace: profile.remoteCwd != null,
           command: command,
           args: args,
           env: env,
@@ -895,8 +906,11 @@ class ProviderSettingsCubit extends Cubit<ProviderSettingsState> {
 
   // --- Рабочее пространство -------------------------------------------------
 
+  // После обрыва удалённый проект не должен открывать локальный конфиг.
   static ConnectionProfile? _connectedProfile(WorkspaceState state) =>
-      state.connection is Connected || state.connection is Reconnecting
+      state.profile?.isRemote == true ||
+          state.connection is Connected ||
+          state.connection is Reconnecting
       ? state.profile
       : null;
 

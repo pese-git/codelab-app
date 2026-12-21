@@ -43,6 +43,24 @@ void main() {
     );
   });
 
+  test('--debug-llm-errors is a flag without a value, off by default; the '
+      'help warns that the body may echo the request '
+      '(design.md change log-provider-error-body, D11)', () {
+    expect(parseCliArgs(['-p', 'hi']).debugLlmErrors, isFalse);
+    expect(
+      parseCliArgs([
+        '--debug-llm-errors',
+        '-a',
+        'embedded',
+        '-p',
+        'hi',
+      ]).debugLlmErrors,
+      isTrue,
+    );
+    expect(cliUsage(), contains('--debug-llm-errors'));
+    expect(cliUsage(), contains('request'));
+  });
+
   test('-f selects the headless mode with a prompt file', () {
     expect(parseCliArgs(['-f', 'task.md']).promptFile, 'task.md');
     expect(parseCliArgs(['-f', '-']).command, CliCommand.headless);

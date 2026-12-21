@@ -45,10 +45,12 @@ flowchart LR
 | `ClientConnectionState`, `AcpSession`, `PromptTurn`, `ApprovalRequest`, `ToolCallRecord` | Доменное состояние, независимое от DTO протокола |
 | `ConnectionStateMachine`, `SessionStateMachine`, `PromptTurnStateMachine` | Чистые функции переходов; результат — `StateTransitionResult` (применён, проигнорирован, отклонён) |
 | `ApprovalPolicy`, `ApprovalRiskLevel` | Классификация риска вызова инструмента (`ApprovalPolicy.classifyToolCall`) по уровням `ApprovalRiskLevel` |
-| `TextFileReader`, `TextFileWriter`, `TerminalProcessRunner`, `TerminalProcessHandle` | Порты файлов и процессов; реализует адаптер вне пакета (`codelab_client_io`) |
+| `TextFileReader`, `TextFileWriter`, `TerminalProcessRunner`, `TerminalProcessHandle` | Порты файлов и процессов (у `TerminalProcessHandle` есть поток `changes` — сигнал «вывод дописан или процесс вышел», `outputTail(maxBytes)` — ограниченное чтение хвоста вывода и `outputSince(offset, maxBytes)` — чтение с абсолютной байтовой позиции нормализованного UTF-8-вывода, возвращает `from`, `to`, `text`, `total`, для потока `terminalEvents`); реализует адаптер вне пакета (`codelab_client_io`) |
+| `TerminalOutput`, `AcpSession.terminals` | Снимок вывода встроенного терминала для отображения: хвост текста, признак обрезки, состояние процесса, `released`; переживает `terminal/release` |
 | `resolveWithinWorkingDirectory` | Проверка, что путь лежит внутри рабочей папки сессии |
 | `SecretRedactor`, `Logger`, `StructuredLogLogger` | Маскирование секретов и журнал на `structured_log` |
 | `CodelabExtensions`, `UsageNotification`, `UsageLedgerReply` | Расширения CodeLab поверх ACP (`_codelab/*`) |
+| `BackgroundNotification`, `BackgroundKillReply`, `BackgroundKillException` | Расширение `background`: сырые уведомления вывода фоновых задач агента и запрос остановки; разбор и состояние ведёт `codelab_client_core` |
 
 Публичное API экспортирует `lib/codelab_client_acp.dart`. Барель также реэкспортирует `AcpTransport`, `AcpTransportState`, `AcpTransportException`, `AcpTransportErrorCode` и `acpTransportsPackageName` из `codelab_acp_transports`, а из `codelab_acp_protocol` — `acpProtocolPackageName`. Других барелей нет.
 
@@ -139,6 +141,8 @@ stateDiagram-v2
 
 ## Запросы агента к клиенту
 
+Для удалённой папки хост передаёт `remoteWorkspace: true` в `connect` и `ReconnectCommand`. На время этого соединения клиент не объявляет файловые и терминальные возможности. Он отклоняет все семь запросов `fs/*` и `terminal/*` до обращения к адаптерам, даже если хост передал локальный исполнитель. Запросы разрешений и уведомления фоновых задач остаются доступны. При смене назначения `disconnectWorkspace()` сбрасывает поколение и прежние сессии.
+
 Диспетчер входящих сообщений — `_handleInboundMessage` в `lib/src/application/acp_client_application.dart`. Запрос неизвестного метода получает `-32601 Method not found`, неизвестное уведомление игнорируется.
 
 | Метод | Что делает клиент |
@@ -160,6 +164,8 @@ stateDiagram-v2
 - Проверка лексическая, символические ссылки она не разрешает: пакет не использует `dart:io`. Это принятый остаточный риск (`openspec/changes/archive/2026-09-04-add-acp-fs-client-support/design.md`, Risks).
 - Неизвестная сессия — ошибка `invalid params`. Отсутствующий файл (`FsNotFoundFailure`) — `-32002 Resource not found`, сбой ввода-вывода (`FsIoFailure`) — внутренняя ошибка.
 - Если порт не передан, клиент не объявляет возможность в `initialize` (`fs.readTextFile`, `fs.writeTextFile`, `terminal` равны `false`), а входящий запрос получает внутреннюю ошибку «not supported by this client».
+- Вывод терминала для отображения ядро держит отдельно от реестра процессов: снимок `TerminalOutput` в `AcpSession.terminals` создаётся в `terminal/create`, привязывается к вызову живым кадром с блоком `terminal` и остаётся после `terminal/release`. Снимок строится из `outputTail(terminalOutputReadLimit)` — хвоста не больше 256 KiB, а не из полного `output`; ответ на `terminal/output` по-прежнему берёт весь `output`. Хвост снимка не длиннее 65 536 символов, освобождённых снимков не больше 32 на сессию; публикации склеиваются в окно `terminalOutputInterval` конструктора (по умолчанию 100 мс). Подробности — в [руководстве](doc/03-agent-requests-fs-terminal.md#снимок-вывода-для-отображения).
+- Если агент и клиент согласовали расширение CodeLab `terminalEvents`, ядро по просьбе агента (`_meta.codelab.terminalEvents.stream` в `terminal/create`) само шлёт уведомления `_codelab/terminal/output` (не чаще одного за `defaultTerminalStreamInterval` = 50 мс, до `terminalStreamMaxBytes` = 65 536 байт, с абсолютным `offset`) и `_codelab/terminal/exit`; расширение объявляется при `terminal: true`. Фабрику таймера окна подменяет параметр конструктора `terminalStreamTimer`. Подробности — в [руководстве](doc/03-agent-requests-fs-terminal.md#поток-вывода-для-агента-terminalevents).
 - Процесс получает `kill()` при `terminal/kill`, `terminal/release`, обрыве соединения, замене транспорта и `dispose`; `TerminalProcessState` — два состояния, `running` и `exited`. Запрос `terminal/*` к неизвестному `TerminalId` (не создан или уже освобождён) отклоняется как неизвестный терминал.
 
 Рабочая папка — единственный рубеж для этих методов; более жёсткие ограничения (например, `BoundedEnv` на стороне агента) пакет не заменяет. Адаптеры портов — [`codelab_client_io`](../codelab_client_io/); правила платформы — [`platform-integration.md`](../../../docs/architecture/platform-integration.md).

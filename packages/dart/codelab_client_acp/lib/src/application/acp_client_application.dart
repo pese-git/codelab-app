@@ -13,10 +13,14 @@ import '../domain/prompt_failure.dart';
 import '../domain/secret_redaction.dart';
 import '../domain/state_machines.dart';
 import '../domain/terminal_access.dart';
+import '../domain/terminal_output.dart';
 import '../infrastructure/structured_log_logger.dart';
 import 'application_models.dart';
+import 'background_extension.dart';
+import 'failure_metadata.dart';
 import 'protocol_frame.dart';
 import 'protocol_frame_recorder.dart';
+import 'session_actions.dart';
 import 'usage_ledger_reply.dart';
 import 'usage_notification.dart';
 
@@ -101,6 +105,11 @@ final class AcpClientApplication {
     TextFileReader? textFileReader,
     TextFileWriter? textFileWriter,
     TerminalProcessRunner? terminalProcessRunner,
+
+    /// Флаг хоста: показывает ли он вывод фоновых задач агента (change
+    /// `stream-background-job-output`, D14, D17). Только при `true` клиент
+    /// объявляет `_meta.codelab.background`; CLI флаг не включает (Q10).
+    bool showBackgroundOutput = false,
     Duration requestTimeout = defaultRequestTimeout,
     Logger? logger,
 
@@ -111,15 +120,31 @@ final class AcpClientApplication {
 
     /// Часы для `ProtocolFrame.time`; по умолчанию `DateTime.now`.
     DateTime Function()? clock,
+
+    /// Окно склейки публикаций вывода терминала на сессию (D5 change
+    /// `show-terminal-output-in-tool-call`); тесты задают `Duration.zero` или
+    /// очень большое окно, чтобы порядок событий не зависел от времени.
+    Duration terminalOutputInterval = defaultTerminalOutputInterval,
+
+    /// Фабрика таймера окна объединения потока `_codelab/terminal/output`
+    /// (change `stream-background-job-output`, D4, `defaultTerminalStreamInterval`
+    /// = 50 мс). Тесты подставляют ручной таймер вместо реального времени
+    /// («часы теста»). Без него окно идёт на реальном [Timer].
+    Timer Function(Duration interval, void Function() callback)?
+    terminalStreamTimer,
   }) : _transport = transport,
+       _terminalStreamTimer = terminalStreamTimer ?? Timer.new,
+       _terminalOutputInterval = terminalOutputInterval,
        _basePayloadPolicy = protocolPayloads,
        _frameRecorder = ProtocolFrameRecorder(clock: clock ?? DateTime.now),
        _requestTimeout = requestTimeout,
        _reconnectTransport = reconnectTransport,
        _clientInfo = clientInfo,
-       _textFileReader = textFileReader,
-       _textFileWriter = textFileWriter,
+       _constructorReader = textFileReader,
+       _constructorWriter = textFileWriter,
        _terminalProcessRunner = terminalProcessRunner,
+       _constructorTerminalRunner = terminalProcessRunner,
+       _showBackgroundOutput = showBackgroundOutput,
        _rawLogger = logger ?? StructuredLogLogger('codelab_client_acp') {
     _bindTransport();
   }
@@ -140,19 +165,38 @@ final class AcpClientApplication {
   final AcpTransportFactory? _reconnectTransport;
   final Implementation? _clientInfo;
 
-  /// `null` when the composition root did not wire an fs adapter — in that
-  /// case `initialize` honestly announces `clientCapabilities.fs.*` as
-  /// `false` (see `_establishConnection`) and any inbound `fs/*` request is
-  /// answered with a protocol error rather than acted on.
-  final TextFileReader? _textFileReader;
-  final TextFileWriter? _textFileWriter;
+  // D3 add-client-remote-workspace: решение едино для initialize и RPC.
+  // Адаптеры конструктора сохраняются до следующего локального подключения.
+  final TextFileReader? _constructorReader;
+  final TextFileWriter? _constructorWriter;
+  bool _remoteWorkspace = false;
+  TextFileReader? get _textFileReader =>
+      _remoteWorkspace ? null : _constructorReader;
+  TextFileWriter? get _textFileWriter =>
+      _remoteWorkspace ? null : _constructorWriter;
 
-  /// `null` when the composition root did not wire a terminal adapter — in
-  /// that case `initialize` honestly announces `clientCapabilities.terminal`
-  /// as `false` and any inbound `terminal/*` request is answered with a
-  /// protocol error rather than acted on. Same reasoning as
+  /// Раннер терминалов текущего поколения соединения; `null` — терминалов нет.
+  ///
+  /// Почему `null`: если composition root не подключил адаптер терминала (или
+  /// выбрано [NoTerminalRunner]), `initialize` честно объявляет
+  /// `clientCapabilities.terminal: false`, а входящий `terminal/*` получает
+  /// протокольную ошибку, а не исполняется. Те же причины, что у
   /// [_textFileReader]/[_textFileWriter].
-  final TerminalProcessRunner? _terminalProcessRunner;
+  ///
+  /// Не `final`: раннер принадлежит поколению соединения и выбирается при
+  /// `connect`/`reconnect` (D6 change `show-embedded-exec-output`). Меняется
+  /// только в [_replaceTransport], синхронно с привязкой нового транспорта;
+  /// запросы прежнего поколения до раннера не доходят (§9).
+  TerminalProcessRunner? _terminalProcessRunner;
+
+  /// Раннер из конструктора: действует, пока соединению не задан свой раннер
+  /// и выбор не [NoTerminalRunner] ([_runnerFor]).
+  final TerminalProcessRunner? _constructorTerminalRunner;
+
+  /// Хост объявил показ вывода фоновых задач (`showBackgroundOutput`);
+  /// расширение `background` согласовано, только если и агент ответил
+  /// ключом ([_backgroundNegotiated]).
+  final bool _showBackgroundOutput;
 
   /// Session-scoped registry of terminal processes started via
   /// `terminal/create`, keyed first by the owning [SessionId] then by
@@ -161,6 +205,37 @@ final class AcpClientApplication {
   /// indistinguishable from one that was never created or already released
   /// via `terminal/release` (both surface as [UnknownTerminalFailure]).
   final _terminals = <SessionId, Map<TerminalId, TerminalProcessHandle>>{};
+
+  /// Снимки вывода терминалов по сессиям (D1): отдельно от [_terminals],
+  /// потому что переживают `terminal/release`. Единственный владелец —
+  /// это приложение; в [AcpSession.terminals] их подставляет [_storeSession].
+  final _terminalOutputs = <SessionId, Map<TerminalId, _TerminalOutputEntry>>{};
+
+  /// Таймеры окна склейки (D5): по одному на сессию; ключ есть, пока окно
+  /// открыто.
+  final _terminalWindows = <SessionId, Timer>{};
+  final Duration _terminalOutputInterval;
+
+  /// Фабрика таймера окна потока `_codelab/terminal/output` (D4).
+  final Timer Function(Duration interval, void Function() callback)
+  _terminalStreamTimer;
+  var _terminalReleaseSeq = 0;
+
+  /// Окно склейки публикаций вывода терминала по умолчанию (`streaming.md`
+  /// §15, как `ProtocolPaneCubit.publishInterval`).
+  static const defaultTerminalOutputInterval = Duration(milliseconds: 100);
+
+  /// Окно объединения уведомлений `_codelab/terminal/output` одного
+  /// терминала: не чаще одного в 50 мс (D4 change
+  /// `stream-background-job-output`).
+  static const defaultTerminalStreamInterval = Duration(milliseconds: 50);
+
+  /// Предел `text` одного уведомления потока терминала и одного чтения
+  /// `outputSince`: 64 КиБ (D4).
+  static const terminalStreamMaxBytes = 65536;
+
+  /// Предел снимков освобождённых терминалов на сессию (D6).
+  static const maxReleasedTerminalOutputs = 32;
   final _pendingRequests = <JsonRpcId, _PendingAcpRequest>{};
   final _pendingPermissionRequests =
       <ApprovalRequestId, _PendingPermissionRequest>{};
@@ -256,6 +331,13 @@ final class AcpClientApplication {
   final _usageController = StreamController<UsageNotification>.broadcast(
     sync: true,
   );
+
+  /// Уведомления `_codelab/background/output|exit` при согласованном
+  /// расширении (D14, D17); владелец — ядро клиента, закрывается в
+  /// [dispose]. `sync: true`, как у [usageNotifications]: порядок доставки
+  /// совпадает с порядком кадров, а `offset` проверяет потребитель.
+  final _backgroundController =
+      StreamController<BackgroundNotification>.broadcast(sync: true);
   final _diagnosticController = StreamController<DiagnosticEntry>.broadcast(
     sync: true,
   );
@@ -307,6 +389,18 @@ final class AcpClientApplication {
   /// вытеснила более новая.
   var _generation = 0;
 
+  /// Счётчик потерь соединения: растёт в [_transitionConnection] при каждом
+  /// переходе в Disconnected/Failed.
+  ///
+  /// Почему отдельно от [_generation]: поколение меняется только в
+  /// `_replaceTransport`, а самопроизвольный обрыв его не трогает, поэтому по
+  /// одному поколению не отличить «соединение живо» от «оборвалось, пока
+  /// шёл `runner.start`». Счётчик, а не проверка «состояние Ready»: после
+  /// обрыва состояние может снова стать Ready (повторный connect), и
+  /// опоздавший процесс прежнего соединения тогда прошёл бы проверку.
+  /// Используется `terminal/create` (§9 AGENTS.md, acp-terminal-client).
+  var _connectionLossEpoch = 0;
+
   int get generation => _generation;
 
   Stream<AcpSession> get sessionChanges => _sessionController.stream;
@@ -320,6 +414,28 @@ final class AcpClientApplication {
   /// `_bindTransport` до маршрутизации.
   Stream<UsageNotification> get usageNotifications => _usageController.stream;
 
+  /// Принятые уведомления `_codelab/background/output|exit` с сырыми
+  /// `params` и поколением соединения (change `stream-background-job-output`,
+  /// D14, D17).
+  ///
+  /// Почему отдельный поток: вывод фоновой задачи не участвует в автомате
+  /// хода, а форму и идемпотентность по `offset` проверяет одна реализация в
+  /// ядре клиента. Без согласования расширения (оба — клиент и агент) кадры
+  /// сюда не попадают; кадры прежнего транспорта отбрасывает `_bindTransport`.
+  Stream<BackgroundNotification> get backgroundNotifications =>
+      _backgroundController.stream;
+
+  /// Расширение `background` согласовано: хост его объявил и агент ответил
+  /// ключом с версией 1 (D14). Иначе `false`, в том числе без соединения.
+  bool get backgroundNegotiated => _backgroundNegotiated;
+
+  bool get _backgroundNegotiated {
+    final state = _connectionState;
+    return _showBackgroundOutput &&
+        state is ClientConnectionReady &&
+        state.codelabExtensions.background;
+  }
+
   /// Кадры ACP: по одному на каждое сообщение, отданное транспорту, и на
   /// каждое входящее сообщение текущего поколения (spec acp-protocol-client
   /// «Кадры ACP клиента»; design.md change `redesign-protocol-pane`, D2).
@@ -327,6 +443,16 @@ final class AcpClientApplication {
   /// Исходящий кадр публикуется до передачи транспорту: кадр — «что клиент
   /// отдал транспорту». Подписаться нужно до `connect`, поток broadcast.
   Stream<ProtocolFrame> get protocolFrames => _frameController.stream;
+
+  /// Базовая политика payload, переданная в конструктор (D2, D3).
+  ///
+  /// Почему геттер: kit и app решают, что писать в диагностику о сбое, по
+  /// единственному источнику — этому параметру ядра; второго параметра у них
+  /// нет, рассинхронизация невозможна (D3, «Текст ошибки агента»).
+  ///
+  /// Это НЕ действующая политика кадров: режим Trace ([setFrameTrace]) её не
+  /// меняет — он касается только кадров, а не журнала.
+  ProtocolPayloadPolicy get protocolPayloads => _basePayloadPolicy;
 
   /// `true`, если базовая политика — `metadataOnly`, и режим Trace возможен
   /// (D17); при базовой `full` payload и так полные.
@@ -372,18 +498,40 @@ final class AcpClientApplication {
 
   AcpSession? sessionById(SessionId sessionId) => _sessions[sessionId];
 
+  /// Переводит выбор раннера поколения в раннер или `null` (D6 change
+  /// `show-embedded-exec-output`).
+  ///
+  /// Почему исчерпывающий `switch`: новый вариант [TerminalRunnerChoice] не
+  /// скомпилируется, пока его не разберут здесь. `null` даёт
+  /// `clientCapabilities.terminal: false`: [NoTerminalRunner] — встроенный
+  /// агент без раннера моста исполняет команды сам, а не окружением
+  /// приложения (ENV-6), даже если раннер конструктора есть.
+  TerminalProcessRunner? _runnerFor(TerminalRunnerChoice choice) =>
+      switch (choice) {
+        ApplicationTerminalRunner() => _constructorTerminalRunner,
+        ConnectionTerminalRunner(:final runner) => runner,
+        NoTerminalRunner() => null,
+      };
+
+  /// Подключает [transport]; [terminal] — чей раннер исполняет `terminal/*` на
+  /// время этого поколения соединения (по умолчанию — раннер конструктора).
   Future<ClientConnectionState> connect(
     AcpTransport transport, {
     Duration? closeTimeout,
+    TerminalRunnerChoice terminal = const ApplicationTerminalRunner(),
+    bool remoteWorkspace = false,
   }) async {
     final generation = await _replaceTransport(
       transport,
       closeTimeout: closeTimeout,
+      terminalRunner: _runnerFor(terminal),
+      remoteWorkspace: remoteWorkspace,
     );
     return _establishConnection(generation);
   }
 
   Future<AcpSession> createSession(CreateSessionCommand command) async {
+    final generation = _generation;
     _sessionsBeingCreated += 1;
     final NewSessionResponse response;
     try {
@@ -398,6 +546,7 @@ final class AcpClientApplication {
     } finally {
       _sessionsBeingCreated -= 1;
     }
+    _requireCurrentGeneration(generation);
     final early = _earlyUpdates.remove(response.sessionId) ?? const [];
     if (_sessionsBeingCreated == 0) {
       _earlyUpdates.clear();
@@ -429,6 +578,7 @@ final class AcpClientApplication {
   }
 
   Future<AcpSession> loadSession(LoadSessionCommand command) async {
+    final generation = _generation;
     // Буфер заводится до отправки: реплей может прийти раньше, чем `await`
     // вернёт управление.
     final replay = <_BufferedUpdate>[];
@@ -452,6 +602,7 @@ final class AcpClientApplication {
       }
     }
 
+    _requireCurrentGeneration(generation);
     final replayed = SessionStateMachine.replayHistory(
       AcpSession(
         id: command.sessionId,
@@ -481,6 +632,7 @@ final class AcpClientApplication {
         ? _markInterruptedTurn(merged)
         : merged;
 
+    _applySessionLoadToTerminalOutputs(command.sessionId);
     _storeSession(session);
     return session;
   }
@@ -574,6 +726,138 @@ final class AcpClientApplication {
     return UsageLedgerReply(result: result, generation: generation);
   }
 
+  /// `_codelab/session/rename` по id без загрузки сессии (change
+  /// `add-session-management-actions`, D2, D14, D16).
+  ///
+  /// Только при согласованном `sessionActions`, иначе
+  /// [AcpClientApplicationException] без кадра. Ошибка агента —
+  /// [SessionActionException].
+  Future<SessionActionReply> requestRenameSession({
+    required SessionId sessionId,
+    required String cwd,
+    required String title,
+  }) => _sessionAction(sessionRenameMethod, {
+    'sessionId': sessionId.value,
+    'cwd': cwd,
+    'title': title,
+  });
+
+  /// `_codelab/session/archive` по id без загрузки; правила как у
+  /// [requestRenameSession].
+  Future<SessionActionReply> requestArchiveSession({
+    required SessionId sessionId,
+    required String cwd,
+    required bool archived,
+  }) => _sessionAction(sessionArchiveMethod, {
+    'sessionId': sessionId.value,
+    'cwd': cwd,
+    'archived': archived,
+  });
+
+  /// `_codelab/session/delete` по id без загрузки; правила как у
+  /// [requestRenameSession]. Занятая сессия — [SessionActionException.isBusy].
+  Future<SessionActionReply> requestDeleteSession({
+    required SessionId sessionId,
+    required String cwd,
+  }) async {
+    final reply = await _sessionAction(sessionDeleteMethod, {
+      'sessionId': sessionId.value,
+      'cwd': cwd,
+    });
+    // Удалённая сессия снимки терминалов не хранит (D6 change
+    // `show-terminal-output-in-tool-call`). Проверка поколения защитная: ответ
+    // прежнего соединения до сюда не доходит (ожидающий запрос завершается
+    // ошибкой при замене транспорта), поэтому отдельного теста у неё нет
+    // (TEST-005 принят без теста); `AGENTS.md` §9.
+    if (reply.generation == _generation) {
+      _dropSessionTerminalOutputs(sessionId);
+    }
+    return reply;
+  }
+
+  /// Останавливает фоновую задачу пользователем: `_codelab/background/kill`
+  /// (change `stream-background-job-output`, D13, D14).
+  ///
+  /// Только при согласованном `background` ([backgroundNegotiated]), иначе
+  /// [AcpClientApplicationException] без кадра. Ответ — итоговое состояние
+  /// задачи ([BackgroundKillReply.state]); повторная остановка уже
+  /// завершённой задачи идемпотентна на стороне агента. Ошибка агента
+  /// (`-32602` с `unknownJob` или без причины, `-32002`, `-32601`) —
+  /// [BackgroundKillException], соединение остаётся живым.
+  ///
+  /// Поколение берётся ДО отправки (`AGENTS.md` §9): потребитель отличает
+  /// ответ старого соединения; ожидающий запрос при замене транспорта
+  /// завершается ошибкой.
+  Future<BackgroundKillReply> requestKillBackgroundJob({
+    required SessionId sessionId,
+    required String jobId,
+  }) async {
+    if (!_backgroundNegotiated) {
+      throw const AcpClientApplicationException(
+        'The ACP agent does not support _codelab/background/kill.',
+      );
+    }
+    final generation = _generation;
+    final Map<String, Object?> result;
+    try {
+      result = await _sendRawRequest(
+        method: backgroundKillMethod,
+        params: <String, Object?>{'sessionId': sessionId.value, 'jobId': jobId},
+      );
+    } on AcpClientApplicationException catch (error) {
+      final cause = error.cause;
+      if (cause is JsonRpcError) {
+        throw BackgroundKillException(
+          code: cause.code,
+          message: cause.message,
+          reason: sessionActionReasonOf(cause),
+          cause: cause,
+        );
+      }
+      rethrow;
+    }
+    final state = result['state'];
+    return BackgroundKillReply(
+      state: state is String ? state : '',
+      generation: generation,
+    );
+  }
+
+  /// Общий путь трёх by-id запросов `sessionActions`.
+  ///
+  /// Почему: параметры — сырой map без типов в протоколе (D2); поколение
+  /// берётся ДО отправки, как у [requestUsageLedger] (`AGENTS.md` §9);
+  /// ответ старого соединения не приходит (ожидающий запрос завершается
+  /// ошибкой при замене транспорта).
+  Future<SessionActionReply> _sessionAction(
+    String method,
+    Map<String, Object?> params,
+  ) async {
+    final state = _connectionState;
+    if (state is! ClientConnectionReady ||
+        !state.codelabExtensions.sessionActions) {
+      throw AcpClientApplicationException(
+        'The ACP agent does not support $method.',
+      );
+    }
+    final generation = _generation;
+    try {
+      await _sendRawRequest(method: method, params: params);
+    } on AcpClientApplicationException catch (error) {
+      final cause = error.cause;
+      if (cause is JsonRpcError) {
+        throw SessionActionException(
+          code: cause.code,
+          message: cause.message,
+          reason: sessionActionReasonOf(cause),
+          cause: cause,
+        );
+      }
+      rethrow;
+    }
+    return SessionActionReply(generation: generation);
+  }
+
   Future<AcpSession> setSessionConfigOption(
     SetSessionConfigOptionCommand command,
   ) async {
@@ -647,8 +931,10 @@ final class AcpClientApplication {
       }
       final failedSession = SessionStateMachine.failTurn(
         _requireSession(command.sessionId),
-        message: error.toString(),
-        failure: _promptFailureOf(error),
+        // Текст для пользователя (транскрипт): текст агента сохраняется при
+        // любой политике, но проходит через маскирование (D3).
+        message: _redactor.redactText(error.toString()),
+        failure: _redactPromptFailure(_promptFailureOf(error)),
         completedAt: DateTime.now(),
       ).stateOrThrow;
 
@@ -656,6 +942,27 @@ final class AcpClientApplication {
       rethrow;
     }
   }
+
+  /// Маскирует секреты в тексте типизированного сбоя хода.
+  ///
+  /// Почему: `PromptFailure.message` несёт текст агента, и его показывают
+  /// заметка app и вывод CLI (в headless — stderr); spec structured-logging
+  /// требует «после маскирования секретов» при любой политике (D3, «Текст
+  /// ошибки агента»). Единственное место: значение строится здесь же, в
+  /// ядре, потребители получают уже безопасный текст.
+  PromptFailure _redactPromptFailure(PromptFailure failure) =>
+      switch (failure) {
+        AgentPromptFailure() => failure.copyWith(
+          message: _redactor.redactText(failure.message),
+        ),
+        RequestPromptFailure() => failure.copyWith(
+          message: _redactor.redactText(failure.message),
+        ),
+        UnknownPromptFailure() => failure.copyWith(
+          message: _redactor.redactText(failure.message),
+        ),
+        ConnectionLostPromptFailure() => failure,
+      };
 
   Future<PromptTurn> cancelTurn(CancelTurnCommand command) async {
     final generation = _generation;
@@ -720,6 +1027,35 @@ final class AcpClientApplication {
     return cancelled.turns.last;
   }
 
+  /// Отключает прежнее назначение до открытия следующего (D4).
+  /// Даже отказ фабрики нового транспорта не должен оставить агенту доступ
+  /// к локальным операциям или привязать его сессии к другому проекту.
+  Future<void> disconnectWorkspace({Duration? closeTimeout}) async {
+    if (_disposed) return;
+    _generation++;
+    final previous = _transport;
+    _dropPendingApprovals('ACP workspace was disconnected.');
+    _pendingPermissionRequests.clear();
+    _handledPermissionRequests.clear();
+    _failPendingRequests(
+      const AcpClientApplicationException('ACP workspace was disconnected.'),
+    );
+    _resetTerminalOutputs(reason: 'connection_changed', publish: false);
+    _sessions.clear();
+    _sessionReplays.clear();
+    _earlyUpdates.clear();
+    _interruptedTurns.clear();
+    if (_connectionState is! ClientConnectionDisconnected) {
+      _transitionConnection(const ConnectionStateEvent.disconnect());
+    }
+    await Future.wait([
+      _inboundSubscription.cancel(),
+      _eventSubscription.cancel(),
+      previous.close(timeout: closeTimeout),
+      ..._pendingTerminalKills,
+    ]);
+  }
+
   /// Переподключение на транспорт из фабрики.
   ///
   /// Параллельные вызовы не сериализуются очередью. Начиная с
@@ -775,6 +1111,8 @@ final class AcpClientApplication {
     final generation = await _replaceTransport(
       replacement,
       closeTimeout: command.closeTimeout,
+      terminalRunner: _runnerFor(command.terminal),
+      remoteWorkspace: command.remoteWorkspace,
     );
 
     return _establishConnection(generation);
@@ -799,6 +1137,9 @@ final class AcpClientApplication {
     // Продолжение после `await _replaceTransport` могло выполниться уже после
     // вытеснения: до первого перехода проверяем поколение.
     _requireCurrentGeneration(generation);
+    // Новое соединение: `terminalId` нового агента совпадут со старыми, поэтому
+    // снимки прежнего соединения удаляются до любых событий нового (D6).
+    _resetTerminalOutputs(reason: 'connection_changed');
     if (_connectionState is! ClientConnectionDisconnected) {
       _transitionConnection(const ConnectionStateEvent.disconnect());
     }
@@ -842,7 +1183,10 @@ final class AcpClientApplication {
               writeTextFile: _textFileWriter != null,
             ),
             terminal: _terminalProcessRunner != null,
-            meta: codelabClientExtensionsMeta,
+            meta: codelabClientExtensionsMetaFor(
+              showBackgroundOutput: _showBackgroundOutput,
+              terminal: _terminalProcessRunner != null,
+            ),
           ),
         ),
       );
@@ -896,6 +1240,11 @@ final class AcpClientApplication {
   ///
   /// Ошибка проходит редакцию секретов: сообщения транспортов могут
   /// содержать командную строку или заголовки.
+  ///
+  /// Текст ошибки агента — payload (D3, «Текст ошибки агента»): при базовой
+  /// `metadataOnly` запись несёт только `error_class` и `error_code` (если
+  /// причина — `JsonRpcError`), без `error`; при `full` — `error` с текстом
+  /// после маскирования.
   void _requireCurrentAttempt(int generation, String phase, Object error) {
     if (generation != _generation) {
       _logger
@@ -906,7 +1255,12 @@ final class AcpClientApplication {
             context: {
               'phase': phase,
               'current_generation': _generation,
-              'error': _redactor.redactText('$error'),
+              // Текст ошибки агента — payload (D3): при `metadataOnly` в
+              // журнал идут только класс и код, а не `toString()`.
+              if (_basePayloadPolicy == ProtocolPayloadPolicy.full)
+                'error': _redactor.redactText('$error')
+              else
+                ...failureMetadataContext(error),
             },
           );
     }
@@ -946,6 +1300,23 @@ final class AcpClientApplication {
     // every connect()/reconnect(), ...), see design.md, Decision 6.
     if (_connectionState is ClientConnectionDisconnected ||
         _connectionState is ClientConnectionFailed) {
+      // Потоки `_codelab/terminal/output|exit` закрываем сразу: после разрыва
+      // соединения уведомления по терминалу не отправляются (спека
+      // acp-terminal-client, §9 AGENTS.md). Поколение при самопроизвольном
+      // обрыве не растёт (оно меняется только в `_replaceTransport`), так что
+      // без этого каждый шаг бил бы в мёртвый транспорт и писал ложную
+      // диагностику error. Снимки вывода остаются — они нужны UI; подписки
+      // на `changes` снимет `_resetTerminalOutputs` при новом соединении.
+      // Новые терминалы после обрыва возможны только после reconnect/connect.
+      // Поздний результат `terminal/create`, стартовавшего до обрыва, покрыт
+      // счётчиком [_connectionLossEpoch]: ветка устаревшего результата
+      // убивает такой процесс, в реестр он не попадает.
+      _connectionLossEpoch++;
+      // Reconnect открывает потоки заново только через новые `terminal/create`
+      // (новое поколение), дублей подписок не возникает.
+      for (final entries in _terminalOutputs.values) {
+        entries.values.forEach(_stopTerminalStream);
+      }
       final killing = _killAllTerminalProcesses(
         _TerminalKillReason.connectionClosed,
       );
@@ -994,6 +1365,8 @@ final class AcpClientApplication {
   Future<int> _replaceTransport(
     AcpTransport transport, {
     Duration? closeTimeout,
+    TerminalProcessRunner? terminalRunner,
+    required bool remoteWorkspace,
   }) async {
     // Поколение растёт до первого `await` ниже: операции, ещё идущие на
     // старом транспорте, увидят новое поколение, как только продолжатся,
@@ -1056,6 +1429,10 @@ final class AcpClientApplication {
     }
 
     _transport = transport;
+    // Раннер меняется вместе с транспортом и поколением: `initialize` нового
+    // соединения и `terminal/create` нового агента видят один раннер (D6).
+    _remoteWorkspace = remoteWorkspace;
+    _terminalProcessRunner = remoteWorkspace ? null : terminalRunner;
     _bindTransport();
     return generation;
   }
@@ -1148,6 +1525,10 @@ final class AcpClientApplication {
   }
 
   Future<void> _dispose(Duration? closeTimeout) async {
+    // Синхронно, до первого `await`: выход процессов при завершении ниже не
+    // должен ничего публиковать (D5, acp-terminal-client «Dispose во время
+    // окна»).
+    _resetTerminalOutputs(reason: 'dispose', publish: false, log: false);
     await _inboundSubscription.cancel();
     await _eventSubscription.cancel();
     _failPendingRequests(
@@ -1164,6 +1545,7 @@ final class AcpClientApplication {
     await _diagnosticController.close();
     await _sessionController.close();
     await _usageController.close();
+    await _backgroundController.close();
     await _frameController.close();
     await _connectionStateController.close();
   }
@@ -1367,12 +1749,14 @@ final class AcpClientApplication {
   ///
   /// Для устаревших ответов на `terminal/*` вызывающий добавляет [method] и
   /// [requestId] запроса (§16): без них нельзя понять, какой запрос остался
-  /// без ответа. Оба поля — не секреты.
+  /// без ответа. Оба поля — не секреты. [reason] по умолчанию
+  /// `stale_generation`; `connection_lost` — обрыв без смены поколения.
   void _logStaleEvent(
     String kind,
     int eventGeneration, {
     String? method,
     JsonRpcId? requestId,
+    String? reason,
   }) {
     _logger
         .bind({logComponentKey: transportComponent})
@@ -1380,7 +1764,7 @@ final class AcpClientApplication {
         .debug(
           'event_ignored',
           context: {
-            'reason': 'stale_generation',
+            'reason': reason ?? 'stale_generation',
             'kind': kind,
             'method': ?method,
             'request_id': ?requestId?.toJsonValue().toString(),
@@ -1475,6 +1859,11 @@ final class AcpClientApplication {
         _handleSessionUpdate(message);
       case JsonRpcNotification(method: usageNotificationMethod):
         _handleUsageNotification(message);
+      case JsonRpcNotification(
+        method: backgroundOutputNotificationMethod ||
+            backgroundExitNotificationMethod,
+      ):
+        _handleBackgroundNotification(message);
       case JsonRpcNotification():
         // A notification gets no reply, so an unknown one (e.g. a custom
         // `_vendor/...` extension) is simply not our concern.
@@ -1521,24 +1910,34 @@ final class AcpClientApplication {
           .debug('response_ignored', context: {'reason': 'no_pending_request'});
       return;
     }
-    if (response.error != null) {
+    final agentError = response.error;
+    if (agentError != null) {
+      // Текст ответа-ошибки агента — payload (D3, «Текст ошибки агента»):
+      // при `metadataOnly` запись журнала несёт метод, id, код и стандартное
+      // имя, а текст агента получает только вызывающий через исключение.
+      final metadataOnly =
+          _basePayloadPolicy == ProtocolPayloadPolicy.metadataOnly;
       _recordDiagnostic(
         message:
-            'ACP request ${pending.method} failed: ${response.error?.message}',
+            'ACP request ${pending.method} failed: '
+            '${metadataOnly ? describeFailureMetadata(agentError) : agentError.message}',
         severity: DiagnosticSeverity.error,
         source: 'application.protocol',
-        cause: response.error,
+        cause: agentError,
         requestId: response.id.toJsonValue().toString(),
         context: {
           'method': pending.method,
           'requestId': response.id.toJsonValue(),
-          'error': response.error?.toJson(),
+          if (metadataOnly)
+            ...failureMetadataContext(agentError)
+          else
+            'error': agentError.toJson(),
         },
       );
       pending.completeError(
         AcpClientApplicationException(
-          'ACP request ${pending.method} failed: ${response.error?.message}',
-          cause: response.error,
+          'ACP request ${pending.method} failed: ${agentError.message}',
+          cause: agentError,
         ),
       );
       return;
@@ -1660,10 +2059,14 @@ final class AcpClientApplication {
   /// `openspec/changes/add-acp-fs-client-support/design.md`, Decision 1):
   /// working-directory containment is the only gate.
   Future<void> _handleReadTextFileRequest(JsonRpcRequest request) async {
+    final generation = _generation;
+    final lossEpoch = _connectionLossEpoch;
     final reader = _textFileReader;
     if (reader == null) {
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsReadTextFileMethod,
         error: const AcpProtocolError.internalError(
           'fs/read_text_file is not supported by this client.',
@@ -1679,6 +2082,8 @@ final class AcpClientApplication {
       if (session == null) {
         await _sendAcpMethodError(
           request.id,
+          generation: generation,
+          lossEpoch: lossEpoch,
           method: fsReadTextFileMethod,
           error: AcpProtocolError.invalidAcpParams(
             method: fsReadTextFileMethod,
@@ -1697,12 +2102,15 @@ final class AcpClientApplication {
         line: readRequest.line,
         limit: readRequest.limit,
       );
-      await _sendTracedMessage(
+      await _sendOperationResponse(
+        generation,
+        fsReadTextFileMethod,
         encodeAcpResponse(
           id: request.id,
           method: fsReadTextFileMethod,
           result: ReadTextFileResponse(content: content),
         ),
+        lossEpoch: lossEpoch,
       );
     } on PathOutsideWorkingDirectoryFailure catch (error) {
       _recordDiagnostic(
@@ -1713,6 +2121,8 @@ final class AcpClientApplication {
       );
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsReadTextFileMethod,
         error: AcpProtocolError.invalidAcpParams(
           method: fsReadTextFileMethod,
@@ -1722,12 +2132,16 @@ final class AcpClientApplication {
     } on FsNotFoundFailure catch (error) {
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsReadTextFileMethod,
         error: AcpProtocolError.resourceNotFound('$error'),
       );
     } on FsIoFailure catch (error) {
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsReadTextFileMethod,
         error: AcpProtocolError.internalError(error.message),
       );
@@ -1741,6 +2155,8 @@ final class AcpClientApplication {
       );
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsReadTextFileMethod,
         error: AcpProtocolError.internalError('Failed to read file: $error'),
       );
@@ -1750,10 +2166,14 @@ final class AcpClientApplication {
   /// Handles an incoming `fs/write_text_file` request — see
   /// [_handleReadTextFileRequest] for why there is no approval step.
   Future<void> _handleWriteTextFileRequest(JsonRpcRequest request) async {
+    final generation = _generation;
+    final lossEpoch = _connectionLossEpoch;
     final writer = _textFileWriter;
     if (writer == null) {
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsWriteTextFileMethod,
         error: const AcpProtocolError.internalError(
           'fs/write_text_file is not supported by this client.',
@@ -1769,6 +2189,8 @@ final class AcpClientApplication {
       if (session == null) {
         await _sendAcpMethodError(
           request.id,
+          generation: generation,
+          lossEpoch: lossEpoch,
           method: fsWriteTextFileMethod,
           error: AcpProtocolError.invalidAcpParams(
             method: fsWriteTextFileMethod,
@@ -1792,12 +2214,15 @@ final class AcpClientApplication {
           'requestId': request.id.toJsonValue(),
         },
       );
-      await _sendTracedMessage(
+      await _sendOperationResponse(
+        generation,
+        fsWriteTextFileMethod,
         encodeAcpResponse(
           id: request.id,
           method: fsWriteTextFileMethod,
           result: const WriteTextFileResponse(),
         ),
+        lossEpoch: lossEpoch,
       );
     } on PathOutsideWorkingDirectoryFailure catch (error) {
       _recordDiagnostic(
@@ -1808,6 +2233,8 @@ final class AcpClientApplication {
       );
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsWriteTextFileMethod,
         error: AcpProtocolError.invalidAcpParams(
           method: fsWriteTextFileMethod,
@@ -1817,6 +2244,8 @@ final class AcpClientApplication {
     } on FsIoFailure catch (error) {
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsWriteTextFileMethod,
         error: AcpProtocolError.internalError(error.message),
       );
@@ -1830,11 +2259,27 @@ final class AcpClientApplication {
       );
       await _sendAcpMethodError(
         request.id,
+        generation: generation,
+        lossEpoch: lossEpoch,
         method: fsWriteTextFileMethod,
         error: AcpProtocolError.internalError('Failed to write file: $error'),
       );
     }
   }
+
+  /// `true`, если соединение уже потеряно: Failed, либо Disconnected после
+  /// хотя бы одной потери ([_connectionLossEpoch] > 0).
+  ///
+  /// Почему: обрыв без переподключения не меняет поколение, а кадр запроса
+  /// `terminal/*` мог дождаться в очереди inbound уже после него; обработчик
+  /// взял бы свежую эпоху и ответил в мёртвый транспорт (§9). В этих
+  /// состояниях `_killAllTerminalProcesses` уже отработал. Начальное
+  /// Disconnected без единой потери (ядро без `connect`, транспорт привязан
+  /// напрямую) обрывом не считается: запросы там обрабатываются как раньше.
+  bool get _isTerminalConnectionDead =>
+      _connectionState is ClientConnectionFailed ||
+      (_connectionState is ClientConnectionDisconnected &&
+          _connectionLossEpoch > 0);
 
   /// Обрабатывает входящий `terminal/create`: запускает процесс и сразу
   /// возвращает его [TerminalId], не дожидаясь завершения.
@@ -1845,12 +2290,35 @@ final class AcpClientApplication {
   /// границы отклоняется до запуска. Ожидание завершения — отдельный вызов
   /// `terminal/wait_for_exit`.
   ///
-  /// Если за время старта ядро закрыто или соединение сменилось, процесс
-  /// завершается, в реестр не попадает, ответа нет, а в журнал пишется
+  /// Если за время старта ядро закрыто, соединение сменилось или оборвалось
+  /// (Failed/Disconnected без смены поколения, [_connectionLossEpoch]),
+  /// процесс завершается, в реестр не попадает, ответа нет, а в журнал пишется
   /// `event_ignored` с методом и id запроса (D12, D15, §9).
   Future<void> _handleCreateTerminalRequest(JsonRpcRequest request) async {
     // Поколение запроса: ответ уходит только в его соединение (D15).
     final generation = _generation;
+    // Эпоха потери соединения на момент запроса: обрыв без смены поколения
+    // за время `runner.start` делает результат устаревшим (см. ниже).
+    final lossEpoch = _connectionLossEpoch;
+    // Кадр мог дождаться в очереди inbound уже после обрыва: фильтр
+    // `_bindTransport` сверяет только поколение, а оно при обрыве не растёт.
+    // Запускать процесс для умершего соединения нельзя (он дожил бы до
+    // dispose), отвечать некому — отбрасываем так же, как устаревший
+    // результат ниже (`event_ignored`, без ответа). Отказ — в Failed и в
+    // Disconnected после потери соединения (эпоха > 0), где
+    // `_killAllTerminalProcesses` уже отработал. Начальное Disconnected без
+    // единой потери (ядро без `connect`, транспорт привязан напрямую) не
+    // считается обрывом: в нём запросы обрабатываются как раньше.
+    if (_isTerminalConnectionDead) {
+      _logStaleEvent(
+        'terminal_create_request',
+        generation,
+        method: terminalCreateMethod,
+        requestId: request.id,
+        reason: 'connection_lost',
+      );
+      return;
+    }
     final runner = _terminalProcessRunner;
     if (runner == null) {
       await _sendAcpMethodError(
@@ -1894,6 +2362,8 @@ final class AcpClientApplication {
       final startSettled = Completer<void>();
       _pendingTerminalStarts.add(startSettled.future);
       final TerminalId terminalId;
+      _TerminalOutputEntry? streamEntry;
+      String? streamName;
       try {
         final handle = await runner.start(
           command: createRequest.command,
@@ -1906,9 +2376,12 @@ final class AcpClientApplication {
           outputByteLimit: createRequest.outputByteLimit,
         );
 
-        // Ядро закрыто или соединение сменилось, пока процесс стартовал:
-        // реестр уже очищен, регистрировать нельзя, ответ некому.
-        if (_disposed || generation != _generation) {
+        // Ядро закрыто, соединение сменилось или оборвалось, пока процесс
+        // стартовал: реестр уже очищен (`_killAllTerminalProcesses` убивает
+        // лишь зарегистрированное), регистрировать нельзя, ответ некому.
+        if (_disposed ||
+            generation != _generation ||
+            lossEpoch != _connectionLossEpoch) {
           // Сначала запускаем завершение, потом журнал в `try`: сбой
           // логгера не должен оставить процесс без владельца (D15).
           final killing = _killIsolated(handle);
@@ -1918,6 +2391,9 @@ final class AcpClientApplication {
               generation,
               method: terminalCreateMethod,
               requestId: request.id,
+              reason: !_disposed && generation == _generation
+                  ? 'connection_lost'
+                  : null,
             );
           } on Object {
             // Намеренно пусто: см. комментарий выше.
@@ -1927,11 +2403,20 @@ final class AcpClientApplication {
         }
         terminalId = _newTerminalId(request.id);
         (_terminals[createRequest.sessionId] ??= {})[terminalId] = handle;
+        streamEntry = _registerTerminalOutput(
+          createRequest.sessionId,
+          terminalId,
+          handle,
+        );
+        streamName = _requestedTerminalStream(createRequest.meta);
       } finally {
         startSettled.complete();
         _pendingTerminalStarts.remove(startSettled.future);
       }
 
+      // `args` и `env` в диагностику не пишутся и не маскируются: агент передаёт
+      // в `args` оболочки всю команду (`-c 'TOKEN=… ./deploy'`), а запись уходит
+      // в поток, буфер и журнал (D10 change `show-embedded-exec-output`).
       _recordDiagnostic(
         message: 'Started terminal process via terminal/create.',
         severity: DiagnosticSeverity.info,
@@ -1940,12 +2425,11 @@ final class AcpClientApplication {
           'sessionId': createRequest.sessionId.value,
           'terminalId': terminalId.value,
           'command': createRequest.command,
-          'args': createRequest.args,
           'cwd': resolvedCwd,
         },
       );
 
-      await _sendTerminalResponse(
+      final responseSent = _sendOperationResponse(
         generation,
         terminalCreateMethod,
         encodeAcpResponse(
@@ -1954,6 +2438,19 @@ final class AcpClientApplication {
           result: CreateTerminalResponse(terminalId: terminalId),
         ),
       );
+      // Поток включается только после того, как ответ передан транспорту: от
+      // регистрации до этой точки нет `await`, поэтому ни один сигнал процесса
+      // не обгонит ответ («ответ → output → exit», D4). Без согласованного
+      // расширения или без `stream` в запросе поток не включается.
+      if (streamName != null && _terminalEventsNegotiated) {
+        _startTerminalStream(
+          createRequest.sessionId,
+          streamEntry,
+          streamName,
+          generation,
+        );
+      }
+      await responseSent;
     } on PathOutsideWorkingDirectoryFailure catch (error) {
       _recordDiagnostic(
         message: 'Rejected terminal/create outside working directory.',
@@ -2024,7 +2521,7 @@ final class AcpClientApplication {
         outputRequest.terminalId,
       );
 
-      await _sendTerminalResponse(
+      await _sendOperationResponse(
         generation,
         terminalOutputMethod,
         encodeAcpResponse(
@@ -2075,10 +2572,26 @@ final class AcpClientApplication {
   Future<void> _handleWaitForTerminalExitRequest(JsonRpcRequest request) async {
     // Поколение запроса: ответ уходит только в его соединение (D15).
     final generation = _generation;
+    // Эпоха потери соединения на момент запроса: обрыв без смены поколения
+    // за время ожидания процесса делает ответ устаревшим (§9).
+    final lossEpoch = _connectionLossEpoch;
+    // Кадр дождался в очереди после обрыва: отвечать некому (как у
+    // `terminal/create`, см. [_isTerminalConnectionDead]).
+    if (_isTerminalConnectionDead) {
+      _logStaleEvent(
+        'terminal_response',
+        generation,
+        method: terminalWaitForExitMethod,
+        requestId: request.id,
+        reason: 'connection_lost',
+      );
+      return;
+    }
     if (_terminalProcessRunner == null) {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalWaitForExitMethod,
         error: const AcpProtocolError.internalError(
           'terminal/wait_for_exit is not supported by this client.',
@@ -2110,8 +2623,9 @@ final class AcpClientApplication {
           'running.',
         ),
       };
-      await _sendTerminalResponse(
+      await _sendOperationResponse(
         generation,
+        lossEpoch: lossEpoch,
         terminalWaitForExitMethod,
         encodeAcpResponse(
           id: request.id,
@@ -2126,6 +2640,7 @@ final class AcpClientApplication {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalWaitForExitMethod,
         error: AcpProtocolError.invalidAcpParams(
           method: terminalWaitForExitMethod,
@@ -2143,6 +2658,7 @@ final class AcpClientApplication {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalWaitForExitMethod,
         error: AcpProtocolError.internalError(
           'Failed to wait for terminal exit: $error',
@@ -2162,10 +2678,26 @@ final class AcpClientApplication {
   Future<void> _handleKillTerminalCommandRequest(JsonRpcRequest request) async {
     // Поколение запроса: ответ уходит только в его соединение (D15).
     final generation = _generation;
+    // Эпоха потери соединения на момент запроса: обрыв без смены поколения
+    // за время ожидания процесса делает ответ устаревшим (§9).
+    final lossEpoch = _connectionLossEpoch;
+    // Кадр дождался в очереди после обрыва: отвечать некому (как у
+    // `terminal/create`, см. [_isTerminalConnectionDead]).
+    if (_isTerminalConnectionDead) {
+      _logStaleEvent(
+        'terminal_response',
+        generation,
+        method: terminalKillMethod,
+        requestId: request.id,
+        reason: 'connection_lost',
+      );
+      return;
+    }
     if (_terminalProcessRunner == null) {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalKillMethod,
         error: const AcpProtocolError.internalError(
           'terminal/kill is not supported by this client.',
@@ -2184,8 +2716,9 @@ final class AcpClientApplication {
 
       await handle.kill();
 
-      await _sendTerminalResponse(
+      await _sendOperationResponse(
         generation,
+        lossEpoch: lossEpoch,
         terminalKillMethod,
         encodeAcpResponse(
           id: request.id,
@@ -2197,6 +2730,7 @@ final class AcpClientApplication {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalKillMethod,
         error: AcpProtocolError.invalidAcpParams(
           method: terminalKillMethod,
@@ -2214,6 +2748,7 @@ final class AcpClientApplication {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalKillMethod,
         error: AcpProtocolError.internalError(
           'Failed to kill terminal: $error',
@@ -2232,10 +2767,26 @@ final class AcpClientApplication {
   Future<void> _handleReleaseTerminalRequest(JsonRpcRequest request) async {
     // Поколение запроса: ответ уходит только в его соединение (D15).
     final generation = _generation;
+    // Эпоха потери соединения на момент запроса: обрыв без смены поколения
+    // за время ожидания процесса делает ответ устаревшим (§9).
+    final lossEpoch = _connectionLossEpoch;
+    // Кадр дождался в очереди после обрыва: отвечать некому (как у
+    // `terminal/create`, см. [_isTerminalConnectionDead]).
+    if (_isTerminalConnectionDead) {
+      _logStaleEvent(
+        'terminal_response',
+        generation,
+        method: terminalReleaseMethod,
+        requestId: request.id,
+        reason: 'connection_lost',
+      );
+      return;
+    }
     if (_terminalProcessRunner == null) {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalReleaseMethod,
         error: const AcpProtocolError.internalError(
           'terminal/release is not supported by this client.',
@@ -2260,9 +2811,15 @@ final class AcpClientApplication {
       if (identical(sessionTerminals?[releaseRequest.terminalId], handle)) {
         sessionTerminals!.remove(releaseRequest.terminalId);
       }
+      _markTerminalOutputReleased(
+        releaseRequest.sessionId,
+        releaseRequest.terminalId,
+        handle,
+      );
 
-      await _sendTerminalResponse(
+      await _sendOperationResponse(
         generation,
+        lossEpoch: lossEpoch,
         terminalReleaseMethod,
         encodeAcpResponse(
           id: request.id,
@@ -2274,6 +2831,7 @@ final class AcpClientApplication {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalReleaseMethod,
         error: AcpProtocolError.invalidAcpParams(
           method: terminalReleaseMethod,
@@ -2291,6 +2849,7 @@ final class AcpClientApplication {
       await _sendAcpMethodError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalReleaseMethod,
         error: AcpProtocolError.internalError(
           'Failed to release terminal: $error',
@@ -2384,7 +2943,7 @@ final class AcpClientApplication {
     }
   }
 
-  /// Отправляет ответ на `terminal/*`, только если он ещё нужен (D15).
+  /// Отправляет ответ на `fs/*` или `terminal/*`, только если он ещё нужен (D15).
   ///
   /// Почему: обработчики `kill`/`release`/`wait_for_exit` ждут процесс, и за
   /// это время Reconnect может заменить транспорт. Нумерация JSON-RPC id у
@@ -2392,30 +2951,62 @@ final class AcpClientApplication {
   /// подменить результат чужого запроса (`AGENTS.md` §9). После [dispose]
   /// ответ уходит в закрытый транспорт и порождает ложную диагностику.
   ///
+  /// Обрыв без смены поколения (Failed/Disconnected на том же транспорте)
+  /// поколение не меняет, поэтому обработчик передаёт [lossEpoch] — значение
+  /// `_connectionLossEpoch` на момент запроса; если счётчик вырос, ответ
+  /// устарел (см. [_isStaleOperationResponse]). `null` — сверяется только
+  /// поколение.
+  ///
   /// [method] и id ответа попадают в запись `event_ignored` (§16): по ним
   /// видно, какой именно запрос остался без ответа; секретов в них нет.
-  Future<void> _sendTerminalResponse(
+  Future<void> _sendOperationResponse(
     int generation,
     String method,
-    JsonRpcResponse message,
-  ) {
-    if (_isStaleTerminalResponse(generation, method, message.id)) {
+    JsonRpcResponse message, {
+    int? lossEpoch,
+  }) {
+    if (_isStaleOperationResponse(
+      generation,
+      method,
+      message.id,
+      lossEpoch: lossEpoch,
+    )) {
       return Future<void>.value();
     }
     return _sendTracedMessage(message);
   }
 
-  /// `true` и запись `event_ignored`, если ответ принадлежит закрытому ядру
-  /// или прежнему соединению ([generation] — поколение запроса).
-  bool _isStaleTerminalResponse(int generation, String method, JsonRpcId id) {
-    if (!_disposed && generation == _generation) {
+  /// `true` и запись `event_ignored`, если ответ принадлежит закрытому ядру,
+  /// прежнему соединению ([generation] — поколение запроса) или соединению,
+  /// оборванному после получения запроса.
+  ///
+  /// Почему [lossEpoch], а не состояние соединения: обрыв без переподключения
+  /// (Failed/Disconnected на том же транспорте) поколение не меняет, а
+  /// обработчики `wait_for_exit`/`kill`/`release` ждут процесс и потом
+  /// отвечают в уже мёртвый транспорт (ложная диагностика отправки, §9).
+  /// Счётчик [_connectionLossEpoch] растёт при каждой потере соединения (§9, D15) и не путает «обрыв после запроса»
+  /// с запросом, принятым уже в новом соединении: тот несёт свежую эпоху.
+  /// `null` — вызывающий не ждал и сверяет только поколение.
+  bool _isStaleOperationResponse(
+    int generation,
+    String method,
+    JsonRpcId id, {
+    int? lossEpoch,
+  }) {
+    final sameConnection = !_disposed && generation == _generation;
+    final connectionLost =
+        lossEpoch != null && lossEpoch != _connectionLossEpoch;
+    if (sameConnection && !connectionLost) {
       return false;
     }
     _logStaleEvent(
-      'terminal_response',
+      method == fsReadTextFileMethod || method == fsWriteTextFileMethod
+          ? 'fs_response'
+          : 'terminal_response',
       generation,
       method: method,
       requestId: id,
+      reason: sameConnection ? 'connection_lost' : null,
     );
     return true;
   }
@@ -2425,11 +3016,17 @@ final class AcpClientApplication {
     required String method,
     required AcpProtocolError error,
     int? generation,
+    int? lossEpoch,
   }) async {
-    // Ошибка на `terminal/*` тоже принадлежит соединению запроса (D15);
-    // [generation] передают только обработчики `terminal/*`.
+    // Ошибка локальной операции тоже принадлежит соединению запроса (D15);
+    // [generation] и [lossEpoch] передают обработчики `fs/*` и `terminal/*`.
     if (generation != null &&
-        _isStaleTerminalResponse(generation, method, id)) {
+        _isStaleOperationResponse(
+          generation,
+          method,
+          id,
+          lossEpoch: lossEpoch,
+        )) {
       return;
     }
     try {
@@ -2509,6 +3106,13 @@ final class AcpClientApplication {
         update,
         toolKindUnrecognized: toolKindUnrecognized,
       ).stateOrThrow;
+      // Только живой кадр привязывает снимок к вызову (D4): реплей ушёл в
+      // буфер выше.
+      _bindTerminalOutputs(
+        sessionNotification.sessionId,
+        update,
+        next.activeTurn?.id,
+      );
       _storeSession(next);
     } on Object catch (error) {
       _recordDiagnostic(
@@ -2657,10 +3261,12 @@ final class AcpClientApplication {
           cause: error,
           // Внутренняя причина (`SocketException`, исключение разбора с
           // фрагментом кадра) проходит ту же политику, что и `cause` записи:
-          // при `metadataOnly` — только класс (observability.md §48а).
+          // при `metadataOnly` — только класс (observability.md §48а). Ключ
+          // `inner_cause`, а не `cause`: ключ `cause` записи журнала занят
+          // причиной самой диагностики и перекрывал бы вложенную (D3).
           context: {
             'code': error.code.name,
-            'cause': _causeDetail(error.cause),
+            'inner_cause': _causeDetail(error.cause),
           },
         );
         // Неожиданная потеря транспорта (например, смерть дочернего процесса
@@ -2878,10 +3484,14 @@ final class AcpClientApplication {
     );
   }
 
-  /// Emits [entry] (already redacted by [_recordDiagnostic] — reused as-is,
-  /// not re-derived, so both `DiagnosticEntry` and this structured event
-  /// come from a single redaction pass, see `design.md` Decision 3) through
-  /// the structured Logger, tagged with layer ownership and correlation.
+  /// Пишет [entry] в структурированный логгер с владельцем слоя и
+  /// корреляцией.
+  ///
+  /// Почему запись берётся как есть: [_recordDiagnostic] уже замаскировала
+  /// секреты, и `DiagnosticEntry` с этим событием получаются за один проход
+  /// редакции (design.md Decision 3 change `structured-logging`). Ключ
+  /// `cause` записи — причина самой диагностики; одноимённый ключ контекста
+  /// уходит в `inner_cause` и не затирает уже стоящий (D3).
   void _logDiagnosticEntry(
     DiagnosticEntry entry, {
     required String component,
@@ -2897,11 +3507,19 @@ final class AcpClientApplication {
           requestId: requestId,
           toolCallId: toolCallId,
         );
-    final logContext = {
+    final logContext = <String, Object?>{
       if (entry.source != null) 'source': entry.source,
-      ...entry.context,
-      if (entry.cause != null) 'cause': entry.cause,
+      for (final MapEntry(:key, :value) in entry.context.entries)
+        if (key != 'cause') key: value,
     };
+    // Одноимённый ключ контекста — вложенная причина: в `inner_cause`, но не
+    // поверх уже стоящего значения.
+    if (entry.context.containsKey('cause')) {
+      logContext.putIfAbsent('inner_cause', () => entry.context['cause']);
+    }
+    if (entry.cause != null) {
+      logContext['cause'] = entry.cause;
+    }
 
     switch (entry.severity) {
       case DiagnosticSeverity.debug:
@@ -3071,12 +3689,605 @@ final class AcpClientApplication {
     }
   }
 
+  /// Маршрут `_codelab/background/output|exit` (D14, D17): после
+  /// согласования отдаёт подписчику сырые `params` с поколением, ничего не
+  /// разбирая и не отвечая (у уведомления нет id).
+  ///
+  /// Без согласования или без объекта `params` кадр отбрасывается DEBUG-записью
+  /// `background.dropped` с причиной, но без текста вывода (`AGENTS.md` §16,
+  /// D18); полный payload — только в трассировке протокола.
+  void _handleBackgroundNotification(JsonRpcNotification notification) {
+    final params = notification.params;
+    final reason = !_backgroundNegotiated
+        ? 'not_negotiated'
+        : params is! Map
+        ? 'malformed'
+        : null;
+    final log = _logger
+        .bind({logComponentKey: protocolComponent})
+        .withCorrelation(connectionGeneration: _generation);
+    if (reason != null || params is! Map) {
+      log.debug(
+        'background.dropped',
+        context: {'method': notification.method, 'reason': reason},
+      );
+      return;
+    }
+    if (!_backgroundController.isClosed) {
+      _backgroundController.add(
+        BackgroundNotification(
+          method: notification.method,
+          params: Map<String, Object?>.from(params),
+          generation: _generation,
+        ),
+      );
+    }
+  }
+
   void _storeSession(AcpSession session) {
+    // Снимки терминалов подставляются здесь, а не копируются вызывающими:
+    // сессия, прочитанная до `await`, не должна затереть свежие снимки (D1).
+    final entries = _terminalOutputs[session.id];
+    if (entries != null && entries.isNotEmpty || session.terminals.isNotEmpty) {
+      session = session.copyWith(
+        terminals: {
+          if (entries != null)
+            for (final entry in entries.entries)
+              entry.key: entry.value.snapshot,
+        },
+      );
+    }
     _sessions[session.id] = session;
     if (!_sessionController.isClosed) {
       _sessionController.add(session);
     }
   }
+
+  // --- Снимки вывода терминалов (change `show-terminal-output-in-tool-call`)
+
+  /// Создаёт снимок при регистрации процесса и подписывается на его
+  /// [TerminalProcessHandle.changes] (D1, D5). Владелец подписки — это
+  /// приложение: она живёт до закрытия потока, удаления снимка или `dispose`
+  /// (`AGENTS.md` §9). Создание публикуется сразу и окно склейки не открывает.
+  _TerminalOutputEntry _registerTerminalOutput(
+    SessionId sessionId,
+    TerminalId terminalId,
+    TerminalProcessHandle handle,
+  ) {
+    final entry = _TerminalOutputEntry(
+      handle,
+      TerminalOutput(terminalId: terminalId),
+    );
+    _refreshTerminalOutput(entry);
+    final entries = _terminalOutputs[sessionId] ??= {};
+    unawaited(entries[terminalId]?.subscription?.cancel());
+    entries[terminalId] = entry;
+    void onSignal([Object? _]) => _onTerminalSignal(sessionId, entry);
+    entry.subscription = handle.changes.listen(onSignal, onDone: onSignal);
+    _publishSessionTerminals(sessionId);
+    return entry;
+  }
+
+  /// Владелец снимка (D5): запись в реестре сессии — именно этот объект.
+  /// Событие процесса прежнего соединения или удалённого снимка не проходит:
+  /// после нового `connect` реестр очищен, а снимок с тем же `terminalId`
+  /// принадлежит другому процессу (`AGENTS.md` §9).
+  bool _ownsTerminalOutput(SessionId sessionId, _TerminalOutputEntry entry) =>
+      !_disposed &&
+      identical(_terminalOutputs[sessionId]?[entry.snapshot.terminalId], entry);
+
+  void _onTerminalSignal(SessionId sessionId, _TerminalOutputEntry entry) {
+    if (!_ownsTerminalOutput(sessionId, entry)) {
+      return;
+    }
+    // Поток терминала (D4) живёт на том же сигнале и владельце, что и снимок:
+    // отдельной подписки на `changes` нет, поэтому reconnect и `dispose`
+    // отменяют обе вместе (`AGENTS.md` §9).
+    _onTerminalStreamSignal(sessionId, entry);
+    entry.dirty = true;
+    final exited =
+        entry.handle.state is TerminalProcessExited &&
+        entry.snapshot.state is! TerminalProcessExited;
+    if (exited) {
+      // Выход — редкое событие, статус важен: без ожидания окна (D5).
+      _flushTerminalOutputs(sessionId);
+      return;
+    }
+    if (_terminalWindows.containsKey(sessionId)) {
+      return; // внутри окна: опубликует таймер в конце окна
+    }
+    _flushTerminalOutputs(sessionId);
+    _openTerminalWindow(sessionId);
+  }
+
+  void _openTerminalWindow(SessionId sessionId) {
+    _terminalWindows[sessionId] = Timer(_terminalOutputInterval, () {
+      _terminalWindows.remove(sessionId);
+      if (_disposed) {
+        return;
+      }
+      final dirty =
+          _terminalOutputs[sessionId]?.values.any((e) => e.dirty) ?? false;
+      if (dirty) {
+        _flushTerminalOutputs(sessionId);
+        // Публикация сама открывает следующее окно: не чаще раза за окно.
+        _openTerminalWindow(sessionId);
+      }
+    });
+  }
+
+  /// Обновляет снимки всех «грязных» терминалов сессии из их процессов и
+  /// публикует сессию одним разом; в публикацию попадает последнее состояние.
+  void _flushTerminalOutputs(SessionId sessionId) {
+    var changed = false;
+    final entries = _terminalOutputs[sessionId]?.values;
+    for (final entry in entries ?? const <_TerminalOutputEntry>[]) {
+      if (entry.dirty) {
+        changed = _refreshTerminalOutput(entry) || changed;
+      }
+    }
+    if (changed) {
+      _publishSessionTerminals(sessionId);
+    }
+  }
+
+  /// Перечитывает снимок из процесса; объект заменяется, только если что-то
+  /// изменилось (идентичность — признак для инкрементальной проекции, D2).
+  bool _refreshTerminalOutput(_TerminalOutputEntry entry) {
+    entry.dirty = false;
+    // Снимок строится из ограниченного хвоста, а не из полного `output`: при
+    // агенте без `outputByteLimit` чтение всего буфера на каждое окно — O(N)
+    // (design.md D5, D6, раздел 9). `cut` порта и `cut` выравнивания по строке
+    // оба означают «начало вывода не показано».
+    final read = entry.handle.outputTail(terminalOutputReadLimit);
+    final tail = terminalOutputTail(read.text);
+    final next = entry.snapshot.copyWith(
+      text: tail.text,
+      truncated: entry.handle.truncated || read.cut || tail.cut,
+      state: entry.handle.state,
+    );
+    if (next == entry.snapshot) {
+      return false;
+    }
+    entry.snapshot = next;
+    return true;
+  }
+
+  void _publishSessionTerminals(SessionId sessionId) {
+    final session = _sessions[sessionId];
+    if (session != null) {
+      _storeSession(session);
+    }
+  }
+
+  /// D4: блок `terminal` живого кадра привязывает снимок к вызову; блок с
+  /// неизвестным `terminalId` снимка не создаёт и пишется как
+  /// `terminal.output.unbound` без `terminalId` (D12).
+  ///
+  /// [turnId] — ход живого кадра: привязка хранит пару (вызов, ход), чтобы
+  /// повтор `toolCallId` и `terminalId` после reconnect и реплея не показал
+  /// вывод нового процесса в строке реплея. Без активного хода кадр
+  /// состояние не меняет, и привязывать нечего.
+  void _bindTerminalOutputs(
+    SessionId sessionId,
+    SessionUpdate update,
+    PromptTurnId? turnId,
+  ) {
+    if (turnId == null) {
+      return;
+    }
+    final (
+      ToolCallId toolCallId,
+      List<ToolCallContent>? content,
+    ) = switch (update) {
+      ToolCallSessionUpdate(:final toolCall) => (
+        toolCall.toolCallId,
+        toolCall.content,
+      ),
+      ToolCallUpdateSessionUpdate(:final toolCallUpdate) => (
+        toolCallUpdate.toolCallId,
+        toolCallUpdate.content,
+      ),
+      _ => (const ToolCallId(''), null),
+    };
+    if (content == null) {
+      return;
+    }
+    for (final block in content.whereType<ToolCallTerminal>()) {
+      final entry = _terminalOutputs[sessionId]?[TerminalId(block.terminalId)];
+      if (entry == null) {
+        _logger
+            .bind({logComponentKey: clientComponent})
+            .withCorrelation(
+              connectionGeneration: _generation,
+              sessionId: sessionId.value,
+              toolCallId: toolCallId.value,
+            )
+            .debug('terminal.output.unbound');
+        continue;
+      }
+      if (entry.snapshot.shownIn[toolCallId] != turnId) {
+        entry.snapshot = entry.snapshot.copyWith(
+          shownIn: {...entry.snapshot.shownIn, toolCallId: turnId},
+        );
+      }
+    }
+  }
+
+  /// `terminal/release`: снимок остаётся с последним выводом и `released`;
+  /// сверх 32 освобождённых удаляется самый ранний (D6). Если процесс ещё не
+  /// вышел, подписка живёт дальше и статус выхода придёт следующей публикацией
+  /// (D5: снимок не застревает в `running`).
+  void _markTerminalOutputReleased(
+    SessionId sessionId,
+    TerminalId terminalId,
+    TerminalProcessHandle handle,
+  ) {
+    final entries = _terminalOutputs[sessionId];
+    final entry = entries?[terminalId];
+    if (entries == null || entry == null || !identical(entry.handle, handle)) {
+      return; // снимок уже удалён или принадлежит другому процессу
+    }
+    if (_disposed) {
+      return;
+    }
+    // После release уведомлений нет (D4): поток закрывается до ответа.
+    _stopTerminalStream(entry);
+    _refreshTerminalOutput(entry);
+    entry.snapshot = entry.snapshot.copyWith(released: true);
+    entry.releaseSeq = _terminalReleaseSeq++;
+
+    final released =
+        entries.entries.where((e) => e.value.releaseSeq != null).toList()
+          ..sort((a, b) => a.value.releaseSeq!.compareTo(b.value.releaseSeq!));
+    final overflow = released.length - maxReleasedTerminalOutputs;
+    if (overflow > 0) {
+      for (final victim in released.take(overflow)) {
+        _stopTerminalStream(victim.value);
+        unawaited(victim.value.subscription?.cancel());
+        entries.remove(victim.key);
+      }
+      _logTerminalOutputsDropped(
+        count: overflow,
+        reason: 'limit',
+        sessionId: sessionId,
+      );
+    }
+    _publishSessionTerminals(sessionId);
+  }
+
+  /// `session/load` (D6): транскрипт заменён реплеем, а реплей не привязывает
+  /// снимки, поэтому освобождённые удаляются, у живых снимается привязка.
+  void _applySessionLoadToTerminalOutputs(SessionId sessionId) {
+    final entries = _terminalOutputs[sessionId];
+    if (entries == null) {
+      return;
+    }
+    var dropped = 0;
+    for (final key in entries.keys.toList()) {
+      final entry = entries[key]!;
+      if (entry.releaseSeq != null) {
+        _stopTerminalStream(entry);
+        unawaited(entry.subscription?.cancel());
+        entries.remove(key);
+        dropped++;
+      } else if (entry.snapshot.shownIn.isNotEmpty) {
+        entry.snapshot = entry.snapshot.copyWith(shownIn: const {});
+      }
+    }
+    if (dropped > 0) {
+      _logTerminalOutputsDropped(
+        count: dropped,
+        reason: 'session_load',
+        sessionId: sessionId,
+      );
+    }
+  }
+
+  /// Удаление сессии (D6): снимки сессии, их подписки и таймер окна
+  /// удаляются, запись `_sessions` обновляется без снимков, но НЕ публикуется
+  /// в `sessionChanges`: подписчик не должен получить кадр уже удалённой
+  /// сессии (замечание ревью). Запись журнала не пишется: D12 причины для
+  /// удаления не задаёт.
+  void _dropSessionTerminalOutputs(SessionId sessionId) {
+    _terminalWindows.remove(sessionId)?.cancel();
+    final entries = _terminalOutputs.remove(sessionId);
+    if (entries == null || entries.isEmpty) {
+      return;
+    }
+    for (final entry in entries.values) {
+      _stopTerminalStream(entry);
+      unawaited(entry.subscription?.cancel());
+    }
+    final session = _sessions[sessionId];
+    if (session != null && session.terminals.isNotEmpty) {
+      _sessions[sessionId] = session.copyWith(terminals: const {});
+    }
+  }
+
+  /// Удаляет все снимки, подписки и таймеры окон: новое соединение (D6) и
+  /// `dispose`. Публикует затронутые сессии, если не `dispose`.
+  void _resetTerminalOutputs({
+    required String reason,
+    bool publish = true,
+    bool log = true,
+  }) {
+    for (final timer in _terminalWindows.values) {
+      timer.cancel();
+    }
+    _terminalWindows.clear();
+    var count = 0;
+    final affected = <SessionId>[];
+    for (final MapEntry(key: sessionId, value: entries)
+        in _terminalOutputs.entries) {
+      if (entries.isEmpty) {
+        continue;
+      }
+      affected.add(sessionId);
+      for (final entry in entries.values) {
+        _stopTerminalStream(entry);
+        unawaited(entry.subscription?.cancel());
+        count++;
+      }
+    }
+    _terminalOutputs.clear();
+    if (count == 0) {
+      return;
+    }
+    if (log) {
+      _logTerminalOutputsDropped(count: count, reason: reason);
+    }
+    if (publish) {
+      affected.forEach(_publishSessionTerminals);
+    }
+  }
+
+  // --- Поток `_codelab/terminal/output|exit` (change
+  // `stream-background-job-output`, D4, spec acp-terminal-client «Поток вывода
+  // и выхода терминала по запросу агента»)
+
+  /// Расширение `terminalEvents` согласовано: клиент его объявил (есть раннер
+  /// терминалов) и агент ответил ключом с версией 1.
+  bool get _terminalEventsNegotiated {
+    final state = _connectionState;
+    return _terminalProcessRunner != null &&
+        state is ClientConnectionReady &&
+        state.codelabExtensions.terminalEvents;
+  }
+
+  /// `_meta.codelab.terminalEvents.stream` запроса `terminal/create`: строка —
+  /// просьба агента о потоке; любая другая форма — «потока не просят»
+  /// (forward compatibility `_meta`).
+  String? _requestedTerminalStream(Map<String, Object?>? meta) {
+    final codelab = meta?['codelab'];
+    final events = codelab is Map ? codelab['terminalEvents'] : null;
+    final stream = events is Map ? events['stream'] : null;
+    // Длина ограничена: имя потока уходит обратно агенту в каждом
+    // уведомлении, а агент принимает `stream` не длиннее
+    // [_terminalStreamNameMaxLength] (design.md D4 «Форма и размер»); более
+    // длинное имя — «потока не просят».
+    return stream is String &&
+            stream.isNotEmpty &&
+            stream.length <= _terminalStreamNameMaxLength
+        ? stream
+        : null;
+  }
+
+  /// Включает поток для терминала [entry] и сразу дочитывает вывод, который
+  /// процесс успел записать до ответа на `terminal/create`.
+  void _startTerminalStream(
+    SessionId sessionId,
+    _TerminalOutputEntry entry,
+    String stream,
+    int generation,
+  ) {
+    entry
+      ..stream = stream
+      ..streamGeneration = generation
+      ..streamSessionId = sessionId;
+    _logTerminalStream('terminal.stream.started', sessionId, entry);
+    _onTerminalStreamSignal(sessionId, entry);
+  }
+
+  /// Поток активен: не закрыт (exit, release, сессия удалена), ядро живо и
+  /// поколение соединения то же, что при создании терминала. Поздний сигнал
+  /// прежнего поколения или закрытого ядра отбрасывается (`AGENTS.md` §9).
+  bool _terminalStreamActive(_TerminalOutputEntry entry) =>
+      entry.stream != null &&
+      !entry.streamClosed &&
+      !_disposed &&
+      entry.streamGeneration == _generation;
+
+  /// Реакция потока на сигнал `changes` процесса. Внутри окна объединения
+  /// ничего не отправляет: таймер конца окна перечитает вывод сам, так что
+  /// уведомлений не больше одного за [defaultTerminalStreamInterval].
+  void _onTerminalStreamSignal(
+    SessionId sessionId,
+    _TerminalOutputEntry entry,
+  ) {
+    if (!_terminalStreamActive(entry) || entry.streamTimer != null) {
+      return;
+    }
+    _terminalStreamStep(sessionId, entry);
+  }
+
+  /// Один шаг потока: читает не больше [terminalStreamMaxBytes] с курсора и
+  /// отправляет один `output`; после выхода процесса и дочитывания вывода
+  /// отправляет `exit` и закрывает поток.
+  ///
+  /// Если отправлен кусок, а вывод ещё не дочитан или процесс работает,
+  /// открывает окно: следующий шаг — по таймеру. Курсор `sent` — единственное
+  /// состояние отправителя, копии вывода он не держит (D4). Пропуск `offset`
+  /// возникает только когда буфер `outputByteLimit` вытеснил неотправленное
+  /// (`outputSince` выравнивает `from` вперёд).
+  void _terminalStreamStep(SessionId sessionId, _TerminalOutputEntry entry) {
+    entry.streamTimer = null;
+    if (!_terminalStreamActive(entry) ||
+        !_ownsTerminalOutput(sessionId, entry)) {
+      return;
+    }
+    final read = entry.handle.outputSince(entry.sent, terminalStreamMaxBytes);
+    final exited = entry.handle.state is TerminalProcessExited;
+    var sentChunk = false;
+    if (read.text.isNotEmpty) {
+      _sendTerminalStreamNotification(entry, _terminalOutputStreamMethod, {
+        'sessionId': sessionId.value,
+        'terminalId': entry.snapshot.terminalId.value,
+        'stream': entry.stream,
+        'offset': read.from,
+        'text': read.text,
+      });
+      // Курсор — `to` порта: позиции в байтах нормализованного вывода (D4).
+      entry.sent = read.to;
+      sentChunk = true;
+    }
+    // Дочитано до конца: либо курсор достиг полного объёма, либо читать
+    // нечего (курсор уже на total).
+    final drained = !sentChunk || entry.sent >= read.total;
+    if (exited && drained) {
+      entry.streamClosed = true;
+      _logTerminalStream('terminal.stream.closed', sessionId, entry, 'exit');
+      _sendTerminalStreamNotification(entry, _terminalExitStreamMethod, {
+        'sessionId': sessionId.value,
+        'terminalId': entry.snapshot.terminalId.value,
+        'stream': entry.stream,
+        'outputBytes': read.total,
+        'exitStatus': _terminalExitStatus(entry.handle.state)?.toJson(),
+      });
+      return;
+    }
+    if (sentChunk) {
+      entry.streamTimer = _terminalStreamTimer(
+        defaultTerminalStreamInterval,
+        () => _terminalStreamStep(sessionId, entry),
+      );
+    }
+  }
+
+  /// Отправляет уведомление потока; сбой отправки не должен ронять обработку
+  /// сигнала процесса, но не теряется: пишется в журнал без текста вывода
+  /// (§12, §16).
+  void _sendTerminalStreamNotification(
+    _TerminalOutputEntry entry,
+    String method,
+    Map<String, Object?> params,
+  ) {
+    unawaited(
+      _sendTracedMessage(
+        JsonRpcMessage.notification(method: method, params: params),
+      ).catchError((Object error) {
+        _recordDiagnostic(
+          message: 'Failed to send $method.',
+          severity: DiagnosticSeverity.error,
+          source: 'application.terminal',
+          cause: error,
+          context: {'method': method},
+        );
+      }),
+    );
+  }
+
+  /// Закрывает поток терминала и снимает таймер окна: release, удаление
+  /// снимка, обрыв соединения (Disconnected/Failed), смена соединения и
+  /// `dispose`. Повторный вызов безопасен.
+  void _stopTerminalStream(_TerminalOutputEntry entry) {
+    final sessionId = entry.streamSessionId;
+    if (entry.stream != null && !entry.streamClosed && sessionId != null) {
+      _logTerminalStream('terminal.stream.closed', sessionId, entry, 'stopped');
+    }
+    entry.streamClosed = true;
+    entry.streamTimer?.cancel();
+    entry.streamTimer = null;
+  }
+
+  /// События жизни потока терминала (debug): запуск и закрытие. Поля —
+  /// `session_id` (корреляция), `terminal_id`, у закрытия ещё `reason`
+  /// (`exit` — дочитан и отправлен `exit`; `stopped` — release, удаление,
+  /// обрыв соединения (Disconnected/Failed), смена соединения, `dispose`).
+  /// Текст вывода и имя `stream` не пишутся
+  /// (§16: диагностика потока без данных; design.md «Журнал»).
+  void _logTerminalStream(
+    String event,
+    SessionId sessionId,
+    _TerminalOutputEntry entry, [
+    String? reason,
+  ]) {
+    _logger
+        .bind({logComponentKey: clientComponent})
+        .withCorrelation(
+          connectionGeneration: _generation,
+          sessionId: sessionId.value,
+        )
+        .debug(
+          event,
+          context: {
+            'terminal_id': entry.snapshot.terminalId.value,
+            'reason': ?reason,
+          },
+        );
+  }
+
+  /// `terminal.output.dropped` (debug, D12): число снимков и причина, без
+  /// `terminalId` и текста; `session_id` — кроме смены соединения.
+  void _logTerminalOutputsDropped({
+    required int count,
+    required String reason,
+    SessionId? sessionId,
+  }) {
+    _logger
+        .bind({logComponentKey: clientComponent})
+        .withCorrelation(
+          connectionGeneration: _generation,
+          sessionId: sessionId?.value,
+        )
+        .debug(
+          'terminal.output.dropped',
+          context: {'count': count, 'reason': reason},
+        );
+  }
+}
+
+/// Наибольшая длина имени `stream` из `_meta.codelab.terminalEvents`, которое
+/// клиент принимает; та же граница у агента (D4 «Форма и размер»).
+const _terminalStreamNameMaxLength = 64;
+
+/// Методы потока терминала (расширение `terminalEvents`, D4).
+const _terminalOutputStreamMethod = '_codelab/terminal/output';
+const _terminalExitStreamMethod = '_codelab/terminal/exit';
+
+/// Запись реестра снимков: процесс-владелец, текущий снимок и подписка.
+///
+/// [releaseSeq] — порядок освобождения (вытеснение самого раннего, D6);
+/// `null` у неосвобождённых. [dirty] — вывод изменился после последней
+/// публикации (склейка, D5).
+final class _TerminalOutputEntry {
+  _TerminalOutputEntry(this.handle, this.snapshot);
+
+  final TerminalProcessHandle handle;
+  TerminalOutput snapshot;
+  StreamSubscription<void>? subscription;
+  int? releaseSeq;
+  var dirty = false;
+
+  /// Сессия потока: нужна журналу закрытия из [_stopTerminalStream].
+  SessionId? streamSessionId;
+
+  /// Поток `_codelab/terminal/*` (D4): имя `stream` от агента; `null` —
+  /// потока нет. Остальные поля осмысленны только при `stream != null`.
+  String? stream;
+
+  /// Поколение соединения, в котором создан терминал: поток прежнего
+  /// поколения молчит.
+  int streamGeneration = 0;
+
+  /// Курсор: абсолютная позиция первого ещё не отправленного байта.
+  int sent = 0;
+
+  /// Таймер окна объединения; `null` — окно не открыто.
+  Timer? streamTimer;
+
+  /// Поток закрыт (exit отправлен, release, удаление): уведомлений больше нет.
+  bool streamClosed = false;
 }
 
 final class _PendingAcpRequest {

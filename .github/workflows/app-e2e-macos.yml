@@ -1,0 +1,101 @@
+name: app-e2e-macos
+
+# Приёмка приложения codelab_desktop на macOS: интеграционные тесты
+# integration_test/ настоящим приложением и scripted-агентом, по одному файлу
+# (change add-macos-e2e-ci, D1, D3).
+#
+# Почему отдельный workflow, а не джоб ci.yml (D1): все джобы ci.yml на
+# ubuntu-latest, macOS-приёмка не сужается по затронутому и не входит в
+# итоговый статус `ci`; сторож (ci_scope_test.dart) проверяет все файлы
+# workflows. Образец — app-e2e-windows.yml.
+#
+# Почему не на pull request в develop (D2, AGENTS.md §21): UI-тесты на хосте
+# macOS не должны блокировать merge в develop. Шаг 1 D6 (workflow_dispatch)
+# дал базовую линию: два зелёных прогона подряд (ветка и develop, 2026-12-05).
+# Шаг 2 D6 (задача 5.1): добавлен pull_request в master — приёмка выпуска.
+# push и schedule не используются.
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+# Секретов джоб не получает (D2, D4), токен только на чтение.
+permissions:
+  contents: read
+
+# Группа: ref + (run_id для workflow_dispatch | 'pr' для остального) (D5).
+# Ручные запуски приёмки не вытесняют друг друга (как `dispatch-{run_id}` в
+# ci.yml); cancel-in-progress только для pull_request: новый push в ветку
+# выпуска делает старый прогон бессмысленным.
+concurrency:
+  group: >-
+    app-e2e-macos-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch'
+    && github.run_id || 'pr' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  app-e2e-macos:
+    # Образ не закрепляется (D2, Q3): сдвиг macos-latest виден по диагностике.
+    runs-on: macos-latest
+    # Как у Windows (D2); после двух зелёных прогонов сузить (задача 4.5, Q6).
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # link-sdk (D7): ссылка .fvm/flutter_sdk для раннера tool/e2e и
+      # `flutter doctor -v` — общие шаги всех трёх ОС живут в prepare.
+      - uses: ./.github/actions/prepare
+        with:
+          link-sdk: 'true'
+      # Диагностика и экран (D5): тесты задают окну 1440x900 точек, а виртуальный
+      # дисплей macos-latest — 1024x768 (первый прогон, видимая область 1024x674,
+      # окно ужималось до 1440x645). Режимы дисплея доходят до 1920x1080, штатного
+      # CLI для смены нет, поэтому displayplacer из Homebrew (Q7, вариант а).
+      # `system_profiler SPDisplaysDataType` на этом образе пуст: размер экрана
+      # печатается через NSScreen до и после смены.
+      - name: Host diagnostics
+        shell: bash
+        run: |
+          sw_vers
+          xcodebuild -version
+      - name: Set display resolution
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/screen.swift" <<'SW'
+          import AppKit
+          for s in NSScreen.screens {
+            print("screen", s.frame.size, "visible", s.visibleFrame.size, "scale", s.backingScaleFactor)
+          }
+          SW
+          swiftc "$RUNNER_TEMP/screen.swift" -o "$RUNNER_TEMP/screen"
+          "$RUNNER_TEMP/screen"
+          # Без авто-обновления Homebrew (D3): версия displayplacer не должна
+          # зависеть от того, успел ли brew обновить индекс; версию печатаем.
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install displayplacer
+          brew list --versions displayplacer
+          id=$(displayplacer list | awk '/^Persistent screen id:/ {print $4; exit}')
+          # Список режимов в журнале: displayplacer требует точного совпадения
+          # параметров режима, подходящая строка видна здесь.
+          displayplacer list
+          for mode in "res:1920x1080" "res:1920x1080 scaling:off" "res:1920x1080 hz:60" "res:1920x1080 hz:60 color_depth:8 scaling:off"; do
+            if displayplacer "id:$id $mode"; then ok=1; break; fi
+          done
+          [ -n "$ok" ] || { echo '::error::displayplacer не нашёл режим 1920x1080'; exit 1; }
+          sleep 5
+          "$RUNNER_TEMP/screen"
+      - name: Run app e2e tests
+        shell: bash
+        # Ad-hoc подпись debug-сборки (D4): на хосте нет профиля
+        # `CodeLab Mac AppStore` и сертификата команды, а секретов джоб не
+        # получает (D2). flutter_tools передаёт переменные в xcodebuild как
+        # CODE_SIGN_IDENTITY=- и т. д.; project.pbxproj и релизная подпись
+        # не затронуты.
+        env:
+          FLUTTER_XCODE_CODE_SIGN_IDENTITY: '-'
+          FLUTTER_XCODE_DEVELOPMENT_TEAM: ''
+          FLUTTER_XCODE_PROVISIONING_PROFILE_SPECIFIER: ''
+        # Критерий полной приёмки (сводка, FAILED, SKIPPED, нулевой прогон,
+        # код melos) — в общем скрипте всех трёх ОС: код выхода раннера через
+        # `melos run` до шага не доходил (D2), сводка — рубеж независимый.
+        run: tool/e2e/ci_run_app_e2e.sh test:e2e:app:macos

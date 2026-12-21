@@ -38,7 +38,8 @@
 ### Requirement: Доступ к настройкам агента
 `resolveSettingsAccess` SHALL определять, может ли клиент читать и писать конфиг агента профиля (design.md change `add-provider-setup-ui`, D5):
 - встроенный агент — `EditableSettings`;
-- stdio-профиль, у команды которого базовое имя `codelab-agent` (параметр `command`), — `EditableSettings`. Самоназвание агента из `initialize` МОЖЕТ только опровергнуть это решение, когда клиенту оно доступно; в этой версии его в `WorkspaceState` нет, и решение принимается по команде (design.md change `add-provider-setup-ui`, D5). `CODELAB_HOME` берётся из `env` профиля, иначе из окружения клиента; файл `--config` из аргументов — только для чтения;
+- stdio-профиль с `remoteCwd` — `NotManaged(agentName)` независимо от имени программы, без чтения локального конфига проекта;
+- stdio-профиль без `remoteCwd`, у команды которого базовое имя `codelab-agent` (параметр `command`), — `EditableSettings`. Самоназвание агента из `initialize` МОЖЕТ только опровергнуть это решение, когда клиенту оно доступно; в этой версии его в `WorkspaceState` нет, и решение принимается по команде (design.md change `add-provider-setup-ui`, D5). `CODELAB_HOME` берётся из `env` профиля, иначе из окружения клиента; файл `--config` из аргументов — только для чтения;
 - stdio-профиль с другой командой — `NotManaged(agentName)`, где `agentName` — базовое имя команды;
 - WebSocket-профиль — `RemoteReadOnly(endpoint)`.
 

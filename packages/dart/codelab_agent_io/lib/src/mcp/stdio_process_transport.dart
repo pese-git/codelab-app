@@ -4,10 +4,11 @@ import 'dart:io' as io;
 import 'dart:typed_data';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
+import 'package:codelab_process/codelab_process.dart';
+import 'package:meta/meta.dart';
 
-import '../env/host_path.dart';
 import '../env/host_variables.dart';
-import '../env/process_tree.dart';
+import '../env/local_host_paths.dart';
 
 /// Входящая строка длиннее этого предела закрывает транспорт (D9).
 const _maxLineBytes = 16 * 1024 * 1024;
@@ -27,6 +28,11 @@ const _exitAfterTerm = Duration(seconds: 5);
 /// закрытие без кода выхода.
 const _exitAfterKill = Duration(seconds: 2);
 
+/// Не позже этого срока от начала закрытия ждём код выхода после `SIGKILL`:
+/// с дочиткой каналов (`_pipeGrace`) закрытие остаётся в пределах 10 с
+/// (design.md change `add-client-process-tree-termination`, D4, D9).
+const _closeBudget = Duration(seconds: 9);
+
 /// Потомок мог унаследовать канал и держать его открытым после выхода
 /// процесса: дочитываем не дольше этого (`agent-core-architecture` §4.6,
 /// шаг 7).
@@ -45,11 +51,19 @@ const _pipeGrace = Duration(seconds: 1);
 /// умолчанию настоящее; тесты передают своё). Логгер приходит в `open`
 /// вместе с `session_id` (`BoundLogger`): транспорт пишет через него
 /// `mcp.server.stderr` (trace) и `mcp.server.closed` (info) с полем `server`.
+///
+/// [hostPaths] — стиль путей хоста, которым путь ядра `cwd` переводится в путь
+/// ОС; хост передаёт тот же экземпляр, что серверу ACP и окружению (design.md
+/// change `unify-host-paths`, D7), по умолчанию — `localHostPaths`.
 final class StdioMcpTransportFactory implements McpTransportFactory {
-  StdioMcpTransportFactory({Map<String, String>? hostEnvironment})
-    : _hostEnvironment = hostEnvironment ?? io.Platform.environment;
+  StdioMcpTransportFactory({
+    Map<String, String>? hostEnvironment,
+    HostPaths? hostPaths,
+  }) : _hostEnvironment = hostEnvironment ?? io.Platform.environment,
+       _hostPaths = hostPaths ?? localHostPaths;
 
   final Map<String, String> _hostEnvironment;
+  final HostPaths _hostPaths;
 
   @override
   Set<String> get transports => const {'stdio'};
@@ -75,6 +89,7 @@ final class StdioMcpTransportFactory implements McpTransportFactory {
       cwd: cwd,
       hostEnvironment: _hostEnvironment,
       logger: logger,
+      hostPaths: _hostPaths,
     );
   }
 }
@@ -99,7 +114,12 @@ final class StdioMcpTransportFactory implements McpTransportFactory {
 /// завершается нормально при любом конце — выход процесса, [close], слишком
 /// длинная строка.
 final class StdioProcessTransport implements McpTransport {
-  StdioProcessTransport._(this._process, this._server, this._logger) {
+  StdioProcessTransport._(
+    this._process,
+    this._server,
+    this._logger,
+    this._tree,
+  ) {
     _incoming = StreamController<String>(
       onPause: () => _stdoutSubscription.pause(),
       onResume: () => _stdoutSubscription.resume(),
@@ -133,20 +153,30 @@ final class StdioProcessTransport implements McpTransport {
     _process.exitCode.then(_complete);
   }
 
-  /// Запускает [server] в [cwd] (путь ядра; на Windows переводится в путь
-  /// хоста). [hostEnvironment] — источник значений allowlist.
+  /// Запускает [server] в [cwd] (путь ядра; переводится в путь хоста по
+  /// [hostPaths], по умолчанию `localHostPaths`). [hostEnvironment] — источник
+  /// значений allowlist. Каталог, непредставимый на хосте, — отказ запуска
+  /// (`spawn failed`), а не запуск в другом каталоге.
   static Future<StdioProcessTransport> start(
     McpStdioServerConfig server, {
     required String cwd,
     required Map<String, String> hostEnvironment,
     required Logger logger,
+    HostPaths? hostPaths,
+    @visibleForTesting ProcessTree processTree = const ProcessTree(),
   }) async {
+    final workingDirectory = (hostPaths ?? localHostPaths).toHost(cwd);
+    if (workingDirectory == null) {
+      throw const McpTransportException(
+        'spawn failed: working directory is not supported',
+      );
+    }
     final io.Process process;
     try {
       process = await io.Process.start(
         server.command,
         server.args,
-        workingDirectory: toHostPath(cwd, windows: io.Platform.isWindows),
+        workingDirectory: workingDirectory,
         environment: {
           for (final name in hostEnvironmentAllowlist)
             name: ?hostEnvironment[name],
@@ -162,12 +192,16 @@ final class StdioProcessTransport implements McpTransport {
       // значения, а их в логах быть не должно (D13).
       throw const McpTransportException('spawn failed: invalid arguments');
     }
-    return StdioProcessTransport._(process, server.name, logger);
+    return StdioProcessTransport._(process, server.name, logger, processTree);
   }
 
   final io.Process _process;
   final String _server;
   final Logger _logger;
+
+  /// Завершение дерева потомков (`codelab_process`, D9); в тестах — с
+  /// подменёнными `ps` и платформой (`ProcessTree.withSeams`).
+  final ProcessTree _tree;
 
   late final StreamController<String> _incoming;
   late final StreamSubscription<List<int>> _stdoutSubscription;
@@ -232,29 +266,66 @@ final class StdioProcessTransport implements McpTransport {
   @override
   Future<void> close() => _closing ??= _shutdown();
 
-  /// EOF → 2 с → `SIGTERM` дереву → 5 с → `SIGKILL` (D9, «Закрытие»).
+  /// EOF → 2 с → `SIGTERM` дереву общим сроком 5 с → `SIGKILL` (D9,
+  /// «Закрытие»; design.md change `add-client-process-tree-termination`, D3,
+  /// D4, D9).
+  ///
+  /// Снимок потомков берётся до EOF, а завершение получает его как есть: после
+  /// выхода корня потомки отданы init, и связи с ним в таблице уже нет. Одна
+  /// ветка [ProcessTree.terminate] заменила прежние две (дерево живого корня и
+  /// потомки, пережившие корень): срок 5 с общий для дерева. Без снимка таблицы
+  /// (нет `ps`, срок, отказ `taskkill`) закрытие не отменяется: EOF корню идёт
+  /// всегда, корень останавливается по handle, а потомки не обойдены — один
+  /// `mcp.server.tree_walk_failed` на закрытие. [close] не бросает и доходит
+  /// до `_done`.
   Future<void> _shutdown() async {
     _closeRequested = true;
+    // Монотонные часы: верхняя граница закрытия не зависит от перевода времени.
+    final watch = Stopwatch()..start();
+    // Ошибка снимка или остановки — один лог на закрытие (D13.9, мера 6).
+    var walkFailed = false;
     // Потомков снимаем ДО закрытия stdin: если корень выйдет по EOF, они
     // отдадутся init, и найти их по дереву уже нельзя. `npx`-обёртка
-    // порождает сервер, который может пережить корень.
-    final family = await descendantsOf(_process.pid);
+    // порождает сервер, который может пережить корень. Снимок берётся по
+    // handle, а не по pid: вышедший раньше корень не должен принять за своё
+    // дерево чужой процесс, получивший его pid (задача 5.2а, D7).
+    final snapshot = await _tree.snapshot(_process);
+    if (snapshot.status == ProcessTreeStatus.failed) walkFailed = true;
     // Не ждём закрытия: при полном канале и сервере, который не читает,
     // `close()` stdin зависло бы навсегда.
     _process.stdin.close().then<void>((_) {}, onError: (Object _) {});
     final exited = await _exitCode(_exitAfterEof);
+    // Корень вышел сам и потомков не было — завершать нечего.
+    final nothingLeft = exited != null && snapshot.descendants.isEmpty;
+    if (!nothingLeft) {
+      final termination = await _tree.terminate(
+        _process,
+        snapshot: snapshot,
+        grace: _exitAfterTerm,
+      );
+      if (termination.snapshot == ProcessTreeStatus.failed) walkFailed = true;
+    }
     if (exited == null) {
-      await terminateTree(_process, grace: _exitAfterTerm);
-      // `terminateTree` шлёт `SIGKILL` и не ждёт выхода.
-      final killed = await _exitCode(_exitAfterKill);
+      // `terminate` шлёт `SIGKILL` и не ждёт выхода. Ожидание не позже 9 с от
+      // начала закрытия: вместе с каналами (1 с) закрытие укладывается в 10 с
+      // (D4).
+      final left = _closeBudget - watch.elapsed;
+      final limit = left < _exitAfterKill ? left : _exitAfterKill;
+      final killed = await _exitCode(limit.isNegative ? Duration.zero : limit);
       if (killed == null) {
         // Процесс не отдаёт код (не должно случаться после SIGKILL): не
         // подвешиваем закрытие сессии.
         unawaited(_complete(null));
       }
     }
-    // Потомки, пережившие корень (проигнорировали EOF): SIGTERM, 5 с, SIGKILL.
-    await terminatePids(family, grace: _exitAfterTerm);
+    if (walkFailed) {
+      // Только имя сервера, без текста ошибки: в нём мог бы быть путь `ps`.
+      _logger.log(
+        LogLevel.warning,
+        'mcp.server.tree_walk_failed',
+        fields: {'server': _server},
+      );
+    }
     await _done.future;
   }
 

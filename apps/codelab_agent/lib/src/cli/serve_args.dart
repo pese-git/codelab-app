@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/args.dart';
+import 'package:codelab_agent_acp/codelab_agent_acp.dart' show WorkspaceRoot;
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_io/codelab_agent_io.dart'
     show
@@ -10,6 +11,7 @@ import 'package:codelab_agent_io/codelab_agent_io.dart'
         before1Note,
         checkConfigFileName,
         codelabHomeOf,
+        localHostPaths,
         maxConfigBytes;
 
 import 'config_cli.dart';
@@ -66,6 +68,7 @@ final class UsageError implements Exception {
 final class ServeOptions {
   const ServeOptions._({
     required this.transport,
+    required this.workspaceRoots,
     required this.host,
     required this.port,
     required this.tokenEnv,
@@ -77,12 +80,19 @@ final class ServeOptions {
     required this.codelabHome,
     required this.configPath,
     required this.debugSecrets,
+    required this.debugLlmErrors,
     required this.flags,
     required this.preconfig,
     required this.environment,
   });
 
   final ServeTransport transport;
+
+  /// Корни оператора в формате ядра. Пусто только без `--local-exec` (D2).
+  final List<WorkspaceRoot> workspaceRoots;
+
+  /// Локальное исполнение невозможно без явно заданных корней.
+  bool get localExec => workspaceRoots.isNotEmpty;
 
   /// Адрес и порт `--ws`; по умолчанию `127.0.0.1:8765`.
   final String host;
@@ -123,6 +133,14 @@ final class ServeOptions {
   /// значения переменной — как не заданная.
   final bool debugSecrets;
 
+  /// Режим диагностики ошибок провайдера: `--debug-llm-errors` или
+  /// `CODELAB_DEBUG_LLM_ERRORS=1` (design.md change `log-provider-error-body`,
+  /// D3). Включает `CoreLlmServices.logProviderErrorBodies`: вслед за
+  /// `llm.provider_error` пишется `llm.provider_error.body` с телом ответа
+  /// после маскирования. Уровень лога режим не меняет; другие значения
+  /// переменной — как не заданная.
+  final bool debugLlmErrors;
+
   /// Слой флагов для `ConfigLoader`: провайдер `cli`, модель, режим, лимит
   /// шагов и логи из флагов (§15.6). Секретов в нём нет: ключ провайдера
   /// назван переменной `api_key_env`.
@@ -159,6 +177,22 @@ final ArgParser _serveParser = ArgParser()
     help: 'Serve one client over stdin/stdout.',
   )
   ..addFlag('ws', negatable: false, help: 'Serve clients over WebSocket.')
+  ..addFlag(
+    'local-exec',
+    negatable: false,
+    help:
+        'Run commands and file operations on this machine. Requires '
+        '--workspace-root. WebSocket requires loopback and a token of at '
+        'least 32 UTF-8 bytes.',
+  )
+  ..addMultiOption(
+    'workspace-root',
+    splitCommas: false,
+    valueHelp: 'dir',
+    help:
+        'Allowed session directory tree for --local-exec (repeatable). '
+        'Does not sandbox commands.',
+  )
   ..addOption('host', defaultsTo: '127.0.0.1', help: 'WebSocket address.')
   ..addOption('port', defaultsTo: '8765', help: 'WebSocket port.')
   ..addOption(
@@ -218,6 +252,14 @@ final ArgParser _serveParser = ArgParser()
         'Log secrets.lookup (name, source, found) for every secret lookup; '
         'never the value (CODELAB_DEBUG_SECRETS=1).',
   )
+  ..addFlag(
+    'debug-llm-errors',
+    negatable: false,
+    help:
+        'Log the masked body of a provider error response as '
+        'llm.provider_error.body; the body may include fragments of the '
+        'request (CODELAB_DEBUG_LLM_ERRORS=1).',
+  )
   ..addOption(
     'max-steps',
     help: 'Model steps per turn, a positive integer (CODELAB_MAX_STEPS).',
@@ -275,6 +317,8 @@ ServeOptions parseServeArgs(
 ServeOptions parseServeResults(
   ArgResults top, {
   required Map<String, String> environment,
+  HostPaths? hostPaths,
+  String? workingDirectory,
 }) {
   final serve = top.command;
   if (serve == null || serve.name != 'serve') {
@@ -292,6 +336,18 @@ ServeOptions parseServeResults(
     throw const UsageError('pass exactly one of --stdio or --ws');
   }
 
+  final host = serve.option('host')!;
+  final localExec = serve.flag('local-exec');
+  final roots = serve.multiOption('workspace-root');
+  if (localExec && roots.isEmpty) {
+    throw const UsageError('--local-exec needs at least one --workspace-root');
+  }
+  if (!localExec && roots.isNotEmpty) {
+    throw const UsageError('--workspace-root requires --local-exec');
+  }
+  if (localExec && ws && !isLoopbackHost(host)) {
+    throw const UsageError(localExecLoopbackError);
+  }
   final port = int.tryParse(serve.option('port')!);
   if (port == null || port < 0 || port > 65535) {
     throw UsageError(
@@ -422,7 +478,11 @@ ServeOptions parseServeResults(
 
   return ServeOptions._(
     transport: stdio ? ServeTransport.stdio : ServeTransport.ws,
-    host: serve.option('host')!,
+    workspaceRoots: List.unmodifiable([
+      for (final root in roots)
+        _workspaceRoot(root, hostPaths ?? localHostPaths, workingDirectory),
+    ]),
+    host: host,
     port: port,
     tokenEnv: serve.option('token-env')!,
     models: models,
@@ -436,6 +496,9 @@ ServeOptions parseServeResults(
     debugSecrets:
         serve.flag('debug-secrets') ||
         environment['CODELAB_DEBUG_SECRETS'] == '1',
+    debugLlmErrors:
+        serve.flag('debug-llm-errors') ||
+        environment['CODELAB_DEBUG_LLM_ERRORS'] == '1',
     flags: flags,
     preconfig: preconfig,
     environment: Map.unmodifiable(environment),
@@ -608,3 +671,48 @@ void _checkMode(String? flag, String? variable) {
 
 String? _nonEmpty(String? value) =>
     value == null || value.isEmpty ? null : value;
+
+/// Одинаковый отказ до и после привязки сокета (add-agent-remote-exec, D3).
+const localExecLoopbackError =
+    '--local-exec over --ws listens only on a loopback address; '
+    'reach it through an SSH tunnel or a TLS reverse proxy';
+
+/// Имена, кроме localhost, не разрешаем через DNS. Фактический адрес
+/// localhost повторно проверяет serveWs (D3).
+bool isLoopbackHost(String host) =>
+    host == 'localhost' ||
+    (InternetAddress.tryParse(host)?.isLoopback ?? false);
+
+/// D2: к каталогу процесса привязываем только относительный путь. Иначе
+/// преобразование в абсолютный путь могло бы скрыть отказ HostPaths (Windows).
+WorkspaceRoot _workspaceRoot(String input, HostPaths paths, String? cwd) {
+  String checked(Result<String, HostPathError> result) => switch (result) {
+    Ok(:final value) => normalizePath('/', value)!,
+    Err(:final error) => throw UsageError(
+      '--workspace-root: ${hostPathRejectionText(error.reason)}',
+    ),
+  };
+
+  var absolute = input;
+  var converted = paths.toCore(input);
+  if (converted case Err(
+    :final error,
+  ) when error.reason == HostPathRejection.notAbsolute) {
+    absolute = '${cwd ?? Directory.current.path}/$input';
+    converted = paths.toCore(absolute);
+  }
+  final path = checked(converted);
+  final directory = Directory(absolute);
+  try {
+    if (!directory.existsSync()) {
+      throw UsageError('--workspace-root $input: not a directory');
+    }
+    // Раскрываем исходный путь: после ссылки ".." может вести в другой каталог.
+    final resolved = checked(
+      paths.toCoreResolved(directory.resolveSymbolicLinksSync()),
+    );
+    return WorkspaceRoot(path: path, resolved: resolved);
+  } on FileSystemException {
+    throw const UsageError('--workspace-root cannot be resolved');
+  }
+}

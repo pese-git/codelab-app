@@ -177,5 +177,6 @@ bool _isService(SessionRecord r) =>
     r is PlanRecord ||
     r is TaskRecord ||
     r is SubagentRecord ||
+    r is JobRecord ||
     r is SessionInfoRecord ||
     r is LabelRecord;

@@ -145,6 +145,19 @@ class WorkbenchMainPane extends StatelessWidget {
             ),
             const SizedBox(height: 12),
           ],
+          if (state.isRemote &&
+              state.connectionStatus == CodeLabConnectionStatus.connected &&
+              connectionMessage != null)
+            InfoBar(
+              title: Text(connectionMessage),
+              action: Button(
+                onPressed: () => openConnectionSettings(context),
+                child: Text(context.l10n.settingsPageConnectionTitle),
+              ),
+              severity: InfoBarSeverity.error,
+            ),
+          if (state.isRemote && cubit.sessionIdForPendingApproval != null)
+            Text(context.l10n.shellRemoteApproval),
           ?secretMigrationBanner,
           // Платформа отказала открыть ссылку из ответа (D5).
           if (state.linkNote case final note?) ...[
@@ -167,12 +180,14 @@ class WorkbenchMainPane extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         CodeLabPromptComposer(
+          key: ValueKey(state.workspaceRevision),
           textFocusNode: WorkbenchFocus.maybeOf(context)?.composerNode,
           enabled: state.isPromptEnabled,
           isSubmitting: state.isPromptSubmitting,
           canCancel: state.canCancel,
           initialPrompt: state.composerDraft,
           draftRevision: state.composerDraftRevision,
+          onDraftPresenceChanged: cubit.reportDraft,
           onSubmit: cubit.submitPrompt,
           onCancel: cubit.cancelTurn,
           commandActions: state.paletteActions,
@@ -384,7 +399,11 @@ class _SessionHeader extends StatelessWidget {
         ? detail
         : null;
     return CodeLabSessionPaneHeader(
-      title: state.currentSessionLabel,
+      title: state.isRemote
+          ? context.l10n.shellRemoteProject(
+              state.selectedProjectPath ?? state.currentSessionLabel,
+            )
+          : state.currentSessionLabel,
       projectName: cwd == null ? null : projectNameOf(cwd),
       projectPath: cwd,
       mode: state.sessionMode,

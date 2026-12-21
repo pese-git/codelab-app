@@ -40,6 +40,7 @@ void main() {
       currentModel: () => 'a/m',
       hasModel: (id) => false,
       setModel: (id) async => id,
+      rename: (raw) async => raw,
       workingDirectory: '/proj',
       commands: () => const [],
       templateNames: const {'review'},

@@ -202,7 +202,7 @@ void main() {
     test('перевод путей в форму хоста переносит extraEntry без изменений', () {
       final view = build([skill('delta', 3), skill('p', 0)]);
 
-      final host = extensionsInHostForm(view, windows: true);
+      final host = extensionsInHostForm(view, hostPaths: HostPaths.windows);
 
       final root = row(host, 'delta').root;
       expect(root.path, isNot('/r/u/.claude/skills'));

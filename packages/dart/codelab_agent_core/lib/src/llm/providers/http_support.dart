@@ -8,6 +8,7 @@ import '../errors.dart';
 import '../overflow.dart';
 import '../provider_config.dart';
 import '../stream_state.dart';
+import 'provider_error_log.dart';
 
 /// HTTP layer shared by the provider adapters: error classes (§2.9),
 /// error texts, `Retry-After` (§2.10.4), manual same-origin redirects and
@@ -98,9 +99,26 @@ LlmErrorClass classifyException(Object error) {
   return LlmErrorClass.unknown;
 }
 
-/// `<provider> <status>: <message>`; the body is cut to
-/// [maxErrorBodyLength] characters and [secrets] are replaced with
-/// `[REDACTED]` (design.md, D7).
+/// `<provider> <status>: <message>[ (upstream: <upstream>)][: <reason>]`
+/// (`agent-core-architecture` §2.9; design.md change
+/// `log-provider-error-body`, D9).
+///
+/// Почему: шлюз (OpenRouter) на отказ вышестоящего провайдера отвечает
+/// общим `Provider returned error`, а настоящая причина лежит в
+/// `error.metadata.raw`. Пользователь должен видеть её в ленте, как в
+/// Claude Code, не получая сырого тела (D1, D5).
+///
+/// Для чего: единственная точка, строящая `errorMessage` HTTP-ошибки.
+/// `<message>` — `error.message` (иначе тело или `HTTP <status>`), не длиннее
+/// [maxErrorBodyLength]; `<upstream>` — `metadata.provider_name` проверенного
+/// формата; `<reason>` — только поле сообщения из `raw` (`extractReason`),
+/// замаскированное и обрезанное до 500 символов. Статус остаётся в начале:
+/// на него опираются `isContextOverflow` и `isPairingError`.
+///
+/// Секреты: точные значения [secrets] вычищаются из всей строки
+/// (`[REDACTED]`); шаблоны §12.4 и `maskUrl` применяются только к
+/// `<reason>`, верхний `<message>` ими не затрагивается (Q6: прежние тексты
+/// ошибок не меняются).
 String describeHttpError(
   String provider,
   int status,
@@ -115,10 +133,43 @@ String describeHttpError(
   if (message.length > maxErrorBodyLength) {
     message = '${message.substring(0, maxErrorBodyLength)}…';
   }
-  if (message.contains('prompt_cache_key')) {
-    message = '$message (set providers.$provider.prompt_cache_key: false)';
+  final tail = _upstreamAndReason(info.object, message, secrets);
+  var text = '$provider $status: $message${tail.text}';
+  if ('$message${tail.reason}'.contains('prompt_cache_key')) {
+    text = '$text (set providers.$provider.prompt_cache_key: false)';
   }
-  return redactSecrets('$provider $status: $message', secrets);
+  return redactSecrets(text, secrets);
+}
+
+/// ` (upstream: <upstream>)` и `: <reason>` по объекту ошибки [error]
+/// (`error` тела HTTP-ответа или события потока). Причина опускается, если
+/// пуста, совпадает с [message] или входит в него.
+({String text, String? reason}) _upstreamAndReason(
+  Map<String, Object?>? error,
+  String message,
+  Iterable<String> secrets,
+) {
+  final upstream = upstreamOf(error, secrets);
+  final upstreamPart = upstream == null ? '' : ' (upstream: $upstream)';
+  String? reason;
+  if (error?['metadata'] case final Map<String, Object?> metadata) {
+    final extracted = extractReason(metadata['raw']);
+    if (extracted != null) {
+      final masked = maskReasonText(
+        extracted.text,
+        secrets,
+        limit: extracted.limit,
+        ellipsis: extracted.limit == reasonLimit,
+      );
+      if (masked.isNotEmpty && masked != message && !message.contains(masked)) {
+        reason = masked;
+      }
+    }
+  }
+  return (
+    text: '$upstreamPart${reason == null ? '' : ': $reason'}',
+    reason: reason,
+  );
 }
 
 /// Replaces every non-empty value of [secrets] in [text].
@@ -331,31 +382,60 @@ Stream<String> responseText(
 }
 
 /// Reads an error body, keeping at most [maxErrorBodyLength] × 2 characters.
-Future<String> readErrorBody(http.StreamedResponse response) async {
+Future<String> readErrorBody(http.StreamedResponse response) async =>
+    (await readErrorBodyBounded(response)).text;
+
+/// [readErrorBody] с признаком обрезки: `truncated`, когда после предела
+/// пришёл ещё хотя бы один кусок и он отброшен (тело ровно в предел целое) (поле `body_truncated` записи
+/// `llm.provider_error`, design.md change `log-provider-error-body`, D2).
+Future<({String text, bool truncated})> readErrorBodyBounded(
+  http.StreamedResponse response,
+) async {
+  const limit = maxErrorBodyLength * 2;
   final buffer = StringBuffer();
+  var truncated = false;
   await for (final chunk in response.stream.transform(
     const Utf8Decoder(allowMalformed: true),
   )) {
-    if (buffer.length < maxErrorBodyLength * 2) {
+    if (buffer.length < limit) {
       buffer.write(chunk);
+    } else if (chunk.isNotEmpty) {
+      // Усечено, только если после предела пришёл ещё кусок: тело ровно в
+      // предел целое.
+      truncated = true;
     }
   }
-  return buffer.toString();
+  return (text: buffer.toString(), truncated: truncated);
 }
 
 /// Fails [state] when [response] is not a `200` event stream: an HTTP
 /// error status (§2.9) or another content type (a JSON `error` object takes
 /// its class, anything else is `badRequest`). Returns whether the stream
 /// can be read.
+///
+/// [log] — запись `llm.provider_error` (D2) и, в режиме диагностики,
+/// `llm.provider_error.body` (D3); пишется до `state.fail`, на уже
+/// прочитанном теле. `null` — без записи.
 Future<bool> acceptEventStream(
   http.StreamedResponse response,
   ProviderStreamState state,
-  ProviderConfig config,
-) async {
+  ProviderConfig config, {
+  ProviderErrorLog? log,
+}) async {
   if (response.statusCode != 200) {
-    final body = await readErrorBody(response);
+    final read = await readErrorBodyBounded(response);
+    final body = read.text;
+    final errorClass = classifyHttpError(response.statusCode, body);
+    log?.write(
+      source: 'http',
+      status: response.statusCode,
+      errorClass: errorClass,
+      body: body,
+      error: errorObjectOf(body),
+      readTruncated: read.truncated,
+    );
     state.fail(
-      classifyHttpError(response.statusCode, body),
+      errorClass,
       describeHttpError(
         config.name,
         response.statusCode,
@@ -370,18 +450,59 @@ Future<bool> acceptEventStream(
   if (contentType.toLowerCase().contains('text/event-stream')) {
     return true;
   }
-  final body = await readErrorBody(response);
+  final read = await readErrorBodyBounded(response);
+  final body = read.text;
   final error = errorObjectOf(body);
+  final errorClass = error != null
+      ? classifyStreamError(error)
+      : LlmErrorClass.badRequest;
+  log?.write(
+    source: 'http',
+    status: response.statusCode,
+    errorClass: errorClass,
+    body: body,
+    error: error,
+    readTruncated: read.truncated,
+  );
   if (error != null) {
-    state.fail(classifyStreamError(error), streamErrorText(config, error));
+    state.fail(errorClass, streamErrorText(config, error));
   } else {
     state.fail(
-      LlmErrorClass.badRequest,
+      errorClass,
       'endpoint did not return an event stream '
       '(content-type: $contentType); check baseUrl',
     );
   }
   return false;
+}
+
+/// Завершает [state] ошибкой, пришедшей внутри потока (SSE-событие `error`
+/// Anthropic или чанк с `error` OpenAI-совместимого API; design.md, D7).
+///
+/// Почему общая точка: класс ([classifyStreamError]) и текст
+/// ([streamErrorText]) уже общие для обоих адаптеров, поэтому и запись
+/// `llm.provider_error` (`source: stream`, `http_status: 200`) встаёт сюда,
+/// а не в каждую ветку адаптера. Класс и решение о повторе не меняются
+/// (LLM-8): меняются только текст и лог.
+///
+/// [event] — JSON события или чанка целиком: он и есть «тело» записи.
+void failStreamError(
+  ProviderStreamState state,
+  ProviderConfig config,
+  Map<String, Object?> error,
+  Object? event, {
+  ProviderErrorLog? log,
+}) {
+  final errorClass = classifyStreamError(error);
+  log?.write(
+    source: 'stream',
+    status: 200,
+    errorClass: errorClass,
+    body: jsonEncode(event ?? {'error': error}),
+    contentType: 'text/event-stream',
+    error: error,
+  );
+  state.fail(errorClass, streamErrorText(config, error));
 }
 
 /// The `error` object of a JSON body, if any.
@@ -397,14 +518,20 @@ Map<String, Object?>? errorObjectOf(String body) {
   return null;
 }
 
-/// `<provider>: <message>` of an error object inside a stream, redacted.
-String streamErrorText(
-  ProviderConfig config,
-  Map<String, Object?> error,
-) => redactSecrets(
-  '${config.name}: ${error['message'] ?? error['type'] ?? 'provider error'}',
-  config.secrets,
-);
+/// `<provider>: <message>[ (upstream: <upstream>)][: <reason>]` of an
+/// error object inside a stream or of a `200` JSON body, redacted.
+///
+/// Форма без статуса: HTTP-ответ был `200`, и `isContextOverflow`
+/// (`^\S+ (400|413|422): `) на такую ошибку по-прежнему не срабатывает
+/// (design.md change `log-provider-error-body`, D7, D9). `<message>` —
+/// `error.message`, иначе `error.type`, иначе `provider error`;
+/// `<upstream>` и `<reason>` строятся по тем же правилам, что у
+/// [describeHttpError].
+String streamErrorText(ProviderConfig config, Map<String, Object?> error) {
+  final message = '${error['message'] ?? error['type'] ?? 'provider error'}';
+  final tail = _upstreamAndReason(error, message, config.secrets);
+  return redactSecrets('${config.name}: $message${tail.text}', config.secrets);
+}
 
 /// `{baseUrl}/{path}` whether or not [base] ends with `/`.
 Uri endpointOf(Uri base, String path) {
@@ -424,7 +551,7 @@ LlmErrorClass? _anthropicClass(String? type) => switch (type) {
 /// "code"}}`) and of Anthropic bodies (`{"type": "error", "error": {"type",
 /// "message"}}`).
 final class _ErrorInfo {
-  const _ErrorInfo({this.message, this.type, this.code});
+  const _ErrorInfo({this.message, this.type, this.code, this.object});
 
   factory _ErrorInfo.parse(String body) {
     try {
@@ -451,11 +578,16 @@ final class _ErrorInfo {
     message: error['message'] is String ? error['message']! as String : null,
     type: error['type'] is String ? error['type']! as String : null,
     code: error['code'] is String ? error['code']! as String : null,
+    object: error,
   );
 
   final String? message;
   final String? type;
   final String? code;
+
+  /// Объект `error` целиком: из него читаются `metadata.provider_name` и
+  /// `metadata.raw` (D9); `null` у тела без объекта `error`.
+  final Map<String, Object?>? object;
 
   bool isOverflow(String body) =>
       code == 'context_length_exceeded' || hasOverflowPhrase(message ?? body);

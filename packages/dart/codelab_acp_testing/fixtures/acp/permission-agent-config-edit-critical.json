@@ -1,0 +1,306 @@
+{
+  "id": "acp/permission-agent-config-edit-critical",
+  "spec": [
+    "08-Tool Calls.md#requesting-permission",
+    "15-Extensibility.md#the-_meta-field",
+    "08-Tool Calls.md#diffs",
+    "09-File System.md#reading-files"
+  ],
+  "description": "PERM-11 в bypass: write запрашивает разрешение на создание конфигурации с меткой критичности и diff. После отказа записи нет.",
+  "extensions": [
+    "critical",
+    "outcome"
+  ],
+  "setup": {
+    "cwd": "/work/demo",
+    "profile": "agent-serve",
+    "mode": "bypass"
+  },
+  "llm": {
+    "model": {
+      "provider": "scripted",
+      "modelId": "scripted-1",
+      "contextWindow": 32768
+    },
+    "steps": [
+      {
+        "expect": {
+          "lastMessage": {
+            "role": "user",
+            "$textContains": ".codelab/config.yaml"
+          }
+        },
+        "reply": [
+          {
+            "toolCall": {
+              "id": "call_1",
+              "name": "write",
+              "arguments": {
+                "path": ".codelab/config.yaml",
+                "content": "# Config\n"
+              }
+            }
+          }
+        ],
+        "stopReason": "toolUse"
+      },
+      {
+        "expect": {
+          "toolResult": {
+            "toolCallId": "call_1",
+            "isError": true
+          }
+        },
+        "reply": [
+          {
+            "text": "Понял."
+          }
+        ],
+        "stopReason": "stop"
+      }
+    ]
+  },
+  "frames": [
+    {
+      "dir": "c2a",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": {
+          "$capture": "promptId"
+        },
+        "method": "session/prompt",
+        "params": {
+          "sessionId": "${sessionId}",
+          "prompt": [
+            {
+              "type": "text",
+              "text": "Создай .codelab/config.yaml"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "note": "present() строит diff: файл читается через клиента",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": {
+          "$capture": "read1"
+        },
+        "method": "fs/read_text_file",
+        "params": {
+          "$partial": {
+            "sessionId": "${sessionId}",
+            "path": "${cwd}/.codelab/config.yaml"
+          }
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "note": "файла нет: клиент отвечает -32002 (09-File System.md)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "${read1}",
+        "error": {
+          "code": -32002,
+          "message": "Resource not found",
+          "data": {
+            "$any": {
+              "kind": "resourceNotFound",
+              "message": "No such file: ${cwd}/.codelab/config.yaml"
+            }
+          }
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_1",
+            "title": {
+              "$contains": ".codelab/config.yaml"
+            },
+            "kind": "edit",
+            "status": "pending",
+            "rawInput": {
+              "path": ".codelab/config.yaml",
+              "content": "# Config\n"
+            },
+            "locations": [
+              {
+                "path": "${cwd}/.codelab/config.yaml"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "note": "новый файл: diff без oldText (08-Tool Calls.md, Diffs)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": {
+          "$capture": "permId"
+        },
+        "method": "session/request_permission",
+        "params": {
+          "sessionId": "${sessionId}",
+          "toolCall": {
+            "toolCallId": "call_1",
+            "title": {
+              "$contains": ".codelab/config.yaml"
+            },
+            "kind": "edit",
+            "status": "pending",
+            "rawInput": {
+              "path": ".codelab/config.yaml",
+              "content": "# Config\n"
+            },
+            "locations": [
+              {
+                "path": "${cwd}/.codelab/config.yaml"
+              }
+            ],
+            "content": [
+              {
+                "type": "content",
+                "content": {
+                  "type": "text",
+                  "text": "agent configuration: .codelab/config.yaml"
+                }
+              },
+              {
+                "type": "diff",
+                "path": "${cwd}/.codelab/config.yaml",
+                "newText": "# Config\n"
+              }
+            ],
+            "_meta": {
+              "codelab": {
+                "critical": true,
+                "label": "write to agent configuration"
+              }
+            }
+          },
+          "options": [
+            {
+              "optionId": "allow_once",
+              "name": "Allow once",
+              "kind": "allow_once"
+            },
+            {
+              "optionId": "reject_once",
+              "name": "Reject",
+              "kind": "reject_once"
+            },
+            {
+              "optionId": "reject_always",
+              "name": "Always reject .codelab/config.yaml",
+              "kind": "reject_always"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "${permId}",
+        "result": {
+          "outcome": {
+            "outcome": "selected",
+            "optionId": "reject_once"
+          }
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_1",
+            "status": "failed",
+            "content": [
+              {
+                "type": "content",
+                "content": {
+                  "type": "text",
+                  "text": {
+                    "$contains": "rejected"
+                  }
+                }
+              }
+            ],
+            "_meta": {
+              "codelab": {
+                "outcome": "rejected"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {
+              "type": "text",
+              "text": "Понял."
+            }
+          }
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "note": "агент может назвать сессию после первого хода",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${sessionId}",
+          "update": {
+            "sessionUpdate": "session_info_update",
+            "title": {
+              "$any": "Fixture"
+            },
+            "updatedAt": "<ts>"
+          }
+        }
+      },
+      "optional": true
+    },
+    {
+      "dir": "a2c",
+      "note": "ответ последним кадром хода (ACP-3)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "${promptId}",
+        "result": {
+          "stopReason": "end_turn"
+        }
+      }
+    }
+  ]
+}

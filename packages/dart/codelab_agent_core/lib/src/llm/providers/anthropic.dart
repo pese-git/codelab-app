@@ -13,6 +13,7 @@ import '../stream_function.dart';
 import '../stream_state.dart';
 import '../usage.dart';
 import 'http_support.dart';
+import 'provider_error_log.dart';
 
 /// Adapter of the Anthropic Messages API with streaming
 /// (`agent-core-architecture` §2.8).
@@ -53,6 +54,9 @@ final class _AnthropicTurn {
   /// Block index of the provider → our block index.
   final _blocks = <int, int>{};
 
+  /// Запись об ошибке провайдера этой попытки (design.md, D2, D7).
+  ProviderErrorLog? _log;
+
   Future<void> run(LlmContext context, CancelToken? cancel) async {
     final response = await sendStreaming(
       services.httpClient,
@@ -74,7 +78,15 @@ final class _AnthropicTurn {
       cancel: cancel,
       providerName: config.name,
     );
-    if (!await acceptEventStream(response, state, config)) {
+    _log = ProviderErrorLog(
+      logger: services.logger,
+      config: config,
+      model: model,
+      logBodies: services.logProviderErrorBodies,
+      logFields: context.logFields,
+      responseHeaders: response.headers,
+    );
+    if (!await acceptEventStream(response, state, config, log: _log)) {
       return;
     }
 
@@ -157,7 +169,7 @@ final class _AnthropicTurn {
         final error = data['error'] is Map<String, Object?>
             ? data['error']! as Map<String, Object?>
             : const <String, Object?>{};
-        state.fail(classifyStreamError(error), streamErrorText(config, error));
+        failStreamError(state, config, error, data, log: _log);
         return false;
       default:
         services.logger.log(

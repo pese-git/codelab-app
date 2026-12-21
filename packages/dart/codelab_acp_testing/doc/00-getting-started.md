@@ -61,13 +61,13 @@ fvm dart test test/matcher_test.dart -n 'unordered'
 
 `melos run protocol-conformance` корпус не проигрывает: он запускает только тесты `codelab_acp_protocol`.
 
-Прогон всего корпуса встроенным агентом занимает около 17 секунд и без ключей провайдеров, так как модель — сценарий из самой фикстуры. Итог на 2026-11-25: 85 фикстур дают 50 `PASS`, 0 `FAIL`, 35 `SKIP`. Пропуски объяснены в отчёте:
+Прогон всего корпуса встроенным агентом занимает около 17 секунд и без ключей провайдеров, так как модель — сценарий из самой фикстуры. Итог на 2026-12-08: 89 фикстур дают 50 `PASS`, 0 `FAIL`, 39 `SKIP`. Пропуски объяснены в отчёте:
 
 | Сколько | Причина в строке `SKIP` |
 |---|---|
 | 18 | `embedded: setup.config cannot be played by the embedded agent` |
 | 8 | `setup.mcp cannot be passed to the agent process` |
-| 4 | `embedded: setup.sessions cannot be played by the embedded agent` |
+| 8 | `embedded: setup.sessions cannot be played by the embedded agent` |
 | 3 | `… has roles [client] without "agent"` |
 | 2 | `… has setup.transport: the transport driver of codelab-agent plays it against the binary process` |
 

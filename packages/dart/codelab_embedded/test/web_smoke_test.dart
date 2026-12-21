@@ -17,6 +17,7 @@ void main() {
     expect(report.transportState, AcpTransportState.idle);
     expect(report.unknownSessionStatus, isNull);
     expect(report.agentVersion, isNotEmpty);
+    expect(report.launcherPid, 42);
     expect(report.mcpStates, [
       'x:connecting',
       'x:connected',

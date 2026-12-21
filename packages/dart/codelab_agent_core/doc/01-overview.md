@@ -8,7 +8,7 @@
 
 Поэтому ядро написано на чистом Dart: без `dart:io`, `dart:isolate`, `dart:ffi`, `dart:html`, без Flutter и без пакетов протокола ACP (PKG-1). Один и тот же код работает в процессе `codelab-agent`, внутри приложения и CLI как встроенный агент и в браузере (проверяет `melos run web-compile`, см. [`../AGENTS.md`](../AGENTS.md)).
 
-Зависимости ядра ограничены allowlist PKG-2: `async`, `collection`, `crypto`, `http`, `meta` (`pubspec.yaml`). `http` нужен только ради интерфейса `Client`: само ядро клиент не создаёт, как и часы, случайность и идентификаторы (PKG-6).
+Зависимости ядра ограничены allowlist PKG-2: `async`, `collection`, `crypto`, `http`, `meta`, `path` (`pubspec.yaml`). `http` нужен только ради интерфейса `Client`: само ядро клиент не создаёт, как и часы, случайность и идентификаторы (PKG-6). `path` импортирует один файл, `lib/src/env/host_paths.dart` (правило сторожа).
 
 ## Шесть понятий и где они в коде
 
@@ -42,7 +42,7 @@
 
 | Пакет | Ответственность | Зависит от (`dependencies`) |
 |---|---|---|
-| `codelab_agent_core` | ядро: модель, цикл, инструменты, разрешения, сессии, сжатие, конфигурация как данные, порты | `async`, `collection`, `crypto`, `http`, `meta` |
+| `codelab_agent_core` | ядро: модель, цикл, инструменты, разрешения, сессии, сжатие, конфигурация как данные, порты | `async`, `collection`, `crypto`, `http`, `meta`, `path` |
 | `codelab_agent_io` | реализации портов на `dart:io`: `LocalExecutionEnv`, `JsonlSessionStore`, `ConfigLoader` и `FileConfigSource`, хранилища секретов, `ProjectFilesLoader`, stdio-транспорт MCP; общие подкоманды `config`, `provider`, `mcp`, `secret` | ядро, `yaml`, `yaml_edit`, `async`, `meta` |
 | `codelab_agent_mcp` | MCP-клиент без `dart:io`: JSON-RPC, streamable HTTP на внедрённом `http.Client`, проекция MCP-инструментов в инструменты ядра (`McpClientConnector`) | ядро, `http`, `async`, `meta` |
 | `codelab_agent_acp` | ACP-сервер: проекция `AgentRuntime` в протокол (`AcpAgentServer`), клиентские реализации `ExecutionEnv` и `PermissionGate` | ядро, `codelab_acp_protocol`, `codelab_acp_transports`, `async`, `meta` |
@@ -104,9 +104,9 @@ flowchart TB
 
 | Каталог | Ответственность |
 |---|---|
-| `util/` | `Clock`, `IdGenerator`, `Logger`, `Result` (`Ok`/`Err`), канонический JSON, POSIX-пути. Внедряемые часы, идентификаторы и журнал — единственные источники времени и случайности ядра |
+| `util/` | `Clock`, `IdGenerator`, `Logger`, `Result` (`Ok`/`Err`), канонический JSON, POSIX-пути ядра (`normalizePath`, `parentOf` и соседи работают только с формой `/…` и форму ОС не разбирают). Внедряемые часы, идентификаторы и журнал — единственные источники времени и случайности ядра |
 | `cancel/` | кооперативная отмена: `CancelTokenSource` у владельца операции, `CancelToken` у исполнителя; причины отмены (`UserCancel`, `WatchdogFired`, `StorageFailure`, `ShutdownCancel`) |
-| `env/` | порт `ExecutionEnv` (файлы и процессы), `BoundedEnv` (ограничение рабочей папкой), `MemoryExecutionEnv`, `ListingOverlayEnv` (листинг каталога из другого окружения) |
+| `env/` | порт `ExecutionEnv` (файлы и процессы), `BoundedEnv` (ограничение рабочей папкой), `MemoryExecutionEnv`, `ListingOverlayEnv` (листинг каталога из другого окружения), `HostPaths` (перевод путей хоста и ядра: `toCore`, `toCoreResolved`, `toHost`; `hostPathRejectionText` — причина отказа словами без пути для stderr, `-32602` и диагностик; вызывают только границы, цикл и инструменты — нет) |
 
 ### Модель
 
@@ -122,9 +122,9 @@ flowchart TB
 | `tools/` | контракт `AgentTool`, `ToolRegistry`, единая точка исполнения `ToolCallExecutor`, проверка аргументов, блокировки путей, усечение вывода, ограда недоверенного текста; `builtin/` — `read`, `write`, `edit`, `ls`, `search`, `exec`, `skill`; `tasks/` — список задач и инструменты `task_*` |
 | `permissions/` | `PermissionPolicy` (первый хук `beforeToolCall`), режимы и уровни инструментов, `PermissionGate`, шаблоны путей и команд, защита файлов конфигурации агента |
 | `subagents/` | инструмент `agent`: потомок — обычная сессия со своим журналом и лимитами; `SubagentPermissionGate` ведёт его вопросы в шлюз корня |
-| `skills/` | каталог навыков (`SKILL.md`), активные навыки сессии, команды `skill:*` |
+| `skills/` | каталог навыков (`SKILL.md`), активные навыки сессии, команды `skill:*`. `isAbsoluteSkillRoot` и `isRelativeSkillRoot` (`skill_root_entry.dart`) решают, абсолютный ли элемент `skills.extra_roots`, по `HostPaths`, который передаёт вызывающий (адаптер `codelab_agent_io` или мост `codelab_setup`): параметр обязателен, ядро ОС не угадывает и сами функции не вызывает |
 | `mcp/` | только порты и данные MCP: `McpConnector`, `McpServerConfig`, правило имён инструментов, `McpStatusPort`; протокол MCP — в `codelab_agent_mcp` |
-| `commands/` | слэш-команды: встроенные (`/compact`, `/mode`, `/model`, `/status`, `/usage`, `/config`, `/mcp`, `/help`), шаблоны проекта, разбор аргументов |
+| `commands/` | слэш-команды: встроенные (`/compact`, `/mode`, `/model`, `/status`, `/usage`, `/config`, `/mcp`, `/rename`, `/help`), шаблоны проекта, разбор аргументов |
 
 ### Состояние
 
@@ -141,7 +141,7 @@ flowchart TB
 | `prompts/` | шаблоны и сборка системного промпта по секциям; `prompts.g.dart` генерируется из `prompts/**/*.md` скриптом `tool/gen_prompts.dart` |
 | `project/` | порт файлов проекта (`ProjectFilesSource`): `AGENTS.md`, шаблоны команд, определения агентов; сборка контекста проекта для промпта |
 | `agents/` | определение агента (`AgentDefinition`): разбор файла с frontmatter |
-| `config/` | модель конфигурации как данные: `CoreConfig`, схема ключей, слияние слоёв, проверка, доверие проектам, перезагрузка; без файлов и разборщиков YAML (CFG-5) |
+| `config/` | модель конфигурации как данные: `CoreConfig`, схема ключей, слияние слоёв, проверка, доверие проектам, перезагрузка; без файлов и разборщиков YAML (CFG-5). Пути в слое — только пути ядра: `isAbsolutePath` считает абсолютным путь, который начинается с `/`, а `pathComponents` и `samePath` режут строку только по `/` (`\` — обычный символ имени, `C:\proj` и `\work` — относительные строки). Путь хоста в эту форму переводит адаптер через `HostPaths`; `samePath` экспортирует основной барель, `isAbsolutePath` и `pathComponents` — внутренние |
 | `secrets/` | порт `SecretStore` и `SecretResolver` — единственный путь к значению секрета; `${secret:…}` в конфигурации |
 
 ### Сборка

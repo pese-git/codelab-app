@@ -31,6 +31,11 @@ import 'agents_pane_data.dart';
 typedef ApprovalOptionChosen =
     void Function(PendingApprovalView approval, String optionId);
 
+/// Нажатие «Stop» в строке вызова [toolCallId] (design D21 change
+/// `stream-background-job-output`). Сессию подставляет хост при сборке ленты:
+/// строка остановки другой сессии не должна попасть в показываемую.
+typedef StopBackgroundJob = void Function(ToolCallId toolCallId);
+
 CodeLabConnectionStatus connectionStatusOf(ConnectionView connection) =>
     switch (connection) {
       Disconnected() => CodeLabConnectionStatus.disconnected,
@@ -56,6 +61,7 @@ const _promptTitleMaxLength = 60;
 CodeLabSessionListItem sessionListItemOf(
   AcpSession session, {
   required AppLocalizations l10n,
+  SessionRowOrganization organization = SessionRowOrganization.none,
 }) {
   final title = session.title?.trim().isNotEmpty == true
       ? session.title!.trim()
@@ -66,7 +72,61 @@ CodeLabSessionListItem sessionListItemOf(
     status: _sessionStatusOf(session.status),
     subtitle: session.cwd,
     updatedLabel: l10n.workbenchSessionActive,
+    pinned: organization.pinned,
+    archived: organization.archived,
+    unread: organization.unread,
+    canRename: organization.canRename,
+    canArchive: organization.canArchive,
+    canDelete: organization.canDelete,
   );
+}
+
+/// Организация строки сайдбара: признаки закрепления, архива, «непрочитано» и
+/// доступности пунктов меню (change `add-session-management-actions`, D4, D9,
+/// D21).
+///
+/// Почему отдельный тип: признаки выводит ядро клиента (`SessionView` у
+/// загруженной сессии, `SessionSummaryView` у не загруженной), а хост их только
+/// переносит в [CodeLabSessionListItem]; свою политику («можно ли удалить»,
+/// «чьё это состояние») хост не вычисляет. Для чего: единый вход обоих
+/// маппера-ов строки. Как использовать: [SessionRowOrganization.ofView] и
+/// [SessionRowOrganization.ofSummary] — единственные места чтения признаков.
+final class SessionRowOrganization {
+  const SessionRowOrganization({
+    this.pinned = false,
+    this.archived = false,
+    this.unread = false,
+    this.canRename = false,
+    this.canArchive = false,
+    this.canDelete = false,
+  });
+
+  /// Признаки загруженной сессии — из её `SessionView`.
+  SessionRowOrganization.ofView(SessionView view)
+    : pinned = view.isPinned,
+      archived = view.isArchived,
+      unread = view.isUnread,
+      canRename = view.canRename,
+      canArchive = view.canArchive,
+      canDelete = view.canDelete;
+
+  /// Признаки не загруженной строки — из её `SessionSummaryView` (D21).
+  SessionRowOrganization.ofSummary(SessionSummaryView summary)
+    : pinned = summary.isPinned,
+      archived = summary.isArchived,
+      unread = summary.isUnread,
+      canRename = summary.canRename,
+      canArchive = summary.canArchive,
+      canDelete = summary.canDelete;
+
+  static const none = SessionRowOrganization();
+
+  final bool pinned;
+  final bool archived;
+  final bool unread;
+  final bool canRename;
+  final bool canArchive;
+  final bool canDelete;
 }
 
 String? _firstPromptTitle(AcpSession session) {
@@ -92,6 +152,7 @@ CodeLabSessionListItem sessionListItemOfSummary(
   SessionSummaryView summary, {
   required AppLocalizations l10n,
 }) {
+  final organization = SessionRowOrganization.ofSummary(summary);
   final title = summary.title?.trim();
   final updated = summary.updatedAt?.toLocal();
   return CodeLabSessionListItem(
@@ -104,6 +165,12 @@ CodeLabSessionListItem sessionListItemOfSummary(
     updatedLabel: updated == null
         ? null
         : l10n.workbenchSessionUpdated(_minuteOf(updated)),
+    pinned: organization.pinned,
+    archived: organization.archived,
+    unread: organization.unread,
+    canRename: organization.canRename,
+    canArchive: organization.canArchive,
+    canDelete: organization.canDelete,
   );
 }
 
@@ -157,6 +224,8 @@ List<CodeLabTranscriptRow> transcriptRowsOf(
   required AppLocalizations l10n,
   bool isRunning = false,
   VoidCallback? onRetry,
+  StopBackgroundJob? onStopBackground,
+  bool Function(ToolCallId toolCallId)? isStoppingBackground,
 }) {
   final lastErrorIndex = transcript.lastIndexWhere(
     (item) => item is NoticeItem && item.kind == NoticeKind.error,
@@ -240,6 +309,8 @@ List<CodeLabTranscriptRow> transcriptRowsOf(
           approvalsEnabled: approvalsEnabled,
           onApprovalSelected: onApprovalSelected,
           l10n: l10n,
+          onStopBackground: onStopBackground,
+          isStoppingBackground: isStoppingBackground,
         ),
       },
   ];
@@ -314,6 +385,8 @@ CodeLabToolCallRow _toolCallRowOf(
   required bool approvalsEnabled,
   required ApprovalOptionChosen onApprovalSelected,
   required AppLocalizations l10n,
+  StopBackgroundJob? onStopBackground,
+  bool Function(ToolCallId toolCallId)? isStoppingBackground,
   bool nested = false,
 }) {
   final view = ToolRowFormatter.format(call, cwd: cwd);
@@ -331,8 +404,16 @@ CodeLabToolCallRow _toolCallRowOf(
     approvalsEnabled: approvalsEnabled,
     onApprovalSelected: onApprovalSelected,
     l10n: l10n,
+    onStopBackground: onStopBackground,
+    isStoppingBackground: isStoppingBackground,
     nested: true,
   );
+  // Доступность остановки решает ядро клиента (`canStopBackground`, D13,
+  // D17), маппер только переводит подпись и привязывает действие к вызову
+  // (D21): виджет не знает ни `jobId`, ни ACP.
+  final canStop =
+      onStopBackground != null && (details?.canStopBackground ?? false);
+  final toolCallId = call.toolCallId;
   return CodeLabToolCallRow(
     id: id,
     status: _toolCallStatusOf(details?.status ?? ToolCallStatusView.queued),
@@ -377,6 +458,17 @@ CodeLabToolCallRow _toolCallRowOf(
             l10n: l10n,
           ),
     awaitsRootDecision: waitsRootDecision,
+    terminals: [
+      for (final terminal in details?.terminals ?? const <TerminalOutputView>[])
+        _terminalOf(terminal, l10n),
+      // Вывод фоновой задачи агента — тот же блок после терминалов STO; на
+      // практике у вызова есть только один из двух источников (D21).
+      if (details?.backgroundOutput case final output?)
+        _backgroundOutputOf(output, l10n),
+    ],
+    stopLabel: canStop ? l10n.toolCallStopBackground : null,
+    onStop: canStop ? () => onStopBackground(toolCallId) : null,
+    stopping: canStop && (isStoppingBackground?.call(toolCallId) ?? false),
     // Одобрения потомков — блоки под строкой корня (D27 п. 4, D43 п. 2).
     childApprovals: [
       for (final child in call.childApprovals)
@@ -404,6 +496,75 @@ CodeLabToolCallRow _toolCallRowOf(
         },
     ].nonNulls.toList(),
   );
+}
+
+/// Блок терминала строки вызова (D9 change
+/// `show-terminal-output-in-tool-call`): kit даёт очищенный текст и статус,
+/// маппер — переведённые заголовок и пометку и деление на строки. Хвостовой
+/// перевод строки не даёт пустой последней строки; виджет сам решает, что
+/// показывать свёрнутым.
+CodeLabToolCallTerminal _terminalOf(
+  TerminalOutputView view,
+  AppLocalizations l10n,
+) => switch (view) {
+  TerminalOutputViewUnavailable() => CodeLabToolCallTerminal(
+    title: l10n.toolCallTerminalUnavailable,
+    running: false,
+  ),
+  TerminalOutputViewAvailable(:final text, :final truncated, :final status) =>
+    CodeLabToolCallTerminal(
+      title: _terminalStatusTitleOf(status, l10n),
+      running: status is TerminalStatusViewRunning,
+      note: truncated ? l10n.toolCallTerminalOutputOmitted : null,
+      lines: _terminalLinesOf(text),
+    ),
+};
+
+/// Блок вывода фоновой задачи агента: те же заголовки и пометка, что у
+/// терминала (D21), текст уже очищен ядром клиента (D20), цвета SGR не
+/// показываются (Q9a).
+CodeLabToolCallTerminal _backgroundOutputOf(
+  BackgroundJobOutputView view,
+  AppLocalizations l10n,
+) => switch (view) {
+  BackgroundJobOutputViewUnavailable() => CodeLabToolCallTerminal(
+    title: l10n.toolCallTerminalUnavailable,
+    running: false,
+  ),
+  BackgroundJobOutputViewAvailable(
+    :final text,
+    :final truncated,
+    :final status,
+  ) =>
+    CodeLabToolCallTerminal(
+      title: _terminalStatusTitleOf(status, l10n),
+      running: status is TerminalStatusViewRunning,
+      note: truncated ? l10n.toolCallTerminalOutputOmitted : null,
+      lines: _terminalLinesOf(text),
+    ),
+};
+
+/// Заголовок блока по статусу процесса — общий для терминала клиента и
+/// вывода фоновой задачи агента.
+String _terminalStatusTitleOf(
+  TerminalStatusView status,
+  AppLocalizations l10n,
+) => switch (status) {
+  TerminalStatusViewRunning() => l10n.terminalStatusRunning,
+  TerminalStatusViewExited(:final exitCode?) =>
+    l10n.toolCallTerminalExitedWithCode(exitCode),
+  TerminalStatusViewExited(:final signal?) => l10n.toolCallTerminalTerminatedBy(
+    signal,
+  ),
+  TerminalStatusViewExited() => l10n.terminalStatusExited,
+};
+
+/// Делит текст на строки без пустой последней строки от хвостового `\n`.
+List<String> _terminalLinesOf(String text) {
+  if (text.isEmpty) return const [];
+  final lines = text.split('\n');
+  if (lines.last.isEmpty) lines.removeLast();
+  return lines;
 }
 
 /// Одобрение вызова пришло от субагента (`subagent` у ожидающего и решённого).
@@ -1083,8 +1244,18 @@ List<CodeLabSidebarProject> sidebarProjectsOf({
   };
   final byPath = <String, List<CodeLabSessionListItem>>{};
   final underSelected = <CodeLabSessionListItem>[];
-  for (final session in sessions) {
+  final archivedByPath = <String, List<CodeLabSessionListItem>>{};
+  final archivedUnderSelected = <CodeLabSessionListItem>[];
+  for (final session in sessionsInSidebarOrder(sessions)) {
     final folder = sessionFolders[session.id];
+    final underOther = folder != null && otherPaths.contains(folder);
+    if (session.archived) {
+      (underOther ? (archivedByPath[folder] ??= []) : archivedUnderSelected)
+          .add(session);
+      // Архивная сессия с идущим ходом остаётся видимой по живому статусу,
+      // пока ход не завершится (spec «Архивные сессии»).
+      if (!_isLive(session)) continue;
+    }
     if (folder != null && otherPaths.contains(folder)) {
       (byPath[folder] ??= []).add(session);
     } else {
@@ -1111,6 +1282,7 @@ List<CodeLabSidebarProject> sidebarProjectsOf({
           : projectNameOf(selected),
       current: true,
       sessions: underSelected,
+      archivedSessions: archivedUnderSelected,
     ),
     for (final recent in recentProjects)
       if (recent.path != selected)
@@ -1119,9 +1291,29 @@ List<CodeLabSidebarProject> sidebarProjectsOf({
           name: projectNameOf(recent.path),
           expanded: attention(byPath[recent.path] ?? const []),
           sessions: byPath[recent.path] ?? const [],
+          archivedSessions: archivedByPath[recent.path] ?? const [],
         ),
   ];
 }
+
+/// Строки сайдбара: закреплённые сверху, остальное в прежнем порядке.
+///
+/// Почему здесь: порядок — политика отображения хоста, виджет `codelab_ui`
+/// рисует список как получил (spec «Закрепление сессий»). Порядок внутри
+/// закреплённых и незакреплённых сохраняется: список уже идёт по свежести
+/// (`SessionsCubit`), сортировка устойчивая.
+List<CodeLabSessionListItem> sessionsInSidebarOrder(
+  List<CodeLabSessionListItem> sessions,
+) => [
+  for (final session in sessions)
+    if (session.pinned) session,
+  for (final session in sessions)
+    if (!session.pinned) session,
+];
+
+bool _isLive(CodeLabSessionListItem session) =>
+    session.status == CodeLabSessionStatus.running ||
+    session.status == CodeLabSessionStatus.awaitingApproval;
 
 /// Значение опции режима для чипа шапки сессии — по категории `mode` из
 /// ACP; без такой опции чипа нет (change `redesign-workbench-shell`, D7).

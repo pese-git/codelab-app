@@ -104,7 +104,7 @@ void main() {
       );
       addTearDown(() async {
         if (await project.exists()) {
-          await project.delete(recursive: true);
+          await deleteTempDirectory(project);
         }
       });
       final launch = await E2eAgent.current.launch(
@@ -184,8 +184,10 @@ void main() {
   // (`detachGrace` ноль), а клиент после `session/load` показывает прерванный
   // ход отменённым, а не завершённым.
   testWidgets(
-    'Reconnect over WebSocket cancels the running turn, and the session '
-    'accepts the next prompt',
+    DesktopScenario.wsReconnect.title(
+      'Reconnect over WebSocket cancels the running turn, and the session '
+      'accepts the next prompt',
+    ),
     skip: E2eAgent.current.skipWebSocketAgent,
     (tester) async {
       final project = await Directory.systemTemp.createTemp(
@@ -193,7 +195,7 @@ void main() {
       );
       addTearDown(() async {
         if (await project.exists()) {
-          await project.delete(recursive: true);
+          await deleteTempDirectory(project);
         }
       });
       final agent = await E2eAgent.current.startWebSocketAgent(

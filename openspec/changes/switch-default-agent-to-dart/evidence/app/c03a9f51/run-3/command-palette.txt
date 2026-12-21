@@ -1,0 +1,8 @@
+00:00 +0: built-in compact: the palette shows the agent command instead of the client stub, it is inserted without session/prompt and the agent answers on send
+00:04 +1: agent-declared commands replace the client stubs in the palette, are inserted into the composer and reach the agent on send, and fuzzy search finds them inline
+Expected: exactly one matching candidate
+  Actual: _TypeWidgetFinder:<Found 0 widgets with type "CodeLabCommandPaletteSurface": []>
+#4      _openPalette (apps/codelab_desktop/integration_test/command_palette_flow_test.dart:77:3)
+#5      main.<anonymous closure> (apps/codelab_desktop/integration_test/command_palette_flow_test.dart:253:7)
+00:07 +1 -1: Some tests failed.
+ScriptException: The script test:e2e:app:command-palette failed to execute.

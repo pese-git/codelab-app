@@ -4,6 +4,7 @@ import 'package:codelab_client_core/codelab_client_core.dart'
         EmbeddedProfile,
         EnvTokenRef,
         ProfileTokenRef,
+        ProfileWorkspace,
         SecretTokenRef,
         StdioProfile,
         UnsupportedTokenRef,
@@ -52,12 +53,15 @@ String localizedProfileTitle(
 /// значения токена (spec app-settings «Список профилей на странице
 /// «Connection»»). Сводка встроенного агента — текст app, переводится по
 /// [l10n] (D6).
-String profileSummary(ConnectionProfile profile, AppLocalizations l10n) =>
-    switch (profile) {
-      StdioProfile(:final command) => command,
-      WebSocketProfile(:final uri) => profileOrigin(uri),
-      EmbeddedProfile() => l10n.connectionEmbeddedAgentSummary,
-    };
+String profileSummary(ConnectionProfile profile, AppLocalizations l10n) {
+  final summary = switch (profile) {
+    StdioProfile(:final command) => command,
+    WebSocketProfile(:final uri) => profileOrigin(uri),
+    EmbeddedProfile() => l10n.connectionEmbeddedAgentSummary,
+  };
+  final path = profile.remoteCwd?.value;
+  return path == null ? summary : '$summary · ${l10n.shellRemoteProject(path)}';
+}
 
 /// Источник токена WebSocket-профиля для строки: только имя, не значение.
 ///

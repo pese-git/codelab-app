@@ -26,6 +26,7 @@ workspace:
   - packages/dart/codelab_agent_mcp
   - packages/dart/codelab_architecture_tests
   - packages/dart/codelab_embedded
+  - packages/dart/codelab_process
   - packages/dart/codelab_setup
   - packages/flutter/codelab_ui
 
@@ -184,6 +185,31 @@ melos:
         done;
         exit $status;
         }
+
+    test:e2e:app:windows:
+      description: Run every codelab_desktop Windows integration test against the scripted agent, one file per flutter test run (release acceptance in CI; not part of check; change add-windows-e2e-ci, D4).
+      # Раннер на Dart, а не цикл в `run:`: Melos на Windows исполняет скрипт
+      # через cmd.exe, bash-синтаксис там не работает. Один файл:
+      # `fvm dart run tool/e2e/run_app_e2e.dart --device windows integration_test/fs_flow_test.dart`.
+      run: fvm dart run tool/e2e/run_app_e2e.dart --device windows
+
+    test:e2e:app:macos:
+      description: Run every codelab_desktop macOS integration test against the scripted agent, one file per flutter test run (release acceptance in CI; not part of check; change add-macos-e2e-ci, D3).
+      # Раннер на Dart, а не bash-цикл в `run:`, как у dart-agent/usage: правило
+      # «по файлу на запуск, код 79 — пропуск, итог 1 при падении» живёт в
+      # tool/e2e/app_e2e_plan.dart и покрыто тестом; цикл был бы его третьей
+      # копией. Один файл:
+      # `fvm dart run tool/e2e/run_app_e2e.dart --device macos integration_test/fs_flow_test.dart`.
+      run: fvm dart run tool/e2e/run_app_e2e.dart --device macos
+
+    test:e2e:app:linux:
+      description: Run every codelab_desktop Linux integration test against the scripted agent, one file per flutter test run (release acceptance in CI; not part of check; change add-linux-e2e-ci, D6).
+      # Раннер на Dart, а не bash-цикл в `run:`: правило «по файлу на запуск,
+      # код 79 — пропуск, итог 1 при падении» живёт в tool/e2e/app_e2e_plan.dart
+      # и покрыто тестом; цикл был бы его копией. Нужен Linux с X-сервером
+      # (в CI — Xvfb, app-e2e-linux.yml), локально не запускается. Один файл:
+      # `fvm dart run tool/e2e/run_app_e2e.dart --device linux integration_test/fs_flow_test.dart`.
+      run: fvm dart run tool/e2e/run_app_e2e.dart --device linux
 
     build:agent:
       description: Compile the codelab-agent binary to build/bin/codelab-agent (not part of check).

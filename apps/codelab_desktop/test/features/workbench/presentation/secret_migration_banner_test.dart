@@ -574,7 +574,7 @@ void main() {
     );
     await tester.pump();
     final shell = binding.scope.resolve<CodeLabShellCubit>();
-    await tester.runAsync(() => shell.startWith());
+    await driveInFakeZone(tester, () => shell.startWith());
     await tester.pump();
     final migration = binding.scope.resolve<SecretMigrationCubit>();
 

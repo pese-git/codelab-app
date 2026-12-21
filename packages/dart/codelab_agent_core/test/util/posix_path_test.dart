@@ -1,7 +1,14 @@
-import 'package:codelab_agent_core/src/util/posix_path.dart';
+import 'package:codelab_agent_core/codelab_agent_core.dart'
+    show isInside, normalizePath;
+import 'package:codelab_agent_core/src/util/posix_path.dart' show relativeTo;
 import 'package:test/test.dart';
 
 void main() {
+  test('host checks normalized paths through the public API', () {
+    expect(isInside('/w', normalizePath('/', '/w/../etc')!), isFalse);
+    expect(isInside('/proj', '/proj_evil'), isFalse);
+  });
+
   group('normalizePath', () {
     test('a relative path is joined to the base', () {
       expect(normalizePath('/proj', 'src/a.dart'), '/proj/src/a.dart');

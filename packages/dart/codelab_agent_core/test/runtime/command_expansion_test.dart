@@ -93,6 +93,7 @@ void main() {
           'model',
           'status',
           'usage',
+          'rename',
           'help',
           'plain',
           'review',
@@ -113,7 +114,7 @@ void main() {
 
       expect(
         [for (final c in session.commands) c.name],
-        ['compact', 'mode', 'model', 'status', 'usage', 'help'],
+        ['compact', 'mode', 'model', 'status', 'usage', 'rename', 'help'],
       );
       expect(session.commands.map((c) => c.source).toSet(), {
         SlashCommandSource.builtin,

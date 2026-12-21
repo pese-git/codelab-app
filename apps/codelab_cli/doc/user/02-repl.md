@@ -104,7 +104,7 @@ Commands:
   /config [id] [value]                             show or set a config option
   /cancel                                          cancel the running turn
   /queue [drop <n>|clear]                          show, drop or clear queued prompts
-  /profile [id]                                    show the agent profile or connect to another
+  /profile [id [--confirm]]                        show or switch profiles; --confirm discards active work
   /reconnect                                       reconnect and reload the session
   /plan                                            show the current plan
   /clear                                           clear the screen
@@ -119,12 +119,13 @@ Agent commands:
   /usage  Show token usage and cost of the session
   /agent:config  Reload or check the agent config
   /mcp  List, reload, enable or disable MCP servers
+  /rename  Set a custom title for this session
   /agent:help  List commands
-  …
 Run /help keys for the keys.
+>
 ```
 
-Многоточие в конце списка команд агента заменяет строки, которые пришли из ваших личных навыков: навык проекта или пользователя появляется как команда `/skill:<имя>`.
+Если у проекта или пользователя есть навыки, каждый из них появляется в списке как команда `/skill:<имя>`.
 
 Команды `codelab` выполняются сразу, без запроса к агенту. Команды агента уходят агенту сообщением. Если имя совпадает, побеждает команда `codelab`, а команда агента доступна с префиксом `agent:` — например, `/agent:help`. Список команд агента зависит от агента и его настроек; их смысл описан в [руководстве агента](../../../codelab_agent/doc/user/06-project-context.md#встроенные-команды-агента).
 
@@ -142,7 +143,7 @@ Run /help keys for the keys.
 | `/config [id] [значение]` | показать или задать другие опции сессии, которые предлагает агент |
 | `/cancel` | отменить идущий ход (`Nothing to cancel.`, если хода нет) |
 | `/queue [drop <n> \| clear]` | показать очередь сообщений, убрать сообщение номер `n` или очистить очередь |
-| `/profile [id]` | показать профиль агента или переключиться на другой |
+| `/profile [id [--confirm]]` | показать профиль агента или переключиться на другой. После предупреждения подтвердите переход командой `/profile <id> --confirm` |
 | `/reconnect` | переподключиться к агенту и загрузить сессию заново |
 | `/plan` | показать текущий план агента (`No plan yet.`, если плана нет) |
 | `/clear` | очистить экран |
@@ -250,11 +251,13 @@ done
 
 У сессии, в которой уже есть сообщения, в списке показано начало первого сообщения, затем идентификатор в скобках и время.
 
-Если сессии с таким идентификатором нет, `codelab --resume <id>` завершается с ошибкой `ACP request session/load failed: Session not found: <id>`, а `/resume` с неверным номером отвечает `No session <n> in the last /sessions list.` Как агент хранит сессии и журналы — в [главе агента о сессиях](../../../codelab_agent/doc/user/09-sessions.md).
+Для удалённого проекта клиент проверяет, что сессия открыта у текущего агента или есть в списке этой папки. Неизвестный идентификатор он отклонит до загрузки.
+
+Если в локальном проекте сессии с таким идентификатором нет, `codelab --resume <id>` завершается с ошибкой `ACP request session/load failed: Session not found: <id>`, а `/resume` с неверным номером отвечает `No session <n> in the last /sessions list.` Как агент хранит сессии и журналы — в [главе агента о сессиях](../../../codelab_agent/doc/user/09-sessions.md).
 
 ## Недавние проекты
 
-Диалог и полноэкранный режим (в том числе с `--resume` и `--continue`) добавляют папку сессии в список недавних проектов: он общий с CodeLab app, и папка появится в его списке «Projects». Headless `-p`, `test-scenario` и подкоманды (`config`, `profiles` и другие) список не меняют. Список хранится в `$CODELAB_HOME/recent_projects.json` — [подробности](../../../../docs/ops/codelab-home.md#общие-файлы).
+Диалог и полноэкранный режим (в том числе с `--resume` и `--continue`) добавляют в список недавних проектов только локальные папки. Список общий с CodeLab app, и папка появится в его списке «Projects». Headless `-p`, `test-scenario` и подкоманды (`config`, `profiles` и другие) список не меняют. Список хранится в `$CODELAB_HOME/recent_projects.json` — [подробности](../../../../docs/ops/codelab-home.md#общие-файлы).
 
 ## Смотрите также
 

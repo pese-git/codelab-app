@@ -155,6 +155,18 @@ void main() {
     expect(text, isNot(contains('<focus>')));
   });
 
+  test('запрос суммаризатора несёт session_id в logFields (D6)', () async {
+    final m = model([reply('ok')]);
+    final r = RegionBuilder()..user(10);
+
+    await summarizerOf(m)(
+      SummaryRequest(region: messages(r)),
+      CancelToken.none,
+    );
+
+    expect(m.requests.single.logFields, {'session_id': sid.value});
+  });
+
   test('empty file lists are "none"', () async {
     final m = model([reply('ok')]);
     final r = RegionBuilder()..user(10);

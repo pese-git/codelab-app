@@ -66,7 +66,13 @@ enum EvidenceStatus {
 /// (`testWidgets(skip: true)`): шаблон с [onName] проверяется по имени и
 /// только когда причина пуста, остальные — только по причине.
 class AllowedSkip {
-  const AllowedSkip(this.reason, this.requirement, {this.onName = false});
+  const AllowedSkip(
+    this.reason,
+    this.requirement, {
+    this.onName = false,
+    this.source,
+    this.testNames,
+  });
 
   /// Формат причины (или имени теста при [onName]), полное совпадение.
   final Pattern reason;
@@ -77,8 +83,16 @@ class AllowedSkip {
   /// Шаблон относится к имени теста без причины, а не к причине.
   final bool onName;
 
-  /// Совпадает ли [text] с шаблоном целиком.
-  bool matches(String text) {
+  /// Имя отчёта, если пропуск допустим только в одном источнике.
+  final String? source;
+
+  /// Точные имена тестов, если причина относится к конкретным сценариям.
+  final Set<String>? testNames;
+
+  /// Совпадает ли [text] целиком с учётом ограничений источника и теста.
+  bool matches(String text, {String? report, String? testName}) {
+    if (source != null && source != report) return false;
+    if (testNames?.contains(testName) == false) return false;
     final pattern = reason;
     if (pattern is RegExp) {
       return RegExp(
@@ -264,6 +278,43 @@ class _Sources {
   static bool _never(String _) => false;
 }
 
+// D1: после фильтра scripted-only в каждом отчёте Usage должна остаться
+// конкретная проверка. Её не заменяет успешный сосед по файлу.
+const _usageChecks = {
+  'usage_display_flow_test.dart':
+      'two turns: the turn and the session cost, five counters in the hint, '
+      'context 85% in warning',
+  'usage_pane_flow_test.dart':
+      'the ledger pane expands a turn to steps, rebuilds from the log and '
+      'exports CSV through the port',
+};
+
+// clarify-desktop-parity-coverage, D2–D4. Ключ — файл отчёта без .json.
+// null требует успеха в обоих режимах. Причина относится только к этой
+// паре (файл, id) в embedded и не попадает в глобальные allowedSkips.
+const _desktopPairs = <String, Map<String, String?>>{
+  'agents_modes_settings_flow_test.dart': {'home-modes': null},
+  'connection_profiles_flow_test.dart': {
+    'ws-env': 'ws-process',
+    'ws-store': 'ws-process',
+  },
+  'embedded_provider_settings_flow_test.dart': {
+    'home-provider': null,
+    'ws-readonly': 'ws-process',
+  },
+  'mcp_settings_flow_test.dart': {
+    'home-mcp-add': null,
+    'home-mcp-disable': null,
+    'stdio-mcp': 'stdio-process',
+  },
+  'onboarding_flow_test.dart': {'home-onboarding': null},
+  'session_list_load_flow_test.dart': {'ws-reconnect': 'ws-process'},
+  'skills_settings_flow_test.dart': {
+    'home-skills': null,
+    'home-skill-disable': null,
+  },
+};
+
 class _Judge {
   _Judge({
     required this.repoRoot,
@@ -425,6 +476,97 @@ class _Judge {
     return _load(resultsDir, relative);
   }
 
+  /// Проверяет один и тот же набор id сначала в dart-agent, затем в
+  /// embedded. Внешний транспорт должен быть проверен до зачёта пропуска.
+  /// В диагностику выводятся только известные id, без текста из отчёта.
+  EvidenceVerdict? _checkDesktopPairs(
+    String rowId,
+    Evidence evidence,
+    ReportSource? dart,
+    ReportSource? embedded,
+  ) {
+    final expected = _desktopPairs[evidence.id] ?? const <String, String?>{};
+    for (final (mode, source) in [
+      ('dart-agent', dart),
+      ('embedded', embedded),
+    ]) {
+      EvidenceVerdict issue(EvidenceStatus status, String id, String detail) =>
+          EvidenceVerdict(
+            rowId: rowId,
+            evidence: evidence.label,
+            status: status,
+            source: '$mode/${evidence.id}.json',
+            reason: '$id: $detail',
+          );
+      final tests = source?.tests ?? const <TestRecord>[];
+      final usage = _usageChecks[evidence.id];
+      if (usage != null) {
+        final matches = tests.where((test) => test.name == usage);
+        if (matches.isEmpty) {
+          return issue(EvidenceStatus.notRun, 'usage', 'missing scenario');
+        }
+        if (matches.length != 1) {
+          return issue(EvidenceStatus.failed, 'usage', 'duplicate scenario');
+        }
+        if (matches.single.outcome == TestOutcome.skipped) {
+          return issue(
+            EvidenceStatus.skipped,
+            'usage',
+            'required in this mode',
+          );
+        }
+      }
+      final seen = <String>{};
+      for (final test in tests) {
+        final name = test.name;
+        if (!name.contains('[desktop:')) continue;
+        final id = expected.keys
+            .where((key) => name.startsWith('[desktop:$key] '))
+            .firstOrNull;
+        if (id == null || name.indexOf('[desktop:', 1) != -1) {
+          return issue(
+            EvidenceStatus.failed,
+            id ?? 'desktop',
+            'unexpected scenario marker',
+          );
+        }
+        if (!seen.add(id)) {
+          return issue(EvidenceStatus.failed, id, 'duplicate scenario');
+        }
+        final reason = mode == 'embedded' ? expected[id] : null;
+        if (reason == null) {
+          if (test.outcome == TestOutcome.skipped) {
+            return issue(EvidenceStatus.skipped, id, 'required in this mode');
+          }
+          if (name.contains('[skipped:')) {
+            return issue(
+              EvidenceStatus.failed,
+              id,
+              'skip marker on a passing test',
+            );
+          }
+          continue;
+        }
+        final suffix = ' [skipped: $reason]';
+        if (test.outcome != TestOutcome.skipped) {
+          return issue(EvidenceStatus.failed, id, 'expected transport skip');
+        }
+        if (!name.endsWith(suffix) ||
+            name.indexOf('[skipped:') != name.lastIndexOf('[skipped:') ||
+            (test.skipReason?.isNotEmpty == true &&
+                test.skipReason != reason)) {
+          return issue(EvidenceStatus.skipped, id, 'invalid transport skip');
+        }
+      }
+      for (final id in expected.keys) {
+        if (!seen.contains(id)) {
+          return issue(EvidenceStatus.notRun, id, 'missing scenario');
+        }
+      }
+    }
+    return null;
+  }
+
   EvidenceVerdict _fold(String rowId, Evidence evidence, _Sources s) {
     EvidenceVerdict verdict(
       EvidenceStatus status, {
@@ -465,7 +607,11 @@ class _Judge {
     // каких обстоятельствах: чужое падение не объясняет обрыва. А
     // `done.success == false` без единого упавшего теста или набора
     // объяснения не имеет и роняет всё, что в источнике (D5).
-    for (final source in obligatory) {
+    final paired =
+        evidence.kind == EvidenceKind.app &&
+        (_desktopPairs.containsKey(evidence.id) ||
+            _usageChecks.containsKey(evidence.id));
+    for (final source in [...obligatory, if (paired) ...additional]) {
       if (!source.complete) {
         return verdict(
           EvidenceStatus.failed,
@@ -485,6 +631,16 @@ class _Judge {
       }
     }
 
+    if (evidence.kind == EvidenceKind.app) {
+      final issue = _checkDesktopPairs(
+        rowId,
+        evidence,
+        obligatory.singleOrNull,
+        additional.singleOrNull,
+      );
+      if (issue != null) return issue;
+    }
+
     // 2. В обязательном источнике нужен хотя бы один тест id. Для
     // доказательства-пути (Q8) пропуск с причиной из `allowedSkips` не
     // открывает строку, но и не доказывает её: такой тест не учитывается, а
@@ -496,7 +652,7 @@ class _Judge {
           if (s.belongs(test) &&
               !(evidence.kind == EvidenceKind.testFile &&
                   test.outcome == TestOutcome.skipped &&
-                  _isAllowedSkip(test, evidence)))
+                  _isAllowedSkip(source, test, evidence)))
             (source, test),
     ];
     if (required.isEmpty) return verdict(EvidenceStatus.notRun);
@@ -512,12 +668,14 @@ class _Judge {
       }
     }
 
-    // 4. В дополнительном — только по перечню allowedSkips (Q5).
+    // 4. Сценарии с маркером уже проверены как пары. Для остальных
+    // в дополнительном источнике действует перечень allowedSkips (Q5).
     for (final source in additional) {
       for (final test in source.tests) {
+        if (paired && test.name.startsWith('[desktop:')) continue;
         if (s.belongs(test) &&
             test.outcome == TestOutcome.skipped &&
-            !_isAllowedSkip(test, evidence)) {
+            !_isAllowedSkip(source, test, evidence)) {
           return verdict(
             EvidenceStatus.skipped,
             source: source.name,
@@ -534,13 +692,19 @@ class _Judge {
   /// Запасной признак по имени (заметка `[skipped: …]`) — только когда
   /// причины нет и только не для доказательства-пути: у файла-доказательства
   /// пропуск без причины перечнем не оправдывается (Q8).
-  bool _isAllowedSkip(TestRecord test, Evidence evidence) {
+  bool _isAllowedSkip(ReportSource source, TestRecord test, Evidence evidence) {
     final reason = test.skipReason ?? '';
-    if (reason.isNotEmpty) {
-      return allowedSkips.any((a) => !a.onName && a.matches(reason));
-    }
-    if (evidence.kind == EvidenceKind.testFile) return false;
-    return allowedSkips.any((a) => a.onName && a.matches(test.name));
+    final onName = reason.isEmpty;
+    if (onName && evidence.kind == EvidenceKind.testFile) return false;
+    return allowedSkips.any(
+      (a) =>
+          a.onName == onName &&
+          a.matches(
+            onName ? test.name : reason,
+            report: source.name,
+            testName: test.name,
+          ),
+    );
   }
 
   /// Сводит вердикты фикстур или файлов шаблона в один: берётся худший.

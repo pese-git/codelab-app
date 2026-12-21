@@ -104,7 +104,7 @@ ReportSource readJsonReport(File file) {
   final suites = <int, String>{};
   final starts = <int, _Start>{};
   final errored = <int>{};
-  final skipMessages = <int, String>{};
+  final skipMessages = <int, Set<String>>{};
   final tests = <TestRecord>[];
   final failedSuites = <String>[];
   final finished = <(int, bool, bool, bool)>[];
@@ -142,7 +142,7 @@ ReportSource readJsonReport(File file) {
             test['name']?.toString() ?? '',
             suites[test['suiteID']] ?? '',
             skipped,
-            skipped ? metadata['skipReason']?.toString() : null,
+            metadata is Map ? metadata['skipReason']?.toString() : null,
           );
         }
       case 'print':
@@ -150,7 +150,9 @@ ReportSource readJsonReport(File file) {
         // репортёр отдаёт причину событием print с messageType `skip`.
         final id = event['testID'];
         if (id is int && event['messageType'] == 'skip') {
-          skipMessages[id] = event['message']?.toString() ?? '';
+          (skipMessages[id] ??= <String>{}).add(
+            event['message']?.toString() ?? '',
+          );
         }
       case 'error':
         final id = event['testID'];
@@ -175,7 +177,26 @@ ReportSource readJsonReport(File file) {
 
   for (final (id, resultFailed, skipped, hidden) in finished) {
     final start = starts[id]!;
-    final failed = resultFailed || errored.contains(id);
+    // markTestSkipped может добавить пропуск уже после testStart. Обратный
+    // переход недопустим. Все непустые причины должны совпадать, иначе
+    // последний print мог бы подменить причину разрешённым значением (D4).
+    final messages = skipMessages[id];
+    // Для статического skip репортёр package:test повторяет причину в print.
+    // Только точный повтор из metadata можно исключить из сравнения.
+    final reason = start.skipReason;
+    final echo = start.skipped && reason != null && reason.isNotEmpty
+        ? 'Skip: $reason'
+        : null;
+    final reasons = <String>{
+      if (reason != null && reason.isNotEmpty) reason,
+      if (messages != null)
+        for (final message in messages)
+          if (message.isNotEmpty && message != echo) message,
+    };
+    final inconsistent =
+        reasons.length > 1 ||
+        (!skipped && (start.skipped || messages != null || reasons.isNotEmpty));
+    final failed = resultFailed || errored.contains(id) || inconsistent;
     final isLoad =
         start.name.startsWith('loading ') &&
         (start.name.endsWith('.dart') ||
@@ -194,12 +215,11 @@ ReportSource readJsonReport(File file) {
     tests.add(
       TestRecord(
         start.name,
-        skipped
-            ? TestOutcome.skipped
-            : (failed ? TestOutcome.failed : TestOutcome.pass),
-        skipReason: skipped
-            ? (start.skipReason ?? skipMessages[id] ?? '')
-            : null,
+        // Ошибка, включая поздний error, важнее даже допустимого пропуска.
+        failed
+            ? TestOutcome.failed
+            : (skipped ? TestOutcome.skipped : TestOutcome.pass),
+        skipReason: skipped && !failed ? (reasons.singleOrNull ?? '') : null,
         suitePath: start.suite,
       ),
     );

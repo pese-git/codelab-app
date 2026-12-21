@@ -24,7 +24,7 @@
   "frames": [
     {
       "dir": "c2a",
-      "note": "клиент объявляет fs и terminal и запрашивает версию 1; клиент CodeLab объявляет расширения tasks, subagents, subagentToolCalls и usage (D9, D21 Т7)",
+      "note": "клиент объявляет fs и terminal и запрашивает версию 1; клиент CodeLab объявляет расширения tasks, subagents, subagentToolCalls и usage (D9, D21 Т7) и, поскольку объявляет terminal, terminalEvents (change stream-background-job-output, D4)",
       "frame": {
         "jsonrpc": "2.0",
         "id": {
@@ -52,6 +52,12 @@
                     "version": 1
                   },
                   "usage": {
+                    "version": 1
+                  },
+                  "sessionActions": {
+                    "version": 1
+                  },
+                  "terminalEvents": {
                     "version": 1
                   }
                 }

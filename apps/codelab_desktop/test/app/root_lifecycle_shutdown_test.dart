@@ -24,6 +24,9 @@ import 'package:codelab_desktop/app/language/app_language_cubit.dart';
 import 'package:codelab_desktop/core/platform/app_appearance_preferences.dart';
 import 'package:codelab_desktop/core/platform/system_accent_source.dart';
 import 'package:codelab_desktop/core/platform/app_language_preferences.dart';
+import 'package:codelab_desktop/core/platform/keep_awake_preferences.dart';
+import 'package:codelab_desktop/features/workbench/application/keep_awake_controller.dart';
+import 'package:codelab_acp_protocol/codelab_acp_protocol.dart' show SessionId;
 import 'package:flutter/widgets.dart' show Locale;
 import 'package:codelab_desktop/app/secret_migration_offer.dart';
 import 'package:codelab_desktop/app/navigation/navigation_cubit.dart';
@@ -34,6 +37,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../support/fake_client_workspace.dart';
 import '../support/fake_external_link_opener.dart';
+import '../support/fake_system_sleep_blocker.dart';
 import '../support/fake_user_shell_launcher.dart';
 import '../support/recording_logger.dart';
 import '../support/test_app_scope.dart';
@@ -617,4 +621,88 @@ void main() {
       expect(hanging.pendingSteps, isEmpty);
     });
   });
+
+  // `add-session-management-actions`, D6 (задача 3.2): выход из app освобождает
+  // системный wake lock шагом `keep_awake`; без контроллера шага нет.
+  group('шаг keep_awake (D6)', () {
+    late FakeClientWorkspace keepAwakeWorkspace;
+    late FakeSystemSleepBlocker blocker;
+    late KeepAwakeController keepAwake;
+    late CodeLabRootLifecycle withKeepAwake;
+
+    setUp(() async {
+      keepAwakeWorkspace = FakeClientWorkspace();
+      blocker = FakeSystemSleepBlocker();
+      keepAwake = KeepAwakeController(
+        workspace: keepAwakeWorkspace,
+        blocker: blocker,
+        preferences: _KeepAwakeOn(),
+        logger: logger,
+      );
+      await keepAwake.ready;
+      keepAwakeWorkspace.emit(
+        WorkspaceState(
+          connection: const ConnectionView.connected(),
+          sessions: [
+            SessionSummaryView(
+              id: SessionId('s1'),
+              cwd: '/work',
+              status: SessionStatusView.running,
+            ),
+          ],
+        ),
+      );
+      await pumpEventQueue();
+      final scope = binding.scope;
+      withKeepAwake = CodeLabRootLifecycle(
+        application: AcpClientApplication(transport: transport),
+        transport: transport,
+        workspace: workspace,
+        embedded: scope.resolve<EmbeddedTransportResolver>(),
+        embeddedCloseSettings: scope.resolve<EmbeddedCloseSettings>(),
+        shellCubit: scope.resolve<CodeLabShellCubit>(),
+        secretMigrationCubit: scope.resolve<SecretMigrationCubit>(),
+        secretMigrationOffer: scope.resolve<SecretMigrationOffer>(),
+        navigationCubit: scope.resolve<NavigationCubit>(),
+        terminalTabsCubit: tabs,
+        keepAwakeController: keepAwake,
+        logger: logger,
+      );
+      tabs.gate.complete();
+    });
+
+    tearDown(() async {
+      await withKeepAwake.dispose();
+      await keepAwakeWorkspace.close();
+    });
+
+    test(
+      'dispose() releases a held lock; the step is pending until then',
+      () async {
+        expect(blocker.held, 1);
+
+        final disposing = withKeepAwake.dispose();
+        expect(withKeepAwake.pendingSteps, contains('keep_awake'));
+        await disposing;
+
+        expect(blocker.calls, ['acquire', 'release']);
+        expect(withKeepAwake.pendingSteps, isEmpty);
+      },
+    );
+
+    test('without the controller there is no keep_awake step', () {
+      final disposing = lifecycle.dispose();
+
+      expect(lifecycle.pendingSteps, isNot(contains('keep_awake')));
+      return disposing;
+    });
+  });
+}
+
+final class _KeepAwakeOn implements KeepAwakePreferences {
+  @override
+  Future<bool> load() async => true;
+
+  @override
+  Future<void> save(bool enabled) async {}
 }

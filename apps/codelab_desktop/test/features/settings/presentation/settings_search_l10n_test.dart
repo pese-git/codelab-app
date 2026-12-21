@@ -104,12 +104,29 @@ void main() {
       'шаблон': {SettingsPage.skillsAndExtensions},
       'бюджет': {SettingsPage.general},
       'лицензия': {SettingsPage.general},
+      // Запрет сна (`add-session-management-actions`, D6): строка General.
+      'не спать': {SettingsPage.general},
+      'сон': {SettingsPage.general},
     };
     for (final entry in russian.entries) {
       testWidgets('«${entry.key}» при русском интерфейсе → '
           '${entry.value.map((p) => p.slug).join(', ')}', (tester) async {
         expect(await _found(tester, entry.key, locale: ru), entry.value);
       });
+    }
+
+    // Spec app-settings «Поиск по ключевому слову keep awake»: английские
+    // слова находят General при любом языке интерфейса.
+    for (final locale in [en, ru]) {
+      for (final word in ['keep awake', 'sleep']) {
+        testWidgets('«$word» при ${locale.languageCode} → General', (
+          tester,
+        ) async {
+          expect(await _found(tester, word, locale: locale), {
+            SettingsPage.general,
+          });
+        });
+      }
     }
 
     testWidgets('русское слово при русском интерфейсе: только Connection', (

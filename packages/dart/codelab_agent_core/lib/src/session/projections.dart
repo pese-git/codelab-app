@@ -350,10 +350,23 @@ List<AgentEvent> buildReplay(SessionSnapshot snapshot, {Logger? logger}) {
             model: model is String ? model : null,
           ),
         );
-      case SessionInfoRecord(title: final title?, :final timestamp)
+      case SessionInfoRecord(
+            title: final title?,
+            :final timestamp,
+            :final source,
+          )
           when title.isNotEmpty:
         events.add(
-          SessionTitleChanged(session, title: title, updatedAt: timestamp),
+          SessionTitleChanged(
+            session,
+            title: title,
+            updatedAt: timestamp,
+            // Пользовательский заголовок реплеится как `user`; отсутствующее
+            // или неизвестное поле — автоматика (SESM-6).
+            source: source == TitleSource.user.name
+                ? TitleSource.user
+                : TitleSource.auto,
+          ),
         );
       default:
         break;

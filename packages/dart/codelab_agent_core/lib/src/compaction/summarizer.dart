@@ -142,6 +142,7 @@ Summarizer modelSummarizer({
           UserMessage([TextContent(text)], timestamp: clock?.now() ?? _epoch),
         ],
         cacheKey: '${sessionId.value}:summary',
+        logFields: {'session_id': sessionId.value},
       ),
       cancel: cancel,
     );

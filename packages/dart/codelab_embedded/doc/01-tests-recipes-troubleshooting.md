@@ -26,6 +26,7 @@
 | `test/web_smoke_test.dart` | то же, что компилирует `web-compile`, на Dart VM: основной барель собирает агента в памяти и закрывает его |
 | `test/io/local_opener_test.dart` | настольный открыватель: ключ из `secrets.yaml` и `CODELAB_SECRET_*`, невалидная конфигурация, конфигурация папки сессии, журнал JSONL, владение HTTP-клиентом, MCP из переданного окружения, чужой профиль |
 | `test/io/local_opener_skills_test.dart`, `test/io/scripted_opener_skills_test.dart` | навыки: чтение файла навыка, запись в каталог навыка запрещена, скрипт навыка, PERM-11 |
+| `test/scripted_opener_probe_test.dart` | проба процессов сценарного открывателя: без `localProcessProbe` `processProbe` в службах хоста равен `null`, с `localProcessProbe: true` — `LocalProcessProbe` (через шов `onAssembled`) |
 | `test/io/last_model_memory_test.dart` | память последней модели: у настольного открывателя есть, у сценарного нет |
 | `test/io/test_secret_store_process_test.dart` | `CODELAB_TEST_SECRET_STORE` действует только в сборке с `-DCODELAB_ALLOW_TEST_SECRETS=true` (отдельный процесс, зонд `test/io/support/secret_store_probe.dart`) |
 
@@ -49,6 +50,12 @@
 | отказ `serve` или шаг остановки | сборку с подменой — см. `test/lifecycle_test.dart` (`group('failure of the agent')`): ей нужны `assembleEmbeddedAgent` из `lib/src/assemble.dart` и параметр `serve` |
 
 Параметр `serve` у `assembleEmbeddedAgent` — тестовый шов: он запускает обслуживание соединения вместо `AcpAgentServer.serve`, чтобы воспроизвести ошибку, которую настоящий сервер извне не вызвать. Хосты его не задают. Из-за него `lifecycle_test.dart` импортирует `package:codelab_embedded/src/assemble.dart` напрямую — единственное исключение из правила «публичный API через барель».
+
+### Включить настоящую пробу процессов
+
+У `scriptedEmbeddedAgentOpener` параметр `localProcessProbe` по умолчанию `false`: в службах хоста `processProbe == null`, и восстановление фоновых задач после сбоя даёт исход `unknown`. Так сделано, потому что открыватель общий для фикстур и журналов сессий, а `pid` из фикстур нельзя проверять на настоящей машине: прогоны должны оставаться детерминированными.
+
+Передайте `localProcessProbe: true` только там, где тест гоняет настоящие процессы и восстановление: фоновая команда, сбой агента, повторное открытие сессии, в котором нужно опознать и завершить сироту или проверить живость владельца. Тогда открыватель кладёт в службы `LocalProcessProbe()`, как настольный. Пример — сквозной e2e CLI: тестовая точка входа включает параметр переменной `CODELAB_E2E_PROCESS_PROBE=1` ([тестирование CLI](../../../../apps/codelab_cli/doc/09-testing.md#восстановление-фоновых-команд-после-сбоя)). Проба на Windows сироту не опознаёт (время старта процесса не читается), поэтому такие тесты там пропускаются.
 
 ## Рецепты
 
@@ -135,7 +142,7 @@ void main() {
 
 - Шаги сценария — блок `llm` фикстур; `steps[].reply` содержит `text` или `toolCall`. Формат сценария — в [главе о тестировании ядра](../../codelab_agent_core/doc/12-testing.md).
 - Разрешение запрашивается у клиента: без обработчика `session/request_permission` агент получит от `TestAcpClient` ошибку «метод не найден». Режим разрешений задаётся параметром `permissionMode` открывателя (`bypass` — без вопросов).
-- Тест проверяет и обратное: `agentRequests` не содержит `fs/*` и `terminal/*` у профилей `embedded-*` (так проверяет `test/embedded_agent_test.dart`, группа `local execution`).
+- Тест проверяет и обратное: `agentRequests` не содержит `fs/*` и `terminal/*` у профилей `embedded-*` без `execThroughClient` (так проверяет `test/embedded_agent_test.dart`, группа `local execution`). Путь через клиента включается параметром `execThroughClient: true` открывателя: тогда `exec` и фоновые команды дают `terminal/*`, а `fs/*` по-прежнему не приходят.
 - Файлы в `test/` называйте по теме требования, а имя теста — по сценарию спецификации.
 
 ### Собрать агента над памятью
@@ -305,6 +312,7 @@ void main() {
 |---|---|---|
 | `HostWiringException: createEmbeddedAgent accepts profiles embedded-app-desktop, embedded-cli, not agent-serve` | основной барель и `io.dart` принимают только профили `embedded-*` (`lib/src/create_embedded_agent.dart`) | для `agent-serve` и режима разрешений в тестах — `scriptedEmbeddedAgentOpener`; для настольного хоста — профиль `embedded-cli` или `embedded-app-desktop` |
 | `EmbeddedAgentConfigException`: `defaults: agent.default_model: no model is configured; add a provider with at least one model` и подсказка `Configure the embedded agent in ~/.codelab/config.yaml; check it with: codelab config check` | в слоях нет провайдера и модели по умолчанию | добавить провайдера ([настройка агента](../../../../docs/user/configuration.md)); проверить `codelab config check` |
+| `EmbeddedAgentConfigException`: `cwd: the working directory is not supported: UNC and device paths` (или `…: invalid Windows path segment`, `…: not an absolute path`) | папка запуска на Windows — UNC (`\\server\share\proj`), путь устройства, недопустимый сегмент или не абсолютный путь; `ConfigLoader` не вызывался | открыть проект по пути с буквой диска (`C:\…`); путь в тексте ошибки не называется (`lib/src/io/local_opener.dart`) |
 | `EmbeddedAgentConfigException`: `CODELAB_HOME: CODELAB_HOME: ~user is not supported, use an absolute path` | в `CODELAB_HOME` форма `~user/...` | указать абсолютный путь или `~` без имени пользователя |
 | конфигурация валидна, но первый ход падает с ошибкой провайдера, где названо имя секрета | нет ключа провайдера: это не ошибка открытия (`lib/src/io/local_opener.dart`) | задать ключ: `codelab-agent secret set <имя>`, `CODELAB_SECRET_<ИМЯ>` или `api_key_env` |
 | `EmbeddedAgentConfigException` с ключом `secrets.backend` | выбранное хранилище секретов недоступно (например, `keychain` в этой версии не поддерживается) | выбрать `env` или `file` в `secrets.backend` |
@@ -321,7 +329,8 @@ void main() {
 | в логе `embedded.agent.late_error` | вторая ошибка пришла, когда агент уже останавливался | обычно следствие первой: смотрите предшествующий `embedded.agent.failed` |
 | в логе `embedded.agent.dispose_failed {step: …}` | шаг остановки бросил исключение; остальные шаги выполнились, `closed` завершён | `step` называет ресурс: `shutdown`, `runtime`, `config_source`, `link`, `http`; ищите причину в соответствующем порту |
 | `dispose()` занимает до пяти секунд | `AcpAgentServer.shutdown(grace: 5 с)` ждёт отмены ходов | если ход зависает, проверьте отмену в инструменте; в тесте с ожидающим разрешением `dispose` сам отменяет ход |
-| клиент не получает `fs/*` и `terminal/*` запросов | у профилей `embedded-*` файлы и команды исполняет хост (`AcpServerConfig.localEnv`); это не дефект | чтобы проверить путь через клиента, нужен профиль `agent-serve` и `scriptedEmbeddedAgentOpener` |
+| клиент не получает `fs/*` запросов | у профилей `embedded-*` файлы исполняет хост (`AcpServerConfig.localEnv`); это не дефект | чтобы проверить `fs/*` через клиента, нужен профиль `agent-serve` и `scriptedEmbeddedAgentOpener` |
+| клиент не получает `terminal/*` запросов от `embedded-*` | `execThroughClient` выключен (по умолчанию), и команды исполняет хост; либо включён, но сработало правило локального исполнения: ищите событие `acp.session.execution` — `reason` равен `host_shell_unsupported` (хост Windows), `client_no_terminal` (клиент не объявил `terminal`: у встроенного профиля без раннера моста объявления нет) или `sandbox_required` | включить `execThroughClient: true`; без раннера моста у клиента команды останутся локальными |
 | путь вне проекта: инструмент вернул `Path is outside the workspace` | `BoundedEnv` ядра отклонил выход за корень сессии (`FileErrorCode.outsideWorkspace`) | так и задумано; ход продолжается, ошибка — результат для модели |
 | кнопка «Перенести секреты» не пропала после переноса | `secretsInConfig` вычисляется один раз при открытии | переподключить агента: признак обновится |
 | `mcpStatus(sessionId)` вернул `null` | сессия неизвестна или уже закрыта | брать порт у открытой сессии; без MCP-серверов порт есть, его `servers` пуст |

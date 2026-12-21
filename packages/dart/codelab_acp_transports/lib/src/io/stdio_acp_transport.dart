@@ -3,14 +3,47 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
+import 'package:codelab_process/codelab_process.dart';
+import 'package:meta/meta.dart';
 
 import '../acp_transport.dart';
 import '../transport_configs.dart';
 
+/// Stdio-транспорт ACP: запускает процесс агента и говорит с ним по JSON-RPC.
+///
+/// Почему закрытие завершает дерево: у агента бывают потомки (MCP-серверы,
+/// оболочки инструментов), и сигнал одному корню их не останавливает, а после
+/// выхода корня они уходят к init. `16-Transports.md` велит «terminate
+/// subprocess», а подпроцессом считается агент вместе с потомками (design.md
+/// change `add-client-process-tree-termination`, D3).
+///
+/// Для чего: единственный владелец процесса агента на стороне клиента.
+///
+/// Как использовать: `start()`, обмен `send`/`inbound`, затем `close()`.
+/// [onTreeTerminated] — необязательный итог завершения для журнала
+/// composition root.
 final class StdioAcpTransport implements AcpTransport {
-  StdioAcpTransport(this.config);
+  /// [onTreeTerminated] (D8): вызывается из `close`, если сигналы получили
+  /// агент или его потомки либо снимок потомков не получен
+  /// (`snapshot: failed`). Обратный вызов, а не `AcpTransportEvent`: подписку
+  /// на события снимают до `close` (D4 change
+  /// `add-client-process-shutdown-on-exit`), и диагностика не дошла бы до
+  /// журнала. Исключение из него ловится и закрытию не мешает. В итоге нет
+  /// pid и команд, поэтому его можно писать в журнал как есть.
+  ///
+  /// [processTree] — шов тестов (D1): подмена чтения таблицы процессов.
+  StdioAcpTransport(
+    this.config, {
+    this.onTreeTerminated,
+    @visibleForTesting ProcessTree processTree = const ProcessTree(),
+  }) : _processTree = processTree;
 
   final StdioAcpTransportConfig config;
+
+  /// Итог завершения дерева агента для журнала (D8); `null` — молча.
+  final void Function(ProcessTreeTermination termination)? onTreeTerminated;
+
+  final ProcessTree _processTree;
 
   final _inboundController = StreamController<JsonRpcMessage>.broadcast(
     sync: true,
@@ -24,6 +57,10 @@ final class StdioAcpTransport implements AcpTransport {
   Future<int>? _exitCode;
   AcpTransportState _state = AcpTransportState.idle;
   var _isClosed = false;
+
+  /// Корень уже вышел: снимок потомков у вышедшего корня бессмыслен (связь
+  /// «родитель → потомок» исчезла), а `ps` дал бы ложный `failed` (D3).
+  var _rootExited = false;
 
   /// Запуск процесса в полёте: `close` дожидается его, чтобы не оставить
   /// процесс без владельца (D13).
@@ -97,6 +134,12 @@ final class StdioAcpTransport implements AcpTransport {
       );
       _process = process;
       _exitCode = process.exitCode;
+      unawaited(
+        process.exitCode.then(
+          (_) => _rootExited = true,
+          onError: (Object _) {},
+        ),
+      );
       if (_isClosed) {
         // D13: `close` начался во время `Process.start`. Процесс сохранён
         // для эскалации `close` (EOF -> SIGTERM -> SIGKILL); подписок и
@@ -169,13 +212,18 @@ final class StdioAcpTransport implements AcpTransport {
   ///
   /// Для чего: ACP описывает завершение stdio-агента как «Close stdin,
   /// terminate subprocess» (`16-Transports.md`) и не задаёт сроков; сроки
-  /// выбраны здесь.
+  /// выбраны здесь. Подпроцесс — агент вместе с потомками (change
+  /// `add-client-process-tree-termination`, D3).
   ///
-  /// Как использовать: порядок — дождаться идущего `start`, закрыть stdin,
-  /// ждать выхода `timeout` (по умолчанию 5 с), `SIGTERM`, ждать до 2 с,
-  /// `SIGKILL` без ожидания кода выхода. Итого не позже `timeout` + 2 с плюс
-  /// отписка потоков. Повторный вызов возвращает тот же `Future`, сигналов
-  /// не шлёт.
+  /// Как использовать: порядок — дождаться идущего `start`, снять потомков
+  /// агента, пока он жив (не дольше 500 мс и не дольше остатка срока EOF),
+  /// закрыть stdin, ждать выхода до `timeout` (по умолчанию 5 с, время снимка
+  /// входит в него). Не вышел — `SIGTERM` агенту и потомкам, через 2 с
+  /// `SIGKILL` выжившим. Вышел по EOF, а потомки живы — им то же самое, самому
+  /// агенту сигналов нет. Итого не позже `timeout` + 2,5 с (2 с до `SIGKILL`
+  /// плюс бюджет чтений таблицы 500 мс вне срока, D4; снимок входит в
+  /// `timeout`) и отписка потоков. Повторный вызов
+  /// возвращает тот же `Future`, сигналов и снимков не делает.
   @override
   Future<void> close({Duration? timeout}) {
     final deadline = _clock.elapsed + (timeout ?? const Duration(seconds: 5));
@@ -213,6 +261,10 @@ final class StdioAcpTransport implements AcpTransport {
     final process = _process;
     final exitCode = _exitCode;
 
+    // D3: связь «родитель → потомок» есть в таблице, только пока агент жив,
+    // поэтому снимок берётся до закрытия stdin.
+    final snapshot = process == null ? null : await _takeSnapshot(process);
+
     try {
       await process?.stdin.close();
     } on Object {
@@ -220,7 +272,7 @@ final class StdioAcpTransport implements AcpTransport {
     }
 
     if (process != null && exitCode != null) {
-      await _waitForProcessExit(process, exitCode);
+      await _waitForProcessExit(process, exitCode, snapshot);
     }
 
     for (final subscription in _subscriptions) {
@@ -234,6 +286,37 @@ final class StdioAcpTransport implements AcpTransport {
     _setState(AcpTransportState.closed);
     await _inboundController.close();
     await _eventController.close();
+  }
+
+  /// Минимальный остаток дедлайна EOF, при котором снимок ещё имеет смысл.
+  ///
+  /// Почему: `ps` на загруженной машине не укладывается в десятки миллисекунд,
+  /// и снимок с таким сроком почти наверняка кончается `failed` — потомки
+  /// остались бы сиротами. Без снимка `terminate` читает дерево сам в своём
+  /// бюджете 500 мс (D4), и потомки получают сигналы (D3, D7).
+  static const _minSnapshotLimit = Duration(milliseconds: 100);
+
+  /// Снимок потомков агента до закрытия stdin (D3).
+  ///
+  /// Срок — `min(500 мс, остаток дедлайна EOF)`: время снимка входит в срок
+  /// ожидания выхода и пределов не увеличивает. Возвращает `null`, если снимок
+  /// не нужен или бесполезен: корень уже вышел, либо остаток дедлайна меньше
+  /// [_minSnapshotLimit] (тогда `terminate` сам прочитает таблицу в бюджете
+  /// D4). Корень передаётся handle-ом: вышедший корень `ProcessTree.snapshot`
+  /// распознаёт сам и `ps` не вызывает (задача 3.2а, D7).
+  Future<ProcessTreeSnapshot?> _takeSnapshot(Process process) async {
+    if (_rootExited) {
+      return null;
+    }
+    final remaining = _eofDeadline - _clock.elapsed;
+    if (remaining < _minSnapshotLimit) {
+      return null;
+    }
+    const maxLimit = Duration(milliseconds: 500);
+    return _processTree.snapshot(
+      process,
+      limit: remaining < maxLimit ? remaining : maxLimit,
+    );
   }
 
   void _listenToProcess(Process process) {
@@ -294,9 +377,16 @@ final class StdioAcpTransport implements AcpTransport {
   /// сократить (D13): цикл пересчитывает остаток при каждом пробуждении.
   /// `SIGKILL` не ждёт код выхода: ядро доставляет его безусловно, а
   /// неограниченное ожидание вернуло бы исходную проблему зависшего `close`.
+  ///
+  /// Не вышел к дедлайну — `ProcessTree.terminate` завершает агента и
+  /// потомков из [snapshot] (общий срок 2 с, D2). Вышел по EOF — `terminate`
+  /// со снимком завершает только пережившие его потомков; самому вышедшему
+  /// агенту сигналов нет. `failed`-снимок передаётся как есть: `ps` повторно
+  /// не вызывается, сигнал получает только агент (D5).
   Future<void> _waitForProcessExit(
     Process process,
     Future<int> exitCode,
+    ProcessTreeSnapshot? snapshot,
   ) async {
     var exited = false;
     unawaited(exitCode.then((_) => exited = true, onError: (Object _) {}));
@@ -314,17 +404,59 @@ final class StdioAcpTransport implements AcpTransport {
       timer.cancel();
     }
     if (exited) {
+      // Потомков нет и снимок удался — вызывать нечего; сбой снимка
+      // (`failed`) вызвать надо: потомки могли остаться без сигналов.
+      final nothingToDo =
+          snapshot == null ||
+          (snapshot.status == ProcessTreeStatus.ok &&
+              snapshot.descendants.isEmpty);
+      if (!nothingToDo) {
+        _report(
+          await _processTree.terminate(
+            process,
+            snapshot: snapshot,
+            grace: _termGracePeriod,
+          ),
+          rootSignaled: false,
+        );
+      }
       return;
     }
 
-    // Агент не вышел по EOF: просим завершиться штатно.
+    // Агент не вышел по EOF: завершаем дерево. Флаг до первого сигнала:
+    // повторный `close` больше не сокращает ожидание (D13).
     _termSent = true;
     _deadlineChanged = null;
-    process.kill();
+    _report(
+      await _processTree.terminate(
+        process,
+        snapshot: snapshot,
+        grace: _termGracePeriod,
+      ),
+      rootSignaled: true,
+    );
+  }
+
+  /// Передаёт итог [onTreeTerminated], если были сигналы или снимок не получен.
+  ///
+  /// Исключение обратного вызова глотается: журнал не должен ломать закрытие
+  /// и оставлять процесс без владельца (D8).
+  void _report(
+    ProcessTreeTermination termination, {
+    required bool rootSignaled,
+  }) {
+    final worthReporting =
+        rootSignaled ||
+        termination.descendants > 0 ||
+        termination.killed > 0 ||
+        termination.snapshot == ProcessTreeStatus.failed;
+    if (!worthReporting) {
+      return;
+    }
     try {
-      await exitCode.timeout(_termGracePeriod);
-    } on TimeoutException {
-      process.kill(ProcessSignal.sigkill);
+      onTreeTerminated?.call(termination);
+    } on Object {
+      // Намеренно: см. doc-комментарий.
     }
   }
 

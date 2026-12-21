@@ -56,6 +56,17 @@
 ///
 library;
 
+// Стиль путей хоста (change `unify-client-host-paths`, D5).
+//
+// Почему: клиентам нельзя импортировать `package:codelab_agent_*`
+// (`AGENTS.md` §5), а `skillsListEdit` по стилю решает, относителен ли корень
+// навыков (`C:\skills` на Windows), то есть выдавать ли согласие недоверенному
+// проекту. Тип чистый и web-безопасный.
+//
+// Как использовать: значение выбирает хост (`localHostPaths` из `io.dart`) один
+// раз в composition root и передаёт вниз; application-слой ОС не читает.
+export 'package:codelab_agent_core/codelab_agent_core.dart' show HostPaths;
+
 export 'package:codelab_agent_core/codelab_agent_core.dart'
     show
         CancelToken,

@@ -246,6 +246,27 @@ void main() {
       expect(relativeToRoot('/tmp/w/a', sessionCwd: '', root: '/tmp/w'), 'a');
     });
 
+    test('POSIX: двоеточие и обратный слеш в имени допустимы', () {
+      for (final name in ['a:b.dart', '12:00.log', r'a\b']) {
+        expect(
+          relativeToRoot(
+            '/work/app/lib/$name',
+            sessionCwd: '/work/app',
+            root: '/work/app',
+          ),
+          'lib/$name',
+          reason: name,
+        );
+      }
+    });
+
+    test('POSIX: сегмент-буква диска — null', () {
+      expect(
+        relativeToRoot('/proj/C:/Windows', sessionCwd: '/proj', root: '/proj'),
+        isNull,
+      );
+    });
+
     test('относительный путь — null', () {
       expect(
         relativeToRoot('lib/a.dart', sessionCwd: '/tmp/w', root: '/tmp/w'),
@@ -296,6 +317,125 @@ void main() {
       ];
       sortProjectEntries(input);
       expect(input.first.name, 'b');
+    });
+  });
+
+  // Windows-варианты `relativeToRoot` (change `unify-client-host-paths`, задача
+  // 1.1; D1 — стиль по `cwd` сессии, D2 — `relative` только после `isWithin`;
+  // spec `acp-client-kit` «Чтение папки проекта в границах рабочей папки»).
+  group('relativeToRoot на Windows', () {
+    test('Буква диска после корня даёт null', () {
+      // `C:\proj\D:\evil\x` лексически внутри корня, но `relative` вернул бы
+      // путь с буквой диска (`D:\/evil/x`), а не относительный.
+      for (final path in [
+        r'C:\proj\D:\evil\x',
+        r'C:\proj\C:evil',
+        r'C:\proj\D:',
+      ]) {
+        expect(
+          relativeToRoot(path, sessionCwd: r'C:\proj', root: r'C:\proj'),
+          isNull,
+          reason: path,
+        );
+      }
+    });
+
+    test('Потоки, UNC-диск, смешанные разделители и \\\\?\\ дают null', () {
+      for (final (path, cwd) in [
+        (r'C:\proj\a.txt:stream', r'C:\proj'),
+        (r'\\srv\sh\proj\D:\x', r'\\srv\sh\proj'),
+        (r'C:\proj/D:/x', r'C:\proj'),
+        (r'\\?\C:\proj\a', r'C:\proj'),
+      ]) {
+        expect(
+          relativeToRoot(path, sessionCwd: cwd, root: cwd),
+          isNull,
+          reason: path,
+        );
+      }
+    });
+
+    test('Регистр в пути и cwd Windows', () {
+      expect(
+        relativeToRoot(
+          r'c:\PROJ\src\a.dart',
+          sessionCwd: r'C:\proj',
+          root: r'C:\proj',
+        ),
+        'src/a.dart',
+      );
+    });
+
+    test('Место вызова Windows внутри проекта', () {
+      expect(
+        relativeToRoot(
+          r'C:\proj\lib\src\a.dart',
+          sessionCwd: r'C:\proj',
+          root: r'C:\proj',
+        ),
+        // Результат — POSIX-путь с `/`, а не `lib\src\a.dart`.
+        'lib/src/a.dart',
+      );
+    });
+
+    test('Регистр и разделители Windows', () {
+      for (final cwd in [r'C:\proj', 'C:/proj']) {
+        expect(
+          relativeToRoot('c:/Proj/lib/a.dart', sessionCwd: cwd, root: cwd),
+          'lib/a.dart',
+          reason: 'cwd=$cwd',
+        );
+      }
+    });
+
+    test('cwd сессии UNC', () {
+      expect(
+        relativeToRoot(
+          r'\\server\share\proj\lib\a.dart',
+          sessionCwd: r'\\server\share\proj',
+          root: r'\\server\share\proj',
+        ),
+        'lib/a.dart',
+      );
+    });
+
+    test('Соседний каталог Windows', () {
+      // Положительный контроль: без него `null` проходил бы и сейчас.
+      expect(
+        relativeToRoot(
+          r'C:\proj\a.dart',
+          sessionCwd: r'C:\proj',
+          root: r'C:\proj',
+        ),
+        'a.dart',
+      );
+      expect(
+        relativeToRoot(
+          r'C:\proj_evil\a.dart',
+          sessionCwd: r'C:\proj',
+          root: r'C:\proj',
+        ),
+        isNull,
+      );
+    });
+
+    test('Путь не внутри cwd Windows', () {
+      // Положительный контроль того же cwd: Windows-стиль должен работать.
+      expect(
+        relativeToRoot(
+          r'C:\proj\ok.dart',
+          sessionCwd: r'C:\proj',
+          root: r'C:\proj',
+        ),
+        'ok.dart',
+      );
+      for (final path in [r'src\a.dart', r'D:\x\a.dart', '/c/proj/a.dart']) {
+        expect(
+          relativeToRoot(path, sessionCwd: r'C:\proj', root: r'C:\proj'),
+          isNull,
+          reason: path,
+        );
+      }
     });
   });
 }

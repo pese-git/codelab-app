@@ -124,6 +124,53 @@ void main() {
     expect(rig.eventsOf<SubagentFinished>(), hasLength(1));
   });
 
+  test('потомок, остановленный по grace и ещё не закрытый, держит сессию '
+      'занятой: deleteSession даёт SessionBusy, после его закрытия удаление '
+      'проходит (DEL-2)', () async {
+    final hang = Completer<Result<String, FileError>>();
+    final env = _HangingEnv(hang.future);
+    final rig = SubagentRig(
+      baseEnv: env,
+      config: CoreConfig(
+        defaultModel: subagentTestModel,
+        subagents: const SubagentsConfig(cancelGrace: Duration(seconds: 5)),
+      ),
+      scripts: {
+        'go': [
+          oneCallStep('c1', 'agent', agentArgs('stuck child')),
+          replyStep('never requested'),
+        ],
+        'stuck child': [
+          oneCallStep('r1', 'read', {'path': 'a.txt'}),
+          replyStep('never requested'),
+        ],
+      },
+    );
+    await rig.open();
+    final turn = rig.run('go');
+    await pumpUntil(() => env.reading, reason: 'the child never started read');
+    await rig.session.cancel();
+    await pumpEventQueue(times: 30);
+    await rig.clock.elapse(const Duration(seconds: 5));
+    await turn;
+    final id = rig.session.id;
+
+    await expectLater(
+      rig.core.runtime.deleteSession('/proj', id),
+      throwsA(isA<SessionBusy>()),
+    );
+    expect(rig.store.textOf(id), isNotNull);
+
+    hang.complete(Err(FileError(FileErrorCode.notFound, 'a.txt')));
+    await pumpUntil(
+      () => rig.logger.eventsOf('subagent.slot.release').isNotEmpty,
+      reason: 'the child really stopped',
+    );
+    await pumpEventQueue(times: 30);
+    await rig.core.runtime.deleteSession('/proj', id);
+    expect(rig.store.textOf(id), isNull);
+  });
+
   test('таймер grace не создаётся после завершения вызова', () async {
     final rig = SubagentRig(
       scripts: {

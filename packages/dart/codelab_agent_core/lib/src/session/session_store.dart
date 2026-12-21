@@ -87,6 +87,12 @@ abstract interface class SessionStore {
   /// Сброс записанного на носитель (`TurnEnded`, §8.3).
   Future<void> flush(SessionId id);
 
+  /// Исходный заголовок корневого журнала для допуска хостом до [open].
+  /// Не меняет байты, карантин, индекс или дескриптор живого писателя.
+  /// Нет журнала — [SessionNotFound], нет достоверного заголовка с этим id —
+  /// `SessionOpenException`. Подставлять папку из кеша нельзя.
+  Future<SessionHeader> readHeader(SessionId id);
+
   /// Чтение, ремонт (§8.6) и снимок; нет журнала — [SessionNotFound],
   /// неизвестная версия — `SessionOpenException`.
   Future<SessionSnapshot> open(SessionId id);
@@ -96,6 +102,26 @@ abstract interface class SessionStore {
 
   /// Дожидается очереди записи и закрывает дескриптор; журнал остаётся.
   Future<void> close(SessionId id);
+
+  /// Необратимо стирает весь след сессии [id] (agent-sessions «Удаление
+  /// журнала сессии»; design.md change `add-session-management-actions`, D5).
+  ///
+  /// Почему на порту: раскладка файлов — дело хранилища, а удаление сессии
+  /// ядру нужно по id, без знания путей (`AgentRuntime.deleteSession`).
+  ///
+  /// Набор (DEL-1): основной журнал и его карантин `.corrupt`, данные сессии
+  /// рядом с журналом (`usage.json`), журналы потомков субагентов, запись в
+  /// кеше `index.json`. Сначала хранилище закрывает [id] (как [close]: ждёт
+  /// слива очереди записи, SES-4) и только потом стирает, чтобы удаление не
+  /// пересеклось с недописанной строкой. После вызова [open] и [list] сессию
+  /// не находят, а [append] по этому id — [SessionNotFound]: поздняя запись
+  /// не воскрешает журнал (DEL-2).
+  ///
+  /// Идемпотентно: неизвестный id завершается без ошибки. Журналы потомков
+  /// ищутся по их id внутри корня хранилища, а не по пути из поля `journal`
+  /// записи (оно из недоверенного файла, DEL-3). Занятость сессии ходом
+  /// проверяет рантайм до вызова; хранилище её не знает.
+  Future<void> delete(SessionId id);
 }
 
 /// Журнал сессии в памяти: заголовок, записи в порядке файла, лист.
@@ -202,6 +228,7 @@ final class SessionSummary {
     this.title,
     this.messageCount = 0,
     this.lastTurnFailed = false,
+    this.archived = false,
   });
 
   final SessionId id;
@@ -214,6 +241,11 @@ final class SessionSummary {
 
   /// Последний ответ ветки — ошибка.
   final bool lastTurnFailed;
+
+  /// Сессия в архиве: значение последней записи `custom codelab.archived`
+  /// журнала, по умолчанию `false` (design.md change
+  /// `add-session-management-actions`, D4).
+  final bool archived;
 }
 
 final class SessionPage {

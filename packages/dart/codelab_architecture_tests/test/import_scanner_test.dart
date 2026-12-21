@@ -124,4 +124,53 @@ void main() {
       'cli/lib/src/repl.dart:1 -> package:cli/src/tui/app.dart (excluded file)',
     ]);
   });
+
+  // Правило `package:path/` ядра (spec workspace-architecture, сценарии
+  // «package:path в ядре вне модуля путей хоста» и «path в зависимостях
+  // ядра»; design.md change `unify-host-paths`, D2): `path` разрешён одному
+  // файлу `lib/src/env/host_paths.dart`, и только явными контекстами.
+  // `exclude` считается от корня пакета вместе с `lib/` (как у
+  // `codelab_acp_transports`), `sealExclude: false` — ссылаться на модуль
+  // остальным файлам можно.
+  group('package:path in the agent core (unify-host-paths, D2)', () {
+    const rule = PackageRule(
+      'packages/dart/codelab_agent_core',
+      forbidden: ['package:path/'],
+      exclude: ['lib/src/env/host_paths.dart'],
+      sealExclude: false,
+    );
+
+    test('an import outside the host paths module is a violation', () {
+      write('packages/dart/codelab_agent_core/pubspec.yaml', 'name: core\n');
+      write(
+        'packages/dart/codelab_agent_core/lib/src/tools/x.dart',
+        "import 'package:path/path.dart' as p;\n",
+      );
+      write(
+        'packages/dart/codelab_agent_core/lib/src/env/host_paths.dart',
+        "import 'package:path/path.dart' as p show posix, windows, Context;\n",
+      );
+      write(
+        'packages/dart/codelab_agent_core/lib/src/env/bounded_env.dart',
+        "import 'host_paths.dart';\n",
+      );
+
+      expect(scanPkg(rule), [
+        'packages/dart/codelab_agent_core/lib/src/tools/x.dart:1 -> '
+            'package:path/path.dart',
+      ]);
+    });
+
+    test('the repository rules forbid package:path outside the module', () {
+      final matching = rules.where(
+        (r) =>
+            r.dir == 'packages/dart/codelab_agent_core' &&
+            r.forbidden.contains('package:path/'),
+      );
+
+      expect(matching, hasLength(1));
+      expect(matching.single.exclude, ['lib/src/env/host_paths.dart']);
+      expect(matching.single.sealExclude, isFalse);
+    });
+  });
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -6,6 +7,41 @@ import 'package:path/path.dart' as p;
 
 /// Предел переходов по цепочке ссылок в [IoProjectFiles._escapesRoot].
 const _maxLinkHops = 40;
+
+/// Изменение в наблюдаемой папке: узкая замена `FileSystemEvent`.
+///
+/// Почему своя структура: `FileSystemEvent` запечатан и не строится вне SDK,
+/// а тесты `watch` должны подавать события вручную. Паттерн повторяет
+/// `DirectoryChange` из `config_watcher.dart` агента (D5); импортировать его
+/// клиент не может (AGENTS.md §5).
+final class DirectoryChange {
+  const DirectoryChange({required this.path});
+
+  /// Путь изменённой записи. В логи и ошибки не попадает (§16).
+  final String path;
+}
+
+/// Шов: поток событий папки. Рабочая реализация — [defaultDirectoryEvents];
+/// тесты подают свой поток, чтобы не зависеть от таймингов платформы.
+typedef DirectoryEventsFactory =
+    Stream<DirectoryChange> Function(Directory directory);
+
+/// Настоящие события папки: `Directory.watch` без рекурсии (D5).
+///
+/// Почему проверка существования: на macOS `watch` по несуществующей папке
+/// не бросает и молча ничего не присылает; отсутствие превращается в
+/// исключение здесь.
+Stream<DirectoryChange> defaultDirectoryEvents(Directory directory) {
+  if (!directory.existsSync()) {
+    throw PathNotFoundException(
+      directory.path,
+      const OSError('no such directory', 2),
+    );
+  }
+  return directory
+      .watch(recursive: false)
+      .map((event) => DirectoryChange(path: event.path));
+}
 
 /// Реализация порта [ProjectFiles] на `dart:io`.
 ///
@@ -33,9 +69,23 @@ final class IoProjectFiles implements ProjectFiles {
   /// [openRange] — шов для тестов: как открыть диапазон байт файла. Тест
   /// подменяет его, чтобы проверить, что `read` просит не больше
   /// `maxBytes + 1` байт (D4); в рабочем коде остаётся [openFileRange].
-  const IoProjectFiles({this.openRange = openFileRange});
+  ///
+  /// [existencePollInterval] — период страховочной проверки папки.
+  /// [directoryEvents] — шов для `watch`: фабрика событий папки (D5); в
+  /// рабочем коде остаётся [defaultDirectoryEvents].
+  const IoProjectFiles({
+    this.openRange = openFileRange,
+    this.directoryEvents = defaultDirectoryEvents,
+    this.existencePollInterval = const Duration(seconds: 2),
+  });
 
   final Stream<List<int>> Function(File file, int? start, int? end) openRange;
+
+  final DirectoryEventsFactory directoryEvents;
+
+  /// Период проверки, что наблюдаемая папка ещё есть: страховка для платформ,
+  /// которые не сообщают об удалении предка (macOS при `rm -rf`, D3).
+  final Duration existencePollInterval;
 
   @override
   Future<String> canonicalRoot(String folder) async {
@@ -155,6 +205,150 @@ final class IoProjectFiles implements ProjectFiles {
         relativePath,
       );
     }
+  }
+
+  @override
+  Stream<String> watch(String root, String relativeDir) {
+    var dir = relativeDir; // нормализуется в start(): ошибка пути — в поток
+    // Не `async*`: отмена подписки на async*-генератор срабатывает только на
+    // ближайшем `yield`, а наблюдатель ФС должен освобождаться сразу (§9).
+    late final StreamController<String> controller;
+    StreamSubscription<DirectoryChange>? events;
+    Timer? poll;
+    var closed = false;
+
+    Future<void> shutdown() async {
+      closed = true;
+      poll?.cancel();
+      poll = null;
+      final sub = events;
+      events = null;
+      await sub?.cancel();
+    }
+
+    // Исчезновение папки: один сигнал и `done` (D3). Платформы сообщают о нём
+    // по-разному, а при `rm -rf` предка macOS не присылает событий вовсе,
+    // поэтому события проверяются на существование, а опрос — страховка.
+    Future<void> vanish() async {
+      if (closed) return;
+      await shutdown();
+      controller.add(dir);
+      await controller.close();
+    }
+
+    // Одна проверка существования за раз: на зависшем сетевом томе вызовы
+    // `exists()` от событий и тиков опроса иначе копились бы. События,
+    // пришедшие во время проверки, сворачиваются в один отложенный сигнал.
+    var checking = false;
+    var pendingSignal = false;
+    Future<void> probe(Directory directory, {required bool signal}) async {
+      if (signal) pendingSignal = true;
+      if (closed || checking) return;
+      checking = true;
+      try {
+        do {
+          final emit = pendingSignal;
+          pendingSignal = false;
+          final exists = await directory.exists();
+          if (closed) return;
+          if (!exists) {
+            // Событие могло быть последним: выдаётся один сигнал
+            // исчезновения, а не два (D3).
+            await vanish();
+            return;
+          }
+          if (emit) controller.add(dir);
+        } while (pendingSignal);
+      } finally {
+        checking = false;
+      }
+    }
+
+    Future<void> start() async {
+      dir = normalizeRelativePath(relativeDir);
+      // Тот же рубеж realpath, что у `list`; наблюдатель создаётся только
+      // после него, поэтому папка вне корня не получает ни одного хэндла
+      // (D3, AGENTS.md §10).
+      final target = await _resolveInside(root, dir, relativeDir);
+      final type = await FileSystemEntity.type(target.resolved);
+      if (type == FileSystemEntityType.notFound) {
+        throw ProjectFilesFailure(
+          ProjectFilesFailureKind.notFound,
+          relativeDir,
+        );
+      }
+      if (type != FileSystemEntityType.directory) {
+        throw ProjectFilesFailure(
+          ProjectFilesFailureKind.unreadable,
+          relativeDir,
+        );
+      }
+      if (closed) return; // отменили, пока разрешался путь
+      final directory = Directory(target.resolved);
+      final Stream<DirectoryChange> source;
+      try {
+        source = directoryEvents(directory);
+      } on PathNotFoundException {
+        // Папка исчезла между проверкой типа и подпиской: это обычное
+        // удаление (D3), а не сбой наблюдателя.
+        throw ProjectFilesFailure(
+          ProjectFilesFailureKind.notFound,
+          relativeDir,
+        );
+      } on FileSystemException {
+        throw ProjectFilesFailure(
+          ProjectFilesFailureKind.unreadable,
+          relativeDir,
+        );
+      }
+      events = source.listen(
+        (_) => unawaited(probe(directory, signal: true)),
+        onError: (Object error, StackTrace stack) {
+          if (!closed) controller.addError(error, stack);
+        },
+        onDone: () {
+          // Платформа закрыла поток. Исчезнувшая папка — сигнал + done (D3).
+          // Живая папка — сбой наблюдателя: тихий `done` отключил бы
+          // наблюдение незаметно, поэтому ошибка потока (хост покажет
+          // «Changes are not tracked»). Сигналом чинить нельзя: мгновенно
+          // закрывающийся источник дал бы петлю re-watch.
+          unawaited(() async {
+            if (closed) return;
+            if (!await directory.exists()) {
+              await vanish();
+              return;
+            }
+            if (closed) return;
+            await shutdown();
+            controller.addError(
+              ProjectFilesFailure(
+                ProjectFilesFailureKind.unreadable,
+                relativeDir,
+              ),
+            );
+            await controller.close();
+          }());
+        },
+      );
+      poll = Timer.periodic(
+        existencePollInterval,
+        (_) => unawaited(probe(directory, signal: false)),
+      );
+    }
+
+    controller = StreamController<String>(
+      onListen: () {
+        start().catchError((Object error, StackTrace stack) async {
+          await shutdown();
+          if (!controller.isClosed) {
+            controller.addError(error, stack);
+            await controller.close();
+          }
+        });
+      },
+      onCancel: shutdown,
+    );
+    return controller.stream;
   }
 
   /// realpath [path]; ошибки — в [ProjectFilesFailure] по типу, не по тексту.

@@ -1,0 +1,107 @@
+name: app-e2e-windows
+
+# Приёмка приложения codelab_desktop на Windows: интеграционные тесты
+# integration_test/ настоящим приложением и scripted-агентом, по одному файлу
+# (change add-windows-e2e-ci, D3).
+#
+# Почему отдельный workflow, а не джоб ci.yml (D1): все джобы ci.yml на
+# ubuntu-latest, Windows-приёмка не сужается по затронутому и не входит в
+# итоговый статус `ci`; сторож (ci_scope_test.dart) проверяет оба файла.
+#
+# Почему не на pull request в develop (D2, AGENTS.md §21): около часа
+# Windows-минут и UI-тесты на хостах не должны блокировать merge в develop.
+# Шаг 1 D6 (workflow_dispatch) дал базовую линию: два зелёных прогона подряд
+# (2026-12-05). Шаг 2 D6 (задача 5.1): добавлен pull_request в master —
+# приёмка выпуска. push и schedule не используются.
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+# Секретов джоб не получает, токен только на чтение.
+permissions:
+  contents: read
+
+# Группа: ref + (run_id для workflow_dispatch | 'pr' для остального) (D5).
+# Ручные запуски приёмки не вытесняют друг друга (как `dispatch-{run_id}` в
+# ci.yml); cancel-in-progress только для pull_request: новый push в ветку
+# выпуска делает старый прогон бессмысленным.
+concurrency:
+  group: >-
+    app-e2e-windows-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch'
+    && github.run_id || 'pr' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  app-e2e-windows:
+    runs-on: windows-latest
+    # 24 файла x (~70 с сборки + прогон) ~ 50-60 минут, запас на холодный кэш.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # link-sdk (D7): ссылка .fvm/flutter_sdk для раннера tool/e2e и
+      # `flutter doctor -v` — общие шаги всех трёх ОС живут в prepare.
+      - uses: ./.github/actions/prepare
+        with:
+          link-sdk: 'true'
+      # Тесты задают окну 1440x900 (клиентская область) (flutter_test_config.dart, e2eWindowSize), а
+      # виртуальный дисплей раннера меньше (окно получалось 1028x749), и
+      # 22 из 25 файлов падали на «the screen may be too small».
+      - name: Set display resolution
+        shell: pwsh
+        run: |
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+          public struct DEVMODE {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+            public short dmSpecVersion; public short dmDriverVersion; public short dmSize;
+            public short dmDriverExtra; public int dmFields;
+            public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation;
+            public int dmDisplayFixedOutput; public short dmColor; public short dmDuplex;
+            public short dmYResolution; public short dmTTOption; public short dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+            public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth;
+            public int dmPelsHeight; public int dmDisplayFlags; public int dmDisplayFrequency;
+            public int dmICMMethod; public int dmICMIntent; public int dmMediaType;
+            public int dmDitherType; public int dmReserved1; public int dmReserved2;
+            public int dmPanningWidth; public int dmPanningHeight;
+          }
+          public static class Display {
+            [DllImport("user32.dll", CharSet = CharSet.Ansi)]
+            public static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
+            [DllImport("user32.dll", CharSet = CharSet.Ansi)]
+            public static extern int ChangeDisplaySettings(ref DEVMODE dm, int flags);
+          }
+          '@
+          $dm = New-Object DEVMODE
+          $dm.dmSize = [Runtime.InteropServices.Marshal]::SizeOf($dm)
+          [Display]::EnumDisplaySettings([NullString]::Value, -1, [ref]$dm) | Out-Null
+          "Current: $($dm.dmPelsWidth)x$($dm.dmPelsHeight)"
+          # Наименьший режим не меньше 1600x1000: клиентская область 1440x900 плюс рамка, заголовок и панель задач на экране 1440x900 не помещаются (окно ужималось до 1440x881).
+          $modes = @(); $i = 0
+          while ([Display]::EnumDisplaySettings([NullString]::Value, $i, [ref]$dm)) {
+            $modes += [pscustomobject]@{ W = $dm.dmPelsWidth; H = $dm.dmPelsHeight }
+            $i++
+          }
+          $modes | Sort-Object W, H -Unique | ForEach-Object { "mode $($_.W)x$($_.H)" }
+          $pick = $modes | Where-Object { $_.W -ge 1600 -and $_.H -ge 1000 } |
+            Sort-Object W, H | Select-Object -First 1
+          if (-not $pick) { throw 'No display mode >= 1600x1000 on this runner' }
+          [Display]::EnumDisplaySettings([NullString]::Value, -1, [ref]$dm) | Out-Null
+          $dm.dmPelsWidth = $pick.W; $dm.dmPelsHeight = $pick.H
+          # $null PowerShell превращает в "" и вызов даёт false: нужен NullString.
+          $dm.dmFields = 0x80000 -bor 0x100000
+          $r = [Display]::ChangeDisplaySettings([ref]$dm, 0)
+          if ($r -ne 0) { throw "ChangeDisplaySettings failed: $r" }
+          [Display]::EnumDisplaySettings([NullString]::Value, -1, [ref]$dm) | Out-Null
+          "Now: $($dm.dmPelsWidth)x$($dm.dmPelsHeight)"
+      - name: Run app e2e tests
+        shell: bash
+        # Критерий полной приёмки (сводка, FAILED, SKIPPED, нулевой прогон,
+        # код melos) — в общем скрипте всех трёх ОС: прогон с 22 упавшими
+        # файлами был зелёным, пока проверялся только код выхода.
+        run: tool/e2e/ci_run_app_e2e.sh test:e2e:app:windows

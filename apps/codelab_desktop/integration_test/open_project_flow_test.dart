@@ -81,16 +81,23 @@ void main() {
       // `shared_preferences`.
       // Выбор обновил время записи (старое, засеянное, заменено новым), а
       // ключа прежнего хранилища нет вовсе.
-      final recorded = await JsonFileRecentProjectsStore(
+      // Запись списка идёт асинхронно после выбора проекта, поэтому ждём,
+      // пока в файле появится новое время, а не читаем его сразу: на
+      // медленном раннере (Windows CI) чтение опережало запись.
+      final recentsStore = JsonFileRecentProjectsStore(
         E2eAgent.current.recentProjectsPath,
-      ).load();
-      expect(
-        recorded
-            .singleWhere((p) => p.path == projectDirectory.path)
-            .lastOpenedAt
-            .isAfter(seeded),
-        isTrue,
       );
+      bool updated(List<RecentProject> recents) => recents
+          .singleWhere((p) => p.path == projectDirectory.path)
+          .lastOpenedAt
+          .isAfter(seeded);
+      final recentsDeadline = DateTime.now().add(const Duration(seconds: 10));
+      var recorded = await recentsStore.load();
+      while (!updated(recorded) && DateTime.now().isBefore(recentsDeadline)) {
+        await tester.pump(const Duration(milliseconds: 100));
+        recorded = await recentsStore.load();
+      }
+      expect(updated(recorded), isTrue);
       expect(
         (await SharedPreferences.getInstance()).containsKey(
           'codelab.recent_projects',

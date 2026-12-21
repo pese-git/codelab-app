@@ -276,6 +276,88 @@ void main() {
     );
   });
 
+  group('ошибки внутри потока: причина и запись (D7, D9)', () {
+    const marker = 'PARAM-MARKER-5c1e';
+    const keyValue = 'sk-live-0123456789abcdefghij';
+
+    ProviderHarness harness(String fixture, {bool logBodies = false}) =>
+        ProviderHarness(
+          body: readSseFixture('openai/$fixture'),
+          headers: const {
+            'content-type': 'text/event-stream',
+            'x-request-id': 'req-9',
+          },
+          logProviderErrorBodies: logBodies,
+        );
+
+    test('чанк error OpenRouter: причина, upstream и содержимое Hi', () async {
+      final h = harness('error_chunk_upstream.sse');
+
+      final events = await _play('', harness: h);
+
+      _expectGrammar(events);
+      final message = _final(events);
+      expect(
+        message.errorMessage,
+        'openai: Provider returned error (upstream: Google AI Studio): '
+        'Internal error encountered.',
+      );
+      expect(message.errorMessage, isNot(contains(marker)));
+      expect(message.errorClass, LlmErrorClass.server);
+      expect(message.content, [const TextContent('Hi')]);
+      final record = h.logger.eventsOf('llm.provider_error').single;
+      expect(record.level, LogLevel.warning);
+      expect(record.fields, containsPair('source', 'stream'));
+      expect(record.fields, containsPair('http_status', 200));
+      expect(record.fields, containsPair('content_type', 'text/event-stream'));
+      expect(record.fields, containsPair('provider_error_code', 502));
+      expect(
+        record.fields,
+        containsPair('upstream_provider', 'Google AI Studio'),
+      );
+      expect(record.fields, containsPair('provider_request_id', 'req-9'));
+      expect(record.fields, containsPair('error_class', 'server'));
+    });
+
+    test('без режима маркера нет ни в одной записи', () async {
+      final h = harness('error_chunk_upstream.sse');
+
+      await _play('', harness: h);
+
+      expect(h.logger.eventsOf('llm.provider_error.body'), isEmpty);
+      for (final r in h.logger.records) {
+        expect('${r.fields}${r.error}', isNot(contains(marker)));
+        expect('${r.fields}${r.error}', isNot(contains(keyValue)));
+      }
+    });
+
+    test('в режиме тело — чанк после маскирования', () async {
+      final h = harness('error_chunk_upstream.sse', logBodies: true);
+
+      await _play('', harness: h);
+
+      final record = h.logger.eventsOf('llm.provider_error.body').single;
+      expect(record.level, LogLevel.info);
+      expect(record.fields, containsPair('source', 'stream'));
+      expect(record.fields['body'], contains(marker));
+      expect(record.fields['body'], isNot(contains(keyValue)));
+    });
+
+    test('error_chunk.sse: класс и текст прежние, запись без текста', () async {
+      final h = harness('error_chunk.sse');
+
+      final message = _final(await _play('', harness: h));
+
+      expect(message.errorClass, LlmErrorClass.server);
+      expect(message.errorMessage, contains('Upstream overloaded'));
+      final fields = h.logger.eventsOf('llm.provider_error').single.fields;
+      expect(fields, containsPair('provider_error_code', 'overloaded'));
+      expect(fields, containsPair('provider_error_type', 'server_error'));
+      expect(fields, containsPair('error_class', 'server'));
+      expect('$fields', isNot(contains('Upstream overloaded')));
+    });
+  });
+
   group('HTTP errors', () {
     test('429 with Retry-After, no StartEvent, key redacted', () async {
       final harness = ProviderHarness(
@@ -331,6 +413,32 @@ void main() {
         LlmErrorClass.auth,
       );
     });
+
+    test(
+      '200 with a JSON error and metadata: reason via streamErrorText',
+      () async {
+        final harness = ProviderHarness(
+          headers: const {'content-type': 'application/json'},
+          body: jsonEncode({
+            'error': {
+              'message': 'Provider returned error',
+              'metadata': {
+                'provider_name': 'Anthropic',
+                'raw': jsonEncode({
+                  'error': {'message': 'bad tool input'},
+                }),
+              },
+            },
+          }),
+        );
+
+        expect(
+          _final(await _play('', harness: harness)).errorMessage,
+          'openai: Provider returned error (upstream: Anthropic): '
+          'bad tool input',
+        );
+      },
+    );
 
     test('a redirect to another host is badRequest', () async {
       final client = MockClient.streaming(

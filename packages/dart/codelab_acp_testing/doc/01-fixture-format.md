@@ -8,7 +8,9 @@
 
 Один файл проверяет обе стороны. Драйвер клиента играет агента: подаёт клиенту кадры `a2c` и ждёт от него кадры `c2a`. Драйвер агента играет клиента: шлёт агенту кадры `c2a` и ждёт кадры `a2c`. Поле `roles` сужает фикстуру до одной стороны.
 
-Корпус лежит плоско в `packages/dart/codelab_acp_testing/fixtures/acp/`: подкаталоги запрещены, имя файла — `<область>-<сценарий>[-<исход>].json` в kebab-case (`prompt-text-end-turn.json`, `tool-read-range.json`). Файлы с `_` в начале — не фикстуры (`_schema.json`). На 2026-11-25 в корпусе 85 фикстур: 45 для обеих ролей, 37 только для агента, 3 только для клиента (`acp/errors-unknown-session-update-tolerated`, `acp/prompt-update-plan`, `acp/tool-kind-unknown-tolerated`).
+Корпус лежит плоско в `packages/dart/codelab_acp_testing/fixtures/acp/`: подкаталоги запрещены, имя файла — `<область>-<сценарий>[-<исход>].json` в kebab-case (`prompt-text-end-turn.json`, `tool-read-range.json`). Файлы с `_` в начале — не фикстуры (`_schema.json`).
+
+Пример для обеих ролей — `acp/permission-agent-config-edit-critical`. В режиме `bypass` агент запрашивает разрешение на запись в `.codelab/config.yaml` с меткой критичности, клиент отказывает, и агент завершает вызов без записи. Часть фикстур предназначена только для клиента (`acp/errors-unknown-session-update-tolerated`, `acp/prompt-update-plan`, `acp/tool-kind-unknown-tolerated`).
 
 Пример целиком — [`fixtures/acp/prompt-text-end-turn.json`](../fixtures/acp/prompt-text-end-turn.json): промпт, модель отвечает текстом, агент присылает дельты, необязательное название сессии и ответ `end_turn`.
 
@@ -30,7 +32,7 @@
 
 Лишний ключ на любом уровне — ошибка загрузки. Это сделано намеренно: опечатка в имени поля иначе дала бы фикстуру, которая молча проверяет меньше, чем задумано.
 
-Поле `extensions` нужно по двум причинам. Тест корпуса (FIX-4) запрещает `_meta.codelab`, `data.codelab` и методы `_codelab/*` в кадрах фикстуры без `extensions`. А клиентский драйвер читает метку `usageLedger`: с ней он объявляет в ответе на `initialize` возможность запроса журнала usage.
+Поле `extensions` нужно по двум причинам. Тест корпуса (FIX-4) запрещает `_meta.codelab`, `data.codelab` и методы `_codelab/*` в кадрах фикстуры без `extensions`. А клиентский драйвер читает метку `usageLedger`: с ней он объявляет в ответе на `initialize` возможность запроса журнала usage. Так же драйвер читает метки `sessionActions`, `background` и `terminalEvents`: агент-эхо подтверждает объявленный клиентом ключ в ответе на `initialize`. Запрос `initialize` в фикстурах `session-new-modes-config`, `session-load-interrupted-turn` и `set-config-option-model` несёт `terminalEvents`, поскольку клиент CodeLab объявляет `terminal`.
 
 ## `setup`: начальные условия
 

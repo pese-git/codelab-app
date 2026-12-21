@@ -11,9 +11,7 @@
 // одним инструментом (решение Q28); его URL и есть адрес `github` шага 1.
 //
 // Встроенный агент открывается настоящим открывателем на временном
-// `CODELAB_HOME`, поэтому тесты шагов 1–5 в режиме
-// `CODELAB_E2E_AGENT=embedded` (сценарий модели вместо конфига)
-// пропускаются. Вариант шага 3 для локального stdio-агента нужен бинарь
+// `CODELAB_HOME` во всех режимах. Для варианта шага 3 с локальным stdio нужен бинарь
 // `codelab-agent` (`CODELAB_E2E_AGENT=dart`), иначе пропускается.
 
 import 'dart:async';
@@ -83,7 +81,7 @@ Future<void> _tapKey(WidgetTester tester, Finder finder) async {
 
 Future<ClientSecretAccess> _secrets(String home) => ClientSecretAccess.open(
   codelabHome: home,
-  environment: {...Platform.environment, 'CODELAB_HOME': home},
+  environment: E2eAgent.current.localEnvironment,
   logger: CodeLabEmbeddedLogger(),
 );
 
@@ -113,17 +111,19 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'steps 1-4: add an http server with a secret header, see it connected '
-    'in Agent status, Reconnect it and Remove it with its secret',
+    DesktopScenario.homeMcpAdd.title(
+      'steps 1-4: add an http server with a secret header, see it connected '
+      'in Agent status, Reconnect it and Remove it with its secret',
+    ),
     (tester) async {
       final host = await FakeMcpHttpHost.start();
       addTearDown(host.close);
-      final secrets = await E2eAgent.current.openFileSecrets();
+      final secrets = await E2eAgent.current.openFileSecrets(localHome: true);
       final home = File(E2eAgent.current.profilesPath).parent.path;
       File('$home/config.yaml').writeAsStringSync(_baseConfig());
 
       await tester.pumpWidget(
-        E2eAgent.current.bootstrap(profileSecrets: secrets),
+        E2eAgent.current.bootstrap(localHome: true, profileSecrets: secrets),
       );
       await tester.pumpAndSettle();
       final shellCubit = codeLabDependenciesOf(
@@ -267,14 +267,16 @@ void main() {
 
       await _shutdown(tester);
     },
-    skip: E2eAgent.current.kind == E2eAgentKind.embedded,
+    skip: E2eAgent.current.skipFileSecrets,
   );
 
   testWidgets(
-    'step 5: a server of the project file offers only Disable here, the '
-    'override goes to config.local.yaml and Enable here removes it',
+    DesktopScenario.homeMcpDisable.title(
+      'step 5: a server of the project file offers only Disable here, the '
+      'override goes to config.local.yaml and Enable here removes it',
+    ),
     (tester) async {
-      final secrets = await E2eAgent.current.openFileSecrets();
+      final secrets = await E2eAgent.current.openFileSecrets(localHome: true);
       final home = File(E2eAgent.current.profilesPath).parent.path;
       final project = await Directory.systemTemp.createTemp(
         'codelab_mcp_project_',
@@ -297,7 +299,7 @@ mcp:
       );
 
       await tester.pumpWidget(
-        E2eAgent.current.bootstrap(profileSecrets: secrets),
+        E2eAgent.current.bootstrap(localHome: true, profileSecrets: secrets),
       );
       await tester.pumpAndSettle();
       final shellCubit = codeLabDependenciesOf(
@@ -328,12 +330,14 @@ mcp:
 
       await _shutdown(tester);
     },
-    skip: E2eAgent.current.kind == E2eAgentKind.embedded,
+    skip: E2eAgent.current.skipFileSecrets,
   );
 
   testWidgets(
-    'step 3 with a local stdio agent: Refresh sends /mcp list and shows the '
-    'reply as is, Reconnect sends /mcp reload github',
+    DesktopScenario.stdioMcp.title(
+      'step 3 with a local stdio agent: Refresh sends /mcp list and shows the '
+      'reply as is, Reconnect sends /mcp reload github',
+    ),
     (tester) async {
       final host = await FakeMcpHttpHost.start();
       addTearDown(host.close);

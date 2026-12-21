@@ -65,6 +65,103 @@ void main() {
       expect(row.toString(), isNot(contains('token=abc')));
     });
 
+    test('a URL loses its userinfo', () {
+      final row = _format(
+        ToolKind.fetch,
+        rawInput: {'url': 'https://user:pass@example.com/x?t=1'},
+      );
+
+      expect(row, const ToolRowView(label: 'Fetch', detail: 'example.com/x'));
+      expect(row.toString(), isNot(contains('user')));
+      expect(row.toString(), isNot(contains('pass')));
+    });
+
+    test('a password with @ is dropped up to the last @', () {
+      final row = _format(
+        ToolKind.fetch,
+        rawInput: {'url': 'https://user:p@ss@example.com/x'},
+      );
+
+      expect(row, const ToolRowView(label: 'Fetch', detail: 'example.com/x'));
+      expect(row.toString(), isNot(contains('user')));
+      expect(row.toString(), isNot(contains('p@ss')));
+      expect(row.toString(), isNot(contains('ss@')));
+    });
+
+    test('an @ in the path is kept', () {
+      expect(
+        _format(ToolKind.fetch, rawInput: {'url': 'https://example.com/a@b'}),
+        const ToolRowView(label: 'Fetch', detail: 'example.com/a@b'),
+      );
+    });
+
+    test('a URL without a scheme loses its userinfo', () {
+      final row = _format(
+        ToolKind.fetch,
+        rawInput: {'url': 'user:pass@example.com/x'},
+      );
+
+      expect(row, const ToolRowView(label: 'Fetch', detail: 'example.com/x'));
+      expect(row.toString(), isNot(contains('pass')));
+    });
+
+    test('other URL shapes keep only host and path', () {
+      const cases = {
+        'https://ghp_token@github.com/org/repo': 'github.com/org/repo',
+        'https://example.com?u=a@b': 'example.com',
+        'ssh://git@host/repo': 'host/repo',
+        'https://example.com#a@b': 'example.com',
+        // Ведущие слэши снимаются, пустая authority не роняет форматирование.
+        '/docs/a@b': 'docs/a@b',
+        'https:///x': 'x',
+        // `\` границей authority не считается: по RFC 3986 `h\a` — userinfo,
+        // поэтому показываем меньше, а не больше (D2).
+        r'https://h\a@b/x': 'b/x',
+        // Двоеточие порта без слэша — не схема.
+        'localhost:8080/x': 'localhost:8080/x',
+      };
+      for (final MapEntry(key: url, value: detail) in cases.entries) {
+        expect(
+          _format(ToolKind.fetch, rawInput: {'url': url}),
+          ToolRowView(label: 'Fetch', detail: detail),
+          reason: url,
+        );
+      }
+    });
+
+    test('unusual spellings of a URL do not leak userinfo', () {
+      // Записи, которые парсер WHATWG (Node) или RFC 3986 (Python `urllib`,
+      // `requests`) принимает за адрес с userinfo, и пробелы по краям —
+      // юникодные и вперемешку с управляющими символами; design.md D2.
+      const urls = [
+        '//user:pass@host/x',
+        ' https://user:pass@host/x',
+        '\nhttps://user:pass@host/x',
+        'ht\ttps://user:pass@host/x',
+        'https:///user:pass@host/x',
+        'https:/user:pass@host/x',
+        r'https:/\user:pass@host/x',
+        r'https:\\user:pass@host/x',
+        'https:user:pass@host/x',
+        r'https://h\user:pass@host/x',
+        '\u00A0https://user:pass@host/x',
+        '\uFEFFhttps://user:pass@host/x',
+        '\u3000//user:pass@host/x',
+        'https:// /user:pass@host/x',
+        ' / /user:pass@host/x',
+        '\x01\u00A0https://user:pass@host/x',
+      ];
+      for (final url in urls) {
+        final row = _format(ToolKind.fetch, rawInput: {'url': url});
+        expect(
+          row,
+          const ToolRowView(label: 'Fetch', detail: 'host/x'),
+          reason: url,
+        );
+        expect(row.toString(), isNot(contains('pass')), reason: url);
+      }
+    });
+
     test('a tool without scalar fields shows no JSON', () {
       expect(
         _format(
@@ -224,6 +321,139 @@ void main() {
       expect(
         _format(ToolKind.read, textOutput: ['contents']).secondary,
         isNull,
+      );
+    });
+  });
+
+  // Стиль пути в детали по `cwd` сессии (change `unify-client-host-paths`,
+  // задача 1.2; D1, D2; spec `acp-client-kit` «Путь в детали строки инструмента
+  // по стилю cwd сессии»).
+  group('path style by session cwd', () {
+    const winCwd = r'C:\proj';
+
+    test('Путь с другим диском после cwd показывается как есть', () {
+      // `C:\proj\D:\Windows\x` лексически «внутри» cwd, но `relative` дал бы
+      // `D:\Windows\x` — путь с буквой диска вместо исходного.
+      for (final path in [
+        r'C:\proj\D:\Windows\System32\x',
+        r'C:\proj\C:evil',
+        r'C:\proj\D:',
+      ]) {
+        expect(
+          _format(ToolKind.read, paths: [path], cwd: winCwd).detail,
+          path,
+          reason: path,
+        );
+      }
+    });
+
+    test('Потоки, UNC-диск, смешанные разделители и \\\\?\\ как есть', () {
+      for (final (path, cwd) in [
+        (r'C:\proj\a.txt:stream', r'C:\proj'),
+        (r'\\srv\sh\proj\D:\x', r'\\srv\sh\proj'),
+        (r'C:\proj/D:/x', r'C:\proj'),
+        (r'\\?\C:\proj\a', r'C:\proj'),
+      ]) {
+        expect(
+          _format(ToolKind.read, paths: [path], cwd: cwd).detail,
+          path,
+          reason: path,
+        );
+      }
+    });
+
+    test('Регистр в пути и cwd Windows', () {
+      expect(
+        _format(
+          ToolKind.read,
+          paths: [r'c:\PROJ\src\a.dart'],
+          cwd: winCwd,
+        ).detail,
+        r'src\a.dart',
+      );
+    });
+
+    test('POSIX: двоеточие в имени допустимо, буква диска — как есть', () {
+      expect(
+        _format(
+          ToolKind.read,
+          paths: ['/work/app/lib/a:b.dart'],
+          cwd: '/work/app',
+        ).detail,
+        'lib/a:b.dart',
+      );
+      expect(
+        _format(
+          ToolKind.read,
+          paths: ['/proj/C:/Windows'],
+          cwd: '/proj',
+        ).detail,
+        '/proj/C:/Windows',
+      );
+    });
+
+    test('Место вызова Windows в детали строки', () {
+      expect(
+        _format(
+          ToolKind.read,
+          paths: [r'C:\proj\src\a.dart'],
+          cwd: winCwd,
+        ).detail,
+        r'src\a.dart',
+      );
+    });
+
+    test('Путь из rawInput на Windows', () {
+      expect(
+        _format(
+          ToolKind.read,
+          rawInput: {'path': r'C:\proj\src\a.dart', 'offset': 10, 'limit': 20},
+          cwd: winCwd,
+        ).detail,
+        r'src\a.dart:10-29',
+      );
+    });
+
+    test('Путь ядра из rawInput показывается как есть', () {
+      // Путь со `/` при `cwd` Windows не должен стать `\c\proj\...` и не
+      // должен сокращаться.
+      expect(
+        _format(
+          ToolKind.read,
+          rawInput: {'path': '/c/proj/src/a.dart'},
+          cwd: winCwd,
+        ).detail,
+        '/c/proj/src/a.dart',
+      );
+    });
+
+    test('Сырой путь вне cwd без исключения', () {
+      expect(
+        _format(
+          ToolKind.search,
+          rawInput: {'pattern': 'x', 'path': 'src'},
+          cwd: winCwd,
+        ).detail,
+        '"x" in src',
+      );
+      expect(
+        _format(
+          ToolKind.move,
+          rawInput: {'source': r'D:\x', 'destination': r'C:\proj\b'},
+          cwd: winCwd,
+        ).detail,
+        r'D:\x → b',
+      );
+    });
+
+    test('Относительный сырой путь при cwd POSIX', () {
+      expect(
+        _format(
+          ToolKind.search,
+          rawInput: {'pattern': 'x', 'path': 'lib'},
+          cwd: '/work/app',
+        ).detail,
+        '"x" in lib',
       );
     });
   });

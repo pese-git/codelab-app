@@ -1214,6 +1214,36 @@ abstract class AppLocalizations {
   /// **'Exited {code}'**
   String terminalStatusExitedWithCode(int code);
 
+  /// Заголовок блока терминала в строке вызова: процесс вышел с кодом. Плейсхолдер code — код выхода.
+  ///
+  /// In en, this message translates to:
+  /// **'Exited with code {code}'**
+  String toolCallTerminalExitedWithCode(int code);
+
+  /// Заголовок блока терминала в строке вызова: процесс завершён сигналом. Плейсхолдер signal — имя сигнала как есть (SIGTERM).
+  ///
+  /// In en, this message translates to:
+  /// **'Terminated by {signal}'**
+  String toolCallTerminalTerminatedBy(String signal);
+
+  /// Заголовок блока терминала в строке вызова: вывода у клиента нет (загруженная сессия, процесс забыт).
+  ///
+  /// In en, this message translates to:
+  /// **'Output unavailable'**
+  String get toolCallTerminalUnavailable;
+
+  /// Пометка блока терминала в строке вызова: начало вывода обрезано по пределу.
+  ///
+  /// In en, this message translates to:
+  /// **'Earlier output omitted'**
+  String get toolCallTerminalOutputOmitted;
+
+  /// Кнопка в строке вызова: остановить фоновую задачу вызова (change stream-background-job-output, D21).
+  ///
+  /// In en, this message translates to:
+  /// **'Stop'**
+  String get toolCallStopBackground;
+
   /// Тег вкладки терминала: исполняемого файла оболочки нет.
   ///
   /// In en, this message translates to:
@@ -1285,6 +1315,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Refresh'**
   String get projectFilesRefresh;
+
+  /// Строка панели Files рядом с Refresh: наблюдение за частью папок не работает (сверх лимита или сбой ОС), изменения видны только по Refresh. Не ошибка листинга.
+  ///
+  /// In en, this message translates to:
+  /// **'Changes are not tracked'**
+  String get projectFilesChangesNotTracked;
 
   /// Пустой предпросмотр панели Files.
   ///
@@ -1801,6 +1837,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Parsed like a shell: quotes and escapes work.'**
   String get addProfileArgumentsNote;
+
+  /// Удалённый проект. Удалённо · {path}
+  ///
+  /// In en, this message translates to:
+  /// **'Remote · {path}'**
+  String shellRemoteProject(String path);
+
+  /// Удалённый проект. Выполняется на машине агента
+  ///
+  /// In en, this message translates to:
+  /// **'Runs on the agent machine'**
+  String get shellRemoteApproval;
+
+  /// Удалённый проект. Выберите другой профиль в настройках подключения.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose another profile in Connection settings.'**
+  String get shellRemoteUnavailable;
+
+  /// Удалённый проект. Смена проекта закроет сессии и удалит черновики и очередь сообщений. Удалённые задачи могут продолжить работу.
+  ///
+  /// In en, this message translates to:
+  /// **'Switching projects closes all sessions and discards drafts and queued prompts. Remote tasks may keep running.'**
+  String get shellSwitchWorkspace;
+
+  /// Удалённый проект. Проект
+  ///
+  /// In en, this message translates to:
+  /// **'Project'**
+  String get addProfileWorkspace;
+
+  /// Удалённый проект. Использовать папку на машине агента
+  ///
+  /// In en, this message translates to:
+  /// **'Use a folder on the agent machine'**
+  String get addProfileRemote;
+
+  /// Удалённый проект. Удалённая папка
+  ///
+  /// In en, this message translates to:
+  /// **'Remote folder'**
+  String get addProfileRemotePath;
+
+  /// Удалённый проект. Агент должен сам работать с файлами и командами. Перед сохранением обновите CLI и Desktop вместе и сделайте копию profiles.json. Старые версии не смогут прочитать файл.
+  ///
+  /// In en, this message translates to:
+  /// **'The agent must handle files and commands. Update CLI and Desktop together and back up profiles.json before saving. Older versions cannot read the file.'**
+  String get addProfileRemoteNote;
+
+  /// Удалённый проект. Введите абсолютный путь к папке ниже корня без сегментов . и ..
+  ///
+  /// In en, this message translates to:
+  /// **'Enter an absolute folder path below the root without . or .. segments.'**
+  String get addProfileRemoteError;
 
   /// Флажок: процесс агента запускается в папке проекта.
   ///
@@ -3246,6 +3336,18 @@ abstract class AppLocalizations {
   /// **'How long a call waits for subagents to stop after a cancel.'**
   String get agentSettingDescription_subagents_cancel_grace;
 
+  /// Строка блока Agent defaults страницы General: подпись ключа конфигурации агента `jobs.enabled`. Текст совпадает с реестром настроек агента; ключ конфигурации не переводится.
+  ///
+  /// In en, this message translates to:
+  /// **'Background commands'**
+  String get agentSettingLabel_jobs_enabled;
+
+  /// Строка блока Agent defaults страницы General: описание ключа конфигурации агента `jobs.enabled`. Текст совпадает с реестром настроек агента; ключ конфигурации не переводится.
+  ///
+  /// In en, this message translates to:
+  /// **'Let the agent run commands in the background (needs a restart).'**
+  String get agentSettingDescription_jobs_enabled;
+
   /// Строка блока Agent defaults страницы General: подпись ключа конфигурации агента `compaction.enabled`. Текст совпадает с реестром настроек агента; ключ конфигурации не переводится.
   ///
   /// In en, this message translates to:
@@ -3444,6 +3546,18 @@ abstract class AppLocalizations {
   /// **'On: open the last project and its open sessions. Off: start with recent projects in the sidebar. Applies at the next start.'**
   String get settingsGeneralReopenDescription;
 
+  /// Подпись строки страницы General: максимум одновременно наблюдаемых папок панели Files (числовое поле, 1–1024, по умолчанию 256).
+  ///
+  /// In en, this message translates to:
+  /// **'Limit watched folders'**
+  String get settingsGeneralWatchLimitTitle;
+
+  /// Пояснение строки «Limit watched folders».
+  ///
+  /// In en, this message translates to:
+  /// **'The Files pane watches at most this many open folders for live updates; the rest refresh on demand.'**
+  String get settingsGeneralWatchLimitDescription;
+
   /// Предупреждение на странице General, когда значение настройки запуска не удалось записать; кнопка Retry повторяет запись.
   ///
   /// In en, this message translates to:
@@ -3585,7 +3699,7 @@ abstract class AppLocalizations {
   /// Ключевые слова поиска «Find a setting» для страницы General: слова и короткие фразы через запятую, запятой внутри слова нет, пробелы по краям отбрасываются. Перевод — по глоссарию, строчными буквами; число и порядок слов в переводе не обязаны совпадать с английскими; слова другой страницы не добавлять. Ключи конфигурации, имена протоколов и файлов (stdio, websocket, mcp, agents.md) не переводятся и в перевод не включаются: английские слова ищутся всегда.
   ///
   /// In en, this message translates to:
-  /// **'language, budget, steps, compaction, subagent, log level, startup, reopen, ignored, about, version, license, diagnostics, telemetry'**
+  /// **'language, budget, steps, compaction, subagent, log level, startup, reopen, ignored, watch, limit, about, version, license, diagnostics, telemetry, keep awake, sleep'**
   String get settingsSearchKeywordsGeneral;
 
   /// Подзаголовок группы строк Agent defaults: раздел реестра настроек агента Budget (ключи budget.*). Английский текст равен имени раздела реестра.
@@ -3605,6 +3719,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Subagents'**
   String get settingsGeneralGroupSubagents;
+
+  /// Подзаголовок группы строк Agent defaults: раздел реестра Background jobs (jobs.enabled; остальные ключи jobs.* правятся в файле). Английский текст равен имени раздела реестра.
+  ///
+  /// In en, this message translates to:
+  /// **'Background jobs'**
+  String get settingsGeneralGroupBackgroundJobs;
 
   /// Подзаголовок группы строк Agent defaults: раздел реестра Logging (logging.level); речь о журнале агента, а не журнале app. Английский текст равен имени раздела реестра.
   ///
@@ -6922,6 +7042,84 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Protocol pane, Log view'**
   String get settingsKeyboardWhereProtocolLog;
+
+  /// Заголовок диалога переименования сессии из сайдбара.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename session'**
+  String get sessionRenameTitle;
+
+  /// Подсказка поля заголовка в диалоге переименования сессии.
+  ///
+  /// In en, this message translates to:
+  /// **'Session title'**
+  String get sessionRenameFieldPlaceholder;
+
+  /// Кнопка подтверждения переименования сессии. Недоступна при пустом заголовке.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename'**
+  String get sessionRenameConfirm;
+
+  /// InfoBar диалога переименования: сбой. Текст исключения и пути не показываются.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t rename this session.'**
+  String get sessionRenameFailed;
+
+  /// Заголовок диалога удаления сессии.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete session?'**
+  String get sessionDeleteTitle;
+
+  /// Текст диалога удаления сессии. Плейсхолдер title — заголовок сессии пользователя, не переводить. Предупреждение о необратимости не смягчать.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete “{title}”? This can\'t be undone: the session log is erased.'**
+  String sessionDeleteBody(String title);
+
+  /// Кнопка подтверждения удаления сессии (не получает фокус по умолчанию).
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get sessionDeleteConfirm;
+
+  /// InfoBar диалога удаления: в сессии идёт ход (агент ответил sessionBusy).
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel the running turn before deleting this session.'**
+  String get sessionDeleteBusy;
+
+  /// InfoBar диалога удаления: прочий сбой. Текст исключения и пути не показываются.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t delete this session.'**
+  String get sessionDeleteFailed;
+
+  /// Заголовок строки настройки запрета сна на странице General.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep the computer awake while a session is working'**
+  String get settingsGeneralKeepAwakeTitle;
+
+  /// Пояснение строки запрета сна на странице General.
+  ///
+  /// In en, this message translates to:
+  /// **'On: prevent system sleep while a session\'s turn is running. Off: let the system sleep as usual.'**
+  String get settingsGeneralKeepAwakeDescription;
+
+  /// Пояснение недоступной строки запрета сна: платформа не поддерживает wake lock.
+  ///
+  /// In en, this message translates to:
+  /// **'Not available on this platform.'**
+  String get settingsGeneralKeepAwakeUnsupported;
+
+  /// Предупреждение строки запрета сна: запись не удалась; рядом кнопка Retry. Переключатель остаётся в выбранном положении.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t save this setting.'**
+  String get settingsGeneralKeepAwakeSaveFailed;
 }
 
 class _AppLocalizationsDelegate

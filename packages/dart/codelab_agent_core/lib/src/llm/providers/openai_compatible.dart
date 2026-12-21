@@ -13,6 +13,7 @@ import '../stream_function.dart';
 import '../stream_state.dart';
 import '../usage.dart';
 import 'http_support.dart';
+import 'provider_error_log.dart';
 
 /// Adapter of `POST {baseUrl}/chat/completions` with SSE streaming:
 /// OpenAI, OpenRouter, Ollama, LM Studio, llama.cpp server, LiteLLM Proxy
@@ -56,6 +57,9 @@ final class _OpenAiTurn {
   final _calls = <int>[];
   var _sawEvent = false;
 
+  /// Запись об ошибке провайдера этой попытки (design.md, D2, D7).
+  ProviderErrorLog? _log;
+
   Future<void> run(LlmContext context, CancelToken? cancel) async {
     final response = await sendStreaming(
       services.httpClient,
@@ -75,7 +79,15 @@ final class _OpenAiTurn {
       providerName: config.name,
     );
 
-    if (!await acceptEventStream(response, state, config)) {
+    _log = ProviderErrorLog(
+      logger: services.logger,
+      config: config,
+      model: model,
+      logBodies: services.logProviderErrorBodies,
+      logFields: context.logFields,
+      responseHeaders: response.headers,
+    );
+    if (!await acceptEventStream(response, state, config, log: _log)) {
       return;
     }
 
@@ -102,7 +114,7 @@ final class _OpenAiTurn {
   /// `false` when the chunk ended the stream.
   bool _handle(Map<String, Object?> chunk) {
     if (chunk['error'] case final Map<String, Object?> error) {
-      state.fail(classifyStreamError(error), streamErrorText(config, error));
+      failStreamError(state, config, error, chunk, log: _log);
       return false;
     }
     if (chunk['usage'] case final Map<String, Object?> usage) {
@@ -369,12 +381,17 @@ List<Map<String, Object?>> _messages(
     switch (message) {
       case UserMessage(:final content):
         out.add({'role': 'user', 'content': _userContent(content, model)});
-      case AssistantMessage(:final content, :final stopReason):
+      case AssistantMessage(:final content):
         final text = content.whereType<TextContent>().map((b) => b.text).join();
         final calls = content.whereType<ToolCall>().toList();
-        final failed =
-            stopReason == StopReason.error || stopReason == StopReason.aborted;
-        if (failed && text.isEmpty && calls.isEmpty) {
+        // Нечего отправлять — не отправляем, при любом stopReason. Рассуждения
+        // в Chat Completions не уходят обратно, поэтому сообщение из одних
+        // `ThinkingContent` пусто, а строгие серверы отвергают
+        // `content: null` без `tool_calls` (400). Только тело запроса:
+        // транскрипт не меняется; вызовы не пропускаются, пары
+        // вызов/результат целы (`agent-core/02-llm-contract` §2.7, шаг 3;
+        // D1–D3 change `skip-empty-assistant-message`).
+        if (text.isEmpty && calls.isEmpty) {
           continue;
         }
         out.add({

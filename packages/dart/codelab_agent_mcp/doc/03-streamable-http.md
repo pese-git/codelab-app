@@ -24,7 +24,7 @@
 
 - сообщение — одна строка UTF-8; входящая строка длиннее 16 МиБ закрывает транспорт;
 - stderr процесса пишется в лог как `mcp.server.stderr` уровня `trace`, строка не длиннее 4 КиБ;
-- закрытие: закрыть stdin, ждать выхода 2 с, `SIGTERM` дереву процессов, ещё 5 с, `SIGKILL`;
+- закрытие: снять потомков, закрыть stdin, ждать выхода 2 с, `SIGTERM` корню и потомкам, общий срок 5 с на всё дерево, `SIGKILL` выжившим. Потомки, пережившие корень, завершаются в тот же срок; как дерево находится и завершается — [`codelab_process`](../../codelab_process/doc/01-algorithm.md);
 - ошибка запуска — `McpTransportException` с текстом `spawn failed: …`.
 
 Это описание тестируют в `codelab_agent_io` и в `apps/codelab_agent/test/mcp_stdio_process_test.dart`; здесь оно дано для понимания контракта. Подробности — в [README `codelab_agent_io`](../../codelab_agent_io/README.md).

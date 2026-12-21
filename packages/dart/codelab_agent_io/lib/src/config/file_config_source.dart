@@ -7,6 +7,7 @@ import 'dart:async';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 
+import '../env/local_host_paths.dart';
 import 'agent_config_paths.dart';
 import 'config_link_containment.dart';
 import 'config_loader.dart';
@@ -66,20 +67,25 @@ final class FileConfigSource implements ConfigSource, ProjectConfigLoader {
     ConfigLoader? loader,
     DirectoryEventsFactory? directoryEvents,
     ConfigFileProbe? probe,
+    HostPaths? hostPaths,
   }) : _cwd = cwd,
+       _hostPaths = hostPaths ?? localHostPaths,
        _environment = Map.unmodifiable(environment),
        _flags = flags,
        _preconfigFlags = preconfigFlags,
        // Относительный `--config` загрузчик разрешает от `cwd`, а у сессии
        // другой папки `cwd` иной: путь фиксируется от корня запуска один раз,
        // иначе сессия `/B` читала бы другой файл (D21).
-       _extraConfig = extraConfig == null || isAbsoluteConfigPath(extraConfig)
+       _extraConfig =
+           extraConfig == null ||
+               isAbsoluteConfigPath(extraConfig, hostPaths: hostPaths)
            ? extraConfig
            : '$cwd/$extraConfig',
        _logger = logger,
        _knownVariables = knownVariables,
        _platform = platform,
-       _loader = loader ?? ConfigLoader() {
+       _loader =
+           loader ?? ConfigLoader(hostPaths: hostPaths ?? localHostPaths) {
     final host = initial.host;
     if (host?.configWatch ?? true) {
       _watcher = ConfigWatcher(
@@ -88,6 +94,7 @@ final class FileConfigSource implements ConfigSource, ProjectConfigLoader {
           environment: environment,
           extraConfig: extraConfig,
           secretsFile: host?.secretsBackend == 'file',
+          hostPaths: hostPaths,
         ),
         clock: clock,
         logger: logger,
@@ -121,6 +128,7 @@ final class FileConfigSource implements ConfigSource, ProjectConfigLoader {
   final ConfigLoadResult initial;
 
   final String _cwd;
+  final HostPaths _hostPaths;
   final Logger _logger;
   late final Set<String> _projectFiles = projectLayerFiles(_cwd).toSet();
   final Map<String, String> _environment;
@@ -163,8 +171,23 @@ final class FileConfigSource implements ConfigSource, ProjectConfigLoader {
 
   @override
   Future<ConfigLoadResult> loadForProject(String canonicalCwd) async {
+    // Порт получает путь ядра, загрузчику нужна форма хоста (D6 «Форма cwd
+    // загрузчика»); непредставимая папка — проблема без пути, не исключение.
+    final hostCwd = _hostPaths.toHost(canonicalCwd);
+    if (hostCwd == null) {
+      return const ConfigLoadResult(
+        issues: [
+          ConfigIssue(
+            kind: ConfigIssueKind.value,
+            key: '',
+            source: 'project folder',
+            message: 'the project folder is not representable on this host',
+          ),
+        ],
+      );
+    }
     final result = _loader.load(
-      cwd: canonicalCwd,
+      cwd: hostCwd,
       environment: _environment,
       flags: _flags,
       preconfigFlags: _preconfigFlags,

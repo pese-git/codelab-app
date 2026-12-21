@@ -1,8 +1,10 @@
 import 'dart:io';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart'
-    show AgentConfigPaths, CancelToken, ModelId, SkillFilesQuery;
+    show AgentConfigPaths, CancelToken, HostPaths, ModelId, SkillFilesQuery;
 import 'package:codelab_agent_io/codelab_agent_io.dart';
+import 'package:codelab_agent_io/src/config/agent_config_paths.dart'
+    show protectedCorePath;
 import 'package:test/test.dart';
 
 /// `agentConfigPathsFor` — пути PERM-11 для политики разрешений (design.md
@@ -446,6 +448,185 @@ void main() {
           reason: root,
         );
       }
+    });
+  });
+
+  // Выбор формы пути PERM-11 (spec agent-configuration «Пути PERM-11 без
+  // пропуска»; design.md change `unify-host-paths`, D6 «Ошибка realpath»,
+  // D9): «каноническая форма → лексическая → ConfigUsageException». Чистая
+  // функция над строками хоста и `HostPaths.windows`: таблица идёт на любой
+  // ОС, настоящий junction на UNC — ручная приёмка (задача 4.12).
+  group('the form of a PERM-11 path (fail-closed, no skip)', () {
+    const windows = HostPaths.windows;
+
+    String choose(String canonical, String lexical, {String? source}) =>
+        protectedCorePath(
+          canonical,
+          lexical,
+          hostPaths: windows,
+          source: source ?? 'CODELAB_HOME',
+        );
+
+    test('the canonical form is taken when toCore accepts it', () {
+      expect(
+        choose(r'C:\Users\x\.codelab\skills', r'C:\Users\x\.codelab\skills'),
+        '/c/Users/x/.codelab/skills',
+      );
+    });
+
+    test('the canonical form wins over a different lexical one', () {
+      // Ссылка внутри диска: защищается цель ссылки (PERM-11, D8).
+      expect(
+        choose(r'C:\dotfiles\skills', r'C:\Users\x\.codelab\skills'),
+        '/c/dotfiles/skills',
+      );
+    });
+
+    test('scenario "Каноническая форма непредставима": a junction to UNC '
+        'keeps the lexical form, the element is not dropped', () {
+      expect(
+        choose(r'\server\share\skills', r'C:\Users\x\.codelab\skills'),
+        '/c/Users/x/.codelab/skills',
+      );
+    });
+
+    test('an invalid segment in the canonical form falls back too', () {
+      expect(
+        choose(r'C:\Users\x\nul', r'C:\Users\x\.codelab\skills'),
+        '/c/Users/x/.codelab/skills',
+      );
+    });
+
+    test('scenario "Домашний каталог агента непредставим": both forms are '
+        'rejected -> ConfigUsageException with the source key', () {
+      expect(
+        () => choose(r'\server\share\.codelab', r'\server\share\.codelab'),
+        throwsA(
+          isA<ConfigUsageException>()
+              .having((e) => e.source, 'source', 'CODELAB_HOME')
+              // Путь в сообщение не попадает: оно уходит в stderr и журнал.
+              .having((e) => e.message, 'message', isNot(contains('server'))),
+        ),
+      );
+    });
+
+    test('both forms rejected for an absolute skills root names its key', () {
+      expect(
+        () => choose(
+          r'\server\share\skills',
+          r'\server\share\skills',
+          source: 'skills.extra_roots',
+        ),
+        throwsA(
+          isA<ConfigUsageException>().having(
+            (e) => e.source,
+            'source',
+            'skills.extra_roots',
+          ),
+        ),
+      );
+    });
+
+    test('POSIX: both forms are taken as they are', () {
+      expect(
+        protectedCorePath(
+          '/real/skills',
+          '/home/x/.codelab/skills',
+          hostPaths: HostPaths.posix,
+          source: 'CODELAB_HOME',
+        ),
+        '/real/skills',
+      );
+    });
+  });
+
+  // change `unify-host-paths`, задача 4.7, D6 «`isAbsoluteConfigPath`»:
+  // наблюдаемый и защищаемый путь явного файла совпадает с тем, что читает
+  // загрузчик. Стиль задан швом `hostPaths`, тесты идут на любой ОС.
+  group('the explicit config file by the host style (D6)', () {
+    // Корень запуска в той канонической форме, в какой его даёт загрузчик.
+    String canonicalRoot() =>
+        Directory('$base/root').resolveSymbolicLinksSync();
+
+    List<String> watched({
+      required HostPaths hostPaths,
+      required String extraConfig,
+    }) {
+      Directory('$base/root').createSync();
+      return watchedConfigFiles(
+        cwd: '$base/root',
+        environment: env(codelabHome: '$base/state'),
+        extraConfig: extraConfig,
+        hostPaths: hostPaths,
+      );
+    }
+
+    test('a relative --config is joined with the launch root', () {
+      final files = watched(
+        hostPaths: HostPaths.posix,
+        extraConfig: 'rel.yaml',
+      );
+
+      expect(files, contains('${canonicalRoot()}/rel.yaml'));
+    });
+
+    test(r'POSIX: --config C:\x.yaml is joined with the root, as the loader '
+        'reads it', () {
+      final files = watched(
+        hostPaths: HostPaths.posix,
+        extraConfig: r'C:\x.yaml',
+      );
+
+      expect(files, contains('${canonicalRoot()}/${r'C:\x.yaml'}'));
+      expect(files, isNot(contains(r'C:\x.yaml')));
+    });
+
+    test('Windows: C:/cfg/a.yaml stays as it is', () {
+      final files = watched(
+        hostPaths: HostPaths.windows,
+        extraConfig: 'C:/cfg/a.yaml',
+      );
+
+      expect(files, contains('C:/cfg/a.yaml'));
+    });
+  });
+
+  // change `unify-host-paths`, задача 4.10а; spec agent-configuration,
+  // сценарий «UNC в extra_roots на Windows»; D6 «Вид корня навыков»: вид
+  // элемента определяет стиль хоста, а не регулярка. Тесты идут на любой ОС.
+  group(r'a UNC element of skills.extra_roots on Windows (D6)', () {
+    const unc = r'\\server\share\skills';
+
+    test('agentConfigPathsFor: the element is absolute, an unrepresentable '
+        'root is ConfigUsageException with the key skills.extra_roots', () {
+      expect(
+        () => agentConfigPathsFor(
+          cwd: '/c/proj',
+          environment: {
+            'CODELAB_HOME': r'C:\Users\x\.codelab',
+            'HOME': r'C:\Users\x',
+          },
+          skillExtraRoots: const [unc],
+          hostPaths: HostPaths.windows,
+        ),
+        throwsA(
+          isA<ConfigUsageException>()
+              .having((e) => e.source, 'source', 'skills.extra_roots')
+              // Путь в сообщение не попадает: оно уходит в stderr и журнал.
+              .having((e) => e.message, 'message', isNot(contains('server'))),
+        ),
+      );
+    });
+
+    test('sessionSkillRootsFor: the element is not joined with cwd', () async {
+      final roots = await sessionSkillRootsFor(
+        cwd: '/c/proj',
+        extraRoots: const [unc],
+        hostPaths: HostPaths.windows,
+      );
+
+      expect(roots, contains('/c/proj/.codelab/skills'));
+      expect(roots.where((r) => r.contains('server')), isEmpty);
     });
   });
 }

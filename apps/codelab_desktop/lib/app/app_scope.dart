@@ -10,7 +10,9 @@ import 'package:codelab_client_io/codelab_client_io.dart'
         DirectoryExists,
         JsonFileProfileStore,
         JsonFileRecentProjectsStore,
+        JsonFileSessionOrganizationStore,
         IoTerminalProcessRunner,
+        stdioTreeLogger,
         IoProjectFiles,
         IoTextFileIo,
         ioDirectoryExists;
@@ -21,12 +23,15 @@ import 'package:codelab_client_core/codelab_client_core.dart'
         ConfigTransportResolver,
         InMemoryThemeLibrary,
         ThemeLibrary,
+        ProfileWorkspace,
         ProfileSecretSource,
         ProfileSecrets,
         ProfileStore,
         ProjectFiles,
+        InMemorySessionOrganizationStore,
         RecentProjectsStore,
         SecretSource,
+        SessionOrganizationStore,
         TransportResolver,
         WorkspaceSnapshotStore,
         profileKindsFor;
@@ -38,10 +43,11 @@ import 'package:codelab_embedded/codelab_embedded.dart'
 // IO-барель встроенного агента разрешён сторожем только в `lib/app/`
 // (design.md change `add-embedded-agent-mode`, D3): композиция — единственное
 // место, которое знает настольный открыватель.
-import 'package:codelab_embedded/io.dart' show localEmbeddedAgentOpener;
 // IO-барель моста настроек разрешён сторожем только в `lib/app/` (design.md
 // change `add-provider-setup-ui`, D20): проверка `/models` страницы Providers.
-import 'package:codelab_setup/io.dart' as setup_io show ioProviderCheck;
+import 'package:codelab_setup/io.dart'
+    as setup_io
+    show ioProviderCheck, localHostPaths;
 import 'package:codelab_setup/codelab_setup.dart'
     show
         AgentLaunchKind,
@@ -73,7 +79,9 @@ import '../core/platform/protocol_export_saver.dart';
 import '../core/platform/usage_csv_saver.dart';
 import '../core/platform/recent_projects_migration.dart';
 import '../core/platform/shared_preferences_workspace_snapshot_store.dart';
+import '../core/platform/keep_awake_preferences.dart';
 import '../core/platform/startup_preferences.dart';
+import '../core/platform/system_sleep_blocker.dart';
 import '../core/platform/user_shell_launcher.dart';
 import '../features/project_files/application/project_files_cubit.dart';
 import '../features/protocol/application/log_record_source.dart';
@@ -100,6 +108,7 @@ import '../features/workbench/application/project_paths.dart'
 import '../features/workbench/application/secret_migration_cubit.dart';
 import '../features/workbench/application/secret_migration_runner.dart';
 import '../features/workbench/application/secret_migration_turns.dart';
+import '../features/workbench/application/keep_awake_controller.dart';
 import '../features/workbench/application/shell_cubit.dart';
 import 'app_exit_handler.dart';
 import 'client_profile_secrets.dart'
@@ -108,6 +117,7 @@ import 'reopenable_profile_secrets.dart';
 import 'default_settings_pages.dart';
 import 'about_ports_factory.dart';
 import 'build_version.dart';
+import 'embedded_host_wiring.dart';
 import 'embedded_logger.dart';
 import 'log_buffer_record_source.dart';
 import 'onboarding/onboarding_start.dart';
@@ -144,6 +154,8 @@ import '../features/settings/application/appearance_settings_cubit.dart';
 import 'language/app_language_cubit.dart' show AppLanguageCubit, AppStrings;
 import 'language/app_language_start.dart';
 import '../core/platform/app_language_preferences.dart';
+import '../core/platform/file_browser_preferences.dart';
+import 'file_browser/watch_limit_cubit.dart';
 
 part 'app_scope.module.cherrypick.g.dart';
 
@@ -155,6 +167,9 @@ Scope createCodeLabRootScope({
   // языке. Без шва — `en` (тесты и хосты без предпочтения).
   AppLanguageStart? language,
   AppLanguagePreferences? languagePreferences,
+  // Шов порта настроек файлового браузера (лимит наблюдения, D6 change
+  // `add-file-tree-ignore-watch-follow`): без него — `shared_preferences`.
+  FileBrowserPreferences? fileBrowserPreferences,
   // Шов onboarding первого запуска (`add-app-onboarding`, D3): `main` читает
   // флаг до `runApp`. Без шва onboarding не показывается (тесты и хосты без
   // него); порты фактов и флага — швы тестов.
@@ -193,11 +208,23 @@ Scope createCodeLabRootScope({
   // Шов недавних проектов (`share-recent-projects-store`, D8): в `testWidgets`
   // настоящий файл зависал бы; без шва — файл в `$CODELAB_HOME`.
   RecentProjectsStore? recentProjectsStore,
+  // Шов организации сессий (`add-session-management-actions`, D19): в
+  // `testWidgets` настоящий файл зависал бы; без шва — файл в `$CODELAB_HOME`.
+  SessionOrganizationStore? sessionOrganizationStore,
+  // Запрет сна (`add-session-management-actions`, D6): порт блокировщика и
+  // хранение настройки — швы тестов; без них — порт «не поддержан» и
+  // `shared_preferences`.
+  SystemSleepBlocker? systemSleepBlocker,
+  KeepAwakePreferences? keepAwakePreferences,
   ProfileSecrets? profileSecrets,
   Future<ProfileSecrets> Function()? profileSecretsOpener,
   ProviderSettingsOpener? providerSettingsOpener,
   Future<bool> Function(String cwd)? providerSetupProbe,
   UserShellLauncher? userShellLauncher,
+  // Порт процессов ACP `terminal/*` агента (change
+  // `show-terminal-output-in-tool-call`, 5.5): шов тестов, без него —
+  // `IoTerminalProcessRunner`.
+  TerminalProcessRunner? terminalProcessRunner,
   ExternalLinkOpener? externalLinkOpener,
   LocalFolderOpener? localFolderOpener,
   ProjectFolderPicker? projectFolderPicker,
@@ -214,7 +241,12 @@ Scope createCodeLabRootScope({
   // Часы задержек ответа сочетанием на одобрение (D14): шов тестов, без него
   // `DateTime.now`.
   DateTime Function()? clock,
+  // Журнал завершения дерева процессов (`add-client-process-tree-termination`,
+  // D8): раннер `terminal/*` и stdio-транспорты пишут в него итог остановки.
+  // Шов тестов; без него — логгер приложения `codelab_desktop.process`.
+  Logger? processLogger,
 }) {
+  final treeLogger = processLogger ?? _processLogger();
   // Одно окружение на открыватель встроенного агента, профили и токены:
   // `CODELAB_HOME` и переменные читаются из одного места (design.md change
   // `add-app-settings-shell`, D7, D15).
@@ -234,8 +266,11 @@ Scope createCodeLabRootScope({
         exportSaver: protocolExportSaver,
       ),
       CodeLabTransportRuntimeModule(
-        transportFactory: transportFactory ?? _createDefaultTransport,
-        stdioTransportFactory: stdioTransportFactory ?? _createStdioTransport,
+        transportFactory:
+            transportFactory ?? () => _createDefaultTransport(treeLogger),
+        stdioTransportFactory:
+            stdioTransportFactory ??
+            (config) => _createStdioTransport(config, treeLogger),
         webSocketTransportFactory:
             webSocketTransportFactory ?? _createWebSocketTransport,
       ),
@@ -249,6 +284,7 @@ Scope createCodeLabRootScope({
         language: language,
         preferences: languagePreferences,
       ),
+      CodeLabFileBrowserModule(preferences: fileBrowserPreferences),
       CodeLabOnboardingModule(
         start: onboarding,
         probe: onboardingProbe,
@@ -265,6 +301,8 @@ Scope createCodeLabRootScope({
         directoryExists: directoryExists ?? ioDirectoryExists,
         localPathKind: localPathKind ?? ioLocalPathKind,
         userShellLauncher: userShellLauncher,
+        terminalProcessRunner: terminalProcessRunner,
+        processLogger: treeLogger,
         externalLinkOpener: externalLinkOpener,
         localFolderOpener: localFolderOpener,
         projectFolderPicker: projectFolderPicker,
@@ -272,6 +310,9 @@ Scope createCodeLabRootScope({
         themeFilePicker: themeFilePicker,
         startupPreferences: startupPreferences,
         recentProjectsStore: recentProjectsStore,
+        sessionOrganizationStore: sessionOrganizationStore,
+        systemSleepBlocker: systemSleepBlocker,
+        keepAwakePreferences: keepAwakePreferences,
         environment: connectionEnvironment,
       ),
       CodeLabConnectionModule(
@@ -484,8 +525,9 @@ final class EmbeddedCloseSettings {
 /// сценарий модели вместо настоящего конфига и сети, D8), а резолвер должен
 /// быть один на scope — им владеют и `ClientWorkspace`, и закрытие scope.
 ///
-/// Как использовать: без [embeddedOpener] берётся `localEmbeddedAgentOpener` с
-/// окружением процесса и логом агента в журнал приложения. Модуль ставится
+/// Как использовать: без [embeddedOpener] берётся `localEmbeddedAgentOpener`
+/// (через `EmbeddedHostWiring`, `execThroughClient: true`) с окружением
+/// процесса и логом агента в журнал приложения. Модуль ставится
 /// после `CodeLabLoggingModule`: адаптер логгера читает уже настроенный журнал.
 final class CodeLabEmbeddedAgentModule extends Module {
   CodeLabEmbeddedAgentModule({
@@ -516,12 +558,15 @@ final class CodeLabEmbeddedAgentModule extends Module {
     // обязан читать те же `CODELAB_HOME` и `CODELAB_CONFIG`, что агент
     // (design.md change `add-config-literal-secrets-and-migrate`, D8, п. 3).
     final environment = _environment ?? Platform.environment;
+    // Открыватель и запуск процессов хоста берут окружение, стиль путей и
+    // логгер из одного места (design.md change `show-embedded-exec-output`,
+    // D4, D5, D8). Шов тестов `embeddedOpener` заменяет только открыватель.
+    final wiring = EmbeddedHostWiring(
+      environment: environment,
+      logger: CodeLabEmbeddedLogger(),
+    );
     bind<agent.EmbeddedAgentOpener>().toInstance(
-      _embeddedOpener ??
-          localEmbeddedAgentOpener(
-            environment: environment,
-            logger: CodeLabEmbeddedLogger(),
-          ),
+      _embeddedOpener ?? wiring.opener,
     );
     bind<EmbeddedCloseSettings>().toInstance(
       EmbeddedCloseSettings(
@@ -545,6 +590,7 @@ final class CodeLabEmbeddedAgentModule extends Module {
             currentScope.resolve<agent.EmbeddedAgentOpener>(),
             offer: currentScope.resolve<SecretMigrationOffer>(),
             setupOffer: currentScope.resolve<ProviderSetupOffer>(),
+            processLauncher: wiring.launcher,
             providerSetupNeeded:
                 _providerSetupProbe ??
                 (cwd) => providerSetupNeededAt(
@@ -718,6 +764,35 @@ final class CodeLabLanguageModule extends Module {
   }
 }
 
+/// Регистрирует настройки файлового браузера: порт и владельца лимита
+/// наблюдения.
+///
+/// Почему отдельный модуль: настройка принадлежит окну, а не панели и не
+/// странице — её читают `ProjectFilesCubit` и строка «General» (design.md
+/// change `add-file-tree-ignore-watch-follow`, D6).
+///
+/// Для чего: порт [FileBrowserPreferences] и singleton [WatchLimitCubit];
+/// scope закрывает его как `Disposable`.
+///
+/// Как использовать: `createCodeLabRootScope(fileBrowserPreferences:)` —
+/// шов тестов; без него — `shared_preferences`.
+final class CodeLabFileBrowserModule extends Module {
+  CodeLabFileBrowserModule({this.preferences});
+
+  final FileBrowserPreferences? preferences;
+
+  @override
+  void builder(Scope currentScope) {
+    final port = preferences ?? const SharedPreferencesFileBrowserPreferences();
+    bind<FileBrowserPreferences>().toInstance(port);
+    bind<WatchLimitCubit>()
+        .toProvide(
+          () => WatchLimitCubit(preferences: port, logger: _settingsLogger()),
+        )
+        .singleton();
+  }
+}
+
 /// Регистрирует onboarding первого запуска (change `add-app-onboarding`,
 /// D2–D6, D13).
 ///
@@ -883,6 +958,8 @@ final class CodeLabPlatformModule extends Module {
     required this.directoryExists,
     required this.localPathKind,
     UserShellLauncher? userShellLauncher,
+    TerminalProcessRunner? terminalProcessRunner,
+    required Logger processLogger,
     ExternalLinkOpener? externalLinkOpener,
     LocalFolderOpener? localFolderOpener,
     this.projectFolderPicker,
@@ -890,12 +967,20 @@ final class CodeLabPlatformModule extends Module {
     ThemeFilePicker? themeFilePicker,
     StartupPreferences? startupPreferences,
     RecentProjectsStore? recentProjectsStore,
+    SessionOrganizationStore? sessionOrganizationStore,
+    SystemSleepBlocker? systemSleepBlocker,
+    KeepAwakePreferences? keepAwakePreferences,
     required ConnectionEnvironment environment,
   }) : _recentProjectsStore = recentProjectsStore,
+       _sessionOrganizationStore = sessionOrganizationStore,
+       _systemSleepBlocker = systemSleepBlocker,
+       _keepAwakePreferences = keepAwakePreferences,
        _environment = environment,
        _themeFilePicker = themeFilePicker,
        _startupPreferences = startupPreferences,
        _userShellLauncher = userShellLauncher,
+       _terminalProcessRunner = terminalProcessRunner,
+       _processLogger = processLogger,
        _externalLinkOpener = externalLinkOpener,
        _localFolderOpener = localFolderOpener;
 
@@ -905,6 +990,21 @@ final class CodeLabPlatformModule extends Module {
   /// `$CODELAB_HOME/recent_projects.json`, общий с CLI.
   final RecentProjectsStore? _recentProjectsStore;
 
+  /// Хранилище организации сессий (закрепление, client-local архив); шов
+  /// тестов (`createCodeLabRootScope(sessionOrganizationStore:)`, change
+  /// `add-session-management-actions`, D19): без него — файл
+  /// `$CODELAB_HOME/session_organization.json`, общий с CLI.
+  final SessionOrganizationStore? _sessionOrganizationStore;
+
+  /// Порт запрета сна и хранение его настройки; швы тестов
+  /// (`createCodeLabRootScope(systemSleepBlocker:, keepAwakePreferences:)`,
+  /// change `add-session-management-actions`, D6): без порта — «не поддержан»
+  /// (`UnsupportedSystemSleepBlocker`, адаптер на плагине wake lock добавляется
+  /// после проверки платформ, tasks.md 3.2), без хранения —
+  /// `shared_preferences`.
+  final SystemSleepBlocker? _systemSleepBlocker;
+  final KeepAwakePreferences? _keepAwakePreferences;
+
   /// Окружение composition root: дом CodeLab для файла недавних проектов.
   final ConnectionEnvironment _environment;
 
@@ -912,6 +1012,15 @@ final class CodeLabPlatformModule extends Module {
   /// (`createCodeLabRootScope(userShellLauncher:)`, `add-integrated-terminal`,
   /// D2): без него — адаптер на `pty2`.
   final UserShellLauncher? _userShellLauncher;
+
+  /// Порт процессов `terminal/*` агента; шов тестов
+  /// (`createCodeLabRootScope(terminalProcessRunner:)`): без него — адаптер
+  /// `IoTerminalProcessRunner`.
+  final TerminalProcessRunner? _terminalProcessRunner;
+
+  /// Журнал завершения дерева процессов для `IoTerminalProcessRunner`
+  /// (D8 change `add-client-process-tree-termination`).
+  final Logger _processLogger;
 
   /// Порт открытия адреса во внешнем приложении; шов тестов
   /// (`createCodeLabRootScope(externalLinkOpener:)`, D11): без него — адаптер
@@ -957,6 +1066,12 @@ final class CodeLabPlatformModule extends Module {
     // проекта, пишет страница «General» (D9).
     bind<StartupPreferences>().toInstance(
       _startupPreferences ?? const SharedPreferencesStartupPreferences(),
+    );
+    bind<SystemSleepBlocker>().toInstance(
+      _systemSleepBlocker ?? const UnsupportedSystemSleepBlocker(),
+    );
+    bind<KeepAwakePreferences>().toInstance(
+      _keepAwakePreferences ?? const SharedPreferencesKeepAwakePreferences(),
     );
     const textFileIo = IoTextFileIo();
     bind<TextFileReader>().toInstance(textFileIo);
@@ -1004,6 +1119,17 @@ final class CodeLabPlatformModule extends Module {
             ),
           },
     );
+    // Организация сессий — файл в `$CODELAB_HOME` по образцу профилей и
+    // недавних проектов (D19). Недопустимый дом: файла нет, организация живёт
+    // в памяти запуска — закрепление работает, но не переживает перезапуск, и
+    // ничего не создаётся на диске.
+    bind<SessionOrganizationStore>().toInstance(
+      _sessionOrganizationStore ??
+          switch (_environment.sessionOrganizationPath) {
+            final path? => JsonFileSessionOrganizationStore(path),
+            null => InMemorySessionOrganizationStore(),
+          },
+    );
     // Раскладка дока панелей между запусками (change
     // `redesign-workbench-shell`, D5).
     bind<DockLayoutStore>().toInstance(
@@ -1014,7 +1140,9 @@ final class CodeLabPlatformModule extends Module {
     bind<WorkspaceSnapshotStore>().toInstance(
       const SharedPreferencesWorkspaceSnapshotStore(),
     );
-    bind<TerminalProcessRunner>().toInstance(const IoTerminalProcessRunner());
+    bind<TerminalProcessRunner>().toInstance(
+      _terminalProcessRunner ?? IoTerminalProcessRunner(logger: _processLogger),
+    );
     // Терминал пользователя (не путать с ACP `terminal/*` агента): процессы
     // запускает только этот порт (D2).
     bind<UserShellLauncher>().toInstance(
@@ -1209,6 +1337,20 @@ final class CodeLabPresentationModule extends Module {
             ),
             resolvers: _transportResolvers(currentScope),
             snapshots: currentScope.resolve<WorkspaceSnapshotStore>(),
+            organization: currentScope.resolve<SessionOrganizationStore>(),
+          ),
+        )
+        .singleton();
+    // Запрет сна во время хода (`add-session-management-actions`, D6): один
+    // контроллер на окно, подписан на `ClientWorkspace.state`; закрывается
+    // шагом `keep_awake` в `CodeLabRootLifecycle`.
+    bind<KeepAwakeController>()
+        .toProvide(
+          () => KeepAwakeController(
+            workspace: currentScope.resolve<ClientWorkspace>(),
+            blocker: currentScope.resolve<SystemSleepBlocker>(),
+            preferences: currentScope.resolve<KeepAwakePreferences>(),
+            logger: _settingsLogger(),
           ),
         )
         .singleton();
@@ -1347,6 +1489,10 @@ final class CodeLabPresentationModule extends Module {
               () => ProjectFilesCubit(
                 files: projectFiles,
                 workspace: currentScope.resolve<ClientWorkspace>(),
+                // Лимит наблюдения: владелец — `WatchLimitCubit`, смена
+                // применяется без перезапуска (D6).
+                watchLimit: currentScope.resolve<WatchLimitCubit>().state,
+                watchLimits: currentScope.resolve<WatchLimitCubit>().stream,
                 // Доступность решает application рабочего места (профиль
                 // окна): пока Files недоступна, Cubit не трогает диск (Q8).
                 available: currentScope
@@ -1497,6 +1643,8 @@ final class CodeLabPresentationModule extends Module {
     bind<StartupSettingsCubit>().toProvide(
       () => StartupSettingsCubit(
         preferences: currentScope.resolve<StartupPreferences>(),
+        keepAwake: currentScope.resolve<KeepAwakeController>(),
+        keepAwakePreferences: currentScope.resolve<KeepAwakePreferences>(),
         logger: _settingsLogger(),
       ),
     );
@@ -1531,6 +1679,11 @@ final class CodeLabPresentationModule extends Module {
         codelabHome: environment.codelabHome,
         projectDirectory: () => _focusFolder(currentScope),
         folderOpener: currentScope.resolve<LocalFolderOpener>(),
+        // Стиль путей хоста читается здесь, в composition root, а не в
+        // Cubit: на Windows согласие на `skills.extra_roots` вида `C:\skills`
+        // иначе отклонялось бы как относительное (`unify-client-host-paths`,
+        // D5; `AGENTS.md` §11).
+        hostPaths: setup_io.localHostPaths,
         logger: _settingsLogger(),
       );
     });
@@ -1683,6 +1836,17 @@ Logger _recentProjectsLogger() =>
       logComponentKey: 'recent_projects',
     });
 
+/// Логгер завершения дерева процессов (раннер `terminal/*`, stdio-агенты):
+/// базовый компонент `process`.
+///
+/// Почему оговорка: `IoTerminalProcessRunner` перебивает компонент на `client`,
+/// а `stdioTreeLogger` — на `transport` (`logComponentKey` в `codelab_client_io`),
+/// поэтому в журнал события попадают именно с ними, а `process` остаётся
+/// значением по умолчанию для событий без собственной привязки.
+Logger _processLogger() => StructuredLogLogger(
+  'codelab_desktop.process',
+).bind({logCategoryKey: applicationLogCategory, logComponentKey: 'process'});
+
 Logger _settingsLogger() => StructuredLogLogger(
   'codelab_desktop.settings',
 ).bind({logCategoryKey: applicationLogCategory, logComponentKey: 'settings'});
@@ -1717,6 +1881,11 @@ abstract class CodeLabProtocolApplicationModuleContract extends Module {
     textFileReader: textFileReader,
     textFileWriter: textFileWriter,
     terminalProcessRunner: terminalProcessRunner,
+    // Только app показывает вывод фоновых задач агента и кнопку «Stop» в
+    // строке вызова (change `stream-background-job-output`, D14, D21): флаг
+    // хоста включает объявление `_meta.codelab.background`. CLI его не
+    // включает (Q10).
+    showBackgroundOutput: true,
   );
 }
 
@@ -1738,6 +1907,7 @@ abstract class CodeLabRootLifecycleModuleContract extends Module {
     AppLanguageCubit languageCubit,
     AppAppearanceCubit appearanceCubit,
     ProtocolPaneCubit protocolPaneCubit,
+    KeepAwakeController keepAwakeController,
   ) => CodeLabRootLifecycle(
     application: application,
     transport: transport,
@@ -1752,6 +1922,7 @@ abstract class CodeLabRootLifecycleModuleContract extends Module {
     languageCubit: languageCubit,
     appearanceCubit: appearanceCubit,
     protocolPaneCubit: protocolPaneCubit,
+    keepAwakeController: keepAwakeController,
   );
 }
 
@@ -1771,6 +1942,9 @@ abstract class CodeLabRootLifecycleModuleContract extends Module {
 /// предложение миграции) и ACP (начальный транспорт → ядро клиента с
 /// пределом [transportCloseTimeout]). Терминал и ACP-сторона друг о друге не
 /// знают (`add-integrated-terminal`, D10), поэтому порядка между ветками нет.
+/// Ещё две короткие ветки — запись языка и оформления — и ветка `keep_awake`
+/// (отпускание wake lock, `add-session-management-actions`, D6) идут рядом и
+/// никого не ждут.
 ///
 /// Почему подветви параллельны: зависшее открытие встроенного агента (до 10 с)
 /// не должно оставить без сигналов `terminal/*` и stdio-агента внешнего
@@ -1805,6 +1979,9 @@ final class CodeLabRootLifecycle implements Disposable {
     // Состояние панели Protocol (D7): закрывается вместе с Cubit-ами, до
     // рабочего пространства — буфер кадров принадлежит ему.
     ProtocolPaneCubit? protocolPaneCubit,
+    // Запрет сна (`add-session-management-actions`, D6): лок освобождается
+    // шагом `keep_awake` при выходе из app; без контроллера шага нет.
+    KeepAwakeController? keepAwakeController,
     Logger? logger,
   }) : _logger = logger ?? codeLabAppLogger(),
        _application = application,
@@ -1819,7 +1996,8 @@ final class CodeLabRootLifecycle implements Disposable {
        _terminalTabsCubit = terminalTabsCubit,
        _protocolPaneCubit = protocolPaneCubit,
        _languageCubit = languageCubit,
-       _appearanceCubit = appearanceCubit;
+       _appearanceCubit = appearanceCubit,
+       _keepAwake = keepAwakeController;
 
   final AcpClientApplication _application;
   final AcpTransport _transport;
@@ -1865,6 +2043,10 @@ final class CodeLabRootLifecycle implements Disposable {
   /// `close()` ждёт идущую запись выбора до 3 с.
   final AppAppearanceCubit? _appearanceCubit;
 
+  /// Держатель системного wake lock (D6): шаг `keep_awake` отпускает его
+  /// отдельной веткой без ожидания процессов — лок не должен пережить выход.
+  final KeepAwakeController? _keepAwake;
+
   /// Логгер событий `app.*` (D6); по умолчанию — `codelab_desktop.app`, как у
   /// обработчика выхода. Шов тестов.
   final Logger _logger;
@@ -1883,6 +2065,8 @@ final class CodeLabRootLifecycle implements Disposable {
     // Та же ветвь для записи оформления (D13): шаг без сигналов процессам не
     // стоит перед шагами с сигналами (`concurrency.md` §45, §46).
     'appearance',
+    // Освобождение wake lock (D6): быстрый шаг без сигналов процессам.
+    'keep_awake',
   ];
 
   /// Общий проход закрытия: повторный `dispose()` ждёт его, а не возвращается
@@ -1891,8 +2075,10 @@ final class CodeLabRootLifecycle implements Disposable {
 
   /// Имена ещё не завершённых шагов, включая не начатые, в порядке закрытого
   /// набора: `terminal`, `cubits`, `workspace`, `embedded`, `migration_offer`,
-  /// `transport`, `client`, `language`, `appearance` (D5, D10, D13; `language` и
-  /// `appearance` — только если у lifecycle есть соответствующий Cubit). Пуст до [dispose] и после прохода.
+  /// `transport`, `client`, `language`, `appearance`, `keep_awake` (D5, D10, D13,
+  /// D6 `add-session-management-actions`; `language`, `appearance` и
+  /// `keep_awake` — только если у lifecycle есть соответствующий Cubit или
+  /// контроллер). Пуст до [dispose] и после прохода.
   final List<String> _pendingSteps = [];
 
   /// Шаги, которые не завершились к моменту вызова, в том числе не начатые
@@ -1916,7 +2102,8 @@ final class CodeLabRootLifecycle implements Disposable {
       _shutdownSteps.where(
         (step) =>
             (step != 'language' || _languageCubit != null) &&
-            (step != 'appearance' || _appearanceCubit != null),
+            (step != 'appearance' || _appearanceCubit != null) &&
+            (step != 'keep_awake' || _keepAwake != null),
       ),
     );
     await Future.wait([
@@ -1924,6 +2111,7 @@ final class CodeLabRootLifecycle implements Disposable {
       _closeClient(),
       _closeLanguage(),
       _closeAppearance(),
+      _closeKeepAwake(),
     ]);
   }
 
@@ -1943,6 +2131,14 @@ final class CodeLabRootLifecycle implements Disposable {
   Future<void> _closeLanguage() async {
     final cubit = _languageCubit;
     if (cubit != null) await _step('language', cubit.close);
+  }
+
+  /// Ветка запрета сна: отпускает wake lock и отписывается от рабочего
+  /// пространства; идёт параллельно остальным — лок не должен ждать закрытия
+  /// процессов и транспорта (D6).
+  Future<void> _closeKeepAwake() async {
+    final controller = _keepAwake;
+    if (controller != null) await _step('keep_awake', controller.dispose);
   }
 
   /// Ветка оформления: `close()` ждёт запись выбора до 3 с, поэтому она идёт
@@ -2040,6 +2236,7 @@ final class CodeLabDependencies {
     required this.openOnboardingWizard,
     required this.onboardingAppLogsLabel,
     this.projectFilesCubit,
+    this.watchLimitCubit,
   });
 
   final AcpClientApplication application;
@@ -2134,6 +2331,12 @@ final class CodeLabDependencies {
   /// привязал `ProjectFiles`, панель не предлагается (design.md change
   /// `add-file-preview-and-tree`, D6, D7).
   final ProjectFilesCubit Function()? projectFilesCubit;
+
+  /// Владелец лимита наблюдения для строки `settings-general-watch-limit`;
+  /// `null`, если `ProjectFiles` не привязан: наблюдать нечего, строка без
+  /// поведения не показывается (SETUP-17; `add-file-tree-ignore-watch-follow`,
+  /// D6).
+  final WatchLimitCubit? watchLimitCubit;
 
   /// Backs the in-app log viewer (docked panel and full-screen master-detail
   /// — `replace-debug-log-panel-with-fluent/design.md`, Decision 3/4).
@@ -2268,6 +2471,9 @@ class _CodeLabBootstrapState extends State<CodeLabBootstrap> {
       _scope.resolve<ConnectionEnvironment>().variables,
     ),
     projectFilesCubit: _projectFilesCubitOf(_scope),
+    watchLimitCubit: _scope.tryResolve<ProjectFiles>() == null
+        ? null
+        : _scope.resolve<WatchLimitCubit>(),
   );
 
   /// Слушатель запроса выхода от ОС; владелец — это состояние, `dispose`
@@ -2374,11 +2580,19 @@ ProjectFilesCubit Function()? _projectFilesCubitOf(Scope scope) {
   return () => holder.cubit;
 }
 
-AcpTransport _createDefaultTransport() =>
-    StdioAcpTransport(codelabAgentStdioProfile.toTransportConfig());
+/// Stdio-транспорты получают `onTreeTerminated` из `stdioTreeLogger`: итог
+/// завершения дерева агента попадает в журнал клиента (D8 change
+/// `add-client-process-tree-termination`); тип итога принадлежит
+/// `codelab_process`, прямая зависимость app от него не нужна (D10).
+AcpTransport _createDefaultTransport(Logger logger) => StdioAcpTransport(
+  codelabAgentStdioProfile.toTransportConfig(),
+  onTreeTerminated: stdioTreeLogger(logger),
+);
 
-AcpTransport _createStdioTransport(StdioAcpTransportConfig config) =>
-    StdioAcpTransport(config);
+AcpTransport _createStdioTransport(
+  StdioAcpTransportConfig config,
+  Logger logger,
+) => StdioAcpTransport(config, onTreeTerminated: stdioTreeLogger(logger));
 
 AcpTransport _createWebSocketTransport(WebSocketAcpTransportConfig config) =>
     WebSocketAcpTransport(config);
@@ -2393,6 +2607,8 @@ AcpTransport _createWebSocketTransport(WebSocketAcpTransportConfig config) =>
 /// нет, поэтому выбирается проект.
 String? _focusFolder(Scope scope) {
   final workspace = scope.resolve<ClientWorkspace>().current;
+  // Путь агента никогда не образует слой локальной конфигурации (D3).
+  if (workspace.profile?.isRemote == true) return null;
   final active = workspace.activeSessionId;
   if (active != null) {
     for (final summary in workspace.sessions) {

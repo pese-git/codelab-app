@@ -1,6 +1,7 @@
 import '../llm/errors.dart';
 import '../llm/messages.dart';
 import '../llm/model_ref.dart';
+import '../jobs/job_types.dart' show JobSnapshot;
 import '../llm/usage.dart';
 import '../permissions/modes.dart';
 import '../tools/agent_tool.dart';
@@ -327,6 +328,70 @@ final class SubagentFinished extends AgentEvent {
   final bool truncated;
 }
 
+/// Фоновая задача зарегистрирована в `JobManager`, результат `exec` ещё не
+/// отдан модели (`agent-core/17-9-background-commands.md` §17.9.10; design.md
+/// change `add-background-jobs`, D13.3).
+///
+/// Событие уровня сессии: писатель журнала пишет запись `job` со `status:
+/// running` (`durable`) раньше `ToolCallFinished(exec)` (JOB-2). Почему
+/// менеджер его *ждёт* (`await emit`), а не публикует в поток: иначе `start`
+/// не мог бы дождаться записи, и сбой процесса сразу после запуска оставил бы
+/// сироту без следа. [processStart] и [host] — от `ProcessProbe` (D13.2); без
+/// пробы пусты. Проекция ACP событие не отправляет (D18).
+final class JobStarted extends AgentEvent {
+  const JobStarted(
+    super.sessionId, {
+    required this.job,
+    required this.maxDuration,
+    this.processStart,
+    this.host,
+    this.ownerPid,
+  });
+
+  /// Снимок задачи в момент запуска (`state: running`).
+  final JobSnapshot job;
+
+  /// Срок жизни задачи (`maxDurationMs` записи).
+  final Duration maxDuration;
+
+  /// Время старта процесса от пробы, целые секунды UTC; `null` — нет пробы,
+  /// pid или время недоступно (`procStart` записи).
+  final DateTime? processStart;
+
+  /// Имя машины агента от пробы; `null` без пробы.
+  final String? host;
+
+  /// Pid процесса агента от пробы (`ownerPid` записи, D13.8, задача 2.4a);
+  /// `null` — нет пробы или она не проверяет жизнь процессов (Windows).
+  final int? ownerPid;
+}
+
+/// Фоновая задача перешла в терминальное состояние (D13.3): писатель
+/// пишет итоговую запись `job` (`durable`) раньше постановки уведомления в
+/// очередь менеджера, поэтому сбой между ними восстанавливается по записи
+/// (D13.7). Последняя запись с данным `jobId` выигрывает. Проекция ACP событие
+/// не отправляет (D18).
+final class JobSettled extends AgentEvent {
+  const JobSettled(
+    super.sessionId, {
+    required this.job,
+    required this.notice,
+    this.ownerPid,
+  });
+
+  /// Снимок задачи после перехода.
+  final JobSnapshot job;
+
+  /// `false` только для остановки моделью (`killedBy: model`): итог ей уже
+  /// сообщил `job_kill`; в журнал пишется `notice: false`.
+  final bool notice;
+
+  /// Pid процесса агента, только если уведомление встало в очередь его
+  /// менеджера (`exited`, `timed_out`): `ownerPid` итоговой записи (D13.8).
+  /// У остановки моделью и закрытия сессии — `null`: держать нечего.
+  final int? ownerPid;
+}
+
 /// Событие потомка, переизлучённое в поток родителя (SUB-24). Обёртка
 /// плоская: [event] никогда не `SubagentActivity`. `SessionWriter` и
 /// ACP-проекция базового этапа её не пишут и не отправляют.
@@ -454,9 +519,48 @@ final class SessionTitleChanged extends AgentEvent {
     super.sessionId, {
     required this.title,
     required this.updatedAt,
+    this.source = TitleSource.auto,
   });
 
   final String title;
+  final DateTime updatedAt;
+
+  /// Кто задал заголовок: по умолчанию автоматика (первый ход), `user` —
+  /// переименование (`/rename`, `AgentRuntime.renameSession`). Писатель
+  /// журнала кладёт значение в поле `source` записи `session_info`.
+  final TitleSource source;
+}
+
+/// Источник заголовка сессии (`agent-core-architecture` §8.2.4,
+/// §17.6.4; SESM-6).
+///
+/// Почему enum: значение уходит в поле `source` записи `session_info`, а
+/// автоматика не должна перезаписывать [user] — закрытый список не даёт
+/// опечатки в строке.
+enum TitleSource {
+  /// Заголовок из слов пользователя первого хода.
+  auto,
+
+  /// Заголовок, который пользователь задал сам.
+  user,
+}
+
+/// Признак архива сессии записан в журнал (событие уровня `AgentSession`;
+/// design.md change `add-session-management-actions`, D4).
+///
+/// Почему событие: у открытой сессии клиент узнаёт о смене архива так же, как
+/// о смене заголовка ([SessionTitleChanged]), без чтения журнала. ACP-мост
+/// проецирует его в `session_info_update` (задача 6.5 того же change). У не
+/// открытой в процессе сессии события нет: значение приходит следующим
+/// `session/list`.
+final class SessionArchivedChanged extends AgentEvent {
+  const SessionArchivedChanged(
+    super.sessionId, {
+    required this.archived,
+    required this.updatedAt,
+  });
+
+  final bool archived;
   final DateTime updatedAt;
 }
 
@@ -531,6 +635,16 @@ final class LoopNudgeOrigin extends MessageOrigin {
 
   /// Number of the retry, from 1.
   final int attempt;
+}
+
+/// Уведомление о завершении фоновой задачи (`add-background-jobs`, D8,
+/// JOB-11): сообщение `user`, написанное ядром, а не человеком, поэтому
+/// клиенту оно не уходит как `user_message_chunk` (`isUserWords`, S-16).
+final class JobNoticeOrigin extends MessageOrigin {
+  const JobNoticeOrigin(this.jobId);
+
+  /// Задача, о которой уведомление; пишется в запись как `jobId`.
+  final String jobId;
 }
 
 /// A synthetic assistant note of the loop.

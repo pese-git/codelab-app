@@ -64,9 +64,11 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'WebSocket agent with a token from env: Save, the file keeps only the '
-    'reference, Use and start give Connected, Remove of the active profile '
-    'is unavailable',
+    DesktopScenario.wsEnv.title(
+      'WebSocket agent with a token from env: Save, the file keeps only the '
+      'reference, Use and start give Connected, Remove of the active profile '
+      'is unavailable',
+    ),
     (tester) async {
       await tester.pumpWidget(E2eAgent.current.bootstrap());
       await tester.pumpAndSettle();
@@ -142,8 +144,10 @@ void main() {
   );
 
   testWidgets(
-    'WebSocket agent with "Store a new token": the token lies in the test '
-    'store, profiles.json keeps secret: and no value, Use and start read it',
+    DesktopScenario.wsStore.title(
+      'WebSocket agent with "Store a new token": the token lies in the test '
+      'store, profiles.json keeps secret: and no value, Use and start read it',
+    ),
     (tester) async {
       final secrets = await E2eAgent.current.openFileSecrets();
       await tester.pumpWidget(
@@ -229,7 +233,8 @@ void main() {
       await tester.pumpAndSettle();
       await closeCodeLabRootScope();
     },
-    skip: E2eAgent.current.skipWebSocketAgent,
+    skip:
+        E2eAgent.current.skipWebSocketAgent || E2eAgent.current.skipFileSecrets,
   );
 
   testWidgets('stdio with a missing command: Save, Use and start give the '
@@ -247,6 +252,11 @@ void main() {
 
     await tester.tap(_key('add-profile-save'));
     await tester.pumpAndSettle();
+    // Экран «Saved» с кнопкой «Done» появляется после записи профиля в файл
+    // (`AddProfileCubit`): `pumpAndSettle` ждёт кадры, а не ввод-вывод, и на
+    // медленном раннере (Windows CI) запись заканчивается позже. Ждём явно,
+    // как в `_pumpUntil` ниже, а не гадаем по кадрам.
+    await _pumpUntil(tester, _key('add-profile-done'));
     await tester.tap(_key('add-profile-done'));
     await tester.pumpAndSettle();
 

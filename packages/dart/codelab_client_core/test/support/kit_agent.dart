@@ -8,6 +8,8 @@ import 'package:codelab_client_core/codelab_client_core.dart';
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
 
+import 'usage_agent.dart' show RecordingLogger;
+
 /// Рабочее пространство, подключённое к агенту на [transport]; собирает
 /// диагностику kit в [diagnostics].
 final class KitAgent {
@@ -18,11 +20,19 @@ final class KitAgent {
     AgentCapabilities capabilities = const AgentCapabilities(),
     this.snapshots,
     this.clock,
+    this.organization,
   }) {
     transport.initializeAgentCapabilities = capabilities;
   }
 
   final WorkspaceSnapshotStore? snapshots;
+
+  /// Хранилище организации сессий (закрепление, `archivedLocal`); без него
+  /// организация живёт только в памяти (change `add-session-management-actions`).
+  final SessionOrganizationStore? organization;
+
+  /// Журнал kit: тесты читают из него записи (`session.action.*`, §16).
+  final logger = RecordingLogger();
 
   /// Часы kit для времени работающих строк панели Agents (D49 Т3);
   /// без них — `DateTime.now`.
@@ -45,6 +55,8 @@ final class KitAgent {
     resolvers: [ConfigTransportResolver(stdio: (_) => transport)],
     snapshots: snapshots,
     clock: clock,
+    organization: organization,
+    logger: logger,
   );
   final diagnostics = <WorkspaceDiagnostic>[];
   StreamSubscription<WorkspaceDiagnostic>? _subscription;

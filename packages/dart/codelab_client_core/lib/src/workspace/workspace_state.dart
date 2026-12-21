@@ -55,7 +55,28 @@ abstract class SessionSummaryView with _$SessionSummaryView {
     required SessionStatusView status,
     String? title,
     DateTime? updatedAt,
+
+    /// Организация сессии (change `add-session-management-actions`): те же
+    /// признаки, что в [SessionView], но и для неоткрытых строк, у которых
+    /// `SessionView` нет. Выводит их ядро клиента, хост только отображает.
+    @Default(false) bool isPinned,
+    @Default(false) bool isArchived,
+    @Default(false) bool isUnread,
+
+    /// Признаки меню строки (D21): равны `SessionView.can*` загруженной
+    /// сессии, но есть и у неоткрытой строки. Ведёт рабочее пространство,
+    /// пересчитывая при смене соединения; хост только отображает и
+    /// `ClientWorkspace.sessionOperations` для меню не читает. Без `Ready`
+    /// все три ложны (провайдер требует `Ready` и для client-local архива).
+    @Default(false) bool canRename,
+    @Default(false) bool canArchive,
   }) = _SessionSummaryView;
+
+  const SessionSummaryView._();
+
+  /// Удаление строки: то же правило, что у `SessionView.canDelete` — общая
+  /// функция занятости [SessionStatusView.isBusy] (D21, D5).
+  bool get canDelete => canRename && !status.isBusy;
 }
 
 /// Представление одной сессии для отображения.
@@ -124,7 +145,41 @@ abstract class SessionView with _$SessionView {
     /// со снимками `usage` kit журнал не складывает (хост сравнивает
     /// `view.seq` с `usage.lastSeq`).
     @Default(UsageLedgerState.unavailable()) UsageLedgerState usageLedger,
+
+    /// Сессия закреплена на этом клиенте (`SessionOrganizationStore`, D4).
+    /// Как и [usage], не выводится из `AcpSession`: ведёт ядро клиента, а
+    /// `_sessionFields` поле не трогает.
+    @Default(false) bool isPinned,
+
+    /// Сессия архивная: признак агента при подтверждённом `sessionActions`,
+    /// иначе client-local `archivedLocal` (D4; `resolveArchived`).
+    @Default(false) bool isArchived,
+
+    /// Фоновая сессия завершила ход или ждёт одобрения, а пользователь её ещё
+    /// не открывал. Выводится в памяти из живого статуса, не персистится,
+    /// активация снимает (D9).
+    @Default(false) bool isUnread,
+
+    /// Агент подтвердил `sessionActions` на текущем соединении: доступны
+    /// переименование и (при свободной сессии) удаление по id (change
+    /// `add-session-management-actions`, D3). Как и [isPinned], не выводится
+    /// из `AcpSession`: ведёт рабочее пространство и пересчитывает при смене
+    /// соединения для всех открытых сессий.
+    @Default(false) bool canRename,
+
+    /// Архив доступен на `Ready`: при подтверждённом `sessionActions` он идёт
+    /// на агент, иначе деградирует к client-local `archivedLocal` (D4, D21).
+    /// Не константа: провайдер операций зовёт `_requireReady` до выбора
+    /// агента или клиента, поэтому без `Ready` архив невозможен и признак
+    /// ложен. Выводит рабочее пространство, как и [canRename].
+    @Default(false) bool canArchive,
   }) = _SessionView;
+
+  /// Удаление доступно при подтверждённом `sessionActions`, пока в сессии не
+  /// идёт ход: занятую агент отклонит `sessionBusy` (D5), поэтому пункт не
+  /// предлагается заранее. Сам отказ агента всё равно возвращается
+  /// вызывающему (гонка с началом хода).
+  bool get canDelete => canRename && !status.isBusy;
 
   /// Число строк [subagents] в состоянии [state] (счётчики заголовка панели).
   int subagentCount(SubagentRowState state) =>
@@ -151,6 +206,11 @@ enum SessionStatusView {
   failed,
   notLoaded,
   detached;
+
+  /// Сессия занята ходом: [running] или [cancelling] (D4/D5). Единственная
+  /// реализация правила занятости для `SessionView.canDelete` и
+  /// `SessionSummaryView.canDelete` (D21): строки не расходятся с сессией.
+  bool get isBusy => this == running || this == cancelling;
 
   /// Статус представления для статуса жизненного цикла ядра клиента.
   static SessionStatusView of(SessionLifecycleStatus status) =>

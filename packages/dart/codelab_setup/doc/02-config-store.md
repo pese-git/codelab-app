@@ -36,7 +36,8 @@ sequenceDiagram
 | Профиль | Результат | Что это значит |
 |---|---|---|
 | `AgentLaunchKind.embedded` | `EditableSettings` с `codelabHome` приложения (`defaultCodelabHome`) | встроенный агент читает те же файлы, что клиент |
-| `AgentLaunchKind.stdio`, команда `codelab-agent` (по базовому имени, без `.exe`) | `EditableSettings`; дом — `CODELAB_HOME` из `env` профиля, иначе `defaultCodelabHome`; файл `--config` из аргументов или `CODELAB_CONFIG` — `extraConfig` (только чтение) | локальный процесс нашего агента |
+| `AgentLaunchKind.stdio`, `remoteWorkspace: true` | `NotManaged` даже для `codelab-agent` | локальный конфиг не управляет удалённым процессом |
+| `AgentLaunchKind.stdio`, локальная команда `codelab-agent` (по базовому имени, без `.exe`) | `EditableSettings`; дом — `CODELAB_HOME` из `env` профиля, иначе `defaultCodelabHome`; файл `--config` из аргументов или `CODELAB_CONFIG` — `extraConfig` (только чтение) | локальный процесс нашего агента |
 | `AgentLaunchKind.stdio`, другая команда или `agentName` из `initialize` не `codelab-agent` | `NotManaged(agentName ?? base ?? 'unknown')`: имя из `initialize`, иначе базовое имя команды | чужой агент: его конфигурация не наша |
 | `AgentLaunchKind.webSocket` | `RemoteReadOnly(endpoint)`; без `endpoint` — `ArgumentError.notNull('endpoint')` | конфиг на чужой машине |
 

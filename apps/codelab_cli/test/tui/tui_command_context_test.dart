@@ -32,6 +32,7 @@ void main() {
       workspace: agent.workspace,
       profile: FakeAgent.profile,
       cwd: '/w',
+      localFolder: () async => '/w',
       send: sent.add,
       onExit: exits.add,
     )..attach(await open('s1'));
@@ -40,6 +41,116 @@ void main() {
     await context.close();
     await agent.dispose();
   });
+
+  for (final toLocal in [true, false]) {
+    test(
+      'failed switchProfile and reconnect use the accepted folder (local: $toLocal)',
+      () async {
+        final remote = FakeAgent.profile.copyWith(
+          remoteCwd: RemoteCwd.parse('/remote'),
+        );
+        if (toLocal) {
+          agent.restartAgent();
+          final switching = context.switchProfile(remote);
+          await agent.acceptNewSession('remote-session');
+          await switching;
+        }
+        context.listedSessions = agent.workspace.current.sessions;
+        expect(context.listedSessions, isNotEmpty);
+        final target = toLocal ? FakeAgent.profile : remote;
+        final cwd = toLocal ? '/w' : '/remote';
+        agent.openError = StateError('cannot spawn');
+        await context.switchProfile(target);
+        expect(context.profile, target);
+        expect(context.cwd, cwd);
+        expect(context.listedSessions, isEmpty);
+        agent
+          ..openError = null
+          ..restartAgent();
+        final reconnecting = context.reconnect();
+        final request = await agent.next(sessionNewMethod);
+        expect(request.params, containsPair('cwd', cwd));
+        agent.respond(request, const <String, Object?>{'sessionId': 'new'});
+        await reconnecting;
+        expect(context.session.id.value, 'new');
+        expect(sent.whereType<SessionAttachedMsg>().last.cwd, cwd);
+      },
+    );
+  }
+
+  for (final afterFailure in [false, true]) {
+    test(
+      'draft is cleared once at acceptance (after failure: $afterFailure)',
+      () async {
+        final remote = FakeAgent.profile.copyWith(
+          remoteCwd: RemoteCwd.parse('/remote'),
+        );
+        if (afterFailure) {
+          agent.openError = StateError('cannot spawn');
+          await context.switchProfile(
+            remote.copyWith(remoteCwd: RemoteCwd.parse('/broken')),
+          );
+          expect(context.attached, isNull);
+          agent.openError = null;
+        }
+        sent.clear();
+        agent.restartAgent();
+        final switching = context.switchProfile(remote);
+        expect(context.profile, remote);
+        expect(sent.whereType<SessionAttachedMsg>().single.clearDraft, isTrue);
+        sent.clear();
+        await agent.acceptNewSession('new');
+        await switching;
+        expect(sent.whereType<SessionAttachedMsg>().single.clearDraft, isFalse);
+      },
+    );
+  }
+
+  for (final draft in [false, true]) {
+    test(
+      'profile protects an inactive turn or composer draft (draft: $draft)',
+      () async {
+        final remote = FakeAgent.profile.copyWith(
+          remoteCwd: RemoteCwd.parse('/remote'),
+        );
+        final command = replCommands.firstWhere(
+          (command) => command.name == 'profile',
+        );
+        final first = context.session;
+        await context.close();
+        context = TuiCommandContext(
+          workspace: agent.workspace,
+          profile: FakeAgent.profile,
+          cwd: '/w',
+          send: sent.add,
+          onExit: exits.add,
+          resolveProfile: (_) async => remote,
+          hasDraft: () => draft,
+        )..attach(first);
+        Future<PromptOutcome>? prompt;
+        if (!draft) {
+          prompt = first.send('work');
+          await agent.next(sessionPromptMethod);
+          context.attach(await open('second'));
+          expect(first.current.status.isBusy, isTrue);
+        }
+        await command.run(context, const ['remote']);
+        expect(
+          sent.whereType<NoteMsg>().last.text,
+          contains('/profile <id> --confirm'),
+        );
+        expect(context.profile, FakeAgent.profile);
+        expect(agent.workspace.session(first.id), same(first));
+        agent.restartAgent();
+        final switching = command.run(context, const ['remote', '--confirm']);
+        await agent.acceptNewSession('new');
+        await switching;
+        await prompt;
+        expect(context.profile, remote);
+        expect(agent.workspace.session(first.id), isNull);
+      },
+    );
+  }
 
   test('attaching a session sends its current view', () {
     expect(

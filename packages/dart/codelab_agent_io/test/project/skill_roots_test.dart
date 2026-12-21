@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:codelab_agent_core/codelab_agent_core.dart' show HostPaths;
 import 'package:codelab_agent_io/src/project/skill_roots.dart';
 import 'package:test/test.dart';
 
@@ -13,7 +14,7 @@ void main() {
     final asked = <String>[];
     final result = projectLevels(
       '/c/proj/sub/deep',
-      windows: true,
+      hostPaths: HostPaths.windows,
       typeOf: (host) {
         asked.add(host);
         return host == r'C:\proj\.git'
@@ -35,7 +36,7 @@ void main() {
     final asked = <String>[];
     final result = projectLevels(
       '/c/proj',
-      windows: true,
+      hostPaths: HostPaths.windows,
       typeOf: (host) {
         asked.add(host);
         return FileSystemEntityType.notFound;
@@ -52,7 +53,7 @@ void main() {
     final asked = <String>[];
     final result = projectLevels(
       '/a/b/',
-      windows: false,
+      hostPaths: HostPaths.posix,
       typeOf: (host) {
         asked.add(host);
         return host == '/.git'
@@ -69,12 +70,49 @@ void main() {
     final deep = '/${List.filled(80, 'd').join('/')}';
     final result = projectLevels(
       deep,
-      windows: false,
+      hostPaths: HostPaths.posix,
       typeOf: (_) => FileSystemEntityType.link,
     );
 
     expect(result.found, isFalse);
     expect(result.limitHit, isTrue);
     expect(result.levels, [deep]);
+  });
+
+  // Change `unify-host-paths`, задача 4.9, D6 «Пути хоста, которые остаются вне
+  // `HostPaths`»: граница подъёма — не регулярка `topWindows`, а вопрос «есть ли
+  // у родителя форма хоста»; стиль задаёт шов `hostPaths`.
+  test('windows style: /c/a/b without .git climbs to /c and does not ask for '
+      '/ (it has no host form)', () {
+    final asked = <String>[];
+    final result = projectLevels(
+      '/c/a/b',
+      hostPaths: HostPaths.windows,
+      typeOf: (host) {
+        asked.add(host);
+        return FileSystemEntityType.notFound;
+      },
+    );
+
+    expect(result.found, isFalse);
+    expect(result.limitHit, isFalse);
+    expect(result.levels, ['/c/a/b']);
+    expect(asked, [r'C:\a\b\.git', r'C:\a\.git', r'C:\.git']);
+  });
+
+  test('posix style: /c/a/b without .git climbs up to /', () {
+    final asked = <String>[];
+    final result = projectLevels(
+      '/c/a/b',
+      hostPaths: HostPaths.posix,
+      typeOf: (host) {
+        asked.add(host);
+        return FileSystemEntityType.notFound;
+      },
+    );
+
+    expect(result.found, isFalse);
+    expect(result.levels, ['/c/a/b']);
+    expect(asked, ['/c/a/b/.git', '/c/a/.git', '/c/.git', '/.git']);
   });
 }

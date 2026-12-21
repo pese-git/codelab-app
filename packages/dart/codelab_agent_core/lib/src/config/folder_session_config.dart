@@ -28,6 +28,9 @@ const folderSessionOverlapRules = <String, String>{
   'defaultModel':
       'перекрыта, если agent.default_model полного снимка папки отличается '
       'от снимка без проекта (D5)',
+  'jobsEnabled':
+      'перекрыт, если jobs.enabled полного снимка папки отличается от '
+      'снимка без проекта (change add-background-jobs, D12)',
 };
 
 /// Итог [deferForFolderSession]: снимок сессии папки либо отказ.
@@ -202,6 +205,7 @@ FolderSessionConfig deferForFolderSession({
     permissions: planned.permissions,
     defaultModel:
         planned.defaultModel && !projectChanged('agent.default_model'),
+    jobsEnabled: planned.jobsEnabled && !projectChanged('jobs.enabled'),
   );
   if (parts.isEmpty) {
     return FolderSessionAccepted(full);
@@ -215,7 +219,8 @@ FolderSessionConfig deferForFolderSession({
       if (servers.any((name) => key == KeyPath('mcp.servers').at(name).value) ||
           (parts.permissions &&
               (key == 'permissions' || key.startsWith('permissions.'))) ||
-          (parts.defaultModel && key == 'agent.default_model'))
+          (parts.defaultModel && key == 'agent.default_model') ||
+          (parts.jobsEnabled && key == 'jobs.enabled'))
         key,
   };
   return FolderSessionAccepted(

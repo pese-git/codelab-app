@@ -6,7 +6,7 @@
     "03-Session Setup.md#mcp-servers",
     "03-Session Setup.md#loading-a-session"
   ],
-  "description": "Встроенная команда /mcp без модели: session/new с сервером клиента docs и конфигом прогона с двумя серверами (github, local-db с enabled: false). /mcp list — один agent_message_chunk с таблицей agent-core-architecture §17.5.7 побайтово и stopReason end_turn; /mcp disable github — строка disabled; /mcp frob — Usage. Scripted-модель не получает запросов, после session/load реплей без команд (E-13, агентская часть; E-04; design.md change add-config-writer-and-reload, D12). Список команд после session/new и после session/load — compact, mode, model, status, mcp, help (design.md change add-agent-builtin-slash-commands, D2).",
+  "description": "Встроенная команда /mcp без модели: session/new с сервером клиента docs и конфигом прогона с двумя серверами (github, local-db с enabled: false). /mcp list — один agent_message_chunk с таблицей agent-core-architecture §17.5.7 побайтово и stopReason end_turn; /mcp disable github — строка disabled; /mcp frob — Usage. Scripted-модель не получает запросов, после session/load реплей без команд (E-13, агентская часть; E-04; design.md change add-config-writer-and-reload, D12). Список команд после session/new и после session/load — compact, mode, model, status, mcp, rename, help (design.md change add-agent-builtin-slash-commands, D2).",
   "goals": [
     "E-13",
     "E-04"
@@ -189,7 +189,7 @@
     },
     {
       "dir": "a2c",
-      "note": "D12; add-agent-builtin-slash-commands D2: capability compaction и mcp включены, источника конфига у прогона нет — compact, mode, model, status, mcp, help (config нет)",
+      "note": "D12; add-agent-builtin-slash-commands D2: capability compaction и mcp включены, источника конфига у прогона нет — compact, mode, model, status, mcp, rename, help (config нет)",
       "frame": {
         "jsonrpc": "2.0",
         "method": "session/update",
@@ -235,6 +235,13 @@
                 "description": "List, reload, enable or disable MCP servers",
                 "input": {
                   "hint": "list | reload [<id>] | enable <id> | disable <id>"
+                }
+              },
+              {
+                "name": "rename",
+                "description": "Set a custom title for this session",
+                "input": {
+                  "hint": "<title>"
                 }
               },
               {
@@ -488,6 +495,13 @@
                 "description": "List, reload, enable or disable MCP servers",
                 "input": {
                   "hint": "list | reload [<id>] | enable <id> | disable <id>"
+                }
+              },
+              {
+                "name": "rename",
+                "description": "Set a custom title for this session",
+                "input": {
+                  "hint": "<title>"
                 }
               },
               {

@@ -38,7 +38,8 @@
 | `tui_overlay_fixtures.dart` | заготовки ядра экрана для тестов оверлеев |
 | `MemoryProfileStore` | `ProfileStore` в памяти; `broken` читает битый файл |
 | `FakeModelsServer` | сервер `GET …/models` на `127.0.0.1` для проверки провайдера: сеть наружу не нужна |
-| `CliProcess` | процесс `codelab` из kernel: `run(args, environment:, stdin:)`, `start` для тестов с сигналами и stdin |
+| `CliProcess` | процесс `codelab` из kernel: `run(args, environment:, stdin:)`, `start` для тестов с сигналами и stdin; у запущенного через `start`: `pid` (pid процесса `dart` с CLI и встроенным агентом), `exitCode` (завершается и после `kill`), `closeStdin()` (headless `-p` не ждёт ввода) |
+| `readSessionJournal` | записи JSONL-журнала сессии из каталога сессий: ровно один `*.jsonl` (иначе `StateError`), недописанная последняя строка без `\n` пропускается, битая строка в середине — `StateError` с номером строки |
 | `PtyProcess` | процесс в псевдотерминале (`script`): `write`, `waitFor`, `exitCode`; команду собирает по ОС (BSD `script` на macOS, util-linux на Linux) |
 | `E2eCliAgent` | агент e2e по `CODELAB_E2E_AGENT`: `launch(dir, mode:)` даёт значение `--agent` и ожидания, которые у агентов различаются |
 | `replayAgentProfile` | процесс-повторитель фикстур для `test-scenario` |
@@ -97,6 +98,22 @@ expect(cmds, [const SaveHistoryCmd(['hi']), const SubmitCmd('hi')]);
 Python-агент не входит в monorepo и заморожен; тест против него пропускается с сообщением, если `codelab serve --help` не отвечает как Python-агент.
 
 Kernel компилируется один раз на прогон: `dart run` компилирует точку входа при каждом запуске, а тестам нужно много процессов. Файлы называются `codelab.dill`, `embedded_codelab.dill`: тесты сигналов ищут процесс CLI по `pkill -f '.*codelab\.dill --agent …'` в любом варианте прогона, поэтому имя нельзя менять. `CliProcess.start` запускает процесс с пустым окружением (кроме `PATH`) и несуществующим `HOME`: тест не видит настоящий `~/.codelab`. Точка входа выбирается параметром `entry`: `CliEntry.variant` (по `CODELAB_E2E_AGENT`), `production` (всегда `bin/codelab.dart`), `scriptedEmbedded` (всегда сценарная).
+
+### Проба процессов в тестовой точке входа
+
+Тестовая точка входа `embedded_cli_main.dart` читает переменную `CODELAB_E2E_PROCESS_PROBE`: при значении `1` она передаёт сценарному открывателю `localProcessProbe: true`, и встроенный агент получает настоящую `LocalProcessProbe`. Тогда фоновые задачи пишут `ownerPid` и время старта процесса, а восстановление после сбоя проверяет живость владельца и опознаёт сирот. Без переменной проба выключена, исход восстановления `unknown`: умолчание остальных e2e не меняется.
+
+### Восстановление фоновых команд после сбоя
+
+Тест `test/e2e/background_job_recovery_test.dart` проверяет на настоящих процессах цепочку «сбой агента, повторное открытие сессии». Процесс 1 (`-p`, stdin закрыт) запускает `exec` с `run_in_background: true`; тест дожидается записи `job` со статусом `running` в журнале и файла с pid команды, затем действует по случаю:
+
+| Тест | Что делает тест | Что проверяет |
+|---|---|---|
+| `cli/background-job-recovery-killed` | `SIGKILL` процессу 1 и ожидание его `exitCode`; процесс 2 (`-c -p`) открывает ту же сессию | команда пережила агента, затем завершена; последняя запись задачи `interrupted`, `recovery: killed`; в журнале одно сообщение `job_notice` с текстами `It was terminated during recovery.` и `Its output is no longer available.` |
+| `cli/background-job-recovery-gone` | то же, но до процесса 2 тест сам убивает команду | `recovery: gone`; уведомление содержит `stopped being tracked` и не обещает, что процесс ещё работает |
+| `cli/background-job-recovery-owner-alive` | процесс 1 остаётся жив, процесс 2 открывает сессию | команда жива, последняя запись задачи `running`, записей `interrupted` и уведомления нет |
+
+Все три теста помечены `scripted-only`: они не зависят от агента матрицы, идут один раз и входят в `melos run test:e2e:cli`, а прогоны `dart` и `embedded` исключают их. Оба процесса теста получают общий временный `CODELAB_HOME` и общий каталог сессий (`CODELAB_E2E_SESSIONS_DIR`), а также `CODELAB_E2E_PERMISSION_MODE=bypass` и `CODELAB_E2E_PROCESS_PROBE=1`. Синхронизация идёт опросом журнала и файла pid с крайним сроком, без пауз фиксированной длины. После `SIGKILL` тест ждёт `exitCode` процесса 1: пока он зомби, `kill -0` видит его и владелец считался бы живым. На Windows тесты пропускаются: время старта процесса там не читается и сирота не опознаётся ([глава 13 ядра](../../../packages/dart/codelab_agent_core/doc/13-troubleshooting.md)).
 
 ### Имена тестов — доказательства матрицы целей
 

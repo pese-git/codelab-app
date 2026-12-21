@@ -2,7 +2,9 @@
 #define RUNNER_FLUTTER_WINDOW_H_
 
 #include <flutter/dart_project.h>
+#include <flutter/encodable_value.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
 
 #include <memory>
 
@@ -28,6 +30,16 @@ class FlutterWindow : public Win32Window {
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+#ifdef _DEBUG
+  // Канал `codelab/e2e_window`: e2e-тесты задают им размер окна (только debug).
+  // Объявлен после контроллера, чтобы разрушаться раньше него.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      e2e_window_channel_;
+
+  // Регистрирует канал на движке контроллера (см. flutter_window.cpp).
+  void RegisterE2eWindowChannel();
+#endif
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

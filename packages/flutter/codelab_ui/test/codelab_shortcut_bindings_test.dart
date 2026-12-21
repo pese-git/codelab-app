@@ -304,14 +304,21 @@ Future<void> _composerSend(
   CodeLabShortcut shortcut,
   _Press press,
 ) async {
-  final submitted = <String>[];
-  await tester.pumpWidget(_composer(onSubmit: submitted.add));
-  await tester.enterText(find.byType(EditableText), 'hello');
-  await tester.pump();
+  // Две комбинации `send` (change `composer-enter-to-send`, D1, D2): Enter
+  // (и numpad Enter из `alsoKeys`) и Cmd/Ctrl+Enter — каждая отправляет.
+  for (final combo in shortcut.combos) {
+    for (final key in [null, ...combo.alsoKeys]) {
+      final submitted = <String>[];
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(_composer(onSubmit: submitted.add));
+      await tester.enterText(find.byType(EditableText), 'hello');
+      await tester.pump();
 
-  await press(shortcut.combos.single);
+      await press(combo, key: key);
 
-  expect(submitted, ['hello']);
+      expect(submitted, ['hello'], reason: '${combo.key} $key');
+    }
+  }
 }
 
 Future<void> _commandMenuMove(
@@ -356,6 +363,18 @@ Future<void> _commandMenuRun(
 
   await press(shortcut.combos.single);
 
+  expect(selected?.id, 'first');
+
+  // numpad Enter из `alsoKeys` выбирает команду так же (D4, ловушка 2).
+  selected = null;
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pumpWidget(_composer(onCommand: (a) => selected = a));
+  await tester.enterText(find.byType(EditableText), '/');
+  await tester.pump();
+  await press(
+    shortcut.combos.single,
+    key: shortcut.combos.single.alsoKeys.single,
+  );
   expect(selected?.id, 'first');
 }
 

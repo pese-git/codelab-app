@@ -44,6 +44,8 @@ flowchart TD
 
 `<cwd>` — **канонический** путь корня запуска: символические ссылки раскрыты (`resolveSymbolicLinksSync`). Иначе `trusted_projects` и выбор снимка сравнивали бы разные строки одного каталога.
 
+`cwd` у `load` — путь хоста (`C:\Users\user\proj` на Windows), а в `CoreConfig.fromLayers(projectRoot:)` загрузчик отдаёт **путь ядра** (`/c/Users/user/proj`): канонический путь ОС переводится через `hostPaths.toCoreResolved`, а если каталога нет — лексический через `toCore`. Корень, который не переводится (UNC, префикс устройства, недопустимый сегмент), — проблема загрузки `the project root is not supported: <причина>` без пути; ядро в этом случае не вызывается. `trusted_projects` ядро сравнивает с корнем тоже как пути ядра, по сегментам `/`.
+
 Слои 6 и 7 строятся так, чтобы более частное значение побеждало. Предконфигурация провайдера идёт первой в своём слое: `CODELAB_MODEL` и `--model` её перекрывают.
 
 Метод `load` принимает:
@@ -83,9 +85,11 @@ $ echo $?
 | `CODELAB_HOME=~/x` без `HOME` и `USERPROFILE` | `CODELAB_HOME: cannot expand ~ without HOME or USERPROFILE, use an absolute path` |
 | `--config` или `CODELAB_CONFIG` с расширением `.toml` | `<источник> needs a .yaml file; codelab.toml is not supported, see agent-core-architecture §15.7` |
 | имя файла без `.yaml` и `.yml` | `<источник> needs a .yaml or .yml file` |
-| относительный `CODELAB_CONFIG` | `CODELAB_CONFIG must be an absolute path` |
+| `CODELAB_CONFIG` не абсолютный по стилю хоста | `CODELAB_CONFIG must be an absolute path` |
 
 Относительный путь переменной зависел бы от каталога запуска клиента: один и тот же `CODELAB_CONFIG` читал бы разные файлы. Флаг `--config` вводит пользователь, поэтому для него абсолютность не требуется: путь считается от корня запуска.
+
+«Абсолютный» определяет стиль хоста: `isAbsoluteConfigPath(path, hostPaths:)` — это `hostPaths.toCore(path)` с результатом `Ok` (по умолчанию `localHostPaths`; функция внутренняя, из бареля не экспортируется). Поэтому на POSIX `CODELAB_CONFIG=C:\x.yaml` — ошибка использования с кодом `64`, а не файл с таким именем в текущем каталоге, а `--config C:\x.yaml` считается относительным и приклеивается к корню запуска. На Windows `C:\…` и `C:/…` принимаются, а UNC, `\foo` и путь с недопустимым сегментом (`C:\cfg\nul.yaml`) — нет. Ту же проверку вызывают подкоманды `secret`, писатель (`codelabHome`) и список наблюдаемых файлов: читаемый, записываемый и защищаемый путь не расходятся.
 
 Рядом живёт `userHomeOf(environment)`: `HOME`, иначе `USERPROFILE`; пустое значение считается отсутствующим. Хост берёт результат из того же словаря, что передаёт в `agentConfigPathsFor` и `ProjectFilesLoader(userHome:)`, — тогда корни навыков и защищённые пути не расходятся.
 
@@ -98,7 +102,7 @@ $ echo $?
 3. **Размер.** `stat` до чтения: больше 1 МиБ (`maxConfigBytes`) — проблема `the file is larger than 1 MiB`. Файл в гигабайты в память не попадает (CFG-21).
 4. **Кодировка.** `utf8.decode` строгий: не UTF-8 — `the file is not valid UTF-8`. Молчаливая замена символов исказила бы ключи.
 5. **Ошибка ОС.** `cannot read the file: <путь>: <текст ОС>`. Источником проблемы у явного файла становится имя флага или переменной (`--config`, `CODELAB_CONFIG`), чтобы stderr назвал, откуда пришёл путь.
-6. **Разбор YAML** (`readYamlTree`) и, для слоя `user`, канонизация `trusted_projects`: каждая существующая запись заменяется каноническим путём (`~` раскрыт, ссылка разрешена). Запись, которой нет на диске, остаётся как написана. Причина: корень запуска канонический, ядро сравнивает пути лексически, и без канонизации ссылка `trusted → …` доверяла бы не тому каталогу.
+6. **Разбор YAML** (`readYamlTree`) и, для слоя `user`, канонизация `trusted_projects` (раздел ниже). Причина: корень запуска канонический, ядро сравнивает пути лексически, и без канонизации ссылка `trusted → …` доверяла бы не тому каталогу.
 
 Рядом с `config.yaml` могут лежать посторонние файлы. `config.yml`, `config.local.yml` и `.codelab/config.yml` **не читаются**. Угадывать намерение между `.yml` и `.yaml` нельзя, молчать — терять настройки, поэтому загрузчик добавляет предупреждение:
 
@@ -107,6 +111,19 @@ warning: ~/demo/home/config.yml: ignored: only config.yaml and config.local.yaml
 ```
 
 Событие лога — `config.file.ignored` с полями `path` и `hint`. Расширения `.yml` у файла, который вы сами указали через `--config`, это не касается: он читается.
+
+## `trusted_projects`: перевод в путь ядра
+
+Каждый строковый элемент `trusted_projects` слоя `user` проходит чистую функцию `canonicalTrustedEntry(entry, home:, hostPaths:, resolve:)` (`canonical_trusted_entry.dart`). `resolve` — шов «раскрыть ссылки пути хоста»; в рабочем коде это `Directory(p).resolveSymbolicLinksSync()`. Шаги идут в таком порядке:
+
+1. Раскрыть `~` и `~/…` (`HOME`, затем `USERPROFILE`).
+2. `hostPaths.toCore` по результату шага 1 — **до обращения к диску**. Отказ `unc`, `device` или `invalidSegment` — элемент отбрасывается с предупреждением `config.trusted_projects.unsupported_path` (текст `ignored: UNC and device paths are not supported` или `ignored: invalid Windows path segment`). Любой другой отказ (пустая строка, относительный путь, `\work`, `C:work`) — проблема загрузки `expected an absolute path` с ключом `trusted_projects[i]` и позицией элемента. Относительный путь — проблема и на POSIX.
+3. Только после `Ok` — `resolve` исходной строки. Каталога нет — остаётся лексический путь ядра из шага 2.
+4. Результат `resolve` переводится `hostPaths.toCoreResolved`. Отказ (ссылка на UNC, том без буквы диска) — снова предупреждение `config.trusted_projects.unsupported_path`: доверия нет.
+
+Порядок важен для безопасности: проверка формы до диска не даёт текущему каталогу и текущему диску процесса решить, какому каталогу агент доверяет. Отброшенный элемент в дерево слоя не попадает, то есть проект остаётся недоверенным. Предупреждение не делает конфигурацию невалидной, проблема — делает. В слой попадают пути ядра: `C:\Proj` на Windows становится `/c/Proj` (буква диска строчная, регистр сегментов сохраняется).
+
+Порядок шагов проверяет `canonical_trusted_entry_test.dart` таблицей на любой ОС (фейковый `resolve` записывает вызовы), настоящие каталоги Windows — `config_loader_windows_test.dart` ([глава 12](12-testing.md)).
 
 ## Строгий профиль YAML: `readYamlTree`
 
@@ -170,6 +187,12 @@ Config: invalid (issues: 1)
 
 Тот же код вызывают писатель и наблюдатель ([глава 4](04-config-writing-and-reload.md)): правило одно на чтение, запись и слежение. Проверка идёт по сегментам слева направо, `..` берёт родителя канонического пути, а не лексического; больше 32 переходов по ссылкам — цикл. Разделитель — `/` на POSIX (там `\` — часть имени) и `/` вместе с `\` на Windows.
 
+Вид цели ссылки определяет чистая функция без IO `linkTargetKind(target, hostPaths)` (`config_link_containment.dart`): `LinkTargetKind.absolute`, `relative` или `unsupported`. Абсолютная — цель, которую `HostPaths.toCore` принял (`Ok`). `unsupported` — цель, которую нельзя раскрыть и проверить на вхождение; раскрытие отвечает на неё `ConfigLinkException('unsupported symbolic link target')`. Это отказы `toCore` `unc`, `device`, `invalidSegment`, а также `rootRelative` (`\foo`, `/foo` — от корня текущего диска) и `driveRelative` (`C:foo`). Прочие цели, не абсолютные для хоста, — относительные.
+
+На Windows `Link.targetSync` отдаёт UNC-цель `\\server\share\x` в виде `UNC\server\share\x`, а цель на том без буквы диска — в виде `Volume{guid}\x`; `toCore` читает обе как относительные, поэтому первый сегмент `UNC` или `Volume{` тоже даёт `unsupported`. Побочный эффект: относительная ссылка в каталог с таким именем отклоняется, а не читается. На POSIX эти правила не действуют.
+
+Для Windows это наблюдаемое изменение: ссылка проектного слоя с целью `\shared\config.yaml` раньше читалась, теперь отклоняется. Обход — цель с буквой диска (`C:\shared\config.yaml`).
+
 ## Слой окружения
 
 `buildEnvironmentLayer` превращает пять переменных в ключи; таблица `environmentLayerVariables` — единственный источник и для слоя, и для `config get`, который печатает вместо значения `<from env:NAME>`:
@@ -229,12 +252,18 @@ warning: ~/demo/home/codelab.toml: codelab.toml is not used by the Dart agent. M
 - Незаданная `${VAR}` — предупреждение, а не проблема: окружение агента может отличаться от окружения писателя. Чтобы следом не посыпались проблемы-последствия, проверка повторяется с подставленным значением.
 - `pending` (внутреннее) — итоговые тексты других слоёв, которые та же операция запишет следом (`secret migrate --all`).
 
+## Папка другой сессии: `loadForProject`
+
+`FileConfigSource.loadForProject(canonicalCwd)` — порт ядра `ProjectConfigLoader`. Рантайм передаёт ему канонический `cwd` сессии в **форме ядра** (`/c/work/proj`), а загрузчику нужен путь хоста. Поэтому источник сначала переводит путь через `hostPaths.toHost`. Если путь на этом хосте непредставим, загрузчик не вызывается, а результат — проблема без пути `the project folder is not representable on this host` (источник `project folder`). Пустой проектный слой вместо проблемы не подставляется: рантайм отказывает сессии, иначе она открылась бы без проектных запретов. Подробнее о источнике — [глава 4](04-config-writing-and-reload.md).
+
 ## Что получает ядро и что возвращает загрузчик
 
 ```dart
 final loaded = ConfigLoader().load(cwd: cwd, environment: Platform.environment);
 if (loaded.config == null) { /* loaded.issues не пуст */ }
 ```
+
+Конструктор `ConfigLoader(hostPaths:)` принимает стиль путей хоста; по умолчанию `localHostPaths`. Хосты передают его явно, чтобы на хосте был один стиль: так делают `FileConfigSource` (`hostPaths ?? localHostPaths`), `loadServeConfig` в `codelab-agent` (`run.dart` передаёт тот же экземпляр, что остальному хосту) и открыватели `codelab_embedded`. Заданный извне `loader` свой стиль сохраняет.
 
 `ConfigLoadResult` из ядра: `config` и `host` равны `null` тогда и только тогда, когда `issues` не пуст. `warnings` запуску не мешают; `sources` — список источников для строки `Sources:`; `values` — плоская карта для перезагрузки.
 

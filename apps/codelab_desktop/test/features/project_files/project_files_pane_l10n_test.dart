@@ -52,6 +52,24 @@ void main() {
     await scene.close();
   });
 
+  testWidgets('ошибка наблюдения: строка «Изменения не отслеживаются»', (
+    tester,
+  ) async {
+    final files = _files()
+      ..watchErrors[('/work/app', '')] = StateError('EMFILE');
+    final scene = await LiveScene.open(
+      tester,
+      locale: _ru,
+      projectFiles: files,
+    );
+    scene.cubit.openPane(ToolPane.files);
+    await scene.flush();
+
+    expect(scene.textOf(_pane()), contains('Изменения не отслеживаются'));
+
+    await scene.close();
+  });
+
   testWidgets('папка проекта не существует: сообщение на русском', (
     tester,
   ) async {

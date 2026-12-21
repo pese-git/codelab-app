@@ -13,7 +13,7 @@
 | имя продукта (`.app`) | `codelab_app` | `PRODUCT_NAME` в `macos/Runner/Configs/AppInfo.xcconfig` |
 | идентификатор бандла | `com.openidealab.codelab` | `PRODUCT_BUNDLE_IDENTIFIER` в том же файле и в `macos/Runner.xcodeproj/project.pbxproj` |
 | версия и номер сборки | поле `version` (`<версия>+<номер сборки>`) | `apps/codelab_desktop/pubspec.yaml`; в `Info.plist` — `FLUTTER_BUILD_NAME` и `FLUTTER_BUILD_NUMBER` |
-| минимальная macOS | 12.0 | `macos/Podfile`, `MACOSX_DEPLOYMENT_TARGET` в проекте Xcode |
+| минимальная macOS | 12.0 | `MACOSX_DEPLOYMENT_TARGET` в проекте Xcode |
 | категория App Store | `public.app-category.developer-tools` | `LSApplicationCategoryType` в `macos/Runner/Info.plist` |
 
 ## Скрипты Melos
@@ -31,6 +31,22 @@ fvm dart run melos run build:macos:dmg
 ```
 
 Для `build:macos:dmg` нужна утилита `create-dmg` в `PATH`. Скрипт кладёт в образ `codelab_app.app` из `build/macos/Build/Products/Release/` и ссылку на `Applications`. Подписи и нотаризации в нём нет — подпись берётся из настроек проекта Xcode, нотаризацию (`notarytool`) выполняйте отдельно.
+
+### Сборка в CI
+
+В `release.yml` джоб `build-desktop` на `macos-15` собирает `codelab_app.app` с подписью ad hoc без секретов. Он проверяет через `lipo -archs`, что исполняемый файл содержит обе архитектуры (`arm64` и `x86_64`), и передаёт приложение в `codelab-app-macos-universal.app.zip`. Архив сохраняет права файлов и символьные ссылки фреймворков.
+
+Джоб `verify` выбирает режим macOS независимо от `WINDOWS_SIGNING_MODE`. Для тега задайте в переменных репозитория `MACOS_SIGNING_MODE`. Допустимы `signed` (по умолчанию, в том числе при пустом значении) и `unsigned`. Любое другое значение на теге останавливает сборку. При основной версии 1 и выше, включая `v1.0.0-rc.1`, значение `unsigned` игнорируется с предупреждением и действует `signed`.
+
+Джоб `sign-macos` запускает `tool/release/macos.sh` и собирает образ `CodeLab-<версия>-macos-universal.dmg` через `hdiutil`.
+
+- **Пробный запуск** (`workflow_dispatch`) всегда выбирает `dry-run`, игнорирует обе настройки и ничего не публикует.
+- **Выпуск без Developer ID** (`unsigned`) доступен только при явном выборе для тега `0.x`. Как и в `dry-run`, приложение сохраняет подпись ad hoc, а `sign-macos` работает без окружения `release`, секретов Apple и нотаризации. Gatekeeper может заблокировать запуск. Перед запуском файлов выпуска проверьте их контрольные суммы и аттестации происхождения по инструкции в примечаниях к выпуску.
+- **Подписанный выпуск** (`signed`) требует сертификат Developer ID Application и ключ API App Store Connect. Скрипт подписывает вложенный код, приложение с `Runner/Release.entitlements` и оба бинарника CLI. Он отправляет приложение и бинарники на нотаризацию через `notarytool`, прикрепляет билет к приложению, затем собирает, подписывает и нотаризует образ. Для `.app` и `.dmg` проверяются подпись, допуск Gatekeeper и прикреплённый билет. Ошибка подписи или нотаризации останавливает выпуск без перехода к `unsigned`.
+
+В артефакт `sign-macos` и в `SHA256SUMS` входят образ и два отдельных файла для Apple Silicon — `codelab-<версия>-macos-arm64` и `codelab-agent-<версия>-macos-arm64`. После очистки временных файлов `sign-macos` проверяет версию клиента через `--version` и версию агента через `initialize`.
+
+При выпуске по тегу задание `attest` сверяет контрольные суммы и создаёт аттестацию происхождения всех файлов из `SHA256SUMS`. Только после успешной аттестации `publish` может создать черновик выпуска. При ручном запуске оба задания пропускаются. Для пробного DMG доступна сверка с `SHA256SUMS`, а проверка через `gh attestation verify` относится к файлам выпуска по тегу. Подробности — [CI и выпуск](../../../docs/ops/ci-and-release.md#выпуск-по-тегу).
 
 Обычная сборка без упаковки, из `apps/codelab_desktop`:
 
@@ -102,6 +118,6 @@ fvm flutter build macos
 | Параметр | Mac App Store (`.pkg`) | Прямое распространение (`.dmg`) |
 |---|---|---|
 | App Sandbox | обязателен; в 0.1.0 выключен, поэтому публикация в магазин не работает | выключен (`Release.entitlements`) |
-| Сертификат приложения | `Apple Distribution` | `Developer ID Application` |
-| Сертификат пакета | `3rd Party Mac Developer Installer` | не нужен; нужна нотаризация через `notarytool` |
+| Сертификат приложения | `Apple Distribution` | `Developer ID Application` только в режиме `signed` |
+| Сертификат пакета | `3rd Party Mac Developer Installer` | не нужен, нотаризация через `notarytool` только в режиме `signed` |
 | Профиль | `CodeLab Mac AppStore` | не нужен |

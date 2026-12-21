@@ -63,14 +63,15 @@ Usage: codelab-agent serve (--stdio | --ws) [options]
 
 Note: before 1.0, tool output, prompts and session logs are not redacted: secrets they contain reach the model provider and session files as is.
 
---stdio              Serve one client over stdin/stdout.
---ws                 Serve clients over WebSocket.
+--stdio               Serve one client over stdin/stdout.
+--ws                  Serve clients over WebSocket.
 …
---log-level          trace, debug, info, warning or error, any case (CODELAB_LOG_LEVEL).
---log-file           JSON Lines log file (CODELAB_LOG_FILE).
---config             Extra config.yaml, above config.local.yaml (CODELAB_CONFIG).
---debug-secrets      Log secrets.lookup (name, source, found) for every secret lookup; never the value (CODELAB_DEBUG_SECRETS=1).
---max-steps          Model steps per turn, a positive integer (CODELAB_MAX_STEPS).
+--log-level           trace, debug, info, warning or error, any case (CODELAB_LOG_LEVEL).
+--log-file            JSON Lines log file (CODELAB_LOG_FILE).
+--config              Extra config.yaml, above config.local.yaml (CODELAB_CONFIG).
+--debug-secrets       Log secrets.lookup (name, source, found) for every secret lookup; never the value (CODELAB_DEBUG_SECRETS=1).
+--debug-llm-errors    Log the masked body of a provider error response as llm.provider_error.body; the body may include fragments of the request (CODELAB_DEBUG_LLM_ERRORS=1).
+--max-steps           Model steps per turn, a positive integer (CODELAB_MAX_STEPS).
 ```
 
 `serve --stdio` ждёт кадры ACP (Agent Client Protocol — протокол, по которому клиент и агент обмениваются сообщениями) в stdin и пишет ответы в stdout. Вручную им пользоваться неудобно: подключайте клиент (Zed, `codelab -a stdio:…`). Флаги и коды выхода — в [эксплуатации агента](../../../../apps/codelab_agent/doc/operations.md).
@@ -241,8 +242,8 @@ log info session.model.selected
 
 | Где | Как |
 |---|---|
-| `codelab-agent serve` | `--log-level debug` (или `trace`); `--log-file <файл>` пишет ещё и JSON Lines; `--debug-secrets` показывает поиск секретов |
-| `codelab` со встроенным агентом | `-v` или `--verbose` — лог агента и соединения в stderr; `--debug-secrets` без `-v` пишет только поиск секретов |
+| `codelab-agent serve` | `--log-level debug` (или `trace`); `--log-file <файл>` пишет ещё и JSON Lines; `--debug-secrets` показывает поиск секретов; `--debug-llm-errors` — тело ответа провайдера при ошибке |
+| `codelab` со встроенным агентом | `-v` или `--verbose` — лог агента и соединения в stderr; `--debug-secrets` без `-v` пишет только поиск секретов, `--debug-llm-errors` — только записи об ошибках провайдера |
 | `codelab -a stdio:…` | `-v` показывает соединение клиента и всё, что агент пишет в stderr; уровень задаёт сам агент (`--log-level`) |
 
 `--debug-secrets` пишет событие `secrets.lookup`: имя секрета, откуда он взят, найден ли. Значение секрета в лог не попадает. Тексты сообщений и аргументы инструментов видны только на уровне `debug`.

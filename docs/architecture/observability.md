@@ -25,7 +25,7 @@
 * **Sink** — получатель записей журнала: консоль, файл, буфер окна журнала, пересылка на dev-сервер.
 * **Отладочная / рабочая сборка** (debug / release build) — режим сборки desktop-клиента; у CLI его роль играет флаг `--verbose` (§48).
 
-Где в коде. Порт журнала клиента — `Logger` (`packages/dart/codelab_client_acp/lib/src/domain/logger.dart`: уровни `trace`, `debug`, `info`, `warning`, `error`, `critical`, связывание `bind`, корреляция `withCorrelation` с ключами `session_id`, `request_id`, `connection_generation`, `tool_call_id`, `message_id`, `operation_id`); адаптер на `structured_log` — `StructuredLogLogger`, процессор маскирования `secretRedactionProcessor`, настройка sinks `configureCodeLabLogging`, переключатель файла трассы `setProtocolTracingEnabled`, ключи `category` (`application`, `protocol`) и `component` (`protocol`, `transport`, `client`, `presentation`) (`lib/src/infrastructure/structured_log_logger.dart`). Маскирование — `SecretRedactor` (`lib/src/domain/secret_redaction.dart`). Протокольный клиент `AcpClientApplication` (`lib/src/application/acp_client_application.dart`): записи `connection_state_changed`, `event_ignored`, `protocol_message`, диагностика `DiagnosticEntry` (`lib/src/domain/domain_models.dart`) в единственном кольцевом буфере `AcpClientApplication.diagnostics` на 500 записей (`_recordDiagnostic`, `_logDiagnosticEntry`; снимок сессии `AcpSession` диагностику не несёт), текст причины `_causeDetail`; кадры — `ProtocolFrame` и `ProtocolPayloadPolicy` (`lib/src/application/protocol_frame.dart`), их строит `ProtocolFrameRecorder` (`protocol_frame_recorder.dart`). Ядро клиента `codelab_client_core`: `ClientWorkspace` пишет в тот же порт `Logger` и публикует `WorkspaceDiagnostic` (`lib/src/diagnostics/diagnostics.dart`), буфер кадров — `ProtocolFrameLog` (`lib/src/protocol/protocol_frame_log.dart`), инспектор — `InspectorProjection` (`lib/src/inspector/inspector_projection.dart`). Desktop: модуль `CodeLabLoggingModule` (`apps/codelab_desktop/lib/app/app_scope.dart`) настраивает sinks — консоль в debug, `application.log` в release, `protocol.log` (выключен по умолчанию), буфер окна журнала `LogBuffer` (`structured_log_flutter`), необязательная пересылка `RemoteSyncLogOutput` на dev-сервер; окно журнала читает `LogBufferRecordSource` (`lib/app/log_buffer_record_source.dart`), панель Protocol — `ProtocolPaneCubit` и экспорт `protocol_export.dart` (`lib/features/protocol/application/`), журнал встроенного агента переводит `CodeLabEmbeddedLogger` (`lib/app/embedded_logger.dart`). CLI: `CliLogger` и `CliEmbeddedLogger` пишут в stderr только с `--verbose`, кроме событий `secrets.lookup` встроенного агента (имена и источник, без значений) при `--debug-secrets` или `CODELAB_DEBUG_SECRETS=1` (`apps/codelab_cli/lib/src/cli_logger.dart`, `embedded_logger.dart`). Агент: порт `Logger`, `LogLevel` (`trace` … `error`), `LogRecord`, `BoundLogger` (`packages/dart/codelab_agent_core/lib/src/util/logger.dart`), события вида `<область>.<действие>` (`llm.retry`, `permission.decided`); бинарь `codelab-agent` пишет журнал через `HostLogger` в stderr и, по `--log-file` или `CODELAB_LOG_FILE`, в файл JSON Lines (`apps/codelab_agent/lib/src/log/`).
+Где в коде. Порт журнала клиента — `Logger` (`packages/dart/codelab_client_acp/lib/src/domain/logger.dart`: уровни `trace`, `debug`, `info`, `warning`, `error`, `critical`, связывание `bind`, корреляция `withCorrelation` с ключами `session_id`, `request_id`, `connection_generation`, `tool_call_id`, `message_id`, `operation_id`); адаптер на `structured_log` — `StructuredLogLogger`, процессор маскирования `secretRedactionProcessor`, настройка sinks `configureCodeLabLogging`, переключатель файла трассы `setProtocolTracingEnabled`, ключи `category` (`application`, `protocol`) и `component` (`protocol`, `transport`, `client`, `presentation`) (`lib/src/infrastructure/structured_log_logger.dart`). Маскирование — `SecretRedactor` (`lib/src/domain/secret_redaction.dart`). Протокольный клиент `AcpClientApplication` (`lib/src/application/acp_client_application.dart`): записи `connection_state_changed`, `event_ignored`, `protocol_message`, диагностика `DiagnosticEntry` (`lib/src/domain/domain_models.dart`) в единственном кольцевом буфере `AcpClientApplication.diagnostics` на 500 записей (`_recordDiagnostic`, `_logDiagnosticEntry`; снимок сессии `AcpSession` диагностику не несёт), текст причины `_causeDetail`; кадры — `ProtocolFrame` и `ProtocolPayloadPolicy` (`lib/src/application/protocol_frame.dart`), их строит `ProtocolFrameRecorder` (`protocol_frame_recorder.dart`). Ядро клиента `codelab_client_core`: `ClientWorkspace` пишет в тот же порт `Logger` и публикует `WorkspaceDiagnostic` (`lib/src/diagnostics/diagnostics.dart`), буфер кадров — `ProtocolFrameLog` (`lib/src/protocol/protocol_frame_log.dart`), инспектор — `InspectorProjection` (`lib/src/inspector/inspector_projection.dart`). Desktop: модуль `CodeLabLoggingModule` (`apps/codelab_desktop/lib/app/app_scope.dart`) настраивает sinks — консоль в debug, `application.log` в release, `protocol.log` (выключен по умолчанию), буфер окна журнала `LogBuffer` (`structured_log_flutter`), необязательная пересылка `RemoteSyncLogOutput` на dev-сервер; окно журнала читает `LogBufferRecordSource` (`lib/app/log_buffer_record_source.dart`), панель Protocol — `ProtocolPaneCubit` и экспорт `protocol_export.dart` (`lib/features/protocol/application/`), журнал встроенного агента переводит `CodeLabEmbeddedLogger` (`lib/app/embedded_logger.dart`). CLI: `CliLogger` и `CliEmbeddedLogger` пишут в stderr только с `--verbose`, кроме событий `secrets.lookup` при `--debug-secrets` или `CODELAB_DEBUG_SECRETS=1` и событий `llm.provider_error*` при `--debug-llm-errors` или `CODELAB_DEBUG_LLM_ERRORS=1` (`apps/codelab_cli/lib/src/cli_logger.dart`, `embedded_logger.dart`). Агент: порт `Logger`, `LogLevel` (`trace` … `error`), `LogRecord`, `BoundLogger` (`packages/dart/codelab_agent_core/lib/src/util/logger.dart`), события вида `<область>.<действие>` (`llm.retry`, `permission.decided`); бинарь `codelab-agent` пишет журнал через `HostLogger` в stderr и, по `--log-file` или `CODELAB_LOG_FILE`, в файл JSON Lines (`apps/codelab_agent/lib/src/log/`).
 
 ---
 
@@ -350,6 +350,23 @@ token=sk-***redacted***
 
 В коде клиент маскирует в процессе: процессор `secretRedactionProcessor` стоит первым в цепочке `structured_log` и действует для всех sinks (`configureCodeLabLogging`); `CliLogger` и `CliEmbeddedLogger` прогоняют контекст через `SecretRedactor` сами; `_recordDiagnostic` маскирует текст и контекст `DiagnosticEntry` до хранения. Журнал бинаря `codelab-agent` (`HostLogger`) маскирования не делает — оно отложено до после 1.0 (`12-observability-and-errors.md` §12.4); до тех пор действует правило ядра (§12.3): значения секретов не пишутся ни в одно событие на любом уровне, а тексты сообщений и аргументы инструментов — только на уровне `debug`. У встроенного агента записи проходят маскирование журнала клиента (`CodeLabEmbeddedLogger`, `CliEmbeddedLogger`).
 
+### 13а. Тело ошибки провайдера
+
+Тело HTTP-ошибки провайдера и ошибки внутри потока маскирует ядро агента до передачи логгеру (`maskProviderErrorBody`, `12-observability-and-errors.md` §12.4.2; design.md change [`log-provider-error-body`](../../openspec/changes/archive/2026-12-16-log-provider-error-body/design.md), D4): секретные ключи JSON, точные значения `ProviderConfig.secrets`, адреса через `maskUrl`, литеральные секреты по таблице §12.4 и секретные пары JSON (в том числе оборванные в усечённом теле). Управляющие символы заменяются пробелом до маскирования, перевод строки текстового тела экранируется как `\n`, чтобы тело не подделывало строки лога; затем обрезка до 2000 символов. Это обязательно, потому что `HostLogger` бинаря до 1.0 не редактирует, а stderr внешнего агента клиент пишет в журнал при любой политике (§48б). Клиентский `SecretRedactor` встроенного агента — второй рубеж, а не первый.
+
+Запись `llm.provider_error` (`warning`, только идентификаторы проверенного формата, без текстов) пишется всегда. Запись `llm.provider_error.body` (`info`, тело после маскирования) — только в явно включённом режиме диагностики: `CODELAB_DEBUG_LLM_ERRORS=1`, `codelab-agent serve --debug-llm-errors` или `codelab --debug-llm-errors`. По умолчанию режим выключен во всех хостах и сборках, поэтому release полного тела не содержит (OBS-005). Режим включает ещё одну запись `llm.provider_error.body_enabled` (`warning`) при старте хоста, чтобы забытая в профиле оболочки переменная была заметна. Тело может содержать фрагменты запроса — это часть явного согласия (D5).
+
+Где искать записи (D10):
+
+| Хост | `llm.provider_error` (всегда) | `llm.provider_error.body` (режим) | Как включить режим |
+|---|---|---|---|
+| `codelab-agent serve` (`--stdio`, `--ws`) | stderr; файл, если задан `--log-file`, `CODELAB_LOG_FILE` или `logging.file` (JSON Lines, `0600`, §12.3.1); файла по умолчанию нет | там же | `--debug-llm-errors` или `CODELAB_DEBUG_LLM_ERRORS=1`; для файла — ещё `--log-file <path>` |
+| `codelab-agent` как внешний агент app | stderr агента → журнал клиента: `application.log` release и окно журнала app (§48б) | там же | переменная в окружении app (наследуется процессом агента) или профиль агента с флагом |
+| app, встроенный агент | `application.log` в каталоге логов приложения (на macOS — `~/Library/Application Support/com.openidealab.codelab/logs/`, JSON Lines) в release, консоль в debug-сборке, окно журнала app (`LogBuffer`) | там же | `CODELAB_DEBUG_LLM_ERRORS=1` в окружении при запуске app (из терминала); автоматического включения и переключателя в UI нет |
+| CLI, встроенный агент | stderr, только с `--verbose` | stderr: с `--verbose` или с `--debug-llm-errors` без `--verbose` (тогда выводятся только записи `llm.provider_error*`); в файл — перенаправлением `2> codelab-debug.log` | `--debug-llm-errors` или `CODELAB_DEBUG_LLM_ERRORS=1` |
+
+Пути каталога логов app на других ОС — `apps/codelab_desktop/doc/operations.md`. Своего файла лога у CLI и встроенного агента app нет (E-16, §12.3.1).
+
 ---
 
 ## 14. Маскирование по схеме
@@ -367,7 +384,7 @@ token=sk-***redacted***
 
 ### 14а. Секрет в паре `name`/`value`
 
-Источник — change [`redesign-protocol-pane`](../../openspec/changes/redesign-protocol-pane/design.md), D4.
+Источник — change [`redesign-protocol-pane`](../../openspec/changes/archive/2026-12-07-redesign-protocol-pane/design.md), D4.
 
 * Централизованное маскирование клиента — `SecretRedactor` (`codelab_client_acp`). Оно скрывает значение по имени **ключа**. В ACP заголовки HTTP и переменные окружения MCP-серверов — объекты `{name, value}` (`HttpHeader`, `EnvVariable`, `docs/protocols/acp/protocol/17-Schema.md`): имя секрета лежит в значении поля `name`, а сам секрет — под нейтральным ключом `value`. Правило по ключу такой секрет не видит.
 * Поэтому правило имён применяется и к паре: если у объекта есть строковое `name`, подпадающее под правило секретных имён (с тем же исключением для счётчиков токенов), и есть ключ `value`, значение `value` заменяется на `<redacted>`. Остальные поля объекта маскируются как раньше. Пример: `{"name": "Authorization", "value": "<redacted>"}`, `{"name": "GITHUB_TOKEN", "value": "<redacted>"}`, а `{"name": "PATH", "value": "/usr/bin"}` остаётся открытым.
@@ -585,7 +602,7 @@ reconnect_started
 
 ### 27а. Панель Protocol desktop-клиента: решение продукта
 
-Источник — change [`redesign-protocol-pane`](../../openspec/changes/redesign-protocol-pane/design.md), D3, D5, D17; решение пользователя 2026-11-22 (Q7).
+Источник — change [`redesign-protocol-pane`](../../openspec/changes/archive/2026-12-07-redesign-protocol-pane/design.md), D3, D5, D17; решение пользователя 2026-11-22 (Q7).
 
 Панель Protocol (кадры ACP соединения и вид Log над журналом app) **есть в release-сборке**. Это и есть решение продукта, которого требует абзац выше. Его условия:
 
@@ -722,7 +739,53 @@ terminal
 
 События `app.exit_*` и `app.shutdown_step_failed` — change [`add-client-process-shutdown-on-exit`](../../openspec/changes/archive/2026-11-13-add-client-process-shutdown-on-exit/design.md), D6. Протокольный клиент (`AcpClientApplication`) пишет `terminal_processes_killed` — `count`, `reason` (`connection_closed` | `dispose`), без команд, путей и идентификаторов терминалов; событие пишется после отправки сигналов, сбой журнала не мешает завершению процессов. Ответ на `terminal/*`, не отправленный из-за смены соединения или закрытия ядра, виден как `event_ignored {reason: stale_generation, kind}` (`kind`: `terminal_create_result` или `terminal_response`; §20, D15 change).
 
+Снимки вывода встроенного терминала в строке вызова (change [`show-terminal-output-in-tool-call`](../../openspec/changes/archive/2026-12-15-show-terminal-output-in-tool-call/design.md), D12): `AcpClientApplication` (компонент `client`) пишет два события уровня debug через `withCorrelation` (`connection_generation` и, где есть, `session_id`, `tool_call_id`, §4):
+
+* `terminal.output.unbound` — живой кадр `tool_call`/`tool_call_update` встроил блок `terminal` с `terminalId`, которого нет среди снимков сессии (сторонний агент или гонка); корреляция — `session_id`, `tool_call_id`; снимок не создаётся;
+* `terminal.output.dropped` — снимки удалены: `count`, `reason` — `limit` (сверх 32 освобождённых, `streaming.md` §13), `session_load` (освобождённые снимки при `session/load`) или `connection_changed` (новое соединение удалило все снимки); `session_id` — у `limit` и `session_load`, у `connection_changed` его нет. Удаление в `dispose` не журналируется.
+* `terminal.stream.started` (debug) — клиент включил поток `_codelab/terminal/*` для терминала (change `stream-background-job-output`): `session_id`, `terminal_id`; `terminal.stream.closed` (debug) — поток закрыт: те же поля и `reason` — `exit` (дочитан, отправлен `exit`) или `stopped` (release, удаление снимка, смена соединения, `dispose`). Имени `stream` и текста вывода в них нет.
+
+Текста вывода, команд и путей в этих записях нет ни в debug (`terminalId` — только у `terminal.stream.*`, как `terminal_id`), ни в release: вывод команды может содержать секреты, и маскированию по схеме (§14) он не поддаётся. Запись о старте процесса `terminal/create` не меняется; публикации склейки (`streaming.md` §15) не журналируются — их десятки в секунду.
+
 Уведомление `_codelab/session/usage` (change `add-usage-extension`, D14, D21 Т5, D22): клиентский слой `codelab_client_acp` пишет DEBUG `usage.received` — `session_id`, `seq`, `trigger` (только `step`, `turn` или `compaction`, любое другое значение — `other`; без токенов и денег; payload — только в трассировке `category=protocol`) и DEBUG `usage.dropped` — `reason` (уведомление без строкового `sessionId` отброшено до ядра клиента; без payload). Ядро клиента (`ClientWorkspace`, необязательный `Logger`) пишет DEBUG `usage.stale` — `session_id`, `seq`, `last_seq`, `connection_generation` (дубль или опоздание по правилу `seq`), DEBUG `usage.unknown_session` — `session_id`, `connection_generation` (снимок сессии, которой нет в рабочем пространстве) и WARNING `usage.decode_failed` — `session_id`, `field`, `reason`, `connection_generation`, не чаще раза на сессию и поле. Сумм, цен и текста уведомления в записях нет.
+
+Завершение дерева процессов (change [`add-client-process-tree-termination`](../../openspec/changes/archive/2026-12-16-add-client-process-tree-termination/design.md), D8):
+* `terminal_process_tree_terminated` (компонент `client`) — пишет адаптер `IoTerminalProcessRunner` после `kill()`, отправившего сигналы;
+* `stdio_agent_tree_terminated` (компонент `transport`) — пишет composition root через обратный вызов `StdioAcpTransport(onTreeTerminated:)`, если при закрытии были сигналы агенту или его потомкам либо снимок не получен (`snapshot: failed`: потомки агента могли остаться без сигналов).
+
+Поля обоих событий — `descendants` (потомков в снимке), `killed` (получили `SIGKILL`) и `snapshot` (`ok` | `failed` | `unsupported`). Уровень `info`, при `snapshot: failed` — `warning`. Pid, команд, аргументов, `cwd`, окружения и текста ошибки `ps` в событиях нет. `codelab_process` журнал не пишет: порта логгера у пакета нет, итог возвращается значением. Транспорт отдаёт его обратным вызовом, потому что его события при `close` уже не слушаются. Агент итог завершения дерева пока не пишет.
+
+Расширения фоновых задач `background` и `terminalEvents` (change [`stream-background-job-output`](../../openspec/changes/archive/2026-12-16-stream-background-job-output/design.md), D4, D14, D18; кадры — `proposals/agent-core/13-acp-adapter.md` §13.12.1).
+
+Расширение `background` (итерация 1 change, реализовано). ACP-проекция агента (`codelab_agent_acp`, `agent_server.dart`) пишет:
+
+* `acp.background.kill` (info) — `session_id`, `job_id`, `state` (wire-значение состояния задачи после остановки): исход успешного запроса клиента `_codelab/background/kill` (остановка задачи пользователем, §17–§18); запись делается после остановки и до ответа; `exit` задачи уходит клиенту после ответа (`Reply.after`);
+* `acp.background.kill_rejected` (warning) — `reason` и корреляция: отказ запроса `_codelab/background/kill`. Причины:
+  * `not_negotiated` — расширение `background` не согласовано в этом соединении, ответ `-32601`; `session_id` и `job_id` не пишутся (параметры ещё не разобраны);
+  * `session_not_found` — сессии нет, она отвязана или привязана к другому соединению, ответ `-32002`; `session_id`, `job_id`;
+  * `unknown_job` — `jobId` не из задач сессии, ответ `-32602` с `data.codelab.reason: "unknownJob"`; `session_id`, `job_id`.
+
+  Отказы по форме параметров (`sessionId` или `jobId` не строка, `-32602`) не журналируются: это ошибка клиента, видная в ответе и трассировке протокола;
+* `acp.background.catch_up` (info) — `session_id`, `jobs` (число задач, по которым запущен догон вывода): после ответа и реплея `session/load`; пишется только при `jobs > 0`;
+* `acp.background.catch_up_failed` (warning) — `session_id`, `error_class` (имя типа исключения): запуск догона вывода фоновых задач после ответа и реплея `session/load` бросил; загруженная сессия у клиента остаётся.
+
+Протокольный клиент (`codelab_client_acp`, `AcpClientApplication`, компонент `protocol`, корреляция `connection_generation`) пишет debug `background.dropped` — `method` (`_codelab/background/output` или `/exit`) и `reason`: `not_negotiated` (расширение не согласовано в этом соединении) или `malformed` (`params` не объект). Такой кадр не доходит до ядра клиента.
+
+Ядро клиента (`codelab_client_core`, `ClientWorkspace`, корреляция `connection_generation`, после разбора — и `session_id`) пишет debug `background.dropped` с `reason`:
+
+* `stale_generation` — уведомление прежнего соединения;
+* причины разбора формы (декодер `BackgroundEventDecoder`, до `session_id`): `missing_session_id`, `missing_job_id`, `bad_offset` (не целое или отрицательное), `bad_text`, `text_too_large` (текст больше предела кадра в байтах UTF-8), `bad_state` (у `exit`), `unknown_method`;
+* `pending_overflow` — с `session_id`: сессия перезагружается (`session/load`), а очередь ожидающих уведомлений сессии исчерпала предел по объёму — 2 МиБ на загружаемую сессию; цена события — байты текста плюс 512 (у `exit` — 512). Отброшенное клиент показывает пропуском по `offset` (`truncated`);
+* `unknown_session` — с `session_id`: сессии нет в рабочем пространстве и она не перезагружается;
+* `duplicate`, `after_exit`, `unknown_job` — с `session_id` и `job_id`: кадр не применён к состоянию задачи (дубль по `offset`, вывод после `exit`, неизвестная задача).
+
+События расширения `terminalEvents` (итерация 2 change `stream-background-job-output`, D4; исправления ревью итерации 2 — задача 2.10e) пишет ACP-проекция агента:
+
+* `acp.terminal.event_dropped` (debug) — `reason`: `malformed` (неверная форма или превышены длины и пределы чисел), `unknown_stream`, `foreign_session`, `terminal_mismatch`, `backlog_full` (очередь до привязки потока исчерпала 256 уведомлений или 256 КиБ), `offset_jump` (`offset` больше принятого на 2^32 и более); без `params`: уведомление `_codelab/terminal/output` или `/exit` клиента отброшено (§20). Поле `stream` есть, только если поток найден в реестре (имя выдал агент); при `unknown_stream` и `malformed` значение `stream` — строка клиента и в журнал не пишется;
+* `acp.terminal.stream_gap` (warning) — **первый** пропуск потока: `offset` уведомления (или `outputBytes` в `exit`) больше уже принятого, в вывод задачи добавлена строка о потере; поля `session_id`, `stream`, `expected`, `got`;
+* `acp.terminal.stream_gaps` (warning) — итог при закрытии потока (`exit`, `terminal/release`, разрыв), если пропусков было больше одного: `session_id`, `stream`, `gaps` (число пропусков, включая первый), `dropped_bytes` (сумма `got − expected`). Почему не запись на каждый пропуск: отстающий клиент с непрерывным выводом даёт пропуск почти на каждом окне 50 мс (§19).
+
+**Правило «без текста вывода».** Ни эти записи, ни `job.*` ядра, ни диагностика клиента по уведомлениям `_codelab/background/*` и `_codelab/terminal/*` не содержат текста вывода процесса, команды и `cwd`. Вывод фоновой команды не маскируется на проводе и в UI (решение пользователя 2026-12-13, Q13), поэтому единственная защита журналов — не писать его вовсе: он может нести секреты, которые напечатал сам процесс. Отброшенные клиентом уведомления диагностируются так же — коды причин и корреляция без `text`. Полные кадры `_codelab/background/*` видны только в трассировке протокола по политике payload §48а: в release полный payload не пишется. Поток вывода не журналируется покадрово на уровнях `debug` и `info` (§19).
 
 Путей, окружения, аргументов и `toString()` исключений в них нет (§43–§45).
 
@@ -814,7 +877,7 @@ shutdown_completed
 
 Это помогает находить ресурсы, оставшиеся без владельца.
 
-В CodeLab desktop эту роль играют `app.exit_requested` (shutdown_started), `terminal.close_all` и `terminal_processes_killed` (процессы закрыты), `embedded.close_timeout` и `app.exit_closed` / `app.exit_timeout {pending}` (shutdown_completed или что не успело); см. события компонента `app` выше.
+В CodeLab desktop эту роль играют `app.exit_requested` (shutdown_started), `terminal.close_all`, `terminal_processes_killed`, `terminal_process_tree_terminated` и `stdio_agent_tree_terminated` (процессы и их потомки закрыты), `embedded.close_timeout` и `app.exit_closed` / `app.exit_timeout {pending}` (shutdown_completed или что не успело); см. события компонента `app` выше.
 
 ---
 
@@ -926,19 +989,35 @@ request_id=r-42
 * без полной выгрузки протокола;
 * без диагностики только для разработчиков.
 
-В коде desktop в debug пишет записи `application` в консоль, в release — в `application.log` (JSON Lines); файл трассы `protocol.log` выключен по умолчанию в обоих режимах; пересылка на dev-сервер создаётся, только если при сборке заданы `CODELAB_LOG_SERVER_URL` и `CODELAB_LOG_SERVER_KEY` (`CodeLabLoggingModule`, `technology-stack.md` §17.2). CLI без `--verbose` молчит, кроме `secrets.lookup` встроенного агента при `--debug-secrets` (§13).
+В коде desktop в debug пишет записи `application` в консоль, в release — в `application.log` (JSON Lines); файл трассы `protocol.log` выключен по умолчанию в обоих режимах; пересылка на dev-сервер создаётся, только если при сборке заданы `CODELAB_LOG_SERVER_URL` и `CODELAB_LOG_SERVER_KEY` (`CodeLabLoggingModule`, `technology-stack.md` §17.2). CLI без `--verbose` молчит, кроме `secrets.lookup` при `--debug-secrets` и `llm.provider_error*` при `--debug-llm-errors` (§13, §13а).
 
 ### 48а. Политика payload протокола у хоста клиента
 
-Источник — change [`redesign-protocol-pane`](../../openspec/changes/redesign-protocol-pane/design.md), D3.
+Источник — change [`redesign-protocol-pane`](../../openspec/changes/archive/2026-12-07-redesign-protocol-pane/design.md), D3.
 
 * Разницу debug и release для протокола задаёт **базовая политика payload** `ProtocolPayloadPolicy` (`full` или `metadataOnly`) — параметр конструктора `AcpClientApplication(protocolPayloads: …)`. Значение по умолчанию — `metadataOnly`: хост, забывший параметр, не открывает полный payload в release.
 * Пакет — чистый Dart и не знает режима сборки, поэтому политику выбирает composition root, как и выходы `configureCodeLabLogging`:
   * desktop — `full` только при `kDebugMode`, иначе `metadataOnly` (`apps/codelab_desktop/lib/app/app_scope.dart`);
   * CLI — `full` только с `--verbose`, иначе `metadataOnly` (`apps/codelab_cli/lib/src/composition_root.dart`); без `--verbose` логгер CLI и так молчит.
 * Одна базовая политика на процесс задаёт **и кадры, и запись журнала `protocol_message`** — во всех sinks категории `protocol`: во встроенном журнале app (`debug-panel`) и в файле `protocol.log` (пересылка на dev-сервер категорию `protocol` не получает). При `metadataOnly` запись несёт `direction`, `kind`, `method`, `request_id`, `size` и корреляцию `session_id`, `connection_generation`, но не `payload`. Sink встроенного журнала по-прежнему принимает категорию `protocol`: видимость — фильтр категории, содержимое — политика.
-* То же правило действует на диагностику ядра в ветках ошибок (сбой декодирования или обработки ответа и запроса, пропуск неподдерживаемого `sessionUpdate`): при `metadataOnly` в контексте только метаданные, без сырых `params`, `result` и `payload` (решение пользователя 2026-11-23). Нормы — требования spec [`structured-logging`](../../openspec/specs/structured-logging/spec.md) «Причина сбоя в диагностике по политике payload» (текст `cause` и вложенной причины `context['cause']`, `_causeDetail`) и spec [`acp-protocol-client`](../../openspec/specs/acp-protocol-client/spec.md) «Жизненный цикл prompt turn» (payload пропущенного `sessionUpdate`). Исключение: обычная запись журнала `attempt_superseded` (debug, `_requireCurrentAttempt`) несёт замаскированный текст ошибки вытесненной попытки при любой политике — это не `DiagnosticEntry`, но расходится со смыслом правила.
+* То же правило действует на диагностику ядра в ветках ошибок (сбой декодирования или обработки ответа и запроса, пропуск неподдерживаемого `sessionUpdate`): при `metadataOnly` в контексте только метаданные, без сырых `params`, `result` и `payload` (решение пользователя 2026-11-23). Нормы — требования spec [`structured-logging`](../../openspec/specs/structured-logging/spec.md) «Причина сбоя в диагностике по политике payload» (текст `cause` и вложенной причины `context['inner_cause']`, `_causeDetail`) и spec [`acp-protocol-client`](../../openspec/specs/acp-protocol-client/spec.md) «Жизненный цикл prompt turn» (payload пропущенного `sessionUpdate`). Обычная запись журнала `attempt_superseded` (debug, `_requireCurrentAttempt`) при `metadataOnly` тоже несёт только `error_class` и `error_code`, без текста ошибки вытесненной попытки (change `redesign-protocol-pane`, D3).
+* **Текст ответа-ошибки агента** (`error.message`, `error.data`) — тоже payload, и не только для кадров (§27а), но и для диагностики и журнала (D3, «Текст ошибки агента»). При `metadataOnly` `DiagnosticEntry` ядра, `WorkspaceDiagnostic` kit и записи `ShellDiagnostics` app о сбое несут метод, id, сессию, код ошибки (`error_code`), стандартное имя кода, класс ошибки (`error_class`) и постоянный текст CodeLab — по единому правилу `describeFailureMetadata` (`codelab_client_acp`); без `error.message`, `error.data` и текста исключения, в которое они вложены. При `full` — замаскированный текст, как прежде. Постоянный текст CodeLab — это поле `message` исключений `AcpClientApplicationException`, `AcpTransportException`, `StateTransitionException` и `ClientWorkspaceException`: по инварианту оно не содержит текста агента, а текст агента лежит только в `cause` (`error-handling.md` §20). Поэтому описание при `metadataOnly` имеет вид `<класс>: <message>` с одним уровнем причины: `AcpClientApplicationException: ACP request session/prompt failed (cause: JSON-RPC error -32603 (Internal error))`. Источник — change [`clarify-release-log-payload`](../../openspec/changes/clarify-release-log-payload/design.md), D2, D4; он заменяет правило D3 `redesign-protocol-pane` «сообщение исключений CodeLab при `metadataOnly` не используется».
+* Текст для пользователя отделён от текста журнала: сообщение хода в транскрипте (`PromptTurn.failureMessage`), баннер соединения и вывод CLI (`describeFailure`) несут текст агента при любой политике, после `SecretRedactor`, — пользователь видит причину отказа. Это состояние, а не запись журнала.
+* Политику kit и app читают у ядра (`AcpClientApplication.protocolPayloads`, порт `AgentBackend.protocolPayloads`), а не получают вторым параметром: источник один.
+* В записи журнала диагностики ключ `cause` — только причина самой диагностики (`DiagnosticEntry.cause`), вложенная причина сбоя транспорта — ключ `inner_cause`; значения не перекрывают друг друга.
 * Поверх базовой политики для **кадров** действует runtime-режим Trace (§49а): действующая политика кадров — `full`, если базовая `full` или Trace включён. Запись `protocol_message` Trace не меняет: `LogBuffer` не умеет снять поле с уже записанных записей, и payload пережил бы выключение Trace.
+
+### 48б. stderr внешнего агента
+
+Источник — change [`clarify-release-log-payload`](../../openspec/changes/clarify-release-log-payload/design.md), D1; решение пользователя 2026-11-30.
+
+* stderr внешнего stdio-агента — **канал диагностики агента, а не payload протокола**. ACP разрешает агенту писать в stderr журнал, а клиенту — сохранять, пересылать или игнорировать его (`docs/protocols/acp/protocol/16-Transports.md`). CodeLab строки сохраняет.
+* `StdioAcpTransport` отдаёт каждую непустую строку событием `AcpTransportDiagnostic(source: 'stderr', severity: info)`. Ядро клиента пишет её в `diagnostics` и в журнал (категория `application`, `component=transport`, `source=stderr`) **при любой** `ProtocolPayloadPolicy`. Базовая политика (§48а) на stderr не влияет.
+* Строка **всегда** проходит `SecretRedactor` (`_recordDiagnostic`) до буфера и журнала: токены и ключи маскируются в debug и в release одинаково.
+* Строки транспорта прежнего поколения соединения отбрасываются (`_bindTransport`, отладочная `event_ignored`). После `close` транспорт строк не публикует.
+* Где строки видны: в desktop — встроенный журнал (вид Log панели Protocol, полноэкранный просмотр), в debug консоль, в release `application.log`. В CLI — только с `--verbose`.
+* **За содержимое stderr отвечает агент.** CodeLab не разбирает строки и не решает, какие из них данные пользователя. Остаточный риск: агент с отладочным журналом может писать в stderr промпты, пути, фрагменты файлов и вывод команд, и в release-сборке desktop они окажутся в `application.log`. Риск принят ради диагностируемости запуска внешнего агента: stderr — единственное место, где агент объясняет сбой старта, а код выхода процесса причину не называет. Эталонный профиль `codelabAgentStdioProfile` передаёт своему агенту `CODELAB_LOG_LEVEL=DEBUG`; вопрос об этом уровне открыт (design.md change, Open Questions, Q1).
+* Отклонённая альтернатива: при `metadataOnly` писать только размер и счётчик строк, а хвост держать в памяти и показывать при сбое старта. Причины отказа — design.md change, D1.
 
 ---
 
@@ -950,7 +1029,7 @@ request_id=r-42
 
 ### 49а. Режим Trace панели Protocol
 
-Источник — change [`redesign-protocol-pane`](../../openspec/changes/redesign-protocol-pane/design.md), D17; решение пользователя 2026-11-22 (Q7, Q8).
+Источник — change [`redesign-protocol-pane`](../../openspec/changes/archive/2026-12-07-redesign-protocol-pane/design.md), D17; решение пользователя 2026-11-22 (Q7, Q8).
 
 Trace — единственный способ включить полные payload кадров в release-сборке desktop. Он удовлетворяет требованиям этого раздела так:
 

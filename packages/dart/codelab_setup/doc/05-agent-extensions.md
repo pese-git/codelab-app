@@ -98,7 +98,7 @@ consents: [.claude/skills dirs=1 granted=false toggle=SkillToggle(available)]
 
 ### Перевод путей: `extensionsInHostForm`
 
-Ядро работает с путями через `/` (`C:\p` → `/c/p`), а клиент открывает каталог платформой. Без перевода «Open» на Windows получил бы несуществующий путь (`AGENTS.md` §11). Построитель web-безопасен и перевода не знает, поэтому его делает `io.dart` **одним проходом** `extensionsInHostForm(view, windows: Platform.isWindows)`, чтобы ни одно поле не забыть. Переводятся только абсолютные пути (начинаются с `/`); `ContextFileView.path` — путь для промпта, а не путь диска, и остаётся как есть.
+Ядро работает с путями через `/` (`C:\p` → `/c/p`), а клиент открывает каталог платформой. Без перевода «Open» на Windows получил бы несуществующий путь (`AGENTS.md` §11). Построитель web-безопасен и перевода не знает, поэтому его делает `io.dart` **одним проходом** `extensionsInHostForm(view, windows: localHostPaths.isWindows)`, чтобы ни одно поле не забыть. Сам перевод — `HostPaths.toHost` из ядра; путь, который хост не выражает (UNC, недопустимый сегмент), остаётся в форме ядра: вид только показывает путь, диска это не касается. Каталог навыков другого агента с таким путём в кандидатах не показывается (каталога «нет»). Переводятся только абсолютные пути (начинаются с `/`); `ContextFileView.path` — путь для промпта, а не путь диска, и остаётся как есть.
 
 > **Правило для разработчика.** Любое новое поле вида, хранящее путь на диске, ДОЛЖНО переводиться в `extensions_host_paths.dart`. Полноту перевода проверяет `test/io/extensions_host_paths_test.dart`: добавляя поле-путь, добавьте в этот тест его проверку.
 
@@ -111,9 +111,12 @@ SkillsListEditResult skillsListEdit(
   AgentConfigSnapshot snapshot,
   String key,       // 'skills.disabled' или 'skills.extra_roots'
   String element,
-  {required bool present}   // true: элемент должен оказаться в списке
+  {required bool present,   // true: элемент должен оказаться в списке
+   HostPaths hostPaths = HostPaths.posix}
 );
 ```
+
+Необязательный `hostPaths` — стиль путей хоста вызывающего. По нему решается, относителен ли элемент `skills.extra_roots`: согласие на относительный корень у недоверенного проекта выдать нельзя (`SkillsListUntrustedProject`), на абсолютный — можно. Мост web-безопасен и ОС не видит, а ядро стиль не угадывает, поэтому его передаёт вызывающий. Тип `HostPaths` экспортирует основной барель, значение для текущего процесса — `localHostPaths` из `package:codelab_setup/io.dart`. Настольное приложение берёт `localHostPaths` один раз в composition root (`apps/codelab_desktop/lib/app/app_scope.dart`) и передаёт в `SkillsSettingsCubit`, а тот — в `skillsListEdit(…, hostPaths:)`; слой application ОС не читает. Умолчание `HostPaths.posix` постоянное и нужно для web и для вызовов, которым стиль неизвестен. Оно закрыто по умолчанию: чужой стиль даёт лишний отказ (`SkillsListUntrustedProject`), а не лишнее согласие. Клиент на Windows обязан передавать стиль, иначе корень вида `C:\skills` читается как относительный элемент. Для `skills.disabled` стиль не влияет.
 
 Результат — запечатанный `SkillsListEditResult`:
 

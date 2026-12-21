@@ -64,6 +64,7 @@ Configure the embedded agent in ~/.codelab/config.yaml; check it with: codelab c
 | Флаг | Поле `CliOptions` | Кто использует |
 |---|---|---|
 | `-a`, `--agent` | `agent` | `resolveAgentProfile` во всех режимах и у `test-scenario` (его собственный `-a`) |
+| `--remote-cwd` | `remoteCwd` | `_sessionProfile` выбирает внешнего агента до разрешения локальной папки. Для удалённого пути `_sessionFolder` не вызывается. Флаг доступен также у `profiles add` |
 | `-C`, `--cwd` | `cwd` | `_sessionFolder` (папка сессии); у подкоманд — папка проекта для слоёв конфигурации |
 | `-m`, `--model` | `model` | `applyConfigFlag(session, 'model', …)` до первого промпта |
 | `--mode` | `configMode` | `applyConfigFlag(session, 'mode', …)` |
@@ -130,7 +131,7 @@ Headless читает промпт раньше всего (`readPrompt`): пу�
 
 1. `AcpClientApplication` с файловым вводом-выводом (`IoTextFileIo`) и терминалами (`IoTerminalProcessRunner`) из `codelab_client_io`. Его начальный транспорт — `_NotConnectedTransport`, который никогда не стартует: настоящий транспорт открывает резолвер при `ClientWorkspace.connect`.
 2. `ClientWorkspace` с двумя резолверами транспорта: `ioTransportResolver` (профили `stdio` и WebSocket; токен берёт `ProfileSecretSource`) и `EmbeddedTransportResolver` (профиль `embedded`). Каждый резолвер отвечает на `supports(profile)`.
-3. Встроенного агента открывает `localEmbeddedAgentOpener` с окружением процесса. Тестовая точка входа подменяет его сценарием модели через параметр `runCodelab(…, embeddedOpener:)`.
+3. Встроенного агента открывает `localEmbeddedAgentOpener` с окружением процесса и `execThroughClient: true` (стиль путей открыватель и запуск берут у моста — `localHostPaths`, composition root `hostPaths` не передаёт): команды `exec` идут клиенту по `terminal/*`. Тестовая точка входа подменяет открыватель сценарием модели через параметр `runCodelab(…, embeddedOpener:)`; `test-scenario --agent embedded` флага не включает.
 
 Файл — единственное место CLI, где разрешён `package:codelab_embedded/io.dart` (правило сторожа). Поэтому `buildCliRuntime` принимает `embeddedOpener`, а не создаёт его в режимах.
 
@@ -147,6 +148,7 @@ Headless читает промпт раньше всего (`readPrompt`): пу�
 - `open` **сериализован**: следующий вызов ждёт окончания предыдущего, затем `dispose()` прежнего агента, затем открыватель. Два агента одного резолвера не пишут один журнал сессий одновременно.
 - **Устаревший результат**: если пока открыватель работает, пришёл новый `open` или `close()`, агент, вернувшийся позже, сразу получает `dispose()` и не становится текущим; вызывающий получает `EmbeddedOpenCancelledException`. Иначе агент держал бы MCP-процессы и журнал без владельца. Номер поколения (`_generation`) отличает актуальный результат от устаревшего.
 - `close()` идемпотентен, дожидается открытия в полёте и `dispose` текущего агента; после него `open` отклоняется.
+- Резолвер реализует `TerminalRunnerSource` (`terminalRunnerFor`): для `EmbeddedProfile` он отдаёт `IoTerminalProcessRunner(start: …)` на запуске `hostProcessLauncher` моста, для других профилей и без запуска — `null`. Запуск строит composition root с теми же `environment`, стилем путей и логгером, что у открывателя. Раннер запускает процесс с окружением по allowlist (`PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR`, `SHELL`, ENV-6) плюс `env` запроса, а `kill()` останавливает дерево процессов (ENV-5). Адаптер `_EmbeddedProcessIo` отдаёт `exit` как `process.exitCode` без перевода: имя сигнала и код выводит правило клиента. REPL и TUI вывод терминала не печатают; это держит тест `test/render/embedded_terminal_frames_guard_test.dart`.
 
 Резолвер лежит в приложении, а не в пакете: он реализует порт клиентского слоя, а мост `codelab_embedded` не зависит от `codelab_client_*`. Общий пакет невозможен: `codelab_client_core` не может зависеть от `codelab_embedded` (allowlist сторожа). У CodeLab app свой почти такой же резолвер — `apps/codelab_desktop/lib/app/embedded_transport_resolver.dart`. Одинаковость поведения держат тесты обоих клиентов, поэтому правка здесь требует парной правки там.
 
@@ -159,9 +161,9 @@ Headless читает промпт раньше всего (`readPrompt`): пу�
 | Класс | Порт | Что пишет |
 |---|---|---|
 | `CliLogger` | `Logger` клиентского слоя | `[info] событие ключ=значение…` с уровня `info`; контекст проходит `SecretRedactor`, текст — `sanitizeTerminalText` |
-| `CliEmbeddedLogger` | `Logger` ядра агента | то же для записей агента; ошибки — только `error_class=<тип>`, без текста; вариант `secretLookupsOnly` — только `secrets.lookup` |
+| `CliEmbeddedLogger` | `Logger` ядра агента | то же для записей агента; ошибки — только `error_class=<тип>`, без текста; вариант `onlyEvents` — только перечисленные события (`secrets.lookup`, `llm.provider_error*`) |
 
-Оба пишут только в stderr и только с `--verbose`. Без него `CliLogger.silent()` и `CliEmbeddedLogger.silent()` не пишут ничего: логгер ядра клиента по умолчанию писал бы JSON в stdout и ломал headless. С `--debug-secrets` (или `CODELAB_DEBUG_SECRETS=1`) без `--verbose` включается `CliEmbeddedLogger.secretLookupsOnly`. Файла лога у `codelab` нет.
+Оба пишут только в stderr и только с `--verbose`. Без него `CliLogger.silent()` и `CliEmbeddedLogger.silent()` не пишут ничего: логгер ядра клиента по умолчанию писал бы JSON в stdout и ломал headless. С `--debug-secrets` (или `CODELAB_DEBUG_SECRETS=1`) без `--verbose` включается `CliEmbeddedLogger.onlyEvents` с `secrets.lookup`; с `--debug-llm-errors` (или `CODELAB_DEBUG_LLM_ERRORS=1`) — с `llm.provider_error`, `llm.provider_error.body` и `llm.provider_error.body_enabled` (тело ответа провайдера после маскирования; может содержать фрагменты запроса); оба режима вместе объединяют наборы. Файла лога у `codelab` нет.
 
 ## Коды выхода
 

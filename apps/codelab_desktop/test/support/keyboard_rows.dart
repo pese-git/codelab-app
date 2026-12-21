@@ -174,8 +174,8 @@ final keyboardRows = <KeyboardRow>[
     'send',
     'composer',
     'Send the message; it is queued while the session is busy',
-    ['Ctrl', 'Enter'],
-    ['⌘', '⏎'],
+    ['Enter', 'Ctrl', 'Enter'],
+    ['⏎', '⌘', '⏎'],
     'Composer',
   ),
   _r(

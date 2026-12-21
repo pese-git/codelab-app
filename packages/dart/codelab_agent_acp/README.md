@@ -28,8 +28,9 @@ flowchart LR
 | Тип | Для чего |
 |---|---|
 | `AcpAgentServer` | Принимает соединения: `serve(transport)` обслуживает один транспорт до его закрытия, `shutdown({grace})` отменяет ходы, закрывает сессии и транспорты |
-| `AcpServerConfig` | Настройки хоста: `agentInfo` для `initialize`, `detachGrace` (сколько отсоединённая сессия ждёт переподключения, по умолчанию 30 с), `timeouts`, `localListing`, `localEnv` |
+| `AcpServerConfig` | Настройки хоста: `agentInfo` для `initialize`, `detachGrace` (срок до отмены хода при обрыве соединения, по умолчанию 30 с), `timeouts`, `localListing`, `localEnv`, `workspaceRoots`, `shellThroughClient` (команды встроенного агента через `terminal/*` клиента, по умолчанию `false`), `requireLocalShell` (хост требует локальные команды для папки сессии), `hostPaths` (стиль путей хоста: `HostPaths.windows` или `HostPaths.posix`, по умолчанию POSIX; хост передаёт тот же экземпляр, что окружению сессии) |
 | `AcpTimeouts` | Таймауты запросов агента к клиенту: `fs`, `terminalCreate`, `terminalOutput`, `terminalKill`, `terminalRelease` |
+| `WorkspaceRoot` | Разрешённый корень рабочей папки. Хост передаёт нормализованный путь `path` и путь после раскрытия ссылок `resolved` в формате ядра |
 
 Остальное — внутренности (`lib/src/`), в барель не выходит:
 
@@ -38,9 +39,12 @@ flowchart LR
 | `connection/` | Маршрутизатор входящих кадров, очередь исходящих, сопоставление запросов агента с ответами клиента |
 | `SessionBridge` | Мост одной сессии: подписка на события ядра, ход `session/prompt`, отмена, переподключение, реплей |
 | `event_projection.dart` | Перевод событий ядра в `session/update` и итога хода в `stopReason` |
-| `AcpClientExecutionEnv` | `ExecutionEnv` ядра поверх `fs/*` и `terminal/*` клиента |
+| `AcpClientExecutionEnv` | `ExecutionEnv` ядра поверх `fs/*` и `terminal/*` клиента; `AcpClientBackgroundEnv` — то же плюс фоновые команды в терминале клиента, если он объявил `terminal` |
 | `AcpPermissionGate` | `PermissionGate` ядра поверх `session/request_permission` |
 | `usage_accounting.dart` | Расширение `_codelab/session/usage` и `_codelab/session/usage/ledger` |
+| `session_actions.dart` | Имена методов `_codelab/session/rename`, `archive`, `delete` и согласие клиента на `sessionActions` |
+| `terminal_events.dart` | Расширение `terminalEvents`: имена `_codelab/terminal/output` и `exit`, согласие клиента, реестр потоков соединения `TerminalStreams` и приёмник одного потока `TerminalOutputStream` |
+| `background_extension.dart` | Расширение `background`: уведомления `_codelab/background/output` и `exit`, запрос `_codelab/background/kill`, метка задачи в `_meta.codelab.background`, отправитель потока `BackgroundOutputSender` |
 
 ## Что сервер обслуживает
 
@@ -56,6 +60,8 @@ flowchart LR
 | `session/cancel` | Уведомление; отменяет идущий ход. Присланный запросом получает ответ `null` |
 | `session/set_mode`, `session/set_config_option` | Смена режима, модели, уровня рассуждений, агента (`mode`, `model`, `effort` и опция агента) |
 | `_codelab/session/usage/ledger` | Расширение CodeLab: история usage сессии |
+| `_codelab/background/kill` | Расширение CodeLab `background`: остановка фоновой задачи пользователем по `{sessionId, jobId}`; ответ `{state}`. Принимается, только если клиент согласовал `_meta.codelab.background` (`version: 1`); иначе — `-32601`. Подробности — [глава 3](doc/03-projection-and-client-requests.md#расширение-background-вывод-и-остановка-фоновых-задач) |
+| `_codelab/session/rename`, `_codelab/session/archive`, `_codelab/session/delete` | Расширения CodeLab: переименование, архивирование и удаление сессии по `sessionId` без её загрузки. Объявляются и принимаются, только если клиент согласовал `_meta.codelab.sessionActions` (`version: 1`) и у агента включено сохранение сессий; иначе — `-32601`. Успех — пустой результат; `session/list` и `session_info_update` несут `archived` в `_meta.codelab` только таким клиентам |
 
 Запросы агента к клиенту (все — через `ClientRequests`; таймауты `AcpTimeouts` есть у `fs/*`, `terminal/create`, `terminal/output`, `terminal/kill` и `terminal/release`, а `session/request_permission` и `terminal/wait_for_exit` таймаута не имеют — их прерывает отмена):
 
@@ -63,11 +69,17 @@ flowchart LR
 |---|---|
 | `session/request_permission` | `AcpPermissionGate`: вопрос политики разрешений ядра. Любой сбой — отказ, не разрешение |
 | `fs/read_text_file`, `fs/write_text_file` | `AcpClientExecutionEnv`, только если клиент объявил `fs.readTextFile` / `fs.writeTextFile` |
-| `terminal/create`, `terminal/wait_for_exit`, `terminal/output`, `terminal/kill`, `terminal/release` | `AcpClientExecutionEnv` при выполнении команды, только если клиент объявил `terminal` |
+| `terminal/create`, `terminal/wait_for_exit`, `terminal/output`, `terminal/kill`, `terminal/release` | `AcpClientExecutionEnv` при выполнении команды и `AcpClientBackgroundEnv` при фоновой команде (без `wait_for_exit`; с согласием `terminalEvents` и без `terminal/output`), только если клиент объявил `terminal` |
 
 Если хост задал `AcpServerConfig.localEnv` (встроенный агент), файлы, команды и листинг выполняет сам хост, а `fs/*` и `terminal/*` клиенту не уходят. `session/request_permission` остаётся.
 
+Исключение — `shellThroughClient: true` вместе с `localEnv`: файлы и листинг остаются у хоста, а `exec` и фоновые команды идут клиенту по `terminal/*`, если клиент объявил `terminal`. Правила выбора и события лога — [глава 3](doc/03-projection-and-client-requests.md#команды-встроенного-агента-через-клиента). По умолчанию флаг выключен; включает его хост, например `codelab_embedded` по своему параметру `execThroughClient`.
+
 Расширения сверх ACP живут в `_meta.codelab.*` и методах `_codelab/*`. Блок `agentCapabilities._meta.codelab` в `initialize` уходит только клиенту, приславшему `clientCapabilities._meta.codelab`. Каждое расширение вводит отдельный OpenSpec change (`AGENTS.md` пакета, §2).
+
+Уведомления агента сверх `session/update`: `_codelab/session/usage` и, клиенту с согласием `background`, `_codelab/background/output` и `_codelab/background/exit` — вывод и итог фоновой задачи, которую агент запустил сам (`kind: local`). Вывод терминальных задач (команда идёт в терминале клиента) агент по этому каналу не шлёт: клиент берёт его из своего терминала.
+
+Уведомления клиента агенту (клиенту с согласием `terminalEvents`): `_codelab/terminal/output` и `_codelab/terminal/exit` — вывод и выход терминала фоновой задачи, который агент попросил при `terminal/create`. Подробности — [глава 3](doc/03-projection-and-client-requests.md#расширение-terminalevents-поток-вывода-терминала-клиента).
 
 ## Как использовать
 
@@ -93,8 +105,10 @@ await server.shutdown();
 Правила сборки:
 
 - Если ядро включило `fileListing`, нужен `localListing` (клиент и агент на одной машине) или `localEnv`, который реализует `DirectoryListing`. Иначе конструктор бросает `HostWiringException`.
+- При `workspaceRoots: null` сервер не ограничивает выбор папки корнями. Если хост задаёт корни, список должен быть непустым, а `localEnv` должен возвращать окружение с `PathResolver`. Иначе конструктор бросает `HostWiringException`. Подробности о проверке папки запроса и журнала — [в главе об устройстве сервера](doc/01-structure.md).
+- `shellThroughClient: true` без `localEnv` — тоже `HostWiringException`: команды некому оставлять локальными, а молчаливое игнорирование скрыло бы ошибку проводки.
 - `serve` завершается, когда соединение закрыто. Вход закрыт — сервер дожидается ответов на уже принятые запросы и только потом закрывает транспорт.
-- Закрытие соединения не убивает сессию: она ждёт переподключения `detachGrace`, затем закрывается. Второе соединение не может забрать сессию с идущим ходом: `session/load` получит `-32602` с `data.codelab.reason: "sessionBusy"`.
+- После обрыва соединения сессия остаётся открытой. Если за `detachGrace` клиент не переподключился, сервер отменяет текущий ход. Пока ход идёт и соединение владельца активно, `session/load` возвращает `-32602` с `data.codelab.reason: "sessionBusy"`.
 - `shutdown` отменяет ходы и ждёт `TurnEnded` не дольше `grace` (по умолчанию 5 с); новые запросы получают `-32603`.
 
 ## Ключевой поток

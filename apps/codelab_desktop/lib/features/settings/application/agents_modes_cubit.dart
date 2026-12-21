@@ -8,12 +8,14 @@ import 'package:codelab_client_core/codelab_client_core.dart'
         ConnectionProfile,
         EmbeddedProfile,
         Reconnecting,
+        ProfileWorkspace,
         StdioProfile,
         WebSocketProfile,
         WorkspaceState,
         profileOrigin;
 import 'package:codelab_setup/codelab_setup.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'default_profile_resolver.dart';
 import 'package:path/path.dart' as p;
 
 import '../../../core/platform/home_path_label.dart';
@@ -175,7 +177,17 @@ class AgentsModesCubit extends Cubit<AgentsModesState> {
     _definitionsCancel?.cancel('superseded');
     _definitionsCancel = null;
     _accessProfile = _connectedProfile(_workspace.current);
-    final profile = _accessProfile ?? await _defaultProfile();
+    final ConnectionProfile profile;
+    try {
+      profile = _accessProfile ?? await _defaultProfile();
+    } on DefaultProfileUnavailable {
+      if (!_stale(attempt)) {
+        _setUnreadable(const [
+          AppSettingsProblem(AppSettingsProblemKind.cannotReadSettings),
+        ]);
+      }
+      return;
+    }
     if (_stale(attempt)) {
       return;
     }
@@ -220,6 +232,7 @@ class AgentsModesCubit extends Cubit<AgentsModesState> {
       StdioProfile(:final command, :final args, :final env) =>
         resolveSettingsAccess(
           kind: AgentLaunchKind.stdio,
+          remoteWorkspace: profile.remoteCwd != null,
           command: command,
           args: args,
           env: env,
@@ -890,8 +903,11 @@ class AgentsModesCubit extends Cubit<AgentsModesState> {
   /// Агент подключён: `Connected` или `Reconnecting` (D3).
   bool _agentConnected() => _connectedProfile(_workspace.current) != null;
 
+  // После обрыва удалённый проект не должен открывать локальный конфиг.
   static ConnectionProfile? _connectedProfile(WorkspaceState state) =>
-      state.connection is Connected || state.connection is Reconnecting
+      state.profile?.isRemote == true ||
+          state.connection is Connected ||
+          state.connection is Reconnecting
       ? state.profile
       : null;
 

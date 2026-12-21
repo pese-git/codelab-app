@@ -17,7 +17,7 @@ import 'package:cherrypick/cherrypick.dart' show Scope;
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
 import 'package:codelab_client_core/codelab_client_core.dart'
-    show ClientWorkspace;
+    show ClientWorkspace, ConnectionProfile, RemoteCwd;
 import 'package:codelab_desktop/app/app_scope.dart';
 import 'package:codelab_desktop/app/codelab_app_widget.dart';
 import 'package:codelab_desktop/features/terminal/application/terminal_model.dart';
@@ -94,7 +94,7 @@ final class _Env {
     String id, {
     String cwd = '/work/a',
   }) async {
-    await tester.runAsync(() async {
+    await driveInFakeZone(tester, () async {
       await shell.selectProject(cwd);
       if (shell.state.connectionStatus != CodeLabConnectionStatus.connected) {
         await shell.startWith();
@@ -115,7 +115,7 @@ final class _Env {
 
   /// Переподключение на второй транспорт и `session/load` открытых сессий.
   Future<void> reconnect(WidgetTester tester) async {
-    await tester.runAsync(() async {
+    await driveInFakeZone(tester, () async {
       final loads = <String>[];
       final sub = second.sent.listen((m) {
         if (m is JsonRpcRequest && m.method == sessionLoadMethod) {
@@ -279,7 +279,10 @@ void main() {
       await _frames(tester);
       final process = env.launcher.shells.single;
 
-      await tester.runAsync(() => env.shell.selectProject('/work/other'));
+      await driveInFakeZone(
+        tester,
+        () => env.shell.selectProject('/work/other'),
+      );
       await _frames(tester);
       expect(find.byKey(CodeLabTerminalPane.tabKey('t1')), findsOneWidget);
 
@@ -290,6 +293,35 @@ void main() {
       expect(env.shell.state.activeSessionId, 'session-a');
       expect(find.byKey(CodeLabTerminalPane.tabKey('t1')), findsOneWidget);
       expect(process.hangUps + process.kills, 0);
+      expect(env.launcher.starts, hasLength(1));
+    });
+
+    testWidgets('смена локальной цели на SSH закрывает PTY и запрещает '
+        'новый shell при совпадающих путях', (tester) async {
+      final env = _Env();
+      await env.pumpApp(tester);
+      await env.openSession(tester, 'session-a');
+      _toggle(tester, ToolPane.terminal);
+      await _frames(tester);
+      final process = env.launcher.shells.single;
+      final ssh = ConnectionProfile.stdio(
+        id: 'ssh',
+        label: 'SSH',
+        command: 'ssh',
+        remoteCwd: RemoteCwd.parse('/work/a'),
+      );
+      await driveInFakeZone(tester, () async {
+        await env.shell.useProfile(ssh);
+        await env.shell.restartAgent();
+      });
+      await _frames(tester);
+      expect(env.workspace.current.profile, ssh);
+      expect(process.hangUps + process.kills, greaterThan(0));
+      expect(_terminalToggle, findsNothing);
+      expect(_terminalPane, findsNothing);
+      await env.terminals.ensureTab();
+      await env.terminals.newTab();
+      await _frames(tester);
       expect(env.launcher.starts, hasLength(1));
     });
 

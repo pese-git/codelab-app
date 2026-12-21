@@ -121,10 +121,28 @@ class _ReadyView extends StatelessWidget {
           child: Row(
             children: [
               Expanded(
-                child: CodeLabText(
-                  l10n.projectFilesGitHidden,
-                  role: CodeLabTextRole.caption,
-                  color: theme.resources.textFillColorSecondary,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    CodeLabText(
+                      l10n.projectFilesGitHidden,
+                      role: CodeLabTextRole.caption,
+                      color: theme.resources.textFillColorSecondary,
+                    ),
+                    // Наблюдение за частью папок не работает (сверх лимита
+                    // или сбой ОС): мягкая деградация до «Refresh», не ошибка
+                    // листинга (D11, D6 change
+                    // `add-file-tree-ignore-watch-follow`).
+                    if (state.changesNotTracked)
+                      KeyedSubtree(
+                        key: const ValueKey('project-files-not-tracked'),
+                        child: CodeLabText(
+                          l10n.projectFilesChangesNotTracked,
+                          role: CodeLabTextRole.caption,
+                          color: CodeLabPalette.of(theme).warning,
+                        ),
+                      ),
+                  ],
                 ),
               ),
               CodeLabButton(

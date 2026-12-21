@@ -13,6 +13,8 @@ import 'server_harness.dart' show scriptedModel;
 /// трогать тот файл. Отличие — `replayTreeGates`: у каждого вызова
 /// `replayTree()` свой затвор, что позволяет пересечь два реплея.
 final class FakeBridgeSession implements AgentSession {
+  @override
+  bool get isClosed => false;
   final _events = StreamController<AgentEvent>.broadcast(sync: true);
 
   /// События синхронного `replay()` — корень без журналов потомков.

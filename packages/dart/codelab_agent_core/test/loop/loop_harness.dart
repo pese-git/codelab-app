@@ -201,6 +201,7 @@ String describe(AgentEvent e) => switch (e) {
         '${switch (origin) {
           LoopNudgeOrigin(:final attempt) => ' nudge $attempt',
           LoopNoteOrigin() => ' note',
+          JobNoticeOrigin(:final jobId) => ' job_notice $jobId',
           null => '',
         }})',
   MessageDelta(:final delta) => 'MessageDelta($delta)',
@@ -224,6 +225,8 @@ String describe(AgentEvent e) => switch (e) {
   CompactionDiscarded(:final tokensBefore, :final tokensAfter) =>
     'CompactionDiscarded($tokensBefore -> $tokensAfter)',
   SessionTitleChanged(:final title) => 'SessionTitleChanged($title)',
+  SessionArchivedChanged(:final archived) =>
+    'SessionArchivedChanged($archived)',
   ModelOptionsChanged() => 'ModelOptionsChanged',
   SubagentStarted(:final subagentId) => 'SubagentStarted($subagentId)',
   SubagentProgress() => 'SubagentProgress',
@@ -231,4 +234,6 @@ String describe(AgentEvent e) => switch (e) {
     'SubagentFinished($subagentId ${status.name})',
   SubagentActivity(:final subagentId, :final event) =>
     'SubagentActivity($subagentId ${describe(event)})',
+  JobStarted(:final job) => 'JobStarted(${job.id})',
+  JobSettled(:final job) => 'JobSettled(${job.id} ${job.state.name})',
 };

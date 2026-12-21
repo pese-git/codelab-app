@@ -29,6 +29,7 @@ flowchart LR
 ```
 
 - По умолчанию работает только процесс `codelab`: встроенный агент выполняется внутри него. Отдельный `codelab-agent` не нужен.
+- Команды `exec` встроенного агента — дочерние процессы `codelab` в папке сессии (через `terminal/*` клиента). Окружение процесса: `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR`, `SHELL` и `env` запроса; остальные переменные, включая ключи провайдеров, не передаются. При выходе дерево процессов команды завершается (SIGTERM, затем SIGKILL). После аварийного завершения процессы команды могут остаться: уборки сирот нет. На хосте Windows команды исполняются без терминала клиента. Выбор пишет событие агента `acp.session.execution` (`exec`: `local` или `client`, `reason` у `local`); текст команды и вывод в журнал не попадают.
 - Агент-процесс появляется, только если выбран профиль `stdio:…`. `codelab` запускает его в папке сессии и завершает при выходе.
 - `codelab` не открывает портов на приём. Исходящие соединения: к провайдеру модели, к MCP-серверам типа `http` и к агенту по WebSocket, если он выбран.
 
@@ -109,7 +110,7 @@ local: ~/projects/demo/.codelab/config.local.yaml (missing)
 
 ## Переменные окружения
 
-Переменные `CODELAB_*` (`CODELAB_HOME`, `CODELAB_CONFIG`, `CODELAB_SECRET_<ИМЯ>`, `CODELAB_AGENT_TOKEN`, `CODELAB_DEBUG_SECRETS` и другие) общие для приложений CodeLab — их таблица в [переменных окружения](../../../docs/ops/environment.md). Здесь — только то, что относится к `codelab`.
+Переменные `CODELAB_*` (`CODELAB_HOME`, `CODELAB_CONFIG`, `CODELAB_SECRET_<ИМЯ>`, `CODELAB_AGENT_TOKEN`, `CODELAB_DEBUG_SECRETS`, `CODELAB_DEBUG_LLM_ERRORS` и другие) общие для приложений CodeLab — их таблица в [переменных окружения](../../../docs/ops/environment.md). Здесь — только то, что относится к `codelab`.
 
 | Переменная | Для чего |
 |---|---|
@@ -130,8 +131,45 @@ local: ~/projects/demo/.codelab/config.local.yaml (missing)
 
 - `--verbose` (`-v`) пишет в stderr диагностику соединения, журнал клиентского слоя (например, предупреждение о битом снимке расхода токенов) и лог встроенного агента. Без него эти строки никуда не пишутся, и stderr headless содержит только сообщения хода.
 - `--debug-secrets` (или `CODELAB_DEBUG_SECRETS=1`) пишет в stderr, какие секреты искал встроенный агент: имя, назначение, источник и найден ли секрет. Значения не печатаются. На внешнего агента флаг не влияет.
+- `--debug-llm-errors` (или `CODELAB_DEBUG_LLM_ERRORS=1`) включает режим диагностики ошибок провайдера модели — [ниже](#ошибки-провайдера-модели). Как и `--debug-secrets`, действует только на встроенного агента.
 - Файл лога `codelab` не ведёт. Журналы сессий встроенного агента — в `$CODELAB_HOME/sessions/` (или в `sessions.dir`, если он задан).
 - Если встроенный агент не остановился за 10 секунд после выхода, `codelab` пишет `codelab: the embedded agent did not stop in 10 s` и всё равно завершается.
+
+### Ошибки провайдера модели
+
+Провайдер иногда отвечает общим текстом. Например, OpenRouter на отказ вышестоящего провайдера пишет `Provider returned error`, а причина лежит в теле ответа. В выводе `codelab` причина видна и без флагов: после общего текста идут имя вышестоящего провайдера и причина, не длиннее 500 символов:
+
+```text
+codelab: demo 400: Provider returned error (upstream: Anthropic): messages.1.content.0.tool_use.input: Input should be a valid dictionary (badRequest)
+```
+
+Сырое тело ответа в вывод и в журнал сессии не попадает. Чтобы увидеть его, включите режим диагностики. Запись о каждой такой ошибке встроенный агент делает всегда, но `codelab` выводит её в stderr только с `--verbose` или `--debug-llm-errors`:
+
+| Что | Где | Когда |
+|---|---|---|
+| `llm.provider_error` (метаданные: `http_status`, `error_class`, `upstream_provider`, `provider_request_id`, `session_id`, `step`; текстов нет) | stderr | с `--verbose` или `--debug-llm-errors` |
+| `llm.provider_error.body` (тело ответа после маскирования, до 2000 символов) | stderr | только в режиме диагностики: `--debug-llm-errors` или `CODELAB_DEBUG_LLM_ERRORS=1`; один `--verbose` тело не включает |
+| `llm.provider_error.body_enabled` (режим включён) | stderr | при включении режима |
+
+`--debug-llm-errors` без `--verbose` выводит только эти записи (и `secrets.lookup`, если задан ещё `--debug-secrets`). Остальной лог агента остаётся выключенным, stdout не затрагивается — `-p` печатает в него только ответ. С `--verbose` в stderr идёт весь лог, но тело ответа появляется только если режим включён. Файла лога у `codelab` нет: чтобы сохранить записи, перенаправьте stderr, например `2> codelab-debug.log`.
+
+Пример: запрос к серверу на `127.0.0.1`, который отвечает `400` в форме OpenRouter. Агент повторяет запрос один раз после ремонта пар «вызов и результат инструмента», поэтому записи идут парами; показана первая.
+
+```bash
+codelab --debug-llm-errors -p "hi" 2> codelab-debug.log
+```
+
+```text
+[warning] llm.provider_error.body_enabled
+[warning] llm.provider_error session_id=<session-id> step=0 source=http provider=demo model=m1 http_status=400 error_class=badRequest content_type=application/json body_chars=263 provider_error_code=400 upstream_provider=Anthropic provider_request_id=req-demo-123
+[info] llm.provider_error.body session_id=<session-id> step=0 source=http provider=demo model=m1 http_status=400 body={"error":{"code":400,"message":"Provider returned error","metadata":{"provider_name":"Anthropic","raw":"{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.1.content.0.tool_use.input: Input should be a valid dictionary\"}}"}}} body_truncated=false
+```
+
+Маскирование одно для всего режима: уровней «ослабленно» и «сырое» нет. Ключи, токены, значения секретов провайдера и пароли в адресах заменяются на маркеры.
+
+> **Тело ответа может содержать фрагменты вашего запроса.** Провайдеры иногда цитируют в ошибке текст сообщения или поля запроса, а маскирование ищет секреты, а не промпты. Включайте режим только на время разбора и просмотрите файл, прежде чем кому-то его отправлять. Режим легко оставить включённым через переменную в профиле оболочки: о нём напоминает запись `llm.provider_error.body_enabled`.
+
+Остальные хосты и таблица «где искать записи» для всех четырёх — в [переменных окружения](../../../docs/ops/environment.md#ошибки-провайдера-модели-где-искать-записи).
 
 ## Коды выхода
 
@@ -182,6 +220,7 @@ SKIP acp/prompt-update-plan (0.0s)
 - Без `--agent` выбирается встроенный агент, как во всём `codelab`. Внешний агент — `--agent stdio:…`, `ws://…` или id профиля.
 - `--junit <файл>` пишет отчёт JUnit XML. Путь проверяется до запуска агента: если записать нельзя, код `64`. Отчёт пишется и при `FAIL`.
 - Если не сыграна ни одна фикстура (все пропущены или фильтр пуст) — `codelab: no fixtures were played` и код `1`.
+- Встроенный агент и `codelab-agent` пропускают фикстуры с фоновой командой в терминале клиента (`exec` с `run_in_background: true` при профиле хоста `agent-serve`, например `acp/tool-exec-background-terminal`): причина `background commands through the client terminal depend on the harness clock and job ids`. Фикстура с профилем `embedded-cli` (`acp/tool-exec-background-local`) играется, агент-повторитель с `{fixture}` играет любую ([подробнее](06-test-scenario.md#какие-фикстуры-пропускаются)).
 
 В репозитории этот прогон запускает `fvm dart run melos run conformance:embedded`; с `CODELAB_TEST_REPORT_DIR` он пишет `scenario-embedded.xml`.
 

@@ -80,6 +80,11 @@ void main() {
     expect(decision, PermissionDecision.allowOnce);
     final request = ch.client.requests.single;
     expect(request.id, JsonRpcId.string('perm-1'));
+    expect(
+      (ch.client.paramsOf('session/request_permission')['toolCall']! as Map)
+          .containsKey('_meta'),
+      isFalse,
+    );
     expect(request.params, {
       'sessionId': 'sess_1',
       'toolCall': {
@@ -165,6 +170,55 @@ void main() {
           for (final o in params['options']! as List<Object?>)
             (o! as Map)['kind'],
         ],
+        ['allow_once', 'reject_once', 'reject_always'],
+      );
+    },
+  );
+
+  test(
+    'PERM-11 sends the configuration reason before the diff and marks the request critical',
+    () async {
+      answer((_) => selected('reject_once'));
+      const path = '.codelab/config.yaml';
+      const reason = 'agent configuration: $path';
+      const label = 'write to agent configuration';
+      await gate.request(
+        PermissionRequest(
+          toolCallId: 'call_1',
+          tool: 'write',
+          kind: ToolKind.edit,
+          tier: ToolTier.write,
+          title: 'Write $path',
+          rawInput: const {'path': path, 'content': '# Config\n'},
+          diffs: const [
+            FileDiff(
+              path: '/work/demo/$path',
+              oldText: null,
+              newText: '# Config\n',
+            ),
+          ],
+          pattern: path,
+          reason: reason,
+          criticalLabel: label,
+          allowAlwaysOffered: false,
+        ),
+        CancelToken.none,
+      );
+
+      final params = ch.client.paramsOf('session/request_permission');
+      final call = params['toolCall']! as Map;
+      expect(call['_meta'], {
+        'codelab': {'critical': true, 'label': label},
+      });
+      expect(call['content'], [
+        {
+          'type': 'content',
+          'content': {'type': 'text', 'text': reason},
+        },
+        {'type': 'diff', 'path': '/work/demo/$path', 'newText': '# Config\n'},
+      ]);
+      expect(
+        [for (final o in params['options']! as List) (o as Map)['kind']],
         ['allow_once', 'reject_once', 'reject_always'],
       );
     },

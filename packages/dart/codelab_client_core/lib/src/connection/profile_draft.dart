@@ -5,6 +5,7 @@ import 'connection_profile.dart';
 import 'profile_ids.dart';
 import 'profile_parsing.dart';
 import 'profile_secrets.dart';
+import 'remote_cwd.dart';
 import 'transport_resolver.dart';
 
 /// Тип профиля, который можно создать в форме.
@@ -120,10 +121,12 @@ final class KeepTokenRef extends ProfileTokenChoice {
 }
 
 /// Поле формы, к которому относится проблема.
-enum ProfileDraftField { label, id, command, args, env, url, token }
+enum ProfileDraftField { label, id, command, args, env, url, token, remoteCwd }
 
 /// Вид проблемы черновика (design.md change `add-app-settings-shell`, D11).
 enum ProfileDraftIssueCode {
+  remoteCwdInvalid,
+  remoteCwdConflict,
   labelEmpty,
   idEmpty,
   idInvalid,
@@ -241,6 +244,7 @@ final class ProfileDraft {
     String? args,
     this.env = '',
     this.runInProjectDirectory = true,
+    this.remoteCwd,
     this.url = '',
     this.token = const NoToken(),
   }) : _command = command,
@@ -269,6 +273,11 @@ final class ProfileDraft {
   /// Строки `KEY=value`; разбирает `parseEnvLines`.
   final String env;
   final bool runInProjectDirectory;
+
+  /// null — локальный режим. Пустой ввод в удалённом режиме — ошибка.
+  final String? remoteCwd;
+
+  static const _unchanged = Object();
   final String url;
   final ProfileTokenChoice token;
 
@@ -280,6 +289,7 @@ final class ProfileDraft {
     String? args,
     String? env,
     bool? runInProjectDirectory,
+    Object? remoteCwd = _unchanged,
     String? url,
     ProfileTokenChoice? token,
   }) => ProfileDraft(
@@ -290,6 +300,9 @@ final class ProfileDraft {
     args: args ?? this.args,
     env: env ?? this.env,
     runInProjectDirectory: runInProjectDirectory ?? this.runInProjectDirectory,
+    remoteCwd: identical(remoteCwd, _unchanged)
+        ? this.remoteCwd
+        : remoteCwd as String?,
     url: url ?? this.url,
     token: token ?? this.token,
   );
@@ -307,6 +320,28 @@ final class ProfileDraft {
       );
     }
     _validateId(existingIds, issues);
+    if (remoteCwd case final cwd?) {
+      if (RemoteCwd.tryParse(cwd) == null) {
+        issues.add(
+          const ProfileDraftIssue(
+            code: ProfileDraftIssueCode.remoteCwdInvalid,
+            field: ProfileDraftField.remoteCwd,
+            message:
+                'Enter an absolute remote folder below the filesystem root.',
+          ),
+        );
+      }
+      if (kind == ProfileKind.stdio && runInProjectDirectory) {
+        issues.add(
+          const ProfileDraftIssue(
+            code: ProfileDraftIssueCode.remoteCwdConflict,
+            field: ProfileDraftField.remoteCwd,
+            message:
+                'Disable running in the local project for a remote folder.',
+          ),
+        );
+      }
+    }
     switch (kind) {
       case ProfileKind.stdio:
         _validateStdio(issues);
@@ -333,10 +368,12 @@ final class ProfileDraft {
       for (final issue in issues)
         if (issue.isWarning) issue,
     ];
+    final cwd = remoteCwd == null ? null : RemoteCwd.parse(remoteCwd!);
     final profile = switch (kind) {
       ProfileKind.stdio => ConnectionProfile.stdio(
         id: id,
         label: label.trim(),
+        remoteCwd: cwd,
         command: command.trim(),
         args: parseShellWords(args),
         env: parseEnvLines(env),
@@ -345,6 +382,7 @@ final class ProfileDraft {
       ProfileKind.webSocket => ConnectionProfile.webSocket(
         id: id,
         label: label.trim(),
+        remoteCwd: cwd,
         uri: Uri.parse(url.trim()),
         tokenRef: switch (token) {
           NoToken() => null,

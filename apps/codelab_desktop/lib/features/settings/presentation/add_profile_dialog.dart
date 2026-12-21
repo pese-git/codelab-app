@@ -295,6 +295,30 @@ class _Fields extends StatelessWidget {
             onChanged: cubit.setLabel,
           ),
         ),
+        CodeLabFormRow(
+          label: l10n.addProfileWorkspace,
+          child: Checkbox(
+            key: const ValueKey('add-profile-remote'),
+            checked: form.draft.remoteCwd != null,
+            onChanged: (value) => cubit.setRemote(value ?? false),
+            content: Flexible(child: Text(l10n.addProfileRemote)),
+          ),
+        ),
+        if (form.draft.remoteCwd case final path?)
+          CodeLabFormRow(
+            label: l10n.addProfileRemotePath,
+            notes: [
+              CodeLabFormNote(l10n.addProfileRemoteNote),
+              ?error(ProfileDraftField.remoteCwd),
+            ],
+            child: _FormTextBox(
+              fieldKey: const ValueKey('add-profile-remote-cwd'),
+              field: ProfileDraftField.remoteCwd,
+              value: path,
+              mono: true,
+              onChanged: cubit.setRemoteCwd,
+            ),
+          ),
         if (isStdio) ..._stdioRows(l10n, cubit, form, error),
         if (!isStdio) ..._webSocketRows(l10n, cubit, form, error),
         CodeLabFormRow(
@@ -356,7 +380,9 @@ class _Fields extends StatelessWidget {
           child: Checkbox(
             key: const ValueKey('add-profile-run-in-project'),
             checked: draft.runInProjectDirectory,
-            onChanged: (value) => cubit.setRunInProject(value ?? false),
+            onChanged: draft.remoteCwd != null
+                ? null
+                : (value) => cubit.setRunInProject(value ?? false),
             // Flexible: в узком диалоге подпись переносится, а не обрезается.
             content: Flexible(child: Text(l10n.addProfileRunInProject)),
           ),

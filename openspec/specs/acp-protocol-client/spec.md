@@ -120,6 +120,8 @@ CodeLab SHALL поддерживать `session/new` и SHALL вызывать `
 ### Requirement: Жизненный цикл prompt turn
 CodeLab SHALL поддерживать `session/prompt`, потоковые `session/update`, `session/request_permission`, `session/cancel` и финальный ответ `session/prompt` со `stopReason`. Уведомление `session/update` с незнакомым видом обновления (`sessionUpdate`) SHALL пропускаться без ошибки и без изменения состояния сессии.
 
+Payload пропущенного уведомления SHALL попадать только в трассу `category=protocol` и только при базовой политике payload `full` (structured-logging «Protocol tracing выключен по умолчанию в release»). При `metadataOnly` ни одна запись журнала о пропуске payload SHALL NOT нести.
+
 #### Scenario: Prompt стримит обновления
 - **WHEN** пользователь отправляет prompt
 - **THEN** CodeLab отправляет `session/prompt` и рендерит входящие уведомления `session/update` как типизированные события таймлайна
@@ -136,9 +138,13 @@ CodeLab SHALL поддерживать `session/prompt`, потоковые `ses
 - **WHEN** агент присылает `session/update`, чей `sessionUpdate` не входит в виды, известные CodeLab (например, `usage_update`)
 - **THEN** CodeLab не меняет состояние сессии, не создаёт диагностику уровня error, записывает в application-журнал одну запись уровня DEBUG с видом обновления и идентификатором сессии без содержимого, и продолжает обрабатывать последующие обновления и ответ на `session/prompt`
 
-#### Scenario: Payload пропущенного обновления доступен только в protocol-трассировке
-- **WHEN** CodeLab пропускает `session/update` незнакомого вида
-- **THEN** CodeLab дополнительно записывает в developer-only журнал `category=protocol` событие с тем же текстом, видом обновления, идентификатором сессии и полным payload уведомления с маскированием секретов, а application-журнал (console, `application.log`, сервер логов) payload не получает
+#### Scenario: Payload пропущенного обновления при политике full
+- **WHEN** CodeLab с базовой политикой payload `full` пропускает `session/update` незнакомого вида
+- **THEN** CodeLab дополнительно записывает в журнал `category=protocol` событие `Skipped unsupported ACP session update.` с видом обновления, идентификатором сессии и полным payload уведомления после маскирования секретов, а application-журнал (console, `application.log`, сервер логов) payload не получает (`payload_policy_diagnostics_test.dart`, «full: запись с payload в категории protocol»)
+
+#### Scenario: Payload пропущенного обновления при политике metadataOnly
+- **WHEN** CodeLab с базовой политикой payload `metadataOnly` пропускает `session/update` незнакомого вида с текстом в обновлении
+- **THEN** ни одна запись `Skipped unsupported ACP session update.` не содержит `payload`, а текст обновления не виден ни в журнале, ни в диагностике (`payload_policy_diagnostics_test.dart`, «metadataOnly: запись без payload»)
 
 ### Requirement: Идемпотентные переходы состояния
 CodeLab SHALL обрабатывать дублирующиеся, запоздавшие или чередующиеся события потока, не повреждая видимое состояние сессии. Чанки содержимого (`agent_message_chunk`, `agent_thought_chunk`, `user_message_chunk`) SHALL считаться приращениями и SHALL NOT дедуплицироваться по равенству: ACP не даёт им ключа, по которому повторную доставку можно отличить от следующей дельты с тем же текстом. Обновление-снимок SHALL считаться дублем, только если оно равно последнему полученному в ходе обновлению того же вида.
@@ -208,6 +214,8 @@ CodeLab SHALL транслировать `AcpTransportEvent.failure` от акт
 - **THEN** CodeLab не изменяет текущее состояние соединения, установленное новым транспортом
 
 ### Requirement: Заявление реальных client capabilities при initialize
+Доступность обработчиков SHALL определяться для текущего поколения с учётом требования «Локальные операции зависят от поколения соединения». Регистрации в общей таблице недостаточно, если профиль отключает соответствующий адаптер.
+
 CodeLab SHALL отправлять в `InitializeRequest.clientCapabilities.fs` значения `readTextFile`/`writeTextFile`, соответствующие фактически реализованным и зарегистрированным в `acpMethodRegistry` обработчикам `fs/read_text_file`/`fs/write_text_file`, вместо неявного значения по умолчанию `false`.
 
 #### Scenario: Клиент поддерживает fs-методы
@@ -219,6 +227,8 @@ CodeLab SHALL отправлять в `InitializeRequest.clientCapabilities.fs` 
 - **THEN** соответствующее поле `clientCapabilities.fs` отправляется как `false`, и агент не должен вызывать этот метод
 
 ### Requirement: Заявление реальной поддержки terminal при initialize
+Доступность обработчиков SHALL определяться для текущего поколения с учётом требования «Локальные операции зависят от поколения соединения». Регистрации в общей таблице недостаточно, если профиль отключает соответствующий адаптер.
+
 CodeLab SHALL отправлять в `InitializeRequest.clientCapabilities.terminal` значение `true` только если все методы `terminal/create`, `terminal/output`, `terminal/wait_for_exit`, `terminal/kill`, `terminal/release` реализованы и зарегистрированы в `acpMethodRegistry`, и SHALL отправлять `false`, если поддержана лишь часть методов.
 
 #### Scenario: Клиент поддерживает все terminal-методы
@@ -553,3 +563,161 @@ CodeLab SHALL принимать уведомление агента `_codelab/s
 - **WHEN** агент отвечает на запрос `-32601`
 - **THEN** операция возвращает типизированный сбой с кодом `-32601`, соединение живо
 
+### Requirement: Кадры ACP клиента
+Ядро клиента ACP SHALL публиковать поток кадров — по одному на каждое сообщение JSON-RPC, которое клиент передаёт транспорту, и на каждое входящее сообщение текущего поколения соединения, декодированное в `JsonRpcMessage` (design.md change `redesign-protocol-pane`, D2). Кадр SHALL строиться в той же точке, что и протокольная трасса, и SHALL содержать: порядковый номер в пределах экземпляра ядра, время, направление, поколение соединения, вид (`request`, `notification`, `result`, `error`), метод, id, id сессии, код ошибки (у вида `error`), подробность и размер сообщения в байтах UTF-8 до маскирования.
+
+Метод ответа SHALL быть методом запроса с тем же id из противоположного направления в том же поколении; без такого запроса — отсутствовать. Id сессии SHALL браться из `params.sessionId`, у ответа — из его запроса, у результата `session/new` — из `result.sessionId`. Подробность SHALL браться только из полей схемы ACP (`docs/protocols/acp/protocol/17-Schema.md`): `update.sessionUpdate` у `session/update`; `outcome.optionId` или `cancelled` у результата `session/request_permission`; у ошибки — текст по политике ниже. Незнакомый метод или форма SHALL давать кадр без подробности, а не ошибку; сбой построения кадра SHALL NOT мешать отправке и обработке сообщения. Учёт запросов без ответа SHALL быть ограничен (не больше 1024 записей) и SHALL очищаться при смене поколения; id сопоставляется с учётом типа (`1` и `"1"` — разные запросы). Строковые метод и подробность кадра SHALL быть не длиннее 120 символов. Каждое исходящее сообщение, включая ответ `cancelled` на `session/request_permission`, который ядро отправляет само, SHALL давать кадр.
+
+Базовую политику payload SHALL задавать хост при создании ядра: `full` или `metadataOnly`, по умолчанию `metadataOnly`. Поверх неё ядро SHALL давать runtime-режим Trace для кадров: пока Trace включён, действующая политика кадров — `full`; при выключенном Trace — базовая. Trace SHALL быть выключен при создании ядра и SHALL включаться только явным вызовом хоста, никогда автоматически (design.md change `redesign-protocol-pane`, D17). При базовой `full` вызов включения или выключения Trace SHALL ничего не менять и SHALL NOT давать ошибку. Ядро SHALL записывать в журнал смену действующей политики кадров с новой политикой и причиной (`trace_on`, `trace_off`); повторный вызов с тем же значением смены не даёт. Политика сравнивается в момент построения кадра. При действующей `full` кадр SHALL нести payload — JSON сообщения после маскирования секретов (approval-safety «Редактирование секретов», «Секрет в паре name/value»); payload больше 256 KiB SHALL NOT храниться, кадр помечается `tooLarge`: сообщение, исходный размер которого больше 256 KiB, SHALL помечаться `tooLarge` без маскирования, а у остальных SHALL проверяться размер замаскированного payload. При `metadataOnly` payload SHALL NOT строиться, а текст ошибки агента SHALL NOT попадать в кадр: подробность ошибки — стандартное имя кода, известное пакету протокола, а у незнакомого кода её нет. При `full` подробность ошибки — `error.message` после маскирования, не длиннее 120 символов. Только базовая политика (не Trace) SHALL определять, несёт ли запись трассы `protocol_message` поле `payload` (structured-logging «Protocol tracing выключен по умолчанию в release»).
+
+Входящее сообщение прежнего поколения SHALL NOT давать кадр: при замене транспорта ядро перестаёт слушать прежний транспорт до привязки нового, а сообщение, всё же дошедшее до обработчика, отбрасывается проверкой поколения до трассы, как и сейчас.
+
+Если кадр построить не удалось, ядро SHALL записать в журнал `protocol_frame.build_failed` с методом и классом ошибки, SHALL NOT публиковать этот кадр и SHALL обработать сообщение так же, как без кадра.
+
+#### Scenario: Ответ получает метод и сессию запроса
+- **WHEN** клиент отправляет `session/prompt` с id 2 и `sessionId` `s_7f3a`, и агент отвечает результатом с id 2
+- **THEN** кадр ответа — вид `result`, метод `session/prompt`, id 2, сессия `s_7f3a`, направление `inbound`
+
+#### Scenario: Ответ клиента на запрос разрешения
+- **WHEN** агент присылает `session/request_permission` с id `a9`, и клиент отвечает исходом `selected` с `optionId` `allow_once`
+- **THEN** исходящий кадр — вид `result`, метод `session/request_permission`, id `a9`, подробность `allow_once`
+
+#### Scenario: Поздний запрос одобрения при отмене
+- **WHEN** ход сессии отменяется, и агент присылает `session/request_permission` с id `p4`, на который ядро само отвечает исходом `cancelled`
+- **THEN** публикуется входящий кадр запроса и исходящий кадр — вид `result`, метод `session/request_permission`, id `p4`, подробность `cancelled`
+
+#### Scenario: Id разного типа не сопоставляются
+- **WHEN** клиент отправил запрос с числовым id `1`, и агент отвечает результатом со строковым id `"1"`
+- **THEN** кадр ответа — без метода запроса
+
+#### Scenario: Release-политика не хранит payload и текст ошибки
+- **WHEN** ядро создано с политикой по умолчанию, и агент отвечает ошибкой `{"code": -32603, "message": "failed at /Users/dev/secret-project"}`
+- **THEN** кадр не несёт payload, код ошибки `-32603`, подробность — `Internal error`, пути в кадре нет; запись `protocol_message` этого сообщения не несёт `payload`
+
+#### Scenario: Debug-политика маскирует до хранения
+- **WHEN** ядро создано с политикой `full`, и клиент отправляет `session/new` с MCP-сервером, у которого заголовок `{"name": "Authorization", "value": "ghp_abc"}`
+- **THEN** payload кадра содержит `<redacted>` вместо `ghp_abc`, а `size` — длина исходного сообщения
+
+#### Scenario: Большой payload не хранится
+- **WHEN** ядро создано с политикой `full`, и клиент отвечает на `fs/read_text_file` содержимым 1 MiB
+- **THEN** кадр ответа без payload с пометкой `tooLarge`, остальные поля заполнены
+
+#### Scenario: Незнакомый метод
+- **WHEN** агент присылает уведомление `_vendor/custom` с произвольными параметрами
+- **THEN** кадр с методом `_vendor/custom`, видом `notification` и без подробности публикуется, обработка уведомления идёт как раньше
+
+#### Scenario: Поздний кадр старого соединения
+- **WHEN** после переподключения прежний транспорт выдаёт входящее сообщение
+- **THEN** кадр с этим сообщением не публикуется, а кадры нового поколения публикуются как обычно
+
+#### Scenario: Сбой построения кадра
+- **WHEN** агент присылает запрос незнакомого метода, и построить его кадр не удаётся
+- **THEN** кадр не публикуется, журнал содержит `protocol_frame.build_failed` с методом и классом ошибки, запись `protocol_message` этого сообщения несёт направление, вид, метод и id, но не размер и payload, а агент получает ответ `Method not found`, как без кадра
+
+#### Scenario: Смена поколения очищает учёт запросов
+- **WHEN** клиент отправил `session/prompt` с id 3, соединение заменено, и в новом поколении приходит ответ с id 3
+- **THEN** кадр ответа — без метода `session/prompt`: запрос старого поколения не сопоставляется
+
+#### Scenario: Trace в release-политике
+- **WHEN** ядро создано с политикой по умолчанию, хост включает Trace, и клиент отправляет `session/prompt`
+- **THEN** кадр несёт замаскированный payload, а запись `protocol_message` — нет; после выключения Trace следующий кадр снова без payload
+
+#### Scenario: Trace выключен при создании
+- **WHEN** ядро создано, и хост не вызывал включение Trace
+- **THEN** кадры строятся по базовой политике; сбой или ошибка протокола Trace не включают
+
+### Requirement: Объявление и вызов session actions
+
+`codelab_client_acp` SHALL добавлять в `InitializeRequest.clientCapabilities._meta.codelab` расширение `sessionActions: {"version": 1}` (по образцу `tasks`/`subagents`/`usage`, design.md change `add-subagents-and-tasks` D9/D21, change `add-usage-extension` D3). Клиент SHALL считать расширение доступным, только если агент подтвердил его в `agentCapabilities._meta.codelab.sessionActions` с `version`, равным целому `1` (строгое сравнение, терпимый разбор блока `_meta.codelab`, как у прочих расширений). Одно согласование покрывает все три by-id метода. Других полей вне `_meta` для этого клиент НЕ SHALL добавлять.
+
+При доступном расширении клиент SHALL уметь отправлять клиент→агент запросы `_codelab/session/rename {sessionId, cwd, title}`, `_codelab/session/archive {sessionId, cwd, archived}` и `_codelab/session/delete {sessionId, cwd}` и возвращать вызывающему успех или типизированную ошибку с `data.codelab.reason` (включая `sessionBusy`). Запросы SHALL привязываться к текущему поколению соединения; при недоступном расширении клиент SHALL NOT отправлять эти методы. Параметры строятся как сырой map, без добавления полей в стандартные типы ACP (design.md D2).
+
+Клиент SHALL читать признак `archived` из `_meta.codelab` и SHALL трактовать отсутствие (или не-`bool`) ключа `archived` по-разному в зависимости от типа кадра (design.md D20):
+
+- **элемент `session/list` — полный снимок:** отсутствие ключа `archived` означает `archived: false` (авторитетное значение из `summarize`, перечитанного из журнала);
+- **`session_info_update` — дельта-кадр:** отсутствие ключа `archived` означает **«без изменений»** — прежнее значение признака сохраняется, не сбрасывается в `false`. Дельта-семантику для ключа расширения `_meta.codelab.archived` задаёт само расширение `sessionActions` **по аналогии** с частичным обновлением ACP `SessionInfoUpdate` (`17-Schema.md`: «All fields are optional to support partial updates» — относится к объявленным полям `title`/`updatedAt`); для `_meta` ACP предписывает не делать допущений о значениях (`15-Extensibility.md`), поэтому правило «нет ключа → без изменений» для этого ключа определяет расширение, а не базовый ACP.
+
+Единое правило «нет ключа → `false`» для обоих кадров НЕ SHALL применяться: title-only `session_info_update` (например при переименовании) не несёт ключа `archived`, и трактовка «нет ключа → `false`» разархивировала бы сессию при rename. Признак `archived` из `session/list` авторитетен только при согласованном `sessionActions`; без него он в списке отсутствует и `isArchived` выводится из client-local `archivedLocal` (acp-client-kit).
+
+#### Scenario: Расширение объявлено в initialize
+
+- **WHEN** клиент посылает `initialize`
+- **THEN** `clientCapabilities._meta.codelab` содержит `sessionActions: {"version": 1}` среди согласованных расширений, остальные поля `clientCapabilities` не меняются
+
+#### Scenario: Доступность по подтверждению агента
+
+- **WHEN** агент отвечает `agentCapabilities._meta.codelab.sessionActions: {"version": 1}`
+- **THEN** клиент считает переименование, архивирование и удаление доступными и отправляет соответствующие `_codelab/session/*` запросы
+
+#### Scenario: Агент не подтвердил расширение
+
+- **WHEN** агент не вернул `sessionActions` в `agentCapabilities._meta.codelab`
+- **THEN** клиент считает переименование, архивирование и удаление недоступными и не отправляет `_codelab/session/rename`, `_codelab/session/archive` и `_codelab/session/delete`
+
+#### Scenario: Апдейт без ключа archived не разархивирует
+
+- **WHEN** сессия архивирована (`isArchived` истинно), и приходит title-only `session_info_update` без ключа `_meta.codelab.archived` (например после переименования)
+- **THEN** признак `archived` сессии сохраняется (остаётся истинным), кадр без ключа трактуется как «без изменений», а не как `archived: false`
+
+#### Scenario: Элемент списка без ключа archived — не архивная
+
+- **WHEN** в элементе `session/list` при согласованном `sessionActions` нет ключа `_meta.codelab.archived`
+- **THEN** клиент трактует сессию как `archived: false` (авторитетный снимок)
+
+### Requirement: Объявление terminalEvents
+Если соединение объявляет `terminal/*` (`clientCapabilities.terminal: true` — при раннере терминалов этого соединения, в том числе раннере моста встроенного агента; требование «Раннер терминалов на соединение» change `show-embedded-exec-output`) и клиент поддерживает поток терминала (capability `acp-terminal-client`, «Поток вывода и выхода терминала по запросу агента»), CodeLab SHALL добавлять в `InitializeRequest.clientCapabilities._meta.codelab` ключ `terminalEvents: {"version": 1}` (design.md change `stream-background-job-output`, D4). Требование дополняет «Объявление расширений CodeLab при initialize»: после этого change каждое объявление клиента в его сценариях дополнительно содержит `"terminalEvents": {"version": 1}`, если клиент объявляет `terminal`, а остальное в них не меняется. Без `terminal` ключ НЕ SHALL объявляться.
+
+Расширение SHALL считаться согласованным, только если `agentCapabilities._meta.codelab.terminalEvents` — объект с `version`, равным целому JSON-числу `1`. Разбор — терпимый, как у остальных ключей: отсутствие, другая версия или неверная форма означают «не согласовано» без отказа `initialize`. Согласованность SHALL быть доступна как возможность соединения (`CodelabExtensions.terminalEvents`).
+
+#### Scenario: Объявление клиента с терминалом
+- **WHEN** CodeLab с `IoTerminalProcessRunner` выполняет `initialize`
+- **THEN** `clientCapabilities.terminal` — `true`, а `clientCapabilities._meta.codelab` содержит `terminalEvents: {"version": 1}` вместе с прежними ключами (фикстура `acp/initialize-codelab-extensions`, роль `client`)
+
+#### Scenario: Клиент без терминала
+- **WHEN** CodeLab без исполнителя `terminal/*` выполняет `initialize`
+- **THEN** ключа `terminalEvents` нет
+
+#### Scenario: Ответ агента не той версии
+- **WHEN** агент отвечает `agentCapabilities._meta.codelab.terminalEvents: {"version": 2}`
+- **THEN** `initialize` успешен, `terminalEvents` не согласован, терминалы ведутся без потока
+
+### Requirement: Расширение background на стороне клиента
+CodeLab SHALL объявлять `clientCapabilities._meta.codelab.background: {"version": 1}`, только если хост клиента включил показ вывода фоновых задач (design.md change `stream-background-job-output`, D14, D17); от `terminal` объявление не зависит. Терминальный клиент `apps/codelab_cli` этот флаг не включает и ключ не объявляет (design.md change `stream-background-job-output`, решение Q10). Расширение SHALL считаться согласованным, только если `agentCapabilities._meta.codelab.background` — объект с `version`, равным целому JSON-числу `1`; разбор терпимый, как у остальных ключей (`CodelabExtensions.background`).
+
+При согласовании `AcpClientApplication` SHALL:
+- принимать уведомления `_codelab/background/output` и `_codelab/background/exit` и публиковать их клиентскому ядру сырыми `params` с поколением соединения (образец `UsageNotification`); разбор и проверку формы выполняет клиентское ядро (`acp-client-kit`, «Вывод фоновых задач в клиенте»);
+- сохранять `_meta.codelab.background` кадров вызова в записи вызова;
+- давать use case остановки задачи — запрос `_codelab/background/kill` с `sessionId` и `jobId` — и возвращать `state` из ответа или типизированную ошибку. Use case работает для меток обеих моделей (`kind: "local"` и `kind: "terminal"`); свой терминал клиента он НЕ SHALL завершать.
+
+Без согласования уведомления `_codelab/background/*` SHALL игнорироваться с диагностикой без текста, а остановка НЕ SHALL отправляться. Уведомления прежнего поколения соединения SHALL отсеиваться, как остальные входящие кадры.
+
+#### Scenario: Объявление по флагу хоста
+- **WHEN** клиентский хост включил показ вывода фоновых задач и выполняет `initialize`
+- **THEN** `clientCapabilities._meta.codelab` содержит `background: {"version": 1}`; без флага хоста ключа нет
+
+#### Scenario: Уведомления без согласования
+- **WHEN** агент не ответил ключом `background`, но прислал `_codelab/background/output`
+- **THEN** уведомление не попадает в клиентское ядро, в диагностике событие без текста вывода
+
+#### Scenario: Остановка задачи
+- **WHEN** расширение согласовано, и пользователь останавливает задачу `job_1` сессии `s1`
+- **THEN** агент получает `_codelab/background/kill` с `sessionId: "s1"` и `jobId: "job_1"`; ответ `{"state":"killed"}` возвращается use case как `killed`; ответ `-32602` возвращается типизированной ошибкой без падения клиента
+
+### Requirement: Локальные операции зависят от поколения соединения
+
+В удалённом режиме клиент SHALL объявлять в `initialize` возможности `fs.readTextFile`, `fs.writeTextFile` и `terminal` ложными и НЕ SHALL предлагать расширение `terminalEvents`. Режим SHALL действовать с привязки транспорта, включая время до завершения инициализации. Входящий запрос `fs/*` или `terminal/*` НЕ SHALL приводить к локальной операции, запросу разрешения на неё или чтению состояния терминала предыдущего соединения. Ответ об ошибке SHALL следовать действующей обработке отсутствующего адаптера или неизвестного метода и уходить только в исходное поколение.
+
+#### Scenario: Непрошенные запросы
+
+- **WHEN** агент удалённого профиля шлёт корректные запросы обоих файловых методов и всех пяти методов терминала, причём путь существует у клиента
+- **THEN** каждый получает ошибку, число обращений к адаптерам и терминалу равно нулю
+
+#### Scenario: Разрешение и фон
+
+- **WHEN** удалённый агент запрашивает разрешение для инструмента и присылает события согласованного расширения фоновых задач
+- **THEN** клиент передаёт только решение по данному вызову и отображает фон по прежним правилам без запуска локального терминала
+
+#### Scenario: Смена режима
+
+- **WHEN** локальное подключение сменяется удалённым во время чтения файла, после чего открывается новое локальное соединение
+- **THEN** прежний ответ не уходит в новое поколение, в удалённом поколении адаптеры недоступны, в последнем локальном поколении восстановлены возможности его адаптеров

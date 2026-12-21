@@ -482,7 +482,11 @@ bool _isStateRecord(SessionRecord record) =>
     record is ModelChangeRecord ||
     record is ModeChangeRecord ||
     record is ConfigChangeRecord ||
-    record is SessionInfoRecord;
+    record is SessionInfoRecord ||
+    // Признак архива пишется по id сессии и во время хода (agent-runtime
+    // «Переименование, архивирование и удаление сессии по id»); сообщений
+    // контекста он не даёт, поэтому не делает проход устаревшим.
+    (record is CustomRecord && record.customType == archivedCustomType);
 
 /// Вид первой записи на пути от листа [current] к [from] (лист начала
 /// прохода), которая не является записью состояния ([_isStateRecord]);

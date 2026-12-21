@@ -299,13 +299,21 @@ void main() {
       expect(files.context.single.content, 'shared rules');
     });
 
-    test('a dangling symlink is just an absent file', () async {
+    // Висячая ссылка больше не «просто отсутствующий файл»: `stat` её видит,
+    // а `realpath` падает, и `BoundedEnv` отклоняет такую цель как
+    // `outsideWorkspace` (fail-closed, change `unify-host-paths`, D6 «Ошибка
+    // realpath»). Раньше проверка откатывалась к лексическому пути, и запись
+    // через такую ссылку создала бы файл вне корня. Для чтения это
+    // предупреждение `outside_root` вместо тишины; содержимое не читается.
+    test('a dangling symlink is outside_root, nothing is read', () async {
       Link('$pkg/AGENTS.md').createSync('$base/nowhere.md');
 
       final files = await load(pkg);
 
       expect(files.context, isEmpty);
-      expect(files.diagnostics, isEmpty);
+      final outside = files.diagnostics.single;
+      expect(outside.code, 'outside_root');
+      expect(outside.path, '$pkg/AGENTS.md');
     });
 
     test('CLAUDE.md as a symlink out of the root without AGENTS.md is '

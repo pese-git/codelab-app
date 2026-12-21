@@ -28,6 +28,17 @@ enum HostCapability {
   /// (`profile.<name>.skills: off`, HOST-4). `skills.enabled: false` capability
   /// не трогает: настройка действует на сессии своей папки (Q45).
   skills,
+
+  /// Фоновые команды: `run_in_background` у `exec`, `job_output`, `job_kill`
+  /// (design.md change `add-background-jobs`, D3, D15). Встроенные профили —
+  /// `{local}`: процессы идут на машине агента. `agent-serve` —
+  /// `{acp-terminal, local}`: команда идёт в терминале клиента, объявившего
+  /// `terminal`, или локально через env хоста. Без того и другого сессия
+  /// остаётся без фона по env сессии (логи `job.session_off` и
+  /// `acp.session.background_off`), а не по профилю. Сужает её профиль
+  /// (`profile.<name>.background_jobs: off`, HOST-4); `jobs.enabled: false`
+  /// capability не трогает (D12).
+  backgroundJobs,
 }
 
 sealed class CapabilityState {
@@ -77,7 +88,7 @@ final class HostProfile {
       HostCapability.shellExec: CapabilityTransport({
         'acp-terminal',
         'local',
-      }, 'клиент объявил terminal или задан флаг --local-exec'),
+      }, 'клиент объявил terminal или хост предоставил локальное исполнение'),
       HostCapability.fileListing: CapabilityTransport({
         'local',
       }, 'stdio-клиент всегда на той же машине'),
@@ -93,6 +104,12 @@ final class HostProfile {
         'http',
       }, 'серверы MCP: процесс клиента и streamable HTTP'),
       HostCapability.skills: CapabilityOn(),
+      // Итерация 3 (D15, задача 3.4): как у `shellExec` — терминал клиента
+      // ACP или локальное исполнение через env хоста.
+      HostCapability.backgroundJobs: CapabilityTransport({
+        'acp-terminal',
+        'local',
+      }, 'клиент объявил terminal или хост предоставил локальное исполнение'),
     }, ModeId.standard),
     // Профили встроенного агента различаются только хостом, а не
     // возможностями: те же состояния и режим, что у `embedded-cli` (§10.4;
@@ -124,6 +141,9 @@ final class HostProfile {
       'http',
     }, 'серверы MCP: процессы хоста и streamable HTTP'),
     HostCapability.skills: CapabilityOn(),
+    HostCapability.backgroundJobs: CapabilityTransport({
+      'local',
+    }, 'процессы хоста; итерация 1 — только локальное исполнение'),
   };
 
   final String name;

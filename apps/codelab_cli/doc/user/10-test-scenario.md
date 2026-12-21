@@ -24,6 +24,8 @@ SKIP acp/prompt-max-turn-requests (0.0s)
 
 На каждую фикстуру — строка `PASS`, `FAIL` или `SKIP`. `SKIP` значит, что этому агенту сценарий сыграть нельзя; причина стоит под строкой.
 
+Встроенный агент и `codelab-agent` пропускают фикстуры, где модель запускает фоновую команду (`run_in_background`) в терминале клиента, например `acp/tool-exec-background-terminal`. Причина под строкой — `background commands through the client terminal depend on the harness clock and job ids`: идентификатор задачи выбирается случайно, а терминал опрашивается по таймеру, поэтому кадры такого прогона нестабильны. Фикстура фоновой команды на локальном исполнении (`acp/tool-exec-background-local`) играется.
+
 ## Флаги
 
 | Флаг | Что делает |

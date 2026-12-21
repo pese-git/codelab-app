@@ -718,5 +718,49 @@
   "codeLabDockMoreActions": "More actions",
   "@codeLabDockMoreActions": {
     "description": "Подсказка и подпись для скринридера кнопки «⋯» в строке вкладок дока: действия вкладки, которым не хватило места (change redesign-protocol-pane, D12)."
+  },
+  "codeLabSessionActionRename": "Rename",
+  "@codeLabSessionActionRename": {
+    "description": "Пункт меню строки сессии: переименовать."
+  },
+  "codeLabSessionActionPin": "Pin",
+  "@codeLabSessionActionPin": {
+    "description": "Пункт меню строки сессии: закрепить сверху списка."
+  },
+  "codeLabSessionActionUnpin": "Unpin",
+  "@codeLabSessionActionUnpin": {
+    "description": "Пункт меню строки сессии: открепить."
+  },
+  "codeLabSessionActionArchive": "Archive",
+  "@codeLabSessionActionArchive": {
+    "description": "Пункт меню строки сессии: убрать в архив."
+  },
+  "codeLabSessionActionUnarchive": "Unarchive",
+  "@codeLabSessionActionUnarchive": {
+    "description": "Пункт меню строки сессии: вернуть из архива в основной список."
+  },
+  "codeLabSessionActionDelete": "Delete",
+  "@codeLabSessionActionDelete": {
+    "description": "Пункт меню строки сессии: удалить безвозвратно."
+  },
+  "codeLabSessionPinned": "Pinned",
+  "@codeLabSessionPinned": {
+    "description": "Подсказка иконки закрепления на строке сессии."
+  },
+  "codeLabSessionUnread": "Unread",
+  "@codeLabSessionUnread": {
+    "description": "Подсказка точки «непрочитано» на строке сессии."
+  },
+  "codeLabSidebarArchived": "Archived",
+  "@codeLabSidebarArchived": {
+    "description": "Строка сайдбара, открывающая представление архивных сессий; справа число сессий."
+  },
+  "codeLabSidebarArchivedBack": "Back to sessions",
+  "@codeLabSidebarArchivedBack": {
+    "description": "Строка возврата из представления архивных сессий к основному списку."
+  },
+  "codeLabSidebarNoArchived": "No archived sessions",
+  "@codeLabSidebarNoArchived": {
+    "description": "Подпись пустого представления архивных сессий."
   }
 }

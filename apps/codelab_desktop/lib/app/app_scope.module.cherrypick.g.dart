@@ -59,6 +59,7 @@ final class $CodeLabRootLifecycleModuleContract
             currentScope.resolve<AppLanguageCubit>(),
             currentScope.resolve<AppAppearanceCubit>(),
             currentScope.resolve<ProtocolPaneCubit>(),
+            currentScope.resolve<KeepAwakeController>(),
           ),
         )
         .singleton();

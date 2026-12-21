@@ -118,10 +118,27 @@ String modelChange(String id, String? parent, {String provider = 'test'}) =>
       'modelId': 'model-1',
     });
 
-String sessionInfo(String id, String? parent, String title) => jsonEncode({
+String sessionInfo(
+  String id,
+  String? parent,
+  String title, {
+  String source = 'auto',
+}) => jsonEncode({
   ..._common('session_info', id, parent),
   'title': title,
-  'source': 'auto',
+  'source': source,
+});
+
+/// Запись `custom` с данными [data] (например `codelab.archived`).
+String customRecord(
+  String id,
+  String? parent,
+  String customType, [
+  Object? data,
+]) => jsonEncode({
+  ..._common('custom', id, parent),
+  'customType': customType,
+  'data': data,
 });
 
 String plan(String id, String? parent, List<String> contents) => jsonEncode({

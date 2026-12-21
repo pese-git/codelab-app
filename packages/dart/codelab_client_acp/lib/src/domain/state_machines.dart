@@ -1224,8 +1224,11 @@ class SessionStateMachine {
       CurrentModeUpdate(:final currentModeId) => session.copyWith(
         modes: session.modes?.copyWith(currentModeId: currentModeId),
       ),
-      SessionInfoUpdate(:final title) => session.copyWith(
+      // `archived` — расширение `sessionActions` (D4): строго `bool` в
+      // `_meta.codelab`; нет ключа или не `bool` — значение прежнее.
+      SessionInfoUpdate(:final title, :final meta) => session.copyWith(
         title: title ?? session.title,
+        archived: _archivedOf(meta) ?? session.archived,
       ),
       _ => null,
     };
@@ -1244,6 +1247,12 @@ class SessionStateMachine {
       ),
     };
   }
+}
+
+bool? _archivedOf(Map<String, Object?>? meta) {
+  final codelab = meta?['codelab'];
+  final value = codelab is Map ? codelab['archived'] : null;
+  return value is bool ? value : null;
 }
 
 StateTransitionResult<T> _applied<T>(T state) {
@@ -1349,6 +1358,9 @@ ToolCallRecord _withKnownCodelabMeta(
             : fresh.outcome ?? known.outcome,
         // Родитель вызова не меняется: кадр без поля его не стирает (D21).
         parentToolCallId: fresh.parentToolCallId ?? known.parentToolCallId,
+        // Метка фоновой задачи: реплей без неё не стирает известную, а
+        // реплей со `state` обновляет (D14).
+        backgroundMeta: fresh.backgroundMeta ?? known.backgroundMeta,
       );
 
 PromptTurn _applyToolCallUpdate(
@@ -1412,6 +1424,9 @@ ToolCallRecord _mergeToolCallUpdate(
         : outcomeOf(update.meta) ?? current?.outcome,
     parentToolCallId:
         parentToolCallIdOf(update.meta) ?? current?.parentToolCallId,
+    // Метку несёт финальный кадр вызова; поздний кадр без неё её не
+    // стирает (D14).
+    backgroundMeta: backgroundMetaOf(update.meta) ?? current?.backgroundMeta,
   );
 }
 

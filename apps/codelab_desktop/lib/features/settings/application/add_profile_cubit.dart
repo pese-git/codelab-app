@@ -37,6 +37,7 @@ import '../../../core/platform/connection_preferences.dart';
 import '../../../core/platform/home_path_label.dart';
 import '../../../l10n/app_localizations.dart';
 import 'add_profile_state.dart';
+import 'default_profile_resolver.dart';
 import 'profile_view.dart' show profileOrigin;
 
 export 'add_profile_state.dart';
@@ -236,6 +237,18 @@ class AddProfileCubit extends Cubit<AddProfileState> {
   void setArgs(String value) => _change(
     (form) => form.draft.copyWith(args: value),
     touch: const {ProfileDraftField.args},
+  );
+
+  void setRemote(bool enabled) => _change(
+    (form) => form.draft.copyWith(
+      remoteCwd: enabled ? '' : null,
+      runInProjectDirectory: enabled ? false : form.draft.runInProjectDirectory,
+    ),
+  );
+
+  void setRemoteCwd(String value) => _change(
+    (form) => form.draft.copyWith(remoteCwd: value),
+    touch: const {ProfileDraftField.remoteCwd},
   );
 
   void setRunInProject(bool value) =>
@@ -649,7 +662,7 @@ class AddProfileCubit extends Cubit<AddProfileState> {
     var defaulted = false;
     if (form.useByDefault) {
       try {
-        await _preferences.saveDefaultProfileId(profile.id);
+        await _preferences.saveDefaultProfileId(defaultProfileKey(profile));
         defaulted = true;
         _logger?.info(
           'connection_profile.default_changed',
@@ -972,6 +985,8 @@ String _textOf(
   ProfileDraft draft,
   AppLocalizations l10n,
 ) => switch (issue.code) {
+  ProfileDraftIssueCode.remoteCwdInvalid ||
+  ProfileDraftIssueCode.remoteCwdConflict => l10n.addProfileRemoteError,
   ProfileDraftIssueCode.labelEmpty => l10n.addProfileErrorLabelEmpty,
   ProfileDraftIssueCode.idEmpty => l10n.addProfileErrorIdEmpty,
   ProfileDraftIssueCode.idReserved => l10n.addProfileErrorIdReserved(

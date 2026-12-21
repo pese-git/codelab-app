@@ -166,7 +166,7 @@ final class _Scene {
       ),
     );
     await tester.pump();
-    await tester.runAsync(() => cubit.startWith());
+    await driveInFakeZone(tester, () => cubit.startWith());
     scene = _Scene._(tester, binding, agent, cubit, shown);
     await scene.flush();
     await scene.newSession('s1');

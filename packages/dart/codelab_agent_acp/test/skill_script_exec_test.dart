@@ -47,6 +47,7 @@ void main() {
     h = await ServerHarness.start(
       // Как у бинаря: база — машинный env, иначе E1–E3 не действуют.
       baseEnv: LocalExecutionEnv(cwd: cwd),
+      hostPaths: localHostPaths,
       projectFiles: loader,
       skillFiles: loader,
       trustedProjects: [cwd],

@@ -100,18 +100,20 @@ Capabilities:
 | `sessionPersistence` | журнал на постоянном носителе, `session/load`, `session/list` |
 | `mcp` | подключение MCP-серверов сессии; транспорты `stdio` и `http` |
 | `skills` | `SKILL.md` из корней проекта и пользователя, секция каталога, инструмент `skill`, команды `skill:*` |
+| `backgroundJobs` | фоновые команды: `run_in_background` у `exec`, `job_output`, `job_kill` ([глава 06](06-tools.md#фоновые-команды)); сессия получает их, только если env умеет фон и `jobs.enabled` не `false` |
 
 Встроенных профилей три: `HostProfile.of(name)` знает `agent-serve`, `embedded-cli` и `embedded-app-desktop`; другое имя — `ArgumentError`. Режим по умолчанию у всех трёх — `ModeId.standard` (HOST-7: `permissions.mode` из конфигурации заменяет его, `autopilot` включается только флагом запуска).
 
 | Capability | `agent-serve` | `embedded-cli`, `embedded-app-desktop` |
 |---|---|---|
-| `shellExec` | транспорты `acp-terminal` и `local`; бинарь её не сужает, выключить можно сужением профиля в конфигурации (`profile.agent-serve`). Флага `--local-exec` нет, он упомянут только в описании профиля (`host_profile.dart`) | транспорт `local`: процессы хоста |
-| `fileListing` | транспорт `local`: stdio-клиент всегда на той же машине | транспорт `local`: файлы хоста |
+| `shellExec` | транспорты `acp-terminal` и `local`; бинарь её не сужает, выключить можно сужением профиля в конфигурации (`profile.agent-serve`). В `serve` по умолчанию команды выполняет терминал клиента, с `--local-exec` их запускает агент | транспорт `local`: процессы хоста |
+| `fileListing` | транспорт `local` по stdio или с `--local-exec` | транспорт `local`: файлы хоста |
 | `interactiveApproval` | транспорт `acp`: вопрос через `session/request_permission` | транспорт `acp`: вопрос через встроенный ACP-клиент |
 | `compaction` | включена | включена |
 | `sessionPersistence` | транспорт `jsonl-file`: `$CODELAB_HOME/sessions` | то же |
 | `mcp` | транспорты `stdio`, `http` | то же |
 | `skills` | включена | включена |
+| `backgroundJobs` | транспорт `local`; `serve --local-exec` запускает фон на машине агента. Без флага фон доступен только при клиенте с `terminal: true` (терминал клиента); без `terminal` — `job.session_off`, `env_unsupported` | транспорт `local`: процессы хоста |
 
 Профили `embedded-cli` и `embedded-app-desktop` совпадают по состояниям: разные имена нужны, чтобы в конфигурации сужать их по-разному (`profile.<name>.*`) и различать в записи `host.plan` журнала. Паритет закреплён тестом `test/host/host_profile_test.dart`.
 
@@ -199,6 +201,15 @@ flowchart TB
 
 Рантайм оборачивает окружение сессии в `BoundedEnv.wrap(...)` с корнем `cwd`: путь модели за пределами рабочей папки возвращается как `Err(FileError(FileErrorCode.outsideWorkspace, …))` ([глава 06](06-tools.md)).
 
+### Стиль путей хоста: один экземпляр на хост
+
+Ядро и инструменты работают с путями ядра (`/c/proj`). Перевод в путь ОС (`C:\proj`) и обратно делает `HostPaths` ([`host_paths.dart`](../lib/src/env/host_paths.dart)) только на границах: ACP-сервер, адаптеры `codelab_agent_io`, мосты и хосты. Цикл, инструменты, `BoundedEnv` и журналы его не вызывают. Ядро не угадывает ОС (PKG-6): вариант — `HostPaths.windows` или `HostPaths.posix` — выбирает хост.
+
+Хост задаёт `hostPaths` одним экземпляром и передаёт его во все места: `AcpServerConfig.hostPaths`, базовое окружение, фабрику `localEnv`/`localListing`, источник конфигурации и PERM-11. Настольные хосты берут `localHostPaths` из `codelab_agent_io` один раз; у встроенного агента тот же экземпляр лежит в `EmbeddedAgentConfig.hostPaths`. Разные стили у сервера и окружения испортили бы пути: сервер отдал бы ядру `/c/proj`, а окружение прочло бы его как `\c\proj`. Умолчание `AcpServerConfig.hostPaths` — `HostPaths.posix`: хост на Windows, забывший стиль, получает `-32602` на `C:\…`, а не молчаливую порчу путей.
+
+Что `HostPaths` отклоняет (значением, до обращения к диску): UNC и пространства имён устройств (`\\server\share`, `\\?\…`), путь от корня диска без буквы, `C:proj`, сегменты, которые Win32 читает иначе, чем ядро (`:`, завершающая точка, имена устройств вроде `nul.txt`).
+`BoundedEnv` при этом не откатывается к лексической проверке. Если префикс пути существует, а `realpath` вернул ошибку (например, `unsupported` для результата на UNC), цель отклоняется как `outsideWorkspace`: junction внутри корня, ведущий наружу, не должен пройти как путь внутри корня.
+
 ## Функция модели
 
 `streamFunction` — контракт `StreamFunction` (`lib/src/llm/stream_function.dart`): вернуть поток синхронно и не бросать исключений, любой сбой — событие `ErrorEvent`; у потока ровно одно завершающее событие; отмена даёт `ErrorEvent` с `stopReason: aborted`. Подробно — в [главе 05](05-llm.md).
@@ -266,6 +277,8 @@ sequenceDiagram
 Сервер создаёт `createServer()`; `shutdown()` останавливает серверы, затем `runtime.dispose()`, затем закрывает источник конфигурации и в `finally` — HTTP-клиент. Порядок «источник после рантайма» важен: рантайм владеет подпиской на `changes` и отменяет её сам, а закрытый раньше источник оборвал бы перезагрузку, идущую во время остановки.
 
 ### Что меняет транспорт
+
+Таблица описывает запуск без `--local-exec`. С этим флагом для обоих транспортов нужен хотя бы один `--workspace-root <dir>`. Хост задаёт `localEnv` и `workspaceRoots`, поэтому файлы и команды обслуживает машина агента. Для листинга, MCP, файлов проекта, навыков и конфигурации папки действуют правила stdio. По WebSocket команда `/config` остаётся выключенной. В этом режиме веб-сокет слушает только loopback и требует токен длиной от 32 байт в UTF-8.
 
 | | `serve --stdio` | `serve --ws` |
 |---|---|---|
@@ -358,7 +371,7 @@ sequenceDiagram
 | Пути PERM-11 | `agentConfigPathsFor(cwd:, environment:, …)` | какие файлы конфигурации модель не правит без человека |
 | Журнал расхода | `JsonlUsageLedgerStore` | `usage.json` рядом с журналом сессии |
 | Последняя модель | `FileLastModelStore` | файл под `$CODELAB_HOME` |
-| Окружение | `LocalExecutionEnv(cwd:, hostEnvironment:)` | файлы и процессы; `hostEnvironment` — словарь окружения; без аргумента берётся `Platform.environment`. Бинарь его не передаёт, явный словарь передаёт только встроенный агент |
+| Окружение | `LocalExecutionEnv(cwd:, hostPaths:, hostEnvironment:)` | файлы и процессы; `hostPaths` — стиль путей хоста (по умолчанию `localHostPaths`); `hostEnvironment` — словарь окружения, без аргумента берётся `Platform.environment`. Бинарь словарь не передаёт, явный словарь передаёт только встроенный агент |
 | MCP stdio | `StdioMcpTransportFactory` | запуск процесса сервера, окружение по allowlist, завершение дерева процессов |
 
 Почему это общий пакет, а не код каждого хоста. Бинарь, CLI и приложение должны одинаково читать `sessions.dir` и `secrets.backend`: ключ, который пользователь сохранил `codelab secret set`, обязан быть виден встроенному агенту, а журнал одного хоста — лежать там, где его ищет другой. Своих загрузчика, хранилища секретов и формата журнала у `codelab_embedded` нет.
@@ -374,7 +387,7 @@ sequenceDiagram
 | профиль | `agent-serve` | `embedded-cli`, `embedded-app-desktop` | любой, в т. ч. `agent-serve` |
 | транспорт ACP | stdio или WebSocket | `InProcessAcpLink` в памяти | `InProcessAcpLink` |
 | функция модели | провайдеры конфигурации или `--llm-script` | провайдеры конфигурации | сценарий `LlmScript` |
-| окружение инструментов | локальное или клиентское (`terminal/*`) | локальное (`localEnv`) | как у профиля |
+| окружение инструментов | с `--local-exec` локальное, иначе клиентское (`fs/*`, `terminal/*`) с локальным листингом только по stdio | локальное (`localEnv`) | как у профиля |
 | журнал | `JsonlSessionStore`; со сценарием — память | `JsonlSessionStore` | память или `sessionsDir` |
 | секреты | `secrets.backend` конфигурации; со сценарием `env` | `secrets.backend` конфигурации | `env` |
 | конфигурация | слои + флаги + `--config` | слои + `CODELAB_*` | без файлов (`scripted: true`) |

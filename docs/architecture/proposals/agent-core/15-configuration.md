@@ -137,8 +137,8 @@ final class ConfigPosition { final int line, column; }   // нумерация �
 | новый `lsp.servers.<id>`; любое поле существующего сервера, кроме `enabled = false` (`command`, `args`, `env`, `extensions`, `language_ids`, `root_markers`, `initialization_options`, `settings`) (после MVP) | нет (игнорируется с предупреждением `config.project.untrusted_key`) | да | проект в `trusted_projects` |
 | увеличение лимитов `lsp.*` (после MVP) | нет | да | глобальный конфиг или проект в `trusted_projects` |
 | `${secret:<name>}` в `lsp.servers.*.env` (после MVP) | нет | да | проект в `trusted_projects` |
-| `jobs.enabled = false`; уменьшение `jobs.max_running`, `jobs.max_duration`, `jobs.buffer_bytes`, `jobs.log_max_bytes` (после MVP, §17.9.12) | да | да | — |
-| увеличение лимитов `jobs.*`, `jobs.poll_interval` (после MVP) | нет | да | глобальный конфиг или проект в `trusted_projects` |
+| `jobs.enabled = false`; уменьшение `jobs.max_running`, `jobs.max_duration`, `jobs.buffer_bytes` (change `add-background-jobs`, D12; §17.9.12) | да | да | — |
+| увеличение лимитов `jobs.*`, `jobs.poll_interval` (change `add-background-jobs`; `poll_interval` — с итерации 3) | нет (отбрасывается с `config.project.untrusted_key`) | да | глобальный конфиг или проект в `trusted_projects` |
 | `llm.roles.vision` (после MVP, §17.11.5) | да (как `llm.roles.*`) | да | — |
 | `tools.load`, `tools.mounted`, `tools.edit.anchors`; `enabled = false` и уменьшение лимитов `tools.read.*`, `tools.inspect_image.*`, `tools.checkpoint.*`, `tools.history.*`; `tools.ask.enabled = false`, уменьшение `tools.ask.timeout` (конечное значение поверх `null`); `memory.enabled = false`, `memory.inject = false`, уменьшение `memory.*` (после MVP, §17.11.10) | да | да | — |
 | увеличение лимитов `tools.read.*`, `tools.inspect_image.*`, `tools.checkpoint.*`, `tools.history.*`, `memory.*`; `tools.ask.enabled = true` поверх `false` нижнего слоя, увеличение `tools.ask.timeout` (в том числе `null`) (после MVP) | нет | да | глобальный конфиг или проект в `trusted_projects` |
@@ -218,6 +218,33 @@ Q16, Q17). «Доверенный проект» не означает «отд�
 (`ignored: trusted_projects is read only from the global config`), а в слое `--config` — ошибка. Ключ из слоя 3 (и из слоя 4 недоверенного проекта), который
 требует доверия, без него не ошибка, а предупреждение `config.project.untrusted_key` с именем
 ключа: репозиторий не может сломать запуск, но и не может расширить права агента.
+
+**Доверие: порядок перевода** (design.md change `unify-host-paths`, D6 «Доверие: порядок
+перевода»). Элементы `trusted_projects` и корень проекта сравниваются с каноническим `cwd` сессии
+в **путях ядра** (§4.4.1), поэтому загрузчик переводит их через `HostPaths`. Каждый строковый
+элемент глобального слоя проходит шаги чистой функции адаптера `canonicalTrustedEntry(entry, home:,
+hostPaths:, resolve:)` (`resolve` — шов «раскрыть ссылки пути хоста», в рабочем коде
+`Directory(p).resolveSymbolicLinksSync()`) строго в этом порядке:
+
+1. раскрыть `~` и `~/…` (`HOME`, затем `USERPROFILE`);
+2. `hostPaths.toCore` строки шага 1 — **до** обращения к диску. Отказ `unc`, `device` или
+   `invalidSegment` — элемент отбрасывается с предупреждением `config.trusted_projects.unsupported_path`
+   (`ignored: UNC and device paths are not supported` или `ignored: invalid Windows path segment`),
+   конфиг остаётся валидным. Любой другой отказ (`empty`, `nul`, `notAbsolute`, `rootRelative`,
+   `driveRelative`) — проблема `expected an absolute path` на `trusted_projects[i]` с позицией
+   элемента, тем же текстом и видом, что у ядра. `resolve` в обоих случаях не вызывается;
+3. только после `Ok` — `resolve` строки шага 1; не существует — элемент остаётся путём ядра шага 2;
+4. результат `resolve` — через `hostPaths.toCoreResolved`; отказ (junction на UNC, том без буквы) —
+   элемент отбрасывается с тем же предупреждением (fail-closed: доверия нет).
+
+Отклонённый элемент в `CoreConfig.trustedProjects` не попадает. Порядок «`toCore` до диска» важен
+для безопасности: иначе состояние процесса решало бы, какому каталогу агент доверяет, — `C:work`
+раскрылся бы от текущего каталога диска, `\work` — от корня текущего диска, `\\?\C:\proj` дал бы
+`C:\proj`, а на POSIX относительный `proj` — от текущего каталога процесса, и существующий каталог
+стал бы доверенным. Проверку формы делает адаптер: только он знает стиль хоста. Ядро
+(`_trustedProjectsPaths`) держит вторую линию для слоёв не из `ConfigLoader` — `isAbsolutePath`
+ядра принимает только пути ядра `/…` (§4.4.1). Перевод корня проекта и формы `cwd`
+`loadForProject` — §4.4.1, «Границы перевода».
 
 **Ссылки проектных файлов** (с этапа 8.10, задача 8.5; design.md change
 `add-config-writer-and-reload`, D5, п. 5, D7). Перед чтением слоёв 3 и 4 загрузчик берёт реальный
@@ -494,7 +521,7 @@ api_key_secret are mutually exclusive`: конфликт источников (�
 | `default_timeout` | duration | `"120s"` | таймаут `exec` без явного аргумента |
 | `max_timeout` | duration | `"30m"` | верхняя граница аргумента `timeout` |
 | `secrets` | `{env, secret}`[] | `[]` | секреты, которые передаются командам переменными окружения: `env` — имя переменной (`^[A-Z_][A-Z0-9_]*$`), `secret` — имя секрета `SecretStore` (правило `SecretNames`, §17.5.2); значения редактируются (§12.4) |
-| `local_fallback` | bool | `false` | `agent-serve`: исполнять локально, если клиент не объявил `terminal` |
+| `local_fallback` | bool | `false` | Схема распознаёт ключ, но `serve` его не применяет. Локальное исполнение включает только явный флаг (§15.6) |
 
 **`exec.env`** — постоянные переменные окружения команд (`NAME: value`), поверх базового
 набора §4.5 (`PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR`, `SHELL` из окружения хоста и
@@ -571,9 +598,30 @@ web-инструменты: `enabled` (`false` — capability `network` off), `f
 `drain_timeout` (`"60s"`); фоновый режим (§17.3.8) — `background` (`true`), `max_background`
 (`4`, `0..8`), `auto_wake` (`true`), `max_wakes` (`3`). Подробно — §17.3.10.
 
-**`jobs`** (после MVP, §17.9.12) — фоновые команды: `enabled` (`true`), `max_running` (`4`),
-`max_duration` (`"8h"`), `buffer_bytes` (`1048576`), `log_max_bytes` (`16777216`), `poll_interval`
-(`"5s"`). Подробно — §17.9.12.
+**`jobs`** (§17.9.12; change `add-background-jobs`, D12) — фоновые команды. Раздел перестаёт быть
+разделом «после MVP» целиком: его ключи проверяются по схеме и применяются по итерациям change.
+
+| Ключ | Тип | По умолчанию | Диапазон | Итерация | Применение |
+|---|---|---|---|---|---|
+| `jobs.enabled` | bool | `true` | — | 1 | после перезапуска агента; реестр — `shared`, `restartRequired: true` |
+| `jobs.max_running` | int | `4` | 1–16 | 1 | фиксируется при открытии сессии: действует для сессий, открытых после загрузки; реестр — `fileOnly` |
+| `jobs.max_duration` | duration | `"8h"` | 1m–168h | 1 | фиксируется при открытии сессии (описание `timeout` в схеме `exec`); идущие задачи сохраняют свой срок; `fileOnly` |
+| `jobs.buffer_bytes` | int | `1048576` | 65536–16777216 | 1 | фиксируется при открытии сессии; идущие задачи сохраняют свой буфер; `fileOnly` |
+| `jobs.poll_interval` | duration | `"5s"` | 1s–60s | 3 | внешний режим (опрос `terminal/output`, §17.9.8); в схеме с задачи 3.4; недоверенный проект его не задаёт (`config.project.untrusted_key`), доверенный — задаёт; фиксируется при открытии сессии; `fileOnly` |
+| `jobs.log_max_bytes` | int | `16777216` | — | — | не применяется: ключ с `applied: false`, явное значение даёт `config.key.not_applied`. Журнала вывода в каталоге выноса в change нет (D1: §17.4 не реализован); вывод задачи хранится только в кольце `buffer_bytes` |
+
+Верхняя граница `jobs.max_duration` пишется `168h`: разборщик длительностей знает только `ms`, `s`, `m`,
+`h`, суффикса суток нет. Типизированный вид — `CoreConfig.jobs` типа `JobsConfig {enabled, maxRunning,
+maxDuration, bufferBytes, pollInterval}`, как `SubagentsConfig`. `jobs.enabled` после `reloadConfig` попадает в
+`restartRequiredKeys`, а применённый снимок до перезапуска сохраняет прежнее значение.
+
+Значение вне диапазона или неверного типа даёт `ConfigIssue` с путём ключа, строкой и столбцом;
+как у `subagents` и любой проблемы загрузки, снимка нет (`config: null`): умолчание молча не
+подставляется (требование `agent-configuration` «Раздел jobs» change).
+`min`/`max` дескрипторов `SettingsRegistry` совпадают со схемой. `jobs.enabled: false` не
+выключает capability `backgroundJobs` в `CorePlan`: это решение сессии с логом `job.session_off`
+`reason: config_disabled` (§10.8). Выключение capability целиком — `profile.<name>.background_jobs: off`.
+Подробно — §17.9.12.
 
 **`hooks`** (после MVP, §17.14.2.4) — `enabled` (`true`), `default_timeout` (`"10s"`, `1s..120s`),
 `max_output_bytes` (`8192`, `1024..65536`), списки `before_tool` и `after_tool`: `name`, `command`,
@@ -675,7 +723,8 @@ snake_case, значения — `"off"` или список транспорт�
 читатель YAML 1.1 не принял его за логическое значение); `skills = "off"` — известная capability
 (change `add-agent-skills`, §17.2). После MVP — также `network = "off"`
 (§17.1.5), `language_servers = "off"` (§17.8.10), `background_jobs = "off"`
-(§17.9.12), `memory = "off"`, `user_questions = "off"` (§17.11) и `user_hooks = "off"` (§17.14.2).
+(§17.9.12; с change `add-background-jobs` — известная capability, сужает без
+`config.key.not_applied`), `memory = "off"`, `user_questions = "off"` (§17.11) и `user_hooks = "off"` (§17.14.2).
 `<name>` — только встроенные профили (§10.4), другое имя — `unknownKey`; неизвестная capability —
 `unknownKey`, capability после MVP — `config.key.not_applied`. Расширение — `HostWiringException`,
 который загрузчик переводит в ошибку с ключом `profile.<name>.<capability>` (ревью итерации 1
@@ -744,9 +793,11 @@ loadConfig(cwd, env, flags):
      после MVP: sessions.lease.stale_after ≥ 3 × sessions.lease.heartbeat (§17.6.12);
        steering: max_steps ≥ 1, 1 ≤ max_pending ≤ max_steps, 1024 ≤ max_bytes ≤ 1048576;
        steering.yield_long_tools требует jobs.enabled (§17.9.7, §17.9.12);
-       jobs: 1 ≤ max_running ≤ 16, 1m ≤ max_duration ≤ 7d, 65536 ≤ buffer_bytes ≤ 16777216,
-         log_max_bytes = 0 или 1048576 ≤ log_max_bytes ≤ tools.spill.max_session_bytes,
-         1s ≤ poll_interval ≤ 60s;
+       jobs (change add-background-jobs, D12): диапазоны max_running, max_duration, buffer_bytes
+         (с итерации 3 — poll_interval) проверяются схемой ключа (§15.4, «jobs»): нарушение —
+         ConfigIssue и значение по умолчанию, а не ConfigException; log_max_bytes не применяется
+         (config.key.not_applied), поэтому проверка log_max_bytes ≤ tools.spill.max_session_bytes
+         откладывается до change журнала вывода (§17.4, §17.9.4);
        lsp: диапазоны §17.8.10; одно расширение у двух включённых lsp.servers → ConfigException
        providers (§17.10.12): preset известен; kind согласован с пресетом; auth: oauth без oauth
          в пресете → ConfigException("providers.<id>.auth: preset <p> has no sign-in");
@@ -786,9 +837,11 @@ loadConfig(cwd, env, flags):
 `agent.summary_model`, `permissions.timeout`, `model_catalog.*`, `providers.*.list_models*`,
 `logging.trace*`, `redact.*` и др.), проверяется по схеме, а явно заданный даёт одно предупреждение
 `config.key.not_applied {key, source}` на каждый явно заданный лист за загрузку; значение по умолчанию предупреждения не
-даёт. Раздел верхнего уровня «после MVP» (`llm`, `images`, `subagents`, `jobs`, `hooks`,
+даёт. Раздел верхнего уровня «после MVP» (`llm`, `images`, `subagents`, `hooks`,
 `plugins`, `a2a`, `memory`, `steering`, `lsp` и др.; `secrets` получил схему в 8.9, `config` — в 8.10, D7 change `add-config-writer-and-reload`, `skills` — в change `add-agent-skills`, кроме подраздела `skills.operative`) распознаётся по имени и
-даёт то же предупреждение без проверки типов: его схему введёт change, который добавит потребителя.
+даёт то же предупреждение без проверки типов: его схему введёт change, который добавит потребителя
+(`jobs` получает схему в change `add-background-jobs`, кроме `jobs.log_max_bytes`, который остаётся
+ключом с `applied: false`).
 Ключ, которого нет ни в схеме, ни в списке разделов после MVP, — `unknownKey` (CFG-1). Ошибка на
 документированном ключе сломала бы старт пользователю, который следует документу, а тихий приём
 противоречил бы CFG-1; предупреждение называет ключ и источник и запуск не ломает. Разделы
@@ -869,6 +922,10 @@ skills (§17.2.2); набор и типы полей frontmatter задают и
 
 ## 15.6. Переменные окружения и флаги
 
+> Команда `serve` принимает `--local-exec` вместе с одним или несколькими
+> флагами `--workspace-root <dir>` (`add-agent-remote-exec`).
+> Ошибки корней, привязки вне loopback и короткий токен дают код `64`.
+
 | Переменная | Флаг | Ключ |
 |---|---|---|
 | `CODELAB_HOME` | — | корень состояния; по умолчанию `~/.codelab`. Значение `~` или `~/…` (тильду не раскрыла оболочка: unit launchd/systemd, `env` профиля, кавычки) раскрывается в домашний каталог — `HOME`, иначе `USERPROFILE`, — тем же правилом, что `trusted_projects` (§15.3). Прочие формы с `~` в начале (`~user/…`, `~\…`) — ошибка использования `CODELAB_HOME: ~user is not supported, use an absolute path`, код `64`; `~`/`~/…` без домашнего каталога — ошибка использования `CODELAB_HOME: cannot expand ~ without HOME or USERPROFILE, use an absolute path`, код `64`; одинаково у агента и CLI. Пустое значение — как незаданное. Со сценарием `--llm-script` `$CODELAB_HOME` не читается, поэтому значение не раскрывается и не проверяется (кода `64` нет, D16). Одно правило у `codelabHomeOf` (агент) и `CodelabHome` (CLI) (change `add-agent-project-files`, D17) |
@@ -878,6 +935,8 @@ skills (§17.2.2); набор и типы полей frontmatter задают и
 | — | `--base-url <url>` (с этапа 4) | `providers.cli.base_url` |
 | `CODELAB_API_KEY` | — (с этапа 4) | ключ провайдера `cli`: `providers.cli.api_key_env = "CODELAB_API_KEY"`, только если переменная задана и непуста (иначе провайдер без ключа, как Ollama и LM Studio на этапе 4); значение в флаги и логи не попадает |
 | — | `--llm-script <file.json>` (с этапа 4, только тесты) | вместо провайдера — `ScriptedStreamFunction` из файла `{"llm": {...}}` формата §14.7; провайдер `scripted`, `--model` — его модели; слои 2–4 (`$CODELAB_HOME` и проектные файлы) не читаются — конфиг подаётся явно `--config`, окружением и флагами; в справке бинаря скрыт |
+| — | `--local-exec` | `serve --stdio` или `serve --ws` запускает команды и работает с файлами на машине агента. Для WebSocket только loopback (до и после привязки), токен из переменной `--token-env` минимум 32 байта UTF-8 |
+| — | `--workspace-root <dir>` | Обязателен хотя бы один существующий каталог, флаг повторяем. Относительный путь берётся от каталога процесса, обе формы пути до и после раскрытия ссылок приводятся к путям ядра (§13.1) |
 | — | `--sessions-dir <path>` (только тесты, только с `--llm-script`) | корень `JsonlSessionStore` сессий сценария вместо памяти: `loadSession` и `session/list` объявлены, `$CODELAB_HOME` не трогается; в справке бинаря скрыт (change `add-llm-script-session-store`). Со сценарием это единственный источник журнала: `sessions.dir` и `sessions.fsync` из `--config` не применяются и дают `config.key.not_applied {key, source}` (change `add-agent-configuration`, D4) |
 | `CODELAB_PERMISSION_MODE` | `--permission-mode <mode>` | `permissions.mode` (`plan`, `ask`, `standard`, `accept-edits`, `bypass`); флаг допускает `autopilot` |
 | `CODELAB_PROFILE` | `--profile <name>` | профиль хоста (`agent-serve` у бинаря) |
@@ -888,7 +947,6 @@ skills (§17.2.2); набор и типы полей frontmatter задают и
 | — | `--system-prompt-file <path>` | `prompts.system` (перекрывает и `prompts.system_text`) |
 | — | `--append-system-prompt <text>` | `prompts.append_system_text` (перекрывает и `prompts.append_system`) |
 | `CODELAB_MAX_STEPS` | `--max-steps <n>` (`codelab-agent serve`, этап 8.5) | `budget.max_steps`; флаг — целое `≥ 1`, иначе ошибка использования; нечисловая переменная — проблема `budget.max_steps` |
-| — | `--local-exec` | `exec.local_fallback = true` |
 | — | `--cwd <path>` | `cwd` для `codelab -p` |
 | — | `--role <role>=<provider/model>` (после MVP, L-10; можно повторять; в том числе `--role vision=<provider/model>`, §17.11.5) | `llm.roles.<role>.models = ["<provider/model>"]` на прогон |
 | — | `--drain-timeout <duration>` (после MVP, только `codelab -p`, H-05) | `subagents.drain_timeout` (§17.3.9); `0` — не ждать |

@@ -988,6 +988,36 @@
       }
     }
   },
+  "toolCallTerminalExitedWithCode": "Exited with code {code}",
+  "@toolCallTerminalExitedWithCode": {
+    "description": "Заголовок блока терминала в строке вызова: процесс вышел с кодом. Плейсхолдер code — код выхода.",
+    "placeholders": {
+      "code": {
+        "type": "int"
+      }
+    }
+  },
+  "toolCallTerminalTerminatedBy": "Terminated by {signal}",
+  "@toolCallTerminalTerminatedBy": {
+    "description": "Заголовок блока терминала в строке вызова: процесс завершён сигналом. Плейсхолдер signal — имя сигнала как есть (SIGTERM).",
+    "placeholders": {
+      "signal": {
+        "type": "String"
+      }
+    }
+  },
+  "toolCallTerminalUnavailable": "Output unavailable",
+  "@toolCallTerminalUnavailable": {
+    "description": "Заголовок блока терминала в строке вызова: вывода у клиента нет (загруженная сессия, процесс забыт)."
+  },
+  "toolCallTerminalOutputOmitted": "Earlier output omitted",
+  "@toolCallTerminalOutputOmitted": {
+    "description": "Пометка блока терминала в строке вызова: начало вывода обрезано по пределу."
+  },
+  "toolCallStopBackground": "Stop",
+  "@toolCallStopBackground": {
+    "description": "Кнопка в строке вызова: остановить фоновую задачу вызова (change stream-background-job-output, D21)."
+  },
   "terminalFailureShellNotFound": "Shell not found",
   "@terminalFailureShellNotFound": {
     "description": "Тег вкладки терминала: исполняемого файла оболочки нет."
@@ -1040,6 +1070,10 @@
   "projectFilesRefresh": "Refresh",
   "@projectFilesRefresh": {
     "description": "Кнопка панели Files: перечитать дерево."
+  },
+  "projectFilesChangesNotTracked": "Changes are not tracked",
+  "@projectFilesChangesNotTracked": {
+    "description": "Строка панели Files рядом с Refresh: наблюдение за частью папок не работает (сверх лимита или сбой ОС), изменения видны только по Refresh. Не ошибка листинга."
   },
   "projectFilesSelectFile": "Select a file to preview it.",
   "@projectFilesSelectFile": {
@@ -1490,6 +1524,47 @@
   "addProfileArgumentsNote": "Parsed like a shell: quotes and escapes work.",
   "@addProfileArgumentsNote": {
     "description": "Пояснение под полем аргументов."
+  },
+  "shellRemoteProject": "Remote · {path}",
+  "@shellRemoteProject": {
+    "description": "Удалённый проект. Удалённо · {path}",
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "shellRemoteApproval": "Runs on the agent machine",
+  "@shellRemoteApproval": {
+    "description": "Удалённый проект. Выполняется на машине агента"
+  },
+  "shellRemoteUnavailable": "Choose another profile in Connection settings.",
+  "@shellRemoteUnavailable": {
+    "description": "Удалённый проект. Выберите другой профиль в настройках подключения."
+  },
+  "shellSwitchWorkspace": "Switching projects closes all sessions and discards drafts and queued prompts. Remote tasks may keep running.",
+  "@shellSwitchWorkspace": {
+    "description": "Удалённый проект. Смена проекта закроет сессии и удалит черновики и очередь сообщений. Удалённые задачи могут продолжить работу."
+  },
+  "addProfileWorkspace": "Project",
+  "@addProfileWorkspace": {
+    "description": "Удалённый проект. Проект"
+  },
+  "addProfileRemote": "Use a folder on the agent machine",
+  "@addProfileRemote": {
+    "description": "Удалённый проект. Использовать папку на машине агента"
+  },
+  "addProfileRemotePath": "Remote folder",
+  "@addProfileRemotePath": {
+    "description": "Удалённый проект. Удалённая папка"
+  },
+  "addProfileRemoteNote": "The agent must handle files and commands. Update CLI and Desktop together and back up profiles.json before saving. Older versions cannot read the file.",
+  "@addProfileRemoteNote": {
+    "description": "Удалённый проект. Агент должен сам работать с файлами и командами. Перед сохранением обновите CLI и Desktop вместе и сделайте копию profiles.json. Старые версии не смогут прочитать файл."
+  },
+  "addProfileRemoteError": "Enter an absolute folder path below the root without . or .. segments.",
+  "@addProfileRemoteError": {
+    "description": "Удалённый проект. Введите абсолютный путь к папке ниже корня без сегментов . и .."
   },
   "addProfileRunInProject": "Run in the project folder",
   "@addProfileRunInProject": {
@@ -2812,6 +2887,14 @@
   "@agentSettingDescription_subagents_cancel_grace": {
     "description": "Строка блока Agent defaults страницы General: описание ключа конфигурации агента `subagents.cancel_grace`. Текст совпадает с реестром настроек агента; ключ конфигурации не переводится."
   },
+  "agentSettingLabel_jobs_enabled": "Background commands",
+  "@agentSettingLabel_jobs_enabled": {
+    "description": "Строка блока Agent defaults страницы General: подпись ключа конфигурации агента `jobs.enabled`. Текст совпадает с реестром настроек агента; ключ конфигурации не переводится."
+  },
+  "agentSettingDescription_jobs_enabled": "Let the agent run commands in the background (needs a restart).",
+  "@agentSettingDescription_jobs_enabled": {
+    "description": "Строка блока Agent defaults страницы General: описание ключа конфигурации агента `jobs.enabled`. Текст совпадает с реестром настроек агента; ключ конфигурации не переводится."
+  },
   "agentSettingLabel_compaction_enabled": "Automatic compaction",
   "@agentSettingLabel_compaction_enabled": {
     "description": "Строка блока Agent defaults страницы General: подпись ключа конфигурации агента `compaction.enabled`. Текст совпадает с реестром настроек агента; ключ конфигурации не переводится."
@@ -2995,6 +3078,14 @@
   "@settingsGeneralReopenDescription": {
     "description": "Пояснение строки «Reopen the last project and its tabs»."
   },
+  "settingsGeneralWatchLimitTitle": "Limit watched folders",
+  "@settingsGeneralWatchLimitTitle": {
+    "description": "Подпись строки страницы General: максимум одновременно наблюдаемых папок панели Files (числовое поле, 1–1024, по умолчанию 256)."
+  },
+  "settingsGeneralWatchLimitDescription": "The Files pane watches at most this many open folders for live updates; the rest refresh on demand.",
+  "@settingsGeneralWatchLimitDescription": {
+    "description": "Пояснение строки «Limit watched folders»."
+  },
   "settingsGeneralStartupSaveFailed": "Couldn't save this setting. The previous value applies at the next start.",
   "@settingsGeneralStartupSaveFailed": {
     "description": "Предупреждение на странице General, когда значение настройки запуска не удалось записать; кнопка Retry повторяет запись."
@@ -3095,7 +3186,7 @@
   "@settingsSearchKeywordsSkillsAndExtensions": {
     "description": "Ключевые слова поиска «Find a setting» для страницы Skills & extensions: слова и короткие фразы через запятую, запятой внутри слова нет, пробелы по краям отбрасываются. Перевод — по глоссарию, строчными буквами; число и порядок слов в переводе не обязаны совпадать с английскими; слова другой страницы не добавлять. Ключи конфигурации, имена протоколов и файлов (stdio, websocket, mcp, agents.md) не переводятся и в перевод не включаются: английские слова ищутся всегда."
   },
-  "settingsSearchKeywordsGeneral": "language, budget, steps, compaction, subagent, log level, startup, reopen, ignored, about, version, license, diagnostics, telemetry",
+  "settingsSearchKeywordsGeneral": "language, budget, steps, compaction, subagent, log level, startup, reopen, ignored, watch, limit, about, version, license, diagnostics, telemetry, keep awake, sleep",
   "@settingsSearchKeywordsGeneral": {
     "description": "Ключевые слова поиска «Find a setting» для страницы General: слова и короткие фразы через запятую, запятой внутри слова нет, пробелы по краям отбрасываются. Перевод — по глоссарию, строчными буквами; число и порядок слов в переводе не обязаны совпадать с английскими; слова другой страницы не добавлять. Ключи конфигурации, имена протоколов и файлов (stdio, websocket, mcp, agents.md) не переводятся и в перевод не включаются: английские слова ищутся всегда."
   },
@@ -3110,6 +3201,10 @@
   "settingsGeneralGroupSubagents": "Subagents",
   "@settingsGeneralGroupSubagents": {
     "description": "Подзаголовок группы строк Agent defaults: раздел реестра Subagents (ключи subagents.*). Английский текст равен имени раздела реестра."
+  },
+  "settingsGeneralGroupBackgroundJobs": "Background jobs",
+  "@settingsGeneralGroupBackgroundJobs": {
+    "description": "Подзаголовок группы строк Agent defaults: раздел реестра Background jobs (jobs.enabled; остальные ключи jobs.* правятся в файле). Английский текст равен имени раздела реестра."
   },
   "settingsGeneralGroupLogging": "Logging",
   "@settingsGeneralGroupLogging": {
@@ -6004,5 +6099,62 @@
   "settingsKeyboardWhereProtocolLog": "Protocol pane, Log view",
   "@settingsKeyboardWhereProtocolLog": {
     "description": "Колонка «Где»: вид Log панели Protocol."
+  },
+  "sessionRenameTitle": "Rename session",
+  "@sessionRenameTitle": {
+    "description": "Заголовок диалога переименования сессии из сайдбара."
+  },
+  "sessionRenameFieldPlaceholder": "Session title",
+  "@sessionRenameFieldPlaceholder": {
+    "description": "Подсказка поля заголовка в диалоге переименования сессии."
+  },
+  "sessionRenameConfirm": "Rename",
+  "@sessionRenameConfirm": {
+    "description": "Кнопка подтверждения переименования сессии. Недоступна при пустом заголовке."
+  },
+  "sessionRenameFailed": "Couldn't rename this session.",
+  "@sessionRenameFailed": {
+    "description": "InfoBar диалога переименования: сбой. Текст исключения и пути не показываются."
+  },
+  "sessionDeleteTitle": "Delete session?",
+  "@sessionDeleteTitle": {
+    "description": "Заголовок диалога удаления сессии."
+  },
+  "sessionDeleteBody": "Delete “{title}”? This can't be undone: the session log is erased.",
+  "@sessionDeleteBody": {
+    "description": "Текст диалога удаления сессии. Плейсхолдер title — заголовок сессии пользователя, не переводить. Предупреждение о необратимости не смягчать.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "sessionDeleteConfirm": "Delete",
+  "@sessionDeleteConfirm": {
+    "description": "Кнопка подтверждения удаления сессии (не получает фокус по умолчанию)."
+  },
+  "sessionDeleteBusy": "Cancel the running turn before deleting this session.",
+  "@sessionDeleteBusy": {
+    "description": "InfoBar диалога удаления: в сессии идёт ход (агент ответил sessionBusy)."
+  },
+  "sessionDeleteFailed": "Couldn't delete this session.",
+  "@sessionDeleteFailed": {
+    "description": "InfoBar диалога удаления: прочий сбой. Текст исключения и пути не показываются."
+  },
+  "settingsGeneralKeepAwakeTitle": "Keep the computer awake while a session is working",
+  "@settingsGeneralKeepAwakeTitle": {
+    "description": "Заголовок строки настройки запрета сна на странице General."
+  },
+  "settingsGeneralKeepAwakeDescription": "On: prevent system sleep while a session's turn is running. Off: let the system sleep as usual.",
+  "@settingsGeneralKeepAwakeDescription": {
+    "description": "Пояснение строки запрета сна на странице General."
+  },
+  "settingsGeneralKeepAwakeUnsupported": "Not available on this platform.",
+  "@settingsGeneralKeepAwakeUnsupported": {
+    "description": "Пояснение недоступной строки запрета сна: платформа не поддерживает wake lock."
+  },
+  "settingsGeneralKeepAwakeSaveFailed": "Couldn't save this setting.",
+  "@settingsGeneralKeepAwakeSaveFailed": {
+    "description": "Предупреждение строки запрета сна: запись не удалась; рядом кнопка Retry. Переключатель остаётся в выбранном положении."
   }
 }
