@@ -182,6 +182,32 @@ void main() {
     expect(textOf(outcome), startsWith('Stopped background job ${j.id}'));
   });
 
+  test('память заполнена задачами с неподтверждёнными уведомлениями: результат '
+      'job_kill несёт хвост, хотя сама задача уже забыта '
+      '(bound-background-job-memory, D3)', () async {
+    // Забыть можно только остановленную моделью: у неё нет уведомления, а
+    // остальные 32 закреплены своими.
+    for (var i = 0; i < JobManager.maxFinishedJobs; i++) {
+      final (_, process) = await startJob(h);
+      await process.exit(exitCode: 0);
+      await pumpEventQueue();
+    }
+    final (j, p) = await startJob(h);
+    p.emit('ready\n');
+    await pumpEventQueue();
+
+    final outcome = await h.run('job_kill', {'id': j.id});
+
+    expect(outcome.outcome, ToolOutcome.completed);
+    expect(
+      textOf(outcome),
+      'Stopped background job ${j.id} (flutter run) after 0.0 s.\n'
+      'Last output:\nready',
+    );
+    expect(h.jobs!.lookup(j.id), isNull, reason: 'предел 32 соблюдён');
+    expect(h.jobs!.list(), hasLength(JobManager.maxFinishedJobs));
+  });
+
   test('a second job_kill of the same job says it is not running', () async {
     final (j, p) = await startJob(h);
     await h.run('job_kill', {'id': j.id}, id: 'k1');

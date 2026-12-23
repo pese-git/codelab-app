@@ -124,20 +124,12 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
         path: hostPath,
         content: content,
       ),
+      // Таймаут записи не значит, что её не было: модель узнаёт об этом из
+      // текста (§13.9).
+      timeoutNote: 'the write may have completed',
     );
     return switch (result) {
       Ok() => const Ok(null),
-      // Таймаут записи не значит, что её не было: модель узнаёт об этом из
-      // текста (§13.9).
-      Err(error: FileError(code: FileErrorCode.io, :final message?))
-          when message.contains('timed out') =>
-        Err(
-          FileError(
-            FileErrorCode.io,
-            abs,
-            '$message; the write may have completed',
-          ),
-        ),
       Err(:final error) => Err(error),
     };
   }
@@ -158,59 +150,29 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
     String command,
     ExecOptions options,
   ) async {
-    if (!_link.capabilities.terminal) {
-      return const Err(
-        ExecError(
-          ExecErrorCode.shellUnavailable,
-          message: 'the client does not support terminals',
-        ),
-      );
-    }
-    final cwdHost = _paths.tryPath(
-      _absolute(options.cwd),
-      'terminal/create.cwd',
-    );
-    if (cwdHost == null) {
-      return const Err(
-        ExecError(
-          ExecErrorCode.spawnFailed,
-          message: 'path is not representable on this host',
-        ),
-      );
+    final String cwdHost;
+    switch (_terminalCwd(options.cwd)) {
+      case Ok(:final value):
+        cwdHost = value;
+      case Err(:final error):
+        return Err(error);
     }
     final started = _clock.now();
     final sessionId = acp.SessionId(_link.sessionId);
     final acp.TerminalId terminal;
-    try {
-      final created = await _link.requests.request(
-        acp.acpTerminalCreate,
-        acp.CreateTerminalRequest(
-          sessionId: sessionId,
-          command: '/bin/sh',
-          args: ['-c', command],
-          env: [
-            for (final MapEntry(:key, :value) in options.env.entries)
-              acp.EnvVariable(name: key, value: value),
-          ],
-          cwd: cwdHost,
-          outputByteLimit: options.outputByteLimit,
-        ),
-        prefix: 'term',
-        timeout: _timeouts.terminalCreate,
-        cancel: options.cancel,
-      );
-      terminal = acp.acpTerminalCreate.decodeResult(created).terminalId;
-    } on ClientCallCancelled {
-      return Err(
-        ExecError(
-          ExecErrorCode.aborted,
-          duration: _clock.now().difference(started),
-        ),
-      );
-    } on ClientCallFailure catch (failure) {
-      return Err(
-        ExecError(ExecErrorCode.spawnFailed, message: _describe(failure)),
-      );
+    switch (await _createTerminal(
+      _link.requests,
+      sessionId,
+      command,
+      cwdHost: cwdHost,
+      env: options.env,
+      outputByteLimit: options.outputByteLimit,
+      cancel: options.cancel,
+    )) {
+      case Ok(:final value):
+        terminal = value;
+      case Err(:final error):
+        return Err(error);
     }
     try {
       if (options.onTerminal case final onTerminal?) {
@@ -237,6 +199,95 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
       // ENV-7: терминал освобождается на любом пути, включая ошибки,
       // таймаут и отмену.
       await _release(sessionId, terminal);
+    }
+  }
+
+  /// Рабочая папка команды в виде хоста клиента — общая проверка [exec] и
+  /// фонового `spawn` до первого запроса `terminal/*`: клиент объявил
+  /// терминалы, а путь представим на его хосте.
+  Result<String, ExecError> _terminalCwd(String cwd) {
+    if (!_link.capabilities.terminal) {
+      return const Err(
+        ExecError(
+          ExecErrorCode.shellUnavailable,
+          message: 'the client does not support terminals',
+        ),
+      );
+    }
+    final host = _paths.tryPath(_absolute(cwd), 'terminal/create.cwd');
+    return host == null
+        ? const Err(
+            ExecError(
+              ExecErrorCode.spawnFailed,
+              message: 'path is not representable on this host',
+            ),
+          )
+        : Ok(host);
+  }
+
+  /// `terminal/create` с командой в `/bin/sh -c`; отказ, отмена и ответ
+  /// неверной формы — значение `ExecError` (ENV-1).
+  ///
+  /// Почему общий: [exec] и фоновый `spawn` создают терминал одинаково, и
+  /// разбор ошибок не должен расходиться.
+  ///
+  /// Как использовать: [requests] передаёт вызывающий — фоновый терминал
+  /// привязан к соединению, которое его создало (D15.1). С [cancel] отмена
+  /// даёт `aborted`; фон его не передаёт. `terminal/release` — забота
+  /// вызывающего и только после `Ok`: при `Err` принятого `terminalId` нет.
+  Future<Result<acp.TerminalId, ExecError>> _createTerminal(
+    ClientRequests requests,
+    acp.SessionId sessionId,
+    String command, {
+    required String cwdHost,
+    required Map<String, String> env,
+    required int? outputByteLimit,
+    Map<String, Object?>? meta,
+    CancelToken? cancel,
+  }) async {
+    final started = _clock.now();
+    try {
+      final response = await requests.request(
+        acp.acpTerminalCreate,
+        acp.CreateTerminalRequest(
+          sessionId: sessionId,
+          command: '/bin/sh',
+          args: ['-c', command],
+          env: [
+            for (final MapEntry(:key, :value) in env.entries)
+              acp.EnvVariable(name: key, value: value),
+          ],
+          cwd: cwdHost,
+          outputByteLimit: outputByteLimit,
+          meta: meta,
+        ),
+        prefix: 'term',
+        timeout: _timeouts.terminalCreate,
+        cancel: cancel,
+      );
+      // `pid` из ответа не читается: версия 1 его не использует (design.md
+      // change `stream-background-job-output`, D4, Q4).
+      return Ok(acp.acpTerminalCreate.decodeResult(response).terminalId);
+    } on ClientCallCancelled {
+      return Err(
+        ExecError(
+          ExecErrorCode.aborted,
+          duration: _clock.now().difference(started),
+        ),
+      );
+    } on ClientCallFailure catch (failure) {
+      return Err(
+        ExecError(ExecErrorCode.spawnFailed, message: _describe(failure)),
+      );
+    } on acp.JsonRpcProtocolException catch (error) {
+      // Ответ неверной формы (например, без `terminalId`): тот же
+      // `spawnFailed`, что и у ошибки запроса, а не исключение наружу.
+      return Err(
+        ExecError(
+          ExecErrorCode.spawnFailed,
+          message: 'malformed terminal/create response: ${error.message}',
+        ),
+      );
     }
   }
 
@@ -367,11 +418,16 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
 
   /// Запрос `fs/*` с таймаутом §13.9 и отменой [abortPending]; отказ
   /// клиента — значение `FileError` (ENV-1).
+  ///
+  /// [timeoutNote] дописывается к тексту, только если клиент не ответил в
+  /// срок. Таймаут узнаётся по типу [ClientTimedOut], а не по тексту: слова
+  /// «timed out» могут прийти и в ответе самого клиента.
   Future<Result<Object?, FileError>> _fsRequest<P extends Object>(
     String path,
     acp.AcpMethodDefinition<P, Object> method,
-    P params,
-  ) async {
+    P params, {
+    String? timeoutNote,
+  }) async {
     final abort = CancelTokenSource();
     _fsInFlight.add(abort);
     try {
@@ -389,6 +445,14 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
         rejected.error.code == acp.acpResourceNotFoundCode
             ? FileError(FileErrorCode.notFound, path, rejected.error.message)
             : FileError(FileErrorCode.io, path, rejected.error.message),
+      );
+    } on ClientTimedOut catch (timeout) {
+      return Err(
+        FileError(
+          FileErrorCode.io,
+          path,
+          timeoutNote == null ? '$timeout' : '$timeout; $timeoutNote',
+        ),
       );
     } on ClientCallFailure catch (failure) {
       return Err(FileError(FileErrorCode.io, path, '$failure'));
@@ -470,25 +534,12 @@ final class AcpClientBackgroundEnv extends AcpClientExecutionEnv
     String command,
     BackgroundExecOptions options,
   ) async {
-    if (!_link.capabilities.terminal) {
-      return const Err(
-        ExecError(
-          ExecErrorCode.shellUnavailable,
-          message: 'the client does not support terminals',
-        ),
-      );
-    }
-    final cwdHost = _paths.tryPath(
-      _absolute(options.cwd),
-      'terminal/create.cwd',
-    );
-    if (cwdHost == null) {
-      return const Err(
-        ExecError(
-          ExecErrorCode.spawnFailed,
-          message: 'path is not representable on this host',
-        ),
-      );
+    final String cwdHost;
+    switch (_terminalCwd(options.cwd)) {
+      case Ok(:final value):
+        cwdHost = value;
+      case Err(:final error):
+        return Err(error);
     }
     // Запросы соединения, создавшего терминал, захватываются здесь: `reattach`
     // подменит `_link.requests` запросами нового соединения, а терминал
@@ -512,48 +563,27 @@ final class AcpClientBackgroundEnv extends AcpClientExecutionEnv
     // поток копил бы очередь до закрытия соединения.
     var created = false;
     try {
-      final response = await requests.request(
-        acp.acpTerminalCreate,
-        acp.CreateTerminalRequest(
-          sessionId: sessionId,
-          command: '/bin/sh',
-          args: ['-c', command],
-          env: [
-            for (final MapEntry(:key, :value) in options.env.entries)
-              acp.EnvVariable(name: key, value: value),
-          ],
-          cwd: cwdHost,
-          outputByteLimit: options.outputByteLimit,
-          meta: streamId == null
-              ? null
-              : {
-                  'codelab': {
-                    terminalEventsKey: {'stream': streamId},
-                  },
+      switch (await _createTerminal(
+        requests,
+        sessionId,
+        command,
+        cwdHost: cwdHost,
+        env: options.env,
+        outputByteLimit: options.outputByteLimit,
+        meta: streamId == null
+            ? null
+            : {
+                'codelab': {
+                  terminalEventsKey: {'stream': streamId},
                 },
-        ),
-        prefix: 'term',
-        timeout: _timeouts.terminalCreate,
-      );
-      // `pid` из ответа не читается: версия 1 его не использует (D4, Q4).
-      terminal = acp.acpTerminalCreate.decodeResult(response).terminalId;
-      created = true;
-    } on ClientCallFailure catch (failure) {
-      return Err(
-        ExecError(
-          ExecErrorCode.spawnFailed,
-          message: AcpClientExecutionEnv._describe(failure),
-        ),
-      );
-    } on acp.JsonRpcProtocolException catch (error) {
-      // Ответ неверной формы (нет `terminalId`): тот же `spawnFailed`, что и у
-      // ошибки запроса, а не исключение из `spawn` (D4).
-      return Err(
-        ExecError(
-          ExecErrorCode.spawnFailed,
-          message: 'malformed terminal/create response: ${error.message}',
-        ),
-      );
+              },
+      )) {
+        case Ok(:final value):
+          terminal = value;
+          created = true;
+        case Err(:final error):
+          return Err(error);
+      }
     } finally {
       if (!created && streamId != null) {
         requests.streams.unregister(streamId);

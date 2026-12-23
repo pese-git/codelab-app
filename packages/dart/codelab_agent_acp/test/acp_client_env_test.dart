@@ -132,6 +132,42 @@ void main() {
       },
     );
 
+    test('no answer to a write says that it may have completed', () async {
+      ch.client.handlers.remove('fs/write_text_file');
+
+      final written = ch.env().writeText('/work/b.txt', 'b');
+      await ch.client.arrival('fs/write_text_file');
+      await ch.clock.elapse(const Duration(seconds: 30));
+
+      expect(
+        await written,
+        isA<Err<void, FileError>>()
+            .having((r) => r.error.code, 'code', FileErrorCode.io)
+            .having(
+              (r) => r.error.message,
+              'message',
+              'client did not answer fs/write_text_file in 30 s (timed out); '
+                  'the write may have completed',
+            ),
+      );
+    });
+
+    test('a client error that mentions "timed out" is passed as is', () async {
+      // Клиент ответил отказом: исход записи известен, пометка о возможной
+      // записи была бы неправдой (§13.9).
+      ch.client.handlers['fs/write_text_file'] = (_) =>
+          throw const ClientFailure(-32603, 'lock timed out');
+
+      final written = await ch.env().writeText('/work/b.txt', 'b');
+
+      expect(
+        written,
+        isA<Err<void, FileError>>()
+            .having((r) => r.error.code, 'code', FileErrorCode.io)
+            .having((r) => r.error.message, 'message', 'lock timed out'),
+      );
+    });
+
     test('a declined capability gives unsupported without a frame', () async {
       final narrow = await ClientChannel.open(
         capabilities: const ClientCapabilities(),
@@ -346,6 +382,26 @@ void main() {
           'code',
           ExecErrorCode.spawnFailed,
         ),
+      );
+      expect(terminalMethods(), ['terminal/create']);
+    });
+
+    test('a create answer without terminalId is spawnFailed', () async {
+      ch.client
+        ..serveTerminals()
+        ..handlers['terminal/create'] = (_) => <String, Object?>{};
+
+      final result = await ch.env().exec('true', ExecOptions(cwd: '/work'));
+
+      expect(
+        result,
+        isA<Err<ExecResult, ExecError>>()
+            .having((r) => r.error.code, 'code', ExecErrorCode.spawnFailed)
+            .having(
+              (r) => r.error.message,
+              'message',
+              startsWith('malformed terminal/create response: '),
+            ),
       );
       expect(terminalMethods(), ['terminal/create']);
     });

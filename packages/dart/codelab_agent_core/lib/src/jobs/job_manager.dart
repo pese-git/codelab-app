@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:meta/meta.dart' show internal;
+
 import '../cancel/cancel_token.dart';
 import '../env/background_shell.dart';
 import '../env/execution_env.dart' show ExecError, ExecErrorCode;
@@ -425,6 +427,44 @@ final class JobManager {
     return _snapshot(job);
   }
 
+  /// Останавливает задачу [id] как [kill] с [JobKillReason.model] и отдаёт её
+  /// последние [tailLines] строк вместе со снимком после остановки.
+  ///
+  /// Почему отдельно от пары [kill] и [read]: остановка моделью уведомления не
+  /// даёт, поэтому при 32 завершённых задачах с неподтверждёнными уведомлениями
+  /// забывается сразу именно она (design.md change
+  /// `bound-background-job-memory`, D3), и [read] после [kill] бросил бы
+  /// `StateError`. Здесь задача удерживается до чтения хвоста, затем предел
+  /// применяется снова.
+  ///
+  /// Как использовать: вызывает только `job_kill`; `@internal` — не часть
+  /// публичного API. Неизвестный [id] — `StateError`. Если сессию закрыли во
+  /// время остановки, вывод уже отпущен и хвост может быть пустым.
+  @internal
+  Future<JobRead> killAndReadTail(
+    JobId id, {
+    required int tailLines,
+    CancelToken? cancel,
+  }) async {
+    final job = _require(id);
+    job.tailReaders++;
+    try {
+      final snapshot = await kill(id, JobKillReason.model, cancel: cancel);
+      final tail = job.sink.tail(tailLines);
+      return JobRead(
+        job: snapshot,
+        text: tail.text,
+        from: tail.from,
+        to: tail.to,
+        total: tail.total,
+        gaps: tail.gaps,
+      );
+    } finally {
+      job.tailReaders--;
+      _retain();
+    }
+  }
+
   /// Закрывает менеджер: останавливает все `running`-задачи параллельно
   /// (`sessionClose`), не дольше [killTimeout] на задачу (D5). Повторный
   /// вызов безвреден; новые запуски после начала закрытия отклоняются.
@@ -762,14 +802,18 @@ final class JobManager {
 
   /// Правила 2-3 (D3): завершённых задач не больше [maxFinishedJobs]. Одна
   /// идемпотентная функция: зовётся при завершении остановки, подтверждении
-  /// уведомления и выходе процесса задачи со сбоем остановки. В [start] она не
-  /// зовётся: число завершённых задач растёт только при завершении.
+  /// уведомления, выходе процесса задачи со сбоем остановки и после чтения
+  /// хвоста в [killAndReadTail]. В [start] она не зовётся: число завершённых
+  /// задач растёт только при завершении.
+  ///
+  /// Если на очереди задача, чей хвост ещё читают, забывание откладывается, а
+  /// не переходит к более поздней: порядок «самая ранняя первой» сохраняется.
   void _retain() {
     while (_order.where(_isFinished).length > maxFinishedJobs) {
       final victim = _earliestEnded(
         _order.where((j) => _isFinished(j) && !_isPinned(j)),
       );
-      if (victim == null) return;
+      if (victim == null || victim.tailReaders > 0) return;
       _forget(victim);
     }
   }
@@ -1223,6 +1267,10 @@ final class _Job {
   JobKillReason? killedBy;
   DateTime? endedAt;
   var cursor = 0;
+
+  /// Сколько вызовов `killAndReadTail` ждут хвост; счётчик, а не флаг:
+  /// параллельные `job_kill` одной задачи не снимают удержание друг друга.
+  var tailReaders = 0;
   final waiters = <Completer<void>>[];
 
   /// Завершается, когда остановка закончена и процесс отпущен.

@@ -795,7 +795,7 @@ job_output(id?, offset?, tail?, wait_seconds):
 ```text
 job_kill(id):
 1  job := lookup(id); нет → текст unknown id (failed); терминальная → текст «not running»
-2  snapshot := await jobs.kill(id, JobKillReason.model):
+2  (snapshot, хвост) := await jobs.killAndReadTail(id)   (причина model):
      a. state := killed; endedAt; таймер maxDuration снят
      b. local: process.kill() — дерево процессов (§4.6, шаг 6); ACP: terminal/kill, затем
         финальный snapshot() в зеркало (§17.9.8), затем terminal/release (finally)
@@ -804,6 +804,10 @@ job_kill(id):
         notice: false} (durable) — ДО результата job_kill
 3  результат: текст остановки с хвостом ≤ 20 строк (ограда по trust)
 ```
+
+Хвост берётся вместе с остановкой, а не отдельным `read`: задача без уведомления не закреплена, и
+при 32 завершённых с неподтверждёнными уведомлениями менеджер забывает её сразу после остановки
+(change `bound-background-job-memory`, D3). До чтения хвоста `killAndReadTail` её удерживает.
 
 Задача, которую остановила сама модель, уведомления не получает (`notice: false`): результат
 `job_kill` уже сообщил итог. Остановка человеком (`/tasks cancel`, доска) и всеми прочими
