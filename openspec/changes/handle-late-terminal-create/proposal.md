@@ -18,6 +18,7 @@
 - **Наблюдаемость.** Новое событие лога `acp.terminal.late_create` (`session_id`, `request_id`, `terminal_id` при наличии, `outcome`: `release`, `rejected`, `malformed`, `evicted`). Команда, аргументы, `cwd` и `env` в лог не попадают: в `env` лежат секреты `exec.secrets`. Сбой позднего `terminal/release` пишется существующим `acp.terminal.release_failed` и соединение не ломает. Брошенный `terminal/create` больше не даёт `acp.frame.bad`.
 - **Один общий путь.** Механизм живёт в слое соединения: `PendingRequests` (учёт брошенных id) и `ClientRequests.createTerminal` (единственный вызов `terminal/create` пакета). Оба env вызывают его и получают поведение без дублирования (D1, D2). Итерация 3 `add-background-jobs` уже влита, поэтому фоновый env переведён на этот вызов здесь же (D8).
 - **`exec` держится соединения, создавшего терминал** (ADDED «Соединение терминала exec»). Раньше `terminal/wait_for_exit`, `kill`, `output` и `release` брали текущие запросы сессии. Если `session/load` приходил сразу после разрыва, они уходили новому клиенту с чужим `terminalId` (D10).
+- **Вопрос разрешения не теряется при гонке с `session/load`** (ADDED «Повтор вопроса при загрузке во время разрыва»). Если новое соединение загружало сессию одновременно с разрывом, агент отказывал сам вместо повтора вопроса (D11). То же для загрузки, которую новое соединение не довело до конца: ход больше не остаётся за закрытым соединением или без срока ожидания.
 - **Документы.** `agent-core/13-acp-adapter.md` §13.9, §13.10 и список событий `acp` в `12-observability-and-errors.md` обновляются в этом change. Документация пакета `codelab_agent_acp` (`doc/03-projection-and-client-requests.md`, `doc/05-extending-and-troubleshooting.md`) — в задачах.
 
 При брошенном `terminal/create` результат `exec` для модели не меняется: по-прежнему `spawnFailed` при таймауте и `aborted` при отмене. Меняется только то, что процесс у клиента больше не остаётся без владельца.
@@ -39,12 +40,12 @@
 
 ### Modified Capabilities
 
-- `agent-acp-server` — ADDED «Поздний ответ на terminal/create».
+- `agent-acp-server` — ADDED «Поздний ответ на terminal/create», «Соединение терминала exec», «Повтор вопроса при загрузке во время разрыва».
 
 ## Impact
 
-- **Код:** `packages/dart/codelab_agent_acp/lib/src/connection/pending_requests.dart`, `connection/client_requests.dart`, `acp_client_env.dart` (общий `_createTerminal` для `exec` и `spawn` вызывает `ClientRequests.createTerminal`).
-- **Тесты:** `packages/dart/codelab_agent_acp/test/` — новый `late_terminal_create_test.dart`, юнит-тест `PendingRequests`, расширение `FakeClient` в `test/support/client_channel.dart` (ответ ошибкой на придержанный запрос).
+- **Код:** `packages/dart/codelab_agent_acp/lib/src/connection/pending_requests.dart`, `connection/client_requests.dart`, `acp_client_env.dart` (общий `_createTerminal` для `exec` и `spawn` вызывает `ClientRequests.createTerminal`), `session_bridge.dart` (`reattach`, `waitForReconnect`), `agent_server.dart` (`session/load`).
+- **Тесты:** `packages/dart/codelab_agent_acp/test/` — новые `late_terminal_create_test.dart`, `exec_reconnect_test.dart`, `bridge_reconnect_test.dart`, сценарий гонки в `detach_test.dart`, юнит-тест `PendingRequests`, расширение `FakeClient` в `test/support/client_channel.dart` (ответ ошибкой на придержанный запрос).
 - **Зависимости:** новых нет; граф пакетов в `README.md` не меняется; правило сторожа не нужно.
 - **ACP:** контракт не меняется. Агент начинает выполнять «MUST release» и там, где раньше не мог.
-- **Документы:** `docs/architecture/proposals/agent-core/13-acp-adapter.md` (§13.9, §13.10), `12-observability-and-errors.md` (события `acp`); `packages/dart/codelab_agent_acp/doc/03-projection-and-client-requests.md`, `doc/05-extending-and-troubleshooting.md`.
+- **Документы:** `docs/architecture/proposals/agent-core/13-acp-adapter.md` (§13.9, §13.10), `12-observability-and-errors.md` (события `acp`); `packages/dart/codelab_agent_acp/README.md` и `doc/01`–`doc/05`.

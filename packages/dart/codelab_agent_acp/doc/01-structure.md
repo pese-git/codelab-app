@@ -19,8 +19,8 @@
 
 | Файл | Ответственность | Строк |
 |---|---|---|
-| `agent_server.dart` | `AcpAgentServer`, `AcpServerConfig`, `AcpTimeouts`, `WorkspaceRoot`, закрытый `_Connection`: все обработчики методов | 1671 |
-| `session_bridge.dart` | `SessionBridge`: состояние одной ACP-сессии над `AgentSession` | 1349 |
+| `agent_server.dart` | `AcpAgentServer`, `AcpServerConfig`, `AcpTimeouts`, `WorkspaceRoot`, закрытый `_Connection`: все обработчики методов | 1758 |
+| `session_bridge.dart` | `SessionBridge`: состояние одной ACP-сессии над `AgentSession` | 1362 |
 | `event_projection.dart` | `projectEvent`, `projectionTable`, `turnResponse`: чистые функции без состояния | 604 |
 | `replay.dart` | `replayUpdates`: история сессии для `session/load` | 163 |
 | `acp_permission_gate.dart` | `AcpPermissionGate`: `PermissionGate` ядра поверх `session/request_permission` | 232 |

@@ -929,6 +929,16 @@ final class _Connection {
           },
         );
       }
+      // Соединение могло закрыться, пока проверялась папка: его `_detach` уже
+      // прошёл и второго не будет. Подхватив сессию, оно остановило бы окно
+      // ожидания и заняло ход до его конца (`handle-late-terminal-create`,
+      // D11).
+      if (_requests.isDisconnected) {
+        throw const AcpRequestError(
+          acp.jsonRpcInternalErrorCode,
+          'connection closed',
+        );
+      }
       // Сначала проверка и `reattach` без `await` между ними: пока набор
       // серверов применяется (подключение бывает долгим), сессия уже
       // принадлежит этому соединению, и параллельный `session/load` другого
@@ -1012,22 +1022,41 @@ final class _Connection {
     }
     // Кадры живого хода, придержанные на время реплея дерева, уходят после
     // него; мост отпускает их сам, в том числе при ошибке.
-    await bridge.replayInto((update) => _update(request.sessionId, update));
-    final response = acp.LoadSessionResponse(
-      modes: sessionModes(bridge.session),
-      configOptions: bridge.configOptions,
-    );
+    final Object? result;
+    try {
+      await bridge.replayInto((update) => _update(request.sessionId, update));
+      result = acp.acpSessionLoad.encodeResult(
+        acp.LoadSessionResponse(
+          modes: sessionModes(bridge.session),
+          configOptions: bridge.configOptions,
+        ),
+      );
+    } on Object {
+      // Загрузка не удалась, `resume` не придёт: сессия снова ждёт
+      // переподключения. Иначе вопрос разрешения висел бы без срока, а
+      // повторный `session/load` получал бы `sessionBusy` (D11).
+      if (reconnect && _holds(bridge) && !bridge.session.isClosed) {
+        bridge.detach(_server.config.detachGrace);
+      }
+      rethrow;
+    }
     return Reply(
-      acp.acpSessionLoad.encodeResult(response),
+      result,
       // Снимок `load` идёт сразу после ответа и до возобновления идущего хода
       // (D8): реплей к этому моменту выпущен, сброс usage клиента v1 при
       // загрузке стереть его уже не может.
       after: () {
+        // Пока шёл реплей, соединение закрылось, и сессию мог подхватить
+        // другой клиент: запоздалое завершение отпустило бы вопрос раньше
+        // ответа на его `session/load` (AGENTS.md §9; D11).
+        if (!_holds(bridge!)) {
+          return;
+        }
         // Сбой снимка не отнимает возобновление хода у нового владельца и
         // не уходит необработанным из роутера: только warning с классом
         // исключения, без текста (D8, D15).
         try {
-          bridge!.sendLoadSnapshot();
+          bridge.sendLoadSnapshot();
         } on Object catch (error) {
           _logger.log(
             LogLevel.warning,
@@ -1039,13 +1068,13 @@ final class _Connection {
           );
         } finally {
           if (reconnect) {
-            bridge!.resume();
+            bridge.resume();
           }
         }
         // Догон вывода фоновых задач — после ответа и реплея (D14); сбой
         // догона не отнимает у клиента загруженную сессию.
         try {
-          final jobs = bridge!.startBackgroundCatchUp();
+          final jobs = bridge.startBackgroundCatchUp();
           if (jobs > 0) {
             _logger.log(
               LogLevel.info,
@@ -1066,6 +1095,11 @@ final class _Connection {
       },
     );
   }
+
+  /// Сессия подключена к этому соединению. Нужна `session/load` после
+  /// ожиданий: за это время соединение могло закрыться, а владелец смениться.
+  bool _holds(SessionBridge bridge) =>
+      identical(bridge.owner, this) && !bridge.detached;
 
   /// `session/set_config_option` (§13.6): сначала сессия, затем значение;
   /// ответ — полный список опций без дублирующего уведомления (ACP-11).

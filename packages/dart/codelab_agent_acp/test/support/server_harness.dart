@@ -599,11 +599,21 @@ final class JournalStore implements SessionStore {
     required SessionId rootSessionId,
   }) => inner.openChild(journal, rootSessionId: rootSessionId);
 
+  /// Ворота чтения журнала потомка при реплее дерева: каждый вызов ждёт
+  /// своего завершения, ошибка в воротах — сбой `session/load` посреди
+  /// загрузки (`detach_test.dart`).
+  final childReadGates = Queue<Completer<void>>();
+
   @override
   Future<SessionSnapshot> openChildReadOnly(
     String journal, {
     required SessionId rootSessionId,
-  }) => inner.openChildReadOnly(journal, rootSessionId: rootSessionId);
+  }) async {
+    if (childReadGates.isNotEmpty) {
+      await childReadGates.removeFirst().future;
+    }
+    return inner.openChildReadOnly(journal, rootSessionId: rootSessionId);
+  }
 
   @override
   Future<void> append(

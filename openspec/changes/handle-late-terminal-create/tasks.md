@@ -75,6 +75,12 @@ TDD (`codelab_agent_core/AGENTS.md` §2, `codelab_agent_acp/AGENTS.md` §3): к�
 - [x] 4а.1 `[protocol]` Красные тесты `test/exec_reconnect_test.dart`: подмена соединения во время показа терминала и до отмены, закрытое соединение, `session/load` сразу после разрыва на `ServerHarness`.
 - [x] 4а.2 `[protocol]` `AcpClientExecutionEnv.exec` захватывает `ClientRequests` до `terminal/create` и передаёт их в `_awaitTerminal`, `_kill`, `_output`, `_release`. Документы: §13.9 `13-acp-adapter.md`, `doc/01`, `doc/03`, `doc/04` пакета.
 
+## 4б. Вопрос разрешения при гонке с `session/load` (D11)
+
+- [x] 4б.1 `[protocol]` Красный тест в `test/detach_test.dart`: `session/load` со сдвигом относительно разрыва, вопрос повторяется после ответа и не отклоняется; ветви `waitForReconnect` — `test/bridge_reconnect_test.dart`.
+- [x] 4б.2 `[protocol]` `SessionBridge.reattach` заводит `_reconnected`, `waitForReconnect` ждёт его и после снятия `_detached`. Документы: `doc/01`, `doc/02`, `doc/04` пакета.
+- [x] 4б.3 `[protocol]` Красные тесты и правка `session/load`: закрытое соединение не подхватывает сессию, запоздалое завершение не вызывает `resume`, ошибка реплея возвращает мост в `detach`.
+
 ## 5. Проверка (§21 корневого `AGENTS.md`)
 
 - [x] 5.1 `[protocol]` `fvm dart format --set-exit-if-changed` по изменённым файлам; `fvm dart analyze` в `packages/dart/codelab_agent_acp` и в зависимых пакетах, если менялся публичный API (`AcpTimeouts` и барель не меняются, поэтому только пакет); `fvm dart test` в `packages/dart/codelab_agent_acp`.

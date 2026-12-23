@@ -112,7 +112,9 @@ final class SessionBridge {
   var _detached = false;
   ClockTimer? _grace;
 
-  /// Ожидающие разрешения ждут переподключения; [resume] их отпускает.
+  /// Ожидающие разрешения ждут переподключения; [resume] их отпускает. Не
+  /// `null` и после [reattach] идущего хода: сессию уже подхватили, но ответ
+  /// на `session/load` ещё не ушёл.
   Completer<void>? _reconnected;
 
   /// Ход пережил переподключение: его итог уходит новому соединению
@@ -730,6 +732,9 @@ final class SessionBridge {
     _background?.reset();
     if (moved) {
       _turnMoved = true;
+      // Шлюз мог ещё не узнать о разрыве: без этого он увидел бы снятый
+      // `_detached` и отказал бы вместо повтора вопроса.
+      _reconnected ??= Completer<void>();
       _logger.log(
         LogLevel.info,
         'acp.session.reconnected',
@@ -760,9 +765,17 @@ final class SessionBridge {
   /// Для `AcpPermissionGate`: соединение пропало во время вопроса. `true` —
   /// сессию переподключили, вопрос задаётся заново; `false` — ход
   /// отменён (grace истёк) или ждать нечего.
+  ///
+  /// Почему не хватает `_detached`: `session/load` может обработаться раньше,
+  /// чем шлюз узнает о разрыве. Тогда вопрос ждёт [resume], а если и он уже
+  /// был, повторяется сразу — но только по живому соединению: повтор по
+  /// закрытому зациклился бы.
   Future<bool> waitForReconnect(CancelToken cancel) async {
-    if (!_detached || cancel.isCancelled) {
+    if (cancel.isCancelled) {
       return false;
+    }
+    if (!_detached && _reconnected == null) {
+      return !_link.requests.isDisconnected;
     }
     final reconnected = _reconnected ??= Completer<void>();
     return Future.any([
