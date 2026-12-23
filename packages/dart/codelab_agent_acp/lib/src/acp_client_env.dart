@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart' as acp;
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 
-import 'agent_server.dart' show AcpTimeouts;
+import 'acp_timeouts.dart';
 import 'connection/client_requests.dart';
 import 'session_paths.dart';
 import 'terminal_events.dart';
