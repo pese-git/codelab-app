@@ -167,6 +167,44 @@ final class SessionBridge {
   final _shownTerminals = <String>{};
   final _awaitingTerminal = <String, Completer<void>>{};
 
+  /// Запросы соединения, создавшего терминал, по `terminalId`: id выдаёт
+  /// клиент, поэтому без соединения он ничего не значит (D12).
+  final _terminalOwners = <String, ClientRequests>{};
+
+  /// Для `AcpClientExecutionEnv`: терминал создан, событие вызова с ним придёт
+  /// позже — возможно, уже после переподключения.
+  void terminalCreated(String terminalId, ClientRequests requests) =>
+      _terminalOwners[terminalId] = requests;
+
+  /// Событие прогресса без терминалов других соединений: у текущего клиента
+  /// их нет или под тем же id идёт другая команда. `null` — кроме них
+  /// показывать нечего: уходит только статус, потому что пустой `content` стёр
+  /// бы у клиента уже показанное.
+  ToolCallProgress? _visible(ToolCallProgress event) {
+    final content = [
+      for (final item in event.content)
+        if (item is! ToolCallTerminal || _isCurrent(_ownerOf(item))) item,
+    ];
+    if (content.length == event.content.length) {
+      return event;
+    }
+    return content.isEmpty
+        ? null
+        : ToolCallProgress(
+            event.sessionId,
+            toolCallId: event.toolCallId,
+            content: content,
+          );
+  }
+
+  ClientRequests? _ownerOf(ToolCallTerminal item) =>
+      _terminalOwners[item.terminalId];
+
+  /// Неизвестный владелец — не показывать: окружение клиента всегда называет
+  /// его до события. Без такого окружения учёта нет и терминал показывается.
+  bool _isCurrent(ClientRequests? owner) =>
+      owner == null ? _clientEnv == null : identical(owner, _link.requests);
+
   /// Для `AcpClientExecutionEnv`: завершается, когда `tool_call_update` с
   /// терминалом уже в очереди — `terminal/wait_for_exit` идёт после него.
   Future<void> terminalShown(String terminalId) {
@@ -854,7 +892,10 @@ final class SessionBridge {
   /// `spawn`) → `JobStarted` → `ToolCallFinished` идут одной очередью событий
   /// агента. Потомки в учёте не участвуют: у дочерних сессий фона нет (JOB-10).
   final _backgroundCalls = <String>{};
-  final _callTerminals = <String, List<String>>{};
+
+  /// Владелец хранится вместе с id: новый клиент может выдать тот же id
+  /// другому вызову раньше, чем завершится этот (D12).
+  final _callTerminals = <String, Map<String, ClientRequests?>>{};
 
   /// Задачи, запущенные вызовами этого хода, по `toolCallId`: из них строится
   /// метка `_meta.codelab.background` финального кадра вызова (D14).
@@ -938,11 +979,9 @@ final class SessionBridge {
   void releaseBackgroundExit() => _background?.releaseExit();
 
   void _rememberTerminals(String call, List<ToolCallContent> content) {
-    final known = _callTerminals[call] ??= [];
+    final known = _callTerminals[call] ??= {};
     for (final item in content.whereType<ToolCallTerminal>()) {
-      if (!known.contains(item.terminalId)) {
-        known.add(item.terminalId);
-      }
+      known.putIfAbsent(item.terminalId, () => _ownerOf(item));
     }
     if (known.isEmpty) {
       _callTerminals.remove(call);
@@ -950,10 +989,17 @@ final class SessionBridge {
   }
 
   /// Терминалы фонового вызова к его финальному кадру; запись вызова
-  /// забывается, у непомеченного вызова список пуст (D15.5).
+  /// забывается, у непомеченного вызова список пуст (D15.5). Терминалы
+  /// прежнего соединения не повторяются (D12).
   List<String> _takeTerminals(String call) {
-    final terminals = _callTerminals.remove(call) ?? const <String>[];
-    return _backgroundCalls.remove(call) ? terminals : const [];
+    final terminals = _callTerminals.remove(call);
+    if (!_backgroundCalls.remove(call) || terminals == null) {
+      return const [];
+    }
+    return [
+      for (final MapEntry(key: id, value: owner) in terminals.entries)
+        if (_isCurrent(owner)) id,
+    ];
   }
 
   void _onEvent(AgentEvent event) {
@@ -1007,11 +1053,14 @@ final class SessionBridge {
     final skipArchived =
         event is SessionArchivedChanged &&
         !sessionActionsConsent(_link.capabilities);
+    final shown = event is ToolCallProgress ? _visible(event) : event;
     for (final update
         in skipArchived
             ? const <acp.SessionUpdate>[]
+            : shown == null
+            ? [inProgressUpdate((event as ToolCallProgress).toolCallId)]
             : projectEvent(
-                event,
+                shown,
                 configOptions: () => configOptions,
                 paths: paths,
                 subagentResult: event is ToolCallFinished
@@ -1123,6 +1172,7 @@ final class SessionBridge {
         _shownTerminals.clear();
         _backgroundCalls.clear();
         _callTerminals.clear();
+        _terminalOwners.clear();
         _jobsByCall.clear();
         // `_closed` держится до начала следующего `prompt` (там он очищается):
         // поздний кадр закрытой цепочки отсекается и им, и признаком
@@ -1188,13 +1238,14 @@ final class SessionBridge {
       return;
     }
     final consent = _consent;
-    // Фона у потомков нет (JOB-10): блоков терминала в их кадрах не бывает.
-    void project({SubagentFinished? result}) {
+    // Фона у потомков нет (JOB-10): блоков терминала в их финальных
+    // кадрах не бывает.
+    void project({SubagentFinished? result, ToolCallProgress? shown}) {
       if (!consent) {
         return;
       }
       for (final update in projectEvent(
-        activity,
+        shown == null ? activity : _withEvent(activity, shown),
         configOptions: () => configOptions,
         subagentPrefix: prefix,
         paths: paths,
@@ -1225,7 +1276,14 @@ final class SessionBridge {
         if (_closed.contains(chain)) {
           return;
         }
-        project();
+        switch (_visible(inner)) {
+          case null when consent:
+            _send(inProgressUpdate(chain));
+          case null:
+            break;
+          case final shown:
+            project(shown: shown);
+        }
       case ToolCallFinished(:final toolCallId):
         final chain = SubagentChains.chainOf(prefix, toolCallId);
         if (_closed.contains(chain)) {
@@ -1240,6 +1298,20 @@ final class SessionBridge {
       case _:
     }
   }
+
+  static SubagentActivity _withEvent(
+    SubagentActivity activity,
+    AgentEvent event,
+  ) => identical(activity.event, event)
+      ? activity
+      : SubagentActivity(
+          activity.sessionId,
+          subagentId: activity.subagentId,
+          parentToolCallId: activity.parentToolCallId,
+          path: activity.path,
+          depth: activity.depth,
+          event: event,
+        );
 
   /// Закрывает висящие вызовы поддерева вызова `agent` [agentCall] (корня
   /// или вложенного; D21, D47 Т3): `failed` с `outcome: cancelled`, рекурсивно,
@@ -1308,11 +1380,43 @@ final class SessionBridge {
 
   void _send(acp.SessionUpdate update) {
     if (_replayHeld case final held?) {
-      held.add(() => _send(update));
+      // Кадр построен для текущего соединения, а выпустить его могут уже
+      // следующему. Выбросить кадр нельзя: идущего вызова в журнале ещё нет;
+      // чужим в нём может быть только терминал (D12).
+      final requests = _link.requests;
+      held.add(
+        () => _send(
+          identical(requests, _link.requests)
+              ? update
+              : _withoutTerminals(update),
+        ),
+      );
       return;
     }
     sink(acp.SessionNotification(sessionId: _id, update: update));
   }
+
+  /// Кадр вызова без блоков терминала; опустевший `content` не отправляется,
+  /// чтобы не стереть уже показанное.
+  static acp.SessionUpdate _withoutTerminals(acp.SessionUpdate update) {
+    if (update case acp.ToolCallUpdateSessionUpdate(
+      :final toolCallUpdate,
+    ) when toolCallUpdate.content?.any(_isTerminal) ?? false) {
+      final content = [
+        for (final item in toolCallUpdate.content!)
+          if (!_isTerminal(item)) item,
+      ];
+      return acp.SessionUpdate.toolCallUpdate(
+        toolCallUpdate: toolCallUpdate.copyWith(
+          content: content.isEmpty ? null : content,
+        ),
+      );
+    }
+    return update;
+  }
+
+  static bool _isTerminal(acp.ToolCallContent item) =>
+      item is acp.ToolCallTerminal;
 
   /// Ставит снимок usage в очередь владельца тем же путём, что [_send]:
   /// придерживается на время реплея, молчит после [detach], а получатель —

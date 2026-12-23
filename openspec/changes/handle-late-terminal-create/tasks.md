@@ -82,6 +82,11 @@ TDD (`codelab_agent_core/AGENTS.md` §2, `codelab_agent_acp/AGENTS.md` §3): к�
 - [x] 4б.3 `[protocol]` Красные тесты и правка `session/load`: закрытое соединение не подхватывает сессию, запоздалое завершение не вызывает `resume`, ошибка реплея возвращает мост в `detach`.
 - [x] 4б.4 `[protocol]` Красные тесты и правка по ревью: вопрос ждёт конца загрузки до отправки, повторный `detach` не заводит второй таймер, после ошибки загрузки ход не обращается к этому клиенту.
 
+## 4в. Показ терминала после переподключения (D12)
+
+- [x] 4в.1 `[protocol]` Красный тест `test/terminal_reconnect_test.dart`: `session/load` сразу после `terminal/create` для обычной и фоновой команды; ветви моста — там же.
+- [x] 4в.2 `[protocol]` `AcpClientExecutionEnv.terminalCreated` и учёт владельца терминала в `SessionBridge`. Из кадров, придержанных реплеем, терминал убирается при выпуске другому соединению. Документы: §13.9 `13-acp-adapter.md`, `doc/01`–`doc/04` пакета.
+
 ## 5. Проверка (§21 корневого `AGENTS.md`)
 
 - [x] 5.1 `[protocol]` `fvm dart format --set-exit-if-changed` по изменённым файлам; `fvm dart analyze` в `packages/dart/codelab_agent_acp` и в зависимых пакетах, если менялся публичный API (`AcpTimeouts` и барель не меняются, поэтому только пакет); `fvm dart test` в `packages/dart/codelab_agent_acp`.

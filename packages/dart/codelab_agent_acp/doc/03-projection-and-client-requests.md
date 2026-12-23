@@ -17,7 +17,7 @@
 | `MessageDelta` | `agent_message_chunk` | `content: {type: text, text: <дельта>}` |
 | `ThoughtDelta` | `agent_thought_chunk` | то же |
 | `ToolCallStarted` | `tool_call` | `toolCallId`, `title`, `kind`, `status: pending`, `rawInput`; `locations` — только если не пусты; `_meta.codelab.subagent {id, type}` — только у вызова `agent` |
-| `ToolCallProgress` | `tool_call_update` | `status: in_progress`, `content`: текст, `diff` или `{type: terminal, terminalId}` |
+| `ToolCallProgress` | `tool_call_update` | `status: in_progress`, `content`: текст, `diff` или `{type: terminal, terminalId}`; терминал — только соединению, которое его создало |
 | `ToolCallFinished` | `tool_call_update` | статус, содержимое и `_meta` — по таблице ниже |
 | `TaskListChanged` | `plan` | `entries` и `_meta.codelab.taskChange` (см. ниже) |
 | `ModeChanged` | `current_mode_update`, затем `config_option_update` | `currentModeId`; полный снимок опций |
@@ -290,7 +290,7 @@ sequenceDiagram
 
 **Разрыв соединения.** Терминал принадлежит соединению, создавшему его. `ClientRequests.disconnected` (и `isDisconnected`) завершается при закрытии соединения (`PendingRequests.failAll`); процесс задачи захватывает запросы своего соединения при запуске, поэтому `reattach` подменой `ClientLink.requests` его не касается. По сигналу задача сразу получает `ExecExit.lost()` и состояние `lost`; запросов `terminal/*` после разрыва нет, а освобождение терминалов клиент делает сам при отключении ([главу 2](02-session-bridge.md#фоновые-задачи-и-отсоединение)).
 
-**Финальное обновление вызова.** Фоновый `exec` завершается `tool_call_update` с блоками `terminal` первыми, затем с текстом результата запуска: иначе `content` заменит коллекцию, и клиент потеряет живой вывод. Мост запоминает терминалы вызовов верхнего уровня и передаёт их проекции (`embeddedTerminals`) только для вызова, запустившего задачу: фоновым вызов считается по событию `JobStarted`, а не по `rawInput`. `exec` с `run_in_background` в сессии без фона и отклонённые запуски получают обычный финальный кадр.
+**Финальное обновление вызова.** Фоновый `exec` завершается `tool_call_update` с блоками `terminal` первыми, затем с текстом результата запуска: иначе `content` заменит коллекцию, и клиент потеряет живой вывод. Терминал, созданный прежним соединением, не повторяется. Мост запоминает терминалы вызовов верхнего уровня и передаёт их проекции (`embeddedTerminals`) только для вызова, запустившего задачу: фоновым вызов считается по событию `JobStarted`, а не по `rawInput`. `exec` с `run_in_background` в сессии без фона и отклонённые запуски получают обычный финальный кадр.
 
 ## Расширение background: вывод и остановка фоновых задач
 

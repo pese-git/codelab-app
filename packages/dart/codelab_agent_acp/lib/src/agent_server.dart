@@ -826,7 +826,9 @@ final class _Connection {
         // команды каталог навыка не видят (как в режиме без `localEnv`).
         execOnHost: clientEnv == null,
       );
-      clientEnv?.terminalShown = bridge.terminalShown;
+      clientEnv
+        ?..terminalShown = bridge.terminalShown
+        ..terminalCreated = bridge.terminalCreated;
       return (
         link: link,
         bridge: bridge,
@@ -889,7 +891,9 @@ final class _Connection {
       // `execOnHost` остаётся `false`: `terminal/*` исполняет клиент и не
       // видит каталог навыка агента (D17).
     );
-    clientEnv.terminalShown = bridge.terminalShown;
+    clientEnv
+      ..terminalShown = bridge.terminalShown
+      ..terminalCreated = bridge.terminalCreated;
     return (
       link: link,
       bridge: bridge,

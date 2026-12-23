@@ -909,7 +909,8 @@ ACP не попадает — только в лог агента в режим�
 **Соединение терминала.** Все шаги `exec` после `terminal/create` идут по соединению, создавшему
 терминал, даже если сессию уже подхватило другое (`reattach`): `terminalId` действует только на нём.
 После разрыва шаги сразу завершаются `ClientDisconnected`, кадров новому клиенту нет (change
-`handle-late-terminal-create`, D10; у фоновых задач — `add-background-jobs`, D15.1).
+`handle-late-terminal-create`, D10; у фоновых задач — `add-background-jobs`, D15.1). Блок
+`terminal` в кадрах вызова тоже показывается только создавшему соединению (D12).
 
 **Поздний ответ на `terminal/create`** (change `handle-late-terminal-create`, D1–D9). Ожидание
 `terminal/create` может прекратиться раньше ответа клиента: истёк таймаут или отменён ход. Отозвать

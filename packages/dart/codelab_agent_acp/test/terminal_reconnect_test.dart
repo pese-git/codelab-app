@@ -1,0 +1,334 @@
+import 'dart:async';
+
+import 'package:codelab_acp_protocol/codelab_acp_protocol.dart' as acp;
+import 'package:codelab_agent_acp/src/connection/client_requests.dart';
+import 'package:codelab_agent_acp/src/session_bridge.dart';
+import 'package:codelab_agent_core/codelab_agent_core.dart';
+import 'package:test/test.dart';
+
+import 'support/client_channel.dart';
+import 'support/fake_bridge_session.dart';
+import 'support/server_harness.dart';
+
+/// Терминал прежнего соединения не показывается клиенту, подхватившему сессию
+/// (change `handle-late-terminal-create`, D12; `13-acp-adapter.md` §13.9).
+///
+/// Почему: `terminalId` выдаёт клиент, и у нового клиента такого терминала нет
+/// или под этим id идёт другая команда (`term_1` у обоих).
+void main() {
+  const capabilities = {
+    'fs': {'readTextFile': true, 'writeTextFile': true},
+    'terminal': true,
+  };
+
+  Future<void> settle() async {
+    for (var i = 0; i < 5; i++) {
+      await pumpEventQueue();
+    }
+  }
+
+  group('мост', () {
+    const root = SessionId('sess_fake');
+    late ClientChannel first;
+    late ClientChannel second;
+    late FakeBridgeSession session;
+    late SessionBridge bridge;
+
+    /// Кадры вызовов, полученные вторым соединением.
+    late List<Map<String, Object?>> received;
+
+    const consent = acp.ClientCapabilities(
+      terminal: true,
+      meta: {
+        'codelab': {
+          'subagentToolCalls': {'version': 1},
+        },
+      },
+    );
+
+    void takeOver(
+      ClientRequests requests, {
+      List<Map<String, Object?>>? into,
+    }) => bridge.reattach(
+      owner: Object(),
+      requests: requests,
+      capabilities: consent,
+      sink: (n) {
+        final update = n.update.toJson();
+        if (update.containsKey('toolCallId')) {
+          (into ?? received).add(update);
+        }
+      },
+      usageSink: (_) {},
+    );
+
+    setUp(() async {
+      first = await ClientChannel.open();
+      second = await ClientChannel.open();
+      received = [];
+      session = FakeBridgeSession()..promptGate = Completer<void>();
+      bridge = SessionBridge(
+        owner: Object(),
+        sink: (_) {},
+        usageSink: (_) {},
+        link: first.link,
+        clock: first.clock,
+        logger: first.logger,
+      )..attach(session);
+      bridge.prompt(const [TextContent('go')]).ignore();
+      await settle();
+    });
+
+    tearDown(() async {
+      session.promptGate!.complete();
+      await settle();
+      await session.dispose();
+    });
+
+    ToolCallStarted started(String id, {String tool = 'exec'}) =>
+        ToolCallStarted(
+          root,
+          toolCallId: id,
+          tool: tool,
+          kind: ToolKind.execute,
+          title: tool,
+          input: const {},
+        );
+
+    ToolCallProgress progress(
+      String id, [
+      List<ToolCallContent> content = const [ToolCallTerminal('term_1')],
+    ]) => ToolCallProgress(root, toolCallId: id, content: content);
+
+    void reconnect() {
+      bridge.detach(const Duration(seconds: 30));
+      takeOver(second.requests);
+    }
+
+    test('терминал текущего соединения показывается', () async {
+      reconnect();
+      bridge.terminalCreated('term_1', second.requests);
+      session.emit(progress('call_1'));
+
+      expect(received.single['content'], [
+        {'type': 'terminal', 'terminalId': 'term_1'},
+      ]);
+    });
+
+    test('создатель терминала неизвестен: терминал не показывается', () async {
+      final sent = <Map<String, Object?>>[];
+      final strict = SessionBridge(
+        owner: Object(),
+        sink: (n) => sent.add(n.update.toJson()),
+        usageSink: (_) {},
+        link: second.link,
+        clock: second.clock,
+        logger: second.logger,
+        clientEnv: second.env(),
+      )..attach(session);
+      strict.terminalCreated('term_2', second.requests);
+      session
+        ..emit(progress('call_1'))
+        ..emit(progress('call_2', const [ToolCallTerminal('term_2')]));
+
+      expect(sent.first, isNot(contains('content')));
+      expect(sent.last['content'], hasLength(1));
+    });
+
+    test('терминал прежнего: уходит только статус, ожидающий exec '
+        'отпускается', () async {
+      bridge.terminalCreated('term_1', first.requests);
+      final shown = bridge.terminalShown('term_1');
+      reconnect();
+      session.emit(progress('call_1'));
+
+      expect(received.single['status'], 'in_progress');
+      expect(received.single, isNot(contains('content')));
+      await shown;
+    });
+
+    test('остальное содержимое кадра остаётся', () async {
+      bridge.terminalCreated('term_1', first.requests);
+      reconnect();
+      session.emit(
+        progress('call_1', const [
+          ToolCallTerminal('term_1'),
+          ToolCallBlock(TextContent('note')),
+        ]),
+      );
+
+      expect(received.single['content'], hasLength(1));
+      expect('${received.single}', isNot(contains('term_1')));
+    });
+
+    test('финальный кадр фоновой команды не повторяет терминал прежнего '
+        'соединения, даже если новое выдало тот же id', () async {
+      bridge.terminalCreated('term_1', first.requests);
+      session
+        ..emit(started('call_1'))
+        ..emit(progress('call_1'))
+        ..emit(
+          JobStarted(
+            root,
+            job: JobSnapshot(
+              id: 'job_1',
+              toolCallId: 'call_1',
+              command: 'sleep 60',
+              cwd: '/work',
+              pid: null,
+              trust: ContentTrust.untrusted,
+              state: JobState.running,
+              startedAt: DateTime.utc(2026),
+              outputBytes: 0,
+            ),
+            maxDuration: const Duration(minutes: 1),
+          ),
+        );
+      reconnect();
+      bridge.terminalCreated('term_1', second.requests);
+      session.emit(
+        ToolCallFinished(
+          root,
+          toolCallId: 'call_1',
+          outcome: ToolOutcome.completed,
+          content: const [TextContent('started')],
+        ),
+      );
+
+      expect(received.single['status'], 'completed');
+      expect('${received.single}', isNot(contains('term_1')));
+    });
+
+    test('вызов потомка: терминал прежнего соединения не показывается', () {
+      SubagentActivity child(AgentEvent event) => SubagentActivity(
+        root,
+        subagentId: 'sub_1',
+        parentToolCallId: 'call_1',
+        path: const [],
+        depth: 1,
+        event: event,
+      );
+      bridge.terminalCreated('term_1', first.requests);
+      session
+        ..emit(started('call_1', tool: 'agent'))
+        ..emit(child(started('call_2')));
+      reconnect();
+      session.emit(child(progress('call_2')));
+
+      expect(received.single['toolCallId'], 'call_1/call_2');
+      expect(received.single['status'], 'in_progress');
+      expect(received.single, isNot(contains('content')));
+    });
+
+    // Придержанных кадров идущего вызова в журнале ещё нет: терять их нельзя
+    // (agent-acp-server, «Придержанный снимок и соединение без согласия»).
+    test('кадры, придержанные реплеем закрытого соединения, доходят до '
+        'следующего без терминала', () async {
+      final gates = [Completer<void>(), Completer<void>()];
+      session.replayTreeGates.addAll(gates);
+      reconnect();
+      final replay = bridge.replayInto((_) {});
+      await settle();
+      bridge.terminalCreated('term_1', second.requests);
+      session
+        ..emit(started('call_1'))
+        ..emit(progress('call_1'));
+
+      bridge.detach(const Duration(seconds: 30));
+      final third = await ClientChannel.open();
+      final last = <Map<String, Object?>>[];
+      takeOver(third.requests, into: last);
+      final next = bridge.replayInto((_) {});
+      for (final gate in gates) {
+        gate.complete();
+      }
+      await Future.wait([replay, next]);
+      await settle();
+
+      expect(last.map((u) => u['sessionUpdate']), [
+        'tool_call',
+        'tool_call_update',
+      ]);
+      expect(last.last['status'], 'in_progress');
+      expect(last.last, isNot(contains('content')));
+    });
+  });
+
+  // Окно — микрозадачи между ответом `terminal/create` и кадром вызова,
+  // поэтому сдвиги разрыва и загрузки перебираются. Если число микрозадач на
+  // пути изменится, перебор может в окно не попасть: само правило держат тесты
+  // моста выше, этот проверяет сборку сервера.
+  for (final background in [false, true]) {
+    test('сервер: session/load сразу после terminal/create, '
+        '${background ? 'фоновая' : 'обычная'} команда', () async {
+      final leaked = <(int, int)>[];
+      var reconnected = 0;
+      for (var close = 0; close < 8; close++) {
+        for (var shift = 0; shift < 10; shift++) {
+          final h = await ServerHarness.start(
+            steps: [
+              {
+                'reply': [
+                  {
+                    'toolCall': {
+                      'id': 'call_1',
+                      'name': 'exec',
+                      'arguments': {
+                        'command': 'sleep 60',
+                        if (background) 'run_in_background': true,
+                      },
+                    },
+                  },
+                ],
+              },
+              {
+                'reply': [
+                  {'text': 'Done.'},
+                ],
+              },
+            ],
+          );
+          await h.initialize(clientCapabilities: capabilities);
+          h.client.handlers['session/request_permission'] = (_) => {
+            'outcome': {'outcome': 'selected', 'optionId': 'allow_once'},
+          };
+          final sessionId = await h.newSession();
+          h.prompt(sessionId, 'Sleep').ignore();
+          late final acp.JsonRpcRequest create;
+          while (true) {
+            final frame = await h.client.next();
+            if (frame case acp.JsonRpcRequest(method: 'terminal/create')) {
+              create = frame;
+              break;
+            }
+          }
+          final other = await h.connect(clientCapabilities: capabilities);
+
+          unawaited(h.client.respond(create, {'terminalId': 'term_1'}));
+          for (var i = 0; i < close; i++) {
+            await Future<void>.value();
+          }
+          unawaited(h.client.transport.close());
+          for (var i = 0; i < shift; i++) {
+            await Future<void>.value();
+          }
+          await other.request('session/load', {
+            'sessionId': sessionId,
+            'cwd': '/work/demo',
+            'mcpServers': <Object?>[],
+          });
+          await settle();
+          if (h.logger.eventsOf('acp.session.reconnected').isNotEmpty) {
+            reconnected++;
+          }
+          if (other.received.any((f) => '$f'.contains('term_1'))) {
+            leaked.add((close, shift));
+          }
+          await h.dispose();
+        }
+      }
+      expect(reconnected, greaterThan(0));
+      expect(leaked, isEmpty);
+    });
+  }
+}

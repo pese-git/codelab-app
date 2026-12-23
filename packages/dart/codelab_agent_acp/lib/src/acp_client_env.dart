@@ -60,6 +60,13 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
   /// не должен его опередить. Ставит мост сессии; `null` — не ждать.
   Future<void> Function(String terminalId)? terminalShown;
 
+  /// Терминал создан на соединении с запросами `requests`; зовётся до
+  /// `onTerminal`. Ставит мост сессии: событие вызова несёт только
+  /// `terminalId`, а он действует лишь на этом соединении, и клиенту,
+  /// подхватившему сессию, показывать его нельзя
+  /// (`handle-late-terminal-create`, D12). `null` — учёт не нужен.
+  void Function(String terminalId, ClientRequests requests)? terminalCreated;
+
   /// Отмена ожидающих `fs/*`: по одному источнику на запрос.
   final _fsInFlight = <CancelTokenSource>{};
 
@@ -187,6 +194,7 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
     }
     try {
       if (options.onTerminal case final onTerminal?) {
+        terminalCreated?.call(terminal.value, requests);
         onTerminal(terminal.value);
         // Показ терминала ждёт кадр моста, а мост может его отбросить (ход
         // отменён, `cancel_grace` истёк, D47 Т4): гонка с отменой не даёт
@@ -645,6 +653,7 @@ final class AcpClientBackgroundEnv extends AcpClientExecutionEnv
     // показывает живой вывод и после `terminal/release`. Ждать кадр моста, как
     // `exec`, незачем: `wait_for_exit` у фона нет, а опрос не зависит от
     // порядка кадров.
+    terminalCreated?.call(terminal.value, requests);
     options.onTerminal?.call(terminal.value);
     return Ok(process);
   }

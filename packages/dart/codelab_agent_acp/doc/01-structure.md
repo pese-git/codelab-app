@@ -19,12 +19,12 @@
 
 | Файл | Ответственность | Строк |
 |---|---|---|
-| `agent_server.dart` | `AcpAgentServer`, `AcpServerConfig`, `AcpTimeouts`, `WorkspaceRoot`, закрытый `_Connection`: все обработчики методов | 1773 |
-| `session_bridge.dart` | `SessionBridge`: состояние одной ACP-сессии над `AgentSession` | 1382 |
+| `agent_server.dart` | `AcpAgentServer`, `AcpServerConfig`, `AcpTimeouts`, `WorkspaceRoot`, закрытый `_Connection`: все обработчики методов | 1777 |
+| `session_bridge.dart` | `SessionBridge`: состояние одной ACP-сессии над `AgentSession` | 1486 |
 | `event_projection.dart` | `projectEvent`, `projectionTable`, `turnResponse`: чистые функции без состояния | 604 |
 | `replay.dart` | `replayUpdates`: история сессии для `session/load` | 163 |
 | `acp_permission_gate.dart` | `AcpPermissionGate`: `PermissionGate` ядра поверх `session/request_permission` | 238 |
-| `acp_client_env.dart` | `AcpClientExecutionEnv`: `ExecutionEnv` ядра поверх `fs/*` и `terminal/*`; `AcpClientBackgroundEnv` (порт `BackgroundShell`, фон в терминале клиента) и закрытый `_AcpTerminalProcess` | 857 |
+| `acp_client_env.dart` | `AcpClientExecutionEnv`: `ExecutionEnv` ядра поверх `fs/*` и `terminal/*`; `AcpClientBackgroundEnv` (порт `BackgroundShell`, фон в терминале клиента) и закрытый `_AcpTerminalProcess` | 866 |
 | `session_paths.dart` | `SessionPaths`: исходящий путь сессии (путь ядра → путь хоста для клиента), буква диска `cwd` запроса | 97 |
 | `config_options.dart` | режимы и `configOptions` сессии | 163 |
 | `prompt_content.dart` | блоки `prompt` ACP в блоки ядра | 56 |

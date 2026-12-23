@@ -57,6 +57,9 @@ final class FakeBridgeSession implements AgentSession {
   List<AgentDefinition> get agents => const [];
 
   @override
+  Null get backgroundJobs => null;
+
+  @override
   List<SlashCommand> get commands => const [];
 
   @override
