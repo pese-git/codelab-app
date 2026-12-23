@@ -556,11 +556,11 @@ BLoC / представление
 
 В коде: ACP запрещает собственные поля в корне типов спецификации — расширения идут через `_meta` (`15-Extensibility.md`), а модели хранят `_meta` как `meta`. Поэтому разбор по умолчанию строгий: `requireOnlyRootKeys` отвергает незнакомое поле в корне объекта как `invalidShape` («use _meta for extensions»). Терпимы к лишним полям в корне (поле читается моделью только если известно, иначе пропускается):
 
-* результаты ответов агента — `decodeAcpResult` через `tolerateUnknownRootFields`;
+* результаты ответов — `decodeAcpResult` через `tolerateUnknownRootFields`: у клиента — ответы агента, у агента — ответы клиента на `fs/read_text_file`, `terminal/create`, `terminal/wait_for_exit` и `terminal/output` (иначе лишнее поле теряет уже созданный терминал или результат команды). Ответ на `session/request_permission` агент разбирает строго: незнакомое поле — отказ;
 * параметры `session/update` — `decodeAcpNotificationParams`;
 * объекты возможностей `initialize` — `requireAcpCapabilityObject`.
 
-Запросы, которые инициирует агент (`session/request_permission`, `fs/*`, `terminal/*`), и запросы клиента остаются строгими: они требуют ответа и касаются безопасности. Незнакомое значение дискриминатора — по-прежнему `invalidShape`, кроме двух мягких случаев: незнакомый вид `session/update` пропускается (`unsupportedSessionUpdateKind`, `_skipUnsupportedSessionUpdate`), незнакомый `ToolKind` сводится к `other` с предупреждением в журнале (change `tolerate-unknown-tool-kind`).
+Параметры запросов, которые инициирует агент (`session/request_permission`, `fs/*`, `terminal/*`), и запросы клиента остаются строгими: они требуют ответа и касаются безопасности. Незнакомое значение дискриминатора — по-прежнему `invalidShape`, кроме двух мягких случаев: незнакомый вид `session/update` пропускается (`unsupportedSessionUpdateKind`, `_skipUnsupportedSessionUpdate`), незнакомый `ToolKind` сводится к `other` с предупреждением в журнале (change `tolerate-unknown-tool-kind`).
 
 ---
 

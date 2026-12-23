@@ -101,7 +101,12 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
       ),
     );
     return switch (result) {
-      Ok(:final value) => Ok(acp.acpFsReadTextFile.decodeResult(value).content),
+      Ok(:final value) => switch (_decode(acp.acpFsReadTextFile, value)) {
+        Ok(value: final response) => Ok(response.content),
+        Err(error: final malformed) => Err(
+          FileError(FileErrorCode.io, abs, malformed),
+        ),
+      },
       Err(:final error) => Err(error),
     };
   }
@@ -267,7 +272,12 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
       );
       // `pid` из ответа не читается: версия 1 его не использует (design.md
       // change `stream-background-job-output`, D4, Q4).
-      return Ok(acp.acpTerminalCreate.decodeResult(response).terminalId);
+      return switch (_decode(acp.acpTerminalCreate, response)) {
+        Ok(:final value) => Ok(value.terminalId),
+        Err(:final error) => Err(
+          ExecError(ExecErrorCode.spawnFailed, message: error),
+        ),
+      };
     } on ClientCallCancelled {
       return Err(
         ExecError(
@@ -278,15 +288,6 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
     } on ClientCallFailure catch (failure) {
       return Err(
         ExecError(ExecErrorCode.spawnFailed, message: _describe(failure)),
-      );
-    } on acp.JsonRpcProtocolException catch (error) {
-      // Ответ неверной формы (например, без `terminalId`): тот же
-      // `spawnFailed`, что и у ошибки запроса, а не исключение наружу.
-      return Err(
-        ExecError(
-          ExecErrorCode.spawnFailed,
-          message: 'malformed terminal/create response: ${error.message}',
-        ),
       );
     }
   }
@@ -313,20 +314,24 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
       terminalId: terminal,
     );
     acp.WaitForTerminalExitResponse? exited;
-    ClientCallFailure? waitFailure;
+    String? waitFailure;
     try {
-      exited = acp.acpTerminalWaitForExit.decodeResult(
-        await _link.requests.request(
-          acp.acpTerminalWaitForExit,
-          params,
-          prefix: 'term',
-          cancel: stop.token,
-        ),
+      final response = await _link.requests.request(
+        acp.acpTerminalWaitForExit,
+        params,
+        prefix: 'term',
+        cancel: stop.token,
       );
+      switch (_decode(acp.acpTerminalWaitForExit, response)) {
+        case Ok(:final value):
+          exited = value;
+        case Err(:final error):
+          waitFailure = error;
+      }
     } on ClientCallCancelled {
       await _kill(sessionId, terminal);
     } on ClientCallFailure catch (failure) {
-      waitFailure = failure;
+      waitFailure = 'terminal/wait_for_exit failed: ${_describe(failure)}';
     } finally {
       timer?.cancel();
     }
@@ -336,7 +341,7 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
       return Err(
         ExecError(
           ExecErrorCode.unknown,
-          message: 'terminal/wait_for_exit failed: ${_describe(waitFailure)}',
+          message: waitFailure,
           outputTail: output?.output ?? '',
           duration: duration,
         ),
@@ -375,7 +380,7 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
         timeout: _timeouts.terminalKill,
       );
     } on ClientCallFailure catch (failure) {
-      _log('acp.terminal.kill_failed', terminal, failure);
+      _log('acp.terminal.kill_failed', terminal, _describe(failure));
     }
   }
 
@@ -386,16 +391,21 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
     acp.TerminalId terminal,
   ) async {
     try {
-      return acp.acpTerminalOutput.decodeResult(
-        await _link.requests.request(
-          acp.acpTerminalOutput,
-          acp.TerminalOutputRequest(sessionId: sessionId, terminalId: terminal),
-          prefix: 'term',
-          timeout: _timeouts.terminalOutput,
-        ),
+      final response = await _link.requests.request(
+        acp.acpTerminalOutput,
+        acp.TerminalOutputRequest(sessionId: sessionId, terminalId: terminal),
+        prefix: 'term',
+        timeout: _timeouts.terminalOutput,
       );
+      switch (_decode(acp.acpTerminalOutput, response)) {
+        case Ok(:final value):
+          return value;
+        case Err(:final error):
+          _log('acp.terminal.output_failed', terminal, error);
+          return null;
+      }
     } on ClientCallFailure catch (failure) {
-      _log('acp.terminal.output_failed', terminal, failure);
+      _log('acp.terminal.output_failed', terminal, _describe(failure));
       return null;
     }
   }
@@ -412,7 +422,7 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
         timeout: _timeouts.terminalRelease,
       );
     } on ClientCallFailure catch (failure) {
-      _log('acp.terminal.release_failed', terminal, failure);
+      _log('acp.terminal.release_failed', terminal, _describe(failure));
     }
   }
 
@@ -461,16 +471,34 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
     }
   }
 
-  void _log(String event, acp.TerminalId terminal, ClientCallFailure failure) =>
+  void _log(String event, acp.TerminalId terminal, String reason) =>
       _logger.log(
         LogLevel.warning,
         event,
         fields: {
           'session_id': _link.sessionId,
           'terminal_id': terminal.value,
-          'reason': _describe(failure),
+          'reason': reason,
         },
       );
+
+  /// Разбирает ответ клиента; неверная форма — текст ошибки, а не исключение
+  /// (ENV-1).
+  ///
+  /// Почему `decodeAcpResult`, а не `method.decodeResult`: незнакомое поле в
+  /// ответе новой версии клиента (`pid` у `terminal/create`) не повод терять
+  /// уже созданный терминал или результат выполненной команды. Отсутствие
+  /// обязательного поля и неверный тип — по-прежнему ошибка.
+  static Result<R, String> _decode<P extends Object, R extends Object>(
+    acp.AcpMethodDefinition<P, R> method,
+    Object? response,
+  ) {
+    try {
+      return Ok(acp.decodeAcpResult(method.method, response) as R);
+    } on acp.JsonRpcProtocolException catch (error) {
+      return Err('malformed ${method.method} response: ${error.message}');
+    }
+  }
 
   static String _describe(ClientCallFailure failure) => switch (failure) {
     ClientRejected(:final error) => error.message,
@@ -717,27 +745,27 @@ final class _AcpTerminalProcess implements BackgroundProcess {
       );
     }
     try {
-      final answer = acp.acpTerminalOutput.decodeResult(
-        await _requests.request(
-          acp.acpTerminalOutput,
-          acp.TerminalOutputRequest(
-            sessionId: _sessionId,
-            terminalId: _terminal,
-          ),
-          prefix: 'term',
-          timeout: _timeouts.terminalOutput,
-        ),
+      final response = await _requests.request(
+        acp.acpTerminalOutput,
+        acp.TerminalOutputRequest(sessionId: _sessionId, terminalId: _terminal),
+        prefix: 'term',
+        timeout: _timeouts.terminalOutput,
       );
-      final status = answer.exitStatus;
-      return Ok(
-        TerminalSnapshot(
-          output: answer.output,
-          truncated: answer.truncated,
-          exit: status == null
-              ? null
-              : ExecExit(exitCode: status.exitCode, signal: status.signal),
-        ),
-      );
+      switch (AcpClientExecutionEnv._decode(acp.acpTerminalOutput, response)) {
+        case Ok(value: final answer):
+          final status = answer.exitStatus;
+          return Ok(
+            TerminalSnapshot(
+              output: answer.output,
+              truncated: answer.truncated,
+              exit: status == null
+                  ? null
+                  : ExecExit(exitCode: status.exitCode, signal: status.signal),
+            ),
+          );
+        case Err(:final error):
+          return Err(ExecError(ExecErrorCode.unknown, message: error));
+      }
     } on ClientCallFailure catch (failure) {
       return Err(
         ExecError(

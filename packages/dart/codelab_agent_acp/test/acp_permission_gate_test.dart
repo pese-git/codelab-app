@@ -244,6 +244,24 @@ void main() {
     expect(ch.logger.eventsOf('acp.permission.failed'), hasLength(1));
   });
 
+  test('an unknown field in the answer is rejectOnce: the decision is decoded '
+      'strictly', () async {
+    // В отличие от `fs/*` и `terminal/*`: на границе безопасности непонятный
+    // ответ — отказ, даже если в нём есть разрешающий вариант.
+    answer(
+      (_) => {
+        'outcome': {'outcome': 'selected', 'optionId': 'allow_once'},
+        'scope': 'all',
+      },
+    );
+
+    expect(
+      await gate.request(edit(), CancelToken.none),
+      PermissionDecision.rejectOnce,
+    );
+    expect(ch.logger.eventsOf('acp.permission.failed'), hasLength(1));
+  });
+
   test('a lost connection is rejectOnce', () async {
     final decision = gate.request(edit(), CancelToken.none);
     await ch.client.arrival('session/request_permission');

@@ -51,7 +51,7 @@ promptRequest contains unsupported root field "xVendor"; use _meta for extension
 
 Где терпимость включается:
 
-- `decodeAcpResult` и `decodeAcpResponseResult` — результат ответа агента. Пример: `session/new` с полем `models`, которого пакет не знает, не должен терять уже созданную сессию.
+- `decodeAcpResult` и `decodeAcpResponseResult` — результат ответа. Примеры: `session/new` с незнакомым полем `models` не должен терять уже созданную сессию, а ответ клиента на `terminal/create` с полем `pid` — уже созданный терминал.
 - `decodeAcpNotificationParams` — только для метода `session/update`: это односторонний поток от внешнего процесса.
 
 Где не включается: `decodeAcpParams`, `decodeAcpRequestParams`, прямой вызов `Model.fromJson` и прямой вызов `definition.decodeResult`. Терпимость привязана к функциям кодека, а не к определению метода.

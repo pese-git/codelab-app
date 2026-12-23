@@ -884,6 +884,15 @@ ACP не попадает — только в лог агента в режим�
 | `terminal/release` | всегда в конце (ENV-7) | 10 с | лог `acp.terminal.release_failed` |
 | `session/request_permission` | `PermissionGate.request` | нет (ждёт человека); `permissions.timeout` в конфиге включает его | отмена хода, ожидание переподключения или таймаут → `cancelled` → отказ |
 
+Ответы на `fs/read_text_file`, `terminal/create`, `terminal/wait_for_exit` и `terminal/output`
+окружение разбирает терпимо к незнакомым корневым полям (`decodeAcpResult`): лишнее поле не теряет созданный терминал и результат команды. Ответ без
+обязательного поля или с неверным типом — значение ошибки `malformed <метод> response: …`, а не
+исключение: `readText` — `FileError(io)`, `terminal/create` — `spawnFailed`, `wait_for_exit` —
+`unknown` с хвостом вывода, `terminal/output` — результат `exec` без вывода с пометкой, а у опроса
+фоновой задачи — `unknown`, и состояние задачи не меняется. Тело ответов на `fs/write_text_file`,
+`terminal/kill` и `terminal/release` не читается: успех — любой ответ без ошибки. Ответ
+`session/request_permission` разбирается строго: незнакомое поле — отказ.
+
 Те же запросы `terminal/*` отправляет встроенный агент при правиле 4 §13.1 (`shellThroughClient`):
 `fs/*` при этом клиенту не уходят. Клиент запускает такой процесс раннером хоста из моста
 `codelab_embedded` (`hostProcessLauncher`: минимальное окружение ENV-6, `cwd` — путь ОС в проводной

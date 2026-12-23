@@ -126,7 +126,7 @@ a2c {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-i
 2. Выдаёт id `<prefix>-<n>`, регистрирует ожидание, ставит кадр в `OutboundQueue`.
 3. Если задан `timeout`, запускает таймер часов хоста; по истечении ожидание завершается `ClientTimedOut`.
 4. Если задан `cancel`, отмена завершает ожидание `ClientCallCancelled`. Запрос клиенту не отзывается — в ACP нечем. Поздний ответ клиента попадёт в «неизвестный id» и будет проигнорирован (PERM-4: решение принимается один раз).
-5. Ответ с ошибкой JSON-RPC — `ClientRejected`; иначе возвращается `result` как JSON, а типизированный `decodeResult` вызывает вызывающий.
+5. Ответ с ошибкой JSON-RPC — `ClientRejected`; иначе возвращается `result` как JSON, а разбирает его вызывающий: окружение — `decodeAcpResult`, терпимо к незнакомым корневым полям, `AcpPermissionGate` — строгим `decodeResult` (незнакомое поле — отказ).
 
 ### Отказы и таймауты
 
@@ -209,7 +209,7 @@ a2c {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-i
 | `stat(path)` | `fs/read_text_file` с `limit: 1` | в ACP нет `stat`; успешное чтение — файл без размера, каталоги через клиента не видны |
 | `listDir`, `readBytes`, `realpath` | — | не реализованы: таких методов в ACP нет |
 
-Если клиент не объявил `fs.readTextFile` или `fs.writeTextFile`, метод отвечает `FileError(FileErrorCode.unsupported, <путь>)` без кадра. Отказ клиента — значение `FileError`, а не исключение (ENV-1): ошибка `-32002` клиента — `FileErrorCode.notFound`, любая другая (или таймаут, отмена, разрыв) — `FileErrorCode.io` с текстом сбоя. Реальная трасса: модель читает несуществующий файл, клиент отвечает `-32002`:
+Если клиент не объявил `fs.readTextFile` или `fs.writeTextFile`, метод отвечает `FileError(FileErrorCode.unsupported, <путь>)` без кадра. Отказ клиента — значение `FileError`, а не исключение (ENV-1): ошибка `-32002` клиента — `FileErrorCode.notFound`, любая другая (или таймаут, отмена, разрыв) — `FileErrorCode.io` с текстом сбоя. Ответ `fs/read_text_file` неверной формы — тоже `io`: `malformed fs/read_text_file response: …`. Реальная трасса: модель читает несуществующий файл, клиент отвечает `-32002`:
 
 ```text
 a2c {"jsonrpc":"2.0","id":"fs-1","method":"fs/read_text_file","params":{"sessionId":"<session-id>","path":"~/projects/demo/missing.txt","line":1,"limit":2001}}
@@ -248,7 +248,7 @@ sequenceDiagram
 
 - **Команда.** Всегда `/bin/sh -c <команда>`; `env`, `cwd` и `outputByteLimit` — из `ExecOptions` (в трассе — `1048576`). `cwd` уходит клиенту в форме хоста; если он непредставим, `terminal/create` не отправляется ([пути для клиента](#пути-для-клиента)).
 - **Без `terminal` у клиента.** `ExecError(shellUnavailable, message: 'the client does not support terminals')` без кадра; того же требует и `spawn` фона, если сессию подхватило соединение без `terminal`.
-- **Ошибки.** Сбой `terminal/create` — `ExecError(spawnFailed)`; отмена до создания — `aborted`. Сбой `terminal/wait_for_exit` (не отмена) — `ExecError(unknown, message: 'terminal/wait_for_exit failed: …', outputTail: <вывод>)`.
+- **Ошибки.** Сбой `terminal/create` или ответ без `terminalId` — `ExecError(spawnFailed)`; отмена до создания — `aborted`. Сбой `terminal/wait_for_exit` (не отмена) — `ExecError(unknown, message: 'terminal/wait_for_exit failed: …', outputTail: <вывод>)`; ответ неверной формы — тот же `unknown` с текстом `malformed terminal/wait_for_exit response: …`.
 - **Таймаут и отмена.** `ExecOptions.timeout` и токен отмены останавливают ожидание через общий источник `stop`. Дальше окружение шлёт `terminal/kill` (таймаут `terminalKill`), забирает `terminal/output` и возвращает `ExecError(timeout)` при таймауте команды или `aborted` при отмене; вывод — в `outputTail`.
 - **Освобождение.** `terminal/release` вызывается в `finally` на любом пути (ENV-7, ACP-9). Сбой `kill`, `output`, `release` не ломает результат: пишется `acp.terminal.kill_failed`, `acp.terminal.output_failed`, `acp.terminal.release_failed` с `{session_id, terminal_id, reason}`.
 - **Результат.** Код выхода — из ответа `wait_for_exit`, а если его нет — из `exitStatus` ответа `terminal/output`. Если вывод не получен, `output` — `[output unavailable]`.

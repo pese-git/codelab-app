@@ -168,6 +168,35 @@ void main() {
       );
     });
 
+    test('a malformed read answer is io, not an exception', () async {
+      ch.client.handlers['fs/read_text_file'] = (_) => <String, Object?>{};
+
+      final read = await ch.env().readText('/work/lib/a.dart');
+
+      expect(
+        read,
+        isA<Err<String, FileError>>()
+            .having((r) => r.error.code, 'code', FileErrorCode.io)
+            .having(
+              (r) => r.error.message,
+              'message',
+              startsWith('malformed fs/read_text_file response: '),
+            ),
+      );
+    });
+
+    test('an unknown field in a read answer is ignored', () async {
+      ch.client.handlers['fs/read_text_file'] = (_) => {
+        'content': 'text',
+        'encoding': 'utf-8',
+      };
+
+      expect(
+        await ch.env().readText('/work/lib/a.dart'),
+        const Ok<String, FileError>('text'),
+      );
+    });
+
     test('a declined capability gives unsupported without a frame', () async {
       final narrow = await ClientChannel.open(
         capabilities: const ClientCapabilities(),
@@ -404,6 +433,85 @@ void main() {
             ),
       );
       expect(terminalMethods(), ['terminal/create']);
+    });
+
+    test('unknown fields in terminal answers are ignored: the command result '
+        'is kept and the terminal is released', () async {
+      ch.client
+        ..serveTerminals()
+        ..handlers['terminal/create'] = ((_) => {
+          'terminalId': 'term_1',
+          'pid': 42,
+        })
+        ..handlers['terminal/wait_for_exit'] = ((_) => {
+          'exitCode': 0,
+          'elapsedMs': 5,
+        })
+        ..handlers['terminal/output'] = ((_) => {
+          'output': 'ok\n',
+          'truncated': false,
+          'encoding': 'utf-8',
+        });
+
+      final result = await ch.env().exec('true', ExecOptions(cwd: '/work'));
+
+      expect(
+        result,
+        isA<Ok<ExecResult, ExecError>>()
+            .having((r) => r.value.exitCode, 'exitCode', 0)
+            .having((r) => r.value.output, 'output', 'ok\n'),
+      );
+      expect(terminalMethods().last, 'terminal/release');
+    });
+
+    test('a malformed output answer keeps the exit code', () async {
+      ch.client
+        ..serveTerminals()
+        ..handlers['terminal/output'] = (_) => {'output': 'no flag'};
+
+      final result = await ch.env().exec('true', ExecOptions(cwd: '/work'));
+
+      expect(
+        result,
+        isA<Ok<ExecResult, ExecError>>()
+            .having((r) => r.value.exitCode, 'exitCode', 0)
+            .having((r) => r.value.output, 'output', '[output unavailable]'),
+      );
+      expect(
+        ch.logger
+            .eventsOf('acp.terminal.output_failed')
+            .single
+            .fields['reason'],
+        startsWith('malformed terminal/output response: '),
+      );
+      expect(terminalMethods().last, 'terminal/release');
+    });
+
+    test('a malformed wait_for_exit answer is unknown with the output tail, '
+        'the terminal is released', () async {
+      ch.client
+        ..serveTerminals(output: 'done\n')
+        ..handlers['terminal/wait_for_exit'] = (_) => {'exitCode': 'zero'};
+
+      final result = await ch.env().exec('true', ExecOptions(cwd: '/work'));
+
+      expect(
+        result,
+        isA<Err<ExecResult, ExecError>>()
+            .having((r) => r.error.code, 'code', ExecErrorCode.unknown)
+            .having(
+              (r) => r.error.message,
+              'message',
+              startsWith('malformed terminal/wait_for_exit response: '),
+            )
+            .having((r) => r.error.outputTail, 'tail', 'done\n'),
+      );
+      expect(terminalMethods(), [
+        'terminal/create',
+        'terminal/wait_for_exit',
+        'terminal/output',
+        'terminal/release',
+      ]);
     });
 
     test('without the terminal capability no frame is sent', () async {
