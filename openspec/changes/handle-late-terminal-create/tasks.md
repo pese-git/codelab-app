@@ -78,8 +78,9 @@ TDD (`codelab_agent_core/AGENTS.md` §2, `codelab_agent_acp/AGENTS.md` §3): к�
 ## 4б. Вопрос разрешения при гонке с `session/load` (D11)
 
 - [x] 4б.1 `[protocol]` Красный тест в `test/detach_test.dart`: `session/load` со сдвигом относительно разрыва, вопрос повторяется после ответа и не отклоняется; ветви `waitForReconnect` — `test/bridge_reconnect_test.dart`.
-- [x] 4б.2 `[protocol]` `SessionBridge.reattach` заводит `_reconnected`, `waitForReconnect` ждёт его и после снятия `_detached`. Документы: `doc/01`, `doc/02`, `doc/04` пакета.
+- [x] 4б.2 `[protocol]` `SessionBridge` помнит незаконченную загрузку (`_loading`), `waitForReconnect` ждёт её конца и после снятия `_detached`. Документы: `doc/01`, `doc/02`, `doc/04` пакета.
 - [x] 4б.3 `[protocol]` Красные тесты и правка `session/load`: закрытое соединение не подхватывает сессию, запоздалое завершение не вызывает `resume`, ошибка реплея возвращает мост в `detach`.
+- [x] 4б.4 `[protocol]` Красные тесты и правка по ревью: вопрос ждёт конца загрузки до отправки, повторный `detach` не заводит второй таймер, после ошибки загрузки ход не обращается к этому клиенту.
 
 ## 5. Проверка (§21 корневого `AGENTS.md`)
 

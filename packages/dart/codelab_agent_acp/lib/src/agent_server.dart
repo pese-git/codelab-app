@@ -931,9 +931,16 @@ final class _Connection {
       }
       // Соединение могло закрыться, пока проверялась папка: его `_detach` уже
       // прошёл и второго не будет. Подхватив сессию, оно остановило бы окно
-      // ожидания и заняло ход до его конца (`handle-late-terminal-create`,
-      // D11).
-      if (_requests.isDisconnected) {
+      // ожидания и заняло ход до его конца или отняло бы её у живого клиента
+      // (`handle-late-terminal-create`, D11). Свою сессию без хода оно
+      // загружает: у stdio выход живёт дольше входа (§13.10).
+      if (_requests.isDisconnected &&
+          (bridge.turnActive || !identical(bridge.owner, this))) {
+        _logger.log(
+          LogLevel.info,
+          'acp.session.load_abandoned',
+          fields: {'session_id': id, 'request_id': requestId.toJsonValue()},
+        );
         throw const AcpRequestError(
           acp.jsonRpcInternalErrorCode,
           'connection closed',
@@ -1036,7 +1043,15 @@ final class _Connection {
       // переподключения. Иначе вопрос разрешения висел бы без срока, а
       // повторный `session/load` получал бы `sessionBusy` (D11).
       if (reconnect && _holds(bridge) && !bridge.session.isClosed) {
-        bridge.detach(_server.config.detachGrace);
+        bridge.loadFailed(
+          _server.config.detachGrace,
+          disconnected: ClientRequests(
+            outbound: _outbound,
+            pending: PendingRequests()..failAll(const ClientDisconnected()),
+            clock: _server.clock,
+            logger: _logger,
+          ),
+        );
       }
       rethrow;
     }

@@ -44,8 +44,9 @@ final class AcpPermissionGate implements PermissionGate {
   final ClientLink _link;
   final Logger _logger;
 
-  /// `true` — сессию переподключили, вопрос задаётся заново; `false` —
-  /// ждать нечего (ход отменён). `null` — разрыв сразу отказ.
+  /// Зовётся перед каждой отправкой вопроса. `true` — клиент есть, можно
+  /// спрашивать; `false` — спрашивать некого (ход отменён или соединение
+  /// закрыто). `null` — разрыв сразу отказ.
   final Future<bool> Function(CancelToken cancel)? _waitForReconnect;
 
   /// Завершается, когда `tool_call` вызова уже в очереди соединения:
@@ -81,7 +82,13 @@ final class AcpPermissionGate implements PermissionGate {
       }
     }
     Object? raw;
+    final wait = _waitForReconnect;
     while (true) {
+      if (wait != null && !await wait(cancel)) {
+        return cancel.isCancelled
+            ? PermissionDecision.cancelled
+            : _failed(req, '${const ClientDisconnected()}');
+      }
       try {
         raw = await _link.requests.request(
           acp.acpSessionRequestPermission,
@@ -93,8 +100,7 @@ final class AcpPermissionGate implements PermissionGate {
       } on ClientCallCancelled {
         return PermissionDecision.cancelled;
       } on ClientDisconnected catch (failure) {
-        final wait = _waitForReconnect;
-        if (wait != null && await wait(cancel)) {
+        if (wait != null) {
           continue;
         }
         if (cancel.isCancelled) {

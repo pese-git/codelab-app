@@ -112,9 +112,11 @@ final class SessionBridge {
   var _detached = false;
   ClockTimer? _grace;
 
-  /// Ожидающие разрешения ждут переподключения; [resume] их отпускает. Не
-  /// `null` и после [reattach] идущего хода: сессию уже подхватили, но ответ
-  /// на `session/load` ещё не ушёл.
+  /// Идущий ход подхвачен новым соединением, но ответ на его `session/load`
+  /// ещё не ушёл: вопросы пользователю ждут [resume].
+  var _loading = false;
+
+  /// Ожидающие разрешения ждут переподключения; [resume] их отпускает.
   Completer<void>? _reconnected;
 
   /// Ход пережил переподключение: его итог уходит новому соединению
@@ -677,8 +679,15 @@ final class SessionBridge {
   /// Соединение-владелец закрыто (§13.10, «Отсоединение»): кадры больше
   /// некуда отправлять, ход ждёт переподключения [grace], затем
   /// отменяется. Без хода сессия просто ждёт следующего `session/load`.
+  ///
+  /// Повторный вызов ничего не делает: после [loadFailed] владелец ещё жив, и
+  /// его закрытие завело бы второй таймер, который никто не отменит.
   void detach(Duration grace) {
+    if (_detached) {
+      return;
+    }
     _detached = true;
+    _loading = false;
     // События остаются в журнале, реплей отдаст их новому соединению.
     sink = (_) {};
     usageSink = (_) {};
@@ -714,6 +723,9 @@ final class SessionBridge {
     _grace?.cancel();
     _grace = null;
     _detached = false;
+    // Не только при `moved`: если ход закончился, пока прежний клиент загружал
+    // сессию, тот уже не вызовет `resume`, и вопрос следующего хода висел бы.
+    _loading = moved;
     if (!identical(this.owner, owner)) {
       _logger.log(
         LogLevel.warning,
@@ -732,9 +744,6 @@ final class SessionBridge {
     _background?.reset();
     if (moved) {
       _turnMoved = true;
-      // Шлюз мог ещё не узнать о разрыве: без этого он увидел бы снятый
-      // `_detached` и отказал бы вместо повтора вопроса.
-      _reconnected ??= Completer<void>();
       _logger.log(
         LogLevel.info,
         'acp.session.reconnected',
@@ -754,34 +763,45 @@ final class SessionBridge {
     return (_awaitingAnnounce[toolCallId] ??= Completer<void>()).future;
   }
 
+  /// `session/load`, подхвативший идущий ход, завершился ошибкой: сессия
+  /// снова ждёт переподключения [grace].
+  ///
+  /// Почему не просто [detach]: соединение живо, и запросы хода уходили бы
+  /// клиенту, который сессию не получил. [disconnected] — уже закрытые
+  /// запросы: ход видит то же, что при обычном разрыве. Если ход успел
+  /// закончиться, ждать нечего.
+  void loadFailed(Duration grace, {required ClientRequests disconnected}) {
+    _loading = false;
+    if (_turn == null) {
+      return;
+    }
+    _link.requests = disconnected;
+    detach(grace);
+  }
+
   /// После ответа `session/load`: ожидающие разрешения уходят новому
   /// соединению с новым id и тем же `toolCallId` (§13.5, шаг 8; PERM-4).
   void resume() {
+    _loading = false;
     final reconnected = _reconnected;
     _reconnected = null;
     reconnected?.complete();
   }
 
-  /// Для `AcpPermissionGate`: соединение пропало во время вопроса. `true` —
-  /// сессию переподключили, вопрос задаётся заново; `false` — ход
-  /// отменён (grace истёк) или ждать нечего.
+  /// Для `AcpPermissionGate` перед каждой отправкой вопроса: ждёт, пока у
+  /// сессии появится клиент, получивший ответ на `session/load`. `true` —
+  /// можно спрашивать; `false` — ход отменён (в том числе по grace) или
+  /// соединение владельца закрыто: повтор по нему зациклился бы.
   ///
-  /// Почему не хватает `_detached`: `session/load` может обработаться раньше,
-  /// чем шлюз узнает о разрыве. Тогда вопрос ждёт [resume], а если и он уже
-  /// был, повторяется сразу — но только по живому соединению: повтор по
-  /// закрытому зациклился бы.
+  /// Почему до отправки, а не только после разрыва: вопрос, возникший во
+  /// время загрузки, ушёл бы клиенту, который может её не закончить, и тот
+  /// решал бы за следующего (change `handle-late-terminal-create`, D11).
   Future<bool> waitForReconnect(CancelToken cancel) async {
-    if (cancel.isCancelled) {
-      return false;
+    while (!cancel.isCancelled && (_detached || _loading)) {
+      final reconnected = _reconnected ??= Completer<void>();
+      await Future.any([reconnected.future, cancel.onCancel]);
     }
-    if (!_detached && _reconnected == null) {
-      return !_link.requests.isDisconnected;
-    }
-    final reconnected = _reconnected ??= Completer<void>();
-    return Future.any([
-      reconnected.future.then((_) => true),
-      cancel.onCancel.then((_) => false),
-    ]);
+    return !cancel.isCancelled && !_link.requests.isDisconnected;
   }
 
   Future<void> close() async {

@@ -204,7 +204,8 @@ final response = acp.acpXxx.decodeResult(raw);
 | `acp.prompt.rejected` | info | `session/prompt` во время хода | `session_id`, `reason` |
 | `acp.cancel`, `acp.cancel.no_turn` | info | `session/cancel` с ходом и без | `session_id` |
 | `acp.turn.failed` | error | `AgentSession.prompt` бросил исключение | `session_id` |
-| `acp.session.detached` | info | соединение закрыто во время хода | `session_id`, `grace_ms` |
+| `acp.session.detached` | info | соединение закрыто во время хода или `session/load` идущего хода завершился ошибкой | `session_id`, `grace_ms` |
+| `acp.session.load_abandoned` | info | соединение закрылось до того, как его `session/load` подхватил сессию: ход или сессия остаются следующему клиенту | `session_id`, `request_id` |
 | `acp.session.reconnected` | info | ход пережил переподключение | `session_id` |
 | `acp.session.grace_expired` | info | окно переподключения истекло, ход отменяется | `session_id` |
 | `acp.subagent.unknown_parent` | warning | кадр потомка без известного предка | `session_id`, `subagent_id`, `parent_tool_call_id` |

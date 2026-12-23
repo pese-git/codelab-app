@@ -159,7 +159,7 @@ a2c {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-i
 
 1. **Ждёт объявления вызова.** Через `announced(waitFor)` моста: запрос не должен опередить `tool_call`. `waitFor` — id вызова; для запроса потомка у клиента без согласия на вызовы потомков — id вызова `agent` корня, потому что цепочку такой клиент не увидит никогда. Ожидание гоняется с отменой (`raceCancel`): отменённый ход не оставляет висящий `Future`. Исход при отмене — `cancelled`, на провод ничего не уходит.
 2. **Отправляет `session/request_permission`** с `prefix: 'perm'`.
-3. **Ждёт ответ в цикле.** `ClientDisconnected` — не отказ: если у моста есть `waitForReconnect`, шлюз ждёт переподключения и задаёт вопрос заново (новый id, тот же `toolCallId`). Если сессию не переподключили, а ход отменён, решение `cancelled`.
+3. **Ждёт ответ в цикле.** Перед каждой отправкой шлюз зовёт `waitForReconnect` моста: пока у сессии нет клиента, закончившего загрузку, вопрос ждёт. `ClientDisconnected` — не отказ: шлюз ждёт переподключения и задаёт вопрос заново (новый id, тот же `toolCallId`). Если сессию не переподключили, а ход отменён, решение `cancelled`.
 4. **Разбирает ответ** (`acpSessionRequestPermission.decodeResult`). Неразбираемый ответ — отказ с записью `acp.permission.failed {reason: invalid answer: …}`.
 5. **Переводит решение**: `cancelled` клиента — `PermissionDecision.cancelled`; выбор варианта — по `optionId`.
 

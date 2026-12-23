@@ -19,11 +19,11 @@
 
 | Файл | Ответственность | Строк |
 |---|---|---|
-| `agent_server.dart` | `AcpAgentServer`, `AcpServerConfig`, `AcpTimeouts`, `WorkspaceRoot`, закрытый `_Connection`: все обработчики методов | 1758 |
-| `session_bridge.dart` | `SessionBridge`: состояние одной ACP-сессии над `AgentSession` | 1362 |
+| `agent_server.dart` | `AcpAgentServer`, `AcpServerConfig`, `AcpTimeouts`, `WorkspaceRoot`, закрытый `_Connection`: все обработчики методов | 1773 |
+| `session_bridge.dart` | `SessionBridge`: состояние одной ACP-сессии над `AgentSession` | 1382 |
 | `event_projection.dart` | `projectEvent`, `projectionTable`, `turnResponse`: чистые функции без состояния | 604 |
 | `replay.dart` | `replayUpdates`: история сессии для `session/load` | 163 |
-| `acp_permission_gate.dart` | `AcpPermissionGate`: `PermissionGate` ядра поверх `session/request_permission` | 232 |
+| `acp_permission_gate.dart` | `AcpPermissionGate`: `PermissionGate` ядра поверх `session/request_permission` | 238 |
 | `acp_client_env.dart` | `AcpClientExecutionEnv`: `ExecutionEnv` ядра поверх `fs/*` и `terminal/*`; `AcpClientBackgroundEnv` (порт `BackgroundShell`, фон в терминале клиента) и закрытый `_AcpTerminalProcess` | 857 |
 | `session_paths.dart` | `SessionPaths`: исходящий путь сессии (путь ядра → путь хоста для клиента), буква диска `cwd` запроса | 97 |
 | `config_options.dart` | режимы и `configOptions` сессии | 163 |
@@ -150,7 +150,7 @@ flowchart TD
 
 При заданных корнях `session/new` и `session/load` проверяют папку запроса даже перед повторной привязкой. До обращения к диску нормализованный `cwd` должен лежать внутри `path` или `resolved` одного из корней. Затем сервер проверяет, что `realpath` вернул путь к каталогу внутри одного из `resolved`. Ошибка раскрытия пути даёт `-32602 cwd does not exist: <cwd>`. При выходе за корни клиент получает `-32602` с `data.codelab.reason` равным `cwdOutsideWorkspaceRoots`, без списка корней.
 
-**`session/load`** различает два случая. Сессия уже открыта в сервере (`_sessions[id]`): если ход идёт и соединение не отсоединено — `-32602 the session is busy in another connection` с `data.codelab.reason: "sessionBusy"`; иначе мост переходит к новому владельцу (`reattach`), а набор MCP-серверов заменяется (`setMcpServers`; сбой пишется `mcp.servers.replace_failed`, `session/load` не падает). Сессия закрыта: `AgentRuntime.loadSession`, неизвестный id — `-32002 Session not found: <id>`. Дальше общая часть: `replayInto` ставит кадры истории, ответ несёт `modes` и `configOptions`, а в `after` уходят снимок usage (`sendLoadSnapshot`) и, при переподключении идущего хода, `resume`. Подробно — [глава 2](02-session-bridge.md#реплей-при-sessionload).
+**`session/load`** различает два случая. Сессия уже открыта в сервере (`_sessions[id]`): если ход идёт и соединение не отсоединено — `-32602 the session is busy in another connection` с `data.codelab.reason: "sessionBusy"`; иначе мост переходит к новому владельцу (`reattach`), а набор MCP-серверов заменяется (`setMcpServers`; сбой пишется `mcp.servers.replace_failed`, `session/load` не падает). Сессия закрыта: `AgentRuntime.loadSession`, неизвестный id — `-32002 Session not found: <id>`. Дальше общая часть: `replayInto` ставит кадры истории, ответ несёт `modes` и `configOptions`, а в `after` уходят снимок usage (`sendLoadSnapshot`) и, при переподключении идущего хода, `resume`. Идущий ход и чужая сессия не достаются соединению, которое закрылось до `reattach` (`acp.session.load_abandoned`); если реплей упал, мост снова ждёт переподключения (`loadFailed`). Подробно — [глава 2](02-session-bridge.md#реплей-при-sessionload).
 
 Если сервер открывает журнал при заданных корнях, он передаёт ядру `admitJournalCwd` и проверяет также исходную папку через `SessionStore.readHeader` до открытия и ремонта журнала. Если `realpath` вернул `notFound`, достаточно проверки самого пути. Любая другая ошибка раскрытия или выход за корни даёт `cwdOutsideWorkspaceRoots` до реплея.
 

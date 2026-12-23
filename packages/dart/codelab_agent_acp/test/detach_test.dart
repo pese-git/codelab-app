@@ -133,7 +133,6 @@ void main() {
   test('session/load racing with the disconnect: the permission is asked '
       'again after the load response, never rejected', () async {
     final rejected = <int>[];
-    var reconnected = 0;
     for (var shift = 0; shift < 40; shift++) {
       final (sessionId, first) = await waitingForPermission();
       addTearDown(h.dispose);
@@ -147,7 +146,6 @@ void main() {
       final response = await load(other, sessionId);
       await pumpEventQueue();
       expect(response.error, isNull);
-      reconnected++;
       final again = [
         for (final frame in other.received)
           if (frame case JsonRpcRequest(method: 'session/request_permission'))
@@ -168,7 +166,6 @@ void main() {
       );
       expect(h.logger.eventsOf('acp.permission.failed'), isEmpty);
     }
-    expect(reconnected, greaterThan(0));
     expect(rejected, isEmpty, reason: 'shifts with a lost question');
   });
 
@@ -470,6 +467,43 @@ void main() {
       expect(h.logger.eventsOf('acp.permission.failed'), isEmpty);
     });
 
+    test('closed before an idle session was taken over: the live owner '
+        'keeps it', () async {
+      final listing = _GatedListing();
+      h = await ServerHarness.start(
+        localListing: (_) => listing,
+        steps: [
+          {
+            'reply': [
+              {'text': 'Done.'},
+            ],
+          },
+        ],
+      );
+      await h.initialize();
+      final sessionId = await h.newSession();
+      final second = await h.connect();
+      final gate = listing.gate = Completer<void>();
+      load(second, sessionId).ignore();
+      await pumpEventQueue();
+      await second.transport.close();
+      await pumpEventQueue();
+      listing.gate = null;
+      final third = await h.connect();
+      expect((await load(third, sessionId)).error, isNull);
+      gate.complete();
+      await pumpEventQueue();
+
+      final response = await third.request('session/prompt', {
+        'sessionId': sessionId,
+        'prompt': [
+          {'type': 'text', 'text': 'Go'},
+        ],
+      });
+
+      expect(response.error, isNull);
+    });
+
     test('closed during the replay: its late completion does not release the '
         'question before the next load response', () async {
       final sessionId = await disconnectedAfterChild();
@@ -527,13 +561,36 @@ void main() {
       expect(questions(second), hasLength(1));
     });
 
+    test('failed, then its connection closed: the grace is not started '
+        'twice and does not cut the next one short', () async {
+      final (sessionId, second) = await failedLoad();
+      await h.clock.elapse(const Duration(seconds: 5));
+      await second.transport.close();
+      await pumpEventQueue();
+      final third = await h.connect();
+      expect((await load(third, sessionId)).error, isNull);
+      await h.clock.elapse(const Duration(seconds: 15));
+      await third.transport.close();
+      await pumpEventQueue();
+
+      // 35 с от неудачной загрузки, 15 с от последнего разрыва.
+      await h.clock.elapse(const Duration(seconds: 15));
+      await pumpEventQueue();
+      expect(h.logger.eventsOf('acp.session.grace_expired'), isEmpty);
+
+      await h.clock.elapse(const Duration(seconds: 15));
+      await pumpEventQueue();
+      expect(h.logger.eventsOf('acp.session.grace_expired'), hasLength(1));
+    });
+
     test('failed and not repeated: the grace cancels the turn', () async {
-      await failedLoad();
+      final (sessionId, _) = await failedLoad();
 
       await h.clock.elapse(const Duration(seconds: 30));
       await pumpEventQueue();
 
       expect(h.logger.eventsOf('acp.session.grace_expired'), hasLength(1));
+      expect(journalOf(sessionId), contains('"outcome":"cancelled"'));
     });
   });
 }

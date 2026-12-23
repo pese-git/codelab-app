@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart' as acp;
+import 'package:codelab_agent_acp/src/acp_permission_gate.dart';
 import 'package:codelab_agent_acp/src/session_bridge.dart';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:test/test.dart';
@@ -112,5 +113,85 @@ void main() {
     cancel.cancel();
 
     expect(await outcome(waiting), isFalse);
+  });
+
+  // Вопрос, возникший, пока сессия без клиента или ещё загружается, не
+  // уходит тому, кто загрузку не закончил: он мог бы решить за следующего.
+  test('новый вопрос во время загрузки уходит только после resume', () async {
+    bridge.detach(const Duration(seconds: 30));
+    reattach();
+    final gate = AcpPermissionGate(
+      first.link,
+      logger: first.logger,
+      waitForReconnect: bridge.waitForReconnect,
+    );
+    final cancel = CancelTokenSource();
+    final decision = gate.request(
+      PermissionRequest(
+        toolCallId: 'call_1',
+        tool: 'exec',
+        kind: ToolKind.execute,
+        tier: ToolTier.exec,
+        title: 'git status',
+        rawInput: const {'command': 'git status'},
+      ),
+      cancel.token,
+    );
+    await pumpEventQueue();
+    expect(second.client.requests, isEmpty);
+
+    bridge.resume();
+    await pumpEventQueue();
+    expect(second.client.requests, hasLength(1));
+    cancel.cancel();
+    expect(await decision, PermissionDecision.cancelled);
+  });
+
+  test('ход закончился во время загрузки, сессию взял следующий клиент: '
+      'вопрос нового хода не ждёт', () async {
+    bridge.detach(const Duration(seconds: 30));
+    reattach();
+    session.promptGate!.complete();
+    await pumpEventQueue();
+    reattach();
+    session.promptGate = Completer<void>();
+    bridge.prompt(const [TextContent('again')]).ignore();
+    await pumpEventQueue();
+
+    expect(
+      await outcome(bridge.waitForReconnect(CancelTokenSource().token)),
+      isTrue,
+    );
+  });
+
+  test('загрузка упала: запросы хода больше не уходят этому клиенту', () async {
+    bridge.detach(const Duration(seconds: 30));
+    reattach();
+    final closed = await ClientChannel.open();
+    await closed.client.close();
+    await pumpEventQueue();
+    bridge.loadFailed(
+      const Duration(seconds: 30),
+      disconnected: closed.requests,
+    );
+
+    expect(first.link.requests, same(closed.requests));
+    expect(bridge.detached, isTrue);
+  });
+
+  test('загрузка упала, когда ход уже закончился: сессия остаётся у '
+      'клиента', () async {
+    bridge.detach(const Duration(seconds: 30));
+    reattach();
+    session.promptGate!.complete();
+    await pumpEventQueue();
+    bridge.loadFailed(
+      const Duration(seconds: 30),
+      disconnected: first.requests,
+    );
+    session.promptGate = Completer<void>();
+
+    expect(first.link.requests, same(second.requests));
+    expect(bridge.detached, isFalse);
   });
 }
