@@ -70,6 +70,11 @@ TDD (`codelab_agent_core/AGENTS.md` §2, `codelab_agent_acp/AGENTS.md` §3): к�
 - [x] 4.2 `[protocol]` Реализация 4.1: `AcpClientBackgroundEnv.spawn` идёт через общий `_createTerminal`, то есть через `requests.createTerminal(…)` захваченного соединения, без `cancel`.
 - [x] 4.3 `[protocol]` (не требуется: `add-background-jobs` заархивирован, архив не правится, `17-9-background-commands.md` риск не упоминает; D8) Отметить в `openspec/changes/add-background-jobs/design.md` риск «Поздний ответ `terminal/create`» и Q20 закрытыми ссылкой на `handle-late-terminal-create`. Если `docs/architecture/proposals/agent-core/17-9-background-commands.md` упоминает этот риск, обновить и его.
 
+## 4а. `exec` после переподключения (D10)
+
+- [x] 4а.1 `[protocol]` Красные тесты `test/exec_reconnect_test.dart`: подмена соединения во время показа терминала и до отмены, закрытое соединение, `session/load` сразу после разрыва на `ServerHarness`.
+- [x] 4а.2 `[protocol]` `AcpClientExecutionEnv.exec` захватывает `ClientRequests` до `terminal/create` и передаёт их в `_awaitTerminal`, `_kill`, `_output`, `_release`. Документы: §13.9 `13-acp-adapter.md`, `doc/01`, `doc/03`, `doc/04` пакета.
+
 ## 5. Проверка (§21 корневого `AGENTS.md`)
 
 - [x] 5.1 `[protocol]` `fvm dart format --set-exit-if-changed` по изменённым файлам; `fvm dart analyze` в `packages/dart/codelab_agent_acp` и в зависимых пакетах, если менялся публичный API (`AcpTimeouts` и барель не меняются, поэтому только пакет); `fvm dart test` в `packages/dart/codelab_agent_acp`.

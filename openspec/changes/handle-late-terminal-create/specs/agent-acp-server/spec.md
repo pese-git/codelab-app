@@ -60,3 +60,14 @@
 #### Scenario: Поздний ответ на terminal/create фоновой задачи
 - **WHEN** запуск фоновой задачи в терминале клиента (`AcpClientBackgroundEnv.spawn`, change `add-background-jobs`, итерация 3) бросает `terminal/create` по таймауту, а клиент затем отвечает `terminalId`
 - **THEN** `spawn` уже вернул `ExecError(spawnFailed)`, задача не зарегистрирована, а агент отправляет `terminal/release` по позднему `terminalId` через соединение, отправившее `terminal/create` (`codelab_agent_acp/test/acp_client_env_background_test.dart`; design.md, D8)
+
+### Requirement: Соединение терминала exec
+Запросы `terminal/wait_for_exit`, `terminal/kill`, `terminal/output` и `terminal/release` обычного `exec` SHALL отправляться только по соединению, создавшему терминал, даже если сессию уже загрузило другое соединение (design.md change `handle-late-terminal-create`, D10). Новому соединению запросы по этому `terminalId` НЕ SHALL отправляться. Если создавшее соединение закрыто, оставшиеся запросы, включая `terminal/release`, SHALL завершаться сразу, без кадров и без ожидания их таймаутов: терминалы закрытого соединения освобождает его клиент. Если ответа на `terminal/wait_for_exit` ещё не было, а ход не отменён и срок команды не истёк, `exec` SHALL возвращать ошибку с текстом `client connection lost`. Если код выхода уже получен, `exec` SHALL возвращать результат, а недоступный вывод помечать `[output unavailable]`.
+
+#### Scenario: Сессию загрузили сразу после разрыва
+- **WHEN** `exec` ждёт `terminal/wait_for_exit`, соединение закрывается, и новое соединение сразу загружает сессию
+- **THEN** новое соединение не получает ни одного запроса `terminal/*` по терминалу прежнего, `exec` завершается ошибкой с текстом `client connection lost` (`codelab_agent_acp/test/exec_reconnect_test.dart`)
+
+#### Scenario: Отмена после смены соединения сессии
+- **WHEN** запросы сессии уже принадлежат новому соединению, а создавшее терминал соединение живо, и ход отменяется
+- **THEN** `terminal/kill`, `terminal/output` и `terminal/release` уходят по соединению, создавшему терминал (`codelab_agent_acp/test/exec_reconnect_test.dart`)

@@ -163,10 +163,16 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
         return Err(error);
     }
     final started = _clock.now();
+    // Запросы захватываются до первого кадра, как в `spawn`: `terminalId`
+    // действует только на соединении, создавшем терминал, а `reattach`
+    // подменяет `_link.requests`. Иначе `kill` и `output` ушли бы новому
+    // клиенту и задели его терминал с тем же id. После разрыва шаги сразу
+    // завершаются `ClientDisconnected` (`handle-late-terminal-create`, D10).
+    final requests = _link.requests;
     final sessionId = acp.SessionId(_link.sessionId);
     final acp.TerminalId terminal;
     switch (await _createTerminal(
-      _link.requests,
+      requests,
       sessionId,
       command,
       cwdHost: cwdHost,
@@ -199,11 +205,17 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
           }
         }
       }
-      return await _awaitTerminal(sessionId, terminal, options, started);
+      return await _awaitTerminal(
+        requests,
+        sessionId,
+        terminal,
+        options,
+        started,
+      );
     } finally {
       // ENV-7: терминал освобождается на любом пути, включая ошибки,
       // таймаут и отмену.
-      await _release(sessionId, terminal);
+      await _release(requests, sessionId, terminal);
     }
   }
 
@@ -236,10 +248,11 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
   /// Почему общий: [exec] и фоновый `spawn` создают терминал одинаково, и
   /// разбор ошибок не должен расходиться.
   ///
-  /// Как использовать: [requests] передаёт вызывающий — фоновый терминал
-  /// привязан к соединению, которое его создало (D15.1). С [cancel] отмена
-  /// даёт `aborted`; фон его не передаёт. `terminal/release` — забота
-  /// вызывающего и только после `Ok`: при `Err` принятого `terminalId` нет.
+  /// Как использовать: [requests] передаёт вызывающий — терминал привязан к
+  /// соединению, которое его создало (`add-background-jobs`, D15.1), и
+  /// остальные шаги идут по нему. С [cancel] отмена даёт `aborted`; фон его
+  /// не передаёт. `terminal/release` — забота вызывающего и только после
+  /// `Ok`: при `Err` принятого `terminalId` нет.
   Future<Result<acp.TerminalId, ExecError>> _createTerminal(
     ClientRequests requests,
     acp.SessionId sessionId,
@@ -292,6 +305,7 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
   /// Шаги 2–4 §4.7: ожидание выхода против таймаута и отмены, `kill` при
   /// любом из них, затем `output`.
   Future<Result<ExecResult, ExecError>> _awaitTerminal(
+    ClientRequests requests,
     acp.SessionId sessionId,
     acp.TerminalId terminal,
     ExecOptions options,
@@ -313,7 +327,7 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
     acp.WaitForTerminalExitResponse? exited;
     String? waitFailure;
     try {
-      final response = await _link.requests.request(
+      final response = await requests.request(
         acp.acpTerminalWaitForExit,
         params,
         prefix: 'term',
@@ -326,13 +340,13 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
           waitFailure = error;
       }
     } on ClientCallCancelled {
-      await _kill(sessionId, terminal);
+      await _kill(requests, sessionId, terminal);
     } on ClientCallFailure catch (failure) {
       waitFailure = 'terminal/wait_for_exit failed: ${failure.reason}';
     } finally {
       timer?.cancel();
     }
-    final output = await _output(sessionId, terminal);
+    final output = await _output(requests, sessionId, terminal);
     final duration = _clock.now().difference(started);
     if (waitFailure != null) {
       return Err(
@@ -365,9 +379,13 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
     );
   }
 
-  Future<void> _kill(acp.SessionId sessionId, acp.TerminalId terminal) async {
+  Future<void> _kill(
+    ClientRequests requests,
+    acp.SessionId sessionId,
+    acp.TerminalId terminal,
+  ) async {
     try {
-      await _link.requests.request(
+      await requests.request(
         acp.acpTerminalKill,
         acp.KillTerminalCommandRequest(
           sessionId: sessionId,
@@ -384,11 +402,12 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
   /// Вывод терминала; `null` — клиент его не отдал (результат получает
   /// пометку вместо вывода, §13.9).
   Future<acp.TerminalOutputResponse?> _output(
+    ClientRequests requests,
     acp.SessionId sessionId,
     acp.TerminalId terminal,
   ) async {
     try {
-      final response = await _link.requests.request(
+      final response = await requests.request(
         acp.acpTerminalOutput,
         acp.TerminalOutputRequest(sessionId: sessionId, terminalId: terminal),
         prefix: 'term',
@@ -408,11 +427,12 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
   }
 
   Future<void> _release(
+    ClientRequests requests,
     acp.SessionId sessionId,
     acp.TerminalId terminal,
   ) async {
     try {
-      await _link.requests.request(
+      await requests.request(
         acp.acpTerminalRelease,
         acp.ReleaseTerminalRequest(sessionId: sessionId, terminalId: terminal),
         prefix: 'term',
