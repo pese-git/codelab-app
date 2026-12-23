@@ -26,10 +26,11 @@ final class ClientRequests {
     required OutboundQueue outbound,
     required PendingRequests pending,
     required Clock clock,
-    Logger? logger,
+    required Logger logger,
   }) : _outbound = outbound,
        _pending = pending,
        _clock = clock,
+       _logger = logger,
        streams = TerminalStreams(logger: logger) {
     // Потоки `terminalEvents` не переживают соединение (design.md change
     // `stream-background-job-output`, D4): новое соединение их не наследует.
@@ -39,6 +40,7 @@ final class ClientRequests {
   final OutboundQueue _outbound;
   final PendingRequests _pending;
   final Clock _clock;
+  final Logger _logger;
 
   /// Реестр потоков `terminalEvents` этого соединения (D4): `stream` →
   /// приёмник фоновой задачи; очищается при закрытии соединения.
@@ -67,6 +69,150 @@ final class ClientRequests {
     required String prefix,
     Duration? timeout,
     CancelToken? cancel,
+  }) => _send(method, params, prefix: prefix, timeout: timeout, cancel: cancel);
+
+  /// Отправляет `terminal/create` и возвращает `result` ответа как JSON.
+  ///
+  /// Почему не [request]: ожидание может прекратиться по [timeout] или
+  /// [cancel], а клиент всё равно создаст терминал и ответит позже. Отозвать
+  /// запрос в ACP нечем, а освободить терминал агент обязан
+  /// (`10-Terminal.md`; ACP-9, ENV-7).
+  ///
+  /// Для чего: единственный путь `terminal/create` пакета — для `exec` и для
+  /// фоновой команды. Поздний `terminalId` сразу освобождается
+  /// `terminal/release` по этому же соединению со сроком [releaseTimeout];
+  /// `terminal/kill` не нужен, release сам завершает команду (design.md change
+  /// `handle-late-terminal-create`, D1–D3).
+  ///
+  /// Как использовать: ошибки — те же [ClientCallFailure], что у [request];
+  /// разбор ответа, пришедшего вовремя, и его `terminal/release` — забота
+  /// вызывающего.
+  Future<Object?> createTerminal(
+    acp.CreateTerminalRequest params, {
+    required Duration timeout,
+    required Duration releaseTimeout,
+    CancelToken? cancel,
+  }) {
+    // Обработчики держат только id сессии: в самом запросе команда и `env` с
+    // секретами, хранить их до позднего ответа незачем (D2).
+    final sessionId = params.sessionId;
+    return _send(
+      acp.acpTerminalCreate,
+      params,
+      prefix: 'term',
+      timeout: timeout,
+      cancel: cancel,
+      late: (
+        onLate: (response) =>
+            _onLateCreate(sessionId, response, releaseTimeout),
+        onEvicted: (id) =>
+            _logLateCreate(LogLevel.warning, sessionId, id, 'evicted'),
+      ),
+    );
+  }
+
+  /// Поздний ответ на брошенный `terminal/create` (D3, D9). Вызывается из
+  /// цикла чтения: не бросает и сеть не ждёт.
+  void _onLateCreate(
+    acp.SessionId sessionId,
+    acp.JsonRpcResponse response,
+    Duration releaseTimeout,
+  ) {
+    final id = response.id;
+    if (response.error case final error?) {
+      _logLateCreate(
+        LogLevel.info,
+        sessionId,
+        id,
+        'rejected',
+        extra: {'code': error.code},
+      );
+      return;
+    }
+    final acp.TerminalId terminal;
+    try {
+      // Терпимо к незнакомым полям, как и вовремя пришедший ответ: иначе
+      // лишний `pid` оставил бы процесс без владельца.
+      final created =
+          acp.decodeAcpResult(acp.terminalCreateMethod, response.result)
+              as acp.CreateTerminalResponse;
+      terminal = created.terminalId;
+    } on acp.JsonRpcProtocolException {
+      _logLateCreate(LogLevel.warning, sessionId, id, 'malformed');
+      return;
+    }
+    _logLateCreate(
+      LogLevel.warning,
+      sessionId,
+      id,
+      'release',
+      extra: {'terminal_id': terminal.value},
+    );
+    unawaited(_releaseLate(sessionId, terminal, releaseTimeout));
+  }
+
+  /// Освобождает поздний терминал. Сбой пишется в лог и дальше не идёт: ждать
+  /// результата некому (D3).
+  Future<void> _releaseLate(
+    acp.SessionId sessionId,
+    acp.TerminalId terminal,
+    Duration timeout,
+  ) async {
+    try {
+      await request(
+        acp.acpTerminalRelease,
+        acp.ReleaseTerminalRequest(sessionId: sessionId, terminalId: terminal),
+        prefix: 'term',
+        timeout: timeout,
+      );
+    } on ClientCallFailure catch (failure) {
+      _logger.log(
+        LogLevel.warning,
+        'acp.terminal.release_failed',
+        fields: {
+          'session_id': sessionId.value,
+          'terminal_id': terminal.value,
+          // Текст отказа пишет клиент, и в нём может быть команда с
+          // секретом; spec запрещает её в логе, поэтому только код.
+          'reason': switch (failure) {
+            ClientRejected(:final error) => 'client error ${error.code}',
+            _ => failure.reason,
+          },
+        },
+      );
+    }
+  }
+
+  void _logLateCreate(
+    LogLevel level,
+    acp.SessionId sessionId,
+    acp.JsonRpcId id,
+    String outcome, {
+    Map<String, Object?> extra = const {},
+  }) => _logger.log(
+    level,
+    'acp.terminal.late_create',
+    fields: {
+      'session_id': sessionId.value,
+      'request_id': id.toJsonValue(),
+      ...extra,
+      'outcome': outcome,
+    },
+  );
+
+  /// Общая отправка [request] и [createTerminal]. С [late] ожидание по
+  /// таймауту и отмене прекращает `PendingRequests.abandon`, без него — `fail`.
+  Future<Object?> _send<P extends Object>(
+    acp.AcpMethodDefinition<P, Object> method,
+    P params, {
+    required String prefix,
+    Duration? timeout,
+    CancelToken? cancel,
+    ({
+      void Function(acp.JsonRpcResponse response) onLate,
+      void Function(acp.JsonRpcId id) onEvicted,
+    })?
+    late,
   }) async {
     if (cancel != null && cancel.isCancelled) {
       throw const ClientCallCancelled();
@@ -81,19 +227,25 @@ final class ClientRequests {
         acp.encodeAcpRequest(id: id, method: method.method, params: params),
       ),
     );
+    void stopWaiting(ClientCallFailure failure) => late == null
+        ? _pending.fail(id, failure)
+        : _pending.abandon(
+            id,
+            failure,
+            onLate: late.onLate,
+            onEvicted: () => late.onEvicted(id),
+          );
     final timer = timeout == null
         ? null
         : _clock.timer(
             timeout,
-            () => _pending.fail(id, ClientTimedOut(method.method, timeout)),
+            () => stopWaiting(ClientTimedOut(method.method, timeout)),
           );
-    // Ожидание прекращается, поздний ответ клиента станет «неизвестным id»
-    // (PERM-4: решение принимается один раз).
+    // Ожидание прекращается; без [late] поздний ответ клиента станет
+    // «неизвестным id» (PERM-4: решение принимается один раз).
     if (cancel != null) {
       unawaited(
-        cancel.onCancel.then(
-          (_) => _pending.fail(id, const ClientCallCancelled()),
-        ),
+        cancel.onCancel.then((_) => stopWaiting(const ClientCallCancelled())),
       );
     }
     try {
@@ -128,6 +280,13 @@ final class ClientLink {
 /// Почему запрос агента не получил результата (§13.9).
 sealed class ClientCallFailure implements Exception {
   const ClientCallFailure();
+
+  /// Причина для лога и текста ошибки: у отказа клиента — его сообщение, у
+  /// остальных — текст исключения.
+  String get reason => switch (this) {
+    ClientRejected(:final error) => error.message,
+    _ => toString(),
+  };
 }
 
 /// Клиент ответил ошибкой JSON-RPC.

@@ -166,7 +166,7 @@ Future<Reply> _something(Object? params) async {
 2. Проверьте возможность клиента в `ClientLink.capabilities` до отправки: нет возможности — отказ без кадра (как `FileErrorCode.unsupported`).
 3. Ловите `ClientCallFailure` и переводите её в значение результата порта (`FileError`, `ExecError`, решение разрешения): исключение через границу порта не выпускается (ENV-1).
 4. Таймаут — поле `AcpTimeouts` с умолчанием; тест на `FakeClock`, без реального ожидания.
-5. Отмена: ожидание прекращает `CancelToken`, а запрос клиенту не отзывается. Поздний ответ станет «неизвестным id».
+5. Отмена: ожидание прекращает `CancelToken`, а запрос клиенту не отзывается. Поздний ответ станет «неизвестным id»; исключение — `terminal/create` ([глава 3](03-projection-and-client-requests.md#поздний-ответ-на-terminalcreate)).
 
 ```dart
 // acp_client_env.dart — шаг окружения
@@ -216,6 +216,7 @@ final response = acp.acpXxx.decodeResult(raw);
 | `acp.session.owner_changed` | warning | сессию загрузило другое соединение | `session_id` |
 | `acp.session.execution` | info | создан мост при `session/new` или `session/load` (один раз, без `reattach`) | `session_id`, `exec` (`local` или `client`), `listing` (`local` или `none`), `reason` (`sandbox_required`, `host_shell_unsupported`, `client_no_terminal`; только при отказе от `shellThroughClient` в пользу локальной команды) |
 | `acp.terminal.kill_failed`, `…output_failed`, `…release_failed` | warning | сбой шага терминала | `session_id`, `terminal_id`, `reason` |
+| `acp.terminal.late_create` | warning; info при `rejected` | поздний ответ на брошенный `terminal/create` или его вытеснение из учёта | `session_id`, `request_id`, `outcome` (`release`, `rejected`, `malformed`, `evicted`), `terminal_id` при `release`, `code` при `rejected` |
 | `acp.send.failed`, `acp.send.failed_handler` | warning | транспорт не принял кадр; сбой обработчика этого сбоя | ошибка и стек |
 | `acp.usage.sent` | debug | отправлен снимок usage | `session_id`, `seq`, `trigger`, `turn_id` |
 | `acp.usage.seeded`, `acp.usage.seed_failed` | debug, warning | засев суммы при `session/load` | `session_id`, `turns`, `steps`, `duration_ms` или `error_class` |
@@ -303,8 +304,14 @@ final response = acp.acpXxx.decodeResult(raw);
 ### `acp.frame.bad` — `unknown response id`
 
 **Симптом.** Предупреждение `acp.frame.bad {reason: unknown response id, id: …}`.
-**Причина.** Клиент ответил на запрос агента, которого уже никто не ждёт: ожидание прекращено отменой хода или таймаутом, либо id чужой.
+**Причина.** Клиент ответил на запрос агента, которого уже никто не ждёт: ожидание прекращено отменой хода или таймаутом, либо id чужой. Поздний ответ на `terminal/create` сюда не попадает: он пишется как `acp.terminal.late_create`.
 **Что сделать.** Обычно ничего: это штатный поздний ответ (PERM-4). Если предупреждения идут постоянно, проверить, что клиент отвечает с тем же `id` (строка вида `perm-1`, `fs-2`, `term-3`).
+
+### `acp.terminal.late_create`
+
+**Симптом.** Событие `acp.terminal.late_create {session_id, request_id, outcome, …}`.
+**Причина.** Клиент ответил на `terminal/create`, которого агент уже не ждёт: истёк `AcpTimeouts.terminalCreate` или отменён ход. При `outcome: evicted` клиент не ответил больше чем на 64 таких запроса.
+**Что сделать.** При `release` ничего: терминал освобождён. Если события идут постоянно, выяснить, почему клиент отвечает на `terminal/create` дольше 30 с. При `malformed` клиент прислал ответ без `terminalId`, освободить терминал агент не может — исправлять клиент. Рядом `acp.terminal.release_failed` — клиент не выполнил `terminal/release`, и команда могла остаться у него.
 
 ### Кадры пришли не в том порядке
 

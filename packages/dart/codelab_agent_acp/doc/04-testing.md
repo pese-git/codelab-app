@@ -4,12 +4,12 @@
 
 ## Уровни тестов
 
-Пакет содержит около 17 тыс. строк тестов. Весь набор: 544 теста, 5 пропущены (см. ниже).
+Пакет содержит около 17 тыс. строк тестов. Весь набор: 852 теста, 5 пропущены (см. ниже).
 
 | Уровень | Где | Что проверяет |
 |---|---|---|
 | чистые функции | `test/projection/`, `config_options_test.dart`, `subagent_chain_test.dart` | `projectEvent` строка за строкой, `turnResponse`, опции и цепочки: без сервера, на значениях |
-| маленькие части соединения | `outbound_queue_test.dart`, `acp_client_env_test.dart`, `acp_permission_gate_test.dart` | очередь, окружение, шлюз на `ClientChannel` (агентский конец без сервера и fake-клиент) |
+| маленькие части соединения | `outbound_queue_test.dart`, `connection/pending_requests_test.dart`, `late_terminal_create_test.dart`, `acp_client_env_test.dart`, `acp_permission_gate_test.dart` | очередь, окружение, шлюз на `ClientChannel` (агентский конец без сервера и fake-клиент) |
 | сервер целиком | `initialize_test.dart`, `session_new_test.dart`, `session_load_test.dart`, `session_list_test.dart`, `prompt_test.dart`, `cancel_test.dart`, `detach_test.dart`, `local_env_test.dart`, … | методы ACP через `ServerHarness`: кадры туда и обратно |
 | мост | `session_bridge_echo_test.dart`, `session_bridge_replay_test.dart`, `usage_bridge_test.dart`, `subagent_tool_tree_bridge_test.dart` | `SessionBridge` с фальшивой сессией: гонки смены настроек, реплей, учёт usage, состояние потомков |
 | usage | `usage_*_test.dart` | уведомление `_codelab/session/usage`, журнал, бюджет, засев при `session/load` |

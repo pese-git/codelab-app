@@ -125,12 +125,24 @@ a2c {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-i
 1. Уже отменённый `cancel` — исключение без отправки кадра. Закрытое соединение (`PendingRequests.isClosed`) — `ClientDisconnected`.
 2. Выдаёт id `<prefix>-<n>`, регистрирует ожидание, ставит кадр в `OutboundQueue`.
 3. Если задан `timeout`, запускает таймер часов хоста; по истечении ожидание завершается `ClientTimedOut`.
-4. Если задан `cancel`, отмена завершает ожидание `ClientCallCancelled`. Запрос клиенту не отзывается — в ACP нечем. Поздний ответ клиента попадёт в «неизвестный id» и будет проигнорирован (PERM-4: решение принимается один раз).
+4. Если задан `cancel`, отмена завершает ожидание `ClientCallCancelled`. Запрос клиенту не отзывается — в ACP нечем. Поздний ответ клиента попадёт в «неизвестный id» и будет проигнорирован (PERM-4: решение принимается один раз); у `terminal/create` он обрабатывается иначе ([ниже](#поздний-ответ-на-terminalcreate)).
 5. Ответ с ошибкой JSON-RPC — `ClientRejected`; иначе возвращается `result` как JSON, а разбирает его вызывающий: окружение — `decodeAcpResult`, терпимо к незнакомым корневым полям, `AcpPermissionGate` — строгим `decodeResult` (незнакомое поле — отказ).
+
+### Поздний ответ на `terminal/create`
+
+`terminal/create` отправляет только `ClientRequests.createTerminal` — и для `exec`, и для фоновой команды. Если ожидание прекратили таймаут или отмена, клиент всё ещё может создать терминал и ответить позже. Такой запрос *брошен*: соединение помнит его id и `sessionId` (без команды, `cwd` и `env`), не больше 64 записей.
+
+| Поздний ответ | Что делает агент | `outcome` в `acp.terminal.late_create` |
+|---|---|---|
+| `result` с `terminalId` | сразу шлёт `terminal/release` по тому же соединению (таймаут `terminalRelease`); `terminal/kill` не нужен: release сам завершает команду (`10-Terminal.md`) | `release` |
+| ошибка JSON-RPC | только снимает учёт | `rejected` |
+| `result` без `terminalId` | только снимает учёт | `malformed` |
+
+Запись, вытесненная пределом, пишется с `outcome: evicted`, и её поздний ответ становится «неизвестным id». Разрыв соединения очищает учёт без кадров. Сбой позднего release — `acp.terminal.release_failed`; отказ клиента пишется только кодом, без его текста: в нём может быть команда. Модель о позднем терминале не узнаёт: вызов уже вернул `spawnFailed` или `aborted`.
 
 ### Отказы и таймауты
 
-`ClientCallFailure` — запечатанный класс из четырёх случаев; `toString` идёт в лог шлюза и в `FileError` для случаев, кроме отказа клиента; при `ClientRejected` модель получает `error.message` клиента (`_describe`, `_fsRequest`).
+`ClientCallFailure` — запечатанный класс из четырёх случаев; `toString` идёт в лог шлюза и в `FileError` для случаев, кроме отказа клиента; при `ClientRejected` модель получает `error.message` клиента (`ClientCallFailure.reason`, `_fsRequest`).
 
 | Случай | Когда | Текст |
 |---|---|---|
@@ -248,7 +260,7 @@ sequenceDiagram
 
 - **Команда.** Всегда `/bin/sh -c <команда>`; `env`, `cwd` и `outputByteLimit` — из `ExecOptions` (в трассе — `1048576`). `cwd` уходит клиенту в форме хоста; если он непредставим, `terminal/create` не отправляется ([пути для клиента](#пути-для-клиента)).
 - **Без `terminal` у клиента.** `ExecError(shellUnavailable, message: 'the client does not support terminals')` без кадра; того же требует и `spawn` фона, если сессию подхватило соединение без `terminal`.
-- **Ошибки.** Сбой `terminal/create` или ответ без `terminalId` — `ExecError(spawnFailed)`; отмена до создания — `aborted`. Сбой `terminal/wait_for_exit` (не отмена) — `ExecError(unknown, message: 'terminal/wait_for_exit failed: …', outputTail: <вывод>)`; ответ неверной формы — тот же `unknown` с текстом `malformed terminal/wait_for_exit response: …`.
+- **Ошибки.** Сбой `terminal/create` или ответ без `terminalId` — `ExecError(spawnFailed)`; отмена до создания — `aborted`. Терминал, созданный клиентом уже после таймаута или отмены, освобождается ([поздний ответ](#поздний-ответ-на-terminalcreate)). Сбой `terminal/wait_for_exit` (не отмена) — `ExecError(unknown, message: 'terminal/wait_for_exit failed: …', outputTail: <вывод>)`; ответ неверной формы — тот же `unknown` с текстом `malformed terminal/wait_for_exit response: …`.
 - **Таймаут и отмена.** `ExecOptions.timeout` и токен отмены останавливают ожидание через общий источник `stop`. Дальше окружение шлёт `terminal/kill` (таймаут `terminalKill`), забирает `terminal/output` и возвращает `ExecError(timeout)` при таймауте команды или `aborted` при отмене; вывод — в `outputTail`.
 - **Освобождение.** `terminal/release` вызывается в `finally` на любом пути (ENV-7, ACP-9). Сбой `kill`, `output`, `release` не ломает результат: пишется `acp.terminal.kill_failed`, `acp.terminal.output_failed`, `acp.terminal.release_failed` с `{session_id, terminal_id, reason}`.
 - **Результат.** Код выхода — из ответа `wait_for_exit`, а если его нет — из `exitStatus` ответа `terminal/output`. Если вывод не получен, `output` — `[output unavailable]`.

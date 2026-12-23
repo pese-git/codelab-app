@@ -134,6 +134,55 @@ void main() {
     });
   });
 
+  test(
+    'поздний ответ на terminal/create после таймаута: spawnFailed, '
+    'терминал освобождён, поток снят (handle-late-terminal-create, D8)',
+    () async {
+      ch = await ClientChannel.open(
+        capabilities: const ClientCapabilities(
+          terminal: true,
+          meta: {
+            'codelab': {
+              'terminalEvents': {'version': 1},
+            },
+          },
+        ),
+      );
+      serve();
+      ch.client.handlers.remove(terminalCreateMethod);
+      final spawned = shellOf(ch).spawn(
+        'sleep 600',
+        BackgroundExecOptions(cwd: '/work', outputByteLimit: byteLimit),
+      );
+      final create = await ch.client.arrival(terminalCreateMethod);
+      expect(ch.requests.streams.length, 1);
+      await ch.clock.elapse(const Duration(seconds: 30));
+      expect(
+        await spawned,
+        isA<Err<BackgroundProcess, ExecError>>().having(
+          (r) => r.error.code,
+          'code',
+          ExecErrorCode.spawnFailed,
+        ),
+      );
+
+      expect(ch.requests.streams.length, 0);
+
+      // Сессию подхватило другое соединение: release уходит по прежнему (D1).
+      final other = await ClientChannel.open();
+      ch.link.requests = other.requests;
+      await ch.client.respond(create, {'terminalId': 'term_late'});
+      await settle();
+
+      expect(ch.client.methods, [terminalCreateMethod, terminalReleaseMethod]);
+      expect(
+        ch.client.paramsOf(terminalReleaseMethod)['terminalId'],
+        'term_late',
+      );
+      expect(other.client.methods, isEmpty);
+    },
+  );
+
   group('выход через exitStatus', () {
     test('exitStatus in terminal/output settles the job as exited with the '
         'code, release goes once, one notice is queued', () async {

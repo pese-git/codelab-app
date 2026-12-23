@@ -63,7 +63,7 @@ flowchart LR
 | `_codelab/background/kill` | Расширение CodeLab `background`: остановка фоновой задачи пользователем по `{sessionId, jobId}`; ответ `{state}`. Принимается, только если клиент согласовал `_meta.codelab.background` (`version: 1`); иначе — `-32601`. Подробности — [глава 3](doc/03-projection-and-client-requests.md#расширение-background-вывод-и-остановка-фоновых-задач) |
 | `_codelab/session/rename`, `_codelab/session/archive`, `_codelab/session/delete` | Расширения CodeLab: переименование, архивирование и удаление сессии по `sessionId` без её загрузки. Объявляются и принимаются, только если клиент согласовал `_meta.codelab.sessionActions` (`version: 1`) и у агента включено сохранение сессий; иначе — `-32601`. Успех — пустой результат; `session/list` и `session_info_update` несут `archived` в `_meta.codelab` только таким клиентам |
 
-Запросы агента к клиенту (все — через `ClientRequests`; таймауты `AcpTimeouts` есть у `fs/*`, `terminal/create`, `terminal/output`, `terminal/kill` и `terminal/release`, а `session/request_permission` и `terminal/wait_for_exit` таймаута не имеют — их прерывает отмена):
+Запросы агента к клиенту (все — через `ClientRequests`; таймауты `AcpTimeouts` есть у `fs/*`, `terminal/create`, `terminal/output`, `terminal/kill` и `terminal/release`, а `session/request_permission` и `terminal/wait_for_exit` таймаута не имеют — их прерывает отмена; терминал, созданный клиентом уже после таймаута или отмены `terminal/create`, агент освобождает `terminal/release`):
 
 | Метод | Кто вызывает |
 |---|---|

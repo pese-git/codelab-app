@@ -252,8 +252,7 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
   }) async {
     final started = _clock.now();
     try {
-      final response = await requests.request(
-        acp.acpTerminalCreate,
+      final response = await requests.createTerminal(
         acp.CreateTerminalRequest(
           sessionId: sessionId,
           command: '/bin/sh',
@@ -266,8 +265,8 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
           outputByteLimit: outputByteLimit,
           meta: meta,
         ),
-        prefix: 'term',
         timeout: _timeouts.terminalCreate,
+        releaseTimeout: _timeouts.terminalRelease,
         cancel: cancel,
       );
       // `pid` из ответа не читается: версия 1 его не использует (design.md
@@ -286,9 +285,7 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
         ),
       );
     } on ClientCallFailure catch (failure) {
-      return Err(
-        ExecError(ExecErrorCode.spawnFailed, message: _describe(failure)),
-      );
+      return Err(ExecError(ExecErrorCode.spawnFailed, message: failure.reason));
     }
   }
 
@@ -331,7 +328,7 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
     } on ClientCallCancelled {
       await _kill(sessionId, terminal);
     } on ClientCallFailure catch (failure) {
-      waitFailure = 'terminal/wait_for_exit failed: ${_describe(failure)}';
+      waitFailure = 'terminal/wait_for_exit failed: ${failure.reason}';
     } finally {
       timer?.cancel();
     }
@@ -380,7 +377,7 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
         timeout: _timeouts.terminalKill,
       );
     } on ClientCallFailure catch (failure) {
-      _log('acp.terminal.kill_failed', terminal, _describe(failure));
+      _log('acp.terminal.kill_failed', terminal, failure.reason);
     }
   }
 
@@ -405,7 +402,7 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
           return null;
       }
     } on ClientCallFailure catch (failure) {
-      _log('acp.terminal.output_failed', terminal, _describe(failure));
+      _log('acp.terminal.output_failed', terminal, failure.reason);
       return null;
     }
   }
@@ -422,7 +419,7 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
         timeout: _timeouts.terminalRelease,
       );
     } on ClientCallFailure catch (failure) {
-      _log('acp.terminal.release_failed', terminal, _describe(failure));
+      _log('acp.terminal.release_failed', terminal, failure.reason);
     }
   }
 
@@ -499,11 +496,6 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
       return Err('malformed ${method.method} response: ${error.message}');
     }
   }
-
-  static String _describe(ClientCallFailure failure) => switch (failure) {
-    ClientRejected(:final error) => error.message,
-    _ => '$failure',
-  };
 
   /// Абсолютный нормализованный путь: относительный — от корня сессии.
   String _absolute(String path) {
@@ -767,12 +759,7 @@ final class _AcpTerminalProcess implements BackgroundProcess {
           return Err(ExecError(ExecErrorCode.unknown, message: error));
       }
     } on ClientCallFailure catch (failure) {
-      return Err(
-        ExecError(
-          ExecErrorCode.unknown,
-          message: AcpClientExecutionEnv._describe(failure),
-        ),
-      );
+      return Err(ExecError(ExecErrorCode.unknown, message: failure.reason));
     }
   }
 
@@ -842,7 +829,7 @@ final class _AcpTerminalProcess implements BackgroundProcess {
         fields: {
           'session_id': _sessionId.value,
           'terminal_id': _terminal.value,
-          'reason': AcpClientExecutionEnv._describe(failure),
+          'reason': failure.reason,
         },
       );
     }

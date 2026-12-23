@@ -24,7 +24,7 @@
 | `event_projection.dart` | `projectEvent`, `projectionTable`, `turnResponse`: чистые функции без состояния | 604 |
 | `replay.dart` | `replayUpdates`: история сессии для `session/load` | 163 |
 | `acp_permission_gate.dart` | `AcpPermissionGate`: `PermissionGate` ядра поверх `session/request_permission` | 232 |
-| `acp_client_env.dart` | `AcpClientExecutionEnv`: `ExecutionEnv` ядра поверх `fs/*` и `terminal/*`; `AcpClientBackgroundEnv` (порт `BackgroundShell`, фон в терминале клиента) и закрытый `_AcpTerminalProcess` | 772 |
+| `acp_client_env.dart` | `AcpClientExecutionEnv`: `ExecutionEnv` ядра поверх `fs/*` и `terminal/*`; `AcpClientBackgroundEnv` (порт `BackgroundShell`, фон в терминале клиента) и закрытый `_AcpTerminalProcess` | 837 |
 | `session_paths.dart` | `SessionPaths`: исходящий путь сессии (путь ядра → путь хоста для клиента), буква диска `cwd` запроса | 97 |
 | `config_options.dart` | режимы и `configOptions` сессии | 163 |
 | `prompt_content.dart` | блоки `prompt` ACP в блоки ядра | 56 |
@@ -35,8 +35,8 @@
 | `background_extension.dart` | расширение CodeLab `background`: имена `_codelab/background/output`, `exit`, `kill`, `backgroundConsent`, `backgroundLabel`, `withBackgroundMeta`, `BackgroundOutputSender` | 356 |
 | `connection/inbound_router.dart` | `InboundRouter`: чтение кадров, ответы на запросы | 160 |
 | `connection/outbound_queue.dart` | `OutboundQueue`: единая очередь исходящих кадров | 104 |
-| `connection/pending_requests.dart` | `PendingRequests`: ожидание ответов клиента | 77 |
-| `connection/client_requests.dart` | `ClientRequests` (с реестром потоков `streams`), `ClientLink`, виды отказа клиента | 169 |
+| `connection/pending_requests.dart` | `PendingRequests`: ожидание ответов клиента, учёт брошенных `terminal/create` | 130 |
+| `connection/client_requests.dart` | `ClientRequests` (с реестром потоков `streams`), `ClientLink`, виды отказа клиента | 328 |
 | `connection/acp_error.dart` | `AcpRequestError`: ошибка обработчика с кодом JSON-RPC | 41 |
 
 Зависимости между файлами идут в одну сторону: `agent_server.dart` собирает всё остальное; мост использует проекцию, реплей и учёт usage; шлюз и окружение используют `ClientLink` и `ClientRequests` и ничего не знают о мосте, кроме трёх функций, которые им передают (`announced`, `terminalShown`, `waitForReconnect`).
@@ -71,10 +71,10 @@ flowchart TD
 
 Что делает каждая часть:
 
-- **`InboundRouter`** слушает `transport.inbound`. Запрос он выполняет в отдельной задаче (`_answer`) и сразу идёт читать следующий кадр: во время хода соединение должно принимать `session/cancel` и ответы клиента на запросы агента. Ответ клиента (`JsonRpcResponse`) уходит в `PendingRequests`; если id никто не ждёт (поздний или чужой ответ), пишется `acp.frame.bad {reason: unknown response id, id: …}`. Ошибка потока входящих кадров пишется как `acp.inbound.error` и соединение не закрывает. Задачи запросов хранятся в `_inFlight`; `drained` ждёт их все.
+- **`InboundRouter`** слушает `transport.inbound`. Запрос он выполняет в отдельной задаче (`_answer`) и сразу идёт читать следующий кадр: во время хода соединение должно принимать `session/cancel` и ответы клиента на запросы агента. Ответ клиента (`JsonRpcResponse`) уходит в `PendingRequests`; если id никто не ждёт (поздний или чужой ответ), пишется `acp.frame.bad {reason: unknown response id, id: …}`. Исключение — брошенный `terminal/create`: его поздний ответ освобождает терминал ([глава 3](03-projection-and-client-requests.md#поздний-ответ-на-terminalcreate)). Ошибка потока входящих кадров пишется как `acp.inbound.error` и соединение не закрывает. Задачи запросов хранятся в `_inFlight`; `drained` ждёт их все.
 - **`OutboundQueue`** — единственная очередь исходящих кадров. Ответы, уведомления моста и запросы агента встают в одну очередь, поэтому порядок задаёт конструкция, а не дисциплина обработчиков. Один цикл `_drain` отправляет кадры по одному; сбой `transport.send` пишется как `acp.send.failed`, очередь не останавливает. У очереди есть необязательный `onSendFailed`, но `_Connection` его не задаёт (см. [«Заметки о коде»](05-extending-and-troubleshooting.md#заметки-о-коде)). Почему не цепочка `then`: реплей ставит тысячи кадров синхронно, а цепочка такой длины под `--chain-stack-traces` работала за O(N²) (комментарий к классу: 8000 кадров за 28,6 с вместо 12 мс; тест `outbound_queue_test.dart`).
-- **`PendingRequests`** выдаёт id запросов агента вида `perm-1`, `fs-2`, `term-3` (префикс и общий счётчик соединения; строки не пересекаются с id клиента) и хранит ожидающих. `failAll` при разрыве завершает всех ошибкой и закрывает реестр: новый запрос в закрытое соединение сразу получает ошибку, а не ждёт таймаута. Тот же момент завершает сигнал `closed`: через `ClientRequests.disconnected` на него подписана фоновая задача в терминале клиента ([глава 2](02-session-bridge.md#фоновые-задачи-и-отсоединение)).
-- **`ClientRequests`** ставит запрос агента в очередь, регистрирует ожидание, запускает таймер таймаута и ждёт ответ. Подробно — [глава 3](03-projection-and-client-requests.md#ожидание-ответа-клиента).
+- **`PendingRequests`** выдаёт id запросов агента вида `perm-1`, `fs-2`, `term-3` (префикс и общий счётчик соединения; строки не пересекаются с id клиента) и хранит ожидающих. `fail` прекращает ожидание и забывает id, `abandon` прекращает, но помнит id до позднего ответа: не больше 64 записей на соединение, при переполнении вытесняется самая старая. `failAll` при разрыве завершает всех ошибкой, очищает учёт брошенных и закрывает реестр: новый запрос в закрытое соединение сразу получает ошибку, а не ждёт таймаута. Тот же момент завершает сигнал `closed`: через `ClientRequests.disconnected` на него подписана фоновая задача в терминале клиента ([глава 2](02-session-bridge.md#фоновые-задачи-и-отсоединение)).
+- **`ClientRequests`** ставит запрос агента в очередь, регистрирует ожидание, запускает таймер таймаута и ждёт ответ. `createTerminal` — единственный путь `terminal/create`: он освобождает терминал, если ответ пришёл после отмены или таймаута. Подробно — [глава 3](03-projection-and-client-requests.md#ожидание-ответа-клиента).
 - **`SessionBridge`** держит состояние ACP-сессии; сервер хранит мосты в `_sessions` по `sessionId`, общем для всех соединений сервера. Подробно — [глава 2](02-session-bridge.md).
 
 ### Жизненный цикл
