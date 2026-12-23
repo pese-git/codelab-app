@@ -116,6 +116,10 @@ final class SessionBridge {
   /// ещё не ушёл: вопросы пользователю ждут [resume].
   var _loading = false;
 
+  /// Различает последовательные загрузки даже у одного владельца (D11).
+  var _generation = 0;
+  int get generation => _generation;
+
   /// Ожидающие разрешения ждут переподключения; [resume] их отпускает.
   Completer<void>? _reconnected;
 
@@ -167,27 +171,36 @@ final class SessionBridge {
   final _shownTerminals = <String>{};
   final _awaitingTerminal = <String, Completer<void>>{};
 
-  /// Запросы соединения, создавшего терминал, по `terminalId`: id выдаёт
-  /// клиент, поэтому без соединения он ничего не значит (D12).
-  final _terminalOwners = <String, ClientRequests>{};
+  /// Клиенты независимо нумеруют терминалы. До проекции через ядро
+  /// проходит локальный ключ экземпляра, включая ожидание показа (D12).
+  var _nextTerminal = 0;
+  final _terminals = <String, ({String id, ClientRequests owner})>{};
 
-  /// Для `AcpClientExecutionEnv`: терминал создан, событие вызова с ним придёт
-  /// позже — возможно, уже после переподключения.
-  void terminalCreated(String terminalId, ClientRequests requests) =>
-      _terminalOwners[terminalId] = requests;
+  String terminalCreated(String terminalId, ClientRequests requests) {
+    final key = 'terminal-${++_nextTerminal}';
+    _terminals[key] = (id: terminalId, owner: requests);
+    return key;
+  }
+
+  String? _visibleId(String key) {
+    final terminal = _terminals[key];
+    if (terminal == null) return _clientEnv == null ? key : null;
+    return identical(terminal.owner, _link.requests) ? terminal.id : null;
+  }
 
   /// Событие прогресса без терминалов других соединений: у текущего клиента
   /// их нет или под тем же id идёт другая команда. `null` — кроме них
   /// показывать нечего: уходит только статус, потому что пустой `content` стёр
   /// бы у клиента уже показанное.
   ToolCallProgress? _visible(ToolCallProgress event) {
+    if (!event.content.any((item) => item is ToolCallTerminal)) return event;
     final content = [
       for (final item in event.content)
-        if (item is! ToolCallTerminal || _isCurrent(_ownerOf(item))) item,
+        if (item is! ToolCallTerminal)
+          item
+        else if (_visibleId(item.terminalId) case final id?)
+          ToolCallTerminal(id),
     ];
-    if (content.length == event.content.length) {
-      return event;
-    }
     return content.isEmpty
         ? null
         : ToolCallProgress(
@@ -197,16 +210,7 @@ final class SessionBridge {
           );
   }
 
-  ClientRequests? _ownerOf(ToolCallTerminal item) =>
-      _terminalOwners[item.terminalId];
-
-  /// Неизвестный владелец — не показывать: окружение клиента всегда называет
-  /// его до события. Без такого окружения учёта нет и терминал показывается.
-  bool _isCurrent(ClientRequests? owner) =>
-      owner == null ? _clientEnv == null : identical(owner, _link.requests);
-
-  /// Для `AcpClientExecutionEnv`: завершается, когда `tool_call_update` с
-  /// терминалом уже в очереди — `terminal/wait_for_exit` идёт после него.
+  /// Отпускает только ожидание экземпляра, чей прогресс обработан.
   Future<void> terminalShown(String terminalId) {
     if (_shownTerminals.remove(terminalId)) {
       return Future.value();
@@ -627,17 +631,21 @@ final class SessionBridge {
   /// сессию молчащей при исключении между шагами, а реплеи двух соединений
   /// одного моста перекрывались, и конец первого отпускал буфер второго.
   /// Теперь буфер держит счётчик [_replayHolds]: он отпускается в `finally`
-  /// последнего из идущих реплеев, на любом пути, включая ошибки [emit].
+  /// последнего реплея текущей привязки, на любом пути, включая ошибки [emit].
   Future<void> replayInto(void Function(acp.SessionUpdate update) emit) async {
-    final held = _consent;
+    final generation = _generation;
+    final tree = _consent;
+    // Новый владелец наследует очередь, в том числе без согласия на дерево.
+    final held = tree || _replayHeld != null;
     if (held) {
       _replayHeld ??= [];
       _replayHolds++;
     }
     try {
-      final events = held
+      final events = tree
           ? await session.replayTree()
           : session.replay().toList();
+      if (generation != _generation) return;
       final plan = events.whereType<TaskListChanged>().lastOrNull;
       final title = events.whereType<SessionTitleChanged>().lastOrNull;
       final frames = [
@@ -666,7 +674,7 @@ final class SessionBridge {
       ];
       frames.forEach(emit);
     } finally {
-      if (held && --_replayHolds == 0) {
+      if (held && generation == _generation && --_replayHolds == 0) {
         _releaseReplayHeld();
       }
     }
@@ -702,7 +710,7 @@ final class SessionBridge {
   /// опережать кадры реплея и меняться местами с кадрами хода (D18 Т5).
   List<void Function()>? _replayHeld;
 
-  /// Число идущих реплеев с придержанным буфером: буфер отпускает последний.
+  /// Число реплеев, удерживающих очередь в текущем поколении.
   var _replayHolds = 0;
 
   /// Придержанные кадры живого хода уходят в порядке прихода.
@@ -757,6 +765,9 @@ final class SessionBridge {
     required SessionUpdateSink sink,
     required SessionFrameSink usageSink,
   }) {
+    // Старые чтения больше не удерживают и не выпускают живые кадры.
+    _generation++;
+    _replayHolds = 0;
     final moved = _detached && _turn != null;
     _grace?.cancel();
     _grace = null;
@@ -893,9 +904,8 @@ final class SessionBridge {
   /// агента. Потомки в учёте не участвуют: у дочерних сессий фона нет (JOB-10).
   final _backgroundCalls = <String>{};
 
-  /// Владелец хранится вместе с id: новый клиент может выдать тот же id
-  /// другому вызову раньше, чем завершится этот (D12).
-  final _callTerminals = <String, Map<String, ClientRequests?>>{};
+  /// Локальные ключи в порядке встраивания, до финального кадра.
+  final _callTerminals = <String, Set<String>>{};
 
   /// Задачи, запущенные вызовами этого хода, по `toolCallId`: из них строится
   /// метка `_meta.codelab.background` финального кадра вызова (D14).
@@ -981,7 +991,7 @@ final class SessionBridge {
   void _rememberTerminals(String call, List<ToolCallContent> content) {
     final known = _callTerminals[call] ??= {};
     for (final item in content.whereType<ToolCallTerminal>()) {
-      known.putIfAbsent(item.terminalId, () => _ownerOf(item));
+      known.add(item.terminalId);
     }
     if (known.isEmpty) {
       _callTerminals.remove(call);
@@ -996,10 +1006,7 @@ final class SessionBridge {
     if (!_backgroundCalls.remove(call) || terminals == null) {
       return const [];
     }
-    return [
-      for (final MapEntry(key: id, value: owner) in terminals.entries)
-        if (_isCurrent(owner)) id,
-    ];
+    return [for (final key in terminals) ?_visibleId(key)];
   }
 
   void _onEvent(AgentEvent event) {
@@ -1172,7 +1179,7 @@ final class SessionBridge {
         _shownTerminals.clear();
         _backgroundCalls.clear();
         _callTerminals.clear();
-        _terminalOwners.clear();
+        _terminals.clear();
         _jobsByCall.clear();
         // `_closed` держится до начала следующего `prompt` (там он очищается):
         // поздний кадр закрытой цепочки отсекается и им, и признаком

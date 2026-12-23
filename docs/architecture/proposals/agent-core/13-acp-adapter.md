@@ -701,7 +701,7 @@ change `switch-default-agent-to-dart`); до него `/<server>:<prompt>` — �
 | `MessageEnded` (assistant) | — | всё уже передано дельтами |
 | `ToolCallStarted` | `tool_call` | `toolCallId`, `title`, `kind` (`tool.kindOf(args)`, §6.2), `status: "pending"`, `rawInput`, `locations` (абсолютные пути) |
 | (хук `markInProgress`, см. ниже) | `tool_call_update` | `status: "in_progress"` — вызов прошёл проверку разрешений и все хуки и сейчас начнёт исполняться |
-| `ToolCallProgress` | `tool_call_update` | `content` как есть; для `exec` через `AcpClientExecutionEnv` — `[{"type":"terminal","terminalId": …}]` из `ExecOptions.onTerminal` |
+| `ToolCallProgress` | `tool_call_update` | `content` как есть; для `exec` через `AcpClientExecutionEnv` — `[{"type":"terminal","terminalId": …}]` после замены локального ключа `ExecOptions.onTerminal` на id клиента-создателя |
 | `ToolCallHeartbeat` (после MVP) | `tool_call_update` | `status: "in_progress"`, `title: "<title> (running <elapsed>)"` (§17.12.3) |
 | `ToolCallStuck` (после MVP) | `tool_call_update` | то же, с `, no output for <silent>` в `title` (§17.12.3) |
 | `ToolCallFinished(completed)` | `tool_call_update` | `status: "completed"`, `content`; для правок — по одному `{"type":"diff","path","oldText","newText"}` на каждый элемент `diffs` (`write`/`edit` — один, `lsp rename` — по файлу, §17.8.9); после MVP, если были `ToolCallHeartbeat`/`ToolCallStuck`, добавляется исходный `title` (§17.12.3) |

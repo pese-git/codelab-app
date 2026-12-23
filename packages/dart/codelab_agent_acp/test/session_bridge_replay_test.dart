@@ -174,6 +174,35 @@ void main() {
   );
 
   test(
+    'plain replay takes over held frames before the stale tree finishes',
+    () async {
+      final bridge = await open();
+      final gate = Completer<void>();
+      session.replayTreeGates.add(gate);
+      final stale = bridge.replayInto((_) => log.add('stale'));
+      emitLive();
+      bridge.detach(const Duration(seconds: 30));
+      final next = await ClientChannel.open();
+      bridge.reattach(
+        owner: Object(),
+        requests: next.requests,
+        capabilities: const acp.ClientCapabilities(terminal: true),
+        sink: (_) => log.add('live'),
+        usageSink: (_) {},
+      );
+      await bridge.replayInto(emitFrame);
+      expect(log.first, startsWith('replay:'));
+      expect(log.last, 'live');
+      final delivered = log.toList();
+      gate.complete();
+      await stale;
+      expect(log, delivered);
+      emitLive();
+      expect(log.where((e) => e == 'live'), hasLength(2));
+    },
+  );
+
+  test(
     'a client without the consent: plain replay, no hold, no tree read',
     () async {
       final channel = await ClientChannel.open();

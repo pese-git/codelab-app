@@ -96,3 +96,9 @@ TDD (`codelab_agent_core/AGENTS.md` §2, `codelab_agent_acp/AGENTS.md` §3): к�
   - `melos run guard` — подтвердить, что импорты и allowlist не изменились;
   - `melos run web-compile` — подтвердить web-безопасность пакета.
 - [x] 5.3 `[protocol]` `openspec validate handle-late-terminal-create --strict`.
+
+## 6. Исправления по ревью
+
+- [x] 6.1 Воспроизвести повтор id, зависший реплей и позднюю ошибку загрузки на том же соединении.
+- [x] 6.2 Разделить экземпляры терминалов и поколения привязки, проверить регрессии.
+- [x] 6.3 Проверить стабильность terminal_events, пакет, conformance, CLI, архитектуру, web и OpenSpec.

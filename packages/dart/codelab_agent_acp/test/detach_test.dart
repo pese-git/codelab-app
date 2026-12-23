@@ -354,6 +354,7 @@ void main() {
     /// команде корня, а соединение уже закрыто.
     Future<String> disconnectedAfterChild({
       Logger Function(Logger inner)? wrapLogger,
+      bool nextWrite = false,
     }) async {
       h = await ServerHarness.start(
         wrapLogger: wrapLogger,
@@ -389,6 +390,7 @@ void main() {
               },
             ],
           },
+          if (nextWrite) writeCall,
           {
             'reply': [
               {'text': 'Done.'},
@@ -503,6 +505,81 @@ void main() {
 
       expect(response.error, isNull);
     });
+
+    test(
+      'late failure on the same connection cannot detach the next turn',
+      () async {
+        final id = await disconnectedAfterChild(
+          wrapLogger: _FailingReplayLogger.new,
+          nextWrite: true,
+        );
+        final gate = Completer<void>()..future.ignore();
+        h.store.childReadGates.add(gate);
+        final client = await h.connect(clientCapabilities: consent);
+        client.serveFiles(MemoryExecutionEnv(cwd: '/work/demo'));
+        addTearDown(() {
+          if (!gate.isCompleted) gate.complete();
+        });
+        final stale = load(client, id);
+        await pumpEventQueue();
+        expect(h.store.childReadGates, isEmpty);
+        await client.notify('session/cancel', {'sessionId': id});
+        await pumpEventQueue();
+        expect((await load(client, id)).error, isNull);
+        final turn = client.request('session/prompt', {
+          'sessionId': id,
+          'prompt': [
+            {'type': 'text', 'text': 'Write a.txt'},
+          ],
+        });
+        await pumpEventQueue();
+        expect(questions(client), hasLength(1));
+        gate.completeError(StateError('unreadable'));
+        expect((await stale).errorCode, -32603);
+        await client.notify('session/cancel', {'sessionId': id});
+        await pumpEventQueue();
+        expect(h.logger.eventsOf('acp.session.not_owned'), isEmpty);
+        expect((await turn).resultMap, {'stopReason': 'cancelled'});
+      },
+    );
+
+    test(
+      'a stale replay cannot delay turnEnded on the next connection',
+      () async {
+        final id = await disconnectedAfterChild();
+        final gate = Completer<void>();
+        addTearDown(() {
+          if (!gate.isCompleted) gate.complete();
+        });
+        h.store.childReadGates.add(gate);
+        final second = await h.connect(clientCapabilities: consent);
+        load(second, id).ignore();
+        await pumpEventQueue();
+        await second.transport.close();
+        await pumpEventQueue();
+        final third = await h.connect(clientCapabilities: consent);
+        final result = await load(third, id);
+        await pumpEventQueue();
+        expect(result.error, isNull);
+        await third.respond(questions(third).single, {
+          'outcome': {'outcome': 'selected', 'optionId': 'reject_once'},
+        });
+        await pumpEventQueue();
+        int endings() => TestClient.updates(third.received)
+            .where(
+              (u) => switch (u['_meta']) {
+                {'codelab': {'turnEnded': _}} => true,
+                _ => false,
+              },
+            )
+            .length;
+        final before = endings();
+        gate.complete();
+        await pumpEventQueue();
+        expect(before, 1);
+        expect(endings(), 1);
+      },
+    );
 
     test('closed during the replay: its late completion does not release the '
         'question before the next load response', () async {

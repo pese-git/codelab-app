@@ -244,7 +244,7 @@ sequenceDiagram
   tool->>env: exec команда
   env->>cl: terminal/create
   cl-->>env: terminalId
-  env->>tool: onTerminal с terminalId
+  env->>tool: onTerminal с локальным ключом
   tool->>br: ToolCallProgress с терминалом
   br-->>cl: tool_call_update с терминалом
   br-->>env: terminalShown
@@ -279,7 +279,7 @@ sequenceDiagram
 
 | Действие | Запрос ACP | Особенности |
 |---|---|---|
-| запуск `spawn` | `terminal/create` | `/bin/sh -c <команда>`, `env`, `cwd` в форме хоста, `outputByteLimit` из опций; `terminal/wait_for_exit` не шлётся. Идентификатор терминала сразу уходит в `onTerminal`, и клиент показывает живой вывод |
+| запуск `spawn` | `terminal/create` | `/bin/sh -c <команда>`, `env`, `cwd` в форме хоста, `outputByteLimit` из опций; `terminal/wait_for_exit` не шлётся. Ключ экземпляра сразу уходит в `onTerminal`, и клиент показывает живой вывод |
 | вывод и выход | `terminal/output` или поток `terminalEvents` | с согласием клиента на `terminalEvents` вывод и выход приходят уведомлениями клиента, `terminal/output` не шлётся ([расширение ниже](#расширение-terminalevents-поток-вывода-терминала-клиента)). Без него менеджер задач опрашивает терминал сам: по таймеру `jobs.poll_interval` и внеочередно перед `job_output` и перед `job_kill` модели. Ответ — весь текущий вывод и `exitStatus`; приращение менеджер считает по длине и по якорю |
 | остановка | с потоком: `terminal/kill` → `terminal/release`; опросом: `terminal/output` → `terminal/kill` → `terminal/output` → `terminal/release` | с потоком после ответа на `kill` менеджер ждёт `_codelab/terminal/exit` и конец вывода в пределах одного `killTimeout`, затем шлёт `release`. Опросом первый `output` — внеочередной опрос перед остановкой по `job_kill`: вышедший сам процесс получает `exited`, и `terminal/kill` не уходит. Остановка по сроку и при закрытии сессии идёт с `kill`. Сбой `kill` пишется как `job.kill_failed`, дальше идут финальный опрос (только опросом) и `release` |
 | освобождение | `terminal/release` | ровно один раз на любом исходе (ENV-7); сбой — `acp.terminal.release_failed` |
