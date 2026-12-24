@@ -709,6 +709,10 @@ final class SessionBridge {
       // Перекрытые чтения могут завершиться в обратном порядке.
       if (generation == _generation && heldAtSnapshot > _replayedPrefix) {
         _replayedPrefix = heldAtSnapshot;
+        _replayedCalls = {
+          for (final frame in frames.whereType<acp.ToolCallSessionUpdate>())
+            frame.toolCall.toolCallId: frame.toolCall.status,
+        };
       }
     } finally {
       if (held && generation == _generation && --_replayHolds == 0) {
@@ -806,8 +810,11 @@ final class SessionBridge {
   /// Число реплеев, удерживающих очередь в текущем поколении.
   var _replayHolds = 0;
 
-  // До этой позиции текст и рассуждения корня уже переданы в реплее.
+  // До этой позиции снимок покрывает дельты корня и состояния карточек.
   var _replayedPrefix = 0;
+
+  // Карточки, действительно переданные получателю вместе со снимком.
+  Map<acp.ToolCallId, acp.ToolCallStatus> _replayedCalls = const {};
 
   /// Придержанные кадры живого хода уходят в порядке прихода.
   void _releaseReplayHeld() {
@@ -819,6 +826,7 @@ final class SessionBridge {
       }
     } finally {
       _replayedPrefix = 0;
+      _replayedCalls = const {};
     }
   }
 
@@ -1530,41 +1538,64 @@ final class SessionBridge {
       }
     }
     if (_replayHeld case final held?) {
-      // Кадр построен для текущего соединения, а выпустить его могут уже
-      // следующему. Выбросить кадр нельзя: идущего вызова в журнале ещё нет;
-      // чужим в нём может быть только терминал (D12).
       final requests = _link.requests;
       final position = held.length;
       held.add(() {
-        if (rootDelta && position < _replayedPrefix) return;
-        _send(
-          identical(requests, _link.requests)
-              ? update
-              : _withoutTerminals(update),
-        );
+        final frame = identical(requests, _link.requests)
+            ? update
+            : _forNewConnection(update);
+        if (position < _replayedPrefix &&
+            (rootDelta || _coveredByReplay(frame))) {
+          return;
+        }
+        _send(frame);
       });
       return;
     }
     sink(acp.SessionNotification(sessionId: _id, update: update));
   }
 
-  /// Кадр вызова без блоков терминала; опустевший `content` не отправляется,
-  /// чтобы не стереть уже показанное.
-  static acp.SessionUpdate _withoutTerminals(acp.SessionUpdate update) {
-    if (update case acp.ToolCallUpdateSessionUpdate(
-      :final toolCallUpdate,
-    ) when toolCallUpdate.content?.any(_isTerminal) ?? false) {
-      final content = [
-        for (final item in toolCallUpdate.content!)
-          if (!_isTerminal(item)) item,
-      ];
-      return acp.SessionUpdate.toolCallUpdate(
-        toolCallUpdate: toolCallUpdate.copyWith(
-          content: content.isEmpty ? null : content,
-        ),
-      );
+  // В открытой карточке хранится статус, но не содержимое прогресса.
+  // У завершённой карточки сохранён итог, старый прогресс его бы затёр.
+  bool _coveredByReplay(acp.SessionUpdate frame) {
+    if (frame is acp.ToolCallSessionUpdate) {
+      return _replayedCalls.containsKey(frame.toolCall.toolCallId);
     }
-    return update;
+    if (frame is! acp.ToolCallUpdateSessionUpdate) return false;
+    final change = frame.toolCallUpdate;
+    return switch (_replayedCalls[change.toolCallId]) {
+      acp.ToolCallStatus.completed || acp.ToolCallStatus.failed => true,
+      acp.ToolCallStatus.inProgress =>
+        change.status == acp.ToolCallStatus.inProgress &&
+            change.content == null &&
+            change.meta == null,
+      _ => false,
+    };
+  }
+
+  // Права на расширение определяет текущий получатель, в том числе
+  // когда чтение дерева не удалось и нового снимка нет.
+  acp.SessionUpdate _forNewConnection(acp.SessionUpdate update) {
+    if (update is! acp.ToolCallUpdateSessionUpdate) return update;
+    final change = update.toolCallUpdate;
+    var content = change.content;
+    if (content != null && content.any(_isTerminal)) {
+      final visible = content.where((item) => !_isTerminal(item)).toList();
+      content = visible.isEmpty ? null : visible;
+    }
+    var meta = change.meta;
+    if (meta?['codelab'] case final Map<String, Object?> ext
+        when !_backgroundAgreed) {
+      if (ext.containsKey('background')) {
+        final kept = {...ext}..remove('background');
+        final rest = {...?meta}..remove('codelab');
+        if (kept.isNotEmpty) rest['codelab'] = kept;
+        meta = rest.isEmpty ? null : rest;
+      }
+    }
+    return acp.SessionUpdate.toolCallUpdate(
+      toolCallUpdate: change.copyWith(content: content, meta: meta),
+    );
   }
 
   static bool _isTerminal(acp.ToolCallContent item) =>
