@@ -383,6 +383,10 @@ void main() {
       's-old',
       _execCall('call_1', meta: _label('job_1', 'local', state: 'exited')),
     );
+    h.sessionUpdate(
+      's-old',
+      _execCall('call_2', meta: _label('job_2', 'terminal', state: 'lost')),
+    );
     h.agent.emitInbound(
       JsonRpcMessage.response(
         id: request.id,
@@ -394,10 +398,14 @@ void main() {
       await h.settle();
     });
 
-    final row = _call(h);
+    final row = _calls(h).first;
     expect(row.terminals.single.title, 'Output unavailable');
     expect(row.terminals.single.running, isFalse);
     expect(row.onStop, isNull);
     expect(row.stopLabel, isNull);
+    final lost = _calls(h).last;
+    expect(lost.detail, contains('Connection lost'));
+    expect(lost.onStop, isNull);
+    expect(lost.stopLabel, isNull);
   });
 }

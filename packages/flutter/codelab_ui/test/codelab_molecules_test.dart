@@ -233,6 +233,36 @@ void main() {
   });
 
   testWidgets(
+    'Send routes exact client commands locally and leaves prompts intact',
+    (tester) async {
+      final commands = <String>[];
+      final prompts = <String>[];
+      await tester.pumpWidget(
+        FluentApp(
+          home: CodeLabPromptComposer(
+            onSubmit: prompts.add,
+            commandActions: CodeLabCommandAction.defaults,
+            onCommandSelected: (action) => commands.add(action.id),
+          ),
+        ),
+      );
+      for (final text in [
+        '/reconnect',
+        'explain /reconnect',
+        '/reconnect later',
+      ]) {
+        await tester.enterText(find.byType(EditableText), text);
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('composer-send-button')));
+        await tester.pump();
+      }
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(commands, ['reconnect']);
+      expect(prompts, ['explain /reconnect', '/reconnect later']);
+    },
+  );
+
+  testWidgets(
     'Enter selects the highlighted inline command instead of inserting a '
     'newline',
     (tester) async {

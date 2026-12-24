@@ -741,6 +741,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get toolCallTerminalLost => 'Connection lost';
+
+  @override
   String get toolCallTerminalUnavailable => 'Output unavailable';
 
   @override

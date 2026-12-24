@@ -393,6 +393,54 @@ void main() {
       });
     });
 
+    test(
+      'terminal replay shows the final output and code without another process',
+      () async {
+        h = await ServerHarness.start(
+          steps: [startStep(), textStep('Started.')],
+        );
+        final (client, _) = await connectStamped(h);
+        final sessionId = await newBypassSession(client);
+        client.handlers['terminal/create'] = (_) => {'terminalId': 'term_1'};
+        client.handlers['terminal/output'] = (_) => {
+          'output': 'START535\nEND535\n',
+          'truncated': false,
+          'exitStatus': {'exitCode': 7},
+        };
+        client.handlers['terminal/release'] = (_) => <String, Object?>{};
+        await startJobOn(client, sessionId);
+        await h.clock.elapse(const Duration(seconds: 5));
+        await pumpEventQueue();
+        expect(
+          clientSideRequests(client.received),
+          contains('terminal/release'),
+        );
+        final (next, _) = await connectStamped(h);
+        final response = await next.request('session/load', {
+          'sessionId': sessionId,
+          'cwd': '/work/demo',
+          'mcpServers': <Object?>[],
+        });
+        expect(response.error, isNull);
+        final call = TestClient.updates(
+          next.received,
+        ).singleWhere((u) => u['sessionUpdate'] == 'tool_call');
+        expect(
+          backgroundMeta(call)?['state'],
+          'exited',
+          reason: clientSideRequests(client.received).toString(),
+        );
+        final result =
+            ((call['content']! as List).last as Map)['content'] as Map;
+        expect(result['text'], startsWith('START535\nEND535\n'));
+        expect(result['text'], endsWith('exit code 7]'));
+        expect(
+          clientSideRequests(next.received),
+          isNot(contains('terminal/create')),
+        );
+      },
+    );
+
     test('повтор и гонка с job_kill: ответ {state: killed} без новых сигналов '
         'и записей job; killedBy остаётся model', () async {
       final env = ControlledBackgroundEnv();
