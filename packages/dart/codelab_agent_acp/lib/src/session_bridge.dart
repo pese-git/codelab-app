@@ -653,6 +653,7 @@ final class SessionBridge {
     }
     try {
       // Снимок до await. Новые события за время чтения получим из held.
+      final heldAtSnapshot = _replayHeld?.length ?? 0;
       final chunks = _liveChunks.toList();
       final open = Map.of(_unjournaledCalls);
       final events = tree
@@ -704,6 +705,11 @@ final class SessionBridge {
           ),
       ];
       frames.forEach(emit);
+      // Только успешно отправленный снимок заменяет дельты в очереди.
+      // Перекрытые чтения могут завершиться в обратном порядке.
+      if (generation == _generation && heldAtSnapshot > _replayedPrefix) {
+        _replayedPrefix = heldAtSnapshot;
+      }
     } finally {
       if (held && generation == _generation && --_replayHolds == 0) {
         _releaseReplayHeld();
@@ -800,12 +806,19 @@ final class SessionBridge {
   /// Число реплеев, удерживающих очередь в текущем поколении.
   var _replayHolds = 0;
 
+  // До этой позиции текст и рассуждения корня уже переданы в реплее.
+  var _replayedPrefix = 0;
+
   /// Придержанные кадры живого хода уходят в порядке прихода.
   void _releaseReplayHeld() {
     final held = _replayHeld;
     _replayHeld = null;
-    for (final frame in held ?? const <void Function()>[]) {
-      frame();
+    try {
+      for (final frame in held ?? const <void Function()>[]) {
+        frame();
+      }
+    } finally {
+      _replayedPrefix = 0;
     }
   }
 
@@ -1198,7 +1211,7 @@ final class SessionBridge {
         _heldConfigUpdates[event.changeId!] = update;
         continue;
       }
-      _send(update);
+      _send(update, rootDelta: event is MessageDelta || event is ThoughtDelta);
     }
     if (label != null) {
       // Кадр с меткой уже в очереди (или придержан реплеем в том же порядке):
@@ -1503,7 +1516,7 @@ final class SessionBridge {
     );
   }
 
-  void _send(acp.SessionUpdate update) {
+  void _send(acp.SessionUpdate update, {bool rootDelta = false}) {
     // Не переносим content живого прогресса, в частности terminalId
     // прежнего соединения. Для восстановления нужен только статус.
     if (update is acp.ToolCallUpdateSessionUpdate &&
@@ -1521,13 +1534,15 @@ final class SessionBridge {
       // следующему. Выбросить кадр нельзя: идущего вызова в журнале ещё нет;
       // чужим в нём может быть только терминал (D12).
       final requests = _link.requests;
-      held.add(
-        () => _send(
+      final position = held.length;
+      held.add(() {
+        if (rootDelta && position < _replayedPrefix) return;
+        _send(
           identical(requests, _link.requests)
               ? update
               : _withoutTerminals(update),
-        ),
-      );
+        );
+      });
       return;
     }
     sink(acp.SessionNotification(sessionId: _id, update: update));

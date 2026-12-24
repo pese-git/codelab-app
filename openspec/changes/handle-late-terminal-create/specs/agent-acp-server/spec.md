@@ -13,9 +13,15 @@
 
 Результат вызова для модели НЕ SHALL меняться: таймаут `terminal/create` даёт `ExecError(spawnFailed)`, отмена — `ExecError(aborted)`.
 
+В событиях диагностики терминала агент SHALL использовать локальную метку `terminal_id` для связи событий одного терминала. Внешний `terminalId` и текст ошибки клиента НЕ SHALL попадать в лог. При отказе клиента сохраняется числовой код ошибки.
+
+#### Scenario: Клиент вернул конфиденциальные данные
+- **WHEN** клиент вернул маркер в идентификаторе терминала или в сообщении об ошибке kill, output либо release
+- **THEN** лог не содержит маркера, а запросы ACP используют исходный идентификатор
+
 #### Scenario: Поздний terminalId после таймаута
 - **WHEN** модель зовёт `exec`, клиент не отвечает на `terminal/create` 30 с, а затем отвечает `{"terminalId": "term_late"}`
-- **THEN** `exec` уже вернул `ExecError(spawnFailed)` с текстом `timed out`; после позднего ответа агент отправляет ровно один `terminal/release` с `sessionId` исходного запроса и `terminalId: "term_late"`, не отправляет `terminal/kill`; в логе `acp.terminal.late_create` с `outcome: release`, `request_id` брошенного запроса и `terminal_id: "term_late"`, без `acp.frame.bad` (`codelab_agent_acp/test/late_terminal_create_test.dart`)
+- **THEN** `exec` уже вернул `ExecError(spawnFailed)` с текстом `timed out`; после позднего ответа агент отправляет ровно один `terminal/release` с `sessionId` исходного запроса и `terminalId: "term_late"`, не отправляет `terminal/kill`; в логе `acp.terminal.late_create` с `outcome: release`, `request_id` брошенного запроса и локальной меткой `terminal_id`, без `acp.frame.bad` (`codelab_agent_acp/test/late_terminal_create_test.dart`)
 
 #### Scenario: Поздний terminalId после отмены хода
 - **WHEN** ход отменён, пока `terminal/create` ждёт ответа, а клиент затем отвечает `terminalId`

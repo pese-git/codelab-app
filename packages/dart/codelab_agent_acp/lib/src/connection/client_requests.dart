@@ -7,6 +7,14 @@ import '../terminal_events.dart';
 import 'outbound_queue.dart';
 import 'pending_requests.dart';
 
+// Идентификатор от клиента может содержать команду или секрет. Метка
+// локальна для изолята и живёт только пока доступен объект терминала.
+final _terminalLabels = Expando<String>();
+var _nextTerminalLabel = 0;
+
+String terminalLogId(acp.TerminalId terminal) =>
+    _terminalLabels[terminal] ??= 'terminal-${++_nextTerminalLabel}';
+
 /// Запросы агента к клиенту одного соединения (§13.9).
 ///
 /// Почему отдельный объект: `AcpClientExecutionEnv` и `AcpPermissionGate`
@@ -146,7 +154,7 @@ final class ClientRequests {
       sessionId,
       id,
       'release',
-      extra: {'terminal_id': terminal.value},
+      extra: {'terminal_id': terminalLogId(terminal)},
     );
     unawaited(_releaseLate(sessionId, terminal, releaseTimeout));
   }
@@ -171,13 +179,8 @@ final class ClientRequests {
         'acp.terminal.release_failed',
         fields: {
           'session_id': sessionId.value,
-          'terminal_id': terminal.value,
-          // Текст отказа пишет клиент, и в нём может быть команда с
-          // секретом; spec запрещает её в логе, поэтому только код.
-          'reason': switch (failure) {
-            ClientRejected(:final error) => 'client error ${error.code}',
-            _ => failure.reason,
-          },
+          'terminal_id': terminalLogId(terminal),
+          'reason': failure.logReason,
         },
       );
     }
@@ -281,7 +284,15 @@ final class ClientLink {
 sealed class ClientCallFailure implements Exception {
   const ClientCallFailure();
 
-  /// Причина для лога и текста ошибки: у отказа клиента — его сообщение, у
+  /// Только код отказа, поскольку сообщение клиента может содержать секрет.
+  String get logReason => switch (this) {
+    ClientRejected(:final error) => 'client error ${error.code}',
+    ClientTimedOut() ||
+    ClientCallCancelled() ||
+    ClientDisconnected() => toString(),
+  };
+
+  /// Причина для текста ошибки: у отказа клиента — его сообщение, у
   /// остальных — текст исключения.
   String get reason => switch (this) {
     ClientRejected(:final error) => error.message,

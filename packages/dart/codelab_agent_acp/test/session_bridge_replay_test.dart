@@ -153,7 +153,11 @@ void main() {
       final a = bridge.replayInto((u) => log.add('replay-a'));
       await pump();
       emitLive();
-      final b = bridge.replayInto((u) => log.add('replay-b'));
+      final b = bridge.replayInto(
+        (u) => log.add("replay-b:${u.toJson()['sessionUpdate']}"),
+      );
+      // Одинаковый текст после снимка — уже другая дельта.
+      emitLive();
       await pump();
 
       // Первый реплей закончился, второй ещё читает журналы: живой кадр не
@@ -166,10 +170,53 @@ void main() {
       second.complete();
       await b;
 
+      expect(
+        log.where((e) => e == 'replay-b:agent_message_chunk'),
+        hasLength(1),
+      );
       final lastReplay = log.lastIndexWhere((e) => e.startsWith('replay-b'));
       final live = log.indexWhere((e) => e.startsWith('live:'));
       expect(live, greaterThan(lastReplay));
       expect(log.where((e) => e.startsWith('live:')), hasLength(1));
+    },
+  );
+
+  test(
+    'a failed replacement does not consume the previous live delta',
+    () async {
+      final bridge = await open();
+      final gate = Completer<void>();
+      session.replayTreeGates.add(gate);
+      final old = bridge.replayInto(emitFrame);
+      emitLive();
+      await expectLater(
+        bridge.replayInto((_) => throw StateError('closed')),
+        throwsStateError,
+      );
+      gate.complete();
+      await old;
+      expect(log.where((e) => e.endsWith(':agent_message_chunk')), [
+        'live:agent_message_chunk',
+      ]);
+    },
+  );
+
+  test(
+    'finishing an older replay last does not move the boundary back',
+    () async {
+      final bridge = await open();
+      final gate = Completer<void>();
+      session.replayTreeGates.add(gate);
+      final old = bridge.replayInto(emitFrame);
+      emitLive();
+      await bridge.replayInto(emitFrame);
+      emitLive();
+      gate.complete();
+      await old;
+      expect(log.where((e) => e.endsWith(':agent_message_chunk')), [
+        'replay:agent_message_chunk',
+        'live:agent_message_chunk',
+      ]);
     },
   );
 
@@ -187,18 +234,20 @@ void main() {
         owner: Object(),
         requests: next.requests,
         capabilities: const acp.ClientCapabilities(terminal: true),
-        sink: (_) => log.add('live'),
+        sink: (n) => log.add('live:${n.update.toJson()['sessionUpdate']}'),
         usageSink: (_) {},
       );
       await bridge.replayInto(emitFrame);
       expect(log.first, startsWith('replay:'));
-      expect(log.last, 'live');
+      expect(log.where((e) => e.endsWith(':agent_message_chunk')), [
+        'replay:agent_message_chunk',
+      ]);
       final delivered = log.toList();
       gate.complete();
       await stale;
       expect(log, delivered);
       emitLive();
-      expect(log.where((e) => e == 'live'), hasLength(2));
+      expect(log.where((e) => e == 'live:agent_message_chunk'), hasLength(1));
     },
   );
 

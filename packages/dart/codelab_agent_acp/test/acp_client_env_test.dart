@@ -388,13 +388,56 @@ void main() {
       ch.client
         ..serveTerminals()
         ..handlers['terminal/release'] = (_) =>
-            throw const ClientFailure(-32603, 'gone');
+            throw const ClientFailure(-32603, 'QA_SECRET_SENTINEL');
 
       final result = await ch.env().exec('true', ExecOptions(cwd: '/work'));
 
       expect(result, isA<Ok<ExecResult, ExecError>>());
-      expect(ch.logger.eventsOf('acp.terminal.release_failed'), isNotEmpty);
+      final fields = ch.logger
+          .eventsOf('acp.terminal.release_failed')
+          .single
+          .fields;
+      expect(fields.toString(), isNot(contains('QA_SECRET_SENTINEL')));
+      expect(fields['reason'], 'client error -32603');
+      expect(fields['terminal_id'], isNot('term_1'));
     });
+
+    test(
+      'terminal failures share a safe label without client error text',
+      () async {
+        ch.client.serveTerminals(holdExit: true);
+        ch.client.handlers['terminal/create'] = (_) => {
+          'terminalId': 'QA_PRIVATE_ID',
+        };
+        for (final method in ['kill', 'output', 'release']) {
+          ch.client.handlers['terminal/$method'] = (_) =>
+              throw const ClientFailure(-32603, 'QA_PRIVATE_ERROR');
+        }
+        final result = ch.env().exec(
+          'sleep 60',
+          ExecOptions(cwd: '/work', timeout: const Duration(seconds: 5)),
+        );
+        await ch.client.arrival('terminal/wait_for_exit');
+        await ch.clock.elapse(const Duration(seconds: 5));
+        await result;
+        final ids = <Object?>{};
+        for (final method in ['kill', 'output', 'release']) {
+          final fields = ch.logger
+              .eventsOf('acp.terminal.${method}_failed')
+              .single
+              .fields;
+          expect(fields.toString(), isNot(contains('QA_PRIVATE')));
+          expect(fields['reason'], 'client error -32603');
+          expect(fields['terminal_id'], isA<String>());
+          ids.add(fields['terminal_id']);
+          expect(
+            ch.client.paramsOf('terminal/$method')['terminalId'],
+            'QA_PRIVATE_ID',
+          );
+        }
+        expect(ids, hasLength(1));
+      },
+    );
 
     test('a failed create is spawnFailed without release', () async {
       ch.client
@@ -482,7 +525,7 @@ void main() {
             .eventsOf('acp.terminal.output_failed')
             .single
             .fields['reason'],
-        startsWith('malformed terminal/output response: '),
+        'malformed terminal/output response',
       );
       expect(terminalMethods().last, 'terminal/release');
     });
