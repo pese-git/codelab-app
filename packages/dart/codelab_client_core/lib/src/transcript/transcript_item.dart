@@ -254,6 +254,9 @@ abstract class ToolCallView with _$ToolCallView {
     /// как завершённая. Только блок `terminal` без метки остановки не
     /// даёт — убийство терминала в обход агента запрещено.
     @Default(false) bool canStopBackground,
+
+    /// Агент потерял терминал этой задачи. Это не ошибка запуска exec.
+    @Default(false) bool backgroundLost,
   }) = _ToolCallView;
 }
 

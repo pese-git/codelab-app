@@ -1226,6 +1226,12 @@ abstract class AppLocalizations {
   /// **'Terminated by {signal}'**
   String toolCallTerminalTerminatedBy(String signal);
 
+  /// Background job lost the terminal connection
+  ///
+  /// In en, this message translates to:
+  /// **'Connection lost'**
+  String get toolCallTerminalLost;
+
   /// Заголовок блока терминала в строке вызова: вывода у клиента нет (загруженная сессия, процесс забыт).
   ///
   /// In en, this message translates to:

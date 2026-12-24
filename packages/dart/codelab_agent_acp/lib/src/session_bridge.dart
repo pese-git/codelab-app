@@ -131,6 +131,16 @@ final class SessionBridge {
   /// `agent_message_chunk` следующего хода (§2.12.3).
   String? _effortNote;
 
+  // Журнал хранит карточку только после результата. На время исполнения
+  // сохраняем исходный порядок открытых вызовов корня, независимо от
+  // порядка, в котором после загрузки повторятся запросы разрешений.
+  // В параллельной группе ToolCallFinished может опередить запись
+  // результата на всё время ожидания разрешения соседнего вызова.
+  final _unjournaledCalls = <String, acp.ToolCall>{};
+
+  // Только уже показанные корневые дельты до записи сообщения.
+  final _liveChunks = <acp.SessionUpdate>[];
+
   /// Вызовы, о которых клиент уже знает (`tool_call` ушёл).
   ///
   /// Цепочки вызовов потомков (D47 Т3) попадают сюда ВСЕГДА, независимо от
@@ -642,18 +652,39 @@ final class SessionBridge {
       _replayHolds++;
     }
     try {
+      // Снимок до await. Новые события за время чтения получим из held.
+      final chunks = _liveChunks.toList();
+      final open = Map.of(_unjournaledCalls);
       final events = tree
           ? await session.replayTree()
           : session.replay().toList();
       if (generation != _generation) return;
       final plan = events.whereType<TaskListChanged>().lastOrNull;
       final title = events.whereType<SessionTitleChanged>().lastOrNull;
+      final backgrounds = _replayBackgrounds(events, open.keys);
       final frames = [
         ...replayUpdates(
           events,
           paths: paths,
-          backgrounds: _replayBackgrounds(),
+          backgrounds: backgrounds.labels,
+          terminalResults: backgrounds.terminalResults,
         ),
+        ...chunks,
+        for (final MapEntry(key: id, value: call) in open.entries)
+          acp.SessionUpdate.toolCall(
+            toolCall: call.copyWith(
+              meta: withBackgroundMeta(call.meta, backgrounds.labels[id]),
+              content: switch (backgrounds.terminalResults[id]) {
+                final String result => [
+                  ...?call.content,
+                  acp.ToolCallContent.content(
+                    content: acp.ContentBlock.text(text: result),
+                  ),
+                ],
+                null => call.content,
+              },
+            ),
+          ),
         if (plan != null)
           ...projectEvent(
             plan,
@@ -683,22 +714,78 @@ final class SessionBridge {
   /// Метки задач для реплея (D14): `toolCallId` вызова `exec` → `{jobId, kind,
   /// state}` по последней записи `job` журнала. Только клиенту с согласием
   /// `background`; без него карта пуста и журнал `job` не читается.
-  Map<String, Map<String, Object?>> _replayBackgrounds() {
+  ({
+    Map<String, Map<String, Object?>> labels,
+    Map<String, String> terminalResults,
+  })
+  _replayBackgrounds(Iterable<AgentEvent> events, Iterable<String> openIds) {
     if (!_backgroundAgreed) {
-      return const {};
+      return (labels: const {}, terminalResults: const {});
     }
-    final labels = {
-      for (final record in session.jobRecords)
-        record.toolCallId: backgroundLabel(
-          jobId: record.jobId,
-          kind: record.kind,
-          state: record.status,
-        ),
-    };
+    // toolCallId может повторяться в разных ходах и ветках. При
+    // неоднозначности не приписываем чужие вывод и кнопку остановки.
+    final calls = openIds.toSet();
+    final ambiguous = <String>{};
+    for (final start in events.whereType<ToolCallStarted>()) {
+      if (!calls.add(start.toolCallId)) ambiguous.add(start.toolCallId);
+    }
+    final labels = <String, Map<String, Object?>>{};
+    final terminalResults = <String, String>{};
+    for (final record in session.jobRecords) {
+      if (!calls.contains(record.toolCallId) ||
+          ambiguous.contains(record.toolCallId)) {
+        continue;
+      }
+      if (labels.containsKey(record.toolCallId)) {
+        ambiguous.add(record.toolCallId);
+        labels.remove(record.toolCallId);
+        terminalResults.remove(record.toolCallId);
+        continue;
+      }
+      labels[record.toolCallId] = backgroundLabel(
+        jobId: record.jobId,
+        kind: record.kind,
+        state: record.status,
+      );
+      if (record.kind == 'terminal' && record.status != 'running') {
+        terminalResults[record.toolCallId] = _terminalResult(record);
+      }
+    }
     // Запоминаем, чьи метки отданы этому соединению: по ним догон решает, чей
     // вывод уже можно слать (см. [startBackgroundCatchUp]).
     _replayedLabelCalls = labels.keys.toSet();
-    return labels;
+    return (labels: labels, terminalResults: terminalResults);
+  }
+
+  // Старый terminalId нельзя привязать к новому соединению. Передаём
+  // итог как текст результата exec, без terminal/* и без сдвига job_output.
+  String _terminalResult(JobRecord record) {
+    final status = [
+      '[${record.jobId} ${record.status}',
+      if (record.exitCode case final code?) 'exit code $code',
+      ?record.signal,
+    ].join(', ');
+    final jobs = session.backgroundJobs;
+    final job = jobs?.lookup(record.jobId);
+    if (jobs == null ||
+        job == null ||
+        job.toolCallId != record.toolCallId ||
+        job.kind != BackgroundEnvKind.terminal ||
+        job.state.wire != record.status) {
+      return '$status, output unavailable]';
+    }
+    final tail = jobs.slice(
+      job.id,
+      from: job.outputBytes - backgroundOutputMaxBytes,
+      maxBytes: backgroundOutputMaxBytes,
+    );
+    final clipped = tail.from > 0 || tail.gaps.isNotEmpty;
+    // Desktop показывает последние строки блока. Итог должен оставаться
+    // виден даже у команды с большим объёмом вывода.
+    return [
+      if (tail.text.isNotEmpty) tail.text.trimRight(),
+      '$status${clipped ? ', output truncated' : ''}]',
+    ].join('\n');
   }
 
   /// `toolCallId` вызовов, метку которых последний реплей отдал клиенту.
@@ -1015,6 +1102,11 @@ final class SessionBridge {
       return;
     }
     switch (event) {
+      case MessageStarted(message: AssistantMessage()) ||
+          MessageEnded(message: AssistantMessage()):
+        _liveChunks.clear();
+      case MessageEnded(message: ToolResultMessage(:final toolCallId)):
+        _unjournaledCalls.remove(toolCallId);
       case AgentError(retrying: false):
         _failure = event;
       case ToolCallStarted(:final toolCallId, :final tool, :final subagent):
@@ -1078,6 +1170,30 @@ final class SessionBridge {
                     : const [],
                 background: label,
               )) {
+      if (event is MessageDelta || event is ThoughtDelta) {
+        _liveChunks.add(update);
+      }
+      if (event is ToolCallFinished &&
+          update is acp.ToolCallUpdateSessionUpdate) {
+        final call = _unjournaledCalls[event.toolCallId];
+        final result = update.toolCallUpdate;
+        if (call != null) {
+          _unjournaledCalls[event.toolCallId] = call.copyWith(
+            status: result.status ?? call.status,
+            content: result.content
+                ?.where((item) => !_isTerminal(item))
+                .toList(),
+            // Метка background принадлежит соединению. При повторной
+            // загрузке получим её и актуальный статус из записи job.
+            meta: labeledJob == null
+                ? result.meta ?? call.meta
+                : finishedMeta(event),
+          );
+        }
+      }
+      if (event is ToolCallStarted && update is acp.ToolCallSessionUpdate) {
+        _unjournaledCalls[event.toolCallId] = update.toolCall;
+      }
       if (maybeEcho && update is acp.ConfigOptionUpdate) {
         _heldConfigUpdates[event.changeId!] = update;
         continue;
@@ -1167,6 +1283,8 @@ final class SessionBridge {
         }
         _awaitingAnnounce.clear();
         _announced.clear();
+        _liveChunks.clear();
+        _unjournaledCalls.clear();
         _earlyInProgress.clear();
         _chains.clear();
         _descendantOpen.clear();
@@ -1386,6 +1504,18 @@ final class SessionBridge {
   }
 
   void _send(acp.SessionUpdate update) {
+    // Не переносим content живого прогресса, в частности terminalId
+    // прежнего соединения. Для восстановления нужен только статус.
+    if (update is acp.ToolCallUpdateSessionUpdate &&
+        update.toolCallUpdate.status == acp.ToolCallStatus.inProgress) {
+      final id = update.toolCallUpdate.toolCallId.value;
+      final call = _unjournaledCalls[id];
+      if (call != null && call.status == acp.ToolCallStatus.pending) {
+        _unjournaledCalls[id] = call.copyWith(
+          status: acp.ToolCallStatus.inProgress,
+        );
+      }
+    }
     if (_replayHeld case final held?) {
       // Кадр построен для текущего соединения, а выпустить его могут уже
       // следующему. Выбросить кадр нельзя: идущего вызова в журнале ещё нет;

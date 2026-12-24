@@ -110,6 +110,15 @@ void main() {
         (params['toolCall']! as Map)['toolCallId'],
         (firstParams['toolCall']! as Map)['toolCallId'],
       );
+      final replay = TestClient.updates(
+        other.received.take(other.received.indexOf(response)).toList(),
+      );
+      expect(
+        replay
+            .where((u) => u['sessionUpdate'] == 'tool_call')
+            .map((u) => u['toolCallId']),
+        [(firstParams['toolCall']! as Map)['toolCallId']],
+      );
       await other.respond(again, {
         'outcome': {'outcome': 'selected', 'optionId': 'allow_once'},
       });

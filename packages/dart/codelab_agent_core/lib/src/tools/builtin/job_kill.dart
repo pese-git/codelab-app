@@ -78,7 +78,7 @@ final class JobKillTool extends AgentTool {
     final jobs = ctx.services.jobs;
     if (jobs == null) return errorResult(jobsUnavailableText);
     final id = args['id']! as String;
-    final before = jobs.lookup(id);
+    final before = jobs.lookup(id) ?? jobs.restoredResult(id);
     if (before == null) return errorResult(unknownJobText(id));
     final now = ctx.services.clock.now();
     if (before.state != JobState.running) return _notRunning(before);
