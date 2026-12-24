@@ -39,18 +39,20 @@ JsonObject requireAcpCapabilityObject(Object? value, {required String path}) {
 /// (generated) factory signatures.
 const _tolerateUnknownRootFieldsKey = #acpTolerateUnknownRootFields;
 
-/// Runs [decode] so that [requireOnlyRootKeys] ignores unknown root fields of
-/// every object it decodes, at any nesting depth.
+/// Выполняет [decode] так, что [requireOnlyRootKeys] пропускает незнакомые
+/// корневые поля каждого разбираемого объекта на любой глубине.
 ///
-/// Used for the `result` of an agent's response: the agent is an external
-/// process, so rejecting the whole response over a field this client has not
-/// modelled yet (e.g. `session/new` -> `models`) costs a valid, already
-/// created session and protects nothing. Only extra root keys are tolerated;
-/// a non-object, a missing required field, a wrong type or an unknown
-/// discriminator is still an `invalidShape`.
+/// Почему: другая сторона — внешний процесс, и отказ от всего ответа из-за
+/// незнакомого поля ничего не защищает, но теряет уже созданное: сессию
+/// (`session/new` с `models`) или терминал (`terminal/create` с `pid`).
 ///
-/// Requests this client sends and the requests/notifications the agent
-/// initiates are not wrapped by this, so they stay strict.
+/// Для чего: `result` ответов в обе стороны (`decodeAcpResult`) и параметры
+/// `session/update`. Терпимы только лишние корневые ключи: не объект, нет
+/// обязательного поля, неверный тип или незнакомый дискриминатор —
+/// по-прежнему `invalidShape`.
+///
+/// Как использовать: через функции кодека. Параметры запросов обеих сторон
+/// сюда не попадают и остаются строгими.
 T tolerateUnknownRootFields<T>(T Function() decode) {
   return Zone.current
       .fork(zoneValues: {_tolerateUnknownRootFieldsKey: true})

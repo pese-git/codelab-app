@@ -60,6 +60,11 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
   /// не должен его опередить. Ставит мост сессии; `null` — не ждать.
   Future<void> Function(String terminalId)? terminalShown;
 
+  /// Мост возвращает ключ экземпляра для `onTerminal` и `terminalShown`.
+  /// В запросах к клиенту остаётся исходный идентификатор терминала
+  /// (`handle-late-terminal-create`, D12). `null` — учёт не нужен.
+  String Function(String terminalId, ClientRequests requests)? terminalCreated;
+
   /// Отмена ожидающих `fs/*`: по одному источнику на запрос.
   final _fsInFlight = <CancelTokenSource>{};
 
@@ -101,7 +106,12 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
       ),
     );
     return switch (result) {
-      Ok(:final value) => Ok(acp.acpFsReadTextFile.decodeResult(value).content),
+      Ok(:final value) => switch (_decode(acp.acpFsReadTextFile, value)) {
+        Ok(value: final response) => Ok(response.content),
+        Err(error: final malformed) => Err(
+          FileError(FileErrorCode.io, abs, malformed),
+        ),
+      },
       Err(:final error) => Err(error),
     };
   }
@@ -124,20 +134,12 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
         path: hostPath,
         content: content,
       ),
+      // Таймаут записи не значит, что её не было: модель узнаёт об этом из
+      // текста (§13.9).
+      timeoutNote: 'the write may have completed',
     );
     return switch (result) {
       Ok() => const Ok(null),
-      // Таймаут записи не значит, что её не было: модель узнаёт об этом из
-      // текста (§13.9).
-      Err(error: FileError(code: FileErrorCode.io, :final message?))
-          when message.contains('timed out') =>
-        Err(
-          FileError(
-            FileErrorCode.io,
-            abs,
-            '$message; the write may have completed',
-          ),
-        ),
       Err(:final error) => Err(error),
     };
   }
@@ -158,67 +160,45 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
     String command,
     ExecOptions options,
   ) async {
-    if (!_link.capabilities.terminal) {
-      return const Err(
-        ExecError(
-          ExecErrorCode.shellUnavailable,
-          message: 'the client does not support terminals',
-        ),
-      );
-    }
-    final cwdHost = _paths.tryPath(
-      _absolute(options.cwd),
-      'terminal/create.cwd',
-    );
-    if (cwdHost == null) {
-      return const Err(
-        ExecError(
-          ExecErrorCode.spawnFailed,
-          message: 'path is not representable on this host',
-        ),
-      );
+    final String cwdHost;
+    switch (_terminalCwd(options.cwd)) {
+      case Ok(:final value):
+        cwdHost = value;
+      case Err(:final error):
+        return Err(error);
     }
     final started = _clock.now();
+    // Запросы захватываются до первого кадра, как в `spawn`: `terminalId`
+    // действует только на соединении, создавшем терминал, а `reattach`
+    // подменяет `_link.requests`. Иначе `kill` и `output` ушли бы новому
+    // клиенту и задели его терминал с тем же id. После разрыва шаги сразу
+    // завершаются `ClientDisconnected` (`handle-late-terminal-create`, D10).
+    final requests = _link.requests;
     final sessionId = acp.SessionId(_link.sessionId);
     final acp.TerminalId terminal;
-    try {
-      final created = await _link.requests.request(
-        acp.acpTerminalCreate,
-        acp.CreateTerminalRequest(
-          sessionId: sessionId,
-          command: '/bin/sh',
-          args: ['-c', command],
-          env: [
-            for (final MapEntry(:key, :value) in options.env.entries)
-              acp.EnvVariable(name: key, value: value),
-          ],
-          cwd: cwdHost,
-          outputByteLimit: options.outputByteLimit,
-        ),
-        prefix: 'term',
-        timeout: _timeouts.terminalCreate,
-        cancel: options.cancel,
-      );
-      terminal = acp.acpTerminalCreate.decodeResult(created).terminalId;
-    } on ClientCallCancelled {
-      return Err(
-        ExecError(
-          ExecErrorCode.aborted,
-          duration: _clock.now().difference(started),
-        ),
-      );
-    } on ClientCallFailure catch (failure) {
-      return Err(
-        ExecError(ExecErrorCode.spawnFailed, message: _describe(failure)),
-      );
+    switch (await _createTerminal(
+      requests,
+      sessionId,
+      command,
+      cwdHost: cwdHost,
+      env: options.env,
+      outputByteLimit: options.outputByteLimit,
+      cancel: options.cancel,
+    )) {
+      case Ok(:final value):
+        terminal = value;
+      case Err(:final error):
+        return Err(error);
     }
     try {
       if (options.onTerminal case final onTerminal?) {
-        onTerminal(terminal.value);
+        final key =
+            terminalCreated?.call(terminal.value, requests) ?? terminal.value;
+        onTerminal(key);
         // Показ терминала ждёт кадр моста, а мост может его отбросить (ход
         // отменён, `cancel_grace` истёк, D47 Т4): гонка с отменой не даёт
         // `exec` повиснуть, а `finally` ниже освобождает терминал и тогда.
-        final shown = terminalShown?.call(terminal.value);
+        final shown = terminalShown?.call(key);
         if (shown != null) {
           try {
             await raceCancel(shown, options.cancel);
@@ -232,17 +212,107 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
           }
         }
       }
-      return await _awaitTerminal(sessionId, terminal, options, started);
+      return await _awaitTerminal(
+        requests,
+        sessionId,
+        terminal,
+        options,
+        started,
+      );
     } finally {
       // ENV-7: терминал освобождается на любом пути, включая ошибки,
       // таймаут и отмену.
-      await _release(sessionId, terminal);
+      await _release(requests, sessionId, terminal);
+    }
+  }
+
+  /// Рабочая папка команды в виде хоста клиента — общая проверка [exec] и
+  /// фонового `spawn` до первого запроса `terminal/*`: клиент объявил
+  /// терминалы, а путь представим на его хосте.
+  Result<String, ExecError> _terminalCwd(String cwd) {
+    if (!_link.capabilities.terminal) {
+      return const Err(
+        ExecError(
+          ExecErrorCode.shellUnavailable,
+          message: 'the client does not support terminals',
+        ),
+      );
+    }
+    final host = _paths.tryPath(_absolute(cwd), 'terminal/create.cwd');
+    return host == null
+        ? const Err(
+            ExecError(
+              ExecErrorCode.spawnFailed,
+              message: 'path is not representable on this host',
+            ),
+          )
+        : Ok(host);
+  }
+
+  /// `terminal/create` с командой в `/bin/sh -c`; отказ, отмена и ответ
+  /// неверной формы — значение `ExecError` (ENV-1).
+  ///
+  /// Почему общий: [exec] и фоновый `spawn` создают терминал одинаково, и
+  /// разбор ошибок не должен расходиться.
+  ///
+  /// Как использовать: [requests] передаёт вызывающий — терминал привязан к
+  /// соединению, которое его создало (`add-background-jobs`, D15.1), и
+  /// остальные шаги идут по нему. С [cancel] отмена даёт `aborted`; фон его
+  /// не передаёт. `terminal/release` — забота вызывающего и только после
+  /// `Ok`: при `Err` принятого `terminalId` нет.
+  Future<Result<acp.TerminalId, ExecError>> _createTerminal(
+    ClientRequests requests,
+    acp.SessionId sessionId,
+    String command, {
+    required String cwdHost,
+    required Map<String, String> env,
+    required int? outputByteLimit,
+    Map<String, Object?>? meta,
+    CancelToken? cancel,
+  }) async {
+    final started = _clock.now();
+    try {
+      final response = await requests.createTerminal(
+        acp.CreateTerminalRequest(
+          sessionId: sessionId,
+          command: '/bin/sh',
+          args: ['-c', command],
+          env: [
+            for (final MapEntry(:key, :value) in env.entries)
+              acp.EnvVariable(name: key, value: value),
+          ],
+          cwd: cwdHost,
+          outputByteLimit: outputByteLimit,
+          meta: meta,
+        ),
+        timeout: _timeouts.terminalCreate,
+        releaseTimeout: _timeouts.terminalRelease,
+        cancel: cancel,
+      );
+      // `pid` из ответа не читается: версия 1 его не использует (design.md
+      // change `stream-background-job-output`, D4, Q4).
+      return switch (_decode(acp.acpTerminalCreate, response)) {
+        Ok(:final value) => Ok(value.terminalId),
+        Err(:final error) => Err(
+          ExecError(ExecErrorCode.spawnFailed, message: error),
+        ),
+      };
+    } on ClientCallCancelled {
+      return Err(
+        ExecError(
+          ExecErrorCode.aborted,
+          duration: _clock.now().difference(started),
+        ),
+      );
+    } on ClientCallFailure catch (failure) {
+      return Err(ExecError(ExecErrorCode.spawnFailed, message: failure.reason));
     }
   }
 
   /// Шаги 2–4 §4.7: ожидание выхода против таймаута и отмены, `kill` при
   /// любом из них, затем `output`.
   Future<Result<ExecResult, ExecError>> _awaitTerminal(
+    ClientRequests requests,
     acp.SessionId sessionId,
     acp.TerminalId terminal,
     ExecOptions options,
@@ -262,30 +332,34 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
       terminalId: terminal,
     );
     acp.WaitForTerminalExitResponse? exited;
-    ClientCallFailure? waitFailure;
+    String? waitFailure;
     try {
-      exited = acp.acpTerminalWaitForExit.decodeResult(
-        await _link.requests.request(
-          acp.acpTerminalWaitForExit,
-          params,
-          prefix: 'term',
-          cancel: stop.token,
-        ),
+      final response = await requests.request(
+        acp.acpTerminalWaitForExit,
+        params,
+        prefix: 'term',
+        cancel: stop.token,
       );
+      switch (_decode(acp.acpTerminalWaitForExit, response)) {
+        case Ok(:final value):
+          exited = value;
+        case Err(:final error):
+          waitFailure = error;
+      }
     } on ClientCallCancelled {
-      await _kill(sessionId, terminal);
+      await _kill(requests, sessionId, terminal);
     } on ClientCallFailure catch (failure) {
-      waitFailure = failure;
+      waitFailure = 'terminal/wait_for_exit failed: ${failure.reason}';
     } finally {
       timer?.cancel();
     }
-    final output = await _output(sessionId, terminal);
+    final output = await _output(requests, sessionId, terminal);
     final duration = _clock.now().difference(started);
     if (waitFailure != null) {
       return Err(
         ExecError(
           ExecErrorCode.unknown,
-          message: 'terminal/wait_for_exit failed: ${_describe(waitFailure)}',
+          message: waitFailure,
           outputTail: output?.output ?? '',
           duration: duration,
         ),
@@ -312,9 +386,13 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
     );
   }
 
-  Future<void> _kill(acp.SessionId sessionId, acp.TerminalId terminal) async {
+  Future<void> _kill(
+    ClientRequests requests,
+    acp.SessionId sessionId,
+    acp.TerminalId terminal,
+  ) async {
     try {
-      await _link.requests.request(
+      await requests.request(
         acp.acpTerminalKill,
         acp.KillTerminalCommandRequest(
           sessionId: sessionId,
@@ -324,54 +402,70 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
         timeout: _timeouts.terminalKill,
       );
     } on ClientCallFailure catch (failure) {
-      _log('acp.terminal.kill_failed', terminal, failure);
+      _log('acp.terminal.kill_failed', terminal, failure.logReason);
     }
   }
 
   /// Вывод терминала; `null` — клиент его не отдал (результат получает
   /// пометку вместо вывода, §13.9).
   Future<acp.TerminalOutputResponse?> _output(
+    ClientRequests requests,
     acp.SessionId sessionId,
     acp.TerminalId terminal,
   ) async {
     try {
-      return acp.acpTerminalOutput.decodeResult(
-        await _link.requests.request(
-          acp.acpTerminalOutput,
-          acp.TerminalOutputRequest(sessionId: sessionId, terminalId: terminal),
-          prefix: 'term',
-          timeout: _timeouts.terminalOutput,
-        ),
+      final response = await requests.request(
+        acp.acpTerminalOutput,
+        acp.TerminalOutputRequest(sessionId: sessionId, terminalId: terminal),
+        prefix: 'term',
+        timeout: _timeouts.terminalOutput,
       );
+      switch (_decode(acp.acpTerminalOutput, response)) {
+        case Ok(:final value):
+          return value;
+        case Err():
+          _log(
+            'acp.terminal.output_failed',
+            terminal,
+            'malformed terminal/output response',
+          );
+          return null;
+      }
     } on ClientCallFailure catch (failure) {
-      _log('acp.terminal.output_failed', terminal, failure);
+      _log('acp.terminal.output_failed', terminal, failure.logReason);
       return null;
     }
   }
 
   Future<void> _release(
+    ClientRequests requests,
     acp.SessionId sessionId,
     acp.TerminalId terminal,
   ) async {
     try {
-      await _link.requests.request(
+      await requests.request(
         acp.acpTerminalRelease,
         acp.ReleaseTerminalRequest(sessionId: sessionId, terminalId: terminal),
         prefix: 'term',
         timeout: _timeouts.terminalRelease,
       );
     } on ClientCallFailure catch (failure) {
-      _log('acp.terminal.release_failed', terminal, failure);
+      _log('acp.terminal.release_failed', terminal, failure.logReason);
     }
   }
 
   /// Запрос `fs/*` с таймаутом §13.9 и отменой [abortPending]; отказ
   /// клиента — значение `FileError` (ENV-1).
+  ///
+  /// [timeoutNote] дописывается к тексту, только если клиент не ответил в
+  /// срок. Таймаут узнаётся по типу [ClientTimedOut], а не по тексту: слова
+  /// «timed out» могут прийти и в ответе самого клиента.
   Future<Result<Object?, FileError>> _fsRequest<P extends Object>(
     String path,
     acp.AcpMethodDefinition<P, Object> method,
-    P params,
-  ) async {
+    P params, {
+    String? timeoutNote,
+  }) async {
     final abort = CancelTokenSource();
     _fsInFlight.add(abort);
     try {
@@ -390,6 +484,14 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
             ? FileError(FileErrorCode.notFound, path, rejected.error.message)
             : FileError(FileErrorCode.io, path, rejected.error.message),
       );
+    } on ClientTimedOut catch (timeout) {
+      return Err(
+        FileError(
+          FileErrorCode.io,
+          path,
+          timeoutNote == null ? '$timeout' : '$timeout; $timeoutNote',
+        ),
+      );
     } on ClientCallFailure catch (failure) {
       return Err(FileError(FileErrorCode.io, path, '$failure'));
     } finally {
@@ -397,21 +499,34 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
     }
   }
 
-  void _log(String event, acp.TerminalId terminal, ClientCallFailure failure) =>
+  void _log(String event, acp.TerminalId terminal, String reason) =>
       _logger.log(
         LogLevel.warning,
         event,
         fields: {
           'session_id': _link.sessionId,
-          'terminal_id': terminal.value,
-          'reason': _describe(failure),
+          'terminal_id': terminalLogId(terminal),
+          'reason': reason,
         },
       );
 
-  static String _describe(ClientCallFailure failure) => switch (failure) {
-    ClientRejected(:final error) => error.message,
-    _ => '$failure',
-  };
+  /// Разбирает ответ клиента; неверная форма — текст ошибки, а не исключение
+  /// (ENV-1).
+  ///
+  /// Почему `decodeAcpResult`, а не `method.decodeResult`: незнакомое поле в
+  /// ответе новой версии клиента (`pid` у `terminal/create`) не повод терять
+  /// уже созданный терминал или результат выполненной команды. Отсутствие
+  /// обязательного поля и неверный тип — по-прежнему ошибка.
+  static Result<R, String> _decode<P extends Object, R extends Object>(
+    acp.AcpMethodDefinition<P, R> method,
+    Object? response,
+  ) {
+    try {
+      return Ok(acp.decodeAcpResult(method.method, response) as R);
+    } on acp.JsonRpcProtocolException catch (error) {
+      return Err('malformed ${method.method} response: ${error.message}');
+    }
+  }
 
   /// Абсолютный нормализованный путь: относительный — от корня сессии.
   String _absolute(String path) {
@@ -470,25 +585,12 @@ final class AcpClientBackgroundEnv extends AcpClientExecutionEnv
     String command,
     BackgroundExecOptions options,
   ) async {
-    if (!_link.capabilities.terminal) {
-      return const Err(
-        ExecError(
-          ExecErrorCode.shellUnavailable,
-          message: 'the client does not support terminals',
-        ),
-      );
-    }
-    final cwdHost = _paths.tryPath(
-      _absolute(options.cwd),
-      'terminal/create.cwd',
-    );
-    if (cwdHost == null) {
-      return const Err(
-        ExecError(
-          ExecErrorCode.spawnFailed,
-          message: 'path is not representable on this host',
-        ),
-      );
+    final String cwdHost;
+    switch (_terminalCwd(options.cwd)) {
+      case Ok(:final value):
+        cwdHost = value;
+      case Err(:final error):
+        return Err(error);
     }
     // Запросы соединения, создавшего терминал, захватываются здесь: `reattach`
     // подменит `_link.requests` запросами нового соединения, а терминал
@@ -512,48 +614,27 @@ final class AcpClientBackgroundEnv extends AcpClientExecutionEnv
     // поток копил бы очередь до закрытия соединения.
     var created = false;
     try {
-      final response = await requests.request(
-        acp.acpTerminalCreate,
-        acp.CreateTerminalRequest(
-          sessionId: sessionId,
-          command: '/bin/sh',
-          args: ['-c', command],
-          env: [
-            for (final MapEntry(:key, :value) in options.env.entries)
-              acp.EnvVariable(name: key, value: value),
-          ],
-          cwd: cwdHost,
-          outputByteLimit: options.outputByteLimit,
-          meta: streamId == null
-              ? null
-              : {
-                  'codelab': {
-                    terminalEventsKey: {'stream': streamId},
-                  },
+      switch (await _createTerminal(
+        requests,
+        sessionId,
+        command,
+        cwdHost: cwdHost,
+        env: options.env,
+        outputByteLimit: options.outputByteLimit,
+        meta: streamId == null
+            ? null
+            : {
+                'codelab': {
+                  terminalEventsKey: {'stream': streamId},
                 },
-        ),
-        prefix: 'term',
-        timeout: _timeouts.terminalCreate,
-      );
-      // `pid` из ответа не читается: версия 1 его не использует (D4, Q4).
-      terminal = acp.acpTerminalCreate.decodeResult(response).terminalId;
-      created = true;
-    } on ClientCallFailure catch (failure) {
-      return Err(
-        ExecError(
-          ExecErrorCode.spawnFailed,
-          message: AcpClientExecutionEnv._describe(failure),
-        ),
-      );
-    } on acp.JsonRpcProtocolException catch (error) {
-      // Ответ неверной формы (нет `terminalId`): тот же `spawnFailed`, что и у
-      // ошибки запроса, а не исключение из `spawn` (D4).
-      return Err(
-        ExecError(
-          ExecErrorCode.spawnFailed,
-          message: 'malformed terminal/create response: ${error.message}',
-        ),
-      );
+              },
+      )) {
+        case Ok(:final value):
+          terminal = value;
+          created = true;
+        case Err(:final error):
+          return Err(error);
+      }
     } finally {
       if (!created && streamId != null) {
         requests.streams.unregister(streamId);
@@ -575,7 +656,9 @@ final class AcpClientBackgroundEnv extends AcpClientExecutionEnv
     // показывает живой вывод и после `terminal/release`. Ждать кадр моста, как
     // `exec`, незачем: `wait_for_exit` у фона нет, а опрос не зависит от
     // порядка кадров.
-    options.onTerminal?.call(terminal.value);
+    options.onTerminal?.call(
+      terminalCreated?.call(terminal.value, requests) ?? terminal.value,
+    );
     return Ok(process);
   }
 }
@@ -687,34 +770,29 @@ final class _AcpTerminalProcess implements BackgroundProcess {
       );
     }
     try {
-      final answer = acp.acpTerminalOutput.decodeResult(
-        await _requests.request(
-          acp.acpTerminalOutput,
-          acp.TerminalOutputRequest(
-            sessionId: _sessionId,
-            terminalId: _terminal,
-          ),
-          prefix: 'term',
-          timeout: _timeouts.terminalOutput,
-        ),
+      final response = await _requests.request(
+        acp.acpTerminalOutput,
+        acp.TerminalOutputRequest(sessionId: _sessionId, terminalId: _terminal),
+        prefix: 'term',
+        timeout: _timeouts.terminalOutput,
       );
-      final status = answer.exitStatus;
-      return Ok(
-        TerminalSnapshot(
-          output: answer.output,
-          truncated: answer.truncated,
-          exit: status == null
-              ? null
-              : ExecExit(exitCode: status.exitCode, signal: status.signal),
-        ),
-      );
+      switch (AcpClientExecutionEnv._decode(acp.acpTerminalOutput, response)) {
+        case Ok(value: final answer):
+          final status = answer.exitStatus;
+          return Ok(
+            TerminalSnapshot(
+              output: answer.output,
+              truncated: answer.truncated,
+              exit: status == null
+                  ? null
+                  : ExecExit(exitCode: status.exitCode, signal: status.signal),
+            ),
+          );
+        case Err(:final error):
+          return Err(ExecError(ExecErrorCode.unknown, message: error));
+      }
     } on ClientCallFailure catch (failure) {
-      return Err(
-        ExecError(
-          ExecErrorCode.unknown,
-          message: AcpClientExecutionEnv._describe(failure),
-        ),
-      );
+      return Err(ExecError(ExecErrorCode.unknown, message: failure.reason));
     }
   }
 
@@ -783,8 +861,8 @@ final class _AcpTerminalProcess implements BackgroundProcess {
         'acp.terminal.release_failed',
         fields: {
           'session_id': _sessionId.value,
-          'terminal_id': _terminal.value,
-          'reason': AcpClientExecutionEnv._describe(failure),
+          'terminal_id': terminalLogId(_terminal),
+          'reason': failure.logReason,
         },
       );
     }

@@ -315,8 +315,13 @@ final class ExecTool extends AgentTool {
       ExecErrorCode.shellUnavailable =>
         'Shell commands are not available in this environment.',
       ExecErrorCode.outsideWorkspace => 'Path is outside the workspace: $cwd',
-      ExecErrorCode.spawnFailed || ExecErrorCode.unknown =>
+      ExecErrorCode.spawnFailed =>
         'Command failed to start: ${error.message ?? error.code.name}',
+      ExecErrorCode.unknown => _join([
+        _tail(error.outputTail),
+        '[Command outcome unknown: ${error.message ?? error.code.name}. '
+            'Check for side effects before retrying.]',
+      ]),
     };
     if (error.code == ExecErrorCode.aborted) {
       throw ToolCancelled([

@@ -57,7 +57,8 @@ final class ClientChannel {
       pending: pending,
       clock: clock,
       // Логгер реестра потоков `terminalEvents` (`event_dropped`,
-      // `stream_gap*`) читают тесты расширения.
+      // `stream_gap*`) и позднего `terminal/create` (`late_create`,
+      // `release_failed`) читают тесты.
       logger: logger,
     );
     final link = ClientLink(requests: requests, capabilities: capabilities)
@@ -164,6 +165,18 @@ final class FakeClient {
     _held[request.method]?.remove(request);
     return transport.send(
       JsonRpcMessage.response(id: request.id, result: result),
+    );
+  }
+
+  /// Ответ ошибкой JSON-RPC на ожидающий запрос [request] (поздний отказ
+  /// клиента, change `handle-late-terminal-create`, задача 2.1).
+  Future<void> respondError(JsonRpcRequest request, int code, String message) {
+    _held[request.method]?.remove(request);
+    return transport.send(
+      JsonRpcMessage.response(
+        id: request.id,
+        error: JsonRpcError(code: code, message: message),
+      ),
     );
   }
 

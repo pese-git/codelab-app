@@ -454,6 +454,9 @@ void main() {
       sink: (_) {},
       usageSink: (frame) => usage.add(const {'late': true}),
     );
+    // Очередь перешла к новой привязке: выпускает её синхронный реплей.
+    await bridge.replayInto((_) {});
+    expect(usage, isEmpty);
     gate.complete();
     await replay;
     await pump();

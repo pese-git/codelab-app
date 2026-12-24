@@ -393,6 +393,108 @@ void main() {
       });
     });
 
+    for (final (pending, agreed) in [
+      (false, true),
+      (true, true),
+      (true, false),
+    ]) {
+      test(
+        'terminal replay (pending: $pending, background: $agreed)',
+        () async {
+          h = await ServerHarness.start(
+            steps: [
+              if (pending)
+                {
+                  'reply': [
+                    ...startStep()['reply'] as List,
+                    ...startStep('call_2')['reply'] as List,
+                  ],
+                }
+              else
+                startStep(),
+              textStep('Started.'),
+            ],
+          );
+          final (client, _) = await connectStamped(h);
+          final sessionId = pending
+              ? (await client.request('session/new', {
+                      'cwd': '/work/demo',
+                      'mcpServers': [],
+                    })).resultMap['sessionId']
+                    as String
+              : await newBypassSession(client);
+          client.handlers['terminal/create'] = (_) => {'terminalId': 'term_1'};
+          client.handlers['terminal/output'] = (_) => {
+            'output': 'START535\nEND535\n',
+            'truncated': false,
+            'exitStatus': {'exitCode': 7},
+          };
+          client.handlers['terminal/release'] = (_) => <String, Object?>{};
+          if (pending) {
+            var requests = 0;
+            client.handlers['session/request_permission'] = (_) =>
+                ++requests == 1
+                ? {
+                    'outcome': {
+                      'outcome': 'selected',
+                      'optionId': 'allow_once',
+                    },
+                  }
+                : Completer<Object?>().future;
+            promptOn(client, sessionId, 'parallel').ignore();
+            await advanceUntil(h, () => requests == 2);
+            expect(requests, 2);
+            await pumpEventQueue();
+          } else {
+            await startJobOn(client, sessionId);
+          }
+          await h.clock.elapse(const Duration(seconds: 5));
+          await pumpEventQueue();
+          expect(
+            clientSideRequests(client.received),
+            contains('terminal/release'),
+          );
+          if (pending) {
+            await client.transport.close();
+            await pumpEventQueue();
+          }
+          final (next, _) = await connectStamped(
+            h,
+            capabilities: agreed ? backgroundCaps : plainCaps,
+          );
+          final response = await next.request('session/load', {
+            'sessionId': sessionId,
+            'cwd': '/work/demo',
+            'mcpServers': <Object?>[],
+          });
+          expect(response.error, isNull);
+          final call = TestClient.updates(next.received).singleWhere(
+            (u) =>
+                u['sessionUpdate'] == 'tool_call' &&
+                u['toolCallId'] == 'call_1',
+          );
+          if (!agreed) {
+            expect(backgroundMeta(call), isNull);
+            expect(call.toString(), isNot(contains('END535')));
+            return;
+          }
+          expect(
+            backgroundMeta(call)?['state'],
+            'exited',
+            reason: clientSideRequests(client.received).toString(),
+          );
+          final result =
+              ((call['content']! as List).last as Map)['content'] as Map;
+          expect(result['text'], startsWith('START535\nEND535\n'));
+          expect(result['text'], endsWith('exit code 7]'));
+          expect(
+            clientSideRequests(next.received),
+            isNot(contains('terminal/create')),
+          );
+        },
+      );
+    }
+
     test('повтор и гонка с job_kill: ответ {state: killed} без новых сигналов '
         'и записей job; killedBy остаётся model', () async {
       final env = ControlledBackgroundEnv();

@@ -417,7 +417,9 @@ Change `add-subagents-and-tasks` объявляет `subagents: {"version": 1, "
    отправляется **новым** запросом на новом соединении с тем же `toolCallId`. Счётчик JSON-RPC id
    ведётся на соединение (§13.9), поэтому значение id может совпасть с id первого запроса;
    ответ, пришедший по старому соединению, до нового запроса не доходит, а решение принимается
-   один раз (PERM-4; change `add-subagents-and-tasks`, D44).
+   один раз (PERM-4; change `add-subagents-and-tasks`, D44). Вопрос, возникший во время загрузки,
+   тоже ждёт ответа шага 7. Если загрузка упала после шага 3b, сессия снова ждёт переподключения
+   `detachGrace` (change `handle-late-terminal-create`, D11).
 8a. Usage (change `add-usage-ledger`, D8). Если `session/load` создал мост сессии (шаг 4), адаптер
    засевает агрегаты usage сессии сервера свёрткой журнала, построенной в памяти без `usage.json`
    (§12.6.1): итоги ходов, число ходов и шагов, `noUsage`, `noPrice`, субагенты и суммаризатор;
@@ -699,7 +701,7 @@ change `switch-default-agent-to-dart`); до него `/<server>:<prompt>` — �
 | `MessageEnded` (assistant) | — | всё уже передано дельтами |
 | `ToolCallStarted` | `tool_call` | `toolCallId`, `title`, `kind` (`tool.kindOf(args)`, §6.2), `status: "pending"`, `rawInput`, `locations` (абсолютные пути) |
 | (хук `markInProgress`, см. ниже) | `tool_call_update` | `status: "in_progress"` — вызов прошёл проверку разрешений и все хуки и сейчас начнёт исполняться |
-| `ToolCallProgress` | `tool_call_update` | `content` как есть; для `exec` через `AcpClientExecutionEnv` — `[{"type":"terminal","terminalId": …}]` из `ExecOptions.onTerminal` |
+| `ToolCallProgress` | `tool_call_update` | `content` как есть; для `exec` через `AcpClientExecutionEnv` — `[{"type":"terminal","terminalId": …}]` после замены локального ключа `ExecOptions.onTerminal` на id клиента-создателя |
 | `ToolCallHeartbeat` (после MVP) | `tool_call_update` | `status: "in_progress"`, `title: "<title> (running <elapsed>)"` (§17.12.3) |
 | `ToolCallStuck` (после MVP) | `tool_call_update` | то же, с `, no output for <silent>` в `title` (§17.12.3) |
 | `ToolCallFinished(completed)` | `tool_call_update` | `status: "completed"`, `content`; для правок — по одному `{"type":"diff","path","oldText","newText"}` на каждый элемент `diffs` (`write`/`edit` — один, `lsp rename` — по файлу, §17.8.9); после MVP, если были `ToolCallHeartbeat`/`ToolCallStuck`, добавляется исходный `title` (§17.12.3) |
@@ -820,6 +822,8 @@ onCancel(sessionId):
    b. fs/* → Completer завершается ошибкой aborted; запрос клиенту не отзывается (в ACP нечем)
    c. terminal/wait_for_exit → AcpClientExecutionEnv отправляет terminal/kill, затем
       terminal/output (хвост вывода), затем terminal/release (ENV-7)
+   d. terminal/create → ожидание брошено; поздний terminalId освобождается
+      terminal/release (§13.9, «Поздний ответ на terminal/create»)
 4. цикл видит отмену: модель не вызывается, новые инструменты не стартуют;
    каждый начатый вызов получает ToolCallFinished(cancelled) → tool_call_update failed + outcome
 5. TurnEnded(cancelled) → после всех уведомлений ответ {"stopReason":"cancelled"} (ACP-5)
@@ -877,12 +881,21 @@ ACP не попадает — только в лог агента в режим�
 |---|---|---|---|
 | `fs/read_text_file` | `readText` (`path` абсолютный, `line`, `limit`) | 30 с | `Err(FileError(io))` с текстом `client did not answer … (timed out)` (кода `timeout` у `FileErrorCode` нет) |
 | `fs/write_text_file` | `writeText` | 30 с | `Err(FileError(io))` с тем же текстом и пометкой `the write may have completed` |
-| `terminal/create` | `exec`: `command: "/bin/sh"`, `args: ["-c", <команда>]`, `cwd`, `env` (`[{name, value}]`: `exec.env` и `exec.secrets`, §4.5), `outputByteLimit` = `ExecOptions.outputByteLimit` (1 МиБ) | 30 с | `Err(ExecError.spawnFailed)` |
+| `terminal/create` | `exec`: `command: "/bin/sh"`, `args: ["-c", <команда>]`, `cwd`, `env` (`[{name, value}]`: `exec.env` и `exec.secrets`, §4.5), `outputByteLimit` = `ExecOptions.outputByteLimit` (1 МиБ) | 30 с | `Err(ExecError.spawnFailed)`; запрос брошен, поздний `terminalId` → `terminal/release` (ниже) |
 | `terminal/wait_for_exit` | после `create` | нет собственного; ограничен таймаутом `exec` (по умолчанию 120 с) | `terminal/kill` → `terminal/output` → `terminal/release`, `Err(ExecError.timeout)` с хвостом |
 | `terminal/output` | после выхода или kill | 30 с | результат без вывода с пометкой |
 | `terminal/kill` | отмена или таймаут | 10 с | лог, переход к `release` |
 | `terminal/release` | всегда в конце (ENV-7) | 10 с | лог `acp.terminal.release_failed` |
 | `session/request_permission` | `PermissionGate.request` | нет (ждёт человека); `permissions.timeout` в конфиге включает его | отмена хода, ожидание переподключения или таймаут → `cancelled` → отказ |
+
+Ответы на `fs/read_text_file`, `terminal/create`, `terminal/wait_for_exit` и `terminal/output`
+окружение разбирает терпимо к незнакомым корневым полям (`decodeAcpResult`): лишнее поле не теряет созданный терминал и результат команды. Ответ без
+обязательного поля или с неверным типом — значение ошибки `malformed <метод> response: …`, а не
+исключение: `readText` — `FileError(io)`, `terminal/create` — `spawnFailed`, `wait_for_exit` —
+`unknown` с хвостом вывода, `terminal/output` — результат `exec` без вывода с пометкой, а у опроса
+фоновой задачи — `unknown`, и состояние задачи не меняется. Тело ответов на `fs/write_text_file`,
+`terminal/kill` и `terminal/release` не читается: успех — любой ответ без ошибки. Ответ
+`session/request_permission` разбирается строго: незнакомое поле — отказ.
 
 Те же запросы `terminal/*` отправляет встроенный агент при правиле 4 §13.1 (`shellThroughClient`):
 `fs/*` при этом клиенту не уходят. Клиент запускает такой процесс раннером хоста из моста
@@ -892,6 +905,26 @@ ACP не попадает — только в лог агента в режим�
 
 Ошибка JSON-RPC от клиента на `fs/*` (например, `-32602` «path outside cwd») — `Err(FileError)`
 с текстом ошибки клиента; ход продолжается.
+
+**Соединение терминала.** Все шаги `exec` после `terminal/create` идут по соединению, создавшему
+терминал, даже если сессию уже подхватило другое (`reattach`): `terminalId` действует только на нём.
+После разрыва шаги сразу завершаются `ClientDisconnected`, кадров новому клиенту нет (change
+`handle-late-terminal-create`, D10; у фоновых задач — `add-background-jobs`, D15.1). Блок
+`terminal` в кадрах вызова тоже показывается только создавшему соединению (D12).
+
+**Поздний ответ на `terminal/create`** (change `handle-late-terminal-create`, D1–D9). Ожидание
+`terminal/create` может прекратиться раньше ответа клиента: истёк таймаут или отменён ход. Отозвать
+запрос в ACP нечем, а клиент мог уже запустить команду. Такой запрос *брошен*: `PendingRequests`
+соединения помнит его id и `sessionId` из параметров (без команды, `cwd` и `env`: там секреты), не
+больше 64 записей на соединение. При переполнении вытесняется самая старая запись с логом. Поздний
+успешный ответ с `terminalId` сразу даёт `terminal/release` по тому же соединению с тем же
+`sessionId` (таймаут `terminalRelease`). `terminal/kill` не нужен: по `10-Terminal.md` release сам
+завершает работающую команду. Сбой release пишется `acp.terminal.release_failed`. Поздняя ошибка и
+`result` без `terminalId` только снимают учёт. Каждый исход пишется `acp.terminal.late_create`
+(`session_id`, `request_id`, `terminal_id`, `outcome`: `release` | `rejected` | `malformed` |
+`evicted`). Разрыв соединения очищает учёт без кадров. Единственный путь `terminal/create` —
+`ClientRequests.createTerminal`: им пользуются `exec` и запуск фоновой задачи в терминале клиента.
+Результат вызова для модели не меняется.
 
 Запрос разрешения (поля — `RequestPermissionRequest`, `ToolCallUpdate`, `PermissionOption`):
 
@@ -926,7 +959,7 @@ JSON-RPC id исходящих запросов — строки `perm-<n>`, `fs
 | Правило | Поведение |
 |---|---|
 | Плохой кадр не убивает соединение | неразбираемый JSON → ответ `-32700` с `id: null`; не JSON-RPC 2.0 → `-32600`; неизвестный метод запроса → `-32601`; неизвестное уведомление → лог и игнор; параметры не проходят декодер `codelab_acp_protocol` → `-32602`. Соединение и активные ходы живут (ACP-4) |
-| Ответ на неизвестный id | лог `acp.frame.bad`, игнор |
+| Ответ на неизвестный id | лог `acp.frame.bad`, игнор; исключение — брошенный `terminal/create`: поздний ответ даёт `acp.terminal.late_create` и при `terminalId` — `terminal/release` (§13.9) |
 | Исключение обработчика | `-32603`, стек в лог, соединение живёт |
 | Порядок | все кадры соединения — через одну `OutboundQueue`; ответ на `session/prompt` — после последнего уведомления хода; ответ `session/load` — после реплея |
 | Сбой отправки | исключение транспорта при записи → соединение `detached`; ход продолжает работу и пишет журнал; уведомления копятся только как события ядра (не кадры) |

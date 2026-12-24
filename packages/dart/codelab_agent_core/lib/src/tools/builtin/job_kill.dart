@@ -15,7 +15,7 @@ import 'job_format.dart';
 /// умрёт с сессией (D6). Вид `think` из §17.9.2.3 был бы неправдой для
 /// клиента: остановка процесса — не рассуждение (D1).
 ///
-/// Для чего: останавливает задачу через `JobManager.kill(id, model)` и
+/// Для чего: останавливает задачу через `JobManager.killAndReadTail` и
 /// возвращает последние строки вывода; после модельной остановки уведомления
 /// о завершении не будет (D8). Уже завершённая задача не трогается.
 ///
@@ -78,7 +78,7 @@ final class JobKillTool extends AgentTool {
     final jobs = ctx.services.jobs;
     if (jobs == null) return errorResult(jobsUnavailableText);
     final id = args['id']! as String;
-    final before = jobs.lookup(id);
+    final before = jobs.lookup(id) ?? jobs.restoredResult(id);
     if (before == null) return errorResult(unknownJobText(id));
     final now = ctx.services.clock.now();
     if (before.state != JobState.running) return _notRunning(before);
@@ -86,14 +86,21 @@ final class JobKillTool extends AgentTool {
     // Отмена хода обрывает только ожидание внеочередного опроса терминала;
     // остановка идёт всё равно (design.md `add-background-jobs`, D15.3,
     // «Ожидание внеочередного опроса»).
-    final after = await jobs.kill(id, JobKillReason.model, cancel: ctx.cancel);
+    //
+    // Хвост берётся вместе с остановкой: отдельное чтение после неё могло бы
+    // не застать задачу — менеджер вправе сразу её забыть.
+    final stopped = await jobs.killAndReadTail(
+      id,
+      tailLines: _tailLines,
+      cancel: ctx.cancel,
+    );
+    final after = stopped.job;
     // Процесс мог выйти сам или истечь по сроку раньше нашего вызова (D4,
     // гонки): тогда остановили не мы, и текст «Stopped» был бы неправдой.
     if (after.killedBy != JobKillReason.model) return _notRunning(after);
 
-    final lines = (await jobs.read(id, tailLines: _tailLines)).text;
     final tail = truncateTail(
-      withoutTrailingNewline(lines),
+      withoutTrailingNewline(stopped.text),
       maxLines: _tailLines,
     ).text;
     final text = [

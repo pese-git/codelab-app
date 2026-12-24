@@ -46,6 +46,25 @@ void main() {
         BackgroundExecOptions(cwd: '/work', outputByteLimit: 65536),
       );
 
+  test('snapshot(): ответ terminal/output неверной формы — Err, а не '
+      'исключение', () async {
+    ch.client.handlers['terminal/create'] = (_) => {'terminalId': 'term_1'};
+    ch.client.handlers['terminal/output'] = (_) => {'output': 'no flag'};
+    final process = switch (await spawn()) {
+      Ok(:final value) => value,
+      Err(:final error) => fail('spawn failed: $error'),
+    };
+
+    expect(
+      await process.snapshot(),
+      isA<Err<TerminalSnapshot, ExecError>>().having(
+        (r) => r.error.message,
+        'message',
+        startsWith('malformed terminal/output response: '),
+      ),
+    );
+  });
+
   group('неуспех terminal/create снимает поток с реестра', () {
     test('ошибка JSON-RPC: spawnFailed, реестр пуст, уведомление с выданным '
         'stream — unknown_stream', () async {
@@ -85,6 +104,26 @@ void main() {
       );
       expect(ch.requests.streams.length, 0);
     });
+  });
+
+  test('лишнее поле в ответе terminal/create не теряет терминал: процесс '
+      'запущен, поток привязан', () async {
+    ch.client.handlers['terminal/create'] = (_) => {
+      'terminalId': 'term_1',
+      'pid': 42,
+    };
+
+    final result = await spawn();
+
+    expect(
+      result,
+      isA<Ok<BackgroundProcess, ExecError>>().having(
+        (r) => r.value.terminalId,
+        'terminalId',
+        'term_1',
+      ),
+    );
+    expect(ch.requests.streams.length, 1);
   });
 
   group('snapshot() процесса с потоком', () {

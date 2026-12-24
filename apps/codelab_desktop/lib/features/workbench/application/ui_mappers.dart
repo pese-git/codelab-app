@@ -422,7 +422,11 @@ CodeLabToolCallRow _toolCallRowOf(
     label: isSubagent
         ? '${view.label} ${view.detail}'.trim()
         : toolKindLabelOf(details?.kind, view.label, l10n),
-    detail: isSubagent ? '' : view.detail,
+    detail: (details?.backgroundLost ?? false)
+        ? '${l10n.toolCallTerminalLost} · ${view.detail}'
+        : isSubagent
+        ? ''
+        : view.detail,
     secondary: view.secondary,
     output: isSubagent
         ? [if (view.report case final report?) ...report.split('\n')]

@@ -1072,7 +1072,6 @@ switch (failure) {
 
 В коде есть ветвления по тексту:
 
-* `AcpClientExecutionEnv` ищет `timed out` в сообщении `FileError`, которое сам сформировал из `ClientTimedOut` (`codelab_agent_acp/lib/src/acp_client_env.dart`) — типизированная альтернатива возможна;
 * сравнение диагностики с константой сообщения: `agent_definition_row_view.dart` в `codelab_setup` (`agentDefinitionModelNotInCatalogMessage`, осознанное решение D18 change `add-settings-agents-modes`) и `secret_migrator.dart` в `codelab_agent_io` (`providerKeySourcesConflictMessage`, префикс `untrustedProjectWritePrefix`);
 * подсказка к тексту ошибки провайдера по `prompt_cache_key` (`codelab_agent_core/lib/src/llm/providers/http_support.dart`);
 * разбор сообщений внешних библиотек без типизированной альтернативы — `YamlException` (`codelab_agent_io/lib/src/config/yaml_reader.dart`) и `ArgParserException` (`apps/codelab_cli/lib/src/cli_args.dart`).

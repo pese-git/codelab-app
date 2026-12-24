@@ -17,7 +17,7 @@
 | `MessageDelta` | `agent_message_chunk` | `content: {type: text, text: <дельта>}` |
 | `ThoughtDelta` | `agent_thought_chunk` | то же |
 | `ToolCallStarted` | `tool_call` | `toolCallId`, `title`, `kind`, `status: pending`, `rawInput`; `locations` — только если не пусты; `_meta.codelab.subagent {id, type}` — только у вызова `agent` |
-| `ToolCallProgress` | `tool_call_update` | `status: in_progress`, `content`: текст, `diff` или `{type: terminal, terminalId}` |
+| `ToolCallProgress` | `tool_call_update` | `status: in_progress`, `content`: текст, `diff` или `{type: terminal, terminalId}`; терминал — только соединению, которое его создало |
 | `ToolCallFinished` | `tool_call_update` | статус, содержимое и `_meta` — по таблице ниже |
 | `TaskListChanged` | `plan` | `entries` и `_meta.codelab.taskChange` (см. ниже) |
 | `ModeChanged` | `current_mode_update`, затем `config_option_update` | `currentModeId`; полный снимок опций |
@@ -125,12 +125,24 @@ a2c {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-i
 1. Уже отменённый `cancel` — исключение без отправки кадра. Закрытое соединение (`PendingRequests.isClosed`) — `ClientDisconnected`.
 2. Выдаёт id `<prefix>-<n>`, регистрирует ожидание, ставит кадр в `OutboundQueue`.
 3. Если задан `timeout`, запускает таймер часов хоста; по истечении ожидание завершается `ClientTimedOut`.
-4. Если задан `cancel`, отмена завершает ожидание `ClientCallCancelled`. Запрос клиенту не отзывается — в ACP нечем. Поздний ответ клиента попадёт в «неизвестный id» и будет проигнорирован (PERM-4: решение принимается один раз).
-5. Ответ с ошибкой JSON-RPC — `ClientRejected`; иначе возвращается `result` как JSON, а типизированный `decodeResult` вызывает вызывающий.
+4. Если задан `cancel`, отмена завершает ожидание `ClientCallCancelled`. Запрос клиенту не отзывается — в ACP нечем. Поздний ответ клиента попадёт в «неизвестный id» и будет проигнорирован (PERM-4: решение принимается один раз); у `terminal/create` он обрабатывается иначе ([ниже](#поздний-ответ-на-terminalcreate)).
+5. Ответ с ошибкой JSON-RPC — `ClientRejected`; иначе возвращается `result` как JSON, а разбирает его вызывающий: окружение — `decodeAcpResult`, терпимо к незнакомым корневым полям, `AcpPermissionGate` — строгим `decodeResult` (незнакомое поле — отказ).
+
+### Поздний ответ на `terminal/create`
+
+`terminal/create` отправляет только `ClientRequests.createTerminal` — и для `exec`, и для фоновой команды. Если ожидание прекратили таймаут или отмена, клиент всё ещё может создать терминал и ответить позже. Такой запрос *брошен*: соединение помнит его id и `sessionId` (без команды, `cwd` и `env`), не больше 64 записей.
+
+| Поздний ответ | Что делает агент | `outcome` в `acp.terminal.late_create` |
+|---|---|---|
+| `result` с `terminalId` | сразу шлёт `terminal/release` по тому же соединению (таймаут `terminalRelease`); `terminal/kill` не нужен: release сам завершает команду (`10-Terminal.md`) | `release` |
+| ошибка JSON-RPC | только снимает учёт | `rejected` |
+| `result` без `terminalId` | только снимает учёт | `malformed` |
+
+Запись, вытесненная пределом, пишется с `outcome: evicted`, и её поздний ответ становится «неизвестным id». Разрыв соединения очищает учёт без кадров. Сбой позднего release — `acp.terminal.release_failed`; отказ клиента пишется только кодом, без его текста: в нём может быть команда. Модель о позднем терминале не узнаёт: вызов уже вернул `spawnFailed` или `aborted`.
 
 ### Отказы и таймауты
 
-`ClientCallFailure` — запечатанный класс из четырёх случаев; `toString` идёт в лог шлюза и в `FileError` для случаев, кроме отказа клиента; при `ClientRejected` модель получает `error.message` клиента (`_describe`, `_fsRequest`).
+`ClientCallFailure` — запечатанный класс из четырёх случаев; `toString` идёт в лог шлюза и в `FileError` для случаев, кроме отказа клиента; при `ClientRejected` модель получает `error.message` клиента (`ClientCallFailure.reason`, `_fsRequest`).
 
 | Случай | Когда | Текст |
 |---|---|---|
@@ -147,7 +159,7 @@ a2c {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-i
 
 1. **Ждёт объявления вызова.** Через `announced(waitFor)` моста: запрос не должен опередить `tool_call`. `waitFor` — id вызова; для запроса потомка у клиента без согласия на вызовы потомков — id вызова `agent` корня, потому что цепочку такой клиент не увидит никогда. Ожидание гоняется с отменой (`raceCancel`): отменённый ход не оставляет висящий `Future`. Исход при отмене — `cancelled`, на провод ничего не уходит.
 2. **Отправляет `session/request_permission`** с `prefix: 'perm'`.
-3. **Ждёт ответ в цикле.** `ClientDisconnected` — не отказ: если у моста есть `waitForReconnect`, шлюз ждёт переподключения и задаёт вопрос заново (новый id, тот же `toolCallId`). Если сессию не переподключили, а ход отменён, решение `cancelled`.
+3. **Ждёт ответ в цикле.** Перед каждой отправкой шлюз зовёт `waitForReconnect` моста: пока у сессии нет клиента, закончившего загрузку, вопрос ждёт. `ClientDisconnected` — не отказ: шлюз ждёт переподключения и задаёт вопрос заново (новый id, тот же `toolCallId`). Если сессию не переподключили, а ход отменён, решение `cancelled`.
 4. **Разбирает ответ** (`acpSessionRequestPermission.decodeResult`). Неразбираемый ответ — отказ с записью `acp.permission.failed {reason: invalid answer: …}`.
 5. **Переводит решение**: `cancelled` клиента — `PermissionDecision.cancelled`; выбор варианта — по `optionId`.
 
@@ -209,7 +221,7 @@ a2c {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-i
 | `stat(path)` | `fs/read_text_file` с `limit: 1` | в ACP нет `stat`; успешное чтение — файл без размера, каталоги через клиента не видны |
 | `listDir`, `readBytes`, `realpath` | — | не реализованы: таких методов в ACP нет |
 
-Если клиент не объявил `fs.readTextFile` или `fs.writeTextFile`, метод отвечает `FileError(FileErrorCode.unsupported, <путь>)` без кадра. Отказ клиента — значение `FileError`, а не исключение (ENV-1): ошибка `-32002` клиента — `FileErrorCode.notFound`, любая другая (или таймаут, отмена, разрыв) — `FileErrorCode.io` с текстом сбоя. Реальная трасса: модель читает несуществующий файл, клиент отвечает `-32002`:
+Если клиент не объявил `fs.readTextFile` или `fs.writeTextFile`, метод отвечает `FileError(FileErrorCode.unsupported, <путь>)` без кадра. Отказ клиента — значение `FileError`, а не исключение (ENV-1): ошибка `-32002` клиента — `FileErrorCode.notFound`, любая другая (или таймаут, отмена, разрыв) — `FileErrorCode.io` с текстом сбоя. Ответ `fs/read_text_file` неверной формы — тоже `io`: `malformed fs/read_text_file response: …`. Реальная трасса: модель читает несуществующий файл, клиент отвечает `-32002`:
 
 ```text
 a2c {"jsonrpc":"2.0","id":"fs-1","method":"fs/read_text_file","params":{"sessionId":"<session-id>","path":"~/projects/demo/missing.txt","line":1,"limit":2001}}
@@ -232,7 +244,7 @@ sequenceDiagram
   tool->>env: exec команда
   env->>cl: terminal/create
   cl-->>env: terminalId
-  env->>tool: onTerminal с terminalId
+  env->>tool: onTerminal с локальным ключом
   tool->>br: ToolCallProgress с терминалом
   br-->>cl: tool_call_update с терминалом
   br-->>env: terminalShown
@@ -248,9 +260,10 @@ sequenceDiagram
 
 - **Команда.** Всегда `/bin/sh -c <команда>`; `env`, `cwd` и `outputByteLimit` — из `ExecOptions` (в трассе — `1048576`). `cwd` уходит клиенту в форме хоста; если он непредставим, `terminal/create` не отправляется ([пути для клиента](#пути-для-клиента)).
 - **Без `terminal` у клиента.** `ExecError(shellUnavailable, message: 'the client does not support terminals')` без кадра; того же требует и `spawn` фона, если сессию подхватило соединение без `terminal`.
-- **Ошибки.** Сбой `terminal/create` — `ExecError(spawnFailed)`; отмена до создания — `aborted`. Сбой `terminal/wait_for_exit` (не отмена) — `ExecError(unknown, message: 'terminal/wait_for_exit failed: …', outputTail: <вывод>)`.
+- **Ошибки.** Сбой `terminal/create` или ответ без `terminalId` — `ExecError(spawnFailed)`; отмена до создания — `aborted`. Терминал, созданный клиентом уже после таймаута или отмены, освобождается ([поздний ответ](#поздний-ответ-на-terminalcreate)). Сбой `terminal/wait_for_exit` (не отмена) — `ExecError(unknown, message: 'terminal/wait_for_exit failed: …', outputTail: <вывод>)`; ответ неверной формы — тот же `unknown` с текстом `malformed terminal/wait_for_exit response: …`.
 - **Таймаут и отмена.** `ExecOptions.timeout` и токен отмены останавливают ожидание через общий источник `stop`. Дальше окружение шлёт `terminal/kill` (таймаут `terminalKill`), забирает `terminal/output` и возвращает `ExecError(timeout)` при таймауте команды или `aborted` при отмене; вывод — в `outputTail`.
 - **Освобождение.** `terminal/release` вызывается в `finally` на любом пути (ENV-7, ACP-9). Сбой `kill`, `output`, `release` не ломает результат: пишется `acp.terminal.kill_failed`, `acp.terminal.output_failed`, `acp.terminal.release_failed` с `{session_id, terminal_id, reason}`.
+- **Переподключение.** `exec` захватывает запросы соединения до `terminal/create`, и все его шаги идут по этому соединению: `terminalId` действует только на нём. После разрыва оставшиеся шаги сразу завершаются `ClientDisconnected`. Если ответа на `wait_for_exit` ещё не было, `exec` возвращает `ExecError(unknown)` с текстом `client connection lost`; уже полученный код выхода не теряется. Новый клиент запросов по чужому терминалу не получает.
 - **Результат.** Код выхода — из ответа `wait_for_exit`, а если его нет — из `exitStatus` ответа `terminal/output`. Если вывод не получен, `output` — `[output unavailable]`.
 - **Показ терминала.** Пока `terminalShown` моста не завершился, `wait_for_exit` не посылается; ожидание гоняется с отменой (`raceCancel`), чтобы `exec` не повис, если мост отбросил кадр.
 
@@ -266,7 +279,7 @@ sequenceDiagram
 
 | Действие | Запрос ACP | Особенности |
 |---|---|---|
-| запуск `spawn` | `terminal/create` | `/bin/sh -c <команда>`, `env`, `cwd` в форме хоста, `outputByteLimit` из опций; `terminal/wait_for_exit` не шлётся. Идентификатор терминала сразу уходит в `onTerminal`, и клиент показывает живой вывод |
+| запуск `spawn` | `terminal/create` | `/bin/sh -c <команда>`, `env`, `cwd` в форме хоста, `outputByteLimit` из опций; `terminal/wait_for_exit` не шлётся. Ключ экземпляра сразу уходит в `onTerminal`, и клиент показывает живой вывод |
 | вывод и выход | `terminal/output` или поток `terminalEvents` | с согласием клиента на `terminalEvents` вывод и выход приходят уведомлениями клиента, `terminal/output` не шлётся ([расширение ниже](#расширение-terminalevents-поток-вывода-терминала-клиента)). Без него менеджер задач опрашивает терминал сам: по таймеру `jobs.poll_interval` и внеочередно перед `job_output` и перед `job_kill` модели. Ответ — весь текущий вывод и `exitStatus`; приращение менеджер считает по длине и по якорю |
 | остановка | с потоком: `terminal/kill` → `terminal/release`; опросом: `terminal/output` → `terminal/kill` → `terminal/output` → `terminal/release` | с потоком после ответа на `kill` менеджер ждёт `_codelab/terminal/exit` и конец вывода в пределах одного `killTimeout`, затем шлёт `release`. Опросом первый `output` — внеочередной опрос перед остановкой по `job_kill`: вышедший сам процесс получает `exited`, и `terminal/kill` не уходит. Остановка по сроку и при закрытии сессии идёт с `kill`. Сбой `kill` пишется как `job.kill_failed`, дальше идут финальный опрос (только опросом) и `release` |
 | освобождение | `terminal/release` | ровно один раз на любом исходе (ENV-7); сбой — `acp.terminal.release_failed` |
@@ -277,7 +290,7 @@ sequenceDiagram
 
 **Разрыв соединения.** Терминал принадлежит соединению, создавшему его. `ClientRequests.disconnected` (и `isDisconnected`) завершается при закрытии соединения (`PendingRequests.failAll`); процесс задачи захватывает запросы своего соединения при запуске, поэтому `reattach` подменой `ClientLink.requests` его не касается. По сигналу задача сразу получает `ExecExit.lost()` и состояние `lost`; запросов `terminal/*` после разрыва нет, а освобождение терминалов клиент делает сам при отключении ([главу 2](02-session-bridge.md#фоновые-задачи-и-отсоединение)).
 
-**Финальное обновление вызова.** Фоновый `exec` завершается `tool_call_update` с блоками `terminal` первыми, затем с текстом результата запуска: иначе `content` заменит коллекцию, и клиент потеряет живой вывод. Мост запоминает терминалы вызовов верхнего уровня и передаёт их проекции (`embeddedTerminals`) только для вызова, запустившего задачу: фоновым вызов считается по событию `JobStarted`, а не по `rawInput`. `exec` с `run_in_background` в сессии без фона и отклонённые запуски получают обычный финальный кадр.
+**Финальное обновление вызова.** Фоновый `exec` завершается `tool_call_update` с блоками `terminal` первыми, затем с текстом результата запуска: иначе `content` заменит коллекцию, и клиент потеряет живой вывод. Терминал, созданный прежним соединением, не повторяется. Мост запоминает терминалы вызовов верхнего уровня и передаёт их проекции (`embeddedTerminals`) только для вызова, запустившего задачу: фоновым вызов считается по событию `JobStarted`, а не по `rawInput`. `exec` с `run_in_background` в сессии без фона и отклонённые запуски получают обычный финальный кадр.
 
 ## Расширение background: вывод и остановка фоновых задач
 
