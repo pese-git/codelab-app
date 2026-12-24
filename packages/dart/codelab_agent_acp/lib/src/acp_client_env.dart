@@ -402,7 +402,7 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
         timeout: _timeouts.terminalKill,
       );
     } on ClientCallFailure catch (failure) {
-      _log('acp.terminal.kill_failed', terminal, failure.reason);
+      _log('acp.terminal.kill_failed', terminal, failure.logReason);
     }
   }
 
@@ -423,12 +423,16 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
       switch (_decode(acp.acpTerminalOutput, response)) {
         case Ok(:final value):
           return value;
-        case Err(:final error):
-          _log('acp.terminal.output_failed', terminal, error);
+        case Err():
+          _log(
+            'acp.terminal.output_failed',
+            terminal,
+            'malformed terminal/output response',
+          );
           return null;
       }
     } on ClientCallFailure catch (failure) {
-      _log('acp.terminal.output_failed', terminal, failure.reason);
+      _log('acp.terminal.output_failed', terminal, failure.logReason);
       return null;
     }
   }
@@ -446,7 +450,7 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
         timeout: _timeouts.terminalRelease,
       );
     } on ClientCallFailure catch (failure) {
-      _log('acp.terminal.release_failed', terminal, failure.reason);
+      _log('acp.terminal.release_failed', terminal, failure.logReason);
     }
   }
 
@@ -501,7 +505,7 @@ final class AcpClientExecutionEnv implements ExecutionEnv {
         event,
         fields: {
           'session_id': _link.sessionId,
-          'terminal_id': terminal.value,
+          'terminal_id': terminalLogId(terminal),
           'reason': reason,
         },
       );
@@ -857,8 +861,8 @@ final class _AcpTerminalProcess implements BackgroundProcess {
         'acp.terminal.release_failed',
         fields: {
           'session_id': _sessionId.value,
-          'terminal_id': _terminal.value,
-          'reason': failure.reason,
+          'terminal_id': terminalLogId(_terminal),
+          'reason': failure.logReason,
         },
       );
     }

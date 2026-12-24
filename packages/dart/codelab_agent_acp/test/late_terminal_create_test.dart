@@ -85,7 +85,7 @@ void main() {
       expect(fieldsOf(ch, 'acp.terminal.late_create'), {
         'session_id': 'sess_1',
         'request_id': 'term-1',
-        'terminal_id': 'term_late',
+        'terminal_id': matches(r'^terminal-[0-9]+$'),
         'outcome': 'release',
       });
       expect(ch.logger.eventsOf('acp.frame.bad'), isEmpty);
@@ -221,7 +221,7 @@ void main() {
       expect(sent(ch, 'terminal/release'), hasLength(1));
       final failed = fieldsOf(ch, 'acp.terminal.release_failed');
       expect(failed['session_id'], 'sess_1');
-      expect(failed['terminal_id'], 'term_late');
+      expect(failed['terminal_id'], matches(r'^terminal-[0-9]+$'));
     });
 
     test('разрыв соединения до ответа очищает учёт: нет release и '
@@ -282,11 +282,19 @@ void main() {
       await ch.clock.elapse(const Duration(seconds: 30));
       await result;
 
-      await ch.client.respond(create, {'terminalId': 'term_late'});
+      await ch.client.respond(create, {'terminalId': 'term-$secret'});
       await settle();
 
       expect(ch.logger.eventsOf('acp.terminal.late_create'), isNotEmpty);
       expect(ch.logger.eventsOf('acp.terminal.release_failed'), isNotEmpty);
+      expect(
+        ch.client.paramsOf('terminal/release')['terminalId'],
+        'term-$secret',
+      );
+      expect(
+        fieldsOf(ch, 'acp.terminal.release_failed')['terminal_id'],
+        fieldsOf(ch, 'acp.terminal.late_create')['terminal_id'],
+      );
       for (final record in ch.logger.records) {
         if (!record.event.startsWith('acp.terminal.')) {
           continue;
@@ -372,7 +380,7 @@ void main() {
       );
       await pumpEventQueue();
       final failed = h.logger.eventsOf('acp.terminal.release_failed').single;
-      expect(failed.fields['terminal_id'], 'term_late');
+      expect(failed.fields['terminal_id'], matches(r'^terminal-[0-9]+$'));
       expect(h.logger.eventsOf('acp.frame.bad'), isEmpty);
     });
   });

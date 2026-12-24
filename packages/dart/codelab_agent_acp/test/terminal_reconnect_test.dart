@@ -243,8 +243,114 @@ void main() {
       expect(received.single, isNot(contains('content')));
     });
 
-    // Придержанных кадров идущего вызова в журнале ещё нет: терять их нельзя
-    // (agent-acp-server, «Придержанный снимок и соединение без согласия»).
+    for (final failedLoad in [false, true]) {
+      test(
+        'held background result respects new capabilities (failed load: $failedLoad)',
+        () async {
+          final gate = Completer<void>();
+          session.replayTreeGates.add(gate);
+          bridge.detach(const Duration(seconds: 30));
+          bridge.reattach(
+            owner: Object(),
+            requests: second.requests,
+            capabilities: const acp.ClientCapabilities(
+              terminal: true,
+              meta: {
+                'codelab': {
+                  'subagentToolCalls': {'version': 1},
+                  'background': {'version': 1},
+                },
+              },
+            ),
+            sink: (_) {},
+            usageSink: (_) {},
+          );
+          final old = bridge.replayInto((_) {});
+          session
+            ..emit(started('call_1'))
+            ..emit(
+              JobStarted(
+                root,
+                job: JobSnapshot(
+                  id: 'job_1',
+                  toolCallId: 'call_1',
+                  command: 'echo safe',
+                  cwd: '/work',
+                  pid: null,
+                  trust: ContentTrust.untrusted,
+                  state: JobState.running,
+                  startedAt: DateTime.utc(2026),
+                  outputBytes: 0,
+                ),
+                maxDuration: const Duration(minutes: 1),
+              ),
+            )
+            ..emit(
+              ToolCallFinished(
+                root,
+                toolCallId: 'call_1',
+                outcome: ToolOutcome.completed,
+                content: const [TextContent('started')],
+              ),
+            );
+          bridge.detach(const Duration(seconds: 30));
+          final third = await ClientChannel.open();
+          takeOver(third.requests);
+          if (failedLoad) {
+            session.replayTreeError = StateError('journal unavailable');
+            await expectLater(bridge.replayInto((_) {}), throwsStateError);
+            session.replayTreeError = null;
+          } else {
+            await bridge.replayInto((u) {
+              final frame = u.toJson();
+              if (frame.containsKey('toolCallId')) received.add(frame);
+            });
+          }
+          gate.complete();
+          await old;
+          for (final frame in received) {
+            expect(frame.toString(), isNot(contains('background:')));
+          }
+          expect(received.last['status'], 'completed');
+          if (!failedLoad) expect(received, hasLength(1));
+        },
+      );
+    }
+
+    test('progress before and after the snapshot keeps its text', () async {
+      final gates = [Completer<void>(), Completer<void>()];
+      session.replayTreeGates.addAll(gates);
+      reconnect();
+      final stale = bridge.replayInto((_) {});
+      session
+        ..emit(started('call_1'))
+        ..emit(
+          progress('call_1', const [ToolCallBlock(TextContent('before'))]),
+        );
+      bridge.detach(const Duration(seconds: 30));
+      final next = await ClientChannel.open();
+      takeOver(next.requests);
+      final replay = bridge.replayInto((u) {
+        if (u.toJson().containsKey('toolCallId')) received.add(u.toJson());
+      });
+      session.emit(
+        progress('call_1', const [ToolCallBlock(TextContent('after'))]),
+      );
+      gates.last.complete();
+      await replay;
+      gates.first.complete();
+      await stale;
+      expect(received.map((u) => u['sessionUpdate']), [
+        'tool_call',
+        'tool_call_update',
+        'tool_call_update',
+      ]);
+      expect(received[1].toString(), contains('before'));
+      expect(received[2].toString(), contains('after'));
+    });
+
+    // В снимке уже есть объявление и статус вызова. Считаем вместе
+    // кадры реплея и живой очереди нового соединения.
     test('кадры, придержанные реплеем закрытого соединения, доходят до '
         'следующего без терминала', () async {
       final gates = [Completer<void>(), Completer<void>()];
@@ -261,17 +367,17 @@ void main() {
       final third = await ClientChannel.open();
       final last = <Map<String, Object?>>[];
       takeOver(third.requests, into: last);
-      final next = bridge.replayInto((_) {});
+      final next = bridge.replayInto((update) {
+        final frame = update.toJson();
+        if (frame.containsKey('toolCallId')) last.add(frame);
+      });
       for (final gate in gates) {
         gate.complete();
       }
       await Future.wait([replay, next]);
       await settle();
 
-      expect(last.map((u) => u['sessionUpdate']), [
-        'tool_call',
-        'tool_call_update',
-      ]);
+      expect(last.map((u) => u['sessionUpdate']), ['tool_call']);
       expect(last.last['status'], 'in_progress');
       expect(last.last, isNot(contains('content')));
     });
