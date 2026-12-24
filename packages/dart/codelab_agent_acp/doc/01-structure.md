@@ -19,7 +19,8 @@
 
 | Файл | Ответственность | Строк |
 |---|---|---|
-| `agent_server.dart` | `AcpAgentServer`, `AcpServerConfig`, `AcpTimeouts`, `WorkspaceRoot`, закрытый `_Connection`: все обработчики методов | 1777 |
+| `agent_server.dart` | `AcpAgentServer`, `AcpServerConfig`, `WorkspaceRoot`, закрытый `_Connection`: все обработчики методов | 1761 |
+| `acp_timeouts.dart` | `AcpTimeouts`: таймауты запросов агента к клиенту | 26 |
 | `session_bridge.dart` | `SessionBridge`: состояние одной ACP-сессии над `AgentSession` | 1486 |
 | `event_projection.dart` | `projectEvent`, `projectionTable`, `turnResponse`: чистые функции без состояния | 604 |
 | `replay.dart` | `replayUpdates`: история сессии для `session/load` | 163 |
@@ -39,7 +40,7 @@
 | `connection/client_requests.dart` | `ClientRequests` (с реестром потоков `streams`), `ClientLink`, виды отказа клиента | 328 |
 | `connection/acp_error.dart` | `AcpRequestError`: ошибка обработчика с кодом JSON-RPC | 41 |
 
-Зависимости между файлами идут в одну сторону: `agent_server.dart` собирает всё остальное; мост использует проекцию, реплей и учёт usage; шлюз и окружение используют `ClientLink` и `ClientRequests` и ничего не знают о мосте, кроме трёх функций, которые им передают (`announced`, `terminalShown`, `waitForReconnect`).
+Зависимости между файлами идут в одну сторону: `agent_server.dart` собирает всё остальное; мост использует проекцию, реплей и учёт usage; шлюз и окружение используют `ClientLink` и `ClientRequests` и ничего не знают о мосте, кроме функций, которые им передают (`announced`, `terminalShown`, `terminalCreated`, `waitForReconnect`).
 
 ## Одно соединение
 

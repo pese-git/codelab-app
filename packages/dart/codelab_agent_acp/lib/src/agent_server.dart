@@ -6,6 +6,7 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 
 import 'acp_client_env.dart';
 import 'acp_permission_gate.dart';
+import 'acp_timeouts.dart';
 import 'background_extension.dart';
 import 'client_shell_overlay_env.dart';
 import 'config_options.dart';
@@ -23,23 +24,6 @@ import 'usage_accounting.dart';
 
 /// Наблюдаемая сторона команд и листинга для нового моста (D10).
 typedef _Execution = ({String exec, String listing, String? reason});
-
-/// Таймауты запросов агента к клиенту (§13.9).
-final class AcpTimeouts {
-  const AcpTimeouts({
-    this.fs = const Duration(seconds: 30),
-    this.terminalCreate = const Duration(seconds: 30),
-    this.terminalOutput = const Duration(seconds: 30),
-    this.terminalKill = const Duration(seconds: 10),
-    this.terminalRelease = const Duration(seconds: 10),
-  });
-
-  final Duration fs;
-  final Duration terminalCreate;
-  final Duration terminalOutput;
-  final Duration terminalKill;
-  final Duration terminalRelease;
-}
 
 /// Разрешённая папка на машине агента (add-agent-remote-exec, D2).
 ///
