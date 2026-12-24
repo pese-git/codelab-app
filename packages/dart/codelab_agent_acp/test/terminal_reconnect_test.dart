@@ -105,10 +105,33 @@ void main() {
       takeOver(second.requests);
     }
 
+    test(
+      'повтор id до доставки старого прогресса разделяет показ и ожидания',
+      () async {
+        final old = bridge.terminalCreated('term_1', first.requests);
+        final shown = bridge.terminalShown(old);
+        reconnect();
+        final current = bridge.terminalCreated('term_1', second.requests);
+        var released = false;
+        final next = bridge.terminalShown(current).then((_) {
+          released = true;
+        });
+        session.emit(progress('call_1', [ToolCallTerminal(old)]));
+        await shown;
+        expect(received.single, isNot(contains('content')));
+        expect(released, isFalse);
+        session.emit(progress('call_2', [ToolCallTerminal(current)]));
+        await next;
+        expect(received.last['content'], [
+          {'type': 'terminal', 'terminalId': 'term_1'},
+        ]);
+      },
+    );
+
     test('терминал текущего соединения показывается', () async {
       reconnect();
-      bridge.terminalCreated('term_1', second.requests);
-      session.emit(progress('call_1'));
+      final key = bridge.terminalCreated('term_1', second.requests);
+      session.emit(progress('call_1', [ToolCallTerminal(key)]));
 
       expect(received.single['content'], [
         {'type': 'terminal', 'terminalId': 'term_1'},
@@ -126,10 +149,10 @@ void main() {
         logger: second.logger,
         clientEnv: second.env(),
       )..attach(session);
-      strict.terminalCreated('term_2', second.requests);
+      final key = strict.terminalCreated('term_2', second.requests);
       session
         ..emit(progress('call_1'))
-        ..emit(progress('call_2', const [ToolCallTerminal('term_2')]));
+        ..emit(progress('call_2', [ToolCallTerminal(key)]));
 
       expect(sent.first, isNot(contains('content')));
       expect(sent.last['content'], hasLength(1));
@@ -137,10 +160,10 @@ void main() {
 
     test('терминал прежнего: уходит только статус, ожидающий exec '
         'отпускается', () async {
-      bridge.terminalCreated('term_1', first.requests);
-      final shown = bridge.terminalShown('term_1');
+      final key = bridge.terminalCreated('term_1', first.requests);
+      final shown = bridge.terminalShown(key);
       reconnect();
-      session.emit(progress('call_1'));
+      session.emit(progress('call_1', [ToolCallTerminal(key)]));
 
       expect(received.single['status'], 'in_progress');
       expect(received.single, isNot(contains('content')));
@@ -148,12 +171,12 @@ void main() {
     });
 
     test('остальное содержимое кадра остаётся', () async {
-      bridge.terminalCreated('term_1', first.requests);
+      final key = bridge.terminalCreated('term_1', first.requests);
       reconnect();
       session.emit(
-        progress('call_1', const [
-          ToolCallTerminal('term_1'),
-          ToolCallBlock(TextContent('note')),
+        progress('call_1', [
+          ToolCallTerminal(key),
+          const ToolCallBlock(TextContent('note')),
         ]),
       );
 
@@ -163,10 +186,10 @@ void main() {
 
     test('финальный кадр фоновой команды не повторяет терминал прежнего '
         'соединения, даже если новое выдало тот же id', () async {
-      bridge.terminalCreated('term_1', first.requests);
+      final key = bridge.terminalCreated('term_1', first.requests);
       session
         ..emit(started('call_1'))
-        ..emit(progress('call_1'))
+        ..emit(progress('call_1', [ToolCallTerminal(key)]))
         ..emit(
           JobStarted(
             root,
@@ -208,12 +231,12 @@ void main() {
         depth: 1,
         event: event,
       );
-      bridge.terminalCreated('term_1', first.requests);
+      final key = bridge.terminalCreated('term_1', first.requests);
       session
         ..emit(started('call_1', tool: 'agent'))
         ..emit(child(started('call_2')));
       reconnect();
-      session.emit(child(progress('call_2')));
+      session.emit(child(progress('call_2', [ToolCallTerminal(key)])));
 
       expect(received.single['toolCallId'], 'call_1/call_2');
       expect(received.single['status'], 'in_progress');
@@ -229,10 +252,10 @@ void main() {
       reconnect();
       final replay = bridge.replayInto((_) {});
       await settle();
-      bridge.terminalCreated('term_1', second.requests);
+      final key = bridge.terminalCreated('term_1', second.requests);
       session
         ..emit(started('call_1'))
-        ..emit(progress('call_1'));
+        ..emit(progress('call_1', [ToolCallTerminal(key)]));
 
       bridge.detach(const Duration(seconds: 30));
       final third = await ClientChannel.open();

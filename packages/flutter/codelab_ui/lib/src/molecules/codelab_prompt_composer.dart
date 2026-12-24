@@ -620,6 +620,22 @@ class _AcpPromptComposerState extends State<CodeLabPromptComposer> {
       return;
     }
 
+    // Send can move focus out of the editor. Resolve an exact client
+    // command even if the inline palette has already closed.
+    if (_inlineTriggerEnabled) {
+      final actions = widget.search?.call(prompt) ?? widget.commandActions;
+      for (final action in actions) {
+        if (action.source == CodeLabCommandSource.client &&
+            action.slashCommand == prompt) {
+          if (action.isAvailable) {
+            _controller.clear();
+            _textFocusNode.requestFocus();
+            widget.onCommandSelected!(action);
+          }
+          return;
+        }
+      }
+    }
     widget.onSubmit(prompt);
     _controller.clear();
   }

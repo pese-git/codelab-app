@@ -757,6 +757,9 @@ class AppLocalizationsRu extends AppLocalizations {
   }
 
   @override
+  String get toolCallTerminalLost => 'Связь с терминалом потеряна';
+
+  @override
   String get toolCallTerminalUnavailable => 'Вывод недоступен';
 
   @override

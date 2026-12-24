@@ -188,6 +188,7 @@
   "terminalStatusExitedWithCode": "Завершён с кодом {code}",
   "toolCallTerminalExitedWithCode": "Завершён с кодом {code}",
   "toolCallTerminalTerminatedBy": "Завершён сигналом {signal}",
+  "toolCallTerminalLost": "Связь с терминалом потеряна",
   "toolCallTerminalUnavailable": "Вывод недоступен",
   "toolCallTerminalOutputOmitted": "Начало вывода опущено",
   "toolCallStopBackground": "Остановить",

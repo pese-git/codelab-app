@@ -866,6 +866,7 @@ ToolCallView _callView(
     terminals: terminalViews,
     backgroundOutput: job.output,
     canStopBackground: job.canStop,
+    backgroundLost: job.lost,
   );
 }
 
@@ -877,12 +878,12 @@ ToolCallView _callView(
 /// - прочее (нет метки, нет `jobId`) — ни вывода, ни остановки.
 /// Без согласованного `background` остановки нет ни у одной модели, а поток
 /// агента не показывается.
-({BackgroundJobOutputView? output, bool canStop}) _backgroundOf(
+({BackgroundJobOutputView? output, bool canStop, bool lost}) _backgroundOf(
   ToolCallRecord record,
   List<TerminalOutputView> terminals,
   BackgroundProjection background,
 ) {
-  const none = (output: null, canStop: false);
+  const none = (output: null, canStop: false, lost: false);
   final meta = record.backgroundMeta;
   final jobId = meta?['jobId'];
   if (!background.negotiated || jobId is! String || jobId.isEmpty) {
@@ -891,7 +892,9 @@ ToolCallView _callView(
   switch (meta?['kind']) {
     case 'local':
       final job = background.jobs[jobId];
-      return job == null ? none : (output: job.output, canStop: job.canStop);
+      return job == null
+          ? none
+          : (output: job.output, canStop: job.canStop, lost: false);
     case 'terminal':
       final snapshot = terminals
           .whereType<TerminalOutputViewAvailable>()
@@ -900,7 +903,11 @@ ToolCallView _callView(
       final finished = snapshot != null
           ? snapshot.status is TerminalStatusViewExited
           : state is String && state.isNotEmpty && state != 'running';
-      return (output: null, canStop: !finished);
+      return (
+        output: null,
+        canStop: !finished,
+        lost: snapshot == null && state == 'lost',
+      );
   }
   return none;
 }

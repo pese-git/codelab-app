@@ -37,10 +37,13 @@ import 'subagent_chain.dart';
 /// журнала (design.md change `stream-background-job-output`, D14); мост
 /// передаёт их только клиенту с согласованным `background`. Метку получает
 /// только вызов верхнего уровня; пустая карта — кадры как раньше.
+/// [terminalResults] — ограниченный хвост вывода завершённых терминальных
+/// задач. Только для верхнего exec с согласованным background.
 List<acp.SessionUpdate> replayUpdates(
   Iterable<AgentEvent> events, {
   SessionPaths? paths,
   Map<String, Map<String, Object?>> backgrounds = const {},
+  Map<String, String> terminalResults = const {},
 }) {
   final started = <String, ToolCallStarted>{};
   // Итог ребёнка приходит до `ToolCallFinished(agent)` (SUB-10, D24).
@@ -128,7 +131,18 @@ List<acp.SessionUpdate> replayUpdates(
               // ребёнка — `[]`, частичный текст ребёнка клиенту не уходит.
               content: event.outcome == ToolOutcome.cancelled && done != null
                   ? const []
-                  : finishedContent(event, subagentResult: done, paths: paths),
+                  : [
+                      ...finishedContent(
+                        event,
+                        subagentResult: done,
+                        paths: paths,
+                      ),
+                      if (prefix == null && call?.tool == 'exec')
+                        if (terminalResults[toolCallId] case final result?)
+                          acp.ToolCallContent.content(
+                            content: acp.ContentBlock.text(text: result),
+                          ),
+                    ],
               meta: switch (_mergeMeta(callMeta, finishMeta)) {
                 final merged when prefix != null => withParentToolCallId(
                   merged,

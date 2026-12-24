@@ -800,7 +800,9 @@ void main() {
         'sessionId': sessionId,
         'modeId': 'bypass',
       });
-      serveTerminals(h.client);
+      // Без подписки нет stream. При закрытии тестовой сессии клиент
+      // не должен планировать exit для уже закрытого соединения.
+      serveTerminals(h.client, exitOnKill: false);
       h.client.handlers['terminal/output'] = (_) => {
         'output': 'polled\n',
         'truncated': false,

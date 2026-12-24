@@ -8,6 +8,7 @@ import 'package:test/test.dart';
 
 import 'support/client_channel.dart';
 import 'support/fake_bridge_session.dart';
+import 'support/server_harness.dart' show scriptedModel;
 
 /// `SessionBridge.waitForReconnect`: когда шлюз разрешений повторяет вопрос
 /// после разрыва (change `handle-late-terminal-create`, D11; PERM-4).
@@ -58,6 +59,154 @@ void main() {
     await pumpEventQueue();
     return result;
   }
+
+  test(
+    'reattach announces open calls in start order before approval retries',
+    () async {
+      for (final id in ['a', 'b']) {
+        session.emit(
+          ToolCallStarted(
+            session.id,
+            toolCallId: id,
+            tool: 'exec',
+            kind: ToolKind.execute,
+            title: id,
+            input: {'command': 'echo $id'},
+          ),
+        );
+      }
+      reattach();
+      final frames = <acp.SessionUpdate>[];
+      await bridge.replayInto(frames.add);
+      expect(
+        frames.whereType<acp.ToolCallSessionUpdate>().map(
+          (f) => f.toolCall.title,
+        ),
+        ['a', 'b'],
+      );
+    },
+  );
+
+  test(
+    'live prefix survives repeat replay and hands off to history once',
+    () async {
+      final answer = AssistantMessage(
+        content: const [TextContent('prefix')],
+        model: scriptedModel,
+        usage: Usage.zero,
+        stopReason: StopReason.stop,
+        timestamp: DateTime.utc(2026),
+      );
+      for (final part in ['pre', 'fix']) {
+        session.emit(MessageDelta(session.id, delta: part, partial: answer));
+      }
+      reattach();
+      Future<String> text() async {
+        final frames = <acp.SessionUpdate>[];
+        await bridge.replayInto(frames.add);
+        return frames
+            .whereType<acp.AgentMessageChunk>()
+            .map((f) => f.content.toJson()['text'])
+            .join();
+      }
+
+      expect(await text(), 'prefix');
+      expect(await text(), 'prefix');
+      final end = MessageEnded(session.id, message: answer);
+      session.emit(end);
+      session.replayEvents = session.replayTreeEvents = [end];
+      expect(await text(), 'prefix');
+    },
+  );
+
+  test(
+    'rejected sibling stays visible while the first approval waits',
+    () async {
+      for (final id in ['a', 'b']) {
+        session.emit(
+          ToolCallStarted(
+            session.id,
+            toolCallId: id,
+            tool: 'exec',
+            kind: ToolKind.execute,
+            title: id,
+            input: const {},
+          ),
+        );
+      }
+      session.emit(
+        ToolCallFinished(
+          session.id,
+          toolCallId: 'b',
+          outcome: ToolOutcome.rejected,
+          content: const [TextContent('denied')],
+        ),
+      );
+      reattach();
+      final frames = <acp.SessionUpdate>[];
+      await bridge.replayInto(frames.add);
+      final calls = frames.whereType<acp.ToolCallSessionUpdate>().map(
+        (f) => f.toolCall,
+      );
+      expect(calls.map((c) => c.title), ['a', 'b']);
+      expect(calls.first.status, acp.ToolCallStatus.pending);
+      expect(calls.last.status, acp.ToolCallStatus.failed);
+      expect(calls.last.meta, {
+        'codelab': {'outcome': 'rejected'},
+      });
+      expect(calls.last.toJson().toString(), contains('denied'));
+    },
+  );
+
+  test('replay preserves progress and removes completed cards', () async {
+    session.emit(
+      ToolCallStarted(
+        session.id,
+        toolCallId: 'a',
+        tool: 'exec',
+        kind: ToolKind.execute,
+        title: 'run',
+        input: const {},
+      ),
+    );
+    session.emit(
+      ToolCallProgress(
+        session.id,
+        toolCallId: 'a',
+        content: const [ToolCallTerminal('old')],
+      ),
+    );
+    reattach();
+    final frames = <acp.SessionUpdate>[];
+    await bridge.replayInto(frames.add);
+    final call = frames.whereType<acp.ToolCallSessionUpdate>().single.toolCall;
+    expect(call.status, acp.ToolCallStatus.inProgress);
+    expect(call.content, isNull);
+    bridge.resume();
+    session.emit(
+      ToolCallFinished(
+        session.id,
+        toolCallId: 'a',
+        outcome: ToolOutcome.failed,
+        content: const [],
+      ),
+    );
+    session.emit(
+      MessageEnded(
+        session.id,
+        message: ToolResultMessage(
+          toolCallId: 'a',
+          toolName: 'exec',
+          content: const [],
+          isError: true,
+          timestamp: DateTime.utc(2026),
+        ),
+      ),
+    );
+    frames.clear();
+    await bridge.replayInto(frames.add);
+    expect(frames.whereType<acp.ToolCallSessionUpdate>(), isEmpty);
+  });
 
   test('разрыв до загрузки: ждёт resume', () async {
     bridge.detach(const Duration(seconds: 30));

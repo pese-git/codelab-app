@@ -141,6 +141,9 @@ final class JobManager {
 
   final _jobs = <JobId, _Job>{};
   final _order = <_Job>[];
+  // Уже показанное модели уведомление может вызвать повторный job_kill.
+  // Храним только итог, без процесса, таймеров и буфера вывода.
+  final _restoredResults = <JobId, JobSnapshot>{};
   final _notices = <JobNotice>[];
 
   /// `jobId` журнала, которых новый id не должен повторить (D13.7).
@@ -303,9 +306,24 @@ final class JobManager {
   }) {
     _knownIds.addAll(knownIds);
     if (notices.isEmpty) return;
+    for (final notice in notices) {
+      if (notice.restored &&
+          notice.job.state != JobState.running &&
+          knownIds.contains(notice.id) &&
+          notice.id == notice.job.id) {
+        _restoredResults[notice.id] = notice.job;
+        if (_restoredResults.length > maxFinishedJobs) {
+          _restoredResults.remove(_restoredResults.keys.first);
+        }
+      }
+    }
     _notices.addAll(notices);
     _notifyChanged();
   }
+
+  /// Итог восстановленного уведомления этой сессии. Не даёт доступа к
+  /// процессу. При вытеснении старого итога id снова считается неизвестным.
+  JobSnapshot? restoredResult(JobId id) => _restoredResults[id];
 
   /// Держит ли менеджер задачу [id], без создания снимка (D1).
   /// В [_knownIds] остаются и забытые задачи, поэтому проверяем только [_jobs].
@@ -483,6 +501,7 @@ final class JobManager {
     for (final job in _order) {
       job.sink.release();
     }
+    _restoredResults.clear();
     _jobs.clear();
     _order.clear();
     // Больше ни постановок, ни подтверждений: подписчики получают `done`.
@@ -809,6 +828,11 @@ final class JobManager {
   /// Если на очереди задача, чей хвост ещё читают, забывание откладывается, а
   /// не переходит к более поздней: порядок «самая ранняя первой» сохраняется.
   void _retain() {
+    final finished = _order.where(_isFinished).length;
+    while (_restoredResults.isNotEmpty &&
+        _restoredResults.length + finished > maxFinishedJobs) {
+      _restoredResults.remove(_restoredResults.keys.first);
+    }
     while (_order.where(_isFinished).length > maxFinishedJobs) {
       final victim = _earliestEnded(
         _order.where((j) => _isFinished(j) && !_isPinned(j)),

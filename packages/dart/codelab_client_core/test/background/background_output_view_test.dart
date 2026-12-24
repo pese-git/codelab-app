@@ -655,7 +655,11 @@ void main() {
 
     scenario('реплей без снимка: canStopBackground по state метки — running '
         'останавливается, exited — нет; terminals unavailable', (s) async {
-      for (final (state, canStop) in [('running', true), ('exited', false)]) {
+      for (final (state, canStop) in [
+        ('running', true),
+        ('exited', false),
+        ('lost', false),
+      ]) {
         final load = s.agent.next(sessionLoadMethod);
         final loading = s.workspace.loadSession(_s1, cwd: '/work');
         final request = await load;
@@ -676,6 +680,7 @@ void main() {
           const TerminalOutputView.unavailable(terminalId: 't9'),
         ], reason: 'STO не привязывает снимки реплея (D4 STO)');
         expect(s.call()!.backgroundOutput, isNull);
+        expect(s.call()!.backgroundLost, state == 'lost');
         expect(s.call()!.canStopBackground, canStop, reason: 'state $state');
       }
     }, capabilities: backgroundLoadCapabilities);

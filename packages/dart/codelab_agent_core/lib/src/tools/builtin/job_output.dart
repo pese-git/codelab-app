@@ -140,7 +140,15 @@ final class JobOutputTool extends AgentTool {
         ),
       ]);
     }
-    if (jobs.lookup(id) == null) return errorResult(unknownJobText(id));
+    if (jobs.lookup(id) == null) {
+      final restored = jobs.restoredResult(id);
+      if (restored == null) return errorResult(unknownJobText(id));
+      return jobResult(
+        restored,
+        '[job $id ${jobStateWord(restored)}]\n'
+        'Its output is no longer available.',
+      );
+    }
 
     final tail = args['tail'] as int?;
     final read = await jobs.read(

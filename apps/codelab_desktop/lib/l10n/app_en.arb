@@ -1006,6 +1006,10 @@
       }
     }
   },
+  "toolCallTerminalLost": "Connection lost",
+  "@toolCallTerminalLost": {
+    "description": "Background job lost the terminal connection"
+  },
   "toolCallTerminalUnavailable": "Output unavailable",
   "@toolCallTerminalUnavailable": {
     "description": "Заголовок блока терминала в строке вызова: вывода у клиента нет (загруженная сессия, процесс забыт)."
