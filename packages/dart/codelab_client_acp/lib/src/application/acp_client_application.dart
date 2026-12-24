@@ -1418,6 +1418,9 @@ final class AcpClientApplication {
     _dropPendingApprovals('ACP transport was replaced.');
     _pendingPermissionRequests.clear();
     _handledPermissionRequests.clear();
+    // До первого живого кадра у загруженной сессии нет activeTurn.
+    // Следующая загрузка должна продолжить ожидание и в этом случае.
+    _interruptedTurns.addAll(_resumableSessions);
     _resumableSessions.clear();
     _resumedTurns.clear();
     await _inboundSubscription.cancel();

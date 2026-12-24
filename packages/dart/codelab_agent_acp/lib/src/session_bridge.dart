@@ -654,14 +654,14 @@ final class SessionBridge {
     try {
       // Снимок до await. Новые события за время чтения получим из held.
       final chunks = _liveChunks.toList();
-      final open = _unjournaledCalls.values.toList();
+      final open = Map.of(_unjournaledCalls);
       final events = tree
           ? await session.replayTree()
           : session.replay().toList();
       if (generation != _generation) return;
       final plan = events.whereType<TaskListChanged>().lastOrNull;
       final title = events.whereType<SessionTitleChanged>().lastOrNull;
-      final backgrounds = _replayBackgrounds(events);
+      final backgrounds = _replayBackgrounds(events, open.keys);
       final frames = [
         ...replayUpdates(
           events,
@@ -670,7 +670,21 @@ final class SessionBridge {
           terminalResults: backgrounds.terminalResults,
         ),
         ...chunks,
-        for (final call in open) acp.SessionUpdate.toolCall(toolCall: call),
+        for (final MapEntry(key: id, value: call) in open.entries)
+          acp.SessionUpdate.toolCall(
+            toolCall: call.copyWith(
+              meta: withBackgroundMeta(call.meta, backgrounds.labels[id]),
+              content: switch (backgrounds.terminalResults[id]) {
+                final String result => [
+                  ...?call.content,
+                  acp.ToolCallContent.content(
+                    content: acp.ContentBlock.text(text: result),
+                  ),
+                ],
+                null => call.content,
+              },
+            ),
+          ),
         if (plan != null)
           ...projectEvent(
             plan,
@@ -704,13 +718,13 @@ final class SessionBridge {
     Map<String, Map<String, Object?>> labels,
     Map<String, String> terminalResults,
   })
-  _replayBackgrounds(Iterable<AgentEvent> events) {
+  _replayBackgrounds(Iterable<AgentEvent> events, Iterable<String> openIds) {
     if (!_backgroundAgreed) {
       return (labels: const {}, terminalResults: const {});
     }
     // toolCallId может повторяться в разных ходах и ветках. При
     // неоднозначности не приписываем чужие вывод и кнопку остановки.
-    final calls = <String>{};
+    final calls = openIds.toSet();
     final ambiguous = <String>{};
     for (final start in events.whereType<ToolCallStarted>()) {
       if (!calls.add(start.toolCallId)) ambiguous.add(start.toolCallId);
@@ -1169,7 +1183,11 @@ final class SessionBridge {
             content: result.content
                 ?.where((item) => !_isTerminal(item))
                 .toList(),
-            meta: result.meta ?? call.meta,
+            // Метка background принадлежит соединению. При повторной
+            // загрузке получим её и актуальный статус из записи job.
+            meta: labeledJob == null
+                ? result.meta ?? call.meta
+                : finishedMeta(event),
           );
         }
       }

@@ -105,35 +105,49 @@ void main() {
     await _pump();
   }
 
-  test('a late agent_message_chunk resumes the interrupted turn', () async {
-    final replacement = await interruptTurn();
-    await load(replacement);
+  for (final repeat in [false, true]) {
+    test(
+      'a late agent_message_chunk resumes the interrupted turn (repeat: $repeat)',
+      () async {
+        var replacement = await interruptTurn();
+        if (repeat) {
+          await load(replacement);
+          replacement = FakeAcpTransport();
+          addTearDown(replacement.close);
+          await client.reconnect(
+            ReconnectCommand(transportFactory: () => replacement),
+          );
+          replacement.drainSentMessages();
+        }
+        await load(replacement);
 
-    await emit(
-      replacement,
-      const SessionUpdate.agentMessageChunk(
-        content: ContentBlock.text(text: 'echo: long task'),
-      ),
+        await emit(
+          replacement,
+          const SessionUpdate.agentMessageChunk(
+            content: ContentBlock.text(text: 'echo: long task'),
+          ),
+        );
+
+        final session = current();
+        expect(session.status, SessionLifecycleStatus.runningTurn);
+        expect(session.turns, hasLength(1));
+        final turn = session.activeTurn!;
+        expect(turn.status, PromptTurnStatus.running);
+        expect(turn.prompt, const [ContentBlock.text(text: 'long task')]);
+        expect(turn.updates, const [
+          SessionUpdate.agentMessageChunk(
+            content: ContentBlock.text(text: 'echo: long task'),
+          ),
+        ]);
+
+        // Отмена возобновлённого хода — обычный `session/cancel`.
+        await client.cancelTurn(const CancelTurnCommand(sessionId: _session));
+        final cancel = replacement.drainSentMessages().single;
+        expect(cancel, isA<JsonRpcNotification>());
+        expect((cancel as JsonRpcNotification).method, sessionCancelMethod);
+      },
     );
-
-    final session = current();
-    expect(session.status, SessionLifecycleStatus.runningTurn);
-    expect(session.turns, hasLength(1));
-    final turn = session.activeTurn!;
-    expect(turn.status, PromptTurnStatus.running);
-    expect(turn.prompt, const [ContentBlock.text(text: 'long task')]);
-    expect(turn.updates, const [
-      SessionUpdate.agentMessageChunk(
-        content: ContentBlock.text(text: 'echo: long task'),
-      ),
-    ]);
-
-    // Отмена возобновлённого хода — обычный `session/cancel`.
-    await client.cancelTurn(const CancelTurnCommand(sessionId: _session));
-    final cancel = replacement.drainSentMessages().single;
-    expect(cancel, isA<JsonRpcNotification>());
-    expect((cancel as JsonRpcNotification).method, sessionCancelMethod);
-  });
+  }
 
   test('turnEnded with a stopReason completes the resumed turn', () async {
     final replacement = await interruptTurn();
