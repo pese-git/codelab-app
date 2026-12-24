@@ -43,12 +43,12 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Вся история и ветки нужны для `git merge-base` с origin/master.
           fetch-depth: 0
           persist-credentials: false
-      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
           problem-matcher: false
       # D10 п.1. Тип ссылки читаем через API, а не `git cat-file`: checkout
@@ -179,7 +179,7 @@ jobs:
             os: windows-11-arm
             processor-architecture: ARM64
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Без кэша: подписываемая сборка не читает кэш, записанный другим
@@ -271,7 +271,7 @@ jobs:
             cp build/bin/codelab "dist/codelab-$VERSION-$TARGET"
             cp build/bin/codelab-agent "dist/codelab-agent-$VERSION-$TARGET"
           fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: build-cli-${{ matrix.target }}
           path: dist/*
@@ -317,7 +317,7 @@ jobs:
           - target: linux-x64
             os: ubuntu-22.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Пакеты по apps/codelab_desktop/linux/README.md (D12); `dpkg-deb` для
@@ -469,7 +469,7 @@ jobs:
           cp "apps/codelab_desktop/build/linux/packages/codelab-app_${VERSION}_amd64.deb" dist/
       # Сохраняем исходный Release до msix:create: тот пишет AppxManifest.xml
       # в каталог сборки. В ZIP не должно быть диагностических файлов (D6).
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os == 'Windows'
         with:
           name: build-desktop-${{ matrix.target }}
@@ -541,14 +541,14 @@ jobs:
       # Отдельный артефакт: `build-desktop-windows-<arch>` — вход упаковки ZIP
       # (каталог Release), `.msix` туда не кладём. `checksums` его не скачивает
       # (явные имена), поэтому пробный `.msix` в выпуск не попадает (D13).
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && needs.verify.outputs.windows_signing_mode == 'dry-run'
         with:
           name: build-desktop-${{ matrix.target }}-msix
           path: dist/*.msix
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os != 'Windows'
         with:
           name: build-desktop-${{ matrix.target }}
@@ -592,15 +592,15 @@ jobs:
             fi
           done
           exit "$missing"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout-macos
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build-desktop-macos-universal
           path: inputs/build-desktop-macos-universal
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build-cli-macos-arm64
           path: inputs/build-cli-macos-arm64
@@ -629,7 +629,7 @@ jobs:
         run: bash tool/release/macos.sh cleanup
       # D19: повторно запускаем итоговые бинарники после удаления ключей,
       # чтобы обнаружить ошибки hardened runtime до загрузки артефактов.
-      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
           problem-matcher: false
       - name: Дымовая проверка CLI и агента macOS
@@ -643,7 +643,7 @@ jobs:
           echo '{"configVersion":2,"packages":[]}' > "$RUNNER_TEMP/package_config.json"
           dart --packages="$RUNNER_TEMP/package_config.json" tool/release/smoke_agent.dart \
             "dist/codelab-agent-$VERSION-macos-arm64" "$VERSION"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sign-macos
           path: dist/*
@@ -676,19 +676,19 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build-desktop-windows-x64
           path: inputs/build-desktop-windows-x64
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build-cli-windows-x64
           path: inputs/build-cli-windows-x64
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build-desktop-windows-arm64
           path: inputs/build-desktop-windows-arm64
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build-cli-windows-arm64
           path: inputs/build-cli-windows-arm64
@@ -718,7 +718,7 @@ jobs:
             [IO.Compression.ZipFile]::CreateFromDirectory($app, "$dist/codelab-app-$env:VERSION-windows-$arch.zip")
             [IO.Compression.ZipFile]::CreateFromDirectory($cli, "$dist/codelab-cli-$env:VERSION-windows-$arch.zip")
           }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pack-windows
           path: dist/*.zip
@@ -743,31 +743,31 @@ jobs:
       contents: read
     steps:
       # Нужен pubspec CLI: версия для перечня ожидаемых имён.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build-cli-linux-x64
           path: artifacts/build-cli-linux-x64
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build-cli-linux-arm64
           path: artifacts/build-cli-linux-arm64
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build-desktop-linux-x64
           path: artifacts/build-desktop-linux-x64
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sign-macos
           path: artifacts/sign-macos
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.pack-windows.result == 'success'
         with:
           name: pack-windows
           path: artifacts/pack-windows
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.sign-windows.result == 'success'
         with:
           name: sign-windows
@@ -823,7 +823,7 @@ jobs:
           # Те же правила, что у потребителя выпуска (спецификация «Каждый
           # файл в SHA256SUMS»).
           sha256sum -c SHA256SUMS
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-files
           path: release/*
@@ -845,7 +845,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-files
           path: release
@@ -875,13 +875,13 @@ jobs:
       contents: write
     steps:
       # Нужны CHANGELOG.md и release_check.dart; токен в git не сохраняется.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
           problem-matcher: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-files
           path: release
