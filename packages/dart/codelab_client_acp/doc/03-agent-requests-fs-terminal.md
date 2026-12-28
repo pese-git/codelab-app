@@ -257,7 +257,7 @@ sequenceDiagram
   core-)agent: _codelab/terminal/exit {outputBytes, exitStatus}
 ```
 
-Как работает отправитель (в `acp_client_application.dart`, запись реестра снимков `_TerminalOutputEntry`):
+Как работает отправитель (`TerminalOutputRegistry` в `application/terminal_output_registry.dart`, запись реестра снимков `TerminalOutputEntry`):
 
 - **Один владелец сигналов.** Отдельной подписки на `changes` нет: поток живёт на той же подписке, что и снимок вывода для отображения, поэтому подписку отменяют вместе `reconnect` (новое соединение) и `dispose`. `terminal/release` подписку на `changes` не отменяет: он только закрывает поток (снимок остаётся для отображения и обновляется, пока его не вытеснят).
 - **Курсор.** Запись хранит `sent` — абсолютную позицию первого неотправленного байта. Копии вывода у отправителя нет: каждый шаг читает `handle.outputSince(sent, terminalStreamMaxBytes)` (не больше 65 536 байт) и шлёт один `output` с `offset` и `text`. Курсор сдвигается на `to` — позицию конца прочитанного, которую отдаёт порт (позиции — байты нормализованного вывода, см. ниже).
