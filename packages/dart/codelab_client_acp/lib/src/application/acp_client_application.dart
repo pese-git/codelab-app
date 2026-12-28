@@ -2240,8 +2240,7 @@ final class AcpClientApplication {
   /// Обрыв без смены поколения (Failed/Disconnected на том же транспорте)
   /// поколение не меняет, поэтому обработчик передаёт [lossEpoch] — значение
   /// `_connectionLossEpoch` на момент запроса; если счётчик вырос, ответ
-  /// устарел (см. [_isStaleOperationResponse]). `null` — сверяется только
-  /// поколение.
+  /// устарел (см. [_isStaleOperationResponse]).
   ///
   /// [method] и id ответа попадают в запись `event_ignored` (§16): по ним
   /// видно, какой именно запрос остался без ответа; секретов в них нет.
@@ -2249,7 +2248,7 @@ final class AcpClientApplication {
     int generation,
     String method,
     JsonRpcResponse message, {
-    int? lossEpoch,
+    required int lossEpoch,
   }) {
     if (_isStaleOperationResponse(
       generation,
@@ -2268,11 +2267,12 @@ final class AcpClientApplication {
   ///
   /// Почему [lossEpoch], а не состояние соединения: обрыв без переподключения
   /// (Failed/Disconnected на том же транспорте) поколение не меняет, а
-  /// обработчики `wait_for_exit`/`kill`/`release` ждут процесс и потом
+  /// обработчики `create`/`wait_for_exit`/`kill`/`release` ждут процесс и потом
   /// отвечают в уже мёртвый транспорт (ложная диагностика отправки, §9).
-  /// Счётчик [_connectionLossEpoch] растёт при каждой потере соединения (§9, D15) и не путает «обрыв после запроса»
-  /// с запросом, принятым уже в новом соединении: тот несёт свежую эпоху.
-  /// `null` — вызывающий не ждал и сверяет только поколение.
+  /// Счётчик [_connectionLossEpoch] растёт при каждой потере соединения (§9,
+  /// D15) и не путает «обрыв после запроса» с запросом, принятым уже в новом
+  /// соединении: тот несёт свежую эпоху. Обработчики `fs/*` и `terminal/*`
+  /// передают его всегда; `null` — сверяется только поколение.
   bool _isStaleOperationResponse(
     int generation,
     String method,
@@ -3262,7 +3262,7 @@ final class _TerminalRequestHost implements TerminalRequestHost {
     int generation,
     String method,
     JsonRpcResponse message, {
-    int? lossEpoch,
+    required int lossEpoch,
   }) => _app._sendOperationResponse(
     generation,
     method,
@@ -3276,7 +3276,7 @@ final class _TerminalRequestHost implements TerminalRequestHost {
     required String method,
     required AcpProtocolError error,
     required int generation,
-    int? lossEpoch,
+    required int lossEpoch,
   }) => _app._sendAcpMethodError(
     id,
     method: method,

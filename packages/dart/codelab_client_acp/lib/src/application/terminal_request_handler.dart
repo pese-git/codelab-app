@@ -46,13 +46,14 @@ abstract interface class TerminalRequestHost {
 
   /// Отправляет ответ, если он ещё принадлежит живому соединению запроса.
   ///
-  /// [lossEpoch] — эпоха на момент запроса; `null` — сверяется только
-  /// поколение.
+  /// [lossEpoch] — эпоха на момент запроса. Обязательна: обрыв без
+  /// переподключения не меняет [generation], и без неё ответ ушёл бы в мёртвый
+  /// транспорт.
   Future<void> sendResponse(
     int generation,
     String method,
     JsonRpcResponse message, {
-    int? lossEpoch,
+    required int lossEpoch,
   });
 
   /// Отправляет ошибку [error] по тем же правилам, что [sendResponse].
@@ -61,7 +62,7 @@ abstract interface class TerminalRequestHost {
     required String method,
     required AcpProtocolError error,
     required int generation,
-    int? lossEpoch,
+    required int lossEpoch,
   });
 
   /// Пишет `event_ignored` о запросе или результате прежнего соединения.
@@ -173,7 +174,8 @@ final class TerminalRequestHandler {
   /// (Failed/Disconnected без смены поколения,
   /// [TerminalRequestHost.connectionLossEpoch]), процесс завершается, в реестр
   /// не попадает, ответа нет, а в журнал пишется `event_ignored` с методом и id
-  /// запроса (D12, D15, §9).
+  /// запроса (D12, D15, §9). Ошибка старта после этого тоже не отправляется:
+  /// пишется `event_ignored` с `kind: terminal_response`.
   Future<void> handleCreate(JsonRpcRequest request) async {
     // Поколение запроса: ответ уходит только в его соединение (D15).
     final generation = _host.generation;
@@ -204,6 +206,7 @@ final class TerminalRequestHandler {
       await _host.sendError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalCreateMethod,
         error: const AcpProtocolError.internalError(
           'terminal/create is not supported by this client.',
@@ -220,6 +223,7 @@ final class TerminalRequestHandler {
         await _host.sendError(
           request.id,
           generation: generation,
+          lossEpoch: lossEpoch,
           method: terminalCreateMethod,
           error: AcpProtocolError.invalidAcpParams(
             method: terminalCreateMethod,
@@ -311,6 +315,7 @@ final class TerminalRequestHandler {
 
       final responseSent = _host.sendResponse(
         generation,
+        lossEpoch: lossEpoch,
         terminalCreateMethod,
         encodeAcpResponse(
           id: request.id,
@@ -341,6 +346,7 @@ final class TerminalRequestHandler {
       await _host.sendError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalCreateMethod,
         error: AcpProtocolError.invalidAcpParams(
           method: terminalCreateMethod,
@@ -351,6 +357,7 @@ final class TerminalRequestHandler {
       await _host.sendError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalCreateMethod,
         error: AcpProtocolError.internalError(error.message),
       );
@@ -365,6 +372,7 @@ final class TerminalRequestHandler {
       await _host.sendError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalCreateMethod,
         error: AcpProtocolError.internalError(
           'Failed to start terminal: $error',
@@ -381,10 +389,26 @@ final class TerminalRequestHandler {
   Future<void> handleOutput(JsonRpcRequest request) async {
     // Поколение запроса: ответ уходит только в его соединение (D15).
     final generation = _host.generation;
+    // Эпоха потери соединения на момент запроса: по ней ответ, не ушедший
+    // из-за обрыва, не сменяется ошибкой в тот же мёртвый транспорт (§9).
+    final lossEpoch = _host.connectionLossEpoch;
+    // Кадр дождался в очереди после обрыва: отвечать некому (как у
+    // `terminal/create`, см. [TerminalRequestHost.isConnectionDead]).
+    if (_host.isConnectionDead) {
+      _host.logStaleEvent(
+        'terminal_response',
+        generation,
+        method: terminalOutputMethod,
+        requestId: request.id,
+        reason: 'connection_lost',
+      );
+      return;
+    }
     if (_host.runner == null) {
       await _host.sendError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalOutputMethod,
         error: const AcpProtocolError.internalError(
           'terminal/output is not supported by this client.',
@@ -403,6 +427,7 @@ final class TerminalRequestHandler {
 
       await _host.sendResponse(
         generation,
+        lossEpoch: lossEpoch,
         terminalOutputMethod,
         encodeAcpResponse(
           id: request.id,
@@ -418,6 +443,7 @@ final class TerminalRequestHandler {
       await _host.sendError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalOutputMethod,
         error: AcpProtocolError.invalidAcpParams(
           method: terminalOutputMethod,
@@ -435,6 +461,7 @@ final class TerminalRequestHandler {
       await _host.sendError(
         request.id,
         generation: generation,
+        lossEpoch: lossEpoch,
         method: terminalOutputMethod,
         error: AcpProtocolError.internalError(
           'Failed to read terminal output: $error',
