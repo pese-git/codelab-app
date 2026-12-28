@@ -210,15 +210,21 @@ final class JobStopper {
   }) async {
     final deadline = JobDeadline(_clock, killTimeout);
     var failed = false;
-    final stopped = process.kill().then(
-      (_) {},
-      onError: (Object _) {
-        failed = true;
-      },
-    );
     var timedOut = false;
-    await Future.any([stopped, deadline.expired.then((_) => timedOut = true)]);
-    deadline.cancel();
+    try {
+      final stopped = Future<void>.sync(process.kill).then(
+        (_) {},
+        onError: (Object _) {
+          failed = true;
+        },
+      );
+      await Future.any([
+        stopped,
+        deadline.expired.then((_) => timedOut = true),
+      ]);
+    } finally {
+      deadline.cancel();
+    }
     if (failed) {
       _logger.log(LogLevel.warning, 'job.kill_failed', fields: fields);
     } else if (timedOut) {
