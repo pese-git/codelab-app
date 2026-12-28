@@ -1,7 +1,7 @@
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_acp_transports/codelab_acp_transports.dart';
 
-import 'acp_client_application.dart';
+import 'acp_client_exceptions.dart';
 import 'standard_error_names.dart';
 
 /// Описание сбоя без текста агента — для журнала при `metadataOnly`.

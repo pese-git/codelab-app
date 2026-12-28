@@ -94,7 +94,7 @@ void main() {
     await timers.settle();
     expectLateCreateIgnored();
     // Не зарегистрирован: dispose не находит его в реестре и не убивает снова,
-    // и не зависает на `_pendingTerminalStarts`.
+    // и не зависает на `TerminalRequestHandler._pendingStarts`.
     await h.app.dispose();
     expect(process.killCalls, 1);
   }

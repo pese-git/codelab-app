@@ -20,7 +20,7 @@ import 'terminal_output_harness.dart';
 /// «висит» в обработчике, пока тест не отпустит затвор.
 ///
 /// Затвор [killGate] общий для всех вызовов `kill`: его же ждёт и
-/// `_killAllTerminalProcesses` при обрыве, поэтому `kill`/`release`-тесты
+/// `TerminalRequestHandler._killAll` при обрыве, поэтому `kill`/`release`-тесты
 /// отпускают его только после обрыва, а `tearDown` — если тест не отпустил.
 /// [waitGate] управляет `waitForExit` (ошибка ожидания — тест ветки ошибки).
 final class _GatedKillHandle extends ManualTerminalHandle {

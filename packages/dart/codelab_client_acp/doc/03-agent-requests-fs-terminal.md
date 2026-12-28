@@ -20,11 +20,11 @@
 |---|---|---|---|
 | `fs/read_text_file` | `_handleReadTextFileRequest` | `TextFileReader` | `fs.readTextFile` |
 | `fs/write_text_file` | `_handleWriteTextFileRequest` | `TextFileWriter` | `fs.writeTextFile` |
-| `terminal/create` | `_handleCreateTerminalRequest` | `TerminalProcessRunner` | `terminal` |
-| `terminal/output` | `_handleTerminalOutputRequest` | `TerminalProcessHandle` | `terminal` |
-| `terminal/wait_for_exit` | `_handleWaitForTerminalExitRequest` | `TerminalProcessHandle` | `terminal` |
-| `terminal/kill` | `_handleKillTerminalCommandRequest` | `TerminalProcessHandle` | `terminal` |
-| `terminal/release` | `_handleReleaseTerminalRequest` | `TerminalProcessHandle` | `terminal` |
+| `terminal/create` | `TerminalRequestHandler.handleCreate` | `TerminalProcessRunner` | `terminal` |
+| `terminal/output` | `TerminalRequestHandler.handleOutput` | `TerminalProcessHandle` | `terminal` |
+| `terminal/wait_for_exit` | `TerminalRequestHandler.handleWaitForExit` | `TerminalProcessHandle` | `terminal` |
+| `terminal/kill` | `TerminalRequestHandler.handleKill` | `TerminalProcessHandle` | `terminal` |
+| `terminal/release` | `TerminalRequestHandler.handleRelease` | `TerminalProcessHandle` | `terminal` |
 | любой другой запрос | `_rejectUnsupportedRequest` | — | — |
 
 Запрос неизвестного метода получает `-32601 Method not found` с тем же `id`, потому что JSON-RPC требует ответ на каждый запрос, а молчание оставило бы агента ждать вечно. В журнал и диагностику попадает только метод и id: параметры чужого запроса могут содержать секреты. Неизвестное уведомление (нет `id`) игнорируется без ответа.
@@ -117,7 +117,7 @@ C→A {"jsonrpc":"2.0","id":1,"result":{}}
 
 ### Реестр процессов
 
-Ядро держит реестр `_terminals`: сессия → `TerminalId` → `TerminalProcessHandle`. Идентификатор строится из id JSON-RPC запроса `terminal/create`: запрос с `id` 11 даёт `term-11`. Терминал ищется по паре (сессия, идентификатор): чужая сессия или освобождённый идентификатор дают одну и ту же ошибку «Unknown terminal».
+Процессами владеет `TerminalRequestHandler` (`application/terminal_request_handler.dart`), его создаёт ядро. Он держит реестр `_terminals`: сессия → `TerminalId` → `TerminalProcessHandle`. Идентификатор строится из id JSON-RPC запроса `terminal/create`: запрос с `id` 11 даёт `term-11`. Терминал ищется по паре (сессия, идентификатор): чужая сессия или освобождённый идентификатор дают одну и ту же ошибку «Unknown terminal».
 
 `TerminalProcessState` — два состояния, `running` и `exited`. Состояния «убит» и «освобождён» не заведены сознательно (корневой [`AGENTS.md`](../../../../AGENTS.md) §8, не набор булевых флагов): `kill` переводит `running` в `exited`, а `release` просто удаляет идентификатор из реестра.
 
@@ -277,12 +277,12 @@ sequenceDiagram
 - автомат соединения перешёл в `disconnected` или `failed` (`_transitionConnection`): обрыв, новый `connect` или `reconnect` поверх прежнего;
 - вызван `dispose`.
 
-В обоих случаях `_killAllTerminalProcesses` сначала очищает реестр один раз, запускает все `kill()` параллельно, пишет в журнал `terminal_processes_killed` (число и причина, без команд и путей) и ждёт завершения. Сбой одного `kill()` изолирован (`_killIsolated`): остальные процессы он не останавливает.
+В обоих случаях `TerminalRequestHandler._killAll` сначала очищает реестр один раз, запускает все `kill()` параллельно, пишет в журнал `terminal_processes_killed` (число и причина, без команд и путей) и ждёт завершения. Сбой одного `kill()` изолирован (`_killIsolated`): остальные процессы он не останавливает.
 
 Три гонки закрыты явно:
 
 1. **`terminal/create` против `dispose` или смены соединения.** Запрос, пришедший уже после обрыва (состояние `failed`/`disconnected`), отбрасывается до старта. Старт процесса асинхронный. Если за это время ядро закрыто, поколение сменилось или соединение оборвалось, процесс завершается, в реестр не попадает, ответ не отправляется, в журнал идёт `event_ignored`. Стартующие `terminal/create` ядро ждёт в `dispose`, чтобы процесс не осиротел.
-2. **Ответ старому соединению.** `terminal/wait_for_exit`, `kill` и `release` ждут процесс, и за это время соединение может смениться. У нового агента нумерация id начинается заново, и ответ старого запроса подменил бы результат чужого. `_sendTerminalResponse` сверяет поколение и не отправляет устаревший ответ. Обрыв без переподключения (`failed`/`disconnected` на том же транспорте) поколение не меняет, поэтому обработчик ещё и запоминает счётчик потерь соединения на момент запроса: если счётчик вырос, пока ждали процесс, ответ (в том числе ошибка) не отправляется, а в журнал идёт `event_ignored` с `reason: connection_lost`, методом и id запроса. Ложной диагностики об ошибке отправки в мёртвый транспорт нет. Запрос `wait_for_exit`/`kill`/`release`, чей кадр дождался в очереди уже после обрыва, отбрасывается до обработки (как `terminal/create`), с тем же `reason: connection_lost`. Смена поколения или закрытие ядра пишут `reason: stale_generation`.
+2. **Ответ старому соединению.** `terminal/wait_for_exit`, `kill` и `release` ждут процесс, и за это время соединение может смениться. У нового агента нумерация id начинается заново, и ответ старого запроса подменил бы результат чужого. `_sendOperationResponse` сверяет поколение и не отправляет устаревший ответ. Обрыв без переподключения (`failed`/`disconnected` на том же транспорте) поколение не меняет, поэтому обработчик ещё и запоминает счётчик потерь соединения на момент запроса: если счётчик вырос, пока ждали процесс, ответ (в том числе ошибка) не отправляется, а в журнал идёт `event_ignored` с `reason: connection_lost`, методом и id запроса. Ложной диагностики об ошибке отправки в мёртвый транспорт нет. Запрос `wait_for_exit`/`kill`/`release`, чей кадр дождался в очереди уже после обрыва, отбрасывается до обработки (как `terminal/create`), с тем же `reason: connection_lost`. Смена поколения или закрытие ядра пишут `reason: stale_generation`.
 3. **`release` против `reconnect`.** После `kill()` идентификатор из реестра удаляется только если в нём всё ещё тот же `handle`: за это время новый агент мог создать процесс с тем же `TerminalId`.
 
 ### Что обязан делать адаптер

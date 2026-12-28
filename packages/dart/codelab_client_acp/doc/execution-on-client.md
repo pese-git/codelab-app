@@ -19,7 +19,7 @@
 | Показать вопрос человеку | клиент: хост (REPL, TUI, окно app) берёт `PendingApprovalView` из `SessionView` | [`codelab_client_core`, глава 08](../../codelab_client_core/doc/08-approvals.md) |
 | Ответить без человека | клиент, только если хост так устроен: `codelab -p --approve reject, read-only, allow-all`. ACP это разрешает клиенту (`MAY`, `08-Tool Calls.md`). У app автоответа нет: режим разрешений выбирают у агента | `apps/codelab_cli/lib/src/headless/approval_policy.dart`: `decideApproval` |
 | Запомнить «разрешить всегда» | никто на клиенте: клиент передаёт выбранный `optionId`, ключ и память сессии у агента | `domain/approval_policy.dart` только считает риск для показа, ничего не решает |
-| Исполнить `fs/read_text_file`, `fs/write_text_file`, `terminal/*` | клиент, если объявил возможность и агент прислал запрос | `application/acp_client_application.dart`: `_handleInboundMessage` |
+| Исполнить `fs/read_text_file`, `fs/write_text_file`, `terminal/*` | клиент, если объявил возможность и агент прислал запрос | `application/acp_client_application.dart`: `_handleInboundMessage`; `terminal/*` — `application/terminal_request_handler.dart` |
 | Ограничить путь и `cwd` рабочей папкой | клиент: единственный рубеж для запросов `fs/*` и `terminal/create`; у агента CodeLab есть свой рубеж, у чужого агента может не быть | `domain/fs_access.dart`: `resolveWithinWorkingDirectory` |
 | Показать листинг каталога | никто: в ACP нет такого метода | см. алгоритм исполнения |
 | Выбрать, ходит ли агент к клиенту за файлами | агент: объявленные возможности разрешают запросы, но не обязывают к ним | `embedded-agent` «Локальное исполнение и containment» |
@@ -66,11 +66,11 @@ onInbound(message)
     запрос session/request_permission    → _handlePermissionRequest(message)            // синхронно
     запрос fs/read_text_file             → unawaited(_handleReadTextFileRequest)
     запрос fs/write_text_file            → unawaited(_handleWriteTextFileRequest)
-    запрос terminal/create               → unawaited(_handleCreateTerminalRequest)
-    запрос terminal/output               → unawaited(_handleTerminalOutputRequest)
-    запрос terminal/wait_for_exit        → unawaited(_handleWaitForTerminalExitRequest)
-    запрос terminal/kill                 → unawaited(_handleKillTerminalCommandRequest)
-    запрос terminal/release              → unawaited(_handleReleaseTerminalRequest)
+    запрос terminal/create               → unawaited(_terminalRequests.handleCreate)
+    запрос terminal/output               → unawaited(_terminalRequests.handleOutput)
+    запрос terminal/wait_for_exit        → unawaited(_terminalRequests.handleWaitForExit)
+    запрос terminal/kill                 → unawaited(_terminalRequests.handleKill)
+    запрос terminal/release              → unawaited(_terminalRequests.handleRelease)
     уведомление session/update           → _handleSessionUpdate
     уведомление _codelab/session/usage   → _handleUsageNotification
     другое уведомление                   → игнорировать
@@ -122,8 +122,8 @@ _handlePermissionRequest(request)
 ### В. Файл и терминал: одна и та же рамка
 
 ```text
-_handleReadTextFileRequest / _handleWriteTextFileRequest / _handleCreateTerminalRequest
-  // application/acp_client_application.dart; domain/fs_access.dart: resolveWithinWorkingDirectory
+_handleReadTextFileRequest / _handleWriteTextFileRequest / TerminalRequestHandler.handleCreate
+  // application/acp_client_application.dart, terminal_request_handler.dart; domain/fs_access.dart: resolveWithinWorkingDirectory
   1. порта нет → ответ -32603 «… is not supported by this client.»
   2. сессия не найдена → ответ -32602 «Unknown session»
   3. путь (fs/*) или cwd (terminal/create) → resolveWithinWorkingDirectory(path, session.cwd)
@@ -220,7 +220,7 @@ C->A {"jsonrpc":"2.0","id":"a6","result":{"outcome":{"outcome":"selected","optio
 | Отмена хода при ожидающем вопросе | `session/cancel`, затем `cancelled` на каждый вопрос | `cancelTurn` |
 | Клиент без порта файлов или терминала | `-32603` «… is not supported by this client.» | `_handleReadTextFileRequest` и соседи |
 | Путь или `cwd` вне папки, символическая ссылка внутри папки наружу | вне — `-32602`; ссылка не раскрывается и проходит: проверка лексическая | `resolveWithinWorkingDirectory` ([глава 03](03-agent-requests-fs-terminal.md#что-проверка-не-покрывает)) |
-| Соединение закрыто, процессы терминалов ещё живы | `_killAllTerminalProcesses`: `SIGTERM` процессу и потомкам, общий срок 2 с, затем `SIGKILL` выжившим; агент ответа не получит | `_transitionConnection`, `dispose` |
+| Соединение закрыто, процессы терминалов ещё живы | `TerminalRequestHandler._killAll`: `SIGTERM` процессу и потомкам, общий срок 2 с, затем `SIGKILL` выжившим; агент ответа не получит | `_transitionConnection`, `dispose` |
 | Ответ на `terminal/wait_for_exit` отправляется одновременно с ответом на `terminal/kill` по stdio | запись второго ответа в `stdin` агента может упасть `sendFailed`, клиент отвечает `-32603`; воспроизводилось в отмене `exec` ([пример](../../codelab_agent_core/doc/algorithms/execution-sides.md#пример-4-отмена-во-время-exec)) | `codelab_acp_transports`: `StdioAcpTransport.send` |
 | Команда терминала видит секреты клиента | `Process.start` без `includeParentEnvironment: false`: процесс получает всё окружение клиента, включая `CODELAB_SECRET_*` и `*_API_KEY` | `codelab_client_io`: `IoTerminalProcessRunner.start` ([пределы секретов](../../codelab_agent_core/doc/algorithms/secrets.md)) |
 

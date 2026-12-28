@@ -27,7 +27,9 @@ flowchart TD
     usecases["use_cases.dart"]
     models["application_models.dart"]
     frames["protocol_frame*.dart"]
+    termreq["terminal_request_handler.dart"]
     outputs["terminal_output_registry.dart"]
+    errors["acp_client_exceptions.dart"]
   end
   subgraph domain["domain/"]
     dmodels["domain_models.dart"]
@@ -42,11 +44,19 @@ flowchart TD
   end
   usecases --> core
   usecases --> models
+  usecases --> errors
   core --> machines
   core --> ports
   core --> frames
+  core --> termreq
   core --> outputs
+  core --> errors
   core --> slog
+  termreq --> outputs
+  termreq --> ports
+  termreq --> dmodels
+  termreq --> errors
+  termreq --> slog
   outputs --> ports
   outputs --> dmodels
   outputs --> slog
@@ -60,7 +70,7 @@ flowchart TD
 
 - **`domain/`** — типы состояния, автоматы переходов, политика риска, порты файлов и процессов, типизированные отказы, маскирование секретов. Здесь нет транспорта и нет асинхронности: автоматы — чистые функции.
 - **`application/`** — `AcpClientApplication` с потоками, команды, сценарии `use_cases.dart`, кадры протокола. Здесь живёт вся асинхронность и вся работа с `AcpTransport`.
-- **`infrastructure/`** — один файл: адаптер `Logger` на `structured_log` и настройка приёмников. Ядро по умолчанию создаёт `StructuredLogLogger` само, поэтому `acp_client_application.dart` импортирует этот слой напрямую; `terminal_output_registry.dart` берёт оттуда имена полей журнала.
+- **`infrastructure/`** — один файл: адаптер `Logger` на `structured_log` и настройка приёмников. Ядро по умолчанию создаёт `StructuredLogLogger` само, поэтому `acp_client_application.dart` импортирует этот слой напрямую; `terminal_output_registry.dart` и `terminal_request_handler.dart` берут оттуда имена полей журнала.
 
 Границу пакета держит сторож: `lib/**` не импортирует `dart:io`, Flutter и `package:codelab_acp_transports/io.dart` ([`AGENTS.md`](../AGENTS.md) §2). Файлы и процессы приходят портами, поэтому пакет работает и в web-сборке.
 
@@ -68,7 +78,9 @@ flowchart TD
 
 | Файл | О чём | Строк |
 |---|---|---|
-| `application/acp_client_application.dart` | ядро: соединение, сессии, ходы, одобрения, ответы на `fs/*` и `terminal/*`, диагностика | ~4100 |
+| `application/acp_client_application.dart` | ядро: соединение, сессии, ходы, одобрения, ответы на `fs/*`, диагностика | ~3400 |
+| `application/acp_client_exceptions.dart` | `AcpClientApplicationException` и наследники | ~100 |
+| `application/terminal_request_handler.dart` | `TerminalRequestHandler`: ответы на `terminal/*`, реестр процессов, их завершение при обрыве и `dispose`; `TerminalRequestHost` — что обработчик берёт у ядра | ~830 |
 | `application/terminal_output_registry.dart` | `TerminalOutputRegistry`: снимки вывода терминалов, склейка публикаций, потоки `_codelab/terminal/output` и `exit` | ~600 |
 | `application/application_models.dart` | команды (`CreateSessionCommand`, `SendPromptCommand`, `CancelTurnCommand`, `ReconnectCommand`, `RespondToPermissionCommand` и др.), `AcpClientApplicationFailure`, `SessionListPage` | ~150 |
 | `application/use_cases.dart` | сценарии `CreateSession`, `LoadSession`, `SendPrompt`, `CancelTurn`, `Reconnect`, `RespondToPermission`, `SetSessionConfigOption` | ~160 |
