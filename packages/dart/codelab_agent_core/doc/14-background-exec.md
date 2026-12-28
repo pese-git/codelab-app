@@ -55,7 +55,8 @@ flowchart TD
 | Часть | Файлы | Ответственность |
 |---|---|---|
 | Инструменты | `codelab_agent_core`: `lib/src/tools/builtin/exec.dart`, `job_output.dart`, `job_kill.dart`, `job_format.dart` | схема и текст результата для модели; порядок «отказ → `spawn` → `start`»; ограда вывода по доверию задачи |
-| Владелец задач | `lib/src/jobs/job_manager.dart` | `JobManager` — единственный владелец процессов сессии: лимит слотов, состояния, срок жизни, остановка |
+| Владелец задач | `lib/src/jobs/job_manager.dart` | `JobManager` — единственный владелец процессов сессии: лимит слотов, состояния, срок жизни, порядок остановки (итог в журнал → уведомление → `release`) |
+| Остановка процесса | `jobs/job_stopper.dart`, `jobs/job_deadline.dart` | внутренний `JobStopper`: `kill()` и дочитывание вывода в пределах `killTimeout`, затем `release()` — у терминала в том же сроке, у локальной задачи без срока; `JobDeadline` — срок на `Clock` |
 | Состояние задач и удержание | `jobs/managed_job.dart`, `jobs/job_store.dart`, `jobs/job_notice_queue.dart` | внутренние части `JobManager`: `ManagedJob` — изменяемое состояние одной задачи; `JobStore` — список задач, выданные `id`, ступени удержания вывода; `JobNoticeQueue` — очередь уведомлений и хвост вывода в них |
 | Приём вывода | `jobs/job_output_sink.dart`, `jobs/terminal_poller.dart`, `jobs/terminal_mirror.dart` | сборка строк, кольцо `jobs.buffer_bytes` из сплошных байт, байтовые позиции, сжатие до хвоста; `TerminalPoller` — таймер и очередь опросов терминала, `TerminalMirror` — приращение между ответами |
 | Порты | `lib/src/env/background_shell.dart` | `BackgroundShell`, `BackgroundProcess`, `BackgroundOutputSource`, `ExecExit`, `TerminalSnapshot` |

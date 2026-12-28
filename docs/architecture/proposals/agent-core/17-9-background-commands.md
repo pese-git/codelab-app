@@ -104,14 +104,14 @@ final class JobManager {
 `JobSpec` — без `yielded`, `maxDuration` уже вычислен `ExecTool` из `timeout` и `jobs.max_duration`; `JobSnapshot` — с `pid` и `trust`, с итерации 2 — `recovery` (только у `interrupted`), с итерации 3 — `kind` (по умолчанию `local`) и `terminalId` (только у `kind: terminal`), без `logPath`, `yielded`; `JobNotice` с итерации 2 несёт `restored`. `JobNoticeOrigin` (ветка `sealed` `MessageOrigin`) вводится вместе с доставкой уведомлений в сессии, а не с менеджером.
 Логгер конструктора уже связан с `session_id` владельцем (`BoundLogger`); логи `job.start`,
 `job.end`, `job.kill_timeout`, `job.kill_failed`, `job.exit_unknown`, `job.output_error`,
-`job.release_failed`, а с итерации 2 — `job.emit_failed` (D13.3) пишет менеджер (`kill_*` и `release_failed` при отказе `start` — с `tool_call_id`
+`job.release_failed`, а с итерации 2 — `job.emit_failed` (D13.3) пишет менеджер с внутренними частями (`kill_*` и `release_failed` — `JobStopper`; при отказе `start` — с `tool_call_id`
 вместо `job_id`; текста ошибки нет), `job.session_off` — сессия; `job.recovery` и `job.kill_failed`
 восстановления — сессия при открытии (D13.6), `job.record_skipped` — писатель журнала (D13.3). С итерации 3:
 поле `kind` лога `job.start`; лог `job.output_gap` (warning, поля `job_id` и `cause` — `anchor_missing`
 или `anchor_ambiguous`, не больше одного на задачу для каждой причины); `job.release_failed` пишется и
 для `terminal/release`, ответа на который менеджер не дождался в пределах `killTimeout`: запрос остаётся
 в полёте, его поздняя ошибка не теряется (D15.3). Приёмник `JobOutputSink`, опрос
-`TerminalPoller` и зеркало `TerminalMirror` — внутренние типы `lib/src/jobs/`.
+`TerminalPoller`, зеркало `TerminalMirror` и шаги остановки `JobStopper` — внутренние типы `lib/src/jobs/`.
 
 **Внешний режим в change** (итерация 3; design.md D15.1–D15.5). Env клиента ACP с возможностью —
 `AcpClientBackgroundEnv` (подкласс `AcpClientExecutionEnv` в той же библиотеке `codelab_agent_acp`),

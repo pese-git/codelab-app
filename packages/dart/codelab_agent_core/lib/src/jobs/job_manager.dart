@@ -4,7 +4,6 @@ import 'package:meta/meta.dart' show internal;
 
 import '../cancel/cancel_token.dart';
 import '../env/background_shell.dart';
-import '../env/execution_env.dart' show ExecError;
 import '../env/process_probe.dart';
 import '../loop/agent_events.dart'
     show AgentEvent, JobSettled, JobStarted, SessionId;
@@ -15,6 +14,7 @@ import '../util/result.dart';
 import 'job_deadline.dart';
 import 'job_notice_queue.dart';
 import 'job_output_sink.dart';
+import 'job_stopper.dart';
 import 'job_store.dart';
 import 'job_time.dart';
 import 'job_types.dart';
@@ -36,9 +36,9 @@ import 'terminal_poller.dart';
 /// курсор модели ([read], [advanceCursor]), срок жизни, остановку ([kill],
 /// [closeAll]), очередь уведомлений о завершении ([pendingNotices],
 /// [acknowledgeNotice]) и пишет логи `job.start`, `job.end`,
-/// `job.kill_timeout`, `job.kill_failed`, `job.exit_unknown`,
-/// `job.output_error`, `job.release_failed` (без команды,
-/// `cwd`, вывода и текста ошибок — D9).
+/// `job.exit_unknown`, `job.output_error`, `job.emit_failed`; остальные логи
+/// `job.*` пишут его части. Команды, `cwd`, вывода и текста ошибок в логах нет
+/// (D9).
 ///
 /// Терминал клиента (итерация 3, D15.2–D15.4): для задачи `kind: terminal`
 /// [TerminalPoller] ведёт зеркало вывода — опрашивает `process.snapshot()` по
@@ -65,8 +65,9 @@ import 'terminal_poller.dart';
 ///
 /// Части (внутренние, баррель их не экспортирует): [JobStore] — список задач и
 /// правила удержания, [JobNoticeQueue] — уведомления, [TerminalPoller] — опрос
-/// терминала, [ManagedJob] — состояние одной задачи. Переходы и остановку
-/// ведёт сам менеджер.
+/// терминала, [JobStopper] — шаги остановки процесса, [ManagedJob] — состояние
+/// одной задачи. Переходы, порядок «итог в журнал → уведомление → `release`» и
+/// освобождение слота ведёт сам менеджер.
 ///
 /// Память вывода ([JobStore], change `bound-background-job-memory`, D3, D6): кольцо
 /// полной ёмкости держат работающие, останавливаемые и недавно завершённые
@@ -159,6 +160,14 @@ final class JobManager {
     interval: pollInterval,
     onExit: _onExit,
   );
+
+  /// Шаги остановки процесса в пределах [killTimeout].
+  late final JobStopper _stopper = JobStopper(
+    clock: _clock,
+    logger: _logger,
+    poller: _poller,
+    killTimeout: killTimeout,
+  );
   final _outputChanged = StreamController<JobId>.broadcast();
   var _closing = false;
 
@@ -207,8 +216,7 @@ final class JobManager {
     final refusal = startRefusal();
     if (refusal != null) {
       // Задачи ещё нет: в логах только вызов, который запустил процесс.
-      await _killBounded(process, {'tool_call_id': spec.toolCallId});
-      await _release(process, {'tool_call_id': spec.toolCallId});
+      await _stopper.discard(process, toolCallId: spec.toolCallId);
       return Err(refusal);
     }
     // Синхронно с проверкой лимита и до регистрации: колец полной ёмкости не
@@ -576,7 +584,7 @@ final class JobManager {
   /// уведомление, `job.end`, затем `release()`; `job.done` завершается всегда.
   Future<void> _completeExit(ManagedJob job) async {
     try {
-      await _drainChunks(job);
+      await _stopper.drain(job);
       job.sink.finish();
       unawaited(job.chunks?.cancel());
       // Итог — в журнал раньше уведомления: сбой между ними восстанавливается
@@ -590,38 +598,16 @@ final class JobManager {
         // `killTimeout` (D15.3).
         final deadline = JobDeadline(_clock, killTimeout);
         try {
-          await _releaseWithin(job, deadline.expired);
+          await _stopper.release(job, deadline: deadline.expired);
         } finally {
           deadline.cancel();
         }
       } else {
-        await _release(job.process, {'job_id': job.id});
+        await _stopper.release(job);
       }
     } finally {
       job.done.complete();
       _store.retain();
-    }
-  }
-
-  /// Дочитывает `chunks` до конца, но не дольше [killTimeout] по `Clock`
-  /// (design.md change `stream-background-job-output`, D6, D14).
-  ///
-  /// Почему: процесс закрывает `chunks` раньше, чем завершает `exited`, но
-  /// закрытие потока может прийти через несколько ходов цикла событий после
-  /// `exited` (процессы-обёртки, `BackgroundProcess` итерации 2). Без ожидания
-  /// `finish()` приёмника и `chunks.cancel()` отбросили бы хвост вывода, а
-  /// `exit` потока клиенту ушёл бы с неполным выводом. Ожидание — завершение
-  /// `Completer` в `onDone` подписки, а не пауза «на удачу»; срок идёт
-  /// через `Clock` (PKG-6), чтобы молчащий поток не держал `kill` и
-  /// `closeAll`. Чанк, поставленный после закрытия, не приходит вовсе
-  /// (`AGENTS.md` §9). У задачи с опросом чанков нет (D15.3).
-  Future<void> _drainChunks(ManagedJob job) async {
-    if (job.mirror != null || job.chunksDone.isCompleted) return;
-    final deadline = JobDeadline(_clock, killTimeout);
-    try {
-      await Future.any<void>([job.chunksDone.future, deadline.expired]);
-    } finally {
-      deadline.cancel();
     }
   }
 
@@ -643,9 +629,7 @@ final class JobManager {
 
   Future<void> _stop(ManagedJob job) async {
     try {
-      job.signalsMaybeUnsent = await _killBounded(job.process, {
-        'job_id': job.id,
-      }, onTimeout: () => job.killTimedOut = true);
+      await _stopper.kill(job);
       await _finishStop(job);
     } finally {
       // Любой сбой выше не должен подвесить `kill` и `closeAll` (D4).
@@ -666,11 +650,7 @@ final class JobManager {
   Future<void> _stopTerminal(ManagedJob job) async {
     final deadline = JobDeadline(_clock, killTimeout);
     try {
-      if (job.mirror != null) {
-        await _killAndFinalPoll(job, deadline);
-      } else {
-        await _killAndAwaitExit(job, deadline);
-      }
+      await _stopper.killTerminal(job, deadline);
       await _finishStop(job, deadline: deadline.expired);
     } finally {
       deadline.cancel();
@@ -686,8 +666,8 @@ final class JobManager {
       job.killedBy == JobKillReason.timeout ||
       job.killedBy == JobKillReason.user;
 
-  /// Общий хвост остановки: сброс приёмника, итог в журнал, уведомление
-  /// `timedOut`, `job.end`, `release()`.
+  /// Общий хвост остановки: сброс приёмника, итог в журнал, уведомление (если
+  /// нужно, [_queuesNotice]), `job.end`, `release()`.
   ///
   /// [deadline] — общий срок терминальной остановки: `release()` вызывается
   /// всегда, а ждётся не дольше остатка срока (D15.3, «`release()` и срок»).
@@ -697,11 +677,11 @@ final class JobManager {
     // Сигнал мог не уйти (`kill()` бросил) или `kill()` не уложился в срок:
     // процесс жив, поток не закроется — ждать хвост нечего, срок не сжигаем.
     // Терминал со `stream` дочитал хвост в общем сроке ещё в
-    // `_killAndAwaitExit`: второй `killTimeout` срок бы продлил (D6).
+    // `JobStopper.killTerminal`: второй `killTimeout` срок бы продлил (D6).
     if (!job.signalsMaybeUnsent &&
         !job.killTimedOut &&
         job.process.kind != BackgroundEnvKind.terminal) {
-      await _drainChunks(job);
+      await _stopper.drain(job);
     }
     job.sink.finish();
     unawaited(job.chunks?.cancel());
@@ -718,119 +698,7 @@ final class JobManager {
     );
     if (_queuesNotice(job)) _notices.enqueue(job);
     _logEnd(job);
-    if (deadline != null) {
-      await _releaseWithin(job, deadline);
-    } else {
-      await _release(job.process, {'job_id': job.id});
-    }
-  }
-
-  /// `release()` — ровно один вызов; ответ ждётся не дольше [deadline]
-  /// (при уже истёкшем — не ждётся). Запрос остаётся в полёте, его поздняя
-  /// ошибка пишется в `job.release_failed` и не теряется (D15.3,
-  /// «`release()` и срок»; `AGENTS.md` §12).
-  Future<void> _releaseWithin(ManagedJob job, Future<void> deadline) async {
-    final released = Future<void>.sync(job.process.release).then(
-      (_) {},
-      onError: (Object _) {
-        _logger.log(
-          LogLevel.warning,
-          'job.release_failed',
-          fields: {'job_id': job.id},
-        );
-      },
-    );
-    await Future.any<void>([released, deadline]);
-  }
-
-  /// `kill()` и финальный `snapshot()` в пределах ОДНОГО [killTimeout] (ENV-5):
-  /// закрытие сессии ждёт не дольше срока на задачу (D15.3).
-  ///
-  /// Сбой `kill()` — `job.kill_failed`, финальный опрос всё равно идёт:
-  /// терминал жив до `release`, а после него вывод недоступен. Срок истёк
-  /// посреди `kill()` — финального опроса нет; посреди опроса — не ждём
-  /// ответа. В обоих случаях один `job.kill_timeout`; поздний исход `kill()`
-  /// и поздний ответ опроса отбрасываются. `exit` финального ответа
-  /// дополняет код и сигнал, не меняя `state` и `killedBy`.
-  ///
-  /// [deadline] — общий срок остановки; его же ждёт `release()` (D15.3).
-  Future<void> _killAndFinalPoll(ManagedJob job, JobDeadline deadline) async {
-    final fields = {'job_id': job.id};
-    var killFailed = false;
-    final killed = Future<void>.sync(job.process.kill).then(
-      (_) {},
-      // Ошибку (в том числе позднюю) поглощает этот обработчик: она не должна
-      // остаться необработанной.
-      onError: (Object _) {
-        killFailed = true;
-      },
-    );
-    final expiry = deadline.expired.then<Result<TerminalSnapshot, ExecError>?>(
-      (_) => null,
-    );
-    var timedOut = false;
-    await Future.any<Object?>([killed, expiry]);
-    // Срок мог истечь одновременно с возвратом `kill()`: он первичен.
-    if (deadline.isExpired) timedOut = true;
-    if (killFailed) {
-      _logger.log(LogLevel.warning, 'job.kill_failed', fields: fields);
-    }
-    if (!timedOut) {
-      final answer = await Future.any<Result<TerminalSnapshot, ExecError>?>([
-        _poller.finalSnapshot(job),
-        expiry,
-      ]);
-      if (answer == null) {
-        timedOut = true;
-      } else if (answer case Ok(:final value)) {
-        _poller.apply(job, value);
-        final exit = value.exit;
-        if (exit != null) {
-          job.exitCode ??= exit.exitCode;
-          job.signal ??= exit.signal;
-        }
-      }
-    }
-    if (timedOut) {
-      _logger.log(LogLevel.warning, 'job.kill_timeout', fields: fields);
-    }
-  }
-
-  /// `kill()` и ожидание `exited` с закрытием `chunks` в пределах ОДНОГО
-  /// [killTimeout] (D6, «Ответ `terminal/kill` — не выход»).
-  ///
-  /// Почему: ответ клиента на `terminal/kill` не означает конец вывода — хвост
-  /// и `exit` (код, сигнал) приходят после него, и итог в журнал должен
-  /// пойти строго после ожидания. Ожидание не начинается, если `kill()`
-  /// бросил (`job.kill_failed`: процесс мог остаться жить, а после `release`
-  /// уведомлений нет). Срок истёк — один `job.kill_timeout`; `release()` тогда
-  /// уходит без ожидания. Код и сигнал в итог кладёт `_onExit`
-  /// (`exitCode ??=`), `state` и `killedBy` не меняются.
-  Future<void> _killAndAwaitExit(ManagedJob job, JobDeadline deadline) async {
-    final fields = {'job_id': job.id};
-    var killFailed = false;
-    final killed = Future<void>.sync(job.process.kill).then(
-      (_) {},
-      onError: (Object _) {
-        killFailed = true;
-      },
-    );
-    await Future.any<void>([killed, deadline.expired]);
-    if (deadline.isExpired) {
-      _logger.log(LogLevel.warning, 'job.kill_timeout', fields: fields);
-      return;
-    }
-    if (killFailed) {
-      _logger.log(LogLevel.warning, 'job.kill_failed', fields: fields);
-      return;
-    }
-    await Future.any<void>([
-      Future.wait<void>([job.exitedDone.future, job.chunksDone.future]),
-      deadline.expired,
-    ]);
-    if (deadline.isExpired) {
-      _logger.log(LogLevel.warning, 'job.kill_timeout', fields: fields);
-    }
+    await _stopper.release(job, deadline: deadline);
   }
 
   /// [queued] — уведомление встанет в очередь этого менеджера: итоговая запись
@@ -874,58 +742,6 @@ final class JobManager {
         'job.emit_failed',
         fields: {'job_id': job.id},
       );
-    }
-  }
-
-  /// `kill()` не дольше [killTimeout]: истечение срока пишет
-  /// `job.kill_timeout`, сбой `kill()` — `job.kill_failed` (оба warning, поля
-  /// [fields], без текста ошибки, D9). Ожидание ограничено [killTimeout], поэтому
-  /// `closeAll` не виснет.
-  ///
-  /// Возвращает `true`, если `kill()` бросил. Без `ps` корень задачи
-  /// останавливается по handle (`SIGTERM` → пауза → `SIGKILL`), а `kill()`
-  /// бросает ошибку снимка уже ПОСЛЕ остановки: потомки не обойдены, и процесс
-  /// может ещё жить (D13.9, мера 3). Тогда слот остаётся за задачей до
-  /// `process.exited` (D4, «Что занимает слот»). При истечении срока сигналы
-  /// уже отправлены, слот освобождается.
-  Future<bool> _killBounded(
-    BackgroundProcess process,
-    Map<String, Object?> fields, {
-    void Function()? onTimeout,
-  }) async {
-    final expired = Completer<void>();
-    final timer = _clock.timer(killTimeout, () {
-      if (!expired.isCompleted) expired.complete();
-    });
-    var failed = false;
-    final stopped = process.kill().then(
-      (_) {},
-      onError: (Object _) {
-        failed = true;
-      },
-    );
-    var timedOut = false;
-    await Future.any([stopped, expired.future.then((_) => timedOut = true)]);
-    timer.cancel();
-    if (failed) {
-      _logger.log(LogLevel.warning, 'job.kill_failed', fields: fields);
-    } else if (timedOut) {
-      _logger.log(LogLevel.warning, 'job.kill_timeout', fields: fields);
-      onTimeout?.call();
-    }
-    return failed;
-  }
-
-  /// Освобождение лучшее из возможного: задача уже терминальна, но сбой
-  /// пишется в `job.release_failed` (warning, без текста ошибки).
-  Future<void> _release(
-    BackgroundProcess process,
-    Map<String, Object?> fields,
-  ) async {
-    try {
-      await process.release();
-    } on Object {
-      _logger.log(LogLevel.warning, 'job.release_failed', fields: fields);
     }
   }
 
