@@ -156,26 +156,17 @@ codelab secret set codelab/openai < ~/путь/к/файлу-с-ключом
 **macOS, один запуск.** Запустите из терминала исполняемый файл, а не `open -a`: так приложение получит окружение терминала. Ключ вводится без эха и не попадает в историю оболочки:
 
 ```bash
-read -rs KEY
-CODELAB_SECRET_CODELAB_OPENAI="$KEY" /Applications/codelab_app.app/Contents/MacOS/codelab_app
+(read -rs KEY && CODELAB_SECRET_CODELAB_OPENAI="$KEY" /Applications/codelab_app.app/Contents/MacOS/codelab_app)
 ```
 
-**macOS, до выхода из учётной записи.** Переменную увидят все приложения, запущенные после команды, поэтому для ключа этот способ менее безопасен:
-
-```bash
-read -rs KEY
-launchctl setenv CODELAB_SECRET_CODELAB_OPENAI "$KEY"; unset KEY
-```
-
-Убрать её раньше — `launchctl unsetenv CODELAB_SECRET_CODELAB_OPENAI`.
+**macOS, запуск из Finder или Dock.** Используйте файловый бэкенд и `api_key_secret` по инструкции выше. Избегайте `launchctl setenv` для ключей. Значение попадает в аргументы процесса и может быть видно в списке процессов. Кроме того, переменную могут унаследовать другие приложения сеанса.
 
 **Windows.** Найдите в меню «Пуск» «Изменение переменных среды текущего пользователя» и создайте переменную `CODELAB_SECRET_CODELAB_OPENAI`. Уже запущенные программы её не увидят. Значение хранится в реестре пользователя открытым текстом.
 
 **Linux, один запуск.** После установки DEB команда `codelab_desktop` доступна в терминале; для TAR.GZ укажите путь к этому файлу в распакованной папке:
 
 ```bash
-read -rs KEY
-CODELAB_SECRET_CODELAB_OPENAI="$KEY" codelab_desktop
+(read -rs KEY && CODELAB_SECRET_CODELAB_OPENAI="$KEY" codelab_desktop)
 ```
 
 **Linux, для запуска из меню.** Добавьте в `~/.profile` строку `export CODELAB_SECRET_CODELAB_OPENAI='<ключ>'` в текстовом редакторе и войдите в систему заново. Большинство графических сеансов читает этот файл, но это зависит от дистрибутива. Ключ лежит в нём открытым текстом: ограничьте права командой `chmod 600 ~/.profile`.
