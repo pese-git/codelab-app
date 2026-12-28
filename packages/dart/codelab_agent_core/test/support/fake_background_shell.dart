@@ -16,12 +16,16 @@ final class FakeBackgroundProcess implements BackgroundProcess {
     int? pid = 4242,
     this.killHangs = false,
     this.killThrows = false,
+    this.killThrowsSync = false,
     this.releaseThrows = false,
   }) : _pid = pid;
 
   /// `true` — `kill()` бросает ошибку: проверяются лог `job.kill_failed` и
   /// освобождение слота (§12, ошибки не теряются).
   final bool killThrows;
+
+  /// Ошибка адаптера до возврата Future.
+  final bool killThrowsSync;
 
   /// `true` — `release()` бросает ошибку (лог `job.release_failed`).
   final bool releaseThrows;
@@ -98,8 +102,13 @@ final class FakeBackgroundProcess implements BackgroundProcess {
   }
 
   @override
-  Future<void> kill() async {
+  Future<void> kill() {
     killCalls++;
+    if (killThrowsSync) throw StateError('synchronous kill failure');
+    return _kill();
+  }
+
+  Future<void> _kill() async {
     if (killThrows) throw StateError('kill failed');
     if (killHangs) {
       return _killDone.future;
