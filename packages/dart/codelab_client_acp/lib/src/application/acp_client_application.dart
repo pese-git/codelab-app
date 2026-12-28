@@ -637,6 +637,7 @@ final class AcpClientApplication {
         updatedAt: DateTime.now(),
       ),
       [for (final buffered in replay) buffered.update],
+      previousSession: _sessions[command.sessionId],
       nextTurnId: () => PromptTurnId('turn-${_nextTurnId++}'),
       // Индексы признака стабильны: буфер реплея — список только для
       // добавления, которым владеет одна загрузка (D9).

@@ -263,6 +263,27 @@ void main() {
             !_cubit(tester).state.isPromptSubmitting,
       );
       expect(_transcript(tester), isNot(contains('echo: long task')));
+
+      // Пустой ответ отменённого хода не даёт кадра между двумя
+      // user_message_chunk. Повторная загрузка сохраняет известную границу.
+      for (var i = 0; i < 2; i++) {
+        await _cubit(tester).restartAgent();
+        await _waitFor(
+          tester,
+          () =>
+              _cubit(tester).state.connectionStatus ==
+                  CodeLabConnectionStatus.connected &&
+              _transcript(tester).contains('echo: after reconnect'),
+        );
+        expect(_cubit(tester).state.activeSessionId, session);
+        expect(_transcript(tester), [
+          'long task',
+          _cancelledNotice,
+          'after reconnect',
+          'echo: after reconnect',
+        ]);
+        expect(_cubit(tester).state.canCancel, isFalse);
+      }
     },
   );
 }
