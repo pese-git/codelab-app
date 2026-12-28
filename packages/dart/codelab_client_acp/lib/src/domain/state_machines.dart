@@ -808,16 +808,20 @@ class SessionStateMachine {
   /// [toolKindUnrecognizedAt] — индексы в [updates], чей вид вызова был
   /// незнаком кодеку (D9 change `tolerate-unknown-tool-kind`); буфер реплея
   /// — список только для добавления, поэтому индексы стабильны.
+  /// [previousSession] позволяет распознать границу после пустого отменённого
+  /// хода, если клиент уже видел и следующую реплику.
   static AcpSession replayHistory(
     AcpSession session,
     List<SessionUpdate> updates, {
     required PromptTurnId Function() nextTurnId,
+    AcpSession? previousSession,
     Set<int> toolKindUnrecognizedAt = const {},
   }) {
+    final boundaries = _cancelledBoundaries(session, previousSession, updates);
     var current = session;
     PromptTurn? turn;
 
-    void closeTurn() {
+    void closeTurn({bool cancelled = false}) {
       final closed = turn;
       if (closed == null) {
         return;
@@ -825,7 +829,12 @@ class SessionStateMachine {
       current = current.copyWith(
         turns: [
           ...current.turns,
-          closed.copyWith(status: PromptTurnStatus.completed),
+          closed.copyWith(
+            status: cancelled
+                ? PromptTurnStatus.cancelled
+                : PromptTurnStatus.completed,
+            stopReason: cancelled ? StopReason.cancelled : null,
+          ),
         ],
       );
       turn = null;
@@ -841,11 +850,13 @@ class SessionStateMachine {
 
       if (update case UserMessageChunk(:final content)) {
         final open = turn;
-        if (open != null && open.updates.isEmpty) {
+        final cancelled =
+            boundaries.contains(index) && open != null && open.updates.isEmpty;
+        if (open != null && open.updates.isEmpty && !cancelled) {
           turn = open.copyWith(prompt: [...open.prompt, content]);
           continue;
         }
-        closeTurn();
+        closeTurn(cancelled: cancelled);
         turn = PromptTurn(
           id: nextTurnId(),
           sessionId: session.id,
@@ -870,6 +881,46 @@ class SessionStateMachine {
     closeTurn();
 
     return current.copyWith(status: SessionLifecycleStatus.active);
+  }
+
+  // Пустой ответ не даёт кадра между двумя user_message_chunk. Опираемся
+  // только на известные границы в этой сессии при точном совпадении всех
+  // блоков пользователя. При обрезке или изменении истории подсказки теряются.
+  // Старые ответы, идентификаторы и одобрения в реплей не переносятся.
+  static Set<int> _cancelledBoundaries(
+    AcpSession session,
+    AcpSession? previous,
+    List<SessionUpdate> updates,
+  ) {
+    if (previous == null ||
+        previous.id != session.id ||
+        previous.cwd != session.cwd ||
+        !previous.turns.any(
+          (t) => t.stopReason == StopReason.cancelled && t.updates.isEmpty,
+        )) {
+      return const {};
+    }
+    final boundaries = <int>{};
+    var index = 0;
+    var afterCancellation = false;
+    for (final turn in previous.turns) {
+      if (turn.prompt.isEmpty) return const {};
+      for (var i = 0; i < turn.prompt.length; i++) {
+        while (index < updates.length && updates[index] is! UserMessageChunk) {
+          index++;
+        }
+        if (index == updates.length ||
+            (updates[index] as UserMessageChunk).content != turn.prompt[i]) {
+          return const {};
+        }
+        if (i == 0 && afterCancellation) boundaries.add(index);
+        index++;
+      }
+      afterCancellation =
+          turn.stopReason == StopReason.cancelled && turn.updates.isEmpty;
+    }
+    if (updates.skip(index).any((u) => u is UserMessageChunk)) return const {};
+    return boundaries;
   }
 
   /// Снова открывает последний ход загруженной сессии, который агент

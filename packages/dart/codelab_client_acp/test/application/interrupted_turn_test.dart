@@ -62,27 +62,42 @@ void main() {
 
   /// `session/load` через [via] с реплеем реплики `long task`; ответ — после
   /// реплея.
-  Future<AcpSession> load(FakeAcpTransport via) async {
+  Future<AcpSession> load(
+    FakeAcpTransport via, {
+    String cwd = '/workspace',
+    List<String> prompts = const ['long task'],
+    String? answer,
+  }) async {
     final future = client.loadSession(
-      const LoadSessionCommand(sessionId: _session, cwd: '/workspace'),
+      LoadSessionCommand(sessionId: _session, cwd: cwd),
     );
     await _pump();
     final request = via.drainSentMessages().single as JsonRpcRequest;
     expect(request.method, sessionLoadMethod);
-    via
-      ..emitInbound(
+    for (final text in prompts) {
+      via.emitInbound(
         _sessionUpdate(
-          const SessionUpdate.userMessageChunk(
-            content: ContentBlock.text(text: 'long task'),
+          SessionUpdate.userMessageChunk(
+            content: ContentBlock.text(text: text),
           ),
         ),
-      )
-      ..emitInbound(
-        JsonRpcMessage.response(
-          id: request.id,
-          result: const LoadSessionResponse().toJson(),
+      );
+    }
+    if (answer != null) {
+      via.emitInbound(
+        _sessionUpdate(
+          SessionUpdate.agentMessageChunk(
+            content: ContentBlock.text(text: answer),
+          ),
         ),
       );
+    }
+    via.emitInbound(
+      JsonRpcMessage.response(
+        id: request.id,
+        result: const LoadSessionResponse().toJson(),
+      ),
+    );
     return future;
   }
 
@@ -157,6 +172,79 @@ void main() {
       expect(again.turns.single.status, PromptTurnStatus.completed);
     },
   );
+
+  Future<FakeAcpTransport> interruptThenSend(List<String> blocks) async {
+    final via = await interruptTurn();
+    await load(via);
+    final sent = client.sendPrompt(
+      SendPromptCommand(
+        sessionId: _session,
+        prompt: [for (final block in blocks) ContentBlock.text(text: block)],
+      ),
+    );
+    await _pump();
+    final request = via.drainSentMessages().single as JsonRpcRequest;
+    via.emitInbound(
+      JsonRpcMessage.response(
+        id: request.id,
+        result: const {'stopReason': 'end_turn'},
+      ),
+    );
+    await sent;
+    return via;
+  }
+
+  test(
+    'repeated replay keeps an empty cancelled turn before a later answer',
+    () async {
+      final via = await interruptThenSend(['final']);
+      for (var i = 0; i < 2; i++) {
+        final session = await load(
+          via,
+          prompts: ['long task', 'final'],
+          answer: 'FINAL_OK',
+        );
+        expect(session.activeTurn, isNull);
+        expect(session.turns, hasLength(2));
+        final first = session.turns.first;
+        expect(first.prompt, const [ContentBlock.text(text: 'long task')]);
+        expect(first.status, PromptTurnStatus.cancelled);
+        expect(first.stopReason, StopReason.cancelled);
+        expect(first.updates, isEmpty);
+        final last = session.turns.last;
+        expect(last.id, isNot(first.id));
+        expect(last.status, PromptTurnStatus.completed);
+        expect(last.stopReason, isNull);
+        expect(last.prompt, const [ContentBlock.text(text: 'final')]);
+        expect(last.updates, const [
+          SessionUpdate.agentMessageChunk(
+            content: ContentBlock.text(text: 'FINAL_OK'),
+          ),
+        ]);
+      }
+    },
+  );
+
+  test('replay keeps identical blocks of the next prompt together', () async {
+    final via = await interruptThenSend(['long task', 'long task']);
+    final session = await load(via, prompts: List.filled(3, 'long task'));
+    expect(session.turns.map((t) => t.prompt.length), [1, 2]);
+    expect(session.turns.first.stopReason, StopReason.cancelled);
+    expect(session.turns.last.stopReason, isNull);
+  });
+
+  for (final (name, cwd, prompts) in [
+    ('changed prompt', '/workspace', ['long task', 'different']),
+    ('extra block', '/workspace', ['long task', 'final', 'extra']),
+    ('different workspace', '/other', ['long task', 'final']),
+  ]) {
+    test('replay cannot inherit a cancelled boundary ($name)', () async {
+      final via = await interruptThenSend(['final']);
+      final session = await load(via, cwd: cwd, prompts: prompts);
+      expect(session.turns.single.prompt, hasLength(prompts.length));
+      expect(session.turns.single.stopReason, isNull);
+    });
+  }
 
   group('the old agent ends the turn while the new transport is opening', () {
     // Встроенный агент: резолвер освобождает прежнего агента внутри фабрики
