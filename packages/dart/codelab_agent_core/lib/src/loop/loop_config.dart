@@ -1,8 +1,7 @@
-import 'dart:async';
 import 'dart:collection';
 
 import '../cancel/cancel_token.dart';
-import '../config/core_config.dart';
+import '../compaction/compaction_overrides.dart';
 import '../llm/messages.dart';
 import '../llm/model_ref.dart';
 import '../llm/stream_function.dart';
@@ -14,34 +13,20 @@ import '../util/clock.dart';
 import '../util/ids.dart';
 import '../util/logger.dart';
 import 'agent_events.dart';
+import 'step_result.dart';
+import 'tool_call_hooks.dart';
 import 'turn_budget.dart';
 
-/// Конфигурация и хуки хода (`agent-core-architecture` §5.2).
+// Типы хуков и итога шага — часть контракта конфигурации хода; отдельные
+// файлы нужны только для зависимостей без циклов.
+export 'step_result.dart';
+export 'tool_call_hooks.dart';
 
-/// Приёмник событий хода; цикл ждёт каждый вызов (LOOP-2).
-typedef AgentEventSink = FutureOr<void> Function(AgentEvent event);
+// Конфигурация и хуки хода (`agent-core-architecture` §5.2).
 
 /// Перед каждым запросом к модели; меняет только payload (LOOP-7).
 typedef TransformContextHook =
     Future<List<Message>> Function(List<Message> messages, CancelToken cancel);
-
-/// После валидации, до исполнения; первый [Block] останавливает цепочку.
-/// Первым звеном всегда стоит проверка разрешений (PERM-1).
-typedef BeforeToolCallHook =
-    Future<Block?> Function(
-      ToolCall call,
-      Map<String, Object?> args,
-      ToolContext ctx,
-    );
-
-/// После исполнения, до `ToolCallFinished`; переопределяет результат по
-/// полям.
-typedef AfterToolCallHook =
-    Future<ResultOverride?> Function(
-      ToolCall call,
-      ToolExecutionResult result,
-      bool isError,
-    );
 
 /// После `StepEnded`: заменить контекст или модель следующего шага.
 typedef PrepareNextStepHook = Future<StepUpdate?> Function(StepResult step);
@@ -73,21 +58,6 @@ enum EmergencyCause {
 typedef EmergencyCompact =
     Future<LoopContext?> Function(EmergencyCause cause, CancelToken cancel);
 
-final class Block {
-  const Block(this.reason, {this.outcome = ToolOutcome.rejected});
-
-  /// Текст результата-ошибки для модели.
-  final String reason;
-  final ToolOutcome outcome;
-}
-
-final class ResultOverride {
-  const ResultOverride({this.content, this.isError});
-
-  final List<ContentBlock>? content;
-  final bool? isError;
-}
-
 final class StepUpdate {
   const StepUpdate({this.context, this.model, this.tools, this.systemPrompt});
 
@@ -102,22 +72,6 @@ final class StepUpdate {
 
   /// Новый системный промпт со следующего запроса (секция `mcp`, §11.5).
   final String? systemPrompt;
-}
-
-final class StepResult {
-  StepResult({
-    required this.stepIndex,
-    required this.response,
-    required List<ToolResultMessage> results,
-    required this.usage,
-  }) : results = List.unmodifiable(results);
-
-  final int stepIndex;
-  final AssistantMessage response;
-
-  /// В порядке вызовов [response].
-  final List<ToolResultMessage> results;
-  final Usage usage;
 }
 
 /// Решение финального гейта.

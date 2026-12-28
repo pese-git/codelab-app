@@ -1,7 +1,7 @@
 import '../agents/agent_definition.dart';
 import '../llm/usage.dart';
-import '../loop/agent_events.dart' show SessionId;
 import '../loop/turn_budget.dart';
+import '../loop/turn_ids.dart';
 
 /// Идентификатор субагента: `sub_` и восемь символов `[0-9a-z]` от
 /// `IdGenerator` (`agent-core/17-3-subagents.md` §17.3.2; design.md change

@@ -1,4 +1,5 @@
 import 'package:meta/meta.dart' show internal;
+import '../compaction/compaction_overrides.dart';
 import '../jobs/jobs_config.dart';
 import '../llm/model_catalog.dart';
 import '../llm/model_ref.dart';
@@ -8,8 +9,9 @@ import '../permissions/modes.dart';
 import '../permissions/policy.dart';
 import '../skills/skills_config.dart';
 import '../subagents/subagents_config.dart';
-import '../tools/agent_tool.dart' show ToolTier;
+import '../tools/tool_types.dart' show ToolTier;
 import 'config_issue.dart';
+import 'config_load_result.dart';
 import 'config_tree.dart';
 import 'key_path.dart' show samePath;
 import 'redact_settings.dart';
@@ -19,6 +21,10 @@ import 'schema.dart' show defaultProjectContextMaxBytes;
 // Константы бюджета живут в `schema.dart`: правило доверия `trust.dart`
 // читает их оттуда, и цикл `core_config → resolve → trust → core_config`
 // не возникает. Публичный API прежний.
+// `CompactionOverrides` живёт рядом со сжатием: его читает и `loop_config.dart`,
+// и цикл `loop → config → permissions → loop` не возникает. Экспорт отсюда
+// сохраняет публичный API, не открывая `src/compaction/` в барреле.
+export '../compaction/compaction_overrides.dart' show CompactionOverrides;
 export 'schema.dart'
     show defaultProjectContextMaxBytes, maxProjectContextMaxBytes;
 
@@ -557,33 +563,4 @@ final class CoreConfig {
     }
     return bare;
   }
-}
-
-/// Переопределения порогов сжатия из конфигурации (`agent-core-architecture`
-/// §9.4, ключи `compaction.*` §15; design.md change
-/// `add-agent-core-sessions-and-compaction`, D8).
-///
-/// Почему переопределения, а не готовые числа: пороги зависят от окна
-/// модели (`CompactionSettings.forWindow`), а модель сессии может меняться.
-/// Заданное значение заменяет вычисленное и проходит те же ограничения
-/// сверху `w/4` и `w/2`, поэтому настройка не делает порог отрицательным.
-///
-/// Как использовать: `null` в поле — значение из таблицы §9.4.
-/// [contextWindowCap] ограничивает окно для порога, проверки перед запросом
-/// и оценки в `ModelRequested` (CMP-6). `enabled: false` выключает
-/// capability `compaction` при сборке ядра.
-final class CompactionOverrides {
-  const CompactionOverrides({
-    this.reserveTokens,
-    this.keepRecentTokens,
-    this.keepRecentUserTurns,
-    this.contextWindowCap,
-    this.enabled = true,
-  });
-
-  final int? reserveTokens;
-  final int? keepRecentTokens;
-  final int? keepRecentUserTurns;
-  final int? contextWindowCap;
-  final bool enabled;
 }

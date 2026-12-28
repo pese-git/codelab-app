@@ -216,7 +216,7 @@ TurnEndReason.completed [pong] (compact, mode, model, status, usage, ping, help)
 
 Хуки — это способ хоста вмешаться в вызов инструмента, не меняя ядро. Хуки нужны хосту, а не модели: правил, которые пользователь пишет сам, в ядре нет (возможность `user_hooks` в конфигурации помечена «после MVP»).
 
-Типы `BeforeToolCallHook`, `AfterToolCallHook`, `Block` и `ResultOverride` объявлены в `lib/src/loop/loop_config.dart` и экспортируются барелем. Хуки передаются при открытии сессии: `SessionSpec.extraBeforeToolCall`, `SessionSpec.extraAfterToolCall` или те же поля `SessionHostPorts` (для сессии, загруженной с диска).
+Типы `BeforeToolCallHook`, `AfterToolCallHook`, `Block` и `ResultOverride` объявлены в `lib/src/loop/tool_call_hooks.dart` и экспортируются барелем. Хуки передаются при открытии сессии: `SessionSpec.extraBeforeToolCall`, `SessionSpec.extraAfterToolCall` или те же поля `SessionHostPorts` (для сессии, загруженной с диска).
 
 Правила порядка, которые нельзя обойти:
 
@@ -318,7 +318,7 @@ OpenSpec change нужен, если меняется контракт хуко�
 Эталон — `compaction.keep_recent_tokens`: у него проверка `> 0` в `resolve.dart` (`_compaction`) и `min: 1` в дескрипторе. У соседнего `keep_recent_user_turns` проверки нет, брать его за образец не нужно.
 
 1. **Схема.** Строка в `lib/src/config/schema.dart`: `'keep_recent_tokens': _int` в секции `compaction`. Узлы с суффиксом `U` (`_intU`, `_boolU`) и `_opaque` помечены «потребителя нет»; для живого ключа берите без суффикса.
-2. **Разбор значения.** В `lib/src/config/resolve.dart` читается типизированно (`_int([...])`), проверяется (`_bad(path, 'must be greater than 0')`) и складывается в поле типизированной настройки: для сжатия это `CompactionOverrides` в `core_config.dart`. Ошибка проверки — `ConfigIssue` с источником, строкой и путём ключа, а не исключение.
+2. **Разбор значения.** В `lib/src/config/resolve.dart` читается типизированно (`_int([...])`), проверяется (`_bad(path, 'must be greater than 0')`) и складывается в поле типизированной настройки: для сжатия это `CompactionOverrides` в `lib/src/compaction/compaction_overrides.dart`. Ошибка проверки — `ConfigIssue` с источником, строкой и путём ключа, а не исключение.
 3. **Потребитель.** Код, который читает настройку. Сессия берёт её через снимок `CoreConfig` (`settingsOf()` в `agent_runtime.dart`), а не через глобальное состояние: так перезагрузка конфигурации меняет значение на лету.
 4. **Дескриптор реестра.** Запись в `lib/src/config/settings_registry.dart` (`_fileOnly(...)` или общая запись): раздел, подпись, тип, минимум, признак `restartRequired`. По дескриптору строятся `config set` и страница настроек приложения; ключ вне реестра `ConfigWriter` отклоняет. Тест `test/config/settings_registry_complete_test.dart` ломает сборку, если у ключа схемы нет дескриптора. Список «ключей только после перезапуска» в этом тесте — внешний: сверьте решение с ним (хост-ключи `sessions.*`, `logging.*`, `profile.*`, `config.*`, `secrets.backend`, `permissions.*`, `trusted_projects`).
 5. **Перезагрузка.** Живую перезагрузку планирует `planConfigReload` (`config_reload_plan.dart`). Ключ без дескриптора откладывается до перезапуска (fail-closed). Если потребителю нужна особая обработка, добавляйте её в план, а не в потребитель.

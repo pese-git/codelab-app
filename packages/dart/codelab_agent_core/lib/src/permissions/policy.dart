@@ -1,7 +1,7 @@
 import '../cancel/cancel_token.dart';
 import '../env/execution_env.dart' show PathResolver;
 import '../loop/agent_events.dart' show ToolOutcome;
-import '../loop/loop_config.dart';
+import '../loop/tool_call_hooks.dart';
 import '../tools/agent_tool.dart';
 import '../tools/builtin/common.dart' show pathPattern;
 import 'critical_patterns.dart';

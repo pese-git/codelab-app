@@ -1,4 +1,4 @@
-import 'config_issue.dart';
+import 'config_load_result.dart';
 
 /// Источник конфигурации работающего агента (design.md change
 /// `add-config-writer-and-reload`, D7, D8; `agent-core-architecture` §17.5.2).

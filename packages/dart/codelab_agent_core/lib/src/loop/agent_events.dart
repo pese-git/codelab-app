@@ -1,30 +1,37 @@
+import 'dart:async';
+
 import '../llm/errors.dart';
 import '../llm/messages.dart';
 import '../llm/model_ref.dart';
 import '../jobs/job_types.dart' show JobSnapshot;
 import '../llm/usage.dart';
 import '../permissions/modes.dart';
-import '../tools/agent_tool.dart';
 import '../subagents/subagent_model.dart';
 import '../tools/pairing.dart';
 import '../tools/tasks/task_list.dart';
-import 'loop_config.dart';
+import '../tools/tool_presentation.dart';
+import '../tools/tool_types.dart';
+import 'step_result.dart';
 import 'turn_budget.dart';
+import 'turn_ids.dart';
+
+// События — привычное место импорта идентификаторов; сами типы лежат в листе
+// без зависимостей, чтобы не замыкать цикл с субагентами.
+export 'turn_ids.dart';
 
 /// Events of a turn (`agent-core-architecture` §5.3): a closed hierarchy;
 /// later stages add branches without changing these. The loop waits for
 /// every emit (LOOP-2), and [TurnEnded] is the last event of a turn,
 /// emitted exactly once (LOOP-1).
 
-extension type const SessionId(String value) {}
-
-extension type const TurnId(String value) {}
-
 sealed class AgentEvent {
   const AgentEvent(this.sessionId);
 
   final SessionId sessionId;
 }
+
+/// Приёмник событий хода; цикл ждёт каждый вызов (LOOP-2).
+typedef AgentEventSink = FutureOr<void> Function(AgentEvent event);
 
 /// The first event of a turn.
 final class TurnStarted extends AgentEvent {

@@ -1,5 +1,5 @@
 import '../env/background_shell.dart' show BackgroundEnvKind;
-import '../tools/agent_tool.dart' show ContentTrust;
+import '../tools/tool_types.dart' show ContentTrust;
 
 /// Идентификатор фоновой задачи: `job_` и 8 символов `[0-9a-z]` (D4).
 ///

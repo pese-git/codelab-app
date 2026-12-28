@@ -1,6 +1,7 @@
 import 'package:collection/collection.dart';
 
 import 'config_issue.dart';
+import 'config_load_result.dart';
 import 'config_reload_plan.dart';
 import 'core_config.dart';
 import 'key_path.dart';

@@ -17,6 +17,7 @@ import '../compaction/estimate.dart';
 import '../compaction/settings.dart';
 import '../compaction/summarizer.dart';
 import '../config/config_issue.dart';
+import '../config/config_load_result.dart';
 import '../config/config_reload_plan.dart';
 import '../config/config_source.dart';
 import '../config/core_config.dart';
