@@ -110,8 +110,8 @@ final class JobManager {
 поле `kind` лога `job.start`; лог `job.output_gap` (warning, поля `job_id` и `cause` — `anchor_missing`
 или `anchor_ambiguous`, не больше одного на задачу для каждой причины); `job.release_failed` пишется и
 для `terminal/release`, ответа на который менеджер не дождался в пределах `killTimeout`: запрос остаётся
-в полёте, его поздняя ошибка не теряется (D15.3). Приёмник `JobOutputSink` и зеркало
-`TerminalMirror` — внутренние типы `lib/src/jobs/`.
+в полёте, его поздняя ошибка не теряется (D15.3). Приёмник `JobOutputSink`, опрос
+`TerminalPoller` и зеркало `TerminalMirror` — внутренние типы `lib/src/jobs/`.
 
 **Внешний режим в change** (итерация 3; design.md D15.1–D15.5). Env клиента ACP с возможностью —
 `AcpClientBackgroundEnv` (подкласс `AcpClientExecutionEnv` в той же библиотеке `codelab_agent_acp`),

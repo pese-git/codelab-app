@@ -4,7 +4,7 @@ import 'package:meta/meta.dart' show internal;
 
 import '../cancel/cancel_token.dart';
 import '../env/background_shell.dart';
-import '../env/execution_env.dart' show ExecError, ExecErrorCode;
+import '../env/execution_env.dart' show ExecError;
 import '../env/process_probe.dart';
 import '../loop/agent_events.dart'
     show AgentEvent, JobSettled, JobStarted, SessionId;
@@ -12,6 +12,7 @@ import '../util/clock.dart';
 import '../util/ids.dart';
 import '../util/logger.dart';
 import '../util/result.dart';
+import 'job_deadline.dart';
 import 'job_notice_queue.dart';
 import 'job_output_sink.dart';
 import 'job_store.dart';
@@ -19,7 +20,7 @@ import 'job_time.dart';
 import 'job_types.dart';
 import 'managed_job.dart';
 import 'probe_call.dart';
-import 'terminal_mirror.dart';
+import 'terminal_poller.dart';
 
 /// Владелец фоновых задач одной корневой сессии.
 ///
@@ -36,17 +37,17 @@ import 'terminal_mirror.dart';
 /// [closeAll]), очередь уведомлений о завершении ([pendingNotices],
 /// [acknowledgeNotice]) и пишет логи `job.start`, `job.end`,
 /// `job.kill_timeout`, `job.kill_failed`, `job.exit_unknown`,
-/// `job.output_error`, `job.release_failed`, `job.output_gap` (без команды,
+/// `job.output_error`, `job.release_failed` (без команды,
 /// `cwd`, вывода и текста ошибок — D9).
 ///
 /// Терминал клиента (итерация 3, D15.2–D15.4): для задачи `kind: terminal`
-/// менеджер сам ведёт зеркало вывода — опрашивает `process.snapshot()` по
-/// таймеру [pollInterval] от `Clock` (опросы одной задачи не перекрываются),
-/// а также внеочередно перед [read] и перед [kill] модели. Выход процесса
-/// приходит в ответе опроса вместе с последним выводом и применяется в одном
-/// такте; `process.exited` у терминала завершается только `ExecExit.lost()`
-/// — тогда задача сразу `lost`. Остановка терминала — `kill → финальный
-/// опрос → release` в пределах одного [killTimeout] (D15.3).
+/// [TerminalPoller] ведёт зеркало вывода — опрашивает `process.snapshot()` по
+/// таймеру [pollInterval] от `Clock` (опросы одной задачи не перекрываются);
+/// менеджер просит внеочередной опрос перед [read] и перед [kill] модели.
+/// Выход процесса приходит в ответе опроса вместе с последним выводом и
+/// применяется в одном такте; `process.exited` у терминала завершается только
+/// `ExecExit.lost()` — тогда задача сразу `lost`. Остановка терминала — `kill →
+/// финальный опрос → release` в пределах одного [killTimeout] (D15.3).
 ///
 /// Терминал с потоком (`outputSource: stream`, change
 /// `stream-background-job-output`, D6): зеркала и опроса нет — вывод приходит
@@ -63,8 +64,9 @@ import 'terminal_mirror.dart';
 /// очередь через [restoreFromJournal] (D13.7).
 ///
 /// Части (внутренние, баррель их не экспортирует): [JobStore] — список задач и
-/// правила удержания, [JobNoticeQueue] — уведомления, [ManagedJob] — состояние
-/// одной задачи. Переходы, остановку и опрос терминала ведёт сам менеджер.
+/// правила удержания, [JobNoticeQueue] — уведомления, [TerminalPoller] — опрос
+/// терминала, [ManagedJob] — состояние одной задачи. Переходы и остановку
+/// ведёт сам менеджер.
 ///
 /// Память вывода ([JobStore], change `bound-background-job-memory`, D3, D6): кольцо
 /// полной ёмкости держат работающие, останавливаемые и недавно завершённые
@@ -147,6 +149,15 @@ final class JobManager {
     ids: _ids,
     logger: _logger,
     notices: _notices,
+  );
+
+  /// Опрос терминалов без потока вывода; о выходе процесса сообщает в
+  /// [_onExit].
+  late final TerminalPoller _poller = TerminalPoller(
+    clock: _clock,
+    logger: _logger,
+    interval: pollInterval,
+    onExit: _onExit,
   );
   final _outputChanged = StreamController<JobId>.broadcast();
   var _closing = false;
@@ -238,8 +249,7 @@ final class JobManager {
     // терминал клиента с `terminalEvents` идёт путём локальной задачи — без
     // зеркала и опроса (design.md `stream-background-job-output`, D6).
     if (process.outputSource == BackgroundOutputSource.poll) {
-      job.mirror = TerminalMirror();
-      _armPoll(job);
+      _poller.start(job);
     }
     unawaited(
       process.exited.then(
@@ -338,7 +348,9 @@ final class JobManager {
     // фоне обычным путём (D15.3, «Ожидание внеочередного опроса»).
     if (job.mirror != null && job.state == JobState.running) {
       try {
-        await (cancel == null ? _poll(job) : raceCancel(_poll(job), cancel));
+        await (cancel == null
+            ? _poller.poll(job)
+            : raceCancel(_poller.poll(job), cancel));
       } on CancelledException {
         // Чтение продолжается без свежего опроса.
       }
@@ -415,7 +427,7 @@ final class JobManager {
     if (reason == JobKillReason.model &&
         job.mirror != null &&
         job.state == JobState.running) {
-      await _pollWithin(job, cancel);
+      await _poller.pollWithin(job, killTimeout, cancel: cancel);
     }
     if (job.state == JobState.running) _terminate(job, reason);
     await job.done.future;
@@ -524,8 +536,7 @@ final class JobManager {
     job.endedAt = _clock.now();
     job.lifetime?.cancel();
     job.lifetime = null;
-    job.pollTimer?.cancel();
-    job.pollTimer = null;
+    _poller.disarm(job);
     job.wake();
     return true;
   }
@@ -577,7 +588,7 @@ final class JobManager {
         // Выход и `lost` терминала (в том числе со `stream`, D6): молчащий
         // клиент не должен держать `kill(model)` и `closeAll` дольше
         // `killTimeout` (D15.3).
-        final deadline = _Deadline(_clock, killTimeout);
+        final deadline = JobDeadline(_clock, killTimeout);
         try {
           await _releaseWithin(job, deadline.expired);
         } finally {
@@ -606,7 +617,7 @@ final class JobManager {
   /// (`AGENTS.md` §9). У задачи с опросом чанков нет (D15.3).
   Future<void> _drainChunks(ManagedJob job) async {
     if (job.mirror != null || job.chunksDone.isCompleted) return;
-    final deadline = _Deadline(_clock, killTimeout);
+    final deadline = JobDeadline(_clock, killTimeout);
     try {
       await Future.any<void>([job.chunksDone.future, deadline.expired]);
     } finally {
@@ -653,7 +664,7 @@ final class JobManager {
   /// Один срок [killTimeout] (D15.3, «Срок») покрывает `kill()`, финальный
   /// опрос и ожидание ответа `release()`.
   Future<void> _stopTerminal(ManagedJob job) async {
-    final deadline = _Deadline(_clock, killTimeout);
+    final deadline = JobDeadline(_clock, killTimeout);
     try {
       if (job.mirror != null) {
         await _killAndFinalPoll(job, deadline);
@@ -682,7 +693,7 @@ final class JobManager {
   /// всегда, а ждётся не дольше остатка срока (D15.3, «`release()` и срок»).
   Future<void> _finishStop(ManagedJob job, {Future<void>? deadline}) async {
     // Закрыто для финальных опросов: поздний ответ уже ничего не меняет.
-    job.pollClosed = true;
+    _poller.close(job);
     // Сигнал мог не уйти (`kill()` бросил) или `kill()` не уложился в срок:
     // процесс жив, поток не закроется — ждать хвост нечего, срок не сжигаем.
     // Терминал со `stream` дочитал хвост в общем сроке ещё в
@@ -711,107 +722,6 @@ final class JobManager {
       await _releaseWithin(job, deadline);
     } else {
       await _release(job.process, {'job_id': job.id});
-    }
-  }
-
-  // --- зеркало терминала (D15.3) ---
-
-  /// Взводит таймер следующего опроса. Таймер одноразовый и перевзводится
-  /// после ответа: опросы не перекрываются и не копятся за медленным клиентом.
-  void _armPoll(ManagedJob job) {
-    job.pollTimer = _clock.timer(pollInterval, () {
-      job.pollTimer = null;
-      unawaited(_pollAndRearm(job));
-    });
-  }
-
-  Future<void> _pollAndRearm(ManagedJob job) async {
-    await _poll(job);
-    if (job.state == JobState.running && job.pollTimer == null) _armPoll(job);
-  }
-
-  /// Один опрос `terminal/output` работающей задачи; применяет вывод и выход
-  /// в одном такте. Ошибка опроса состояния не меняет (повторит следующий);
-  /// ответ, пришедший после ухода из `running`, отбрасывается — вывод тогда
-  /// заберёт финальный опрос остановки (stale-result protection, `AGENTS.md`
-  /// §12).
-  Future<void> _poll(ManagedJob job) => _serialPoll(job, () async {
-    if (job.state != JobState.running || job.pollClosed) return;
-    final answer = await _safeSnapshot(job.process);
-    if (job.state != JobState.running) return;
-    if (answer case Ok(:final value)) {
-      _applyOutput(job, value);
-      final exit = value.exit;
-      if (exit != null) _onExit(job, exit);
-    }
-  });
-
-  /// Опросы одной задачи идут строго по очереди: внеочередной ждёт идущий и
-  /// выполняет свой, чтобы увидеть вывод, появившийся после начала идущего.
-  Future<T> _serialPoll<T>(ManagedJob job, Future<T> Function() run) async {
-    final previous = job.pollTail;
-    final mine = Completer<void>();
-    job.pollTail = mine.future;
-    try {
-      await previous;
-      return await run();
-    } finally {
-      mine.complete();
-    }
-  }
-
-  /// Порт обещает `Err` без исключения; неожиданное исключение здесь считается
-  /// ошибкой опроса, а не теряется в `unawaited`-цепочке (§12).
-  Future<Result<TerminalSnapshot, ExecError>> _safeSnapshot(
-    BackgroundProcess process,
-  ) async {
-    try {
-      return await process.snapshot();
-    } on Object {
-      return const Err(ExecError(ExecErrorCode.unknown));
-    }
-  }
-
-  /// Передаёт приёмнику приращение ответа [snapshot] задачи [job].
-  ///
-  /// Если зеркало нашло причину потери вывода ([OutputGapCause]:
-  /// `anchor_missing` — якоря в окне нет, `anchor_ambiguous` — якорь
-  /// встречается не один раз), перед приращением идёт заметка этой причины, а
-  /// в лог уходит warning `job.output_gap` с полями `job_id` и `cause`
-  /// (D9, D15.3 «Якорь»). Лог — раз на задачу для каждой причины, заметка —
-  /// на каждый ответ с потерей.
-  void _applyOutput(ManagedJob job, TerminalSnapshot snapshot) {
-    final step = job.mirror!.advance(snapshot);
-    final cause = step.cause;
-    if (cause != null) {
-      // Лог — не чаще раза на задачу для каждой причины: периодический вывод
-      // на пределе иначе писал бы warning на каждом опросе; заметка же — на
-      // каждом ответе, это правда о каждом из них (D15.3, «Якорь»).
-      if (job.gapCauses.add(cause)) {
-        _logger.log(
-          LogLevel.warning,
-          'job.output_gap',
-          fields: {'job_id': job.id, 'cause': cause.wireName},
-        );
-      }
-      job.sink.add(step.note!);
-    }
-    job.sink.add(step.delta);
-  }
-
-  /// Ждёт внеочередной опрос не дольше [killTimeout] и отмены [cancel]
-  /// (первое из трёх). Опрос не отменяется: он остаётся в очереди и доезжает
-  /// в фоне (D15.3, «Ожидание внеочередного опроса»).
-  Future<void> _pollWithin(ManagedJob job, CancelToken? cancel) async {
-    final deadline = _Deadline(_clock, killTimeout);
-    try {
-      await Future.any<void>([
-        _poll(job),
-        deadline.expired,
-        if (cancel != null) cancel.onCancel.then((_) {}),
-      ]);
-    } finally {
-      deadline.cancel();
     }
   }
 
@@ -844,7 +754,7 @@ final class JobManager {
   /// дополняет код и сигнал, не меняя `state` и `killedBy`.
   ///
   /// [deadline] — общий срок остановки; его же ждёт `release()` (D15.3).
-  Future<void> _killAndFinalPoll(ManagedJob job, _Deadline deadline) async {
+  Future<void> _killAndFinalPoll(ManagedJob job, JobDeadline deadline) async {
     final fields = {'job_id': job.id};
     var killFailed = false;
     final killed = Future<void>.sync(job.process.kill).then(
@@ -867,18 +777,13 @@ final class JobManager {
     }
     if (!timedOut) {
       final answer = await Future.any<Result<TerminalSnapshot, ExecError>?>([
-        _serialPoll(job, () async {
-          if (job.pollClosed) {
-            return const Err(ExecError(ExecErrorCode.unknown));
-          }
-          return _safeSnapshot(job.process);
-        }),
+        _poller.finalSnapshot(job),
         expiry,
       ]);
       if (answer == null) {
         timedOut = true;
       } else if (answer case Ok(:final value)) {
-        _applyOutput(job, value);
+        _poller.apply(job, value);
         final exit = value.exit;
         if (exit != null) {
           job.exitCode ??= exit.exitCode;
@@ -901,7 +806,7 @@ final class JobManager {
   /// уведомлений нет). Срок истёк — один `job.kill_timeout`; `release()` тогда
   /// уходит без ожидания. Код и сигнал в итог кладёт `_onExit`
   /// (`exitCode ??=`), `state` и `killedBy` не меняются.
-  Future<void> _killAndAwaitExit(ManagedJob job, _Deadline deadline) async {
+  Future<void> _killAndAwaitExit(ManagedJob job, JobDeadline deadline) async {
     final fields = {'job_id': job.id};
     var killFailed = false;
     final killed = Future<void>.sync(job.process.kill).then(
@@ -1078,22 +983,4 @@ final class JobManager {
       onCancelled = null;
     }
   }
-}
-
-/// Срок на `Clock`: одноразовый таймер и future его истечения.
-final class _Deadline {
-  _Deadline(Clock clock, Duration duration) {
-    _timer = clock.timer(duration, () {
-      if (!_expired.isCompleted) _expired.complete();
-    });
-  }
-
-  final _expired = Completer<void>();
-  late final ClockTimer _timer;
-
-  Future<void> get expired => _expired.future;
-
-  bool get isExpired => _expired.isCompleted;
-
-  void cancel() => _timer.cancel();
 }
