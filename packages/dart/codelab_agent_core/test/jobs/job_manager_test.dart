@@ -652,6 +652,46 @@ void main() {
   });
 
   group('ошибки порта не теряются (§12)', () {
+    test('синхронный сбой kill сохраняет слот до выхода процесса', () async {
+      jobs = manager(maxRunning: 1);
+      final process = FakeBackgroundProcess(killThrowsSync: true);
+      final job = await startOk(process);
+
+      await jobs.kill(job.id, JobKillReason.model);
+
+      final log = logger.eventsOf('job.kill_failed').single;
+      expect(log.fields, {'job_id': job.id});
+      expect(log.error, isNull);
+      expect(process.killCalls, 1);
+      expect(process.releaseCalls, 1);
+      expect(jobs.startRefusal(), isNotNull);
+      await process.exit(signal: 'SIGKILL');
+      await clock.elapse(const Duration(seconds: 6));
+      expect(jobs.startRefusal(), isNull);
+      expect(logger.eventsOf('job.kill_timeout'), isEmpty);
+    });
+
+    test(
+      'синхронный сбой kill при отказе в регистрации не мешает release',
+      () async {
+        jobs = manager(maxRunning: 1);
+        await startOk(FakeBackgroundProcess());
+        final refused = FakeBackgroundProcess(killThrowsSync: true);
+
+        final result = await jobs.start(spec(toolCallId: 'late'), refused);
+
+        expect(result, isA<Err<JobSnapshot, String>>());
+        final log = logger.eventsOf('job.kill_failed').single;
+        expect(log.fields, {'tool_call_id': 'late'});
+        expect(log.error, isNull);
+        expect(refused.killCalls, 1);
+        expect(refused.releaseCalls, 1);
+        await refused.exit(signal: 'SIGKILL');
+        await clock.elapse(const Duration(seconds: 6));
+        expect(logger.eventsOf('job.kill_timeout'), isEmpty);
+      },
+    );
+
     test('kill() бросает до сигнала: лог job.kill_failed без текста ошибки, '
         'слот занят до выхода процесса и освобождается после', () async {
       jobs = manager(maxRunning: 1);
