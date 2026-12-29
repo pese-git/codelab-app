@@ -227,7 +227,7 @@ _clone(value) — глубокая копия отображений и спис
 | Снимок `withoutProject` | второй полный проход `_resolve` по тем же слоям без `project` и `projectLocal` со своим слиянием; отдельный итог, а не вычитание | `resolve.dart`, шаг Б4 псевдокода |
 | Конфигурация папки сессии | `ProjectConfigLoader.loadForProject` заново грузит и сливает слои той папки; затем `deferForFolderSession` выбирает, какие части взять из применённого снимка корня (по правилу перекрытия на поле) — выбор, а не слияние значений | `project_config.dart`, `folder_session_config.dart` |
 | `CoreConfig.withDeferred` при перезагрузке | подстановка: отложенные провайдеры, серверы MCP, `permissions`, `agent.default_model` берутся из прежнего снимка, остальное — из нового; значения для сравнения — `plan.appliedValues` | `core_config.dart`, `config_reload_plan.dart` |
-| MCP-серверы `session/new` и конфигурации | не слои: `_planMcp` ставит серверы конфигурации, затем серверы клиента; клиентский сервер с тем же именем заменяет серверный целиком, дубликаты и пустые имена пропускаются (`mcp.server.skipped`) | `agent_runtime.dart`: `_planMcp` |
+| MCP-серверы `session/new` и конфигурации | не слои: `SessionMcpServers._plan` ставит серверы конфигурации, затем серверы клиента; клиентский сервер с тем же именем заменяет серверный целиком, дубликаты и пустые имена пропускаются (`mcp.server.skipped`) | `session_mcp_servers.dart`: `_plan` |
 | `config get --layer merged` | не `mergeLayers`: берёт поддерево слоя-победителя ключа (старшего слоя, где ключ задан), без правил доверия и без группы провайдера | `codelab_agent_io/lib/src/cli/config_commands.dart` (`ConfigGetLayer.merged`); пример 2 и пример слияния ниже |
 | `ConfigWriter.validateCandidate` | собирает те же слои с текстом-кандидатом вместо файла и зовёт тот же `fromLayers`; отдельного слияния нет | `config_loader.dart` |
 
@@ -439,7 +439,7 @@ reloadConfig() -> ConfigApplyReport
   8. _applied = _Applied(config: merged, stream, catalog, values: plan.appliedValues,
                          host: previous.host)                      // одна атомарная замена; HostSettings прежние
   9. _notifySessions(previous, next)                               // список моделей изменился → ModelOptionsChanged
- 10. session._applyConfigMcp() для живых сессий                    // серверы MCP из конфига
+ 10. session._mcpUpdates.applyConfig() для живых сессий            // серверы MCP из конфига
  11. лог: config.reload.restart_required(keys), config.reload.applied(keys, restart_required) или config.reload.noop
      return ConfigApplyReport(outcome, changedKeys, restartRequiredKeys)
 ```

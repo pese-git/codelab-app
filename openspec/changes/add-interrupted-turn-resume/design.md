@@ -6,7 +6,7 @@
 - между инструментами пакета;
 - во время инструмента.
 
-При открытии сессии `_Session._heal` (`packages/dart/codelab_agent_core/lib/src/runtime/agent_runtime.dart`, `_heal`) делает три вещи:
+При открытии сессии `SessionRecovery.heal` (`packages/dart/codelab_agent_core/lib/src/runtime/session_recovery.dart`) делает три вещи:
 
 - дописывает синтетические `toolResult` с `outcome: interrupted`;
 - закрывает записи прерванных субагентов `failed`/`interrupted`;

@@ -234,6 +234,12 @@ final class SessionBridge {
   /// вернулся.
   TurnEnded? _ended;
 
+  /// Ядро начало ход текущего `prompt` (`TurnStarted` получен).
+  ///
+  /// Отличает гонку «сессию закрыли до начала хода» от сбоя идущего хода:
+  /// второй остаётся в логе ошибкой, даже если сессию закрывают.
+  var _turnStarted = false;
+
   void _finishTurn(Completer<TurnEnded> turn) {
     final ended = _ended;
     _ended = null;
@@ -241,7 +247,9 @@ final class SessionBridge {
       return;
     }
     if (ended == null) {
-      turn.completeError(StateError('the turn ended without TurnEnded'));
+      final error = StateError('the turn ended without TurnEnded');
+      _logTurnFailed(error, StackTrace.current);
+      turn.completeError(error);
       return;
     }
     if (_turnMoved) {
@@ -250,6 +258,16 @@ final class SessionBridge {
     }
     turn.complete(ended);
   }
+
+  /// Пишется здесь, а не роутером: после `session/cancel` клиент получает
+  /// `cancelled`, и до лога роутера ошибка не доходит.
+  void _logTurnFailed(Object error, StackTrace stack) => _logger.log(
+    LogLevel.error,
+    'acp.turn.failed',
+    fields: {'session_id': _id.value},
+    error: error,
+    stack: stack,
+  );
 
   /// Соединение-владелец закрыто, а сессия ещё не переподключена.
   bool get detached => _detached;
@@ -430,9 +448,15 @@ final class SessionBridge {
 
   /// Запускает ход и ждёт его итога; ответ — по §13.8, сбой хода —
   /// `AcpRequestError` `-32603`.
+  ///
+  /// Сессию могут закрыть или удалить, пока ядро ждёт фоновое сжатие или
+  /// смену MCP-серверов: хода и `TurnEnded` тогда нет. Ответ — `-32002`, как
+  /// у `session/load` в той же гонке (DEL-2), а после `session/cancel` —
+  /// `cancelled` (ACP-5).
   Future<acp.PromptResponse> prompt(List<ContentBlock> content) async {
     final turn = _turn = Completer<TurnEnded>();
     _turnEnded = false;
+    _turnStarted = false;
     _closed.clear();
     _failure = null;
     _ended = null;
@@ -457,13 +481,16 @@ final class SessionBridge {
           .then<void>(
             (_) => _finishTurn(turn),
             onError: (Object error, StackTrace stack) {
-              _logger.log(
-                LogLevel.error,
-                'acp.turn.failed',
-                fields: {'session_id': _id.value},
-                error: error,
-                stack: stack,
-              );
+              if (session.isClosed && !_turnStarted) {
+                // Штатная гонка с закрытием, а не сбой хода.
+                _logger.log(
+                  LogLevel.info,
+                  'acp.prompt.rejected',
+                  fields: {'session_id': _id.value, 'reason': 'sessionClosed'},
+                );
+              } else {
+                _logTurnFailed(error, stack);
+              }
               if (!turn.isCompleted) {
                 turn.completeError(error, stack);
               }
@@ -471,7 +498,18 @@ final class SessionBridge {
           ),
     );
     try {
-      final ended = await turn.future;
+      final TurnEnded ended;
+      try {
+        ended = await turn.future;
+      } on Object {
+        if (_cancelRequested) {
+          return const acp.PromptResponse(stopReason: acp.StopReason.cancelled);
+        }
+        if (session.isClosed && !_turnStarted) {
+          throw AcpRequestError.notFound('Session not found: ${_id.value}');
+        }
+        rethrow;
+      }
       return turnResponse(
         ended,
         failure: _failure,
@@ -1250,6 +1288,7 @@ final class SessionBridge {
           _closed.add(toolCallId);
         }
       case TurnStarted(:final turnId):
+        _turnStarted = true;
         _usage.turnStarted(turnId);
       case StepEnded():
         // Снимок `step` — только если шаг учтён: шаг вне хода кадра не даёт

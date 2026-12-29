@@ -123,7 +123,7 @@ composeSystemPrompt(inputs) -> String                     // compose.dart: compo
 | смена агента | `_setAgentNow` → новые `tools` и `_compose`; во время хода ждёт границы шага | следующий ход или граница шага | `_setAgentNow`, `_takeStepUpdate` |
 | смена модели | промпт **не пересобирается**: в `PromptInputs` модели нет. Модель влияет на окно и на видимость инструмента `agent` (схемы) | следующий ход или граница шага | `_apply`, `_recheckSubagents` |
 | перезагрузка конфигурации | промпт не пересобирается; `compaction.*` и окно подхватываются с границы хода. Файлы проекта и навыки не перечитываются | граница хода | `_refreshSettings`, `_afterSettingsReloaded` |
-| изменение набора MCP | `_applyMcpUpdate` / `_mcp.refresh` → `tools` и `_compose` (секция `mcp`) | граница шага; между ходами — перед ходом | `_applyMcpUpdate`, `_takeStepUpdate` |
+| изменение набора MCP | `_applyMcpUpdate` / `SessionMcpUpdates` (замена, ручное действие) → `_syncAgentTools`: `tools` и `_compose` (секция `mcp`) | граница шага; между ходами — перед ходом | `_applyMcpUpdate`, `_takeStepUpdate` |
 
 Если нужное изменение пришло во время хода, оно не вмешивается в идущий запрос. Цикл хода берёт его на границе шага: `prepareNextStep` возвращает `StepUpdate` с моделью, схемами и промптом, а `_Turn._apply` подменяет `_context`. Пока набор инструментов не менялся, `StepUpdate.systemPrompt` пуст, и смена режима посреди хода доходит до модели только со следующего хода.
 
@@ -137,10 +137,10 @@ composeSystemPrompt(inputs) -> String                     // compose.dart: compo
 loadSession(id)                                           // agent_runtime.dart: loadSession
   1. snapshot = store.open(id)
   2. _open(...)                                           // создаёт Agent, системный промпт и инструменты
-  3. _heal()                                              // ремонт прерванного хода: healInterruptedTurn
+  3. SessionRecovery.heal()                               // ремонт прерванного хода: healInterruptedTurn
   4. history = buildLlmContext(snapshot, skills, skillsConfig)   // _restoreHistory
   5. _restoreAgent(agent из config_change)                // может пересобрать промпт и схемы
-  6. _adoptProjection(history, transcript: true)          // Agent.replaceTranscript(_withModel(messages)) и якорь сжатия
+  6. SessionCompaction.adoptLoaded(history)               // Agent.replaceTranscript(_withModel(messages)) и якорь сжатия
 ```
 
 `buildLlmContext` — чистая функция снимка журнала (`lib/src/session/projections.dart`). Она берёт активную ветку и «вырезает» то, что видит модель:
@@ -242,7 +242,7 @@ context = LlmContext(
 
 ### Шаг 4. Оценка размера и окно модели
 
-Размер контекста нужен четырём потребителям: проверке перед запросом (`preflight`), событию `ModelRequested.estimatedTokens`, заполнению `StepEnded.context` и проверке после хода (`afterTurn`). Все они считают его одной функцией сессии `_estimate`, поэтому числа совпадают (CMP-11).
+Размер контекста нужен четырём потребителям: проверке перед запросом (`preflight`), событию `ModelRequested.estimatedTokens`, заполнению `StepEnded.context` и проверке после хода (`afterTurn`). Все они считают его одной оценкой с якорем сжатия (`SessionCompaction.estimate`), поэтому числа совпадают (CMP-11).
 
 ```text
 estimateContextTokens(messages, systemPrompt, tools, compaction?) -> int     // estimate.dart
@@ -415,7 +415,7 @@ toolResult  toolCallId: call_1, toolName: read, isError: false,
 
 ### Вход и выход
 
-Сжатие заменяет давнюю часть истории резюме. Реализация — `lib/src/compaction/`, вызовы — в `AgentRuntimeImpl` (`lib/src/runtime/agent_runtime.dart`) и в цикле хода (`lib/src/loop/agent_loop.dart`).
+Сжатие заменяет давнюю часть истории резюме. Реализация — `lib/src/compaction/`, вызовы — в `SessionCompaction` (`lib/src/runtime/session_compaction.dart`) и в цикле хода (`lib/src/loop/agent_loop.dart`).
 
 | | |
 |---|---|
@@ -423,7 +423,7 @@ toolResult  toolCallId: call_1, toolName: read, isError: false,
 | **Выход** | `CompactionOutcome`: `Compacted(record, tokensBefore, tokensAfter)`, `NothingToCompact(reason)` или `CompactionFailed(error)`; отмена — исключение `CancelledException` |
 | **В журнале** | запись `compaction` (`summary`, `firstKeptId`, `tokensBefore`, `tokensAfter`, `details`); при отброшенном, но оплаченном проходе — запись `custom` `codelab.compaction_discarded` |
 | **События** | `ContextCompacted` (сжатие записано); `CompactionDiscarded` (оплачено, но не записано); `AgentError(cls: compaction)` при сбое |
-| **Лог** | `compaction.done`, `compaction.skipped`, `compaction.failed`, `compaction.anchor` (debug), `skills.reattached` |
+| **Лог** | `compaction.done`, `compaction.skipped`, `compaction.cancelled`, `compaction.failed`, `compaction.anchor` (debug), `skills.reattached` |
 
 Журнал только растёт: записи до среза остаются в файле и в реплее `session/load`, а контекст модели строит проекция `buildLlmContext` (CMP-2).
 
@@ -451,10 +451,10 @@ flowchart TD
 
 | Триггер | Условие | Как идёт | Где в коде |
 |---|---|---|---|
-| `afterTurn` | ход закончился `completed` или `maxTokens`, capability `compaction` включена, оценка больше порога `окно − reserveTokens` | в фоне: `_compactAfterTurn` запускает `_runBackground`; следующий `prompt()` ждёт её; после `cancelled` и `failed` не запускается | `_compactAfterTurn`, `prompt` |
-| `preflight` | оценка payload шага больше окна (не порога) | один аварийный вызов за ход; транскрипт хода заменяется проекцией журнала, запрос повторяется | `_Turn._request`, `_emergency` |
+| `afterTurn` | ход закончился `completed` или `maxTokens`, capability `compaction` включена, оценка больше порога `окно − reserveTokens` | в фоне: `SessionCompaction.afterTurn` запускает `_runBackground`; следующий `prompt()` ждёт её, а его отмена её прерывает; после `cancelled` и `failed` и у закрывающейся сессии не запускается | `SessionCompaction.afterTurn`, `prompt` |
+| `preflight` | оценка payload шага больше окна (не порога) | один аварийный вызов за ход; транскрипт хода заменяется проекцией журнала, запрос повторяется | `_Turn._request`, `SessionCompaction.emergency` |
 | `overflow` | провайдер ответил `errorClass: overflow`, ответ ещё не начался | то же, один повтор того же шага | `_Turn._request` |
-| `manual` | `/compact [указание]`, capability включена | вне хода, под слотом хода; указание `focus` попадает в промпт резюме | `_compactNow` |
+| `manual` | `/compact [указание]`, capability включена | вне хода, под слотом хода; указание `focus` попадает в промпт резюме | `SessionCompaction.compactNow` |
 
 Правила общие для триггеров:
 
@@ -570,7 +570,7 @@ compact(writer, trigger, summarize, settings, window, systemPrompt, tools, ..., 
 - **Шаг 6.** Отмена, пришедшая, пока модель отвечала, не должна оставить запись.
 - **Шаги 8–9.** Запись, которая не уменьшает оценку, только заменила бы дословный текст пересказом (CMP-10). Проверка идёт после выбора навыков и до записи; навыки ради выигрыша не выбрасываются. Суммаризатор здесь уже оплачен, поэтому вместо записи `compaction` пишется запись учёта (CMP-13), см. ниже.
 - **Шаги 10–11.** Пока суммаризатор отвечал, сессия могла записать смену режима, модели, `effort` или агента. `appendWith` строит запись по текущему листу (CMP-12): записи состояния между листами допустимы (`_isStateRecord`: `model_change`, `mode_change`, `config_change`, `session_info`), любая другая запись даёт `stale`. Сейчас `stale` недостижим, и при появлении пишется `warning` как сигнал о новом пути записи. Запись идёт с `durable: true`, то есть с `fsync`.
-- **Шаг 12.** `onCompacted` вызывается до `ContextCompacted`: к моменту, когда подписчик видит событие, транскрипт и якорь сессии уже новые (R3). Транскрипт и якорь меняются в одном синхронном методе `_adoptProjection`.
+- **Шаг 12.** `onCompacted` вызывается до `ContextCompacted`: к моменту, когда подписчик видит событие, транскрипт и якорь сессии уже новые (R3). Транскрипт и якорь меняются в одном синхронном методе `SessionCompaction._adopt`.
 - **Шаг 13.** Пока `after` выше порога, идёт следующий проход, всего не больше трёх (`maxCompactionPasses`). `NothingToCompact` или `CompactionFailed` следующего прохода не отменяют уже записанное: результатом остаётся `Compacted` прошлого прохода.
 
 #### Точка среза: `findCutPoint`
@@ -887,7 +887,7 @@ compaction.done    info   {trigger: afterTurn, pass: 1, tokens_before: 13033, to
 | срез пришёлся бы на результат инструмента | сдвигается вперёд к ближайшему `user` или `assistant`; пара вызов–результат не разрывается (CMP-1) | `_isBoundary`, шаг 4 |
 | последний ход пользователя больше `keepRecentTokens` и перед ним нечего сжимать | срез внутри хода, `splitTurn = true`, слова пользователя цитируются дословно (CMP-7) | шаг 5, `_userText` |
 | модель суммаризатора вернула ошибку или пустое резюме | `CompactionFailure` → лог `compaction.failed`, `AgentError(cls: compaction)`; журнал и транскрипт не меняются (CMP-3) | `ask`, `compact` |
-| отмена, пока модель отвечает | `CancelledException`; записи нет; фоновое `afterTurn` проглатывает её без ошибки, аварийное сжатие трактует как «не помогло» | `ask`, `_runBackground`, `_compactEmergency` |
+| отмена, пока модель отвечает | `CancelledException`; записи нет; фоновое `afterTurn` пишет лог `compaction.cancelled` без ошибки, аварийное сжатие трактует как «не помогло» | `ask`, `_runBackground`, `_compactEmergency` |
 | отмена пришла, когда запись стояла в очереди писателя | запись не пишется, `CancelledException`; учёта нет (CMP-3) | `appendWith`, шаг 10 |
 | резюме не уменьшает оценку (`after >= before`) | запись `compaction` не пишется; пишется учёт `codelab.compaction_discarded`, событие `CompactionDiscarded`, результат `NothingToCompact("no reduction")` (CMP-10, CMP-13) | `compact`, шаг 9 |
 | в журнале появилась запись не состояния, пока шло резюме | `stale`: запись не пишется, учёт пишется; лог `warning` (CMP-12) | `_blockingBetween` |

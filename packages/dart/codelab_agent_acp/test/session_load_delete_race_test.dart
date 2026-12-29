@@ -1,16 +1,21 @@
 import 'dart:async';
 
+import 'package:codelab_acp_protocol/codelab_acp_protocol.dart'
+    show JsonRpcResponse;
 import 'package:codelab_agent_core/codelab_agent_core.dart';
+import 'package:codelab_agent_core/testing.dart';
 import 'package:test/test.dart';
 
+import 'support/background_support.dart' show textStep;
 import 'support/server_harness.dart';
 
-/// Гонка `session/load` и `_codelab/session/delete` (DEL-2; design.md change
-/// `add-session-management-actions`, D5).
+/// Гонки `session/load` и `session/prompt` с `_codelab/session/delete`
+/// (DEL-2; design.md change `add-session-management-actions`, D5).
 ///
-/// Почему отдельный файл: окно гонки — между возвратом `runtime.loadSession`
-/// и регистрацией моста в реестре сервера; его не получить сценарием через
-/// провод, поэтому тест вклинивает удаление ровно в этот момент рантайм-прокси.
+/// Почему отдельный файл: все окна узкие, и их держит сам тест. Окно между
+/// возвратом `runtime.loadSession` и регистрацией моста сценарием через
+/// провод не получить, поэтому удаление вклинивает рантайм-прокси; ожидание
+/// замены MCP-серверов и фонового сжатия держат `Completer`-ы.
 void main() {
   ServerHarness? h;
 
@@ -118,6 +123,120 @@ void main() {
     expect(h!.store.inner.textOf(SessionId(sessionId)), isNull);
     final prompt = await h!.prompt(sessionId, 'hi');
     expect(prompt.errorCode, -32002);
+  });
+
+  group('session/prompt ждёт фоновое сжатие', () {
+    late ScriptedStreamFunction model;
+    late Completer<void> summaryGate;
+    late String sessionId;
+
+    /// Два хода, после второго запрос резюме висит до [summaryGate]; третий
+    /// `session/prompt` ждёт его и ещё не начал ход.
+    Future<Future<JsonRpcResponse>> waitingPrompt() async {
+      summaryGate = Completer<void>();
+      h = await ServerHarness.start(
+        defaultModel: ModelRef(
+          provider: 'scripted',
+          id: 'small',
+          api: ProviderApi.openaiChat,
+          baseUrl: Uri.parse('http://localhost:8080/v1'),
+          contextWindow: 16384,
+          maxOutputTokens: 4096,
+        ),
+        provider: (clock, logger) {
+          model = ScriptedStreamFunction.fromJson({
+            'steps': [
+              textStep('a' * 8000),
+              textStep('b' * 36000),
+              textStep('## Open user requests\n- none'),
+              textStep('third answer'),
+            ],
+          }, clock: clock);
+          return (model_, context, {cancel}) {
+            final inner = model.call(model_, context, cancel: cancel);
+            if (!(context.cacheKey ?? '').endsWith(':summary')) {
+              return inner;
+            }
+            final out = AssistantMessageEventStream();
+            unawaited(
+              summaryGate.future
+                  .then((_) => inner.forEach(out.push))
+                  .whenComplete(out.end),
+            );
+            return out;
+          };
+        },
+      );
+      await h!.initialize(
+        clientCapabilities: {
+          '_meta': {
+            'codelab': {
+              'sessionActions': {'version': 1},
+            },
+          },
+        },
+      );
+      sessionId = await h!.newSession(cwd: cwd);
+      await h!.prompt(sessionId, 'first');
+      await h!.prompt(sessionId, 'second');
+      await pumpEventQueue();
+      expect(model.requests, hasLength(3), reason: 'резюме запрошено');
+      final third = h!.prompt(sessionId, 'third');
+      await pumpEventQueue();
+      return third;
+    }
+
+    Future<JsonRpcResponse> delete() => h!.client.request(
+      '_codelab/session/delete',
+      {'sessionId': sessionId, 'cwd': cwd},
+    );
+
+    test('удаление: prompt получает -32002, модель больше не вызывается, '
+        'сбоя в логе нет', () async {
+      final third = await waitingPrompt();
+      final deleting = delete();
+      await pumpEventQueue();
+      summaryGate.complete();
+
+      expect((await deleting).errorCode, isNull);
+      expect((await third).errorCode, -32002);
+      await pumpEventQueue();
+      expect(model.requests, hasLength(3));
+      expect(h!.store.inner.textOf(SessionId(sessionId)), isNull);
+      expect(h!.logger.eventsOf('acp.turn.failed'), isEmpty);
+      expect(
+        h!.logger.eventsOf('acp.prompt.rejected').single.fields['reason'],
+        'sessionClosed',
+      );
+      expect((await h!.prompt(sessionId, 'fourth')).errorCode, -32002);
+    });
+
+    test(
+      'session/cancel, затем удаление: stopReason cancelled (ACP-5)',
+      () async {
+        final third = await waitingPrompt();
+        await h!.client.notify('session/cancel', {'sessionId': sessionId});
+        await pumpEventQueue();
+        final deleting = delete();
+        await pumpEventQueue();
+        summaryGate.complete();
+
+        expect((await deleting).errorCode, isNull);
+        expect((await third).resultMap['stopReason'], 'cancelled');
+        expect(model.requests, hasLength(3));
+      },
+    );
+
+    test('остановка сервера: stopReason cancelled (ACP-5)', () async {
+      final third = await waitingPrompt();
+      final stopping = h!.server.shutdown(grace: Duration.zero);
+      await pumpEventQueue();
+      summaryGate.complete();
+
+      expect((await third).resultMap['stopReason'], 'cancelled');
+      await stopping;
+      expect(model.requests, hasLength(3));
+    });
   });
 }
 

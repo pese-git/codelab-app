@@ -201,9 +201,9 @@ final response = acp.acpXxx.decodeResult(raw);
 | `acp.path.unrepresentable` | warning | исходящий путь не представим в форме хоста | `field`, `session_id`; путь в лог не пишется |
 | `mcp.server.skipped` | info | сервер из запроса пропущен | `session_id`, `server`, `transport`, `reason` |
 | `mcp.servers.replace_failed` | warning | сбой замены серверов при `session/load` | `session_id`, `error` |
-| `acp.prompt.rejected` | info | `session/prompt` во время хода | `session_id`, `reason` |
+| `acp.prompt.rejected` | info | `session/prompt` во время хода (`turnActive`) или сессию закрыли, пока запрос ждал начала хода (`sessionClosed`) | `session_id`, `reason` |
 | `acp.cancel`, `acp.cancel.no_turn` | info | `session/cancel` с ходом и без | `session_id` |
-| `acp.turn.failed` | error | `AgentSession.prompt` бросил исключение | `session_id` |
+| `acp.turn.failed` | error | `AgentSession.prompt` бросил исключение (кроме `sessionClosed` выше) или вернулся без `TurnEnded` | `session_id` |
 | `acp.session.detached` | info | соединение закрыто во время хода или `session/load` идущего хода завершился ошибкой | `session_id`, `grace_ms` |
 | `acp.session.load_abandoned` | info | соединение закрылось до того, как его `session/load` подхватил сессию: ход или сессия остаются следующему клиенту | `session_id`, `request_id` |
 | `acp.session.reconnected` | info | ход пережил переподключение | `session_id` |
@@ -269,7 +269,7 @@ final response = acp.acpXxx.decodeResult(raw);
 ### `Session not found`
 
 **Симптом.** `-32002 Session not found: <id>`.
-**Причина.** При `data.codelab.reason: "sessionNotOwned"` сессия открыта, но запрос пришёл не от активного владельца. Проверьте, какое соединение последним выполнило `session/load` ([мост сессии](02-session-bridge.md)). Другая возможная причина — сервер не знает `sessionId`: процесс перезапущен, сессия не открыта в этом сервере, а `session/prompt` и опции работают только с открытыми. Для закрытой сессии нужен `session/load`; он, в свою очередь, возможен, если профиль включил `sessionPersistence`.
+**Причина.** При `data.codelab.reason: "sessionNotOwned"` сессия открыта, но запрос пришёл не от активного владельца. Проверьте, какое соединение последним выполнило `session/load` ([мост сессии](02-session-bridge.md)). Другая возможная причина — сервер не знает `sessionId`: процесс перезапущен, сессия не открыта в этом сервере, а `session/prompt` и опции работают только с открытыми. Ещё одна причина — сессию удалили, пока `session/prompt` ждал начала хода (лог `acp.prompt.rejected`, `reason: sessionClosed`). Для закрытой сессии нужен `session/load`; он, в свою очередь, возможен, если профиль включил `sessionPersistence`.
 **Что сделать.** Сначала `session/new` или `session/load`. Если `loadSession: false` в ответе `initialize`, журнал сессий хост не хранит.
 
 ### `Turn failed: …`

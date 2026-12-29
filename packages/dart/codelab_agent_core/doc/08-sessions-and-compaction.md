@@ -14,6 +14,7 @@
 |---|---|
 | `lib/src/session/` | записи журнала, дерево, разбор и ремонт, писатель, проекции, порт `SessionStore`, `MemorySessionStore` |
 | `lib/src/compaction/` | оценка токенов, пороги, точка среза, суммаризатор, компактор |
+| `lib/src/runtime/session_compaction.dart` | когда сжимать, якорь оценки, приём итога в транскрипт |
 | `packages/dart/codelab_agent_io/lib/src/session/` | `JsonlSessionStore`: файлы на диске, очередь записи, `fsync`, карантин, индекс списка |
 
 Деление на пакеты нарочное. Разбор журнала, дерево, ремонт «в памяти» и проекции живут в чистом ядре. Хранилище отвечает только за байты: дописать строку, прочитать всё, перечислить журналы. Поэтому файл на диске, `MemorySessionStore` и будущие хранилища (документы мобильного приложения, IndexedDB) ведут себя одинаково и проходят один контрактный набор тестов.
@@ -205,7 +206,7 @@ sequenceDiagram
 
 Если процесс упал между вызовом инструмента и записью результата, в последнем ответе ассистента остаются вызовы без `toolResult`. Модель с таким хвостом не примут многие провайдеры, а повторять вызов нельзя: `exec` или `write` могли выполниться наполовину.
 
-`_Session._heal` (`lib/src/runtime/agent_runtime.dart`) вызывается сразу после `open()`, до реплея и до первого нового шага:
+`SessionRecovery.heal` (`lib/src/runtime/session_recovery.dart`) вызывается сразу после `open()`, до реплея и до первого нового шага:
 
 1. `findInterruptedCalls` находит вызовы последнего ответа ветки без результата.
 2. `healInterruptedTurn` строит для каждого синтетическую запись `toolResult` с `outcome: interrupted`, `isError: true` и фиксированным текстом `interruptedResultText` (он просит перечитать состояние перед повтором).
@@ -254,7 +255,7 @@ sequenceDiagram
 
 ### Восстановление после сбоя
 
-Если агент упал, пока задача работала, журнал остаётся с `running` без итога. `AgentRuntime.loadSession` вызывает `_recoverJobs` сразу после лечения прерванного хода, до выдачи сессии, и делает это даже у сессии без фонового режима (`jobs.enabled: false`, `serve`): процесс-сирота остаётся, пока его никто не проверил. Логика — в `lib/src/jobs/job_recovery.dart`.
+Если агент упал, пока задача работала, журнал остаётся с `running` без итога. `AgentRuntime.loadSession` вызывает `SessionRecovery.recoverJobs` сразу после лечения прерванного хода, до выдачи сессии, и делает это даже у сессии без фонового режима (`jobs.enabled: false`, `serve`): процесс-сирота остаётся, пока его никто не проверил. Логика — в `lib/src/jobs/job_recovery.dart`.
 
 Для каждой задачи, чья последняя запись `running`, ядро решает по порядку (`_decide`):
 
@@ -298,7 +299,7 @@ sequenceDiagram
     st-->>rt: SessionSnapshot с ремонтом
     rt->>rt: buildLlmContext: модель, режим, effort
     rt->>s: открыть сессию над снимком
-    rt->>s: _heal: прерванные вызовы
+    rt->>s: heal: прерванные вызовы
     rt->>s: восстановить историю и якорь сжатия
     acp->>s: replay
 ```
@@ -344,10 +345,10 @@ sequenceDiagram
 
 | Триггер | Когда | Где вызывается |
 |---|---|---|
-| `afterTurn` | после `TurnEnded` со `completed` или `maxTokens`, если оценка выше порога | `_Session._compactAfterTurn`: в фоне, следующий `prompt()` дожидается завершения |
-| `preflight` | оценка payload шага выше самого окна | аварийный путь цикла, `_emergency` |
+| `afterTurn` | после `TurnEnded` со `completed` или `maxTokens`, если оценка выше порога | `SessionCompaction.afterTurn` (`lib/src/runtime/session_compaction.dart`): в фоне, следующий `prompt()` дожидается завершения, а его отмена прерывает сжатие |
+| `preflight` | оценка payload шага выше самого окна | аварийный путь цикла, `SessionCompaction.emergency` |
 | `overflow` | провайдер ответил `errorClass: overflow` | то же, затем один повтор шага |
-| `manual` | команда `/compact [focus]` | `_compactNow`, вне хода; `focus` только здесь |
+| `manual` | команда `/compact [focus]` | `SessionCompaction.compactNow`, вне хода; `focus` только здесь |
 
 После `cancelled` и `failed` фоновое сжатие не запускается. В одном ходу `preflight` и `overflow` вместе вызывают сжатие не больше одного раза (CMP-8): второе переполнение завершает ход `TurnEnded(failed)`. Ошибка фонового сжатия не теряется: `compaction.failed` в лог и `AgentError(cls: compaction)` в события: ошибки фоновых операций не теряются (`AGENTS.md` §12).
 

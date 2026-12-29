@@ -943,6 +943,30 @@ void main() {
     expect(store.inner.textOf(sid), before);
   });
 
+  test(
+    'отмена во втором проходе: запись первого прохода остаётся (CMP-3)',
+    () async {
+      await journal(longChain());
+      final source = CancelTokenSource();
+      var calls = 0;
+      await expectLater(
+        run((request, cancel) async {
+          if (++calls == 2) {
+            source.cancel(const UserCancel());
+            throw const CancelledException(UserCancel());
+          }
+          return summaryOf('first');
+        }, cancel: source.token),
+        throwsA(isA<CancelledException>()),
+      );
+
+      expect(calls, 2);
+      final record = store.appended.single.record as CompactionRecord;
+      expect(record.summary, 'first');
+      expect(events.whereType<ContextCompacted>(), hasLength(1));
+    },
+  );
+
   test('a cancel right after the summary writes nothing', () async {
     await journal(twoTurns());
     final before = store.inner.textOf(sid);

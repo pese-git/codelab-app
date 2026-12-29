@@ -411,4 +411,56 @@ void main() {
       expect(t.mcp.sessions.single.closed, 1);
     });
   });
+
+  test('отмена prompt, который ждёт замену: замена доводится до конца, ход '
+      'cancelled без запроса к модели', () async {
+    final mcp = FakeMcpConnector(toolsOf: (r) => _toolsOf(r.servers));
+    final h = harness([textStep('не должен понадобиться')], mcp: mcp);
+    final session = await open(h, [_stdio('a')]);
+    final gate = mcp.sessions.single.replaceGate = Completer<void>();
+    final replaced = session.setMcpServers([_stdio('b')]);
+    final source = CancelTokenSource();
+    var returned = false;
+    final turn = session
+        .prompt([const TextContent('go')], cancel: source.token)
+        .whenComplete(() => returned = true);
+    await pumpEventQueue();
+
+    source.cancel();
+    await pumpEventQueue();
+    expect(returned, isFalse, reason: 'ожидание замены не сокращается');
+
+    gate.complete();
+    await replaced;
+    expect((await turn).reason, TurnEndReason.cancelled);
+    expect(h.model.requests, isEmpty);
+  });
+
+  test(
+    'close(), пока prompt() ждёт замену серверов: ход не начинается',
+    () async {
+      final mcp = FakeMcpConnector(toolsOf: (r) => _toolsOf(r.servers));
+      final h = harness([textStep('не должен понадобиться')], mcp: mcp);
+      final session = await open(h, [_stdio('a')]);
+      final gate = mcp.sessions.single.replaceGate = Completer<void>();
+      final replaced = session.setMcpServers([_stdio('b')]);
+      final rejected = expectLater(
+        session.prompt([const TextContent('go')]),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            'the session is closed',
+          ),
+        ),
+      );
+      await pumpEventQueue();
+
+      final closing = session.close();
+      gate.complete();
+      await Future.wait([replaced, closing, rejected]);
+
+      expect(h.model.requests, isEmpty);
+    },
+  );
 }

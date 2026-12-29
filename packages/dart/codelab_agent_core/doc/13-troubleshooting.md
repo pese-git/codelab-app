@@ -88,7 +88,7 @@ info host.plan {"profile":"agent-serve","tools":["read","write","edit",…,"sear
 
 **Симптом.** У модели нет параметра `run_in_background` у `exec` и инструментов `job_output`, `job_kill`; в результате таймаута нет строки про `run_in_background`. Или инструмент отвечает `Background commands are not available in this environment.` / `Background commands are not available: the session is closing.`
 
-**Причина.** Фон включается один раз при открытии корневой сессии (`_backgroundOffReason`, `lib/src/runtime/agent_runtime.dart`). Если профиль допускает фон, но сессия его не получила, ядро пишет `job.session_off` (`info`) с полем `reason`:
+**Причина.** Фон включается один раз при открытии корневой сессии (`_backgroundOffReason`, `lib/src/runtime/session_jobs.dart`). Если профиль допускает фон, но сессия его не получила, ядро пишет `job.session_off` (`info`) с полем `reason`:
 
 | `reason` | Что значит | Что сделать |
 |---|---|---|
@@ -106,7 +106,7 @@ info host.plan {"profile":"agent-serve","tools":["read","write","edit",…,"sear
 
 **Симптом.** Агент упал или был убит, пока фоновая команда работала; после перезапуска модель получает уведомление `The background command stopped being tracked…` со статусом `interrupted`, а процесс команды (`npm run dev`, `flutter run`) всё ещё занимает порт. В уведомлении может стоять `It may still be running (pid N).` или `It may still be running.` без pid.
 
-**Причина.** Восстановление при открытии сессии (`_recoverJobs`, `lib/src/jobs/job_recovery.dart`) завершает только процесс, который опознан по записи `job`: тот же `host`, живой pid и время старта, совпадающее с `procStart` до секунды. Исход виден в поле `recovery` записи `interrupted` и в логе `job.recovery` (`action`):
+**Причина.** Восстановление при открытии сессии (`SessionRecovery.recoverJobs`, `lib/src/runtime/session_recovery.dart`; проба — `lib/src/jobs/job_recovery.dart`) завершает только процесс, который опознан по записи `job`: тот же `host`, живой pid и время старта, совпадающее с `procStart` до секунды. Исход виден в поле `recovery` записи `interrupted` и в логе `job.recovery` (`action`):
 
 | `action` | Что значит | Что сделать |
 |---|---|---|

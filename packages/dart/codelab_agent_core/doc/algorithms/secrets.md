@@ -324,7 +324,7 @@ target(model, cancel) -> StreamFunction
 
 ```text
 attempt(server)                                             // перед КАЖДОЙ попыткой подключения
-  // codelab_agent_mcp/lib/src/connector.dart: _connectOnce; core/runtime/agent_runtime.dart: _expandServerSecrets
+  // codelab_agent_mcp/lib/src/connector.dart: _connectOnce; core/runtime/mcp_server_secrets.dart: _expandServerSecrets
   1. server.blockedReason != null (HTTP-сервер проектного слоя с привязкой к другому адресу):
          failed с этим текстом; ни хранилище, ни сеть не трогаются
   2. серверы клиента (session/new) и серверы без шаблонов: раскрытие не вызывается
@@ -451,7 +451,7 @@ openTransport(profile: WebSocketProfile)
 | значения секретов в процессе агента | порядок источников, кэш | `SecretResolver` | `core/secrets/secret_resolver.dart` |
 | ссылки в конфигурации | разбор `${secret:…}` | `expandEnvironment`, `_Builder._interpolate` | `core/config/interpolate.dart`, `core/config/resolve.dart` |
 | ключ и заголовки провайдера | разрешение при первом запросе | `createRoutedStreamFunction` | `core/llm/provider_factory.dart` |
-| `env` и заголовки MCP | раскрытие перед каждой попыткой | `AgentRuntime._secretExpander` | `core/runtime/agent_runtime.dart` |
+| `env` и заголовки MCP | раскрытие перед каждой попыткой | `mcpSecretExpander` | `core/runtime/mcp_server_secrets.dart` |
 | состояние ссылок | проверка без значений | `config check` | `io/cli/config_commands.dart` |
 | перенос литералов | запись секретов, правка конфига | `SecretMigrator` | `io/secrets/secret_migrator.dart` |
 | токен профиля | ссылка → значение | `ProfileSecretSource` | `client/connection/profile_token_ref.dart` |

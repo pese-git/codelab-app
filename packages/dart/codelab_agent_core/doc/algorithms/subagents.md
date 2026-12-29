@@ -73,7 +73,7 @@ T3. types = byName отсортирован по имени                // с
 T4. определение проекта заменяет пользовательское с тем же именем;
     два файла с одним именем в одном каталоге отбрасываются оба
 
-// runtime/agent_runtime.dart: _open (сборка сессии)
+// runtime/agent_runtime.dart: _open → _registerSubagents (сборка сессии)
 T5. if settings.subagents.enabled:
         manager = SubagentManager(tree: SubagentTree(limits: () => settings.subagents), …)
         registry.register(SubagentTool(manager, types, maxDepth: снимок max_depth,
@@ -679,7 +679,7 @@ M3. return root.apply(op, SubagentActor(subagentId),
 | id потомка | `sub_` и 8 символов `[0-9a-z]` | `SubagentTool.present` |
 | строка активности в прогрессе | не длиннее 60 символов | `SubagentTool.progressLine` |
 | предпросмотр отчёта в `SubagentFinished` | 200 символов | `SubagentManager._finish` |
-| глубина лечения журналов потомков | не больше 3 уровней (`_maxHealDepth`) | `agent_runtime.dart` |
+| глубина лечения журналов потомков | не больше 3 уровней (`_maxHealDepth`) | `session_recovery.dart` |
 
 Ключи следующих этапов (`background`, `follow_ups`) в схему конфигурации не входят.
 

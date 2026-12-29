@@ -13,6 +13,9 @@ final class RecordingStore implements SessionStore {
   /// While `true`, [append] throws without writing.
   var failAppends = false;
 
+  /// Падают только записи, для которых вернулось `true` (`null` — таких нет).
+  bool Function(SessionRecord record)? failWhen;
+
   /// Пока не `null`, [append] ждёт его завершения до записи: тест удерживает
   /// запись и отпускает её сам (SES-16, CMP-12). Каждая запись берёт замок,
   /// действовавший на момент вызова.
@@ -21,6 +24,9 @@ final class RecordingStore implements SessionStore {
   /// Ограничивает [appendGate] записями, для которых вернулось `true`
   /// (`null` — замок на каждой записи).
   bool Function(SessionRecord record)? gateWhen;
+
+  /// Пока не `null`, [flush] ждёт его завершения: тест удерживает конец хода.
+  Future<void>? flushGate;
 
   /// Сколько записей сейчас ждут [appendGate]: тест дожидается, что запись
   /// дошла до хранилища, не прибегая к таймерам.
@@ -67,7 +73,7 @@ final class RecordingStore implements SessionStore {
       failNextAppends--;
       throw StateError('disk full');
     }
-    if (failAppends) {
+    if (failAppends || (failWhen?.call(record) ?? false)) {
       throw StateError('disk full');
     }
     await inner.append(id, record, durable: durable);
@@ -77,6 +83,7 @@ final class RecordingStore implements SessionStore {
   @override
   Future<void> flush(SessionId id) async {
     flushes++;
+    await flushGate;
     await inner.flush(id);
   }
 

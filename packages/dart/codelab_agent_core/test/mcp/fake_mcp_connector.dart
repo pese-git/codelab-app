@@ -192,6 +192,9 @@ final class FakeMcpSessionTools implements McpSessionTools {
   /// Имена из каждого вызова `reconnect` (D11), по порядку.
   final reconnected = <String>[];
 
+  /// Что делает `reconnect` сверх записи имени: смена [tools] или сбой.
+  Future<void> Function(String name)? onReconnect;
+
   /// `(имя, enabled)` из каждого вызова `setEnabled` (D11), по порядку.
   final enabledCalls = <(String, bool)>[];
 
@@ -230,7 +233,10 @@ final class FakeMcpSessionTools implements McpSessionTools {
   }
 
   @override
-  Future<void> reconnect(String name) async => reconnected.add(name);
+  Future<void> reconnect(String name) async {
+    reconnected.add(name);
+    await onReconnect?.call(name);
+  }
 
   @override
   Future<void> setEnabled(String name, bool enabled) async =>

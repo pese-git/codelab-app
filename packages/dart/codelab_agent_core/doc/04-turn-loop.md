@@ -36,7 +36,7 @@
 - источник токена отмены `CancelTokenSource` текущего хода;
 - изменяемые между ходами `config`, `systemPrompt` и `tools`.
 
-Агент создаёт сессия: `AgentRuntimeImpl._open` собирает `AgentLoopConfig` и `Agent` в `lib/src/runtime/agent_runtime.dart`. Сразу после создания сессия подписывается первой — `_agent.subscribe(_onEvent)`. Обработчик `_onEvent` пишет событие в журнал (`SessionWriter.handle`) и только потом публикует подписчикам `AgentSession.events`. Поэтому запись в журнал всегда опережает любой другой подписчик (`SES-8`, см. [главу 8](08-sessions-and-compaction.md)).
+Агент создаёт сессия: `AgentRuntimeImpl._open` собирает `AgentLoopConfig` (метод `_loopConfig`) и `Agent` в `lib/src/runtime/agent_runtime.dart`. Сразу после создания сессия подписывается первой — `_agent.subscribe(_onEvent)`. Обработчик `_onEvent` пишет событие в журнал (`SessionWriter.handle`) и только потом публикует подписчикам `AgentSession.events`. Поэтому запись в журнал всегда опережает любой другой подписчик (`SES-8`, см. [главу 8](08-sessions-and-compaction.md)).
 
 Метод `Agent.prompt` запускает ход:
 
@@ -189,7 +189,7 @@ flowchart TD
 
 ## Хуки цикла
 
-`AgentLoopConfig` — единственное место, где цикл получает поведение снаружи. Что регистрирует сессия (`AgentRuntimeImpl._open`):
+`AgentLoopConfig` — единственное место, где цикл получает поведение снаружи. Что регистрирует сессия (`AgentRuntimeImpl._open` → `_loopConfig`):
 
 | Поле | Тип | Что ставит сессия |
 |---|---|---|

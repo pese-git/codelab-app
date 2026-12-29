@@ -425,6 +425,11 @@ final class BuiltinCommands {
     required bool Function() cancelled,
     required CancelToken cancel,
   }) async => switch (call) {
+    // После ожидания сжатия или смены MCP токен уже может быть отменён,
+    // хотя асинхронный обработчик onCancel ещё не отработал.
+    _ when cancel.isCancelled || cancelled() => throw CancelledException(
+      cancel.reason,
+    ),
     UnknownCall(:final skillName?) => BuiltinText(
       'Unknown skill: ${_truncate(skillName)}. Run /help to list commands.',
     ),

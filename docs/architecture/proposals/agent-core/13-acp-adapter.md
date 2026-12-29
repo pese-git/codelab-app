@@ -676,7 +676,10 @@ change `switch-default-agent-to-dart`); до него `/<server>:<prompt>` — �
    `session/prompt` не меняется (STEER-11). Сессия только для чтения (§17.6.8) → `-32602` с
    `reason: "readOnly"`.
 3. Запомнить JSON-RPC id запроса в `turn.promptRequestId`; запустить `session.prompt(content)`
-   **в фоне** и вернуться к чтению кадров.
+   **в фоне** и вернуться к чтению кадров. Если ядро ещё ждёт фоновое сжатие, `session/cancel`
+   прерывает его, и ответ — `cancelled`. Сессию закрыли до начала хода → `-32002` и лог
+   `acp.prompt.rejected` с `reason: "sessionClosed"`, а после `session/cancel` — `cancelled`
+   (change `cancel-prompt-waiting-for-compaction`, D4).
 4. Подписка на `session.events`: каждое событие → `project(event)` → кадры в `OutboundQueue`.
    После MVP (§17.6.9, SESM-15) кадры хода расходятся по `OutboundQueue` **всех** соединений,
    загрузивших сессию: `session/update` хода — всем; эхо промпта `user_message_chunk` (с

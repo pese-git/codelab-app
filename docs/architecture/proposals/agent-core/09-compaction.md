@@ -276,7 +276,7 @@ forWindow(w):                                  // w — effectiveContextWindow
 
 | Триггер | Когда | Поведение |
 |---|---|---|
-| `afterTurn` | после `TurnEnded(completed | maxTokens)`, если `shouldCompact` | фоновое (до следующего `prompt`); следующий `prompt` ждёт его завершения; после `cancelled` и `failed` не запускается |
+| `afterTurn` | после `TurnEnded(completed | maxTokens)`, если `shouldCompact` | фоновое (до следующего `prompt`); следующий `prompt` ждёт его завершения, а отмена этого `prompt` прерывает сжатие; после `cancelled` и `failed` и у закрывающейся сессии не запускается (change `cancel-prompt-waiting-for-compaction`) |
 | `preflight` | при сборке payload шага (§5.2): оценка запроса `> w` (больше **окна**, не порога) | один аварийный вызов за ход; если после него запрос всё ещё больше окна — шаг завершается ошибкой `overflow`, ход — `TurnEnded(failed)` |
 | `overflow` | провайдер вернул `errorClass: overflow` | сжатие и **один** повтор того же запроса; второй overflow — `TurnEnded(failed)` |
 | `manual` | slash-команда `/compact [указание]` (§13.6) | вне хода; непустой текст после имени команды передаётся как `SummaryRequest.focus`; при пустом регионе или без выигрыша (§9.8, шаг 9а) — `NothingToCompact` и текстовый ответ пользователю |
@@ -536,7 +536,8 @@ discarded(reason):                            // суммаризатор опл
 Проход после успешного: `NothingToCompact` (нет среза или нет выигрыша) или `CompactionFailed` не отменяют уже записанное —
 результат `compact` остаётся `Compacted` прошлого прохода (неудача всё равно даёт `AgentError`).
 `afterTurn` запускается после возврата `prompt()`, когда агент уже вне хода и транскрипт можно
-заменить (`replaceTranscript`); закрытие сессии отменяет фоновое сжатие. Аварийный путь
+заменить (`replaceTranscript`); фоновое сжатие отменяют закрытие сессии
+и отмена `prompt()`, который его ждёт (лог `compaction.cancelled`; прерванный проход записи не даёт, CMP-3). Аварийный путь
 (`preflight`, `overflow`) получает новый контекст шага через `LoopContext`, а транскрипт `Agent`
 после хода — `TurnOutput.history + added` (§5.2). Логи: `compaction.done` (`info`, проход, оценки
 до и после), `compaction.skipped` (`info`: `session_id`, `trigger`, `pass`, `reason`; при

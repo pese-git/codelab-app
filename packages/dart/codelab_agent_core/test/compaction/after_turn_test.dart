@@ -4,6 +4,7 @@ import 'package:test/test.dart';
 
 import '../host/core_harness.dart';
 import '../permissions/fake_gate.dart';
+import '../session/recording_store.dart';
 import '../support/models.dart';
 import 'anchor_support.dart';
 
@@ -136,6 +137,46 @@ void main() {
     expect(records.length, greaterThan(journal));
     await h.core.runtime.dispose();
   });
+
+  test(
+    'хранилище не приняло запись фонового сжатия: лог и '
+    'AgentError(compaction), следующий ход идёт на прежней истории',
+    () async {
+      final store = RecordingStore()
+        ..failWhen = (record) => record is CompactionRecord;
+      final h = CoreHarness.build(
+        baseEnv: MemoryExecutionEnv(cwd: '/proj'),
+        narrow: {...noExec, ...inMemoryJournal},
+        gate: FakeGate(),
+        defaultModel: modelWithWindow(16384),
+        sessions: store,
+        steps: [
+          textStep('a' * 8000),
+          textStep('b' * 36000),
+          textStep('## Open user requests\n- third task'),
+          textStep('Done.'),
+        ],
+      );
+      final (session, events) = await open(h);
+      await session.prompt(const [TextContent('first task')]);
+      await session.prompt(const [TextContent('second task')]);
+
+      final result = await session.prompt(const [TextContent('third task')]);
+
+      expect(result.reason, TurnEndReason.completed);
+      expect(firstText(h.model.requests[3]), 'first task');
+      final failed = h.logger.eventsOf('compaction.failed').single;
+      expect(failed.level, LogLevel.error);
+      expect(failed.fields, {
+        'session_id': session.id.value,
+        'trigger': 'afterTurn',
+      });
+      final error = events.whereType<AgentError>().single;
+      expect(error.cls, AgentErrorClass.compaction);
+      expect(events.whereType<ContextCompacted>(), isEmpty);
+      await h.core.runtime.dispose();
+    },
+  );
 
   test('contextWindowCap lowers the threshold (CMP-6)', () async {
     List<Map<String, Object?>> steps() => [

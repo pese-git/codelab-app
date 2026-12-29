@@ -12,10 +12,8 @@ import '../commands/command_template.dart';
 import '../commands/command_line.dart';
 import '../commands/expand_command.dart';
 import '../commands/slash_command.dart';
-import '../compaction/compactor.dart';
 import '../compaction/estimate.dart';
 import '../compaction/settings.dart';
-import '../compaction/summarizer.dart';
 import '../config/config_issue.dart';
 import '../config/config_load_result.dart';
 import '../config/config_reload_plan.dart';
@@ -25,7 +23,6 @@ import '../config/folder_session_config.dart';
 import '../config/host_settings.dart';
 import '../config/project_config.dart';
 import '../config/key_path.dart' show isAbsolutePath, pathComponents, samePath;
-import '../env/background_shell.dart';
 import '../env/bounded_env.dart';
 import '../env/execution_env.dart';
 import '../llm/event_stream.dart';
@@ -42,6 +39,7 @@ import '../mcp/mcp_server_config.dart';
 import '../mcp/mcp_status_port.dart';
 import '../mcp/mcp_tool_name.dart';
 import '../permissions/agent_config_paths.dart';
+import '../permissions/gate.dart';
 import '../permissions/modes.dart';
 import '../permissions/policy.dart';
 import '../project/project_context.dart';
@@ -60,9 +58,6 @@ import '../subagents/subagent_model.dart';
 import '../subagents/subagent_tool.dart';
 import '../subagents/subagent_types.dart';
 import '../prompts/compose.dart';
-import '../secrets/secret_lookup.dart';
-import '../secrets/secret_resolver.dart';
-import '../secrets/secret_template.dart' show UnusableSecretReference;
 import '../session/ids.dart';
 import '../session/projections.dart';
 import '../session/records.dart';
@@ -77,10 +72,7 @@ import '../jobs/job_recovery.dart';
 import '../jobs/job_notice_text.dart';
 import '../jobs/job_types.dart' show JobId, JobNotice;
 import '../jobs/session_background_jobs.dart';
-import '../jobs/jobs_config.dart';
 import '../tools/builtin/exec.dart';
-import '../tools/builtin/job_kill.dart';
-import '../tools/builtin/job_output.dart';
 import '../tools/builtin/read.dart';
 import '../tools/builtin/skill.dart';
 import '../tools/executor.dart';
@@ -100,6 +92,11 @@ import 'agent_session.dart';
 import 'config_reload.dart';
 import 'select_session_model.dart';
 import 'session_actions.dart';
+import 'session_compaction.dart';
+import 'session_jobs.dart';
+import 'session_mcp_servers.dart';
+import 'session_mcp_updates.dart';
+import 'session_recovery.dart';
 
 /// Кто пишет журналы этого ядра (поле `agent` заголовка, §8.2.1).
 /// Предел фазы чтения файлов проекта в `session/new` (D6).
@@ -547,7 +544,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     required CoreConfig settings,
     required ModeId parentMode,
     required PathResolver? pathResolver,
-    required _McpState mcp,
+    required SessionMcpServers mcp,
     required ProjectContext? projectContext,
   }) async {
     final sub = spec.subagent;
@@ -907,10 +904,11 @@ final class AgentRuntimeImpl implements AgentRuntime {
       scope: scope,
     );
     try {
-      await session._heal();
+      final recovery = session._recovery();
+      await recovery.heal();
       // Задачи, оставшиеся `running` после сбоя, — до выдачи сессии, а не
       // лениво на первом `prompt()` (D13.5).
-      await session._recoverJobs(ownerSessionOpen: ownerSessionOpen);
+      await recovery.recoverJobs(ownerSessionOpen: ownerSessionOpen);
       if (restored.model case final journal?
           when journal.provider != chosen.provider ||
               journal.modelId != chosen.id) {
@@ -949,13 +947,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       );
       // Якорь сжатия — после `_restoreAgent`: промпт и схемы агента журнала
       // известны только теперь, а `raw` обязан считаться по ним (D5).
-      session._adoptProjection(
-        history,
-        systemPrompt: session._agent.systemPrompt,
-        tools: session._schemas,
-        transcript: true,
-        source: 'load',
-      );
+      session._compaction.adoptLoaded(history);
       if (cwd != null && cwd != header) {
         await session._writer.append(
           (id, parent, at) => CustomRecord(
@@ -1661,7 +1653,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     }
     // Шаг 7а: серверы конфига живых сессий (D10). Ожидание — после замены
     // снимка, поэтому «двойного снимка» нет; сбой замены не меняет итог
-    // (`_applyMcpServers` не бросает).
+    // (`SessionMcpUpdates.applyConfig` не бросает).
     if (applies.isNotEmpty) {
       await Future.wait(applies);
     }
@@ -1742,7 +1734,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       applies.addAll([
         for (final session in [..._sessions])
           if (session._handedOut && !session._closed && !session._isolated)
-            session._applyConfigMcp(),
+            session._mcpUpdates.applyConfig(),
       ]);
     }
     if (plan.restartRequiredKeys.isNotEmpty) {
@@ -1917,7 +1909,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
   McpStatusPort? mcpStatus(SessionId id) {
     for (final session in _sessions) {
       if (session.id == id && !session._closed) {
-        return session._mcpStatus;
+        return session._mcpUpdates.status;
       }
     }
     return null;
@@ -1945,29 +1937,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
     modelId: model.id,
     baseUrl: model.baseUrl.toString(),
   );
-
-  /// Причина, по которой корневая сессия остаётся без фона, или `null`, если
-  /// он включён (design.md change `add-background-jobs`, D3, D12, Q9).
-  ///
-  /// Порядок проверок: `jobs.enabled`, env без `BackgroundShell`, `exec`
-  /// реестра не встроенный (хост подменил инструмент — схему и поведение
-  /// хоста не меняем).
-  static String? _backgroundOffReason({
-    required JobsConfig jobsConfig,
-    required ExecutionEnv env,
-    required ToolRegistry registry,
-  }) {
-    if (!jobsConfig.enabled) {
-      return 'config_disabled';
-    }
-    if (env is! BackgroundShell) {
-      return 'env_unsupported';
-    }
-    if (registry.lookup('exec') is! ExecTool) {
-      return 'exec_replaced';
-    }
-    return null;
-  }
 
   /// Общая сборка новой и загруженной сессии: env, политика, агент,
   /// писатель журнала.
@@ -2000,8 +1969,15 @@ final class AgentRuntimeImpl implements AgentRuntime {
     for (final tool in registry.tools) {
       sessionRegistry.register(tool);
     }
-    final mcp = _McpState(
+    final mcp = SessionMcpServers(
+      sessionId: id,
+      cwd: cwd,
+      registry: sessionRegistry,
       baseNames: {for (final tool in registry.tools) tool.name},
+      profile: profile,
+      connector: services.mcp,
+      secrets: services.secrets,
+      logger: logger,
       // Токен сессии: `close()` отменяет подключение серверов, не дожидаясь
       // `connectTimeout`; отмена рантайма доходит через родителя.
       cancel: CancelTokenSource(parent: _shutdown.token),
@@ -2018,7 +1994,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
         cwdResolved: cwdResolved,
         settings: settings,
         logger: logger,
-        cancel: mcp.cancel.token,
+        cancel: mcp.cancelToken,
         catalog: catalog,
       ),
       _loadSkills(
@@ -2027,114 +2003,45 @@ final class AgentRuntimeImpl implements AgentRuntime {
         cwdResolved: cwdResolved,
         settings: settings,
         logger: logger,
-        cancel: mcp.cancel.token,
+        cancel: mcp.cancelToken,
       ),
     ]);
     final project = loaded[0] as _ProjectLoad;
     final skillsLoad = loaded[1] as _SkillsLoad;
     final skills = skillsLoad.catalog;
     final projectContext = project.context;
-    // Граница env строится после фаз загрузки: корни только для чтения —
-    // каталоги загруженных навыков вне рабочей папки (D5, D17). Фазы env
-    // сессии не используют. `execInReadOnlyRoots`: `ports.env == null` —
-    // сессия исполняет на `baseEnv` хоста, то есть на машине агента; клиентский
-    // env — только если хост явно сказал `execOnHost`.
-    final hostFiles = services.hostFiles;
-    final readOnlyRoots = hostFiles == null
-        ? const <String>[]
-        : skills.readOnlyRoots(canonicalCwd);
-    final execOnHost =
-        hostFiles != null && (ports.env == null || ports.execOnHost);
-    final env = await BoundedEnv.wrap(
-      ports.env ?? services.baseEnv,
-      cwd,
-      readOnlyRoots: readOnlyRoots,
-      readOnlyFs: hostFiles,
-      execInReadOnlyRoots: execOnHost,
+    final (:env, :readOnlyRoots, :execOnHost) = await _sessionEnv(
+      ports: ports,
+      cwd: cwd,
+      canonicalCwd: canonicalCwd,
+      skills: skills,
     );
-    // Сессия создаётся после агента, а аварийное сжатие — её метод; инструмент
-    // `skill` тоже читает журнал сессии лениво, при вызове (D18).
+    // Сессия создаётся после агента, а части сборки ниже ссылаются на неё
+    // (журнал, модель, очередь событий): они получают функцию и зовут её
+    // лениво, уже во время работы сессии (D18).
     late final _Session session;
-    // Инструменты сессии, зависящие от снимка (D17). `register` заменяет
-    // одноимённый инструмент на месте, порядок схем (кэш промпта) прежний;
-    // инструмент хоста другого типа с тем же именем не заменяется.
-    if (skills.modelVisible.isNotEmpty) {
-      // Повтор активации: функция читает журнал сессии на момент вызова (D18).
-      sessionRegistry.register(
-        SkillTool(
-          skills,
-          sessionId: id,
-          activeSkills: () => session._activeSkills(),
-        ),
-      );
-    }
-    if (skills.skills.isNotEmpty &&
-        sessionRegistry.lookup('read') is ReadTool) {
-      sessionRegistry.register(ReadTool(skills: skills, root: canonicalCwd));
-    }
-    // Фоновые команды (change `add-background-jobs`, D3, D12): решение
-    // принимается один раз при открытии корневой сессии по снимку
-    // конфигурации; схема `exec` и `JobManager` берут лимиты из него, поэтому
-    // `reloadConfig` открытую сессию не меняет. Дочерние сессии идут другим
-    // путём (`_createChildSession`) и фона не получают (JOB-10).
-    final jobsConfig = settingsOf().jobs;
-    final backgroundOff = _backgroundOffReason(
-      jobsConfig: jobsConfig,
-      env: env,
-      registry: sessionRegistry,
+    _Session current() => session;
+    // Порядок регистрации — порядок схем в запросе (кэш промпта): навыки, фон,
+    // субагенты, MCP.
+    _registerSkillTools(
+      sessionRegistry,
+      id: id,
+      root: canonicalCwd,
+      skills: skills,
+      session: current,
     );
-    final jobsOn =
-        profile.isOn(HostCapability.backgroundJobs) &&
-        profile.isOn(HostCapability.shellExec) &&
-        backgroundOff == null;
-    if (profile.isOn(HostCapability.backgroundJobs) &&
-        profile.isOn(HostCapability.shellExec) &&
-        backgroundOff != null) {
-      logger.log(
-        LogLevel.info,
-        'job.session_off',
-        fields: {'session_id': id.value, 'reason': backgroundOff},
-      );
-    }
-    final jobs = jobsOn
-        ? JobManager(
-            clock: services.clock,
-            ids: services.ids,
-            logger: BoundLogger(logger, {'session_id': id.value}),
-            maxRunning: jobsConfig.maxRunning,
-            bufferBytes: jobsConfig.bufferBytes,
-            pollInterval: jobsConfig.pollInterval,
-            // Журнал задач (D13.3): ожидаемый вызов через очередь агента, как у
-            // субагентов; `session` появится ниже, замыкание читает его позже.
-            sessionId: id,
-            probe: services.processProbe,
-            emit: (event) => session._agent.emit(event),
-          )
-        : null;
-    if ((readOnlyRoots.isNotEmpty || jobsOn) &&
-        sessionRegistry.lookup('exec') is ExecTool) {
-      sessionRegistry.register(
-        ExecTool(
-          readOnlyRoots: readOnlyRoots,
-          execInReadOnlyRoots: execOnHost,
-          backgroundEnabled: jobsOn,
-          backgroundMaxDuration: jobsConfig.maxDuration,
-        ),
-      );
-    }
-    if (jobsOn) {
-      sessionRegistry
-        ..register(JobOutputTool())
-        ..register(JobKillTool());
-    }
-    // Субагенты (change `add-subagents-and-tasks`, D37, D36 Т5): `agent`
-    // регистрируется в копии реестра сессии после `skill` и до MCP, только если
-    // `subagents.enabled` конфигурации этой сессии на момент создания; схема
-    // дальше не меняется (кэш промпта). Дерево, менеджер и фабрика дочерней
-    // сессии замыкаются на сессию, которая появится ниже.
-    SubagentManager? subagentManager;
-    ChildSessionFactory? childFactory;
-    SubagentParent? parentParts;
+    final jobs = registerSessionJobs(
+      sessionRegistry,
+      profile: profile,
+      services: services,
+      config: settingsOf().jobs,
+      env: env,
+      readOnlyRoots: readOnlyRoots,
+      execOnHost: execOnHost,
+      sessionId: id,
+      logger: logger,
+      emit: (event) => session._agent.emit(event),
+    );
     // Блокировки путей — одни на дерево: родитель и дети ждут в одной очереди
     // (TOOL-7, D36 Т2).
     final pathLocks = PathLock();
@@ -2142,80 +2049,33 @@ final class AgentRuntimeImpl implements AgentRuntime {
       for (final record in snapshot.records)
         if (record is SubagentRecord) record.subagentId,
     };
-    final subagentTypes = buildSubagentTypes(
-      project.subagentAgents,
-      logger: logger,
-    );
     // D40: `agent` виден, пока эффективное окно модели не меньше порога;
     // регистрация от окна не зависит, видимость пересчитывается на шаге.
     final windowOk = subagentWindowOk(
       model,
       settings.compaction.contextWindowCap,
     );
-    final subagentsOn = settingsOf().subagents.enabled;
-    // `max_depth` — снимок корневой сессии на всё её дерево (D46, п. 2):
-    // описание `agent` корня и наборы потомков не расходятся после
-    // перезагрузки конфига.
-    final rootMaxDepth = settingsOf().subagents.maxDepth;
-    if (subagentsOn && !windowOk) {
-      logger.log(
-        LogLevel.info,
-        'subagent.unavailable',
-        fields: {
-          'session_id': id.value,
-          'reason': 'context_window',
-          'window': effectiveContextWindow(
-            model,
-            cap: settings.compaction.contextWindowCap,
-          ),
-          'min_window': CompactionSettings.minSubagentContextWindow,
-        },
-      );
-    }
-    if (subagentsOn) {
-      final limits = settingsOf().subagents;
-      subagentManager = SubagentManager(
-        tree: SubagentTree(limits: () => settingsOf().subagents),
-        limits: () => settingsOf().subagents,
-        emit: (event) => session._agent.emit(event),
-        create: (spec) => childFactory!(spec),
-        clock: services.clock,
-        logger: logger,
-        sessionId: id,
-        ownBudget: () => session._agent.config.budget,
-        parent: () => parentParts!,
-      );
-      sessionRegistry.register(
-        SubagentTool(
-          manager: subagentManager,
-          types: subagentTypes,
-          ids: services.ids,
-          limits: () => settingsOf().subagents,
-          clock: services.clock,
-          logger: logger,
-          parentSessionId: id,
-          maxDepth: rootMaxDepth,
-          maxConcurrent: limits.maxConcurrent,
-        ),
-      );
-    }
-    await _connectMcp(
+    final subagents = _registerSubagents(
+      sessionRegistry,
       id: id,
-      cwd: cwd,
-      settings: settings,
-      servers: mcpServers,
+      definitions: project.subagentAgents,
+      model: model,
+      windowOk: windowOk,
+      contextWindowCap: settings.compaction.contextWindowCap,
+      settingsOf: settingsOf,
       logger: logger,
-      registry: sessionRegistry,
-      state: mcp,
+      session: current,
     );
+    final subagentManager = subagents?.manager;
+    await mcp.connect(settings: settings, servers: mcpServers);
     // Отмена во время подключения (`dispose()`, закрытие сессии): коннектор
     // вернулся, не дожидаясь зависшего раскрытия секретов, но серверы,
     // подключившиеся раньше, уже в `mcp`. Сессию с ними не выдаём — иначе она
     // попала бы в `_sessions` после `dispose()` (agent-runtime «Закрытие
     // во время раскрытия секретов»).
-    if (_disposed || mcp.cancel.token.isCancelled) {
+    if (_disposed || mcp.cancelToken.isCancelled) {
       await mcp.close();
-      mcp.cancel.token.throwIfCancelled();
+      mcp.cancelToken.throwIfCancelled();
       throw const CancelledException(ShutdownCancel());
     }
     // Список задач дерева; публикация задаётся ниже, когда есть `Agent`.
@@ -2248,35 +2108,31 @@ final class AgentRuntimeImpl implements AgentRuntime {
       (_, final PathResolver resolver) => resolver,
       _ => null,
     };
-    final policy = PermissionPolicy(
+    final policy = _sessionPolicy(
       mode: mode,
-      modeOverride: settings.permissions.modeOverride,
+      settings: settings,
       gate: gate,
-      rules: settings.permissions.rules,
-      extraDeniedTiers: settings.permissions.extraDeniedTiers,
-      logger: logger,
-      // Пути PERM-11 от хоста пересчитываются через резолвер хоста (D8):
-      // через `BoundedEnv` сессии защищаемые пути вне корня не раскрыть.
-      // Пути сессии (PERM-11, Q27): корни навыков, зависящие от `cwd`, и
-      // каталоги снимка для E1–E3; поле хоста при этом не меняется.
-      agentConfigPaths: configPaths,
-      // Резолвер — окружение сессии, если оно само `PathResolver`, иначе
-      // `baseEnv` хоста. Окружение сессии `serve` клиентское
-      // (`AcpClientExecutionEnv`, `ListingOverlayEnv`) и `PathResolver` не
-      // реализует; без второй ветки PERM-11 терял канонизацию и второй проход
-      // exec (ревью итерации 5).
+      configPaths: configPaths,
       pathResolver: pathResolver,
+      logger: logger,
     );
     final compaction = profile.isOn(HostCapability.compaction);
+    String compose(String cwd, ModeId mode, AgentDefinition? agent) =>
+        _systemPrompt(
+          cwd,
+          mode,
+          sessionRegistry,
+          mcp,
+          projectContext,
+          agent: agent,
+          skills: skills,
+          skillsCatalogMaxChars: settings.skills.catalogMaxChars,
+        );
     final agent = Agent(
-      config: AgentLoopConfig(
-        sessionId: id,
+      config: _loopConfig(
+        id: id,
         model: model,
-        // Функция модели читается в начале каждого шага из применённого
-        // снимка (или закреплённая за сессией, чья модель исчезла из каталога):
-        // перезагрузка действует «со следующего шага» (CFG-16, D8).
-        stream: (ref, context, {cancel}) =>
-            session._streamNow(ref, context, cancel: cancel),
+        settings: settings,
         executor: ToolCallExecutor(
           locks: pathLocks,
           registry: sessionRegistry,
@@ -2286,48 +2142,18 @@ final class AgentRuntimeImpl implements AgentRuntime {
           // строит сессия, она знает выбранного агента.
           unavailableText: (name) => session._unavailableText(name),
         ),
-        clock: services.clock,
-        ids: services.ids,
-        budget: settings.budget,
         beforeToolCall: [
           policy.asHook(sessionRegistry.lookup),
           ...extraBeforeToolCall,
         ],
         afterToolCall: extraAfterToolCall,
-        // Смена модели или усилия посреди хода действует со следующего шага
-        // (§13.6): идущий запрос не прерывается.
-        prepareNextStep: (_) async => session._takeStepUpdate(),
         approvalWait: tools.approvalWait,
+        compaction: compaction,
+        subagents: subagentManager,
         logger: logger,
-        // Без capability compaction — поведение этапа 2: размер не
-        // проверяется, overflow — обычная ошибка шага.
-        estimateTokens: compaction ? (c) => session._estimate(c) : null,
-        emergencyCompact: compaction
-            ? (cause, cancel) => session._emergency(cause, cancel)
-            : null,
-        contextWindowCap: settings.compaction.contextWindowCap,
-        // Заполнение контекста для `StepEnded.context` нужно и без
-        // автосжатия (add-usage-extension, D5, Q10 (а)); `compactAt` — только
-        // при включённой capability `compaction`.
-        contextEstimator: (c) => session._estimate(c),
-        compaction: compaction ? settings.compaction : null,
-        // Usage детей входит в бюджет хода корня (SUB-11, D36 Т8).
-        subagentUsage: subagentManager == null
-            ? null
-            : () => subagentManager!.childrenUsage,
-        onOwnUsage: subagentManager == null
-            ? null
-            : (own) => subagentManager!.ownUsage = own,
+        session: current,
       ),
-      systemPrompt: _systemPrompt(
-        cwd,
-        mode,
-        sessionRegistry,
-        mcp,
-        projectContext,
-        skills: skills,
-        skillsCatalogMaxChars: settings.skills.catalogMaxChars,
-      ),
+      systemPrompt: compose(cwd, mode, null),
       tools: [
         for (final tool in sessionRegistry.tools)
           if (tool.name != 'agent' || windowOk) tool,
@@ -2374,29 +2200,9 @@ final class AgentRuntimeImpl implements AgentRuntime {
           ? configStatus
           : null,
       mcpCommand: profile.isOn(HostCapability.mcp),
-      // Снимок на момент применения, а не на момент создания сессии: после
-      // перезагрузки конфига сервера конфига берутся из нового снимка (D10).
-      replaceMcp: (servers) => _replaceMcp(
-        id: id,
-        cwd: cwd,
-        settings: settingsOf(),
-        servers: servers,
-        logger: logger,
-        registry: sessionRegistry,
-        state: mcp,
-      ),
       services: services,
       logger: logger,
-      compose: (cwd, mode, agent) => _systemPrompt(
-        cwd,
-        mode,
-        sessionRegistry,
-        mcp,
-        projectContext,
-        agent: agent,
-        skills: skills,
-        skillsCatalogMaxChars: settings.skills.catalogMaxChars,
-      ),
+      compose: compose,
       snapshot: snapshot,
       compactionOn: compaction,
       compaction: compaction ? settings.compaction : null,
@@ -2409,47 +2215,257 @@ final class AgentRuntimeImpl implements AgentRuntime {
       jobs: jobs,
     );
     session._subagentsShown = windowOk;
-    if (subagentManager != null) {
-      parentParts = SubagentParent(
-        tools: () => session._agent.tools,
-        model: () => session._model,
-        mode: () => (
-          mode: policy.effectiveMode,
-          deniedTiers: policy.modeOverride == null
-              ? policy.mode.deniedTiers
-              : const {},
-        ),
-        // Gate корня: вопросы потомков идут через него (D8, D42 Т3); у корня
-        // без gate потомки получают отказ (PERM-5).
-        gate: gate,
-        skills: skills,
-        agentConfigPaths: configPaths,
-        decisions: policy.decisions,
-        rules: policy.rules,
-        extraDeniedTiers: policy.extraDeniedTiers,
-        env: env,
-        tasks: taskList,
-        locks: pathLocks,
-        maxChildDepth: rootMaxDepth,
-        contextWindowCap: () => settingsOf().compaction.contextWindowCap,
-        hostBeforeToolCall: extraBeforeToolCall,
-      );
-      childFactory = (spec) => _createChildSession(
-        spec,
-        rootId: id,
-        cwd: cwd,
-        stream: (ref, context, {cancel}) =>
-            session._streamNow(ref, context, cancel: cancel),
-        settings: settingsOf(),
-        parentMode: session._mode,
-        pathResolver: pathResolver,
-        mcp: mcp,
-        projectContext: projectContext,
-      );
+    if (subagents != null) {
+      subagents
+        ..parent = SubagentParent(
+          tools: () => session._agent.tools,
+          model: () => session._model,
+          mode: () => (
+            mode: policy.effectiveMode,
+            deniedTiers: policy.modeOverride == null
+                ? policy.mode.deniedTiers
+                : const {},
+          ),
+          // Gate корня: вопросы потомков идут через него (D8, D42 Т3); у корня
+          // без gate потомки получают отказ (PERM-5).
+          gate: gate,
+          skills: skills,
+          agentConfigPaths: configPaths,
+          decisions: policy.decisions,
+          rules: policy.rules,
+          extraDeniedTiers: policy.extraDeniedTiers,
+          env: env,
+          tasks: taskList,
+          locks: pathLocks,
+          maxChildDepth: subagents.maxDepth,
+          contextWindowCap: () => settingsOf().compaction.contextWindowCap,
+          hostBeforeToolCall: extraBeforeToolCall,
+        )
+        ..createChild = (spec) => _createChildSession(
+          spec,
+          rootId: id,
+          cwd: cwd,
+          stream: (ref, context, {cancel}) =>
+              session._streamNow(ref, context, cancel: cancel),
+          settings: settingsOf(),
+          parentMode: session._mode,
+          pathResolver: pathResolver,
+          mcp: mcp,
+          projectContext: projectContext,
+        );
     }
     _sessions.add(session);
     return session;
   }
+
+  /// Окружение инструментов сессии: граница рабочей папки плюс корни навыков
+  /// только для чтения.
+  ///
+  /// Почему после фаз загрузки: корни только для чтения — каталоги уже
+  /// загруженных навыков вне рабочей папки (D5, D17); сами фазы env сессии не
+  /// используют. `execOnHost`: `ports.env == null` — сессия исполняет на
+  /// `baseEnv` хоста, то есть на машине агента; клиентский env — только если
+  /// хост явно сказал `execOnHost`.
+  Future<_SessionEnv> _sessionEnv({
+    required SessionHostPorts ports,
+    required String cwd,
+    required String canonicalCwd,
+    required SkillCatalog skills,
+  }) async {
+    final hostFiles = services.hostFiles;
+    final readOnlyRoots = hostFiles == null
+        ? const <String>[]
+        : skills.readOnlyRoots(canonicalCwd);
+    final execOnHost =
+        hostFiles != null && (ports.env == null || ports.execOnHost);
+    final env = await BoundedEnv.wrap(
+      ports.env ?? services.baseEnv,
+      cwd,
+      readOnlyRoots: readOnlyRoots,
+      readOnlyFs: hostFiles,
+      execInReadOnlyRoots: execOnHost,
+    );
+    return (env: env, readOnlyRoots: readOnlyRoots, execOnHost: execOnHost);
+  }
+
+  /// Регистрирует инструменты сессии, зависящие от снимка навыков (D17).
+  ///
+  /// `register` заменяет одноимённый инструмент на месте, порядок схем (кэш
+  /// промпта) прежний; инструмент хоста другого типа с тем же именем не
+  /// заменяется. [session] зовётся только при вызове `skill`.
+  static void _registerSkillTools(
+    ToolRegistry sessionRegistry, {
+    required SessionId id,
+    required String root,
+    required SkillCatalog skills,
+    required _Session Function() session,
+  }) {
+    if (skills.modelVisible.isNotEmpty) {
+      // Повтор активации: функция читает журнал сессии на момент вызова (D18).
+      sessionRegistry.register(
+        SkillTool(
+          skills,
+          sessionId: id,
+          activeSkills: () => session()._activeSkills(),
+        ),
+      );
+    }
+    if (skills.skills.isNotEmpty &&
+        sessionRegistry.lookup('read') is ReadTool) {
+      sessionRegistry.register(ReadTool(skills: skills, root: root));
+    }
+  }
+
+  /// Включает субагентов корневой сессии и регистрирует `agent` (change
+  /// `add-subagents-and-tasks`, D37, D36 Т5); `null` — они выключены.
+  ///
+  /// `agent` встаёт в копию реестра сессии после `skill` и до MCP, только если
+  /// `subagents.enabled` конфигурации этой сессии на момент создания; схема
+  /// дальше не меняется (кэш промпта). Родитель и фабрика дочерней сессии
+  /// зависят от сессии, которой ещё нет: их ставит [_open] в результат.
+  /// [windowOk] на регистрацию не влияет, только на лог `subagent.unavailable`.
+  _SessionSubagents? _registerSubagents(
+    ToolRegistry sessionRegistry, {
+    required SessionId id,
+    required List<AgentDefinition> definitions,
+    required ModelRef model,
+    required bool windowOk,
+    required int? contextWindowCap,
+    required CoreConfig Function() settingsOf,
+    required Logger logger,
+    required _Session Function() session,
+  }) {
+    final subagentTypes = buildSubagentTypes(definitions, logger: logger);
+    final subagentsOn = settingsOf().subagents.enabled;
+    // `max_depth` — снимок корневой сессии на всё её дерево (D46, п. 2):
+    // описание `agent` корня и наборы потомков не расходятся после
+    // перезагрузки конфига.
+    final rootMaxDepth = settingsOf().subagents.maxDepth;
+    if (subagentsOn && !windowOk) {
+      logger.log(
+        LogLevel.info,
+        'subagent.unavailable',
+        fields: {
+          'session_id': id.value,
+          'reason': 'context_window',
+          'window': effectiveContextWindow(model, cap: contextWindowCap),
+          'min_window': CompactionSettings.minSubagentContextWindow,
+        },
+      );
+    }
+    if (!subagentsOn) return null;
+    final limits = settingsOf().subagents;
+    late final _SessionSubagents subagents;
+    final manager = SubagentManager(
+      tree: SubagentTree(limits: () => settingsOf().subagents),
+      limits: () => settingsOf().subagents,
+      emit: (event) => session()._agent.emit(event),
+      create: (spec) => subagents.createChild(spec),
+      clock: services.clock,
+      logger: logger,
+      sessionId: id,
+      ownBudget: () => session()._agent.config.budget,
+      parent: () => subagents.parent,
+    );
+    subagents = _SessionSubagents(manager, maxDepth: rootMaxDepth);
+    sessionRegistry.register(
+      SubagentTool(
+        manager: manager,
+        types: subagentTypes,
+        ids: services.ids,
+        limits: () => settingsOf().subagents,
+        clock: services.clock,
+        logger: logger,
+        parentSessionId: id,
+        maxDepth: rootMaxDepth,
+        maxConcurrent: limits.maxConcurrent,
+      ),
+    );
+    return subagents;
+  }
+
+  /// Политика разрешений корневой сессии; политики потомков получают её
+  /// хранилище решений и правила ([SubagentParent]).
+  static PermissionPolicy _sessionPolicy({
+    required ModeId mode,
+    required CoreConfig settings,
+    required PermissionGate? gate,
+    required AgentConfigPaths? configPaths,
+    required PathResolver? pathResolver,
+    required Logger logger,
+  }) => PermissionPolicy(
+    mode: mode,
+    modeOverride: settings.permissions.modeOverride,
+    gate: gate,
+    rules: settings.permissions.rules,
+    extraDeniedTiers: settings.permissions.extraDeniedTiers,
+    logger: logger,
+    // Пути PERM-11 от хоста пересчитываются через резолвер хоста (D8):
+    // через `BoundedEnv` сессии защищаемые пути вне корня не раскрыть.
+    // Пути сессии (PERM-11, Q27): корни навыков, зависящие от `cwd`, и
+    // каталоги снимка для E1–E3; поле хоста при этом не меняется.
+    agentConfigPaths: configPaths,
+    // Резолвер — окружение сессии, если оно само `PathResolver`, иначе
+    // `baseEnv` хоста. Окружение сессии `serve` клиентское
+    // (`AcpClientExecutionEnv`, `ListingOverlayEnv`) и `PathResolver` не
+    // реализует; без второй ветки PERM-11 терял канонизацию и второй проход
+    // exec (ревью итерации 5).
+    pathResolver: pathResolver,
+  );
+
+  /// Настройки цикла агента корневой сессии: что и откуда читает каждый шаг.
+  ///
+  /// [session] зовётся только из обработчиков шага: к моменту сборки сессии
+  /// ещё нет. [compaction] — состояние capability `compaction` профиля.
+  AgentLoopConfig _loopConfig({
+    required SessionId id,
+    required ModelRef model,
+    required CoreConfig settings,
+    required ToolCallExecutor executor,
+    required List<BeforeToolCallHook> beforeToolCall,
+    required List<AfterToolCallHook> afterToolCall,
+    required ApprovalWaitMeter approvalWait,
+    required bool compaction,
+    required SubagentManager? subagents,
+    required Logger logger,
+    required _Session Function() session,
+  }) => AgentLoopConfig(
+    sessionId: id,
+    model: model,
+    // Функция модели читается в начале каждого шага из применённого
+    // снимка (или закреплённая за сессией, чья модель исчезла из каталога):
+    // перезагрузка действует «со следующего шага» (CFG-16, D8).
+    stream: (ref, context, {cancel}) =>
+        session()._streamNow(ref, context, cancel: cancel),
+    executor: executor,
+    clock: services.clock,
+    ids: services.ids,
+    budget: settings.budget,
+    beforeToolCall: beforeToolCall,
+    afterToolCall: afterToolCall,
+    // Смена модели или усилия посреди хода действует со следующего шага
+    // (§13.6): идущий запрос не прерывается.
+    prepareNextStep: (_) async => session()._takeStepUpdate(),
+    approvalWait: approvalWait,
+    logger: logger,
+    // Без capability compaction — поведение этапа 2: размер не
+    // проверяется, overflow — обычная ошибка шага.
+    estimateTokens: compaction
+        ? (c) => session()._compaction.estimate(c)
+        : null,
+    emergencyCompact: compaction
+        ? (cause, cancel) => session()._compaction.emergency(cause, cancel)
+        : null,
+    contextWindowCap: settings.compaction.contextWindowCap,
+    // Заполнение контекста для `StepEnded.context` нужно и без
+    // автосжатия (add-usage-extension, D5, Q10 (а)); `compactAt` — только
+    // при включённой capability `compaction`.
+    contextEstimator: (c) => session()._compaction.estimate(c),
+    compaction: compaction ? settings.compaction : null,
+    // Usage детей входит в бюджет хода корня (SUB-11, D36 Т8).
+    subagentUsage: subagents == null ? null : () => subagents.childrenUsage,
+    onOwnUsage: subagents == null ? null : (own) => subagents.ownUsage = own,
+  );
 
   static ModelRef _withEffort(ModelRef model, ReasoningEffort? effort) =>
       ModelRef(
@@ -2474,7 +2490,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     String cwd,
     ModeId mode,
     ToolRegistry sessionRegistry,
-    _McpState mcp,
+    SessionMcpServers mcp,
     ProjectContext? projectContext, {
     AgentDefinition? agent,
     SkillCatalog? skills,
@@ -2887,285 +2903,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
       agents.subagentAgents,
     );
   }
-
-  /// Подключает MCP-серверы сессии до возврата сессии (D6): слияние
-  /// конфигурации и клиента, фильтр по capability `mcp`, подключение
-  /// коннектором, регистрация инструментов в реестре сессии.
-  Future<void> _connectMcp({
-    required SessionId id,
-    required String cwd,
-    required CoreConfig settings,
-    required List<McpServerConfig> servers,
-    required Logger logger,
-    required ToolRegistry registry,
-    required _McpState state,
-  }) async {
-    final accepted = _planMcp(id, logger, settings, servers);
-    if (accepted.isEmpty) {
-      return;
-    }
-    await _connectAccepted(
-      id: id,
-      cwd: cwd,
-      accepted: accepted,
-      logger: logger,
-      registry: registry,
-      state: state,
-    );
-  }
-
-  /// Слияние и фильтр списка серверов (D6) — общая часть первого подключения
-  /// и `AgentSession.setMcpServers`, поэтому правила у них одни. Возвращает
-  /// принятые серверы в порядке регистрации: серверы конфига, затем серверы
-  /// клиента; отброшенные пишутся `mcp.server.skipped`.
-  List<McpServerConfig> _planMcp(
-    SessionId id,
-    Logger logger,
-    CoreConfig settings,
-    List<McpServerConfig> servers, {
-    bool logConfigSkips = true,
-  }) {
-    if (settings.mcpServers.isEmpty && servers.isEmpty) {
-      return const [];
-    }
-    // Повторная смена набора не переписывает в лог пропуски серверов
-    // конфига: они уже записаны при создании сессии.
-    final configServers = Set<McpServerConfig>.identity()
-      ..addAll(settings.mcpServers);
-    void skipped(McpServerConfig server, String reason) {
-      if (!logConfigSkips && configServers.contains(server)) {
-        return;
-      }
-      logger.log(
-        LogLevel.info,
-        'mcp.server.skipped',
-        fields: {
-          'session_id': id.value,
-          'server': server.name,
-          'transport': server.transport,
-          'reason': reason,
-        },
-      );
-    }
-
-    // Серверы клиента заменяют серверы конфига с тем же именем; дубликаты и
-    // пустые имена внутри источника пропускаются (§13.4, шаг 2).
-    final clientNames = {for (final s in servers) s.name};
-    final merged = <McpServerConfig>[];
-    for (final (source, list) in [
-      (McpServerOrigin.config, settings.mcpServers),
-      (McpServerOrigin.session, servers),
-    ]) {
-      final seen = <String>{};
-      for (final server in list) {
-        if (server.name.isEmpty) {
-          skipped(server, 'empty server name');
-        } else if (!seen.add(server.name)) {
-          skipped(server, 'duplicate server name in the same source');
-        } else if (source == McpServerOrigin.config &&
-            clientNames.contains(server.name)) {
-          skipped(
-            server,
-            'replaced by a server of the client with the same name',
-          );
-        } else {
-          merged.add(server);
-        }
-      }
-    }
-
-    final connector = services.mcp;
-    final capability = profile.states[HostCapability.mcp];
-    final accepted = <McpServerConfig>[];
-    for (final server in merged) {
-      switch (capability) {
-        case CapabilityOff(:final reason):
-          skipped(server, reason);
-        case CapabilityTransport(:final transports, :final reason)
-            when !transports.contains(server.transport):
-          skipped(
-            server,
-            'transport ${server.transport} is off in profile '
-            '${profile.name}: $reason',
-          );
-        case _ when connector == null:
-          skipped(server, 'сервис MCP не передан');
-        case _:
-          accepted.add(server);
-      }
-    }
-    return accepted;
-  }
-
-  /// Замыкание раскрытия `${secret:…}` для коннектора (design.md change
-  /// `add-config-writer-and-reload`, D11, «Секреты при переподключении»;
-  /// agent-secrets «Секреты MCP-серверов конфигурации»).
-  ///
-  /// Почему замыкание, а не раскрытие до `connect`: коннектор зовёт его перед
-  /// каждой попыткой, в том числе повторной, поэтому после
-  /// `SecretResolver.invalidate` новая попытка берёт новое значение, а
-  /// значение не живёт в коннекторе. Сервер, чей секрет не задан или
-  /// недоступен, не выпадает из списка, а становится `failed` с `lastError`
-  /// «secret NAME is not set» или «secret NAME cannot be read: BACKEND is
-  /// unavailable» (без значения) и повторяется по расписанию. Серверы без
-  /// шаблонов (клиента ACP: `${secret:…}` от клиента — литерал) проходят как
-  /// есть, и коннектор замыкание для них не зовёт.
-  McpSecretExpander get _secretExpander => (server) async {
-    final (expanded, reason) = await _expandServerSecrets(
-      server,
-      services.secrets,
-    );
-    if (expanded == null) {
-      throw McpSecretsException(reason ?? 'secret cannot be read');
-    }
-    return expanded;
-  };
-
-  /// Один сервер: раскрытый конфиг или причина отказа; не бросает.
-  Future<(McpServerConfig?, String?)> _expandServerSecrets(
-    McpServerConfig server,
-    SecretResolver? resolver,
-  ) async {
-    if (server.secretValues.isEmpty) {
-      return (server, null);
-    }
-    // В ссылку вписан сам секрет (CFG-9, пункт 3): отказ до любого
-    // обращения к хранилищу, чтобы значение не ушло в `secrets.lookup` и
-    // тексты (design.md change `add-config-literal-secrets-and-migrate`, D4).
-    for (final MapEntry(key: field, value: template)
-        in server.secretValues.entries) {
-      if (template.parts.any((part) => part is UnusableSecretReference)) {
-        return (
-          null,
-          'secret reference mcp.servers[${server.name}].$field looks like a '
-              'secret value, not a name; run: codelab secret migrate',
-        );
-      }
-    }
-    if (resolver == null) {
-      return (null, 'no secret store');
-    }
-    final values = <String, String>{};
-    for (final MapEntry(key: field, value: template)
-        in server.secretValues.entries) {
-      final purpose = 'mcp.servers[${server.name}].$field';
-      final found = <String, String>{};
-      for (final name in template.names) {
-        switch (await resolver.secret(name, purpose: purpose)) {
-          case SecretFound(:final value):
-            found[name] = value;
-          case SecretMissing():
-            return (null, 'secret $name is not set');
-          case SecretUnavailable(:final backend):
-            return (
-              null,
-              'secret $name cannot be read: $backend is unavailable',
-            );
-        }
-      }
-      values[field] = template.render(found);
-    }
-    return (server.withSecrets(values), null);
-  }
-
-  /// Подключает принятые серверы; сбой коннектора целиком не роняет сессию.
-  Future<void> _connectAccepted({
-    required SessionId id,
-    required String cwd,
-    required List<McpServerConfig> accepted,
-    required Logger logger,
-    required ToolRegistry registry,
-    required _McpState state,
-  }) async {
-    final connector = services.mcp;
-    if (connector == null) {
-      return;
-    }
-    try {
-      final connected = await connector.connect(
-        McpConnectRequest(
-          sessionId: id,
-          cwd: cwd,
-          servers: accepted,
-          reservedNames: state.baseNames,
-          logger: logger,
-          cancel: state.cancel.token,
-          expandSecrets: _secretExpander,
-        ),
-      );
-      state.apply(connected, registry, logger, id);
-    } on Object catch (error, stack) {
-      _logConnectorFailure(id, logger, accepted, error, stack);
-    }
-  }
-
-  /// `AgentSession.setMcpServers` (D11): тот же список, что при создании
-  /// сессии, но из новых серверов клиента. Коннектору отдаётся полный
-  /// желаемый список — серверы конфига и клиента в порядке регистрации, —
-  /// поэтому серверы конфига остаются нетронутыми, а вытесненный клиентом
-  /// сервер конфига закрывается и возвращается, когда клиент перестаёт его
-  /// присылать. Реестр сессии обновляется по итогу, даже если коннектор
-  /// сломался на полпути: правдой остаётся то, что он сейчас держит.
-  Future<void> _replaceMcp({
-    required SessionId id,
-    required String cwd,
-    required CoreConfig settings,
-    required List<McpServerConfig> servers,
-    required Logger logger,
-    required ToolRegistry registry,
-    required _McpState state,
-  }) async {
-    final accepted = _planMcp(
-      id,
-      logger,
-      settings,
-      servers,
-      logConfigSkips: false,
-    );
-    final current = state.tools;
-    if (current == null) {
-      // Сессия начиналась без серверов: подключаем как при создании.
-      if (accepted.isNotEmpty) {
-        await _connectAccepted(
-          id: id,
-          cwd: cwd,
-          accepted: accepted,
-          logger: logger,
-          registry: registry,
-          state: state,
-        );
-      }
-      return;
-    }
-    try {
-      await current.replaceServers(accepted);
-    } on Object catch (error, stack) {
-      _logConnectorFailure(id, logger, accepted, error, stack);
-    }
-    state.refresh(registry, logger, id);
-  }
-
-  void _logConnectorFailure(
-    SessionId id,
-    Logger logger,
-    List<McpServerConfig> servers,
-    Object error,
-    StackTrace stack,
-  ) {
-    // Сбой коннектора не должен ронять `session/new` (§13.4, шаг 4).
-    logger.log(
-      LogLevel.warning,
-      'mcp.server.failed',
-      fields: {
-        'session_id': id.value,
-        'server': servers.map((s) => s.name).join(','),
-        'transport': servers.map((s) => s.transport).toSet().join(','),
-        'reason': 'MCP connector failed: ${error.runtimeType}',
-      },
-      error: error.runtimeType,
-      stack: stack,
-    );
-  }
 }
 
 /// Итог фазы файлов проекта: контекст инструкций, шаблоны команд и
@@ -3214,6 +2951,34 @@ final class _SessionScope {
   final bool isolated;
 }
 
+/// Результат [AgentRuntimeImpl._sessionEnv]: окружение и то, что о нём должны
+/// знать инструменты `exec`.
+typedef _SessionEnv = ({
+  ExecutionEnv env,
+  List<String> readOnlyRoots,
+  bool execOnHost,
+});
+
+/// Субагенты корневой сессии во время её сборки.
+///
+/// Почему: менеджер и инструмент `agent` нужны до агента и сессии, а родитель
+/// и фабрика детей — только после них. Объект держит эту позднюю связь явно.
+///
+/// Как использовать: создаёт [AgentRuntimeImpl._registerSubagents]; [parent] и
+/// [createChild] один раз ставит [AgentRuntimeImpl._open] до выдачи сессии.
+/// Менеджер читает их при запуске ребёнка, то есть позже.
+final class _SessionSubagents {
+  _SessionSubagents(this.manager, {required this.maxDepth});
+
+  final SubagentManager manager;
+
+  /// `subagents.max_depth` — снимок корня на всё его дерево (D46, п. 2).
+  final int maxDepth;
+
+  late final SubagentParent parent;
+  late final ChildSessionFactory createChild;
+}
+
 final class _ProjectLoad {
   const _ProjectLoad(
     this.context,
@@ -3235,151 +3000,6 @@ final class _ProjectLoad {
   final List<AgentDefinition> agents;
 }
 
-/// MCP-часть состояния сессии: подключённые серверы и имена их
-/// инструментов в реестре сессии (design.md change `add-agent-mcp-client`,
-/// D6).
-final class _McpState {
-  _McpState({required this.baseNames, required this.cancel});
-
-  /// Отмена подключений серверов этой сессии (первого и замен): `close()`
-  /// сессии отменяет её до ожидания идущей замены.
-  final CancelTokenSource cancel;
-
-  /// Имена базового реестра: инструмент MCP с таким именем не регистрируется.
-  final Set<String> baseNames;
-  McpSessionTools? tools;
-  var summaries = const <McpServerSummary>[];
-  var _names = <String>[];
-
-  /// Поток состояний серверов для `McpStatusPort` (D12, Q18): один
-  /// контроллер на сессию. Он переживает смену `McpSessionTools` (первый
-  /// сервер после перезагрузки конфига создаёт его позже) и закрывается
-  /// только с сессией. `sync`: событие коннектора доходит до подписчика
-  /// порта в том же вызове, как у самого коннектора.
-  final _status = StreamController<List<McpServerSummary>>.broadcast(
-    sync: true,
-  );
-  StreamSubscription<List<McpServerSummary>>? _statusSubscription;
-  var _statusClosed = false;
-
-  Stream<List<McpServerSummary>> get statusChanges => _status.stream;
-
-  /// Подписка на `changes` нового `McpSessionTools` (Q18): сразу шлёт текущий
-  /// список — подписчик порта, взятого до появления сервера, узнаёт о нём без
-  /// нового `mcpStatus`. Вызывается из [apply], то есть один раз за сессию:
-  /// `McpSessionTools` создаётся при первом подключении и не заменяется, а
-  /// дальнейшие перезагрузки идут через его `replaceServers`. Отмена прежней
-  /// подписки — защита на случай, если рантайм когда-нибудь начнёт заменять
-  /// `McpSessionTools`; сегодня она ничего не отменяет.
-  void _watch(McpSessionTools connected) {
-    unawaited(_statusSubscription?.cancel());
-    _statusSubscription = null;
-    if (_statusClosed) {
-      return;
-    }
-    _statusSubscription = connected.changes.listen((list) {
-      if (!_statusClosed) {
-        _status.add(List.unmodifiable(list));
-      }
-    });
-    _status.add(List.unmodifiable(connected.servers));
-  }
-
-  /// Первая регистрация после подключения.
-  void apply(
-    McpSessionTools connected,
-    ToolRegistry registry,
-    Logger logger,
-    SessionId id,
-  ) {
-    tools = connected;
-    _watch(connected);
-    _replace(connected.tools, connected.servers, registry, logger, id);
-  }
-
-  /// Набор после `replaceServers` (D11): реестр сессии снова равен тому, что
-  /// держит коннектор.
-  void refresh(ToolRegistry registry, Logger logger, SessionId id) {
-    final connected = tools;
-    if (connected != null) {
-      _replace(connected.tools, connected.servers, registry, logger, id);
-    }
-  }
-
-  /// Ожидающее `tools/list_changed`; `true` — набор сессии изменился.
-  bool takeUpdate(ToolRegistry registry, Logger logger, SessionId id) {
-    final update = tools?.takeUpdate();
-    if (update == null) {
-      return false;
-    }
-    _replace(update.tools, update.servers, registry, logger, id);
-    return true;
-  }
-
-  void _replace(
-    List<AgentTool> next,
-    List<McpServerSummary> nextSummaries,
-    ToolRegistry registry,
-    Logger logger,
-    SessionId id,
-  ) {
-    for (final name in _names) {
-      registry.unregister(name);
-    }
-    final accepted = <AgentTool>[];
-    for (final tool in next) {
-      // Защита в глубину: коннектор уже проверил коллизии, но порт открыт
-      // для других реализаций (HOST-5, TOOL-10).
-      final reason = !isMcpToolName(tool.name)
-          ? 'name has no mcp__ prefix'
-          : baseNames.contains(tool.name) || registry.lookup(tool.name) != null
-          ? 'name collides with a built-in tool'
-          : null;
-      if (reason != null) {
-        logger.log(
-          LogLevel.warning,
-          'mcp.tool.invalid',
-          fields: {'session_id': id.value, 'tool': tool.name, 'reason': reason},
-        );
-        continue;
-      }
-      registry.register(tool);
-      accepted.add(tool);
-    }
-    _names = [for (final tool in accepted) tool.name];
-    summaries = List.unmodifiable(nextSummaries);
-  }
-
-  Future<void> close() async {
-    // Поток порта закрывается первым: события закрывающегося коннектора и
-    // поздние события после `close()` до хоста не доходят (D21).
-    _statusClosed = true;
-    await _statusSubscription?.cancel();
-    _statusSubscription = null;
-    await _status.close();
-    await tools?.close();
-  }
-}
-
-/// Порт состояния MCP сессии: `servers` — живое состояние коннектора,
-/// `changes` — поток `_McpState`, `reconnect` — действие через очередь замен.
-final class _SessionMcpStatus implements McpStatusPort {
-  _SessionMcpStatus(this._state, this._reconnect);
-
-  final _McpState _state;
-  final Future<void> Function(String name) _reconnect;
-
-  @override
-  List<McpServerSummary> get servers =>
-      List.unmodifiable(_state.tools?.servers ?? const <McpServerSummary>[]);
-
-  @override
-  Stream<List<McpServerSummary>> get changes => _state.statusChanges;
-
-  @override
-  Future<void> reconnect(String name) => _reconnect(name);
-}
-
 final class _Session implements AgentSession {
   _Session({
     required this.id,
@@ -3397,8 +3017,7 @@ final class _Session implements AgentSession {
     required ToolServices tools,
     required ExecutionEnv env,
     required ToolRegistry registry,
-    required _McpState mcp,
-    required Future<void> Function(List<McpServerConfig> servers) replaceMcp,
+    required SessionMcpServers mcp,
     required List<McpServerConfig> clientMcp,
     required Future<ConfigApplyReport> Function()? reloadConfig,
     required Future<ConfigLoadResult> Function() checkConfig,
@@ -3429,7 +3048,6 @@ final class _Session implements AgentSession {
        _streamOf = streamOf,
        _settingsOf = settingsOf,
        _compactionOn = compactionOn,
-       _compaction = compaction,
        _model = model,
        _agent = agent,
        _policy = policy,
@@ -3437,8 +3055,6 @@ final class _Session implements AgentSession {
        _env = env,
        _registry = registry,
        _mcp = mcp,
-       _replaceMcp = replaceMcp,
-       _clientMcp = List.unmodifiable(clientMcp),
        _services = services,
        _logger = logger,
        _compose = compose,
@@ -3460,6 +3076,29 @@ final class _Session implements AgentSession {
       clock: services.clock,
       logger: logger,
       onFailure: _onStorageFailure,
+    );
+    _mcpUpdates = SessionMcpUpdates(
+      sessionId: id,
+      servers: mcp,
+      clientServers: clientMcp,
+      settingsOf: settingsOf,
+      isTurnRunning: () => _agent.isRunning,
+      isClosed: () => _closed,
+      onToolsChanged: _syncAgentTools,
+      logger: logger,
+    );
+    _compaction = SessionCompaction(
+      sessionId: id,
+      agent: _agent,
+      writer: _writer,
+      stream: _streamNow,
+      currentModel: () => _model,
+      emit: _sessionEvent,
+      overrides: compaction,
+      skills: skills,
+      skillsConfig: skillsConfig,
+      services: services,
+      logger: logger,
     );
     _usage = UsageLedgerKeeper(
       sessionId: id,
@@ -3500,7 +3139,14 @@ final class _Session implements AgentSession {
         }
       },
       configStatus: configStatus,
-      compactNow: _compactionOn ? _compactNow : null,
+      compactNow: _compactionOn
+          ? (focus, cancel) {
+              // `compaction.*` — из снимка на границе хода, как у обычного
+              // хода (CFG-16).
+              _refreshSettings();
+              return _compaction.compactNow(focus, cancel);
+            }
+          : null,
       templateNames: {for (final t in _templates) t.name},
       skillCommandNames: {for (final s in skills.commands) s.name},
       skillBranch: skills.skills.isNotEmpty,
@@ -3514,13 +3160,13 @@ final class _Session implements AgentSession {
       workingDirectory: cwd,
       commands: () => commands,
       servers: () => _mcp.tools?.servers ?? const [],
-      reconnect: (name, cancelled) => _runMcpAction(
+      reconnect: (name, cancelled) => _mcpUpdates.runAction(
         (tools) => tools.reconnect(name),
         server: name,
         action: 'reconnect',
         cancelled: cancelled,
       ),
-      setEnabled: (name, enabled, cancelled) => _runMcpAction(
+      setEnabled: (name, enabled, cancelled) => _mcpUpdates.runAction(
         (tools) => tools.setEnabled(name, enabled),
         server: name,
         action: enabled ? 'enable' : 'disable',
@@ -3559,7 +3205,7 @@ final class _Session implements AgentSession {
   var _builtinRunning = false;
 
   /// Работа идущей команды с записью состояния (`compact`, `mode`, `model`):
-  /// `close()` ждёт её до закрытия журнала, как `_background` (D14).
+  /// `close()` ждёт её до закрытия журнала, как фоновое сжатие (D14).
   Future<Object?>? _builtinStateWork;
 
   /// Сигнал отмены ожидания ответа команды (`session/cancel`, токен
@@ -3682,123 +3328,19 @@ final class _Session implements AgentSession {
   final ToolServices _tools;
   final ExecutionEnv _env;
   final ToolRegistry _registry;
-  final _McpState _mcp;
+  final SessionMcpServers _mcp;
 
-  /// Порт состояния MCP для хоста (D12, Q18): создаётся один раз и живёт
-  /// столько же, сколько сессия; `reconnect` идёт через очередь замен.
-  late final McpStatusPort _mcpStatus = _SessionMcpStatus(
-    _mcp,
-    (name) => _runMcpAction(
-      (tools) => tools.reconnect(name),
-      server: name,
-      action: 'reconnect',
-      cancelled: () => false,
-    ),
-  );
-  final Future<void> Function(List<McpServerConfig> servers) _replaceMcp;
-
-  /// Серверы клиента (`session/new`, `session/load`, `setMcpServers`): при
-  /// перезагрузке конфига к ним добавляются новые серверы конфига (D10).
-  /// Берётся последний присланный список, а не тот, с которым сессия
-  /// создана.
-  List<McpServerConfig> _clientMcp;
-
-  /// Хвост очереди смен MCP-серверов: смены идут по одной, а ход и закрытие
-  /// сессии ждут её хвост, чтобы набор не менялся посреди хода (D11).
-  Future<void>? _mcpWork;
-
-  /// Набор, присланный во время хода: применяется после `TurnEnded`; поздний
-  /// вызов заменяет ранний.
-  List<McpServerConfig>? _pendingMcp;
-
-  /// Номер последнего вызова `setMcpServers`: устаревший набор, стоявший в
-  /// очереди, не применяется после нового (последний вызов побеждает).
-  var _mcpGeneration = 0;
-
-  /// Ручное действие над сервером закончилось во время хода модели: реестр
-  /// и схемы инструментов обновит граница шага (D6, D11).
-  var _mcpRefreshPending = false;
+  /// Когда меняется набор MCP-серверов: очередь смен и граница шага.
+  late final SessionMcpUpdates _mcpUpdates;
   var _closed = false;
   final AgentCoreServices _services;
   final Logger _logger;
   late final SessionWriter _writer;
 
-  /// Переопределения сжатия; `null` — capability `compaction` выключена.
-  /// Обновляются на границе хода из применённого снимка (`compaction.*` —
-  /// со следующего хода, D8).
-  CompactionOverrides? _compaction;
   final bool _compactionOn;
 
-  /// Фоновое сжатие после хода: следующий [prompt] ждёт его (§9.5).
-  Future<void>? _background;
-  CancelTokenSource? _backgroundCancel;
-
-  /// Якорь на последнее сжатие активной ветки (§9.3; design.md change
-  /// `anchor-context-estimate-after-compaction`, D3).
-  ///
-  /// Почему поле сессии: цикл и оценщик не знают журнала, а после сжатия в
-  /// контексте нет ответа с usage — без якоря оценка падала бы на
-  /// эвристику, завышающую промпт и схемы. Меняется только в
-  /// [_adoptProjection] (синхронно с заменой транскрипта; при аварийном сжатии
-  /// транскрипт цикл заменит сам, а якорь нужен до следующей оценки
-  /// `preflight`) и при загрузке в `AgentRuntimeImpl.loadSession` (D5);
-  /// `null` — сжатия нет или `tokensAfter ≤ 0` (D6). Правило (R3): операция,
-  /// которая строит транскрипт из журнала внутри открытой сессии, обязана
-  /// менять и якорь — через [_adoptProjection].
-  CompactionAnchor? _compactionAnchor;
-
-  /// Единый оценщик сессии: `preflight`, `ModelRequested`, `StepEnded`,
-  /// `afterTurn` и «до» компактора считают одной функцией с якорем сжатия
-  /// (CMP-11, D3).
-  int _estimate(LlmContext c) => estimateContextTokens(
-    c.messages,
-    systemPrompt: c.systemPrompt,
-    tools: c.tools,
-    compaction: _compactionAnchor,
-  );
-
-  /// Принимает проекцию журнала: якорь сжатия и (если [transcript]) транскрипт
-  /// агента — вместе, в одном синхронном методе (R3, D3).
-  ///
-  /// Почему один метод: если транскрипт строится из журнала, а якорь остаётся
-  /// прежним, оценка считала бы новый контекст от старого `tokensAfter`.
-  /// Вызывают: колбэк сжатия `afterTurn` и `manual` (`transcript: true`),
-  /// аварийное сжатие (`transcript: false` — транскрипт цикл заменит сам после
-  /// хода, а якорь нужен до следующей оценки `preflight`) и загрузка сессии
-  /// после `_restoreAgent`. [systemPrompt] и [tools] — те, по которым считался
-  /// `tokensAfter` (снятые на старте `_compact`, а при загрузке — агента
-  /// журнала): `raw` якоря обязан считаться по ним (D1, D7).
-  /// [source] — `compaction` или `load` для лога `compaction.anchor`.
-  void _adoptProjection(
-    LlmContextProjection p, {
-    required String systemPrompt,
-    required List<ToolSchema> tools,
-    required bool transcript,
-    required String source,
-  }) {
-    if (transcript) {
-      _agent.replaceTranscript(_withModel(p.messages));
-    }
-    final anchor = compactionAnchorOf(
-      p,
-      systemPrompt: systemPrompt,
-      tools: tools,
-    );
-    _compactionAnchor = anchor;
-    if (anchor != null) {
-      // Только числа: тексты резюме и сообщений в лог не идут (§16).
-      _logger.log(
-        LogLevel.debug,
-        'compaction.anchor',
-        fields: {
-          'session_id': id.value,
-          'tokens': anchor.tokens,
-          'raw': anchor.raw,
-          'source': source,
-        },
-      );
-    }
-  }
+  /// Сжатие контекста: оценка, якорь и точки срабатывания.
+  late final SessionCompaction _compaction;
 
   /// Сборка системного промпта для нового режима.
   final String Function(String cwd, ModeId mode, AgentDefinition? agent)
@@ -3958,19 +3500,19 @@ final class _Session implements AgentSession {
   /// Забирает ожидающее обновление MCP-инструментов: реестр сессии, набор
   /// агента и системный промпт (секция `mcp`, §11.5).
   bool _applyMcpUpdate() {
-    var changed = _mcp.takeUpdate(_registry, _logger, id);
-    if (_mcpRefreshPending) {
-      _mcpRefreshPending = false;
-      _mcp.refresh(_registry, _logger, id);
-      changed = true;
-    }
-    if (!changed) {
+    if (!_mcpUpdates.takeUpdate()) {
       return false;
     }
+    _syncAgentTools();
+    return true;
+  }
+
+  /// Набор инструментов и системный промпт агента — по текущему реестру
+  /// сессии: меняются вместе, иначе модель увидит несогласованный набор.
+  void _syncAgentTools() {
     _agent
       ..tools = _visibleTools()
       ..systemPrompt = _compose(cwd, _mode, _activeAgent);
-    return true;
   }
 
   @override
@@ -3990,14 +3532,31 @@ final class _Session implements AgentSession {
     List<ContentBlock> content, {
     CancelToken? cancel,
   }) async {
-    if (_background case final background?) {
+    if (_compaction.background case final background?) {
+      // Хода ещё нет, и отмена должна прервать само сжатие: иначе `cancelled`
+      // пришёл бы только после ответа суммаризатора. Конца прерванного сжатия
+      // ход всё равно ждёт — оно меняет транскрипт (§9.5). `Future.any`, а не
+      // подписка на `onCancel`: она пережила бы ожидание, и поздняя отмена
+      // того же токена сорвала бы следующее сжатие.
+      if (cancel != null) {
+        await Future.any([background, cancel.onCancel]);
+        if (cancel.isCancelled) {
+          _compaction.cancelBackground(cancel.reason ?? const UserCancel());
+        }
+      }
       await background;
     }
     // Смена MCP-серверов, начатая между ходами, заканчивается до хода: иначе
     // набор поменялся бы посреди него (D11). Цикл — на случай новой смены,
     // поставленной, пока ждали прежнюю.
-    for (var work = _mcpWork; work != null; work = _mcpWork) {
+    for (var work = _mcpUpdates.work; work != null; work = _mcpUpdates.work) {
       await work;
+    }
+    // Пока ждали, сессию могли закрыть или удалить: слот хода был свободен.
+    // Начатый теперь ход никто не отменил бы, и он писал бы в журнал, который
+    // закрывается или уже стёрт (DEL-2).
+    if (_closed) {
+      throw StateError('the session is closed');
     }
     if (_agent.isRunning || _builtinRunning) {
       throw StateError('a turn is already running');
@@ -4018,7 +3577,6 @@ final class _Session implements AgentSession {
     _flushPendingPolicyMode();
     // Между ходами изменение набора применяется перед началом хода (D6).
     _applyMcpUpdate();
-    cancel?.onCancel.then((_) => _agent.abort(cancel.reason));
     final message = _expandCommand(content);
     // Уведомления о задачах — перед словами пользователя, в том же ходе (D8).
     final leading = _leadingNotices();
@@ -4027,7 +3585,7 @@ final class _Session implements AgentSession {
       _steeredNotices.add((origin as JobNoticeOrigin).jobId);
     }
     try {
-      await _agent.prompt([message], leading: leading);
+      await _agent.prompt([message], leading: leading, cancel: cancel);
     } finally {
       // Вставленное перед словами, но не записанное (ход оборвался раньше)
       // снова ждёт `prompt()`: в steering оно не передавалось (D8).
@@ -4042,12 +3600,16 @@ final class _Session implements AgentSession {
       }
       // `TurnEnded` уже опубликован: набор, присланный во время хода,
       // применяется теперь, а не в ответе на запрос (D11).
-      _startPendingMcp();
+      _mcpUpdates.startPending();
     }
     final ended = _ended!;
-    if (ended.reason == TurnEndReason.completed ||
-        ended.reason == TurnEndReason.maxTokens) {
-      _compactAfterTurn();
+    // Закрытие, начатое в конце хода, уже прошло отмену фонового сжатия:
+    // начатое после неё отменить было бы некому, и `close()` ждал бы ответа
+    // модели.
+    if (!_closed &&
+        (ended.reason == TurnEndReason.completed ||
+            ended.reason == TurnEndReason.maxTokens)) {
+      _compaction.afterTurn();
     }
     return TurnResult(
       reason: ended.reason,
@@ -4072,7 +3634,7 @@ final class _Session implements AgentSession {
       compaction: (value: _compactionOn ? settings.compaction : null),
     );
     if (_compactionOn) {
-      _compaction = settings.compaction;
+      _compaction.overrides = settings.compaction;
     }
   }
 
@@ -4209,7 +3771,7 @@ final class _Session implements AgentSession {
       // `StateError('the session is closed')` — это следствие отмены закрытием,
       // а не сбой команды (ложное предупреждение в логе не нужно).
       if (outcome == null ||
-          (cancelled.isCompleted &&
+          ((stopSource.isCancelled || cancelled.isCompleted) &&
               (outcome.error is CancelledException ||
                   (_closed && outcome.error is StateError)))) {
         _logger.log(
@@ -4275,6 +3837,7 @@ final class _Session implements AgentSession {
       final ended = _ended!;
       return TurnResult(reason: ended.reason, usage: ended.usage);
     } finally {
+      stopSource.dispose();
       _builtinCancel = null;
       _builtinStateWork = null;
       _builtinRunning = false;
@@ -4393,135 +3956,7 @@ final class _Session implements AgentSession {
     if (_closed) {
       throw StateError('the session is closed');
     }
-    final next = List<McpServerConfig>.unmodifiable(servers);
-    _clientMcp = next;
-    _mcpGeneration++;
-    if (_agent.isRunning) {
-      _pendingMcp = next;
-      return;
-    }
-    await _enqueueMcp(next, _mcpGeneration);
-  }
-
-  /// Шаг 7а перезагрузки конфига (D10): желаемый список — серверы нового
-  /// снимка, затем серверы клиента на момент применения — идёт через ту же
-  /// очередь и счётчик поколений, что `setMcpServers`: последний побеждает.
-  /// Без хода замена завершена к возврату; во время хода (промпт, ушедший в
-  /// цикл) она откладывается до `TurnEnded`.
-  Future<void> _applyConfigMcp() async {
-    if (_closed) {
-      return;
-    }
-    _mcpGeneration++;
-    if (_agent.isRunning) {
-      _pendingMcp = _clientMcp;
-      return;
-    }
-    await _enqueueMcp(_clientMcp, _mcpGeneration);
-  }
-
-  void _startPendingMcp() {
-    final pending = _pendingMcp;
-    _pendingMcp = null;
-    if (pending != null && !_closed) {
-      unawaited(_enqueueMcp(pending, _mcpGeneration));
-    }
-  }
-
-  /// Смены идут по одной в порядке вызовов; [_mcpWork] — их хвост.
-  Future<void> _enqueueMcp(List<McpServerConfig> servers, int generation) =>
-      _enqueueMcpJob(() => _applyMcpServers(servers, generation));
-
-  /// Ставит задание в общую очередь замен: ручное действие `/mcp` не
-  /// обгоняет идущую замену и не подключает сервер, который она удаляет
-  /// (D10, D11).
-  Future<void> _enqueueMcpJob(Future<void> Function() job) {
-    final previous = _mcpWork ?? Future<void>.value();
-    late final Future<void> work;
-    work = previous.then((_) => job()).whenComplete(() {
-      if (identical(_mcpWork, work)) {
-        _mcpWork = null;
-      }
-    });
-    _mcpWork = work;
-    return work;
-  }
-
-  /// Ручное действие над сервером (`reconnect`, `setEnabled`) через очередь
-  /// замен; после него реестр инструментов и промпт приводятся к набору
-  /// коннектора. Не бросает: сбой — запись в лог (как у замены).
-  ///
-  /// [cancelled] — команда отменена, пока задание стояло в очереди: оно не
-  /// выполняется. Во время хода модели набор не меняется (D6, D11): реестр и
-  /// агент обновит граница шага через [_applyMcpUpdate].
-  Future<void> _runMcpAction(
-    Future<void> Function(McpSessionTools tools) run, {
-    required String server,
-    required String action,
-    required bool Function() cancelled,
-  }) => _enqueueMcpJob(() async {
-    final tools = _mcp.tools;
-    if (_closed || tools == null || cancelled()) {
-      return;
-    }
-    try {
-      await run(tools);
-      if (_agent.isRunning) {
-        _mcpRefreshPending = true;
-        return;
-      }
-      _mcp.refresh(_registry, _logger, id);
-      _agent
-        ..tools = _visibleTools()
-        ..systemPrompt = _compose(cwd, _mode, _activeAgent);
-    } on Object catch (error, stack) {
-      _logger.log(
-        LogLevel.warning,
-        'mcp.server.failed',
-        fields: {
-          'session_id': id.value,
-          'server': server,
-          'transport': tools.servers
-              .where((s) => s.name == server)
-              .map((s) => s.transport)
-              .firstOrNull,
-          'action': action,
-          'reason': 'MCP action failed: ${error.runtimeType}',
-        },
-        error: error.runtimeType,
-        stack: stack,
-      );
-    }
-  });
-
-  /// Не бросает: сбой смены — запись в лог, а прежний набор остаётся
-  /// (`session/load` не должен падать из-за сервера MCP, §13.4, шаг 4).
-  Future<void> _applyMcpServers(
-    List<McpServerConfig> servers,
-    int generation,
-  ) async {
-    if (_closed || generation != _mcpGeneration) {
-      return;
-    }
-    try {
-      await _replaceMcp(servers);
-      _agent
-        ..tools = _visibleTools()
-        ..systemPrompt = _compose(cwd, _mode, _activeAgent);
-    } on Object catch (error, stack) {
-      _logger.log(
-        LogLevel.warning,
-        'mcp.server.failed',
-        fields: {
-          'session_id': id.value,
-          'server': servers.map((s) => s.name).join(','),
-          'transport': servers.map((s) => s.transport).toSet().join(','),
-          'reason': 'MCP connector failed: ${error.runtimeType}',
-        },
-        error: error.runtimeType,
-        stack: stack,
-      );
-    }
+    await _mcpUpdates.setServers(servers);
   }
 
   @override
@@ -4831,12 +4266,12 @@ final class _Session implements AgentSession {
 
   Future<void> _close() async {
     _closed = true;
-    _pendingMcp = null;
+    _mcpUpdates.dropPending();
     _cancelBuiltin();
     // Идущая замена серверов не должна держать закрытие до `connectTimeout`.
-    _mcp.cancel.cancel(const ShutdownCancel());
+    _mcp.cancelConnections(const ShutdownCancel());
     _agent.abort(const ShutdownCancel());
-    _backgroundCancel?.cancel(const ShutdownCancel());
+    _compaction.cancelBackground(const ShutdownCancel());
     await _subagents?.closeAll(const ShutdownCancel());
     // Задачи не переживают сессию (JOB-3, D5): после субагентов, потому что
     // ребёнок мог бы ещё запускать команды. Подписка снимается раньше остановки:
@@ -4844,7 +4279,7 @@ final class _Session implements AgentSession {
     await _noticeSubscription?.cancel();
     await _jobs?.closeAll();
     await _agent.waitForIdle();
-    await _background;
+    await _compaction.background;
     // Сжатие или смена по команде не должны писать в журнал после его
     // закрытия (D14): отменённый компактор доходит до выхода, смена — до конца.
     await _builtinStateWork;
@@ -4853,7 +4288,7 @@ final class _Session implements AgentSession {
     await _configTail;
     // Идущая смена серверов доходит до конца, иначе её новые процессы
     // остались бы без владельца.
-    await _mcpWork;
+    await _mcpUpdates.work;
     // Транспорты MCP закрываются после простоя хода: идущий вызов успевает
     // получить отмену (design.md change `add-agent-mcp-client`, D6).
     try {
@@ -4878,265 +4313,26 @@ final class _Session implements AgentSession {
     }
   }
 
-  /// Синтетические результаты прерванных вызовов — сразу после открытия, до
-  /// реплея и нового шага (§8.8, SES-10).
-  Future<void> _heal() async {
-    final snapshot = _writer.snapshot;
-    final meta = <String, ToolMeta>{
-      for (final call in findInterruptedCalls(snapshot))
-        call.id: await _describe(call),
-    };
-    final interruptedChildren = interruptedSubagentRecords(snapshot);
-    final healed = healInterruptedTurn(
-      snapshot,
-      _services.ids,
-      _services.clock,
-      meta: meta,
-    );
-    for (final record in healed) {
-      await _writer.appendBuilt(record, durable: true);
-    }
-    // Прерванные дети не перезапускаются: журнал фиксирует `failed` с
-    // `interrupted` (S-13, SUB-9).
-    for (final template in interruptedChildren) {
-      await _writer.append(template.placed, durable: true);
-    }
-    // Журналы самих потомков лечатся рекурсивно, включая ребёнка глубины 1
-    // (D45 Т7): иначе его прерванные вызовы остались бы без результатов.
-    final visited = <String>{};
-    for (final template in interruptedChildren) {
-      await _healChild(template, healer: id, depth: 1, visited: visited);
-    }
-  }
-
-  /// Восстановление фоновых задач после сбоя (`agent-sessions`
-  /// «Восстановление фоновых задач после сбоя»; design.md change
-  /// `add-background-jobs`, D13.5–D13.7): сироты опознаются и завершаются
-  /// пробой, для каждой дописывается `interrupted` с исходом, затем
-  /// ожидающие уведомления журнала встают в очередь менеджера (если он есть;
-  /// иначе остаются ожидающими в журнале до открытия с фоновым режимом).
-  /// Вызывается один раз из `loadSession` после [_heal].
-  ///
-  /// Задачи и уведомления живого владельца (`ownerPid`, D13.8) не трогаются:
-  /// лог `job.recovery action: owner_alive` без pid, записи нет.
-  Future<void> _recoverJobs({required bool ownerSessionOpen}) async {
-    final probe = _services.processProbe;
-    final owner = OwnerLiveness(
-      probe: probe,
-      ownerSessionOpen: () => ownerSessionOpen,
-      clock: _services.clock,
-    );
-    final result = await recoverOrphans(
-      snapshot: _writer.snapshot,
-      probe: probe,
-      owner: owner,
-      clock: _services.clock,
-      logger: _logger,
-    );
-    final recovered = result.jobs;
-    if (result.skipped > 0) {
-      // Один лог на открытие, без `job_id` и полей записей (D13.9, мера 8).
-      _logger.log(
-        LogLevel.warning,
-        'job.recovery_skipped',
-        fields: {
-          'session_id': id.value,
-          'skipped': result.skipped,
-          'limit': recoveryMaxRecords,
-          'owner_limit': recoveryMaxOwners,
-        },
-      );
-    }
-    for (final job in recovered) {
-      final outcome = job.outcome;
-      if (outcome == null) {
-        _logger.log(
-          LogLevel.info,
-          'job.recovery',
-          fields: {
-            'session_id': id.value,
-            'job_id': job.running.jobId,
-            'action': 'owner_alive',
-          },
-        );
-        continue;
-      }
-      await _writer.append(
-        (rid, parent, at) => interruptedRecord(
-          job.running,
-          outcome,
-          id: rid,
-          parentId: parent,
-          timestamp: at,
-          // Владелец уведомления — мы, если его примет наш менеджер (D13.8).
-          ownerPid: _jobs == null ? null : probe?.pid,
-          pidConfirmed: job.pidConfirmed,
-        ),
-        durable: true,
-      );
-      // Без команды, `cwd` и `pid` (D9, D13.6).
-      _logger.log(
-        LogLevel.info,
-        'job.recovery',
-        fields: {
-          'session_id': id.value,
-          'job_id': job.running.jobId,
-          'action': outcome.wire,
-        },
-      );
-    }
-    final jobs = _jobs;
-    if (jobs == null) return;
-    final snapshot = _writer.snapshot;
-    jobs.restoreFromJournal(
-      knownIds: knownJobIds(snapshot),
-      notices: await pendingJobNotices(
-        snapshot,
-        owner: owner,
-        // Записи этого открытия проверку владельца не проходят (D13.7).
-        recoveredJobIds: {
-          for (final job in recovered)
-            if (job.outcome != null) job.running.jobId,
-        },
-      ),
-    );
-  }
-
-  /// Предел глубины лечения: `subagents.max_depth` не больше 3 (D3), журнал
-  /// глубже — подложенный.
-  static const _maxHealDepth = 3;
-
-  /// Лечит журнал потомка по записи [template] и, рекурсивно, журналы его
-  /// детей в статусе `running` (`agent-core/17-3-subagents.md` §17.3.6;
-  /// design.md change `add-subagents-and-tasks`, D45 Т7, D46, п. 5).
-  ///
-  /// Почему ошибка не пробрасывается: потерять лечение журнала потомка лучше,
-  /// чем доступ к сессии пользователя; ошибка не теряется — лог
-  /// `subagent.heal_failed` (`session_id` — сессия, лечившая запись,
-  /// `subagent_id`, `error_class`; без пути и текста), остальные записи и
-  /// открытие корня продолжаются.
-  Future<void> _healChild(
-    SubagentRecord template, {
-    required SessionId healer,
-    required int depth,
-    required Set<String> visited,
-  }) async {
-    final journal = template.journal;
-    // Журнал лечится не больше раза и не глубже предела: ссылки берутся из
-    // данных на диске, цикл или цепочка не должны зациклить открытие сессии.
-    if (journal == null || depth > _maxHealDepth) {
-      _logHealFailed(
-        healer,
-        template,
-        journal == null ? 'MissingJournal' : 'DepthLimit',
-      );
-      return;
-    }
-    if (!visited.add(journal)) {
-      return;
-    }
-    try {
-      final snapshot = await _services.sessions.openChild(
-        journal,
-        rootSessionId: id,
-      );
-      final childId = snapshot.header.id;
-      final writer = SessionWriter(
-        store: _services.sessions,
-        snapshot: snapshot,
-        ids: _services.ids,
-        clock: _services.clock,
-        logger: _logger,
-        onFailure: (_) {},
-      );
-      try {
-        final meta = <String, ToolMeta>{
-          for (final call in findInterruptedCalls(snapshot))
-            call.id: await _describe(call),
-        };
-        final running = interruptedSubagentRecords(snapshot);
-        for (final record in healInterruptedTurn(
-          snapshot,
-          _services.ids,
-          _services.clock,
-          meta: meta,
-        )) {
-          await writer.appendBuilt(record, durable: true);
-        }
-        for (final grand in running) {
-          await writer.append(grand.placed, durable: true);
-        }
-        await _services.sessions.flush(childId);
-        for (final grand in running) {
-          await _healChild(
-            grand,
-            healer: childId,
-            depth: depth + 1,
-            visited: visited,
-          );
-        }
-      } finally {
-        await _services.sessions.close(childId);
-      }
-    } on Object catch (error) {
-      _logHealFailed(healer, template, error.runtimeType.toString());
-    }
-  }
-
-  /// `subagent.heal_failed` — без `error` и стека: текст исключения хранилища
-  /// содержит путь журнала (D46, п. 5).
-  void _logHealFailed(
-    SessionId healer,
-    SubagentRecord template,
-    String errorClass,
-  ) => _logger.log(
-    LogLevel.warning,
-    'subagent.heal_failed',
-    fields: {
-      'session_id': healer.value,
-      'subagent_id': template.subagentId,
-      'error_class': errorClass,
-    },
+  /// Восстановление журнала после сбоя; нужно только `loadSession`, поэтому
+  /// создаётся по запросу, а не хранится в сессии.
+  SessionRecovery _recovery() => SessionRecovery(
+    sessionId: id,
+    writer: _writer,
+    services: _services,
+    registry: _registry,
+    env: _env,
+    tools: _tools,
+    jobs: _jobs,
+    logger: _logger,
   );
-
-  /// Заголовок прерванного вызова — тот же `present()`, что дал бы
-  /// `ToolCallStarted`; без инструмента или при ошибке — его имя.
-  Future<ToolMeta> _describe(ToolCall call) async {
-    final tool = _registry.lookup(call.name);
-    if (tool == null) {
-      return ToolMeta(title: call.name, kind: ToolKind.other);
-    }
-    if (tool is SubagentTool) {
-      // Заголовок без резерва id: лечение не должно расходовать id (D36 Т6).
-      return ToolMeta(title: tool.titleOf(call.arguments), kind: tool.kind);
-    }
-    try {
-      final presented = await tool.present(
-        call.arguments,
-        ToolContext(
-          env: _env,
-          cancel: CancelTokenSource().token,
-          onUpdate: (_) {},
-          toolCallId: call.id,
-          services: _tools,
-        ),
-      );
-      return ToolMeta(
-        title: presented.title,
-        kind: tool.kind,
-        locations: presented.locations,
-      );
-    } on Object {
-      return ToolMeta(title: call.name, kind: tool.kind);
-    }
-  }
 
   /// История и план из журнала после ремонта (§8.7).
   ///
   /// Транскрипт здесь не ставится: его вместе с якорем сжатия принимает
-  /// [_adoptProjection] после `_restoreAgent` (D5, R3). Список задач восстанавливается из ветки журнала без публикации и без
-  /// записи (`agent-core/17-16-task-list.md` §17.16.6, TSK-6, D29): клиент
-  /// получит его реплеем. Возвращает проекцию журнала для [_adoptProjection].
+  /// [SessionCompaction.adoptLoaded] после `_restoreAgent` (D5, R3). Список
+  /// задач восстанавливается из ветки журнала без публикации и без записи
+  /// (`agent-core/17-16-task-list.md` §17.16.6, TSK-6, D29): клиент получит его
+  /// реплеем. Возвращает проекцию журнала для [SessionCompaction.adoptLoaded].
   Future<LlmContextProjection> _restoreHistory() async {
     final snapshot = _writer.snapshot;
     final projection = buildLlmContext(
@@ -5157,102 +4353,6 @@ final class _Session implements AgentSession {
   @override
   TaskList get tasks => _tools.tasks;
 
-  /// Ответы своей модели получают полную ссылку: журнал хранит только
-  /// провайдера и id (§2.2).
-  List<Message> _withModel(List<Message> messages) => [
-    for (final message in messages)
-      if (message is AssistantMessage &&
-          message.model.provider == _model.provider &&
-          message.model.id == _model.id)
-        message.copyWith(model: _model)
-      else
-        message,
-  ];
-
-  int get _window => effectiveContextWindow(
-    _agent.config.model,
-    cap: _compaction?.contextWindowCap,
-  );
-
-  CompactionSettings get _settings =>
-      CompactionSettings.forWindow(_window, overrides: _compaction);
-
-  List<ToolSchema> get _schemas => [
-    for (final tool in _agent.tools) tool.toSchema(),
-  ];
-
-  /// Сжатие журнала сессии по §9.8 с суммаризатором над моделью сессии
-  /// (design.md, D8).
-  Future<CompactionOutcome> _compact(
-    CompactionTrigger trigger,
-    CancelToken cancel, {
-    required bool adoptTranscript,
-    void Function(LlmContextProjection projection)? onCompacted,
-    String? focus,
-  }) {
-    final model = _agent.config.model;
-    final settings = _settings;
-    // Промпт и схемы фиксируются на старте: компактор считает `tokensAfter` по
-    // ним, поэтому и `raw` якоря — по ним, даже если режим сменится, пока идёт
-    // фоновое сжатие (D1, D7).
-    final systemPrompt = _agent.systemPrompt;
-    final tools = _schemas;
-    return compact(
-      writer: _writer,
-      trigger: trigger,
-      summarize: modelSummarizer(
-        stream: _streamNow,
-        model: model,
-        sessionId: id,
-        settings: settings,
-        clock: _services.clock,
-      ),
-      settings: settings,
-      window: _window,
-      systemPrompt: systemPrompt,
-      tools: tools,
-      ids: _services.ids,
-      clock: _services.clock,
-      cancel: cancel,
-      emit: _sessionEvent,
-      // Якорь и транскрипт меняются синхронно, без `await` между ними (D3);
-      // каждый проход вызывает колбэк, остаётся якорь последнего записанного.
-      onCompacted: (p) {
-        _adoptProjection(
-          p,
-          systemPrompt: systemPrompt,
-          tools: tools,
-          transcript: adoptTranscript,
-          source: 'compaction',
-        );
-        onCompacted?.call(p);
-      },
-      focus: focus,
-      logger: _logger,
-      skillCatalog: skills,
-      skillsConfig: skillsConfig,
-      anchor: _compactionAnchor,
-    );
-  }
-
-  /// Ручное сжатие по `/compact [focus]` (design.md change
-  /// `add-agent-builtin-slash-commands`, D5; §9.5).
-  ///
-  /// Почему здесь, а не в `BuiltinCommands`: компактор работает с писателем
-  /// журнала и транскриптом агента. Фоновое `afterTurn` к этому моменту уже
-  /// дождались в начале [prompt], а слот хода исключает параллельный промпт:
-  /// двух сжатий одной ветки одновременно нет. Параметры `compaction.*`
-  /// берутся из снимка на границе хода, как у обычного хода (CFG-16).
-  Future<CompactionOutcome> _compactNow(String? focus, CancelToken cancel) {
-    _refreshSettings();
-    return _compact(
-      CompactionTrigger.manual,
-      cancel,
-      adoptTranscript: true,
-      focus: focus,
-    );
-  }
-
   /// `/model <provider/model>`: `setModel` и событие смены опции `model`.
   ///
   /// Почему [ModelOptionsChanged]: смену сделала не опция клиента, поэтому
@@ -5265,82 +4365,6 @@ final class _Session implements AgentSession {
     _publish(ModelOptionsChanged(id));
     final changed = result.model!;
     return '${changed.provider}/${changed.id}';
-  }
-
-  /// Аварийное сжатие цикла (`preflight`, `overflow`): новый контекст шага
-  /// из проекции; транскрипт агента цикл заменит сам после хода.
-  Future<LoopContext?> _emergency(
-    EmergencyCause cause,
-    CancelToken cancel,
-  ) async {
-    LlmContextProjection? projection;
-    final outcome = await _compact(
-      cause == EmergencyCause.preflight
-          ? CompactionTrigger.preflight
-          : CompactionTrigger.overflow,
-      cancel,
-      adoptTranscript: false,
-      onCompacted: (p) => projection = p,
-    );
-    if (outcome is! Compacted || projection == null) {
-      return null;
-    }
-    return LoopContext(
-      systemPrompt: _agent.systemPrompt,
-      messages: _withModel(projection!.messages),
-      tools: _agent.tools,
-    );
-  }
-
-  /// `afterTurn` (§9.5): оценка выше порога — сжатие в фоне до следующего
-  /// [prompt].
-  void _compactAfterTurn() {
-    if (_compaction == null) {
-      return;
-    }
-    final tokens = estimateContextTokens(
-      _agent.messages,
-      systemPrompt: _agent.systemPrompt,
-      tools: _schemas,
-      compaction: _compactionAnchor,
-    );
-    if (!shouldCompact(tokens, _window, _settings)) {
-      return;
-    }
-    final source = CancelTokenSource();
-    _backgroundCancel = source;
-    _background = _runBackground(source.token).whenComplete(() {
-      _background = null;
-      _backgroundCancel = null;
-    });
-  }
-
-  Future<void> _runBackground(CancelToken cancel) async {
-    try {
-      await _compact(
-        CompactionTrigger.afterTurn,
-        cancel,
-        adoptTranscript: true,
-      );
-    } on CancelledException {
-      // Сессия закрывается: журнал не тронут (CMP-3).
-    } on Object catch (error, stack) {
-      // Ошибка фонового сжатия не должна теряться (AGENTS.md §12).
-      _logger.log(
-        LogLevel.error,
-        'compaction.failed',
-        fields: {'session_id': id.value, 'trigger': 'afterTurn'},
-        error: error,
-        stack: stack,
-      );
-      await _sessionEvent(
-        AgentError(
-          id,
-          cls: AgentErrorClass.compaction,
-          message: 'compaction failed: $error',
-        ),
-      );
-    }
   }
 
   Future<void> _onEvent(AgentEvent event) async {
