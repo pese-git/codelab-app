@@ -13,6 +13,9 @@ final class RecordingStore implements SessionStore {
   /// While `true`, [append] throws without writing.
   var failAppends = false;
 
+  /// Падают только записи, для которых вернулось `true` (`null` — таких нет).
+  bool Function(SessionRecord record)? failWhen;
+
   /// Пока не `null`, [append] ждёт его завершения до записи: тест удерживает
   /// запись и отпускает её сам (SES-16, CMP-12). Каждая запись берёт замок,
   /// действовавший на момент вызова.
@@ -67,7 +70,7 @@ final class RecordingStore implements SessionStore {
       failNextAppends--;
       throw StateError('disk full');
     }
-    if (failAppends) {
+    if (failAppends || (failWhen?.call(record) ?? false)) {
       throw StateError('disk full');
     }
     await inner.append(id, record, durable: durable);

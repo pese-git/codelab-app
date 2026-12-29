@@ -92,7 +92,7 @@ C2. switch ended.reason:
 
 ```text
 // agent_runtime.dart: _Session.prompt
-P1.  if _background != null: await _background          // фоновое сжатие afterTurn прошлого хода
+P1.  if _compaction.background != null: await его       // фоновое сжатие afterTurn прошлого хода
 P2.  while _mcpUpdates.work != null: await его           // смена MCP-серверов кончается до хода (D11)
 P3.  if _agent.isRunning || _builtinRunning:             // слот хода занят
          throw StateError('a turn is already running')   // LOOP-10
@@ -116,7 +116,7 @@ P10. try:
          _mcpUpdates.startPending()                      // отложенная смена MCP-серверов, пришедшая во время хода
 P11. ended = _ended!                                     // событие TurnEnded, сохранённое _publish
 P12. if ended.reason in {completed, maxTokens}:
-         _compactAfterTurn()                             // оценка выше порога -> сжатие в фоне
+         _compaction.afterTurn()                         // оценка выше порога -> сжатие в фоне
 P13. return TurnResult(reason, usage, budgetExceeded, held, subagentUsage)   // поля TurnEnded
 
 // agent.dart: Agent.prompt
@@ -315,7 +315,7 @@ flowchart TD
 
 ### Слот хода и встроенные команды (P1–P4)
 
-**P1–P2. Ожидание фоновой работы.** Сжатие после прошлого хода (`_compactAfterTurn`, P12) и смена MCP-серверов идут в фоне. Новый ход ждёт их, иначе набор инструментов или транскрипт поменялись бы посреди хода. Ожидание не считается занятым слотом: ход в это время ещё не начался.
+**P1–P2. Ожидание фоновой работы.** Сжатие после прошлого хода (`SessionCompaction.afterTurn`, P12) и смена MCP-серверов идут в фоне. Новый ход ждёт их, иначе набор инструментов или транскрипт поменялись бы посреди хода. Ожидание не считается занятым слотом: ход в это время ещё не начался.
 
 **P3. Слот.** Слот занят, если идёт ход модели (`_agent.isRunning`) или встроенная команда (`_builtinRunning`). Проверка и занятие слота не разделены `await`: в `_runBuiltin` флаг `_builtinRunning` ставится синхронно, в `Agent.prompt` — `_turn`. Поэтому два одновременных `prompt` не пройдут оба (`LOOP-10`).
 
@@ -431,7 +431,7 @@ flowchart TD
 
 **E1 на `TurnEnded`.** `SessionWriter.handle` вызывает `flush` хранилища: журнал сброшен на носитель до того, как мост ответит клиенту. Затем `_afterTurn` пишет заголовок (`SessionTitleChanged`, запись `session_info`) один раз за сессию — после первого хода со словами пользователя.
 
-**P11–P13. Итог.** `_publish` сохранил `TurnEnded` в `_ended`. Если ход закончился `completed` (в том числе по бюджету) или `maxTokens`, `_compactAfterTurn` оценивает транскрипт и при превышении порога запускает сжатие в фоне; следующий `prompt` дождётся его в P1. Ходы `failed`, `refused` и `cancelled` сжатие не запускают. `TurnResult` собирается из полей `TurnEnded`. Мост ACP строит ответ по таблице `turnResponse` (C1–C2): отмена клиента (`session/cancel`) всегда отвечает `cancelled`, даже если отмена вызвала ошибки провайдера или инструментов (`ACP-5`); `failed` — всегда JSON-RPC `-32603`, а не `end_turn` (`ACP-7`).
+**P11–P13. Итог.** `_publish` сохранил `TurnEnded` в `_ended`. Если ход закончился `completed` (в том числе по бюджету) или `maxTokens`, `SessionCompaction.afterTurn` оценивает транскрипт и при превышении порога запускает сжатие в фоне; следующий `prompt` дождётся его в P1. Ходы `failed`, `refused` и `cancelled` сжатие не запускают. `TurnResult` собирается из полей `TurnEnded`. Мост ACP строит ответ по таблице `turnResponse` (C1–C2): отмена клиента (`session/cancel`) всегда отвечает `cancelled`, даже если отмена вызвала ошибки провайдера или инструментов (`ACP-5`); `failed` — всегда JSON-RPC `-32603`, а не `end_turn` (`ACP-7`).
 
 ## События и их порядок
 
@@ -587,7 +587,7 @@ SessionTitleChanged
 | Смена MCP-серверов во время хода | откладывается до `TurnEnded`, затем `SessionMcpUpdates.startPending` | `setMcpServers`, P10 |
 | Сжатие после хода идёт, пришёл новый `prompt` | `prompt` ждёт конца сжатия | P1 |
 | Ход закончился `failed`, `refused` или `cancelled` | сжатие после хода не запускается | P12 |
-| Сбой фонового сжатия после хода | лог `compaction.failed`, `AgentError(compaction)`; ход уже завершён | `_runBackground` |
+| Сбой фонового сжатия после хода | лог `compaction.failed`, `AgentError(compaction)`; ход уже завершён | `session_compaction.dart`: `_runBackground` |
 
 ## Настраиваемые параметры
 

@@ -12,10 +12,8 @@ import '../commands/command_template.dart';
 import '../commands/command_line.dart';
 import '../commands/expand_command.dart';
 import '../commands/slash_command.dart';
-import '../compaction/compactor.dart';
 import '../compaction/estimate.dart';
 import '../compaction/settings.dart';
-import '../compaction/summarizer.dart';
 import '../config/config_issue.dart';
 import '../config/config_load_result.dart';
 import '../config/config_reload_plan.dart';
@@ -94,6 +92,7 @@ import 'agent_session.dart';
 import 'config_reload.dart';
 import 'select_session_model.dart';
 import 'session_actions.dart';
+import 'session_compaction.dart';
 import 'session_jobs.dart';
 import 'session_mcp_servers.dart';
 import 'session_mcp_updates.dart';
@@ -948,13 +947,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       );
       // Якорь сжатия — после `_restoreAgent`: промпт и схемы агента журнала
       // известны только теперь, а `raw` обязан считаться по ним (D5).
-      session._adoptProjection(
-        history,
-        systemPrompt: session._agent.systemPrompt,
-        tools: session._schemas,
-        transcript: true,
-        source: 'load',
-      );
+      session._compaction.adoptLoaded(history);
       if (cwd != null && cwd != header) {
         await session._writer.append(
           (id, parent, at) => CustomRecord(
@@ -2457,15 +2450,17 @@ final class AgentRuntimeImpl implements AgentRuntime {
     logger: logger,
     // Без capability compaction — поведение этапа 2: размер не
     // проверяется, overflow — обычная ошибка шага.
-    estimateTokens: compaction ? (c) => session()._estimate(c) : null,
+    estimateTokens: compaction
+        ? (c) => session()._compaction.estimate(c)
+        : null,
     emergencyCompact: compaction
-        ? (cause, cancel) => session()._emergency(cause, cancel)
+        ? (cause, cancel) => session()._compaction.emergency(cause, cancel)
         : null,
     contextWindowCap: settings.compaction.contextWindowCap,
     // Заполнение контекста для `StepEnded.context` нужно и без
     // автосжатия (add-usage-extension, D5, Q10 (а)); `compactAt` — только
     // при включённой capability `compaction`.
-    contextEstimator: (c) => session()._estimate(c),
+    contextEstimator: (c) => session()._compaction.estimate(c),
     compaction: compaction ? settings.compaction : null,
     // Usage детей входит в бюджет хода корня (SUB-11, D36 Т8).
     subagentUsage: subagents == null ? null : () => subagents.childrenUsage,
@@ -3053,7 +3048,6 @@ final class _Session implements AgentSession {
        _streamOf = streamOf,
        _settingsOf = settingsOf,
        _compactionOn = compactionOn,
-       _compaction = compaction,
        _model = model,
        _agent = agent,
        _policy = policy,
@@ -3091,6 +3085,19 @@ final class _Session implements AgentSession {
       isTurnRunning: () => _agent.isRunning,
       isClosed: () => _closed,
       onToolsChanged: _syncAgentTools,
+      logger: logger,
+    );
+    _compaction = SessionCompaction(
+      sessionId: id,
+      agent: _agent,
+      writer: _writer,
+      stream: _streamNow,
+      currentModel: () => _model,
+      emit: _sessionEvent,
+      overrides: compaction,
+      skills: skills,
+      skillsConfig: skillsConfig,
+      services: services,
       logger: logger,
     );
     _usage = UsageLedgerKeeper(
@@ -3132,7 +3139,14 @@ final class _Session implements AgentSession {
         }
       },
       configStatus: configStatus,
-      compactNow: _compactionOn ? _compactNow : null,
+      compactNow: _compactionOn
+          ? (focus, cancel) {
+              // `compaction.*` — из снимка на границе хода, как у обычного
+              // хода (CFG-16).
+              _refreshSettings();
+              return _compaction.compactNow(focus, cancel);
+            }
+          : null,
       templateNames: {for (final t in _templates) t.name},
       skillCommandNames: {for (final s in skills.commands) s.name},
       skillBranch: skills.skills.isNotEmpty,
@@ -3191,7 +3205,7 @@ final class _Session implements AgentSession {
   var _builtinRunning = false;
 
   /// Работа идущей команды с записью состояния (`compact`, `mode`, `model`):
-  /// `close()` ждёт её до закрытия журнала, как `_background` (D14).
+  /// `close()` ждёт её до закрытия журнала, как фоновое сжатие (D14).
   Future<Object?>? _builtinStateWork;
 
   /// Сигнал отмены ожидания ответа команды (`session/cancel`, токен
@@ -3323,82 +3337,10 @@ final class _Session implements AgentSession {
   final Logger _logger;
   late final SessionWriter _writer;
 
-  /// Переопределения сжатия; `null` — capability `compaction` выключена.
-  /// Обновляются на границе хода из применённого снимка (`compaction.*` —
-  /// со следующего хода, D8).
-  CompactionOverrides? _compaction;
   final bool _compactionOn;
 
-  /// Фоновое сжатие после хода: следующий [prompt] ждёт его (§9.5).
-  Future<void>? _background;
-  CancelTokenSource? _backgroundCancel;
-
-  /// Якорь на последнее сжатие активной ветки (§9.3; design.md change
-  /// `anchor-context-estimate-after-compaction`, D3).
-  ///
-  /// Почему поле сессии: цикл и оценщик не знают журнала, а после сжатия в
-  /// контексте нет ответа с usage — без якоря оценка падала бы на
-  /// эвристику, завышающую промпт и схемы. Меняется только в
-  /// [_adoptProjection] (синхронно с заменой транскрипта; при аварийном сжатии
-  /// транскрипт цикл заменит сам, а якорь нужен до следующей оценки
-  /// `preflight`) и при загрузке в `AgentRuntimeImpl.loadSession` (D5);
-  /// `null` — сжатия нет или `tokensAfter ≤ 0` (D6). Правило (R3): операция,
-  /// которая строит транскрипт из журнала внутри открытой сессии, обязана
-  /// менять и якорь — через [_adoptProjection].
-  CompactionAnchor? _compactionAnchor;
-
-  /// Единый оценщик сессии: `preflight`, `ModelRequested`, `StepEnded`,
-  /// `afterTurn` и «до» компактора считают одной функцией с якорем сжатия
-  /// (CMP-11, D3).
-  int _estimate(LlmContext c) => estimateContextTokens(
-    c.messages,
-    systemPrompt: c.systemPrompt,
-    tools: c.tools,
-    compaction: _compactionAnchor,
-  );
-
-  /// Принимает проекцию журнала: якорь сжатия и (если [transcript]) транскрипт
-  /// агента — вместе, в одном синхронном методе (R3, D3).
-  ///
-  /// Почему один метод: если транскрипт строится из журнала, а якорь остаётся
-  /// прежним, оценка считала бы новый контекст от старого `tokensAfter`.
-  /// Вызывают: колбэк сжатия `afterTurn` и `manual` (`transcript: true`),
-  /// аварийное сжатие (`transcript: false` — транскрипт цикл заменит сам после
-  /// хода, а якорь нужен до следующей оценки `preflight`) и загрузка сессии
-  /// после `_restoreAgent`. [systemPrompt] и [tools] — те, по которым считался
-  /// `tokensAfter` (снятые на старте `_compact`, а при загрузке — агента
-  /// журнала): `raw` якоря обязан считаться по ним (D1, D7).
-  /// [source] — `compaction` или `load` для лога `compaction.anchor`.
-  void _adoptProjection(
-    LlmContextProjection p, {
-    required String systemPrompt,
-    required List<ToolSchema> tools,
-    required bool transcript,
-    required String source,
-  }) {
-    if (transcript) {
-      _agent.replaceTranscript(_withModel(p.messages));
-    }
-    final anchor = compactionAnchorOf(
-      p,
-      systemPrompt: systemPrompt,
-      tools: tools,
-    );
-    _compactionAnchor = anchor;
-    if (anchor != null) {
-      // Только числа: тексты резюме и сообщений в лог не идут (§16).
-      _logger.log(
-        LogLevel.debug,
-        'compaction.anchor',
-        fields: {
-          'session_id': id.value,
-          'tokens': anchor.tokens,
-          'raw': anchor.raw,
-          'source': source,
-        },
-      );
-    }
-  }
+  /// Сжатие контекста: оценка, якорь и точки срабатывания.
+  late final SessionCompaction _compaction;
 
   /// Сборка системного промпта для нового режима.
   final String Function(String cwd, ModeId mode, AgentDefinition? agent)
@@ -3590,7 +3532,7 @@ final class _Session implements AgentSession {
     List<ContentBlock> content, {
     CancelToken? cancel,
   }) async {
-    if (_background case final background?) {
+    if (_compaction.background case final background?) {
       await background;
     }
     // Смена MCP-серверов, начатая между ходами, заканчивается до хода: иначе
@@ -3647,7 +3589,7 @@ final class _Session implements AgentSession {
     final ended = _ended!;
     if (ended.reason == TurnEndReason.completed ||
         ended.reason == TurnEndReason.maxTokens) {
-      _compactAfterTurn();
+      _compaction.afterTurn();
     }
     return TurnResult(
       reason: ended.reason,
@@ -3672,7 +3614,7 @@ final class _Session implements AgentSession {
       compaction: (value: _compactionOn ? settings.compaction : null),
     );
     if (_compactionOn) {
-      _compaction = settings.compaction;
+      _compaction.overrides = settings.compaction;
     }
   }
 
@@ -4308,7 +4250,7 @@ final class _Session implements AgentSession {
     // Идущая замена серверов не должна держать закрытие до `connectTimeout`.
     _mcp.cancelConnections(const ShutdownCancel());
     _agent.abort(const ShutdownCancel());
-    _backgroundCancel?.cancel(const ShutdownCancel());
+    _compaction.cancelBackground(const ShutdownCancel());
     await _subagents?.closeAll(const ShutdownCancel());
     // Задачи не переживают сессию (JOB-3, D5): после субагентов, потому что
     // ребёнок мог бы ещё запускать команды. Подписка снимается раньше остановки:
@@ -4316,7 +4258,7 @@ final class _Session implements AgentSession {
     await _noticeSubscription?.cancel();
     await _jobs?.closeAll();
     await _agent.waitForIdle();
-    await _background;
+    await _compaction.background;
     // Сжатие или смена по команде не должны писать в журнал после его
     // закрытия (D14): отменённый компактор доходит до выхода, смена — до конца.
     await _builtinStateWork;
@@ -4366,9 +4308,10 @@ final class _Session implements AgentSession {
   /// История и план из журнала после ремонта (§8.7).
   ///
   /// Транскрипт здесь не ставится: его вместе с якорем сжатия принимает
-  /// [_adoptProjection] после `_restoreAgent` (D5, R3). Список задач восстанавливается из ветки журнала без публикации и без
-  /// записи (`agent-core/17-16-task-list.md` §17.16.6, TSK-6, D29): клиент
-  /// получит его реплеем. Возвращает проекцию журнала для [_adoptProjection].
+  /// [SessionCompaction.adoptLoaded] после `_restoreAgent` (D5, R3). Список
+  /// задач восстанавливается из ветки журнала без публикации и без записи
+  /// (`agent-core/17-16-task-list.md` §17.16.6, TSK-6, D29): клиент получит его
+  /// реплеем. Возвращает проекцию журнала для [SessionCompaction.adoptLoaded].
   Future<LlmContextProjection> _restoreHistory() async {
     final snapshot = _writer.snapshot;
     final projection = buildLlmContext(
@@ -4389,102 +4332,6 @@ final class _Session implements AgentSession {
   @override
   TaskList get tasks => _tools.tasks;
 
-  /// Ответы своей модели получают полную ссылку: журнал хранит только
-  /// провайдера и id (§2.2).
-  List<Message> _withModel(List<Message> messages) => [
-    for (final message in messages)
-      if (message is AssistantMessage &&
-          message.model.provider == _model.provider &&
-          message.model.id == _model.id)
-        message.copyWith(model: _model)
-      else
-        message,
-  ];
-
-  int get _window => effectiveContextWindow(
-    _agent.config.model,
-    cap: _compaction?.contextWindowCap,
-  );
-
-  CompactionSettings get _settings =>
-      CompactionSettings.forWindow(_window, overrides: _compaction);
-
-  List<ToolSchema> get _schemas => [
-    for (final tool in _agent.tools) tool.toSchema(),
-  ];
-
-  /// Сжатие журнала сессии по §9.8 с суммаризатором над моделью сессии
-  /// (design.md, D8).
-  Future<CompactionOutcome> _compact(
-    CompactionTrigger trigger,
-    CancelToken cancel, {
-    required bool adoptTranscript,
-    void Function(LlmContextProjection projection)? onCompacted,
-    String? focus,
-  }) {
-    final model = _agent.config.model;
-    final settings = _settings;
-    // Промпт и схемы фиксируются на старте: компактор считает `tokensAfter` по
-    // ним, поэтому и `raw` якоря — по ним, даже если режим сменится, пока идёт
-    // фоновое сжатие (D1, D7).
-    final systemPrompt = _agent.systemPrompt;
-    final tools = _schemas;
-    return compact(
-      writer: _writer,
-      trigger: trigger,
-      summarize: modelSummarizer(
-        stream: _streamNow,
-        model: model,
-        sessionId: id,
-        settings: settings,
-        clock: _services.clock,
-      ),
-      settings: settings,
-      window: _window,
-      systemPrompt: systemPrompt,
-      tools: tools,
-      ids: _services.ids,
-      clock: _services.clock,
-      cancel: cancel,
-      emit: _sessionEvent,
-      // Якорь и транскрипт меняются синхронно, без `await` между ними (D3);
-      // каждый проход вызывает колбэк, остаётся якорь последнего записанного.
-      onCompacted: (p) {
-        _adoptProjection(
-          p,
-          systemPrompt: systemPrompt,
-          tools: tools,
-          transcript: adoptTranscript,
-          source: 'compaction',
-        );
-        onCompacted?.call(p);
-      },
-      focus: focus,
-      logger: _logger,
-      skillCatalog: skills,
-      skillsConfig: skillsConfig,
-      anchor: _compactionAnchor,
-    );
-  }
-
-  /// Ручное сжатие по `/compact [focus]` (design.md change
-  /// `add-agent-builtin-slash-commands`, D5; §9.5).
-  ///
-  /// Почему здесь, а не в `BuiltinCommands`: компактор работает с писателем
-  /// журнала и транскриптом агента. Фоновое `afterTurn` к этому моменту уже
-  /// дождались в начале [prompt], а слот хода исключает параллельный промпт:
-  /// двух сжатий одной ветки одновременно нет. Параметры `compaction.*`
-  /// берутся из снимка на границе хода, как у обычного хода (CFG-16).
-  Future<CompactionOutcome> _compactNow(String? focus, CancelToken cancel) {
-    _refreshSettings();
-    return _compact(
-      CompactionTrigger.manual,
-      cancel,
-      adoptTranscript: true,
-      focus: focus,
-    );
-  }
-
   /// `/model <provider/model>`: `setModel` и событие смены опции `model`.
   ///
   /// Почему [ModelOptionsChanged]: смену сделала не опция клиента, поэтому
@@ -4497,82 +4344,6 @@ final class _Session implements AgentSession {
     _publish(ModelOptionsChanged(id));
     final changed = result.model!;
     return '${changed.provider}/${changed.id}';
-  }
-
-  /// Аварийное сжатие цикла (`preflight`, `overflow`): новый контекст шага
-  /// из проекции; транскрипт агента цикл заменит сам после хода.
-  Future<LoopContext?> _emergency(
-    EmergencyCause cause,
-    CancelToken cancel,
-  ) async {
-    LlmContextProjection? projection;
-    final outcome = await _compact(
-      cause == EmergencyCause.preflight
-          ? CompactionTrigger.preflight
-          : CompactionTrigger.overflow,
-      cancel,
-      adoptTranscript: false,
-      onCompacted: (p) => projection = p,
-    );
-    if (outcome is! Compacted || projection == null) {
-      return null;
-    }
-    return LoopContext(
-      systemPrompt: _agent.systemPrompt,
-      messages: _withModel(projection!.messages),
-      tools: _agent.tools,
-    );
-  }
-
-  /// `afterTurn` (§9.5): оценка выше порога — сжатие в фоне до следующего
-  /// [prompt].
-  void _compactAfterTurn() {
-    if (_compaction == null) {
-      return;
-    }
-    final tokens = estimateContextTokens(
-      _agent.messages,
-      systemPrompt: _agent.systemPrompt,
-      tools: _schemas,
-      compaction: _compactionAnchor,
-    );
-    if (!shouldCompact(tokens, _window, _settings)) {
-      return;
-    }
-    final source = CancelTokenSource();
-    _backgroundCancel = source;
-    _background = _runBackground(source.token).whenComplete(() {
-      _background = null;
-      _backgroundCancel = null;
-    });
-  }
-
-  Future<void> _runBackground(CancelToken cancel) async {
-    try {
-      await _compact(
-        CompactionTrigger.afterTurn,
-        cancel,
-        adoptTranscript: true,
-      );
-    } on CancelledException {
-      // Сессия закрывается: журнал не тронут (CMP-3).
-    } on Object catch (error, stack) {
-      // Ошибка фонового сжатия не должна теряться (AGENTS.md §12).
-      _logger.log(
-        LogLevel.error,
-        'compaction.failed',
-        fields: {'session_id': id.value, 'trigger': 'afterTurn'},
-        error: error,
-        stack: stack,
-      );
-      await _sessionEvent(
-        AgentError(
-          id,
-          cls: AgentErrorClass.compaction,
-          message: 'compaction failed: $error',
-        ),
-      );
-    }
   }
 
   Future<void> _onEvent(AgentEvent event) async {

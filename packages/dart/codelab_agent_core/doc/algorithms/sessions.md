@@ -285,7 +285,7 @@ loadSession(id, ports, cwd?, model?, mcpServers, admitJournalCwd?) -> AgentSessi
        7.4 history = session.restoreHistory()      // проекция + список задач без публикации
        7.5 session.restoreAgent(restored.config['agent'], baseMode, baseModel)
              // пропавшее определение агента -> лог agent.definition.missing и config_change{agent: default}
-       7.6 session.adoptProjection(history, ...)   // транскрипт агента и якорь сжатия
+       7.6 session.compaction.adoptLoaded(history) // транскрипт агента и якорь сжатия
        7.7 если cwd != null и cwd != header.cwd: append(custom 'codelab.cwd_changed' {from, to})
      при ошибке: abandon(session); rethrow
   8. session.handedOut = true

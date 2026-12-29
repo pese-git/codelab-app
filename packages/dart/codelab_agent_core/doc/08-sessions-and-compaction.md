@@ -14,6 +14,7 @@
 |---|---|
 | `lib/src/session/` | записи журнала, дерево, разбор и ремонт, писатель, проекции, порт `SessionStore`, `MemorySessionStore` |
 | `lib/src/compaction/` | оценка токенов, пороги, точка среза, суммаризатор, компактор |
+| `lib/src/runtime/session_compaction.dart` | когда сжимать, якорь оценки, приём итога в транскрипт |
 | `packages/dart/codelab_agent_io/lib/src/session/` | `JsonlSessionStore`: файлы на диске, очередь записи, `fsync`, карантин, индекс списка |
 
 Деление на пакеты нарочное. Разбор журнала, дерево, ремонт «в памяти» и проекции живут в чистом ядре. Хранилище отвечает только за байты: дописать строку, прочитать всё, перечислить журналы. Поэтому файл на диске, `MemorySessionStore` и будущие хранилища (документы мобильного приложения, IndexedDB) ведут себя одинаково и проходят один контрактный набор тестов.
@@ -344,10 +345,10 @@ sequenceDiagram
 
 | Триггер | Когда | Где вызывается |
 |---|---|---|
-| `afterTurn` | после `TurnEnded` со `completed` или `maxTokens`, если оценка выше порога | `_Session._compactAfterTurn`: в фоне, следующий `prompt()` дожидается завершения |
-| `preflight` | оценка payload шага выше самого окна | аварийный путь цикла, `_emergency` |
+| `afterTurn` | после `TurnEnded` со `completed` или `maxTokens`, если оценка выше порога | `SessionCompaction.afterTurn` (`lib/src/runtime/session_compaction.dart`): в фоне, следующий `prompt()` дожидается завершения |
+| `preflight` | оценка payload шага выше самого окна | аварийный путь цикла, `SessionCompaction.emergency` |
 | `overflow` | провайдер ответил `errorClass: overflow` | то же, затем один повтор шага |
-| `manual` | команда `/compact [focus]` | `_compactNow`, вне хода; `focus` только здесь |
+| `manual` | команда `/compact [focus]` | `SessionCompaction.compactNow`, вне хода; `focus` только здесь |
 
 После `cancelled` и `failed` фоновое сжатие не запускается. В одном ходу `preflight` и `overflow` вместе вызывают сжатие не больше одного раза (CMP-8): второе переполнение завершает ход `TurnEnded(failed)`. Ошибка фонового сжатия не теряется: `compaction.failed` в лог и `AgentError(cls: compaction)` в события: ошибки фоновых операций не теряются (`AGENTS.md` §12).
 
