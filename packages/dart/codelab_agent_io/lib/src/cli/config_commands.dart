@@ -12,6 +12,7 @@ import '../project/project_extensions.dart';
 import '../secrets/open_secret_store.dart';
 import '../secrets/secret_process_runner.dart';
 import '../state/last_model_file.dart';
+import 'config_command_result.dart';
 import 'config_edit_runner.dart';
 import 'config_output.dart';
 import 'exit_codes.dart';
@@ -178,27 +179,6 @@ final class ConfigUnsetOptions {
 
   /// `--local`: править `<cwd>/.codelab/config.local.yaml`.
   final bool local;
-}
-
-/// Результат подкоманды: код выхода и строки двух потоков (D13).
-///
-/// Почему данные, а не печать: приложение само пишет в свои stdout/stderr,
-/// а тест сравнивает вывод `codelab` и `codelab-agent` построчно.
-final class ConfigCommandResult {
-  const ConfigCommandResult({
-    required this.exitCode,
-    this.stdout = const [],
-    this.stderr = const [],
-  });
-
-  /// [configValidExit], [configInvalidExit] или [configUsageExit].
-  final int exitCode;
-
-  /// Строки для stdout приложения (без перевода строки).
-  final List<String> stdout;
-
-  /// Строки для stderr приложения: тексты ошибок использования и сбоев.
-  final List<String> stderr;
 }
 
 /// Общая реализация подкоманд `config` для `codelab-agent` и `codelab`

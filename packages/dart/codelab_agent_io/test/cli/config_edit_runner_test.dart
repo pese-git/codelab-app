@@ -1,8 +1,7 @@
 import 'dart:io';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
-import 'package:codelab_agent_io/src/cli/config_commands.dart'
-    show ConfigCommandResult;
+import 'package:codelab_agent_io/src/cli/config_command_result.dart';
 import 'package:codelab_agent_io/src/cli/config_edit_runner.dart';
 import 'package:test/test.dart';
 

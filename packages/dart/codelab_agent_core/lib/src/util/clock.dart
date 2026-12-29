@@ -70,3 +70,16 @@ Future<void> waitOnTimer(Clock clock, Duration duration, CancelToken? cancel) {
   });
   return done.future;
 }
+
+/// Ждёт [duration] по часам [clock]; при отмене [cancel] бросает
+/// [CancelledException].
+///
+/// Почему здесь, а не рядом с [CancelToken]: часы уже зависят от токена
+/// отмены, и обратный импорт замыкал бы цикл.
+///
+/// Как использовать: когда токен отмены обязателен; без него — [Clock.delay].
+Future<void> delayCancellable(
+  Clock clock,
+  Duration duration,
+  CancelToken cancel,
+) => clock.delay(duration, cancel: cancel);

@@ -2,7 +2,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 
 import '../atomics/atomics.dart';
 import '../l10n/strings.dart';
-import '../molecules/molecules.dart';
+import '../molecules/codelab_command_action.dart';
 
 class CodeLabCommandPaletteSurface extends StatefulWidget {
   const CodeLabCommandPaletteSurface({

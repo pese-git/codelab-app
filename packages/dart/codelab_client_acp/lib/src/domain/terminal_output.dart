@@ -1,7 +1,7 @@
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 
-import 'domain_models.dart';
+import 'prompt_turn_id.dart';
 import 'terminal_access.dart';
 
 part 'terminal_output.freezed.dart';

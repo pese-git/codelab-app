@@ -1,7 +1,5 @@
 import 'dart:async';
 
-import '../util/clock.dart';
-
 /// Cooperative cancellation — `agent-core-architecture` §3.
 ///
 /// The owner of an operation keeps a [CancelTokenSource]; only the read side
@@ -168,10 +166,3 @@ Future<T> raceCancel<T>(Future<T> work, CancelToken cancel) {
   });
   return result.future;
 }
-
-/// Waits [duration] on [clock]; throws [CancelledException] on cancel.
-Future<void> delayCancellable(
-  Clock clock,
-  Duration duration,
-  CancelToken cancel,
-) => clock.delay(duration, cancel: cancel);

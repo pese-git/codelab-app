@@ -82,7 +82,7 @@ flowchart TD
 | Тип | Где | Что хранит |
 |---|---|---|
 | `AcpSession` | `acp/domain/domain_models.dart` | `id`, `cwd`, `title`, `SessionLifecycleStatus`, ходы, режимы, опции; иммутабельный снимок, заменяет `_storeSession` |
-| `SessionHandle` (`_SessionHandle`) | `core/workspace/client_workspace.dart` | `SessionView`, очередь, связь `_Link`, уведомление `_notice`, проекцию ленты |
+| `SessionHandle` (`_SessionHandle`) | `core/workspace/session_handle.dart` (реализация — `client_workspace.dart`) | `SessionView`, очередь, связь `_Link`, уведомление `_notice`, проекцию ленты |
 | `SessionSummaryView` | `core/workspace/workspace_state.dart` | строка списка: `id`, `cwd`, `status`, `title`, `updatedAt` |
 | `SessionView` | `core/session/session_views.dart` | `revision`, `status`, лента, очередь, одобрения, план, расход |
 | `_listed` | `core/workspace/client_workspace.dart` | неоткрытые сессии из `session/list` и снимка (`SessionInfo`) |

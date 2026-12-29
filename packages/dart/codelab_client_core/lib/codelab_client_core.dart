@@ -54,6 +54,7 @@ export 'src/usage/usage_format.dart';
 export 'src/usage/usage_models.dart';
 export 'src/workspace/client_workspace.dart';
 export 'src/workspace/client_workspace_exception.dart';
+export 'src/workspace/session_handle.dart';
 export 'src/workspace/workspace_state.dart';
 export 'src/workspace/workspace_target.dart';
 

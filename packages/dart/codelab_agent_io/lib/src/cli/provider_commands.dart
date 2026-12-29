@@ -8,7 +8,7 @@ import '../config/config_loader.dart';
 import '../config/config_writer.dart' show ConfigWriteSeam;
 import '../secrets/open_secret_store.dart';
 import '../secrets/secret_process_runner.dart';
-import 'config_commands.dart' show ConfigCommandResult;
+import 'config_command_result.dart';
 import 'config_edit_runner.dart';
 import 'config_output.dart';
 import 'exit_codes.dart';

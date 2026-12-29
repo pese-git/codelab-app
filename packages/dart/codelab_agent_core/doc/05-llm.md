@@ -28,10 +28,11 @@ typedef StreamFunction = AssistantMessageEventStream Function(
 | `stream_state.dart` | `runProvider`, `ProviderStreamState`: общая рамка адаптера |
 | `providers/openai_compatible.dart`, `providers/anthropic.dart` | адаптеры диалектов |
 | `providers/http_support.dart` | HTTP-слой: ошибки, редиректы, отмена, чтение тела |
+| `providers/provider_http_exception.dart` | `ProviderHttpException`, `redactSecrets`, предел тела ошибки: общее для HTTP-слоя, рамки адаптера и журнала ошибок |
 | `sse.dart` | разбор Server-Sent Events (`SseDecoder`) |
 | `decorators/watchdog.dart`, `retry.dart`, `fallback.dart` | сторожевые таймеры, повторы, переключение моделей |
 | `provider_config.dart`, `provider_factory.dart` | `ProviderConfig`, `createStreamFunction`, `createRoutedStreamFunction`, `createConfiguredStreamFunction` |
-| `model_ref.dart`, `model_catalog.dart`, `builtin_models.dart` | `ModelRef`, каталог моделей, встроенная таблица |
+| `model_ref.dart`, `model_info.dart`, `model_catalog.dart`, `builtin_models.dart` | `ModelRef`, метаданные модели `ModelInfo`, каталог моделей, встроенная таблица |
 | `overflow.dart` | признаки переполнения контекста |
 
 Публично из этого каталога экспортируются контракт, типы сообщений и событий, фабрики и декораторы. Сами адаптеры закрыты (`PKG-5`): хост получает функцию модели через `createStreamFunction`, `createRoutedStreamFunction` или `createConfiguredStreamFunction`, но не классы `_OpenAiTurn` и `_AnthropicTurn`.

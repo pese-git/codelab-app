@@ -15,7 +15,7 @@ import 'package:codelab_desktop/features/protocol/application/protocol_pane_cubi
 import 'package:codelab_desktop/features/protocol/presentation/protocol_pane.dart';
 import 'package:codelab_desktop/features/workbench/presentation/widgets/debug_log_viewer_dialog.dart';
 import 'package:codelab_desktop/features/workbench/presentation/widgets/main_pane.dart';
-import 'package:codelab_desktop/features/workbench/presentation/workbench_shell.dart'
+import 'package:codelab_desktop/features/workbench/presentation/workbench_actions.dart'
     show selectPaletteCommand;
 import 'package:codelab_desktop/l10n/app_localizations.dart';
 import 'package:codelab_desktop/l10n/app_localizations_en.dart';

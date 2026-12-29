@@ -7,7 +7,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../app/app_scope.dart';
 import '../../../app/navigation/navigation_cubit.dart';
-import '../../../app/navigation/settings_page.dart';
+import 'workbench_actions.dart';
 import 'workbench_focus.dart';
 import '../../../l10n/l10n.dart';
 import '../../project_files/presentation/project_files_pane.dart';
@@ -336,23 +336,6 @@ void _openSettings(BuildContext context, SettingsOpenSource source) {
   );
 }
 
-/// «Configure connection» экрана подключения и баннера соединения: открывает
-/// страницу «Connection» (design.md change `add-app-settings-shell`, D6;
-/// вместо прежнего диалога подключения). [source] различает вход в журнале:
-/// баннер (по умолчанию) или экран без проекта (`add-empty-project-screen`,
-/// D5).
-void openConnectionSettings(
-  BuildContext context, {
-  SettingsOpenSource source = SettingsOpenSource.banner,
-}) {
-  unawaited(
-    codeLabDependenciesOf(context).navigationCubit.openSettings(
-      page: SettingsPage.connection,
-      source: source,
-    ),
-  );
-}
-
 /// Диалог подтверждения открытия сессии в корне диска (D24).
 ///
 /// Почему: сессия в `/` даёт агенту весь диск; решение, что это опасно,
@@ -422,25 +405,6 @@ class _CommandPaletteOverlay extends StatelessWidget {
       ),
     );
   }
-}
-
-/// Routes a selected [CodeLabCommandAction] to the right cubit method — shared
-/// by the `Ctrl/Cmd+K` overlay and the inline composer trigger so both
-/// paths behave identically (see wire-command-palette/design.md).
-///
-/// `/logs` открывает панель Protocol дока ([CodeLabShellCubit.selectCommand]);
-/// полноэкранный просмотр логов — кнопка Expand в этой панели (change
-/// `redesign-workbench-shell`, D5).
-void selectPaletteCommand(
-  BuildContext context,
-  CodeLabShellCubit cubit,
-  CodeLabCommandAction action,
-) {
-  if (action.source == CodeLabCommandSource.agent) {
-    cubit.insertAgentCommand(action);
-    return;
-  }
-  cubit.selectCommand(action);
 }
 
 /// Tracks a live, ephemeral preview of the sidebar and dock widths while

@@ -8,8 +8,7 @@ import '../../../../core/platform/link_policy.dart';
 import '../../../../l10n/l10n.dart';
 import '../../application/shell_cubit.dart';
 import '../../application/ui_mappers.dart' show projectNameOf;
-import '../workbench_shell.dart'
-    show openConnectionSettings, selectPaletteCommand;
+import '../workbench_actions.dart';
 import '../workbench_focus.dart';
 import 'open_project_screen.dart';
 import 'provider_setup_banner.dart';

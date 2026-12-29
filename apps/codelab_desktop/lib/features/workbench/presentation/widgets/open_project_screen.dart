@@ -8,7 +8,7 @@ import '../../../../app/navigation/navigation_cubit.dart';
 import '../../../../core/platform/os_drop_region.dart';
 import '../../../../l10n/l10n.dart';
 import '../../application/shell_cubit.dart';
-import '../workbench_shell.dart' show openConnectionSettings;
+import '../workbench_actions.dart';
 import 'open_project_texts.dart';
 
 /// Экран панели сессии, когда проект не выбран (кадр 11a).

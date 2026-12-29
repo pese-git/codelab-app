@@ -35,7 +35,8 @@ final class CancelTokenSource {
   void dispose();                             // отвязка от родителя; токен остаётся в своём состоянии
 }
 
-// Вспомогательные функции (ядро, lib/src/cancel/cancel_token.dart):
+// Вспомогательные функции (ядро: raceCancel — lib/src/cancel/cancel_token.dart,
+// delayCancellable — lib/src/util/clock.dart):
 Future<T> raceCancel<T>(Future<T> work, CancelToken cancel);      // CancelledException, если отмена раньше
 Future<void> delayCancellable(Clock clock, Duration d, CancelToken cancel);
 
