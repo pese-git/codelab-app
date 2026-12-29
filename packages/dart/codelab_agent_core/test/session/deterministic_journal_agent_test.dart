@@ -16,9 +16,9 @@ import '../subagents/subagent_rig.dart';
 /// до задач 2.4–2.7: нет `agent`, записей `subagent` и журнала ребёнка.
 ///
 /// Особенность: id ребёнка резервирует `SubagentTool.present` через
-/// `IdGenerator` (D28), а лечение (`_heal` → `present`) id не расходует (Т6),
-/// иначе последовательность id зависела бы от лечения. Поэтому два прогона
-/// на `SequentialIdGenerator` дают один и тот же `sub_…`.
+/// `IdGenerator` (D28), а лечение (`SessionRecovery.heal` → `present`) id
+/// не расходует (Т6), иначе последовательность id зависела бы от лечения.
+/// Поэтому два прогона на `SequentialIdGenerator` дают один и тот же `sub_…`.
 void main() {
   Future<(String, String)> run() async {
     final clock = FakeClock(start: DateTime.utc(2026, 10, 21, 8));

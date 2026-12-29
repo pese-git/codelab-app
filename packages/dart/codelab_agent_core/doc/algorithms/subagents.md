@@ -679,7 +679,7 @@ M3. return root.apply(op, SubagentActor(subagentId),
 | id потомка | `sub_` и 8 символов `[0-9a-z]` | `SubagentTool.present` |
 | строка активности в прогрессе | не длиннее 60 символов | `SubagentTool.progressLine` |
 | предпросмотр отчёта в `SubagentFinished` | 200 символов | `SubagentManager._finish` |
-| глубина лечения журналов потомков | не больше 3 уровней (`_maxHealDepth`) | `agent_runtime.dart` |
+| глубина лечения журналов потомков | не больше 3 уровней (`_maxHealDepth`) | `session_recovery.dart` |
 
 Ключи следующих этапов (`background`, `follow_ups`) в схему конфигурации не входят.
 

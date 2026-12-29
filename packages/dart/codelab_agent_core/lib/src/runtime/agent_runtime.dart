@@ -97,6 +97,7 @@ import 'session_actions.dart';
 import 'session_jobs.dart';
 import 'session_mcp_servers.dart';
 import 'session_mcp_updates.dart';
+import 'session_recovery.dart';
 
 /// Кто пишет журналы этого ядра (поле `agent` заголовка, §8.2.1).
 /// Предел фазы чтения файлов проекта в `session/new` (D6).
@@ -904,10 +905,11 @@ final class AgentRuntimeImpl implements AgentRuntime {
       scope: scope,
     );
     try {
-      await session._heal();
+      final recovery = session._recovery();
+      await recovery.heal();
       // Задачи, оставшиеся `running` после сбоя, — до выдачи сессии, а не
       // лениво на первом `prompt()` (D13.5).
-      await session._recoverJobs(ownerSessionOpen: ownerSessionOpen);
+      await recovery.recoverJobs(ownerSessionOpen: ownerSessionOpen);
       if (restored.model case final journal?
           when journal.provider != chosen.provider ||
               journal.modelId != chosen.id) {
@@ -4348,258 +4350,18 @@ final class _Session implements AgentSession {
     }
   }
 
-  /// Синтетические результаты прерванных вызовов — сразу после открытия, до
-  /// реплея и нового шага (§8.8, SES-10).
-  Future<void> _heal() async {
-    final snapshot = _writer.snapshot;
-    final meta = <String, ToolMeta>{
-      for (final call in findInterruptedCalls(snapshot))
-        call.id: await _describe(call),
-    };
-    final interruptedChildren = interruptedSubagentRecords(snapshot);
-    final healed = healInterruptedTurn(
-      snapshot,
-      _services.ids,
-      _services.clock,
-      meta: meta,
-    );
-    for (final record in healed) {
-      await _writer.appendBuilt(record, durable: true);
-    }
-    // Прерванные дети не перезапускаются: журнал фиксирует `failed` с
-    // `interrupted` (S-13, SUB-9).
-    for (final template in interruptedChildren) {
-      await _writer.append(template.placed, durable: true);
-    }
-    // Журналы самих потомков лечатся рекурсивно, включая ребёнка глубины 1
-    // (D45 Т7): иначе его прерванные вызовы остались бы без результатов.
-    final visited = <String>{};
-    for (final template in interruptedChildren) {
-      await _healChild(template, healer: id, depth: 1, visited: visited);
-    }
-  }
-
-  /// Восстановление фоновых задач после сбоя (`agent-sessions`
-  /// «Восстановление фоновых задач после сбоя»; design.md change
-  /// `add-background-jobs`, D13.5–D13.7): сироты опознаются и завершаются
-  /// пробой, для каждой дописывается `interrupted` с исходом, затем
-  /// ожидающие уведомления журнала встают в очередь менеджера (если он есть;
-  /// иначе остаются ожидающими в журнале до открытия с фоновым режимом).
-  /// Вызывается один раз из `loadSession` после [_heal].
-  ///
-  /// Задачи и уведомления живого владельца (`ownerPid`, D13.8) не трогаются:
-  /// лог `job.recovery action: owner_alive` без pid, записи нет.
-  Future<void> _recoverJobs({required bool ownerSessionOpen}) async {
-    final probe = _services.processProbe;
-    final owner = OwnerLiveness(
-      probe: probe,
-      ownerSessionOpen: () => ownerSessionOpen,
-      clock: _services.clock,
-    );
-    final result = await recoverOrphans(
-      snapshot: _writer.snapshot,
-      probe: probe,
-      owner: owner,
-      clock: _services.clock,
-      logger: _logger,
-    );
-    final recovered = result.jobs;
-    if (result.skipped > 0) {
-      // Один лог на открытие, без `job_id` и полей записей (D13.9, мера 8).
-      _logger.log(
-        LogLevel.warning,
-        'job.recovery_skipped',
-        fields: {
-          'session_id': id.value,
-          'skipped': result.skipped,
-          'limit': recoveryMaxRecords,
-          'owner_limit': recoveryMaxOwners,
-        },
-      );
-    }
-    for (final job in recovered) {
-      final outcome = job.outcome;
-      if (outcome == null) {
-        _logger.log(
-          LogLevel.info,
-          'job.recovery',
-          fields: {
-            'session_id': id.value,
-            'job_id': job.running.jobId,
-            'action': 'owner_alive',
-          },
-        );
-        continue;
-      }
-      await _writer.append(
-        (rid, parent, at) => interruptedRecord(
-          job.running,
-          outcome,
-          id: rid,
-          parentId: parent,
-          timestamp: at,
-          // Владелец уведомления — мы, если его примет наш менеджер (D13.8).
-          ownerPid: _jobs == null ? null : probe?.pid,
-          pidConfirmed: job.pidConfirmed,
-        ),
-        durable: true,
-      );
-      // Без команды, `cwd` и `pid` (D9, D13.6).
-      _logger.log(
-        LogLevel.info,
-        'job.recovery',
-        fields: {
-          'session_id': id.value,
-          'job_id': job.running.jobId,
-          'action': outcome.wire,
-        },
-      );
-    }
-    final jobs = _jobs;
-    if (jobs == null) return;
-    final snapshot = _writer.snapshot;
-    jobs.restoreFromJournal(
-      knownIds: knownJobIds(snapshot),
-      notices: await pendingJobNotices(
-        snapshot,
-        owner: owner,
-        // Записи этого открытия проверку владельца не проходят (D13.7).
-        recoveredJobIds: {
-          for (final job in recovered)
-            if (job.outcome != null) job.running.jobId,
-        },
-      ),
-    );
-  }
-
-  /// Предел глубины лечения: `subagents.max_depth` не больше 3 (D3), журнал
-  /// глубже — подложенный.
-  static const _maxHealDepth = 3;
-
-  /// Лечит журнал потомка по записи [template] и, рекурсивно, журналы его
-  /// детей в статусе `running` (`agent-core/17-3-subagents.md` §17.3.6;
-  /// design.md change `add-subagents-and-tasks`, D45 Т7, D46, п. 5).
-  ///
-  /// Почему ошибка не пробрасывается: потерять лечение журнала потомка лучше,
-  /// чем доступ к сессии пользователя; ошибка не теряется — лог
-  /// `subagent.heal_failed` (`session_id` — сессия, лечившая запись,
-  /// `subagent_id`, `error_class`; без пути и текста), остальные записи и
-  /// открытие корня продолжаются.
-  Future<void> _healChild(
-    SubagentRecord template, {
-    required SessionId healer,
-    required int depth,
-    required Set<String> visited,
-  }) async {
-    final journal = template.journal;
-    // Журнал лечится не больше раза и не глубже предела: ссылки берутся из
-    // данных на диске, цикл или цепочка не должны зациклить открытие сессии.
-    if (journal == null || depth > _maxHealDepth) {
-      _logHealFailed(
-        healer,
-        template,
-        journal == null ? 'MissingJournal' : 'DepthLimit',
-      );
-      return;
-    }
-    if (!visited.add(journal)) {
-      return;
-    }
-    try {
-      final snapshot = await _services.sessions.openChild(
-        journal,
-        rootSessionId: id,
-      );
-      final childId = snapshot.header.id;
-      final writer = SessionWriter(
-        store: _services.sessions,
-        snapshot: snapshot,
-        ids: _services.ids,
-        clock: _services.clock,
-        logger: _logger,
-        onFailure: (_) {},
-      );
-      try {
-        final meta = <String, ToolMeta>{
-          for (final call in findInterruptedCalls(snapshot))
-            call.id: await _describe(call),
-        };
-        final running = interruptedSubagentRecords(snapshot);
-        for (final record in healInterruptedTurn(
-          snapshot,
-          _services.ids,
-          _services.clock,
-          meta: meta,
-        )) {
-          await writer.appendBuilt(record, durable: true);
-        }
-        for (final grand in running) {
-          await writer.append(grand.placed, durable: true);
-        }
-        await _services.sessions.flush(childId);
-        for (final grand in running) {
-          await _healChild(
-            grand,
-            healer: childId,
-            depth: depth + 1,
-            visited: visited,
-          );
-        }
-      } finally {
-        await _services.sessions.close(childId);
-      }
-    } on Object catch (error) {
-      _logHealFailed(healer, template, error.runtimeType.toString());
-    }
-  }
-
-  /// `subagent.heal_failed` — без `error` и стека: текст исключения хранилища
-  /// содержит путь журнала (D46, п. 5).
-  void _logHealFailed(
-    SessionId healer,
-    SubagentRecord template,
-    String errorClass,
-  ) => _logger.log(
-    LogLevel.warning,
-    'subagent.heal_failed',
-    fields: {
-      'session_id': healer.value,
-      'subagent_id': template.subagentId,
-      'error_class': errorClass,
-    },
+  /// Восстановление журнала после сбоя; нужно только `loadSession`, поэтому
+  /// создаётся по запросу, а не хранится в сессии.
+  SessionRecovery _recovery() => SessionRecovery(
+    sessionId: id,
+    writer: _writer,
+    services: _services,
+    registry: _registry,
+    env: _env,
+    tools: _tools,
+    jobs: _jobs,
+    logger: _logger,
   );
-
-  /// Заголовок прерванного вызова — тот же `present()`, что дал бы
-  /// `ToolCallStarted`; без инструмента или при ошибке — его имя.
-  Future<ToolMeta> _describe(ToolCall call) async {
-    final tool = _registry.lookup(call.name);
-    if (tool == null) {
-      return ToolMeta(title: call.name, kind: ToolKind.other);
-    }
-    if (tool is SubagentTool) {
-      // Заголовок без резерва id: лечение не должно расходовать id (D36 Т6).
-      return ToolMeta(title: tool.titleOf(call.arguments), kind: tool.kind);
-    }
-    try {
-      final presented = await tool.present(
-        call.arguments,
-        ToolContext(
-          env: _env,
-          cancel: CancelTokenSource().token,
-          onUpdate: (_) {},
-          toolCallId: call.id,
-          services: _tools,
-        ),
-      );
-      return ToolMeta(
-        title: presented.title,
-        kind: tool.kind,
-        locations: presented.locations,
-      );
-    } on Object {
-      return ToolMeta(title: call.name, kind: tool.kind);
-    }
-  }
 
   /// История и план из журнала после ремонта (§8.7).
   ///

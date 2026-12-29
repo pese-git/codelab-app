@@ -137,7 +137,7 @@ composeSystemPrompt(inputs) -> String                     // compose.dart: compo
 loadSession(id)                                           // agent_runtime.dart: loadSession
   1. snapshot = store.open(id)
   2. _open(...)                                           // создаёт Agent, системный промпт и инструменты
-  3. _heal()                                              // ремонт прерванного хода: healInterruptedTurn
+  3. SessionRecovery.heal()                               // ремонт прерванного хода: healInterruptedTurn
   4. history = buildLlmContext(snapshot, skills, skillsConfig)   // _restoreHistory
   5. _restoreAgent(agent из config_change)                // может пересобрать промпт и схемы
   6. _adoptProjection(history, transcript: true)          // Agent.replaceTranscript(_withModel(messages)) и якорь сжатия

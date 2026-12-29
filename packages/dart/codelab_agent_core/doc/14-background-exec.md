@@ -60,7 +60,7 @@ flowchart TD
 | Состояние задач и удержание | `jobs/managed_job.dart`, `jobs/job_store.dart`, `jobs/job_notice_queue.dart` | внутренние части `JobManager`: `ManagedJob` — изменяемое состояние одной задачи; `JobStore` — список задач, выданные `id`, ступени удержания вывода; `JobNoticeQueue` — очередь уведомлений и хвост вывода в них |
 | Приём вывода | `jobs/job_output_sink.dart`, `jobs/terminal_poller.dart`, `jobs/terminal_mirror.dart` | сборка строк, кольцо `jobs.buffer_bytes` из сплошных байт, байтовые позиции, сжатие до хвоста; `TerminalPoller` — таймер и очередь опросов терминала, `TerminalMirror` — приращение между ответами |
 | Порты | `lib/src/env/background_shell.dart` | `BackgroundShell`, `BackgroundProcess`, `BackgroundOutputSource`, `ExecExit`, `TerminalSnapshot` |
-| Журнал и восстановление | `jobs/job_recovery.dart`, `session/records.dart` (`JobRecord`), `runtime/agent_runtime.dart` (`_recoverJobs`) | записи `job`, исход `interrupted`, уведомления из журнала |
+| Журнал и восстановление | `jobs/job_recovery.dart`, `session/records.dart` (`JobRecord`), `runtime/session_recovery.dart` (`recoverJobs`) | записи `job`, исход `interrupted`, уведомления из журнала |
 | Доступ хоста | `jobs/session_background_jobs.dart` | `list`, `lookup`, `contains`, `slice`, `outputChanged`, `stopByUser` — всё, что нужно адаптеру ACP |
 | Локальный процесс | `codelab_agent_io`: `local_execution_env.dart` (`spawn`), `host_process.dart`, `process_probe.dart` | запуск, дерево процессов, проба для восстановления — [глава 02 `codelab_agent_io`](../../codelab_agent_io/doc/02-environment-and-processes.md#фоновый-запуск-spawn) |
 | Терминал клиента | `codelab_agent_acp`: `acp_client_env.dart` (`AcpClientBackgroundEnv`), `terminal_events.dart`, `client_shell_overlay_env.dart` | `terminal/create`, `kill`, `release`, приём потока `_codelab/terminal/*` |
@@ -472,7 +472,7 @@ stateDiagram-v2
   interrupted --> [*]
 ```
 
-`interrupted` пишет `AgentRuntime._recoverJobs` при `loadSession`, даже у сессии без фонового режима. Для каждой записи `running` ядро решает по порядку:
+`interrupted` пишет `SessionRecovery.recoverJobs` при `loadSession`, даже у сессии без фонового режима. Для каждой записи `running` ядро решает по порядку:
 
 | Условие | Исход `recovery` |
 |---|---|

@@ -278,7 +278,8 @@ loadSession(id, ports, cwd?, model?, mcpServers, admitJournalCwd?) -> AgentSessi
   6. session = open(snapshot, mode: restored.modeId ?? settings.permissions.mode ?? profile.defaultMode,
                     model: chosen, effort, ...)
   7. попытка:
-       7.1 await session.heal()                    // _heal: прерванный ход, раздел Д
+       7.1 await recovery.heal()                   // SessionRecovery: прерванный ход, раздел Д;
+                                                   // затем recovery.recoverJobs(): фоновые задачи
        7.2 если журнальная модель != chosen: лог session.model.not_restored; append(model_change(chosen))
        7.3 если model != null: rememberLastModel(...)
        7.4 history = session.restoreHistory()      // проекция + список задач без публикации
@@ -322,7 +323,7 @@ repair(file, parsed)
   4. лог session.quarantined {session_id, lines, truncated}
 
 heal()
-  // core/runtime/agent_runtime.dart: _Session._heal
+  // core/runtime/session_recovery.dart: SessionRecovery.heal
   1. calls = findInterruptedCalls(snapshot)        // вызовы последнего ответа ветки без toolResult
   2. для каждого: appendBuilt(toolResult{outcome: interrupted, isError: true, текст interruptedResultText}, durable)   // SES-10
   3. для детей в статусе running: append(subagent{status: failed, failure: interrupted}, durable);
@@ -709,8 +710,8 @@ a2c {"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"cwd does not exist
 | заголовка нет | синтезируется в памяти: `cwd` из кэша списка, `created` по `mtime`; в файл не дописывается | `parse.dart`; `jsonl_session_store.dart`: `_parse` |
 | цикл или обрыв в `parentId` | обход ветки останавливается, логи `session.cycle`, `session.broken_link` | `tree.dart`: `pathToLeaf` |
 | файл журнала — ссылка за пределы `sessions/` | не читается и не переписывается: потомки — `SessionNotFound`, `usage.json` — не используется | `jsonl_session_store.dart`: `_insideRoot`, `isInsideRoot` |
-| вызов инструмента без результата | синтетический результат `interrupted` с `durable`; вызов не повторяется (SES-10) | `agent_runtime.dart`: `_heal`; `projections.dart`: `healInterruptedTurn` |
-| субагент `running` после падения | итоговая запись `subagent` со статусом `failed`, причина `interrupted`; журнал потомка лечится рекурсивно до глубины 3 | `agent_runtime.dart`: `_heal`, `_healChild` |
+| вызов инструмента без результата | синтетический результат `interrupted` с `durable`; вызов не повторяется (SES-10) | `session_recovery.dart`: `heal`; `projections.dart`: `healInterruptedTurn` |
+| субагент `running` после падения | итоговая запись `subagent` со статусом `failed`, причина `interrupted`; журнал потомка лечится рекурсивно до глубины 3 | `session_recovery.dart`: `heal`, `_healChild` |
 | журнал потомка не открывается при реплее | лог `subagent.replay_failed`; `session/load` не падает | `replay_tree.dart` |
 | модель журнала не в каталоге | модель из конфигурации, лог `session.model.not_restored`, новая `model_change` | `agent_runtime.dart`: `loadSession` |
 | определение агента из журнала пропало | лог `agent.definition.missing`, запись `config_change{agent: default}` | `agent_runtime.dart`: `_restoreAgent` |
@@ -785,7 +786,7 @@ a2c {"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"cwd does not exist
 | `AcpServerConfig.detachGrace` | 30 с по умолчанию; хосты `codelab-agent` и встроенного агента задают `Duration.zero` | `acp/agent_server.dart`; `apps/codelab_agent/lib/src/host/agent_host.dart`; `codelab_embedded/lib/src/assemble.dart` |
 | `AcpAgentServer.shutdown(grace)` | 5 с по умолчанию | `acp/agent_server.dart` |
 | `replayTreeMaxDepth` | 3 | `core/session/replay_tree.dart` |
-| `_maxHealDepth` | 3 | `core/runtime/agent_runtime.dart` |
+| `_maxHealDepth` | 3 | `core/runtime/session_recovery.dart` |
 | id записи | 8 символов; до 16 повторов, затем 12 | `core/session/ids.dart`: `newRecordId` |
 | предел `usage.json` при чтении | 32 МиБ | `io/session/jsonl_usage_ledger_store.dart` |
 

@@ -205,7 +205,7 @@ sequenceDiagram
 
 Если процесс упал между вызовом инструмента и записью результата, в последнем ответе ассистента остаются вызовы без `toolResult`. Модель с таким хвостом не примут многие провайдеры, а повторять вызов нельзя: `exec` или `write` могли выполниться наполовину.
 
-`_Session._heal` (`lib/src/runtime/agent_runtime.dart`) вызывается сразу после `open()`, до реплея и до первого нового шага:
+`SessionRecovery.heal` (`lib/src/runtime/session_recovery.dart`) вызывается сразу после `open()`, до реплея и до первого нового шага:
 
 1. `findInterruptedCalls` находит вызовы последнего ответа ветки без результата.
 2. `healInterruptedTurn` строит для каждого синтетическую запись `toolResult` с `outcome: interrupted`, `isError: true` и фиксированным текстом `interruptedResultText` (он просит перечитать состояние перед повтором).
@@ -254,7 +254,7 @@ sequenceDiagram
 
 ### Восстановление после сбоя
 
-Если агент упал, пока задача работала, журнал остаётся с `running` без итога. `AgentRuntime.loadSession` вызывает `_recoverJobs` сразу после лечения прерванного хода, до выдачи сессии, и делает это даже у сессии без фонового режима (`jobs.enabled: false`, `serve`): процесс-сирота остаётся, пока его никто не проверил. Логика — в `lib/src/jobs/job_recovery.dart`.
+Если агент упал, пока задача работала, журнал остаётся с `running` без итога. `AgentRuntime.loadSession` вызывает `SessionRecovery.recoverJobs` сразу после лечения прерванного хода, до выдачи сессии, и делает это даже у сессии без фонового режима (`jobs.enabled: false`, `serve`): процесс-сирота остаётся, пока его никто не проверил. Логика — в `lib/src/jobs/job_recovery.dart`.
 
 Для каждой задачи, чья последняя запись `running`, ядро решает по порядку (`_decide`):
 
@@ -298,7 +298,7 @@ sequenceDiagram
     st-->>rt: SessionSnapshot с ремонтом
     rt->>rt: buildLlmContext: модель, режим, effort
     rt->>s: открыть сессию над снимком
-    rt->>s: _heal: прерванные вызовы
+    rt->>s: heal: прерванные вызовы
     rt->>s: восстановить историю и якорь сжатия
     acp->>s: replay
 ```
