@@ -84,6 +84,28 @@ void main() {
     );
   });
 
+  test('отменённый во время сжатия /status не публикует ответ', () async {
+    final events = <AgentEvent>[];
+    final subscription = session.events.listen(events.add);
+    addTearDown(subscription.cancel);
+    final source = CancelTokenSource();
+    final pending = session.prompt(const [
+      TextContent('/status'),
+    ], cancel: source.token);
+    await pumpEventQueue();
+    events.clear();
+    source.cancel();
+    expect((await pending).reason, TurnEndReason.cancelled);
+    await pumpEventQueue();
+    expect(events.whereType<TurnStarted>(), hasLength(1));
+    expect(events.whereType<MessageStarted>(), isEmpty);
+    expect(
+      events.whereType<TurnEnded>().single.reason,
+      TurnEndReason.cancelled,
+    );
+    expect(h.model.requests, hasLength(3));
+  });
+
   test('session.cancel() ожидающий prompt не отменяет: это делает только его '
       'токен', () async {
     final source = CancelTokenSource();

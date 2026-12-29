@@ -3577,7 +3577,6 @@ final class _Session implements AgentSession {
     _flushPendingPolicyMode();
     // Между ходами изменение набора применяется перед началом хода (D6).
     _applyMcpUpdate();
-    cancel?.onCancel.then((_) => _agent.abort(cancel.reason));
     final message = _expandCommand(content);
     // Уведомления о задачах — перед словами пользователя, в том же ходе (D8).
     final leading = _leadingNotices();
@@ -3586,7 +3585,7 @@ final class _Session implements AgentSession {
       _steeredNotices.add((origin as JobNoticeOrigin).jobId);
     }
     try {
-      await _agent.prompt([message], leading: leading);
+      await _agent.prompt([message], leading: leading, cancel: cancel);
     } finally {
       // Вставленное перед словами, но не записанное (ход оборвался раньше)
       // снова ждёт `prompt()`: в steering оно не передавалось (D8).
@@ -3772,7 +3771,7 @@ final class _Session implements AgentSession {
       // `StateError('the session is closed')` — это следствие отмены закрытием,
       // а не сбой команды (ложное предупреждение в логе не нужно).
       if (outcome == null ||
-          (cancelled.isCompleted &&
+          ((stopSource.isCancelled || cancelled.isCompleted) &&
               (outcome.error is CancelledException ||
                   (_closed && outcome.error is StateError)))) {
         _logger.log(
@@ -3838,6 +3837,7 @@ final class _Session implements AgentSession {
       final ended = _ended!;
       return TurnResult(reason: ended.reason, usage: ended.usage);
     } finally {
+      stopSource.dispose();
       _builtinCancel = null;
       _builtinStateWork = null;
       _builtinRunning = false;

@@ -51,6 +51,7 @@ final class Agent {
   /// Запускает ход; второй вызов во время хода — [StateError] (LOOP-10).
   /// Завершается после `TurnEnded` и всех подписчиков.
   ///
+  /// [cancel] относится только к этому ходу, даже при поздней отмене.
   /// [leading] — служебные сообщения, которые встают в транскрипт хода перед
   /// [messages], каждое со своим `origin` (уведомления о фоновых задачах:
   /// `add-background-jobs`, D8). В `TurnStarted.input` они не входят: это не
@@ -58,11 +59,12 @@ final class Agent {
   Future<void> prompt(
     List<Message> messages, {
     List<(Message, MessageOrigin)> leading = const [],
+    CancelToken? cancel,
   }) async {
     if (isRunning) {
       throw StateError('a turn is already running');
     }
-    final source = CancelTokenSource();
+    final source = CancelTokenSource(parent: cancel);
     final idle = Completer<void>();
     _turn = source;
     _idle = idle;
@@ -88,6 +90,7 @@ final class Agent {
       _messages.addAll(out.added);
       await _tail;
     } finally {
+      source.dispose();
       _turn = null;
       _idle = null;
       idle.complete();
