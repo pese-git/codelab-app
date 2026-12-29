@@ -25,7 +25,6 @@ import '../config/folder_session_config.dart';
 import '../config/host_settings.dart';
 import '../config/project_config.dart';
 import '../config/key_path.dart' show isAbsolutePath, pathComponents, samePath;
-import '../env/background_shell.dart';
 import '../env/bounded_env.dart';
 import '../env/execution_env.dart';
 import '../llm/event_stream.dart';
@@ -42,6 +41,7 @@ import '../mcp/mcp_server_config.dart';
 import '../mcp/mcp_status_port.dart';
 import '../mcp/mcp_tool_name.dart';
 import '../permissions/agent_config_paths.dart';
+import '../permissions/gate.dart';
 import '../permissions/modes.dart';
 import '../permissions/policy.dart';
 import '../project/project_context.dart';
@@ -77,10 +77,7 @@ import '../jobs/job_recovery.dart';
 import '../jobs/job_notice_text.dart';
 import '../jobs/job_types.dart' show JobId, JobNotice;
 import '../jobs/session_background_jobs.dart';
-import '../jobs/jobs_config.dart';
 import '../tools/builtin/exec.dart';
-import '../tools/builtin/job_kill.dart';
-import '../tools/builtin/job_output.dart';
 import '../tools/builtin/read.dart';
 import '../tools/builtin/skill.dart';
 import '../tools/executor.dart';
@@ -100,6 +97,7 @@ import 'agent_session.dart';
 import 'config_reload.dart';
 import 'select_session_model.dart';
 import 'session_actions.dart';
+import 'session_jobs.dart';
 
 /// Кто пишет журналы этого ядра (поле `agent` заголовка, §8.2.1).
 /// Предел фазы чтения файлов проекта в `session/new` (D6).
@@ -1946,29 +1944,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
     baseUrl: model.baseUrl.toString(),
   );
 
-  /// Причина, по которой корневая сессия остаётся без фона, или `null`, если
-  /// он включён (design.md change `add-background-jobs`, D3, D12, Q9).
-  ///
-  /// Порядок проверок: `jobs.enabled`, env без `BackgroundShell`, `exec`
-  /// реестра не встроенный (хост подменил инструмент — схему и поведение
-  /// хоста не меняем).
-  static String? _backgroundOffReason({
-    required JobsConfig jobsConfig,
-    required ExecutionEnv env,
-    required ToolRegistry registry,
-  }) {
-    if (!jobsConfig.enabled) {
-      return 'config_disabled';
-    }
-    if (env is! BackgroundShell) {
-      return 'env_unsupported';
-    }
-    if (registry.lookup('exec') is! ExecTool) {
-      return 'exec_replaced';
-    }
-    return null;
-  }
-
   /// Общая сборка новой и загруженной сессии: env, политика, агент,
   /// писатель журнала.
   Future<_Session> _open({
@@ -2034,107 +2009,38 @@ final class AgentRuntimeImpl implements AgentRuntime {
     final skillsLoad = loaded[1] as _SkillsLoad;
     final skills = skillsLoad.catalog;
     final projectContext = project.context;
-    // Граница env строится после фаз загрузки: корни только для чтения —
-    // каталоги загруженных навыков вне рабочей папки (D5, D17). Фазы env
-    // сессии не используют. `execInReadOnlyRoots`: `ports.env == null` —
-    // сессия исполняет на `baseEnv` хоста, то есть на машине агента; клиентский
-    // env — только если хост явно сказал `execOnHost`.
-    final hostFiles = services.hostFiles;
-    final readOnlyRoots = hostFiles == null
-        ? const <String>[]
-        : skills.readOnlyRoots(canonicalCwd);
-    final execOnHost =
-        hostFiles != null && (ports.env == null || ports.execOnHost);
-    final env = await BoundedEnv.wrap(
-      ports.env ?? services.baseEnv,
-      cwd,
-      readOnlyRoots: readOnlyRoots,
-      readOnlyFs: hostFiles,
-      execInReadOnlyRoots: execOnHost,
+    final (:env, :readOnlyRoots, :execOnHost) = await _sessionEnv(
+      ports: ports,
+      cwd: cwd,
+      canonicalCwd: canonicalCwd,
+      skills: skills,
     );
-    // Сессия создаётся после агента, а аварийное сжатие — её метод; инструмент
-    // `skill` тоже читает журнал сессии лениво, при вызове (D18).
+    // Сессия создаётся после агента, а части сборки ниже ссылаются на неё
+    // (журнал, модель, очередь событий): они получают функцию и зовут её
+    // лениво, уже во время работы сессии (D18).
     late final _Session session;
-    // Инструменты сессии, зависящие от снимка (D17). `register` заменяет
-    // одноимённый инструмент на месте, порядок схем (кэш промпта) прежний;
-    // инструмент хоста другого типа с тем же именем не заменяется.
-    if (skills.modelVisible.isNotEmpty) {
-      // Повтор активации: функция читает журнал сессии на момент вызова (D18).
-      sessionRegistry.register(
-        SkillTool(
-          skills,
-          sessionId: id,
-          activeSkills: () => session._activeSkills(),
-        ),
-      );
-    }
-    if (skills.skills.isNotEmpty &&
-        sessionRegistry.lookup('read') is ReadTool) {
-      sessionRegistry.register(ReadTool(skills: skills, root: canonicalCwd));
-    }
-    // Фоновые команды (change `add-background-jobs`, D3, D12): решение
-    // принимается один раз при открытии корневой сессии по снимку
-    // конфигурации; схема `exec` и `JobManager` берут лимиты из него, поэтому
-    // `reloadConfig` открытую сессию не меняет. Дочерние сессии идут другим
-    // путём (`_createChildSession`) и фона не получают (JOB-10).
-    final jobsConfig = settingsOf().jobs;
-    final backgroundOff = _backgroundOffReason(
-      jobsConfig: jobsConfig,
-      env: env,
-      registry: sessionRegistry,
+    _Session current() => session;
+    // Порядок регистрации — порядок схем в запросе (кэш промпта): навыки, фон,
+    // субагенты, MCP.
+    _registerSkillTools(
+      sessionRegistry,
+      id: id,
+      root: canonicalCwd,
+      skills: skills,
+      session: current,
     );
-    final jobsOn =
-        profile.isOn(HostCapability.backgroundJobs) &&
-        profile.isOn(HostCapability.shellExec) &&
-        backgroundOff == null;
-    if (profile.isOn(HostCapability.backgroundJobs) &&
-        profile.isOn(HostCapability.shellExec) &&
-        backgroundOff != null) {
-      logger.log(
-        LogLevel.info,
-        'job.session_off',
-        fields: {'session_id': id.value, 'reason': backgroundOff},
-      );
-    }
-    final jobs = jobsOn
-        ? JobManager(
-            clock: services.clock,
-            ids: services.ids,
-            logger: BoundLogger(logger, {'session_id': id.value}),
-            maxRunning: jobsConfig.maxRunning,
-            bufferBytes: jobsConfig.bufferBytes,
-            pollInterval: jobsConfig.pollInterval,
-            // Журнал задач (D13.3): ожидаемый вызов через очередь агента, как у
-            // субагентов; `session` появится ниже, замыкание читает его позже.
-            sessionId: id,
-            probe: services.processProbe,
-            emit: (event) => session._agent.emit(event),
-          )
-        : null;
-    if ((readOnlyRoots.isNotEmpty || jobsOn) &&
-        sessionRegistry.lookup('exec') is ExecTool) {
-      sessionRegistry.register(
-        ExecTool(
-          readOnlyRoots: readOnlyRoots,
-          execInReadOnlyRoots: execOnHost,
-          backgroundEnabled: jobsOn,
-          backgroundMaxDuration: jobsConfig.maxDuration,
-        ),
-      );
-    }
-    if (jobsOn) {
-      sessionRegistry
-        ..register(JobOutputTool())
-        ..register(JobKillTool());
-    }
-    // Субагенты (change `add-subagents-and-tasks`, D37, D36 Т5): `agent`
-    // регистрируется в копии реестра сессии после `skill` и до MCP, только если
-    // `subagents.enabled` конфигурации этой сессии на момент создания; схема
-    // дальше не меняется (кэш промпта). Дерево, менеджер и фабрика дочерней
-    // сессии замыкаются на сессию, которая появится ниже.
-    SubagentManager? subagentManager;
-    ChildSessionFactory? childFactory;
-    SubagentParent? parentParts;
+    final jobs = registerSessionJobs(
+      sessionRegistry,
+      profile: profile,
+      services: services,
+      config: settingsOf().jobs,
+      env: env,
+      readOnlyRoots: readOnlyRoots,
+      execOnHost: execOnHost,
+      sessionId: id,
+      logger: logger,
+      emit: (event) => session._agent.emit(event),
+    );
     // Блокировки путей — одни на дерево: родитель и дети ждут в одной очереди
     // (TOOL-7, D36 Т2).
     final pathLocks = PathLock();
@@ -2142,63 +2048,24 @@ final class AgentRuntimeImpl implements AgentRuntime {
       for (final record in snapshot.records)
         if (record is SubagentRecord) record.subagentId,
     };
-    final subagentTypes = buildSubagentTypes(
-      project.subagentAgents,
-      logger: logger,
-    );
     // D40: `agent` виден, пока эффективное окно модели не меньше порога;
     // регистрация от окна не зависит, видимость пересчитывается на шаге.
     final windowOk = subagentWindowOk(
       model,
       settings.compaction.contextWindowCap,
     );
-    final subagentsOn = settingsOf().subagents.enabled;
-    // `max_depth` — снимок корневой сессии на всё её дерево (D46, п. 2):
-    // описание `agent` корня и наборы потомков не расходятся после
-    // перезагрузки конфига.
-    final rootMaxDepth = settingsOf().subagents.maxDepth;
-    if (subagentsOn && !windowOk) {
-      logger.log(
-        LogLevel.info,
-        'subagent.unavailable',
-        fields: {
-          'session_id': id.value,
-          'reason': 'context_window',
-          'window': effectiveContextWindow(
-            model,
-            cap: settings.compaction.contextWindowCap,
-          ),
-          'min_window': CompactionSettings.minSubagentContextWindow,
-        },
-      );
-    }
-    if (subagentsOn) {
-      final limits = settingsOf().subagents;
-      subagentManager = SubagentManager(
-        tree: SubagentTree(limits: () => settingsOf().subagents),
-        limits: () => settingsOf().subagents,
-        emit: (event) => session._agent.emit(event),
-        create: (spec) => childFactory!(spec),
-        clock: services.clock,
-        logger: logger,
-        sessionId: id,
-        ownBudget: () => session._agent.config.budget,
-        parent: () => parentParts!,
-      );
-      sessionRegistry.register(
-        SubagentTool(
-          manager: subagentManager,
-          types: subagentTypes,
-          ids: services.ids,
-          limits: () => settingsOf().subagents,
-          clock: services.clock,
-          logger: logger,
-          parentSessionId: id,
-          maxDepth: rootMaxDepth,
-          maxConcurrent: limits.maxConcurrent,
-        ),
-      );
-    }
+    final subagents = _registerSubagents(
+      sessionRegistry,
+      id: id,
+      definitions: project.subagentAgents,
+      model: model,
+      windowOk: windowOk,
+      contextWindowCap: settings.compaction.contextWindowCap,
+      settingsOf: settingsOf,
+      logger: logger,
+      session: current,
+    );
+    final subagentManager = subagents?.manager;
     await _connectMcp(
       id: id,
       cwd: cwd,
@@ -2248,35 +2115,31 @@ final class AgentRuntimeImpl implements AgentRuntime {
       (_, final PathResolver resolver) => resolver,
       _ => null,
     };
-    final policy = PermissionPolicy(
+    final policy = _sessionPolicy(
       mode: mode,
-      modeOverride: settings.permissions.modeOverride,
+      settings: settings,
       gate: gate,
-      rules: settings.permissions.rules,
-      extraDeniedTiers: settings.permissions.extraDeniedTiers,
-      logger: logger,
-      // Пути PERM-11 от хоста пересчитываются через резолвер хоста (D8):
-      // через `BoundedEnv` сессии защищаемые пути вне корня не раскрыть.
-      // Пути сессии (PERM-11, Q27): корни навыков, зависящие от `cwd`, и
-      // каталоги снимка для E1–E3; поле хоста при этом не меняется.
-      agentConfigPaths: configPaths,
-      // Резолвер — окружение сессии, если оно само `PathResolver`, иначе
-      // `baseEnv` хоста. Окружение сессии `serve` клиентское
-      // (`AcpClientExecutionEnv`, `ListingOverlayEnv`) и `PathResolver` не
-      // реализует; без второй ветки PERM-11 терял канонизацию и второй проход
-      // exec (ревью итерации 5).
+      configPaths: configPaths,
       pathResolver: pathResolver,
+      logger: logger,
     );
     final compaction = profile.isOn(HostCapability.compaction);
+    String compose(String cwd, ModeId mode, AgentDefinition? agent) =>
+        _systemPrompt(
+          cwd,
+          mode,
+          sessionRegistry,
+          mcp,
+          projectContext,
+          agent: agent,
+          skills: skills,
+          skillsCatalogMaxChars: settings.skills.catalogMaxChars,
+        );
     final agent = Agent(
-      config: AgentLoopConfig(
-        sessionId: id,
+      config: _loopConfig(
+        id: id,
         model: model,
-        // Функция модели читается в начале каждого шага из применённого
-        // снимка (или закреплённая за сессией, чья модель исчезла из каталога):
-        // перезагрузка действует «со следующего шага» (CFG-16, D8).
-        stream: (ref, context, {cancel}) =>
-            session._streamNow(ref, context, cancel: cancel),
+        settings: settings,
         executor: ToolCallExecutor(
           locks: pathLocks,
           registry: sessionRegistry,
@@ -2286,48 +2149,18 @@ final class AgentRuntimeImpl implements AgentRuntime {
           // строит сессия, она знает выбранного агента.
           unavailableText: (name) => session._unavailableText(name),
         ),
-        clock: services.clock,
-        ids: services.ids,
-        budget: settings.budget,
         beforeToolCall: [
           policy.asHook(sessionRegistry.lookup),
           ...extraBeforeToolCall,
         ],
         afterToolCall: extraAfterToolCall,
-        // Смена модели или усилия посреди хода действует со следующего шага
-        // (§13.6): идущий запрос не прерывается.
-        prepareNextStep: (_) async => session._takeStepUpdate(),
         approvalWait: tools.approvalWait,
+        compaction: compaction,
+        subagents: subagentManager,
         logger: logger,
-        // Без capability compaction — поведение этапа 2: размер не
-        // проверяется, overflow — обычная ошибка шага.
-        estimateTokens: compaction ? (c) => session._estimate(c) : null,
-        emergencyCompact: compaction
-            ? (cause, cancel) => session._emergency(cause, cancel)
-            : null,
-        contextWindowCap: settings.compaction.contextWindowCap,
-        // Заполнение контекста для `StepEnded.context` нужно и без
-        // автосжатия (add-usage-extension, D5, Q10 (а)); `compactAt` — только
-        // при включённой capability `compaction`.
-        contextEstimator: (c) => session._estimate(c),
-        compaction: compaction ? settings.compaction : null,
-        // Usage детей входит в бюджет хода корня (SUB-11, D36 Т8).
-        subagentUsage: subagentManager == null
-            ? null
-            : () => subagentManager!.childrenUsage,
-        onOwnUsage: subagentManager == null
-            ? null
-            : (own) => subagentManager!.ownUsage = own,
+        session: current,
       ),
-      systemPrompt: _systemPrompt(
-        cwd,
-        mode,
-        sessionRegistry,
-        mcp,
-        projectContext,
-        skills: skills,
-        skillsCatalogMaxChars: settings.skills.catalogMaxChars,
-      ),
+      systemPrompt: compose(cwd, mode, null),
       tools: [
         for (final tool in sessionRegistry.tools)
           if (tool.name != 'agent' || windowOk) tool,
@@ -2387,16 +2220,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       ),
       services: services,
       logger: logger,
-      compose: (cwd, mode, agent) => _systemPrompt(
-        cwd,
-        mode,
-        sessionRegistry,
-        mcp,
-        projectContext,
-        agent: agent,
-        skills: skills,
-        skillsCatalogMaxChars: settings.skills.catalogMaxChars,
-      ),
+      compose: compose,
       snapshot: snapshot,
       compactionOn: compaction,
       compaction: compaction ? settings.compaction : null,
@@ -2409,47 +2233,255 @@ final class AgentRuntimeImpl implements AgentRuntime {
       jobs: jobs,
     );
     session._subagentsShown = windowOk;
-    if (subagentManager != null) {
-      parentParts = SubagentParent(
-        tools: () => session._agent.tools,
-        model: () => session._model,
-        mode: () => (
-          mode: policy.effectiveMode,
-          deniedTiers: policy.modeOverride == null
-              ? policy.mode.deniedTiers
-              : const {},
-        ),
-        // Gate корня: вопросы потомков идут через него (D8, D42 Т3); у корня
-        // без gate потомки получают отказ (PERM-5).
-        gate: gate,
-        skills: skills,
-        agentConfigPaths: configPaths,
-        decisions: policy.decisions,
-        rules: policy.rules,
-        extraDeniedTiers: policy.extraDeniedTiers,
-        env: env,
-        tasks: taskList,
-        locks: pathLocks,
-        maxChildDepth: rootMaxDepth,
-        contextWindowCap: () => settingsOf().compaction.contextWindowCap,
-        hostBeforeToolCall: extraBeforeToolCall,
-      );
-      childFactory = (spec) => _createChildSession(
-        spec,
-        rootId: id,
-        cwd: cwd,
-        stream: (ref, context, {cancel}) =>
-            session._streamNow(ref, context, cancel: cancel),
-        settings: settingsOf(),
-        parentMode: session._mode,
-        pathResolver: pathResolver,
-        mcp: mcp,
-        projectContext: projectContext,
-      );
+    if (subagents != null) {
+      subagents
+        ..parent = SubagentParent(
+          tools: () => session._agent.tools,
+          model: () => session._model,
+          mode: () => (
+            mode: policy.effectiveMode,
+            deniedTiers: policy.modeOverride == null
+                ? policy.mode.deniedTiers
+                : const {},
+          ),
+          // Gate корня: вопросы потомков идут через него (D8, D42 Т3); у корня
+          // без gate потомки получают отказ (PERM-5).
+          gate: gate,
+          skills: skills,
+          agentConfigPaths: configPaths,
+          decisions: policy.decisions,
+          rules: policy.rules,
+          extraDeniedTiers: policy.extraDeniedTiers,
+          env: env,
+          tasks: taskList,
+          locks: pathLocks,
+          maxChildDepth: subagents.maxDepth,
+          contextWindowCap: () => settingsOf().compaction.contextWindowCap,
+          hostBeforeToolCall: extraBeforeToolCall,
+        )
+        ..createChild = (spec) => _createChildSession(
+          spec,
+          rootId: id,
+          cwd: cwd,
+          stream: (ref, context, {cancel}) =>
+              session._streamNow(ref, context, cancel: cancel),
+          settings: settingsOf(),
+          parentMode: session._mode,
+          pathResolver: pathResolver,
+          mcp: mcp,
+          projectContext: projectContext,
+        );
     }
     _sessions.add(session);
     return session;
   }
+
+  /// Окружение инструментов сессии: граница рабочей папки плюс корни навыков
+  /// только для чтения.
+  ///
+  /// Почему после фаз загрузки: корни только для чтения — каталоги уже
+  /// загруженных навыков вне рабочей папки (D5, D17); сами фазы env сессии не
+  /// используют. `execOnHost`: `ports.env == null` — сессия исполняет на
+  /// `baseEnv` хоста, то есть на машине агента; клиентский env — только если
+  /// хост явно сказал `execOnHost`.
+  Future<_SessionEnv> _sessionEnv({
+    required SessionHostPorts ports,
+    required String cwd,
+    required String canonicalCwd,
+    required SkillCatalog skills,
+  }) async {
+    final hostFiles = services.hostFiles;
+    final readOnlyRoots = hostFiles == null
+        ? const <String>[]
+        : skills.readOnlyRoots(canonicalCwd);
+    final execOnHost =
+        hostFiles != null && (ports.env == null || ports.execOnHost);
+    final env = await BoundedEnv.wrap(
+      ports.env ?? services.baseEnv,
+      cwd,
+      readOnlyRoots: readOnlyRoots,
+      readOnlyFs: hostFiles,
+      execInReadOnlyRoots: execOnHost,
+    );
+    return (env: env, readOnlyRoots: readOnlyRoots, execOnHost: execOnHost);
+  }
+
+  /// Регистрирует инструменты сессии, зависящие от снимка навыков (D17).
+  ///
+  /// `register` заменяет одноимённый инструмент на месте, порядок схем (кэш
+  /// промпта) прежний; инструмент хоста другого типа с тем же именем не
+  /// заменяется. [session] зовётся только при вызове `skill`.
+  static void _registerSkillTools(
+    ToolRegistry sessionRegistry, {
+    required SessionId id,
+    required String root,
+    required SkillCatalog skills,
+    required _Session Function() session,
+  }) {
+    if (skills.modelVisible.isNotEmpty) {
+      // Повтор активации: функция читает журнал сессии на момент вызова (D18).
+      sessionRegistry.register(
+        SkillTool(
+          skills,
+          sessionId: id,
+          activeSkills: () => session()._activeSkills(),
+        ),
+      );
+    }
+    if (skills.skills.isNotEmpty &&
+        sessionRegistry.lookup('read') is ReadTool) {
+      sessionRegistry.register(ReadTool(skills: skills, root: root));
+    }
+  }
+
+  /// Включает субагентов корневой сессии и регистрирует `agent` (change
+  /// `add-subagents-and-tasks`, D37, D36 Т5); `null` — они выключены.
+  ///
+  /// `agent` встаёт в копию реестра сессии после `skill` и до MCP, только если
+  /// `subagents.enabled` конфигурации этой сессии на момент создания; схема
+  /// дальше не меняется (кэш промпта). Родитель и фабрика дочерней сессии
+  /// зависят от сессии, которой ещё нет: их ставит [_open] в результат.
+  /// [windowOk] на регистрацию не влияет, только на лог `subagent.unavailable`.
+  _SessionSubagents? _registerSubagents(
+    ToolRegistry sessionRegistry, {
+    required SessionId id,
+    required List<AgentDefinition> definitions,
+    required ModelRef model,
+    required bool windowOk,
+    required int? contextWindowCap,
+    required CoreConfig Function() settingsOf,
+    required Logger logger,
+    required _Session Function() session,
+  }) {
+    final subagentTypes = buildSubagentTypes(definitions, logger: logger);
+    final subagentsOn = settingsOf().subagents.enabled;
+    // `max_depth` — снимок корневой сессии на всё её дерево (D46, п. 2):
+    // описание `agent` корня и наборы потомков не расходятся после
+    // перезагрузки конфига.
+    final rootMaxDepth = settingsOf().subagents.maxDepth;
+    if (subagentsOn && !windowOk) {
+      logger.log(
+        LogLevel.info,
+        'subagent.unavailable',
+        fields: {
+          'session_id': id.value,
+          'reason': 'context_window',
+          'window': effectiveContextWindow(model, cap: contextWindowCap),
+          'min_window': CompactionSettings.minSubagentContextWindow,
+        },
+      );
+    }
+    if (!subagentsOn) return null;
+    final limits = settingsOf().subagents;
+    late final _SessionSubagents subagents;
+    final manager = SubagentManager(
+      tree: SubagentTree(limits: () => settingsOf().subagents),
+      limits: () => settingsOf().subagents,
+      emit: (event) => session()._agent.emit(event),
+      create: (spec) => subagents.createChild(spec),
+      clock: services.clock,
+      logger: logger,
+      sessionId: id,
+      ownBudget: () => session()._agent.config.budget,
+      parent: () => subagents.parent,
+    );
+    subagents = _SessionSubagents(manager, maxDepth: rootMaxDepth);
+    sessionRegistry.register(
+      SubagentTool(
+        manager: manager,
+        types: subagentTypes,
+        ids: services.ids,
+        limits: () => settingsOf().subagents,
+        clock: services.clock,
+        logger: logger,
+        parentSessionId: id,
+        maxDepth: rootMaxDepth,
+        maxConcurrent: limits.maxConcurrent,
+      ),
+    );
+    return subagents;
+  }
+
+  /// Политика разрешений корневой сессии; политики потомков получают её
+  /// хранилище решений и правила ([SubagentParent]).
+  static PermissionPolicy _sessionPolicy({
+    required ModeId mode,
+    required CoreConfig settings,
+    required PermissionGate? gate,
+    required AgentConfigPaths? configPaths,
+    required PathResolver? pathResolver,
+    required Logger logger,
+  }) => PermissionPolicy(
+    mode: mode,
+    modeOverride: settings.permissions.modeOverride,
+    gate: gate,
+    rules: settings.permissions.rules,
+    extraDeniedTiers: settings.permissions.extraDeniedTiers,
+    logger: logger,
+    // Пути PERM-11 от хоста пересчитываются через резолвер хоста (D8):
+    // через `BoundedEnv` сессии защищаемые пути вне корня не раскрыть.
+    // Пути сессии (PERM-11, Q27): корни навыков, зависящие от `cwd`, и
+    // каталоги снимка для E1–E3; поле хоста при этом не меняется.
+    agentConfigPaths: configPaths,
+    // Резолвер — окружение сессии, если оно само `PathResolver`, иначе
+    // `baseEnv` хоста. Окружение сессии `serve` клиентское
+    // (`AcpClientExecutionEnv`, `ListingOverlayEnv`) и `PathResolver` не
+    // реализует; без второй ветки PERM-11 терял канонизацию и второй проход
+    // exec (ревью итерации 5).
+    pathResolver: pathResolver,
+  );
+
+  /// Настройки цикла агента корневой сессии: что и откуда читает каждый шаг.
+  ///
+  /// [session] зовётся только из обработчиков шага: к моменту сборки сессии
+  /// ещё нет. [compaction] — состояние capability `compaction` профиля.
+  AgentLoopConfig _loopConfig({
+    required SessionId id,
+    required ModelRef model,
+    required CoreConfig settings,
+    required ToolCallExecutor executor,
+    required List<BeforeToolCallHook> beforeToolCall,
+    required List<AfterToolCallHook> afterToolCall,
+    required ApprovalWaitMeter approvalWait,
+    required bool compaction,
+    required SubagentManager? subagents,
+    required Logger logger,
+    required _Session Function() session,
+  }) => AgentLoopConfig(
+    sessionId: id,
+    model: model,
+    // Функция модели читается в начале каждого шага из применённого
+    // снимка (или закреплённая за сессией, чья модель исчезла из каталога):
+    // перезагрузка действует «со следующего шага» (CFG-16, D8).
+    stream: (ref, context, {cancel}) =>
+        session()._streamNow(ref, context, cancel: cancel),
+    executor: executor,
+    clock: services.clock,
+    ids: services.ids,
+    budget: settings.budget,
+    beforeToolCall: beforeToolCall,
+    afterToolCall: afterToolCall,
+    // Смена модели или усилия посреди хода действует со следующего шага
+    // (§13.6): идущий запрос не прерывается.
+    prepareNextStep: (_) async => session()._takeStepUpdate(),
+    approvalWait: approvalWait,
+    logger: logger,
+    // Без capability compaction — поведение этапа 2: размер не
+    // проверяется, overflow — обычная ошибка шага.
+    estimateTokens: compaction ? (c) => session()._estimate(c) : null,
+    emergencyCompact: compaction
+        ? (cause, cancel) => session()._emergency(cause, cancel)
+        : null,
+    contextWindowCap: settings.compaction.contextWindowCap,
+    // Заполнение контекста для `StepEnded.context` нужно и без
+    // автосжатия (add-usage-extension, D5, Q10 (а)); `compactAt` — только
+    // при включённой capability `compaction`.
+    contextEstimator: (c) => session()._estimate(c),
+    compaction: compaction ? settings.compaction : null,
+    // Usage детей входит в бюджет хода корня (SUB-11, D36 Т8).
+    subagentUsage: subagents == null ? null : () => subagents.childrenUsage,
+    onOwnUsage: subagents == null ? null : (own) => subagents.ownUsage = own,
+  );
 
   static ModelRef _withEffort(ModelRef model, ReasoningEffort? effort) =>
       ModelRef(
@@ -3212,6 +3244,34 @@ final class _SessionScope {
   final CoreConfig settings;
   final _Applied applied;
   final bool isolated;
+}
+
+/// Результат [AgentRuntimeImpl._sessionEnv]: окружение и то, что о нём должны
+/// знать инструменты `exec`.
+typedef _SessionEnv = ({
+  ExecutionEnv env,
+  List<String> readOnlyRoots,
+  bool execOnHost,
+});
+
+/// Субагенты корневой сессии во время её сборки.
+///
+/// Почему: менеджер и инструмент `agent` нужны до агента и сессии, а родитель
+/// и фабрика детей — только после них. Объект держит эту позднюю связь явно.
+///
+/// Как использовать: создаёт [AgentRuntimeImpl._registerSubagents]; [parent] и
+/// [createChild] один раз ставит [AgentRuntimeImpl._open] до выдачи сессии.
+/// Менеджер читает их при запуске ребёнка, то есть позже.
+final class _SessionSubagents {
+  _SessionSubagents(this.manager, {required this.maxDepth});
+
+  final SubagentManager manager;
+
+  /// `subagents.max_depth` — снимок корня на всё его дерево (D46, п. 2).
+  final int maxDepth;
+
+  late final SubagentParent parent;
+  late final ChildSessionFactory createChild;
 }
 
 final class _ProjectLoad {

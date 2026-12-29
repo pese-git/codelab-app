@@ -64,17 +64,21 @@ flowchart TD
 // runtime/agent_runtime.dart: AgentRuntime._open
 O1. loaded = await Future.wait([_loadProjectFiles(...), _loadSkills(...)])   // параллельно; у навыков свой таймер
 O2. skills = loaded[1].catalog
+// runtime/agent_runtime.dart: _open → _sessionEnv
 O3. readOnlyRoots = hostFiles == null ? [] : skills.readOnlyRoots(canonicalCwd)
         // каталоги навыков вне рабочей папки: только чтение   (SKL-9)
 O4. env = BoundedEnv.wrap(baseEnv, cwd, readOnlyRoots: readOnlyRoots, ...)
+// runtime/agent_runtime.dart: _open → _registerSkillTools
 O5. if skills.modelVisible.isNotEmpty:
         registry.register(SkillTool(skills, sessionId, activeSkills: () => session._activeSkills()))
                                                                   // нет видимых навыков → нет инструмента   (SKL-5)
 O6. if skills.skills.isNotEmpty and registry.lookup('read') is ReadTool:
         registry.register(ReadTool(skills: skills, root: canonicalCwd))   // вывод внутри каталога навыка не огораживается
+// runtime/session_jobs.dart: registerSessionJobs (зовёт _open)
 O6a. if readOnlyRoots.isNotEmpty and registry.lookup('exec') is ExecTool:
         registry.register(ExecTool(readOnlyRoots: readOnlyRoots, execInReadOnlyRoots: execOnHost))
                                                       // exec получает каталоги навыков; cwd в них — только на машине агента (SKL-9)
+// runtime/agent_runtime.dart: AgentRuntime._open
 O7. configPaths = _sessionConfigPaths(skillsLoad)     // корни и каталоги навыков — защищённые пути   (PERM-11)
 O8. systemPrompt = composeSystemPrompt(PromptInputs(..., skills: skills.modelVisible,
                                                     skillsCatalogMaxChars: settings.skills.catalogMaxChars))
@@ -696,7 +700,7 @@ This skill's own files (…) are relative to its directory; …
 | Навык пропущен с `error` | Ничего не перекрывает | `parseSkills` |
 | Навыков больше `skills.max_skills` | Дальние по приоритету отброшены, `limit_exceeded` | `parseSkills` |
 | Навык в `skills.disabled` | Не попадает в каталог, info `disabled` | `parseSkills` |
-| Нет видимых модели навыков | Нет инструмента `skill` и секции каталога; команды вызываемых навыков остаются (SKL-5) | `_open`, `composeSystemPrompt` |
+| Нет видимых модели навыков | Нет инструмента `skill` и секции каталога; команды вызываемых навыков остаются (SKL-5) | `_registerSkillTools`, `composeSystemPrompt` |
 | Описание длиннее 1024 знаков | Каталог берёт первые 1024 руны с «…», предупреждение при загрузке | `_checkOne`, `skillsCatalogEntries` |
 | Каталог не помещается в бюджет | Описания укорачиваются, затем строки уходят с конца; строка `[N more skills not listed]`; лог `skills.catalog.truncated` | `skillsCatalogEntries` |
 | `skill` с именем вне `enum` | Исполнитель отвечает ошибкой схемы; прямой вызов получает `Unknown skill` | `ToolCallExecutor`, `SkillTool.execute` |

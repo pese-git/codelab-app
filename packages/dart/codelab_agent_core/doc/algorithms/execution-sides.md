@@ -62,7 +62,7 @@
 
 ## Фоновые команды
 
-Фоновый запуск (`exec` с `run_in_background: true`, инструменты `job_output` и `job_kill`) есть в двух режимах: локально (встроенный агент по умолчанию или `serve --local-exec`) и через клиента, если он объявил `terminal` (процесс идёт в терминале клиента). Сессия получает фон, если env реализует порт `BackgroundShell`: `LocalExecutionEnv` из `codelab_agent_io` и `AcpClientBackgroundEnv` из `codelab_agent_acp`. Решение принимается один раз при открытии сессии (`_backgroundOffReason` в `core/runtime/agent_runtime.dart`).
+Фоновый запуск (`exec` с `run_in_background: true`, инструменты `job_output` и `job_kill`) есть в двух режимах: локально (встроенный агент по умолчанию или `serve --local-exec`) и через клиента, если он объявил `terminal` (процесс идёт в терминале клиента). Сессия получает фон, если env реализует порт `BackgroundShell`: `LocalExecutionEnv` из `codelab_agent_io` и `AcpClientBackgroundEnv` из `codelab_agent_acp`. Решение принимается один раз при открытии сессии (`_backgroundOffReason` в `core/runtime/session_jobs.dart`).
 
 - **Решение, вопрос и «всегда» — как у обычного `exec`.** Политика та же, шаблон тот же; в вопросе заголовок `Run in background: <команда>` ([глава 07](../07-permissions.md#фоновые-команды)). Транспорт границу безопасности не меняет.
 - **Исполнение — на стороне агента.** Клиенту во встроенном режиме `terminal/*` не уходит, как и у обычного `exec`. Процесс живёт в процессе клиента, пока жива сессия агента; закрытие сессии (в том числе `dispose` встроенного агента, Reconnect, выход из приложения) останавливает задачи.

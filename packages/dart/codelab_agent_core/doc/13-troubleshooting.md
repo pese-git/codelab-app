@@ -88,7 +88,7 @@ info host.plan {"profile":"agent-serve","tools":["read","write","edit",…,"sear
 
 **Симптом.** У модели нет параметра `run_in_background` у `exec` и инструментов `job_output`, `job_kill`; в результате таймаута нет строки про `run_in_background`. Или инструмент отвечает `Background commands are not available in this environment.` / `Background commands are not available: the session is closing.`
 
-**Причина.** Фон включается один раз при открытии корневой сессии (`_backgroundOffReason`, `lib/src/runtime/agent_runtime.dart`). Если профиль допускает фон, но сессия его не получила, ядро пишет `job.session_off` (`info`) с полем `reason`:
+**Причина.** Фон включается один раз при открытии корневой сессии (`_backgroundOffReason`, `lib/src/runtime/session_jobs.dart`). Если профиль допускает фон, но сессия его не получила, ядро пишет `job.session_off` (`info`) с полем `reason`:
 
 | `reason` | Что значит | Что сделать |
 |---|---|---|

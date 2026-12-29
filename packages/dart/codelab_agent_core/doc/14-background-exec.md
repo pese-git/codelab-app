@@ -109,7 +109,7 @@ flowchart TD
 3. env сессии реализует `BackgroundShell`;
 4. `exec` в реестре — встроенный `ExecTool`.
 
-Причина отказа пишется как `job.session_off` с `reason`: `config_disabled`, `env_unsupported` или `exec_replaced` (`_backgroundOffReason` в `lib/src/runtime/agent_runtime.dart`). Если фон выключен профилем или нет `shellExec`, записи нет. У дочерних сессий (субагентов) фона нет никогда: `job_output` и `job_kill` не входят в набор ребёнка (`lib/src/subagents/child_tools.dart`, JOB-10).
+Причина отказа пишется как `job.session_off` с `reason`: `config_disabled`, `env_unsupported` или `exec_replaced` (`_backgroundOffReason` в `lib/src/runtime/session_jobs.dart`). Если фон выключен профилем или нет `shellExec`, записи нет. У дочерних сессий (субагентов) фона нет никогда: `job_output` и `job_kill` не входят в набор ребёнка (`lib/src/subagents/child_tools.dart`, JOB-10).
 
 Включённый фон меняет четыре вещи: в схеме `exec` появляется `run_in_background`, у `timeout` другой текст, в реестре регистрируются `job_output` и `job_kill`, в промпт добавляется секция `prompts/tools/exec_background.md`. Лимиты берутся из снимка `jobs`, взятого при открытии, поэтому `reloadConfig` открытую сессию не меняет.
 

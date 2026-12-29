@@ -73,7 +73,7 @@ T3. types = byName отсортирован по имени                // с
 T4. определение проекта заменяет пользовательское с тем же именем;
     два файла с одним именем в одном каталоге отбрасываются оба
 
-// runtime/agent_runtime.dart: _open (сборка сессии)
+// runtime/agent_runtime.dart: _open → _registerSubagents (сборка сессии)
 T5. if settings.subagents.enabled:
         manager = SubagentManager(tree: SubagentTree(limits: () => settings.subagents), …)
         registry.register(SubagentTool(manager, types, maxDepth: снимок max_depth,
