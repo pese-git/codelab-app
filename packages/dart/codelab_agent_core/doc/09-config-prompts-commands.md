@@ -17,10 +17,10 @@
 | Группа | Файлы | Что делают |
 |---|---|---|
 | Вход | `config_tree.dart`, `config_source.dart`, `project_config.dart` | `ConfigTree` и `ConfigLayerKind` — разобранный слой; порты `ConfigSource` (живая перезагрузка корня запуска) и `ProjectConfigLoader` (конфигурация папки сессии) |
-| Схема и проверка | `schema.dart`, `validate.dart`, `key_path.dart`, `config_issue.dart` | таблица допустимых ключей, обход слоя по ней, формат пути ключа, `ConfigIssue` и `ConfigLoadResult` |
+| Схема и проверка | `schema.dart`, `validate.dart`, `key_path.dart`, `config_issue.dart` | таблица допустимых ключей, обход слоя по ней, формат пути ключа, `ConfigIssue` |
 | Слияние | `merge.dart`, `interpolate.dart` | слияние слоёв, подстановка `${ENV}` |
 | Доверие | `trust.dart`, `provider_binding.dart` | что можно брать из репозитория; привязка ключа проектного провайдера к адресу |
-| Сборка | `resolve.dart`, `core_config.dart`, `host_settings.dart`, `redact_settings.dart`, `config_values.dart` | `resolveConfig` и `_Builder`, итоговые `CoreConfig` и `HostSettings`, плоская карта `values` |
+| Сборка | `resolve.dart`, `config_load_result.dart`, `core_config.dart`, `host_settings.dart`, `redact_settings.dart`, `config_values.dart` | `resolveConfig` и `_Builder`, результат `ConfigLoadResult`, итоговые `CoreConfig` и `HostSettings`, плоская карта `values` |
 | Секреты в конфиге | `inline_secrets.dart`, `secret_name_rule.dart`, `secret_references.dart`, `mask_url.dart` | распознавание литеральных секретов, «секретные» имена, ссылки `${secret:…}`, маскирование адресов для показа |
 | Правка и перезагрузка | `config_edit.dart`, `settings_registry.dart`, `config_reload_plan.dart`, `folder_session_config.dart` | типы правок, реестр настроек, план применения перезагрузки, конфигурация сессии другой папки |
 
@@ -69,7 +69,7 @@ sequenceDiagram
 5. **Сборка** `_Builder.build`: из слитого дерева строятся `CoreConfig` (разделы ядра) и `HostSettings` (ключи, которые читает хост: `sessions.*`, `logging.*`, `secrets.*`, `config.*`). Ключи, у которых в схеме `applied: false`, дают `config.key.not_applied`: схема принимает их, но потребителя пока нет.
 6. **Два снимка.** Если есть проектные слои, `_resolve` вызывается второй раз без них, и результат кладётся в `CoreConfig.withoutProject`. Сессия, открытая в папке вне корня запуска, не должна получить проектные ключи чужой папки. Какие слои читать для такой папки, решает порт `ProjectConfigLoader`.
 
-Итог — `ConfigLoadResult` (`config_issue.dart`): `config` и `host` равны `null` тогда и только тогда, когда `issues` не пуст. Предупреждения `warnings` запуску не мешают. Хост, для которого ошибка конфигурации — отказ при старте, зовёт `orThrow()` и получает `ConfigException`; `codelab-agent serve` в этом случае печатает проблемы в stderr и выходит с кодом `64`. Поле `values` — плоская карта листьев итогового дерева (путь ключа → значение «как в файлах»): по ней перезагрузка сравнивает снимки.
+Итог — `ConfigLoadResult` (`config_load_result.dart`): `config` и `host` равны `null` тогда и только тогда, когда `issues` не пуст. Предупреждения `warnings` запуску не мешают. Хост, для которого ошибка конфигурации — отказ при старте, зовёт `orThrow()` и получает `ConfigException`; `codelab-agent serve` в этом случае печатает проблемы в stderr и выходит с кодом `64`. Поле `values` — плоская карта листьев итогового дерева (путь ключа → значение «как в файлах»): по ней перезагрузка сравнивает снимки.
 
 Одна ошибка не прячет остальные: режим `collectAll` вырезает ключи с ошибками и проходит следующие ступени, чтобы `codelab config check` показал все проблемы разом. Если полную проверку довести нельзя (круги исчерпаны или ничего не вырезано), добавляется служебная проблема `validationIncompleteEvent`: нельзя выдавать неполный набор за полный.
 

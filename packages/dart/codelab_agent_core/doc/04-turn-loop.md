@@ -15,8 +15,11 @@
 |---|---|
 | [`agent_loop.dart`](../lib/src/loop/agent_loop.dart) | функция `runAgentLoop`, итог `TurnOutput`, закрытый класс `_Turn` с логикой хода |
 | [`agent.dart`](../lib/src/loop/agent.dart) | `Agent`: транскрипт, подписчики, очереди steering и follow-up, токен отмены |
-| [`loop_config.dart`](../lib/src/loop/loop_config.dart) | `AgentLoopConfig` и типы хуков, `LoopContext`, `StepUpdate`, `StepResult`, очереди `MessageQueue` |
-| [`agent_events.dart`](../lib/src/loop/agent_events.dart) | запечатанная иерархия `AgentEvent`, `TurnEndReason`, `ToolOutcome`, `MessageOrigin` |
+| [`loop_config.dart`](../lib/src/loop/loop_config.dart) | `AgentLoopConfig`, хуки шага и ответа, `LoopContext`, `StepUpdate`, очереди `MessageQueue` |
+| [`tool_call_hooks.dart`](../lib/src/loop/tool_call_hooks.dart) | хуки вызова инструмента `BeforeToolCallHook` и `AfterToolCallHook`, их ответы `Block` и `ResultOverride` |
+| [`step_result.dart`](../lib/src/loop/step_result.dart) | `StepResult` — итог шага |
+| [`turn_ids.dart`](../lib/src/loop/turn_ids.dart) | `SessionId`, `TurnId` |
+| [`agent_events.dart`](../lib/src/loop/agent_events.dart) | запечатанная иерархия `AgentEvent`, `AgentEventSink`, `TurnEndReason`, `ToolOutcome`, `MessageOrigin` |
 | [`turn_budget.dart`](../lib/src/loop/turn_budget.dart) | `TurnBudget`, `BudgetProgress`, `BudgetLimit` |
 | [`payload_builder.dart`](../lib/src/loop/payload_builder.dart) | сборка запроса к модели `buildPayload`, проверка пустого ответа |
 | [`../cancel/cancel_token.dart`](../lib/src/cancel/cancel_token.dart) | `CancelToken`, `CancelTokenSource`, причины отмены |

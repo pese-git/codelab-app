@@ -4,28 +4,18 @@ import '../jobs/job_manager.dart';
 import '../llm/messages.dart';
 import '../llm/stream_function.dart';
 import '../loop/agent_events.dart';
-import '../subagents/subagent_model.dart';
 import '../util/canonical_json.dart';
 import '../util/clock.dart';
 import '../util/logger.dart';
 import 'misuse.dart';
 import 'tasks/task_list.dart';
+import 'tool_presentation.dart';
+import 'tool_types.dart';
 
-/// Contract of a tool (`agent-core-architecture` §6.2): an object that
-/// describes itself to the model and runs over [ExecutionEnv]. Built-in,
-/// MCP and plugin tools share one registry and one execution point
-/// (TOOL-1).
-
-/// `exec` by default (TOOL-5); `network` — a model-chosen address (after
-/// MVP).
-enum ToolTier { read, write, network, exec }
-
-enum ToolExecutionMode { parallel, sequential }
-
-/// = ACP `ToolKind`.
-enum ToolKind { read, edit, delete, move, search, execute, think, fetch, other }
-
-enum ContentTrust { trusted, untrusted }
+// Публичный контракт инструмента остаётся одним импортом; файлы разделены,
+// чтобы события, режимы и задачи не зависели от `AgentTool`.
+export 'tool_presentation.dart';
+export 'tool_types.dart';
 
 /// Контракт инструмента (`agent-core-architecture` §6.2).
 ///
@@ -261,92 +251,6 @@ final class ToolExecutionResult {
 
   /// The tool reports an error without an exception.
   final bool isError;
-}
-
-final class ToolPresentation {
-  const ToolPresentation({
-    required this.title,
-    this.locations = const [],
-    this.diffs = const [],
-    this.subagent,
-  });
-
-  /// Признак вызова `agent`: id и тип, зарезервированные до
-  /// `ToolCallStarted` (design.md change `add-subagents-and-tasks`, D28).
-  final SubagentCallRef? subagent;
-
-  final String title;
-  final List<Location> locations;
-  final List<FileDiff> diffs;
-}
-
-final class Location {
-  const Location(this.path, {this.line});
-
-  /// Absolute path.
-  final String path;
-  final int? line;
-
-  @override
-  bool operator ==(Object other) =>
-      other is Location && other.path == path && other.line == line;
-
-  @override
-  int get hashCode => Object.hash(path, line);
-
-  @override
-  String toString() => 'Location($path${line == null ? '' : ':$line'})';
-}
-
-final class FileDiff {
-  const FileDiff({
-    required this.path,
-    required this.oldText,
-    required this.newText,
-  });
-
-  /// Absolute path.
-  final String path;
-
-  /// `null` — a new file.
-  final String? oldText;
-  final String newText;
-
-  @override
-  bool operator ==(Object other) =>
-      other is FileDiff &&
-      other.path == path &&
-      other.oldText == oldText &&
-      other.newText == newText;
-
-  @override
-  int get hashCode => Object.hash(path, oldText, newText);
-
-  @override
-  String toString() => 'FileDiff($path)';
-}
-
-/// Content of a call update for the client (= ACP `ToolCallContent`).
-sealed class ToolCallContent {
-  const ToolCallContent();
-}
-
-final class ToolCallBlock extends ToolCallContent {
-  const ToolCallBlock(this.block);
-
-  final ContentBlock block;
-}
-
-final class ToolCallDiff extends ToolCallContent {
-  const ToolCallDiff(this.diff);
-
-  final FileDiff diff;
-}
-
-final class ToolCallTerminal extends ToolCallContent {
-  const ToolCallTerminal(this.terminalId);
-
-  final String terminalId;
 }
 
 /// Thrown by a tool that stopped on cancel and has its own text for the

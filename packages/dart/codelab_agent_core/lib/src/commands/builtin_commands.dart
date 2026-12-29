@@ -21,7 +21,7 @@ import 'dart:convert';
 
 import '../cancel/cancel_token.dart';
 import '../compaction/compactor.dart';
-import '../config/config_issue.dart';
+import '../config/config_load_result.dart';
 import '../mcp/mcp_connector.dart';
 import '../permissions/modes.dart';
 import '../runtime/config_reload.dart';

@@ -1,4 +1,4 @@
-import '../tools/agent_tool.dart';
+import '../tools/tool_types.dart';
 
 /// Permission modes and tiers (`agent-core-architecture` §7.3).
 

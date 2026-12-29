@@ -15,7 +15,6 @@ import '../cancel/cancel_token.dart';
 import '../llm/messages.dart';
 import '../llm/stream_function.dart';
 import '../loop/agent_events.dart';
-import '../loop/loop_config.dart';
 import '../session/ids.dart';
 import '../session/projections.dart';
 import '../session/records.dart';

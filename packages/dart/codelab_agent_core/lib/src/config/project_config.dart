@@ -1,4 +1,5 @@
 import 'config_issue.dart';
+import 'config_load_result.dart';
 
 /// Порт загрузки конфигурации папки сессии (design.md change
 /// `require-project-folder`, D21; spec agent-runtime «Конфигурация сессии вне

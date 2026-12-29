@@ -133,9 +133,10 @@ packages/dart/codelab_agent_core/
                listing_overlay_env.dart (ListingOverlayEnv: listDir — от второго env, §10.4)
                process_port.dart (после MVP: ByteProcessLauncher, §4.2, §17.8.2)
     loop/      agent_loop.dart agent.dart agent_events.dart loop_config.dart turn_budget.dart
-               payload_builder.dart
+               payload_builder.dart step_result.dart tool_call_hooks.dart turn_ids.dart
     tools/     agent_tool.dart registry.dart executor.dart validator.dart pairing.dart
                path_lock.dart truncate.dart fence.dart unified_diff.dart glob.dart
+               tool_types.dart tool_presentation.dart
                builtin/ read.dart write.dart edit.dart ls.dart search.dart exec.dart
                tasks/   TaskList и инструменты task_* (change add-subagents-and-tasks, §17.16;
                         до него — builtin/update_plan.dart)
@@ -143,13 +144,13 @@ packages/dart/codelab_agent_core/
     permissions/ policy.dart modes.dart pattern.dart shell_lexer.dart critical_patterns.dart gate.dart
     session/   records.dart parse.dart tree.dart projections.dart session_store.dart
                lease.dart branches.dart (после MVP: SessionLeaseStore, ветки, §17.6)
-    compaction/ estimate.dart cut_point.dart compactor.dart
+    compaction/ estimate.dart cut_point.dart compactor.dart compaction_overrides.dart
     spill/     spill_store.dart spill_service.dart (этап 3, §17.4)
     subagents/ remote_agent.dart (после MVP: порт RemoteAgentConnector, §17.15.2)
     host/      host_profile.dart build_agent_core.dart services.dart
     mcp/       mcp_server_config.dart mcp_transport.dart mcp_connector.dart mcp_tool_name.dart
                (этап 8: порты и правило имён без протокола MCP; клиент — в codelab_agent_mcp)
-    config/    config_tree.dart config_issue.dart key_path.dart schema.dart validate.dart merge.dart
+    config/    config_tree.dart config_issue.dart config_load_result.dart key_path.dart schema.dart validate.dart merge.dart
                trust.dart interpolate.dart resolve.dart (CoreConfig.fromLayers) core_config.dart
                host_settings.dart redact_settings.dart (§15; без разборщиков и файлов, CFG-5)
     prompts/   prompts.g.dart compose.dart template.dart

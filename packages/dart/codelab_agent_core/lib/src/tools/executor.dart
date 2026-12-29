@@ -4,7 +4,7 @@ import '../cancel/cancel_token.dart';
 import '../env/execution_env.dart';
 import '../llm/messages.dart';
 import '../loop/agent_events.dart';
-import '../loop/loop_config.dart';
+import '../loop/tool_call_hooks.dart';
 import '../mcp/mcp_tool_name.dart';
 import '../util/logger.dart';
 import '../util/posix_path.dart';
