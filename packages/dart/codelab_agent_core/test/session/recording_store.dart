@@ -25,6 +25,9 @@ final class RecordingStore implements SessionStore {
   /// (`null` — замок на каждой записи).
   bool Function(SessionRecord record)? gateWhen;
 
+  /// Пока не `null`, [flush] ждёт его завершения: тест удерживает конец хода.
+  Future<void>? flushGate;
+
   /// Сколько записей сейчас ждут [appendGate]: тест дожидается, что запись
   /// дошла до хранилища, не прибегая к таймерам.
   var waiting = 0;
@@ -80,6 +83,7 @@ final class RecordingStore implements SessionStore {
   @override
   Future<void> flush(SessionId id) async {
     flushes++;
+    await flushGate;
     await inner.flush(id);
   }
 

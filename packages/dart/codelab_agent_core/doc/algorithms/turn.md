@@ -115,7 +115,7 @@ P10. try:
      finally:
          _mcpUpdates.startPending()                      // отложенная смена MCP-серверов, пришедшая во время хода
 P11. ended = _ended!                                     // событие TurnEnded, сохранённое _publish
-P12. if ended.reason in {completed, maxTokens}:
+P12. if !_closed and ended.reason in {completed, maxTokens}:
          _compaction.afterTurn()                         // оценка выше порога -> сжатие в фоне
 P13. return TurnResult(reason, usage, budgetExceeded, held, subagentUsage)   // поля TurnEnded
 
@@ -587,6 +587,7 @@ SessionTitleChanged
 | Смена MCP-серверов во время хода | откладывается до `TurnEnded`, затем `SessionMcpUpdates.startPending` | `setMcpServers`, P10 |
 | Сжатие после хода идёт, пришёл новый `prompt` | `prompt` ждёт конца сжатия | P1 |
 | Ход закончился `failed`, `refused` или `cancelled` | сжатие после хода не запускается | P12 |
+| `close()` вызван в конце хода, до возврата `prompt()` | сжатие после хода не запускается: отменить его было бы некому | P12 |
 | Сбой фонового сжатия после хода | лог `compaction.failed`, `AgentError(compaction)`; ход уже завершён | `session_compaction.dart`: `_runBackground` |
 
 ## Настраиваемые параметры

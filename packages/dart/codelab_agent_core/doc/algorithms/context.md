@@ -451,7 +451,7 @@ flowchart TD
 
 | Триггер | Условие | Как идёт | Где в коде |
 |---|---|---|---|
-| `afterTurn` | ход закончился `completed` или `maxTokens`, capability `compaction` включена, оценка больше порога `окно − reserveTokens` | в фоне: `SessionCompaction.afterTurn` запускает `_runBackground`; следующий `prompt()` ждёт её; после `cancelled` и `failed` не запускается | `SessionCompaction.afterTurn`, `prompt` |
+| `afterTurn` | ход закончился `completed` или `maxTokens`, capability `compaction` включена, оценка больше порога `окно − reserveTokens` | в фоне: `SessionCompaction.afterTurn` запускает `_runBackground`; следующий `prompt()` ждёт её; после `cancelled` и `failed` и у закрывающейся сессии не запускается | `SessionCompaction.afterTurn`, `prompt` |
 | `preflight` | оценка payload шага больше окна (не порога) | один аварийный вызов за ход; транскрипт хода заменяется проекцией журнала, запрос повторяется | `_Turn._request`, `SessionCompaction.emergency` |
 | `overflow` | провайдер ответил `errorClass: overflow`, ответ ещё не начался | то же, один повтор того же шага | `_Turn._request` |
 | `manual` | `/compact [указание]`, capability включена | вне хода, под слотом хода; указание `focus` попадает в промпт резюме | `SessionCompaction.compactNow` |

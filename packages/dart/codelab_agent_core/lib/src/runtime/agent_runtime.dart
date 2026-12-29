@@ -3587,8 +3587,11 @@ final class _Session implements AgentSession {
       _mcpUpdates.startPending();
     }
     final ended = _ended!;
-    if (ended.reason == TurnEndReason.completed ||
-        ended.reason == TurnEndReason.maxTokens) {
+    // Закрытие, начатое в конце хода, уже отменило фоновое сжатие: новое
+    // отменить было бы некому, и `close()` ждал бы ответа модели.
+    if (!_closed &&
+        (ended.reason == TurnEndReason.completed ||
+            ended.reason == TurnEndReason.maxTokens)) {
       _compaction.afterTurn();
     }
     return TurnResult(
