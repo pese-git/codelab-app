@@ -1,0 +1,467 @@
+{
+  "id": "acp/session-delete",
+  "spec": [
+    "15-Extensibility.md#custom-requests",
+    "15-Extensibility.md#advertising-custom-capabilities",
+    "04-Session List.md#listing-sessions"
+  ],
+  "description": "Удаление сессии по id (change add-session-management-actions, D2, D5, D14, DEL-1…DEL-3; задача 9.1): _codelab/session/delete {sessionId, cwd} без session/load; ответ — пустой результат, session/list сессию не содержит, session/load даёт -32002. Повторное удаление и удаление неизвестной сессии — тоже пустой результат (идемпотентность), не -32002; не ULID — -32602. Вариант sessionBusy: у живой сессии идёт ход (модель ждёт отмены), delete даёт -32602 с data.codelab.reason sessionBusy, затем ход отменяется. Роли agent и client: клиент CodeLab шлёт _codelab/session/* теми же кадрами ; кадр initialize — подмножество ($partial): клиент объявляет и другие расширения, агентский прогон отправляет только sessionActions.",
+  "extensions": [
+    "sessionActions"
+  ],
+  "roles": [
+    "agent",
+    "client"
+  ],
+  "setup": {
+    "cwd": "/work/demo",
+    "profile": "agent-serve",
+    "mode": "standard",
+    "skipInitialize": true,
+    "clientCapabilities": {
+      "fs": {
+        "readTextFile": true,
+        "writeTextFile": true
+      },
+      "terminal": true,
+      "_meta": {
+        "codelab": {
+          "sessionActions": {
+            "version": 1
+          }
+        }
+      }
+    },
+    "sessions": {
+      "01JB8Q2W6R9T3M5K7N1P4X8Z0C": [
+        {
+          "type": "session",
+          "version": 1,
+          "id": "01JB8Q2W6R9T3M5K7N1P4X8Z0C",
+          "cwd": "${cwd}",
+          "created": "2026-10-25T10:00:00.000Z",
+          "agent": {
+            "name": "codelab-agent",
+            "version": "0.1.0"
+          }
+        },
+        {
+          "type": "model_change",
+          "id": "r0",
+          "parentId": null,
+          "timestamp": "2026-10-25T10:00:00.000Z",
+          "provider": "scripted",
+          "modelId": "scripted-1"
+        },
+        {
+          "type": "message",
+          "id": "r1",
+          "parentId": "r0",
+          "timestamp": "2026-10-25T10:00:01.000Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Почини тест парсера"
+              }
+            ],
+            "timestamp": "2026-10-25T10:00:01.000Z"
+          }
+        },
+        {
+          "type": "message",
+          "id": "r2",
+          "parentId": "r1",
+          "timestamp": "2026-10-25T10:00:02.000Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Готово."
+              }
+            ],
+            "model": {
+              "provider": "scripted",
+              "id": "scripted-1"
+            },
+            "usage": {
+              "input": 10,
+              "output": 5
+            },
+            "stopReason": "stop",
+            "timestamp": "2026-10-25T10:00:02.000Z"
+          }
+        },
+        {
+          "type": "session_info",
+          "id": "r3",
+          "parentId": "r2",
+          "timestamp": "2026-10-25T10:00:03.000Z",
+          "title": "Почини тест парсера",
+          "source": "auto"
+        }
+      ]
+    }
+  },
+  "llm": {
+    "model": {
+      "provider": "scripted",
+      "modelId": "scripted-1",
+      "contextWindow": 32768
+    },
+    "steps": [
+      {
+        "expect": {
+          "lastMessage": {
+            "role": "user",
+            "$textContains": "историю"
+          }
+        },
+        "reply": [
+          {
+            "text": "Жил-был агент."
+          }
+        ],
+        "waitForCancel": true
+      }
+    ]
+  },
+  "frames": [
+    {
+      "dir": "c2a",
+      "note": "клиент CodeLab объявляет sessionActions (design.md change add-session-management-actions, D3)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+          "$partial": {
+            "protocolVersion": 1,
+            "clientCapabilities": {
+              "_meta": {
+                "codelab": {
+                  "$partial": {
+                    "sessionActions": {
+                      "version": 1
+                    }
+                  }
+                }
+              },
+              "fs": {
+                "readTextFile": true,
+                "writeTextFile": true
+              },
+              "terminal": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "note": "агент эхом подтверждает sessionActions: клиент объявил version 1, у агента sessionPersistence (D3, D17)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "$partial": {
+            "protocolVersion": 1,
+            "agentCapabilities": {
+              "$partial": {
+                "_meta": {
+                  "$partial": {
+                    "codelab": {
+                      "$partial": {
+                        "sessionActions": {
+                          "version": 1
+                        }
+                      }
+                    }
+                  }
+                },
+                "sessionCapabilities": {
+                  "list": {}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "note": "удаление по id БЕЗ session/load (D2, D14)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "_codelab/session/delete",
+        "params": {
+          "sessionId": "01JB8Q2W6R9T3M5K7N1P4X8Z0C",
+          "cwd": "${cwd}"
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "note": "пустой результат",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {}
+      }
+    },
+    {
+      "dir": "c2a",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "session/list",
+        "params": {
+          "cwd": "${cwd}"
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "note": "сессии нет в списке",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "result": {
+          "sessions": []
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "note": "load удалённой сессии не воскрешает её",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "session/load",
+        "params": {
+          "sessionId": "01JB8Q2W6R9T3M5K7N1P4X8Z0C",
+          "cwd": "${cwd}",
+          "mcpServers": []
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "error": {
+          "code": -32002,
+          "message": {
+            "$any": true
+          }
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "note": "повторное удаление: идемпотентно, пустой результат, не -32002 (D5)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "_codelab/session/delete",
+        "params": {
+          "sessionId": "01JB8Q2W6R9T3M5K7N1P4X8Z0C",
+          "cwd": "${cwd}"
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "result": {}
+      }
+    },
+    {
+      "dir": "c2a",
+      "note": "не ULID: -32602 до обращения к хранилищу (DEL-3)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "_codelab/session/delete",
+        "params": {
+          "sessionId": "../x",
+          "cwd": "${cwd}"
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "error": {
+          "code": -32602,
+          "message": {
+            "$any": true
+          }
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "note": "вариант sessionBusy: живая сессия с идущим ходом",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "session/new",
+        "params": {
+          "cwd": "${cwd}",
+          "mcpServers": []
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "result": {
+          "$partial": {
+            "sessionId": {
+              "$capture": "busyId"
+            }
+          }
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${busyId}",
+          "update": {
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": {
+              "$any": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "session/prompt",
+        "params": {
+          "sessionId": "${busyId}",
+          "prompt": [
+            {
+              "type": "text",
+              "text": "Расскажи длинную историю"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${busyId}",
+          "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {
+              "type": "text",
+              "text": {
+                "$any": true
+              }
+            }
+          }
+        }
+      },
+      "repeat": "+",
+      "match": {
+        "$text": "Жил-был агент."
+      }
+    },
+    {
+      "dir": "c2a",
+      "note": "удаление занятой сессии",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "_codelab/session/delete",
+        "params": {
+          "sessionId": "${busyId}",
+          "cwd": "${cwd}"
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "note": "sessionBusy: -32602 с data.codelab.reason (D5), журнал не тронут",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "error": {
+          "code": -32602,
+          "message": {
+            "$any": true
+          },
+          "data": {
+            "codelab": {
+              "reason": "sessionBusy"
+            }
+          }
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/cancel",
+        "params": {
+          "sessionId": "${busyId}"
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "note": "агент может назвать сессию после первого хода",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+          "sessionId": "${busyId}",
+          "update": {
+            "sessionUpdate": "session_info_update",
+            "title": {
+              "$any": "Fixture"
+            },
+            "updatedAt": "<ts>"
+          }
+        }
+      },
+      "optional": true
+    },
+    {
+      "dir": "a2c",
+      "note": "ход отменён; сессия жива",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "result": {
+          "stopReason": "cancelled"
+        }
+      }
+    }
+  ]
+}

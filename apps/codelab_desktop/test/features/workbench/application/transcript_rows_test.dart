@@ -6,10 +6,13 @@
 import 'package:codelab_desktop/features/workbench/application/shell_part.dart';
 import 'package:codelab_desktop/features/workbench/application/transcript_view_cubit.dart';
 import 'package:codelab_desktop/features/workbench/presentation/widgets/main_pane.dart';
+import 'package:codelab_desktop/l10n/app_localizations.dart';
 import 'package:codelab_ui/codelab_ui.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../support/l10n_app.dart';
+import '../../../support/start_agent.dart';
 import '../../../support/transcript_rows.dart';
 import 'shell_cubit_characterization/harness.dart';
 
@@ -33,6 +36,43 @@ void main() {
       expect(cubit.state.overridesFor('s2'), {'thought-2': false});
       expect(cubit.state.overridesFor('s3'), isEmpty);
       expect(cubit.state.overridesFor(null), isEmpty);
+    });
+
+    // Показанное изображение — выбор пользователя на время запуска (D6,
+    // DSK-20): ключ `<rowId>#image:<url>`, строка и адрес вместе.
+    test('remembers a shown image by row and url, per session', () {
+      final cubit = TranscriptViewCubit(changes: ShellChanges());
+      addTearDown(cubit.close);
+      const url = 'https://x.example/y.png';
+
+      cubit.setImageShown(sessionId: 's1', rowId: 'agent-2', url: url);
+
+      expect(
+        TranscriptViewState.imageKey('agent-2', url),
+        'agent-2#image:$url',
+      );
+      expect(cubit.state.shownImagesFor('s1'), {'agent-2#image:$url'});
+      expect(cubit.state.isImageShown('s1', 'agent-2', url), isTrue);
+      // Тот же адрес в другом ответе и в другой сессии снова требует клика.
+      expect(cubit.state.isImageShown('s1', 'agent-4', url), isFalse);
+      expect(cubit.state.isImageShown('s2', 'agent-2', url), isFalse);
+      expect(cubit.state.shownImagesFor(null), isEmpty);
+    });
+
+    test('shown images do not disturb the expansion of rows', () {
+      final cubit = TranscriptViewCubit(changes: ShellChanges());
+      addTearDown(cubit.close);
+
+      cubit
+        ..setExpanded(sessionId: 's1', rowId: 'thought-2', expanded: true)
+        ..setImageShown(
+          sessionId: 's1',
+          rowId: 'agent-3',
+          url: 'https://x.example/y.png',
+        );
+
+      expect(cubit.state.overridesFor('s1')['thought-2'], isTrue);
+      expect(cubit.state.shownImagesFor('s1'), hasLength(1));
     });
   });
 
@@ -81,13 +121,17 @@ void main() {
   testWidgets('a new session while connected shows the empty transcript, not '
       'the connection screen', (tester) async {
     final h = ShellHarness();
-    await tester.runAsync(() async {
-      await h.connect();
-      await h.createSession('session-1');
+    await driveInFakeZone(tester, () async {
+      await h.projectReady();
+      await h.cubit.startOnLaunch();
     });
+    expect(h.cubit.state.connectionStatus, CodeLabConnectionStatus.connected);
+    await tester.runAsync(() => h.createSession('session-1'));
 
     await tester.pumpWidget(
       FluentApp(
+        localizationsDelegates: l10nTestDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: WorkbenchMainPane(state: h.cubit.state, cubit: h.cubit),
       ),
     );
@@ -97,18 +141,23 @@ void main() {
     expect(find.text('Send a message to start.'), findsOneWidget);
   });
 
-  testWidgets('while disconnected the empty session pane offers Connect', (
-    tester,
-  ) async {
+  // Ручного Connect нет (D18): отключённая пустая панель сессии показывает
+  // стартовый экран, а экран подключения остаётся только для сбоя старта.
+  testWidgets('while disconnected the empty session pane shows the start '
+      'screen', (tester) async {
     final h = ShellHarness();
 
     await tester.pumpWidget(
       FluentApp(
+        localizationsDelegates: l10nTestDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: WorkbenchMainPane(state: h.cubit.state, cubit: h.cubit),
       ),
     );
 
-    expect(find.byType(CodeLabConnectionScreen), findsOneWidget);
+    // Без проекта — экран кадра 11a (change `add-empty-project-screen`, D1).
+    expect(find.byType(CodeLabOpenProjectScreen), findsOneWidget);
+    expect(find.byType(CodeLabConnectionScreen), findsNothing);
   });
 
   testWidgets('the header shows the turn state chip', (tester) async {
@@ -120,6 +169,8 @@ void main() {
 
     await tester.pumpWidget(
       FluentApp(
+        localizationsDelegates: l10nTestDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: WorkbenchMainPane(state: state, cubit: h.cubit),
       ),
     );

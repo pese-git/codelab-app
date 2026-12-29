@@ -27,17 +27,19 @@ Future<int> serveWs(
   AgentHost host,
   ServeOptions options,
   Map<String, String> environment,
-  Logger logger,
-) async {
+  Logger logger, {
+  Future<HttpServer> Function(String, int) bind = HttpServer.bind,
+}) async {
   final token = environment[options.tokenEnv] ?? '';
-  if (token.isEmpty) {
+  if (options.localExec ? utf8.encode(token).length < 32 : token.isEmpty) {
     logger.log(
       LogLevel.error,
       'serve.usage',
       fields: {
-        'message':
-            '--ws needs a Bearer token in ${options.tokenEnv}; '
-            'the server does not start without it',
+        'message': options.localExec
+            ? '--local-exec over --ws needs a token of at least 32 bytes in ${options.tokenEnv}'
+            : '--ws needs a Bearer token in ${options.tokenEnv}; '
+                  'the server does not start without it',
       },
     );
     await host.shutdown(grace: Duration.zero);
@@ -45,7 +47,7 @@ Future<int> serveWs(
   }
   final HttpServer http;
   try {
-    http = await HttpServer.bind(options.host, options.port);
+    http = await bind(options.host, options.port);
   } on SocketException catch (error) {
     logger.log(
       LogLevel.error,
@@ -56,7 +58,22 @@ Future<int> serveWs(
     await host.shutdown(grace: Duration.zero);
     return failureExit;
   }
-  if (!_isLoopback(options.host)) {
+  // D3: localhost мог разрешиться во внешний адрес. До проверки не
+  // объявляем готовность и не подписываемся на входящие подключения.
+  if (options.localExec && !http.address.isLoopback) {
+    try {
+      await http.close(force: true);
+    } finally {
+      await host.shutdown(grace: Duration.zero);
+    }
+    logger.log(
+      LogLevel.error,
+      'serve.usage',
+      fields: {'message': localExecLoopbackError},
+    );
+    return usageExit;
+  }
+  if (!isLoopbackHost(options.host)) {
     logger.log(
       LogLevel.warning,
       'serve.ws.non_loopback',
@@ -143,10 +160,6 @@ Future<int> serveWs(
   await signals.cancel();
   return code;
 }
-
-bool _isLoopback(String host) =>
-    host == 'localhost' ||
-    (InternetAddress.tryParse(host)?.isLoopback ?? false);
 
 /// Сравнение за постоянное время: длина и место первого расхождения не
 /// должны угадываться по времени ответа.

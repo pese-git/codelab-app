@@ -41,9 +41,11 @@ String user(
   String text = 'hello',
   String? origin,
   Map<String, Object?> originFields = const {},
+  Object? command,
 }) => jsonEncode({
   ..._common('message', id, parent),
   'origin': ?origin,
+  'command': ?command,
   ...originFields,
   'message': {
     'role': 'user',
@@ -116,10 +118,27 @@ String modelChange(String id, String? parent, {String provider = 'test'}) =>
       'modelId': 'model-1',
     });
 
-String sessionInfo(String id, String? parent, String title) => jsonEncode({
+String sessionInfo(
+  String id,
+  String? parent,
+  String title, {
+  String source = 'auto',
+}) => jsonEncode({
   ..._common('session_info', id, parent),
   'title': title,
-  'source': 'auto',
+  'source': source,
+});
+
+/// Запись `custom` с данными [data] (например `codelab.archived`).
+String customRecord(
+  String id,
+  String? parent,
+  String customType, [
+  Object? data,
+]) => jsonEncode({
+  ..._common('custom', id, parent),
+  'customType': customType,
+  'data': data,
 });
 
 String plan(String id, String? parent, List<String> contents) => jsonEncode({
@@ -130,15 +149,53 @@ String plan(String id, String? parent, List<String> contents) => jsonEncode({
   ],
 });
 
+/// Полный снимок пункта списка задач в записи `task` (`17-16-task-list.md`
+/// §17.16.6): порядок ключей совпадает с `TaskItem.toJson`.
+Map<String, Object?> taskItem(
+  String id,
+  String subject, {
+  String? description,
+  String status = 'pending',
+  String priority = 'medium',
+  String owner = 'main',
+  List<String> blockedBy = const [],
+}) => {
+  'id': id,
+  'subject': subject,
+  'description': ?description,
+  'status': status,
+  'priority': priority,
+  'owner': owner,
+  'blockedBy': blockedBy,
+};
+
+/// Запись журнала `task`: операция над списком задач с полными снимками
+/// изменённых пунктов и удалёнными id.
+String taskRecord(
+  String id,
+  String? parent, {
+  String op = 'create',
+  String actor = 'main',
+  List<Map<String, Object?>> items = const [],
+  List<String> deleted = const [],
+}) => jsonEncode({
+  ..._common('task', id, parent),
+  'op': op,
+  'actor': actor,
+  'items': items,
+  'deleted': deleted,
+});
+
 String compaction(
   String id,
   String? parent, {
   required String firstKept,
   String summary = '## Goal\nFix it',
+  int tokensAfter = 100,
 }) => jsonEncode({
   ..._common('compaction', id, parent),
   'summary': summary,
   'firstKeptId': firstKept,
   'tokensBefore': 1000,
-  'tokensAfter': 100,
+  'tokensAfter': tokensAfter,
 });

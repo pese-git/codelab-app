@@ -26,11 +26,14 @@ abstract interface class McpTransport {
   /// которые считает клиент по эпохе (D10); stdio их игнорирует.
   Future<void> send(String message, {Map<String, String> headers = const {}});
 
-  /// Идентификаторы запросов, чей поток ответа оборвался без ответа, пока сам
-  /// транспорт жив (HTTP: обрыв SSE-потока). Клиент завершает такой запрос
-  /// «disconnected during the call» (`tools/call`) или повторяет один раз
-  /// (`tools/list`, `server/discover`; D8, D10). Для stdio — пустой поток.
-  Stream<Object> get abortedRequests;
+  /// Запросы, оставшиеся без ответа при живом транспорте (HTTP): оборвался
+  /// поток ответа или произошёл локальный сбой (`HTTP 500` без тела ошибки
+  /// JSON-RPC, слишком большое тело). Клиент завершает такой запрос
+  /// «disconnected during the call» / «transport error» (`tools/call`) или
+  /// повторяет один раз, если [McpRequestAbort.retryable] (`tools/list`,
+  /// `server/discover`, `subscriptions/listen`; D8, D10). Для stdio — пустой
+  /// поток.
+  Stream<McpRequestAbort> get abortedRequests;
 
   /// Перестать ждать ответ на запрос [requestId]: HTTP закрывает поток
   /// ответа этого запроса (в modern это и есть отмена), stdio ничего не
@@ -45,12 +48,43 @@ abstract interface class McpTransport {
   Future<void> close();
 }
 
-/// Почему транспорт закрыт: текст попадает в `mcp.server.failed` и в
-/// результат-ошибку «disconnected during the call». Формируется кодом
+/// Запрос остался без ответа при живом транспорте.
+///
+/// Почему отдельный тип, а не ошибка JSON-RPC: локальный сбой транспорта не
+/// должен выглядеть как ответ сервера и не может занимать коды JSON-RPC
+/// (`basic/index.md`, «Error Codes»: диапазон -32000…-32019 — legacy, а
+/// локальные ошибки нельзя спутать с ошибками собеседника).
+///
+/// Как использовать: транспорт эмитит значение в `abortedRequests`.
+/// [retryable] — обрыв потока ответа, запрос без побочных эффектов можно
+/// повторить один раз; `false` — локальная ошибка, повтор бесполезен.
+/// [reason] — текст этого кода без секретов (`HTTP 500`), только для
+/// неповторяемых сбоев.
+final class McpRequestAbort {
+  const McpRequestAbort(this.id, {this.reason, this.retryable = true});
+
+  /// Идентификатор запроса, оставшегося без ответа.
+  final Object id;
+
+  /// Причина локального сбоя (`HTTP 500`); `null` у обрыва потока.
+  final String? reason;
+
+  /// `true` — обрыв потока, запрос без побочных эффектов можно повторить;
+  /// `false` — локальный сбой, повтор бесполезен.
+  final bool retryable;
+}
+
+/// Почему транспорт закрыт: текст попадает в `mcp.server.failed`, в
+/// результат-ошибку «disconnected during the call» и в `lastError` сводки
+/// сервера (`McpServerSummary`, а через неё — в UI хоста). Формируется кодом
 /// транспорта и не содержит ни заголовков, ни значений `env` (D13).
 final class McpTransportClosed {
   const McpTransportClosed(this.reason, {this.exitCode});
 
+  /// Контракт (D13): текст кода CodeLab — без URL, аргументов, значений
+  /// `env` и `headers` и текстов сервера (stderr, тел ответов). Реализация
+  /// транспорта, нарушившая его, раскрывает секреты в UI статуса; ядро и
+  /// коннектор причину не фильтруют.
   final String reason;
 
   /// Код выхода процесса stdio; у HTTP `null`.
@@ -85,6 +119,9 @@ abstract interface class McpTransportFactory {
 final class McpTransportException implements Exception {
   const McpTransportException(this.message);
 
+  /// Контракт (D13): текст кода CodeLab — без URL, аргументов, значений
+  /// `env` и `headers` и текстов сервера. Он попадает в `lastError` сводки
+  /// сервера и в UI статуса, коннектор его не фильтрует.
   final String message;
 
   @override

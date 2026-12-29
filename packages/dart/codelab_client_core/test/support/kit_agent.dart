@@ -8,6 +8,8 @@ import 'package:codelab_client_core/codelab_client_core.dart';
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
 
+import 'usage_agent.dart' show RecordingLogger;
+
 /// Рабочее пространство, подключённое к агенту на [transport]; собирает
 /// диагностику kit в [diagnostics].
 final class KitAgent {
@@ -17,11 +19,24 @@ final class KitAgent {
   KitAgent({
     AgentCapabilities capabilities = const AgentCapabilities(),
     this.snapshots,
+    this.clock,
+    this.organization,
   }) {
     transport.initializeAgentCapabilities = capabilities;
   }
 
   final WorkspaceSnapshotStore? snapshots;
+
+  /// Хранилище организации сессий (закрепление, `archivedLocal`); без него
+  /// организация живёт только в памяти (change `add-session-management-actions`).
+  final SessionOrganizationStore? organization;
+
+  /// Журнал kit: тесты читают из него записи (`session.action.*`, §16).
+  final logger = RecordingLogger();
+
+  /// Часы kit для времени работающих строк панели Agents (D49 Т3);
+  /// без них — `DateTime.now`.
+  final DateTime Function()? clock;
 
   /// Транспорт текущего процесса агента; резолвер читает его при каждом
   /// открытии, поэтому [restartAgent] подменяет агента для `reconnect`.
@@ -39,13 +54,20 @@ final class KitAgent {
     backend: AcpClientBackend(application),
     resolvers: [ConfigTransportResolver(stdio: (_) => transport)],
     snapshots: snapshots,
+    clock: clock,
+    organization: organization,
+    logger: logger,
   );
   final diagnostics = <WorkspaceDiagnostic>[];
   StreamSubscription<WorkspaceDiagnostic>? _subscription;
 
   /// Подключается к агенту; [sessions] — ответ на `session/list`, который
-  /// kit отправляет сразу после `initialize` агенту со списком сессий.
-  Future<void> start({ListSessionsResponse? sessions}) async {
+  /// kit отправляет сразу после `initialize` агенту со списком сессий;
+  /// [projectDirectory] — папка проекта подключения (по умолчанию `/work`).
+  Future<void> start({
+    ListSessionsResponse? sessions,
+    String projectDirectory = '/work',
+  }) async {
     _subscription = workspace.diagnostics.listen(diagnostics.add);
     if (sessions != null) {
       unawaited(
@@ -56,7 +78,7 @@ final class KitAgent {
     }
     await workspace.connect(
       const StdioProfile(id: 'agent', label: 'Agent', command: 'agent'),
-      projectDirectory: '/work',
+      projectDirectory: projectDirectory,
     );
   }
 

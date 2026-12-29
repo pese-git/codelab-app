@@ -1,16 +1,26 @@
+import 'dart:async';
+
 import 'package:codelab_client_acp/codelab_client_acp.dart';
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
 import 'package:test/test.dart';
 
 void main() {
+  _approvalRiskGroup();
+
   late FakeAcpTransport transport;
   late AcpClientApplication client;
 
   setUp(() async {
     transport = FakeAcpTransport();
     await transport.start();
-    client = AcpClientApplication(transport: transport);
+    // Тесты проверяют сырые `params`/`result` диагностики и трассы: политика
+    // по умолчанию — `metadataOnly` (ревью change `redesign-protocol-pane`,
+    // D3), поэтому `full` передаётся явно.
+    client = AcpClientApplication(
+      transport: transport,
+      protocolPayloads: ProtocolPayloadPolicy.full,
+    );
   });
 
   tearDown(() async {
@@ -967,7 +977,8 @@ void main() {
               'context',
               allOf(
                 containsPair('code', AcpTransportErrorCode.receiveFailed.name),
-                containsPair('cause', 'broken frame'),
+                // Клиент этого файла на `full`: вложенная причина — текст (D3).
+                containsPair('inner_cause', 'broken frame'),
               ),
             ),
       ),
@@ -1296,10 +1307,10 @@ void main() {
       final session = client.sessionById(const SessionId('session-1'));
       expect(session?.status, SessionLifecycleStatus.cancellingTurn);
       expect(session?.turns.single.status, PromptTurnStatus.cancelling);
-      expect(session?.diagnostics.single.severity, DiagnosticSeverity.error);
-      expect(session?.diagnostics.single.source, 'application.permission');
+      expect(client.diagnostics.single.severity, DiagnosticSeverity.error);
+      expect(client.diagnostics.single.source, 'application.permission');
       expect(
-        session?.diagnostics.single.context,
+        client.diagnostics.single.context,
         containsPair('method', sessionRequestPermissionMethod),
       );
       expect(
@@ -1338,14 +1349,10 @@ void main() {
       source: 'stderr',
     );
 
-    final diagnostic = client
-        .sessionById(const SessionId('session-1'))
-        ?.diagnostics
-        .single;
-    expect(client.diagnostics.single, diagnostic);
-    expect(diagnostic?.message, 'Authorization: Bearer $redactedSecret');
-    expect(diagnostic?.severity, DiagnosticSeverity.warning);
-    expect(diagnostic?.source, 'stderr');
+    final diagnostic = client.diagnostics.single;
+    expect(diagnostic.message, 'Authorization: Bearer $redactedSecret');
+    expect(diagnostic.severity, DiagnosticSeverity.warning);
+    expect(diagnostic.source, 'stderr');
   });
 
   test('records redacted diagnostics for invalid session updates', () async {
@@ -1361,15 +1368,12 @@ void main() {
       ),
     );
 
-    final diagnostic = client
-        .sessionById(const SessionId('session-1'))
-        ?.diagnostics
-        .single;
-    expect(diagnostic?.message, 'Failed to handle ACP session update.');
-    expect(diagnostic?.severity, DiagnosticSeverity.error);
+    final diagnostic = client.diagnostics.single;
+    expect(diagnostic.message, 'Failed to handle ACP session update.');
+    expect(diagnostic.severity, DiagnosticSeverity.error);
     // sessionId is a plain correlation identifier, not a secret — only
     // session_token (an actual credential-shaped key) gets redacted.
-    expect(diagnostic?.context['params'], {
+    expect(diagnostic.context['params'], {
       'sessionId': 'session-1',
       'update': {'session_token': redactedSecret},
     });
@@ -1541,6 +1545,37 @@ void main() {
     },
   );
 
+  // Fail-closed (approval-safety): внутренний сбой при обработке запроса
+  // разрешения отвечает `cancelled`, а не оставляет агента без ответа и не
+  // выдаёт разрешение. Ветка `catch` в `_handlePermissionRequest`.
+  test(
+    'answers cancelled when handling a permission request fails internally',
+    () async {
+      await _createSession(client, transport);
+      transport.drainSentMessages();
+
+      // Параметры без обязательных полей: декодирование бросает исключение.
+      transport.emitInbound(
+        JsonRpcMessage.request(
+              id: const JsonRpcId.integer(77),
+              method: sessionRequestPermissionMethod,
+              params: const {'sessionId': 'session-1'},
+            )
+            as JsonRpcRequest,
+      );
+      await _pump();
+
+      final response = transport.sentMessages.single as JsonRpcResponse;
+      expect(response.id, const JsonRpcId.integer(77));
+      expect(response.result, {
+        'outcome': {'outcome': 'cancelled'},
+      });
+      expect(client.diagnostics.single.severity, DiagnosticSeverity.error);
+      expect(client.diagnostics.single.source, 'application.permission');
+      expect(client.sessionById(const SessionId('session-1'))?.turns, isEmpty);
+    },
+  );
+
   test(
     'answers permission requests cancelled while the turn is cancelling',
     () async {
@@ -1573,7 +1608,7 @@ void main() {
       final session = client.sessionById(const SessionId('session-1'));
       expect(session?.turns.single.approvals, isEmpty);
       expect(session?.status, SessionLifecycleStatus.cancellingTurn);
-      expect(session?.diagnostics, isEmpty);
+      expect(client.diagnostics, isEmpty);
 
       transport.emitInbound(
         JsonRpcMessage.response(
@@ -1783,6 +1818,75 @@ Future<void> _createSession(
   result.getOrElse((failure) => fail('$failure'));
 }
 
+// Риск запроса одобрения учитывает известный вызов хода (review 6b, L-1; D27):
+// запрос без `kind` берёт вид известного вызова, а известный риск не снижается.
+void _approvalRiskGroup() {
+  group('approval risk with a known tool call', () {
+    late FakeAcpTransport transport;
+    late AcpClientApplication client;
+
+    setUp(() async {
+      transport = FakeAcpTransport();
+      await transport.start();
+      client = AcpClientApplication(transport: transport);
+      await _createSession(client, transport);
+      transport.drainSentMessages();
+      unawaited(
+        SendPrompt(client)(
+          const SendPromptCommand(
+            sessionId: SessionId('session-1'),
+            prompt: [ContentBlock.text(text: 'hello')],
+          ),
+        ).run(),
+      );
+      await _pump();
+    });
+    tearDown(() async {
+      await client.dispose();
+      await transport.close();
+    });
+
+    void toolCall(ToolKind kind) => transport.emitInbound(
+      JsonRpcMessage.notification(
+        method: sessionUpdateMethod,
+        params: SessionNotification(
+          sessionId: const SessionId('session-1'),
+          update: SessionUpdate.toolCall(
+            toolCall: ToolCall(
+              toolCallId: const ToolCallId('tool-1'),
+              title: 'Lookup',
+              kind: kind,
+            ),
+          ),
+        ).toJson(),
+      ),
+    );
+
+    ApprovalRequest? approval() => client
+        .sessionById(const SessionId('session-1'))
+        ?.turns
+        .single
+        .approvals[const ApprovalRequestId('permission-42')];
+
+    test('a request with only toolCallId takes the kind of the known call', () {
+      toolCall(ToolKind.execute);
+      transport.emitInbound(_permissionRequest(kind: null, title: 'Lookup'));
+
+      expect(approval()?.riskLevel, ApprovalRiskLevel.shell);
+      expect(approval()?.toolCall.kind, ToolKind.execute);
+    });
+
+    test('a softer kind in the request does not lower a known unknown', () {
+      toolCall(ToolKind.other);
+      transport.emitInbound(
+        _permissionRequest(kind: ToolKind.read, title: 'Lookup'),
+      );
+
+      expect(approval()?.riskLevel, ApprovalRiskLevel.unknown);
+    });
+  });
+}
+
 Future<void> _pump() => Future<void>.delayed(Duration.zero);
 
 JsonRpcNotification _sessionUpdate(SessionUpdate update) {
@@ -1796,7 +1900,12 @@ JsonRpcNotification _sessionUpdate(SessionUpdate update) {
       as JsonRpcNotification;
 }
 
-JsonRpcRequest _permissionRequest({int id = 42, String toolCallId = 'tool-1'}) {
+JsonRpcRequest _permissionRequest({
+  int id = 42,
+  String toolCallId = 'tool-1',
+  ToolKind? kind = ToolKind.execute,
+  String title = 'Run command',
+}) {
   return JsonRpcMessage.request(
         id: JsonRpcId.integer(id),
         method: sessionRequestPermissionMethod,
@@ -1804,8 +1913,8 @@ JsonRpcRequest _permissionRequest({int id = 42, String toolCallId = 'tool-1'}) {
           sessionId: const SessionId('session-1'),
           toolCall: ToolCallUpdate(
             toolCallId: ToolCallId(toolCallId),
-            title: 'Run command',
-            kind: ToolKind.execute,
+            title: title,
+            kind: kind,
           ),
           options: const [
             PermissionOption(

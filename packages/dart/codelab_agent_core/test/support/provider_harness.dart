@@ -56,12 +56,16 @@ final class ProviderHarness {
     this.status = 200,
     this.headers = const {'content-type': 'text/event-stream'},
     this.chunking = Chunking.whole,
+    this.logProviderErrorBodies = false,
   });
 
   final String body;
   final int status;
   final Map<String, String> headers;
   final Chunking chunking;
+
+  /// Режим диагностики ошибок провайдера (`CoreLlmServices`).
+  final bool logProviderErrorBodies;
   final requests = <CapturedRequest>[];
   final logger = RecordingLogger();
   final clock = FakeClock(start: DateTime.utc(2026, 10, 23, 8));
@@ -80,6 +84,7 @@ final class ProviderHarness {
     clock: clock,
     random: Random(42),
     logger: logger,
+    logProviderErrorBodies: logProviderErrorBodies,
   );
 
   Future<List<AssistantMessageEvent>> run(

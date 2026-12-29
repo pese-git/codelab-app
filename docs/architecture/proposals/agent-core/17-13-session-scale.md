@@ -1,6 +1,8 @@
 # 17.13. Масштаб сессий
 
 > Часть [архитектуры ядра агента CodeLab](../agent-core-architecture.md). Status: Accepted. Общие соглашения, термины и порядок чтения — в оглавлении.
+>
+> **Статус реализации (сверено с кодом 2026-11-26).** Не реализовано: сегментов журнала (`segments`), экспорта траектории (команда `trajectory` CLI отложена, `cli_args.dart`) и структурного сжатия (`compaction.structured`, `compaction.engine`) нет; ключи распознаются без применения.
 
 ← [17.12. Цикл и безопасность](17-12-loop-and-security.md) · [Оглавление ядра](../agent-core-architecture.md) · [17.14. Расширения](17-14-extensions.md) →
 
@@ -226,7 +228,7 @@ openWindowed(id, req):
 8  загрузить readAt: записи path[loadFrom..]; служебные записи пути ниже loadFrom по коду типа:
    последние model_change и mode_change, последняя config_change на каждый optionId (все
    config_change читаются, их мало), последние plan и session_info с title, последняя
-   compaction, все hide и pin, все label; записи пути с флагом 4 (activatedSkills, §17.2.7);
+   compaction, все hide и pin, все label; записи пути с флагом 4 (активации навыков, §17.2.7, §17.2.7а);
    по всему индексу (все ветки) — записи с флагом 5 и типами job, subagent (SpillService.attach,
    §17.4.5; восстановление задач §17.9.10; доска субагентов §17.3.6)
    строка, чей id/parentId не совпал с индексом → индекс недействителен, к шагу 3a (SCL-3)
@@ -373,7 +375,7 @@ usage и временем. Экспорт — только CLI (`codelab traject
 | `steps[].metrics` | object? | `{prompt_tokens, completion_tokens, cached_tokens, cost_usd, extra: {cache_write_tokens, reasoning_tokens?}}` |
 | `steps[].extra` | object | `{record_id, stop_reason?, duration_ms?, origin?, context_management?, images?}`; `context_management: {type, boundary}` — соглашение RFC для шагов `system`, меняющих окно контекста |
 | `final_metrics` | object | `{total_prompt_tokens, total_completion_tokens, total_cached_tokens, total_cost_usd, total_steps, extra: {wall_ms, tool_calls, subagent_usage?}}` |
-| `subagent_trajectories[]` | array? | при `--subagents nest`: полные валидные траектории ATIF-v1.7 детей (свои `schema_version`, `trajectory_id`, `agent`, `step_id` с 1); вызов `task` ссылается на них `subagent_trajectory_ref` |
+| `subagent_trajectories[]` | array? | при `--subagents nest`: полные валидные траектории ATIF-v1.7 детей (свои `schema_version`, `trajectory_id`, `agent`, `step_id` с 1); вызов `agent` ссылается на них `subagent_trajectory_ref` |
 | `extra.codelab` | object | `{title, cwd?, leaf_id, events[], redaction}` |
 
 `prompt_tokens = input + cacheRead + cacheWrite`, `cached_tokens = cacheRead`,
@@ -432,7 +434,7 @@ export(sessionRef, flags):
    model_change, mode_change, config_change, plan, label, session_info, pin, job, custom →
      extra.codelab.events[]: {after_step, type, record_id, …поля записи}
    subagent → при nestSubagents: subagent_trajectories[] += export(журнал ребёнка, те же
-     флаги), а результат вызова task получает subagent_trajectory_ref: [{trajectory_id,
+     флаги), а результат вызова agent получает subagent_trajectory_ref: [{trajectory_id,
      session_id, extra: {subagent_id, agent}}]; иначе только event
 5  картинки: omit → extra.images[] = {mime_type, bytes, sha256}, message — строка;
    files (только с --out) → файлы <каталог out>/images/<sha256>.<ext> (запись tmp + rename,
@@ -493,7 +495,7 @@ codelab trajectory export --last --out run.json --redact strict
   `codelab trajectory export <id>` → документ проходит `trajectory.schema.json` и совпадает с
   golden; `schema_version == "ATIF-v1.7"`; в документе нет полей вне RFC 0001 v1.7 (проверка
   по списку полей версии, специфичное — только в `extra`); `--images files` пишет файлы в
-  `images/` и ссылки `ContentPart`; при `--subagents nest` у результата `task` есть
+  `images/` и ссылки `ContentPart`; при `--subagents nest` у результата `agent` есть
   `subagent_trajectory_ref`, указывающий на `trajectory_id` элемента `subagent_trajectories`;
   fork-сессия помечает унаследованные шаги `is_copied_context`; каждый `toolResult` пути — ровно в одном `observation.results` своего вызова; суммы
   `final_metrics` равны суммам шагов; секрет в результате `exec` и в аргументе `write` заменён
@@ -655,9 +657,10 @@ Fold покрывает только целые ходы, elide меняет т�
 ### Алгоритм: проход сжатия
 
 ```text
-structuredCompact(snapshot, trigger, settings, st, cancel):
+structuredCompact(snapshot, trigger, settings, st, cancel, anchor):
 1  trigger ∈ {afterTurn, manual} и идёт ход → дождаться конца хода (§9.8, шаг 1)
-2  w := effectiveContextWindow; P := buildLlmContext(snapshot); before := estimateContextTokens(P)
+2  w := effectiveContextWindow; P := buildLlmContext(snapshot)
+   before := estimateContextTokens(P, compaction: anchor)    // якоря usage и последнего сжатия, §9.3
    target := floor(w × st.targetFraction); threshold := compactionThreshold(w, settings)
    trigger != manual и before ≤ threshold → NothingToCompact
    before ≤ target → NothingToCompact("already below target")
@@ -689,12 +692,17 @@ structuredCompact(snapshot, trigger, settings, st, cancel):
    наименьшее число, после которого бюджет соблюдён; merges := их номера; turns := []
 8  ничего не выбрано → NothingToCompact
 9  recs := [hideA?, hideB…, hideC?] с n подряд; projected := buildLlmContext(snapshot + recs);
-   after := estimateContextTokens(projected); у каждой записи tokensBefore/tokensAfter —
-   оценки до и после неё
+   after := estimateAfterCompaction(before, H(P), H(projected)) — согласованная оценка §9.3
+   (usage-якоря в projected нет); у каждой записи tokensBefore/tokensAfter — оценки до и после неё
+   той же функцией; after >= before → NothingToCompact("no reduction"), записей нет (CMP-10)
 10 cancel.throwIfCancelled(); append каждой записи (durable) — только теперь скрытие существует
-11 транскрипт := projected.messages; emit ContextCompacted(before, after); лог info
+11 транскрипт := projected.messages тем же методом сессии, что меняет якорь сжатия (§8.7);
+   запись hide якорем не служит — якорь остаётся от последней записи compaction и не
+   пересчитывается, поэтому цикл видит anchor.tokens + H(projected) − anchor.raw = after;
+   emit ContextCompacted(before, after); лог info
    compaction.structured.pass {trigger, elided, folded, merged, before, after}
-12 after > threshold: st.fallbackClassic → классический compact() §9.8 на новом снимке
+12 after > threshold (цикл видит то же число через якорь сжатия, §9.3; change
+   anchor-context-estimate-after-compaction, D8): st.fallbackClassic → классический compact() §9.8 на новом снимке
    (лог compaction.structured.fallback); иначе AgentError(cls: compaction, "Context is still over
    the limit after hiding old records.") и правило CMP-5 о трёх проходах
 ```
@@ -972,7 +980,7 @@ compaction:
 11. **agent-core-architecture.md**: в оглавление строка
     `| 17.13 | [Масштаб сессий](agent-core/17-13-session-scale.md) | agent-core/17-13-session-scale.md | <число строк> |`;
     в строку этапа 9+ — «масштаб сессий и экспорт траектории» и «§17.13».
-12. **17-2-skills-and-templates.md** §17.2.7, после `activatedSkills`: «У оконного снимка
+12. **17-2-skills-and-templates.md** §17.2.7, после расчёта активаций (функция §17.2.7а): «У оконного снимка
     (§17.13.2) записи пути ниже пола с флагом индекса «активация skill» загружаются при открытии,
     поэтому результат тот же.»
 13. **17-4-output-spill.md** §17.4.5, «Открытие», шаг 1: «у оконного снимка (§17.13.2) — по

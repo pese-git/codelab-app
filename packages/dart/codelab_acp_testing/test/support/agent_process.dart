@@ -32,6 +32,12 @@ final class AgentProcess {
   /// пришедший между двумя запросами, не теряется.
   final received = <Map<String, Object?>>[];
   var _nextId = 1;
+  final _firstPermission = Completer<Map<String, Object?>>();
+
+  /// Первый запрос разрешения с запуска процесса. Ждём сам кадр, чтобы
+  /// после таймаута теста не оставался цикл опроса [received].
+  Future<Map<String, Object?>> get firstPermissionRequest =>
+      _firstPermission.future.timeout(const Duration(seconds: 10));
 
   void _onFrame(String line) {
     final frame = jsonDecode(line) as Map<String, Object?>;
@@ -42,6 +48,10 @@ final class AgentProcess {
       pending.complete(frame);
     } else {
       received.add(frame);
+      if (frame['method'] == 'session/request_permission' &&
+          !_firstPermission.isCompleted) {
+        _firstPermission.complete(frame);
+      }
     }
   }
 

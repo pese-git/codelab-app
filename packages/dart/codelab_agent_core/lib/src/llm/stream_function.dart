@@ -39,8 +39,10 @@ final class LlmContext {
     required List<Message> messages,
     List<ToolSchema> tools = const [],
     this.cacheKey,
+    Map<String, Object?> logFields = const {},
   }) : messages = List.unmodifiable(messages),
-       tools = List.unmodifiable(tools);
+       tools = List.unmodifiable(tools),
+       logFields = Map.unmodifiable(logFields);
 
   final String systemPrompt;
   final List<Message> messages;
@@ -48,4 +50,18 @@ final class LlmContext {
 
   /// Prompt cache key (§2.12.1): the session id; `null` — not sent.
   final String? cacheKey;
+
+  /// Поля корреляции для записей лога адаптера (`session_id`, `step`;
+  /// design.md change `log-provider-error-body`, D6).
+  ///
+  /// Почему здесь: `StreamFunction` получает `(model, context)` и не знает
+  /// сессии, а `cacheKey` не годится — он `null` при выключенном кэше
+  /// промпта, а у суммаризатора имеет вид `<id>:summary`. Логгер в контекст
+  /// не кладётся: контекст — данные запроса, а не порт.
+  ///
+  /// Как использовать: цикл агента и суммаризатор заполняют поле при сборке
+  /// контекста; адаптер добавляет его к записям `llm.provider_error*`
+  /// (поля самой записи важнее). В тело и заголовки запроса к провайдеру
+  /// поле НЕ попадает.
+  final Map<String, Object?> logFields;
 }

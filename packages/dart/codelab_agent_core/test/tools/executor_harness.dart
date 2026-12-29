@@ -1,8 +1,6 @@
 import 'package:codelab_agent_core/codelab_agent_core.dart';
-import 'package:codelab_agent_core/src/env/bounded_env.dart';
 import 'package:codelab_agent_core/src/tools/executor.dart';
 import 'package:codelab_agent_core/src/tools/misuse.dart';
-import 'package:codelab_agent_core/src/tools/plan_service.dart';
 import 'package:codelab_agent_core/src/tools/registry.dart';
 import 'package:codelab_agent_core/testing.dart';
 
@@ -15,31 +13,50 @@ final class ExecutorHarness {
     this.registry,
     this.executor,
     this.clock,
-    this.plan,
+    this.tasks,
     this.logger,
+    this.jobs,
   );
 
+  /// Собирает стенд. `jobs` — фабрика `JobManager` на часах и логгере стенда:
+  /// даёт `ToolServices.jobs` (change `add-background-jobs`, D4); без неё
+  /// фонового режима нет.
   static Future<ExecutorHarness> create(
     List<AgentTool> tools, {
     MemoryExecutionEnv? memory,
     ExecutionEnv? base,
+    JobManager Function(FakeClock clock, Logger logger)? jobs,
   }) async {
     final clock = FakeClock();
     base ??= memory ?? MemoryExecutionEnv(cwd: '/proj', clock: clock);
     final env = await BoundedEnv.wrap(base, base.cwd);
     final registry = ToolRegistry();
     tools.forEach(registry.register);
-    final plan = PlanService();
+    final tasks = SessionTaskList();
     final logger = RecordingLogger();
+    final manager = jobs?.call(clock, logger);
     final executor = ToolCallExecutor(
       registry: registry,
       env: env,
-      services: ToolServices(clock: clock, logger: logger, plan: plan),
+      services: ToolServices(
+        clock: clock,
+        logger: logger,
+        tasks: tasks,
+        jobs: manager,
+      ),
     );
-    final h = ExecutorHarness._(env, registry, executor, clock, plan, logger);
-    // План публикуется в ту же запись событий, что и события вызова.
-    plan.publish = (entries) =>
-        h.events.add(PlanUpdated(session, entries: entries));
+    final h = ExecutorHarness._(
+      env,
+      registry,
+      executor,
+      clock,
+      tasks,
+      logger,
+      manager,
+    );
+    // Список задач публикуется в ту же запись событий, что и события вызова.
+    tasks.publish = (items, change) =>
+        h.events.add(TaskListChanged(session, items: items, change: change));
     return h;
   }
 
@@ -47,8 +64,11 @@ final class ExecutorHarness {
   final ToolRegistry registry;
   final ToolCallExecutor executor;
   final FakeClock clock;
-  final PlanService plan;
+  final SessionTaskList tasks;
   final RecordingLogger logger;
+
+  /// Фоновые задачи стенда; `null`, если фабрика не передана.
+  final JobManager? jobs;
   final events = <AgentEvent>[];
 
   ToolInvocation invocation({

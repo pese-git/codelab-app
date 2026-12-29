@@ -1,7 +1,7 @@
-import 'dart:async';
 import 'dart:collection';
 
 import '../cancel/cancel_token.dart';
+import '../compaction/compaction_overrides.dart';
 import '../llm/messages.dart';
 import '../llm/model_ref.dart';
 import '../llm/stream_function.dart';
@@ -13,34 +13,20 @@ import '../util/clock.dart';
 import '../util/ids.dart';
 import '../util/logger.dart';
 import 'agent_events.dart';
+import 'step_result.dart';
+import 'tool_call_hooks.dart';
 import 'turn_budget.dart';
 
-/// Конфигурация и хуки хода (`agent-core-architecture` §5.2).
+// Типы хуков и итога шага — часть контракта конфигурации хода; отдельные
+// файлы нужны только для зависимостей без циклов.
+export 'step_result.dart';
+export 'tool_call_hooks.dart';
 
-/// Приёмник событий хода; цикл ждёт каждый вызов (LOOP-2).
-typedef AgentEventSink = FutureOr<void> Function(AgentEvent event);
+// Конфигурация и хуки хода (`agent-core-architecture` §5.2).
 
 /// Перед каждым запросом к модели; меняет только payload (LOOP-7).
 typedef TransformContextHook =
     Future<List<Message>> Function(List<Message> messages, CancelToken cancel);
-
-/// После валидации, до исполнения; первый [Block] останавливает цепочку.
-/// Первым звеном всегда стоит проверка разрешений (PERM-1).
-typedef BeforeToolCallHook =
-    Future<Block?> Function(
-      ToolCall call,
-      Map<String, Object?> args,
-      ToolContext ctx,
-    );
-
-/// После исполнения, до `ToolCallFinished`; переопределяет результат по
-/// полям.
-typedef AfterToolCallHook =
-    Future<ResultOverride?> Function(
-      ToolCall call,
-      ToolExecutionResult result,
-      bool isError,
-    );
 
 /// После `StepEnded`: заменить контекст или модель следующего шага.
 typedef PrepareNextStepHook = Future<StepUpdate?> Function(StepResult step);
@@ -72,21 +58,6 @@ enum EmergencyCause {
 typedef EmergencyCompact =
     Future<LoopContext?> Function(EmergencyCause cause, CancelToken cancel);
 
-final class Block {
-  const Block(this.reason, {this.outcome = ToolOutcome.rejected});
-
-  /// Текст результата-ошибки для модели.
-  final String reason;
-  final ToolOutcome outcome;
-}
-
-final class ResultOverride {
-  const ResultOverride({this.content, this.isError});
-
-  final List<ContentBlock>? content;
-  final bool? isError;
-}
-
 final class StepUpdate {
   const StepUpdate({this.context, this.model, this.tools, this.systemPrompt});
 
@@ -101,22 +72,6 @@ final class StepUpdate {
 
   /// Новый системный промпт со следующего запроса (секция `mcp`, §11.5).
   final String? systemPrompt;
-}
-
-final class StepResult {
-  StepResult({
-    required this.stepIndex,
-    required this.response,
-    required List<ToolResultMessage> results,
-    required this.usage,
-  }) : results = List.unmodifiable(results);
-
-  final int stepIndex;
-  final AssistantMessage response;
-
-  /// В порядке вызовов [response].
-  final List<ToolResultMessage> results;
-  final Usage usage;
 }
 
 /// Решение финального гейта.
@@ -267,6 +222,11 @@ final class AgentLoopConfig {
     this.estimateTokens,
     this.emergencyCompact,
     this.contextWindowCap,
+    this.contextEstimator,
+    this.compaction,
+    this.subagentUsage,
+    this.onOwnUsage,
+    this.ancestorBudget,
   }) : beforeToolCall = List.unmodifiable(beforeToolCall),
        afterToolCall = List.unmodifiable(afterToolCall);
 
@@ -322,10 +282,54 @@ final class AgentLoopConfig {
   /// `effectiveContextWindow(model, cap)` (CMP-6).
   final int? contextWindowCap;
 
+  /// Оценщик заполнения контекста для `StepEnded.context` (design.md change
+  /// `add-usage-extension`, D5, D18 Т2, Q10 (а)).
+  ///
+  /// Отдельное поле от [estimateTokens]: проверка перед запросом и аварийное
+  /// сжатие включаются только с capability `compaction`, а заполнение нужно
+  /// и при выключенном автосжатии. `null` — `StepEnded.context == null`.
+  final EstimateTokens? contextEstimator;
+
+  /// Параметры автосжатия для порога `StepEnded.context.compactAt` (D5);
+  /// `null` — автосжатие выключено, `compactAt == null`. Проверку `afterTurn`
+  /// цикл не выполняет — её делает сессия.
+  final CompactionOverrides? compaction;
+
+  /// Usage потомков хода на сейчас, транзитивно (SUB-11; change
+  /// `add-subagents-and-tasks`, D4, D36 Т8). Входит в `TurnEnded.usage`,
+  /// `TurnEnded.subagentUsage` и в проверку `maxTokens`/`maxCost` на границе
+  /// шага: родитель не обходит бюджет, раздав работу детям. `null` — потомков
+  /// нет.
+  final Usage Function()? subagentUsage;
+
+  /// Собственный usage хода (без потомков) после каждого шага и нулевой в
+  /// начале хода: по нему дерево считает остаток бюджета корня для потомков.
+  final void Function(Usage own)? onOwnUsage;
+
+  /// Проверка бюджета предков на границе шага потомка: лимит, исчерпанный у
+  /// любого из них, или `null` (D4). У корня — `null`.
+  final BudgetLimit? Function()? ancestorBudget;
+
+  /// Копия с другой моделью, очередями, бюджетом хода или ограничением окна.
+  ///
+  /// [budget] и [contextWindowCap] нужны живой перезагрузке конфигурации
+  /// (`budget.*`, `compaction.*` — со следующего хода; design.md change
+  /// `add-config-writer-and-reload`, D8). [contextWindowCap] — запись
+  /// `(value: …)`, чтобы можно было сбросить ограничение в `null`.
+  /// [compaction] — тоже запись `(value: …)`: `(value: null)` выключает
+  /// `compactAt` в `StepEnded.context` при выключенном автосжатии, а без
+  /// аргумента значение сохраняется (add-usage-extension, D18).
   AgentLoopConfig copyWith({
     ModelRef? model,
     MessageQueue<SteeringItem>? steering,
     MessageQueue<Message>? followUp,
+    TurnBudget? budget,
+    ({int? value})? contextWindowCap,
+    EstimateTokens? contextEstimator,
+    ({CompactionOverrides? value})? compaction,
+    Usage Function()? subagentUsage,
+    void Function(Usage own)? onOwnUsage,
+    BudgetLimit? Function()? ancestorBudget,
   }) => AgentLoopConfig(
     sessionId: sessionId,
     model: model ?? this.model,
@@ -333,7 +337,7 @@ final class AgentLoopConfig {
     executor: executor,
     clock: clock,
     ids: ids,
-    budget: budget,
+    budget: budget ?? this.budget,
     transformContext: transformContext,
     beforeToolCall: beforeToolCall,
     afterToolCall: afterToolCall,
@@ -349,6 +353,13 @@ final class AgentLoopConfig {
     logger: logger,
     estimateTokens: estimateTokens,
     emergencyCompact: emergencyCompact,
-    contextWindowCap: contextWindowCap,
+    contextWindowCap: contextWindowCap == null
+        ? this.contextWindowCap
+        : contextWindowCap.value,
+    contextEstimator: contextEstimator ?? this.contextEstimator,
+    compaction: compaction == null ? this.compaction : compaction.value,
+    subagentUsage: subagentUsage ?? this.subagentUsage,
+    onOwnUsage: onOwnUsage ?? this.onOwnUsage,
+    ancestorBudget: ancestorBudget ?? this.ancestorBudget,
   );
 }

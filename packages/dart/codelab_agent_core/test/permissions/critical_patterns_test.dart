@@ -169,6 +169,191 @@ void main() {
       );
     });
 
+    test('env -S разбирается как вложенная команда (§7.6.1)', () {
+      for (final command in [
+        "env -S 'rm -rf ~'",
+        "env --split-string='rm -rf /'",
+        "env -S'rm -rf /'",
+      ]) {
+        expect(
+          findCritical(command)?.label,
+          'recursive delete of a protected path',
+          reason: command,
+        );
+      }
+      expect(findCritical("env -S 'ls -la'"), isNull);
+    });
+
+    test('env -S: границы разбора, кавычки и escape (ревью)', () {
+      const label = 'recursive delete of a protected path';
+      for (final command in [
+        'env -S rm -rf /',
+        "env -S'' rm -rf /",
+        'env --split-string= rm -rf /',
+        'env --sp "rm -rf /"',
+        "env -S '-i rm -rf /'",
+        "env -S '-S rm -rf /'",
+        "env -S '-u X rm -rf /'",
+        "env -S 'rm -rf' '#' /",
+        "env -S 'rm -rf' 'x;' /",
+        r"env -S 'rm\_-rf\_/'",
+        r"env -S 'rm\t-rf\t/'",
+        r"env -S 'rm -rf /\c tail'",
+      ]) {
+        expect(findCritical(command)?.label, label, reason: command);
+      }
+      expect(findCritical(r"env -S 'rm\q -rf /'")?.label, 'unparsable command');
+    });
+
+    test('env -S: токенизатор значения по правилам env, не shell', () {
+      const label = 'recursive delete of a protected path';
+      for (final command in [
+        r"env -S 'rm ; -rf ${HOME}'",
+        r"env -S 'rm & -rf ${HOME}'",
+        r"env -S 'rm | -rf ${HOME}'",
+        r"env -S $'rm\n-rf ${HOME}'",
+        r"env -S $'rm <<x\n-rf ${HOME}\nx'",
+        r"env -S 'rm -rf ${HOME}'",
+        r'''env -S "rm -rf '${HOME}'"''',
+        r"env -S '# c' rm -rf /",
+        r"env -S 'rm -rf / #tail'",
+      ]) {
+        expect(findCritical(command)?.label, label, reason: command);
+      }
+      // Неразбираемое значение — fail closed.
+      for (final command in [
+        r"env -S 'rm -rf $HOME'",
+        r"env -S 'rm -rf ${HOME'",
+        r"env -S 'rm -rf ${1X}'",
+        "env -S 'rm \"-rf /'",
+        r'''env -S "rm 'a\'"''',
+        r"env -S 'rm \q'",
+      ]) {
+        expect(
+          findCritical(command)?.label,
+          'unparsable command',
+          reason: command,
+        );
+      }
+      // Контроли: обычные команды остаются обычными.
+      for (final command in [
+        "env -S 'ls -la'",
+        r'''env -S "echo 'it\'s'"''',
+        r'''env -S "echo \'a b\'"''',
+        r"env -S 'echo a\_b'",
+        "env -S 'echo \"a b\"'",
+      ]) {
+        expect(findCritical(command), isNull, reason: command);
+      }
+    });
+
+    test('env: BSD-опции со значением и неизвестные опции', () {
+      const label = 'recursive delete of a protected path';
+      expect(findCritical('env -P /tmp rm -rf ~')?.label, label);
+      expect(findCritical('env -L x rm -rf ~')?.label, label);
+      expect(findCritical('env -U x rm -rf ~')?.label, label);
+      expect(findCritical('env -Z rm -rf /')?.label, 'unparsable command');
+      expect(findCritical('env -iZ ls')?.label, 'unparsable command');
+      for (final command in [
+        'env -i -0 -v ls',
+        'env -iv0 ls',
+        'env -u X ls',
+        'env -a x ls',
+        'env -C /tmp ls',
+        'env --debug ls',
+        'env --block-signal=INT ls',
+        'env -P /tmp ls',
+        'env - ls',
+      ]) {
+        expect(findCritical(command), isNull, reason: command);
+      }
+    });
+
+    test('ANSI-C и локализуемые строки: цель не прячется от таблицы', () {
+      const label = 'recursive delete of a protected path';
+      for (final command in [
+        r"rm -rf $'\x2f'",
+        r"rm -rf $'\057'",
+        r'rm -rf $"/"',
+        r'$"rm" -rf ~',
+        // NUL обрывает остаток $'…' до закрывающей кавычки (как в bash).
+        r"$'r\0zz'm -rf ~",
+        r"$'r\x00q'm -rf ~",
+        r"$'r\u0000q'm -rf ~",
+        r"$'r\c@q'm -rf ~",
+        r"$'r\0q\'z'm -rf ~",
+      ]) {
+        expect(findCritical(command)?.label, label, reason: command);
+      }
+      // Неоднозначное или невозможное — неразбираемая команда.
+      for (final command in [
+        r"rm -rf $'\UFFFFFFFF'",
+        r"rm -rf $'\U00110000'",
+        r"rm -rf $'\c'",
+        r"rm -rf $'abc",
+      ]) {
+        expect(
+          findCritical(command)?.label,
+          'unparsable command',
+          reason: command,
+        );
+      }
+      expect(findCritical(r"echo $'a\tb'"), isNull);
+    });
+
+    test(r"восьмеричные коды усекаются до байта, как в bash", () {
+      const label = 'recursive delete of a protected path';
+      for (final command in [
+        r"$'\562m' -rf ~", // 0x172 & 0xFF = 'r'
+        r"$'r\400zz'm -rf ~", // 0x100 & 0xFF = NUL: обрыв остатка
+        r"$'r\600'm -rf ~", // 0x180 & 0xFF = 0x80 — не NUL, но не 'rm'
+        r"rm -rf $'\457'", // 0x12f & 0xFF = '/'
+        r"rm -rf $'\x2f'",
+      ]) {
+        final match = findCritical(command);
+        if (command.contains(r'\600')) {
+          // 0x80 — не `rm` и одинокий байт: невалидный UTF-8, fail closed.
+          expect(match?.label, 'unparsable command', reason: command);
+        } else {
+          expect(match?.label, label, reason: command);
+        }
+      }
+    });
+
+    test(
+      'байтовые escape ≥ 0x80: валидный UTF-8 или неразбираемая команда',
+      () {
+        // Невалидный UTF-8 — fail closed: bash склеивает байты соседних
+        // `$'…'`, а мы декодируем каждую часть отдельно, и половинки
+        // кириллического пути стали бы U+FFFD. Цена: `echo $'\xff'` требует
+        // подтверждения.
+        for (final command in [
+          r"echo $'\xff'",
+          r"echo $'\xc3\xa9\xe0'",
+          r"rm -rf $'/Users/\320'$'\241ергей'",
+          r"env -S $'rm\x20-rf\x20/Users/\320'$'\241ергей'",
+        ]) {
+          expect(
+            findCritical(command)?.label,
+            'unparsable command',
+            reason: command,
+          );
+        }
+        expect(findCritical(r"rm -rf $'\xd0\xa1'"), isNull);
+        expect(findCritical(r"echo $'\xc3\xa9'"), isNull);
+      },
+    );
+
+    test('неразбираемая часть не стирает уже найденные метки', () {
+      // Слишком длинный кластер флагов обнаруживается при обходе, а не при
+      // разборе, поэтому метки, найденные до него, сохраняются.
+      final match = findCritical('rm -rf / ; cp -${'.' * 300} x');
+      expect(match?.labels, [
+        'recursive delete of a protected path',
+        'unparsable command',
+      ]);
+    });
+
     test('несколько меток — через "; " в порядке таблицы, без повторов', () {
       expect(
         findCritical('sudo reboot')?.label,
@@ -268,11 +453,21 @@ void main() {
       );
     });
 
-    test('чтение и копирование из конфигурации не ограничены', () {
+    test('чтение конфигурации не ограничено, кроме белого списка (R5-4)', () {
       expect(findCritical('cat .codelab/config.yaml'), isNull);
-      expect(findCritical('cp .codelab/config.yaml backup.yaml'), isNull);
-      expect(findCritical("sed 's/a/b/' .codelab/config.yaml"), isNull);
       expect(findCritical('echo x > .codelab/notes.md'), isNull);
+      // `cp` и `sed` не в белом списке чтения: решение пользователя
+      // 2026-11-03 — критичны, даже когда путь только источник.
+      for (final command in [
+        'cp .codelab/config.yaml backup.yaml',
+        "sed 's/a/b/' .codelab/config.yaml",
+      ]) {
+        expect(
+          findCritical(command)?.label,
+          'write to agent configuration',
+          reason: command,
+        );
+      }
     });
 
     test('isAgentConfigPath', () {
@@ -296,6 +491,174 @@ void main() {
         '.codelab',
       ]) {
         expect(isAgentConfigPath(path), isFalse, reason: path);
+      }
+    });
+  });
+
+  // Спецификация `agent-permissions`, сценарии «Зарезервированные слова не
+  // прячут команду» и «Заголовки составных команд не считаются командами»
+  // (change `harden-exec-cwd-tracking`, D10).
+  group('зарезервированные слова и trap (D10)', () {
+    const rm = 'recursive delete of a protected path';
+    const privileged = 'privileged command; host shutdown or reboot';
+
+    test('команда под if, while, for и ! проверяется как без обёртки', () {
+      for (final MapEntry(key: command, value: label) in {
+        'if true; then rm -rf /; fi': rm,
+        'if false; then :; else rm -rf ~; fi': rm,
+        'if false; then :; elif true; then rm -rf /; fi': rm,
+        'while true; do rm -rf /; done': rm,
+        'until false; do rm -rf /; done': rm,
+        'for d in a b; do sudo reboot; done': privileged,
+        'select d in a b; do sudo reboot; done': privileged,
+        '! rm -rf /': rm,
+        'if ! true; then rm -rf /; fi': rm,
+        'if true\nthen\n  rm -rf /\nfi': rm,
+      }.entries) {
+        expect(findCritical(command)?.label, label, reason: command);
+      }
+    });
+
+    // Действие `trap`, не меняющее каталог, проверяется в конце во всех
+    // состояниях строки без «неизвестно» (D17, A8): метки строки как без
+    // обёртки.
+    test('trap: действие проверяется как без обёртки', () {
+      for (final command in [
+        "trap 'rm -rf /' EXIT",
+        "trap -- 'rm -rf /' INT TERM",
+      ]) {
+        expect(findCritical(command)?.labels, [rm], reason: command);
+      }
+    });
+
+    test('заголовки составных команд и обычные тела не критичны', () {
+      for (final command in [
+        'for f in a.txt b.txt; do cat "\$f"; done',
+        'if test -f a; then echo yes; fi',
+        'while read l; do echo "\$l"; done < in.txt',
+        'if [ -f a ]; then echo yes; else echo no; fi',
+        'trap - EXIT',
+        "trap '' INT",
+        'trap -p',
+        'f() { echo hi; }',
+      ]) {
+        expect(findCritical(command), isNull, reason: command);
+      }
+    });
+
+    test('перенаправление после done и } проверяется как запись', () {
+      expect(
+        findCritical('while read l; do echo x; done > /dev/sda')?.label,
+        'write to a disk device',
+      );
+      expect(
+        findCritical('{ echo x; } > /dev/sda')?.label,
+        'write to a disk device',
+      );
+    });
+
+    test('case, лишние слова и незакрытые блоки — unparsable command', () {
+      for (final command in [
+        'case x in a) rm -rf /;; esac',
+        'fi',
+        '{ a',
+        'then a',
+      ]) {
+        expect(findCritical(command)?.labels, ['unparsable command']);
+      }
+    });
+  });
+
+  group('ревью: for без in, незакрытые и лишние слова', () {
+    test('for NAME do … и select NAME do … — заголовок закрывает do', () {
+      for (final command in [
+        'for x do rm -rf /; done',
+        'select x do rm -rf /; done',
+        'for x in a b; do rm -rf /; done',
+      ]) {
+        expect(
+          findCritical(command)?.label,
+          'recursive delete of a protected path',
+          reason: command,
+        );
+      }
+      expect(
+        findCritical(
+          'set -- 1; for x do touch .codelab/config.yaml; done',
+        )?.labels,
+        ['write to agent configuration'],
+      );
+      expect(findCritical(r'for x do echo $x; done'), isNull);
+    });
+
+    test('лишнее слово в заголовке for — unparsable command', () {
+      for (final command in [
+        'for x y; do a; done',
+        'for ((i=0; i<3; i++)); do a; done',
+        'if a; then b; done',
+        'do a',
+        '{ a; } b',
+        '! ! a',
+        'time { echo x; }',
+      ]) {
+        expect(findCritical(command)?.labels, [
+          'unparsable command',
+        ], reason: command);
+      }
+    });
+
+    test('popd с пустым стеком не прячет команду', () {
+      expect(findCritical('popd && rm -rf /')?.labels, [
+        'recursive delete of a protected path',
+      ]);
+      expect(findCritical('popd && make'), isNull);
+    });
+  });
+
+  // N1, N2: подстановки внутри `${…}` и `$((…))`, присваивания `+=`/`[i]=`.
+  group('ревью: подстановки в скобочных раскрытиях и арифметике', () {
+    const rm = 'recursive delete of a protected path';
+
+    test('команда внутри раскрытия и арифметики исполняется оболочкой', () {
+      for (final command in [
+        r'echo ${x:-$(rm -rf /)}',
+        r'echo ${x:-`rm -rf /`}',
+        r'echo "${x:-$(rm -rf /)}"',
+        r'echo ${x:-${y:-$(rm -rf /)}}',
+        r'echo ${x:-\}$(rm -rf /)}',
+        r"echo ${x:-'}'$(rm -rf /)}",
+        r'echo $(( $(rm -rf /) 0 ))',
+        r'echo $(( `rm -rf /` ))',
+        r'echo $((1 + $(rm -rf /)))',
+      ]) {
+        expect(findCritical(command)?.labels, [rm], reason: command);
+      }
+    });
+
+    test('подстановка с подоболочкой, а не арифметика', () {
+      expect(findCritical(r'echo $((rm -rf /) )')?.labels, [rm]);
+    });
+
+    test('обычные раскрытия и арифметика не критичны', () {
+      for (final command in [
+        r'echo $((1+2))',
+        r'echo $(( (1+2)*3 ))',
+        r'echo $((i + 1))',
+        r'echo ${x:-default}',
+        r'echo ${x:-${y}}',
+        r'echo ${x#*/}',
+      ]) {
+        expect(findCritical(command), isNull, reason: command);
+      }
+    });
+
+    test('незакрытое раскрытие — unparsable command', () {
+      expect(findCritical(r'echo ${x:-$(ls)')?.labels, ['unparsable command']);
+    });
+
+    test('a+=1 и a[0]=1 перед командой — присваивания (N2)', () {
+      for (final command in ['a+=1 rm -rf /', 'a[0]=1 rm -rf /']) {
+        expect(findCritical(command)?.labels, [rm], reason: command);
       }
     });
   });

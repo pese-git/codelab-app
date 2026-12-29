@@ -24,6 +24,50 @@ void main() {
   const id = '01JB8Q2W6R9T3M5K7N1P4X8Z0A';
   const sid = SessionId(id);
 
+  test('отказ по папке журнала не ремонтирует оборванный хвост', () async {
+    final store = storeAt(root);
+    await store.create(headerOf(id, cwd: cwd));
+    await store.close(sid);
+    final file = journalFile(root, id)
+      ..writeAsStringSync('{"type":"mes', mode: FileMode.append);
+    final before = file.readAsBytesSync();
+    final core = buildAgentCore(
+      profile: HostProfile.of('embedded-cli'),
+      services: AgentCoreServices(
+        baseEnv: LocalExecutionEnv(cwd: cwd),
+        gate: const _DenyGate(),
+        logger: RecordingLogger(),
+        clock: FakeClock(start: t0),
+        ids: SequentialIdGenerator(),
+        sessions: store,
+      ),
+      config: CoreConfig(defaultModel: _model),
+      streamFunction: ScriptedStreamFunction.fromJson({'steps': []}).call,
+    );
+    addTearDown(core.runtime.dispose);
+    await expectLater(
+      core.runtime.loadSession(
+        sid,
+        const SessionHostPorts(),
+        admitJournalCwd: (_) async => false,
+      ),
+      throwsA(isA<SessionCwdNotAdmitted>()),
+    );
+    expect(file.readAsBytesSync(), before);
+    expect(File('${file.path}.corrupt').existsSync(), isFalse);
+    await expectLater(
+      core.runtime.renameSession(
+        cwd,
+        sid,
+        'New',
+        admitJournalCwd: (_) async => false,
+      ),
+      throwsA(isA<SessionCwdNotAdmitted>()),
+    );
+    expect(file.readAsBytesSync(), before);
+    expect(File('${file.path}.corrupt').existsSync(), isFalse);
+  });
+
   test('a journal cut mid-line loads and the turn continues', () async {
     final store = storeAt(root);
     await store.create(headerOf(id, cwd: cwd));
@@ -166,11 +210,30 @@ final class _OpenSpy implements SessionStore {
   SessionSnapshot? opened;
 
   @override
+  Future<SessionHeader> readHeader(SessionId id) => _inner.readHeader(id);
+
+  @override
   Future<SessionSnapshot> open(SessionId id) async =>
       opened ??= await _inner.open(id);
 
   @override
   Future<void> create(SessionHeader header) => _inner.create(header);
+
+  @override
+  Future<SessionSnapshot> openChild(
+    String journal, {
+    required SessionId rootSessionId,
+  }) => _inner.openChild(journal, rootSessionId: rootSessionId);
+
+  @override
+  Future<SessionSnapshot> openChildReadOnly(
+    String journal, {
+    required SessionId rootSessionId,
+  }) => _inner.openChildReadOnly(journal, rootSessionId: rootSessionId);
+
+  @override
+  Future<String> createChild(SessionHeader header) =>
+      _inner.createChild(header);
 
   @override
   Future<void> append(
@@ -188,6 +251,9 @@ final class _OpenSpy implements SessionStore {
 
   @override
   Future<void> close(SessionId id) => _inner.close(id);
+
+  @override
+  Future<void> delete(SessionId id) => _inner.delete(id);
 }
 
 /// В ходе этих тестов инструменты не вызываются.

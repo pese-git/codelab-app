@@ -276,6 +276,88 @@ void main() {
     );
   });
 
+  group('ошибки внутри потока: причина и запись (D7, D9)', () {
+    const marker = 'PARAM-MARKER-5c1e';
+    const keyValue = 'sk-live-0123456789abcdefghij';
+
+    ProviderHarness harness(String fixture, {bool logBodies = false}) =>
+        ProviderHarness(
+          body: readSseFixture('openai/$fixture'),
+          headers: const {
+            'content-type': 'text/event-stream',
+            'x-request-id': 'req-9',
+          },
+          logProviderErrorBodies: logBodies,
+        );
+
+    test('чанк error OpenRouter: причина, upstream и содержимое Hi', () async {
+      final h = harness('error_chunk_upstream.sse');
+
+      final events = await _play('', harness: h);
+
+      _expectGrammar(events);
+      final message = _final(events);
+      expect(
+        message.errorMessage,
+        'openai: Provider returned error (upstream: Google AI Studio): '
+        'Internal error encountered.',
+      );
+      expect(message.errorMessage, isNot(contains(marker)));
+      expect(message.errorClass, LlmErrorClass.server);
+      expect(message.content, [const TextContent('Hi')]);
+      final record = h.logger.eventsOf('llm.provider_error').single;
+      expect(record.level, LogLevel.warning);
+      expect(record.fields, containsPair('source', 'stream'));
+      expect(record.fields, containsPair('http_status', 200));
+      expect(record.fields, containsPair('content_type', 'text/event-stream'));
+      expect(record.fields, containsPair('provider_error_code', 502));
+      expect(
+        record.fields,
+        containsPair('upstream_provider', 'Google AI Studio'),
+      );
+      expect(record.fields, containsPair('provider_request_id', 'req-9'));
+      expect(record.fields, containsPair('error_class', 'server'));
+    });
+
+    test('без режима маркера нет ни в одной записи', () async {
+      final h = harness('error_chunk_upstream.sse');
+
+      await _play('', harness: h);
+
+      expect(h.logger.eventsOf('llm.provider_error.body'), isEmpty);
+      for (final r in h.logger.records) {
+        expect('${r.fields}${r.error}', isNot(contains(marker)));
+        expect('${r.fields}${r.error}', isNot(contains(keyValue)));
+      }
+    });
+
+    test('в режиме тело — чанк после маскирования', () async {
+      final h = harness('error_chunk_upstream.sse', logBodies: true);
+
+      await _play('', harness: h);
+
+      final record = h.logger.eventsOf('llm.provider_error.body').single;
+      expect(record.level, LogLevel.info);
+      expect(record.fields, containsPair('source', 'stream'));
+      expect(record.fields['body'], contains(marker));
+      expect(record.fields['body'], isNot(contains(keyValue)));
+    });
+
+    test('error_chunk.sse: класс и текст прежние, запись без текста', () async {
+      final h = harness('error_chunk.sse');
+
+      final message = _final(await _play('', harness: h));
+
+      expect(message.errorClass, LlmErrorClass.server);
+      expect(message.errorMessage, contains('Upstream overloaded'));
+      final fields = h.logger.eventsOf('llm.provider_error').single.fields;
+      expect(fields, containsPair('provider_error_code', 'overloaded'));
+      expect(fields, containsPair('provider_error_type', 'server_error'));
+      expect(fields, containsPair('error_class', 'server'));
+      expect('$fields', isNot(contains('Upstream overloaded')));
+    });
+  });
+
   group('HTTP errors', () {
     test('429 with Retry-After, no StartEvent, key redacted', () async {
       final harness = ProviderHarness(
@@ -332,6 +414,32 @@ void main() {
       );
     });
 
+    test(
+      '200 with a JSON error and metadata: reason via streamErrorText',
+      () async {
+        final harness = ProviderHarness(
+          headers: const {'content-type': 'application/json'},
+          body: jsonEncode({
+            'error': {
+              'message': 'Provider returned error',
+              'metadata': {
+                'provider_name': 'Anthropic',
+                'raw': jsonEncode({
+                  'error': {'message': 'bad tool input'},
+                }),
+              },
+            },
+          }),
+        );
+
+        expect(
+          _final(await _play('', harness: harness)).errorMessage,
+          'openai: Provider returned error (upstream: Anthropic): '
+          'bad tool input',
+        );
+      },
+    );
+
     test('a redirect to another host is badRequest', () async {
       final client = MockClient.streaming(
         (request, _) async => http.StreamedResponse(
@@ -360,6 +468,99 @@ void main() {
       expect(message.errorClass, LlmErrorClass.badRequest);
       expect(message.errorMessage, contains('redirect to another origin'));
     });
+  });
+
+  test('abort error of the response body (real IOClient) yields aborted, not '
+      'network (LLM-7)', () async {
+    // sync: true — ошибка тела доходит до разбора в том же повороте, что и
+    // срабатывание abortTrigger, как у IOClient.
+    final body = StreamController<List<int>>(sync: true);
+    // Как IOClient: после abortTrigger поток тела падает с
+    // RequestAbortedException раньше, чем сработает путь отмены ядра.
+    final client = MockClient.streaming((request, _) async {
+      unawaited(
+        (request as http.Abortable).abortTrigger!.then(
+          (_) => body.addError(http.RequestAbortedException()),
+        ),
+      );
+      return http.StreamedResponse(
+        body.stream,
+        200,
+        headers: {'content-type': 'text/event-stream'},
+      );
+    });
+    final harness = ProviderHarness();
+    final services = CoreLlmServices(
+      httpClient: client,
+      clock: harness.clock,
+      random: harness.services.random,
+      logger: harness.logger,
+    );
+    final source = CancelTokenSource();
+    final events = <AssistantMessageEvent>[];
+    final done = Completer<void>();
+    openAiCompatibleStreamFunction(_config, services)(
+      _model,
+      _context,
+      cancel: source.token,
+    ).listen(events.add, onDone: done.complete);
+
+    body.add(
+      utf8.encode(
+        'data: {"choices":[{"index":0,"delta":{"content":"Hel"}}]}\n\n',
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    source.cancel();
+    await done.future.timeout(const Duration(seconds: 1));
+
+    final error = events.last as ErrorEvent;
+    expect(error.error.stopReason, StopReason.aborted);
+    expect(error.error.errorClass, LlmErrorClass.aborted);
+    expect(error.error.errorMessage, isNot(contains('connection failed')));
+  });
+
+  test('a body error without cancel stays a network failure (LLM-7 '
+      'does not swallow real failures)', () async {
+    // Пара к тесту выше: подмена на отмену — только при отменённом токене,
+    // обрыв соединения посреди тела без отмены остаётся `network`.
+    final body = StreamController<List<int>>(sync: true);
+    final client = MockClient.streaming(
+      (request, _) async => http.StreamedResponse(
+        body.stream,
+        200,
+        headers: {'content-type': 'text/event-stream'},
+      ),
+    );
+    final harness = ProviderHarness();
+    final services = CoreLlmServices(
+      httpClient: client,
+      clock: harness.clock,
+      random: harness.services.random,
+      logger: harness.logger,
+    );
+    final source = CancelTokenSource();
+    final events = <AssistantMessageEvent>[];
+    final done = Completer<void>();
+    openAiCompatibleStreamFunction(_config, services)(
+      _model,
+      _context,
+      cancel: source.token,
+    ).listen(events.add, onDone: done.complete);
+
+    body
+      ..add(
+        utf8.encode(
+          'data: {"choices":[{"index":0,"delta":{"content":"Hel"}}]}\n\n',
+        ),
+      )
+      ..addError(http.ClientException('Connection reset by peer'));
+    await done.future.timeout(const Duration(seconds: 1));
+
+    final error = events.last as ErrorEvent;
+    expect(error.error.stopReason, StopReason.error);
+    expect(error.error.errorClass, LlmErrorClass.network);
+    expect(error.error.errorMessage, contains('connection failed'));
   });
 
   test(

@@ -4,6 +4,7 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:test/test.dart';
 
 import '../host/core_harness.dart';
+import '../mcp/fake_mcp_connector.dart';
 import '../permissions/fake_gate.dart';
 import '../support/models.dart';
 
@@ -261,6 +262,64 @@ void main() {
       expect(seen, ['r1']);
     },
   );
+
+  // add-agent-remote-exec, D2. До допуска заголовка нельзя ни менять
+  // журнал, ни обращаться к сервисам проекта из запроса.
+  test('rejected journal cwd stops load before opening the session', () async {
+    final store = MemorySessionStore();
+    final first = harness(const [], store: store);
+    final created = await first.core.runtime.createSession(
+      SessionSpec(cwd: '/old'),
+    );
+    await first.core.runtime.dispose();
+    final before = store.textOf(created.id);
+
+    final mcp = FakeMcpConnector();
+    final second = CoreHarness.build(
+      baseEnv: MemoryExecutionEnv(cwd: '/w/proj'),
+      narrow: noExec,
+      gate: FakeGate(),
+      sessions: store,
+      steps: const [],
+      mcp: mcp,
+    );
+    final runtime = second.core.runtime;
+    addTearDown(runtime.dispose);
+    const servers = [McpStdioServerConfig(name: 'docs', command: 'docs')];
+    final seen = <String>[];
+    await expectLater(
+      runtime.loadSession(
+        created.id,
+        const SessionHostPorts(),
+        cwd: '/w/proj',
+        mcpServers: servers,
+        admitJournalCwd: (cwd) async {
+          seen.add(cwd);
+          return cwd.startsWith('/w/');
+        },
+      ),
+      throwsA(
+        isA<SessionCwdNotAdmitted>().having((e) => e.id, 'id', created.id),
+      ),
+    );
+    expect(seen, ['/old']);
+    expect(runtime.mcpStatus(created.id), isNull);
+    expect(mcp.requests, isEmpty);
+    expect(second.requestedModels, isEmpty);
+    expect(store.textOf(created.id), before);
+
+    // После отказа тот же журнал доступен хосту без ограничения.
+    await runtime.loadSession(
+      created.id,
+      const SessionHostPorts(),
+      cwd: '/w/proj',
+      mcpServers: servers,
+    );
+    expect(mcp.requests, hasLength(1));
+    final changed = lines(store, created.id).last;
+    expect(changed['customType'], 'codelab.cwd_changed');
+    expect(changed['data'], {'from': '/old', 'to': '/w/proj'});
+  });
 
   // §13.5, шаг 2: рабочую папку задаёт клиент; смена пишется в журнал.
   test('loadSession with another cwd writes codelab.cwd_changed', () async {

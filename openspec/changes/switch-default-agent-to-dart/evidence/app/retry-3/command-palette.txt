@@ -1,0 +1,8 @@
+Expected: exactly one matching candidate
+  Actual: _TypeWidgetFinder:<Found 0 widgets with type "CodeLabCommandPaletteSurface": []>
+#4      _openPalette (apps/codelab_desktop/integration_test/command_palette_flow_test.dart:77:3)
+#5      main.<anonymous closure> (apps/codelab_desktop/integration_test/command_palette_flow_test.dart:192:7)
+Expected: '/plan '
+  Actual: '/pl'
+#4      main.<anonymous closure> (apps/codelab_desktop/integration_test/command_palette_flow_test.dart:290:7)
+FAILED: integration_test/command_palette_flow_test.dart

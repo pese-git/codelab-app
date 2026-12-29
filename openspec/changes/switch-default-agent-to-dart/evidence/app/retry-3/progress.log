@@ -1,0 +1,45 @@
+2026-12-18T20:20:33Z START sha=c03a9f5190a7c062e689b4fdbd149a28431c3c88 macOS=27.0.1 arch=arm64
+2026-12-18T20:20:33Z run=3 START stdio
+2026-12-18T20:21:30Z run=3 DONE stdio rc=0 seconds=57
+2026-12-18T20:21:30Z run=3 START permission
+2026-12-18T20:22:15Z run=3 DONE permission rc=0 seconds=45
+2026-12-18T20:22:15Z run=3 START fs
+2026-12-18T20:23:03Z run=3 DONE fs rc=0 seconds=48
+2026-12-18T20:23:03Z run=3 START open-project
+2026-12-18T20:23:48Z run=3 DONE open-project rc=0 seconds=45
+2026-12-18T20:23:48Z run=3 START terminal
+2026-12-18T20:24:35Z run=3 DONE terminal rc=0 seconds=47
+2026-12-18T20:24:35Z run=3 START plan-checklist
+2026-12-18T20:25:21Z run=3 DONE plan-checklist rc=0 seconds=46
+2026-12-18T20:25:21Z run=3 START prompt-queue
+2026-12-18T20:26:04Z run=3 DONE prompt-queue rc=0 seconds=43
+2026-12-18T20:26:04Z run=3 START multi-session
+2026-12-18T20:26:51Z run=3 DONE multi-session rc=0 seconds=47
+2026-12-18T20:26:51Z run=3 START command-palette
+2026-12-18T20:27:43Z run=3 DONE command-palette rc=0 seconds=52
+2026-12-18T20:27:43Z run=3 START transcript-rendering
+2026-12-18T20:28:29Z run=3 DONE transcript-rendering rc=0 seconds=46
+2026-12-18T20:28:29Z run=3 START language
+2026-12-18T20:29:13Z run=3 DONE language rc=0 seconds=44
+2026-12-18T20:29:13Z run=3 START appearance
+2026-12-18T20:29:55Z run=3 DONE appearance rc=0 seconds=42
+2026-12-18T20:29:55Z run=3 START onboarding
+2026-12-18T20:30:41Z run=3 DONE onboarding rc=0 seconds=46
+2026-12-18T20:30:41Z run=3 START legal
+2026-12-18T20:31:24Z run=3 DONE legal rc=0 seconds=43
+2026-12-18T20:31:24Z run=3 START usage
+2026-12-18T20:51:39Z run=3 DONE usage rc=1 seconds=1215
+2026-12-18T20:51:39Z END rc=1 elapsed=1866s
+2026-12-18T20:52:53Z START sha=c03a9f5190a7c062e689b4fdbd149a28431c3c88 macOS=27.0.1 arch=arm64
+2026-12-18T20:52:53Z run=3 START macos
+2026-12-18T21:10:31Z run=3 DONE macos rc=1 seconds=1058
+2026-12-18T21:10:31Z END rc=1 elapsed=1058s
+2026-12-18T21:11:35Z START sha=c03a9f5190a7c062e689b4fdbd149a28431c3c88 macOS=27.0.1 arch=arm64
+2026-12-18T21:11:35Z run=3 START dart-agent
+2026-12-18T21:27:34Z run=3 DONE dart-agent rc=0 seconds=959
+2026-12-18T21:27:34Z run=3 START embedded
+2026-12-18T21:43:22Z run=3 DONE embedded rc=0 seconds=948
+2026-12-18T21:43:22Z run=3 dart-agent reports=24
+2026-12-18T21:43:22Z run=3 embedded reports=24
+2026-12-18T21:43:22Z run=3 MODES_COMPLETE seconds=1907
+2026-12-18T21:43:22Z END rc=0 elapsed=1907s

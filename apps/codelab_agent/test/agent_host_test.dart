@@ -2,20 +2,33 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:codelab_acp_testing/codelab_acp_testing.dart';
+import 'package:codelab_acp_transports/codelab_acp_transports.dart';
 import 'package:codelab_agent/codelab_agent.dart';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/testing.dart';
+import 'package:codelab_agent_io/codelab_agent_io.dart' show localHostPaths;
 import 'package:test/test.dart';
 
 import 'support/acp_peer.dart';
+import 'support/build_host.dart';
 
 /// Сборка ядра бинаря (задача 4.6; agent-binary «Сценарий --llm-script»,
 /// «Минимальный конфиг из флагов», «Команда serve»; design.md change
 /// `add-codelab-agent-binary`, D3): хост поднимается в процессе теста, а
 /// клиент говорит с ним через `InProcessAcpLink`. Журнал сценария на диске —
 /// D1, D2 change `add-llm-script-session-store`.
+///
+/// Путь `${cwd}` в тексте сценария — путь ядра (`/c/Users/x/work` на Windows):
+/// модель видит пути ядра (решение Q3, design.md change `unify-host-paths`,
+/// D6), а клиент ACP присылает и получает путь хоста. [corePath] переводит
+/// ожидание в ту форму, в которой его видит модель; это не маскировка
+/// расхождения, а само требование change.
 void main() {
+  String corePath(String hostPath) => switch (localHostPaths.toCore(hostPath)) {
+    Ok(:final value) => value,
+    Err() => throw StateError('not a host path: $hostPath'),
+  };
+
   late Directory temp;
 
   setUp(() async {
@@ -45,7 +58,11 @@ void main() {
 
   /// Хост, сервер и клиент на одной паре транспортов.
   Future<(AgentHost, AcpPeer)> start(ServeOptions options) async {
-    final host = await AgentHost.build(options, logger: RecordingLogger());
+    final host = await buildHost(
+      cwd: temp.path,
+      options,
+      logger: RecordingLogger(),
+    );
     final link = InProcessAcpLink();
     unawaited(host.createServer().serve(link.agent));
     await link.client.start();
@@ -105,16 +122,19 @@ void main() {
         expect(await peer.prompt(b, 'hi'), 'end_turn');
         expect(await peer.prompt(a, 'hi'), 'end_turn');
 
-        expect(peer.agentText(a), 'cwd was: ${first.path} in $a');
-        expect(peer.agentText(b), 'cwd was: ${second.path} in $b');
+        expect(peer.agentText(a), 'cwd was: ${corePath(first.path)} in $a');
+        expect(peer.agentText(b), 'cwd was: ${corePath(second.path)} in $b');
       },
     );
 
     test('an invalid script is a usage error with the field path', () async {
       final script = writeScript({'steps': 'not a list'});
       expect(
-        () =>
-            AgentHost.build(scriptedOptions(script), logger: RecordingLogger()),
+        () => buildHost(
+          cwd: temp.path,
+          scriptedOptions(script),
+          logger: RecordingLogger(),
+        ),
         throwsA(
           isA<UsageError>().having(
             (e) => e.message,
@@ -125,9 +145,37 @@ void main() {
       );
     });
 
+    // Неверная цена модели — ошибка использования (код 64) с путём поля
+    // (acp-golden-fixtures «Неверная цена в --llm-script»; D20 п. 2 change
+    // `add-usage-extension`). Регрессионный: `LlmScriptException` →
+    // `UsageError` уже в `agent_host.dart`/`serve_config.dart`.
+    test('a negative model cost is a usage error with the field path', () {
+      final script = writeScript({
+        'model': {
+          'cost': {'input': 1, 'output': -0.5},
+        },
+        'steps': <Object?>[],
+      });
+      expect(
+        () => buildHost(
+          cwd: temp.path,
+          scriptedOptions(script),
+          logger: RecordingLogger(),
+        ),
+        throwsA(
+          isA<UsageError>().having(
+            (e) => e.message,
+            'message',
+            contains('llm.model.cost.output'),
+          ),
+        ),
+      );
+    });
+
     test('a missing script file is a usage error', () async {
       expect(
-        () => AgentHost.build(
+        () => buildHost(
+          cwd: temp.path,
           scriptedOptions('${temp.path}/missing.json'),
           logger: RecordingLogger(),
         ),
@@ -204,7 +252,8 @@ void main() {
       final work = Directory('${temp.path}/work')..createSync();
 
       // Первый процесс: сессия с одним ходом, затем завершение.
-      final first = await AgentHost.build(
+      final first = await buildHost(
+        cwd: temp.path,
         persistentOptions(script),
         logger: RecordingLogger(),
       );
@@ -229,14 +278,14 @@ void main() {
         'cwd': work.path,
         'mcpServers': <Object?>[],
       });
-      expect(peer.agentText(sessionId), 'cwd was: ${work.path}');
+      expect(peer.agentText(sessionId), 'cwd was: ${corePath(work.path)}');
 
       // Шаги сценария нового процесса начинаются с первого (D3), а `${cwd}`
       // берётся из журнала загруженной сессии (D2).
       expect(await peer.prompt(sessionId, 'second question'), 'end_turn');
       expect(
         peer.agentText(sessionId),
-        'cwd was: ${work.path}cwd was: ${work.path}',
+        'cwd was: ${corePath(work.path)}cwd was: ${corePath(work.path)}',
       );
       expect(Directory('${temp.path}/home').existsSync(), isFalse);
     });
@@ -275,6 +324,27 @@ void main() {
 
       await peer.newSession(temp.path);
       expect(Directory('${temp.path}/home/sessions').existsSync(), isTrue);
+    });
+
+    // Характеризационный тест задачи 9.1 (change `add-agent-configuration`,
+    // исключение (а) правила TDD): ключ провайдера из `CODELAB_API_KEY` не
+    // попадает в записи лога сборки хоста ни до, ни после перехода на конфиг.
+    test('the key of CODELAB_API_KEY is not in the log of the build', () async {
+      final logger = RecordingLogger();
+      final host = await buildHost(
+        cwd: temp.path,
+        providerOptions(),
+        logger: logger,
+      );
+      addTearDown(() => host.shutdown(grace: Duration.zero));
+
+      expect(logger.records, isNotEmpty);
+      for (final record in logger.records) {
+        expect(
+          '${record.event} ${record.fields} ${record.error}',
+          isNot(contains('sk-test-secret')),
+        );
+      }
     });
 
     test('the model option lists cli models, cli/gpt-5 first', () async {
@@ -331,13 +401,67 @@ void main() {
           'stdio MCP servers are disabled over WebSocket',
         );
         expect(stdio.core.plan.offReasons, isNot(contains(HostCapability.mcp)));
+        // С задачи 9.6 по stdio доступны и процессы, и streamable HTTP.
         expect(
           stdio.core.plan.profile.states[HostCapability.mcp],
           isA<CapabilityTransport>().having((c) => c.transports, 'transports', {
             'stdio',
+            'http',
           }),
         );
       },
     );
+
+    // agent-binary «Возможности MCP в initialize» (задача 9.6; design.md
+    // change `add-agent-mcp-client`, D3): HTTP-транспорт на HTTP-клиенте
+    // хоста, поэтому `initialize` обещает `http`; по WebSocket MCP выключен.
+    test(
+      'initialize: mcpCapabilities.http is true over stdio, false over ws',
+      () async {
+        final script = writeScript({'steps': <Object?>[]});
+
+        for (final (transport, http) in [('--stdio', true), ('--ws', false)]) {
+          final (_, peer) = await start(
+            scriptedOptions(script, transport: transport),
+          );
+          final init = await peer.call('initialize', {'protocolVersion': 1});
+
+          final caps = init['agentCapabilities']! as Map<String, Object?>;
+          expect(caps['mcpCapabilities'], {'http': http, 'sse': false});
+        }
+      },
+    );
+
+    // Расширение `usage` (задача 1.9 change `add-usage-extension`; Q6 (а),
+    // D3): объявление не зависит от транспорта и записывается одним ключом
+    // `usage` в `_meta.codelab` ответа `initialize`. Регрессионный: правка
+    // хоста не нужна, ключ добавляет `codelab_agent_acp` (задача 1.7).
+    test('initialize: usage is declared over stdio and over ws', () async {
+      final script = writeScript({'steps': <Object?>[]});
+
+      for (final transport in ['--stdio', '--ws']) {
+        final (_, peer) = await start(
+          scriptedOptions(script, transport: transport),
+        );
+        final init = await peer.call('initialize', {
+          'protocolVersion': 1,
+          'clientCapabilities': {
+            '_meta': {
+              'codelab': {
+                'usage': {'version': 1},
+              },
+            },
+          },
+        });
+
+        final caps = init['agentCapabilities']! as Map<String, Object?>;
+        final codelab = (caps['_meta']! as Map<String, Object?>)['codelab'];
+        expect(
+          codelab,
+          containsPair('usage', {'version': 1}),
+          reason: transport,
+        );
+      }
+    });
   });
 }

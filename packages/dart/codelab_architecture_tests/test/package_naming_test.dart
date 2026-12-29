@@ -110,4 +110,12 @@ void main() {
       'package:codelab_acp_protocol/',
     ]);
   });
+
+  test('the process termination package is a workspace member (ADR-0002)', () {
+    expect(members, contains('packages/dart/codelab_process'));
+    expect(
+      packageName(root, 'packages/dart/codelab_process'),
+      'codelab_process',
+    );
+  });
 }

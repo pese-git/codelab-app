@@ -8,6 +8,7 @@ library;
 
 import '../llm/messages.dart';
 import '../util/logger.dart';
+import 'command_display.dart';
 import 'records.dart';
 import 'session_store.dart';
 import 'tree.dart';
@@ -50,7 +51,26 @@ SessionSummary summarize(SessionSnapshot snapshot, {Logger? logger}) {
         snapshot.records.lastOrNull?.timestamp ?? snapshot.header.created,
     messageCount: count,
     lastTurnFailed: lastAnswer?.stopReason == StopReason.error,
+    archived: isArchived(snapshot),
   );
+}
+
+/// Текущий признак архива журнала: последняя запись `custom
+/// codelab.archived` с булевым `archived` (latest-wins), без неё — `false`.
+///
+/// Почему по всем записям файла, а не по ветке до листа: признак относится к
+/// сессии целиком, а не к ветке истории; запись с неразборчивыми данными
+/// пропускается, действует предыдущая (fail-safe: порча не прячет сессию).
+bool isArchived(SessionSnapshot snapshot) {
+  for (final record in snapshot.records.reversed) {
+    if (record case CustomRecord(
+      customType: archivedCustomType,
+      data: {'archived': final bool archived},
+    )) {
+      return archived;
+    }
+  }
+  return false;
 }
 
 /// Заголовок из текста пользователя: пробелы схлопнуты, не длиннее 80
@@ -68,9 +88,18 @@ String? sessionTitleFrom(String text) {
   return '${(space > 0 ? cut.substring(0, space) : cut).trimRight()}…';
 }
 
-String _firstText(SessionRecord record) =>
-    (record as MessageRecord).message.content
-        .whereType<TextContent>()
-        .map((b) => b.text)
-        .firstOrNull ??
-    '';
+/// Текст для заголовка. Развёрнутая команда шаблона даёт то, что набрал
+/// пользователь (`/<name> <args>`), как реплей, а не тело шаблона: иначе
+/// заголовок списка сессий показал бы служебный текст (agent-sessions «Поле
+/// записи command»; D8). Неизвестный источник — текст сообщения.
+String _firstText(SessionRecord record) {
+  final message = record as MessageRecord;
+  if (message.command case final command? when command.showsTyped) {
+    return command.displayText;
+  }
+  return message.message.content
+          .whereType<TextContent>()
+          .map((b) => b.text)
+          .firstOrNull ??
+      '';
+}

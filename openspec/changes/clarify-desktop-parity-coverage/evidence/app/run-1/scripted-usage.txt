@@ -1,0 +1,10 @@
+usage
+00:00 +0: an agent without the extension shows «usage: —» and no numbers
+00:03 +1: two turns: the turn and the session cost, five counters in the hint, context 85% in warning
+00:00 +0: a click on the status row opens the pane without a ledger; the Last turn block shows the turn budget
+00:03 +1: the ledger pane expands a turn to steps, rebuilds from the log and exports CSV through the port [skipped: scripted withUsage declares no ledger]
+macos
+00:00 +0: an agent without the extension shows «usage: —» and no numbers
+00:02 +1: two turns: the turn and the session cost, five counters in the hint, context 85% in warning
+00:00 +0: a click on the status row opens the pane without a ledger; the Last turn block shows the turn budget
+00:02 +1: the ledger pane expands a turn to steps, rebuilds from the log and exports CSV through the port [skipped: scripted withUsage declares no ledger]

@@ -1,0 +1,7 @@
+name = "agent-core-engineer"
+description = "Ядро Dart-агента, IO, MCP, setup, embedded и apps/codelab_agent. Задачи [agent]."
+developer_instructions = """
+Ядро Dart-агента, IO, MCP, setup, embedded и apps/codelab_agent. Задачи [agent].
+Прочитай тело .claude/agents/agent-core-engineer.md после YAML-заголовка. Следуй его границам, порядку работы и формату отчёта.
+Применяй AGENTS.md проекта и вложенные правила. Используй доступные инструменты Codex, при отсутствии MCP — локальный поиск и FVM.
+"""

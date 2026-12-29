@@ -18,7 +18,7 @@ ACP меняет только D-17 — и то необязательным ра
 | U-22 | колесо мыши в TUI, `/mouse on\|off`, следование за выводом | CLI (TUI) | §12.6.5 |
 | U-25 | запрет сна системы на время хода, `/power off\|turn\|always` | CLI | §12.6.6 |
 | U-26 | `/restart` — перезапуск агента без выхода из клиента | CLI (логика — kit) | §12.6.7 |
-| D-13 | файловый браузер проекта в сайдбаре app | app (логика — kit) | §12.6.8 |
+| D-13 | файловый браузер проекта — панель Files дока app | app (логика — kit) | §12.6.8 |
 | U-27 | модель и `effort` запоминаются по папке проекта | CLI (логика — kit) | §12.6.9 |
 | U-28 | копирование в буфер обмена: `/copy`, OSC 52, системная утилита | CLI | §12.6.10 |
 | H-08 | мысли в stderr headless-вывода (`--stream-thinking`) и признак жизни `… thinking Ns` | CLI (headless) | §12.6.11 |
@@ -33,7 +33,7 @@ ACP меняет только D-17 — и то необязательным ра
 Общие правила для всех строк:
 
 * Клиентские строки не добавляют ключей в `config.yaml` агента: настройки CLI — в `cli.yaml`
-  (§12.2.10), настройки app — в `shared_preferences` (как `codelab.recent_projects`), состояние,
+  (§12.2.10), настройки app — в `shared_preferences` (как `codelab.dock.*`), состояние,
   которое CLI пишет сам, — в отдельных файлах `~/.codelab/` (`update_state.json`,
   `cli_state.json`). Исключение — D-17: ключи `sessions.search.*` агента (agent-core-architecture
   §17.6.12) входят в реестр `SettingsRegistry` (§17.5.8, CFG-19) тем же OpenSpec change, что и
@@ -203,6 +203,8 @@ JSON-файл.
 атрибутами). `dark` и `high-contrast` используют только 16 ANSI, поэтому уважают палитру
 терминала.
 
+**Формат и разбор — общие с app** (change [`add-app-appearance-page`](../../../../openspec/changes/archive/2026-11-20-add-app-appearance-page/design.md), D2; решение пользователя 2026-11-20, Q1 (а)). Формат файла, закрытый набор ролей и правила разбора — spec `client-themes`. Разбор — чистая функция `ThemeFile.parse` в `codelab_client_core` (`lib/src/themes/`): она возвращает тему, проблемы с кодами и позициями и список незаданных ролей; текста проблем ядро не строит. Каталог и чтение файлов — порт `ThemeLibrary` ядра клиента и адаптер `IoThemeLibrary` в `codelab_client_io`. CLI строит поверх них только своё: `CliTheme.sgr`, глубину цвета, `auto` и строгость (любая проблема — ошибка, шаг 3). Контракт ниже описывает эту часть CLI; `ThemeCatalog` CLI берёт записи из `ThemeLibrary`.
+
 **Контракт.**
 
 ```dart
@@ -244,7 +246,7 @@ abstract interface class ThemeCatalog {
    }
    ```
 
-   `extends` — встроенная тема (по умолчанию `dark`); цепочки между пользовательскими темами нет.
+   `extends` — `light`, `dark` или `high-contrast` (по умолчанию `dark`); `auto` и `mono` базой не бывают: `auto` — выбор темы, а не набор цветов, а `mono` в app нечем изобразить. Цепочки между пользовательскими темами нет. В `colors` кроме токенов таблицы допустим вложенный объект `code` — палитра подсветки кода (`background`, `keyword`, `string`, `comment`, `number`, `type`, `function`, `variable`, `operator`, `attribute`; spec `client-themes`). Для строгого разбора CLI `code` — известный ключ: CLI его принимает и пока не применяет, поэтому тема app с палитрой кода в CLI загружается.
    Строгий разбор: неизвестный ключ верхнего уровня или токен, неверное значение, `name` ≠ имени
    файла → тема не загружается; печатается `Theme "<name>" is invalid: <file>:<line>:<col>
    <issue>. Using "<fallback>".`, где `fallback` — `extends` или `dark`. Файл больше 64 КиБ —
@@ -255,10 +257,12 @@ abstract interface class ThemeCatalog {
    `ResizeMsg`). В файл выбор не пишется: CLI только читает `cli.yaml` (§12.2.10); строка
    `To keep it, set display.theme: <name> in ~/.codelab/cli.yaml.` При `none` —
    `Colors are disabled (NO_COLOR or non-TTY output).`
-5. Тема CLI не управляет app. У codelab-app свой каталог тем (D-20): те же роли цветов и тот же
-   формат файла `~/.codelab/themes/<name>.json`, плюс палитра подсветки кода для
-   `AcpCodeTheme` (§12.3). Встроенные `light` и `dark` в app — стандартная тема Fluent своего
-   режима.
+5. Тема CLI не управляет app, выбор у каждого клиента свой (app — `shared_preferences`, CLI —
+   `display.theme`), а каталог `~/.codelab/themes/` и формат файла общие (spec `client-themes`).
+   Палитра подсветки кода `colors.code` идёт в `CodeLabCodeTheme` app (§12.3). Роли `status_bg` и `approval_border` app разбирает, но не применяет: статус-строка TUI есть только у CLI, а акцентной рамки блока одобрения в app нет (change `lighten-approval-block`; решение пользователя Q8 change `add-app-appearance-page`). Встроенные `light` и
+   `dark` в app — стандартная тема Fluent своего режима, `high-contrast` — тёмная тема с явной
+   палитрой (change `add-app-appearance-page`, D6). App помнит тему светлого и тему тёмного режима,
+   «Mode» (`Light`, `Dark`, `Match system`) выбирает действующую (Q2 (а)).
 6. **Расхождение с CLI: разбор темы в app нестрогий.** Это сознательное решение, а не пробел:
 
    | Случай | CLI (U-18, шаг 3) | app (D-20) |
@@ -387,9 +391,13 @@ flowchart TD
    по каналу. Меньший → `staleManifest` (защита от подсовывания старого подписанного манифеста).
    Версия ≤ текущей → «уже последняя», кроме `--version` с `--allow-downgrade`.
 4. **Артефакт** по `target` (`macos-arm64`, `macos-x64`, `linux-x64`, `linux-arm64`,
-   `windows-x64`); нет — `noArtifact`. Загрузка во временный файл
+   `windows-x64`, `windows-arm64`); нет — `noArtifact`. Загрузка во временный файл
    `<папка бинаря>/.codelab-update-<random>` (та же файловая система — rename атомарен); размер
-   сверх `size` обрывает загрузку.
+   сверх `size` обрывает загрузку. `target` — платформа запущенного бинаря (`Abi.current()`), а
+   не ОС: x64-`codelab`, однажды поставленный на ARM-ПК с Windows, обновляется x64-артефактом.
+   Переход на `windows-arm64` — переустановка скриптом, который определяет архитектуру ОС
+   (§12.7.5, шаг 1); `codelab update` архитектуру по ОС не выбирает (change
+   `add-windows-arm64-release`, D8, решение Q10).
 5. **Проверки по порядку:** длина = `size`; SHA-256 = `sha256`; подпись ed25519 над
    `"codelab-artifact-v1\n<target>\n<version>\n<sha256>"` тем же ключом, что манифест. Подпись
    связывает файл с платформой и версией: артефакт другой платформы или версии не проходит.
@@ -638,6 +646,12 @@ sequenceDiagram
 
 В headless `/restart` не существует (промпт уходит как текст).
 
+**App до `restart()`.** Пока `ClientWorkspace.restart` не реализован, строка «Restart agent» страницы
+настроек «Connection» вызывает `reconnect()` тем же профилем, как «Restart agent» диалога переноса
+секретов. Отмены хода через `session/cancel` в этом режиме нет: ход прерывается заменой транспорта,
+очередь сохраняется (design.md change `add-app-settings-shell`, D9). После этого раздела кнопка
+переходит на `restart()` без изменения UI.
+
 **Как проверить.** `cli/restart-reloads-session` (`test/e2e/restart_reloads_session_test.dart`;
 критерий: «клиент завершает процесс внешнего агента (или пересоздаёт встроенный), подключается
 заново и загружает активную сессию через `session/load`; идущий ход сначала отменяется»):
@@ -651,25 +665,36 @@ SIGKILL; поздние события старого поколения отб�
 
 ## 12.6.8. Файловый браузер проекта в app (D-13)
 
-**Назначение.** Панель «Files» дока инструментов (§12.3, A13, шаг 0) показывает дерево рабочей папки сессии в фокусе с
-учётом `.gitignore`; файл можно открыть для просмотра только на чтение и вставить в композер как
-упоминание. Браузер видит только `cwd` сессии; это чтение клиента, не инструмент агента, поэтому
-одобрений не требует, но подчиняется той же границе рабочей папки, что ACP `fs/*` в app
-(AGENTS.md §10).
+**Назначение.** Панель «Files» дока инструментов (§12.3, A13, шаг 0) показывает дерево рабочей
+папки сессии в фокусе; файл можно открыть для просмотра только на чтение. Браузер видит только
+`cwd` сессии (без сессии — папку выбранного проекта). Это чтение клиента, не инструмент агента и
+не ACP `fs/*`: одобрений не требует, но подчиняется границе рабочей папки (AGENTS.md §10), причём
+более строгой, чем лексическая проверка `fs/*` в app: по realpath и до чтения. Поведение и
+итерации задаёт OpenSpec change
+[`add-file-preview-and-tree`](../../../../openspec/changes/archive/2026-11-22-add-file-preview-and-tree/)
+(требования — `specs/workspace-file-browser/spec.md`, решения пользователя 2026-11-11 Q1–Q16 и
+D1–D13 — `design.md`). Итерации 3–5 выделены 2026-11-23 в change
+[`add-file-tree-ignore-watch-follow`](../../../../openspec/changes/add-file-tree-ignore-watch-follow/).
+
+**Где панель есть.** Только когда папка сессии на этой машине: встроенный агент и stdio-профиль
+(`sessionFolderIsLocal`, `apps/codelab_desktop/lib/features/workbench/application/`; тот же
+предикат использует панель Terminal, A16). Для WebSocket-профилей, в web и на устройствах без
+локальной папки панель не предлагается (A13, шаг 6); «Import from Files…» — этап 10 (§12.8).
 
 **Размещение.**
 
 | Компонент | Пакет / путь | Слой | Ответственность |
 |---|---|---|---|
+| `ProjectFiles` (порт), `ProjectEntry`, `DirectoryListing`, `FilePreview`, `ProjectFilesFailure`; `normalizeRelativePath`, `classifyPreview`, `isMaybeSecretFileName`, `relativeToRoot` | `codelab_client_core/lib/src/files/` | чистый Dart | контракт чтения папки и файла; правила пути, двоичного и большого файла, имён секретов |
 | `GitIgnoreMatcher`, `IgnoreStack` | `codelab_client_core/lib/src/files/` | чистый Dart | правила `.gitignore`; общие с дополнением путей CLI (§12.2.8, шаг 3) |
-| `ProjectFiles` (порт), `ProjectEntry`, `FilePreview`, `ProjectFilesFailure` | `codelab_client_core/lib/src/files/` | чистый Dart | контракт чтения папки, файла и наблюдения |
-| `IoProjectFiles` | `codelab_client_io/lib/src/files/` | `dart:io` | realpath, перечисление, чтение, `Directory.watch` |
-| `ProjectTreeState`, `ProjectFilesCubit` | `apps/codelab_desktop/lib/features/project_files/application/` | application | раскрытые папки, плоский список видимых строк, предпросмотр |
-| `AcpFileTree`, `AcpFileTreeRowData`, `AcpFilePreview` | `codelab_ui/lib/src/organisms/`, `models/` | ui_kit | виртуализированное дерево, просмотр с подсветкой (`AcpCodeHighlighter`, §12.3) |
-| `ProjectFilesPane` | `.../project_files/presentation/` | presentation | панель «Files» дока инструментов (дерево сверху, предпросмотр снизу), связь с `ComposerCubit` |
+| `IoProjectFiles` | `codelab_client_io/lib/src/files/` | `dart:io` | realpath, граница, перечисление, чтение, `Directory.watch` |
+| `ProjectTreeState`, `ProjectFilesCubit` | `apps/codelab_desktop/lib/features/project_files/application/` | application | раскрытые папки, плоский список видимых строк, просмотр, Following |
+| `CodeLabFileTree`, `CodeLabFileTreeRowData`, `CodeLabFilePreview` | `codelab_ui/lib/src/organisms/` | ui_kit | виртуализированное дерево, просмотр с номерами строк (подсветка — `CodeLabCodeHighlighter` после change `add-desktop-markdown`) |
+| `ProjectFilesPane` | `.../project_files/presentation/` | presentation | панель «Files» дока: дерево сверху, просмотр снизу, «Refresh» |
 
 `IoProjectFiles` регистрируется в `app/app_scope.dart` (cherrypick), как
-`IoTextFileIo`; виджеты к файловой системе не обращаются (AGENTS.md §6, §11).
+`IoTextFileIo`; виджеты к файловой системе не обращаются (AGENTS.md §6, §11), `dart:io` в
+`features/project_files/` запрещает сторож.
 
 ```mermaid
 flowchart LR
@@ -681,19 +706,19 @@ flowchart LR
         PC["ProjectFilesCubit<br/>expanded, rows, preview"]
     end
     subgraph WB["workbench / application"]
-        CC["ComposerCubit"]
-        AS["ActiveSessionCubit<br/>cwd активной сессии"]
+        AS["ActiveSessionCubit<br/>cwd и места вызовов"]
+        LC["LayoutCubit<br/>док"]
     end
     subgraph UI["codelab_ui + presentation"]
-        FT["AcpFileTree"]
-        FP["AcpFilePreview"]
+        FT["CodeLabFileTree"]
+        FP["CodeLabFilePreview"]
     end
-    AS -- "cwd" --> PC
+    AS -- "cwd, locations" --> PC
     PC -- "list, read, watch" --> PF
     PF --> GI
     PC --> FT
     PC --> FP
-    FT -- "Insert as mention" --> CC
+    PC -- "Open file" --> LC
 ```
 
 **Контракт.**
@@ -704,16 +729,16 @@ final class ProjectEntry {
   final String relativePath;            // POSIX-разделители, от корня
   final String name;
   final ProjectEntryKind kind;          // file | directory | symlinkOutside | other
-  final bool ignored;                   // по IgnoreStack
+  final bool ignored;                   // по IgnoreStack (итерация .gitignore)
   final int? size;
 }
 final class DirectoryListing {
   final String relativeDir;
-  final List<ProjectEntry> entries;     // папки, затем файлы; по имени без учёта регистра
+  final List<ProjectEntry> entries;     // папки, затем файлы; по имени без учёта регистра; без .git
   final int omitted;                    // сверх maxEntries
 }
 sealed class FilePreview {}
-final class TextPreview extends FilePreview { final String text; final bool truncated; }
+final class TextPreview extends FilePreview { final String text; }
 final class BinaryPreview extends FilePreview { final int size; }
 final class TooLargePreview extends FilePreview { final int size; }
 
@@ -722,7 +747,7 @@ final class ProjectFilesFailure implements Exception {
   final ProjectFilesFailureKind kind; final String relativePath; }
 
 abstract interface class ProjectFiles {
-  Future<String> canonicalRoot(String cwd);                         // realpath(cwd)
+  Future<String> canonicalRoot(String folder);                      // realpath(folder)
   Future<DirectoryListing> list(String root, String relativeDir,
       {required IgnoreStack ignore, int maxEntries = 5000});
   Future<FilePreview> read(String root, String relativePath, {int maxBytes = 1 << 20});
@@ -731,70 +756,132 @@ abstract interface class ProjectFiles {
 
 // apps/codelab_desktop/lib/features/project_files/application/project_files_cubit.dart
 final class ProjectTreeState {
-  final ProjectTreeStatus status;       // явный автомат: noSession | unavailable(reason) | loading | ready
+  final ProjectTreeStatus status;       // явный автомат: noFolder | unavailable(reason) | loading | ready
   final String? root;
   final Set<String> expanded;           // relativeDir
-  final List<AcpFileTreeRowData> rows;  // плоский список видимых строк (depth, name, kind, ignored)
+  final List<CodeLabFileTreeRowData> rows; // плоский список видимых строк (depth, name, kind, ignored)
   final String? selected;
-  final FilePreviewState preview;       // none | loading(path) | shown(path, FilePreview) | failed(path, kind)
+  final FilePreviewState preview;       // none | loading(path) | shown(path, FilePreview, line?) | failed(path, kind)
   final bool showIgnored;
+  final bool following;
 }
 ```
 
+Члены порта и состояния появляются в коде вместе со своей итерацией change (`ignore`, `ignored`,
+`showIgnored` — `.gitignore`; `watch` — наблюдение; `following` — Following), без заглушек.
+
 **Алгоритм.**
 
-1. **Корень.** При смене активной сессии `root = canonicalRoot(session.cwd)`. Папки нет на этой
-   машине (WebSocket-агент) → `unavailable`: «The session folder is not on this computer.».
-   Состояние дерева (раскрытые папки) хранится по сессии в памяти Cubit-а.
-2. **Граница рабочей папки** — в `IoProjectFiles` для каждой операции: путь с `\0`, абсолютный
-   или со сегментом `..` после нормализации → `invalidPath`; `realpath(root/rel)` должен быть
-   равен `root` или начинаться с `root + separator`, иначе `outsideRoot`. Символическая ссылка с
-   целью вне корня перечисляется как `symlinkOutside` (значок ↗), не раскрывается, не
-   открывается и не вставляется. Проверка выполняется до чтения содержимого.
+1. **Корень.** `root = canonicalRoot(folder)`, где `folder` — `cwd` сессии в фокусе, а без
+   сессии и для сессии `detached` (осталась от прежнего соединения, например WebSocket) или
+   `notLoaded` (есть у агента, но не открыта) — папка выбранного проекта (решения пользователя 2026-11-11,
+   Q13, Q17). Нет ни того, ни другого — `noFolder`; папки нет на диске — `unavailable`: «The
+   project folder does not exist.»; прочий отказ — «The project folder cannot be read.». Если
+   `cwd` сессии вне папки проекта, дерево работает от `cwd`, а над ним — абсолютный корень с
+   пометкой «outside the project folder»; «вне» определяется по realpath (корень против
+   кэшированного `canonicalRoot` папки проекта: равен или начинается с него и разделителя;
+   неразрешимая папка проекта — тоже «вне»), абсолютный путь только в UI, в логах выше debug его
+   нет (Q18). Пока панель недоступна (WebSocket-профиль), порт не вызывается; при возврате
+   доступности корень перечитывается. Один `ProjectFilesCubit` на окно: создаётся при первом показе Files, закрывается с
+   окном. Раскрытые папки и выбранный файл хранятся по корню в памяти Cubit-а. Результат `list` или `read`, пришедший после смены файла
+   или корня, отбрасывается по номеру запроса.
+2. **Граница рабочей папки** — для каждой операции. Сначала лексически, до обращения к диску:
+   путь с `\0`, абсолютный или с `..`, поднимающимся выше корня, → `invalidPath`
+   (`normalizeRelativePath` kit, платформенно-независимо; `..` внутри пути вычисляется). Адаптер
+   `IoProjectFiles` проверяет путь лексически вместе со склейкой в стиле текущей ОС: на Windows
+   сегменты с `\` или `:` → `invalidPath`. Затем `realpath(root/rel)` должен быть равен `root`
+   или начинаться с `root + separator`, иначе `outsideRoot`. Если цель не разрешается (любая
+   ошибка разрешения: нет файла, ENOTDIR, EACCES, ELOOP), путь проходится от корня без перехода по
+   ссылкам: ссылка, чей realpath не разрешается или разрешается вне корня, либо ближайший
+   разрешимый предок вне корня → `outsideRoot`, иначе — исходная ошибка (`notFound`,
+   `unreadable`). Битая ссылка наружу и ссылка на существующую цель вне корня неразличимы
+   (решение пользователя 2026-11-11, Q16). `list` файла и
+   `read` папки → `unreadable`; битая ссылка, FIFO и сокет перечисляются как `other`. Символическая ссылка с целью вне корня перечисляется как `symlinkOutside`
+   (значок ↗), не раскрывается и не открывается. Проверка выполняется до чтения содержимого.
+   Подмена ссылки между проверкой и открытием (TOCTOU) — принятый остаточный риск (design.md
+   change, Risks).
 3. **Перечисление** — лениво: только корень и раскрытые папки, без рекурсии; не больше 5000
-   записей на папку (строка «… N more»). Скрытые записи показываются; `.git` — никогда.
-4. **`.gitignore`.** `IgnoreStack` = правила `.git/info/exclude` корня + `.gitignore` каждой
-   папки на пути (загружаются при перечислении папки, файл ≤ 256 КиБ). Поддерживаются `#`, `!`,
-   `/` в начале и конце, `*`, `?`, `**`, классы `[…]`, `\` перед `#` и `!`; глобальный
-   `core.excludesFile` не читается. Игнорируемые записи по умолчанию скрыты; переключатель
-   «Show ignored files» показывает их приглушёнными.
+   записей на папку (строка «… N more»). Скрытые записи показываются; `.git` — никогда. Кнопка
+   «Refresh» перечитывает раскрытые папки и выбранный файл.
+4. **`.gitignore`** (итерация после первой версии). `IgnoreStack` = правила `.git/info/exclude`
+   корня + `.gitignore` каждой папки на пути (загружаются при перечислении папки, файл ≤ 256 КиБ).
+   Поддерживаются `#`, `!`, `/` в начале и конце, `*`, `?`, `**`, классы `[…]`, `\` перед `#` и
+   `!`; глобальный `core.excludesFile` не читается. Игнорируемые записи по умолчанию скрыты;
+   переключатель «Show ignored files» показывает их приглушёнными. В первой версии скрыт только
+   `.git`.
 5. **Виртуализация.** `rows` — плоский обход раскрытых папок (пересчитывается только поддерево
-   изменённой папки); `AcpFileTree` — `ListView.builder` с фиксированной высотой строки 24, ключи
+   изменённой папки); `CodeLabFileTree` — `ListView.builder` с фиксированной высотой строки 24, ключи
    `file-tree-row-<relativePath>`. Клавиатура: ↑/↓ — выбор, → / ← — раскрыть или свернуть, Enter —
-   просмотр, `Alt+Enter` (macOS — `Option+Enter`) — вставить упоминание (Cmd/Ctrl+Enter занят
-   одобрением, DSK-18).
-6. **Наблюдение.** На каждую раскрытую папку — `Directory(path).watch()` без рекурсии (работает
-   одинаково на macOS, Linux и Windows); события склеиваются за 200 мс и вызывают повторное
-   `list` этой папки; изменение `.gitignore` пересобирает правила её поддерева. Не больше 256
-   наблюдаемых папок: дальше — кнопка «Refresh». Ошибка наблюдения → строка «Changes are not
-   tracked» и кнопка «Refresh». Подписки отменяются при сворачивании, смене сессии и `close()`
-   Cubit-а (AGENTS.md §9).
-7. **Просмотр** — панель на месте инспектора, только чтение: NUL в первых 8 КиБ → «Binary file
+   просмотр.
+6. **Наблюдение** (итерация после первой версии; до неё — только «Refresh»). На корень и каждую
+   раскрытую папку — `dart:io Directory(path).watch(recursive: false)` (работает одинаково на macOS,
+   Linux и Windows; не `package:watcher` — он рекурсивен и сам диффит, дублируя `_loadDirectory` и
+   не ложась на по-папочный лимит; прецедент узкой обёртки — `config_watcher.dart`, решение D5
+   change `add-file-tree-ignore-watch-follow`). Порт `watch` отдаёт web-безопасный сигнал «эта папка
+   изменилась» (относительный путь папки `Stream<String>`), а не `FileSystemEvent`. События
+   склеиваются за 200 мс и вызывают повторное `list` этой папки; изменение `.gitignore` пересобирает
+   правила её поддерева. Не больше настраиваемого лимита наблюдаемых папок (настройка
+   `codelab.file_browser.watch_limit`, по умолчанию 256, предел [1, 1024], решение D6; корень входит
+   в счёт): сверх лимита или при исчерпании нативных хэндлов ОС (`inotify` на Linux) — кнопка
+   «Refresh». Ошибка наблюдения →
+   строка «Changes are not tracked» и кнопка «Refresh». Подписки и их таймеры склейки отменяются
+   при сворачивании, смене корня и `close()` Cubit-а; пока вкладка Files скрыта, но окно живо,
+   наблюдение продолжается (AGENTS.md §9). **Живое превью** (решение 2026-12-09): наблюдение
+   нерекурсивно, поэтому правка содержимого открытого файла приходит как изменение его папки, а
+   перечень записей папки при этом не меняется. Поэтому, если склеенный сигнал пришёл для папки
+   выбранного файла, Cubit отдельной веткой (помимо `list` дерева) перечитывает просмотр тем же
+   путём, что при выборе (номер `read`, поколение, защита от поздних результатов), но без
+   промежуточного состояния загрузки и с сохранением прокрутки и подсветки строки; повторное
+   чтение с тем же содержимым просмотр не меняет. Папка выбранного файла держится под наблюдением,
+   пока файл выбран (в счёт 256), даже если её свернули — сворачивание не снимает выбор и просмотр;
+   если наблюдать нельзя из-за лимита 256 — просмотр обновляется только по «Refresh». Удаление или
+   недоступность открытого файла переводит просмотр в `notFound` с сохранением выбора.
+7. **Просмотр** — нижняя часть панели Files, только чтение: NUL в первых 8 КиБ → «Binary file
    (N KB)»; больше 1 МиБ → «File too large to preview (N MB)»; иначе UTF-8 с заменой неверных
-   байт, подсветка по расширению (`AcpCodeHighlighter`, токенизация вне UI-изолята при > 2000
-   строк), виртуализированные строки. Устаревший результат (выбран другой файл) отбрасывается.
-8. **Упоминание.** Действие «Insert as mention» (контекстное меню, `Alt+Enter`, перетаскивание
-   строки в композер) вызывает `ComposerCubit.insertMention(relativePath)`: в позицию курсора
-   вставляется `@<path>` (`@"<path>"` при пробелах, как §12.2.8) и добавляется
-   `FileAttachment(path, origin: AttachmentOrigin.mention)` (§12.1.1), если такого пути ещё нет
-   среди вложений. Дальше — обычный путь D-12: `PromptContentBuilder.build` решает, уйдёт ли
-   файл `resource_link` или встроенным `resource`; предупреждение `maybeSecret` для `.env`
-   работает как есть. Папка вставляется только текстом `@<path>/` без вложения.
+   байт, номера строк, виртуализированные строки (`classifyPreview` kit). Подсветка по
+   расширению и markdown-вид — через `CodeLabCodeHighlighter` и `CodeLabMarkdown` после change
+   `add-desktop-markdown`; картинки — позже; HTML — только исходным текстом. Устаревший результат
+   (выбран другой файл) отбрасывается. Над просмотром — относительный путь файла от корня и
+   действие «Copy path»: в буфер обмена уходит только этот относительный путь, не содержимое и не
+   абсолютный путь (решение пользователя 2026-11-11, Q14).
+8. **Файлы с секретами** (решения пользователя 2026-11-11, Q3, Q15). Имя по шаблонам `.env*`,
+   `*.pem`, `*.key`, `id_*` без учёта регистра (`isMaybeSecretFileName` kit — то же правило, что `maybeSecret`
+   §12.1.7) → содержимое показывается как есть, над ним предупреждение «This file may contain
+   secrets.». Содержимое любого файла не попадает в логи, диагностику, события и снимок рабочего
+   места.
+9. **«Open file» и Following.** Строка вызова инструмента с местом (`locations`, ACP
+   `ToolCallLocation`: абсолютный `path` и необязательный `line`) внутри корня предлагает «Open
+   file»: панель Files открывается, папки до файла раскрываются, файл читается с диска, просмотр
+   прокручивается к `line` и подсвечивает строку. Диапазона строк ACP не определяет, и клиент его
+   не выводит. Просмотра вывода инструмента нет: правки показывает панель Diff (D-07).
+   Переключатель Following (по умолчанию выключен, не сохраняется) ведёт просмотр к каждому
+   новому месту хода сессии в фокусе, только пока ход идёт; ручной выбор файла выключает его.
+10. **Упоминание** — после D-12 (решение пользователя 2026-11-11, Q12): действие «Insert as
+    mention» (контекстное меню, `Alt+Enter` — Cmd/Ctrl+Enter занят отправкой, DSK-18 —
+    перетаскивание строки в композер) вызовет `ComposerCubit.insertMention(relativePath)`: в
+    позицию курсора вставляется `@<path>` (`@"<path>"` при пробелах, как §12.2.8) и добавляется
+    `FileAttachment(path, origin: AttachmentOrigin.mention)` (§12.1.1), если такого пути ещё нет
+    среди вложений; дальше — обычный путь D-12 (`PromptContentBuilder.build`, предупреждение
+    `maybeSecret`). Папка вставляется только текстом `@<path>/` без вложения.
 
-**Настройки app** (`shared_preferences`, как `codelab.recent_projects`): `codelab.sidebar.tab`
-(`sessions` | `files`, по умолчанию `sessions`), `codelab.file_browser.show_ignored` (`false`).
+**Настройки app** (`shared_preferences`, как `codelab.dock.*`):
+`codelab.file_browser.show_ignored` (`false`, с итерацией `.gitignore`). Набор открытых панелей
+дока, включая Files, хранит `LayoutCubit` под `codelab.dock.*`; отдельного ключа вкладки
+сайдбара нет — сайдбар остаётся списком сессий.
 
-**Как проверить.** Widget-тест дерева файлов (критерий: «widget-тест дерева файлов»)
-`apps/codelab_desktop/test/features/project_files/project_files_tab_test.dart` на фальшивом
-`ProjectFiles`: дерево без записей из `.gitignore`, «Show ignored» показывает их; раскрытие папки
-вызывает один `list`; 10 000 файлов — построено не больше видимых строк + запаса;
-«Insert as mention» → в композере `@lib/a.dart` и чип `composer-attachment-chip-…`; событие
-`watch` → новая строка без перезагрузки дерева; `symlinkOutside` не раскрывается. Плюс
-`packages/flutter/codelab_ui/test/acp_file_tree_test.dart` (отрисовка, клавиатура),
-`packages/dart/codelab_client_core/test/files/gitignore_matcher_test.dart` (таблица правил
-`.gitignore`, включая `!` и `**`), `packages/dart/codelab_client_io/test/files/io_project_files_test.dart`
-(временная папка: ссылка наружу → `outsideRoot`; `../` → `invalidPath`; бинарный и большой
-файл; событие наблюдения).
+**Как проверить.** Widget-тесты панели (критерий: «widget-тест дерева файлов»)
+`apps/codelab_desktop/test/features/project_files/project_files_pane_test.dart` и
+`project_files_cubit_test.dart` на фальшивом `ProjectFiles`: раскрытие папки вызывает один
+`list`; 10 000 файлов — построено не больше видимых строк + запаса; `symlinkOutside` не
+раскрывается; поздний `read` отброшен; «Copy path» кладёт в буфер относительный путь; нет панели для WebSocket-профиля; `.env` показан с
+предупреждением, журнал без содержимого; затем — дерево без записей из `.gitignore` и «Show
+ignored»; событие `watch` → новая строка без перезагрузки дерева; «Open file» у `line`;
+Following. Плюс `packages/flutter/codelab_ui/test/codelab_file_tree_test.dart` и
+`codelab_file_preview_test.dart` (отрисовка, клавиатура, состояния),
+`packages/dart/codelab_client_core/test/files/` (`project_files_rules_test.dart`;
+`gitignore_matcher_test.dart` — таблица правил `.gitignore`, включая `!` и `**`),
+`packages/dart/codelab_client_io/test/files/io_project_files_test.dart` (временная папка: ссылка
+наружу → `outsideRoot`; `../` → `invalidPath`; бинарный и большой файл; событие наблюдения).
 
 ## 12.6.9. Модель, запомненная по папке проекта (U-27)
 
@@ -1560,8 +1647,9 @@ U-27, U-28, H-08 не добавляют; D-17 добавляет `sessions.sear
 14. **UX-14.** Слой проекта `cli.yaml` не задаёт `shell.command`, `update.channel`,
     `update.base_url`.
 15. **UX-15.** Файловый браузер не читает и не показывает содержимое за пределами
-    `realpath(cwd)` сессии: проверка границы выполняется до чтения, ссылки наружу не
-    раскрываются и не вставляются.
+    realpath корня (папки сессии в фокусе или выбранного проекта): проверка границы выполняется
+    до чтения, ссылки наружу не раскрываются, не открываются и не вставляются; содержимое файлов
+    не попадает в логи и диагностику.
 16. **UX-16.** Файловый браузер не перечисляет папки рекурсивно: читаются только корень и
     раскрытые папки, не больше 5000 записей на папку; все подписки `watch` отменяются при
     сворачивании, смене сессии и закрытии Cubit-а.
@@ -1676,7 +1764,7 @@ U-27, U-28, H-08 не добавляют; D-17 добавляет `sessions.sear
   запусками: восстановление набора сессий — это уже рабочее пространство app (§12.3), а CLI
   остаётся предсказуемым — один запуск, одна стартовая сессия.
 * **Ctrl+G, Alt+цифра и команды.** Ctrl+G свободен в реестре и в терминалах (Ctrl+S и Ctrl+Q
-  заняты потоком XON/XOFF, Ctrl+O — мысли, Ctrl+T — доска задач). Alt+цифра — как вкладки
+  заняты потоком XON/XOFF, Ctrl+O — мысли, Ctrl+T — список задач). Alt+цифра — как вкладки
   терминалов и браузеров; Alt+стрелки не взяты, потому что macOS-терминалы шлют их как
   перемещение по словам. Для терминалов, где сочетания неразличимы, работают `/switch` и `/close`.
 
@@ -1738,13 +1826,13 @@ U-27, U-28, H-08 не добавляют; D-17 добавляет `sessions.sear
 8. **`09-12-stage-7-embedded.md`**: `EmbeddedTransportResolver` реализует
    `TerminatingTransportResolver` (`terminate` = `_running?.dispose()`).
 9. **`12-3-desktop-display.md` §12.3.2**, таблица компонентов — добавить строки таблицы
-   «Размещение» §12.6.8 (`AcpFileTree`, `AcpFilePreview`, `ProjectFilesCubit`,
-   `ProjectFilesTab`); ключи тестов — `file-tree-row-<relativePath>`, `file-tree-show-ignored`,
+   «Размещение» §12.6.8 (`CodeLabFileTree`, `CodeLabFilePreview`, `ProjectFilesCubit`,
+   `ProjectFilesPane`); ключи тестов — `file-tree-row-<relativePath>`, `file-tree-show-ignored`,
    `file-preview`.
 10. **`12-4-first-run-and-settings.md` §12.4.9**, абзац про экран настроек: «Страница «General» в
-    app дополнительно показывает клиентские настройки `codelab.sidebar.tab` и
-    `codelab.file_browser.show_ignored` (`shared_preferences`, §12.6.8); `SettingsRegistry` их не
-    содержит.»
+    app дополнительно показывает клиентскую настройку `codelab.file_browser.show_ignored`
+    (`shared_preferences`, §12.6.8); `SettingsRegistry` её не содержит.» (Ключ
+    `codelab.sidebar.tab` снят change `add-file-preview-and-tree`: Files — панель дока.)
 11. **Ядро** (`agent-core/15-configuration.md`, `17-5-agent-setup.md` §17.5.6/§17.5.8,
     `10-…`, `05`, `08`, `12`, `13`, `14`): изменений нет — новых ключей `config.yaml`, событий,
     полей журнала, методов ACP и фикстур протокола раздел не вводит; реестр CFG-19 полон без
@@ -1757,7 +1845,7 @@ U-27, U-28, H-08 не добавляют; D-17 добавляет `sessions.sear
     * U-25: дописать `; спецификация — dart-agent-and-clients §12.6.6`;
     * U-26: дописать `; спецификация — dart-agent-and-clients §12.6.7`;
     * D-13: `widget-тест дерева файлов` →
-      `widget-тест дерева файлов (\`project_files_tab_test.dart\`); спецификация — dart-agent-and-clients §12.6.8`.
+      `widget-тест дерева файлов (\`project_files_pane_test.dart\`); спецификация — dart-agent-and-clients §12.6.8`.
 13. **U-27, U-28, H-08, D-17** — правки других разделов: `09-11` (флаги `--stream-thinking`,
     `--no-stream-thinking`; команды `/copy`, `/copy code [n]`, `/model --forget`, `/sessions` с
     фильтром; E2E 6.10), `12-2` (§12.2.7 `CopyCmd`/`CopyResultMsg`, режим выбора; §12.2.9 действия
@@ -1769,7 +1857,7 @@ U-27, U-28, H-08 не добавляют; D-17 добавляет `sessions.sear
     включая `ShellOutputAttachment` в kit), `add-cli-themes` (U-18), `add-cli-self-update`
     (U-20, включая зависимость `package:cryptography` по §7а и формат манифеста),
     `add-tui-mouse` (U-22), `add-cli-power-assertion` (U-25), `add-agent-restart` (U-26, API kit),
-    `add-project-file-browser` (D-13, порт kit, feature `project_files`),
+    `add-file-preview-and-tree` (D-13, порт kit, feature `project_files`),
     `add-folder-model-memory` (U-27), `add-cli-clipboard-copy` (U-28),
     `add-headless-stream-thinking` (H-08), `add-session-search` (D-17: фильтр kit, UI app,
     расширение `_codelab/session/search` с capability `sessionSearch` и ключами

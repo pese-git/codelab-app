@@ -2,6 +2,11 @@ import '../host/host_profile.dart';
 import '../mcp/mcp_connector.dart';
 import '../mcp/mcp_tool_name.dart';
 import '../permissions/modes.dart';
+import '../project/project_context.dart';
+import '../skills/catalog_entries.dart';
+import '../skills/skill_catalog.dart';
+import '../skills/skills_config.dart' show defaultSkillsCatalogMaxChars;
+import '../tools/tasks/task_list.dart' show TaskItem;
 import '../tools/truncate.dart';
 import 'prompts.g.dart';
 import 'template.dart';
@@ -16,8 +21,9 @@ import 'template.dart';
 /// Как использовать: сессия собирает значение при создании и при смене
 /// режима. [profile] — уже суженный профиль: секции выключенных capability в
 /// промпт не входят (HOST-4). [toolNames] — итоговый набор инструментов
-/// сессии. Поля MCP, контекста проекта и переопределений добавят этапы 8 и
-/// после MVP.
+/// сессии. [mcpServers] и [projectContext] входят в промпт секциями `mcp` и
+/// `project_context`; [agentProfile] — секцией `agent_profile` (шаг 10b);
+/// переопределения добавят этапы после MVP.
 final class PromptInputs {
   PromptInputs({
     required this.cwd,
@@ -27,8 +33,14 @@ final class PromptInputs {
     required this.profile,
     required Set<String> toolNames,
     List<McpServerSummary> mcpServers = const [],
+    this.projectContext,
+    this.agentProfile,
+    this.subagent,
+    List<SkillDefinition> skills = const [],
+    this.skillsCatalogMaxChars = defaultSkillsCatalogMaxChars,
   }) : toolNames = Set.unmodifiable(toolNames),
-       mcpServers = List.unmodifiable(mcpServers);
+       mcpServers = List.unmodifiable(mcpServers),
+       skills = List.unmodifiable(skills);
 
   final String cwd;
 
@@ -46,6 +58,31 @@ final class PromptInputs {
   /// хотя бы одним инструментом (PR-6; design.md change
   /// `add-agent-mcp-client`, D12).
   final List<McpServerSummary> mcpServers;
+
+  /// Инструкции проекта, собранные `assembleProjectContext` (design.md change
+  /// `add-agent-project-files`, D5); `null` или пустой список — секции
+  /// `project_context` нет, промпт побайтово прежний (PR-3).
+  final ProjectContext? projectContext;
+
+  /// Выбранный агент сессии: имя и тело определения (design.md change
+  /// `add-agent-project-files`, D11); `null` — агент `default`, секции нет и
+  /// промпт побайтово прежний (PR-3). Тело вставляется как значение и шаблоном
+  /// не обрабатывается (§11.4).
+  final ({String name, String body})? agentProfile;
+
+  /// Тип, тело определения и назначенный пункт списка у потомка; `null` — у
+  /// корневой сессии. Даёт секции 12–14 §11.5 (change
+  /// `add-subagents-and-tasks`, D36 Т11); профиль агента сессии родителя
+  /// ребёнку не передаётся.
+  final ({String name, String body, TaskItem? task})? subagent;
+
+  /// Навыки `modelVisible` снимка каталога сессии (design.md change
+  /// `add-agent-skills`, D6, D17); порядок входа не важен — строки идут по
+  /// имени. Пусто — секции `skills.catalog` нет и промпт побайтово прежний.
+  final List<SkillDefinition> skills;
+
+  /// `skills.catalog_max_chars` сессии: бюджет строк каталога.
+  final int skillsCatalogMaxChars;
 }
 
 /// Лимит записей `ls` для секции `tools/listing`.
@@ -98,8 +135,12 @@ List<(String, String)> _sections(PromptInputs inputs) {
           'defaultTimeout': '$_defaultExecTimeout',
         }),
       ),
-    if (on(Prompts.toolsPlan))
-      (Prompts.toolsPlan.id, Prompts.toolsPlan.render({})),
+    // Секция фона называет `job_output` и `job_kill`, поэтому входит, только
+    // если они среди инструментов сессии (PR-6, add-background-jobs D2, D12).
+    if (shell && on(Prompts.toolsExecBackground))
+      (Prompts.toolsExecBackground.id, Prompts.toolsExecBackground.render({})),
+    if (on(Prompts.toolsTasks))
+      (Prompts.toolsTasks.id, Prompts.toolsTasks.render({})),
     // Шаг 9 §11.5: секция `mcp` только при включённой capability и хотя бы
     // одном сервере с инструментами, строки — в порядке регистрации.
     if (inputs.profile.isOn(HostCapability.mcp) && servers.isNotEmpty)
@@ -113,6 +154,64 @@ List<(String, String)> _sections(PromptInputs inputs) {
           ].join('\n'),
         }),
       ),
+    // Шаг 9a §11.5: каталог навыков после `mcp` и до инструкций проекта.
+    // Секция называет инструмент `skill`, поэтому входит, только если он среди
+    // инструментов сессии (PR-6), и только при включённой capability (HOST-4).
+    if (inputs.profile.isOn(HostCapability.skills) &&
+        inputs.skills.isNotEmpty &&
+        on(Prompts.skillsCatalog))
+      (
+        Prompts.skillsCatalog.id,
+        Prompts.skillsCatalog.render({
+          'entries': skillsCatalogEntries(
+            inputs.skills,
+            inputs.skillsCatalogMaxChars,
+          ).entries,
+        }),
+      ),
+    // Шаг 10 §11.5: инструкции проекта идут последними среди секций этапа:
+    // они уточняют общие правила базы, а не наоборот (D5).
+    if (inputs.projectContext case final context? when context.files.isNotEmpty)
+      (
+        Prompts.projectContext.id,
+        Prompts.projectContext.render({
+          'files': [
+            for (final file in context.files)
+              Prompts.projectContextFile.render({
+                'path': _attributeSafe(file.path),
+                'content': _escapeClosingTag(file.text),
+              }),
+          ].join('\n\n'),
+        }),
+      ),
+    // Шаг 10b §11.5: профиль агента идёт последним. База, правило ограды и
+    // секции инструментов остаются выше и не заменяются телом файла (CFG-8).
+    // Края тела обрезаются, чтобы пробелы файла не меняли границы секций.
+    if (inputs.agentProfile case final profile?)
+      (
+        Prompts.agentProfile.id,
+        Prompts.agentProfile.render({
+          'name': profile.name,
+          'body': profile.body.trim(),
+        }),
+      ),
+    // Шаги 12–14 §11.5: только у потомка — база ребёнка, профиль типа и
+    // строка назначенного пункта (D16, D36 Т11).
+    if (inputs.subagent case final child?) ...[
+      (Prompts.subagentSystem.id, Prompts.subagentSystem.render({})),
+      (
+        Prompts.subagentProfile.id,
+        Prompts.subagentProfile.render({
+          'name': child.name,
+          'body': child.body.trim(),
+        }),
+      ),
+      if (child.task case final task?)
+        (
+          Prompts.subagentTask.id,
+          Prompts.subagentTask.render({'id': task.id, 'subject': task.subject}),
+        ),
+    ],
   ];
 }
 
@@ -126,6 +225,29 @@ String composeSystemPrompt(PromptInputs inputs) =>
 List<String> systemPromptSections(PromptInputs inputs) => [
   for (final (id, _) in _sections(inputs)) id,
 ];
+
+/// Любой открывающий или закрывающий тег блока файла в тексте файла:
+/// без учёта регистра и с пробелами внутри (`< / Project-Instructions`).
+/// Так файл не закроет свой блок и не откроет чужой, выдав продолжение за
+/// текст агента (D5; приоритет 1). Собственные теги шаблона в совпадение не
+/// попадают: экранируется только содержимое файла до подстановки.
+final _blockTag = RegExp(
+  r'<\s*/?\s*project-instructions',
+  caseSensitive: false,
+);
+
+/// Экранирование на рендере, а не при сборке: это последний рубеж перед
+/// промптом, и он действует для любого [ProjectContext], в том числе
+/// собранного хостом вручную. Между `<` и остальным вставляется `\`:
+/// `</project-instructions` превращается в `<\/project-instructions`, и
+/// разбор тега ломается при любом написании.
+String _escapeClosingTag(String text) =>
+    text.replaceAllMapped(_blockTag, (m) => '<\\${m[0]!.substring(1)}');
+
+/// Значение атрибута `path`: путь приходит из дерева репозитория, и символы
+/// разметки в нём не должны выводить текст за кавычки атрибута.
+String _attributeSafe(String path) =>
+    path.replaceAll(RegExp(r'["<>\r\n]'), '_');
 
 String _date(DateTime day) =>
     '${day.year.toString().padLeft(4, '0')}-'

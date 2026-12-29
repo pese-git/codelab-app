@@ -34,6 +34,27 @@ ToolCallItem _call(String id, ToolCallStatusView status, {String? command}) =>
       ),
     );
 
+/// Вызов `exec` с одним терминалом: меняется только его вывод
+/// (change `show-terminal-output-in-tool-call`, 4.1; D11).
+ToolCallItem _execWithTerminal(String text) => ToolCallItem(
+  id: 'exec-1',
+  toolCallId: const ToolCallId('exec-1'),
+  title: 'Run',
+  details: ToolCallView(
+    kind: ToolKind.execute,
+    status: ToolCallStatusView.running,
+    command: 'npm test',
+    terminals: [
+      TerminalOutputView.available(
+        terminalId: 't1',
+        text: text,
+        truncated: false,
+        status: const TerminalStatusView.running(),
+      ),
+    ],
+  ),
+);
+
 void main() {
   late StringBuffer out;
   late StringBuffer err;
@@ -307,6 +328,28 @@ void main() {
     });
   });
 
+  group('turn stopped notice', () {
+    // design D27, Q33: заметка `turnStopped` — обычная заметка kit-а, REPL
+    // печатает её префиксом заметки, без новой логики CLI.
+    test('is a note line, not an error line', () {
+      final r = renderer();
+      r.render(
+        _view(const [
+          NoticeItem(
+            id: 't1/stopped',
+            kind: NoticeKind.turnStopped,
+            text: 'The model reached its token limit, so the turn ended.',
+          ),
+        ]),
+      );
+
+      expect(
+        out.toString(),
+        'note: The model reached its token limit, so the turn ended.\n',
+      );
+    });
+  });
+
   group('history', () {
     test('skip marks the transcript as printed', () {
       final r = renderer();
@@ -364,5 +407,23 @@ void main() {
 
       expect(out.toString(), 'hello');
     });
+  });
+
+  // Страж (spec codelab-cli «Вывод терминала вызова в CLI», D11): CLI не
+  // печатает вывод терминалов, а публикации только с их изменениями
+  // не добавляют строк.
+  test('five publications that change only the terminal output print '
+      'nothing new', () {
+    final r = renderer();
+    r.render(_view([_execWithTerminal('')]));
+    final afterCall = out.toString();
+
+    for (final text in ['a\n', 'a\nb\n', 'a\nb\nc\n', 'd\n', 'd\ne\n']) {
+      r.render(_view([_execWithTerminal(text)]));
+    }
+
+    expect(out.toString(), afterCall);
+    expect(out.toString(), isNot(contains('a\nb')));
+    expect(err.toString(), isEmpty);
   });
 }

@@ -1,13 +1,14 @@
 import 'dart:async';
 
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart' hide SessionId;
-import 'package:codelab_acp_testing/codelab_acp_testing.dart';
+import 'package:codelab_acp_transports/codelab_acp_transports.dart';
 import 'package:codelab_agent_acp/codelab_agent_acp.dart';
 import 'package:codelab_agent_acp/src/acp_client_env.dart';
 import 'package:codelab_agent_acp/src/connection/client_requests.dart';
 import 'package:codelab_agent_acp/src/connection/inbound_router.dart';
 import 'package:codelab_agent_acp/src/connection/outbound_queue.dart';
 import 'package:codelab_agent_acp/src/connection/pending_requests.dart';
+import 'package:codelab_agent_acp/src/session_paths.dart';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/testing.dart';
 
@@ -55,6 +56,10 @@ final class ClientChannel {
       outbound: outbound,
       pending: pending,
       clock: clock,
+      // Логгер реестра потоков `terminalEvents` (`event_dropped`,
+      // `stream_gap*`) и позднего `terminal/create` (`late_create`,
+      // `release_failed`) читают тесты.
+      logger: logger,
     );
     final link = ClientLink(requests: requests, capabilities: capabilities)
       ..sessionId = 'sess_1';
@@ -77,8 +82,35 @@ final class ClientChannel {
             timeouts: timeouts,
             clock: clock,
             logger: logger,
+            paths: SessionPaths(
+              hostPaths: HostPaths.posix,
+              root: cwd,
+              logger: logger,
+              sessionId: () => link.sessionId,
+            ),
+          );
+
+  /// Env с фоновой возможностью (`terminal/*` как `BackgroundShell`, change
+  /// `add-background-jobs`, D15.1) на тех же связи, часах и логгере.
+  AcpClientBackgroundEnvFactory get backgroundEnv =>
+      ({String cwd = '/work', AcpTimeouts timeouts = const AcpTimeouts()}) =>
+          AcpClientBackgroundEnv(
+            link: link,
+            cwd: cwd,
+            timeouts: timeouts,
+            clock: clock,
+            logger: logger,
+            paths: SessionPaths(
+              hostPaths: HostPaths.posix,
+              root: cwd,
+              logger: logger,
+              sessionId: () => link.sessionId,
+            ),
           );
 }
+
+typedef AcpClientBackgroundEnvFactory =
+    AcpClientBackgroundEnv Function({String cwd, AcpTimeouts timeouts});
 
 typedef AcpClientExecutionEnvFactory =
     AcpClientExecutionEnv Function({String cwd, AcpTimeouts timeouts});
@@ -133,6 +165,18 @@ final class FakeClient {
     _held[request.method]?.remove(request);
     return transport.send(
       JsonRpcMessage.response(id: request.id, result: result),
+    );
+  }
+
+  /// Ответ ошибкой JSON-RPC на ожидающий запрос [request] (поздний отказ
+  /// клиента, change `handle-late-terminal-create`, задача 2.1).
+  Future<void> respondError(JsonRpcRequest request, int code, String message) {
+    _held[request.method]?.remove(request);
+    return transport.send(
+      JsonRpcMessage.response(
+        id: request.id,
+        error: JsonRpcError(code: code, message: message),
+      ),
     );
   }
 

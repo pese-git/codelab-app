@@ -25,9 +25,9 @@ final class AcpRequestError implements Exception {
   const AcpRequestError.invalidParams(String message, {Object? data})
     : this(jsonRpcInvalidParamsCode, message, data: data);
 
-  /// `-32002`: неизвестный `sessionId`.
-  const AcpRequestError.notFound(String message)
-    : this(acpResourceNotFoundCode, message);
+  /// `-32002`: сессия неизвестна или принадлежит другому соединению.
+  const AcpRequestError.notFound(String message, {Object? data})
+    : this(acpResourceNotFoundCode, message, data: data);
 
   final int code;
   final String message;

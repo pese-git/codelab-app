@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:codelab_client_io/codelab_client_io.dart';
 import 'package:path/path.dart' as p;
 
 import 'cli_args.dart';
@@ -12,8 +13,9 @@ import 'input/history.dart';
 /// соглашения о путях нет — хранилища получают путь явно (design.md change
 /// `add-codelab-cli`, D4).
 ///
-/// Для чего: единственное место путей CLI — `profiles.json` и
-/// `cli_history`.
+/// Для чего: единственное место путей CLI — `profiles.json`, `cli_history`
+/// `recent_projects.json` (общий с app список недавних проектов; design.md
+/// change `share-recent-projects-store`, D1).
 ///
 /// Как использовать: `CodelabHome.resolve(environment)`; перед записью —
 /// [ensureExists]. Нет ни `CODELAB_HOME`, ни домашней папки — [UsageError].
@@ -22,18 +24,18 @@ final class CodelabHome {
 
   /// `CODELAB_HOME`, иначе `$HOME/.codelab` (`%USERPROFILE%\.codelab` на
   /// Windows).
+  ///
+  /// Правило общее с app и живёт в `resolveCodelabHome` (`codelab_client_io`,
+  /// design.md change `add-app-settings-shell`, D7): CLI лишь переводит
+  /// [CodelabHomeException] в [UsageError] с тем же текстом (код `64`).
+  /// Агентский `codelabHomeOf` (D17) даёт тот же результат; CLI не импортирует
+  /// `codelab_agent_*`.
   factory CodelabHome.resolve(Map<String, String> environment) {
-    final explicit = environment['CODELAB_HOME'];
-    if (explicit != null && explicit.isNotEmpty) {
-      return CodelabHome._(explicit);
+    try {
+      return CodelabHome._(resolveCodelabHome(environment));
+    } on CodelabHomeException catch (error) {
+      throw UsageError(error.message);
     }
-    final userHome = environment['HOME'] ?? environment['USERPROFILE'];
-    if (userHome == null || userHome.isEmpty) {
-      throw const UsageError(
-        'Cannot find the home folder: set CODELAB_HOME or HOME.',
-      );
-    }
-    return CodelabHome._(p.join(userHome, '.codelab'));
   }
 
   final String path;
@@ -41,6 +43,16 @@ final class CodelabHome {
   String get profilesFile => p.join(path, 'profiles.json');
 
   String get historyFile => p.join(path, 'cli_history');
+
+  /// Общий с app список недавних проектов (`JsonFileRecentProjectsStore`).
+  String get recentProjectsFile => p.join(path, 'recent_projects.json');
+
+  /// Организация сессий клиента — закрепление и локальный архив
+  /// (`JsonFileSessionOrganizationStore`, change
+  /// `add-session-management-actions`, D19): файл общий с app, записи
+  /// разделены идентичностью агента (`ConnectionProfile.id`).
+  String get sessionOrganizationFile =>
+      p.join(path, 'session_organization.json');
 
   /// Создаёт каталог с правами `0700`: в нём история промптов пользователя
   /// (design.md, D4). В `dart:io` нет API прав доступа, поэтому — `chmod`

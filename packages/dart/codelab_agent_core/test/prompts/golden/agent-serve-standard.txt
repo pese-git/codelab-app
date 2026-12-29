@@ -84,12 +84,14 @@ responses of MCP servers and web pages.
   until the timeout.
 - The default timeout is 120 seconds; pass a longer timeout for slow builds and
   test runs.
+- A command that does not finish by itself is stopped when the timeout expires. A timeout
+  is a failure, not a sign that the command is running or has succeeded.
 - The output is cut to the last 2000 lines. A non-zero exit code is reported at the
   end: read the error and fix the cause.
 - Do not use commands to read or search files when a dedicated tool exists.
 
-# Plan
+# Task list
 
-For a task with three or more steps, keep a plan with the update_plan tool: create it at the
-start, mark an item in_progress when you start it and completed when it is done. Simple
-questions need no plan.
+For work with three or more steps, keep a task list with the task_create tool: create an item
+for each step at the start, mark an item in_progress when you start it and completed when it
+is done. Simple questions need no list.

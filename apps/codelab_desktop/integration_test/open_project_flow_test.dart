@@ -1,48 +1,21 @@
 import 'dart:io';
 
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
+import 'package:codelab_client_core/codelab_client_core.dart'
+    show RecentProject;
+import 'package:codelab_client_io/codelab_client_io.dart'
+    show JsonFileRecentProjectsStore;
 import 'package:codelab_ui/codelab_ui.dart';
 import 'package:codelab_desktop/app/app_scope.dart';
 import 'package:codelab_desktop/app/codelab_app_widget.dart';
-import 'package:codelab_desktop/core/platform/shared_preferences_recent_projects_store.dart';
-import 'package:codelab_desktop/features/workbench/application/shell_cubit.dart';
 import 'package:codelab_desktop/features/workbench/application/ui_mappers.dart'
     show projectNameOf;
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/e2e_agent.dart';
-
-// The transport setup form only lives inside the modal ConnectionSetupDialog
-// — see stdio_connect_flow_test.dart for the same helper.
-Future<void> _openConnectionSetupDialog(WidgetTester tester) async {
-  await tester.tap(find.byKey(CodeLabSessionSidebar.settingsKey));
-  await tester.pumpAndSettle();
-}
-
-Future<void> _closeConnectionSetupDialog(WidgetTester tester) async {
-  await tester.tap(find.widgetWithText(Button, 'Close'));
-  await tester.pumpAndSettle();
-}
-
-// Same rationale as stdio_connect_flow_test.dart's helper of the same name:
-// a real stdio round trip does not reliably keep scheduling frames for
-// `pumpAndSettle` to wait on, so poll the cubit's own state instead.
-Future<void> _tapConnectAndWaitUntilSettled(
-  WidgetTester tester,
-  CodeLabShellCubit shellCubit,
-) async {
-  await tester.tap(find.widgetWithText(CodeLabButton, 'Connect').first);
-  await tester.pump();
-  final deadline = DateTime.now().add(const Duration(seconds: 10));
-  while (shellCubit.state.connectionStatus ==
-          CodeLabConnectionStatus.connecting &&
-      DateTime.now().isBefore(deadline)) {
-    await tester.pump(const Duration(milliseconds: 100));
-  }
-  await tester.pumpAndSettle();
-}
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -63,11 +36,14 @@ void main() {
       // have — the native OS folder dialog itself cannot be driven from a
       // headless integration test, so this is the closest automatable
       // stand-in for "the user already has this project in their recents".
-      await const SharedPreferencesRecentProjectsStore().record(
-        projectDirectory.path,
-      );
+      final seeded = DateTime.utc(2020, 1, 1);
+      await JsonFileRecentProjectsStore(
+        E2eAgent.current.recentProjectsPath,
+      ).merge([
+        RecentProject(path: projectDirectory.path, lastOpenedAt: seeded),
+      ]);
 
-      await tester.pumpWidget(const CodeLabBootstrap(child: CodeLabApp()));
+      await tester.pumpWidget(E2eAgent.current.bootstrap());
       await tester.pumpAndSettle();
 
       final agentDirectory = await Directory.systemTemp.createTemp(
@@ -87,17 +63,7 @@ void main() {
         tester.element(find.byType(CodeLabApp)),
       ).shellCubit;
 
-      await _openConnectionSetupDialog(tester);
-      await tester.enterText(
-        find.byKey(const ValueKey('transport-field-Command')),
-        launch.command,
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('transport-field-Args')),
-        launch.args,
-      );
-      await _closeConnectionSetupDialog(tester);
-      await _tapConnectAndWaitUntilSettled(tester, shellCubit);
+      await launch.connect(tester, shellCubit);
 
       expect(find.text('Connected'), findsWidgets);
 
@@ -111,6 +77,33 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(shellCubit.state.selectedProjectPath, projectDirectory.path);
+      // Список лежит в файле временного `CODELAB_HOME` (D1), не в
+      // `shared_preferences`.
+      // Выбор обновил время записи (старое, засеянное, заменено новым), а
+      // ключа прежнего хранилища нет вовсе.
+      // Запись списка идёт асинхронно после выбора проекта, поэтому ждём,
+      // пока в файле появится новое время, а не читаем его сразу: на
+      // медленном раннере (Windows CI) чтение опережало запись.
+      final recentsStore = JsonFileRecentProjectsStore(
+        E2eAgent.current.recentProjectsPath,
+      );
+      bool updated(List<RecentProject> recents) => recents
+          .singleWhere((p) => p.path == projectDirectory.path)
+          .lastOpenedAt
+          .isAfter(seeded);
+      final recentsDeadline = DateTime.now().add(const Duration(seconds: 10));
+      var recorded = await recentsStore.load();
+      while (!updated(recorded) && DateTime.now().isBefore(recentsDeadline)) {
+        await tester.pump(const Duration(milliseconds: 100));
+        recorded = await recentsStore.load();
+      }
+      expect(updated(recorded), isTrue);
+      expect(
+        (await SharedPreferences.getInstance()).containsKey(
+          'codelab.recent_projects',
+        ),
+        isFalse,
+      );
 
       await tester.tap(find.byKey(const ValueKey('new-session-button')));
       await tester.pumpAndSettle();
@@ -157,11 +150,11 @@ void main() {
           await projectDirectory.delete(recursive: true);
         }
       });
-      await const SharedPreferencesRecentProjectsStore().record(
-        projectDirectory.path,
-      );
+      await JsonFileRecentProjectsStore(
+        E2eAgent.current.recentProjectsPath,
+      ).record(projectDirectory.path);
 
-      await tester.pumpWidget(const CodeLabBootstrap(child: CodeLabApp()));
+      await tester.pumpWidget(E2eAgent.current.bootstrap());
       await tester.pumpAndSettle();
 
       // Недавний проект — свёрнутая группа сайдбара; её выбор переключает
@@ -180,14 +173,14 @@ void main() {
 
       // Tear down and rebuild the composition root — the closest a single
       // `flutter test` process can get to a real app restart, and enough to
-      // exercise the actual mechanism under test: `SharedPreferences` data
-      // outliving one `Scope`'s lifetime (see
+      // exercise the actual mechanism under test: файл `recent_projects.json`
+      // и снимок, переживающие один `Scope` (see
       // add-open-project-picker/design.md, Decision 4).
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
       await closeCodeLabRootScope();
 
-      await tester.pumpWidget(const CodeLabBootstrap(child: CodeLabApp()));
+      await tester.pumpWidget(E2eAgent.current.bootstrap());
       await tester.pumpAndSettle();
 
       final restartedShellCubit = codeLabDependenciesOf(

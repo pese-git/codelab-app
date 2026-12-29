@@ -341,6 +341,29 @@ void main() {
       );
       expect((await transport.done).exitCode, 0, reason: 'the root left');
     }, timeout: const Timeout(Duration(seconds: 40)));
+
+    test(
+      'a descendant that outlives a root left on EOF is stopped within '
+      '10 s (it gets the SIGTERM budget even though the root is gone)',
+      () async {
+        // Потомок без `trap`: умирает от SIGTERM; корень выходит по EOF.
+        final script = hold(
+          '/bin/sleep 600 &\necho "up \$!"\nread x\nexit 0\n',
+        );
+        final transport = await open(
+          McpStdioServerConfig(name: 'sh', command: '/bin/sh', args: [script]),
+        );
+        final child = _upPid(await transport.incoming.first);
+        expect(await _becomes(child, alive: true), isTrue);
+        final watch = Stopwatch()..start();
+
+        await transport.close();
+
+        expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+        expect(await _becomes(child, alive: false), isTrue);
+      },
+      timeout: const Timeout(Duration(seconds: 40)),
+    );
   });
 
   group('spawn', () {

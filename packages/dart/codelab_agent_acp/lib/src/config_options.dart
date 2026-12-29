@@ -9,7 +9,9 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 ///
 /// Как использовать: [sessionModes] и [sessionConfigOptions] строят
 /// значения `modes` и `configOptions` по текущему состоянию сессии;
-/// [parseModeId] и [parseEffort] разбирают значения клиента.
+/// [parseEffort] разбирает значение клиента; режим по id и синониму разбирает
+/// `ModeId.tryParse` ядра — одна таблица синонимов с командой `/mode`
+/// (design.md change `add-agent-builtin-slash-commands`, D6).
 
 /// Режим сессии на проводе: id, имя и описание для клиента. Тексты видит
 /// пользователь в селекторе клиента, поэтому они английские (§11.7).
@@ -60,19 +62,6 @@ acp.SessionModeState sessionModes(AgentSession session) => acp.SessionModeState(
   ],
 );
 
-/// Устаревшие id режимов: принимаются на входе, наружу не уходят (§13.6).
-const _modeSynonyms = {
-  'architect': ModeId.plan,
-  'debug': ModeId.standard,
-  'acceptEdits': ModeId.acceptEdits,
-  'code': ModeId.bypass,
-};
-
-/// Режим по id клиента или его синониму; `null` — значения нет в списке.
-ModeId? parseModeId(String value) =>
-    ModeId.values.where((mode) => mode.value == value).firstOrNull ??
-    _modeSynonyms[value];
-
 /// Уровень рассуждения по значению опции `effort`; `null` — значения нет.
 ReasoningEffort? parseEffort(String value) =>
     ReasoningEffort.values.where((e) => e.name == value).firstOrNull;
@@ -84,11 +73,18 @@ const _effortNames = {
   ReasoningEffort.high: 'High',
 };
 
-/// `configOptions` в порядке важности: `mode`, `model`, `effort` (§13.6).
+/// `configOptions` в порядке важности: `mode`, `model`, `effort`, `agent`
+/// (§13.6; design.md change `add-agent-project-files`, D12).
 ///
 /// `model` — модели каталога [catalog]; модель сессии вне каталога (её
 /// задал хост) идёт первой, чтобы текущее значение было среди вариантов.
 /// `effort` — только у модели с `supportsReasoning` (ACP-10).
+/// `agent` — только если у сессии есть определения агентов
+/// (`AgentSession.agents`): вариант `default`, затем агенты по имени с
+/// `description`. Поля `category` у опции нет: имена категорий без `_`
+/// зарезервированы ACP (`mode`, `model`, `thought_level`; «Option
+/// Categories»), а собственную категорию вводит только отдельный OpenSpec
+/// change.
 List<acp.SessionConfigOption> sessionConfigOptions(
   AgentSession session,
   ModelCatalog catalog,
@@ -142,5 +138,26 @@ List<acp.SessionConfigOption> sessionConfigOptions(
             ),
         ],
       ),
+    if (session.agents.isNotEmpty)
+      acp.SessionConfigOption.select(
+        id: const acp.SessionConfigId(agentConfigId),
+        name: 'Agent',
+        currentValue: acp.SessionConfigValueId(session.agent),
+        options: [
+          const acp.SessionConfigSelectOption(
+            value: acp.SessionConfigValueId(defaultAgentName),
+            name: 'Default',
+          ),
+          for (final agent in session.agents)
+            acp.SessionConfigSelectOption(
+              value: acp.SessionConfigValueId(agent.name),
+              name: agent.name,
+              description: agent.description,
+            ),
+        ],
+      ),
   ];
 }
+
+/// `configId` опции выбора агента (D12).
+const agentConfigId = 'agent';

@@ -79,15 +79,7 @@ void main() {
     );
 
     final response = agent.prompt(sessionId, 'clean up');
-    await Future.doWhile(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      return !agent.received.any(
-        (f) => f['method'] == 'session/request_permission',
-      );
-    }).timeout(const Duration(seconds: 10));
-    final request = agent.received.firstWhere(
-      (f) => f['method'] == 'session/request_permission',
-    );
+    final request = await agent.firstPermissionRequest;
     final toolCall = (request['params']! as Map)['toolCall']! as Map;
     expect(toolCall['_meta'], {
       'codelab': {'critical': true, 'label': 'recursive delete'},
@@ -113,6 +105,46 @@ void main() {
       ['approved: reject_once'],
     );
   });
+
+  test(
+    'with_agent_config_write marks the edit critical without allow_always',
+    () async {
+      final sessionId = await start(
+        CodelabCompatibleStdioAgentMode.withAgentConfigWrite,
+      );
+      final response = agent.prompt(sessionId, 'write config');
+      final request = await agent.firstPermissionRequest;
+      final params = request['params']! as Map;
+      final call = params['toolCall']! as Map;
+      expect(call['kind'], 'edit');
+      expect(call['title'], 'Write .codelab/config.yaml');
+      expect((call['rawInput']! as Map)['path'], '.codelab/config.yaml');
+      final update = agent.updates.single;
+      expect(update['sessionUpdate'], 'tool_call');
+      expect(update['toolCallId'], call['toolCallId']);
+      expect(update['kind'], 'edit');
+      expect(update['rawInput'], call['rawInput']);
+      expect(call['_meta'], {
+        'codelab': {'critical': true, 'label': 'write to agent configuration'},
+      });
+      expect(
+        [
+          for (final option in params['options']! as List)
+            (option as Map)['kind'],
+        ],
+        ['allow_once', 'reject_once', 'reject_always'],
+      );
+      agent.reply(request['id'], {
+        'outcome': {'outcome': 'selected', 'optionId': 'reject_once'},
+      });
+      expect((await response)['result'], {'stopReason': 'end_turn'});
+      expect(
+        (agent.updates.last['content']! as Map)['text'],
+        'approved: reject_once',
+      );
+    },
+  );
+
   test('with_tool_calls thinks, runs read and exec, asks for edit and then '
       'answers', () async {
     final sessionId = await start(
@@ -120,15 +152,7 @@ void main() {
     );
 
     final response = agent.prompt(sessionId, 'fix it');
-    await Future.doWhile(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      return !agent.received.any(
-        (f) => f['method'] == 'session/request_permission',
-      );
-    }).timeout(const Duration(seconds: 10));
-    final request = agent.received.firstWhere(
-      (f) => f['method'] == 'session/request_permission',
-    );
+    final request = await agent.firstPermissionRequest;
     expect(((request['params']! as Map)['toolCall']! as Map)['kind'], 'edit');
     agent.reply(request['id'], {
       'outcome': {'outcome': 'selected', 'optionId': 'allow_once'},

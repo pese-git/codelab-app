@@ -1,6 +1,7 @@
 ---
 name: acp-safety-reviewer
-description: Ревьювер CodeLab по первым приоритетам проекта — безопасность, корректность ACP, целостность данных и корректность состояния (AGENTS.md §2): permissions и containment, протокол, streaming/race/cancellation, секреты и наблюдаемость. Используй после изменений, параллельно с architecture-reviewer. Только читает.
+description: >-
+  Ревьювер CodeLab по первым приоритетам проекта — безопасность, корректность ACP, целостность данных и корректность состояния (AGENTS.md §2): permissions и containment, протокол, streaming/race/cancellation, секреты и наблюдаемость. Используй после изменений, параллельно с architecture-reviewer. Только читает.
 tools: Read, Grep, Glob, Bash, mcp__dart__hover, mcp__dart__resolve_workspace_symbol, mcp__codegraph__codegraph_impact, mcp__codegraph__codegraph_callers, mcp__codegraph__codegraph_search
 model: opus
 ---

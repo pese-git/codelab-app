@@ -82,12 +82,16 @@ ToolResultMessage _result(String id, String text, {bool isError = false}) =>
       timestamp: _time,
     );
 
-LlmContext _context(List<Message> messages, {List<ToolSchema>? tools}) =>
-    LlmContext(
-      systemPrompt: 'You are CodeLab...',
-      messages: messages,
-      tools: tools ?? [_readSchema],
-    );
+LlmContext _context(
+  List<Message> messages, {
+  List<ToolSchema>? tools,
+  Map<String, Object?> logFields = const {},
+}) => LlmContext(
+  systemPrompt: 'You are CodeLab...',
+  messages: messages,
+  tools: tools ?? [_readSchema],
+  logFields: logFields,
+);
 
 Future<List<AssistantMessageEvent>> _play(
   String fixture, {
@@ -236,6 +240,78 @@ void main() {
       expect(message.content, [const TextContent('Par')]);
     });
 
+    test('событие error с metadata: причина, запись и маскирование', () async {
+      const marker = 'PARAM-MARKER-5c1e';
+      const token = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
+      ProviderHarness harness({bool logBodies = false}) => ProviderHarness(
+        body: readSseFixture('anthropic/error_event_upstream.sse'),
+        headers: const {
+          'content-type': 'text/event-stream',
+          'request-id': 'req_abc',
+        },
+        logProviderErrorBodies: logBodies,
+      );
+
+      final plain = harness();
+      final message = _final(await _play('', harness: plain));
+
+      expect(message.errorClass, LlmErrorClass.server);
+      expect(
+        message.errorMessage,
+        'anthropic: Overloaded (upstream: Anthropic): '
+        'upstream rejected token [REDACTED:github]',
+      );
+      expect(message.errorMessage, isNot(contains(token)));
+      expect(message.content, [const TextContent('Par')]);
+      final fields = plain.logger.eventsOf('llm.provider_error').single.fields;
+      expect(fields, containsPair('source', 'stream'));
+      expect(fields, containsPair('http_status', 200));
+      expect(fields, containsPair('provider_error_type', 'overloaded_error'));
+      expect(fields, containsPair('error_class', 'server'));
+      expect(fields, containsPair('provider_request_id', 'req_abc'));
+      expect(plain.logger.eventsOf('llm.provider_error.body'), isEmpty);
+      for (final r in plain.logger.records) {
+        expect('${r.fields}${r.error}', isNot(contains(marker)));
+      }
+
+      final debug = harness(logBodies: true);
+      await _play('', harness: debug);
+      final body =
+          debug.logger
+                  .eventsOf('llm.provider_error.body')
+                  .single
+                  .fields['body']!
+              as String;
+      expect(body, contains(marker));
+      expect(body, isNot(contains(token)));
+      expect(body, contains('[REDACTED:github]'));
+    });
+
+    test('событие error без metadata: текст и класс прежние', () async {
+      final h = ProviderHarness(
+        body: readSseFixture('anthropic/overloaded_error.sse'),
+      );
+
+      final message = _final(await _play('', harness: h));
+
+      expect(message.errorMessage, 'anthropic: Overloaded');
+      expect(message.errorClass, LlmErrorClass.server);
+      expect(h.logger.eventsOf('llm.provider_error'), hasLength(1));
+    });
+
+    test('logFields не влияют на тело и заголовки запроса (D6)', () async {
+      final plain = await _send(_context([_user('hi')]));
+      final tagged = await _send(
+        _context(
+          [_user('hi')],
+          logFields: const {'session_id': 's1', 'step': 2},
+        ),
+      );
+
+      expect(tagged.body, plain.body);
+      expect(tagged.request.headers, plain.request.headers);
+    });
+
     test('a body without message_stop is a network error', () async {
       expect(
         _final(await _play('no_message_stop.sse')).errorClass,
@@ -295,6 +371,53 @@ void main() {
       expect(_final(events).stopReason, StopReason.aborted);
       expect(bodyCancelled, isTrue);
     });
+    test(
+      'abort error of the response body (real IOClient) is aborted',
+      () async {
+        // sync: true — ошибка тела доходит до разбора в том же повороте, что и
+        // срабатывание abortTrigger, как у IOClient.
+        final body = StreamController<List<int>>(sync: true);
+        final client = MockClient.streaming((request, _) async {
+          unawaited(
+            (request as http.Abortable).abortTrigger!.then(
+              (_) => body.addError(http.RequestAbortedException()),
+            ),
+          );
+          return http.StreamedResponse(
+            body.stream,
+            200,
+            headers: {'content-type': 'text/event-stream'},
+          );
+        });
+        final harness = ProviderHarness();
+        final services = CoreLlmServices(
+          httpClient: client,
+          clock: harness.clock,
+          random: harness.services.random,
+          logger: harness.logger,
+        );
+        final source = CancelTokenSource();
+        final events = <AssistantMessageEvent>[];
+        final done = Completer<void>();
+        anthropicStreamFunction(_config(), services)(
+          _model(),
+          _context([_user('hi')]),
+          cancel: source.token,
+        ).listen(events.add, onDone: done.complete);
+
+        body.add(utf8.encode(readSseFixture('anthropic/no_message_stop.sse')));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        source.cancel();
+        await done.future.timeout(const Duration(seconds: 1));
+
+        expect(_final(events).stopReason, StopReason.aborted);
+        expect(_final(events).errorClass, LlmErrorClass.aborted);
+        expect(
+          _final(events).errorMessage,
+          isNot(contains('connection failed')),
+        );
+      },
+    );
   });
 
   group('request', () {

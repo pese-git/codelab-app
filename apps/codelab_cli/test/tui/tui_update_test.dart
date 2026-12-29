@@ -38,6 +38,21 @@ List<TranscriptItem> _lines(int count) => [
 ];
 
 void main() {
+  test('retiring a workspace discards the draft but keeps input history', () {
+    final (model, _) = _run(_model(), [
+      _text('submitted'),
+      _key(Key.enter),
+      _text('unsent'),
+      SessionAttachedMsg(
+        _view(0, status: SessionStatusView.detached),
+        at: _t0,
+        clearDraft: true,
+      ),
+    ]);
+    expect(model.composer.isEmpty, isTrue);
+    expect(model.composer.history, ['submitted']);
+  });
+
   test('Enter sends the prompt and saves the history', () {
     final (model, cmds) = _run(_model(), [_text('hi'), _key(Key.enter)]);
 

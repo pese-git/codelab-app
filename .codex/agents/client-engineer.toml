@@ -1,0 +1,7 @@
+name = "client-engineer"
+description = "Клиент ACP, клиентское ядро и IO, CLI, codelab_process. Задачи [client]."
+developer_instructions = """
+Клиент ACP, клиентское ядро и IO, CLI, codelab_process. Задачи [client].
+Прочитай тело .claude/agents/client-engineer.md после YAML-заголовка. Следуй его границам, порядку работы и формату отчёта.
+Применяй AGENTS.md проекта и вложенные правила. Используй доступные инструменты Codex, при отсутствии MCP — локальный поиск и FVM.
+"""

@@ -118,7 +118,8 @@
             "kind": "execute",
             "status": "pending",
             "rawInput": {
-              "command": "rm -rf /"
+              "command": "rm -rf /",
+              "run_in_background": false
             },
             "content": [
               {

@@ -2,6 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:codelab_client_core/codelab_client_core.dart';
+import 'package:codelab_setup/codelab_setup.dart'
+    show ConfigTarget, ProviderSetupFlow;
+import 'package:codelab_embedded/codelab_embedded.dart'
+    show EmbeddedAgentConfigException;
 
 import '../cli_args.dart';
 import '../exit_codes.dart';
@@ -14,6 +18,11 @@ import '../render/output_surface.dart';
 import '../render/sanitize.dart';
 import '../render/terminal_renderer.dart';
 import '../session_setup.dart';
+import '../setup/provider_wizard.dart';
+import '../setup/settings_rows.dart';
+import '../setup/settings_screen.dart';
+import '../setup/setup_commands.dart';
+import '../setup/settings_access.dart';
 import '../strings.dart';
 import 'command_router.dart';
 import 'commands/commands.dart';
@@ -45,6 +54,7 @@ typedef ProfileResolver = Future<ConnectionProfile> Function(String id);
 ///
 /// Как использовать: `await Repl(...).run()` — код выхода: `0`, `1` (не
 /// удалось подключиться или открыть сессию) или код сигнала из [interrupt].
+/// [onConnected] — обратный вызов после успешного подключения (см. поле).
 /// [resolveProfile] — профили `/profile <id>`; без него команда отвечает
 /// отказом. Закрывает рабочее пространство вызывающий.
 final class Repl implements ReplContext {
@@ -62,12 +72,16 @@ final class Repl implements ReplContext {
     String? model,
     String? mode,
     KeyBindings? keys,
-    List<ReplCommand> commands = mvpReplCommands,
+    List<ReplCommand> commands = replCommands,
     ProfileResolver? resolveProfile,
+    Future<String> Function()? localFolder,
     Duration escapeTimeout = const Duration(milliseconds: 50),
     Duration exitWindow = const Duration(seconds: 1),
     Duration cancelGrace = const Duration(seconds: 2),
     DateTime Function()? clock,
+    SecretSource? tokenSource,
+    SetupCommands? setup,
+    Future<void> Function()? onConnected,
   }) : _workspace = workspace,
        _terminal = terminal,
        _profile = profile,
@@ -83,14 +97,34 @@ final class Repl implements ReplContext {
        _keys = keys ?? KeyBindings.mvp,
        _router = CommandRouter(commands),
        _resolveProfile = resolveProfile,
+       _localFolder = localFolder,
        _escapeTimeout = escapeTimeout,
        _exitWindow = exitWindow,
        _cancelGrace = cancelGrace,
+       _tokenSource = tokenSource,
+       _setup = setup,
+       _onConnected = onConnected,
        _clock = clock ?? DateTime.now;
 
   final ClientWorkspace _workspace;
   final Terminal _terminal;
-  ConnectionProfile _profile;
+
+  /// Вызывается один раз после успешного `connect` и до `openCliSession`
+  /// (change `share-recent-projects-store`, D6): запуск действительно начался,
+  /// а загрузка сессии (`--resume`, `--continue`) ещё не делалась, поэтому
+  /// запись папки не зависит от её исхода. Не должен бросать: исключение
+  /// стало бы «cannot start the agent» (хост гасит сбой внутри).
+  final Future<void> Function()? _onConnected;
+  final SetupCommands? _setup;
+
+  /// Мастер `/provider add`, пока он открыт: клавиши идут ему, как блоку
+  /// одобрения (D17). Подписка на ввод одна — эта же.
+  LineWizard? _wizard;
+  final ConnectionProfile _profile;
+
+  /// Источник токена профиля для текста отказа по токену
+  /// (`describeStartFailure`).
+  final SecretSource? _tokenSource;
   final String _cwd;
   final HistoryStore _historyStore;
   final OutputSurface _surface;
@@ -103,6 +137,7 @@ final class Repl implements ReplContext {
   final KeyBindings _keys;
   final CommandRouter _router;
   final ProfileResolver? _resolveProfile;
+  final Future<String> Function()? _localFolder;
   final Duration _escapeTimeout;
 
   /// Окно повторного Ctrl+C для выхода (U-07).
@@ -147,7 +182,7 @@ final class Repl implements ReplContext {
     }
     final outcomes = _workspace.promptOutcomes.listen((outcome) {
       final session = _session;
-      if (session != null && outcome.sessionId == session.handle.id) {
+      if (session != null && outcome.sessionId == session.attached?.id) {
         session.onOutcome(outcome);
         _exitIfInputDone();
       }
@@ -227,10 +262,10 @@ final class Repl implements ReplContext {
   SessionHandle get session => _active.handle;
 
   @override
-  String get cwd => _cwd;
+  String get cwd => _workspace.current.projectDirectory ?? _cwd;
 
   @override
-  ConnectionProfile get profile => _profile;
+  ConnectionProfile get profile => _workspace.current.profile ?? _profile;
 
   @override
   set thoughts(ThoughtsMode mode) => _active.renderer.thoughts = mode;
@@ -249,6 +284,64 @@ final class Repl implements ReplContext {
     final indent = title == null ? '' : '  ';
     for (final (i, item) in spec.items.indexed) {
       say('$indent${i == spec.current ? '*' : ' '} ${item.label}');
+    }
+  }
+
+  @override
+  void showSettings(SettingsScreen screen) {
+    final snapshot = screen.snapshot;
+    if (snapshot == null) {
+      say(readOnlyLineOf(screen.access) ?? '');
+    } else {
+      pick(settingsPickerOf(snapshot));
+    }
+  }
+
+  @override
+  SetupCommands? get setup => _setup;
+
+  @override
+  bool get hasDraft => _editor.text.isNotEmpty;
+
+  @override
+  bool get turnRunning => _active.state != ReplInputState.editing;
+
+  @override
+  bool get hasTerminal => _terminal.hasTerminal;
+
+  @override
+  Future<ProviderWizardResult> runWizard(
+    ProviderSetupFlow flow, {
+    String? providerId,
+    ConfigTarget? target,
+    String Function(ConfigTarget target)? pathOf,
+  }) async {
+    // Повторная проверка (Q14): пока команда ждала снимок и автомат, мог
+    // начаться ход; под мастером он идти не должен.
+    if (turnRunning) {
+      await flow.dispose();
+      return const ProviderWizardRefused(
+        'Finish or cancel the current turn first (Ctrl+C), then run '
+        '/provider add.',
+      );
+    }
+    final session = _active..hideInput();
+    final wizard = LineWizard(
+      flow: flow,
+      output: _terminal.output,
+      providerId: providerId,
+      target: target,
+      pathOf: pathOf,
+      columns: _terminal.columns,
+    );
+    _wizard = wizard;
+    wizard.start();
+    try {
+      return await wizard.result;
+    } finally {
+      _wizard = null;
+      await wizard.dispose();
+      session.drawInput();
     }
   }
 
@@ -290,15 +383,40 @@ final class Repl implements ReplContext {
   @override
   Future<void> switchProfile(ConnectionProfile profile) async {
     try {
-      await _workspace.connect(profile, projectDirectory: _cwd);
+      // При возврате к локальному профилю проверяем исходную папку
+      // клиента заново. Путь от агента не должен попасть в локальный IO.
+      final folder =
+          profile.remoteCwd?.value ??
+          (this.profile.isRemote
+              ? await _localFolder?.call() ??
+                    (throw const UsageError('Local folder unavailable.'))
+              : cwd);
+      // Kit публикует принятое назначение синхронно, до открытия
+      // транспорта. Черновик принадлежит цели, даже если у неё нет
+      // сессии после отказа. Набранное во время открытия уже новое.
+      final previous = this.profile;
+      final opening = _workspace.connect(profile, projectDirectory: folder);
+      listedSessions = const [];
+      final old = _session?.attached;
+      if (old != null && !identical(_workspace.session(old.id), old)) {
+        unawaited(_views?.cancel());
+        _views = null;
+        _session?.detach();
+      }
+      if (!this.profile.sameWorkspaceAs(previous)) {
+        _session?.hideInput();
+        _editor.clear();
+        _session?.drawInput();
+      }
+      await opening;
     } on Object catch (error) {
       say(
         'codelab: cannot connect to ${describeProfile(profile)}: '
-        '${describeFailure(error)}',
+        '${await describeStartFailure(error, profile, tokenSource: _tokenSource)}',
       );
       return;
     }
-    _profile = profile;
+
     await _reopenIfDetached();
     say(connectedTo(profile.id));
   }
@@ -308,7 +426,10 @@ final class Repl implements ReplContext {
     try {
       await _workspace.reconnect();
     } on Object catch (error) {
-      say('codelab: cannot reconnect: ${describeFailure(error)}');
+      say(
+        'codelab: cannot reconnect: '
+        '${await describeStartFailure(error, profile, tokenSource: _tokenSource)}',
+      );
       return;
     }
     if (!await _reopenIfDetached()) {
@@ -322,6 +443,7 @@ final class Repl implements ReplContext {
     final SessionHandle handle;
     try {
       await _workspace.connect(_profile, projectDirectory: _cwd);
+      await _onConnected?.call();
       handle = await openCliSession(
         _workspace,
         _cwd,
@@ -330,13 +452,18 @@ final class Repl implements ReplContext {
       );
       await applyConfigFlag(handle, 'model', _model);
       await applyConfigFlag(handle, 'mode', _mode);
+    } on EmbeddedAgentConfigException {
+      // Ошибка использования, а не сбой подключения: `runCodelab` печатает
+      // текст и даёт `64`, как в `-p` (spec codelab-cli «Встроенный агент в
+      // CLI»).
+      rethrow;
     } on Object catch (error) {
       _terminal.errorOutput.writeln(
         sanitizeTerminalText(
           error is SessionSetupError
               ? 'codelab: ${error.message}'
               : 'codelab: cannot start the agent ${describeProfile(_profile)}: '
-                    '${describeFailure(error)}',
+                    '${await describeStartFailure(error, profile, tokenSource: _tokenSource)}',
         ),
       );
       throw const _OpenFailed();
@@ -386,10 +513,13 @@ final class Repl implements ReplContext {
   /// После переподключения агент мог не знать активную сессию: открыть
   /// новую в той же папке. `true` — открыта новая.
   Future<bool> _reopenIfDetached() async {
-    if (session.current.status != SessionStatusView.detached) {
+    final old = _session?.attached;
+    if (old != null &&
+        identical(_workspace.session(old.id), old) &&
+        old.current.status != SessionStatusView.detached) {
       return false;
     }
-    final handle = await _workspace.newSession(cwd: _cwd);
+    final handle = await _workspace.newSession();
     _attach(handle, replay: false);
     say(openedNewSession(handle.id.value));
     return true;
@@ -400,6 +530,10 @@ final class Repl implements ReplContext {
   void _onKey(KeyEvent event) {
     final session = _session;
     if (session == null || _exit.isCompleted) {
+      return;
+    }
+    if (_wizard case final wizard?) {
+      wizard.onKey(event);
       return;
     }
     if (session.state == ReplInputState.awaitingApproval) {
@@ -534,7 +668,12 @@ final class Repl implements ReplContext {
         session.redraw();
       // Прокрутка — только у полноэкранного режима: в таблице REPL этих
       // действий нет.
-      case KeyAction.scrollUp || KeyAction.scrollDown || KeyAction.follow:
+      case KeyAction.scrollUp ||
+          KeyAction.scrollDown ||
+          KeyAction.follow ||
+          KeyAction.toggleTasks ||
+          // Только TUI (D48 п. 2).
+          KeyAction.toggleDetails:
         return;
     }
   }
@@ -544,7 +683,7 @@ final class Repl implements ReplContext {
   void _complete(ReplSession session) {
     final result = _router.complete(
       _editor.text,
-      agentCommands: session.handle.current.agentCommands,
+      agentCommands: session.attached?.current.agentCommands ?? const [],
     );
     if (result.replacement case final replacement?) {
       _editor.setText(replacement);
@@ -582,7 +721,7 @@ final class Repl implements ReplContext {
     _saveHistory(_editor.history);
     final route = _router.route(
       text,
-      agentCommands: _active.handle.current.agentCommands,
+      agentCommands: _active.attached?.current.agentCommands ?? const [],
     );
     switch (route) {
       case PromptRoute(:final text) || AgentPromptRoute(:final text):
@@ -634,6 +773,14 @@ final class Repl implements ReplContext {
     if (_exit.isCompleted) {
       return;
     }
+    if (_wizard case final wizard?) {
+      // Мастер в записи доводит её до конца (D21), но не дольше 10 с.
+      wizard.inputClosed();
+      await wizard.result.timeout(
+        const Duration(seconds: 10),
+        onTimeout: () => const ProviderWizardCancelled(),
+      );
+    }
     final session = _session;
     if (session != null && session.state != ReplInputState.editing) {
       // Агент может не ответить на отмену вовсе, а ход — закончиться между
@@ -641,7 +788,8 @@ final class Repl implements ReplContext {
       // `cancelGrace`.
       final done = _workspace.promptOutcomes.firstWhere(
         (outcome) =>
-            outcome.sessionId == session.handle.id && outcome is! PromptQueued,
+            outcome.sessionId == session.attached?.id &&
+            outcome is! PromptQueued,
       );
       await Future.wait([
         _cancel(session),

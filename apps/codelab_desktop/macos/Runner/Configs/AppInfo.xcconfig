@@ -8,7 +8,7 @@
 PRODUCT_NAME = codelab_app
 
 // The application's bundle identifier
-PRODUCT_BUNDLE_IDENTIFIER = com.example.codelabApp
+PRODUCT_BUNDLE_IDENTIFIER = com.openidealab.codelab
 
 // The copyright displayed in application information
-PRODUCT_COPYRIGHT = Copyright © 2026 com.example. All rights reserved.
+PRODUCT_COPYRIGHT = Copyright © 2026 OpenIdeaLab. All rights reserved.

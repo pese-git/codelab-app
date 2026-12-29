@@ -1,6 +1,8 @@
 # 17.10. Провайдеры и устойчивость LLM
 
 > Часть [архитектуры ядра агента CodeLab](../agent-core-architecture.md). Status: Accepted. Общие соглашения, термины и порядок чтения — в оглавлении.
+>
+> **Статус реализации (сверено с кодом 2026-11-26).** Не реализовано: адаптера Gemini нет (`ProviderApi.gemini` даёт `_unsupported`, `provider_factory.dart`); пресеты, ротация ключей, вход по подписке, роли моделей (`llm`), диагностика зависаний и вызов инструментов через промпт распознаются в конфигурации без применения (`providers.*.preset`, `auth`, `key_rotation`, `stall_*`, `models.*.tools` в `settings_registry.dart`).
 
 ← [17.9. Фоновые команды](17-9-background-commands.md) · [Оглавление ядра](../agent-core-architecture.md) · [17.11. Дополнительные инструменты](17-11-extra-tools.md) →
 
@@ -174,7 +176,8 @@ Map<String, Object?> simplifyToolSchema(Map<String, Object?> schema);
 `ToolResultMessage` → часть `{"functionResponse":{"name": toolName,"response":{"content": "<тексты через \n>"}}}`
 (при `isError` — ключ `"error"` вместо `"content"`) в сообщении `user`, картинки результата —
 частями `inlineData` после неё. Соседние сообщения одной роли сливаются в одно (API требует
-чередования). Сообщение `error`/`aborted` без контента пропускается.
+чередования). Сообщение `model` без частей (без текста и без вызовов, в том числе из одних
+рассуждений) пропускается при любом `stopReason`: API отвергает сообщение с пустым `parts`.
 
 **Разбор потока.** Заголовки 200 и `text/event-stream` → `StartEvent`. Каждое событие SSE — JSON
 `GenerateContentResponse`:
@@ -501,7 +504,7 @@ resolve(role, sessionModel, overrides):
      без дубликатов; source sessionModel; вернуть       // основную модель выбирает пользователь
 2. candidates :=
      overrides[role] задан → [overrides[role]] + llm.roles.<role>.models   (source session)
-     иначе llm.roles.<role>.models (флаг --role уже записал сюда слой 6; source runFlag | config)
+     иначе llm.roles.<role>.models (флаг --role уже записал сюда слой 7; source runFlag | config)
 3. available := candidates, у которых catalog.resolve(id, role) != null
      и есть учётные данные: auth none, или ключ найден (env/secret), или сохранён OAuth-токен
 4. available не пусто → chain := available; вернуть
@@ -533,7 +536,7 @@ resolve(role, sessionModel, overrides):
 сессии, а пробует `subagent` (шаг 7 §17.3.3), и только затем — `default`.
 
 **Переопределение на прогон.** `--role <role>=<provider/model>` (§15.6, можно повторять) —
-слой 6: `llm.roles.<role>.models = ["<provider/model>"]`. Неизвестная роль или модель вне
+слой 7: `llm.roles.<role>.models = ["<provider/model>"]`. Неизвестная роль или модель вне
 каталога — ошибка использования, код 64. `--role default=<m>` равносилен `--model <m>`.
 
 **Переопределение на сессию** — агентская команда `/model --role <role> <provider/model>` и

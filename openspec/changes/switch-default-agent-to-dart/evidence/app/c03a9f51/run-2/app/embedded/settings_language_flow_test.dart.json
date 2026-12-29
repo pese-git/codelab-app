@@ -1,0 +1,11 @@
+{"protocolVersion":"0.1.1","runnerVersion":"1.31.1","pid":78850,"type":"start","time":0}
+{"suite":{"id":0,"platform":"vm","path":"apps/codelab_desktop/integration_test/settings_language_flow_test.dart"},"type":"suite","time":0}
+{"test":{"id":1,"name":"loading apps/codelab_desktop/integration_test/settings_language_flow_test.dart","suiteID":0,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":0}
+{"count":1,"time":3,"type":"allSuites"}
+{"testID":1,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":32936}
+{"group":{"id":2,"suiteID":0,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":1,"line":null,"column":null,"url":null},"type":"group","time":32937}
+{"test":{"id":3,"name":"switching the language in General re-renders a live workbench in Russian and back to English without a restart; session and draft stay [skipped: the embedded agent starts no stdio child process]","suiteID":0,"groupIDs":[2],"metadata":{"skip":true,"skipReason":null},"line":174,"column":5,"url":"package:flutter_test/src/widget_tester.dart","root_line":66,"root_column":3,"root_url":"apps/codelab_desktop/integration_test/settings_language_flow_test.dart"},"type":"testStart","time":32937}
+{"testID":3,"result":"success","skipped":true,"hidden":false,"type":"testDone","time":32938}
+{"test":{"id":4,"name":"(tearDownAll)","suiteID":0,"groupIDs":[2],"metadata":{"skip":false,"skipReason":null},"line":50,"column":5,"url":"package:integration_test/integration_test.dart"},"type":"testStart","time":32938}
+{"testID":4,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":32964}
+{"success":true,"type":"done","time":32971}

@@ -11,6 +11,27 @@ SessionView _view(List<TranscriptItem> items) =>
 
 String _plain(String line) => line.replaceAll(RegExp('\x1b\\[[0-9;]*m'), '');
 
+/// Вызов `exec` с одним терминалом: меняется только его вывод
+/// (change `show-terminal-output-in-tool-call`, 4.1; D11).
+ToolCallItem _execWithTerminal(String text) => ToolCallItem(
+  id: 'exec-1',
+  toolCallId: const ToolCallId('exec-1'),
+  title: 'Run',
+  details: ToolCallView(
+    kind: ToolKind.execute,
+    status: ToolCallStatusView.running,
+    command: 'npm test',
+    terminals: [
+      TerminalOutputView.available(
+        terminalId: 't1',
+        text: text,
+        truncated: false,
+        status: const TerminalStatusView.running(),
+      ),
+    ],
+  ),
+);
+
 void main() {
   late TranscriptLayout layout;
 
@@ -38,6 +59,19 @@ void main() {
         ),
       ]),
       ['> hi', '  there', 'Hello', 'note: empty'],
+    );
+  });
+
+  test('a turn stopped notice is a note line (design D27, Q33)', () {
+    expect(
+      lines(const [
+        TranscriptItem.notice(
+          id: 't1/stopped',
+          kind: NoticeKind.turnStopped,
+          text: 'The agent refused to continue.',
+        ),
+      ]),
+      ['note: The agent refused to continue.'],
     );
   });
 
@@ -125,5 +159,16 @@ void main() {
     ]);
 
     expect(layout.computed - before, 1);
+  });
+
+  // Страж (spec codelab-cli «Вывод терминала вызова в CLI», D11): строки
+  // ленты TUI не зависят от вывода терминалов вызова.
+  test('five publications that change only the terminal output keep '
+      'the lines', () {
+    final first = lines([_execWithTerminal('')]);
+
+    for (final text in ['a\n', 'a\nb\n', 'a\nb\nc\n', 'd\n', 'd\ne\n']) {
+      expect(lines([_execWithTerminal(text)]), first);
+    }
   });
 }

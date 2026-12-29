@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_client_core/codelab_client_core.dart';
 import 'package:dart_tui/dart_tui.dart' as tea;
+import 'package:codelab_embedded/codelab_embedded.dart'
+    show EmbeddedAgentConfigException;
 
 import '../exit_codes.dart';
 import '../input/history.dart';
@@ -12,11 +14,13 @@ import '../repl/command_router.dart';
 import '../repl/commands/commands.dart';
 import '../repl/repl_command.dart';
 import '../session_setup.dart';
+import '../setup/setup_commands.dart';
 import '../strings.dart';
 import 'core/status_line.dart';
 import 'core/tui_chrome.dart';
 import 'core/tui_model.dart';
 import 'core/tui_msg.dart';
+import 'core/tui_update.dart' as core;
 import 'core/tui_view.dart';
 import 'tui_app.dart';
 import 'tui_command_context.dart';
@@ -49,6 +53,8 @@ const _restoreSequences =
 /// ошибки ядра подряд, исключение адаптера) или код сигнала из [interrupt].
 /// [programOptions] добавляются к опциям `Program` — тесты передают
 /// `withInput`, `withOutput`, `withWindowSize`, `withoutSignalHandler`.
+/// [onConnected] — обратный вызов после успешного подключения, до открытия
+/// сессии (запись недавнего проекта, D6 change `share-recent-projects-store`).
 /// Закрывает рабочее пространство вызывающий.
 final class TuiRunner {
   TuiRunner({
@@ -62,6 +68,7 @@ final class TuiRunner {
     String? model,
     String? mode,
     Future<ConnectionProfile> Function(String id)? resolveProfile,
+    Future<String> Function()? localFolder,
     bool unicode = true,
     bool color = true,
     IOSink? output,
@@ -69,6 +76,10 @@ final class TuiRunner {
     List<tea.ProgramOption> programOptions = const [],
     Duration cancelGrace = const Duration(seconds: 2),
     DateTime Function()? clock,
+    SecretSource? tokenSource,
+    Stream<List<int>>? input,
+    SetupCommands? setup,
+    Future<void> Function()? onConnected,
   }) : _workspace = workspace,
        _profile = profile,
        _cwd = cwd,
@@ -79,16 +90,29 @@ final class TuiRunner {
        _model = model,
        _mode = mode,
        _resolveProfile = resolveProfile,
+       _localFolder = localFolder,
        _unicode = unicode,
        _color = color,
        _output = output ?? stdout,
        _errorOutput = errorOutput ?? stderr,
-       _programOptions = programOptions,
+       _programOptions = [
+         // Общий поток stdin: мастер первого запуска читал тот же терминал, и
+         // второй `listen` на `io.stdin` невозможен (D15, D16).
+         if (input != null) tea.withInput(input),
+         ...programOptions,
+       ],
+       _setup = setup,
+       _onConnected = onConnected,
        _cancelGrace = cancelGrace,
+       _tokenSource = tokenSource,
        _clock = clock ?? DateTime.now;
 
   final ClientWorkspace _workspace;
   final ConnectionProfile _profile;
+
+  /// Источник токена профиля для текста отказа по токену
+  /// (`describeStartFailure`).
+  final SecretSource? _tokenSource;
   final String _cwd;
   final HistoryStore _history;
   final String? _firstMessage;
@@ -97,6 +121,7 @@ final class TuiRunner {
   final String? _model;
   final String? _mode;
   final Future<ConnectionProfile> Function(String id)? _resolveProfile;
+  final Future<String> Function()? _localFolder;
   final bool _unicode;
   final bool _color;
   final IOSink _output;
@@ -105,11 +130,20 @@ final class TuiRunner {
   final Duration _cancelGrace;
   final DateTime Function() _clock;
 
-  final _router = CommandRouter(mvpReplCommands);
+  final SetupCommands? _setup;
+
+  /// Вызывается один раз после успешного `connect` и до `openCliSession`
+  /// (change `share-recent-projects-store`, D6): запуск действительно начался,
+  /// а загрузка сессии (`--resume`, `--continue`) ещё не делалась, поэтому
+  /// запись папки не зависит от её исхода. Не должен бросать: исключение
+  /// стало бы «cannot start the agent» (хост гасит сбой внутри).
+  final Future<void> Function()? _onConnected;
+
+  final _router = CommandRouter(replCommands);
   TuiCommandContext? _context;
   tea.Program? _program;
 
-  SessionHandle? get _handle => _context?.session;
+  SessionHandle? get _handle => _context?.attached;
 
   /// Код выхода; первый заданный побеждает (сигнал раньше `QuitMsg`).
   int? _code;
@@ -126,6 +160,7 @@ final class TuiRunner {
     final SessionHandle handle;
     try {
       await _workspace.connect(_profile, projectDirectory: _cwd);
+      await _onConnected?.call();
       handle = await openCliSession(
         _workspace,
         _cwd,
@@ -134,25 +169,42 @@ final class TuiRunner {
       );
       await applyConfigFlag(handle, 'model', _model);
       await applyConfigFlag(handle, 'mode', _mode);
+    } on EmbeddedAgentConfigException {
+      // Ошибка использования (`64`), как в `-p`: текст печатает `runCodelab`.
+      rethrow;
     } on Object catch (error) {
       _errorOutput.writeln(
         sanitizeTerminalText(
           error is SessionSetupError
               ? 'codelab: ${error.message}'
               : 'codelab: cannot start the agent ${describeProfile(_profile)}: '
-                    '${describeFailure(error)}',
+                    '${await describeStartFailure(error, _profile, tokenSource: _tokenSource)}',
         ),
       );
       return failureExit;
     }
 
     final effects = TuiEffects(
-      session: () => _handle!,
+      session: () => _context!.session,
       history: _history,
       onQuit: (code) => _code ??= code,
       runCommand: _runCommand,
+      // Мастер и экран настроек живут в контексте: он держит единственную
+      // подписку на `flow.states` и порт записи (D17, D21).
+      wizardEvent: (event, id) => _context?.wizardEvent(event, overlayId: id),
+      applySetting: (id, key, raw, layer, explicit) async => _context
+          ?.applySettingFor(id, key, raw, layer, explicitLayer: explicit),
     );
+    // Команда может ждать чтения profiles.json, пока пользователь уже
+    // набирает следующую строку. Проверяем текущее состояние композера.
+    var hasDraft = false;
     final app = TuiApp(
+      reduce: (model, msg) {
+        final result = core.reduce(model, msg);
+        final composer = result.$1.composer;
+        hasDraft = !composer.isEmpty || composer.draft.isNotEmpty;
+        return result;
+      },
       model: TuiModel.initial(
         profile: _profile.id,
         size: _initialSize(),
@@ -160,7 +212,7 @@ final class TuiRunner {
         unicode: _unicode,
         color: _color,
         cwd: _cwd,
-        commands: mvpReplCommands,
+        commands: replCommands,
       ),
       input: TuiInput(),
       effects: effects,
@@ -186,7 +238,11 @@ final class TuiRunner {
         program.quit();
       },
       resolveProfile: _resolveProfile,
+      localFolder: _localFolder,
+      hasDraft: () => hasDraft,
+      tokenSource: _tokenSource,
       clock: _clock,
+      setup: _setup,
     )..attach(handle);
     _context = context;
     // Исход хода, которого не видно из транскрипта: отмена и сбой без
@@ -313,10 +369,12 @@ final class TuiRunner {
   /// `ReplCommand`, что в REPL, через `TuiCommandContext` (D10).
   Future<void> _runCommand(String line) async {
     final context = _context!;
-    final handle = context.session;
-    switch (_router.route(line, agentCommands: handle.current.agentCommands)) {
+    switch (_router.route(
+      line,
+      agentCommands: context.attached?.current.agentCommands ?? const [],
+    )) {
       case PromptRoute(:final text) || AgentPromptRoute(:final text):
-        await handle.send(text);
+        await context.session.send(text);
       case UnknownCommandRoute(:final name):
         _note(unknownCommand(name));
       case ClientCommandRoute(:final command, :final args):

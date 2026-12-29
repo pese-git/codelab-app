@@ -1,6 +1,7 @@
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/src/tools/builtin/edit.dart';
 import 'package:codelab_agent_core/src/tools/builtin/exec.dart';
+import 'package:codelab_agent_core/src/tools/builtin/write.dart';
 import 'package:test/test.dart';
 
 import '../tools/executor_harness.dart';
@@ -18,6 +19,7 @@ void main() {
     final h = await ExecutorHarness.create([
       EditTool(),
       ExecTool(),
+      WriteTool(),
     ], base: FakeShellEnv(memory, answering('')));
     final gate = FakeGate((_) => PermissionDecision.rejectOnce);
     return (await PolicyHarness.wrap(h, mode: mode, gate: gate), gate);
@@ -35,6 +37,55 @@ void main() {
     final request = gate.requests.single;
     expect(request.pattern, 'README.md');
     expect(request.criticalLabel, isNull);
+    expect(
+      p.logger.eventsOf('permission.asked').single.fields['critical'],
+      request.criticalLabel != null,
+    );
+  });
+
+  test('PERM-11 marks a project config write critical in bypass', () async {
+    final (p, gate) = await harness(ModeId.bypass);
+    await p.run('write', {'path': '.codelab/config.yaml', 'content': 'x'});
+
+    final request = gate.requests.single;
+    expect(request.criticalLabel, 'write to agent configuration');
+    expect(request.reason, 'agent configuration: .codelab/config.yaml');
+    expect(request.allowAlwaysOffered, isFalse);
+  });
+
+  test('PERM-11 shares the label but not the reason with exec', () async {
+    final (p, gate) = await harness(ModeId.bypass);
+    const path = '.codelab/config.local.yaml';
+    await p.run('write', {'path': path, 'content': 'x'});
+    await p.run('exec', {'command': 'echo x > $path'}, id: 'call_2');
+
+    expect(gate.requests, hasLength(2));
+    expect(gate.requests.first.criticalLabel, 'write to agent configuration');
+    expect(gate.requests.last.criticalLabel, gate.requests.first.criticalLabel);
+    expect(gate.requests.first.reason, 'agent configuration: $path');
+    expect(
+      gate.requests.last.reason,
+      'critical command: write to agent configuration',
+    );
+  });
+
+  test('permission.asked reports the critical flag seen by the gate', () async {
+    final (config, configGate) = await harness(ModeId.bypass);
+    await config.run('write', {'path': '.codelab/agents/x.md', 'content': 'x'});
+    final (ordinary, ordinaryGate) = await harness(ModeId.standard);
+    await ordinary.run('exec', {'command': 'echo x'});
+
+    for (final (p, gate, expected) in [
+      (config, configGate, true),
+      (ordinary, ordinaryGate, false),
+    ]) {
+      final critical = p.logger
+          .eventsOf('permission.asked')
+          .single
+          .fields['critical'];
+      expect(critical, expected);
+      expect(critical, gate.requests.single.criticalLabel != null);
+    }
   });
 
   test('a critical command carries the label of its rule', () async {

@@ -1,0 +1,316 @@
+{
+  "id": "acp/session-rename",
+  "spec": [
+    "15-Extensibility.md#custom-requests",
+    "15-Extensibility.md#advertising-custom-capabilities",
+    "04-Session List.md#listing-sessions"
+  ],
+  "description": "Переименование не загруженной сессии (change add-session-management-actions, D1, D14, D16; задача 9.1): клиент объявил sessionActions, агент подтвердил; _codelab/session/rename {sessionId, cwd, title} без предшествующего session/load. Сначала варианты ошибок, которые журнал не меняют: пустой title даёт -32602, несуществующая сессия с валидным ULID — -32002. Затем успех: ответ — пустой результат, а последующий session/list с тем же cwd отдаёт «Release prep». Журнальную запись session_info с source user формат фикстуры (after) не выражает, её проверяет session_actions_test.dart пакета codelab_agent_acp. Роли agent и client: клиент CodeLab шлёт _codelab/session/* теми же кадрами ; кадр initialize — подмножество ($partial): клиент объявляет и другие расширения, агентский прогон отправляет только sessionActions.",
+  "extensions": [
+    "sessionActions"
+  ],
+  "roles": [
+    "agent",
+    "client"
+  ],
+  "setup": {
+    "cwd": "/work/demo",
+    "profile": "agent-serve",
+    "mode": "standard",
+    "skipInitialize": true,
+    "clientCapabilities": {
+      "fs": {
+        "readTextFile": true,
+        "writeTextFile": true
+      },
+      "terminal": true,
+      "_meta": {
+        "codelab": {
+          "sessionActions": {
+            "version": 1
+          }
+        }
+      }
+    },
+    "sessions": {
+      "01JB8Q2W6R9T3M5K7N1P4X8Z0C": [
+        {
+          "type": "session",
+          "version": 1,
+          "id": "01JB8Q2W6R9T3M5K7N1P4X8Z0C",
+          "cwd": "${cwd}",
+          "created": "2026-10-25T10:00:00.000Z",
+          "agent": {
+            "name": "codelab-agent",
+            "version": "0.1.0"
+          }
+        },
+        {
+          "type": "model_change",
+          "id": "r0",
+          "parentId": null,
+          "timestamp": "2026-10-25T10:00:00.000Z",
+          "provider": "scripted",
+          "modelId": "scripted-1"
+        },
+        {
+          "type": "message",
+          "id": "r1",
+          "parentId": "r0",
+          "timestamp": "2026-10-25T10:00:01.000Z",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Почини тест парсера"
+              }
+            ],
+            "timestamp": "2026-10-25T10:00:01.000Z"
+          }
+        },
+        {
+          "type": "message",
+          "id": "r2",
+          "parentId": "r1",
+          "timestamp": "2026-10-25T10:00:02.000Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Готово."
+              }
+            ],
+            "model": {
+              "provider": "scripted",
+              "id": "scripted-1"
+            },
+            "usage": {
+              "input": 10,
+              "output": 5
+            },
+            "stopReason": "stop",
+            "timestamp": "2026-10-25T10:00:02.000Z"
+          }
+        },
+        {
+          "type": "session_info",
+          "id": "r3",
+          "parentId": "r2",
+          "timestamp": "2026-10-25T10:00:03.000Z",
+          "title": "Почини тест парсера",
+          "source": "auto"
+        }
+      ]
+    }
+  },
+  "frames": [
+    {
+      "dir": "c2a",
+      "note": "клиент CodeLab объявляет sessionActions (design.md change add-session-management-actions, D3)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+          "$partial": {
+            "protocolVersion": 1,
+            "clientCapabilities": {
+              "_meta": {
+                "codelab": {
+                  "$partial": {
+                    "sessionActions": {
+                      "version": 1
+                    }
+                  }
+                }
+              },
+              "fs": {
+                "readTextFile": true,
+                "writeTextFile": true
+              },
+              "terminal": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "note": "агент эхом подтверждает sessionActions: клиент объявил version 1, у агента sessionPersistence (D3, D17)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "$partial": {
+            "protocolVersion": 1,
+            "agentCapabilities": {
+              "$partial": {
+                "_meta": {
+                  "$partial": {
+                    "codelab": {
+                      "$partial": {
+                        "sessionActions": {
+                          "version": 1
+                        }
+                      }
+                    }
+                  }
+                },
+                "sessionCapabilities": {
+                  "list": {}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "session/list",
+        "params": {
+          "cwd": "${cwd}"
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "note": "журнал не загруженной сессии: автоматический заголовок; archived false по умолчанию",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+          "sessions": [
+            {
+              "sessionId": "01JB8Q2W6R9T3M5K7N1P4X8Z0C",
+              "cwd": "${cwd}",
+              "updatedAt": "<ts>",
+              "title": "Почини тест парсера",
+              "_meta": {
+                "codelab": {
+                  "archived": false
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "note": "пустой заголовок: -32602 (D5), журнал не меняется",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "_codelab/session/rename",
+        "params": {
+          "sessionId": "01JB8Q2W6R9T3M5K7N1P4X8Z0C",
+          "cwd": "${cwd}",
+          "title": "   "
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "error": {
+          "code": -32602,
+          "message": {
+            "$any": true
+          }
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "note": "валидный ULID, сессии нет: SessionNotFound → -32002 (D5)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "_codelab/session/rename",
+        "params": {
+          "sessionId": "01JB8Q2W6R9T3M5K7N1P4X8Z0D",
+          "cwd": "${cwd}",
+          "title": "Release prep"
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "error": {
+          "code": -32002,
+          "message": {
+            "$any": true
+          }
+        }
+      }
+    },
+    {
+      "dir": "c2a",
+      "note": "переименование по id БЕЗ session/load (D14)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "_codelab/session/rename",
+        "params": {
+          "sessionId": "01JB8Q2W6R9T3M5K7N1P4X8Z0C",
+          "cwd": "${cwd}",
+          "title": "Release prep"
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "note": "ответ — пустой результат, не {title, updatedAt} (D16)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "result": {}
+      }
+    },
+    {
+      "dir": "c2a",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "session/list",
+        "params": {
+          "cwd": "${cwd}"
+        }
+      }
+    },
+    {
+      "dir": "a2c",
+      "note": "session/list отдаёт пользовательский заголовок (source user, SESM-6)",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 6,
+        "result": {
+          "sessions": [
+            {
+              "sessionId": "01JB8Q2W6R9T3M5K7N1P4X8Z0C",
+              "cwd": "${cwd}",
+              "updatedAt": "<ts>",
+              "title": "Release prep",
+              "_meta": {
+                "codelab": {
+                  "archived": false
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

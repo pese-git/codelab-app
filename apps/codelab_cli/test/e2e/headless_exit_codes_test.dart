@@ -31,7 +31,7 @@ void main() {
     launch = await E2eCliAgent.current.launch(tmp, mode: mode);
     return CliProcess.run(
       [...args, '-a', launch.agent, '-C', tmp.path],
-      environment: environment,
+      environment: {...environment, ...launch.environment},
       stdin: stdin,
     );
   }
@@ -43,15 +43,10 @@ void main() {
       tmp,
       mode: _Mode.hangsUntilCancel,
     );
-    final process = await CliProcess.start([
-      '-p',
-      'hello',
-      '-a',
-      launch.agent,
-      '-C',
-      tmp.path,
-      '-v',
-    ], environment: environment);
+    final process = await CliProcess.start(
+      ['-p', 'hello', '-a', launch.agent, '-C', tmp.path, '-v'],
+      environment: {...environment, ...launch.environment},
+    );
     // Строка `-v` клиента — общая для всех агентов: соединение готово.
     await process.waitFor('to=ClientConnectionReady');
     // Промпт уходит сразу после `session/new`; пауза с запасом на старт VM.
@@ -146,6 +141,26 @@ void main() {
       expect(result.exitCode, 0, reason: '$result');
       expect(result.stdout, '${launch.allowedAnswer}\n');
       expect(result.stderr, contains('allow-all'));
+    });
+
+    // PERM-11: даже в bypass изменение конфигурации требует решения человека.
+    test('--approve allow-all rejects an agent configuration write', () async {
+      final result = await run(_Mode.withAgentConfigWrite, [
+        '-p',
+        'update config',
+        '--approve',
+        'allow-all',
+      ]);
+
+      expect(result.exitCode, 0, reason: '$result');
+      expect(
+        result.stderr,
+        contains(
+          'permission "${launch.agentConfigTitle}": reject_once (critical)',
+        ),
+      );
+      expect(File('${tmp.path}/.codelab/config.yaml').existsSync(), isFalse);
+      expect(result.stdout, '${launch.rejectedAnswer}\n');
     });
 
     test('--approve allow-all rejects a critical request', () async {

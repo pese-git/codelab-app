@@ -16,6 +16,10 @@ dependencies:
     path: ../codelab_client_acp
   freezed_annotation: ^3.1.0
   meta: ^1.16.0
+  # Контексты `p.posix`/`p.windows` для путей мест вызова: стиль задаёт cwd
+  # сессии, а не ОС процесса (change `unify-client-host-paths`, D1, D4).
+  # Импорт разрешён только двум файлам kit, правило сторожа (rules.dart).
+  path: ^1.9.0
 
 dev_dependencies:
   build_runner: ^2.10.5

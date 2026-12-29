@@ -16,12 +16,21 @@ String kindOf(AgentEvent event) => switch (event) {
   ToolCallFinished() => 'tool.finish',
   ToolPairingRepaired() => 'pairing',
   StepEnded() => 'step.end',
-  PlanUpdated() => 'plan',
+  TaskListChanged() => 'task_list',
   ModeChanged() => 'mode',
   AgentError() => 'error',
   TurnEnded() => 'turn.end',
   ContextCompacted() => 'compacted',
+  CompactionDiscarded() => 'compaction.discarded',
   SessionTitleChanged() => 'title',
+  SessionArchivedChanged() => 'archived',
+  ModelOptionsChanged() => 'model.options',
+  SubagentStarted() => 'subagent.start',
+  SubagentProgress() => 'subagent.progress',
+  SubagentFinished() => 'subagent.finish',
+  SubagentActivity() => 'subagent.activity',
+  JobStarted() => 'job.start',
+  JobSettled() => 'job.settled',
 };
 
 void main() {

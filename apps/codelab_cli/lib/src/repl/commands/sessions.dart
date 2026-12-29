@@ -34,7 +34,9 @@ final class SessionsCommand implements ReplCommand {
     }
     final sessions = [
       for (final summary in workspace.current.sessions)
-        if (summary.cwd == context.cwd) summary,
+        if (context.profile.remoteCwd?.matches(summary.cwd) ??
+            (summary.cwd == context.cwd))
+          summary,
     ];
     context.listedSessions = sessions;
     if (sessions.isEmpty) {
