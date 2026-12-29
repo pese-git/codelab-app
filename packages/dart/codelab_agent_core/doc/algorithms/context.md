@@ -123,7 +123,7 @@ composeSystemPrompt(inputs) -> String                     // compose.dart: compo
 | смена агента | `_setAgentNow` → новые `tools` и `_compose`; во время хода ждёт границы шага | следующий ход или граница шага | `_setAgentNow`, `_takeStepUpdate` |
 | смена модели | промпт **не пересобирается**: в `PromptInputs` модели нет. Модель влияет на окно и на видимость инструмента `agent` (схемы) | следующий ход или граница шага | `_apply`, `_recheckSubagents` |
 | перезагрузка конфигурации | промпт не пересобирается; `compaction.*` и окно подхватываются с границы хода. Файлы проекта и навыки не перечитываются | граница хода | `_refreshSettings`, `_afterSettingsReloaded` |
-| изменение набора MCP | `_applyMcpUpdate` / `_mcp.refresh` → `tools` и `_compose` (секция `mcp`) | граница шага; между ходами — перед ходом | `_applyMcpUpdate`, `_takeStepUpdate` |
+| изменение набора MCP | `_applyMcpUpdate` / `SessionMcpUpdates` (замена, ручное действие) → `_syncAgentTools`: `tools` и `_compose` (секция `mcp`) | граница шага; между ходами — перед ходом | `_applyMcpUpdate`, `_takeStepUpdate` |
 
 Если нужное изменение пришло во время хода, оно не вмешивается в идущий запрос. Цикл хода берёт его на границе шага: `prepareNextStep` возвращает `StepUpdate` с моделью, схемами и промптом, а `_Turn._apply` подменяет `_context`. Пока набор инструментов не менялся, `StepUpdate.systemPrompt` пуст, и смена режима посреди хода доходит до модели только со следующего хода.
 

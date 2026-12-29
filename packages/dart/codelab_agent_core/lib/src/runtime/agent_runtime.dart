@@ -60,9 +60,6 @@ import '../subagents/subagent_model.dart';
 import '../subagents/subagent_tool.dart';
 import '../subagents/subagent_types.dart';
 import '../prompts/compose.dart';
-import '../secrets/secret_lookup.dart';
-import '../secrets/secret_resolver.dart';
-import '../secrets/secret_template.dart' show UnusableSecretReference;
 import '../session/ids.dart';
 import '../session/projections.dart';
 import '../session/records.dart';
@@ -98,6 +95,8 @@ import 'config_reload.dart';
 import 'select_session_model.dart';
 import 'session_actions.dart';
 import 'session_jobs.dart';
+import 'session_mcp_servers.dart';
+import 'session_mcp_updates.dart';
 
 /// Кто пишет журналы этого ядра (поле `agent` заголовка, §8.2.1).
 /// Предел фазы чтения файлов проекта в `session/new` (D6).
@@ -545,7 +544,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     required CoreConfig settings,
     required ModeId parentMode,
     required PathResolver? pathResolver,
-    required _McpState mcp,
+    required SessionMcpServers mcp,
     required ProjectContext? projectContext,
   }) async {
     final sub = spec.subagent;
@@ -1659,7 +1658,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     }
     // Шаг 7а: серверы конфига живых сессий (D10). Ожидание — после замены
     // снимка, поэтому «двойного снимка» нет; сбой замены не меняет итог
-    // (`_applyMcpServers` не бросает).
+    // (`SessionMcpUpdates.applyConfig` не бросает).
     if (applies.isNotEmpty) {
       await Future.wait(applies);
     }
@@ -1740,7 +1739,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       applies.addAll([
         for (final session in [..._sessions])
           if (session._handedOut && !session._closed && !session._isolated)
-            session._applyConfigMcp(),
+            session._mcpUpdates.applyConfig(),
       ]);
     }
     if (plan.restartRequiredKeys.isNotEmpty) {
@@ -1915,7 +1914,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
   McpStatusPort? mcpStatus(SessionId id) {
     for (final session in _sessions) {
       if (session.id == id && !session._closed) {
-        return session._mcpStatus;
+        return session._mcpUpdates.status;
       }
     }
     return null;
@@ -1975,8 +1974,15 @@ final class AgentRuntimeImpl implements AgentRuntime {
     for (final tool in registry.tools) {
       sessionRegistry.register(tool);
     }
-    final mcp = _McpState(
+    final mcp = SessionMcpServers(
+      sessionId: id,
+      cwd: cwd,
+      registry: sessionRegistry,
       baseNames: {for (final tool in registry.tools) tool.name},
+      profile: profile,
+      connector: services.mcp,
+      secrets: services.secrets,
+      logger: logger,
       // Токен сессии: `close()` отменяет подключение серверов, не дожидаясь
       // `connectTimeout`; отмена рантайма доходит через родителя.
       cancel: CancelTokenSource(parent: _shutdown.token),
@@ -1993,7 +1999,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
         cwdResolved: cwdResolved,
         settings: settings,
         logger: logger,
-        cancel: mcp.cancel.token,
+        cancel: mcp.cancelToken,
         catalog: catalog,
       ),
       _loadSkills(
@@ -2002,7 +2008,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
         cwdResolved: cwdResolved,
         settings: settings,
         logger: logger,
-        cancel: mcp.cancel.token,
+        cancel: mcp.cancelToken,
       ),
     ]);
     final project = loaded[0] as _ProjectLoad;
@@ -2066,23 +2072,15 @@ final class AgentRuntimeImpl implements AgentRuntime {
       session: current,
     );
     final subagentManager = subagents?.manager;
-    await _connectMcp(
-      id: id,
-      cwd: cwd,
-      settings: settings,
-      servers: mcpServers,
-      logger: logger,
-      registry: sessionRegistry,
-      state: mcp,
-    );
+    await mcp.connect(settings: settings, servers: mcpServers);
     // Отмена во время подключения (`dispose()`, закрытие сессии): коннектор
     // вернулся, не дожидаясь зависшего раскрытия секретов, но серверы,
     // подключившиеся раньше, уже в `mcp`. Сессию с ними не выдаём — иначе она
     // попала бы в `_sessions` после `dispose()` (agent-runtime «Закрытие
     // во время раскрытия секретов»).
-    if (_disposed || mcp.cancel.token.isCancelled) {
+    if (_disposed || mcp.cancelToken.isCancelled) {
       await mcp.close();
-      mcp.cancel.token.throwIfCancelled();
+      mcp.cancelToken.throwIfCancelled();
       throw const CancelledException(ShutdownCancel());
     }
     // Список задач дерева; публикация задаётся ниже, когда есть `Agent`.
@@ -2207,17 +2205,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
           ? configStatus
           : null,
       mcpCommand: profile.isOn(HostCapability.mcp),
-      // Снимок на момент применения, а не на момент создания сессии: после
-      // перезагрузки конфига сервера конфига берутся из нового снимка (D10).
-      replaceMcp: (servers) => _replaceMcp(
-        id: id,
-        cwd: cwd,
-        settings: settingsOf(),
-        servers: servers,
-        logger: logger,
-        registry: sessionRegistry,
-        state: mcp,
-      ),
       services: services,
       logger: logger,
       compose: compose,
@@ -2506,7 +2493,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     String cwd,
     ModeId mode,
     ToolRegistry sessionRegistry,
-    _McpState mcp,
+    SessionMcpServers mcp,
     ProjectContext? projectContext, {
     AgentDefinition? agent,
     SkillCatalog? skills,
@@ -2919,285 +2906,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
       agents.subagentAgents,
     );
   }
-
-  /// Подключает MCP-серверы сессии до возврата сессии (D6): слияние
-  /// конфигурации и клиента, фильтр по capability `mcp`, подключение
-  /// коннектором, регистрация инструментов в реестре сессии.
-  Future<void> _connectMcp({
-    required SessionId id,
-    required String cwd,
-    required CoreConfig settings,
-    required List<McpServerConfig> servers,
-    required Logger logger,
-    required ToolRegistry registry,
-    required _McpState state,
-  }) async {
-    final accepted = _planMcp(id, logger, settings, servers);
-    if (accepted.isEmpty) {
-      return;
-    }
-    await _connectAccepted(
-      id: id,
-      cwd: cwd,
-      accepted: accepted,
-      logger: logger,
-      registry: registry,
-      state: state,
-    );
-  }
-
-  /// Слияние и фильтр списка серверов (D6) — общая часть первого подключения
-  /// и `AgentSession.setMcpServers`, поэтому правила у них одни. Возвращает
-  /// принятые серверы в порядке регистрации: серверы конфига, затем серверы
-  /// клиента; отброшенные пишутся `mcp.server.skipped`.
-  List<McpServerConfig> _planMcp(
-    SessionId id,
-    Logger logger,
-    CoreConfig settings,
-    List<McpServerConfig> servers, {
-    bool logConfigSkips = true,
-  }) {
-    if (settings.mcpServers.isEmpty && servers.isEmpty) {
-      return const [];
-    }
-    // Повторная смена набора не переписывает в лог пропуски серверов
-    // конфига: они уже записаны при создании сессии.
-    final configServers = Set<McpServerConfig>.identity()
-      ..addAll(settings.mcpServers);
-    void skipped(McpServerConfig server, String reason) {
-      if (!logConfigSkips && configServers.contains(server)) {
-        return;
-      }
-      logger.log(
-        LogLevel.info,
-        'mcp.server.skipped',
-        fields: {
-          'session_id': id.value,
-          'server': server.name,
-          'transport': server.transport,
-          'reason': reason,
-        },
-      );
-    }
-
-    // Серверы клиента заменяют серверы конфига с тем же именем; дубликаты и
-    // пустые имена внутри источника пропускаются (§13.4, шаг 2).
-    final clientNames = {for (final s in servers) s.name};
-    final merged = <McpServerConfig>[];
-    for (final (source, list) in [
-      (McpServerOrigin.config, settings.mcpServers),
-      (McpServerOrigin.session, servers),
-    ]) {
-      final seen = <String>{};
-      for (final server in list) {
-        if (server.name.isEmpty) {
-          skipped(server, 'empty server name');
-        } else if (!seen.add(server.name)) {
-          skipped(server, 'duplicate server name in the same source');
-        } else if (source == McpServerOrigin.config &&
-            clientNames.contains(server.name)) {
-          skipped(
-            server,
-            'replaced by a server of the client with the same name',
-          );
-        } else {
-          merged.add(server);
-        }
-      }
-    }
-
-    final connector = services.mcp;
-    final capability = profile.states[HostCapability.mcp];
-    final accepted = <McpServerConfig>[];
-    for (final server in merged) {
-      switch (capability) {
-        case CapabilityOff(:final reason):
-          skipped(server, reason);
-        case CapabilityTransport(:final transports, :final reason)
-            when !transports.contains(server.transport):
-          skipped(
-            server,
-            'transport ${server.transport} is off in profile '
-            '${profile.name}: $reason',
-          );
-        case _ when connector == null:
-          skipped(server, 'сервис MCP не передан');
-        case _:
-          accepted.add(server);
-      }
-    }
-    return accepted;
-  }
-
-  /// Замыкание раскрытия `${secret:…}` для коннектора (design.md change
-  /// `add-config-writer-and-reload`, D11, «Секреты при переподключении»;
-  /// agent-secrets «Секреты MCP-серверов конфигурации»).
-  ///
-  /// Почему замыкание, а не раскрытие до `connect`: коннектор зовёт его перед
-  /// каждой попыткой, в том числе повторной, поэтому после
-  /// `SecretResolver.invalidate` новая попытка берёт новое значение, а
-  /// значение не живёт в коннекторе. Сервер, чей секрет не задан или
-  /// недоступен, не выпадает из списка, а становится `failed` с `lastError`
-  /// «secret NAME is not set» или «secret NAME cannot be read: BACKEND is
-  /// unavailable» (без значения) и повторяется по расписанию. Серверы без
-  /// шаблонов (клиента ACP: `${secret:…}` от клиента — литерал) проходят как
-  /// есть, и коннектор замыкание для них не зовёт.
-  McpSecretExpander get _secretExpander => (server) async {
-    final (expanded, reason) = await _expandServerSecrets(
-      server,
-      services.secrets,
-    );
-    if (expanded == null) {
-      throw McpSecretsException(reason ?? 'secret cannot be read');
-    }
-    return expanded;
-  };
-
-  /// Один сервер: раскрытый конфиг или причина отказа; не бросает.
-  Future<(McpServerConfig?, String?)> _expandServerSecrets(
-    McpServerConfig server,
-    SecretResolver? resolver,
-  ) async {
-    if (server.secretValues.isEmpty) {
-      return (server, null);
-    }
-    // В ссылку вписан сам секрет (CFG-9, пункт 3): отказ до любого
-    // обращения к хранилищу, чтобы значение не ушло в `secrets.lookup` и
-    // тексты (design.md change `add-config-literal-secrets-and-migrate`, D4).
-    for (final MapEntry(key: field, value: template)
-        in server.secretValues.entries) {
-      if (template.parts.any((part) => part is UnusableSecretReference)) {
-        return (
-          null,
-          'secret reference mcp.servers[${server.name}].$field looks like a '
-              'secret value, not a name; run: codelab secret migrate',
-        );
-      }
-    }
-    if (resolver == null) {
-      return (null, 'no secret store');
-    }
-    final values = <String, String>{};
-    for (final MapEntry(key: field, value: template)
-        in server.secretValues.entries) {
-      final purpose = 'mcp.servers[${server.name}].$field';
-      final found = <String, String>{};
-      for (final name in template.names) {
-        switch (await resolver.secret(name, purpose: purpose)) {
-          case SecretFound(:final value):
-            found[name] = value;
-          case SecretMissing():
-            return (null, 'secret $name is not set');
-          case SecretUnavailable(:final backend):
-            return (
-              null,
-              'secret $name cannot be read: $backend is unavailable',
-            );
-        }
-      }
-      values[field] = template.render(found);
-    }
-    return (server.withSecrets(values), null);
-  }
-
-  /// Подключает принятые серверы; сбой коннектора целиком не роняет сессию.
-  Future<void> _connectAccepted({
-    required SessionId id,
-    required String cwd,
-    required List<McpServerConfig> accepted,
-    required Logger logger,
-    required ToolRegistry registry,
-    required _McpState state,
-  }) async {
-    final connector = services.mcp;
-    if (connector == null) {
-      return;
-    }
-    try {
-      final connected = await connector.connect(
-        McpConnectRequest(
-          sessionId: id,
-          cwd: cwd,
-          servers: accepted,
-          reservedNames: state.baseNames,
-          logger: logger,
-          cancel: state.cancel.token,
-          expandSecrets: _secretExpander,
-        ),
-      );
-      state.apply(connected, registry, logger, id);
-    } on Object catch (error, stack) {
-      _logConnectorFailure(id, logger, accepted, error, stack);
-    }
-  }
-
-  /// `AgentSession.setMcpServers` (D11): тот же список, что при создании
-  /// сессии, но из новых серверов клиента. Коннектору отдаётся полный
-  /// желаемый список — серверы конфига и клиента в порядке регистрации, —
-  /// поэтому серверы конфига остаются нетронутыми, а вытесненный клиентом
-  /// сервер конфига закрывается и возвращается, когда клиент перестаёт его
-  /// присылать. Реестр сессии обновляется по итогу, даже если коннектор
-  /// сломался на полпути: правдой остаётся то, что он сейчас держит.
-  Future<void> _replaceMcp({
-    required SessionId id,
-    required String cwd,
-    required CoreConfig settings,
-    required List<McpServerConfig> servers,
-    required Logger logger,
-    required ToolRegistry registry,
-    required _McpState state,
-  }) async {
-    final accepted = _planMcp(
-      id,
-      logger,
-      settings,
-      servers,
-      logConfigSkips: false,
-    );
-    final current = state.tools;
-    if (current == null) {
-      // Сессия начиналась без серверов: подключаем как при создании.
-      if (accepted.isNotEmpty) {
-        await _connectAccepted(
-          id: id,
-          cwd: cwd,
-          accepted: accepted,
-          logger: logger,
-          registry: registry,
-          state: state,
-        );
-      }
-      return;
-    }
-    try {
-      await current.replaceServers(accepted);
-    } on Object catch (error, stack) {
-      _logConnectorFailure(id, logger, accepted, error, stack);
-    }
-    state.refresh(registry, logger, id);
-  }
-
-  void _logConnectorFailure(
-    SessionId id,
-    Logger logger,
-    List<McpServerConfig> servers,
-    Object error,
-    StackTrace stack,
-  ) {
-    // Сбой коннектора не должен ронять `session/new` (§13.4, шаг 4).
-    logger.log(
-      LogLevel.warning,
-      'mcp.server.failed',
-      fields: {
-        'session_id': id.value,
-        'server': servers.map((s) => s.name).join(','),
-        'transport': servers.map((s) => s.transport).toSet().join(','),
-        'reason': 'MCP connector failed: ${error.runtimeType}',
-      },
-      error: error.runtimeType,
-      stack: stack,
-    );
-  }
 }
 
 /// Итог фазы файлов проекта: контекст инструкций, шаблоны команд и
@@ -3295,151 +3003,6 @@ final class _ProjectLoad {
   final List<AgentDefinition> agents;
 }
 
-/// MCP-часть состояния сессии: подключённые серверы и имена их
-/// инструментов в реестре сессии (design.md change `add-agent-mcp-client`,
-/// D6).
-final class _McpState {
-  _McpState({required this.baseNames, required this.cancel});
-
-  /// Отмена подключений серверов этой сессии (первого и замен): `close()`
-  /// сессии отменяет её до ожидания идущей замены.
-  final CancelTokenSource cancel;
-
-  /// Имена базового реестра: инструмент MCP с таким именем не регистрируется.
-  final Set<String> baseNames;
-  McpSessionTools? tools;
-  var summaries = const <McpServerSummary>[];
-  var _names = <String>[];
-
-  /// Поток состояний серверов для `McpStatusPort` (D12, Q18): один
-  /// контроллер на сессию. Он переживает смену `McpSessionTools` (первый
-  /// сервер после перезагрузки конфига создаёт его позже) и закрывается
-  /// только с сессией. `sync`: событие коннектора доходит до подписчика
-  /// порта в том же вызове, как у самого коннектора.
-  final _status = StreamController<List<McpServerSummary>>.broadcast(
-    sync: true,
-  );
-  StreamSubscription<List<McpServerSummary>>? _statusSubscription;
-  var _statusClosed = false;
-
-  Stream<List<McpServerSummary>> get statusChanges => _status.stream;
-
-  /// Подписка на `changes` нового `McpSessionTools` (Q18): сразу шлёт текущий
-  /// список — подписчик порта, взятого до появления сервера, узнаёт о нём без
-  /// нового `mcpStatus`. Вызывается из [apply], то есть один раз за сессию:
-  /// `McpSessionTools` создаётся при первом подключении и не заменяется, а
-  /// дальнейшие перезагрузки идут через его `replaceServers`. Отмена прежней
-  /// подписки — защита на случай, если рантайм когда-нибудь начнёт заменять
-  /// `McpSessionTools`; сегодня она ничего не отменяет.
-  void _watch(McpSessionTools connected) {
-    unawaited(_statusSubscription?.cancel());
-    _statusSubscription = null;
-    if (_statusClosed) {
-      return;
-    }
-    _statusSubscription = connected.changes.listen((list) {
-      if (!_statusClosed) {
-        _status.add(List.unmodifiable(list));
-      }
-    });
-    _status.add(List.unmodifiable(connected.servers));
-  }
-
-  /// Первая регистрация после подключения.
-  void apply(
-    McpSessionTools connected,
-    ToolRegistry registry,
-    Logger logger,
-    SessionId id,
-  ) {
-    tools = connected;
-    _watch(connected);
-    _replace(connected.tools, connected.servers, registry, logger, id);
-  }
-
-  /// Набор после `replaceServers` (D11): реестр сессии снова равен тому, что
-  /// держит коннектор.
-  void refresh(ToolRegistry registry, Logger logger, SessionId id) {
-    final connected = tools;
-    if (connected != null) {
-      _replace(connected.tools, connected.servers, registry, logger, id);
-    }
-  }
-
-  /// Ожидающее `tools/list_changed`; `true` — набор сессии изменился.
-  bool takeUpdate(ToolRegistry registry, Logger logger, SessionId id) {
-    final update = tools?.takeUpdate();
-    if (update == null) {
-      return false;
-    }
-    _replace(update.tools, update.servers, registry, logger, id);
-    return true;
-  }
-
-  void _replace(
-    List<AgentTool> next,
-    List<McpServerSummary> nextSummaries,
-    ToolRegistry registry,
-    Logger logger,
-    SessionId id,
-  ) {
-    for (final name in _names) {
-      registry.unregister(name);
-    }
-    final accepted = <AgentTool>[];
-    for (final tool in next) {
-      // Защита в глубину: коннектор уже проверил коллизии, но порт открыт
-      // для других реализаций (HOST-5, TOOL-10).
-      final reason = !isMcpToolName(tool.name)
-          ? 'name has no mcp__ prefix'
-          : baseNames.contains(tool.name) || registry.lookup(tool.name) != null
-          ? 'name collides with a built-in tool'
-          : null;
-      if (reason != null) {
-        logger.log(
-          LogLevel.warning,
-          'mcp.tool.invalid',
-          fields: {'session_id': id.value, 'tool': tool.name, 'reason': reason},
-        );
-        continue;
-      }
-      registry.register(tool);
-      accepted.add(tool);
-    }
-    _names = [for (final tool in accepted) tool.name];
-    summaries = List.unmodifiable(nextSummaries);
-  }
-
-  Future<void> close() async {
-    // Поток порта закрывается первым: события закрывающегося коннектора и
-    // поздние события после `close()` до хоста не доходят (D21).
-    _statusClosed = true;
-    await _statusSubscription?.cancel();
-    _statusSubscription = null;
-    await _status.close();
-    await tools?.close();
-  }
-}
-
-/// Порт состояния MCP сессии: `servers` — живое состояние коннектора,
-/// `changes` — поток `_McpState`, `reconnect` — действие через очередь замен.
-final class _SessionMcpStatus implements McpStatusPort {
-  _SessionMcpStatus(this._state, this._reconnect);
-
-  final _McpState _state;
-  final Future<void> Function(String name) _reconnect;
-
-  @override
-  List<McpServerSummary> get servers =>
-      List.unmodifiable(_state.tools?.servers ?? const <McpServerSummary>[]);
-
-  @override
-  Stream<List<McpServerSummary>> get changes => _state.statusChanges;
-
-  @override
-  Future<void> reconnect(String name) => _reconnect(name);
-}
-
 final class _Session implements AgentSession {
   _Session({
     required this.id,
@@ -3457,8 +3020,7 @@ final class _Session implements AgentSession {
     required ToolServices tools,
     required ExecutionEnv env,
     required ToolRegistry registry,
-    required _McpState mcp,
-    required Future<void> Function(List<McpServerConfig> servers) replaceMcp,
+    required SessionMcpServers mcp,
     required List<McpServerConfig> clientMcp,
     required Future<ConfigApplyReport> Function()? reloadConfig,
     required Future<ConfigLoadResult> Function() checkConfig,
@@ -3497,8 +3059,6 @@ final class _Session implements AgentSession {
        _env = env,
        _registry = registry,
        _mcp = mcp,
-       _replaceMcp = replaceMcp,
-       _clientMcp = List.unmodifiable(clientMcp),
        _services = services,
        _logger = logger,
        _compose = compose,
@@ -3520,6 +3080,16 @@ final class _Session implements AgentSession {
       clock: services.clock,
       logger: logger,
       onFailure: _onStorageFailure,
+    );
+    _mcpUpdates = SessionMcpUpdates(
+      sessionId: id,
+      servers: mcp,
+      clientServers: clientMcp,
+      settingsOf: settingsOf,
+      isTurnRunning: () => _agent.isRunning,
+      isClosed: () => _closed,
+      onToolsChanged: _syncAgentTools,
+      logger: logger,
     );
     _usage = UsageLedgerKeeper(
       sessionId: id,
@@ -3574,13 +3144,13 @@ final class _Session implements AgentSession {
       workingDirectory: cwd,
       commands: () => commands,
       servers: () => _mcp.tools?.servers ?? const [],
-      reconnect: (name, cancelled) => _runMcpAction(
+      reconnect: (name, cancelled) => _mcpUpdates.runAction(
         (tools) => tools.reconnect(name),
         server: name,
         action: 'reconnect',
         cancelled: cancelled,
       ),
-      setEnabled: (name, enabled, cancelled) => _runMcpAction(
+      setEnabled: (name, enabled, cancelled) => _mcpUpdates.runAction(
         (tools) => tools.setEnabled(name, enabled),
         server: name,
         action: enabled ? 'enable' : 'disable',
@@ -3742,42 +3312,10 @@ final class _Session implements AgentSession {
   final ToolServices _tools;
   final ExecutionEnv _env;
   final ToolRegistry _registry;
-  final _McpState _mcp;
+  final SessionMcpServers _mcp;
 
-  /// Порт состояния MCP для хоста (D12, Q18): создаётся один раз и живёт
-  /// столько же, сколько сессия; `reconnect` идёт через очередь замен.
-  late final McpStatusPort _mcpStatus = _SessionMcpStatus(
-    _mcp,
-    (name) => _runMcpAction(
-      (tools) => tools.reconnect(name),
-      server: name,
-      action: 'reconnect',
-      cancelled: () => false,
-    ),
-  );
-  final Future<void> Function(List<McpServerConfig> servers) _replaceMcp;
-
-  /// Серверы клиента (`session/new`, `session/load`, `setMcpServers`): при
-  /// перезагрузке конфига к ним добавляются новые серверы конфига (D10).
-  /// Берётся последний присланный список, а не тот, с которым сессия
-  /// создана.
-  List<McpServerConfig> _clientMcp;
-
-  /// Хвост очереди смен MCP-серверов: смены идут по одной, а ход и закрытие
-  /// сессии ждут её хвост, чтобы набор не менялся посреди хода (D11).
-  Future<void>? _mcpWork;
-
-  /// Набор, присланный во время хода: применяется после `TurnEnded`; поздний
-  /// вызов заменяет ранний.
-  List<McpServerConfig>? _pendingMcp;
-
-  /// Номер последнего вызова `setMcpServers`: устаревший набор, стоявший в
-  /// очереди, не применяется после нового (последний вызов побеждает).
-  var _mcpGeneration = 0;
-
-  /// Ручное действие над сервером закончилось во время хода модели: реестр
-  /// и схемы инструментов обновит граница шага (D6, D11).
-  var _mcpRefreshPending = false;
+  /// Когда меняется набор MCP-серверов: очередь смен и граница шага.
+  late final SessionMcpUpdates _mcpUpdates;
   var _closed = false;
   final AgentCoreServices _services;
   final Logger _logger;
@@ -4018,19 +3556,19 @@ final class _Session implements AgentSession {
   /// Забирает ожидающее обновление MCP-инструментов: реестр сессии, набор
   /// агента и системный промпт (секция `mcp`, §11.5).
   bool _applyMcpUpdate() {
-    var changed = _mcp.takeUpdate(_registry, _logger, id);
-    if (_mcpRefreshPending) {
-      _mcpRefreshPending = false;
-      _mcp.refresh(_registry, _logger, id);
-      changed = true;
-    }
-    if (!changed) {
+    if (!_mcpUpdates.takeUpdate()) {
       return false;
     }
+    _syncAgentTools();
+    return true;
+  }
+
+  /// Набор инструментов и системный промпт агента — по текущему реестру
+  /// сессии: меняются вместе, иначе модель увидит несогласованный набор.
+  void _syncAgentTools() {
     _agent
       ..tools = _visibleTools()
       ..systemPrompt = _compose(cwd, _mode, _activeAgent);
-    return true;
   }
 
   @override
@@ -4056,7 +3594,7 @@ final class _Session implements AgentSession {
     // Смена MCP-серверов, начатая между ходами, заканчивается до хода: иначе
     // набор поменялся бы посреди него (D11). Цикл — на случай новой смены,
     // поставленной, пока ждали прежнюю.
-    for (var work = _mcpWork; work != null; work = _mcpWork) {
+    for (var work = _mcpUpdates.work; work != null; work = _mcpUpdates.work) {
       await work;
     }
     if (_agent.isRunning || _builtinRunning) {
@@ -4102,7 +3640,7 @@ final class _Session implements AgentSession {
       }
       // `TurnEnded` уже опубликован: набор, присланный во время хода,
       // применяется теперь, а не в ответе на запрос (D11).
-      _startPendingMcp();
+      _mcpUpdates.startPending();
     }
     final ended = _ended!;
     if (ended.reason == TurnEndReason.completed ||
@@ -4453,135 +3991,7 @@ final class _Session implements AgentSession {
     if (_closed) {
       throw StateError('the session is closed');
     }
-    final next = List<McpServerConfig>.unmodifiable(servers);
-    _clientMcp = next;
-    _mcpGeneration++;
-    if (_agent.isRunning) {
-      _pendingMcp = next;
-      return;
-    }
-    await _enqueueMcp(next, _mcpGeneration);
-  }
-
-  /// Шаг 7а перезагрузки конфига (D10): желаемый список — серверы нового
-  /// снимка, затем серверы клиента на момент применения — идёт через ту же
-  /// очередь и счётчик поколений, что `setMcpServers`: последний побеждает.
-  /// Без хода замена завершена к возврату; во время хода (промпт, ушедший в
-  /// цикл) она откладывается до `TurnEnded`.
-  Future<void> _applyConfigMcp() async {
-    if (_closed) {
-      return;
-    }
-    _mcpGeneration++;
-    if (_agent.isRunning) {
-      _pendingMcp = _clientMcp;
-      return;
-    }
-    await _enqueueMcp(_clientMcp, _mcpGeneration);
-  }
-
-  void _startPendingMcp() {
-    final pending = _pendingMcp;
-    _pendingMcp = null;
-    if (pending != null && !_closed) {
-      unawaited(_enqueueMcp(pending, _mcpGeneration));
-    }
-  }
-
-  /// Смены идут по одной в порядке вызовов; [_mcpWork] — их хвост.
-  Future<void> _enqueueMcp(List<McpServerConfig> servers, int generation) =>
-      _enqueueMcpJob(() => _applyMcpServers(servers, generation));
-
-  /// Ставит задание в общую очередь замен: ручное действие `/mcp` не
-  /// обгоняет идущую замену и не подключает сервер, который она удаляет
-  /// (D10, D11).
-  Future<void> _enqueueMcpJob(Future<void> Function() job) {
-    final previous = _mcpWork ?? Future<void>.value();
-    late final Future<void> work;
-    work = previous.then((_) => job()).whenComplete(() {
-      if (identical(_mcpWork, work)) {
-        _mcpWork = null;
-      }
-    });
-    _mcpWork = work;
-    return work;
-  }
-
-  /// Ручное действие над сервером (`reconnect`, `setEnabled`) через очередь
-  /// замен; после него реестр инструментов и промпт приводятся к набору
-  /// коннектора. Не бросает: сбой — запись в лог (как у замены).
-  ///
-  /// [cancelled] — команда отменена, пока задание стояло в очереди: оно не
-  /// выполняется. Во время хода модели набор не меняется (D6, D11): реестр и
-  /// агент обновит граница шага через [_applyMcpUpdate].
-  Future<void> _runMcpAction(
-    Future<void> Function(McpSessionTools tools) run, {
-    required String server,
-    required String action,
-    required bool Function() cancelled,
-  }) => _enqueueMcpJob(() async {
-    final tools = _mcp.tools;
-    if (_closed || tools == null || cancelled()) {
-      return;
-    }
-    try {
-      await run(tools);
-      if (_agent.isRunning) {
-        _mcpRefreshPending = true;
-        return;
-      }
-      _mcp.refresh(_registry, _logger, id);
-      _agent
-        ..tools = _visibleTools()
-        ..systemPrompt = _compose(cwd, _mode, _activeAgent);
-    } on Object catch (error, stack) {
-      _logger.log(
-        LogLevel.warning,
-        'mcp.server.failed',
-        fields: {
-          'session_id': id.value,
-          'server': server,
-          'transport': tools.servers
-              .where((s) => s.name == server)
-              .map((s) => s.transport)
-              .firstOrNull,
-          'action': action,
-          'reason': 'MCP action failed: ${error.runtimeType}',
-        },
-        error: error.runtimeType,
-        stack: stack,
-      );
-    }
-  });
-
-  /// Не бросает: сбой смены — запись в лог, а прежний набор остаётся
-  /// (`session/load` не должен падать из-за сервера MCP, §13.4, шаг 4).
-  Future<void> _applyMcpServers(
-    List<McpServerConfig> servers,
-    int generation,
-  ) async {
-    if (_closed || generation != _mcpGeneration) {
-      return;
-    }
-    try {
-      await _replaceMcp(servers);
-      _agent
-        ..tools = _visibleTools()
-        ..systemPrompt = _compose(cwd, _mode, _activeAgent);
-    } on Object catch (error, stack) {
-      _logger.log(
-        LogLevel.warning,
-        'mcp.server.failed',
-        fields: {
-          'session_id': id.value,
-          'server': servers.map((s) => s.name).join(','),
-          'transport': servers.map((s) => s.transport).toSet().join(','),
-          'reason': 'MCP connector failed: ${error.runtimeType}',
-        },
-        error: error.runtimeType,
-        stack: stack,
-      );
-    }
+    await _mcpUpdates.setServers(servers);
   }
 
   @override
@@ -4891,10 +4301,10 @@ final class _Session implements AgentSession {
 
   Future<void> _close() async {
     _closed = true;
-    _pendingMcp = null;
+    _mcpUpdates.dropPending();
     _cancelBuiltin();
     // Идущая замена серверов не должна держать закрытие до `connectTimeout`.
-    _mcp.cancel.cancel(const ShutdownCancel());
+    _mcp.cancelConnections(const ShutdownCancel());
     _agent.abort(const ShutdownCancel());
     _backgroundCancel?.cancel(const ShutdownCancel());
     await _subagents?.closeAll(const ShutdownCancel());
@@ -4913,7 +4323,7 @@ final class _Session implements AgentSession {
     await _configTail;
     // Идущая смена серверов доходит до конца, иначе её новые процессы
     // остались бы без владельца.
-    await _mcpWork;
+    await _mcpUpdates.work;
     // Транспорты MCP закрываются после простоя хода: идущий вызов успевает
     // получить отмену (design.md change `add-agent-mcp-client`, D6).
     try {

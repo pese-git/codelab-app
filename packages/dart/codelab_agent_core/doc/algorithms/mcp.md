@@ -33,13 +33,13 @@ MCP (Model Context Protocol) — протокол, по которому аге�
 
 ```mermaid
 flowchart TD
-  cfg["mcp.servers из конфига и серверы session/new"] --> plan["_planMcp: слияние и фильтр"]
+  cfg["mcp.servers из конфига и серверы session/new"] --> plan["SessionMcpServers._plan: слияние и фильтр"]
   plan --> conn["McpConnector.connect"]
   conn --> sup["Супервизор: _Server на каждый сервер"]
   sup --> cli["McpClient: эпоха, рукопожатие, tools/list"]
   cli --> tool["McpTool.create: имя mcp__server__tool"]
   tool --> res["_resolve: коллизии имён"]
-  res --> reg["_McpState._replace: реестр сессии"]
+  res --> reg["SessionMcpServers._register: реестр сессии"]
   reg --> prompt["Схемы шага и секция промпта mcp"]
   reg --> call["ToolCallExecutor: вызов инструмента"]
   call --> cli
@@ -53,7 +53,8 @@ flowchart TD
 |---|---|---|
 | Конфигурация | `core/config/resolve.dart`, `trust.dart` | разбор и проверка записей, доверие проекту, шаблоны секретов |
 | Порт `McpConnector` | `core/mcp/mcp_connector.dart` | единственная точка входа ядра: «по списку серверов дай инструменты» |
-| Рантайм сессии | `core/runtime/agent_runtime.dart` | слияние источников, фильтр по capability, реестр сессии, очередь замен |
+| Серверы сессии | `core/runtime/session_mcp_servers.dart`, `mcp_server_secrets.dart` | слияние источников, фильтр по capability, подключение, реестр сессии, раскрытие секретов |
+| Смены набора | `core/runtime/session_mcp_updates.dart` | очередь замен, отсрочка до конца хода, порт состояния; сессию и рантайм связывает `core/runtime/agent_runtime.dart` |
 | `McpClientConnector` | `mcp/connector.dart` | реализация порта и супервизор серверов сессии |
 | `McpClient` | `mcp/mcp_client.dart` | протокол MCP одного сервера: эпоха, рукопожатие, список, вызов |
 | `McpTool` | `mcp/mcp_tool.dart` | проекция инструмента сервера в `AgentTool` |
@@ -129,12 +130,12 @@ flowchart TD
 Ядро собирает один список и отдаёт его порту. Фильтры здесь, а не в коннекторе, чтобы правила были одни для ACP, встроенного режима и конфига.
 
 ```text
-// core/runtime/agent_runtime.dart: _open → _connectMcp
+// core/runtime/agent_runtime.dart: _open → core/runtime/session_mcp_servers.dart: SessionMcpServers.connect
 1. Реестр сессии = копия базового реестра.
-   _McpState(baseNames: имена базового реестра, cancel: токен, дочерний к shutdown рантайма)
+   SessionMcpServers(registry, baseNames: имена базового реестра, cancel: токен, дочерний к shutdown рантайма)
 2. Файлы проекта читаются ДО подключения MCP:
    отменённая загрузка не оставляет процессов серверов.
-3. accepted = _planMcp(settings, servers клиента):
+3. accepted = _plan(settings, servers клиента):
    3.1 оба списка пусты → [].
    3.2 Слияние: сначала серверы конфига, затем серверы клиента. Пропуск (info mcp.server.skipped):
          пустое имя                                       'empty server name'
@@ -147,11 +148,11 @@ flowchart TD
          иначе                                  → accepted += server
 4. accepted пуст → конец (McpSessionTools не создаётся).
 5. try connected = await services.mcp.connect(McpConnectRequest(
-       sessionId, cwd, servers: accepted, reservedNames: baseNames,
-       logger, cancel: state.cancel.token, expandSecrets: _secretExpander))
+       sessionId, cwd, servers: accepted, reservedNames: _baseNames,
+       logger, cancel: _cancel.token, expandSecrets: mcpSecretExpander(_secrets)))
    catch → warning mcp.server.failed ('MCP connector failed: <Тип>'); сессия живёт без MCP.
-6. state.apply(connected, registry, …):  tools = connected; _watch(connected); _replace(…)   // шаг 7
-7. Если за это время dispose() или токен отменён: state.close(); бросить отмену.
+6. _tools = connected; _watch(connected); _register(connected.tools, connected.servers)   // шаг 7
+7. Если за это время dispose() или токен отменён: mcp.close(); бросить отмену.
 ```
 
 `McpConnectRequest` — вся информация, которая нужна реализации: сессия, рабочая папка (stdio-процесс стартует в ней), список серверов в порядке регистрации, `reservedNames` (имена встроенных инструментов), логгер, токен отмены и замыкание раскрытия секретов.
@@ -159,7 +160,7 @@ flowchart TD
 Замыкание `expandSecrets` ядро строит над `SecretResolver`. Оно, а не готовые значения, передаётся потому, что коннектор вызывает его перед каждой попыткой, в том числе повторной: после `SecretResolver.invalidate` новая попытка берёт новое значение, а сам коннектор секрета не хранит.
 
 ```text
-// core/runtime/agent_runtime.dart: _secretExpander → _expandServerSecrets
+// core/runtime/mcp_server_secrets.dart: mcpSecretExpander → _expandServerSecrets
 secretValues пуст → вернуть сервер как есть
 в шаблоне есть UnusableSecretReference (вместо имени вписан сам секрет)
   → отказ 'secret reference mcp.servers[NAME].FIELD looks like a secret value, not a name; run: codelab secret migrate'
@@ -429,35 +430,35 @@ return rejected     // клиентов этих серверов закрыва
 
 ## Шаг 7. Регистрация в реестре сессии и защита в глубину
 
-Коннектор держит свой список `tools`, а модель видит реестр сессии. Их сверяет `_McpState`.
+Коннектор держит свой список `tools`, а модель видит реестр сессии. Их сверяет `SessionMcpServers`.
 
 ```text
-// core/runtime/agent_runtime.dart: _McpState._replace(next, nextSummaries, registry, …)
+// core/runtime/session_mcp_servers.dart: SessionMcpServers._register(next, nextSummaries)
 1. для name в _names (прежние MCP-инструменты): registry.unregister(name)
 2. accepted = []
 3. для tool в next:
      reason = !isMcpToolName(tool.name)                                  ? 'name has no mcp__ prefix'
-            : baseNames.contains(tool.name) || registry.lookup(tool.name) != null
+            : _baseNames.contains(tool.name) || registry.lookup(tool.name) != null
                                                                           ? 'name collides with a built-in tool'
             : null
      reason != null → warning mcp.tool.invalid {tool, reason}; continue
      registry.register(tool); accepted += tool
-4. _names = [имена accepted]; summaries = nextSummaries
+4. _names = [имена accepted]; _summaries = nextSummaries
 ```
 
 Почему здесь ещё одна проверка. Коннектор уже проверил коллизии, но порт `McpSessionTools` открыт для других реализаций, и ядро не должно им верить на слово (HOST-5, TOOL-10): имя без префикса `mcp__` или совпавшее со встроенным не регистрируется. От префикса `mcp__` зависит и ограда результата (шаг 9).
 
 Реестр сессии — копия базового реестра плюс MCP-инструменты этой сессии. Чужие сессии их не видят: у каждой сессии свои серверы и свои процессы.
 
-Когда `_replace` вызывается:
+Когда `_register` вызывается:
 
 | Вызов | Когда |
 |---|---|
-| `_McpState.apply` | первое подключение при создании сессии |
-| `_McpState.refresh` | после `replaceServers`, `reconnect`, `setEnabled` (хода нет) |
-| `_McpState.takeUpdate` | на границе шага и перед ходом (шаг 10) |
+| `SessionMcpServers._connect` | первое подключение: при создании сессии или при замене, если серверов не было |
+| `SessionMcpServers.refresh` | после `replaceServers`, `reconnect`, `setEnabled` (хода нет) |
+| `SessionMcpServers.takeUpdate` | на границе шага и перед ходом (шаг 10) |
 
-После `_replace` вызывающий обновляет схемы и промпт сессии: `_agent.tools = _visibleTools(); _agent.systemPrompt = _compose(...)`. Схемы и промпт встают вместе, поэтому модель видит согласованный набор.
+После `_register` сессия обновляет схемы и промпт (`_Session._syncAgentTools`): `_agent.tools = _visibleTools(); _agent.systemPrompt = _compose(...)`. Схемы и промпт встают вместе, поэтому модель видит согласованный набор.
 
 ## Шаг 8. Как MCP попадает в системный промпт
 
@@ -618,9 +619,10 @@ finally _refreshing = false
 
 // core/runtime/agent_runtime.dart: _Session._takeStepUpdate (граница шага) и перед ходом
 mcpChanged = _applyMcpUpdate():
-    changed = _mcp.takeUpdate(registry, …)              // ниже
-    если _mcpRefreshPending (ручное действие во время хода): _mcp.refresh(…); changed = true
-    changed → _agent.tools = _visibleTools(); _agent.systemPrompt = _compose(…); return true
+    changed = _mcpUpdates.takeUpdate():                 // core/runtime/session_mcp_updates.dart
+        changed = _servers.takeUpdate()                 // ниже
+        если _refreshPending (ручное действие во время хода): _servers.refresh(); changed = true
+    changed → _syncAgentTools(): _agent.tools = _visibleTools(); _agent.systemPrompt = _compose(…); return true
 → StepUpdate(tools, systemPrompt) для следующего запроса к модели
 
 // mcp/connector.dart: _ConnectedSession.takeUpdate()
@@ -634,7 +636,7 @@ rejected = _resolve(dirty.toSet())                      // шаг 6: отпра�
 для s в dirty, не ставших disabled: info mcp.tools.changed {server, added[], removed[]}
 _notify()
 return McpToolsUpdate(tools, servers)
-// core: _McpState.takeUpdate → _replace(update.tools, update.servers, …)   // шаг 7
+// core: SessionMcpServers.takeUpdate → _register(update.tools, update.servers)   // шаг 7
 ```
 
 - **Только своя подписка.** В modern уведомление принимается лишь с `_meta.io.modelcontextprotocol/subscriptionId` нашей подписки `subscriptions/listen`; чужое игнорируется. В legacy источник один — общий канал.
@@ -708,12 +710,12 @@ _fail(server, closed.reason, lived)
 /mcp disable <id>         → setEnabled(id, false) → таблица
 иное                      → 'Usage: /mcp list | /mcp reload [<id>] | /mcp enable <id> | /mcp disable <id>'
 
-// core/runtime/agent_runtime.dart: _Session._runMcpAction(run, server, action, cancelled)
-через общую очередь замен _enqueueMcpJob (ручное действие не обгоняет идущую замену):
-  _closed, нет McpSessionTools или команда отменена в очереди → ничего
+// core/runtime/session_mcp_updates.dart: SessionMcpUpdates.runAction(run, server, action, cancelled)
+через общую очередь замен _enqueueJob (ручное действие не обгоняет идущую замену):
+  сессия закрыта, нет McpSessionTools или команда отменена в очереди → ничего
   await run(tools)     // reconnect / setEnabled коннектора
-  _agent.isRunning → _mcpRefreshPending = true      // реестр обновит граница шага
-  иначе → _mcp.refresh(registry, …); _agent.tools = …; _agent.systemPrompt = …
+  идёт ход → _refreshPending = true      // реестр обновит граница шага
+  иначе → _servers.refresh(); _onToolsChanged()     // _Session._syncAgentTools: tools и systemPrompt
   исключение → warning mcp.server.failed {action, reason: 'MCP action failed: <Тип>'}
 
 // mcp/connector.dart: reconnect(name) / setEnabled(name, enabled)
@@ -727,7 +729,7 @@ setEnabled(true):  state == disabled → manual = true; _attempt(server, registe
 
 Команда — действие человека: серверы, выключенные конфигом, она подключает, не меняя конфиг. Выбор человека действует, пока элемент сервера в конфиге не изменился (R6-2). Конфиг и журнал `/mcp` не меняет.
 
-Статус для интерфейса — порт `McpStatusPort` (`runtime.mcpStatus(sessionId)`): `servers` — снимок сводок, `changes` — поток полных списков после каждой смены состояния, числа инструментов или `lastError`, `reconnect(name)` — то же действие, что `/mcp reload <name>`, через очередь замен. Порт живёт столько же, сколько сессия, и сам подписывается на `McpSessionTools`: сервер, добавленный перезагрузкой конфига в сессию без серверов, не пропускается. Событие приходит синхронно: `_McpState._status` — broadcast-контроллер с `sync: true`.
+Статус для интерфейса — порт `McpStatusPort` (`runtime.mcpStatus(sessionId)`): `servers` — снимок сводок, `changes` — поток полных списков после каждой смены состояния, числа инструментов или `lastError`, `reconnect(name)` — то же действие, что `/mcp reload <name>`, через очередь замен. Порт живёт столько же, сколько сессия, и сам подписывается на `McpSessionTools`: сервер, добавленный перезагрузкой конфига в сессию без серверов, не пропускается. Событие приходит синхронно: `SessionMcpServers._status` — broadcast-контроллер с `sync: true`.
 
 Колонка `LAST ERROR` таблицы для `failed` добавляет `(retry in Ns)`. Серверы идут в порядке списка: сначала серверы конфига, затем серверы клиента.
 
@@ -748,25 +750,25 @@ setEnabled(true):  state == disabled → manual = true; _attempt(server, registe
       defer → ключ в restartRequiredKeys; в снимке остаётся прежний элемент
    // удаление сервера, выключение, новый http-сервер без подстановок — применяются
 4. Снимок рантайма заменяется одним присваиванием _applied (без await между чтением и заменой).
-5. Для каждой живой сессии (_handedOut, не закрыта, не изолирована папкой): _applyConfigMcp()
+5. Для каждой живой сессии (_handedOut, не закрыта, не изолирована папкой): _mcpUpdates.applyConfig()
 
-// core/runtime/agent_runtime.dart: _Session._applyConfigMcp
-_closed → return
-_mcpGeneration++
-_agent.isRunning → _pendingMcp = _clientMcp; return        // до TurnEnded (_startPendingMcp)
-await _enqueueMcp(_clientMcp, generation)
+// core/runtime/session_mcp_updates.dart: SessionMcpUpdates.applyConfig
+сессия закрыта → return
+_generation++
+идёт ход → _pending = _clientServers; return               // до TurnEnded (startPending)
+await _enqueue(_clientServers, _generation)
 
-// _applyMcpServers(servers, generation) через очередь замен
-_closed или generation устарел (его перебила более новая замена) → return
-await _replaceMcp(servers) → _agent.tools = …; _agent.systemPrompt = …
+// _apply(servers, generation) через очередь замен
+сессия закрыта или generation устарел (его перебила более новая замена) → return
+await _servers.replace(settings: _settingsOf(), servers) → _onToolsChanged()
 исключение → warning mcp.server.failed; прежний набор остаётся
 
-// core/runtime/agent_runtime.dart: _replaceMcp
-accepted = _planMcp(settingsOf() — снимок НА МОМЕНТ применения, clientMcp, logConfigSkips: false)
-current = state.tools
-current == null → accepted не пуст? _connectAccepted(…) (сессия начиналась без серверов)
+// core/runtime/session_mcp_servers.dart: SessionMcpServers.replace
+accepted = _plan(settings — снимок НА МОМЕНТ применения, servers, logConfigSkips: false)
+current = _tools
+current == null → accepted не пуст? _connect(accepted) (сессия начиналась без серверов)
 иначе  await current.replaceServers(accepted)  (исключение → mcp.server.failed)
-state.refresh(registry, …)
+refresh()
 
 // mcp/connector.dart: replaceServers(servers)
 для config в servers (дубликат имени пропускается):
@@ -793,21 +795,21 @@ await закрыть rejected; _refreshPending = true; _notify() при любы
 - **HTTP-серверы с подстановкой тоже ждут (R0-4).** Если в `url`, `headers` или `env` есть `${…}`, перезагрузка могла бы отправить ключ на новый адрес.
 - **Совпавший сервер не трогается.** Сервер с тем же `name` и теми же параметрами остаётся как есть: перезапуск процесса стёр бы его состояние и отнял бы у модели инструменты без причины. Другие `command`, `args`, `env` или `url` — другой сервер, старый закрывается.
 - **Серверы клиента переживают перезагрузку.** Желаемый список — серверы нового снимка конфига, затем серверы клиента на момент применения, поэтому сервер клиента с тем же именем по-прежнему вытесняет сервер конфига.
-- **Очередь и поколения.** Смены идут по одной; новая перебивает ожидающую (`_mcpGeneration`). Во время хода замена откладывается до `TurnEnded`: набор не меняется посреди хода.
+- **Очередь и поколения.** Смены идут по одной; новая перебивает ожидающую (`_generation`). Во время хода замена откладывается до `TurnEnded`: набор не меняется посреди хода.
 
 ## Шаг 13. Закрытие
 
 ```text
 // core/runtime/agent_runtime.dart: _Session.close
-1. _closed = true; _pendingMcp = null
-2. _mcp.cancel.cancel(ShutdownCancel)     // идущая замена и подключение прерываются
+1. _closed = true; _mcpUpdates.dropPending()
+2. _mcp.cancelConnections(ShutdownCancel) // идущая замена и подключение прерываются
 3. _agent.abort(ShutdownCancel); дождаться простоя хода   // вызов в полёте получает отмену
-4. await _mcpWork                          // идущая замена доходит до конца: её процессы без владельца не остаются
+4. await _mcpUpdates.work                  // идущая замена доходит до конца: её процессы без владельца не остаются
 5. await _mcp.close()                      // после простоя хода
 
-// _McpState.close
+// core/runtime/session_mcp_servers.dart: SessionMcpServers.close
 _statusClosed = true; отписаться от changes; закрыть _status;   // поздние события не доходят до хоста
-await tools?.close()
+await _tools?.close()
 
 // mcp/connector.dart: _ConnectedSession.close
 идемпотентно: _closed = true; _abort.complete()
@@ -1025,10 +1027,10 @@ docs      session  stdio      connected  1      -
 | `${ENV}` не задана | проблема загрузки `variable NAME is not set`, сервер не создаётся | `resolve.dart: _interpolate` |
 | `${secret:…}` в `args` или `url` | проблема загрузки, сервер не создаётся | `resolve.dart: _buildMcpServer` |
 | HTTP-сервер проекта со ссылкой, не привязанной к адресу | сервер в списке с `blockedReason`, `failed` с советом; хранилище и сеть не трогаются; `config.mcp.key_unbound` | `resolve.dart: _unboundMcpReferences`, `connector.dart: _connectOnce` |
-| В `args`, `env`, `headers` вписан сам секрет | `failed`: `secret reference … looks like a secret value, not a name; run: codelab secret migrate` | `agent_runtime.dart: _expandServerSecrets` |
-| Секрет не задан или хранилище недоступно | `failed`, `lastError` `secret NAME is not set` или `… cannot be read: BACKEND is unavailable`; повтор по расписанию | `agent_runtime.dart: _expandServerSecrets` |
-| Пустое имя, дубликат, сервер клиента с именем сервера конфига | `mcp.server.skipped`; сервер клиента вытесняет сервер конфига | `agent_runtime.dart: _planMcp` |
-| Транспорт сервера выключен профилем хоста или фабрики нет | `mcp.server.skipped` или `failed` с `transport T is not available`; сессия создаётся | `agent_runtime.dart: _planMcp`, `connector.dart: _connectOnce` |
+| В `args`, `env`, `headers` вписан сам секрет | `failed`: `secret reference … looks like a secret value, not a name; run: codelab secret migrate` | `mcp_server_secrets.dart: _expandServerSecrets` |
+| Секрет не задан или хранилище недоступно | `failed`, `lastError` `secret NAME is not set` или `… cannot be read: BACKEND is unavailable`; повтор по расписанию | `mcp_server_secrets.dart: _expandServerSecrets` |
+| Пустое имя, дубликат, сервер клиента с именем сервера конфига | `mcp.server.skipped`; сервер клиента вытесняет сервер конфига | `session_mcp_servers.dart: _plan` |
+| Транспорт сервера выключен профилем хоста или фабрики нет | `mcp.server.skipped` или `failed` с `transport T is not available`; сессия создаётся | `session_mcp_servers.dart: _plan`, `connector.dart: _connectOnce` |
 | Клиент ACP прислал `sse` или неизвестный `type` | `mcp.server.skipped`, остальные серверы живут | `agent_server.dart: _mapMcpServers` |
 | Процесс не запустился | `McpTransportException` `spawn failed: …`; `failed`, повтор | `stdio_process_transport.dart: start` |
 | Сервер не уложился в `connectTimeout` | `failed` (`no answer to M within N s`), транспорт закрыт; `session/new` не ждёт повторов | `mcp_client.dart: _start` |
@@ -1056,9 +1058,9 @@ docs      session  stdio      connected  1      -
 | `/mcp reload <id>` с неизвестным `id` | `Unknown MCP server: ID. Run /mcp list.` | `builtin_commands.dart: _mcp` |
 | Перезагрузка конфига не прошла проверку | серверы без изменений, `/mcp reload` серверы не будит | `agent_runtime.dart: _applyLoaded`, `builtin_commands.dart: _reloadAll` |
 | Новый или изменённый stdio-сервер при перезагрузке | отложен до перезапуска, ключ в `restartRequiredKeys` | `config_reload_plan.dart: planConfigReload` |
-| Перезагрузка во время хода | замена откладывается до `TurnEnded` | `agent_runtime.dart: _applyConfigMcp` |
-| Закрытие сессии во время подключения | подключение прерывается, сервер в `failed` (`connection cancelled`), процессы закрыты | `connector.dart: close`, `agent_runtime.dart: _connectMcp` |
-| Сбой самого коннектора | `mcp.server.failed` (`MCP connector failed: <Тип>`), сессия создаётся без MCP | `agent_runtime.dart: _connectAccepted` |
+| Перезагрузка во время хода | замена откладывается до `TurnEnded` | `session_mcp_updates.dart: applyConfig` |
+| Закрытие сессии во время подключения | подключение прерывается, сервер в `failed` (`connection cancelled`), процессы закрыты | `connector.dart: close`, `session_mcp_servers.dart: cancelConnections`, `agent_runtime.dart: _open` |
+| Сбой самого коннектора | `mcp.server.failed` (`MCP connector failed: <Тип>`), сессия создаётся без MCP | `session_mcp_servers.dart: _connect` |
 
 События лога MCP: `mcp.server.era`, `mcp.server.connect`, `mcp.server.state`, `mcp.server.failed`, `mcp.server.retry`, `mcp.server.skipped`, `mcp.server.stderr` (trace), `mcp.server.closed`, `mcp.tool.invalid`, `mcp.tool.description_truncated`, `mcp.tools.changed`, `mcp.tools.refresh_failed`, `mcp.call.timeout`, `mcp.call.cancelled`, `mcp.message.ignored`. Поля корреляции: `session_id`, `server`, `tool_call_id`, `request_id`.
 

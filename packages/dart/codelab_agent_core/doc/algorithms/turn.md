@@ -93,7 +93,7 @@ C2. switch ended.reason:
 ```text
 // agent_runtime.dart: _Session.prompt
 P1.  if _background != null: await _background          // фоновое сжатие afterTurn прошлого хода
-P2.  while _mcpWork != null: await _mcpWork              // смена MCP-серверов кончается до хода (D11)
+P2.  while _mcpUpdates.work != null: await его           // смена MCP-серверов кончается до хода (D11)
 P3.  if _agent.isRunning || _builtinRunning:             // слот хода занят
          throw StateError('a turn is already running')   // LOOP-10
 P4.  if call = _matchBuiltin(content):                   // встроенная или неизвестная слэш-команда
@@ -113,7 +113,7 @@ P9a. leading = уведомления о фоновых задачах из JobM
 P10. try:
          await _agent.prompt([message], leading: leading)   // уровень 3
      finally:
-         _startPendingMcp()                              // отложенная смена MCP-серверов, пришедшая во время хода
+         _mcpUpdates.startPending()                      // отложенная смена MCP-серверов, пришедшая во время хода
 P11. ended = _ended!                                     // событие TurnEnded, сохранённое _publish
 P12. if ended.reason in {completed, maxTokens}:
          _compactAfterTurn()                             // оценка выше порога -> сжатие в фоне
@@ -584,7 +584,7 @@ SessionTitleChanged
 | Исключение в хуке или подписчике | `AgentError(hook)`, `failed`; `TurnEnded` выходит всегда | L26 |
 | Сбой записи журнала | отмена токена `StorageFailure`, `AgentError(storage)`, ход `failed`, запись прекращается до следующего хода | `_guard`, `_onStorageFailure`, `_cancelledReason` |
 | Смена модели во время хода | запоминается как `_pendingModel`, применяется после `StepEnded` | `_apply`, `_takeStepUpdate` (L22) |
-| Смена MCP-серверов во время хода | откладывается до `TurnEnded`, затем `_startPendingMcp` | `setMcpServers`, P10 |
+| Смена MCP-серверов во время хода | откладывается до `TurnEnded`, затем `SessionMcpUpdates.startPending` | `setMcpServers`, P10 |
 | Сжатие после хода идёт, пришёл новый `prompt` | `prompt` ждёт конца сжатия | P1 |
 | Ход закончился `failed`, `refused` или `cancelled` | сжатие после хода не запускается | P12 |
 | Сбой фонового сжатия после хода | лог `compaction.failed`, `AgentError(compaction)`; ход уже завершён | `_runBackground` |

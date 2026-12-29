@@ -338,7 +338,7 @@ void main() {
 
 **Симптом.** Такой текст в `lastError` — только у хоста или теста, где транспорт `http` включён в профиле, а фабрики для него в `McpTransports` нет.
 
-**Причина.** У настоящих хостов профиль держит `mcp` как `CapabilityTransport({stdio, http})`. Если транспорта нет в профиле, рантайм отбрасывает сервер до коннектора и пишет `mcp.server.skipped` «transport http is off in profile …» (`agent_runtime.dart`). Если транспорт в профиле, а фабрики нет, `buildAgentCore` бросает `HostWiringException` (HOST-3). Текст `transport http is not available` виден, когда капабилити включена напрямую (`CapabilityOn`) без фабрики.
+**Причина.** У настоящих хостов профиль держит `mcp` как `CapabilityTransport({stdio, http})`. Если транспорта нет в профиле, рантайм отбрасывает сервер до коннектора и пишет `mcp.server.skipped` «transport http is off in profile …» (`session_mcp_servers.dart`). Если транспорт в профиле, а фабрики нет, `buildAgentCore` бросает `HostWiringException` (HOST-3). Текст `transport http is not available` виден, когда капабилити включена напрямую (`CapabilityOn`) без фабрики.
 
 **Что сделать.** Для настоящего хоста — искать `mcp.server.skipped`, а не `failed`. В тестах — `FakeMcpTransportFactory` с нужными `transports`.
 
