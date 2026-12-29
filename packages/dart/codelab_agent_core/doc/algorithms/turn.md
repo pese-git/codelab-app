@@ -71,9 +71,14 @@ B2. if _effortNote != null: отправить agent_message_chunk с замет
 B3. unawaited(
         session.prompt(content, cancel: (_turnCancel = CancelTokenSource()).token)
             .then(_finishTurn(turn),
-                  onError: log acp.turn.failed; turn.completeError(error)))
+                  onError: log закрыта до TurnStarted ? acp.prompt.rejected {reason: sessionClosed}
+                                                       : acp.turn.failed;
+                           turn.completeError(error)))
 B4. try:
         ended = await turn.future               // _ended заполнила проекция события TurnEnded
+            при ошибке: _cancelRequested -> return cancelled (ACP-5)
+                        закрыта до TurnStarted -> throw AcpRequestError(-32002)
+                        иначе            -> rethrow (-32603)
         return turnResponse(ended, failure: _failure, cancelRequested: _cancelRequested)
     finally: _turn = null; дождаться кадров смены конфигурации, придержанных клиентским запросом
 
@@ -93,8 +98,11 @@ C2. switch ended.reason:
 ```text
 // agent_runtime.dart: _Session.prompt
 P1.  if _compaction.background != null: await его       // фоновое сжатие afterTurn прошлого хода
+         отмена cancel во время ожидания -> cancelBackground: сжатие прерывается, ход идёт с отменённым токеном
 P2.  while _mcpUpdates.work != null: await его           // смена MCP-серверов кончается до хода (D11)
-P3.  if _agent.isRunning || _builtinRunning:             // слот хода занят
+P3.  if _closed:                                         // закрыли или удалили, пока ждали P1–P2
+         throw StateError('the session is closed')       // событий хода нет
+     if _agent.isRunning || _builtinRunning:             // слот хода занят
          throw StateError('a turn is already running')   // LOOP-10
 P4.  if call = _matchBuiltin(content):                   // встроенная или неизвестная слэш-команда
          return _runBuiltin(call, content, cancel)      // без модели; см. «Встроенные команды»
@@ -315,7 +323,7 @@ flowchart TD
 
 ### Слот хода и встроенные команды (P1–P4)
 
-**P1–P2. Ожидание фоновой работы.** Сжатие после прошлого хода (`SessionCompaction.afterTurn`, P12) и смена MCP-серверов идут в фоне. Новый ход ждёт их, иначе набор инструментов или транскрипт поменялись бы посреди хода. Ожидание не считается занятым слотом: ход в это время ещё не начался.
+**P1–P2. Ожидание фоновой работы.** Сжатие после прошлого хода (`SessionCompaction.afterTurn`, P12) и смена MCP-серверов идут в фоне. Новый ход ждёт их, иначе набор инструментов или транскрипт поменялись бы посреди хода. Отмена `prompt` во время ожидания прерывает само сжатие; ожидание смены MCP-серверов она не сокращает. Ожидание не считается занятым слотом: ход в это время ещё не начался. Поэтому сессию в это время можно закрыть или удалить, и P3 после ожидания проверяет `_closed`: начатый ход уже никто не отменил бы.
 
 **P3. Слот.** Слот занят, если идёт ход модели (`_agent.isRunning`) или встроенная команда (`_builtinRunning`). Проверка и занятие слота не разделены `await`: в `_runBuiltin` флаг `_builtinRunning` ставится синхронно, в `Agent.prompt` — `_turn`. Поэтому два одновременных `prompt` не пройдут оба (`LOOP-10`).
 
@@ -431,7 +439,7 @@ flowchart TD
 
 **E1 на `TurnEnded`.** `SessionWriter.handle` вызывает `flush` хранилища: журнал сброшен на носитель до того, как мост ответит клиенту. Затем `_afterTurn` пишет заголовок (`SessionTitleChanged`, запись `session_info`) один раз за сессию — после первого хода со словами пользователя.
 
-**P11–P13. Итог.** `_publish` сохранил `TurnEnded` в `_ended`. Если ход закончился `completed` (в том числе по бюджету) или `maxTokens`, `SessionCompaction.afterTurn` оценивает транскрипт и при превышении порога запускает сжатие в фоне; следующий `prompt` дождётся его в P1. Ходы `failed`, `refused` и `cancelled` сжатие не запускают. `TurnResult` собирается из полей `TurnEnded`. Мост ACP строит ответ по таблице `turnResponse` (C1–C2): отмена клиента (`session/cancel`) всегда отвечает `cancelled`, даже если отмена вызвала ошибки провайдера или инструментов (`ACP-5`); `failed` — всегда JSON-RPC `-32603`, а не `end_turn` (`ACP-7`).
+**P11–P13. Итог.** `_publish` сохранил `TurnEnded` в `_ended`. Если ход закончился `completed` (в том числе по бюджету) или `maxTokens`, `SessionCompaction.afterTurn` оценивает транскрипт и при превышении порога запускает сжатие в фоне; следующий `prompt` дождётся его в P1. Ходы `failed`, `refused` и `cancelled` сжатие не запускают, закрывающаяся сессия — тоже. `TurnResult` собирается из полей `TurnEnded`. Мост ACP строит ответ по таблице `turnResponse` (C1–C2): отмена клиента (`session/cancel`) всегда отвечает `cancelled`, даже если отмена вызвала ошибки провайдера или инструментов (`ACP-5`); `failed` — всегда JSON-RPC `-32603`, а не `end_turn` (`ACP-7`).
 
 ## События и их порядок
 
@@ -586,6 +594,8 @@ SessionTitleChanged
 | Смена модели во время хода | запоминается как `_pendingModel`, применяется после `StepEnded` | `_apply`, `_takeStepUpdate` (L22) |
 | Смена MCP-серверов во время хода | откладывается до `TurnEnded`, затем `SessionMcpUpdates.startPending` | `setMcpServers`, P10 |
 | Сжатие после хода идёт, пришёл новый `prompt` | `prompt` ждёт конца сжатия | P1 |
+| Клиент отменил `prompt`, который ждёт сжатие | сжатие прерывается без записи, ход сразу заканчивается `cancelled` без запроса к модели; сообщение остаётся в журнале, сжатие повторится после следующего удачного хода | P1 |
+| Сессию закрыли или удалили, пока `prompt` ждал сжатие или смену MCP-серверов | `StateError`, ход не начинается, записей и событий нет; ACP — `-32002`, после `session/cancel` — `cancelled` | P3, B4 |
 | Ход закончился `failed`, `refused` или `cancelled` | сжатие после хода не запускается | P12 |
 | `close()` вызван в конце хода, до возврата `prompt()` | сжатие после хода не запускается: отменить его было бы некому | P12 |
 | Сбой фонового сжатия после хода | лог `compaction.failed`, `AgentError(compaction)`; ход уже завершён | `session_compaction.dart`: `_runBackground` |

@@ -196,7 +196,7 @@ flowchart TD
 | `-32602` | `cwd` не существует (при локальном листинге) | `cwd does not exist: <путь>` |
 | `-32602` | `cwd` не переводится в путь ядра на этом хосте | `cwd is not supported: UNC and device paths` или `cwd is not supported: invalid Windows path segment`; не абсолютный путь — `cwd must be an absolute path`; событие `acp.cwd.rejected` |
 | `-32602` | `cwd` существует, но `realpath` не удался | `cwd is not supported: cannot resolve real path`, событие `acp.cwd.rejected` с `reason: realpath` |
-| `-32002` | неизвестный `sessionId` (для `_codelab/background/kill` — и сессия другого соединения) | `Session not found: <id>` |
+| `-32002` | неизвестный `sessionId` (для `_codelab/background/kill` — и сессия другого соединения); сессию удалили, пока `session/prompt` ждал начала хода | `Session not found: <id>` |
 | `-32603` | сервер останавливается | `shutting down` |
 | `-32603` | ход завершился причиной `failed` | `Turn failed: <сообщение>`, `data.codelab: {errorClass, message, retryable}` |
 | `-32603` | ошибка конфигурации папки | сообщение `ProjectConfigException`, `reason: "projectConfigInvalid"` |

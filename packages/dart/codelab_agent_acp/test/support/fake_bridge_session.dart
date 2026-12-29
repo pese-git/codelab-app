@@ -14,7 +14,7 @@ import 'server_harness.dart' show scriptedModel;
 /// `replayTree()` свой затвор, что позволяет пересечь два реплея.
 final class FakeBridgeSession implements AgentSession {
   @override
-  bool get isClosed => false;
+  bool isClosed = false;
   final _events = StreamController<AgentEvent>.broadcast(sync: true);
 
   /// События синхронного `replay()` — корень без журналов потомков.
@@ -81,6 +81,12 @@ final class FakeBridgeSession implements AgentSession {
   /// выпускает события потомков внутри хода.
   Completer<void>? promptGate;
 
+  /// Если задан, `prompt` после [promptGate] бросает его вместо `TurnEnded`.
+  Object? promptError;
+
+  /// `prompt` завершается без `TurnEnded`: нарушение контракта ядра.
+  var skipTurnEnded = false;
+
   /// Ход фальшивки: `prompt` выпускает `TurnEnded` и завершается, как ядро
   /// после последнего события хода.
   @override
@@ -89,7 +95,12 @@ final class FakeBridgeSession implements AgentSession {
     CancelToken? cancel,
   }) async {
     await promptGate?.future;
-    emit(TurnEnded(id, reason: TurnEndReason.completed, usage: Usage.zero));
+    if (promptError case final error?) {
+      throw error;
+    }
+    if (!skipTurnEnded) {
+      emit(TurnEnded(id, reason: TurnEndReason.completed, usage: Usage.zero));
+    }
     return const TurnResult(reason: TurnEndReason.completed, usage: Usage.zero);
   }
 

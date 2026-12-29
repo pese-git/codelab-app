@@ -13,14 +13,18 @@ import '../support/models.dart';
 ///
 /// Почему: закрытие отменяет только идущее сжатие. Если `afterTurn` стартует
 /// позже, его некому отменить: уходит лишний запрос к модели, и `close()` ждёт
-/// ответа на него.
+/// ответа на него. Второе окно — `prompt()`, который ждёт уже идущее сжатие:
+/// сессия в это время свободна, и закрытие или удаление не должны оставить
+/// ход, начатый после них (DEL-2).
 void main() {
   late RecordingStore store;
   late CoreHarness h;
   late AgentSession session;
+  Completer<void>? summaryGate;
 
   setUp(() async {
     store = RecordingStore();
+    summaryGate = null;
     h = CoreHarness.build(
       baseEnv: MemoryExecutionEnv(cwd: '/proj'),
       narrow: {...noExec, ...inMemoryJournal},
@@ -31,7 +35,11 @@ void main() {
         textStep('a' * 8000),
         textStep('b' * 36000),
         textStep('## Open user requests\n- none'),
+        textStep('third answer'),
       ],
+      hold: (context) => (context.cacheKey ?? '').endsWith(':summary')
+          ? summaryGate?.future
+          : null,
     );
     session = await h.core.runtime.createSession(SessionSpec(cwd: '/proj'));
   });
@@ -47,6 +55,18 @@ void main() {
         if (a.record is CompactionRecord) a.record,
     ], isEmpty);
   }
+
+  test('контроль: без close() те же два хода запускают сжатие', () async {
+    await session.prompt(const [TextContent('first task')]);
+    await session.prompt(const [TextContent('second task')]);
+    await pumpEventQueue();
+
+    expect(h.model.requests, hasLength(3));
+    expect(
+      store.appended.where((a) => a.record is CompactionRecord),
+      hasLength(1),
+    );
+  });
 
   test('close() по событию TurnEnded: сжатие не запускается', () async {
     var ended = 0;
@@ -82,4 +102,52 @@ void main() {
 
     expectNoCompaction(result);
   });
+
+  for (final (name, end) in <(String, Future<void> Function())>[
+    ('close()', () => session.close()),
+    (
+      'deleteSession()',
+      () => h.core.runtime.deleteSession('/proj', session.id),
+    ),
+  ]) {
+    test('$name, пока prompt() ждёт фоновое сжатие: ход не начинается, '
+        'записей в журнал нет', () async {
+      await session.prompt(const [TextContent('first task')]);
+      final gate = summaryGate = Completer<void>();
+      await session.prompt(const [TextContent('second task')]);
+      await pumpEventQueue();
+      expect(h.model.requests, hasLength(3), reason: 'резюме запрошено');
+      final records = store.appended.length;
+      final started = <TurnStarted>[];
+      session.events.listen((event) {
+        if (event is TurnStarted) {
+          started.add(event);
+        }
+      });
+      await pumpEventQueue();
+      // Новому подписчику приходит буфер прошлого хода.
+      started.clear();
+
+      final rejected = expectLater(
+        session.prompt(const [TextContent('third task')]),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            'the session is closed',
+          ),
+        ),
+      );
+      await pumpEventQueue();
+      final ending = end();
+      gate.complete();
+      await ending;
+      await rejected;
+      await pumpEventQueue();
+
+      expect(h.model.requests, hasLength(3));
+      expect(store.appended, hasLength(records));
+      expect(started, isEmpty);
+    });
+  }
 }

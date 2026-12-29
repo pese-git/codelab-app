@@ -423,7 +423,7 @@ toolResult  toolCallId: call_1, toolName: read, isError: false,
 | **Выход** | `CompactionOutcome`: `Compacted(record, tokensBefore, tokensAfter)`, `NothingToCompact(reason)` или `CompactionFailed(error)`; отмена — исключение `CancelledException` |
 | **В журнале** | запись `compaction` (`summary`, `firstKeptId`, `tokensBefore`, `tokensAfter`, `details`); при отброшенном, но оплаченном проходе — запись `custom` `codelab.compaction_discarded` |
 | **События** | `ContextCompacted` (сжатие записано); `CompactionDiscarded` (оплачено, но не записано); `AgentError(cls: compaction)` при сбое |
-| **Лог** | `compaction.done`, `compaction.skipped`, `compaction.failed`, `compaction.anchor` (debug), `skills.reattached` |
+| **Лог** | `compaction.done`, `compaction.skipped`, `compaction.cancelled`, `compaction.failed`, `compaction.anchor` (debug), `skills.reattached` |
 
 Журнал только растёт: записи до среза остаются в файле и в реплее `session/load`, а контекст модели строит проекция `buildLlmContext` (CMP-2).
 
@@ -451,7 +451,7 @@ flowchart TD
 
 | Триггер | Условие | Как идёт | Где в коде |
 |---|---|---|---|
-| `afterTurn` | ход закончился `completed` или `maxTokens`, capability `compaction` включена, оценка больше порога `окно − reserveTokens` | в фоне: `SessionCompaction.afterTurn` запускает `_runBackground`; следующий `prompt()` ждёт её; после `cancelled` и `failed` и у закрывающейся сессии не запускается | `SessionCompaction.afterTurn`, `prompt` |
+| `afterTurn` | ход закончился `completed` или `maxTokens`, capability `compaction` включена, оценка больше порога `окно − reserveTokens` | в фоне: `SessionCompaction.afterTurn` запускает `_runBackground`; следующий `prompt()` ждёт её, а его отмена её прерывает; после `cancelled` и `failed` и у закрывающейся сессии не запускается | `SessionCompaction.afterTurn`, `prompt` |
 | `preflight` | оценка payload шага больше окна (не порога) | один аварийный вызов за ход; транскрипт хода заменяется проекцией журнала, запрос повторяется | `_Turn._request`, `SessionCompaction.emergency` |
 | `overflow` | провайдер ответил `errorClass: overflow`, ответ ещё не начался | то же, один повтор того же шага | `_Turn._request` |
 | `manual` | `/compact [указание]`, capability включена | вне хода, под слотом хода; указание `focus` попадает в промпт резюме | `SessionCompaction.compactNow` |
@@ -887,7 +887,7 @@ compaction.done    info   {trigger: afterTurn, pass: 1, tokens_before: 13033, to
 | срез пришёлся бы на результат инструмента | сдвигается вперёд к ближайшему `user` или `assistant`; пара вызов–результат не разрывается (CMP-1) | `_isBoundary`, шаг 4 |
 | последний ход пользователя больше `keepRecentTokens` и перед ним нечего сжимать | срез внутри хода, `splitTurn = true`, слова пользователя цитируются дословно (CMP-7) | шаг 5, `_userText` |
 | модель суммаризатора вернула ошибку или пустое резюме | `CompactionFailure` → лог `compaction.failed`, `AgentError(cls: compaction)`; журнал и транскрипт не меняются (CMP-3) | `ask`, `compact` |
-| отмена, пока модель отвечает | `CancelledException`; записи нет; фоновое `afterTurn` проглатывает её без ошибки, аварийное сжатие трактует как «не помогло» | `ask`, `_runBackground`, `_compactEmergency` |
+| отмена, пока модель отвечает | `CancelledException`; записи нет; фоновое `afterTurn` пишет лог `compaction.cancelled` без ошибки, аварийное сжатие трактует как «не помогло» | `ask`, `_runBackground`, `_compactEmergency` |
 | отмена пришла, когда запись стояла в очереди писателя | запись не пишется, `CancelledException`; учёта нет (CMP-3) | `appendWith`, шаг 10 |
 | резюме не уменьшает оценку (`after >= before`) | запись `compaction` не пишется; пишется учёт `codelab.compaction_discarded`, событие `CompactionDiscarded`, результат `NothingToCompact("no reduction")` (CMP-10, CMP-13) | `compact`, шаг 9 |
 | в журнале появилась запись не состояния, пока шло резюме | `stale`: запись не пишется, учёт пишется; лог `warning` (CMP-12) | `_blockingBetween` |

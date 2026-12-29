@@ -315,8 +315,19 @@ final class SessionCompaction {
         cancel,
         adoptTranscript: true,
       );
-    } on CancelledException {
-      // Сессия закрывается: журнал не тронут (CMP-3).
+    } on CancelledException catch (error) {
+      // Сессия закрывается или отменён `prompt()`, который ждал сжатие:
+      // журнал не тронут (CMP-3). Запрос к суммаризатору уже был, поэтому
+      // след остаётся в логе.
+      _logger.log(
+        LogLevel.info,
+        'compaction.cancelled',
+        fields: {
+          'session_id': _sessionId.value,
+          'trigger': 'afterTurn',
+          'reason': error.reason.runtimeType.toString(),
+        },
+      );
     } on Object catch (error, stack) {
       // Ошибка фонового сжатия не должна теряться (AGENTS.md §12).
       _logger.log(

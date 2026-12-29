@@ -345,7 +345,7 @@ sequenceDiagram
 
 | Триггер | Когда | Где вызывается |
 |---|---|---|
-| `afterTurn` | после `TurnEnded` со `completed` или `maxTokens`, если оценка выше порога | `SessionCompaction.afterTurn` (`lib/src/runtime/session_compaction.dart`): в фоне, следующий `prompt()` дожидается завершения |
+| `afterTurn` | после `TurnEnded` со `completed` или `maxTokens`, если оценка выше порога | `SessionCompaction.afterTurn` (`lib/src/runtime/session_compaction.dart`): в фоне, следующий `prompt()` дожидается завершения, а его отмена прерывает сжатие |
 | `preflight` | оценка payload шага выше самого окна | аварийный путь цикла, `SessionCompaction.emergency` |
 | `overflow` | провайдер ответил `errorClass: overflow` | то же, затем один повтор шага |
 | `manual` | команда `/compact [focus]` | `SessionCompaction.compactNow`, вне хода; `focus` только здесь |

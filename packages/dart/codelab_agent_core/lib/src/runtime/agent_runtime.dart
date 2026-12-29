@@ -3533,6 +3533,17 @@ final class _Session implements AgentSession {
     CancelToken? cancel,
   }) async {
     if (_compaction.background case final background?) {
+      // Хода ещё нет, и отмена должна прервать само сжатие: иначе `cancelled`
+      // пришёл бы только после ответа суммаризатора. Конца прерванного сжатия
+      // ход всё равно ждёт — оно меняет транскрипт (§9.5). `Future.any`, а не
+      // подписка на `onCancel`: она пережила бы ожидание, и поздняя отмена
+      // того же токена сорвала бы следующее сжатие.
+      if (cancel != null) {
+        await Future.any([background, cancel.onCancel]);
+        if (cancel.isCancelled) {
+          _compaction.cancelBackground(cancel.reason ?? const UserCancel());
+        }
+      }
       await background;
     }
     // Смена MCP-серверов, начатая между ходами, заканчивается до хода: иначе
@@ -3540,6 +3551,12 @@ final class _Session implements AgentSession {
     // поставленной, пока ждали прежнюю.
     for (var work = _mcpUpdates.work; work != null; work = _mcpUpdates.work) {
       await work;
+    }
+    // Пока ждали, сессию могли закрыть или удалить: слот хода был свободен.
+    // Начатый теперь ход никто не отменил бы, и он писал бы в журнал, который
+    // закрывается или уже стёрт (DEL-2).
+    if (_closed) {
+      throw StateError('the session is closed');
     }
     if (_agent.isRunning || _builtinRunning) {
       throw StateError('a turn is already running');
@@ -3587,8 +3604,9 @@ final class _Session implements AgentSession {
       _mcpUpdates.startPending();
     }
     final ended = _ended!;
-    // Закрытие, начатое в конце хода, уже отменило фоновое сжатие: новое
-    // отменить было бы некому, и `close()` ждал бы ответа модели.
+    // Закрытие, начатое в конце хода, уже прошло отмену фонового сжатия:
+    // начатое после неё отменить было бы некому, и `close()` ждал бы ответа
+    // модели.
     if (!_closed &&
         (ended.reason == TurnEndReason.completed ||
             ended.reason == TurnEndReason.maxTokens)) {

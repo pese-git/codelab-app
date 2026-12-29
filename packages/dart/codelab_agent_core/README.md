@@ -94,7 +94,7 @@ await core.runtime.dispose();
 
 1. Хост собирает порты и вызывает `buildAgentCore` один раз. Неверная связка портов (журнал в памяти при включённой `sessionPersistence`, `shellExec` с окружением в памяти, `ConfigSource` без `modelsFor`) даёт `HostWiringException` при сборке, а не посреди хода.
 2. Для каждой сессии: `runtime.createSession(SessionSpec(cwd: …))` или `runtime.loadSession(…)`.
-3. Подписка на `session.events` и `await session.prompt(…)`. Второй `prompt` во время хода — `StateError`; отмена — `session.cancel()` или `CancelToken`.
+3. Подписка на `session.events` и `await session.prompt(…)`. Второй `prompt` во время хода — `StateError`; отмена — `session.cancel()` (идущий ход) или `CancelToken` в `prompt` (ещё и ожидание фонового сжатия до начала хода).
 4. В конце — `session.close()` и `runtime.dispose()`; источник конфигурации закрывает хост после `dispose()`.
 
 ## Порты хоста
