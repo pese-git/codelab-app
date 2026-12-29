@@ -1,6 +1,6 @@
-// Ответ на `terminal/wait_for_exit`, `terminal/kill` и `terminal/release`
-// после самопроизвольного обрыва соединения (§9 AGENTS.md; acp-terminal-client
-// «Ответ на terminal-запрос только в соединение запроса»). Поколение при
+// Ответ на `terminal/output`, `terminal/wait_for_exit`, `terminal/kill` и
+// `terminal/release` после самопроизвольного обрыва соединения
+// (§9 AGENTS.md; acp-terminal-client «Ответ на terminal-запрос только в соединение запроса»). Поколение при
 // обрыве без переподключения не растёт, поэтому одной сверки поколения мало:
 // обработчик, дождавшийся процесса уже после Failed/Disconnected, не должен
 // слать ответ в мёртвый транспорт (ложная диагностика отправки) — вместо этого
@@ -20,12 +20,22 @@ import 'terminal_output_harness.dart';
 /// «висит» в обработчике, пока тест не отпустит затвор.
 ///
 /// Затвор [killGate] общий для всех вызовов `kill`: его же ждёт и
-/// `_killAllTerminalProcesses` при обрыве, поэтому `kill`/`release`-тесты
+/// `TerminalRequestHandler._killAll` при обрыве, поэтому `kill`/`release`-тесты
 /// отпускают его только после обрыва, а `tearDown` — если тест не отпустил.
 /// [waitGate] управляет `waitForExit` (ошибка ожидания — тест ветки ошибки).
 final class _GatedKillHandle extends ManualTerminalHandle {
   final killGate = Completer<void>();
   final waitGate = Completer<TerminalProcessState>();
+
+  /// Вызывается при чтении `output`: тест рвёт соединение, пока обработчик
+  /// строит ответ.
+  void Function()? onOutput;
+
+  @override
+  String get output {
+    onOutput?.call();
+    return super.output;
+  }
 
   @override
   Future<TerminalProcessState> waitForExit() =>
@@ -87,6 +97,10 @@ void main() {
     sessionId: harnessSession,
     terminalId: terminalId,
   ).toJson();
+  final outputParams = const TerminalOutputRequest(
+    sessionId: harnessSession,
+    terminalId: terminalId,
+  ).toJson();
   final killParams = const KillTerminalCommandRequest(
     sessionId: harnessSession,
     terminalId: terminalId,
@@ -128,6 +142,7 @@ void main() {
               r.context['request_id'] == '$id',
         );
     expect(ignored, hasLength(1));
+    expect(ignored.single.context['reason'], 'connection_lost');
   }
 
   group('terminal/wait_for_exit', () {
@@ -182,6 +197,78 @@ void main() {
       await sendRequest(2, terminalWaitForExitMethod, waitParams);
       process.exit(exitCode: 0);
       await timers.settle();
+
+      expect(h.responseTo(2), isNotNull);
+      expect(h.logs('event_ignored'), isEmpty);
+    });
+  });
+
+  group('terminal/output', () {
+    test('кадр, дождавшийся в очереди после обрыва: отбрасывается', () async {
+      // Транспорт открыт, соединение уже Failed (как у wait_for_exit выше).
+      h.fake.emitEvent(
+        AcpTransportEvent.failure(
+          AcpTransportException(
+            code: AcpTransportErrorCode.protocolViolation,
+            message: 'нарушение',
+          ),
+        ),
+      );
+      await timers.settle();
+      expect(h.app.connectionState, isA<ClientConnectionFailed>());
+      final readsBefore = process.outputReads;
+      await sendRequest(3, terminalOutputMethod, outputParams);
+
+      expectResponseSuppressed(3, terminalOutputMethod);
+      expect(process.outputReads, readsBefore, reason: 'процесс не читали');
+    });
+
+    test('обрыв, пока строится ответ: ответ не отправляется', () async {
+      process.onOutput = () {
+        process.onOutput = null;
+        h.fake.fail(
+          AcpTransportException(
+            code: AcpTransportErrorCode.disconnected,
+            message: 'обрыв',
+          ),
+        );
+      };
+      await sendRequest(2, terminalOutputMethod, outputParams);
+
+      expect(h.app.connectionState, isA<ClientConnectionFailed>());
+      expectResponseSuppressed(2, terminalOutputMethod);
+    });
+
+    test('после обрыва и переподключения запрос получает ответ', () async {
+      await dropConnection();
+      final replacement = FakeAcpTransport();
+      addTearDown(replacement.close);
+      // Завершения процессов прежнего соединения переподключение не ждёт.
+      await h.app.reconnect(
+        ReconnectCommand(transportFactory: () => replacement),
+      );
+      replacement.drainSentMessages();
+      replacement.emitInbound(
+        JsonRpcMessage.request(
+          id: const JsonRpcId.integer(9),
+          method: terminalOutputMethod,
+          params: outputParams,
+        ),
+      );
+      await timers.settle();
+
+      // Терминал прежнего соединения завершён, поэтому ответ — ошибка
+      // «Unknown terminal»; важно, что он ушёл в новое соединение.
+      final response = replacement.sentMessages
+          .whereType<JsonRpcResponse>()
+          .single;
+      expect(response.id, const JsonRpcId.integer(9));
+      expect(response.error, isNotNull);
+      expect(h.logs('event_ignored'), isEmpty);
+    });
+
+    test('контроль: без обрыва ответ уходит', () async {
+      await sendRequest(2, terminalOutputMethod, outputParams);
 
       expect(h.responseTo(2), isNotNull);
       expect(h.logs('event_ignored'), isEmpty);

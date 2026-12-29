@@ -12,6 +12,7 @@ export 'package:codelab_acp_transports/codelab_acp_transports.dart'
         acpTransportsPackageName;
 
 export 'src/application/acp_client_application.dart';
+export 'src/application/acp_client_exceptions.dart';
 export 'src/application/application_models.dart';
 export 'src/application/background_extension.dart';
 export 'src/application/failure_metadata.dart' show describeFailureMetadata;

@@ -89,12 +89,21 @@ void main() {
     );
   }
 
+  void expectIgnoredOnce(int id, String kind) {
+    final ignored = h.logs('event_ignored').single;
+    expect(ignored.context['kind'], kind);
+    expect(ignored.context['reason'], 'connection_lost');
+    expect(ignored.context['method'], terminalCreateMethod);
+    expect(ignored.context['request_id'], '$id');
+  }
+
   Future<void> finishStartAndCheck() async {
     runner.startGate.complete(process);
     await timers.settle();
     expectLateCreateIgnored();
+    expectIgnoredOnce(1, 'terminal_create_result');
     // Не зарегистрирован: dispose не находит его в реестре и не убивает снова,
-    // и не зависает на `_pendingTerminalStarts`.
+    // и не зависает на `TerminalRequestHandler._pendingStarts`.
     await h.app.dispose();
     expect(process.killCalls, 1);
   }
@@ -178,6 +187,44 @@ void main() {
     expect(process.killCalls, 1);
   });
 
+  group('runner.start завершился ошибкой', () {
+    final errors = <String, Object>{
+      'TerminalStartFailure': const TerminalStartFailure('нет команды'),
+      'неожиданная ошибка': StateError('сбой адаптера'),
+    };
+    for (final MapEntry(key: name, value: error) in errors.entries) {
+      test('$name после обрыва: ошибка агенту не отправляется', () async {
+        h.fake.fail(
+          AcpTransportException(
+            code: AcpTransportErrorCode.disconnected,
+            message: 'обрыв',
+          ),
+        );
+        await timers.settle();
+        expect(h.app.connectionState, isA<ClientConnectionFailed>());
+
+        runner.startGate.completeError(error);
+        await timers.settle();
+
+        expect(h.responseTo(1), isNull);
+        expect(
+          h.app.diagnostics.where((d) => d.source == 'application.protocol'),
+          isEmpty,
+          reason: 'в мёртвый транспорт ничего не отправлялось',
+        );
+        expectIgnoredOnce(1, 'terminal_response');
+      });
+
+      test('контроль: $name без обрыва уходит агенту', () async {
+        runner.startGate.completeError(error);
+        await timers.settle();
+
+        expect(h.responseTo(1)?.error, isNotNull);
+        expect(h.logs('event_ignored'), isEmpty);
+      });
+    }
+  });
+
   group('кадр terminal/create, дождавшийся в очереди после обрыва', () {
     Future<void> emitCreate() async {
       h.fake.emitInbound(
@@ -211,6 +258,7 @@ void main() {
       expect(h.app.connectionState, isA<ClientConnectionFailed>());
 
       await emitCreate();
+      expectIgnoredOnce(2, 'terminal_create_request');
       runner.startGate.complete(process);
       await timers.settle();
 

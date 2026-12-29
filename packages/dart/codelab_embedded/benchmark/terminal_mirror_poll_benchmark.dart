@@ -30,7 +30,7 @@
 //          (`version: 1`), агент просит поток в `terminal/create`
 //          (`outputSource: stream`), опроса `terminal/output` нет. Заглушка
 //          клиента шлёт `_codelab/terminal/output` не чаще раза в 50 мс по
-//          64 КиБ с курсора (как `_terminalStreamStep` у
+//          64 КиБ с курсора (как `TerminalOutputRegistry._streamStep` у
 //          `AcpClientApplication`; change `stream-background-job-output`,
 //          D4, задача 2.15). Окно замера — `polls * 5` секунд после первого
 //          уведомления, чтобы числа сравнимы с режимом poll.
@@ -336,7 +336,7 @@ final class _Client {
     await _process?.kill();
   }
 
-  /// Один тик потока: до 64 КиБ с курсора, как `_terminalStreamStep` клиента
+  /// Один тик потока: до 64 КиБ с курсора, как `TerminalOutputRegistry._streamStep` клиента
   /// (при вытеснении буфера курсор прыгает вперёд — это пропуск `offset`).
   ///
   /// Нагрузка ASCII; разрез многобайтового символа на границе 64 КиБ и потеря

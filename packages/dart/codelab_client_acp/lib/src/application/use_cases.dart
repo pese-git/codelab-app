@@ -4,6 +4,7 @@ import 'package:fpdart/fpdart.dart';
 import '../domain/domain_models.dart';
 import '../domain/state_machines.dart';
 import 'acp_client_application.dart';
+import 'acp_client_exceptions.dart';
 import 'application_models.dart';
 
 typedef CreateSessionResult =
