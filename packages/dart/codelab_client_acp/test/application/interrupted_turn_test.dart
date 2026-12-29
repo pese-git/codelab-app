@@ -173,6 +173,123 @@ void main() {
     },
   );
 
+  group('replay after commands', () {
+    setUp(() async {
+      await _createSession(client, transport);
+      transport.drainSentMessages();
+      transport.emitInbound(
+        _sessionUpdate(
+          const SessionUpdate.availableCommandsUpdate(
+            availableCommands: [
+              AvailableCommand(name: 'config', description: 'Config'),
+              AvailableCommand(name: 'status', description: 'Status'),
+            ],
+          ),
+        ),
+      );
+      await _pump();
+    });
+
+    Future<void> send(List<String> blocks, {bool cancelled = false}) async {
+      final sent = client.sendPrompt(
+        SendPromptCommand(
+          sessionId: _session,
+          prompt: [for (final text in blocks) ContentBlock.text(text: text)],
+        ),
+      );
+      await _pump();
+      final request = transport.drainSentMessages().single as JsonRpcRequest;
+      transport.emitInbound(
+        JsonRpcMessage.response(
+          id: request.id,
+          result: {'stopReason': cancelled ? 'cancelled' : 'end_turn'},
+        ),
+      );
+      await sent;
+    }
+
+    test(
+      'omitted commands preserve cancelled turn across two reconnects',
+      () async {
+        await send(['/config reload'], cancelled: true);
+        await send(['/config reload']);
+        await send(['/status']);
+        await send(['cancel me'], cancelled: true);
+        await send(['/status']);
+        await send(['final', 'part two']);
+        for (var i = 0; i < 2; i++) {
+          final next = FakeAcpTransport();
+          addTearDown(next.close);
+          await client.reconnect(
+            ReconnectCommand(transportFactory: () => next),
+          );
+          next.drainSentMessages();
+          final session = await load(
+            next,
+            prompts: ['cancel me', 'final', 'part two'],
+            answer: 'OK',
+          );
+          expect(session.turns, hasLength(2));
+          expect(session.turns.first.prompt, const [
+            ContentBlock.text(text: 'cancel me'),
+          ]);
+          expect(session.turns.first.stopReason, StopReason.cancelled);
+          expect(session.turns.last.prompt, const [
+            ContentBlock.text(text: 'final'),
+            ContentBlock.text(text: 'part two'),
+          ]);
+          expect(session.turns.last.updates, const [
+            SessionUpdate.agentMessageChunk(
+              content: ContentBlock.text(text: 'OK'),
+            ),
+          ]);
+        }
+      },
+    );
+
+    test('a command present in replay keeps its own boundary', () async {
+      await send(['/status'], cancelled: true);
+      await send(['final']);
+      final session = await load(transport, prompts: ['/status', 'final']);
+      expect(session.turns, hasLength(2));
+      expect(session.turns.first.stopReason, StopReason.cancelled);
+    });
+
+    test('partial replay of identical commands is ambiguous', () async {
+      await send(['/status']);
+      await send(['/status'], cancelled: true);
+      await send(['final']);
+      final session = await load(transport, prompts: ['/status', 'final']);
+      expect(session.turns.single.stopReason, isNull);
+    });
+
+    test(
+      'an omitted cancelled command cannot mark an ordinary prompt',
+      () async {
+        await send(['first']);
+        await send(['/status'], cancelled: true);
+        await send(['final']);
+        final session = await load(transport, prompts: ['first', 'final']);
+        expect(session.turns.single.stopReason, isNull);
+      },
+    );
+
+    for (final missing in [
+      ['ordinary'],
+      ['/statusExtra'],
+      ['/status', 'attachment'],
+    ]) {
+      test('missing $missing invalidates the previous boundaries', () async {
+        await send(['/config reload']);
+        await send(missing);
+        await send(['cancel me'], cancelled: true);
+        await send(['final']);
+        final session = await load(transport, prompts: ['cancel me', 'final']);
+        expect(session.turns.single.stopReason, isNull);
+      });
+    }
+  });
+
   Future<FakeAcpTransport> interruptThenSend(List<String> blocks) async {
     final via = await interruptTurn();
     await load(via);

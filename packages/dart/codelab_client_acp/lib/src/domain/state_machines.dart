@@ -885,7 +885,7 @@ class SessionStateMachine {
 
   // Пустой ответ не даёт кадра между двумя user_message_chunk. Опираемся
   // только на известные границы в этой сессии при точном совпадении всех
-  // блоков пользователя. При обрезке или изменении истории подсказки теряются.
+  // блоков пользователя, кроме не попавших в журнал команд агента.
   // Старые ответы, идентификаторы и одобрения в реплей не переносятся.
   static Set<int> _cancelledBoundaries(
     AcpSession session,
@@ -900,11 +900,32 @@ class SessionStateMachine {
         )) {
       return const {};
     }
+    // Встроенные команды могут отсутствовать в журнале. Если текст встречается
+    // в реплее хотя бы раз, не угадываем, какой из одинаковых вызовов пропущен.
+    final commands = {
+      for (final command in previous.availableCommands) '/${command.name}',
+    };
+    final commandName = RegExp(r'^/\S+');
+    final replayedCommands = <String>{
+      if (commands.isNotEmpty)
+        for (final update in updates)
+          if (update case UserMessageChunk(
+            content: TextContent(:final text),
+          ) when text.startsWith('/'))
+            text,
+    };
     final boundaries = <int>{};
     var index = 0;
     var afterCancellation = false;
     for (final turn in previous.turns) {
       if (turn.prompt.isEmpty) return const {};
+      if (turn.prompt case [TextContent(:final text)]
+          when text.startsWith('/') &&
+              !replayedCommands.contains(text) &&
+              commands.contains(commandName.stringMatch(text))) {
+        // Пропущенная команда не создаёт и не стирает границу отмены.
+        continue;
+      }
       for (var i = 0; i < turn.prompt.length; i++) {
         while (index < updates.length && updates[index] is! UserMessageChunk) {
           index++;
