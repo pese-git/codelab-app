@@ -622,6 +622,44 @@ void main() {
   });
 
   group('/config reload (R7-1, R7-2)', () {
+    test(
+      'отмена во время сжатия исключает загрузку и применение конфига',
+      () async {
+        final rig = await _Rig.create(
+          extra: {
+            'compaction': {'context_window_cap': 16384},
+          },
+          steps: [
+            textStep('a' * 8000),
+            textStep('b' * 36000),
+            {'waitForCancel': true},
+          ],
+        );
+        final session = await rig.session();
+        await session.prompt(const [TextContent('first')]);
+        await session.prompt(const [TextContent('second')]);
+        await pumpEventQueue();
+        expect(rig.streamCalls, 3, reason: 'суммаризатор ждёт отмены');
+
+        _put(rig.user, 'budget.max_steps', 20);
+        final source = CancelTokenSource();
+        final pending = session.prompt(const [
+          TextContent('/config reload'),
+        ], cancel: source.token);
+        await pumpEventQueue();
+        expect(rig.source.loads, 0);
+        source.cancel();
+        expect((await pending).reason, TurnEndReason.cancelled);
+        await pumpEventQueue();
+        expect(rig.source.loads, 0);
+        expect(rig.runtime.appliedValues['budget.max_steps'], isNull);
+
+        await rig.ask(session, '/config reload');
+        expect(rig.source.loads, 1);
+        expect(rig.runtime.appliedValues['budget.max_steps'], 20);
+      },
+    );
+
     test('without a difference: Config unchanged.', () async {
       final rig = await _Rig.create();
       final session = await rig.session();
@@ -1900,6 +1938,7 @@ final class _Rig {
     bool mcpCapability = true,
     bool compaction = true,
     bool hold = false,
+    List<Map<String, Object?>>? steps,
     List<String> templates = const [],
     List<String> trustedTemplates = const [],
     Map<String, String> hints = const {},
@@ -1913,7 +1952,7 @@ final class _Rig {
     final store = MemorySessionStore();
     final manual = hold ? ManualStream(clock) : null;
     final scripted = ScriptedStreamFunction.fromJson({
-      'steps': [for (var i = 0; i < 10; i++) textStep('ok')],
+      'steps': steps ?? [for (var i = 0; i < 10; i++) textStep('ok')],
     }, clock: clock);
     final calls = <int>[];
     final contexts = <LlmContext>[];
