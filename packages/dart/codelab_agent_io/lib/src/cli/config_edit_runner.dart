@@ -6,7 +6,7 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 import '../config/config_loader.dart';
 import '../config/config_writer.dart';
 import '../secrets/secret_process_runner.dart';
-import 'config_commands.dart' show ConfigCommandResult;
+import 'config_command_result.dart';
 import 'exit_codes.dart';
 import '../util/silent_logger.dart';
 

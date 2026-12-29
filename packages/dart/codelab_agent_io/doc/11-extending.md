@@ -59,7 +59,7 @@ const environmentLayerVariables = {
 ```dart
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 
-import 'config_commands.dart' show ConfigCommandResult;
+import 'config_command_result.dart';
 import 'config_edit_runner.dart';
 import 'exit_codes.dart';
 

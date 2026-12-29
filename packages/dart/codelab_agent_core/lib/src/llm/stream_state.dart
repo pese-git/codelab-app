@@ -9,7 +9,8 @@ import 'events.dart';
 import 'messages.dart';
 import 'model_ref.dart';
 import 'overflow.dart';
-import 'providers/http_support.dart' show ProviderHttpException, redactSecrets;
+import 'providers/provider_http_exception.dart'
+    show ProviderHttpException, redactSecrets;
 import 'usage.dart';
 
 /// Common frame of a provider adapter (`agent-core-architecture` §2.5).

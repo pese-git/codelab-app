@@ -170,7 +170,8 @@ export 'src/tools/agent_tool.dart';
 export 'src/tools/tasks/task_list.dart';
 export 'src/tools/schema_shape.dart' show schemaKeywordViolations;
 export 'src/util/canonical_json.dart' show canonicalJson;
-export 'src/util/clock.dart' show Clock, ClockTimer, SystemClock;
+export 'src/util/clock.dart'
+    show Clock, ClockTimer, SystemClock, delayCancellable;
 export 'src/util/ids.dart';
 export 'src/util/logger.dart';
 export 'src/util/posix_path.dart' show isInside, normalizePath;

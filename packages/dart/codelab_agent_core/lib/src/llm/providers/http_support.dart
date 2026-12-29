@@ -9,28 +9,13 @@ import '../overflow.dart';
 import '../provider_config.dart';
 import '../stream_state.dart';
 import 'provider_error_log.dart';
+import 'provider_http_exception.dart';
 
 /// HTTP layer shared by the provider adapters: error classes (§2.9),
 /// error texts, `Retry-After` (§2.10.4), manual same-origin redirects and
 /// cancellation that closes the request (§2.8, general rules; design.md, D5).
 
-/// Longest error body kept in `errorMessage` (§2.9).
-const maxErrorBodyLength = 2000;
-
 const _maxRedirects = 5;
-
-/// A failure the adapter already classified: an HTTP error status or a
-/// refused redirect. `runProvider` turns it into `ErrorEvent`.
-final class ProviderHttpException implements Exception {
-  const ProviderHttpException(this.errorClass, this.message, {this.retryAfter});
-
-  final LlmErrorClass errorClass;
-  final String message;
-  final Duration? retryAfter;
-
-  @override
-  String toString() => message;
-}
 
 /// Class of an HTTP error response by its status and body.
 LlmErrorClass classifyHttpError(int status, String body) {
@@ -170,17 +155,6 @@ String describeHttpError(
     text: '$upstreamPart${reason == null ? '' : ': $reason'}',
     reason: reason,
   );
-}
-
-/// Replaces every non-empty value of [secrets] in [text].
-String redactSecrets(String text, Iterable<String> secrets) {
-  var result = text;
-  for (final secret in secrets) {
-    if (secret.isNotEmpty) {
-      result = result.replaceAll(secret, '[REDACTED]');
-    }
-  }
-  return result;
 }
 
 /// `retry-after-ms` (milliseconds) wins over `retry-after` (seconds or an

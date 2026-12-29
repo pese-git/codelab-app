@@ -1,4 +1,4 @@
-import 'model_catalog.dart';
+import 'model_info.dart';
 import 'model_ref.dart';
 
 /// Окно контекста, когда его не назвал ни конфиг, ни встроенная таблица

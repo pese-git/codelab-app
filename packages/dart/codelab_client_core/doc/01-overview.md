@@ -59,7 +59,7 @@ flowchart TD
 
 | Каталог | Что внутри | Глава |
 |---|---|---|
-| `workspace/` | `ClientWorkspace` (интерфейс), `DefaultClientWorkspace` и закрытый `_SessionHandle` в одном файле `client_workspace.dart`; `WorkspaceState`, `SessionView`, `SessionStatusView`; `ClientWorkspaceException` | [02](02-state-ownership.md), [03](03-connection.md), [04](04-sessions.md), [06](06-prompt-and-queue.md) |
+| `workspace/` | `ClientWorkspace` (интерфейс), `DefaultClientWorkspace` и закрытый `_SessionHandle` в одном файле `client_workspace.dart`; `SessionHandle` (`session_handle.dart`); `WorkspaceState`, `SessionView`, `SessionStatusView`; `ClientWorkspaceException` | [02](02-state-ownership.md), [03](03-connection.md), [04](04-sessions.md), [06](06-prompt-and-queue.md) |
 | `backend/` | порт `AgentBackend` и реализация `AcpClientBackend` | [02](02-state-ownership.md) |
 | `connection/` | `ConnectionView`, `ConnectionProfile`, `TransportResolver`, `ConfigTransportResolver`; ссылки на токен, `SecretSource`, `ProfileSecrets`; `ProfileDraft`, `ProfileCommitter`; разбор строк формы; текст отказа по токену | [03](03-connection.md), [12](12-profiles-and-secrets.md) |
 | `session/` | `ConfigOptionView`, `AgentCommandView`, `PlanEntryView`, `ApprovalWaitView`, `SubagentRowView` и обход для панели Agents | [09](09-options-commands-plan.md) |

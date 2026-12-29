@@ -2,7 +2,7 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 
 import '../diagnostics/diagnostics.dart';
 import '../transcript/transcript_item.dart';
-import '../workspace/client_workspace.dart';
+import '../workspace/session_handle.dart';
 import '../workspace/workspace_state.dart';
 import 'workspace_snapshot.dart';
 

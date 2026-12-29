@@ -2,16 +2,13 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 
 import 'prompt_failure.dart';
+import 'prompt_turn_id.dart';
 import 'terminal_output.dart';
 
+// Идентификатор хода — часть моделей сессии: экспорт сохраняет прежний импорт.
+export 'prompt_turn_id.dart';
+
 part 'domain_models.freezed.dart';
-
-@freezed
-sealed class PromptTurnId with _$PromptTurnId {
-  const PromptTurnId._();
-
-  const factory PromptTurnId(String value) = _PromptTurnId;
-}
 
 @freezed
 sealed class ApprovalRequestId with _$ApprovalRequestId {

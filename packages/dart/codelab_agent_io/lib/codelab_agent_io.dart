@@ -9,10 +9,10 @@
 library;
 
 export 'src/cli/exit_codes.dart';
+export 'src/cli/config_command_result.dart' show ConfigCommandResult;
 export 'src/cli/config_commands.dart'
     show
         CheckOptions,
-        ConfigCommandResult,
         ConfigCommands,
         ConfigGetLayer,
         ConfigGetOptions,

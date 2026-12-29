@@ -7,7 +7,7 @@ import 'package:meta/meta.dart';
 import '../config/config_loader.dart';
 import '../config/config_writer.dart' show ConfigWriteSeam;
 import '../secrets/secret_process_runner.dart';
-import 'config_commands.dart' show ConfigCommandResult;
+import 'config_command_result.dart';
 import 'config_edit_runner.dart';
 import 'config_output.dart' show configLayerName;
 import 'exit_codes.dart';

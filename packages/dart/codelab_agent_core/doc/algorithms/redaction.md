@@ -18,7 +18,7 @@
 |---|---|---|
 | вывод `config get`, `provider list` | человек правил `config.yaml` руками и записал токен значением | `maskConfigValue` в `io/cli/config_output.dart` поверх `displaySafeConfigValue` ядра |
 | строки страницы настроек и списка MCP-серверов в клиентах | то же | `displaySafeConfigValue`, `maskMcpArgs`, `hidesConfigLiteral` через `setup/mcp/mcp_masking.dart`; `displayBaseUrl` |
-| текст ошибки хода и событие `ErrorEvent` | провайдер вернул в теле `401` ключ из запроса | `redactSecrets` в `core/llm/providers/http_support.dart`; `_safeErrorText` в `core/llm/stream_state.dart` |
+| текст ошибки хода и событие `ErrorEvent` | провайдер вернул в теле `401` ключ из запроса | `redactSecrets` в `core/llm/providers/provider_http_exception.dart`; `_safeErrorText` в `core/llm/stream_state.dart` |
 | запись лога агента | вызывающий код положил значение в поле | правило логгера: значения секретов в поля не пишутся (`core/util/logger.dart`); маскирования нет |
 | файл конфига | токен лежит значением, а не ссылкой | предупреждение `config.secret.in_file` и `codelab secret migrate` (`core/config/inline_secrets.dart`) |
 | журнал кадров, UI ленты, диагностика, строка инструмента | вывод инструмента или текст модели несут секрет | на стороне агента не закрыто; маскирует клиент, но не везде: известные пробелы (`toolRow` в CLI, команда в блоке одобрения, `secondary` и `summary` строки инструмента, деталь `fetch`) — в разделе «Пределы» ([`redaction.md` клиента](../../../codelab_client_acp/doc/redaction.md)) |
@@ -251,7 +251,7 @@ describeHttpError(provider, status, body, secrets) -> String   // core/llm/provi
   4. если message содержит 'prompt_cache_key': дописать подсказку про providers.<имя>.prompt_cache_key
   5. return redactSecrets('<provider> <status>: <message>', secrets)
 
-redactSecrets(text, secrets)                      // core/llm/providers/http_support.dart: redactSecrets
+redactSecrets(text, secrets)                      // core/llm/providers/provider_http_exception.dart: redactSecrets
   1. для secret в secrets: если не пусто — заменить все вхождения на '[REDACTED]'
 
 ProviderConfig.secrets                            // core/llm/provider_config.dart: ProviderConfig.secrets
@@ -353,7 +353,7 @@ PEM без строки `END` покрывает остаток значения
 | загрузка конфига | находка литерала: путь ключа и метка, значение не пишется | `findInlineSecrets` → `config.secret.in_file` | `core/config/inline_secrets.dart`, `core/config/resolve.dart` |
 | ссылки `${secret:…}` | разбор имён, `$${secret:x}` — литерал, `${ghp_…}` — не ссылка | `secretReferencesIn`, `soleSecretReference` | `core/config/secret_references.dart` |
 | запись и перезагрузка конфига | отказ принять литерал в секретном заголовке | `isSecretLikeName`, `hasSecretReference` | `io/config/literal_secret_rule.dart`, `core/config/config_reload_plan.dart` |
-| текст ошибки провайдера | ключ, значения заголовков, значения шаблонов | `describeHttpError`, `redactSecrets`, `streamErrorText` | `core/llm/providers/http_support.dart` |
+| текст ошибки провайдера | ключ, значения заголовков, значения шаблонов | `describeHttpError`, `redactSecrets`, `streamErrorText` | `core/llm/providers/http_support.dart`, `provider_http_exception.dart` |
 | текст исключения хода | URL, ключ, текст заголовка | `_safeErrorText` | `core/llm/stream_state.dart` |
 | запись лога агента | не маскируется; значения не пишутся по правилу | дисциплина кода | `core/util/logger.dart`, `apps/codelab_agent/lib/src/log/` |
 | вывод инструментов, `session/update`, промпт | не маскируется | на клиенте; у клиента есть известные пробелы: `toolRow` в CLI, команда в блоке одобрения, строки `secondary` и `summary` инструмента, деталь `fetch` (раздел «Пределы» клиентского документа) | [`redaction.md` клиента](../../../codelab_client_acp/doc/redaction.md) |

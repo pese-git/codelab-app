@@ -88,6 +88,7 @@ flowchart TD
 | `application/usage_notification.dart`, `usage_ledger_reply.dart` | сырые данные расширения usage | по ~30 |
 | `application/standard_error_names.dart` | имена стандартных кодов JSON-RPC для `detail` кадра | ~20 |
 | `domain/domain_models.dart` | `ClientConnectionState`, `AcpSession`, `PromptTurn`, `ApprovalRequest`, `ToolCallRecord`, `DiagnosticEntry` | ~350 |
+| `domain/prompt_turn_id.dart` | `PromptTurnId`: идентификатор хода, общий для моделей и снимка терминала | ~20 |
 | `domain/state_machines.dart` | `ConnectionStateMachine`, `PromptTurnStateMachine`, `SessionStateMachine`, события, `StateTransitionResult` | ~1450 |
 | `domain/approval_policy.dart` | `ApprovalPolicy`: уровень риска вызова | ~220 |
 | `domain/fs_access.dart` | порты `TextFileReader`/`TextFileWriter`, отказы `FsAccessFailure`, `resolveWithinWorkingDirectory` | ~100 |

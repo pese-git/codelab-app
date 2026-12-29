@@ -26,7 +26,7 @@ import '../../util/logger.dart';
 import '../errors.dart';
 import '../model_ref.dart';
 import '../provider_config.dart';
-import 'http_support.dart' show maxErrorBodyLength, redactSecrets;
+import 'provider_http_exception.dart' show maxErrorBodyLength, redactSecrets;
 
 /// Предел причины в `errorMessage` (D9).
 const reasonLimit = 500;

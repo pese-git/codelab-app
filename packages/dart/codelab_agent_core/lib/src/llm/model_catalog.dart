@@ -3,8 +3,12 @@ import 'dart:math';
 import '../secrets/secret_template.dart';
 import '../util/logger.dart';
 import 'builtin_models.dart';
+import 'model_info.dart';
 import 'model_ref.dart';
 import 'provider_config.dart';
+
+// `ModelInfo` — часть API каталога: экспорт сохраняет прежний импорт.
+export 'model_info.dart';
 
 /// Model catalog (`agent-core-architecture` §2.12.2): the only source of
 /// [ModelRef] for the core — the model list of the `model` option and the
@@ -17,26 +21,6 @@ extension type const ModelId(String value) {
   String get provider => value.substring(0, value.indexOf('/'));
 
   String get model => value.substring(value.indexOf('/') + 1);
-}
-
-/// Model metadata from one source; `null` — the source does not know it.
-final class ModelInfo {
-  const ModelInfo({
-    this.displayName,
-    this.contextWindow,
-    this.maxOutputTokens,
-    this.cost,
-    this.supportsImages,
-    this.supportsReasoning,
-    this.hiddenReasoning,
-    this.thinkingMode,
-  });
-
-  final String? displayName;
-  final int? contextWindow, maxOutputTokens;
-  final ModelCost? cost;
-  final bool? supportsImages, supportsReasoning, hiddenReasoning;
-  final ThinkingMode? thinkingMode;
 }
 
 /// Where a field of a resolved model came from.

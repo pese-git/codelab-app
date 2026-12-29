@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:codelab_agent_core/src/llm/providers/http_support.dart';
+import 'package:codelab_agent_core/src/llm/providers/provider_http_exception.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:test/test.dart';
