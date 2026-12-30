@@ -61,6 +61,7 @@ flowchart TD
 | Приём вывода | `jobs/job_output_sink.dart`, `jobs/terminal_poller.dart`, `jobs/terminal_mirror.dart` | сборка строк, кольцо `jobs.buffer_bytes` из сплошных байт, байтовые позиции, сжатие до хвоста; `TerminalPoller` — таймер и очередь опросов терминала, `TerminalMirror` — приращение между ответами |
 | Порты | `lib/src/env/background_shell.dart` | `BackgroundShell`, `BackgroundProcess`, `BackgroundOutputSource`, `ExecExit`, `TerminalSnapshot` |
 | Журнал и восстановление | `jobs/job_recovery.dart`, `session/records.dart` (`JobRecord`), `runtime/session_recovery.dart` (`recoverJobs`) | записи `job`, исход `interrupted`, уведомления из журнала |
+| Доставка уведомлений модели | `runtime/session_job_notices.dart` | `SessionJobNotices`: `steer` идущего хода или место перед словами пользователя, подтверждение после записи, без потерь и дублей |
 | Доступ хоста | `jobs/session_background_jobs.dart` | `list`, `lookup`, `contains`, `slice`, `outputChanged`, `stopByUser` — всё, что нужно адаптеру ACP |
 | Локальный процесс | `codelab_agent_io`: `local_execution_env.dart` (`spawn`), `host_process.dart`, `process_probe.dart` | запуск, дерево процессов, проба для восстановления — [глава 02 `codelab_agent_io`](../../codelab_agent_io/doc/02-environment-and-processes.md#фоновый-запуск-spawn) |
 | Терминал клиента | `codelab_agent_acp`: `acp_client_env.dart` (`AcpClientBackgroundEnv`), `terminal_events.dart`, `client_shell_overlay_env.dart` | `terminal/create`, `kill`, `release`, приём потока `_codelab/terminal/*` |
@@ -82,7 +83,7 @@ flowchart TD
 | Вывод — кольцо в памяти, позиции в байтах UTF-8, курсор модели | ограниченная память, стабильные `next_offset`, чтение не теряет вывод при усечении | `add-background-jobs`, D7 |
 | Кольцо — сплошные байты, а не объект на строку | объект на строку стоил около 80 байт кучи: на коротких строках (`yes`) кольцо 1 МиБ занимало десятки мегабайт, а `jobs.buffer_bytes` не ограничивал память | `bound-background-job-memory`, D2 |
 | Три ступени удержания вывода: полное кольцо, хвост 16 КиБ, забытая задача | память вывода всей сессии выводится из `jobs.max_running` и не растёт с числом завершённых задач | `bound-background-job-memory`, D3, D8 |
-| Уведомление ставит менеджер, удаляет сессия после `MessageEnded` | недоставленное уведомление не теряется; агент ход сам не начинает (SUB-13) | `add-background-jobs`, D8 |
+| Уведомление ставит менеджер, удаляет `SessionJobNotices` после `MessageEnded` | недоставленное уведомление не теряется; агент ход сам не начинает (SUB-13) | `add-background-jobs`, D8 |
 | Вывод не маскируется, логи без команды, `cwd` и вывода | фон ведёт себя как обычный `exec`; команда и вывод могут нести секреты | `add-background-jobs`, D9 |
 | Журнал `job` и восстановление по пробе процессов | после сбоя агента процесс-сирота опознаётся парой (pid, время старта) и завершается только при доказательстве | `add-background-jobs`, D13 |
 | Терминал клиента — тот же порт `BackgroundShell`, `kind: terminal` | модель видит одни и те же `exec`, `job_output`, `job_kill` | `add-background-jobs`, D15 |
@@ -298,10 +299,10 @@ stateDiagram-v2
 
 ### Уведомление о завершении
 
-`JobManager` ставит уведомление в очередь (`pendingNotices`), сессия доставляет его и подтверждает (`acknowledgeNotice`) только после того, как сообщение попало в транскрипт (`MessageEnded`). Обрыв хода уведомление не теряет.
+`JobManager` ставит уведомление в очередь (`pendingNotices`), `SessionJobNotices` (`lib/src/runtime/session_job_notices.dart`) доставляет его и подтверждает (`acknowledgeNotice`) только после того, как сообщение попало в транскрипт (`MessageEnded`). Обрыв хода уведомление не теряет.
 
-- Идёт ход — `_steerPendingNotices` передаёт сообщение в `steer`.
-- Хода нет — уведомление ждёт, а `prompt()` вставит его перед словами пользователя (`_leadingNotices`). Агент ход сам не начинает.
+- Идёт ход — `SessionJobNotices` передаёт сообщение в `steer`.
+- Хода нет — уведомление ждёт, а `prompt()` вставит его перед словами пользователя (`takeLeading`). Агент ход сам не начинает.
 - Сообщение — роль `user`, `origin: job_notice`. Блок `job-notice` составляет ядро и не огораживает, а хвост вывода (до 20 строк и 2048 байт) всегда идёт в `<untrusted-content source="exec">`: роль `user` весомее результата инструмента, и вывод даже доверенной команды не должен сойти за слова человека.
 
 Текст формирует `formatJobNotice` (`lib/src/jobs/job_notice_text.dart`). Фразы статусов — контракт с моделью, их проверяют тесты.
@@ -546,7 +547,7 @@ stateDiagram-v2
 | терминальная задача: опрос, якорь, остановка, поток | `test/jobs/job_manager_terminal_test.dart`, `job_manager_stream_terminal_test.dart`, `terminal_mirror_test.dart` |
 | инструменты | `test/tools/exec_background_test.dart`, `exec_background_schema_test.dart`, `job_output_test.dart`, `job_kill_test.dart`; стенд — `job_tools_rig.dart` с `FakeBackgroundProcess` |
 | разрешения фона | `test/permissions/exec_background_permission_test.dart` |
-| сессия: уведомления, закрытие, журнал, восстановление | `test/runtime/background_jobs_session_test.dart`, `job_notice_test.dart`, `job_session_close_test.dart`, `job_recovery_test.dart`, `job_recovery_owner_budget_test.dart`, `job_recovery_protected_test.dart` |
+| сессия: уведомления, закрытие, журнал, восстановление | `test/runtime/background_jobs_session_test.dart`, `job_notice_test.dart`, `session_job_notices_test.dart`, `job_session_close_test.dart`, `job_recovery_test.dart`, `job_recovery_owner_budget_test.dart`, `job_recovery_protected_test.dart` |
 | локальный `spawn`, дерево, проба | `codelab_agent_io/test/env/local_background_shell_test.dart`, `process_probe_test.dart`, `local_execution_env_tree_budget_test.dart` |
 | env клиента, поток терминала, расширение `background` | `codelab_agent_acp/test/background_terminal_test.dart`, `background_jobs_test.dart`, `background_extension_test.dart`, `terminal_events_test.dart`, `shell_through_client_test.dart` |
 | клиентское состояние вывода | `codelab_client_core/test/background/`, `codelab_client_acp/test/application/background_extension_test.dart` |

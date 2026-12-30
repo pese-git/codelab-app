@@ -115,12 +115,13 @@ P7.  _ended = null; _agentPending = false
      _applyMcpUpdate()                                   // набор MCP-инструментов меняется только между ходами
 P8.  cancel?.onCancel.then(_agent.abort(cancel.reason))  // токен вызывающего отменяет ход
 P9.  message = _promptExpander.expand(content)           // навык /skill:, затем шаблон; иначе UserMessage(content)
-P9a. leading = уведомления о фоновых задачах из JobManager, ещё не переданные в steer
+P9a. leading = _jobNotices?.takeLeading() ?? []          // уведомления о фоновых задачах, ещё не переданные в steer
      // (JobNoticeOrigin(jobId)); каждое встаёт в транскрипт ДО слов пользователя,
      // со своим origin, и не входит в TurnStarted.input (D8)
 P10. try:
          await _agent.prompt([message], leading: leading)   // уровень 3
      finally:
+         _jobNotices?.releaseUndelivered(leading)        // не записанное ходом снова ждёт следующего prompt() (D8)
          _mcpUpdates.startPending()                      // отложенная смена MCP-серверов, пришедшая во время хода
 P11. ended = _ended!                                     // событие TurnEnded, сохранённое _publish
 P12. if !_closed and ended.reason in {completed, maxTokens}:
@@ -142,6 +143,7 @@ G3. try:
 
 // agent_runtime.dart: _Session._onEvent — первый и главный подписчик Agent.emit
 E1. await _writer.handle(event)                // запись в журнал раньше любой публикации (SES-8)
+    _jobNotices?.acknowledge(event)            // уведомление о задаче попало в транскрипт -> снять с очереди (D8)
 E2. _publish(event)                            // _turn.add, _live.add; для TurnEnded — _ended = event
 E3. if event is TurnEnded: await _afterTurn()  // автоматический заголовок: SessionTitleChanged
 ```

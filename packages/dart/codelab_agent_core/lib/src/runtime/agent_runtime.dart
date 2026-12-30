@@ -64,8 +64,6 @@ import '../session/tree.dart';
 import '../tools/agent_tool.dart';
 import '../jobs/job_manager.dart';
 import '../jobs/job_recovery.dart';
-import '../jobs/job_notice_text.dart';
-import '../jobs/job_types.dart' show JobId, JobNotice;
 import '../jobs/session_background_jobs.dart';
 import '../tools/builtin/exec.dart';
 import '../tools/builtin/read.dart';
@@ -89,6 +87,7 @@ import 'select_session_model.dart';
 import 'session_actions.dart';
 import 'session_builtin_turn.dart';
 import 'session_compaction.dart';
+import 'session_job_notices.dart';
 import 'session_jobs.dart';
 import 'session_mcp_servers.dart';
 import 'session_mcp_updates.dart';
@@ -3117,11 +3116,14 @@ final class _Session implements AgentSession {
     // Писатель — первый подписчик агента: запись идёт до того, как событие
     // увидят остальные (§8.3, SES-8).
     _agent.subscribe(_onEvent);
-    // Уведомления о задачах: постановка в очередь менеджера во время хода
-    // уходит в `steer` (D8); отписка — в `close()`.
-    _noticeSubscription = _jobs?.noticesChanged.listen(
-      (_) => _steerPendingNotices(),
-    );
+    _jobNotices = jobs == null
+        ? null
+        : SessionJobNotices(
+            jobs: jobs,
+            agent: _agent,
+            clock: services.clock,
+            isClosed: () => _closed,
+          );
     final builtinCommands = BuiltinCommands(
       usageReport: (rebuild) async =>
           formatUsageReport(await _usage.report(rebuild: rebuild)),
@@ -3242,16 +3244,8 @@ final class _Session implements AgentSession {
       ? null
       : SessionBackgroundJobs(_jobs);
 
-  /// Подписка на `JobManager.noticesChanged`; снимается в `close()`.
-  StreamSubscription<void>? _noticeSubscription;
-
-  /// Уведомления, уже переданные в `steer` и ещё не подтверждённые записью
-  /// (D8, «без дублей»): очередь steering переживает конец хода и отдаёт их
-  /// первым опросом следующего, поэтому `prompt()` второй раз их не вставляет.
-  final _steeredNotices = <JobId>{};
-
-  /// Сообщение уведомления → задача: подтверждение по записи сообщения.
-  final _noticeMessages = Expando<JobId>('job notice');
+  /// Доставка уведомлений о завершении задач; `null` — фонового режима нет.
+  late final SessionJobNotices? _jobNotices;
 
   /// Выбранный агент; `null` — `default`.
   AgentDefinition? _activeAgent;
@@ -3579,25 +3573,11 @@ final class _Session implements AgentSession {
     _applyMcpUpdate();
     final message = _promptExpander.expand(content);
     // Уведомления о задачах — перед словами пользователя, в том же ходе (D8).
-    final leading = _leadingNotices();
-    // `_noticeMessages` заполняет `_acknowledgeNotice` по `MessageStarted`.
-    for (final (_, origin) in leading) {
-      _steeredNotices.add((origin as JobNoticeOrigin).jobId);
-    }
+    final leading = _jobNotices?.takeLeading() ?? const [];
     try {
       await _agent.prompt([message], leading: leading, cancel: cancel);
     } finally {
-      // Вставленное перед словами, но не записанное (ход оборвался раньше)
-      // снова ждёт `prompt()`: в steering оно не передавалось (D8).
-      final pending = {
-        for (final n in _jobs?.pendingNotices ?? <JobNotice>[]) n.id,
-      };
-      for (final (_, origin) in leading) {
-        final id = (origin as JobNoticeOrigin).jobId;
-        if (pending.contains(id)) {
-          _steeredNotices.remove(id);
-        }
-      }
+      _jobNotices?.releaseUndelivered(leading);
       // `TurnEnded` уже опубликован: набор, присланный во время хода,
       // применяется теперь, а не в ответе на запрос (D11).
       _mcpUpdates.startPending();
@@ -3966,7 +3946,7 @@ final class _Session implements AgentSession {
     // Задачи не переживают сессию (JOB-3, D5): после субагентов, потому что
     // ребёнок мог бы ещё запускать команды. Подписка снимается раньше остановки:
     // закрытие уведомлений не ставит, но и слушать больше некого.
-    await _noticeSubscription?.cancel();
+    await _jobNotices?.stop();
     await _jobs?.closeAll();
     await _agent.waitForIdle();
     await _compaction.background;
@@ -4059,64 +4039,10 @@ final class _Session implements AgentSession {
 
   Future<void> _onEvent(AgentEvent event) async {
     await _writer.handle(event);
-    _acknowledgeNotice(event);
+    _jobNotices?.acknowledge(event);
     _publish(event);
     if (event is TurnEnded) {
       await _afterTurn();
-    }
-  }
-
-  /// Передаёт ожидающие уведомления в `steer`, если идёт ход; вне хода они
-  /// ждут `prompt()` (D8, SUB-13: агент ход сам не начинает). Уже переданные
-  /// не повторяются.
-  void _steerPendingNotices() {
-    final jobs = _jobs;
-    if (jobs == null || _closed || !_agent.isRunning) {
-      return;
-    }
-    for (final notice in jobs.pendingNotices) {
-      if (_steeredNotices.add(notice.id)) {
-        _agent.steer(
-          _noticeMessage(notice),
-          origin: JobNoticeOrigin(notice.id),
-        );
-      }
-    }
-  }
-
-  UserMessage _noticeMessage(JobNotice notice) => UserMessage([
-    TextContent(formatJobNotice(notice)),
-  ], timestamp: _services.clock.now());
-
-  /// Уведомления, которые `prompt()` вставляет перед словами пользователя:
-  /// ожидающие и ещё не переданные в `steer` (D8).
-  List<(Message, MessageOrigin)> _leadingNotices() => [
-    for (final notice in _jobs?.pendingNotices ?? const <JobNotice>[])
-      if (!_steeredNotices.contains(notice.id))
-        (_noticeMessage(notice), JobNoticeOrigin(notice.id)),
-  ];
-
-  /// Подтверждает уведомление в менеджере, когда его сообщение попало в
-  /// транскрипт (`MessageEnded`, D8): до этого оно остаётся в очереди и не
-  /// теряется при обрыве хода.
-  ///
-  /// Сбой записи журнала подтверждение не отменяет: сообщение уже в памяти
-  /// агента и попадёт в контекст модели, а сам сбой отдельно доходит до
-  /// клиента как `AgentError(storage)`. Иначе steer-путь оставлял бы уведомление в
-  /// `_steeredNotices` навсегда, а leading-путь вставлял бы его в следующий
-  /// `prompt()` второй раз (§12).
-  void _acknowledgeNotice(AgentEvent event) {
-    switch (event) {
-      case MessageStarted(:final message, origin: final JobNoticeOrigin origin):
-        _noticeMessages[message] = origin.jobId;
-      case MessageEnded(:final message):
-        final jobId = _noticeMessages[message];
-        if (jobId == null) {
-          return;
-        }
-        _steeredNotices.remove(jobId);
-        _jobs?.acknowledgeNotice(jobId);
-      default:
     }
   }
 
