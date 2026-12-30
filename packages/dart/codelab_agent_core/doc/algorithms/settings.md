@@ -419,7 +419,8 @@ resolveConfig(layers, environment, projectRoot, collectAll, pinnedTrustedProject
 
 ```text
 reloadConfig() -> ConfigApplyReport
-  // core/runtime/agent_runtime.dart: reloadConfig, _startReload, _reloadOnce, _applyLoaded
+  // core/runtime/config_reloader.dart: ConfigReloader.reload, _startReload, _reloadOnce, _applyLoaded;
+  // шаги 9–10 — обратный вызов AgentRuntimeImpl._applyToSessions (agent_runtime.dart)
   // вызов: сигнал ConfigWatcher.changes после debounce 300 мс, или /config reload
   1. идёт другая перезагрузка → вызов встаёт в один общий повтор (коалесценция)
   2. result = await source.load()                                  // FileConfigSource: те же слои, окружение и флаги;
@@ -436,7 +437,7 @@ reloadConfig() -> ConfigApplyReport
   6. merged = CoreConfig.withDeferred(previous, loaded, plan.deferred); recheck = merged.validateSnapshot()
         проблемы → failed
   7. models = modelsFor(merged); services.secrets.invalidate()     // кэш секретов сброшен даже без изменённых ключей
-  8. _applied = _Applied(config: merged, stream, catalog, values: plan.appliedValues,
+  8. _applied = AppliedConfig(config: merged, stream, catalog, values: plan.appliedValues,
                          host: previous.host)                      // одна атомарная замена; HostSettings прежние
   9. _notifySessions(previous, next)                               // список моделей изменился → ModelOptionsChanged
  10. session._mcpUpdates.applyConfig() для живых сессий            // серверы MCP из конфига
@@ -914,8 +915,8 @@ A->C {"id":3,"error":{"code":-32603,"message":"Turn failed: API key secret codel
 | Литеральный ключ, вписанный в файл руками | работает, но `config.secret.in_file`; писатель литерал не запишет, подсказывает `codelab secret set` | `core/config/inline_secrets.dart`; `agent-io/config/config_writer.dart`: `_validate` (CFG-2) |
 | `autopilot` в файле или в `CODELAB_PERMISSION_MODE` | проблема или выход `64`; принимается только флагом (пример 3) | `core/config/validate.dart`; `apps/codelab_agent/lib/src/cli/serve_args.dart` (CFG-4) |
 | Конфиг другой папки сессии не читается | `session/new` и `session/load` отвечают `-32603` с `data.codelab.reason: "projectConfigInvalid"` и однострочным сообщением «файл:строка:столбец: ключ: текст»; журнал сессии не создаётся, другие сессии работают | `core/config/project_config.dart`: `ProjectConfigException`; `acp/agent_server.dart` |
-| Правка файла во время работы | наблюдатель даёт один сигнал через 300 мс после изменения содержимого (sha256, не время); применяется то, что не `restartRequired` (пример 6) | `agent-io/config/config_watcher.dart`; `core/runtime/agent_runtime.dart`: `reloadConfig` |
-| Файл испорчен во время работы | `config.reload.failed`, прежний снимок цел, клиентам ничего; `/config check` показывает проблему (пример 6) | `core/runtime/agent_runtime.dart`: `_applyLoaded` (CFG-15) |
+| Правка файла во время работы | наблюдатель даёт один сигнал через 300 мс после изменения содержимого (sha256, не время); применяется то, что не `restartRequired` (пример 6) | `agent-io/config/config_watcher.dart`; `core/runtime/config_reloader.dart`: `reload` |
+| Файл испорчен во время работы | `config.reload.failed`, прежний снимок цел, клиентам ничего; `/config check` показывает проблему (пример 6) | `core/runtime/config_reloader.dart`: `_applyLoaded` (CFG-15) |
 | Файл не читается как YAML (якорь, тег, дубль ключа, больше 1 MiB, не UTF-8) | проблема файла, ядро не вызывается | `agent-io/config/yaml_reader.dart`, `config_loader.dart`: `_readText` (CFG-21) |
 | `.codelab/config.yaml` — ссылка за пределы `.codelab` | отказ с путём слоя, цель ссылки не называется | `agent-io/config/config_link_containment.dart`: `checkProjectLayer` |
 | Файл `config.yml` вместо `config.yaml` | не читается; предупреждение `config.file.ignored` с подсказкой переименовать | `agent-io/config/config_loader.dart`: `_ignoredYml` |

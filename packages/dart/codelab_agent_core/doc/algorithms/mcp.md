@@ -738,7 +738,7 @@ setEnabled(true):  state == disabled → manual = true; _attempt(server, registe
 `/config reload`, `/mcp reload` и сигнал `ConfigSource.changes` вызывают `AgentRuntime.reloadConfig`. Для MCP важны два места: что откладывается до перезапуска и как живые сессии приводятся к новому списку.
 
 ```text
-// core/runtime/agent_runtime.dart: reloadConfig → _reloadOnce → _applyLoaded
+// core/runtime/config_reloader.dart: ConfigReloader.reload → _reloadOnce → _applyLoaded
 1. result = await source.load()
 2. result.issues не пуст (или конфиг не вернулся) → итог failed; прежний снимок цел.
    // /mcp reload в этом случае серверы НЕ будит: 'Config reload failed (N issues); MCP servers unchanged. Run /config check.'
@@ -750,7 +750,7 @@ setEnabled(true):  state == disabled → manual = true; _attempt(server, registe
       defer → ключ в restartRequiredKeys; в снимке остаётся прежний элемент
    // удаление сервера, выключение, новый http-сервер без подстановок — применяются
 4. Снимок рантайма заменяется одним присваиванием _applied (без await между чтением и заменой).
-5. Для каждой живой сессии (_handedOut, не закрыта, не изолирована папкой): _mcpUpdates.applyConfig()
+5. agent_runtime.dart: _applyToSessions — для каждой живой сессии (_handedOut, не закрыта, не изолирована папкой): _mcpUpdates.applyConfig()
 
 // core/runtime/session_mcp_updates.dart: SessionMcpUpdates.applyConfig
 сессия закрыта → return
@@ -1056,7 +1056,7 @@ docs      session  stdio      connected  1      -
 | Сервер падает сразу после подключения | счёт сбоев не сбрасывается, задержка растёт до 30 с | `connector.dart: _fail` |
 | `/mcp enable` для сервера, отключённого коллизией | пробуется заново; повторная коллизия снова даёт `disabled` | `connector.dart: setEnabled` |
 | `/mcp reload <id>` с неизвестным `id` | `Unknown MCP server: ID. Run /mcp list.` | `builtin_commands.dart: _mcp` |
-| Перезагрузка конфига не прошла проверку | серверы без изменений, `/mcp reload` серверы не будит | `agent_runtime.dart: _applyLoaded`, `builtin_commands.dart: _reloadAll` |
+| Перезагрузка конфига не прошла проверку | серверы без изменений, `/mcp reload` серверы не будит | `config_reloader.dart: _applyLoaded`, `builtin_commands.dart: _reloadAll` |
 | Новый или изменённый stdio-сервер при перезагрузке | отложен до перезапуска, ключ в `restartRequiredKeys` | `config_reload_plan.dart: planConfigReload` |
 | Перезагрузка во время хода | замена откладывается до `TurnEnded` | `session_mcp_updates.dart: applyConfig` |
 | Закрытие сессии во время подключения | подключение прерывается, сервер в `failed` (`connection cancelled`), процессы закрыты | `connector.dart: close`, `session_mcp_servers.dart: cancelConnections`, `agent_runtime.dart: _open` |

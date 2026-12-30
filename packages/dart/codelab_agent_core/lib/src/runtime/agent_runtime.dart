@@ -13,8 +13,6 @@ import '../compaction/estimate.dart';
 import '../compaction/settings.dart';
 import '../config/config_issue.dart';
 import '../config/config_load_result.dart';
-import '../config/config_reload_plan.dart';
-import '../config/config_source.dart';
 import '../config/core_config.dart';
 import '../config/folder_session_config.dart';
 import '../config/host_settings.dart';
@@ -78,6 +76,7 @@ import '../host/host_profile.dart';
 import '../host/services.dart';
 import 'agent_session.dart';
 import 'config_reload.dart';
+import 'config_reloader.dart';
 import 'select_session_model.dart';
 import 'session_actions.dart';
 import 'session_builtin_turn.dart';
@@ -279,18 +278,21 @@ final class AgentRuntimeImpl implements AgentRuntime {
     required StreamFunction stream,
     this.modelsFor,
     this.configCommand = true,
-  }) : _applied = _Applied(
-         config: config,
-         stream: stream,
-         catalog: services.models ?? FixedModelCatalog([config.defaultModel]),
-         values: services.config?.initial.values ?? const {},
-         host: services.config?.initial.host,
-         loadedAt: services.clock.now(),
-         sources: services.config?.initial.sources ?? const [],
-       ) {
-    // Подписка принадлежит рантайму и живёт до `dispose()`; сигнал после
-    // `dispose()` не приходит (D8, «Конкурентность и поздние события»).
-    _configSubscription = services.config?.changes.listen(_onConfigSignal);
+  }) {
+    _reloader = ConfigReloader(
+      services: services,
+      modelsFor: modelsFor,
+      initial: AppliedConfig(
+        config: config,
+        stream: stream,
+        catalog: services.models ?? FixedModelCatalog([config.defaultModel]),
+        values: services.config?.initial.values ?? const {},
+        host: services.config?.initial.host,
+        loadedAt: services.clock.now(),
+        sources: services.config?.initial.sources ?? const [],
+      ),
+      onReplaced: _applyToSessions,
+    );
   }
 
   final HostProfile profile;
@@ -306,9 +308,13 @@ final class AgentRuntimeImpl implements AgentRuntime {
   /// флаг, чтобы сессии объявили команды по нему и по `services.config`.
   final bool configCommand;
 
-  /// Применённый снимок: заменяется целиком одним присваиванием (D8,
-  /// «Двойной снимок невозможен»). Шаг, ход или проверка читают его один раз.
-  _Applied _applied;
+  /// Применённый снимок. Шаг, ход или проверка читают его один раз: между
+  /// двумя чтениями перезагрузка могла его заменить (D8, «Двойной снимок
+  /// невозможен»).
+  AppliedConfig get _applied => _reloader.applied;
+
+  /// Перезагрузка конфигурации; владелец применённого снимка.
+  late final ConfigReloader _reloader;
 
   /// Применённый `CoreConfig` (шов тестов и `forSessionCwd` сессий).
   @visibleForTesting
@@ -331,20 +337,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
   ModelCatalog get models => _applied.catalog;
   final _sessions = <_Session>[];
 
-  StreamSubscription<void>? _configSubscription;
   var _disposed = false;
-
-  /// Идущая перезагрузка и повтор, поставленный во время неё (шаг 1 D8).
-  Future<ConfigApplyReport>? _reloading;
-  Completer<ConfigApplyReport>? _repeat;
-
-  /// Ключи, ждущие перезапуска, по последней успешной перезагрузке. Сравнение
-  /// идёт с применённым снимком, где отложенные листья остаются прежними,
-  /// поэтому множество уже накопительное, а вернувшийся в файле ключ из него
-  /// пропадает.
-  var _pending = const <String>[];
-  DateTime? _lastFailureAt;
-  var _lastIssues = const <ConfigIssue>[];
 
   /// Корни, для которых `config.session.outside_root` уже записан: одна
   /// запись на `cwd` за жизнь рантайма (D9).
@@ -453,7 +446,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
   /// нём могут быть пути), шаг 3. Итог пишется событием
   /// `session.model.selected` с источником (§16).
   Future<ModelRef> _selectModel(
-    _Applied start,
+    AppliedConfig start,
     CoreConfig settings,
     SessionId sessionId,
     Logger logger,
@@ -1011,7 +1004,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
   /// иначе получила бы снимок без проекта и потеряла бы его `permissions.deny`
   /// (приоритет 1).
   Future<_SessionScope> _sessionConfig(
-    _Applied start,
+    AppliedConfig start,
     SessionId id,
     String cwd,
     String canonical,
@@ -1066,7 +1059,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
   /// рантайма прерывает ожидание загрузки: сессия не создаётся, MCP не
   /// стартует.
   Future<_SessionScope> _projectScope(
-    _Applied start,
+    AppliedConfig start,
     ProjectConfigLoader port,
     SessionId id,
     String cwd,
@@ -1216,7 +1209,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     }
     return _SessionScope(
       settings: config,
-      applied: _Applied(
+      applied: AppliedConfig(
         config: config,
         stream: models.stream,
         catalog: models.catalog,
@@ -1321,7 +1314,11 @@ final class AgentRuntimeImpl implements AgentRuntime {
 
   /// Ссылка каталога с уровнем рассуждения сессии; модели нет в каталоге —
   /// ссылка как есть, но тоже с уровнем только при рассуждении (§2.12.3).
-  ModelRef _resolve(_Applied from, ModelRef model, ReasoningEffort effort) =>
+  ModelRef _resolve(
+    AppliedConfig from,
+    ModelRef model,
+    ReasoningEffort effort,
+  ) =>
       from.catalog.resolve(
         ModelId('${model.provider}/${model.id}'),
         effort: effort,
@@ -1551,12 +1548,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     // Сначала отказ от сигналов и отбрасывание идущей перезагрузки: её
     // результат после `dispose()` не применяется (D8, шаг 2).
     _disposed = true;
-    await _configSubscription?.cancel();
-    _configSubscription = null;
-    if (_repeat case final repeat? when !repeat.isCompleted) {
-      repeat.complete(_discarded());
-    }
-    _repeat = null;
+    await _reloader.dispose();
     _shutdown.cancel(const ShutdownCancel());
     for (final session in _sessions) {
       await session.close();
@@ -1567,202 +1559,37 @@ final class AgentRuntimeImpl implements AgentRuntime {
   // ---- перезагрузка конфигурации (design.md change
   // `add-config-writer-and-reload`, D8, D14; CFG-15, CFG-16) -----------------
 
-  ConfigSource _requireSource() =>
-      services.config ?? (throw StateError('the runtime has no ConfigSource'));
-
-  /// Итог перезагрузки, результат которой отброшен из-за `dispose()`.
-  ConfigApplyReport _discarded() =>
-      ConfigApplyReport(outcome: ConfigReloadOutcome.unchanged);
-
-  /// Сигнал `ConfigSource.changes`: ошибка перезагрузки не должна уйти в зону
-  /// хоста (AGENTS.md §12). `reloadConfig` не бросает, а эта защита в глубину
-  /// пишет `config.reload.failed` с `error_class`, если что-то всё же бросило.
-  void _onConfigSignal(void _) {
-    unawaited(
-      reloadConfig().then<void>(
-        (_) {},
-        onError: (Object error, StackTrace stack) {
-          services.logger.log(
-            LogLevel.error,
-            'config.reload.failed',
-            fields: {'error_class': error.runtimeType.toString()},
-            error: error.runtimeType,
-            stack: stack,
-          );
-        },
-      ),
-    );
-  }
+  @override
+  Future<ConfigApplyReport> reloadConfig() => _reloader.reload();
 
   @override
-  Future<ConfigApplyReport> reloadConfig() {
-    final source = _requireSource();
-    if (_disposed) {
-      return Future.value(_discarded());
-    }
-    // Шаг 1 (коалесценция): во время идущей перезагрузки ставится не больше
-    // одного повтора, и все такие вызовы получают его итог — он видит
-    // последние файлы.
-    if (_reloading != null) {
-      return (_repeat ??= Completer<ConfigApplyReport>()).future;
-    }
-    return _startReload(source);
-  }
+  Future<ConfigLoadResult> checkConfig() => _reloader.check();
 
-  Future<ConfigApplyReport> _startReload(ConfigSource source) {
-    final run = _reloadOnce(source);
-    _reloading = run;
-    // `run` не завершается ошибкой: исключения превращены в итог `failed`.
-    unawaited(
-      run.whenComplete(() {
-        _reloading = null;
-        final repeat = _repeat;
-        _repeat = null;
-        if (repeat == null || repeat.isCompleted) {
-          return;
-        }
-        repeat.complete(_disposed ? _discarded() : _startReload(source));
-      }),
-    );
-    return run;
-  }
+  @override
+  ConfigStatus configStatus() => _reloader.status();
 
-  Future<ConfigApplyReport> _reloadOnce(ConfigSource source) async {
-    final ConfigLoadResult result;
-    try {
-      result = await source.load();
-    } on Object catch (error, stack) {
-      return _failedByException(error, stack);
-    }
-    // Шаг 2: после `dispose()` результат отбрасывается; дальше до замены
-    // снимка нет ни одного `await` (D8, «Двойной снимок невозможен»).
-    if (_disposed) {
-      return _discarded();
-    }
-    final ConfigApplyReport report;
-    // Замены серверов конфига живых сессий (шаг 7а), начатые этим снимком.
-    final applies = <Future<void>>[];
-    try {
-      report = _applyLoaded(result, applies);
-    } on Object catch (error, stack) {
-      return _failedByException(error, stack);
-    }
-    // Шаг 7а: серверы конфига живых сессий (D10). Ожидание — после замены
-    // снимка, поэтому «двойного снимка» нет; сбой замены не меняет итог
-    // (`SessionMcpUpdates.applyConfig` не бросает).
-    if (applies.isNotEmpty) {
-      await Future.wait(applies);
-    }
-    return report;
-  }
-
-  ConfigApplyReport _applyLoaded(
-    ConfigLoadResult result,
-    List<Future<void>> applies,
-  ) {
-    final loaded = result.config;
-    // Шаг 3: невалидный конфиг — прежний снимок цел, клиентам ничего (CFG-15).
-    if (loaded == null || result.issues.isNotEmpty) {
-      return _failedByIssues(
-        result.issues.isNotEmpty
-            ? result.issues
-            : [
-                ConfigIssue(
-                  kind: ConfigIssueKind.semantic,
-                  key: '',
-                  source: 'config reload',
-                  message: 'the config source returned no config',
-                ),
-              ],
-        result.sources,
-      );
-    }
-    final previous = _applied;
-    // Шаги 4–5: ключи diff, отложенные ключи, прежние значения отложенных.
-    final plan = planConfigReload(
-      previousValues: previous.values,
-      previous: previous.config,
-      nextValues: result.values,
-      next: loaded,
-    );
-    // План покрывает оба снимка: полный и без проекта (R0-1); применяется
-    // он целиком или не применяется вовсе.
-    final merged = CoreConfig.withDeferred(
-      previous.config,
-      loaded,
-      plan.deferred,
-      withoutProjectValues: plan.appliedWithoutProjectValues,
-    );
-    final recheck = merged.validateSnapshot();
-    if (recheck.isNotEmpty) {
-      return _failedByIssues(recheck, result.sources);
-    }
-    // Шаг 6: пересборка функции модели и сброс кэша секретов — при каждой
-    // успешной загрузке, даже без изменённых ключей: значение в хранилище или
-    // переменная могли смениться, а цепочки провайдеров держат ключ. Сброс
-    // идёт после сборки: если `modelsFor` бросил, снимок прежний, и кэш его
-    // секретов не сбрасывается. Сборка ключ не читает
-    // (`createConfiguredStreamFunction` разрешает лениво); если начнёт —
-    // сброс нужно вернуть до сборки.
-    final build =
-        modelsFor ??
-        (throw StateError('the runtime has a ConfigSource but no modelsFor'));
-    final models = build(merged);
-    services.secrets?.invalidate();
-    // Одна атомарная замена записи: снимок, значения, функция модели и
-    // каталог. `HostSettings` не меняются до перезапуска (D8, шаг 5).
-    final next = _Applied(
-      config: merged,
-      stream: models.stream,
-      catalog: models.catalog,
-      values: plan.appliedValues,
-      host: previous.host,
-      loadedAt: services.clock.now(),
-      sources: result.sources,
-    );
-    _applied = next;
-    _pending = plan.restartRequiredKeys;
-    _lastIssues = const [];
-    // Шаг 7: серверы конфига живых сессий применяет шаг 7а (задача 6.4, через
-    // `replaceServers` и очередь сессии); здесь — модель и опции (7б).
-    _notifySessions(previous, next);
-    if (!plan.isEmpty) {
-      applies.addAll([
+  /// Доводит заменённый снимок до живых сессий: модель и опции (шаг 7б), затем
+  /// серверы конфига (шаг 7а), если изменился хотя бы один ключ
+  /// ([keysChanged]). Возвращает начатые замены серверов: `ConfigReloader`
+  /// ждёт их после замены снимка.
+  List<Future<void>> _applyToSessions(
+    AppliedConfig before,
+    AppliedConfig after, {
+    required bool keysChanged,
+  }) {
+    _notifySessions(before, after);
+    return [
+      if (keysChanged)
         for (final session in [..._sessions])
           if (session._handedOut && !session._closed && !session._isolated)
             session._mcpUpdates.applyConfig(),
-      ]);
-    }
-    if (plan.restartRequiredKeys.isNotEmpty) {
-      services.logger.log(
-        LogLevel.warning,
-        'config.reload.restart_required',
-        fields: {'keys': plan.restartRequiredKeys},
-      );
-    }
-    if (plan.isEmpty) {
-      services.logger.log(LogLevel.debug, 'config.reload.noop');
-      return ConfigApplyReport(outcome: ConfigReloadOutcome.unchanged);
-    }
-    services.logger.log(
-      LogLevel.info,
-      'config.reload.applied',
-      fields: {
-        'keys': plan.changedKeys,
-        'restart_required': plan.restartRequiredKeys,
-      },
-    );
-    return ConfigApplyReport(
-      outcome: ConfigReloadOutcome.applied,
-      changedKeys: plan.changedKeys,
-      restartRequiredKeys: plan.restartRequiredKeys,
-    );
+    ];
   }
 
   /// Шаг 7: живые сессии — возвращённые вызывающему и не закрытые. Сессия,
   /// чья модель исчезла из каталога, закрепляется за прежней функцией модели;
   /// изменившийся список моделей даёт `ModelOptionsChanged`.
-  void _notifySessions(_Applied before, _Applied after) {
+  void _notifySessions(AppliedConfig before, AppliedConfig after) {
     final listChanged = !const ListEquality<String>().equals(
       [for (final m in before.catalog.models) m.id.value],
       [for (final m in after.catalog.models) m.id.value],
@@ -1785,119 +1612,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
     }
   }
 
-  ConfigApplyReport _failedByIssues(
-    List<ConfigIssue> issues,
-    List<String> sources,
-  ) {
-    _lastFailureAt = services.clock.now();
-    _lastIssues = List.unmodifiable(issues);
-    // Только источник, позиция, путь и класс проблемы: значения ключей в лог не
-    // попадают (CFG-2, D14).
-    services.logger.log(
-      LogLevel.error,
-      'config.reload.failed',
-      fields: {
-        'sources': sources,
-        'issues': [
-          for (final issue in issues)
-            {
-              'source': issue.source,
-              'line': issue.line,
-              'column': issue.column,
-              'key': issue.key,
-              'kind': issue.kind.name,
-            },
-        ],
-      },
-    );
-    return ConfigApplyReport(
-      outcome: ConfigReloadOutcome.failed,
-      issues: issues,
-    );
-  }
-
-  ConfigApplyReport _failedByException(Object error, StackTrace stack) {
-    if (_disposed) {
-      return _discarded();
-    }
-    final issue = ConfigIssue(
-      kind: ConfigIssueKind.semantic,
-      key: '',
-      source: 'config reload',
-      message: 'the config could not be reloaded (${error.runtimeType})',
-    );
-    _lastFailureAt = services.clock.now();
-    _lastIssues = [issue];
-    // Текст исключения мог бы содержать значение: в лог идёт только класс.
-    services.logger.log(
-      LogLevel.error,
-      'config.reload.failed',
-      fields: {'error_class': error.runtimeType.toString()},
-      error: error.runtimeType,
-      stack: stack,
-    );
-    return ConfigApplyReport(
-      outcome: ConfigReloadOutcome.failed,
-      issues: [issue],
-    );
-  }
-
-  @override
-  Future<ConfigLoadResult> checkConfig() async {
-    final source = _requireSource();
-    // Проверка не сдвигает базу наблюдателя: иначе правка, ждущая debounce,
-    // перестала бы давать сигнал и не применилась бы (D7, D8).
-    final result = await source.load(rebase: false);
-    final config = result.config;
-    if (config == null || result.issues.isNotEmpty) {
-      return result;
-    }
-    final plan = planConfigReload(
-      previousValues: _applied.values,
-      previous: _applied.config,
-      nextValues: result.values,
-      next: config,
-    );
-    // То, что отклонила бы перезагрузка (`failed`), `check` не выдаёт за
-    // «valid»: тот же пересчёт снимка с отложенными частями и его проверка.
-    final recheck = CoreConfig.withDeferred(
-      _applied.config,
-      config,
-      plan.deferred,
-    ).validateSnapshot();
-    if (recheck.isNotEmpty) {
-      return ConfigLoadResult(
-        warnings: result.warnings,
-        issues: recheck,
-        sources: result.sources,
-      );
-    }
-    if (plan.restartRequiredKeys.isEmpty) {
-      return result;
-    }
-    // Отложенные ключи — предупреждения результата: команда `/config check`
-    // печатает их строкой `Restart required` (D8, шаг 5).
-    return ConfigLoadResult(
-      config: result.config,
-      host: result.host,
-      issues: result.issues,
-      warnings: [
-        ...result.warnings,
-        for (final key in plan.restartRequiredKeys)
-          ConfigIssue(
-            kind: ConfigIssueKind.semantic,
-            key: key,
-            source: 'config reload',
-            message: 'applies only after a restart',
-            event: 'config.reload.restart_required',
-            fields: {'key': key},
-          ),
-      ],
-      sources: result.sources,
-      values: result.values,
-    );
-  }
-
   @override
   SubagentsInfo? get subagents {
     final config = _applied.config.subagents;
@@ -1915,15 +1629,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
     }
     return null;
   }
-
-  @override
-  ConfigStatus configStatus() => ConfigStatus(
-    loadedAt: _applied.loadedAt,
-    sources: _applied.sources,
-    lastFailureAt: _lastFailureAt,
-    lastIssues: _lastIssues,
-    pendingRestartKeys: _pending,
-  );
 
   /// Общая сборка новой и загруженной сессии: env, политика, агент,
   /// писатель журнала.
@@ -2494,32 +2199,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
   }
 }
 
-/// Применённый снимок рантайма: заменяется одним присваиванием (D8).
-///
-/// Почему запись, а не отдельные поля: шаг, ход и проверка разрешения читают
-/// полный `CoreConfig`, функцию модели и каталог вместе и не должны видеть
-/// смесь двух снимков. [values] и [host] — основа следующего сравнения;
-/// [host] не меняется до перезапуска (ключи хоста `restartRequired`).
-final class _Applied {
-  const _Applied({
-    required this.config,
-    required this.stream,
-    required this.catalog,
-    required this.values,
-    required this.host,
-    required this.loadedAt,
-    required this.sources,
-  });
-
-  final CoreConfig config;
-  final StreamFunction stream;
-  final ModelCatalog catalog;
-  final Map<String, Object?> values;
-  final HostSettings? host;
-  final DateTime loadedAt;
-  final List<String> sources;
-}
-
 /// Конфигурация, с которой открывается сессия (D21).
 ///
 /// [settings] — `CoreConfig` сессии. [applied] — тройка «конфигурация,
@@ -2534,7 +2213,7 @@ final class _SessionScope {
   });
 
   final CoreConfig settings;
-  final _Applied applied;
+  final AppliedConfig applied;
   final bool isolated;
 }
 

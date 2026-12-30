@@ -782,7 +782,7 @@ unawaited(saveState());
 
 либо иной явный путь ошибки.
 
-В коде так устроены, например: `DefaultClientWorkspace._begin` (производный `Future` глотает ошибку, её получает только вызывающий), обработчики запросов `fs/*` в `AcpClientApplication` и `terminal/*` в `TerminalRequestHandler` (сбой — ответ `-32603`, `error-handling.md`), `TerminalRequestHandler._killAll` (сбои изолированы, метод не бросает), `AgentRuntimeImpl._onConfigSignal` (`onError` пишет `config.reload.failed`), `_Agent._failStop` встроенного агента (шаги в `try`). В presentation `unawaited` оборачивает вызовы методов Cubit-ов из обработчиков нажатий (например, `workbench_shell.dart`): путь ошибки — внутри метода; исключение, вышедшее из метода, без глобального перехватчика в журнал проекта не попадёт (§39).
+В коде так устроены, например: `DefaultClientWorkspace._begin` (производный `Future` глотает ошибку, её получает только вызывающий), обработчики запросов `fs/*` в `AcpClientApplication` и `terminal/*` в `TerminalRequestHandler` (сбой — ответ `-32603`, `error-handling.md`), `TerminalRequestHandler._killAll` (сбои изолированы, метод не бросает), `ConfigReloader._onConfigSignal` (`onError` пишет `config.reload.failed`), `_Agent._failStop` встроенного агента (шаги в `try`). В presentation `unawaited` оборачивает вызовы методов Cubit-ов из обработчиков нажатий (например, `workbench_shell.dart`): путь ошибки — внутри метода; исключение, вышедшее из метода, без глобального перехватчика в журнал проекта не попадёт (§39).
 
 ---
 
