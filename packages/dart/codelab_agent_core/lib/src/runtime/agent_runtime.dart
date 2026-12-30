@@ -896,7 +896,10 @@ final class AgentRuntimeImpl implements AgentRuntime {
     _disposed = true;
     await _reloader.dispose();
     _shutdown.cancel(const ShutdownCancel());
-    for (final session in _sessions) {
+    // Копия: пока ждём закрытия одной сессии, `deleteSession` или неудавшееся
+    // открытие убирают из списка другую, и обход самого списка оборвался бы,
+    // оставив остальные сессии и их MCP-серверы открытыми.
+    for (final session in [..._sessions]) {
       await session.close();
     }
     _sessions.clear();

@@ -437,6 +437,59 @@ void main() {
 
       expect(mcp.sessions.map((s) => s.closed), [1, 1]);
     });
+
+    // Удаление убирает сессию из списка рантайма, пока `dispose()` ждёт
+    // закрытия предыдущей: обход не должен оборваться и бросить остальные.
+    test(
+      'dispose closes the rest when a session is deleted meanwhile',
+      () async {
+        final release = Completer<void>();
+        final mcp = FakeMcpConnector(
+          toolsOf: (_) => [
+            _mcpTool(
+              'mcp__fake__wait',
+              onExecute: (_, ctx) async {
+                await ctx.cancel.onCancel;
+                await release.future;
+                throw const CancelledException(null);
+              },
+            ),
+          ],
+        );
+        final h = harness([
+          {
+            'reply': [
+              {
+                'toolCall': {
+                  'id': 'c1',
+                  'name': 'mcp__fake__wait',
+                  'arguments': <String, Object?>{},
+                },
+              },
+            ],
+          },
+        ], mcp: mcp);
+        final runtime = h.core.runtime;
+        Future<AgentSession> open() => runtime.createSession(
+          SessionSpec(cwd: '/proj', mcpServers: [_stdio('fake')]),
+        );
+        final running = await open();
+        final deleted = await open();
+        await open();
+        final turn = running.prompt([const TextContent('go')]);
+        await pumpEventQueue();
+
+        final disposed = runtime.dispose();
+        await pumpEventQueue();
+        expect(mcp.sessions.map((s) => s.closed), [0, 0, 0]);
+        await runtime.deleteSession('/proj', deleted.id);
+        release.complete();
+
+        await expectLater(disposed, completes);
+        await turn;
+        expect(mcp.sessions.map((s) => s.closed), [1, 1, 1]);
+      },
+    );
   });
 
   group('journal', () {
