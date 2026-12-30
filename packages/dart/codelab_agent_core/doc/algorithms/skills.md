@@ -52,7 +52,7 @@ flowchart TD
     cat -->|"тот же снимок"| sub["субагент"]
 ```
 
-`session/new` и `session/load` проходят одну и ту же дорогу `_open`, поэтому у загруженной сессии каталог строится заново (уровень 10).
+`session/new` и `session/load` проходят одну и ту же дорогу `RootSessionBuilder.build`, поэтому у загруженной сессии каталог строится заново (уровень 10).
 
 ## Псевдокод
 
@@ -61,30 +61,30 @@ flowchart TD
 ### Уровень 1. Открытие сессии: читаем и проверяем навыки
 
 ```text
-// runtime/agent_runtime.dart: AgentRuntime._open
+// runtime/root_session_builder.dart: RootSessionBuilder.build
 O1. (project, skillsLoad) = await SessionExtensionsLoader(...).load()
         // _loadProjectFiles и _loadSkills параллельно; у навыков свой таймер
 O2. skills = skillsLoad.catalog
-// runtime/agent_runtime.dart: _open → _sessionEnv
+// runtime/root_session_builder.dart: build → _sessionEnv
 O3. readOnlyRoots = hostFiles == null ? [] : skills.readOnlyRoots(canonicalCwd)
         // каталоги навыков вне рабочей папки: только чтение   (SKL-9)
 O4. env = BoundedEnv.wrap(baseEnv, cwd, readOnlyRoots: readOnlyRoots, ...)
-// runtime/agent_runtime.dart: _open → _registerSkillTools
+// runtime/root_session_builder.dart: build → _registerSkillTools
 O5. if skills.modelVisible.isNotEmpty:
-        registry.register(SkillTool(skills, sessionId, activeSkills: () => session._promptExpander.activeSkills()))
+        registry.register(SkillTool(skills, sessionId, activeSkills: () => session.promptExpander.activeSkills()))
                                                                   // нет видимых навыков → нет инструмента   (SKL-5)
 O6. if skills.skills.isNotEmpty and registry.lookup('read') is ReadTool:
         registry.register(ReadTool(skills: skills, root: canonicalCwd))   // вывод внутри каталога навыка не огораживается
-// runtime/session_jobs.dart: registerSessionJobs (зовёт _open)
+// runtime/session_jobs.dart: registerSessionJobs (зовёт RootSessionBuilder.build)
 O6a. if readOnlyRoots.isNotEmpty and registry.lookup('exec') is ExecTool:
         registry.register(ExecTool(readOnlyRoots: readOnlyRoots, execInReadOnlyRoots: execOnHost))
                                                       // exec получает каталоги навыков; cwd в них — только на машине агента (SKL-9)
-// runtime/agent_runtime.dart: AgentRuntime._open
+// runtime/root_session_builder.dart: RootSessionBuilder.build
 O7. configPaths = skillsLoad.configPaths(services)    // корни и каталоги навыков — защищённые пути   (PERM-11)
 O8. systemPrompt = composeSystemPrompt(PromptInputs(..., skills: skills.modelVisible,
                                                     skillsCatalogMaxChars: settings.skills.catalogMaxChars))
-O9. session = _Session(..., skills: skills, skillsConfig: settings.skills,
-                       commands: [...builtin, ...templates, ...skillSlashCommands(skills)])
+O9. session = RootSession(..., skills: skills, skillsConfig: settings.skills,
+                          commands: [...builtin, ...templates, ...skillSlashCommands(skills)])
 
 // runtime/session_extensions_loader.dart: SessionExtensionsLoader._loadSkills
 S1. source = services.skillFiles
@@ -294,13 +294,13 @@ B6. если файлов больше 50 (`companionsTruncated`): строка 
 ### Уровень 6. Вызов навыка пользователем: `/skill:<имя> <ввод>`
 
 ```text
-// runtime/agent_runtime.dart: _Session.prompt → SessionBuiltinTurn.match → SessionPromptExpander.expand
+// runtime/root_session.dart: RootSession.prompt → SessionBuiltinTurn.match → SessionPromptExpander.expand
 U1. if _builtin.match(content) is call:               // BuiltinCommands.match, порядок D8:
         return _builtin.run(call, ...)                //   встроенная → шаблон → `skill:` → неизвестная
         // `skill:<имя>` существующего вызываемого навыка match пропускает (null); неизвестное имя
         // (или навык с `user-invocable: false`) при `skills.skills.isNotEmpty` даёт UnknownCall:
         //   ответ `Unknown skill: <имя>. Run /help to list commands.`, ход без запроса к модели, в журнал не пишется
-U2. message = _promptExpander.expand(content)         // разбирается только первый текстовый блок
+U2. message = promptExpander.expand(content)          // разбирается только первый текстовый блок
 
 // runtime/session_prompt_expander.dart: SessionPromptExpander._expandSkill(typed)
 X1. line = parseCommandLine(typed); if line == null or not line.word.startsWith('skill:'): return null
@@ -311,8 +311,8 @@ X5. лог info skill.activated(name, via: command, repeated)
     лог info command.expanded(name, source: skill, args_bytes)        // аргументы в лог не идут
 X6. return (text: repeated ? invocation.repeat : invocation.full,
             command: CommandRef(source: 'skill', name: skill.name, args: line.raw))
-U3. UserMessage([TextContent(expanded.text), ...остальные блоки]); _writer.noteCommand(message, command)
-U4. await _agent.prompt([message])                    // дальше обычный ход
+U3. UserMessage([TextContent(expanded.text), ...остальные блоки]); writer.noteCommand(message, command)
+U4. await loopAgent.prompt([message])                 // дальше обычный ход
 
 // skills/skill_invocation.dart: invokeSkill(skill, raw)
 I1. r = substitutePlaceholders(skill.body, raw, splitArguments(raw))   // $1, $2, $ARGUMENTS…; один проход (SKL-8)
@@ -444,14 +444,14 @@ G5. системный промпт ребёнка собирается тем �
 
 ### Уровень 10. Обновление каталога
 
-Каталог строится только в `_open`. Другого места нет.
+Каталог строится только в `RootSessionBuilder.build`. Другого места нет.
 
 | Событие | Что происходит с каталогом |
 |---|---|
-| `session/new` | `_open` читает навыки через порт и строит новый снимок |
-| `session/load` | `_open` строит снимок заново по текущим файлам. Старые записи журнала проверяются на совпадение с новым снимком (`activeSkills`, отпечаток `compaction.skills`) |
+| `session/new` | `RootSessionBuilder.build` читает навыки через порт и строит новый снимок |
+| `session/load` | `RootSessionBuilder.build` строит снимок заново по текущим файлам. Старые записи журнала проверяются на совпадение с новым снимком (`activeSkills`, отпечаток `compaction.skills`) |
 | Правка `SKILL.md` при живой сессии | Снимок не меняется до закрытия сессии (SKL-4). Новое тело увидит новая сессия или `session/load` |
-| `/config reload` (`reloadConfig`) | Каталог и бюджеты живой сессии не меняются: `_Session.skillsConfig` — снимок значений при открытии. Новые значения `skills.*` действуют на сессии, открытые после перезагрузки |
+| `/config reload` (`reloadConfig`) | Каталог и бюджеты живой сессии не меняются: `RootSession.skillsConfig` — снимок значений при открытии. Новые значения `skills.*` действуют на сессии, открытые после перезагрузки |
 | Смена набора MCP | К навыкам отношения не имеет; набор схем меняется на границе шага ([`mcp.md`](mcp.md)), схема `skill` остаётся |
 
 Пока сессия жива, список команд `skill:*` тоже не меняется, и `available_commands_update` после `session/new` повторно не рассылается.

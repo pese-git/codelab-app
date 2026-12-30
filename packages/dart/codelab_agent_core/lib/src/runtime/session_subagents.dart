@@ -18,7 +18,7 @@ import '../util/logger.dart';
 /// и фабрика детей — только после них. Объект держит эту позднюю связь явно.
 ///
 /// Как использовать: создаёт [registerSessionSubagents]; [parent] и
-/// [createChild] один раз ставит `AgentRuntimeImpl._open` до выдачи сессии.
+/// [createChild] один раз ставит `RootSessionBuilder.build` до выдачи сессии.
 /// Менеджер читает их при запуске ребёнка, то есть позже.
 final class SessionSubagents {
   SessionSubagents(this.manager, {required this.maxDepth});
@@ -43,9 +43,9 @@ final class SessionSubagents {
 /// реестра сессии. [windowOk] на регистрацию не влияет, только на лог
 /// `subagent.unavailable`.
 ///
-/// Как использовать: зовёт `AgentRuntimeImpl._open` после `skill` и до MCP.
+/// Как использовать: зовёт `RootSessionBuilder.build` после `skill` и до MCP.
 /// Родитель и фабрика дочерней сессии зависят от сессии, которой ещё нет: их
-/// `_open` ставит в результат позже. [emit] и [ownBudget] зовутся только во
+/// сборщик ставит в результат позже. [emit] и [ownBudget] зовутся только во
 /// время хода, когда сессия уже есть.
 SessionSubagents? registerSessionSubagents(
   ToolRegistry registry, {

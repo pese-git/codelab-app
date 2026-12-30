@@ -36,7 +36,7 @@
 - источник токена отмены `CancelTokenSource` текущего хода;
 - изменяемые между ходами `config`, `systemPrompt` и `tools`.
 
-Агент создаёт сессия: `AgentRuntimeImpl._open` собирает `AgentLoopConfig` (метод `_loopConfig`) и `Agent` в `lib/src/runtime/agent_runtime.dart`. Сразу после создания сессия подписывается первой — `_agent.subscribe(_onEvent)`. Обработчик `_onEvent` пишет событие в журнал (`SessionWriter.handle`) и только потом публикует подписчикам `AgentSession.events`. Поэтому запись в журнал всегда опережает любой другой подписчик (`SES-8`, см. [главу 8](08-sessions-and-compaction.md)).
+Агент создаёт сессия: `RootSessionBuilder.build` собирает `AgentLoopConfig` (метод `_loopConfig`) и `Agent` в `lib/src/runtime/root_session_builder.dart`. Сразу после создания сессия (`RootSession`, `lib/src/runtime/root_session.dart`) подписывается первой — `loopAgent.subscribe(_onEvent)`. Обработчик `_onEvent` пишет событие в журнал (`SessionWriter.handle`) и только потом публикует подписчикам `AgentSession.events`. Поэтому запись в журнал всегда опережает любой другой подписчик (`SES-8`, см. [главу 8](08-sessions-and-compaction.md)).
 
 Метод `Agent.prompt` запускает ход:
 
@@ -157,7 +157,7 @@ flowchart TD
 | `maxCost` | стоимость хода; не проверяется, пока у модели нет цен | нет |
 | `maxDuration` | время хода на часах хоста без ожидания одобрения | нет |
 
-Значения берутся из раздела `budget` конфигурации (`budget.max_steps`, `budget.max_tokens`, `budget.max_cost`, `budget.max_duration`; разбор в `lib/src/config/resolve.dart`). Сессия перечитывает их на границе хода (`_Session._refreshSettings`), поэтому перезагрузка конфигурации действует «со следующего хода».
+Значения берутся из раздела `budget` конфигурации (`budget.max_steps`, `budget.max_tokens`, `budget.max_cost`, `budget.max_duration`; разбор в `lib/src/config/resolve.dart`). Сессия перечитывает их на границе хода (`RootSession._refreshSettings`), поэтому перезагрузка конфигурации действует «со следующего хода».
 
 Проверка делается только на границе шага: после `StepEnded` и до следующего запроса (`LOOP-12`). Лимит не прерывает идущий шаг, и исчерпание лимита — не ошибка: ход завершается причиной `completed` и полем `budgetExceeded`. Для клиента это ACP-ответ `max_turn_requests` ([глава 3](03-request-flow.md)).
 
@@ -189,7 +189,7 @@ flowchart TD
 
 ## Хуки цикла
 
-`AgentLoopConfig` — единственное место, где цикл получает поведение снаружи. Что регистрирует сессия (`AgentRuntimeImpl._open` → `_loopConfig`):
+`AgentLoopConfig` — единственное место, где цикл получает поведение снаружи. Что регистрирует сессия (`RootSessionBuilder.build` → `_loopConfig`):
 
 | Поле | Тип | Что ставит сессия |
 |---|---|---|

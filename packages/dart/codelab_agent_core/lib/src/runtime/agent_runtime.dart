@@ -5,78 +5,39 @@ import 'package:meta/meta.dart' show visibleForTesting;
 
 import '../agents/agent_definition.dart';
 import '../cancel/cancel_token.dart';
-import '../commands/builtin_commands.dart';
-import '../commands/command_template.dart';
-import '../commands/slash_command.dart';
 import '../config/config_load_result.dart';
 import '../config/core_config.dart';
 import '../config/host_settings.dart';
 import '../config/key_path.dart' show isAbsolutePath;
-import '../env/bounded_env.dart';
-import '../env/execution_env.dart';
-import '../llm/messages.dart';
 import '../llm/model_catalog.dart';
 import '../llm/model_ref.dart';
 import '../llm/stream_function.dart';
-import '../loop/agent.dart';
 import '../loop/agent_events.dart';
-import '../loop/loop_config.dart';
 import '../mcp/mcp_server_config.dart';
 import '../mcp/mcp_status_port.dart';
-import '../permissions/agent_config_paths.dart';
-import '../permissions/gate.dart';
 import '../permissions/modes.dart';
-import '../permissions/policy.dart';
-import '../skills/skill_commands.dart';
-import '../skills/skill_catalog.dart';
-import '../skills/skills_config.dart' show SkillsConfig;
-import '../subagents/child_tools.dart' show subagentWindowOk;
-import '../subagents/subagent_manager.dart';
 import '../subagents/subagent_model.dart';
 import '../session/ids.dart';
 import '../session/projections.dart';
 import '../session/records.dart';
-import '../session/replay_tree.dart';
 import '../session/session_store.dart';
 import '../session/session_writer.dart';
 import '../session/summary.dart';
 import '../session/tree.dart';
-import '../tools/agent_tool.dart';
-import '../jobs/job_manager.dart';
-import '../jobs/job_recovery.dart';
-import '../jobs/session_background_jobs.dart';
-import '../tools/builtin/read.dart';
-import '../tools/builtin/skill.dart';
-import '../tools/executor.dart';
-import '../tools/path_lock.dart';
 import '../tools/registry.dart';
-import '../tools/tasks/task_list.dart';
-import '../usage/usage_ledger_keeper.dart';
-import '../usage/usage_ledger_report.dart';
-import '../usage/usage_report_text.dart';
 import '../util/logger.dart';
 import '../host/host_profile.dart';
 import '../host/services.dart';
 import 'agent_session.dart';
-import 'child_session_builder.dart';
 import 'config_reload.dart';
 import 'config_reloader.dart';
 import 'core_agent_info.dart';
+import 'root_session.dart';
+import 'root_session_builder.dart';
 import 'select_session_model.dart';
 import 'session_actions.dart';
-import 'session_builtin_turn.dart';
-import 'session_compaction.dart';
 import 'session_config_resolver.dart';
-import 'session_extensions_loader.dart';
-import 'session_job_notices.dart';
-import 'session_jobs.dart';
-import 'session_mcp_servers.dart';
-import 'session_mcp_updates.dart';
 import 'session_options.dart';
-import 'session_prompt_expander.dart';
-import 'session_recovery.dart';
-import 'session_subagents.dart';
-import 'session_system_prompt.dart';
 
 /// Хост запретил загрузку или изменение сессии [id] по папке из заголовка журнала.
 ///
@@ -315,7 +276,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
 
   @override
   ModelCatalog get models => _applied.catalog;
-  final _sessions = <_Session>[];
+  final _sessions = <RootSession>[];
 
   var _disposed = false;
 
@@ -325,6 +286,18 @@ final class AgentRuntimeImpl implements AgentRuntime {
     modelsFor: modelsFor,
     shutdown: _shutdown.token,
     isDisposed: () => _disposed,
+  );
+
+  /// Сборка сессий из частей; готовая сразу попадает в [_sessions].
+  late final _builder = RootSessionBuilder(
+    services: services,
+    profile: profile,
+    registry: registry,
+    reloader: _reloader,
+    configCommand: configCommand,
+    shutdown: _shutdown.token,
+    isDisposed: () => _disposed,
+    register: _sessions.add,
   );
 
   /// Отменяется в [dispose]: подключение MCP-серверов не должно пережить
@@ -361,7 +334,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     final model = spec.model != null
         ? _resolve(scope.applied, spec.model!, settings.effort)
         : await _selectModel(scope.applied, settings, header.id, sessionLogger);
-    final session = await _open(
+    final session = await _builder.build(
       snapshot: SessionSnapshot.empty(header),
       cwd: spec.cwd,
       settings: settings,
@@ -381,7 +354,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       scope: scope,
     );
     try {
-      await session._writer.append(
+      await session.writer.append(
         (id, parent, at) => modelChangeRecord(id, parent, at, model),
       );
     } on Object {
@@ -400,7 +373,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     }
     // «Живая» для перезагрузки — возвращённая вызывающему (ACP-8: до ответа
     // `session/new` уведомлений нет).
-    session._handedOut = true;
+    session.handedOut = true;
     return session;
   }
 
@@ -462,14 +435,14 @@ final class AgentRuntimeImpl implements AgentRuntime {
     return model;
   }
 
-  /// Сессия не вернулась вызывающему: серверы MCP, подключённые в `_open`,
+  /// Сессия не вернулась вызывающему: серверы MCP, подключённые при сборке,
   /// закрываются, иначе их процессы пережили бы неудавшийся `session/new`.
-  Future<void> _abandon(_Session session) async {
+  Future<void> _abandon(RootSession session) async {
     _sessions.remove(session);
     try {
-      await session._mcp.close();
+      await session.mcp.close();
     } on Object catch (error, stack) {
-      session._logger.log(
+      session.logger.log(
         LogLevel.warning,
         'mcp.server.failed',
         fields: {
@@ -527,7 +500,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     // за сирот. Отдельного срока нет (Q16): сроки задаёт сам `close()`.
     for (final closing in [
       for (final s in _sessions)
-        if (s.id == id && s._closing != null) s._closing!,
+        if (s.id == id && s.closing != null) s.closing!,
     ]) {
       try {
         await closing;
@@ -539,11 +512,11 @@ final class AgentRuntimeImpl implements AgentRuntime {
     // другая сессия с тем же id» фиксируется СИНХРОННО сразу после ожидания и
     // до чтения журнала — он описывает состояние не позже снимка. Ленивое
     // вычисление после `_store.open` принимало задачи сессии, закрытой между
-    // чтением и проверкой, за сирот. Закрытая сессия (`_closeDone`) открытой
+    // чтением и проверкой, за сирот. Закрытая сессия (`closeDone`) открытой
     // не считается: её итог уже в журнале; начавшая закрываться после
     // ожидания остаётся живым владельцем (безопасная сторона). Открываемой
     // сессии в `_sessions` ещё нет, поэтому `identical` не нужен.
-    final ownerSessionOpen = _sessions.any((s) => s.id == id && !s._closeDone);
+    final ownerSessionOpen = _sessions.any((s) => s.id == id && !s.closeDone);
     final admitted = admitJournalCwd == null
         ? null
         : await _admitHeader(id, admitJournalCwd);
@@ -575,7 +548,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
         : journalModel ??
               _resolve(scope.applied, settings.defaultModel, effort);
     final header = snapshot.header.cwd;
-    final session = await _open(
+    final session = await _builder.build(
       snapshot: snapshot,
       cwd: cwd ?? header,
       settings: settings,
@@ -592,7 +565,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       scope: scope,
     );
     try {
-      final recovery = session._recovery();
+      final recovery = session.recovery();
       await recovery.heal();
       // Задачи, оставшиеся `running` после сбоя, — до выдачи сессии, а не
       // лениво на первом `prompt()` (D13.5).
@@ -600,7 +573,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       if (restored.model case final journal?
           when journal.provider != chosen.provider ||
               journal.modelId != chosen.id) {
-        session._logger.log(
+        session.logger.log(
           LogLevel.warning,
           'session.model.not_restored',
           fields: {
@@ -609,7 +582,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
             'model': '${chosen.provider}/${chosen.id}',
           },
         );
-        await session._writer.append(
+        await session.writer.append(
           (id, parent, at) => modelChangeRecord(id, parent, at, chosen),
         );
       }
@@ -617,16 +590,11 @@ final class AgentRuntimeImpl implements AgentRuntime {
       // `setModel`, D6); восстановленная из журнала и модель конфигурации —
       // нет.
       if (model != null) {
-        await rememberLastModel(
-          services.lastModel,
-          chosen,
-          session._logger,
-          id,
-        );
+        await rememberLastModel(services.lastModel, chosen, session.logger, id);
       }
-      final history = await session._restoreHistory();
+      final history = await session.restoreHistory();
       final base = _agentBaseOf(snapshot, scope.applied.catalog);
-      await session._options.restoreAgent(
+      await session.options.restoreAgent(
         restored.config['agent'],
         modeRecorded: base.modeRecorded,
         baseMode: base.mode ?? settings.permissions.mode ?? profile.defaultMode,
@@ -636,9 +604,9 @@ final class AgentRuntimeImpl implements AgentRuntime {
       );
       // Якорь сжатия — после `restoreAgent`: промпт и схемы агента журнала
       // известны только теперь, а `raw` обязан считаться по ним (D5).
-      session._compaction.adoptLoaded(history);
+      session.compaction.adoptLoaded(history);
       if (cwd != null && cwd != header) {
-        await session._writer.append(
+        await session.writer.append(
           (id, parent, at) => CustomRecord(
             id: id,
             parentId: parent,
@@ -652,7 +620,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       await _abandon(session);
       rethrow;
     }
-    session._handedOut = true;
+    session.handedOut = true;
     return session;
   }
 
@@ -745,9 +713,9 @@ final class AgentRuntimeImpl implements AgentRuntime {
 
   /// Открытая в процессе сессия [id] (не закрытая и отданная вызывающему);
   /// `null` — сессии в памяти нет.
-  _Session? _openById(SessionId id) {
+  RootSession? _openById(SessionId id) {
     for (final session in _sessions) {
-      if (session.id == id && session._handedOut && !session._closed) {
+      if (session.id == id && session.handedOut && !session.isClosed) {
         return session;
       }
     }
@@ -822,7 +790,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
           ? null
           : await _admitHeader(id, admitJournalCwd);
       if (_openById(id) case final open?) {
-        await open._renameByUser(normalized);
+        await open.renameByUser(normalized);
         return;
       }
       await _appendDetached(
@@ -858,7 +826,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
           ? null
           : await _admitHeader(id, admitJournalCwd);
       if (_openById(id) case final open?) {
-        await open._archive(archived);
+        await open.archive(archived);
         return;
       }
       await _appendDetached(
@@ -888,7 +856,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
         } on SessionNotFound {
           // Повторный delete успешен без удаления остатков на диске.
           // Если сессия жива, успех снял бы её мост без допуска.
-          if (_sessions.any((s) => s.id == id && !s._closed)) rethrow;
+          if (_sessions.any((s) => s.id == id && !s.isClosed)) rethrow;
           return;
         }
       }
@@ -898,7 +866,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       ];
       // Открывающаяся сессия (ещё не отдана вызывающему) занята так же, как
       // идущий ход: её журнал вот-вот будет писаться.
-      if (inMemory.any((s) => !s._closed && (!s._handedOut || s._isBusy))) {
+      if (inMemory.any((s) => !s.isClosed && (!s.handedOut || s.isBusy))) {
         services.logger.log(
           LogLevel.warning,
           'session.delete.refused',
@@ -959,8 +927,8 @@ final class AgentRuntimeImpl implements AgentRuntime {
     return [
       if (keysChanged)
         for (final session in [..._sessions])
-          if (session._handedOut && !session._closed && !session._isolated)
-            session._mcpUpdates.applyConfig(),
+          if (session.handedOut && !session.isClosed && !session.isolated)
+            session.mcpUpdates.applyConfig(),
     ];
   }
 
@@ -974,10 +942,10 @@ final class AgentRuntimeImpl implements AgentRuntime {
     );
     for (final session in [..._sessions]) {
       // Сессия папки с портом держит снимок открытия до закрытия (D21, Q19).
-      if (!session._handedOut || session._closed || session._isolated) {
+      if (!session.handedOut || session.isClosed || session.isolated) {
         continue;
       }
-      session._options
+      session.options
         ..afterCatalogReplaced(
           before: before.catalog,
           after: after.catalog,
@@ -985,7 +953,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
         )
         ..afterSettingsReloaded();
       if (listChanged) {
-        session._publishFromRuntime(ModelOptionsChanged(session.id));
+        session.publishFromRuntime(ModelOptionsChanged(session.id));
       }
     }
   }
@@ -1001,1247 +969,10 @@ final class AgentRuntimeImpl implements AgentRuntime {
   @override
   McpStatusPort? mcpStatus(SessionId id) {
     for (final session in _sessions) {
-      if (session.id == id && !session._closed) {
-        return session._mcpUpdates.status;
+      if (session.id == id && !session.isClosed) {
+        return session.mcpUpdates.status;
       }
     }
     return null;
   }
-
-  /// Общая сборка новой и загруженной сессии: env, политика, агент,
-  /// писатель журнала.
-  Future<_Session> _open({
-    required SessionSnapshot snapshot,
-    required String cwd,
-    required CoreConfig settings,
-    required ModeId mode,
-    required ModelRef model,
-    required ReasoningEffort effort,
-    required SessionHostPorts ports,
-    List<BeforeToolCallHook> extraBeforeToolCall = const [],
-    List<AfterToolCallHook> extraAfterToolCall = const [],
-    List<McpServerConfig> mcpServers = const [],
-    required SessionScope scope,
-  }) async {
-    final id = snapshot.header.id;
-    final catalog = scope.applied.catalog;
-    final canonicalCwd = scope.canonicalCwd;
-    final logger = ports.logger ?? services.logger;
-    // Конфигурация сессии на момент обращения: у сессии папки — её собственная,
-    // у остальных — по применённому снимку корня (после перезагрузки новая).
-    CoreConfig settingsOf() => scope.isolated
-        ? scope.applied.config
-        : _applied.config.forSessionCwd(canonicalCwd);
-    // Реестр сессии: копия базового плюс MCP-инструменты её серверов, чужие
-    // сессии их не видят (design.md change `add-agent-mcp-client`, D6).
-    final sessionRegistry = ToolRegistry();
-    for (final tool in registry.tools) {
-      sessionRegistry.register(tool);
-    }
-    final mcp = SessionMcpServers(
-      sessionId: id,
-      cwd: cwd,
-      registry: sessionRegistry,
-      baseNames: {for (final tool in registry.tools) tool.name},
-      profile: profile,
-      connector: services.mcp,
-      secrets: services.secrets,
-      logger: logger,
-      // Токен сессии: `close()` отменяет подключение серверов, не дожидаясь
-      // `connectTimeout`; отмена рантайма доходит через родителя.
-      cancel: CancelTokenSource(parent: _shutdown.token),
-    );
-    // Файлы проекта читаются до подключения MCP: отменённая загрузка не
-    // оставляет за собой процессов серверов (D6).
-    final (:project, skills: skillsLoad) = await SessionExtensionsLoader(
-      id: id,
-      canonicalCwd: canonicalCwd,
-      cwdResolved: scope.cwdResolved,
-      settings: settings,
-      services: services,
-      profile: profile,
-      models: catalog,
-      logger: logger,
-      cancel: mcp.cancelToken,
-    ).load();
-    final skills = skillsLoad.catalog;
-    final projectContext = project.context;
-    final (:env, :readOnlyRoots, :execOnHost) = await _sessionEnv(
-      ports: ports,
-      cwd: cwd,
-      canonicalCwd: canonicalCwd,
-      skills: skills,
-    );
-    // Сессия создаётся после агента, а части сборки ниже ссылаются на неё
-    // (журнал, модель, очередь событий): они получают функцию и зовут её
-    // лениво, уже во время работы сессии (D18).
-    late final _Session session;
-    _Session current() => session;
-    // Порядок регистрации — порядок схем в запросе (кэш промпта): навыки, фон,
-    // субагенты, MCP.
-    _registerSkillTools(
-      sessionRegistry,
-      id: id,
-      root: canonicalCwd,
-      skills: skills,
-      session: current,
-    );
-    final jobs = registerSessionJobs(
-      sessionRegistry,
-      profile: profile,
-      services: services,
-      config: settingsOf().jobs,
-      env: env,
-      readOnlyRoots: readOnlyRoots,
-      execOnHost: execOnHost,
-      sessionId: id,
-      logger: logger,
-      emit: (event) => session._agent.emit(event),
-    );
-    // Блокировки путей — одни на дерево: родитель и дети ждут в одной очереди
-    // (TOOL-7, D36 Т2).
-    final pathLocks = PathLock();
-    final knownChildren = <String>{
-      for (final record in snapshot.records)
-        if (record is SubagentRecord) record.subagentId,
-    };
-    // D40: `agent` виден, пока эффективное окно модели не меньше порога;
-    // регистрация от окна не зависит, видимость пересчитывается на шаге.
-    final windowOk = subagentWindowOk(
-      model,
-      settings.compaction.contextWindowCap,
-    );
-    final subagents = registerSessionSubagents(
-      sessionRegistry,
-      services: services,
-      sessionId: id,
-      definitions: project.subagentAgents,
-      model: model,
-      windowOk: windowOk,
-      contextWindowCap: settings.compaction.contextWindowCap,
-      settingsOf: settingsOf,
-      logger: logger,
-      emit: (event) => session._agent.emit(event),
-      ownBudget: () => session._agent.config.budget,
-    );
-    final subagentManager = subagents?.manager;
-    await mcp.connect(settings: settings, servers: mcpServers);
-    // Отмена во время подключения (`dispose()`, закрытие сессии): коннектор
-    // вернулся, не дожидаясь зависшего раскрытия секретов, но серверы,
-    // подключившиеся раньше, уже в `mcp`. Сессию с ними не выдаём — иначе она
-    // попала бы в `_sessions` после `dispose()` (agent-runtime «Закрытие
-    // во время раскрытия секретов»).
-    if (_disposed || mcp.cancelToken.isCancelled) {
-      await mcp.close();
-      mcp.cancelToken.throwIfCancelled();
-      throw const CancelledException(ShutdownCancel());
-    }
-    // Список задач дерева; публикация задаётся ниже, когда есть `Agent`.
-    // Владелец пункта — `main` или id субагента, когда-либо запущенного в
-    // дереве: из записей `subagent` журнала (переживает перезагрузку сессии)
-    // или хэндлов менеджера. Id отклонённого вызова владельцем не делает
-    // (D28, D36 Т7).
-    final taskList = SessionTaskList(
-      logger: logger,
-      sessionId: id.value,
-      isKnownOwner: (owner) =>
-          owner == TaskOwner.main ||
-          knownChildren.contains(owner.value) ||
-          (subagentManager?.knows(owner.value) ?? false),
-    );
-    final tools = ToolServices(
-      clock: services.clock,
-      logger: logger,
-      tasks: taskList,
-      jobs: jobs,
-    );
-    final gate = profile.isOn(HostCapability.interactiveApproval)
-        ? ports.gate ?? services.gate
-        : null;
-    // Один набор защищаемых путей на дерево: политика ребёнка получает его же,
-    // а не новый расчёт (SUB-1, D34, D36 Т9).
-    final configPaths = skillsLoad.configPaths(services);
-    final pathResolver = switch ((ports.env, services.baseEnv)) {
-      (final PathResolver resolver, _) => resolver,
-      (_, final PathResolver resolver) => resolver,
-      _ => null,
-    };
-    final policy = _sessionPolicy(
-      mode: mode,
-      settings: settings,
-      gate: gate,
-      configPaths: configPaths,
-      pathResolver: pathResolver,
-      logger: logger,
-    );
-    final compaction = profile.isOn(HostCapability.compaction);
-    String compose(String cwd, ModeId mode, AgentDefinition? agent) =>
-        composeSessionPrompt(
-          services: services,
-          profile: profile,
-          cwd: cwd,
-          mode: mode,
-          registry: sessionRegistry,
-          mcp: mcp,
-          projectContext: projectContext,
-          agent: agent,
-          skills: skills,
-          skillsCatalogMaxChars: settings.skills.catalogMaxChars,
-        );
-    final agent = Agent(
-      config: _loopConfig(
-        id: id,
-        model: model,
-        settings: settings,
-        executor: ToolCallExecutor(
-          locks: pathLocks,
-          registry: sessionRegistry,
-          env: env,
-          services: tools,
-          // Вызов инструмента вне набора агента (CFG-7, D11): текст ошибки
-          // строит сессия, она знает выбранного агента.
-          unavailableText: (name) => session._options.unavailableText(name),
-        ),
-        beforeToolCall: [
-          policy.asHook(sessionRegistry.lookup),
-          ...extraBeforeToolCall,
-        ],
-        afterToolCall: extraAfterToolCall,
-        approvalWait: tools.approvalWait,
-        compaction: compaction,
-        subagents: subagentManager,
-        logger: logger,
-        session: current,
-      ),
-      systemPrompt: compose(cwd, mode, null),
-      tools: [
-        for (final tool in sessionRegistry.tools)
-          if (tool.name != 'agent' || windowOk) tool,
-      ],
-    );
-    // Список эмитится через очередь агента: TaskListChanged приходит
-    // подписчикам между ToolCallStarted и ToolCallFinished своего вызова
-    // (TSK-1; design.md этапа 2, D5; change `add-subagents-and-tasks`, D13).
-    taskList.publish = (items, change) =>
-        agent.emit(TaskListChanged(id, items: items, change: change));
-    session = _Session(
-      id: id,
-      cwd: cwd,
-      mode: mode,
-      model: model,
-      effort: effort,
-      canonicalCwd: canonicalCwd,
-      // Сессия папки с портом держит собственную тройку, остальные читают
-      // применённый снимок при каждом обращении (D8; D21).
-      isolated: scope.isolated,
-      catalogOf: scope.isolated
-          ? () => scope.applied.catalog
-          : () => _applied.catalog,
-      streamOf: scope.isolated
-          ? () => scope.applied.stream
-          : () => _applied.stream,
-      settingsOf: settingsOf,
-      agent: agent,
-      policy: policy,
-      tools: tools,
-      env: env,
-      registry: sessionRegistry,
-      mcp: mcp,
-      clientMcp: mcpServers,
-      // Встроенные команды (D12): `config` — только с источником конфига и
-      // `configCommand` (R0-3), `mcp` — с capability профиля.
-      reloadConfig: services.config != null && configCommand
-          ? reloadConfig
-          : null,
-      checkConfig: checkConfig,
-      // `/status` показывает конфигурацию только там, где объявлена `/config`
-      // (R0-3, D7 change `add-agent-builtin-slash-commands`).
-      configStatus: services.config != null && configCommand
-          ? configStatus
-          : null,
-      mcpCommand: profile.isOn(HostCapability.mcp),
-      services: services,
-      logger: logger,
-      compose: compose,
-      snapshot: snapshot,
-      compactionOn: compaction,
-      compaction: compaction ? settings.compaction : null,
-      templates: project.templates,
-      agents: project.agents,
-      skills: skills,
-      skillsConfig: settings.skills,
-      modeFloor: settings.permissions.mode ?? profile.defaultMode,
-      subagentsShown: windowOk,
-      subagents: subagentManager,
-      jobs: jobs,
-    );
-    if (subagents != null) {
-      subagents
-        ..parent = SubagentParent(
-          tools: () => session._agent.tools,
-          model: () => session._options.model,
-          mode: () => (
-            mode: policy.effectiveMode,
-            deniedTiers: policy.modeOverride == null
-                ? policy.mode.deniedTiers
-                : const {},
-          ),
-          // Gate корня: вопросы потомков идут через него (D8, D42 Т3); у корня
-          // без gate потомки получают отказ (PERM-5).
-          gate: gate,
-          skills: skills,
-          agentConfigPaths: configPaths,
-          decisions: policy.decisions,
-          rules: policy.rules,
-          extraDeniedTiers: policy.extraDeniedTiers,
-          env: env,
-          tasks: taskList,
-          locks: pathLocks,
-          maxChildDepth: subagents.maxDepth,
-          contextWindowCap: () => settingsOf().compaction.contextWindowCap,
-          hostBeforeToolCall: extraBeforeToolCall,
-        )
-        ..createChild = (spec) => ChildSessionBuilder(
-          services: services,
-          profile: profile,
-          rootId: id,
-          cwd: cwd,
-          stream: (ref, context, {cancel}) =>
-              session._options.stream(ref, context, cancel: cancel),
-          settings: settingsOf(),
-          pathResolver: pathResolver,
-          mcp: mcp,
-          projectContext: projectContext,
-        ).create(spec, parentMode: session._options.mode);
-    }
-    _sessions.add(session);
-    return session;
-  }
-
-  /// Окружение инструментов сессии: граница рабочей папки плюс корни навыков
-  /// только для чтения.
-  ///
-  /// Почему после фаз загрузки: корни только для чтения — каталоги уже
-  /// загруженных навыков вне рабочей папки (D5, D17); сами фазы env сессии не
-  /// используют. `execOnHost`: `ports.env == null` — сессия исполняет на
-  /// `baseEnv` хоста, то есть на машине агента; клиентский env — только если
-  /// хост явно сказал `execOnHost`.
-  Future<_SessionEnv> _sessionEnv({
-    required SessionHostPorts ports,
-    required String cwd,
-    required String canonicalCwd,
-    required SkillCatalog skills,
-  }) async {
-    final hostFiles = services.hostFiles;
-    final readOnlyRoots = hostFiles == null
-        ? const <String>[]
-        : skills.readOnlyRoots(canonicalCwd);
-    final execOnHost =
-        hostFiles != null && (ports.env == null || ports.execOnHost);
-    final env = await BoundedEnv.wrap(
-      ports.env ?? services.baseEnv,
-      cwd,
-      readOnlyRoots: readOnlyRoots,
-      readOnlyFs: hostFiles,
-      execInReadOnlyRoots: execOnHost,
-    );
-    return (env: env, readOnlyRoots: readOnlyRoots, execOnHost: execOnHost);
-  }
-
-  /// Регистрирует инструменты сессии, зависящие от снимка навыков (D17).
-  ///
-  /// `register` заменяет одноимённый инструмент на месте, порядок схем (кэш
-  /// промпта) прежний; инструмент хоста другого типа с тем же именем не
-  /// заменяется. [session] зовётся только при вызове `skill`.
-  static void _registerSkillTools(
-    ToolRegistry sessionRegistry, {
-    required SessionId id,
-    required String root,
-    required SkillCatalog skills,
-    required _Session Function() session,
-  }) {
-    if (skills.modelVisible.isNotEmpty) {
-      // Повтор активации: функция читает журнал сессии на момент вызова (D18).
-      sessionRegistry.register(
-        SkillTool(
-          skills,
-          sessionId: id,
-          activeSkills: () => session()._promptExpander.activeSkills(),
-        ),
-      );
-    }
-    if (skills.skills.isNotEmpty &&
-        sessionRegistry.lookup('read') is ReadTool) {
-      sessionRegistry.register(ReadTool(skills: skills, root: root));
-    }
-  }
-
-  /// Политика разрешений корневой сессии; политики потомков получают её
-  /// хранилище решений и правила ([SubagentParent]).
-  static PermissionPolicy _sessionPolicy({
-    required ModeId mode,
-    required CoreConfig settings,
-    required PermissionGate? gate,
-    required AgentConfigPaths? configPaths,
-    required PathResolver? pathResolver,
-    required Logger logger,
-  }) => PermissionPolicy(
-    mode: mode,
-    modeOverride: settings.permissions.modeOverride,
-    gate: gate,
-    rules: settings.permissions.rules,
-    extraDeniedTiers: settings.permissions.extraDeniedTiers,
-    logger: logger,
-    // Пути PERM-11 от хоста пересчитываются через резолвер хоста (D8):
-    // через `BoundedEnv` сессии защищаемые пути вне корня не раскрыть.
-    // Пути сессии (PERM-11, Q27): корни навыков, зависящие от `cwd`, и
-    // каталоги снимка для E1–E3; поле хоста при этом не меняется.
-    agentConfigPaths: configPaths,
-    // Резолвер — окружение сессии, если оно само `PathResolver`, иначе
-    // `baseEnv` хоста. Окружение сессии `serve` клиентское
-    // (`AcpClientExecutionEnv`, `ListingOverlayEnv`) и `PathResolver` не
-    // реализует; без второй ветки PERM-11 терял канонизацию и второй проход
-    // exec (ревью итерации 5).
-    pathResolver: pathResolver,
-  );
-
-  /// Настройки цикла агента корневой сессии: что и откуда читает каждый шаг.
-  ///
-  /// [session] зовётся только из обработчиков шага: к моменту сборки сессии
-  /// ещё нет. [compaction] — состояние capability `compaction` профиля.
-  AgentLoopConfig _loopConfig({
-    required SessionId id,
-    required ModelRef model,
-    required CoreConfig settings,
-    required ToolCallExecutor executor,
-    required List<BeforeToolCallHook> beforeToolCall,
-    required List<AfterToolCallHook> afterToolCall,
-    required ApprovalWaitMeter approvalWait,
-    required bool compaction,
-    required SubagentManager? subagents,
-    required Logger logger,
-    required _Session Function() session,
-  }) => AgentLoopConfig(
-    sessionId: id,
-    model: model,
-    // Функция модели читается в начале каждого шага из применённого
-    // снимка (или закреплённая за сессией, чья модель исчезла из каталога):
-    // перезагрузка действует «со следующего шага» (CFG-16, D8).
-    stream: (ref, context, {cancel}) =>
-        session()._options.stream(ref, context, cancel: cancel),
-    executor: executor,
-    clock: services.clock,
-    ids: services.ids,
-    budget: settings.budget,
-    beforeToolCall: beforeToolCall,
-    afterToolCall: afterToolCall,
-    // Смена модели или усилия посреди хода действует со следующего шага
-    // (§13.6): идущий запрос не прерывается.
-    prepareNextStep: (_) async => session()._options.takeStepUpdate(),
-    approvalWait: approvalWait,
-    logger: logger,
-    // Без capability compaction — поведение этапа 2: размер не
-    // проверяется, overflow — обычная ошибка шага.
-    estimateTokens: compaction
-        ? (c) => session()._compaction.estimate(c)
-        : null,
-    emergencyCompact: compaction
-        ? (cause, cancel) => session()._compaction.emergency(cause, cancel)
-        : null,
-    contextWindowCap: settings.compaction.contextWindowCap,
-    // Заполнение контекста для `StepEnded.context` нужно и без
-    // автосжатия (add-usage-extension, D5, Q10 (а)); `compactAt` — только
-    // при включённой capability `compaction`.
-    contextEstimator: (c) => session()._compaction.estimate(c),
-    compaction: compaction ? settings.compaction : null,
-    // Usage детей входит в бюджет хода корня (SUB-11, D36 Т8).
-    subagentUsage: subagents == null ? null : () => subagents.childrenUsage,
-    onOwnUsage: subagents == null ? null : (own) => subagents.ownUsage = own,
-  );
-}
-
-/// Результат [AgentRuntimeImpl._sessionEnv]: окружение и то, что о нём должны
-/// знать инструменты `exec`.
-typedef _SessionEnv = ({
-  ExecutionEnv env,
-  List<String> readOnlyRoots,
-  bool execOnHost,
-});
-
-final class _Session implements AgentSession {
-  _Session({
-    required this.id,
-    required this.cwd,
-    required ModeId mode,
-    required ModelRef model,
-    required ReasoningEffort effort,
-    required this.canonicalCwd,
-    required bool isolated,
-    required ModelCatalog Function() catalogOf,
-    required StreamFunction Function() streamOf,
-    required CoreConfig Function() settingsOf,
-    required Agent agent,
-    required PermissionPolicy policy,
-    required ToolServices tools,
-    required ExecutionEnv env,
-    required ToolRegistry registry,
-    required SessionMcpServers mcp,
-    required List<McpServerConfig> clientMcp,
-    required Future<ConfigApplyReport> Function()? reloadConfig,
-    required Future<ConfigLoadResult> Function() checkConfig,
-    required ConfigStatus Function()? configStatus,
-    required bool mcpCommand,
-    required AgentCoreServices services,
-    required Logger logger,
-    required String Function(String cwd, ModeId mode, AgentDefinition? agent)
-    compose,
-    required SessionSnapshot snapshot,
-    required bool compactionOn,
-    required CompactionOverrides? compaction,
-    required List<CommandTemplate> templates,
-    required List<AgentDefinition> agents,
-    required this.skills,
-    required this.skillsConfig,
-    required ModeId modeFloor,
-    required bool subagentsShown,
-    SubagentManager? subagents,
-    JobManager? jobs,
-  }) : _subagents = subagents,
-       _jobs = jobs,
-       agents = List.unmodifiable(agents),
-       _isolated = isolated,
-       _catalogOf = catalogOf,
-       _settingsOf = settingsOf,
-       _compactionOn = compactionOn,
-       _agent = agent,
-       _policy = policy,
-       _tools = tools,
-       _env = env,
-       _registry = registry,
-       _mcp = mcp,
-       _services = services,
-       _logger = logger,
-       commands = List.unmodifiable([
-         ...BuiltinCommands.declare(
-           compact: compactionOn,
-           config: reloadConfig != null,
-           mcp: mcpCommand,
-         ),
-         ...availableCommands(templates),
-         ...skillSlashCommands(skills),
-       ]),
-       _titled = _hasTitle(snapshot) {
-    _writer = SessionWriter(
-      store: services.sessions,
-      snapshot: snapshot,
-      ids: services.ids,
-      clock: services.clock,
-      logger: logger,
-      onFailure: _onStorageFailure,
-    );
-    _promptExpander = SessionPromptExpander(
-      sessionId: id,
-      templates: templates,
-      skills: skills,
-      skillsConfig: skillsConfig,
-      writer: _writer,
-      services: services,
-      logger: logger,
-    );
-    _options = SessionOptions(
-      sessionId: id,
-      agent: _agent,
-      policy: policy,
-      registry: registry,
-      writer: _writer,
-      agents: this.agents,
-      mode: mode,
-      modeFloor: modeFloor,
-      model: model,
-      effort: effort,
-      subagentsShown: subagentsShown,
-      catalogOf: catalogOf,
-      streamOf: streamOf,
-      settingsOf: settingsOf,
-      compose: (mode, agent) => compose(cwd, mode, agent),
-      takeMcpUpdate: () => _mcpUpdates.takeUpdate(),
-      isClosed: () => _closed,
-      publish: _publish,
-      lastModel: services.lastModel,
-      logger: logger,
-    );
-    _mcpUpdates = SessionMcpUpdates(
-      sessionId: id,
-      servers: mcp,
-      clientServers: clientMcp,
-      settingsOf: settingsOf,
-      isTurnRunning: () => _agent.isRunning,
-      isClosed: () => _closed,
-      onToolsChanged: _options.syncTools,
-      logger: logger,
-    );
-    _compaction = SessionCompaction(
-      sessionId: id,
-      agent: _agent,
-      writer: _writer,
-      stream: _options.stream,
-      currentModel: () => _options.model,
-      emit: _sessionEvent,
-      overrides: compaction,
-      skills: skills,
-      skillsConfig: skillsConfig,
-      services: services,
-      logger: logger,
-    );
-    _usage = UsageLedgerKeeper(
-      sessionId: id,
-      store: services.usageLedger,
-      logger: logger,
-      clock: services.clock,
-      snapshot: () => _writer.snapshot,
-      catalog: () => _catalog,
-      isClosed: () => _closed,
-    );
-    // Писатель — первый подписчик агента: запись идёт до того, как событие
-    // увидят остальные (§8.3, SES-8).
-    _agent.subscribe(_onEvent);
-    _jobNotices = jobs == null
-        ? null
-        : SessionJobNotices(
-            jobs: jobs,
-            agent: _agent,
-            clock: services.clock,
-            isClosed: () => _closed,
-          );
-    final builtinCommands = BuiltinCommands(
-      usageReport: (rebuild) async =>
-          formatUsageReport(await _usage.report(rebuild: rebuild)),
-      reloadConfig: reloadConfig,
-      checkConfig: () async {
-        try {
-          return await checkConfig();
-        } on Object catch (error) {
-          // Текст ответа без сообщения исключения (оно может нести путь или
-          // значение); причина — в логе только с классом (D12, §16).
-          _logger.log(
-            LogLevel.warning,
-            'config.check.failed',
-            fields: {
-              'session_id': id.value,
-              'error_class': error.runtimeType.toString(),
-            },
-          );
-          rethrow;
-        }
-      },
-      configStatus: configStatus,
-      compactNow: _compactionOn
-          ? (focus, cancel) {
-              // `compaction.*` — из снимка на границе хода, как у обычного
-              // хода (CFG-16).
-              _refreshSettings();
-              return _compaction.compactNow(focus, cancel);
-            }
-          : null,
-      templateNames: {for (final t in templates) t.name},
-      skillCommandNames: {for (final s in skills.commands) s.name},
-      skillBranch: skills.skills.isNotEmpty,
-      mcpDeclared: mcpCommand,
-      currentMode: () => _options.mode,
-      setMode: setMode,
-      currentModel: () => '${_options.model.provider}/${_options.model.id}',
-      hasModel: (model) => _catalog.resolve(ModelId(model)) != null,
-      setModel: _setModelFromCommand,
-      rename: _renameFromCommand,
-      workingDirectory: cwd,
-      commands: () => commands,
-      servers: () => _mcp.tools?.servers ?? const [],
-      reconnect: (name, cancelled) => _mcpUpdates.runAction(
-        (tools) => tools.reconnect(name),
-        server: name,
-        action: 'reconnect',
-        cancelled: cancelled,
-      ),
-      setEnabled: (name, enabled, cancelled) => _mcpUpdates.runAction(
-        (tools) => tools.setEnabled(name, enabled),
-        server: name,
-        action: enabled ? 'enable' : 'disable',
-        cancelled: cancelled,
-      ),
-    );
-    _builtin = SessionBuiltinTurn(
-      sessionId: id,
-      commands: builtinCommands,
-      currentModel: () => _options.model,
-      isClosed: () => _closed,
-      publish: _publish,
-      services: services,
-      logger: logger,
-    );
-  }
-
-  @override
-  final SessionId id;
-  final String cwd;
-
-  /// Раскрытие шаблонов и навыков в промпте (D8, D18).
-  late final SessionPromptExpander _promptExpander;
-
-  @override
-  final List<SlashCommand> commands;
-
-  /// Встроенные команды: разбор и исполнение под слотом хода (D12).
-  late final SessionBuiltinTurn _builtin;
-
-  /// Операции отчёта журнала usage (design.md change `add-usage-ledger`, D3).
-  late final UsageLedgerKeeper _usage;
-
-  @override
-  Future<UsageLedgerReport> usageLedger({bool rebuild = false}) =>
-      _usage.report(rebuild: rebuild);
-
-  @override
-  Future<UsageLedgerReport> usageLedgerInMemory() => _usage.inMemory();
-
-  @override
-  final List<AgentDefinition> agents;
-
-  /// Снимок навыков, построенный при открытии (D10, SKL-4): единственное
-  /// поле и единственный метод доступа для всех потребителей.
-  @override
-  final SkillCatalog skills;
-
-  /// Бюджеты приложения навыков после сжатия, снятые при открытии сессии
-  /// вместе с каталогом (design.md change `add-agent-skills`, D11, D20 «M1»).
-  ///
-  /// Почему снимок: ключи `skills.reattach.*` не `restartRequired`, и
-  /// `reloadConfig` меняет настройки, а транскрипт живой сессии собран со
-  /// старыми бюджетами. `activeSkills`, проекция контекста и `compact` читают
-  /// только это поле, поэтому усечённый навык не станет «активным» после
-  /// перезагрузки. Новые значения действуют на сессии, открытые после неё.
-  final SkillsConfig skillsConfig;
-
-  /// Менеджер потомков сессии; `null` — субагенты выключены в её конфигурации
-  /// на момент создания (D37).
-  final SubagentManager? _subagents;
-
-  /// Фоновые задачи сессии; `null` — фонового режима нет (D3, D12).
-  final JobManager? _jobs;
-
-  @override
-  late final SessionBackgroundJobs? backgroundJobs = _jobs == null
-      ? null
-      : SessionBackgroundJobs(_jobs);
-
-  /// Доставка уведомлений о завершении задач; `null` — фонового режима нет.
-  late final SessionJobNotices? _jobNotices;
-
-  /// Модель, усилие, режим и агент сессии и порядок их смены.
-  late final SessionOptions _options;
-
-  /// Канонический `cwd`: по нему выбирается снимок конфигурации сессии.
-  final String canonicalCwd;
-
-  /// Конфигурацию сессии построил `ProjectConfigLoader` (D21): перезагрузка
-  /// корня её не меняет (Q19 (a)), события `ModelOptionsChanged` и замена
-  /// серверов конфигурации (шаг 7а) её пропускают.
-  final bool _isolated;
-
-  /// Каталог моделей сессии. У сессии в корне — каталог применённого
-  /// снимка, который читается при каждой смене модели, поэтому `setModel`
-  /// видит модели после перезагрузки (D8). У сессии папки с портом — каталог
-  /// её собственной тройки, построенный при открытии и неизменный до закрытия
-  /// (D21).
-  final ModelCatalog Function() _catalogOf;
-  ModelCatalog get _catalog => _catalogOf();
-
-  @override
-  ModelCatalog get models => _catalog;
-
-  /// Конфигурация этой сессии: у сессии в корне — по применённому снимку
-  /// (`forSessionCwd`), у сессии папки с портом — её собственный `CoreConfig`
-  /// из тройки (D21), он не меняется до закрытия.
-  final CoreConfig Function() _settingsOf;
-
-  /// Сессия возвращена вызывающему; до этого перезагрузка её не уведомляет.
-  bool _handedOut = false;
-
-  final Agent _agent;
-  final PermissionPolicy _policy;
-  final ToolServices _tools;
-  final ExecutionEnv _env;
-  final ToolRegistry _registry;
-  final SessionMcpServers _mcp;
-
-  /// Когда меняется набор MCP-серверов: очередь смен и граница шага.
-  late final SessionMcpUpdates _mcpUpdates;
-  var _closed = false;
-  final AgentCoreServices _services;
-  final Logger _logger;
-  late final SessionWriter _writer;
-
-  final bool _compactionOn;
-
-  /// Сжатие контекста: оценка, якорь и точки срабатывания.
-  late final SessionCompaction _compaction;
-
-  final _live = StreamController<AgentEvent>.broadcast(sync: true);
-  final _turn = <AgentEvent>[];
-  TurnEnded? _ended;
-
-  /// Заголовок уже есть в журнале: автоматический больше не пишется.
-  bool _titled;
-
-  @override
-  ModeId get mode => _options.mode;
-
-  @override
-  ModelRef get model => _options.model;
-
-  @override
-  ReasoningEffort get effort => _options.effort;
-
-  @override
-  String get agent => _options.agentName;
-
-  @override
-  Future<ConfigChangeResult> setModel(ModelId id) => _options.setModel(id);
-
-  @override
-  Future<void> setEffort(ReasoningEffort effort) => _options.setEffort(effort);
-
-  @override
-  Future<ConfigChangeResult> setMode(ModeId mode) => _options.setMode(mode);
-
-  @override
-  Future<ConfigChangeResult> setAgent(String name) => _options.setAgent(name);
-
-  @override
-  Stream<AgentEvent> get events => Stream.multi((controller) {
-    for (final event in _turn) {
-      controller.add(event);
-    }
-    final subscription = _live.stream.listen(
-      controller.add,
-      onDone: controller.close,
-    );
-    controller.onCancel = subscription.cancel;
-  }, isBroadcast: true);
-
-  @override
-  Future<TurnResult> prompt(
-    List<ContentBlock> content, {
-    CancelToken? cancel,
-  }) async {
-    final builtin = _builtin.match(content);
-    // Цикл — на случай новой работы, начатой, пока ждали прежнюю: ещё одной
-    // смены или сжатия после чужого хода. После последней проверки `await`
-    // нет, и слот занимается сразу.
-    for (;;) {
-      if (_compaction.background case final background?) {
-        // Хода ещё нет, и отмена должна прервать само сжатие: иначе
-        // `cancelled` пришёл бы только после ответа суммаризатора. Конца
-        // прерванного сжатия ход всё равно ждёт — оно меняет транскрипт
-        // (§9.5). `Future.any`, а не подписка на `onCancel`: она пережила бы
-        // ожидание, и поздняя отмена того же токена сорвала бы следующее
-        // сжатие.
-        if (cancel != null) {
-          await Future.any([background, cancel.onCancel]);
-          if (cancel.isCancelled) {
-            _compaction.cancelBackground(cancel.reason ?? const UserCancel());
-          }
-        }
-        await background;
-        continue;
-      }
-      // Смена MCP-серверов, начатая между ходами, заканчивается до хода:
-      // иначе набор поменялся бы посреди него (D11).
-      if (_mcpUpdates.work case final work?) {
-        await work;
-        continue;
-      }
-      // То же со сменой режима, модели и агента: иначе первый шаг пошёл бы по
-      // прежнему режиму (design.md change `apply-agent-mode-atomically`, D1).
-      // Встроенная команда шагов хода не исполняет, поэтому смен не ждёт: она
-      // должна сразу занять слот, чтобы её можно было отменить. При занятом
-      // слоте ждать нечего — вызов отклоняется ниже (LOOP-10).
-      if (_options.work case final work?
-          when builtin == null && !_agent.isRunning && !_builtin.isRunning) {
-        await work;
-        continue;
-      }
-      break;
-    }
-    // Пока ждали, сессию могли закрыть или удалить: слот хода был свободен.
-    // Начатый теперь ход никто не отменил бы, и он писал бы в журнал, который
-    // закрывается или уже стёрт (DEL-2).
-    if (_closed) {
-      throw StateError('the session is closed');
-    }
-    if (_agent.isRunning || _builtin.isRunning) {
-      throw StateError('a turn is already running');
-    }
-    // Встроенная команда перехватывается до разворачивания шаблонов под тем
-    // же слотом хода; слот занимается без `await` после проверки (D12).
-    if (builtin != null) {
-      return _builtin.run(builtin, content, cancel);
-    }
-    _policy.clearTurnGrants();
-    _subagents?.beginTurn();
-    _tools.approvalWait.reset();
-    _refreshSettings();
-    _ended = null;
-    _options.beginTurn();
-    final message = _promptExpander.expand(content);
-    // Уведомления о задачах — перед словами пользователя, в том же ходе (D8).
-    final leading = _jobNotices?.takeLeading() ?? const [];
-    try {
-      await _agent.prompt([message], leading: leading, cancel: cancel);
-    } finally {
-      _jobNotices?.releaseUndelivered(leading);
-      // `TurnEnded` уже опубликован: набор, присланный во время хода,
-      // применяется теперь, а не в ответе на запрос (D11).
-      _mcpUpdates.startPending();
-    }
-    final ended = _ended!;
-    // Закрытие, начатое в конце хода, уже прошло отмену фонового сжатия:
-    // начатое после неё отменить было бы некому, и `close()` ждал бы ответа
-    // модели.
-    if (!_closed &&
-        (ended.reason == TurnEndReason.completed ||
-            ended.reason == TurnEndReason.maxTokens)) {
-      _compaction.afterTurn();
-    }
-    return TurnResult(
-      reason: ended.reason,
-      usage: ended.usage,
-      budgetExceeded: ended.budgetExceeded,
-      held: ended.held,
-      subagentUsage: ended.subagentUsage,
-    );
-  }
-
-  /// Бюджет хода и параметры сжатия — из применённого снимка на границе хода
-  /// (`budget.*`, `compaction.*` действуют «со следующего хода», CFG-16, D8).
-  /// Права и режим здесь не читаются: они меняются только перезапуском
-  /// (R0-1).
-  void _refreshSettings() {
-    final settings = _settingsOf();
-    _agent.config = _agent.config.copyWith(
-      budget: settings.budget,
-      contextWindowCap: (value: settings.compaction.contextWindowCap),
-      // `compactAt` в `StepEnded.context` — по тем же параметрам, что и
-      // проверка `afterTurn` (D5, CFG-16: со следующего хода).
-      compaction: (value: _compactionOn ? settings.compaction : null),
-    );
-    if (_compactionOn) {
-      _compaction.overrides = settings.compaction;
-    }
-  }
-
-  /// Событие уровня сессии вне очереди агента (перезагрузка конфигурации):
-  /// закрытой сессии не шлётся (D8, «Гонка с close() сессии»).
-  ///
-  /// Только живым подписчикам, мимо буфера хода `_turn`: событие описывает
-  /// момент перезагрузки, а новый подписчик получает буфер как «события
-  /// текущего хода» и не должен проигрывать старое `ModelOptionsChanged`.
-  void _publishFromRuntime(AgentEvent event) {
-    if (!_closed && !_live.isClosed) {
-      _live.add(event);
-    }
-  }
-
-  @override
-  Future<void> setMcpServers(List<McpServerConfig> servers) async {
-    if (_closed) {
-      throw StateError('the session is closed');
-    }
-    await _mcpUpdates.setServers(servers);
-  }
-
-  @override
-  Future<void> cancel() async {
-    _agent.abort(const UserCancel());
-    _builtin.cancel();
-  }
-
-  @override
-  List<JobRecord> get jobRecords => latestJobRecords(_writer.snapshot);
-
-  @override
-  Iterable<AgentEvent> replay() =>
-      buildReplay(_writer.snapshot, logger: _logger);
-
-  @override
-  Future<List<AgentEvent>> replayTree() => buildReplayTree(
-    // Снимок берётся синхронно, до первого `await` (D47 Т6).
-    _writer.snapshot,
-    store: _services.sessions,
-    logger: _logger,
-  );
-
-  @override
-  bool get isClosed => _closed;
-
-  /// Закрытие, начатое первым вызовом [close]; `null` — не начато. Нужен
-  /// `loadSession` того же id (D13.8, «Гонка `close()` и `loadSession`»).
-  Future<void>? _closing;
-
-  /// `close()` завершён целиком (включая `jobs.closeAll()` и сброс писателя).
-  var _closeDone = false;
-
-  /// Идемпотентно: повторный вызов возвращает тот же `Future`.
-  @override
-  Future<void> close() =>
-      _closing ??= _close().whenComplete(() => _closeDone = true);
-
-  Future<void> _close() async {
-    _closed = true;
-    _mcpUpdates.dropPending();
-    _builtin.cancel();
-    // Идущая замена серверов не должна держать закрытие до `connectTimeout`.
-    _mcp.cancelConnections(const ShutdownCancel());
-    _agent.abort(const ShutdownCancel());
-    _compaction.cancelBackground(const ShutdownCancel());
-    await _subagents?.closeAll(const ShutdownCancel());
-    // Задачи не переживают сессию (JOB-3, D5): после субагентов, потому что
-    // ребёнок мог бы ещё запускать команды. Подписка снимается раньше остановки:
-    // закрытие уведомлений не ставит, но и слушать больше некого.
-    await _jobNotices?.stop();
-    await _jobs?.closeAll();
-    await _agent.waitForIdle();
-    await _compaction.background;
-    // Сжатие или смена по команде не должны писать в журнал после его
-    // закрытия (D14): отменённый компактор доходит до выхода, смена — до конца.
-    await _builtin.stateWork;
-    // Начатая смена конфигурации доходит до конца (запись журнала), стоявшие
-    // за ней получают StateError.
-    await _options.settled;
-    // Идущая смена серверов доходит до конца, иначе её новые процессы
-    // остались бы без владельца.
-    await _mcpUpdates.work;
-    // Транспорты MCP закрываются после простоя хода: идущий вызов успевает
-    // получить отмену (design.md change `add-agent-mcp-client`, D6).
-    try {
-      await _mcp.close();
-    } on Object catch (error, stack) {
-      _logger.log(
-        LogLevel.warning,
-        'mcp.server.failed',
-        fields: {
-          'session_id': id.value,
-          'reason': 'closing MCP servers failed: ${error.runtimeType}',
-        },
-        error: error,
-        stack: stack,
-      );
-    }
-    // Начатая запись `usage.json` доходит до конца (D3), как запись журнала.
-    await _usage.settle();
-    await _services.sessions.close(id);
-    if (!_live.isClosed) {
-      await _live.close();
-    }
-  }
-
-  /// Восстановление журнала после сбоя; нужно только `loadSession`, поэтому
-  /// создаётся по запросу, а не хранится в сессии.
-  SessionRecovery _recovery() => SessionRecovery(
-    sessionId: id,
-    writer: _writer,
-    services: _services,
-    registry: _registry,
-    env: _env,
-    tools: _tools,
-    jobs: _jobs,
-    logger: _logger,
-  );
-
-  /// История и план из журнала после ремонта (§8.7).
-  ///
-  /// Транскрипт здесь не ставится: его вместе с якорем сжатия принимает
-  /// [SessionCompaction.adoptLoaded] после [SessionOptions.restoreAgent] (D5,
-  /// R3). Список задач восстанавливается из ветки журнала без публикации и без
-  /// записи (`agent-core/17-16-task-list.md` §17.16.6, TSK-6, D29): клиент
-  /// получит его реплеем. Возвращает проекцию журнала для
-  /// [SessionCompaction.adoptLoaded].
-  Future<LlmContextProjection> _restoreHistory() async {
-    final snapshot = _writer.snapshot;
-    final projection = buildLlmContext(
-      snapshot,
-      logger: _logger,
-      skillCatalog: skills,
-      skillsConfig: skillsConfig,
-    );
-    final state = buildTaskList(snapshot, logger: _logger);
-    await _tools.tasks.restore(
-      state.items,
-      nextId: state.nextId,
-      announce: false,
-    );
-    return projection;
-  }
-
-  @override
-  TaskList get tasks => _tools.tasks;
-
-  /// `/model <provider/model>`: `setModel` и событие смены опции `model`.
-  ///
-  /// Почему [ModelOptionsChanged]: смену сделала не опция клиента, поэтому
-  /// клиенту нужен `config_option_update` с полным снимком опций; мост ACP
-  /// уже проецирует это событие так (§13.6 п. 4, §13.7), строя снимок из
-  /// текущего состояния сессии. Событие идёт после записи `model_change` и
-  /// до сообщения агента (D6, Q3).
-  Future<String> _setModelFromCommand(String model) async {
-    final result = await setModel(ModelId(model));
-    _publish(ModelOptionsChanged(id));
-    final changed = result.model!;
-    return '${changed.provider}/${changed.id}';
-  }
-
-  Future<void> _onEvent(AgentEvent event) async {
-    await _writer.handle(event);
-    _jobNotices?.acknowledge(event);
-    _publish(event);
-    if (event is TurnEnded) {
-      await _afterTurn();
-    }
-  }
-
-  /// Сессия занята: идёт ход модели или встроенная команда (слот хода).
-  ///
-  /// Для `deleteSession`: стирать файлы под живой записью нельзя (DEL-2).
-  /// Потомок, остановленный по `cancel_grace` и ещё не закрытый, тоже
-  /// занятость: он дописывает свой журнал под каталогом сессии.
-  bool get _isBusy =>
-      _agent.isRunning ||
-      _builtin.isRunning ||
-      (_subagents?.hasLingeringChildren ?? false);
-
-  /// Записывает пользовательский заголовок [title] (уже нормализованный) и
-  /// публикует `SessionTitleChanged` с `source: user`: общая операция для
-  /// `AgentRuntime.renameSession` над открытой сессией и ярлыка `/rename`
-  /// (design.md change `add-session-management-actions`, D1).
-  ///
-  /// Почему `append` писателя, а не событие через `_sessionEvent`: запись идёт
-  /// в той же очереди журнала, что остальные (SES-16), но ошибка хранилища
-  /// должна дойти до вызывающего, а не остановить ход через `onFailure`.
-  /// Слот хода не занимается: допустимо во время идущего хода. После записи
-  /// автозаголовок не пишется (`_titled`, SESM-6).
-  Future<void> _renameByUser(String title) async {
-    final record = await _writer.append(
-      (id, parent, at) => SessionInfoRecord(
-        id: id,
-        parentId: parent,
-        timestamp: at,
-        title: title,
-        source: TitleSource.user.name,
-      ),
-      durable: true,
-    );
-    _titled = true;
-    _publish(
-      SessionTitleChanged(
-        id,
-        title: title,
-        updatedAt: record.timestamp,
-        source: TitleSource.user,
-      ),
-    );
-    // Текст заголовка — пользовательские данные, в лог не идёт (§16).
-    _logger.log(
-      LogLevel.info,
-      'session.rename',
-      fields: {'session_id': id.value, 'source': TitleSource.user.name},
-    );
-  }
-
-  /// Порт `/rename`: нормализует аргумент и пишет заголовок общей операцией
-  /// [_renameByUser]; пустой после нормализации — `null`, без записи.
-  Future<String?> _renameFromCommand(String raw) async {
-    final title = sessionTitleFrom(raw);
-    if (title == null) {
-      return null;
-    }
-    await _renameByUser(title);
-    return title;
-  }
-
-  /// Записывает признак архива и публикует `SessionArchivedChanged`; как
-  /// [_renameByUser], в очереди журнала и без слота хода.
-  Future<void> _archive(bool archived) async {
-    final record = await _writer.append(
-      (id, parent, at) => archivedRecord(id, parent, at, archived),
-      durable: true,
-    );
-    _publish(
-      SessionArchivedChanged(
-        id,
-        archived: archived,
-        updatedAt: record.timestamp,
-      ),
-    );
-    _logger.log(
-      LogLevel.info,
-      'session.archive',
-      fields: {'session_id': id.value, 'archived': archived},
-    );
-  }
-
-  /// Автоматический заголовок после первого хода со словами пользователя
-  /// (§8.10, design.md D6).
-  Future<void> _afterTurn() async {
-    // Пользовательский заголовок мог лечь в журнал во время хода (по id, без
-    // слота хода): автоматика его не перезаписывает (SESM-6).
-    if (_titled || _hasTitle(_writer.snapshot)) {
-      _titled = true;
-      return;
-    }
-    final title = summarize(_writer.snapshot, logger: _logger).title;
-    if (title == null) {
-      return;
-    }
-    _titled = true;
-    await _sessionEvent(
-      SessionTitleChanged(id, title: title, updatedAt: _services.clock.now()),
-    );
-  }
-
-  /// Событие уровня сессии: сначала запись, потом подписчики.
-  Future<void> _sessionEvent(AgentEvent event) async {
-    await _writer.handle(event);
-    _publish(event);
-  }
-
-  void _onStorageFailure(Object error) {
-    _agent.abort(StorageFailure(error));
-    // Не ждём: событие встаёт в очередь агента следом за текущим, а
-    // текущее ждёт этого подписчика.
-    unawaited(
-      _agent.emit(
-        AgentError(
-          id,
-          cls: AgentErrorClass.storage,
-          message: 'session journal write failed: $error',
-        ),
-      ),
-    );
-  }
-
-  void _publish(AgentEvent event) {
-    if (event is TurnStarted) {
-      _turn.clear();
-    }
-    if (event is TurnEnded) {
-      _ended = event;
-    }
-    _turn.add(event);
-    if (!_live.isClosed) {
-      _live.add(event);
-    }
-  }
-
-  static bool _hasTitle(SessionSnapshot snapshot) => pathToLeaf(
-    snapshot,
-  ).any((r) => r is SessionInfoRecord && (r.title?.isNotEmpty ?? false));
 }

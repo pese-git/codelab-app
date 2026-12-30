@@ -88,7 +88,7 @@ final class SessionSkills {
 /// инструкций и каталог навыков; пишет диагностику без содержимого файлов
 /// (design.md change `add-agent-project-files`, D14).
 ///
-/// Как использовать: `AgentRuntimeImpl._open` создаёт загрузчик на одну
+/// Как использовать: `RootSessionBuilder.build` создаёт загрузчик на одну
 /// сессию и один раз зовёт [load] до подключения MCP. Отмена [cancel]
 /// (`close()` сессии, `dispose()` рантайма) выбрасывает результат и бросает
 /// `CancelledException`: сессия не создаётся.

@@ -219,7 +219,7 @@ fvm dart run tool/gen_prompts.dart --check  # код выхода 1 при ра�
 
 Сообщение, начинающееся с `/`, может быть тремя вещами: встроенной командой, шаблоном пользователя или текстом для модели. Разбор строки — `parseCommandLine` (`command_line.dart`) — единственное место: слово команды (`^[A-Za-z0-9][A-Za-z0-9:_-]*$`) и остаток строки. `/usr/bin/foo` или ведущий пробел — не команда. Функция чистая: ничего не исполняет и не читает (SKL-8).
 
-Порядок решения в `AgentSession.prompt` (`lib/src/runtime/agent_runtime.dart`):
+Порядок решения в `AgentSession.prompt` (`lib/src/runtime/root_session.dart`):
 
 ```mermaid
 flowchart TD

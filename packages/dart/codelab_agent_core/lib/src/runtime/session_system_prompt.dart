@@ -21,8 +21,9 @@ import 'session_mcp_servers.dart';
 /// Для чего: собирает [PromptInputs] из реестра, серверов и снимков сессии;
 /// сам текст строит [composeSystemPrompt].
 ///
-/// Как использовать: корень зовёт `AgentRuntimeImpl._open` ([agent] — выбранный
-/// агент), потомка — `ChildSessionBuilder` ([subagent] — тип и пункт задач).
+/// Как использовать: корень зовёт `RootSessionBuilder.build` ([agent] —
+/// выбранный агент), потомка — `ChildSessionBuilder` ([subagent] — тип и пункт
+/// задач).
 String composeSessionPrompt({
   required AgentCoreServices services,
   required HostProfile profile,

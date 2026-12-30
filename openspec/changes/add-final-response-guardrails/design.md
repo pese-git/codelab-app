@@ -26,8 +26,8 @@
   Других адаптеров в ядре нет.
 
 **Чего нет.**
-- Ни `AgentRuntime` (`agent_runtime.dart`, `_loopConfig` — сборка `AgentLoopConfig` корня; `ChildSessionBuilder.create` — ребёнка), ни другой хост не передаёт `beforeFinalResponse`.
-- `TurnEnded.held` доходит до `AgentSession` (`agent_runtime.dart:3576`), но `turnResponse` в `codelab_agent_acp/lib/src/event_projection.dart` его не проецирует: `completed` без бюджета всегда даёт голый `end_turn`.
+- Ни `RootSessionBuilder` (`root_session_builder.dart`, `_loopConfig` — сборка `AgentLoopConfig` корня; `ChildSessionBuilder.create` — ребёнка), ни другой хост не передаёт `beforeFinalResponse`.
+- `TurnEnded.held` доходит до `AgentSession` (`root_session.dart`, `RootSession.prompt`), но `turnResponse` в `codelab_agent_acp/lib/src/event_projection.dart` его не проецирует: `completed` без бюджета всегда даёт голый `end_turn`.
 - В схеме конфига `loop.final_response` объявлен непрозрачным `_opaque`, `applied: false`. В реестре настроек он тоже `_opaque`.
 - Клиенты `_meta.codelab.held` не читают.
 
@@ -89,7 +89,7 @@ BeforeFinalResponseHook composeFinalChecks({
 });
 ```
 
-`AgentRuntime` при сборке `AgentLoopConfig` корневой сессии (`agent_runtime.dart:1837`):
+`RootSessionBuilder` при сборке `AgentLoopConfig` корневой сессии (`root_session_builder.dart`, `_loopConfig`):
 - всегда передаёт `beforeFinalResponse: composeFinalChecks(...)`;
 - ставит `maxResponseRevisions` равным верхней границе схемы `5`.
 

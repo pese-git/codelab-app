@@ -66,7 +66,7 @@
 - `packages/dart/codelab_agent_core`:
   - `session/`: `unfinishedTurnOf`, `RecordOrigin.turnResume`, `codelab.turn_stopped` в `SessionWriter`, свёртка usage;
   - `commands/builtin_commands.dart`: `BuiltinName.continue_`;
-  - `runtime/agent_runtime.dart`: `AgentSession.unfinishedTurn`, ход `/continue`, набор защиты повтора;
+  - `runtime/root_session.dart`: `AgentSession.unfinishedTurn`, ход `/continue`, набор защиты повтора;
   - `permissions/`: правило 3a;
   - текст служебного сообщения — константа рядом с `emptyResponseNudge` (`loop/agent_loop.dart`).
 - `packages/dart/codelab_agent_core/lib/src/cancel/`: причина `ConnectionLost`; `TurnEnded.stopMark`.

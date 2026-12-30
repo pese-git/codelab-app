@@ -22,7 +22,7 @@
   - `LoadSessionResponse` уже несёт `_meta` (`session.dart`, `allowedKeys: {'modes', 'configOptions', '_meta'}`).
 - **Отсоединение.** `SessionBridge.detach`/`reattach`/`resume` (`codelab_agent_acp/lib/src/session_bridge.dart`) переподключают идущий ход в пределах `detachGrace`. По `TurnEnded` новому соединению уходит `session_info_update` с `_meta.codelab.turnEnded` (§13.5, шаг 9).
   - `apps/codelab_agent/lib/src/host/agent_host.dart` и `codelab_embedded/lib/src/assemble.dart` задают `detachGrace: Duration.zero`. Причина — change `cancel-turn-on-ws-disconnect`, D1: клиент не читает `turnEnded`, а ход без клиента не исполняет `fs/*` и `terminal/*`.
-- **Причина отмены теряется по дороге в журнал.** Отмена `session/cancel` идёт так: `SessionBridge.cancel()` → `AgentSession.cancel()` → `_agent.abort(const UserCancel())` (`agent_runtime.dart`, `cancel`). Той же цепочкой с `UserCancel` идут ещё два случая:
+- **Причина отмены теряется по дороге в журнал.** Отмена `session/cancel` идёт так: `SessionBridge.cancel()` → `AgentSession.cancel()` → `loopAgent.abort(const UserCancel())` (`root_session.dart`, `cancel`). Той же цепочкой с `UserCancel` идут ещё два случая:
   - истечение grace — `_expire` → `cancel()`; при grace 0 это закрытие любого транспорта: EOF stdin, закрытый WebSocket, закрытие `InProcessAcpLink` встроенного агента при выходе из desktop или CLI;
   - `AcpAgentServer.shutdown()` по `SIGTERM` — цикл `bridge.cancel()` по мостам.
 
@@ -36,7 +36,7 @@
   - Аргументы перед решением приводятся валидатором (`tools/validator.dart`, `_coerce`), а журнал хранит аргументы модели как есть.
   - Потомки получают свою `PermissionPolicy` (`child_session_builder.dart`, `childPolicy`).
 - **Гонки.**
-  - REV-34 (issue #513): в `_sessionLoad` между `await _runtime.loadSession(...)` и `_server._sessions[id] = bridge` второй `session/load` того же id открывает второй `_Session`.
+  - REV-34 (issue #513): в `_sessionLoad` между `await _runtime.loadSession(...)` и `_server._sessions[id] = bridge` второй `session/load` того же id открывает второй `RootSession`.
   - REV-36 (issue #515): блокировки писателя между процессами нет, ключи `sessions.lease` и `sessions.read_only` объявлены без эффекта.
 - **Активные changes, пересекающиеся с этим.**
   - `add-agent-remote-exec` меняет `_sessionLoad`: владелец сессии (REV-35, `sessionNotOwned`) и корни папок (`admitJournalCwd`). Продолжение после разрыва он сознательно не берёт («Не входит»).
@@ -109,7 +109,7 @@
 - `reason: budget` — задан `budgetExceeded`, с видом лимита в `limit`;
 - отмена причинами `ShutdownCancel` и новой `ConnectionLost` (D3a) — `stopMark` нет.
 
-`SessionWriter` пишет `custom` `codelab.turn_stopped` (`data: {reason, limit?}`, `durable`) тогда и только тогда, когда у `TurnEnded` есть `stopMark`. Встроенные команды публикуют `TurnEnded(cancelled | failed)` сами (`agent_runtime.dart`, ветка встроенных команд), без `stopMark`. Поэтому отменённый или сорвавшийся `/compact` отметки не пишет и незавершённый ход не закрывает (S9 ревью). `TurnEnded`, собранный вне цикла (сбой до цикла), тоже без `stopMark`.
+`SessionWriter` пишет `custom` `codelab.turn_stopped` (`data: {reason, limit?}`, `durable`) тогда и только тогда, когда у `TurnEnded` есть `stopMark`. Встроенные команды публикуют `TurnEnded(cancelled | failed)` сами (`session_builtin_turn.dart`), без `stopMark`. Поэтому отменённый или сорвавшийся `/compact` отметки не пишет и незавершённый ход не закрывает (S9 ревью). `TurnEnded`, собранный вне цикла (сбой до цикла), тоже без `stopMark`.
 
 **D3a. Причина отмены.**
 
@@ -203,7 +203,7 @@ Forward compatibility:
 
 ### D7. Конкуренция: REV-34 входит, REV-36 — нет
 
-- **REV-34 входит в change.** Без исправления два одновременных `session/load` дают два `_Session` над одним журналом: двойное лечение и `/continue` в обеих копиях.
+- **REV-34 входит в change.** Без исправления два одновременных `session/load` дают два `RootSession` над одним журналом: двойное лечение и `/continue` в обеих копиях.
   - Сервер держит карту `opening: Map<String, Future<SessionBridge>>` и кладёт туда `Future` открытия до первого `await` открытия.
   - Второй запрос сначала проходит все проверки, которые прошёл бы без резерва: `_checkCwd`, а при change `add-agent-remote-exec` — проверку корней и допуск папки журнала (`admitJournalCwd`). Только потом он ждёт `Future` и идёт по ветке уже открытой сессии: «сессия занята», `reattach`, `mcpServers`. Проверки нельзя пропустить, присоединившись к чужому открытию (S10 ревью).
   - Ошибка открытия снимает резерв, ждущий получает ту же ошибку.

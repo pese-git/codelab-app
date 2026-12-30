@@ -60,7 +60,7 @@
   - `ExecTool` сессии всегда получает guard, в том числе без `readOnlyRoots`;
   - субагент делит guard родителя, если change `add-subagents-and-tasks` уже влит, иначе пункт пропускается;
   - сценарий «Статус при открытии сессии» и уровни для `active`, `off`.
-- [ ] 1.10 `[agent]` Реализация 1.9, `lib/src/runtime/agent_runtime.dart`:
+- [ ] 1.10 `[agent]` Реализация 1.9, `lib/src/runtime/root_session_builder.dart`:
   - guard рядом с политикой;
   - перерегистрация `ExecTool` с guard, когда `lookup('exec') is ExecTool`;
   - событие `exec.sandbox.status` (статус — `ctx.env is ExecSandboxShell`, D9).

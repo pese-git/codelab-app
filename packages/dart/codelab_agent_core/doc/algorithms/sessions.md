@@ -141,7 +141,7 @@ sessionNew(params) -> NewSessionResponse
      3.7 model = spec.model ?? selectModel(...)    // _selectModel: явная в конфиге -> последняя -> первый провайдер
      3.8 session = open(snapshot: SessionSnapshot.empty(header),
                         mode: spec.mode ?? settings.permissions.mode ?? profile.defaultMode, model, ...)
-         // _open: SessionWriter над пустым снимком, _titled = false
+         // RootSessionBuilder.build: SessionWriter над пустым снимком, _titled = false
      3.9 попытка: await writer.append(model_change(model))    // parentId = null
          при ошибке: abandon(session); rethrow
      3.10 если spec.model != null: rememberLastModel(...)
@@ -189,7 +189,7 @@ record(event)
 
 ```text
 afterTurn()
-  // core/runtime/agent_runtime.dart: _Session._afterTurn
+  // core/runtime/root_session.dart: RootSession._afterTurn
   1. если titled: return
   2. title = summarize(snapshot).title
      если title == null: return
@@ -729,7 +729,7 @@ a2c {"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"cwd does not exist
 | `session/load` для открытой сессии без хода | `reattach`: владелец — новое соединение, реплей из памяти, файл не читается | `agent_server.dart`; `session_bridge.dart`: `reattach` |
 | соединение закрыто посреди хода, `detachGrace` равен нулю | ход отменяется сразу; в журнале остаются записи до отмены | `session_bridge.dart`: `detach`, `_expire` |
 | два процесса пишут одну сессию | блокировки нет; см. ниже | — |
-| два одновременных `session/load` одной сессии, которой нет в памяти | открываются два `_Session` над одним журналом, у каждого свой лист, записи уходят в боковые ветки; первая сессия теряется в `_server._sessions`, её MCP и дескриптор утекают | `agent_server.dart`: `_sessionLoad` |
+| два одновременных `session/load` одной сессии, которой нет в памяти | открываются два `RootSession` над одним журналом, у каждого свой лист, записи уходят в боковые ветки; первая сессия теряется в `_server._sessions`, её MCP и дескриптор утекают | `agent_server.dart`: `_sessionLoad` |
 | чужое соединение шлёт `session/prompt`, `session/set_mode`, `session/cancel` в сессию | `_bridge(id)` владельца не проверяет: запрос принимается, запросы разрешений уходят владельцу | `agent_server.dart`: `_bridge` |
 | смена режима после сбойного хода | `mode_change` пишется: запрет писателя действует только на записи хода | `session_options.dart`: `_recordMode` |
 | сбой записи `mode_change` | режим действует, `ModeChanged` опубликован, вызывающий получает ошибку; лог `session.append.failed` | `session_options.dart`: `_saveMode` |
@@ -823,7 +823,7 @@ a2c {"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"cwd does not exist
 
 ### Новая операция управления
 
-1. Метод сессии в `AgentSession` и реализация в `SessionOptions` под очередью `_serial`; `_Session` только передаёт вызов.
+1. Метод сессии в `AgentSession` и реализация в `SessionOptions` под очередью `_serial`; `RootSession` только передаёт вызов.
 2. Запись в журнал: смена выбора пишется записью `config_change` с новым `optionId`; `loadSession` читает её из `LlmContextProjection.config`.
 3. Событие и проекция в ACP (`acp/event_projection.dart`) и ветка в `_setConfigOption`; если опция видна клиенту, она входит в `configOptions` (`acp/config_options.dart`).
 4. Слэш-команда — `BuiltinName`, `BuiltinCommands.declare`, `match`; имя не должно пересекаться с `reservedCommandNames`.

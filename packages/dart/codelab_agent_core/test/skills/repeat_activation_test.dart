@@ -460,7 +460,7 @@ void main() {
 
   // D15, D20: запись `compaction.skills` и `session/load` — сквозная проверка
   // того, что рантайм передаёт каталог сессии в проекцию контекста
-  // (`_restoreHistory`) и в `activeSkills` (повтор).
+  // (`restoreHistory`) и в `activeSkills` (повтор).
   group('after a compaction with skills (D15, D20)', () {
     Future<SkillCommandRig> reloaded({
       required List<Map<String, Object?>> steps,

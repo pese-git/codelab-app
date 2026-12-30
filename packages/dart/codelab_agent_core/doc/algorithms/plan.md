@@ -146,10 +146,10 @@ D3. return TaskApplied(change: op 'delete', deleted: [id], snapshot, unblocked)
 
 ### Псевдокод: что происходит с `TaskListChanged`
 
-`publish` — одна точка: `agent.emit(TaskListChanged(...))` (`runtime/agent_runtime.dart`, где создаётся `SessionTaskList`). Подписчики получают событие по порядку, и `apply` не возвращается, пока все не отработали. Поэтому к моменту результата вызова журнал уже записан, а кадр `plan` уже в очереди клиента.
+`publish` — одна точка: `agent.emit(TaskListChanged(...))` (`runtime/root_session_builder.dart`, где создаётся `SessionTaskList`). Подписчики получают событие по порядку, и `apply` не возвращается, пока все не отработали. Поэтому к моменту результата вызова журнал уже записан, а кадр `plan` уже в очереди клиента.
 
 ```text
-// runtime/agent_runtime.dart: _Session._onEvent — подписчики Agent.emit по порядку
+// runtime/root_session.dart: RootSession._onEvent — подписчики Agent.emit по порядку
 P1. session/session_writer.dart: SessionWriter.handle(TaskListChanged(change)):
         если change.op != 'restore':
             append TaskRecord(op, actor, items: change.changed, deleted: change.deleted)   // не durable; в контекст модели не входит

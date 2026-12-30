@@ -56,7 +56,7 @@ PERM-11 запрещает модели без человека править �
   - новый `lib/src/permissions/exec_write_guard.dart`;
   - `policy.dart` — режим `required`, отметка одобрения;
   - `tools/builtin/exec.dart` — защита, заметка, ошибка;
-  - `runtime/agent_runtime.dart` — guard на сессию, событие статуса;
+  - `runtime/root_session_builder.dart` — guard на сессию, событие статуса;
   - схема конфигурации и `SettingsRegistry`.
 
   Зависимости не меняются (PKG-2), `dart:io` не появляется (PKG-1), пакет остаётся web-безопасным.

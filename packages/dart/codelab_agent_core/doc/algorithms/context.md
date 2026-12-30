@@ -117,7 +117,7 @@ composeSystemPrompt(inputs) -> String                     // compose.dart: compo
 
 | Что случилось | Что делает сессия | Когда модель увидит | Где в коде |
 |---|---|---|---|
-| создание сессии | `composeSessionPrompt` при сборке `Agent` | первый ход | `agent_runtime.dart`: `_open` |
+| создание сессии | `composeSessionPrompt` при сборке `Agent` | первый ход | `root_session_builder.dart`: `build` |
 | загрузка сессии | то же, затем `SessionOptions.restoreAgent` пересобирает промпт для агента из журнала | первый ход после загрузки | `loadSession`, `SessionOptions.restoreAgent` |
 | смена режима | `SessionOptions._applyMode` → `_compose(mode, агент)`; меняется только секция `modes.plan` | следующий ход | `SessionOptions._applyMode` |
 | смена агента | `SessionOptions._setAgentNow` → новые `tools` и `_compose`; во время хода ждёт границы шага | следующий ход или граница шага | `_setAgentNow`, `takeStepUpdate` |
@@ -136,9 +136,9 @@ composeSystemPrompt(inputs) -> String                     // compose.dart: compo
 ```text
 loadSession(id)                                           // agent_runtime.dart: loadSession
   1. snapshot = store.open(id)
-  2. _open(...)                                           // создаёт Agent, системный промпт и инструменты
+  2. RootSessionBuilder.build(...)                        // создаёт Agent, системный промпт и инструменты
   3. SessionRecovery.heal()                               // ремонт прерванного хода: healInterruptedTurn
-  4. history = buildLlmContext(snapshot, skills, skillsConfig)   // _restoreHistory
+  4. history = buildLlmContext(snapshot, skills, skillsConfig)   // RootSession.restoreHistory
   5. SessionOptions.restoreAgent(agent из config_change)  // может пересобрать промпт и схемы
   6. SessionCompaction.adoptLoaded(history)               // Agent.replaceTranscript(_withModel(messages)) и якорь сжатия
 ```
@@ -895,7 +895,7 @@ compaction.done    info   {trigger: afterTurn, pass: 1, tokens_before: 13033, to
 | второй и третий проход не нашли срез, сорвались или не дали выигрыша | уже записанное остаётся, результат — `Compacted` прошлого прохода | `done ?? …` |
 | сообщение навыков одно поднимает оценку выше порога | давние навыки выбрасываются из записи с конца, нового прохода нет (Q49 (б)) | шаг 8, `skills.reattached(dropped_window)` |
 | аварийное сжатие уже было в этом ходе | `preflight` завершает шаг ответом `overflow` «context window exhausted»; `overflow` остаётся ошибкой шага (CMP-8) | `_compactEmergency`, `_exhausted` |
-| capability `compaction` выключена | ни один триггер не работает, `/compact` не объявлена | `build_agent_core.dart`, `agent_runtime.dart` |
+| capability `compaction` выключена | ни один триггер не работает, `/compact` не объявлена | `build_agent_core.dart`, `root_session_builder.dart` |
 | `/compact` без среза, без выигрыша или при `stale` | ответ `Nothing to compact.`; сбой — завершение команды ошибкой | `BuiltinCommands._compact` |
 | потерян `firstKeptId` на ветке | проекция пишет `warning session.compaction.lost_anchor` и оставляет только записи после сжатия | `keptPath` |
 | файл навыка изменился после сжатия | проекция пишет `skills.reattach.changed`, навык приложен с актуальным телом | `buildLlmContext` |

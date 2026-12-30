@@ -73,7 +73,7 @@ T3. types = byName отсортирован по имени                // с
 T4. определение проекта заменяет пользовательское с тем же именем;
     два файла с одним именем в одном каталоге отбрасываются оба
 
-// runtime/agent_runtime.dart: _open → runtime/session_subagents.dart: registerSessionSubagents
+// runtime/root_session_builder.dart: RootSessionBuilder.build → runtime/session_subagents.dart: registerSessionSubagents
 T5. if settings.subagents.enabled:
         manager = SubagentManager(tree: SubagentTree(limits: () => settings.subagents), …)
         registry.register(SubagentTool(manager, types, maxDepth: снимок max_depth,
@@ -405,7 +405,7 @@ flowchart TD
 
 **E1–E4. Проверки до запуска.** Они стоят до `spawn`, чтобы неверный вызов не тратил слот и счётчик `max_per_turn`. Ошибка проверки — результат `failed`, который модель читает и исправляет. Ограда `untrusted-content` на нём не нужна: текст составил инструмент.
 
-**E6, S1. Лимит запусков.** `max_per_turn` считает запуски всего дерева за ход корня, включая внуков. Счётчик сбрасывает только `beginTurn` корневого менеджера, вызванный из `_Session.prompt`. Менеджер потомка его не сбрасывает.
+**E6, S1. Лимит запусков.** `max_per_turn` считает запуски всего дерева за ход корня, включая внуков. Счётчик сбрасывает только `beginTurn` корневого менеджера, вызванный из `RootSession.prompt`. Менеджер потомка его не сбрасывает.
 
 **S2. Токен потомка.** `CancelTokenSource(parent: ctx.cancel)` делает отмену хода родителя каскадной: она доходит до потомка и его детей (`SUB-6`). Обратного влияния нет: отмена потомка не отменяет родителя и соседей.
 

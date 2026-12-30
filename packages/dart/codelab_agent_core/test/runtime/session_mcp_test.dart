@@ -596,5 +596,43 @@ void main() {
 
       expect(cancel.isCancelled, isTrue);
     });
+
+    // Ловит ожидание между проверкой остановки и попаданием сессии в список
+    // рантайма (`RootSessionBuilder.build`): `dispose()` успел бы обойти
+    // список без неё, и серверы остались бы без владельца. Короткую задержку
+    // в такт-другой тест не видит: её прикрывает порядок шагов `dispose()`.
+    // Момент остановки перебирается по микрозадачам после подключения.
+    test('dispose at any point after connect leaves no open servers', () async {
+      for (var delay = 0; delay < 60; delay++) {
+        late final CoreHarness h;
+        final disposed = Completer<void>();
+        Future<void> disposeLater() async {
+          for (var i = 0; i < delay; i++) {
+            await null;
+          }
+          await h.core.runtime.dispose();
+          disposed.complete();
+        }
+
+        final mcp = FakeMcpConnector(
+          toolsOf: (_) {
+            unawaited(disposeLater());
+            return const [];
+          },
+        );
+        h = harness(const [], mcp: mcp);
+
+        try {
+          await h.core.runtime.createSession(
+            SessionSpec(cwd: '/proj', mcpServers: [_stdio('a')]),
+          );
+        } on CancelledException {
+          // Остановка застала сборку: сессии нет, серверы закрыла она.
+        }
+        await disposed.future;
+
+        expect(mcp.sessions.single.closed, isPositive, reason: 'delay $delay');
+      }
+    });
   });
 }

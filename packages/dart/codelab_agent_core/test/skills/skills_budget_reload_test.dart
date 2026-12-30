@@ -92,7 +92,7 @@ void main() {
         await rig.ask('/compact', steps: [textStep('summary two')]);
         await rig.ask('next', steps: [textStep('fin')]);
 
-        // Транскрипт после сжатия (`_restoreHistory`) собран со старым
+        // Транскрипт после сжатия (`restoreHistory`) собран со старым
         // бюджетом: в сообщении после резюме обрезок с пометкой.
         final reattached = [
           for (final m in rig.contexts.last.messages.whereType<UserMessage>())

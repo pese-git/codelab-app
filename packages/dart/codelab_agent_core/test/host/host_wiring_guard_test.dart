@@ -5,14 +5,16 @@ import 'package:test/test.dart';
 import '../support/package_dir.dart';
 
 /// HOST-6 внутри ядра: реестр инструментов, агента и рантайм создаёт только
-/// сборка. `runtime/child_session_builder.dart` — часть сборки рантайма: в нём
-/// реестр и агент дочерней сессии субагента.
+/// сборка. `runtime/root_session_builder.dart` и
+/// `runtime/child_session_builder.dart` — части сборки рантайма: в них реестр и
+/// агент корневой сессии и дочерней сессии субагента.
 void main() {
   test('ToolRegistry(, Agent( and AgentRuntime( only in the assembly', () {
     final allowed = {
       'host/build_agent_core.dart',
       'runtime/agent_runtime.dart',
       'runtime/child_session_builder.dart',
+      'runtime/root_session_builder.dart',
       'loop/agent.dart',
     };
     final offenders = <String>[];
