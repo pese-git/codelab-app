@@ -89,14 +89,14 @@ void main() {
   );
 }
 
-final class _ExternalServer implements HttpServer {
+final class _ExternalServer implements ServerSocket {
   bool closed = false;
 
   @override
   InternetAddress get address => InternetAddress('192.168.1.5');
 
   @override
-  Future<HttpServer> close({bool force = false}) async {
+  Future<ServerSocket> close() async {
     closed = true;
     return this;
   }

@@ -15,6 +15,7 @@ import 'package:meta/meta.dart';
 import '../cli/serve_args.dart';
 import 'host_shutdown_exception.dart';
 import 'serve_config.dart';
+import 'shutdown_steps.dart';
 
 /// Версия бинаря в `agentInfo` ответа `initialize`.
 const agentVersion = '0.1.1';
@@ -517,37 +518,18 @@ final class AgentHost {
   /// пишется в `serve.shutdown.failed` (шаг и класс ошибки, без её текста),
   /// о первом [shutdown] сообщает в конце через [HostShutdownException].
   Future<void> shutdown({Duration grace = const Duration(seconds: 5)}) async {
-    (HostShutdownException, StackTrace)? failure;
-    Future<void> step(String name, FutureOr<void> Function() action) async {
-      try {
-        await action();
-      } on Object catch (error, stack) {
-        final errorClass = error.runtimeType.toString();
-        _logger.log(
-          LogLevel.error,
-          'serve.shutdown.failed',
-          fields: {'step': name, 'error_class': errorClass},
-        );
-        failure ??= (
-          HostShutdownException(step: name, errorClass: errorClass),
-          stack,
-        );
-      }
-    }
-
+    final steps = ShutdownSteps(_logger);
     for (final server in _servers) {
-      await step('server', () => server.shutdown(grace: grace));
+      await steps.run('server', () => server.shutdown(grace: grace));
     }
     _servers.clear();
-    await step('runtime', core.runtime.dispose);
+    await steps.run('runtime', core.runtime.dispose);
     // Источник закрывается ПОСЛЕ `runtime.dispose()`: рантайм владеет подпиской
     // на `changes` и отменяет её сам; закрытый раньше источник оборвал бы
     // перезагрузку, идущую во время остановки (D7, D13).
-    await step('config_source', () => _source?.close());
-    await step('http', _httpClient.close);
-    if (failure case (final error, final stack)) {
-      Error.throwWithStackTrace(error, stack);
-    }
+    await steps.run('config_source', () => _source?.close());
+    await steps.run('http', _httpClient.close);
+    steps.throwIfFailed();
   }
 }
 

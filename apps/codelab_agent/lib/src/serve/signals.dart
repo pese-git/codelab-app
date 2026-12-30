@@ -22,7 +22,7 @@ StopSignals watchStopSignals(void Function(int code) onStop) {
     onStop(code);
   }
 
-  return StopSignals._([
+  return StopSignals([
     ProcessSignal.sigint.watch().listen((_) => handle(sigintExit)),
     if (!Platform.isWindows)
       ProcessSignal.sigterm.watch().listen((_) => handle(sigtermExit)),
@@ -31,7 +31,7 @@ StopSignals watchStopSignals(void Function(int code) onStop) {
 
 /// Подписки [watchStopSignals].
 final class StopSignals {
-  StopSignals._(this._subscriptions);
+  StopSignals(this._subscriptions);
 
   final List<StreamSubscription<ProcessSignal>> _subscriptions;
 

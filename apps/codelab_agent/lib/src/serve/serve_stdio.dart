@@ -5,6 +5,7 @@ import 'package:codelab_acp_transports/io.dart';
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 
 import '../host/agent_host.dart';
+import '../host/shutdown_steps.dart';
 import 'exit_codes.dart';
 import 'serve_failure.dart';
 import 'signals.dart';
@@ -47,9 +48,11 @@ Future<int> serveStdio(AgentHost host, Logger logger) async {
   );
   final code = await stop.future;
   logger.log(LogLevel.info, 'serve.stop', fields: {'exit_code': code});
-  await host.shutdown();
-  await transport.close();
-  await signals.cancel();
-  await stdout.flush();
+  final steps = ShutdownSteps(logger);
+  await steps.run('host', host.shutdown);
+  await steps.run('transport', transport.close);
+  await steps.run('signals', signals.cancel);
+  await steps.run('stdout', stdout.flush);
+  steps.throwIfFailed();
   return code;
 }

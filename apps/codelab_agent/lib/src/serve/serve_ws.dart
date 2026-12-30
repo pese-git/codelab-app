@@ -7,7 +7,9 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 
 import '../cli/serve_args.dart';
 import '../host/agent_host.dart';
+import '../host/shutdown_steps.dart';
 import 'exit_codes.dart';
+import 'guarded_server_socket.dart';
 import 'serve_failure.dart';
 import 'signals.dart';
 
@@ -23,13 +25,15 @@ import 'signals.dart';
 /// Как использовать: из [runCodelabAgent]; токен — значение переменной
 /// `options.tokenEnv` в [environment], пустая переменная — [usageExit].
 /// Каждое подключение — отдельное соединение одного сервера; процесс живёт
-/// до сигнала.
+/// до сигнала. [bind] и [watchSignals] — швы тестов: открытый сокет и
+/// подписка на сигналы процесса.
 Future<int> serveWs(
   AgentHost host,
   ServeOptions options,
   Map<String, String> environment,
   Logger logger, {
-  Future<HttpServer> Function(String, int) bind = HttpServer.bind,
+  Future<ServerSocket> Function(String, int) bind = ServerSocket.bind,
+  StopSignals Function(void Function(int code)) watchSignals = watchStopSignals,
 }) async {
   final token = environment[options.tokenEnv] ?? '';
   if (options.localExec ? utf8.encode(token).length < 32 : token.isEmpty) {
@@ -46,9 +50,9 @@ Future<int> serveWs(
     await host.shutdown(grace: Duration.zero);
     return usageExit;
   }
-  final HttpServer http;
+  final ServerSocket socket;
   try {
-    http = await bind(options.host, options.port);
+    socket = await bind(options.host, options.port);
   } on SocketException catch (error) {
     logger.log(
       LogLevel.error,
@@ -61,17 +65,16 @@ Future<int> serveWs(
   }
   // D3: localhost мог разрешиться во внешний адрес. До проверки не
   // объявляем готовность и не подписываемся на входящие подключения.
-  if (options.localExec && !http.address.isLoopback) {
-    try {
-      await http.close(force: true);
-    } finally {
-      await host.shutdown(grace: Duration.zero);
-    }
+  if (options.localExec && !socket.address.isLoopback) {
     logger.log(
       LogLevel.error,
       'serve.usage',
       fields: {'message': localExecLoopbackError},
     );
+    final steps = ShutdownSteps(logger);
+    await steps.run('socket', socket.close);
+    await steps.run('host', () => host.shutdown(grace: Duration.zero));
+    steps.throwIfFailed();
     return usageExit;
   }
   if (!isLoopbackHost(options.host)) {
@@ -84,26 +87,52 @@ Future<int> serveWs(
   logger.log(
     LogLevel.info,
     'serve.ws.listening',
-    fields: {'host': options.host, 'port': http.port},
+    fields: {'host': options.host, 'port': socket.port},
   );
 
   final server = host.createServer();
   final expected = utf8.encode('Bearer $token');
   final stop = Completer<int>();
-  final signals = watchStopSignals((code) {
+  final signals = watchSignals((code) {
     if (!stop.isCompleted) {
       stop.complete(code);
     }
   });
-  final requests = http.listen((request) async {
-    final remote = request.connectionInfo?.remoteAddress.address;
+  // Клиент оборвал соединение до приёма; остальные принимаются дальше.
+  void rejected(Object error) => logger.log(
+    LogLevel.warning,
+    'serve.ws.accept_failed',
+    fields: {'error_class': error.runtimeType.toString()},
+  );
+  // Слушающий сокет закрылся сам: после любой его ошибки `dart:io` закрывает
+  // порт. Живой процесс без порта никто бы не заметил, поэтому он выходит.
+  void portLost([Object? error]) {
+    if (stop.isCompleted) {
+      return;
+    }
+    logger.log(
+      LogLevel.error,
+      'serve.ws.listen_failed',
+      fields: {'error_class': ?error?.runtimeType.toString()},
+    );
+    stop.complete(failureExit);
+  }
+
+  final http = HttpServer.listenOn(
+    GuardedServerSocket(socket, onRejected: rejected),
+  );
+  Future<void> answer(HttpRequest request, String? remote) async {
     if (!WebSocketTransformer.isUpgradeRequest(request)) {
       request.response.statusCode = HttpStatus.upgradeRequired;
       await request.response.close();
       return;
     }
+    // Повторный заголовок — отказ: какое значение верное, решать не агенту.
     final authorization =
-        request.headers.value(HttpHeaders.authorizationHeader) ?? '';
+        switch (request.headers[HttpHeaders.authorizationHeader]) {
+          [final single] => single,
+          _ => '',
+        };
     if (!_sameBytes(utf8.encode(authorization), expected)) {
       // Ни присланный, ни верный токен в лог не пишутся.
       logger.log(
@@ -120,9 +149,9 @@ Future<int> serveWs(
       await request.response.close();
       return;
     }
-    final WebSocket socket;
+    final WebSocket webSocket;
     try {
-      socket = await WebSocketTransformer.upgrade(request);
+      webSocket = await WebSocketTransformer.upgrade(request);
     } on Object catch (error) {
       logger.log(
         LogLevel.warning,
@@ -135,7 +164,7 @@ Future<int> serveWs(
     logger.log(LogLevel.info, 'serve.ws.connected', fields: {'remote': remote});
     unawaited(
       server
-          .serve(WebSocketServerAcpTransport(socket))
+          .serve(WebSocketServerAcpTransport(webSocket))
           .then(
             (_) => logger.log(
               LogLevel.info,
@@ -151,14 +180,46 @@ Future<int> serveWs(
             ),
           ),
     );
-  });
+  }
+
+  // Запрос приходит до проверки токена, и его ошибка (например, повторный
+  // `Upgrade`, на котором бросает `HttpHeaders.value`) не должна завершать
+  // процесс: она касается только этого клиента.
+  final requests = http.listen(
+    (request) async {
+      final remote = request.connectionInfo?.remoteAddress.address;
+      try {
+        await answer(request, remote);
+      } on Object catch (error) {
+        logger.log(
+          LogLevel.warning,
+          'serve.ws.request_failed',
+          fields: {
+            'remote': remote,
+            'error_class': error.runtimeType.toString(),
+          },
+        );
+        try {
+          request.response.statusCode = HttpStatus.badRequest;
+          await request.response.close();
+        } on Object {
+          // Ответ уже начат или клиент ушёл: сообщить ему нечего.
+        }
+      }
+    },
+    onError: portLost,
+    onDone: portLost,
+  );
 
   final code = await stop.future;
   logger.log(LogLevel.info, 'serve.stop', fields: {'exit_code': code});
-  await requests.cancel();
-  await http.close(force: true);
-  await host.shutdown();
-  await signals.cancel();
+  final steps = ShutdownSteps(logger);
+  await steps.run('socket', socket.close);
+  await steps.run('requests', requests.cancel);
+  await steps.run('http_server', () => http.close(force: true));
+  await steps.run('host', host.shutdown);
+  await steps.run('signals', signals.cancel);
+  steps.throwIfFailed();
   return code;
 }
 
