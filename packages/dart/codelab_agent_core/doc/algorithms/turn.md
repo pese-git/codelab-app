@@ -114,7 +114,7 @@ P7.  _ended = null; _agentPending = false
      _flushPendingPolicyMode()
      _applyMcpUpdate()                                   // набор MCP-инструментов меняется только между ходами
 P8.  cancel?.onCancel.then(_agent.abort(cancel.reason))  // токен вызывающего отменяет ход
-P9.  message = _expandCommand(content)                   // навык /skill:, затем шаблон; иначе UserMessage(content)
+P9.  message = _promptExpander.expand(content)           // навык /skill:, затем шаблон; иначе UserMessage(content)
 P9a. leading = уведомления о фоновых задачах из JobManager, ещё не переданные в steer
      // (JobNoticeOrigin(jobId)); каждое встаёт в транскрипт ДО слов пользователя,
      // со своим origin, и не входит в TurnStarted.input (D8)
@@ -346,10 +346,10 @@ flowchart TD
 
 **P8.** Токен вызывающего связывается с агентом: его отмена вызывает `Agent.abort(reason)` и отменяет токен хода.
 
-**P9. Раскрытие команд.** `_expandCommand` разбирает только первый текстовый блок. Порядок такой:
+**P9. Раскрытие команд.** `SessionPromptExpander.expand` (`runtime/session_prompt_expander.dart`) разбирает только первый текстовый блок. Порядок такой:
 
 1. `/skill:<имя> <аргументы>` — навык с `user-invocable`: подставляется полный текст навыка или короткая строка повтора, если такой навык уже активен;
-2. `/<имя> <аргументы>` — шаблон из `_templates`: `expandCommand` подставляет `$1`, `$2`, `$ARGUMENTS` в тело шаблона; функция чистая и ничего не исполняет;
+2. `/<имя> <аргументы>` — шаблон сессии: `expandCommand` подставляет `$1`, `$2`, `$ARGUMENTS` в тело шаблона; функция чистая и ничего не исполняет;
 3. иначе — `UserMessage(content)` как есть.
 
 Развёрнутый текст ставится первым, остальные блоки (например, картинки) идут за ним в исходном порядке. Исходную команду запоминает `SessionWriter.noteCommand`: запись `message` получит поле `command` с источником, именем и сырыми аргументами. Раскрытие идёт до записи в журнал, поэтому ACP, встроенный режим и CLI ведут себя одинаково. В лог идут имя, источник и размер аргументов в байтах, но не сами аргументы: там мог быть секрет (§16).
@@ -574,7 +574,7 @@ SessionTitleChanged
 | Встроенная команда | исполняется под тем же слотом, без модели и без записи промпта; ход — `TurnStarted`, сообщение, `TurnEnded` | `SessionBuiltinTurn.match`, `run` |
 | Неизвестная слэш-команда | ответ «неизвестная команда», модель текст не видит; в лог — только число байт слова | `BuiltinCommands.match`, `SessionBuiltinTurn.run` |
 | `session/cancel` во время встроенной команды | команда без состояния — сразу `TurnEnded(cancelled)` без текста; `compact`, `mode`, `model`, `rename` ждут свою работу и отвечают по факту | `SessionBuiltinTurn.run`, `cancel` |
-| Шаблон команды | раскрывается до записи в журнал; запись получает `command` | `_expandCommand`, `SessionWriter.noteCommand` |
+| Шаблон команды | раскрывается до записи в журнал; запись получает `command` | `SessionPromptExpander.expand`, `SessionWriter.noteCommand` |
 | Бюджет исчерпан | перед следующим запросом; `completed` + `budgetExceeded`; ACP — `max_turn_requests` | `_budgetExceeded` (L9), `turnResponse` |
 | Отмена до запроса | `TurnEnded(cancelled)` без нового `StepStarted` | L10, L23 |
 | Отмена во время запроса | ответ `aborted`, `StepEnded` без результатов, `cancelled` | L14, `_failureReason` |

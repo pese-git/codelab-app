@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:collection/collection.dart'
     show DeepCollectionEquality, ListEquality;
@@ -9,8 +8,6 @@ import '../agents/agent_definition.dart';
 import '../cancel/cancel_token.dart';
 import '../commands/builtin_commands.dart';
 import '../commands/command_template.dart';
-import '../commands/command_line.dart';
-import '../commands/expand_command.dart';
 import '../commands/slash_command.dart';
 import '../compaction/estimate.dart';
 import '../compaction/settings.dart';
@@ -46,7 +43,6 @@ import '../project/project_files.dart';
 import '../skills/active_skills.dart' as active;
 import '../skills/catalog_entries.dart';
 import '../skills/skill_commands.dart';
-import '../skills/skill_invocation.dart';
 import '../skills/skill_catalog.dart';
 import '../skills/skill_files.dart';
 import '../skills/skills_config.dart'
@@ -96,6 +92,7 @@ import 'session_compaction.dart';
 import 'session_jobs.dart';
 import 'session_mcp_servers.dart';
 import 'session_mcp_updates.dart';
+import 'session_prompt_expander.dart';
 import 'session_recovery.dart';
 
 /// Кто пишет журналы этого ядра (поле `agent` заголовка, §8.2.1).
@@ -2306,7 +2303,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
         SkillTool(
           skills,
           sessionId: id,
-          activeSkills: () => session()._activeSkills(),
+          activeSkills: () => session()._promptExpander.activeSkills(),
         ),
       );
     }
@@ -3058,7 +3055,6 @@ final class _Session implements AgentSession {
        _services = services,
        _logger = logger,
        _compose = compose,
-       _templates = List.unmodifiable(templates),
        commands = List.unmodifiable([
          ...BuiltinCommands.declare(
            compact: compactionOn,
@@ -3076,6 +3072,15 @@ final class _Session implements AgentSession {
       clock: services.clock,
       logger: logger,
       onFailure: _onStorageFailure,
+    );
+    _promptExpander = SessionPromptExpander(
+      sessionId: id,
+      templates: templates,
+      skills: skills,
+      skillsConfig: skillsConfig,
+      writer: _writer,
+      services: services,
+      logger: logger,
     );
     _mcpUpdates = SessionMcpUpdates(
       sessionId: id,
@@ -3147,7 +3152,7 @@ final class _Session implements AgentSession {
               return _compaction.compactNow(focus, cancel);
             }
           : null,
-      templateNames: {for (final t in _templates) t.name},
+      templateNames: {for (final t in templates) t.name},
       skillCommandNames: {for (final s in skills.commands) s.name},
       skillBranch: skills.skills.isNotEmpty,
       mcpDeclared: mcpCommand,
@@ -3188,8 +3193,8 @@ final class _Session implements AgentSession {
   final SessionId id;
   final String cwd;
 
-  /// Шаблоны сессии: строятся при открытии и не меняются до закрытия (D7).
-  final List<CommandTemplate> _templates;
+  /// Раскрытие шаблонов и навыков в промпте (D8, D18).
+  late final SessionPromptExpander _promptExpander;
 
   @override
   final List<SlashCommand> commands;
@@ -3572,7 +3577,7 @@ final class _Session implements AgentSession {
     _flushPendingPolicyMode();
     // Между ходами изменение набора применяется перед началом хода (D6).
     _applyMcpUpdate();
-    final message = _expandCommand(content);
+    final message = _promptExpander.expand(content);
     // Уведомления о задачах — перед словами пользователя, в том же ходе (D8).
     final leading = _leadingNotices();
     // `_noticeMessages` заполняет `_acknowledgeNotice` по `MessageStarted`.
@@ -3643,113 +3648,6 @@ final class _Session implements AgentSession {
     if (!_closed && !_live.isClosed) {
       _live.add(event);
     }
-  }
-
-  /// Сообщение пользователя; команда шаблона разворачивается здесь, до записи
-  /// в журнал, поэтому ACP, встроенный режим и CLI ведут себя одинаково
-  /// (design.md change `add-agent-project-files`, D8).
-  ///
-  /// Разбирается только первый текстовый блок. Развёрнутый текст идёт первым,
-  /// остальные блоки — после него в исходном порядке. В лог не пишутся
-  /// аргументы: пользователь мог вставить туда секрет (D14, §16).
-  UserMessage _expandCommand(List<ContentBlock> content) {
-    final index = content.indexWhere((block) => block is TextContent);
-    if (index >= 0) {
-      final typed = (content[index] as TextContent).text;
-      if (_expandSkill(typed) case final expanded?) {
-        final message = UserMessage([
-          TextContent(expanded.text),
-          for (final (i, block) in content.indexed)
-            if (i != index) block,
-        ], timestamp: _services.clock.now());
-        _writer.noteCommand(message, expanded.command);
-        return message;
-      }
-    }
-    if (index >= 0 && _templates.isNotEmpty) {
-      final typed = (content[index] as TextContent).text;
-      if (expandCommand(typed, _templates) case Expanded(
-        text: final body,
-        :final command,
-      )) {
-        final message = UserMessage([
-          TextContent(body),
-          for (final (i, block) in content.indexed)
-            if (i != index) block,
-        ], timestamp: _services.clock.now());
-        _writer.noteCommand(message, command);
-        _logger.log(
-          LogLevel.info,
-          'command.expanded',
-          fields: {
-            'session_id': id.value,
-            'name': command.name,
-            'source': command.source,
-            'args_bytes': utf8.encode(command.args).length,
-          },
-        );
-        return message;
-      }
-    }
-    return UserMessage(content, timestamp: _services.clock.now());
-  }
-
-  /// Активные навыки по журналу сессии на этот момент (D15, D18): ими
-  /// пользуются инструмент `skill` и команда `/skill:` для повтора.
-  List<active.ActiveSkill> _activeSkills() =>
-      active.activeSkills(_writer.snapshot, skills, skillsConfig);
-
-  /// Разворачивает `/skill:<name> <args>` (design.md change
-  /// `add-agent-skills`, D8, D18; agent-skills «Команды навыков»,
-  /// «Повторная активация»).
-  ///
-  /// Порядок разбора: встроенная и шаблон проверены раньше (`match`,
-  /// `expandCommand`), здесь остаётся слово `skill:<name>` существующего
-  /// навыка с `user-invocable`; остальное `match` уже ответил как неизвестное.
-  /// Если навык активен и содержимое совпало — вместо блока короткая строка
-  /// повтора. В лог идут имя, способ и размер ввода; тело и аргументы — нет
-  /// (D13, §16).
-  ({String text, CommandRef command})? _expandSkill(String typed) {
-    final line = parseCommandLine(typed);
-    if (line == null || !line.word.startsWith(skillCommandPrefix)) {
-      return null;
-    }
-    final skill = skills.skill(line.word.substring(skillCommandPrefix.length));
-    if (skill == null || !skill.userInvocable) {
-      return null;
-    }
-    final invocation = invokeSkill(skill, line.raw);
-    final repeated = _activeSkills().any(
-      (a) => a.name == skill.name && a.full && a.content == invocation.content,
-    );
-    _logger.log(
-      LogLevel.info,
-      'skill.activated',
-      fields: {
-        'session_id': id.value,
-        'name': skill.name,
-        'via': 'command',
-        'repeated': repeated,
-      },
-    );
-    _logger.log(
-      LogLevel.info,
-      'command.expanded',
-      fields: {
-        'session_id': id.value,
-        'name': skill.name,
-        'source': SlashCommandSource.skill.wire,
-        'args_bytes': utf8.encode(line.raw).length,
-      },
-    );
-    return (
-      text: repeated ? invocation.repeat : invocation.full,
-      command: CommandRef(
-        source: SlashCommandSource.skill.wire,
-        name: skill.name,
-        args: line.raw,
-      ),
-    );
   }
 
   @override

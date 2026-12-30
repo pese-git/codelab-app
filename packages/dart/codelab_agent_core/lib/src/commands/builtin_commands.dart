@@ -238,7 +238,7 @@ final class BuiltinCommands {
   final Set<String> templateNames;
 
   /// Имена навыков с командой `skill:<name>`: слово с таким именем не
-  /// неизвестное, его разворачивает сессия (D8, D18).
+  /// неизвестное, его разворачивает `SessionPromptExpander` (D8, D18).
   final Set<String> skillCommandNames;
 
   /// Ветка `skill:` действует: capability `skills` включена и снимок навыков

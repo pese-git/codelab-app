@@ -70,7 +70,7 @@ O3. readOnlyRoots = hostFiles == null ? [] : skills.readOnlyRoots(canonicalCwd)
 O4. env = BoundedEnv.wrap(baseEnv, cwd, readOnlyRoots: readOnlyRoots, ...)
 // runtime/agent_runtime.dart: _open → _registerSkillTools
 O5. if skills.modelVisible.isNotEmpty:
-        registry.register(SkillTool(skills, sessionId, activeSkills: () => session._activeSkills()))
+        registry.register(SkillTool(skills, sessionId, activeSkills: () => session._promptExpander.activeSkills()))
                                                                   // нет видимых навыков → нет инструмента   (SKL-5)
 O6. if skills.skills.isNotEmpty and registry.lookup('read') is ReadTool:
         registry.register(ReadTool(skills: skills, root: canonicalCwd))   // вывод внутри каталога навыка не огораживается
@@ -293,19 +293,19 @@ B6. если файлов больше 50 (`companionsTruncated`): строка 
 ### Уровень 6. Вызов навыка пользователем: `/skill:<имя> <ввод>`
 
 ```text
-// runtime/agent_runtime.dart: _Session.prompt → SessionBuiltinTurn.match → _expandCommand
+// runtime/agent_runtime.dart: _Session.prompt → SessionBuiltinTurn.match → SessionPromptExpander.expand
 U1. if _builtin.match(content) is call:               // BuiltinCommands.match, порядок D8:
         return _builtin.run(call, ...)                //   встроенная → шаблон → `skill:` → неизвестная
         // `skill:<имя>` существующего вызываемого навыка match пропускает (null); неизвестное имя
         // (или навык с `user-invocable: false`) при `skills.skills.isNotEmpty` даёт UnknownCall:
         //   ответ `Unknown skill: <имя>. Run /help to list commands.`, ход без запроса к модели, в журнал не пишется
-U2. message = _expandCommand(content)                 // разбирается только первый текстовый блок
+U2. message = _promptExpander.expand(content)         // разбирается только первый текстовый блок
 
-// runtime/agent_runtime.dart: _Session._expandSkill(typed)
+// runtime/session_prompt_expander.dart: SessionPromptExpander._expandSkill(typed)
 X1. line = parseCommandLine(typed); if line == null or not line.word.startsWith('skill:'): return null
 X2. skill = skills.skill(line.word без префикса); if skill == null or not skill.userInvocable: return null
 X3. invocation = invokeSkill(skill, line.raw)
-X4. repeated = _activeSkills().any(a.name == skill.name and a.full and a.content == invocation.content)
+X4. repeated = activeSkills().any(a.name == skill.name and a.full and a.content == invocation.content)
 X5. лог info skill.activated(name, via: command, repeated)
     лог info command.expanded(name, source: skill, args_bytes)        // аргументы в лог не идут
 X6. return (text: repeated ? invocation.repeat : invocation.full,
@@ -707,8 +707,8 @@ This skill's own files (…) are relative to its directory; …
 | Тело навыка содержит `</skill>` | Заменяется на `<\/skill>`, блок не закрывается | `escapeSkillTags` |
 | Файлов навыка больше 50 | Перечислены 50, затем `[more files not listed]` | `ProjectFilesLoader._companions`, `renderSkillBlock` |
 | Повторный `skill` для активного навыка | Строка повтора вместо тела | `SkillTool.execute`, `activeSkills` |
-| Повторная команда с другим вводом при тексте с подстановкой | Тело другое, блок вставляется заново | `invokeSkill`, `_expandSkill` |
-| Повторная команда с тем же текстом | Строка повтора и хвост `ARGUMENTS:` | `_expandSkill` |
+| Повторная команда с другим вводом при тексте с подстановкой | Тело другое, блок вставляется заново | `invokeSkill`, `SessionPromptExpander` |
+| Повторная команда с тем же текстом | Строка повтора и хвост `ARGUMENTS:` | `SessionPromptExpander` |
 | `/skill:<имя>` неизвестного навыка или навыка с `user-invocable: false` | `Unknown skill: …`, без запроса к модели и без записи в журнал | `BuiltinCommands.match` |
 | `/skill:<имя>` при пустом каталоге | Ответ `Unknown command: /skill:<имя>…`: ветки `skill:` нет | `skillBranch`, `BuiltinCommands.match` |
 | Скрыт `permissions.tools.skill: deny` или `permissions.deny skill:<имя>` | Навык не в `modelVisible`; команда остаётся | `parseSkills` |
