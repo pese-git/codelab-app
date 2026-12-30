@@ -128,9 +128,9 @@ final class SessionCompaction {
   /// Вызывают: колбэк сжатия `afterTurn` и `manual` (`transcript: true`),
   /// аварийное сжатие (`transcript: false` — транскрипт цикл заменит сам после
   /// хода, а якорь нужен до следующей оценки `preflight`) и загрузка сессии
-  /// после `_restoreAgent`. [systemPrompt] и [tools] — те, по которым считался
-  /// `tokensAfter` (снятые на старте `_compact`, а при загрузке — агента
-  /// журнала): `raw` якоря обязан считаться по ним (D1, D7).
+  /// после `SessionOptions.restoreAgent`. [systemPrompt] и [tools] — те, по
+  /// которым считался `tokensAfter` (снятые на старте `_compact`, а при
+  /// загрузке — агента журнала): `raw` якоря обязан считаться по ним (D1, D7).
   /// [source] — `compaction` или `load` для лога `compaction.anchor`.
   void _adopt(
     LlmContextProjection p, {

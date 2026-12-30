@@ -69,7 +69,7 @@ sequenceDiagram
 S1. tools = _context.tools
         // набор шага: реестр сессии без `agent` (если окно модели мало)
         // и без инструментов вне набора выбранного агента
-        // runtime/agent_runtime.dart: _visibleTools
+        // runtime/session_options.dart: _visibleTools
 S2. context = LlmContext(
         systemPrompt: _context.systemPrompt,
         messages: payload.messages,
@@ -744,7 +744,7 @@ info permission.denied {"tool_call_id":"call_1","tool":"write","reason":"plan mo
 | Ситуация | Что делает алгоритм | Где в коде |
 |---|---|---|
 | Имени нет в схемах шага | Результат-ошибка `Tool "<name>" is not available. Available tools: …`, исход `failed`. Считается неверным вызовом. Политика не спрашивает | `executor.dart: _checkAndExecute` (`X1`) |
-| Инструмент есть в реестре, но вне набора агента | Тот же шаг, текст `Tool not available for agent <agent>: <tool>` | `agent_runtime.dart: _unavailableText` |
+| Инструмент есть в реестре, но вне набора агента | Тот же шаг, текст `Tool not available for agent <agent>: <tool>` | `session_options.dart: unavailableText` |
 | Аргументы не соответствуют схеме | `failed`, список нарушений и полученные аргументы. Считается неверным | `validator.dart: validateArguments`, `formatInvalidArguments` |
 | Валидатор бросил (кривая схема, например у MCP-сервера) | `failed`, текст исключения. Не считается неверным вызовом: это сбой инструмента | `executor.dart` (`X2`), `TOOL-3` |
 | `preflight` вернул текст или бросил | `failed`. Считается неверным | `executor.dart` (`X3`) |

@@ -22,7 +22,6 @@ import '../config/project_config.dart';
 import '../config/key_path.dart' show isAbsolutePath, pathComponents, samePath;
 import '../env/bounded_env.dart';
 import '../env/execution_env.dart';
-import '../llm/event_stream.dart';
 import '../llm/messages.dart';
 import '../llm/model_catalog.dart';
 import '../llm/model_ref.dart';
@@ -79,7 +78,6 @@ import '../usage/usage_report_text.dart';
 import '../util/logger.dart';
 import '../util/result.dart';
 import '../host/host_profile.dart';
-import '../host/last_model_store.dart';
 import '../host/services.dart';
 import 'agent_session.dart';
 import 'config_reload.dart';
@@ -91,6 +89,7 @@ import 'session_job_notices.dart';
 import 'session_jobs.dart';
 import 'session_mcp_servers.dart';
 import 'session_mcp_updates.dart';
+import 'session_options.dart';
 import 'session_prompt_expander.dart';
 import 'session_recovery.dart';
 
@@ -430,7 +429,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     );
     try {
       await session._writer.append(
-        (id, parent, at) => _modelChange(id, parent, at, model),
+        (id, parent, at) => modelChangeRecord(id, parent, at, model),
       );
     } on Object {
       await _abandon(session);
@@ -723,7 +722,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     // Писатель ребёнка — первый подписчик его агента (SES-8).
     agent.subscribe(writer.handle);
     await writer.append(
-      (id, parent, at) => _modelChange(id, parent, at, spec.model),
+      (id, parent, at) => modelChangeRecord(id, parent, at, spec.model),
     );
     await writer.append(
       (id, parent, at) => ModeChangeRecord(
@@ -918,7 +917,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
           },
         );
         await session._writer.append(
-          (id, parent, at) => _modelChange(id, parent, at, chosen),
+          (id, parent, at) => modelChangeRecord(id, parent, at, chosen),
         );
       }
       // Явная модель вызывающего запоминается после `model_change` (как у
@@ -934,14 +933,14 @@ final class AgentRuntimeImpl implements AgentRuntime {
       }
       final history = await session._restoreHistory();
       final base = _agentBaseOf(snapshot, scope.applied.catalog);
-      await session._restoreAgent(
+      await session._options.restoreAgent(
         restored.config['agent'],
         baseMode: base.mode ?? settings.permissions.mode ?? profile.defaultMode,
         baseModel:
             base.model ??
             _resolve(scope.applied, settings.defaultModel, effort),
       );
-      // Якорь сжатия — после `_restoreAgent`: промпт и схемы агента журнала
+      // Якорь сжатия — после `restoreAgent`: промпт и схемы агента журнала
       // известны только теперь, а `raw` обязан считаться по ним (D5).
       session._compaction.adoptLoaded(history);
       if (cwd != null && cwd != header) {
@@ -1326,7 +1325,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
         ModelId('${model.provider}/${model.id}'),
         effort: effort,
       ) ??
-      _withEffort(model, model.supportsReasoning ? effort : null);
+      modelWithEffort(model, model.supportsReasoning ? effort : null);
 
   @override
   Future<SessionPage> listSessions({
@@ -1772,8 +1771,13 @@ final class AgentRuntimeImpl implements AgentRuntime {
       if (!session._handedOut || session._closed || session._isolated) {
         continue;
       }
-      session._afterCatalogReplaced(before, after);
-      session._afterSettingsReloaded();
+      session._options
+        ..afterCatalogReplaced(
+          before: before.catalog,
+          after: after.catalog,
+          previousStream: before.stream,
+        )
+        ..afterSettingsReloaded();
       if (listChanged) {
         session._publishFromRuntime(ModelOptionsChanged(session.id));
       }
@@ -1918,20 +1922,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
     lastFailureAt: _lastFailureAt,
     lastIssues: _lastIssues,
     pendingRestartKeys: _pending,
-  );
-
-  static ModelChangeRecord _modelChange(
-    String id,
-    String? parent,
-    DateTime at,
-    ModelRef model,
-  ) => ModelChangeRecord(
-    id: id,
-    parentId: parent,
-    timestamp: at,
-    provider: model.provider,
-    modelId: model.id,
-    baseUrl: model.baseUrl.toString(),
   );
 
   /// Общая сборка новой и загруженной сессии: env, политика, агент,
@@ -2136,7 +2126,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
           services: tools,
           // Вызов инструмента вне набора агента (CFG-7, D11): текст ошибки
           // строит сессия, она знает выбранного агента.
-          unavailableText: (name) => session._unavailableText(name),
+          unavailableText: (name) => session._options.unavailableText(name),
         ),
         beforeToolCall: [
           policy.asHook(sessionRegistry.lookup),
@@ -2207,15 +2197,15 @@ final class AgentRuntimeImpl implements AgentRuntime {
       skills: skills,
       skillsConfig: settings.skills,
       modeFloor: settings.permissions.mode ?? profile.defaultMode,
+      subagentsShown: windowOk,
       subagents: subagentManager,
       jobs: jobs,
     );
-    session._subagentsShown = windowOk;
     if (subagents != null) {
       subagents
         ..parent = SubagentParent(
           tools: () => session._agent.tools,
-          model: () => session._model,
+          model: () => session._options.model,
           mode: () => (
             mode: policy.effectiveMode,
             deniedTiers: policy.modeOverride == null
@@ -2242,9 +2232,9 @@ final class AgentRuntimeImpl implements AgentRuntime {
           rootId: id,
           cwd: cwd,
           stream: (ref, context, {cancel}) =>
-              session._streamNow(ref, context, cancel: cancel),
+              session._options.stream(ref, context, cancel: cancel),
           settings: settingsOf(),
-          parentMode: session._mode,
+          parentMode: session._options.mode,
           pathResolver: pathResolver,
           mcp: mcp,
           projectContext: projectContext,
@@ -2432,7 +2422,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     // снимка (или закреплённая за сессией, чья модель исчезла из каталога):
     // перезагрузка действует «со следующего шага» (CFG-16, D8).
     stream: (ref, context, {cancel}) =>
-        session()._streamNow(ref, context, cancel: cancel),
+        session()._options.stream(ref, context, cancel: cancel),
     executor: executor,
     clock: services.clock,
     ids: services.ids,
@@ -2441,7 +2431,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     afterToolCall: afterToolCall,
     // Смена модели или усилия посреди хода действует со следующего шага
     // (§13.6): идущий запрос не прерывается.
-    prepareNextStep: (_) async => session()._takeStepUpdate(),
+    prepareNextStep: (_) async => session()._options.takeStepUpdate(),
     approvalWait: approvalWait,
     logger: logger,
     // Без capability compaction — поведение этапа 2: размер не
@@ -2462,23 +2452,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
     subagentUsage: subagents == null ? null : () => subagents.childrenUsage,
     onOwnUsage: subagents == null ? null : (own) => subagents.ownUsage = own,
   );
-
-  static ModelRef _withEffort(ModelRef model, ReasoningEffort? effort) =>
-      ModelRef(
-        provider: model.provider,
-        id: model.id,
-        api: model.api,
-        baseUrl: model.baseUrl,
-        contextWindow: model.contextWindow,
-        maxOutputTokens: model.maxOutputTokens,
-        cost: model.cost,
-        supportsImages: model.supportsImages,
-        supportsReasoning: model.supportsReasoning,
-        reasoningEffort: effort,
-        hiddenReasoning: model.hiddenReasoning,
-        thinkingMode: model.thinkingMode,
-        supportsTools: model.supportsTools,
-      );
 
   /// Системный промпт сессии (§11.5): собирается при создании и загрузке
   /// сессии и при смене режима; дата — по часам хоста.
@@ -3031,20 +3004,16 @@ final class _Session implements AgentSession {
     required this.skills,
     required this.skillsConfig,
     required ModeId modeFloor,
+    required bool subagentsShown,
     SubagentManager? subagents,
     JobManager? jobs,
   }) : _subagents = subagents,
        _jobs = jobs,
-       _mode = mode,
-       _modeFloor = modeFloor,
        agents = List.unmodifiable(agents),
-       _effort = effort,
        _isolated = isolated,
        _catalogOf = catalogOf,
-       _streamOf = streamOf,
        _settingsOf = settingsOf,
        _compactionOn = compactionOn,
-       _model = model,
        _agent = agent,
        _policy = policy,
        _tools = tools,
@@ -3053,7 +3022,6 @@ final class _Session implements AgentSession {
        _mcp = mcp,
        _services = services,
        _logger = logger,
-       _compose = compose,
        commands = List.unmodifiable([
          ...BuiltinCommands.declare(
            compact: compactionOn,
@@ -3081,6 +3049,28 @@ final class _Session implements AgentSession {
       services: services,
       logger: logger,
     );
+    _options = SessionOptions(
+      sessionId: id,
+      agent: _agent,
+      policy: policy,
+      registry: registry,
+      writer: _writer,
+      agents: this.agents,
+      mode: mode,
+      modeFloor: modeFloor,
+      model: model,
+      effort: effort,
+      subagentsShown: subagentsShown,
+      catalogOf: catalogOf,
+      streamOf: streamOf,
+      settingsOf: settingsOf,
+      compose: (mode, agent) => compose(cwd, mode, agent),
+      takeMcpUpdate: () => _mcpUpdates.takeUpdate(),
+      isClosed: () => _closed,
+      emit: _sessionEvent,
+      lastModel: services.lastModel,
+      logger: logger,
+    );
     _mcpUpdates = SessionMcpUpdates(
       sessionId: id,
       servers: mcp,
@@ -3088,15 +3078,15 @@ final class _Session implements AgentSession {
       settingsOf: settingsOf,
       isTurnRunning: () => _agent.isRunning,
       isClosed: () => _closed,
-      onToolsChanged: _syncAgentTools,
+      onToolsChanged: _options.syncTools,
       logger: logger,
     );
     _compaction = SessionCompaction(
       sessionId: id,
       agent: _agent,
       writer: _writer,
-      stream: _streamNow,
-      currentModel: () => _model,
+      stream: _options.stream,
+      currentModel: () => _options.model,
       emit: _sessionEvent,
       overrides: compaction,
       skills: skills,
@@ -3158,9 +3148,9 @@ final class _Session implements AgentSession {
       skillCommandNames: {for (final s in skills.commands) s.name},
       skillBranch: skills.skills.isNotEmpty,
       mcpDeclared: mcpCommand,
-      currentMode: () => _mode,
+      currentMode: () => _options.mode,
       setMode: setMode,
-      currentModel: () => '${_model.provider}/${_model.id}',
+      currentModel: () => '${_options.model.provider}/${_options.model.id}',
       hasModel: (model) => _catalog.resolve(ModelId(model)) != null,
       setModel: _setModelFromCommand,
       rename: _renameFromCommand,
@@ -3183,7 +3173,7 @@ final class _Session implements AgentSession {
     _builtin = SessionBuiltinTurn(
       sessionId: id,
       commands: builtinCommands,
-      currentModel: () => _model,
+      currentModel: () => _options.model,
       isClosed: () => _closed,
       publish: _publish,
       services: services,
@@ -3247,27 +3237,8 @@ final class _Session implements AgentSession {
   /// Доставка уведомлений о завершении задач; `null` — фонового режима нет.
   late final SessionJobNotices? _jobNotices;
 
-  /// Выбранный агент; `null` — `default`.
-  AgentDefinition? _activeAgent;
-
-  /// Агент, по набору которого проверяются вызовы. Совпадает с
-  /// [_activeAgent], кроме выбора посреди хода: пакет текущего шага
-  /// проверяется прежним набором, новый действует со следующего шага (D11,
-  /// как режим политики).
-  AgentDefinition? _enforcedAgent;
-
-  /// Режим и модель на момент перехода из `default` (D11): от них считаются
-  /// возврат к `default` и переход между агентами.
-  ({ModeId mode, ModelRef model})? _agentBase;
-
-  /// Режим конфигурации сессии — пол для режима определения агента (D11, OQ3).
-  final ModeId _modeFloor;
-
-  /// Агент выбран во время хода: схемы и промпт доедут на границе шага.
-  var _agentPending = false;
-  ModeId _mode;
-  ModelRef _model;
-  ReasoningEffort _effort;
+  /// Модель, усилие, режим и агент сессии и порядок их смены.
+  late final SessionOptions _options;
 
   /// Канонический `cwd`: по нему выбирается снимок конфигурации сессии.
   final String canonicalCwd;
@@ -3288,35 +3259,14 @@ final class _Session implements AgentSession {
   @override
   ModelCatalog get models => _catalog;
 
-  /// Функция модели сессии: у сессии в корне — применённого снимка, у сессии
-  /// папки с портом — её тройки (D21).
-  final StreamFunction Function() _streamOf;
-
   /// Конфигурация этой сессии: у сессии в корне — по применённому снимку
   /// (`forSessionCwd`), у сессии папки с портом — её собственный `CoreConfig`
   /// из тройки (D21), он не меняется до закрытия.
   final CoreConfig Function() _settingsOf;
 
-  /// Функция модели прежнего снимка, закреплённая за сессией, чья модель
-  /// исчезла из каталога (D8, «Модель сессии исчезла из каталога»).
-  StreamFunction? _pinnedStream;
-
-  /// Модель, о которой уже записано `config.reload.model_orphaned`: одна
-  /// запись на сессию и модель.
-  final _orphanLogged = <String>{};
-
   /// Сессия возвращена вызывающему; до этого перезагрузка её не уведомляет.
   bool _handedOut = false;
 
-  /// Вызов функции модели шага: закреплённая или текущая.
-  AssistantMessageEventStream _streamNow(
-    ModelRef model,
-    LlmContext context, {
-    CancelToken? cancel,
-  }) => (_pinnedStream ?? _streamOf())(model, context, cancel: cancel);
-
-  /// Новая модель, которую идущий ход получит на границе шага.
-  ModelRef? _pendingModel;
   final Agent _agent;
   final PermissionPolicy _policy;
   final ToolServices _tools;
@@ -3336,9 +3286,6 @@ final class _Session implements AgentSession {
   /// Сжатие контекста: оценка, якорь и точки срабатывания.
   late final SessionCompaction _compaction;
 
-  /// Сборка системного промпта для нового режима.
-  final String Function(String cwd, ModeId mode, AgentDefinition? agent)
-  _compose;
   final _live = StreamController<AgentEvent>.broadcast(sync: true);
   final _turn = <AgentEvent>[];
   TurnEnded? _ended;
@@ -3347,167 +3294,28 @@ final class _Session implements AgentSession {
   bool _titled;
 
   @override
-  ModeId get mode => _mode;
+  ModeId get mode => _options.mode;
 
   @override
-  ModelRef get model => _model;
+  ModelRef get model => _options.model;
 
   @override
-  ReasoningEffort get effort => _effort;
-
-  /// Очередь смен конфигурации: хвост предыдущей смены (см. [_serial]).
-  Future<void> _configTail = Future<void>.value();
-
-  /// Номер последней смены конфигурации (для [ConfigChangeResult.changeId]).
-  var _changeSeq = 0;
-
-  /// Выполняет смену конфигурации строго после всех ранее начатых.
-  ///
-  /// Почему: `setMode`, `setModel`, `setEffort` и `setAgent` читают состояние
-  /// сессии, делают `await` на запись журнала и только потом дописывают
-  /// результат; два параллельных вызова (два запроса клиента) перемешивались
-  /// и портили базу агента и режим (ревью итерации 3). Очередь делает итог
-  /// параллельных вызовов равным последовательному, а `next*`/`base`
-  /// вычисляются уже под очередью.
-  ///
-  /// Сбой операции возвращается её вызывающему и не блокирует хвост. Вызов
-  /// изнутри операции (вложенный `setMode`) запрещён: внутри используются
-  /// `_applyMode`/`_changeModel`, иначе очередь ждала бы сама себя.
-  Future<T> _serial<T>(Future<T> Function(int changeId) operation) {
-    final changeId = ++_changeSeq;
-    final run = _configTail.then((_) {
-      // Закрытие дожидается начатой смены, а стоявшие в очереди отклоняются.
-      if (_closed) {
-        throw StateError('the session is closed');
-      }
-      return operation(changeId);
-    });
-    _configTail = run.then<void>((_) {}, onError: (_) {});
-    return run;
-  }
+  ReasoningEffort get effort => _options.effort;
 
   @override
-  Future<ConfigChangeResult> setModel(ModelId id) => _serial((changeId) async {
-    final model =
-        _catalog.resolve(id, effort: _effort) ??
-        (throw ArgumentError.value(id.value, 'id', 'not in the model catalog'));
-    await _changeModel(model);
-    // После `model_change` внутри той же `_serial`: две быстрые смены пишут
-    // память в порядке операций (D6, «Гонки»).
-    await rememberLastModel(_services.lastModel, model, _logger, this.id);
-    return ConfigChangeResult(changeId: changeId, model: model);
-  });
-
-  /// Каталог моделей заменён перезагрузкой (D8, «Модель сессии исчезла из
-  /// каталога»). Модель, бывшая в прежнем каталоге и пропавшая из нового,
-  /// остаётся модели сессии, а сессия закрепляется за функцией модели прежнего
-  /// снимка до смены модели; `config.reload.model_orphaned` пишется один раз
-  /// на сессию и модель. Модель вернулась в каталог — закрепление снимается.
-  void _afterCatalogReplaced(_Applied before, _Applied after) {
-    final id = ModelId('${_model.provider}/${_model.id}');
-    if (after.catalog.resolve(id) != null) {
-      _pinnedStream = null;
-      return;
-    }
-    if (_pinnedStream == null && before.catalog.resolve(id) != null) {
-      _pinnedStream = before.stream;
-    }
-    if (_pinnedStream != null && _orphanLogged.add(id.value)) {
-      _logger.log(
-        LogLevel.info,
-        'config.reload.model_orphaned',
-        fields: {'session_id': this.id.value, 'model': id.value},
-      );
-    }
-  }
-
-  Future<void> _changeModel(ModelRef model) async {
-    // Явная смена модели возвращает сессию на текущую функцию модели.
-    _pinnedStream = null;
-    _apply(model);
-    await _writer.append(
-      (id, parent, at) => AgentRuntimeImpl._modelChange(id, parent, at, model),
-    );
-  }
+  String get agent => _options.agentName;
 
   @override
-  Future<void> setEffort(ReasoningEffort effort) => _serial((_) async {
-    _effort = effort;
-    _apply(
-      _catalog.resolve(
-            ModelId('${_model.provider}/${_model.id}'),
-            effort: effort,
-          ) ??
-          AgentRuntimeImpl._withEffort(
-            _model,
-            _model.supportsReasoning ? effort : null,
-          ),
-    );
-    await _writer.append(
-      (id, parent, at) => ConfigChangeRecord(
-        id: id,
-        parentId: parent,
-        timestamp: at,
-        optionId: 'effort',
-        value: effort.name,
-      ),
-    );
-  });
+  Future<ConfigChangeResult> setModel(ModelId id) => _options.setModel(id);
 
-  /// Модель следующего хода — сразу, идущего — на границе шага.
-  void _apply(ModelRef model) {
-    _model = model;
-    _agent.config = _agent.config.copyWith(model: model);
-    if (_agent.isRunning) {
-      _pendingModel = model;
-    } else if (_recheckSubagents(model)) {
-      // Между ходами набор схем меняется сразу (D40).
-      _agent.tools = _visibleTools();
-    }
-  }
+  @override
+  Future<void> setEffort(ReasoningEffort effort) => _options.setEffort(effort);
 
-  /// Граница шага: новая модель и новый набор MCP-инструментов действуют со
-  /// следующего запроса, внутри пакета вызовов набор не меняется (D6).
-  Future<StepUpdate?> _takeStepUpdate() async {
-    final model = _pendingModel;
-    _pendingModel = null;
-    final agentChanged = _agentPending;
-    _agentPending = false;
-    _flushPendingPolicyMode();
-    final mcpChanged = _applyMcpUpdate();
-    // Окно зависит и от модели, и от `compaction.context_window_cap`, поэтому
-    // пересчёт — на каждой границе шага (D40).
-    final subagentsChanged = _recheckSubagents(model ?? _model);
-    if (model == null && !mcpChanged && !agentChanged && !subagentsChanged) {
-      return null;
-    }
-    // Схемы и промпт встают вместе: после выбора агента или обновления MCP-
-    // инструментов модель видит согласованный набор (D11, D6).
-    final toolsChanged = mcpChanged || agentChanged || subagentsChanged;
-    return StepUpdate(
-      model: model,
-      tools: toolsChanged ? _visibleTools() : null,
-      systemPrompt: toolsChanged ? _agent.systemPrompt : null,
-    );
-  }
+  @override
+  Future<ConfigChangeResult> setMode(ModeId mode) => _options.setMode(mode);
 
-  /// Забирает ожидающее обновление MCP-инструментов: реестр сессии, набор
-  /// агента и системный промпт (секция `mcp`, §11.5).
-  bool _applyMcpUpdate() {
-    if (!_mcpUpdates.takeUpdate()) {
-      return false;
-    }
-    _syncAgentTools();
-    return true;
-  }
-
-  /// Набор инструментов и системный промпт агента — по текущему реестру
-  /// сессии: меняются вместе, иначе модель увидит несогласованный набор.
-  void _syncAgentTools() {
-    _agent
-      ..tools = _visibleTools()
-      ..systemPrompt = _compose(cwd, _mode, _activeAgent);
-  }
+  @override
+  Future<ConfigChangeResult> setAgent(String name) => _options.setAgent(name);
 
   @override
   Stream<AgentEvent> get events => Stream.multi((controller) {
@@ -3565,12 +3373,7 @@ final class _Session implements AgentSession {
     _tools.approvalWait.reset();
     _refreshSettings();
     _ended = null;
-    // Выбор агента между ходами уже в `_agent`; отложенный флаг прошлого хода
-    // не нужен.
-    _agentPending = false;
-    _flushPendingPolicyMode();
-    // Между ходами изменение набора применяется перед началом хода (D6).
-    _applyMcpUpdate();
+    _options.beginTurn();
     final message = _promptExpander.expand(content);
     // Уведомления о задачах — перед словами пользователя, в том же ходе (D8).
     final leading = _jobNotices?.takeLeading() ?? const [];
@@ -3645,266 +3448,6 @@ final class _Session implements AgentSession {
   }
 
   @override
-  Future<ConfigChangeResult> setMode(ModeId mode) => _serial((changeId) async {
-    await _applyMode(mode, changeId, deferPolicy: false);
-    return ConfigChangeResult(changeId: changeId, mode: mode);
-  });
-
-  /// Режим политики, который выбор агента во время хода применит на границе
-  /// шага: вызовы текущего пакета решаются прежним режимом (D11).
-  ModeId? _pendingPolicyMode;
-
-  /// Ставит режим сессии. Сам режим и промпт меняются сразу; режим политики —
-  /// сразу для [setMode] (спека: «со следующего вызова инструмента») и на
-  /// границе шага для выбора агента во время хода ([deferPolicy]).
-  Future<void> _applyMode(
-    ModeId mode,
-    int changeId, {
-    required bool deferPolicy,
-  }) async {
-    _mode = mode;
-    if (deferPolicy && _agent.isRunning) {
-      _pendingPolicyMode = mode;
-    } else {
-      _pendingPolicyMode = null;
-      _policy.mode = mode;
-    }
-    // Режим plan добавляет свою секцию: промпт меняется со следующего хода.
-    _agent.systemPrompt = _compose(cwd, mode, _activeAgent);
-    await _sessionEvent(ModeChanged(id, mode: mode, changeId: changeId));
-  }
-
-  void _flushPendingPolicyMode() {
-    _enforcedAgent = _activeAgent;
-    if (_pendingPolicyMode case final mode?) {
-      _policy.mode = mode;
-      _pendingPolicyMode = null;
-    }
-  }
-
-  @override
-  String get agent => _activeAgent?.name ?? defaultAgentName;
-
-  /// Схемы сессии за вычетом инструментов вне набора агента (CFG-7, D11).
-  List<AgentTool> _visibleTools() => [
-    for (final tool in _registry.tools)
-      if ((_activeAgent?.allowsTool(tool.name) ?? true) &&
-          (tool.name != 'agent' || _subagentsShown))
-        tool,
-  ];
-
-  /// `agent` показан модели: окно текущей модели не меньше порога (D40).
-  /// Пересчитывается на границе шага при смене модели; работающие дети не
-  /// прерываются.
-  var _subagentsShown = true;
-
-  /// Перезагрузка конфигурации могла изменить `compaction.context_window_cap`
-  /// и с ним окно (D40): между ходами набор схем меняется сразу, во время
-  /// хода — на границе шага (`_takeStepUpdate` пересчитывает каждый шаг).
-  void _afterSettingsReloaded() {
-    if (!_agent.isRunning && _recheckSubagents(_model)) {
-      _agent.tools = _visibleTools();
-    }
-  }
-
-  /// Новое значение видимости `agent` для модели [model] с логом перехода;
-  /// `true` — набор схем изменился.
-  bool _recheckSubagents(ModelRef model) {
-    if (_registry.lookup('agent') == null) {
-      return false;
-    }
-    final ok = subagentWindowOk(
-      model,
-      _settingsOf().compaction.contextWindowCap,
-    );
-    if (ok == _subagentsShown) {
-      return false;
-    }
-    _subagentsShown = ok;
-    _logger.log(
-      LogLevel.info,
-      ok ? 'subagent.available' : 'subagent.unavailable',
-      fields: {
-        'session_id': id.value,
-        if (!ok) 'reason': 'context_window',
-        'window': effectiveContextWindow(
-          model,
-          cap: _settingsOf().compaction.contextWindowCap,
-        ),
-        'min_window': CompactionSettings.minSubagentContextWindow,
-      },
-    );
-    return true;
-  }
-
-  /// Текст отказа для инструмента реестра, которого нет в наборе агента;
-  /// `null` — инструмент не отфильтрован агентом (его просто нет).
-  String? _unavailableText(String toolName) {
-    final active = _enforcedAgent;
-    if (active == null ||
-        active.allowsTool(toolName) ||
-        _registry.lookup(toolName) == null) {
-      return null;
-    }
-    return 'Tool not available for agent ${active.name}: $toolName';
-  }
-
-  @override
-  Future<ConfigChangeResult> setAgent(String name) =>
-      _serial((changeId) => _setAgentNow(name, changeId));
-
-  Future<ConfigChangeResult> _setAgentNow(String name, int changeId) async {
-    if (_closed) {
-      throw StateError('the session is closed');
-    }
-    final AgentDefinition? target;
-    if (name == defaultAgentName) {
-      target = null;
-    } else {
-      target =
-          agents.where((a) => a.name == name).firstOrNull ??
-          (throw ArgumentError.value(
-            name,
-            'name',
-            'not an agent of the session',
-          ));
-    }
-    if (target?.name == _activeAgent?.name) {
-      return ConfigChangeResult(changeId: changeId);
-    }
-    // База запоминается только при переходе из `default`; `default` её
-    // возвращает и забывает (D11).
-    final base = _agentBase ?? (mode: _mode, model: _model);
-    final wantedMode = target?.mode;
-    // Пол режима — режим конфигурации, а не текущий: пользователь мог сам
-    // перейти в `accept-edits`, и агент `accept-edits` не должен отказывать;
-    // но смягчить режим ниже конфига выбор агента не может (OQ3).
-    final modeApplied = wantedMode == null || wantedMode.fitsFloor(_modeFloor);
-    final nextMode = target == null || !modeApplied || wantedMode == null
-        ? base.mode
-        : wantedMode;
-    // Ссылка пересобирается с усилием сессии: база из журнала хранится без
-    // него (§2.12.3).
-    final wanted = target?.model ?? base.model;
-    final nextModel =
-        _catalog.resolve(
-          ModelId('${wanted.provider}/${wanted.id}'),
-          effort: _effort,
-        ) ??
-        wanted;
-
-    // Состояние агента ставится до первого `await`: идущий ход получит его на
-    // ближайшей границе шага, а не вперемешку с записью журнала.
-    _activeAgent = target;
-    if (!_agent.isRunning) {
-      _enforcedAgent = target;
-    }
-    _agentBase = target == null ? null : base;
-    _agentPending = _agent.isRunning;
-    _agent
-      ..tools = _visibleTools()
-      ..systemPrompt = _compose(cwd, _mode, target);
-    // Запись выбора идёт раньше `model_change`/`mode_change`: по ней
-    // `loadSession` находит базу — режим и модель до этой записи (D11).
-    await _writer.append(
-      (id, parent, at) => ConfigChangeRecord(
-        id: id,
-        parentId: parent,
-        timestamp: at,
-        optionId: 'agent',
-        value: name,
-      ),
-    );
-    final modelChanged =
-        nextModel.provider != _model.provider || nextModel.id != _model.id;
-    if (modelChanged) {
-      await _changeModel(nextModel);
-    }
-    final modeChanged = nextMode != _mode;
-    if (modeChanged) {
-      // Режим политики — со следующего шага: остальные вызовы пакета решаются
-      // прежним режимом (D11).
-      await _applyMode(nextMode, changeId, deferPolicy: true);
-    }
-    if (!modeApplied) {
-      _logger.log(
-        LogLevel.warning,
-        'agent.mode.not_applied',
-        fields: {
-          'session_id': id.value,
-          'agent': name,
-          'mode': wantedMode!.value,
-          'floor': _modeFloor.value,
-        },
-      );
-    }
-    _logger.log(
-      LogLevel.info,
-      'agent.selected',
-      fields: {
-        'session_id': id.value,
-        'agent': name,
-        'source': target?.source,
-        'model': '${_model.provider}/${_model.id}',
-        'mode': _mode.value,
-        'mode_applied': modeApplied,
-        'tools': _visibleTools().length,
-      },
-    );
-
-    return ConfigChangeResult(
-      changeId: changeId,
-      mode: modeChanged ? nextMode : null,
-      model: modelChanged ? nextModel : null,
-    );
-  }
-
-  /// Возвращает агента журнала при `loadSession` (D11, D14): режим и модель
-  /// восстановлены из собственных записей, здесь только состояние агента.
-  ///
-  /// База режима зажимается полом конфигурации (fail-closed): конфигурацию
-  /// могли ужесточить после записи, и возврат к `default` не должен дать
-  /// режим мягче пола. Пропавшее определение пишет в журнал
-  /// `config_change {agent: default}` (как `session.model.not_restored`):
-  /// иначе поздний `loadSession` считал бы базу от устаревшего перехода.
-  Future<void> _restoreAgent(
-    String? name, {
-    required ModeId baseMode,
-    required ModelRef baseModel,
-  }) async {
-    if (name == null || name == defaultAgentName) {
-      return;
-    }
-    final definition = agents.where((a) => a.name == name).firstOrNull;
-    if (definition == null) {
-      _logger.log(
-        LogLevel.warning,
-        'agent.definition.missing',
-        fields: {'session_id': id.value, 'agent': name},
-      );
-      await _writer.append(
-        (id, parent, at) => ConfigChangeRecord(
-          id: id,
-          parentId: parent,
-          timestamp: at,
-          optionId: 'agent',
-          value: defaultAgentName,
-        ),
-      );
-      return;
-    }
-    _activeAgent = definition;
-    _enforcedAgent = definition;
-    _agentBase = (
-      mode: baseMode.fitsFloor(_modeFloor) ? baseMode : _modeFloor,
-      model: baseModel,
-    );
-    _agent
-      ..tools = _visibleTools()
-      ..systemPrompt = _compose(cwd, _mode, definition);
-  }
-
-  @override
   List<JobRecord> get jobRecords => latestJobRecords(_writer.snapshot);
 
   @override
@@ -3955,7 +3498,7 @@ final class _Session implements AgentSession {
     await _builtin.stateWork;
     // Начатая смена конфигурации доходит до конца (запись журнала), стоявшие
     // за ней получают StateError.
-    await _configTail;
+    await _options.settled;
     // Идущая смена серверов доходит до конца, иначе её новые процессы
     // остались бы без владельца.
     await _mcpUpdates.work;
@@ -3999,10 +3542,11 @@ final class _Session implements AgentSession {
   /// История и план из журнала после ремонта (§8.7).
   ///
   /// Транскрипт здесь не ставится: его вместе с якорем сжатия принимает
-  /// [SessionCompaction.adoptLoaded] после `_restoreAgent` (D5, R3). Список
-  /// задач восстанавливается из ветки журнала без публикации и без записи
-  /// (`agent-core/17-16-task-list.md` §17.16.6, TSK-6, D29): клиент получит его
-  /// реплеем. Возвращает проекцию журнала для [SessionCompaction.adoptLoaded].
+  /// [SessionCompaction.adoptLoaded] после [SessionOptions.restoreAgent] (D5,
+  /// R3). Список задач восстанавливается из ветки журнала без публикации и без
+  /// записи (`agent-core/17-16-task-list.md` §17.16.6, TSK-6, D29): клиент
+  /// получит его реплеем. Возвращает проекцию журнала для
+  /// [SessionCompaction.adoptLoaded].
   Future<LlmContextProjection> _restoreHistory() async {
     final snapshot = _writer.snapshot;
     final projection = buildLlmContext(
@@ -4182,41 +3726,6 @@ final class _Session implements AgentSession {
   static bool _hasTitle(SessionSnapshot snapshot) => pathToLeaf(
     snapshot,
   ).any((r) => r is SessionInfoRecord && (r.title?.isNotEmpty ?? false));
-}
-
-/// Запись явного выбора в порт последней модели (design.md change
-/// `optional-default-model`, D6).
-///
-/// Почему отдельная функция: три точки (`createSession(spec.model)`,
-/// `loadSession(model:)`, `setModel`) пишут одинаково, и сбой памяти не должен
-/// ломать ни одну из них (приоритет 4: модель сессии уже в журнале).
-///
-/// Как использовать: вызывать после записи `model_change` в журнал; [port]
-/// `null` — память не подключена, вызов ничего не делает. Сбой перехватывается
-/// и логируется `model.last_used.write_failed {session_id, reason}` с именем
-/// типа ошибки, без её текста (путь или секрет в сообщении); наружу ничего не
-/// бросается.
-Future<void> rememberLastModel(
-  LastModelStore? port,
-  ModelRef model,
-  Logger logger,
-  SessionId sessionId,
-) async {
-  if (port == null) {
-    return;
-  }
-  try {
-    await port.write(ModelId('${model.provider}/${model.id}'));
-  } on Object catch (error) {
-    logger.log(
-      LogLevel.warning,
-      'model.last_used.write_failed',
-      fields: {
-        'session_id': sessionId.value,
-        'reason': error.runtimeType.toString(),
-      },
-    );
-  }
 }
 
 /// Итог ограниченной фазы открытия сессии (`_boundedPhase`): исчерпывающий

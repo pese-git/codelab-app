@@ -335,7 +335,7 @@ heal()
 
 ```text
 setMode(mode) / setModel(id) / setEffort(effort) / setAgent(name)
-  // core/runtime/agent_runtime.dart: _Session.setMode, setModel, setEffort, setAgent
+  // core/runtime/session_options.dart: SessionOptions.setMode, setModel, setEffort, setAgent
   1. serial(...)                                   // очередь смен: по одной
   2. setMode:   policy.mode = mode; systemPrompt пересобран; emit ModeChanged   // писатель: mode_change
      setModel:  model = catalog.resolve(id) или ArgumentError; apply(model); append(model_change); rememberLastModel
@@ -714,7 +714,7 @@ a2c {"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"cwd does not exist
 | субагент `running` после падения | итоговая запись `subagent` со статусом `failed`, причина `interrupted`; журнал потомка лечится рекурсивно до глубины 3 | `session_recovery.dart`: `heal`, `_healChild` |
 | журнал потомка не открывается при реплее | лог `subagent.replay_failed`; `session/load` не падает | `replay_tree.dart` |
 | модель журнала не в каталоге | модель из конфигурации, лог `session.model.not_restored`, новая `model_change` | `agent_runtime.dart`: `loadSession` |
-| определение агента из журнала пропало | лог `agent.definition.missing`, запись `config_change{agent: default}` | `agent_runtime.dart`: `_restoreAgent` |
+| определение агента из журнала пропало | лог `agent.definition.missing`, запись `config_change{agent: default}` | `session_options.dart`: `restoreAgent` |
 | сессию открыли в другой папке | запись `custom codelab.cwd_changed {from, to}`; заголовок не меняется | `agent_runtime.dart`: `loadSession` |
 | сбой записи в журнал | ход завершается `failed`, `AgentError(cls: storage)`; до следующего хода писатель молчит; лог `session.append.failed` | `session_writer.dart`: `_guard` |
 | сбой файловой операции | дескриптор закрывается, следующая операция открывает файл заново | `jsonl_session_store.dart`: `_guard` |
@@ -817,7 +817,7 @@ a2c {"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"cwd does not exist
 
 ### Новая операция управления
 
-1. Метод сессии в `AgentSession` и реализация в `_Session` с очередью `_serial`.
+1. Метод сессии в `AgentSession` и реализация в `SessionOptions` под очередью `_serial`; `_Session` только передаёт вызов.
 2. Запись в журнал: смена выбора пишется записью `config_change` с новым `optionId`; `loadSession` читает её из `LlmContextProjection.config`.
 3. Событие и проекция в ACP (`acp/event_projection.dart`) и ветка в `_setConfigOption`; если опция видна клиенту, она входит в `configOptions` (`acp/config_options.dart`).
 4. Слэш-команда — `BuiltinName`, `BuiltinCommands.declare`, `match`; имя не должно пересекаться с `reservedCommandNames`.

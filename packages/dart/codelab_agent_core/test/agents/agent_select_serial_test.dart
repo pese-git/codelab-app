@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:codelab_agent_core/codelab_agent_core.dart';
@@ -6,6 +7,7 @@ import 'package:test/test.dart';
 import '../host/core_harness.dart';
 import '../mcp/fake_mcp_connector.dart';
 import '../permissions/fake_gate.dart';
+import '../session/recording_store.dart';
 import '../support/models.dart';
 import '../tools/fake_shell.dart';
 import '../tools/fake_tools.dart';
@@ -17,6 +19,17 @@ final _other = ModelRef(
   baseUrl: Uri.parse('http://localhost:8080/v1'),
   contextWindow: 32000,
   maxOutputTokens: 4096,
+);
+
+/// Модель агента с рассуждением: усилие сессии в ссылке видно только у неё.
+final _reasoner = ModelRef(
+  provider: 'test',
+  id: 'reasoner',
+  api: ProviderApi.openaiChat,
+  baseUrl: Uri.parse('http://localhost:8080/v1'),
+  contextWindow: 32000,
+  maxOutputTokens: 4096,
+  supportsReasoning: true,
 );
 
 MarkdownFile _agentFile(
@@ -67,6 +80,7 @@ void main() {
     Map<HostCapability, CapabilityState> narrow = noExec,
     FakeGate? useGate,
     McpConnector? mcp,
+    SessionStore? sessions,
   }) {
     gate = useGate ?? FakeGate();
     env = MemoryExecutionEnv(cwd: '/proj');
@@ -74,9 +88,9 @@ void main() {
       baseEnv: baseEnv ?? env,
       narrow: narrow,
       gate: gate,
-      sessions: store,
+      sessions: sessions ?? store,
       steps: steps,
-      models: FixedModelCatalog([testModel, _other]),
+      models: FixedModelCatalog([testModel, _other, _reasoner]),
       permissions: permissions,
       mcp: mcp,
       projectFiles: _Port(agents),
@@ -160,6 +174,24 @@ void main() {
       expect(session.mode, ModeId.plan);
     });
 
+    test(
+      'the model of a chosen agent gets the effort of the session',
+      () async {
+        final h = build([
+          _agentFile('thinker', extra: {'model': 'test/reasoner'}),
+        ]);
+        final session = await h.core.runtime.createSession(
+          SessionSpec(cwd: '/proj'),
+        );
+        await session.setEffort(ReasoningEffort.high);
+
+        await session.setAgent('thinker');
+
+        expect(session.model.id, 'reasoner');
+        expect(session.model.reasoningEffort, ReasoningEffort.high);
+      },
+    );
+
     test('a failed call does not block the queue', () async {
       final h = build([_reviewer]);
       final session = await h.core.runtime.createSession(
@@ -193,6 +225,37 @@ void main() {
       await expectLater(second, throwsStateError);
       await closing;
       expect(session.mode, ModeId.ask);
+    });
+  });
+
+  group('close and the journal', () {
+    test('close does not finish while the record of a started change is '
+        'being written', () async {
+      final recording = RecordingStore(store);
+      final h = build([_reviewer], sessions: recording);
+      final session = await h.core.runtime.createSession(
+        SessionSpec(cwd: '/proj'),
+      );
+      final gate = Completer<void>();
+      recording
+        ..appendGate = gate.future
+        ..gateWhen = (record) => record is ConfigChangeRecord;
+
+      final change = session.setEffort(ReasoningEffort.high);
+      await pumpEventQueue();
+      expect(recording.waiting, 1);
+      var closed = false;
+      final closing = session.close().then((_) => closed = true);
+      await pumpEventQueue();
+
+      expect(closed, isFalse);
+      gate.complete();
+      await change;
+      await closing;
+      expect(
+        records(session.id).where((r) => r['optionId'] == 'effort'),
+        hasLength(1),
+      );
     });
   });
 
@@ -394,6 +457,39 @@ void main() {
       await session.prompt([const TextContent('go')]);
 
       expect(await env.readText('/proj/a.txt'), isA<Err<String, FileError>>());
+    });
+
+    test('setMode after setAgent in the same turn wins: the step boundary '
+        'does not bring the mode of the agent back', () async {
+      late final AgentSession session;
+      final trigger = FakeTool(
+        'mcp__github__issue',
+        executionMode: ToolExecutionMode.sequential,
+        onExecute: (_, _) async {
+          await session.setAgent('planner');
+          await session.setMode(ModeId.standard);
+          return const ToolExecutionResult([TextContent('issue read')]);
+        },
+      );
+      final h = build(
+        [
+          _agentFile('planner', extra: {'mode': 'plan'}),
+        ],
+        mcp: FakeMcpConnector(toolsOf: (_) => [trigger]),
+        steps: [
+          callStep('c1', 'mcp__github__issue', const {}),
+          callStep('c2', 'write', {'path': 'a.txt', 'content': 'x'}),
+          textStep('done'),
+        ],
+      );
+      session = await h.core.runtime.createSession(
+        SessionSpec(cwd: '/proj', mcpServers: [_stdio('github')]),
+      );
+
+      await session.prompt([const TextContent('go')]);
+
+      expect(session.mode, ModeId.standard);
+      expect(await env.readText('/proj/a.txt'), isA<Ok<String, FileError>>());
     });
 
     test('a pending mode of a turn that ended without another step is '

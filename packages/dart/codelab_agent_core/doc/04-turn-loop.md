@@ -193,16 +193,16 @@ flowchart TD
 
 | Поле | Тип | Что ставит сессия |
 |---|---|---|
-| `stream` | `StreamFunction` | вызов `_streamNow`: функция модели читается заново на каждом шаге из применённого снимка конфигурации ([глава 5](05-llm.md)) |
+| `stream` | `StreamFunction` | вызов `SessionOptions.stream`: функция модели читается заново на каждом шаге из применённого снимка конфигурации ([глава 5](05-llm.md)) |
 | `executor` | `ToolExecutor` | `ToolCallExecutor` с реестром, окружением и очередью путей сессии |
 | `beforeToolCall` | `List<BeforeToolCallHook>` | `[0]` — политика разрешений `policy.asHook`, дальше хуки хоста (`PERM-1`, [глава 7](07-permissions.md)); последним у ACP-хоста — `markInProgress` |
 | `afterToolCall` | `List<AfterToolCallHook>` | хуки хоста |
-| `prepareNextStep` | `PrepareNextStepHook` | `_takeStepUpdate`: новая модель, обновление MCP-инструментов, выбор агента применяются со следующего запроса |
+| `prepareNextStep` | `PrepareNextStepHook` | `SessionOptions.takeStepUpdate`: новая модель, обновление MCP-инструментов, выбор агента применяются со следующего запроса |
 | `estimateTokens`, `emergencyCompact` | оценка и аварийное сжатие | только при capability `compaction` |
 | `contextEstimator`, `compaction`, `contextWindowCap` | заполнение контекста в `StepEnded.context` | оценщик всегда, порог автосжатия — при `compaction` |
 | `budget`, `approvalWait`, `subagentUsage`, `onOwnUsage`, `ancestorBudget` | бюджет | из конфигурации и менеджера субагентов |
 
-Хук `prepareNextStep` стоит на границе шага, и именно поэтому смена модели во время хода (`session/set_config_option`) не прерывает идущий запрос: сессия запоминает `_pendingModel`, а цикл применяет её после `StepEnded`. Хуки `beforeToolCall` и `afterToolCall` — расширение «хук» из [главы 11](11-extending.md): первый вернувший `Block` останавливает цепочку, и вызов получает результат-ошибку.
+Хук `prepareNextStep` стоит на границе шага, и именно поэтому смена модели во время хода (`session/set_config_option`) не прерывает идущий запрос: `SessionOptions` (`lib/src/runtime/session_options.dart`) запоминает `_pendingModel`, а цикл применяет её после `StepEnded`. Хуки `beforeToolCall` и `afterToolCall` — расширение «хук» из [главы 11](11-extending.md): первый вернувший `Block` останавливает цепочку, и вызов получает результат-ошибку.
 
 ## События
 

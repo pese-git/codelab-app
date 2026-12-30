@@ -78,7 +78,7 @@ T5. if settings.subagents.enabled:
         manager = SubagentManager(tree: SubagentTree(limits: () => settings.subagents), …)
         registry.register(SubagentTool(manager, types, maxDepth: снимок max_depth,
                                        maxConcurrent: settings.subagents.maxConcurrent))
-T6. // runtime/agent_runtime.dart: _visibleTools, _recheckSubagents
+T6. // runtime/session_options.dart: _visibleTools, _recheckSubagents
     на каждом шаге: схема `agent` уходит модели, только если
     effectiveContextWindow(model, cap) >= CompactionSettings.minSubagentContextWindow (32768)
     // subagents/child_tools.dart: subagentWindowOk
@@ -622,7 +622,7 @@ tool_call_update  call_1 status=completed content=[text "<тело отчёта 
 | Потомок просит разрешение, у корня нет gate | отказ `no approval interface is available` (`PERM-5`) | `_runLeased` (L4) |
 | Несколько вопросов потомков одновременно | очередь по одному, остальные ждут; отмена ждущего снимает вопрос без кадра | `SubagentQuestionQueue` |
 | Окно модели потомка меньше 32 768 | `agent` не входит в его набор, лог `subagent.unavailable` | `subagentWindowOk`, `selectChildTools` |
-| Окно модели родителя меньше 32 768 | схема `agent` скрыта на шаге, лог `subagent.unavailable`; вернётся при смене модели (`subagent.available`) | `_recheckSubagents`, `_visibleTools` |
+| Окно модели родителя меньше 32 768 | схема `agent` скрыта на шаге, лог `subagent.unavailable`; вернётся при смене модели (`subagent.available`) | `SessionOptions._recheckSubagents`, `_visibleTools` |
 | Глубина достигла `max_depth` | у потомка этой глубины нет `agent`; запуск глубже невозможен по построению | `selectChildTools` |
 | Ждущий детей родитель и `max_concurrent: 1` | слот возвращается дереву, потом родитель встаёт в очередь возвращающихся: взаимоблокировки нет (`SUB-23`) | `_waitBegan`, `_waitEnded`, `_resume` |
 | Потомок пытается изменить чужой пункт списка задач | отказ `Subagents may change only the status of their own tasks.` (`TSK-4`) | `SubagentTaskList.apply` |

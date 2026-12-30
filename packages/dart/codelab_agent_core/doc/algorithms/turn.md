@@ -110,9 +110,9 @@ P5.  _policy.clearTurnGrants()                           // разрешения
      _subagents?.beginTurn()
      _tools.approvalWait.reset()
 P6.  _refreshSettings()                                  // budget.* и compaction.* со следующего хода (CFG-16)
-P7.  _ended = null; _agentPending = false
-     _flushPendingPolicyMode()
-     _applyMcpUpdate()                                   // набор MCP-инструментов меняется только между ходами
+P7.  _ended = null
+     _options.beginTurn()                                // SessionOptions: отложенный режим политики и набор агента вступают в силу;
+                                                         // набор MCP-инструментов меняется только между ходами
 P8.  cancel?.onCancel.then(_agent.abort(cancel.reason))  // токен вызывающего отменяет ход
 P9.  message = _promptExpander.expand(content)           // навык /skill:, затем шаблон; иначе UserMessage(content)
 P9a. leading = _jobNotices?.takeLeading() ?? []          // уведомления о фоновых задачах, ещё не переданные в steer
@@ -412,7 +412,7 @@ flowchart TD
 
 **L21. Финальный гейт.** Хук `beforeFinalResponse` вернул бы `Accept`, `Revise(note)` (ещё один шаг с заметкой, не больше `maxResponseRevisions` = 2 раз) или `Hold(reason)` (в `TurnEnded.held` попадёт причина). В рантайме хук не регистрируется, поэтому гейт всегда `Accept` (`LOOP-13`). Ветки `Revise` и `Hold` в рантайме недостижимы.
 
-**L22. `prepareNextStep`.** Хук стоит на границе шага после `StepEnded`. Сессия подключает `_takeStepUpdate`: он возвращает `StepUpdate` с новой моделью (после `session/set_config_option` посреди хода), набором инструментов и системным промптом (после обновления MCP или смены агента) или `null`. `_apply` ставит их, и следующий запрос идёт с новыми значениями. Идущий запрос не прерывается. `StepEnded` публикуется до хука, поэтому смена модели видна в `ContextFill` только со следующего шага.
+**L22. `prepareNextStep`.** Хук стоит на границе шага после `StepEnded`. Сессия подключает `SessionOptions.takeStepUpdate`: он возвращает `StepUpdate` с новой моделью (после `session/set_config_option` посреди хода), набором инструментов и системным промптом (после обновления MCP или смены агента) или `null`. `_apply` ставит их, и следующий запрос идёт с новыми значениями. Идущий запрос не прерывается. `StepEnded` публикуется до хука, поэтому смена модели видна в `ContextFill` только со следующего шага.
 
 **L23–L24.** Отмену проверяют ещё раз на границе шага, затем опрашивают steering. Если опрос принёс ввод, цикл возвращается в L7 с `newInput = true` и делает ещё один шаг.
 
@@ -420,7 +420,7 @@ flowchart TD
 
 | Возможность цикла | Подключена в рантайме |
 |---|---|
-| `prepareNextStep` | да, `_takeStepUpdate` |
+| `prepareNextStep` | да, `SessionOptions.takeStepUpdate` |
 | `estimateTokens`, `emergencyCompact` | да, при включённой capability `compaction` |
 | `contextEstimator` | да, всегда |
 | `steering`, `followUp` | очереди `Agent` передаются в цикл, но `Agent.steer` и `Agent.followUp` из рантайма и ACP не вызываются: очереди всегда пусты |
@@ -593,7 +593,7 @@ SessionTitleChanged
 | Пустой ответ модели | подсказка и ещё шаг; после `emptyResponseRetries` повторов — видимая заметка и конец хода | L20, `_appendNudge`, `_appendEmptyNote` |
 | Исключение в хуке или подписчике | `AgentError(hook)`, `failed`; `TurnEnded` выходит всегда | L26 |
 | Сбой записи журнала | отмена токена `StorageFailure`, `AgentError(storage)`, ход `failed`, запись прекращается до следующего хода | `_guard`, `_onStorageFailure`, `_cancelledReason` |
-| Смена модели во время хода | запоминается как `_pendingModel`, применяется после `StepEnded` | `_apply`, `_takeStepUpdate` (L22) |
+| Смена модели во время хода | запоминается как `_pendingModel`, применяется после `StepEnded` | `SessionOptions._apply`, `takeStepUpdate` (L22) |
 | Смена MCP-серверов во время хода | откладывается до `TurnEnded`, затем `SessionMcpUpdates.startPending` | `setMcpServers`, P10 |
 | Сжатие после хода идёт, пришёл новый `prompt` | `prompt` ждёт конца сжатия | P1 |
 | Клиент отменил `prompt`, который ждёт сжатие | сжатие прерывается без записи, ход сразу заканчивается `cancelled` без запроса к модели; сообщение остаётся в журнале, сжатие повторится после следующего удачного хода | P1 |
