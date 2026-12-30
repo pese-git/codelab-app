@@ -25,7 +25,7 @@ import '../util/logger.dart';
 ///
 /// Как использовать: зовёт `AgentRuntimeImpl._open` после инструментов навыков
 /// и до `agent` — порядок схем входит в кэш промпта. Дочерние сессии идут
-/// другим путём (`_createChildSession`) и фона не получают (JOB-10). [emit]
+/// другим путём (`ChildSessionBuilder`) и фона не получают (JOB-10). [emit]
 /// зовётся только при запуске и завершении задач, когда сессия уже есть.
 JobManager? registerSessionJobs(
   ToolRegistry registry, {

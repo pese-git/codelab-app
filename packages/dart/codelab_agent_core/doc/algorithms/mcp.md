@@ -463,7 +463,7 @@ return rejected     // клиентов этих серверов закрыва
 ## Шаг 8. Как MCP попадает в системный промпт
 
 ```text
-// core/runtime/agent_runtime.dart: _systemPrompt; core/prompts/compose.dart: _sections
+// core/runtime/session_system_prompt.dart: composeSessionPrompt; core/prompts/compose.dart: _sections
 1. visible = имена инструментов реестра сессии, разрешённые набору агента (agent?.allowsTool)
 2. mcpServers:
      у агента не задан набор tools и это не субагент → mcp.summaries как есть

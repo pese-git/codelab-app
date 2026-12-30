@@ -8,8 +8,6 @@ import '../cancel/cancel_token.dart';
 import '../commands/builtin_commands.dart';
 import '../commands/command_template.dart';
 import '../commands/slash_command.dart';
-import '../compaction/estimate.dart';
-import '../compaction/settings.dart';
 import '../config/config_load_result.dart';
 import '../config/core_config.dart';
 import '../config/host_settings.dart';
@@ -23,26 +21,18 @@ import '../llm/stream_function.dart';
 import '../loop/agent.dart';
 import '../loop/agent_events.dart';
 import '../loop/loop_config.dart';
-import '../mcp/mcp_connector.dart';
 import '../mcp/mcp_server_config.dart';
 import '../mcp/mcp_status_port.dart';
-import '../mcp/mcp_tool_name.dart';
 import '../permissions/agent_config_paths.dart';
 import '../permissions/gate.dart';
 import '../permissions/modes.dart';
 import '../permissions/policy.dart';
-import '../project/project_context.dart';
-import '../skills/active_skills.dart' as active;
 import '../skills/skill_commands.dart';
 import '../skills/skill_catalog.dart';
-import '../skills/skills_config.dart'
-    show SkillsConfig, defaultSkillsCatalogMaxChars;
+import '../skills/skills_config.dart' show SkillsConfig;
 import '../subagents/child_tools.dart' show subagentWindowOk;
 import '../subagents/subagent_manager.dart';
 import '../subagents/subagent_model.dart';
-import '../subagents/subagent_tool.dart';
-import '../subagents/subagent_types.dart';
-import '../prompts/compose.dart';
 import '../session/ids.dart';
 import '../session/projections.dart';
 import '../session/records.dart';
@@ -55,14 +45,12 @@ import '../tools/agent_tool.dart';
 import '../jobs/job_manager.dart';
 import '../jobs/job_recovery.dart';
 import '../jobs/session_background_jobs.dart';
-import '../tools/builtin/exec.dart';
 import '../tools/builtin/read.dart';
 import '../tools/builtin/skill.dart';
 import '../tools/executor.dart';
 import '../tools/path_lock.dart';
 import '../tools/registry.dart';
 import '../tools/tasks/task_list.dart';
-import '../tools/tasks/task_tools.dart' show TaskUpdateTool;
 import '../usage/usage_ledger_keeper.dart';
 import '../usage/usage_ledger_report.dart';
 import '../usage/usage_report_text.dart';
@@ -70,8 +58,10 @@ import '../util/logger.dart';
 import '../host/host_profile.dart';
 import '../host/services.dart';
 import 'agent_session.dart';
+import 'child_session_builder.dart';
 import 'config_reload.dart';
 import 'config_reloader.dart';
+import 'core_agent_info.dart';
 import 'select_session_model.dart';
 import 'session_actions.dart';
 import 'session_builtin_turn.dart';
@@ -85,14 +75,8 @@ import 'session_mcp_updates.dart';
 import 'session_options.dart';
 import 'session_prompt_expander.dart';
 import 'session_recovery.dart';
-
-/// Кто пишет журналы этого ядра (поле `agent` заголовка, §8.2.1).
-const coreAgentVersion = '0.1.1';
-
-const coreAgentInfo = AgentInfo(
-  name: 'codelab-agent',
-  version: coreAgentVersion,
-);
+import 'session_subagents.dart';
+import 'session_system_prompt.dart';
 
 /// Хост запретил загрузку или изменение сессии [id] по папке из заголовка журнала.
 ///
@@ -477,260 +461,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
     );
     return model;
   }
-
-  /// Фабрика дочерней сессии субагента (`agent-core/17-3-subagents.md`
-  /// §17.3.3; design.md change `add-subagents-and-tasks`, D36 Т2, Т3, Т9,
-  /// Т10, Т11).
-  ///
-  /// Почему приватный метод рантайма: её вызывает только `SubagentManager`;
-  /// публичный интерфейс не получает метод без потребителя (`AGENTS.md`
-  /// §19). Часть `_open` переиспользуется (агент, писатель журнала, политика),
-  /// но без фаз загрузки файлов проекта, навыков и MCP: ребёнок получает
-  /// снимок каталога навыков и подключения родителя как есть.
-  ///
-  /// Для чего: набор инструментов — `selectChildTools` из схем текущего шага
-  /// родителя; политика — свои режим (`narrow` при каждом решении), общие
-  /// хранилище решений, правила и защищаемые пути корня, **без gate**
-  /// (вопрос — отказ `no approval interface is available`, D38, до
-  /// итерации 3); `ToolServices.tasks` — `SubagentTaskList` над списком
-  /// корня; журнал — `SessionStore.createChild`. Хуки хоста
-  /// `extraBeforeToolCall` корня стоят в цикле ребёнка последними (D48 п. 1,
-  /// ограничение D36 Т2 снято только для `before`-хуков).
-  ///
-  /// Вложенность (D45 Т2): если в наборе ребёнка есть `agent`, фабрика
-  /// создаёт ему менеджер на общем дереве слотов и свой `SubagentTool`; эту же
-  /// фабрику вызывает менеджер потомка для внуков.
-  Future<ChildSession> _createChildSession(
-    ChildSessionSpec spec, {
-    required SessionId rootId,
-    required String cwd,
-    required StreamFunction stream,
-    required CoreConfig settings,
-    required ModeId parentMode,
-    required PathResolver? pathResolver,
-    required SessionMcpServers mcp,
-    required ProjectContext? projectContext,
-  }) async {
-    final sub = spec.subagent;
-    final childId = newSessionId(services.clock, services.ids);
-    final logger = BoundLogger(spec.logger, {'session_id': childId.value});
-    final header = SessionHeader(
-      id: childId,
-      cwd: cwd,
-      created: services.clock.now(),
-      agent: coreAgentInfo,
-      metadata: {'profile': profile.name},
-      parent: SessionParent(
-        sessionId: sub.parentSessionId,
-        rootSessionId: rootId,
-        toolCallId: sub.parentToolCallId,
-        subagentId: sub.id,
-        agent: sub.type.name,
-        depth: sub.depth,
-      ),
-    );
-    final journalPath = await _store.createChild(header);
-    late final SessionWriter writer;
-    late final Agent agent;
-    final skills = spec.skills;
-    // Режим промпта — более строгий из режима родителя и типа на момент
-    // запуска: промпт стабилен ради кэша, а смена режима родителя посреди
-    // работы действует через политику (D36 Т3). У внука `parentMode` — режим
-    // промпта ребёнка, а не корня.
-    final typeMode = sub.type.mode;
-    final mode =
-        typeMode != null &&
-            (typeMode.softness ?? 99) < (parentMode.softness ?? 99)
-        ? typeMode
-        : parentMode;
-    // Ребёнку с `agent` в наборе — свой менеджер на общем дереве (D45 Т2).
-    SubagentManager? nested;
-    final rootTool = spec.tools.whereType<SubagentTool>().firstOrNull;
-    final nestedParent = spec.parent;
-    final tree = spec.tree;
-    if (rootTool != null && nestedParent != null && tree != null) {
-      nested = SubagentManager(
-        tree: tree,
-        limits: () => tree.config,
-        emit: (event) => agent.emit(event),
-        create: (nestedSpec) => _createChildSession(
-          nestedSpec,
-          rootId: rootId,
-          cwd: cwd,
-          stream: stream,
-          settings: settings,
-          parentMode: mode,
-          pathResolver: pathResolver,
-          mcp: mcp,
-          projectContext: projectContext,
-        ),
-        clock: services.clock,
-        logger: logger,
-        sessionId: childId,
-        rootSessionId: spec.rootSessionId ?? rootId,
-        // Бюджет ребёнка против его usage вместе с внуками, затем цепочка
-        // предков (D4, D45 Т5).
-        ownBudget: () => spec.budget,
-        upstreamBudget: spec.ancestorBudget,
-        link: spec.link,
-        parent: () => nestedParent.nestedFor(
-          tools: () => agent.tools,
-          model: () => spec.model,
-          mode: spec.mode,
-        ),
-      );
-    }
-    final registry = ToolRegistry();
-    for (final tool in spec.tools) {
-      // Фон — только у корня (JOB-10, D3): `job_*` в набор ребёнка не
-      // попадают (`selectChildTools`), а `exec` пересобирается здесь без
-      // `run_in_background`.
-      registry.register(
-        tool is ExecTool && tool.backgroundEnabled
-            ? ExecTool(
-                readOnlyRoots: tool.readOnlyRoots,
-                execInReadOnlyRoots: tool.execInReadOnlyRoots,
-              )
-            : tool is SubagentTool && nested != null
-            ? tool.nested(
-                manager: nested,
-                parentSessionId: childId,
-                logger: logger,
-                owner: sub,
-              )
-            : tool is TaskUpdateTool
-            // Детский вариант описания `task_update` (D46, п. 4).
-            ? TaskUpdateTool(forSubagent: true)
-            : tool is SkillTool && skills != null
-            // Свой `SkillTool`: повтор активации считается по журналу ребёнка
-            // (D34, «Только задача»); каталог — тот же снимок родителя.
-            ? SkillTool(
-                skills,
-                sessionId: childId,
-                activeSkills: () => active.activeSkills(
-                  writer.snapshot,
-                  skills,
-                  settings.skills,
-                ),
-              )
-            : tool,
-      );
-    }
-    final childPolicy = PermissionPolicy(
-      mode: mode,
-      gate: spec.gate,
-      rules: spec.rules,
-      extraDeniedTiers: spec.extraDeniedTiers,
-      decisions: spec.decisions,
-      logger: logger,
-      agentConfigPaths: spec.agentConfigPaths,
-      pathResolver: pathResolver,
-      modeOf: spec.mode,
-    );
-    final toolServices = ToolServices(
-      clock: services.clock,
-      logger: logger,
-      tasks: spec.tasks,
-    );
-    agent = Agent(
-      config: AgentLoopConfig(
-        sessionId: childId,
-        model: spec.model,
-        stream: stream,
-        executor: ToolCallExecutor(
-          registry: registry,
-          env: spec.env,
-          services: toolServices,
-          // Очередь путей корня: правки одного файла родителем и детьми
-          // упорядочены (TOOL-7).
-          locks: spec.locks,
-        ),
-        clock: services.clock,
-        ids: services.ids,
-        budget: spec.budget,
-        // Хуки хоста корня — последними после политики потомка, как у корня
-        // (§10.7, шаг 6; D48 п. 1). Вызов приходит с `id`-цепочкой D8 — тем же,
-        // что у запроса разрешения; префикс — отдельное значение
-        // `SubagentSpec.sessionChain`, строка id не разбирается (D45 Т3).
-        // `extraAfterToolCall` к потомкам не подключаются.
-        beforeToolCall: [
-          childPolicy.asHook(registry.lookup),
-          for (final hook in spec.hostBeforeToolCall)
-            _chainedHook(hook, sub.sessionChain),
-        ],
-        approvalWait: toolServices.approvalWait,
-        logger: logger,
-        onOwnUsage: (own) {
-          spec.onOwnUsage(own);
-          nested?.ownUsage = own;
-        },
-        ancestorBudget: spec.ancestorBudget,
-        // Usage внуков входит в `TurnEnded.usage` и бюджет ребёнка (D45 Т5).
-        subagentUsage: nested == null ? null : () => nested!.childrenUsage,
-      ),
-      systemPrompt: _systemPrompt(
-        cwd,
-        mode,
-        registry,
-        mcp,
-        projectContext,
-        skills: skills,
-        skillsCatalogMaxChars: settings.skills.catalogMaxChars,
-        subagent: (name: sub.type.name, body: sub.type.prompt, task: spec.task),
-      ),
-      tools: registry.tools,
-    );
-    writer = SessionWriter(
-      store: _store,
-      snapshot: SessionSnapshot.empty(header),
-      ids: services.ids,
-      clock: services.clock,
-      logger: logger,
-      onFailure: (error) => agent.abort(StorageFailure(error)),
-    );
-    // Писатель ребёнка — первый подписчик его агента (SES-8).
-    agent.subscribe(writer.handle);
-    await writer.append(
-      (id, parent, at) => modelChangeRecord(id, parent, at, spec.model),
-    );
-    await writer.append(
-      (id, parent, at) => ModeChangeRecord(
-        id: id,
-        parentId: parent,
-        timestamp: at,
-        modeId: mode.value,
-      ),
-    );
-    return ChildSession(
-      id: childId,
-      journalPath: journalPath,
-      agent: agent,
-      subagents: nested,
-      close: () async {
-        // Внуки останавливаются раньше сессии ребёнка (SUB-6).
-        await nested?.closeAll(const ShutdownCancel());
-        await agent.waitForIdle();
-        await _store.close(childId);
-      },
-    );
-  }
-
-  /// Оборачивает хук хоста корня для цикла потомка: вызов отдаётся с `id`
-  /// `<префикс>/<id>` (D8, D48 п. 1), остальное — как есть.
-  static BeforeToolCallHook _chainedHook(
-    BeforeToolCallHook hook,
-    String prefix,
-  ) =>
-      (call, args, ctx) => hook(
-        ToolCall(
-          id: '$prefix/${call.id}',
-          name: call.name,
-          arguments: call.arguments,
-          signature: call.signature,
-        ),
-        args,
-        ctx,
-      );
 
   /// Сессия не вернулась вызывающему: серверы MCP, подключённые в `_open`,
   /// закрываются, иначе их процессы пережили бы неудавшийся `session/new`.
@@ -1381,16 +1111,18 @@ final class AgentRuntimeImpl implements AgentRuntime {
       model,
       settings.compaction.contextWindowCap,
     );
-    final subagents = _registerSubagents(
+    final subagents = registerSessionSubagents(
       sessionRegistry,
-      id: id,
+      services: services,
+      sessionId: id,
       definitions: project.subagentAgents,
       model: model,
       windowOk: windowOk,
       contextWindowCap: settings.compaction.contextWindowCap,
       settingsOf: settingsOf,
       logger: logger,
-      session: current,
+      emit: (event) => session._agent.emit(event),
+      ownBudget: () => session._agent.config.budget,
     );
     final subagentManager = subagents?.manager;
     await mcp.connect(settings: settings, servers: mcpServers);
@@ -1444,12 +1176,14 @@ final class AgentRuntimeImpl implements AgentRuntime {
     );
     final compaction = profile.isOn(HostCapability.compaction);
     String compose(String cwd, ModeId mode, AgentDefinition? agent) =>
-        _systemPrompt(
-          cwd,
-          mode,
-          sessionRegistry,
-          mcp,
-          projectContext,
+        composeSessionPrompt(
+          services: services,
+          profile: profile,
+          cwd: cwd,
+          mode: mode,
+          registry: sessionRegistry,
+          mcp: mcp,
+          projectContext: projectContext,
           agent: agent,
           skills: skills,
           skillsCatalogMaxChars: settings.skills.catalogMaxChars,
@@ -1567,18 +1301,18 @@ final class AgentRuntimeImpl implements AgentRuntime {
           contextWindowCap: () => settingsOf().compaction.contextWindowCap,
           hostBeforeToolCall: extraBeforeToolCall,
         )
-        ..createChild = (spec) => _createChildSession(
-          spec,
+        ..createChild = (spec) => ChildSessionBuilder(
+          services: services,
+          profile: profile,
           rootId: id,
           cwd: cwd,
           stream: (ref, context, {cancel}) =>
               session._options.stream(ref, context, cancel: cancel),
           settings: settingsOf(),
-          parentMode: session._options.mode,
           pathResolver: pathResolver,
           mcp: mcp,
           projectContext: projectContext,
-        );
+        ).create(spec, parentMode: session._options.mode);
     }
     _sessions.add(session);
     return session;
@@ -1640,74 +1374,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
         sessionRegistry.lookup('read') is ReadTool) {
       sessionRegistry.register(ReadTool(skills: skills, root: root));
     }
-  }
-
-  /// Включает субагентов корневой сессии и регистрирует `agent` (change
-  /// `add-subagents-and-tasks`, D37, D36 Т5); `null` — они выключены.
-  ///
-  /// `agent` встаёт в копию реестра сессии после `skill` и до MCP, только если
-  /// `subagents.enabled` конфигурации этой сессии на момент создания; схема
-  /// дальше не меняется (кэш промпта). Родитель и фабрика дочерней сессии
-  /// зависят от сессии, которой ещё нет: их ставит [_open] в результат.
-  /// [windowOk] на регистрацию не влияет, только на лог `subagent.unavailable`.
-  _SessionSubagents? _registerSubagents(
-    ToolRegistry sessionRegistry, {
-    required SessionId id,
-    required List<AgentDefinition> definitions,
-    required ModelRef model,
-    required bool windowOk,
-    required int? contextWindowCap,
-    required CoreConfig Function() settingsOf,
-    required Logger logger,
-    required _Session Function() session,
-  }) {
-    final subagentTypes = buildSubagentTypes(definitions, logger: logger);
-    final subagentsOn = settingsOf().subagents.enabled;
-    // `max_depth` — снимок корневой сессии на всё её дерево (D46, п. 2):
-    // описание `agent` корня и наборы потомков не расходятся после
-    // перезагрузки конфига.
-    final rootMaxDepth = settingsOf().subagents.maxDepth;
-    if (subagentsOn && !windowOk) {
-      logger.log(
-        LogLevel.info,
-        'subagent.unavailable',
-        fields: {
-          'session_id': id.value,
-          'reason': 'context_window',
-          'window': effectiveContextWindow(model, cap: contextWindowCap),
-          'min_window': CompactionSettings.minSubagentContextWindow,
-        },
-      );
-    }
-    if (!subagentsOn) return null;
-    final limits = settingsOf().subagents;
-    late final _SessionSubagents subagents;
-    final manager = SubagentManager(
-      tree: SubagentTree(limits: () => settingsOf().subagents),
-      limits: () => settingsOf().subagents,
-      emit: (event) => session()._agent.emit(event),
-      create: (spec) => subagents.createChild(spec),
-      clock: services.clock,
-      logger: logger,
-      sessionId: id,
-      ownBudget: () => session()._agent.config.budget,
-      parent: () => subagents.parent,
-    );
-    subagents = _SessionSubagents(manager, maxDepth: rootMaxDepth);
-    sessionRegistry.register(
-      SubagentTool(
-        manager: manager,
-        types: subagentTypes,
-        ids: services.ids,
-        limits: () => settingsOf().subagents,
-        clock: services.clock,
-        logger: logger,
-        parentSessionId: id,
-        maxDepth: rootMaxDepth,
-        maxConcurrent: limits.maxConcurrent,
-      ),
-    );
-    return subagents;
   }
 
   /// Политика разрешений корневой сессии; политики потомков получают её
@@ -1792,58 +1458,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
     subagentUsage: subagents == null ? null : () => subagents.childrenUsage,
     onOwnUsage: subagents == null ? null : (own) => subagents.ownUsage = own,
   );
-
-  /// Системный промпт сессии (§11.5): собирается при создании и загрузке
-  /// сессии и при смене режима; дата — по часам хоста.
-  String _systemPrompt(
-    String cwd,
-    ModeId mode,
-    ToolRegistry sessionRegistry,
-    SessionMcpServers mcp,
-    ProjectContext? projectContext, {
-    AgentDefinition? agent,
-    SkillCatalog? skills,
-    int skillsCatalogMaxChars = defaultSkillsCatalogMaxChars,
-    ({String name, String body, TaskItem? task})? subagent,
-  }) {
-    // Инструменты вне набора агента не входят в промпт: секции инструментов
-    // и строки MCP-серверов описывают то, что модель реально видит (PR-6,
-    // D11).
-    final visible = [
-      for (final tool in sessionRegistry.tools)
-        if (agent?.allowsTool(tool.name) ?? true) tool.name,
-    ];
-    return composeSystemPrompt(
-      PromptInputs(
-        cwd: cwd,
-        platform: services.platform,
-        today: services.clock.now(),
-        mode: mode,
-        profile: profile,
-        toolNames: visible.toSet(),
-        mcpServers: agent?.tools == null && subagent == null
-            ? mcp.summaries
-            : [
-                for (final server in mcp.summaries)
-                  McpServerSummary(
-                    name: server.name,
-                    toolCount: visible
-                        .where(
-                          (n) => n.startsWith(mcpServerPrefix(server.name)),
-                        )
-                        .length,
-                  ),
-              ],
-        projectContext: projectContext,
-        agentProfile: agent == null
-            ? null
-            : (name: agent.name, body: agent.prompt),
-        subagent: subagent,
-        skills: skills?.modelVisible ?? const [],
-        skillsCatalogMaxChars: skillsCatalogMaxChars,
-      ),
-    );
-  }
 }
 
 /// Результат [AgentRuntimeImpl._sessionEnv]: окружение и то, что о нём должны
@@ -1853,26 +1467,6 @@ typedef _SessionEnv = ({
   List<String> readOnlyRoots,
   bool execOnHost,
 });
-
-/// Субагенты корневой сессии во время её сборки.
-///
-/// Почему: менеджер и инструмент `agent` нужны до агента и сессии, а родитель
-/// и фабрика детей — только после них. Объект держит эту позднюю связь явно.
-///
-/// Как использовать: создаёт [AgentRuntimeImpl._registerSubagents]; [parent] и
-/// [createChild] один раз ставит [AgentRuntimeImpl._open] до выдачи сессии.
-/// Менеджер читает их при запуске ребёнка, то есть позже.
-final class _SessionSubagents {
-  _SessionSubagents(this.manager, {required this.maxDepth});
-
-  final SubagentManager manager;
-
-  /// `subagents.max_depth` — снимок корня на всё его дерево (D46, п. 2).
-  final int maxDepth;
-
-  late final SubagentParent parent;
-  late final ChildSessionFactory createChild;
-}
 
 final class _Session implements AgentSession {
   _Session({

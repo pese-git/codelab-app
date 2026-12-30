@@ -4,13 +4,15 @@ import 'package:test/test.dart';
 
 import '../support/package_dir.dart';
 
-/// HOST-6: only the assembly creates the registry, the agent and the
-/// runtime.
+/// HOST-6 внутри ядра: реестр инструментов, агента и рантайм создаёт только
+/// сборка. `runtime/child_session_builder.dart` — часть сборки рантайма: в нём
+/// реестр и агент дочерней сессии субагента.
 void main() {
   test('ToolRegistry(, Agent( and AgentRuntime( only in the assembly', () {
     final allowed = {
       'host/build_agent_core.dart',
       'runtime/agent_runtime.dart',
+      'runtime/child_session_builder.dart',
       'loop/agent.dart',
     };
     final offenders = <String>[];

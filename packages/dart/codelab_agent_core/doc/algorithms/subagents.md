@@ -73,7 +73,7 @@ T3. types = byName отсортирован по имени                // с
 T4. определение проекта заменяет пользовательское с тем же именем;
     два файла с одним именем в одном каталоге отбрасываются оба
 
-// runtime/agent_runtime.dart: _open → _registerSubagents (сборка сессии)
+// runtime/agent_runtime.dart: _open → runtime/session_subagents.dart: registerSessionSubagents
 T5. if settings.subagents.enabled:
         manager = SubagentManager(tree: SubagentTree(limits: () => settings.subagents), …)
         registry.register(SubagentTool(manager, types, maxDepth: снимок max_depth,
@@ -207,7 +207,7 @@ K2. return отобранные инструменты в порядке род�
 #### Дочерняя сессия
 
 ```text
-// runtime/agent_runtime.dart: _createChildSession
+// runtime/child_session_builder.dart: ChildSessionBuilder.create
 F1. childId = newSessionId(); header = SessionHeader(id, cwd, parent: SessionParent(
         sessionId: родитель, rootSessionId: корень, toolCallId, subagentId, agent: type.name, depth))
     journalPath = await store.createChild(header)       // журнал без ссылки на родителя не создаётся
@@ -232,7 +232,7 @@ F6. agent = Agent(
             onOwnUsage:     own => { spec.onOwnUsage(own); nested?.ownUsage = own },
             ancestorBudget: spec.ancestorBudget,
             subagentUsage:  nested == null ? null : () => nested.childrenUsage),
-        systemPrompt: _systemPrompt(cwd, promptMode, registry, …,
+        systemPrompt: composeSessionPrompt(cwd, promptMode, registry, …,
                                     subagent: (name: type.name, body: type.prompt, task: spec.task)),
         tools: registry.tools)
 F7. writer = SessionWriter(store, snapshot: SessionSnapshot.empty(header), …)

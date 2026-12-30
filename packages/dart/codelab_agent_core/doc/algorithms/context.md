@@ -50,7 +50,7 @@ flowchart TD
 
 Промпт строит чистая функция `composeSystemPrompt(PromptInputs)` (`lib/src/prompts/compose.dart`). Одинаковые входы дают побайтово одинаковый текст (PR-3). Это нужно кэшу промптов провайдера: любое лишнее изменение в начале промпта обнуляет кэш всего запроса.
 
-Входы `PromptInputs` сессия собирает в `_systemPrompt` (`lib/src/runtime/agent_runtime.dart`):
+Входы `PromptInputs` сессия собирает в `composeSessionPrompt` (`lib/src/runtime/session_system_prompt.dart`):
 
 | Вход | Откуда берётся |
 |---|---|
@@ -117,7 +117,7 @@ composeSystemPrompt(inputs) -> String                     // compose.dart: compo
 
 | Что случилось | Что делает сессия | Когда модель увидит | Где в коде |
 |---|---|---|---|
-| создание сессии | `_systemPrompt` при сборке `Agent` | первый ход | `agent_runtime.dart`: `_open` |
+| создание сессии | `composeSessionPrompt` при сборке `Agent` | первый ход | `agent_runtime.dart`: `_open` |
 | загрузка сессии | то же, затем `SessionOptions.restoreAgent` пересобирает промпт для агента из журнала | первый ход после загрузки | `loadSession`, `SessionOptions.restoreAgent` |
 | смена режима | `SessionOptions._applyMode` → `_compose(mode, агент)`; меняется только секция `modes.plan` | следующий ход | `SessionOptions._applyMode` |
 | смена агента | `SessionOptions._setAgentNow` → новые `tools` и `_compose`; во время хода ждёт границы шага | следующий ход или граница шага | `_setAgentNow`, `takeStepUpdate` |
@@ -383,7 +383,7 @@ toolResult  toolCallId: call_1, toolName: read, isError: false,
 | файлы проекта больше бюджета `tools.project_context.max_bytes` | последний влезший файл усекается с пометкой `[file truncated: …]`, более общие файлы пропускаются; лог `project_context.loaded` с `truncated` и `omitted` | `assembleProjectContext` |
 | бюджет `0` или файлы пусты | секции `project_context` нет, промпт побайтово прежний (PR-3) | `assembleProjectContext` |
 | файл проекта содержит тег `<project-instructions` или `</project-instructions` | оба тега экранируются (`<\project-instructions`, `<\/project-instructions`; без учёта регистра, пробелы допускаются), файл не выходит за свой блок | `_escapeClosingTag` |
-| выбранный агент ограничил инструменты | секции инструментов и строки `mcp` считаются по видимому набору (PR-6) | `_systemPrompt` |
+| выбранный агент ограничил инструменты | секции инструментов и строки `mcp` считаются по видимому набору (PR-6) | `composeSessionPrompt` |
 | у сервера MCP нет ни одного включённого инструмента | строки сервера в секции `mcp` нет; если таких серверов нет совсем, нет и секции | `_sections` |
 | окно модели меньше 32 768 | схемы без инструмента `agent`; набор пересчитывается на границе шага при смене модели или окна | `SessionOptions._recheckSubagents` |
 | режим сменился посреди хода | идущий запрос не меняется; промпт со следующего хода | `SessionOptions._applyMode`, `takeStepUpdate` |
@@ -395,7 +395,7 @@ toolResult  toolCallId: call_1, toolName: read, isError: false,
 | `cap` больше окна модели | действует окно модели | `effectiveContextWindow` |
 | в журнале неизвестное значение `origin` | сообщение остаётся в контексте, но считается служебным; лог `session.origin.unknown` один раз | `isUserWords` |
 | запись `compaction` без `firstKeptId` на ветке | лог `session.compaction.lost_anchor`; в контексте резюме и записи после сжатия | `keptPath` |
-| долгая сессия переходит через полночь | дата в промпте прежняя до следующей пересборки | `_systemPrompt`, `PromptInputs.today` |
+| долгая сессия переходит через полночь | дата в промпте прежняя до следующей пересборки | `composeSessionPrompt`, `PromptInputs.today` |
 
 ### Параметры части А
 

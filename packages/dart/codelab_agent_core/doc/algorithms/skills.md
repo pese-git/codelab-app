@@ -432,7 +432,7 @@ G1. ChildSessionSpec(tools: selectChildTools(parentTools: parent.tools(), type, 
 G2. в selectChildTools:  'skill' входит, только если skills != null and type.allowsTool('skill')
                          // ребёнок берёт инструменты из набора родителя на шаге ∩ набор типа   (SUB-1)
 
-// runtime/agent_runtime.dart: сборка дочерней сессии
+// runtime/child_session_builder.dart: ChildSessionBuilder.create
 G3. каталог ребёнка — тот же неизменяемый снимок родителя; второй загрузки нет
 G4. SkillTool ребёнка = SkillTool(skills, sessionId: childId, activeSkills: () => activeSkills(writer.snapshot, skills, settings.skills))
         // повтор считается по журналу ребёнка; активные навыки родителя ребёнок не наследует
