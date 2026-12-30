@@ -1,7 +1,6 @@
 import 'dart:async';
 
-import 'package:collection/collection.dart'
-    show DeepCollectionEquality, ListEquality;
+import 'package:collection/collection.dart' show ListEquality;
 import 'package:meta/meta.dart' show visibleForTesting;
 
 import '../agents/agent_definition.dart';
@@ -11,13 +10,10 @@ import '../commands/command_template.dart';
 import '../commands/slash_command.dart';
 import '../compaction/estimate.dart';
 import '../compaction/settings.dart';
-import '../config/config_issue.dart';
 import '../config/config_load_result.dart';
 import '../config/core_config.dart';
-import '../config/folder_session_config.dart';
 import '../config/host_settings.dart';
-import '../config/project_config.dart';
-import '../config/key_path.dart' show isAbsolutePath, pathComponents, samePath;
+import '../config/key_path.dart' show isAbsolutePath;
 import '../env/bounded_env.dart';
 import '../env/execution_env.dart';
 import '../llm/messages.dart';
@@ -71,7 +67,6 @@ import '../usage/usage_ledger_keeper.dart';
 import '../usage/usage_ledger_report.dart';
 import '../usage/usage_report_text.dart';
 import '../util/logger.dart';
-import '../util/result.dart';
 import '../host/host_profile.dart';
 import '../host/services.dart';
 import 'agent_session.dart';
@@ -81,6 +76,7 @@ import 'select_session_model.dart';
 import 'session_actions.dart';
 import 'session_builtin_turn.dart';
 import 'session_compaction.dart';
+import 'session_config_resolver.dart';
 import 'session_extensions_loader.dart';
 import 'session_job_notices.dart';
 import 'session_jobs.dart';
@@ -339,22 +335,13 @@ final class AgentRuntimeImpl implements AgentRuntime {
 
   var _disposed = false;
 
-  /// Корни, для которых `config.session.outside_root` уже записан: одна
-  /// запись на `cwd` за жизнь рантайма (D9).
-  final _outsideRootLogged = <String>{};
-
-  /// Папки, для которых `config.session.project` уже записан: одна запись на
-  /// папку за жизнь рантайма, как у [_outsideRootLogged] (D21). Событие
-  /// `config.session.restart_pending` этим набором не ограничено: оно пишется
-  /// на каждое открытие с подстановкой, потому что называет действие
-  /// пользователя (design.md change `defer-restart-keys-in-folder-sessions`,
-  /// D6).
-  final _projectLogged = <String>{};
-
-  /// Папки, для которых `config.session.process_keys_ignored` уже записан.
-  /// Ключи берутся по паре снимков загрузки папки (D8): глобальная правка
-  /// после старта папке не приписывается.
-  final _processKeysLogged = <String>{};
+  /// Конфигурация открываемых сессий: снимок корня или своя у другой папки.
+  late final _sessionConfigs = SessionConfigResolver(
+    services: services,
+    modelsFor: modelsFor,
+    shutdown: _shutdown.token,
+    isDisposed: () => _disposed,
+  );
 
   /// Отменяется в [dispose]: подключение MCP-серверов не должно пережить
   /// рантайм (`McpConnectRequest.cancel`).
@@ -371,16 +358,12 @@ final class AgentRuntimeImpl implements AgentRuntime {
     // после неё (D21, «Журнал — после конфигурации»), а id нужен логам шагов.
     final sessionId = newSessionId(services.clock, services.ids);
     final createdAt = services.clock.now();
-    final resolved = await _canonicalCwd(spec.cwd);
-    final canonicalCwd = resolved.path;
     final sessionLogger = spec.ports.logger ?? services.logger;
-    final scope = await _sessionConfig(
+    final scope = await _sessionConfigs.resolve(
       start,
-      sessionId,
-      spec.cwd,
-      canonicalCwd,
-      resolved.resolved,
-      sessionLogger,
+      id: sessionId,
+      cwd: spec.cwd,
+      logger: sessionLogger,
     );
     final settings = scope.settings;
     final header = SessionHeader(
@@ -397,8 +380,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
     final session = await _open(
       snapshot: SessionSnapshot.empty(header),
       cwd: spec.cwd,
-      canonicalCwd: canonicalCwd,
-      cwdResolved: resolved.resolved,
       settings: settings,
       mode: spec.mode ?? settings.permissions.mode ?? profile.defaultMode,
       model: model,
@@ -838,15 +819,11 @@ final class AgentRuntimeImpl implements AgentRuntime {
         : await _admitHeader(id, admitJournalCwd);
     final snapshot = await _openAdmitted(id, admitted);
     final restored = buildLlmContext(snapshot);
-    final resolved = await _canonicalCwd(cwd ?? snapshot.header.cwd);
-    final canonicalCwd = resolved.path;
-    final scope = await _sessionConfig(
+    final scope = await _sessionConfigs.resolve(
       start,
-      id,
-      cwd ?? snapshot.header.cwd,
-      canonicalCwd,
-      resolved.resolved,
-      ports.logger ?? services.logger,
+      id: id,
+      cwd: cwd ?? snapshot.header.cwd,
+      logger: ports.logger ?? services.logger,
     );
     final settings = scope.settings;
     final effort =
@@ -871,8 +848,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
     final session = await _open(
       snapshot: snapshot,
       cwd: cwd ?? header,
-      canonicalCwd: canonicalCwd,
-      cwdResolved: resolved.resolved,
       settings: settings,
       mode:
           ModeId.values.where((m) => m.value == restored.modeId).firstOrNull ??
@@ -983,333 +958,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
       }
     }
     return (mode: base.mode, model: base.model, modeRecorded: modeRecorded);
-  }
-
-  /// Конфигурация сессии: снимок корня, снимок без проекта или конфигурация
-  /// её папки (design.md change `add-agent-configuration`, D9; `require-
-  /// project-folder`, D21; agent-runtime «Конфигурация сессии вне корня
-  /// запуска»).
-  ///
-  /// Почему: проектные слои 3–4 прочитаны для корня запуска хоста. Сессия в
-  /// другом каталоге (`session/new` с иным `cwd`, подкаталог со своим
-  /// `.codelab/`) не должна получать MCP-серверы и правила `allow` чужого
-  /// проекта (приоритет 1 — безопасность). Без порта [ProjectConfigLoader]
-  /// она берёт снимок без проектных слоёв; с портом — полный `CoreConfig`
-  /// своей папки, каталог и функцию модели (тройка сессии), которые держит до
-  /// закрытия. Ключи сборки (capability, профиль) остаются общими: они уже
-  /// вошли в [services] и [profile].
-  ///
-  /// `cwd` перед сравнением канонизируется ([_canonicalCwd]): корень проекта в
-  /// конфигурации уже канонический, и сессия, открытая по symlink на проект,
-  /// иначе получила бы снимок без проекта и потеряла бы его `permissions.deny`
-  /// (приоритет 1).
-  Future<_SessionScope> _sessionConfig(
-    AppliedConfig start,
-    SessionId id,
-    String cwd,
-    String canonical,
-    bool canonicalResolved,
-    Logger logger,
-  ) async {
-    final config = start.config;
-    final port = services.projectConfig;
-    final root = config.projectRoot;
-    if (port != null && root != null && !samePath(canonical, root)) {
-      return _projectScope(
-        start,
-        port,
-        id,
-        cwd,
-        canonical,
-        canonicalResolved,
-        logger,
-      );
-    }
-    final settings = config.forSessionCwd(canonical);
-    if (!identical(settings, config) &&
-        _outsideRootLogged.add(pathComponents(cwd).join('/'))) {
-      logger.log(
-        LogLevel.info,
-        'config.session.outside_root',
-        fields: {
-          'session_id': id.value,
-          'cwd': cwd,
-          'config_root': config.projectRoot,
-        },
-      );
-    }
-    return _SessionScope(settings: settings, applied: start);
-  }
-
-  /// Тройка сессии папки, отличной от корня запуска (D21): `loadForProject`,
-  /// подстановка отложенного, `validateSnapshot`, `modelsFor` — по порядку,
-  /// без кэша.
-  ///
-  /// Подстановка ([deferForFolderSession], design.md change
-  /// `defer-restart-keys-in-folder-sessions`, D2–D5): то, что перезагрузка
-  /// корня отложила бы до перезапуска (R0-1, R0-4), сессия папки получает из
-  /// применённого снимка [start], а не из свежепрочитанных файлов. Иначе
-  /// сессия другой папки обходила бы правило «только после перезапуска».
-  /// База — [start], захваченный до `await loadForProject`: перезагрузка
-  /// корня, завершившаяся во время загрузки, базу не меняет (D9).
-  ///
-  /// Любая проблема — [ProjectConfigException] (fail closed): ни снимок корня,
-  /// ни снимок без проекта не подставляются, потому что сессия без запретов
-  /// своего проекта слабее, чем ждёт пользователь (приоритет 1). Остановка
-  /// рантайма прерывает ожидание загрузки: сессия не создаётся, MCP не
-  /// стартует.
-  Future<_SessionScope> _projectScope(
-    AppliedConfig start,
-    ProjectConfigLoader port,
-    SessionId id,
-    String cwd,
-    String canonical,
-    bool canonicalResolved,
-    Logger logger,
-  ) async {
-    final ConfigLoadResult result;
-    try {
-      final load = port.loadForProject(canonical);
-      // Порядок завершений задаёт хост: остановка не ждёт зависшую загрузку.
-      final raced = await Future.any<ConfigLoadResult?>([
-        load,
-        _shutdown.token.onCancel.then((_) => null),
-      ]);
-      if (raced == null) {
-        // Загрузка, завершившаяся после остановки, не теряется молча (§12):
-        // класс ошибки — в `debug`, без текста (в нём могут быть пути).
-        unawaited(
-          load.then<void>(
-            (_) {},
-            onError: (Object error) {
-              logger.log(
-                LogLevel.debug,
-                'config.session.project_load_after_shutdown',
-                fields: {'error_class': error.runtimeType.toString()},
-              );
-            },
-          ),
-        );
-        throw const CancelledException(ShutdownCancel());
-      }
-      result = raced;
-    } on CancelledException {
-      rethrow;
-    } on Object catch (error) {
-      // Текст исключения мог бы нести пути или значения: наружу — только класс.
-      throw _refuseProject(canonical, logger, [
-        ConfigIssue(
-          kind: ConfigIssueKind.semantic,
-          key: '',
-          source: 'project config',
-          message:
-              'the project config could not be loaded (${error.runtimeType})',
-        ),
-      ]);
-    }
-    if (_disposed) {
-      throw const CancelledException(ShutdownCancel());
-    }
-    if (result.config == null || result.issues.isNotEmpty) {
-      throw _refuseProject(
-        canonical,
-        logger,
-        result.issues.isNotEmpty
-            ? result.issues
-            : [
-                ConfigIssue(
-                  kind: ConfigIssueKind.semantic,
-                  key: '',
-                  source: 'project config',
-                  message: 'the config source returned no config',
-                ),
-              ],
-      );
-    }
-    // Без `ConfigSource` у рантайма нет `values` применённого снимка (они
-    // приходят из `initial` источника), а значит, нет и сравнения: пустая
-    // карта дала бы ложный отказ по правам и ложный `restart_pending`. Такой
-    // хост перезагрузки не имеет, и подставлять нечего. Реальные хосты
-    // реализуют оба порта одним классом (`FileConfigSource`).
-    final deferred = services.config == null
-        ? FolderSessionAccepted(result.config!)
-        : deferForFolderSession(
-            applied: start.config,
-            appliedValues: start.values,
-            folder: result,
-          );
-    final FolderSessionAccepted(:config, :restartKeys) = switch (deferred) {
-      final FolderSessionAccepted accepted => accepted,
-      FolderSessionRefused(:final problem) => throw _refuseProject(
-        canonical,
-        logger,
-        [problem],
-      ),
-    };
-    final recheck = config.validateSnapshot();
-    if (recheck.isNotEmpty) {
-      throw _refuseProject(canonical, logger, recheck);
-    }
-    final build = modelsFor;
-    if (build == null) {
-      throw StateError(
-        'the runtime has a ProjectConfigLoader but no modelsFor',
-      );
-    }
-    final ConfiguredModels models;
-    try {
-      models = build(config);
-    } on Object catch (error) {
-      throw _refuseProject(canonical, logger, [
-        ConfigIssue(
-          kind: ConfigIssueKind.semantic,
-          key: '',
-          source: 'project config',
-          message:
-              'the model catalog could not be built (${error.runtimeType})',
-        ),
-      ]);
-    }
-    final folder = pathComponents(canonical).join('/');
-    if (_projectLogged.add(folder)) {
-      logger.log(
-        LogLevel.info,
-        'config.session.project',
-        fields: {
-          'session_id': id.value,
-          'cwd': cwd,
-          // Корень процесса, а не источник конфигурации: конфигурация сессии
-          // читается из слоёв её `cwd` (D6; прежнее имя `config_root`
-          // выдавало корень за источник).
-          'process_root': start.config.projectRoot,
-          'trusted':
-              canonicalResolved &&
-              config.trustedProjects.any((r) => samePath(r, canonical)),
-        },
-      );
-    }
-    if (restartKeys.isNotEmpty) {
-      // Без значений и без `_projectLogged`: это действие пользователя
-      // («Restart agent»), `session_id` связывает его с сессией (D6, §16).
-      logger.log(
-        LogLevel.warning,
-        'config.session.restart_pending',
-        fields: {'session_id': id.value, 'cwd': cwd, 'keys': restartKeys},
-      );
-    }
-    // Ключи процесса из слоёв папки не применяются (таблица D21): к папке
-    // приписываются только ключи, которые задают её проектные слои (D8).
-    final ignored = _ignoredProcessKeys(result);
-    if (ignored.isNotEmpty && _processKeysLogged.add(folder)) {
-      logger.log(
-        LogLevel.warning,
-        'config.session.process_keys_ignored',
-        fields: {'session_id': id.value, 'keys': ignored},
-      );
-    }
-    return _SessionScope(
-      settings: config,
-      applied: AppliedConfig(
-        config: config,
-        stream: models.stream,
-        catalog: models.catalog,
-        values: result.values,
-        host: start.host,
-        loadedAt: services.clock.now(),
-        sources: result.sources,
-      ),
-      isolated: true,
-    );
-  }
-
-  /// Ключи процесса (`HostSettings`, `exec.*`, `compaction.enabled`,
-  /// `trusted_projects`), которые задают проектные слои папки: значение в
-  /// `values` загрузки отличается от `withoutProjectValues` той же загрузки
-  /// (design.md change `defer-restart-keys-in-folder-sessions`, D8). Только
-  /// имена, без значений (§16).
-  ///
-  /// Почему не сравнение с применённым снимком (прежнее D21): глобальная
-  /// правка файла после старта давала ложное предупреждение, хотя папка ключ
-  /// не задавала. Без проектных слоёв (`withoutProject == null`) ключей нет.
-  static List<String> _ignoredProcessKeys(ConfigLoadResult load) {
-    final bare = load.config?.withoutProject;
-    if (bare == null) {
-      return const [];
-    }
-    final applied = load.config?.withoutProjectValues ?? const {};
-    final folder = load.values;
-    const sections = [
-      'secrets',
-      'sessions',
-      'logging',
-      'config',
-      'profile',
-      'exec',
-      'trusted_projects',
-      'compaction.enabled',
-    ];
-    bool isProcessKey(String key) => sections.any(
-      (s) => key == s || key.startsWith('$s.') || key.startsWith('$s['),
-    );
-    const equality = DeepCollectionEquality();
-    return [
-      for (final entry in folder.entries)
-        if (isProcessKey(entry.key) &&
-            !equality.equals(applied[entry.key], entry.value))
-          entry.key,
-    ]..sort();
-  }
-
-  /// Отказ по конфигурации папки: лог `config.session.project_invalid` (только
-  /// источник, позиция, ключ и класс проблемы, без текстов и значений, §16) и
-  /// исключение для вызывающего.
-  ProjectConfigException _refuseProject(
-    String canonical,
-    Logger logger,
-    List<ConfigIssue> issues,
-  ) {
-    logger.log(
-      LogLevel.error,
-      'config.session.project_invalid',
-      fields: {
-        'cwd': canonical,
-        'issues': [
-          for (final issue in issues)
-            {
-              'source': issue.source,
-              'line': issue.line,
-              'column': issue.column,
-              'key': issue.key,
-              'kind': issue.kind.name,
-            },
-        ],
-      },
-    );
-    return ProjectConfigException(
-      cwd: canonical,
-      issues: List.unmodifiable(issues),
-    );
-  }
-
-  /// Канонический `cwd` сессии: `realpath` необязательного `PathResolver`
-  /// базового окружения (design.md change `add-agent-configuration`, D9;
-  /// `add-agent-project-files`, D4).
-  ///
-  /// Один результат служит и выбору снимка конфигурации, и сравнению с
-  /// `trustedProjects`, и запросу порту файлов проекта: сессия по symlink на
-  /// доверенный корень не должна терять доверие, а symlink на чужой каталог —
-  /// получать его (приоритет 1). IO остаётся в порте: ядро путь сам не
-  /// раскрывает. Путь не раскрылся (нет файла, нет `PathResolver`) —
-  /// `resolved: false`: для снимка конфигурации путь берётся как есть, но
-  /// доверия проекту он не даёт (fail closed): лексическое `..` или symlink,
-  /// не раскрытые резолвером, не должны совпасть с доверенным корнем.
-  Future<({String path, bool resolved})> _canonicalCwd(String cwd) async {
-    if (services.baseEnv case final PathResolver resolver) {
-      if (await resolver.realpath(cwd) case Ok(:final value)) {
-        return (path: value, resolved: true);
-      }
-    }
-    return (path: cwd, resolved: false);
   }
 
   /// Ссылка каталога с уровнем рассуждения сессии; модели нет в каталоге —
@@ -1635,8 +1283,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
   Future<_Session> _open({
     required SessionSnapshot snapshot,
     required String cwd,
-    required String canonicalCwd,
-    required bool cwdResolved,
     required CoreConfig settings,
     required ModeId mode,
     required ModelRef model,
@@ -1645,10 +1291,11 @@ final class AgentRuntimeImpl implements AgentRuntime {
     List<BeforeToolCallHook> extraBeforeToolCall = const [],
     List<AfterToolCallHook> extraAfterToolCall = const [],
     List<McpServerConfig> mcpServers = const [],
-    required _SessionScope scope,
+    required SessionScope scope,
   }) async {
     final id = snapshot.header.id;
     final catalog = scope.applied.catalog;
+    final canonicalCwd = scope.canonicalCwd;
     final logger = ports.logger ?? services.logger;
     // Конфигурация сессии на момент обращения: у сессии папки — её собственная,
     // у остальных — по применённому снимку корня (после перезагрузки новая).
@@ -1679,7 +1326,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
     final (:project, skills: skillsLoad) = await SessionExtensionsLoader(
       id: id,
       canonicalCwd: canonicalCwd,
-      cwdResolved: cwdResolved,
+      cwdResolved: scope.cwdResolved,
       settings: settings,
       services: services,
       profile: profile,
@@ -2197,24 +1844,6 @@ final class AgentRuntimeImpl implements AgentRuntime {
       ),
     );
   }
-}
-
-/// Конфигурация, с которой открывается сессия (D21).
-///
-/// [settings] — `CoreConfig` сессии. [applied] — тройка «конфигурация,
-/// каталог, функция модели»: для сессии папки с портом это её собственная
-/// запись ([isolated]), для остальных — применённый снимок на момент
-/// открытия, из которого берутся каталог и выбор модели.
-final class _SessionScope {
-  const _SessionScope({
-    required this.settings,
-    required this.applied,
-    this.isolated = false,
-  });
-
-  final CoreConfig settings;
-  final AppliedConfig applied;
-  final bool isolated;
 }
 
 /// Результат [AgentRuntimeImpl._sessionEnv]: окружение и то, что о нём должны

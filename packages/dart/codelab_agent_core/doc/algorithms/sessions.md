@@ -129,9 +129,10 @@ sessionNew(params) -> NewSessionResponse
      3.1 start = applied                           // снимок конфигурации на момент вызова
      3.2 sessionId = newSessionId(clock, ids)      // core/session/ids.dart
          createdAt = clock.now()
+     // 3.3-3.4: core/runtime/session_config_resolver.dart, SessionConfigResolver.resolve
      3.3 canonical = realpath(spec.cwd) или spec.cwd   // _canonicalCwd
-     3.4 scope = sessionConfig(start, sessionId, spec.cwd, canonical)
-         // _sessionConfig, _projectScope: конфигурация папки
+     3.4 scope = resolve(start, sessionId, spec.cwd)
+         // _projectScope: конфигурация папки
          // отказ -> ProjectConfigException; журнала ещё нет
      3.5 header = SessionHeader(id: sessionId, cwd: spec.cwd, created: createdAt,
                                 agent: coreAgentInfo, metadata: {profile: profile.name})
@@ -699,7 +700,7 @@ a2c {"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"cwd does not exist
 
 | Ситуация | Что происходит | Где в коде |
 |---|---|---|
-| `session/new`: конфигурация папки отвергнута | `-32603`, `data.codelab.reason: "projectConfigInvalid"`; журнал не создан | `agent_server.dart`: `_projectConfigInvalid`; `agent_runtime.dart`: `_projectScope` |
+| `session/new`: конфигурация папки отвергнута | `-32603`, `data.codelab.reason: "projectConfigInvalid"`; журнал не создан | `agent_server.dart`: `_projectConfigInvalid`; `session_config_resolver.dart`: `_projectScope` |
 | `session/new`: не записалась `model_change` | серверы MCP закрыты, ошибка уходит клиенту; файл с одним заголовком остаётся, дескриптор не закрыт (`store.close` не вызывается); так же при отмене из-за остановки рантайма | `agent_runtime.dart`: `createSession`, `_abandon` |
 | `cwd` не абсолютный или каталога нет | `-32602`, сессия не создаётся и не открывается | `agent_server.dart`: `_checkCwd` |
 | `session/prompt` и `session/cancel` для id, которого нет в памяти процесса (например, после перезапуска без `session/load`) | `prompt` — `-32002 Session not found`; `cancel` — лог `acp.cancel.no_turn`, ничего не уходит | `agent_server.dart`: `_bridge`, `_cancel` |
