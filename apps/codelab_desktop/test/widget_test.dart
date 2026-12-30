@@ -1274,7 +1274,7 @@ void main() {
     // a `void Function` that can't be awaited) — this is what that callback
     // invokes under the hood; see `_transcriptApproval` in shell_cubit.dart.
     final respondFuture = shellCubit.respondToApproval(
-      approvalId: const ApprovalRequestId('permission-7'),
+      approvalId: const ApprovalRequestId('permission-1-n-7'),
       sessionId: const SessionId('session-1'),
       optionId: 'allow-once',
     );
@@ -1289,7 +1289,7 @@ void main() {
     expect(pendingApprovalEntry(), isNull);
     expect(
       binding.scope.resolve<LogBuffer>().entries.value.last['event'],
-      contains('Resolved approval permission-7'),
+      contains('Resolved approval permission-1-n-7'),
     );
 
     // The entry stays in the transcript, collapsed to a resolved marker —
@@ -1413,7 +1413,7 @@ void main() {
 
     final firstResponseFuture = agentTransport.sent.first;
     await shellCubit.respondToApproval(
-      approvalId: const ApprovalRequestId('permission-1'),
+      approvalId: const ApprovalRequestId('permission-1-n-1'),
       sessionId: const SessionId('session-1'),
       optionId: 'allow-once',
     );
@@ -1435,7 +1435,7 @@ void main() {
     // terminal ignores approval selection (see `_selectApproval` in
     // `state_machines.dart`), same as it would for a real agent.
     await shellCubit.respondToApproval(
-      approvalId: const ApprovalRequestId('permission-2'),
+      approvalId: const ApprovalRequestId('permission-1-n-2'),
       sessionId: const SessionId('session-1'),
       optionId: 'allow-once',
     );
@@ -2790,7 +2790,7 @@ void main() {
     await application.respondToPermission(
       const RespondToPermissionCommand.cancelled(
         sessionId: SessionId('session-1'),
-        approvalId: ApprovalRequestId('permission-42'),
+        approvalId: ApprovalRequestId('permission-1-n-42'),
       ),
     );
     agentTransport.emitInbound(
@@ -3983,7 +3983,7 @@ void main() {
     }) async {
       final permissionResponseFuture = agentTransport.sent.first;
       final respondFuture = shellCubit.respondToApproval(
-        approvalId: const ApprovalRequestId('permission-7'),
+        approvalId: const ApprovalRequestId('permission-1-n-7'),
         sessionId: const SessionId('session-1'),
         optionId: 'allow-once',
       );
@@ -4222,7 +4222,7 @@ void main() {
       // pending approval automatically drains..." test.
       final permissionResponseFuture = harness.agentTransport.sent.first;
       final respondFuture = harness.shellCubit.respondToApproval(
-        approvalId: const ApprovalRequestId('permission-7'),
+        approvalId: const ApprovalRequestId('permission-1-n-7'),
         sessionId: const SessionId('session-1'),
         optionId: 'allow-once',
       );
@@ -4293,7 +4293,7 @@ void main() {
       // draining does not start yet.
       final permissionResponseFuture = harness.agentTransport.sent.first;
       final respondFuture = harness.shellCubit.respondToApproval(
-        approvalId: const ApprovalRequestId('permission-7'),
+        approvalId: const ApprovalRequestId('permission-1-n-7'),
         sessionId: const SessionId('session-1'),
         optionId: 'allow-once',
       );
@@ -4581,7 +4581,7 @@ void main() {
     ) async {
       final permissionResponseFuture = agentTransport.sent.first;
       final respondFuture = shellCubit.respondToApproval(
-        approvalId: const ApprovalRequestId('permission-701'),
+        approvalId: const ApprovalRequestId('permission-1-n-701'),
         sessionId: const SessionId('session-a'),
         optionId: 'allow-once',
       );
@@ -4703,7 +4703,7 @@ void main() {
       // as a real `session/prompt`, without switching back to A first.
       final permissionResponseFuture = harness.agentTransport.sent.first;
       final respondFuture = harness.shellCubit.respondToApproval(
-        approvalId: const ApprovalRequestId('permission-701'),
+        approvalId: const ApprovalRequestId('permission-1-n-701'),
         sessionId: const SessionId('session-a'),
         optionId: 'allow-once',
       );
@@ -4757,7 +4757,7 @@ void main() {
 
       final permissionResponseFuture = setup.agentTransport.sent.first;
       final respondFuture = setup.shellCubit.respondToApproval(
-        approvalId: const ApprovalRequestId('permission-701'),
+        approvalId: const ApprovalRequestId('permission-1-n-701'),
         sessionId: const SessionId('session-a'),
         optionId: 'allow-once',
       );
@@ -4853,13 +4853,12 @@ final class _RecordingLogger implements Logger {
     String? messageId,
     String? operationId,
   }) => bind({
-    if (sessionId != null) 'session_id': sessionId,
-    if (requestId != null) 'request_id': requestId,
-    if (connectionGeneration != null)
-      'connection_generation': connectionGeneration,
-    if (toolCallId != null) 'tool_call_id': toolCallId,
-    if (messageId != null) 'message_id': messageId,
-    if (operationId != null) 'operation_id': operationId,
+    'session_id': ?sessionId,
+    'request_id': ?requestId,
+    'connection_generation': ?connectionGeneration,
+    'tool_call_id': ?toolCallId,
+    'message_id': ?messageId,
+    'operation_id': ?operationId,
   });
 
   void _log(String level, String? event, Map<String, Object?>? context) {

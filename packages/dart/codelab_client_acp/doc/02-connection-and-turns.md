@@ -306,13 +306,13 @@ sequenceDiagram
   core-->>host: sessionChanges
 ```
 
-Что сохраняется в `ApprovalRequest`: `id` (`permission-` и id JSON-RPC запроса), `sessionId`, `turnId`, `toolCall` (запись вызова), `options`, `riskLevel`, `critical` и `subagentRequester`. Риск считает `ApprovalPolicy.classifyToolCallUpdateWithin`: итог — не ниже риска уже известной записи вызова; вид `other`, отсутствующий и `switchMode` дают `unknown`; `execute` — `shell`, `delete` — `destructive`, `fetch` — `network`, `edit` и `move` — `localWrite`, `read`, `search`, `think` — `readOnly`. Строки заголовка, путей и содержимого вызова дополнительно повышают риск по ключевым словам. Признак `critical` берётся из `_meta.codelab.critical: true` запроса или его `toolCall`; только булево `true`.
+Что сохраняется в `ApprovalRequest`: `id` (`permission-<поколение>-<тип>-<id>`, где `n` обозначает число, а `s` строку JSON-RPC), `sessionId`, `turnId`, `toolCall` (запись вызова), `options`, `riskLevel`, `critical` и `subagentRequester`. Риск считает `ApprovalPolicy.classifyToolCallUpdateWithin`: итог — не ниже риска уже известной записи вызова; вид `other`, отсутствующий и `switchMode` дают `unknown`; `execute` — `shell`, `delete` — `destructive`, `fetch` — `network`, `edit` и `move` — `localWrite`, `read`, `search`, `think` — `readOnly`. Строки заголовка, путей и содержимого вызова дополнительно повышают риск по ключевым словам. Признак `critical` берётся из `_meta.codelab.critical: true` запроса или его `toolCall`; только булево `true`.
 
 Реальный запрос и ответ (запрос `id` 7, вызов вида `edit`):
 
 ```text
 A→C {"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"sess-1","toolCall":{"toolCallId":"call_1","title":"Edit README.md","kind":"edit","status":"pending"},"options":[{"optionId":"allow","name":"Allow once","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
-APPROVAL id=permission-7 risk=localWrite
+APPROVAL id=permission-0-n-7 risk=localWrite
 C→A {"jsonrpc":"2.0","id":7,"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
 ```
 

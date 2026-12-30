@@ -68,7 +68,7 @@ void main() {
     final decision = client.respondToPermission(
       RespondToPermissionCommand.selected(
         sessionId: session.id,
-        approvalId: const ApprovalRequestId('permission-7'),
+        approvalId: const ApprovalRequestId('permission-1-n-7'),
         optionId: const PermissionOptionId('allow-once'),
       ),
     );

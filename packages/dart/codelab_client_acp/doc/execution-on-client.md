@@ -86,7 +86,7 @@ PermissionRequestHandler.handleRequest(request)
   // application/permission_request_handler.dart
   0. соединение потеряно и не заменено: event_ignored (permission_request,
      connection_lost); return                                             // без разбора и ответа
-  1. params = decode(request); approvalId = permission-<id запроса>
+  1. params = decode(request); approvalId = permission-<поколение>-<n или s>-<id запроса>
      если approvalId в _handled: return                                    // повтор того же id
   2. session = _sessions[params.sessionId]; turn = session?.activeTurn
      если сессии нет, хода нет или ход в cancelling:
@@ -117,7 +117,7 @@ PermissionRequestHandler.handleRequest(request)
   1. отмена этого хода уже идёт → вернуть её результат; ничего не отправлять
   2. зарегистрировать отмену до первого await: respond по вопросам хода теперь отклоняется
   3. отправить уведомление session/cancel; при сбое снять регистрацию и пробросить ошибку, ход не менять
-  4. дождаться решений, начатых до отмены; проверить поколение
+  4. проверить поколение до и после ожидания решений, начатых до отмены
   5. перевести ход в cancelling (только если активен тот же ход); вопросы становятся cancelled в модели
   6. на каждый вопрос без ответа отправить ответ cancelled; первую ошибку пробросить после всех
 

@@ -84,13 +84,15 @@ final class PermissionHarness {
   void askPermission({int id = 7, FakeAcpTransport? via}) =>
       (via ?? transport).emitInbound(permissionRequest(id: id));
 
-  ApprovalRequest approval([int id = 7]) =>
-      turn.approvals[ApprovalRequestId('permission-$id')]!;
+  ApprovalRequestId _id(int id) =>
+      ApprovalRequestId('permission-${client.generation}-n-$id');
+
+  ApprovalRequest approval([int id = 7]) => turn.approvals[_id(id)]!;
 
   Future<ApprovalRequest> allow([int id = 7]) => client.respondToPermission(
     RespondToPermissionCommand.selected(
       sessionId: harnessSession,
-      approvalId: ApprovalRequestId('permission-$id'),
+      approvalId: _id(id),
       optionId: const PermissionOptionId('allow-once'),
     ),
   );
@@ -98,7 +100,7 @@ final class PermissionHarness {
   Future<ApprovalRequest> dismiss([int id = 7]) => client.respondToPermission(
     RespondToPermissionCommand.cancelled(
       sessionId: harnessSession,
-      approvalId: ApprovalRequestId('permission-$id'),
+      approvalId: _id(id),
     ),
   );
 
@@ -122,25 +124,26 @@ final class PermissionHarness {
   ];
 }
 
-JsonRpcMessage permissionRequest({int id = 7}) => JsonRpcMessage.request(
-  id: JsonRpcId.integer(id),
-  method: sessionRequestPermissionMethod,
-  params: RequestPermissionRequest(
-    sessionId: harnessSession,
-    toolCall: ToolCallUpdate(
-      toolCallId: ToolCallId('call_$id'),
-      title: 'Run call_$id',
-      kind: ToolKind.execute,
-    ),
-    options: const [
-      PermissionOption(
-        optionId: PermissionOptionId('allow-once'),
-        name: 'Allow once',
-        kind: PermissionOptionKind.allowOnce,
-      ),
-    ],
-  ).toJson(),
-);
+JsonRpcMessage permissionRequest({int id = 7, String? tool}) =>
+    JsonRpcMessage.request(
+      id: JsonRpcId.integer(id),
+      method: sessionRequestPermissionMethod,
+      params: RequestPermissionRequest(
+        sessionId: harnessSession,
+        toolCall: ToolCallUpdate(
+          toolCallId: ToolCallId(tool ?? 'call_$id'),
+          title: 'Run call_$id',
+          kind: ToolKind.execute,
+        ),
+        options: const [
+          PermissionOption(
+            optionId: PermissionOptionId('allow-once'),
+            name: 'Allow once',
+            kind: PermissionOptionKind.allowOnce,
+          ),
+        ],
+      ).toJson(),
+    );
 
 /// Матчер отказа «запрос не ждёт решения».
 final throwsNotPending = throwsA(

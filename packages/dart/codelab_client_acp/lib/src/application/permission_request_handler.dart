@@ -91,17 +91,10 @@ abstract interface class PermissionRequestHost implements ClientRequestHost {
 /// при закрытии ядра — [forgetRequests]. Класс внутренний, баррель пакета его
 /// не экспортирует.
 final class PermissionRequestHandler {
-  PermissionRequestHandler({
-    required PermissionRequestHost host,
-    required bool resumeAfterReload,
-  }) : _host = host,
-       _resumeAfterReload = resumeAfterReload;
+  PermissionRequestHandler({required PermissionRequestHost host})
+    : _host = host;
 
   final PermissionRequestHost _host;
-
-  /// См. `AcpClientApplication.resumeAfterReload`: id одобрения тогда включает
-  /// поколение соединения.
-  final bool _resumeAfterReload;
 
   /// Запросы, на которые агенту ещё не отвечено: одобрение → id JSON-RPC.
   final _pending = <ApprovalRequestId, JsonRpcId>{};
@@ -481,12 +474,10 @@ final class PermissionRequestHandler {
   ApprovalRequestId _approvalRequestId(JsonRpcId requestId) {
     // После reconnect нумерация запросов агента начинается заново.
     // Старый ответ из UI не должен разрешить новый запрос с тем же RPC id.
-    if (_resumeAfterReload) {
-      final value = requestId.toJsonValue();
-      final type = value is String ? 's' : 'n';
-      return ApprovalRequestId('permission-${_host.generation}-$type-$value');
-    }
-    return ApprovalRequestId('permission-${requestId.toJsonValue()}');
+    // Число и строка с тем же текстом — разные JSON-RPC id.
+    final value = requestId.toJsonValue();
+    final type = value is String ? 's' : 'n';
+    return ApprovalRequestId('permission-${_host.generation}-$type-$value');
   }
 
   /// Запись вызова для запроса одобрения; [known] — запись хода с тем же
