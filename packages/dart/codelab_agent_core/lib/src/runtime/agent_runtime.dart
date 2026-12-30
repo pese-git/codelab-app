@@ -3334,25 +3334,44 @@ final class _Session implements AgentSession {
     List<ContentBlock> content, {
     CancelToken? cancel,
   }) async {
-    if (_compaction.background case final background?) {
-      // Хода ещё нет, и отмена должна прервать само сжатие: иначе `cancelled`
-      // пришёл бы только после ответа суммаризатора. Конца прерванного сжатия
-      // ход всё равно ждёт — оно меняет транскрипт (§9.5). `Future.any`, а не
-      // подписка на `onCancel`: она пережила бы ожидание, и поздняя отмена
-      // того же токена сорвала бы следующее сжатие.
-      if (cancel != null) {
-        await Future.any([background, cancel.onCancel]);
-        if (cancel.isCancelled) {
-          _compaction.cancelBackground(cancel.reason ?? const UserCancel());
+    final builtin = _builtin.match(content);
+    // Цикл — на случай новой работы, начатой, пока ждали прежнюю: ещё одной
+    // смены или сжатия после чужого хода. После последней проверки `await`
+    // нет, и слот занимается сразу.
+    for (;;) {
+      if (_compaction.background case final background?) {
+        // Хода ещё нет, и отмена должна прервать само сжатие: иначе
+        // `cancelled` пришёл бы только после ответа суммаризатора. Конца
+        // прерванного сжатия ход всё равно ждёт — оно меняет транскрипт
+        // (§9.5). `Future.any`, а не подписка на `onCancel`: она пережила бы
+        // ожидание, и поздняя отмена того же токена сорвала бы следующее
+        // сжатие.
+        if (cancel != null) {
+          await Future.any([background, cancel.onCancel]);
+          if (cancel.isCancelled) {
+            _compaction.cancelBackground(cancel.reason ?? const UserCancel());
+          }
         }
+        await background;
+        continue;
       }
-      await background;
-    }
-    // Смена MCP-серверов, начатая между ходами, заканчивается до хода: иначе
-    // набор поменялся бы посреди него (D11). Цикл — на случай новой смены,
-    // поставленной, пока ждали прежнюю.
-    for (var work = _mcpUpdates.work; work != null; work = _mcpUpdates.work) {
-      await work;
+      // Смена MCP-серверов, начатая между ходами, заканчивается до хода:
+      // иначе набор поменялся бы посреди него (D11).
+      if (_mcpUpdates.work case final work?) {
+        await work;
+        continue;
+      }
+      // То же со сменой режима, модели и агента: иначе первый шаг пошёл бы по
+      // прежнему режиму (design.md change `apply-agent-mode-atomically`, D1).
+      // Встроенная команда шагов хода не исполняет, поэтому смен не ждёт: она
+      // должна сразу занять слот, чтобы её можно было отменить. При занятом
+      // слоте ждать нечего — вызов отклоняется ниже (LOOP-10).
+      if (_options.work case final work?
+          when builtin == null && !_agent.isRunning && !_builtin.isRunning) {
+        await work;
+        continue;
+      }
+      break;
     }
     // Пока ждали, сессию могли закрыть или удалить: слот хода был свободен.
     // Начатый теперь ход никто не отменил бы, и он писал бы в журнал, который
@@ -3365,8 +3384,8 @@ final class _Session implements AgentSession {
     }
     // Встроенная команда перехватывается до разворачивания шаблонов под тем
     // же слотом хода; слот занимается без `await` после проверки (D12).
-    if (_builtin.match(content) case final call?) {
-      return _builtin.run(call, content, cancel);
+    if (builtin != null) {
+      return _builtin.run(builtin, content, cancel);
     }
     _policy.clearTurnGrants();
     _subagents?.beginTurn();

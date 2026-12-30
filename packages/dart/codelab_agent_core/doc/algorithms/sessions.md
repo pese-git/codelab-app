@@ -340,8 +340,9 @@ setMode(mode) / setModel(id) / setEffort(effort) / setAgent(name)
   2. setMode:   policy.mode = mode; systemPrompt пересобран; emit ModeChanged   // писатель: mode_change
      setModel:  model = catalog.resolve(id) или ArgumentError; apply(model); append(model_change); rememberLastModel
      setEffort: effort = e; apply(model с уровнем); append(config_change{optionId: effort, value})
-     setAgent:  состояние агента и инструменты — до первого await; append(config_change{optionId: agent, value: name});
-                затем model_change, если у агента своя модель; затем смена режима, если у агента свой режим
+     setAgent:  append(config_change{optionId: agent, value: name}); сбой → ошибка вызывающему, ничего не изменилось;
+                затем одним участком без await: агент, инструменты, модель, режим, база;
+                затем append(model_change), если модель сменилась; emit ModeChanged, если сменился режим (и при сбое model_change)
   3. setMode применяет политику сразу (applyMode, deferPolicy: false); setModel — на ближайшей границе шага идущего хода;
      на границу шага откладывается только режим, который повлёк setAgent (deferPolicy: true); запись в журнал — сразу
 ```
@@ -430,7 +431,7 @@ shutdown(grace)
 
 ### Управление
 
-**Что пишется.** Смена режима — `mode_change`, модели — `model_change`, уровня рассуждения и агента — `config_change` с `optionId` и `value`. Запись агента идёт раньше записей модели и режима, которые он повлёк: по ней загрузка находит «базу» — режим и модель до перехода на агента (`_agentBaseOf`).
+**Что пишется.** Смена режима — `mode_change`, модели — `model_change`, уровня рассуждения и агента — `config_change` с `optionId` и `value`. Запись агента идёт раньше записей модели и режима, которые он повлёк: по ней загрузка находит «базу» — режим и модель до перехода на агента (`_agentBaseOf`). Состояние сессии меняется только после записи агента: если она не удалась, действует прежний агент, и выбор можно повторить.
 
 **Откуда приходит смена.** Три пути, один результат: `session/set_mode`, `session/set_config_option` (`mode`, `model`, `effort`, `agent`) и слэш-команды `/mode`, `/model` в тексте промпта. Ответ `session/set_config_option` несёт полный список опций, поэтому эхо своего запроса подавляется (ACP-11). У `session/set_mode` ответ `{}`: `current_mode_update` отправляется, а `config_option_update` — нет (пример 2).
 

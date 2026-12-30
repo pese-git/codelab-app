@@ -41,10 +41,10 @@ import 'agent_session.dart';
 ///
 /// Как использовать: сессия создаёт его один раз после писателя журнала.
 /// Публичные методы смены ([setModel], [setEffort], [setMode], [setAgent])
-/// встают в очередь. Перед ходом сессия зовёт [beginTurn], хук
-/// `prepareNextStep` — [takeStepUpdate], перезагрузка конфигурации —
-/// [afterCatalogReplaced] и [afterSettingsReloaded], `loadSession` —
-/// [restoreAgent]. Закрытие ждёт [settled] до закрытия журнала.
+/// встают в очередь. Перед ходом сессия дожидается [work] и зовёт
+/// [beginTurn], хук `prepareNextStep` — [takeStepUpdate], перезагрузка
+/// конфигурации — [afterCatalogReplaced] и [afterSettingsReloaded],
+/// `loadSession` — [restoreAgent]. Закрытие ждёт [settled] до закрытия журнала.
 final class SessionOptions {
   /// [catalogOf], [streamOf] и [settingsOf] читаются при каждом обращении: у
   /// сессии в корне перезагрузка меняет снимок под живой сессией (D8), у сессии
@@ -168,6 +168,9 @@ final class SessionOptions {
   /// Очередь смен конфигурации: хвост предыдущей смены (см. [_serial]).
   Future<void> _configTail = Future<void>.value();
 
+  /// Число начатых и стоящих в очереди смен (см. [work]).
+  var _unfinished = 0;
+
   /// Номер последней смены конфигурации (для [ConfigChangeResult.changeId]).
   var _changeSeq = 0;
 
@@ -182,7 +185,7 @@ final class SessionOptions {
   ///
   /// Сбой операции возвращается её вызывающему и не блокирует хвост. Вызов
   /// изнутри операции (вложенный `setMode`) запрещён: внутри используются
-  /// `_applyMode`/`_changeModel`, иначе очередь ждала бы сама себя.
+  /// `_applyMode`/`_applyModel`, иначе очередь ждала бы сама себя.
   Future<T> _serial<T>(Future<T> Function(int changeId) operation) {
     final changeId = ++_changeSeq;
     final run = _configTail.then((_) {
@@ -192,13 +195,25 @@ final class SessionOptions {
       }
       return operation(changeId);
     });
-    _configTail = run.then<void>((_) {}, onError: (_) {});
+    _unfinished++;
+    void finish() => _unfinished--;
+    _configTail = run.then<void>((_) => finish(), onError: (_) => finish());
     return run;
   }
 
   /// Хвост очереди смен: закрытие ждёт начатую смену до закрытия журнала.
   /// Ошибкой не завершается.
   Future<void> get settled => _configTail;
+
+  /// Незаконченные смены; `null` — их нет. Ошибкой не завершается.
+  ///
+  /// Почему: ход, начатый посреди смены, взял бы её как смену во время хода, и
+  /// первый шаг пошёл бы по прежнему, возможно более мягкому режиму
+  /// (design.md change `apply-agent-mode-atomically`, D1).
+  ///
+  /// Как использовать: `prompt()` ждёт, пока значение не станет `null`, и
+  /// занимает слот хода без `await` после последней проверки.
+  Future<void>? get work => _unfinished == 0 ? null : _configTail;
 
   /// Начало хода: выбор агента и режим, отложенные прошлым ходом, действуют
   /// сразу, набор MCP-инструментов обновляется до первого запроса (D6, D11).
@@ -215,7 +230,8 @@ final class SessionOptions {
     final model =
         _catalogOf().resolve(id, effort: _effort) ??
         (throw ArgumentError.value(id.value, 'id', 'not in the model catalog'));
-    await _changeModel(model);
+    _applyModel(model);
+    await _recordModel(model);
     // После `model_change` внутри той же `_serial`: две быстрые смены пишут
     // память в порядке операций (D6 change `optional-default-model`,
     // «Гонки»).
@@ -250,14 +266,16 @@ final class SessionOptions {
     }
   }
 
-  Future<void> _changeModel(ModelRef model) async {
+  /// Ставит модель сессии без записи в журнал.
+  void _applyModel(ModelRef model) {
     // Явная смена модели возвращает сессию на текущую функцию модели.
     _pinnedStream = null;
     _apply(model);
-    await _writer.append(
-      (id, parent, at) => modelChangeRecord(id, parent, at, model),
-    );
   }
+
+  Future<void> _recordModel(ModelRef model) => _writer.append(
+    (id, parent, at) => modelChangeRecord(id, parent, at, model),
+  );
 
   /// `AgentSession.setEffort`.
   Future<void> setEffort(ReasoningEffort effort) => _serial((_) async {
@@ -337,7 +355,8 @@ final class SessionOptions {
 
   /// `AgentSession.setMode`.
   Future<ConfigChangeResult> setMode(ModeId mode) => _serial((changeId) async {
-    await _applyMode(mode, changeId, deferPolicy: false);
+    _applyMode(mode, deferPolicy: false);
+    await _emit(ModeChanged(_id, mode: mode, changeId: changeId));
     return ConfigChangeResult(changeId: changeId, mode: mode);
   });
 
@@ -345,14 +364,12 @@ final class SessionOptions {
   /// шага: вызовы текущего пакета решаются прежним режимом (D11).
   ModeId? _pendingPolicyMode;
 
-  /// Ставит режим сессии. Сам режим и промпт меняются сразу; режим политики —
+  /// Ставит режим сессии без записи и события.
+  ///
+  /// Сам режим и промпт меняются сразу; режим политики —
   /// сразу для [setMode] (спека: «со следующего вызова инструмента») и на
   /// границе шага для выбора агента во время хода ([deferPolicy]).
-  Future<void> _applyMode(
-    ModeId mode,
-    int changeId, {
-    required bool deferPolicy,
-  }) async {
+  void _applyMode(ModeId mode, {required bool deferPolicy}) {
     _mode = mode;
     if (deferPolicy && _agent.isRunning) {
       _pendingPolicyMode = mode;
@@ -362,7 +379,6 @@ final class SessionOptions {
     }
     // Режим plan добавляет свою секцию: промпт меняется со следующего хода.
     _agent.systemPrompt = _compose(mode, _activeAgent);
-    await _emit(ModeChanged(_id, mode: mode, changeId: changeId));
   }
 
   void _flushPendingPolicyMode() {
@@ -460,6 +476,20 @@ final class SessionOptions {
     if (target?.name == _activeAgent?.name) {
       return ConfigChangeResult(changeId: changeId);
     }
+    // Запись выбора — раньше любых изменений: если она не удалась, сессия
+    // остаётся с прежним агентом, и повторный вызов не выйдет досрочно (D3
+    // change `apply-agent-mode-atomically`). Она же идёт раньше
+    // `model_change`/`mode_change`: по ней `loadSession` находит базу — режим
+    // и модель до этой записи (D11).
+    await _writer.append(
+      (id, parent, at) => ConfigChangeRecord(
+        id: id,
+        parentId: parent,
+        timestamp: at,
+        optionId: 'agent',
+        value: name,
+      ),
+    );
     // База запоминается только при переходе из `default`; `default` её
     // возвращает и забывает (D11).
     final base = _agentBase ?? (mode: _mode, model: _model);
@@ -481,39 +511,27 @@ final class SessionOptions {
         ) ??
         wanted;
 
-    // Состояние агента ставится до первого `await`: идущий ход получит его на
-    // ближайшей границе шага, а не вперемешку с записью журнала.
+    // С этого места и до записи `model_change` нет ни одного `await`: граница
+    // шага видит либо прежнего агента целиком, либо нового вместе с его
+    // режимом и моделью (design.md change `apply-agent-mode-atomically`, D2).
+    final modelChanged =
+        nextModel.provider != _model.provider || nextModel.id != _model.id;
+    final modeChanged = nextMode != _mode;
     _activeAgent = target;
     if (!_agent.isRunning) {
       _enforcedAgent = target;
     }
     _agentBase = target == null ? null : base;
     _agentPending = _agent.isRunning;
-    _agent
-      ..tools = _visibleTools()
-      ..systemPrompt = _compose(_mode, target);
-    // Запись выбора идёт раньше `model_change`/`mode_change`: по ней
-    // `loadSession` находит базу — режим и модель до этой записи (D11).
-    await _writer.append(
-      (id, parent, at) => ConfigChangeRecord(
-        id: id,
-        parentId: parent,
-        timestamp: at,
-        optionId: 'agent',
-        value: name,
-      ),
-    );
-    final modelChanged =
-        nextModel.provider != _model.provider || nextModel.id != _model.id;
     if (modelChanged) {
-      await _changeModel(nextModel);
+      _applyModel(nextModel);
     }
-    final modeChanged = nextMode != _mode;
     if (modeChanged) {
       // Режим политики — со следующего шага: остальные вызовы пакета решаются
       // прежним режимом (D11).
-      await _applyMode(nextMode, changeId, deferPolicy: true);
+      _applyMode(nextMode, deferPolicy: true);
     }
+    syncTools();
     if (!modeApplied) {
       _logger.log(
         LogLevel.warning,
@@ -539,6 +557,17 @@ final class SessionOptions {
         'tools': _visibleTools().length,
       },
     );
+    try {
+      if (modelChanged) {
+        await _recordModel(nextModel);
+      }
+    } finally {
+      // Режим уже действует: сбой записи модели не должен оставить журнал и
+      // клиента без него (D3 того же change). Ошибка уходит вызывающему.
+      if (modeChanged) {
+        await _emit(ModeChanged(_id, mode: nextMode, changeId: changeId));
+      }
+    }
 
     return ConfigChangeResult(
       changeId: changeId,

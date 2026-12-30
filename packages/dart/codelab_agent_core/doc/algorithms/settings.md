@@ -487,7 +487,8 @@ session/set_config_option(sessionId, configId, value) -> configOptions        //
         setModel:  catalog.resolve(id) или ArgumentError; _apply(model): идёт ход → _pendingModel, на границе шага;
                    append(model_change); rememberLastModel → state/last-model.json
         setEffort: пересобрать модель с уровнем; append(config_change{effort})
-        setAgent:  append(config_change{agent}); затем model_change и смена режима, если у определения они свои
+        setAgent:  append(config_change{agent}); сбой → ошибка, прежний агент; затем вместе агент, инструменты, модель и режим,
+                   потом записи model_change и mode_change, если у определения они свои
   4. ответ — полный список configOptions; отдельный config_option_update его не дублирует (ACP-11);
      смена режима до ответа шлёт current_mode_update
 

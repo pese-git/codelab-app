@@ -449,10 +449,10 @@ final class SessionBridge {
   /// Запускает ход и ждёт его итога; ответ — по §13.8, сбой хода —
   /// `AcpRequestError` `-32603`.
   ///
-  /// Сессию могут закрыть или удалить, пока ядро ждёт фоновое сжатие или
-  /// смену MCP-серверов: хода и `TurnEnded` тогда нет. Ответ — `-32002`, как
-  /// у `session/load` в той же гонке (DEL-2), а после `session/cancel` —
-  /// `cancelled` (ACP-5).
+  /// Сессию могут закрыть или удалить, пока запрос ждёт фоновое сжатие, смену
+  /// MCP-серверов или конфигурации: хода и `TurnEnded` тогда нет. Ответ —
+  /// `-32002`, как у `session/load` в той же гонке (DEL-2), а после
+  /// `session/cancel` — `cancelled` (ACP-5).
   Future<acp.PromptResponse> prompt(List<ContentBlock> content) async {
     final turn = _turn = Completer<TurnEnded>();
     _turnEnded = false;
@@ -462,40 +462,30 @@ final class SessionBridge {
     _ended = null;
     _cancelRequested = false;
     _turnMoved = false;
-    if (_effortNote case final note?) {
-      _effortNote = null;
-      _send(
-        acp.SessionUpdate.agentMessageChunk(
-          content: acp.ContentBlock.text(text: note),
-        ),
-      );
-    }
     // Ход идёт в фоне: обработчик ждёт возврата prompt, а не TurnEnded, —
     // после TurnEnded сессия ещё пишет автозаголовок, и его
     // session_info_update идёт до ответа, как в фикстурах этапа 0 (D15).
     // События сессии доставлены подписчику раньше: их микрозадачи
     // поставлены до завершения prompt.
     unawaited(
-      session
-          .prompt(content, cancel: (_turnCancel = CancelTokenSource()).token)
-          .then<void>(
-            (_) => _finishTurn(turn),
-            onError: (Object error, StackTrace stack) {
-              if (session.isClosed && !_turnStarted) {
-                // Штатная гонка с закрытием, а не сбой хода.
-                _logger.log(
-                  LogLevel.info,
-                  'acp.prompt.rejected',
-                  fields: {'session_id': _id.value, 'reason': 'sessionClosed'},
-                );
-              } else {
-                _logTurnFailed(error, stack);
-              }
-              if (!turn.isCompleted) {
-                turn.completeError(error, stack);
-              }
-            },
-          ),
+      _runTurn(content, (_turnCancel = CancelTokenSource()).token).then<void>(
+        (_) => _finishTurn(turn),
+        onError: (Object error, StackTrace stack) {
+          if (session.isClosed && !_turnStarted) {
+            // Штатная гонка с закрытием, а не сбой хода.
+            _logger.log(
+              LogLevel.info,
+              'acp.prompt.rejected',
+              fields: {'session_id': _id.value, 'reason': 'sessionClosed'},
+            );
+          } else {
+            _logTurnFailed(error, stack);
+          }
+          if (!turn.isCompleted) {
+            turn.completeError(error, stack);
+          }
+        },
+      ),
     );
     try {
       final TurnEnded ended;
@@ -523,6 +513,32 @@ final class SessionBridge {
         await _configQueue;
       }
     }
+  }
+
+  /// Дожидается смен конфигурации, присланных клиентом раньше запроса, и
+  /// отдаёт промпт ядру.
+  ///
+  /// Почему: ядро ждёт только смены, которые до него дошли, а вторая и
+  /// следующие стоят в [_configQueue]. Без ожидания первый шаг пошёл бы по
+  /// прежнему, возможно более мягкому режиму (design.md change
+  /// `apply-agent-mode-atomically`, D4). [_turn] и токен к этому времени уже
+  /// созданы, поэтому `turnActive` и `session/cancel` действуют и здесь.
+  /// Смены, пришедшие во время ожидания, — уже после запроса; ждёт ли их ход,
+  /// решает ядро.
+  Future<void> _runTurn(List<ContentBlock> content, CancelToken cancel) async {
+    if (_queuedChanges > 0) {
+      await _configQueue;
+    }
+    // Заметку могла оставить смена, которой мы только что дождались.
+    if (_effortNote case final note?) {
+      _effortNote = null;
+      _send(
+        acp.SessionUpdate.agentMessageChunk(
+          content: acp.ContentBlock.text(text: note),
+        ),
+      );
+    }
+    await session.prompt(content, cancel: cancel);
   }
 
   /// Завершается вместе с идущим ходом; без хода — сразу.
@@ -557,12 +573,20 @@ final class SessionBridge {
   /// Ошибка запроса (`-32602`, сбой ядра) очередь не останавливает.
   Future<T> _queued<T>(Future<T> Function() operation) {
     final done = _configQueue.then<T>((_) => operation());
-    _configQueue = done.then<void>((_) {}, onError: (Object _) {});
+    _queuedChanges++;
+    void finish() => _queuedChanges--;
+    _configQueue = done.then<void>(
+      (_) => finish(),
+      onError: (Object _) => finish(),
+    );
     return done;
   }
 
   /// Хвост очереди запросов смены конфигурации (D12).
   var _configQueue = Future<void>.value();
+
+  /// Число запросов смены, ещё не законченных в [_configQueue].
+  var _queuedChanges = 0;
 
   /// Идёт клиентский запрос смены: `ModeChanged` с `changeId` — его эхо.
   var _clientChangeActive = false;

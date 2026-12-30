@@ -3,6 +3,7 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart'
 import 'package:codelab_agent_core/codelab_agent_core.dart';
 import 'package:test/test.dart';
 
+import 'support/background_support.dart' show textStep;
 import 'support/server_harness.dart';
 
 /// Опция `agent` (agent-acp-server «Режимы и опции сессии»; design.md change
@@ -31,8 +32,12 @@ void main() {
         ),
       );
 
-  Future<String> ready(List<MarkdownFile> agents) async {
+  Future<String> ready(
+    List<MarkdownFile> agents, {
+    List<Map<String, Object?>> steps = const [],
+  }) async {
     final started = h = await ServerHarness.start(
+      steps: steps,
       projectFiles: _FixedFiles(ProjectFiles(agents: agents)),
       models: FixedModelCatalog([scriptedModel, _thinker]),
     );
@@ -201,6 +206,50 @@ void main() {
       'bypass',
       reason: 'итог — последний запрос',
     );
+  });
+
+  // design.md change `apply-agent-mode-atomically`, D4: вторая смена стоит в
+  // очереди моста, и ядро о ней ещё не знает.
+  test('a prompt right after two changes: the first request already follows '
+      'both of them', () async {
+    final sessionId = await ready(
+      [agentFile('reviewer', mode: 'plan')],
+      steps: [textStep('done')],
+    );
+
+    final model = h!.client.request('session/set_config_option', {
+      'sessionId': sessionId,
+      'configId': 'model',
+      'value': 'scripted/thinker',
+    });
+    final agent = set(sessionId, 'reviewer');
+    final turn = await h!.prompt(sessionId, 'go');
+
+    expect((await model).error, isNull);
+    expect((await agent).error, isNull);
+    expect(turn.resultMap['stopReason'], 'end_turn');
+    expect(
+      h!.model.requests.single.systemPrompt,
+      contains('# Agent profile: reviewer'),
+    );
+  });
+
+  test('session/cancel while the prompt waits for the changes: cancelled, no '
+      'request to the model', () async {
+    final sessionId = await ready(
+      [agentFile('reviewer', mode: 'plan')],
+      steps: [textStep('done')],
+    );
+
+    final first = set(sessionId, 'reviewer');
+    final second = set(sessionId, 'default');
+    final turn = h!.prompt(sessionId, 'go');
+    await h!.client.notify('session/cancel', {'sessionId': sessionId});
+
+    expect((await turn).resultMap['stopReason'], 'cancelled');
+    expect((await first).error, isNull);
+    expect((await second).error, isNull);
+    expect(h!.model.requests, isEmpty);
   });
 
   test('two parallel agent selections: both answer, the last wins', () async {

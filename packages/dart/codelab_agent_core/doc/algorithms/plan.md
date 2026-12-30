@@ -254,7 +254,7 @@ S3. return root.apply(op, SubagentActor(subagentId),
 ```text
 // runtime/session_options.dart: SessionOptions.setMode(mode)
 M1. await _serial(changeId)                         // смены конфигурации идут по очереди (тот же замок, что у setModel)
-M2. await _applyMode(mode, changeId, deferPolicy: false)
+M2. _applyMode(mode, deferPolicy: false)            // Q1–Q3, без await
 
 // runtime/session_options.dart: SessionOptions._applyMode
 Q1. _mode = mode                                    // режим сессии: его видит клиент
@@ -265,6 +265,8 @@ Q2. если deferPolicy и _agent.isRunning:            // только выб�
         _policy.mode = mode                         // политика сменяется сразу: со следующего вызова инструмента
 Q3. _agent.systemPrompt = _compose(mode, _activeAgent)
         // секция modes.plan входит или выходит; промпт пересобирается целиком
+
+// снова setMode; выбор агента делает то же после записи model_change
 Q4. await _emit(ModeChanged(id, mode, changeId))
         // SessionWriter пишет mode_change; _publish; мост ACP → current_mode_update + config_option_update
 Q5. return ConfigChangeResult(changeId, mode)

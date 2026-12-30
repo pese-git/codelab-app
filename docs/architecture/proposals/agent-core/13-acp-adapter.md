@@ -676,7 +676,8 @@ change `switch-default-agent-to-dart`); до него `/<server>:<prompt>` — �
    `session/prompt` не меняется (STEER-11). Сессия только для чтения (§17.6.8) → `-32602` с
    `reason: "readOnly"`.
 3. Запомнить JSON-RPC id запроса в `turn.promptRequestId`; запустить `session.prompt(content)`
-   **в фоне** и вернуться к чтению кадров. Если ядро ещё ждёт фоновое сжатие, `session/cancel`
+   **в фоне** и вернуться к чтению кадров. Перед `session.prompt` дождаться смен режима, модели и
+   агента, присланных раньше запроса (change `apply-agent-mode-atomically`, D4). Если ядро ещё ждёт фоновое сжатие, `session/cancel`
    прерывает его, и ответ — `cancelled`. Сессию закрыли до начала хода → `-32002` и лог
    `acp.prompt.rejected` с `reason: "sessionClosed"`, а после `session/cancel` — `cancelled`
    (change `cancel-prompt-waiting-for-compaction`, D4).

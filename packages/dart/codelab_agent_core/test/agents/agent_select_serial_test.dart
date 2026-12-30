@@ -54,6 +54,8 @@ final _reviewer = _agentFile(
 );
 final _writer = _agentFile('writer');
 
+const _plannerProfile = '# Agent profile: planner';
+
 final class _Port implements ProjectFilesSource {
   _Port(this.agents);
 
@@ -256,6 +258,313 @@ void main() {
         records(session.id).where((r) => r['optionId'] == 'effort'),
         hasLength(1),
       );
+    });
+  });
+
+  // design.md change `apply-agent-mode-atomically`, D1.
+  group('a prompt right after a change', () {
+    test(
+      'setAgent with mode plan: the first step already follows plan',
+      () async {
+        final h = build(
+          [
+            _agentFile('planner', extra: {'mode': 'plan'}),
+          ],
+          steps: [
+            callStep('c1', 'write', {'path': 'a.txt', 'content': 'x'}),
+            textStep('done'),
+          ],
+        );
+        final session = await h.core.runtime.createSession(
+          SessionSpec(cwd: '/proj'),
+        );
+
+        final change = session.setAgent('planner');
+        final turn = session.prompt([const TextContent('go')]);
+        await change;
+        await turn;
+
+        expect(
+          await env.readText('/proj/a.txt'),
+          isA<Err<String, FileError>>(),
+        );
+        expect(
+          h.requestedContexts.first.systemPrompt,
+          contains(_plannerProfile),
+        );
+      },
+    );
+
+    test('setModel: the first request goes to the new model', () async {
+      final h = build(const [], steps: [textStep('done')]);
+      final session = await h.core.runtime.createSession(
+        SessionSpec(cwd: '/proj'),
+      );
+
+      final change = session.setModel(const ModelId('test/other'));
+      final turn = session.prompt([const TextContent('go')]);
+      await change;
+      await turn;
+
+      expect(h.requestedModels.single.id, 'other');
+    });
+
+    test(
+      'a failed change goes to its caller and does not stop the turn',
+      () async {
+        final h = build([_reviewer], steps: [textStep('done')]);
+        final session = await h.core.runtime.createSession(
+          SessionSpec(cwd: '/proj'),
+        );
+
+        final change = expectLater(
+          session.setAgent('nope'),
+          throwsArgumentError,
+        );
+        final result = await session.prompt([const TextContent('go')]);
+
+        await change;
+        expect(result.reason, TurnEndReason.completed);
+        expect(session.agent, 'default');
+      },
+    );
+
+    test('a cancelled prompt still waits for the change', () async {
+      final recording = RecordingStore(store);
+      final h = build([_reviewer], sessions: recording, steps: [textStep('x')]);
+      final session = await h.core.runtime.createSession(
+        SessionSpec(cwd: '/proj'),
+      );
+      final gate = Completer<void>();
+      recording
+        ..appendGate = gate.future
+        ..gateWhen = (record) => record is ConfigChangeRecord;
+      final source = CancelTokenSource();
+      var returned = false;
+
+      final change = session.setAgent('reviewer');
+      final turn = session
+          .prompt([const TextContent('go')], cancel: source.token)
+          .whenComplete(() => returned = true);
+      source.cancel();
+      await pumpEventQueue();
+      expect(returned, isFalse);
+      gate.complete();
+
+      expect((await turn).reason, TurnEndReason.cancelled);
+      await change;
+      expect(session.agent, 'reviewer');
+      expect(h.requestedContexts, isEmpty);
+    });
+
+    test('a second prompt during a turn is rejected at once, not after the '
+        'change', () async {
+      final recording = RecordingStore(store);
+      final h = build([_reviewer], sessions: recording, steps: [textStep('x')]);
+      final session = await h.core.runtime.createSession(
+        SessionSpec(cwd: '/proj'),
+      );
+      final gate = Completer<void>();
+      recording
+        ..appendGate = gate.future
+        ..gateWhen = (record) => record is ConfigChangeRecord;
+
+      final turn = session.prompt([const TextContent('go')]);
+      final change = session.setAgent('reviewer');
+      await expectLater(
+        session.prompt([const TextContent('again')]),
+        throwsStateError,
+      );
+      expect(recording.waiting, lessThanOrEqualTo(1));
+      gate.complete();
+      await turn;
+      await change;
+    });
+
+    test('a built-in command does not wait for the change', () async {
+      final recording = RecordingStore(store);
+      final h = build([_reviewer], sessions: recording);
+      final session = await h.core.runtime.createSession(
+        SessionSpec(cwd: '/proj'),
+      );
+      final gate = Completer<void>();
+      recording
+        ..appendGate = gate.future
+        ..gateWhen = (record) => record is ConfigChangeRecord;
+
+      final change = session.setAgent('reviewer');
+      final result = await session.prompt([const TextContent('/status')]);
+
+      expect(result.reason, TurnEndReason.completed);
+      expect(recording.waiting, 1, reason: 'the change is still being written');
+      gate.complete();
+      await change;
+      expect(session.agent, 'reviewer');
+    });
+
+    test('a session closed during the wait does not start the turn', () async {
+      final recording = RecordingStore(store);
+      final h = build([_reviewer], sessions: recording, steps: [textStep('x')]);
+      final session = await h.core.runtime.createSession(
+        SessionSpec(cwd: '/proj'),
+      );
+      final events = <AgentEvent>[];
+      session.events.listen(events.add);
+      final gate = Completer<void>();
+      recording
+        ..appendGate = gate.future
+        ..gateWhen = (record) => record is ConfigChangeRecord;
+
+      final change = session.setAgent('reviewer');
+      final turn = expectLater(
+        session.prompt([const TextContent('go')]),
+        throwsStateError,
+      );
+      await pumpEventQueue();
+      final closing = session.close();
+      gate.complete();
+
+      await change;
+      await turn;
+      await closing;
+      expect(events.whereType<TurnStarted>(), isEmpty);
+      expect(h.requestedContexts, isEmpty);
+    });
+  });
+
+  // design.md change `apply-agent-mode-atomically`, D2, D3.
+  group('a choice of an agent applies as a whole', () {
+    // Записи журнала идут одной очередью, и цикл ждёт свои. Поэтому граница
+    // шага попадает внутрь выбора, только если результат инструмента уже
+    // записан (выбор начат после него) либо стоит в очереди раньше
+    // `model_change`.
+    for (final duringModelChange in [false, true]) {
+      final name = duringModelChange ? 'model_change' : 'config_change';
+      test('a step boundary during the write of $name does not see the new '
+          'agent with the old mode', () async {
+        final recording = RecordingStore(store);
+        final h = build(
+          [
+            _agentFile(
+              'planner',
+              extra: {'mode': 'plan', 'model': 'test/other'},
+            ),
+          ],
+          sessions: recording,
+          steps: [
+            callStep('c1', 'read', {'path': 'none.txt'}),
+            callStep('c2', 'write', {'path': 'c2.txt', 'content': 'x'}),
+            callStep('c3', 'write', {'path': 'c3.txt', 'content': 'x'}),
+            textStep('done'),
+          ],
+        );
+        final session = await h.core.runtime.createSession(
+          SessionSpec(cwd: '/proj'),
+        );
+        final choice = Completer<void>();
+        recording
+          ..appendGate = choice.future
+          ..gateWhen = (record) => record is ConfigChangeRecord;
+        Future<void>? change;
+        session.events.listen((event) {
+          final starts = duringModelChange
+              ? event is ToolCallStarted
+              : event is MessageEnded && event.message is ToolResultMessage;
+          if (starts) {
+            change ??= session.setAgent('planner');
+          }
+        });
+
+        final turn = session.prompt([const TextContent('go')]);
+        await pumpEventQueue();
+        expect(recording.waiting, 1);
+        final model = Completer<void>();
+        if (!duringModelChange) {
+          expect(h.requestedContexts, hasLength(2), reason: 'step 2 started');
+        }
+        if (duringModelChange) {
+          recording
+            ..appendGate = model.future
+            ..gateWhen = (record) => record is ModelChangeRecord;
+        }
+        choice.complete();
+        await pumpEventQueue();
+        if (duringModelChange) {
+          expect(recording.waiting, 1);
+          expect(h.requestedContexts, hasLength(greaterThan(1)));
+        }
+        model.complete();
+        await turn;
+        await change;
+
+        for (final (index, path) in [(1, 'c2.txt'), (2, 'c3.txt')]) {
+          final reason = 'step ${index + 1}';
+          final planner = h.requestedContexts[index].systemPrompt.contains(
+            _plannerProfile,
+          );
+          final written = await env.readText('/proj/$path') is Ok;
+          expect(written, !planner, reason: reason);
+          expect(
+            h.requestedModels[index].id,
+            planner ? 'other' : 'model-1',
+            reason: reason,
+          );
+        }
+        expect(h.requestedContexts[2].systemPrompt, contains(_plannerProfile));
+      });
+    }
+
+    test(
+      'a failed config_change changes nothing and can be repeated',
+      () async {
+        final recording = RecordingStore(store);
+        final h = build([_reviewer], sessions: recording);
+        final session = await h.core.runtime.createSession(
+          SessionSpec(cwd: '/proj'),
+        );
+        recording.failNextAppends = 1;
+
+        await expectLater(session.setAgent('reviewer'), throwsStateError);
+        expect(session.agent, 'default');
+        expect(session.mode, ModeId.standard);
+        expect(session.model.id, 'model-1');
+
+        final result = await session.setAgent('reviewer');
+        expect(result.mode, ModeId.plan);
+        expect(session.agent, 'reviewer');
+        expect(session.mode, ModeId.plan);
+        expect(session.model.id, 'other');
+        await session.setAgent('default');
+        expect(session.mode, ModeId.standard);
+      },
+    );
+
+    test('a failed model_change goes to the caller, the strict mode still '
+        'applies and is recorded', () async {
+      final recording = RecordingStore(store);
+      final h = build(
+        [_reviewer],
+        sessions: recording,
+        steps: [
+          callStep('c1', 'write', {'path': 'a.txt', 'content': 'x'}),
+          textStep('done'),
+        ],
+      );
+      final session = await h.core.runtime.createSession(
+        SessionSpec(cwd: '/proj'),
+      );
+      recording.failWhen = (record) => record is ModelChangeRecord;
+
+      await expectLater(session.setAgent('reviewer'), throwsStateError);
+
+      expect(session.agent, 'reviewer');
+      expect(session.mode, ModeId.plan);
+      expect(
+        records(session.id).where((r) => r['type'] == 'mode_change').last,
+        containsPair('modeId', 'plan'),
+      );
+      await session.prompt([const TextContent('go')]);
+      expect(await env.readText('/proj/a.txt'), isA<Err<String, FileError>>());
     });
   });
 
