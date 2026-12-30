@@ -789,7 +789,7 @@ CancelCurrentOperation
 
 UI НЕ ДОЛЖЕН сам считать операцию отменённой только после нажатия кнопки.
 
-В коде: `SessionHandle.cancel()` → `AcpClientApplication.cancelTurn(CancelTurnCommand)`: уведомление `session/cancel`, ответ `cancelled` на ждущие `session/request_permission`, ход — в нетерминальный `PromptTurnStatus.cancelling`; итог хода задаёт ответ на `session/prompt` (`stopReason`), повторная отмена возвращает тот же ход (`streaming.md` §26, `session-lifecycle.md` §29).
+В коде: `SessionHandle.cancel()` → `AcpClientApplication.cancelTurn(CancelTurnCommand)`: отмена регистрируется, уходит `session/cancel`, ядро ждёт решения, которые уже отправляются, переводит ход в нетерминальный `PromptTurnStatus.cancelling` и отвечает `cancelled` на `session/request_permission` без ответа; итог хода задаёт ответ на `session/prompt` (`stopReason`), повторная отмена возвращает тот же ход (`streaming.md` §26, `session-lifecycle.md` §29).
 
 ---
 

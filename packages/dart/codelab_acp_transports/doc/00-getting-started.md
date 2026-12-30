@@ -25,7 +25,7 @@ fvm dart analyze
 fvm dart test
 ```
 
-`dart analyze` на чистой ветке печатает `No issues found!`. Полный прогон — 71 тест в восьми файлах, около десяти секунд. Вывод заканчивается строкой `All tests passed!`.
+`dart analyze` на чистой ветке печатает `No issues found!`. Полный прогон — 86 тестов в девяти файлах, около десяти секунд. Вывод заканчивается строкой `All tests passed!`.
 
 Часть тестов запускает настоящие процессы и сокеты. Остальные работают в памяти.
 
@@ -38,6 +38,7 @@ fvm dart test
 | `test/websocket_handshake_rejection_test.dart`, `test/websocket_server_transport_test.dart` | `HttpServer` на `127.0.0.1`, порт выбирает ОС |
 | `test/stdio_acp_transport_start_failure_test.dart` | запуск несуществующего `/nonexistent/agent` |
 | `test/io/stdio_acp_transport_close_test.dart` | процессы `sh` с `trap` и `kill -0`: тест только для POSIX |
+| `test/io/stdio_acp_transport_send_test.dart` | очередь записи на процессах `cat` и `sh`: тест только для POSIX |
 
 Нужен один файл или один тест:
 

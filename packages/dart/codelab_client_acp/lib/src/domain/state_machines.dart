@@ -1037,6 +1037,42 @@ class SessionStateMachine {
     );
   }
 
+  /// Записывает переданный агенту ответ [answered] в закончившийся ход.
+  ///
+  /// Почему: агент может закончить ход, пока ответ отправляется.
+  /// [selectApproval] и [cancelApproval] меняют только активный ход, и
+  /// одобрение осталось бы ждать, хотя ответ ушёл (approval-safety «Один ответ
+  /// на запрос разрешения»).
+  ///
+  /// Как использовать: ход ищется по `answered.turnId`; его итог и статус
+  /// сессии не меняются. Незаконченный ход и решённое одобрение не трогает.
+  static StateTransitionResult<AcpSession> settleEndedTurnApproval(
+    AcpSession session,
+    ApprovalRequest answered,
+  ) {
+    final turn = session.turns
+        .where((turn) => turn.id == answered.turnId)
+        .firstOrNull;
+    if (turn == null || !turn.isTerminal) {
+      return _ignored(session, 'approval does not belong to an ended turn');
+    }
+    if (turn.approvals[answered.id]?.isResolved ?? true) {
+      return _ignored(session, 'approval request is not pending on this turn');
+    }
+
+    final settled = turn.copyWith(
+      approvals: {...turn.approvals, answered.id: answered},
+    );
+    return _applied(
+      session.copyWith(
+        turns: [
+          for (final existing in session.turns)
+            if (existing.id == settled.id) settled else existing,
+        ],
+      ),
+    );
+  }
+
   static StateTransitionResult<AcpSession> completeTurn(
     AcpSession session, {
     required StopReason stopReason,

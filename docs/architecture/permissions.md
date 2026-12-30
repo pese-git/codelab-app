@@ -597,6 +597,8 @@ Late approval НЕ ДОЛЖЕН реанимировать cancelled request.
 
 Application должен проверить актуальность tool call перед применением decision.
 
+В коде решения по запросам хода отклоняются с начала `AcpClientApplication.cancelTurn`, ещё до отправки `session/cancel`. Решение, отправленное раньше, остаётся единственным ответом на свой запрос; остальные запросы получают `cancelled`. Если `session/cancel` не ушёл, запрос снова ждёт решения. Пока решение отправляется, второе по тому же запросу отклоняется (`PermissionRequestHandler.respond`). Требования — spec [`approval-safety`](../../openspec/specs/approval-safety/spec.md) «Один ответ на запрос разрешения» и [`acp-protocol-client`](../../openspec/specs/acp-protocol-client/spec.md) «Отмена хода, пока сообщения отправляются» (change [`serialize-client-sends-and-permission-answers`](../../openspec/changes/serialize-client-sends-and-permission-answers/design.md)).
+
 ---
 
 ## 33. Race: permission vs reconnect

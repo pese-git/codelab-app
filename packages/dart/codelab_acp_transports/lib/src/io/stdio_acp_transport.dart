@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -18,6 +19,11 @@ import '../transport_configs.dart';
 /// change `add-client-process-tree-termination`, D3).
 ///
 /// Для чего: единственный владелец процесса агента на стороне клиента.
+///
+/// Почему отправка идёт через очередь: `IOSink` процесса во время `flush`
+/// занят, и вторая запись бросает «StreamSink is bound to a stream» —
+/// сообщение терялось (change `serialize-client-sends-and-permission-answers`,
+/// D1).
 ///
 /// Как использовать: `start()`, обмен `send`/`inbound`, затем `close()`.
 /// [onTreeTerminated] — необязательный итог завершения для журнала
@@ -82,6 +88,19 @@ final class StdioAcpTransport implements AcpTransport {
 
   /// Будится при сокращении `_eofDeadline`, чтобы ожидание пересчитало срок.
   Completer<void>? _deadlineChanged;
+
+  /// Сообщения, запись которых ещё не началась, в порядке вызовов [send].
+  final _queue = Queue<_QueuedSend>();
+
+  /// Пишущееся сообщение; `null` — цикл [_writeQueued] не идёт.
+  _QueuedSend? _writing;
+
+  /// Конец цикла записи; ошибкой не завершается.
+  Future<void> _written = Future.value();
+
+  /// Ошибка записи в stdin: канал после неё не восстанавливается, а Dart
+  /// молча отбрасывает следующие записи, сообщая об успехе (D2).
+  AcpTransportException? _stdinFailure;
 
   @override
   Stream<JsonRpcMessage> get inbound => _inboundController.stream;
@@ -177,20 +196,72 @@ final class StdioAcpTransport implements AcpTransport {
     }
   }
 
+  /// Ставит [message] в очередь записи и ждёт, пока оно уйдёт в stdin агента.
+  ///
+  /// Почему цикл, а не цепочка `Future`: агент может не читать stdin, и тогда
+  /// запись не заканчивается; ждущие отправки нужно завершить раньше неё (D1).
+  ///
+  /// Для чего: сообщения доходят целыми строками в порядке вызовов. Успех
+  /// означает «передано в канал», а не «прочитано агентом».
+  ///
+  /// Как использовать: ждать предыдущей отправки не нужно. Ошибки —
+  /// `AcpTransportException`: `sendFailed` — нет соединения, сообщение не
+  /// кодируется, сбой транспорта или stdin; `closed` — транспорт закрыт.
+  /// Предела длины очереди нет: отброшенный ответ оставил бы агента ждать
+  /// (D4).
   @override
   Future<void> send(JsonRpcMessage message) async {
     _ensureConnected();
+    if (_stdinFailure case final failure?) {
+      throw failure;
+    }
 
+    final String line;
     try {
-      _process!.stdin.writeln(encodeJsonRpcMessage(message));
-      await _process!.stdin.flush();
+      line = encodeJsonRpcMessage(message);
     } on Object catch (error, stackTrace) {
-      throw AcpTransportException(
+      throw _sendFailure(error, stackTrace);
+    }
+    final send = _QueuedSend(line);
+    _queue.add(send);
+    if (_writing == null) {
+      _written = _writeQueued(_process!.stdin);
+    }
+    return send.done;
+  }
+
+  /// Пишет очередь по одному сообщению; первое — синхронно, в вызове [send].
+  ///
+  /// Состояние транспорта не проверяет: [_fail] и [close] сами синхронно
+  /// очищают очередь (D2).
+  Future<void> _writeQueued(IOSink stdin) async {
+    while (_queue.isNotEmpty) {
+      final send = _writing = _queue.removeFirst();
+      try {
+        stdin.writeln(send.line);
+        await stdin.flush();
+        send.complete();
+      } on Object catch (error, stackTrace) {
+        final failure = _stdinFailure = _sendFailure(error, stackTrace);
+        send.fail(failure);
+        _rejectQueued(failure);
+      }
+    }
+    _writing = null;
+  }
+
+  AcpTransportException _sendFailure(Object error, StackTrace stackTrace) =>
+      AcpTransportException(
         code: AcpTransportErrorCode.sendFailed,
         message: 'Failed to send ACP message over stdio.',
         cause: error,
         stackTrace: stackTrace,
       );
+
+  /// Завершает ошибкой отправки, запись которых ещё не началась.
+  void _rejectQueued(AcpTransportException error) {
+    while (_queue.isNotEmpty) {
+      _queue.removeFirst().fail(error);
     }
   }
 
@@ -215,8 +286,14 @@ final class StdioAcpTransport implements AcpTransport {
   /// выбраны здесь. Подпроцесс — агент вместе с потомками (change
   /// `add-client-process-tree-termination`, D3).
   ///
-  /// Как использовать: порядок — дождаться идущего `start`, снять потомков
-  /// агента, пока он жив (не дольше 500 мс и не дольше остатка срока EOF),
+  /// Почему очередь не дописывается: `close` вызывают при замене соединения и
+  /// выходе, когда одобрения уже сняты, и дописанный `selected` разрешил бы
+  /// действие, которое клиент показывает отменённым (change
+  /// `serialize-client-sends-and-permission-answers`, D3).
+  ///
+  /// Как использовать: порядок — отклонить ещё не начатые отправки, дождаться
+  /// идущего `start`, снять потомков агента, пока он жив (не дольше 500 мс и
+  /// не дольше остатка срока EOF), дождаться начатой записи (в том же сроке),
   /// закрыть stdin, ждать выхода до `timeout` (по умолчанию 5 с, время снимка
   /// входит в него). Не вышел — `SIGTERM` агенту и потомкам, через 2 с
   /// `SIGKILL` выжившим. Вышел по EOF, а потомки живы — им то же самое, самому
@@ -247,6 +324,8 @@ final class StdioAcpTransport implements AcpTransport {
   Future<void> _close() async {
     // Флаг ставится синхронно: `start` в полёте увидит закрытие.
     _isClosed = true;
+    final closed = _closedError();
+    _rejectQueued(closed);
 
     try {
       await _startFuture;
@@ -264,6 +343,12 @@ final class StdioAcpTransport implements AcpTransport {
     // D3: связь «родитель → потомок» есть в таблице, только пока агент жив,
     // поэтому снимок берётся до закрытия stdin.
     final snapshot = process == null ? null : await _takeSnapshot(process);
+
+    // Во время записи `stdin.close()` бросает, и агент остался бы без EOF.
+    if (_writing case final writing? when exitCode != null) {
+      await _beforeEofDeadline(Future.any([_written, exitCode]));
+      writing.fail(closed);
+    }
 
     try {
       await process?.stdin.close();
@@ -371,12 +456,34 @@ final class StdioAcpTransport implements AcpTransport {
   /// внутренняя константа, не параметр (D3).
   static const _termGracePeriod = Duration(seconds: 2);
 
+  /// Ждёт [event] до `_eofDeadline`; `true` — событие успело.
+  ///
+  /// Повторный `close` может сократить дедлайн (D13): цикл пересчитывает
+  /// остаток при каждом пробуждении.
+  Future<bool> _beforeEofDeadline(Future<Object?> event) async {
+    var happened = false;
+    unawaited(event.then((_) => happened = true, onError: (Object _) {}));
+
+    while (!happened) {
+      final remaining = _eofDeadline - _clock.elapsed;
+      if (remaining <= Duration.zero) {
+        break;
+      }
+      final changed = _deadlineChanged = Completer<void>();
+      final timer = Timer(remaining, () {
+        if (!changed.isCompleted) changed.complete();
+      });
+      await Future.any<Object?>([event, changed.future]);
+      timer.cancel();
+    }
+    return happened;
+  }
+
   /// Ждёт выхода процесса с эскалацией `EOF` -> `SIGTERM` -> `SIGKILL` (D3).
   ///
-  /// Ожидание EOF идёт до `_eofDeadline`, который повторный `close` может
-  /// сократить (D13): цикл пересчитывает остаток при каждом пробуждении.
-  /// `SIGKILL` не ждёт код выхода: ядро доставляет его безусловно, а
-  /// неограниченное ожидание вернуло бы исходную проблему зависшего `close`.
+  /// Ожидание EOF идёт до `_eofDeadline` ([_beforeEofDeadline]). `SIGKILL` не
+  /// ждёт код выхода: ядро доставляет его безусловно, а неограниченное ожидание
+  /// вернуло бы исходную проблему зависшего `close`.
   ///
   /// Не вышел к дедлайну — `ProcessTree.terminate` завершает агента и
   /// потомков из [snapshot] (общий срок 2 с, D2). Вышел по EOF — `terminate`
@@ -388,22 +495,7 @@ final class StdioAcpTransport implements AcpTransport {
     Future<int> exitCode,
     ProcessTreeSnapshot? snapshot,
   ) async {
-    var exited = false;
-    unawaited(exitCode.then((_) => exited = true, onError: (Object _) {}));
-
-    while (!exited) {
-      final remaining = _eofDeadline - _clock.elapsed;
-      if (remaining <= Duration.zero) {
-        break;
-      }
-      final changed = _deadlineChanged = Completer<void>();
-      final timer = Timer(remaining, () {
-        if (!changed.isCompleted) changed.complete();
-      });
-      await Future.any<Object?>([exitCode, changed.future]);
-      timer.cancel();
-    }
-    if (exited) {
+    if (await _beforeEofDeadline(exitCode)) {
       // Потомков нет и снимок удался — вызывать нечего; сбой снимка
       // (`failed`) вызвать надо: потомки могли остаться без сигналов.
       final nothingToDo =
@@ -519,24 +611,64 @@ final class StdioAcpTransport implements AcpTransport {
 
   void _ensureNotClosed() {
     if (_isClosed || _state == AcpTransportState.closed) {
-      throw AcpTransportException(
-        code: AcpTransportErrorCode.closed,
-        message: 'Stdio ACP transport is closed.',
-      );
+      throw _closedError();
     }
   }
 
+  AcpTransportException _closedError() => AcpTransportException(
+    code: AcpTransportErrorCode.closed,
+    message: 'Stdio ACP transport is closed.',
+  );
+
+  /// Объявляет сбой транспорта и завершает все отправки.
+  ///
+  /// Почему отправки после события: ядро клиента успевает снять одобрения и
+  /// отметить потерю соединения до ошибок отправки и не отвечает в мёртвое
+  /// соединение (D2 change `serialize-client-sends-and-permission-answers`).
   void _fail(AcpTransportException error) {
     if (_isClosed) {
       return;
     }
 
+    // Забираются до событий: подписчик может сразу вызвать `close`, и тот
+    // завершил бы очередь кодом `closed`, скрыв сбой.
+    final unfinished = [?_writing, ..._queue];
+    _queue.clear();
     _setState(AcpTransportState.failed);
     _eventController.add(AcpTransportEvent.failure(error));
+
+    final sendFailure = _sendFailure(
+      error,
+      error.stackTrace ?? StackTrace.current,
+    );
+    for (final send in unfinished) {
+      send.fail(sendFailure);
+    }
   }
 
   void _setState(AcpTransportState state) {
     _state = state;
     _eventController.add(AcpTransportEvent.stateChanged(state));
+  }
+}
+
+/// Отправка в очереди [StdioAcpTransport.send]: готовая строка и её исход.
+///
+/// Исход ставится один раз: запись может закончиться уже после того, как сбой
+/// или `close` завершили отправку.
+final class _QueuedSend {
+  _QueuedSend(this.line);
+
+  final String line;
+  final _completer = Completer<void>();
+
+  Future<void> get done => _completer.future;
+
+  void complete() {
+    if (!_completer.isCompleted) _completer.complete();
+  }
+
+  void fail(AcpTransportException error) {
+    if (!_completer.isCompleted) _completer.completeError(error);
   }
 }

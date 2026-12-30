@@ -1,206 +1,222 @@
-// Связи запроса разрешения с ходом, отключением и сменой соединения, которые
-// не держат остальные тесты разрешений: ровно один ответ на запрос, решение
-// только в своё соединение и корреляция записей (§10, §16 AGENTS.md).
+// Связи запроса разрешения с отправкой, отключением и сменой соединения:
+// ровно один ответ на запрос, решение только в своё соединение и корреляция
+// записей (§10, §16 AGENTS.md; approval-safety «Один ответ на запрос
+// разрешения»).
 
 import 'dart:async';
 
-import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
 import 'package:codelab_client_acp/codelab_client_acp.dart';
 import 'package:test/test.dart';
 
+import 'gated_transport.dart';
+import 'permission_harness.dart';
 import 'terminal_output_harness.dart';
 
-const _approvalId = ApprovalRequestId('permission-7');
-const _allow = RespondToPermissionCommand.selected(
-  sessionId: harnessSession,
-  approvalId: _approvalId,
-  optionId: PermissionOptionId('allow-once'),
-);
-
 void main() {
-  late RecordingLogger log;
-  late FakeAcpTransport transport;
-  late _GatedTransport gated;
-  late AcpClientApplication client;
+  late PermissionHarness h;
 
-  setUp(() async {
-    log = RecordingLogger();
-    transport = FakeAcpTransport();
-    gated = _GatedTransport(transport);
-    await transport.start();
-    client = AcpClientApplication(transport: gated, logger: log);
-    final created = client.createSession(
-      const CreateSessionCommand(cwd: '/workspace'),
-    );
-    await pumpEventQueue();
-    transport.emitInbound(
-      JsonRpcMessage.response(
-        id: (transport.drainSentMessages().single as JsonRpcRequest).id,
-        result: const NewSessionResponse(sessionId: harnessSession).toJson(),
-      ),
-    );
-    await created;
-  });
-
-  tearDown(() async {
-    await client.dispose();
-    await transport.close();
-  });
-
-  Future<void> startTurn() async {
-    // Ответа на `session/prompt` не будет: ход закрывает сам тест.
-    unawaited(
-      client
-          .sendPrompt(
-            const SendPromptCommand(
-              sessionId: harnessSession,
-              prompt: [ContentBlock.text(text: 'go')],
-            ),
-          )
-          .then<void>((_) {}, onError: (Object _) {}),
-    );
-    await pumpEventQueue();
-    transport.drainSentMessages();
-  }
-
-  ApprovalRequest approval() =>
-      client.sessionById(harnessSession)!.turns.last.approvals[_approvalId]!;
-
-  Iterable<DiagnosticEntry> diagnostics() =>
-      client.diagnostics.where((d) => d.source == 'application.permission');
+  setUp(() async => h = await PermissionHarness.create());
 
   test(
     'запрос без хода получает один cancelled, повтор id — ни одного',
     () async {
-      transport.emitInbound(_permissionRequest());
-      transport.emitInbound(_permissionRequest());
+      h.askPermission();
+      h.askPermission();
       await pumpEventQueue();
 
-      final response = transport.sentMessages.single as JsonRpcResponse;
-      expect(response.id, const JsonRpcId.integer(7));
-      expect(
-        response.result,
-        const RequestPermissionResponse(
-          outcome: RequestPermissionOutcome.cancelled(),
-        ).toJson(),
-      );
-      expect(client.sessionById(harnessSession)!.turns, isEmpty);
+      expect(h.sent(), ['7:cancelled']);
+      expect(h.session.turns, isEmpty);
     },
   );
 
   test('сбой отправки cancelled попадает в диагностику', () async {
-    transport.failNextSend(_sendFailure);
-    transport.emitInbound(_permissionRequest());
+    h.transport.failNextSend(_sendFailure);
+    h.askPermission();
     await pumpEventQueue();
 
-    final entry = diagnostics().single;
+    final entry = h.permissionDiagnostics.single;
     expect(
       entry.message,
       'Failed to send cancelled ACP response session/request_permission.',
     );
     expect(entry.severity, DiagnosticSeverity.error);
     expect(entry.context['requestId'], 7);
-    final record = log.records.singleWhere((r) => r.event == entry.message);
+    final record = h.log.records.singleWhere((r) => r.event == entry.message);
     expect(record.context['request_id'], '7');
   });
 
   test('после сбоя отправки решение можно повторить', () async {
-    await startTurn();
-    transport.emitInbound(_permissionRequest());
-    transport.failNextSend(_sendFailure);
-
-    await expectLater(
-      client.respondToPermission(_allow),
+    await h.startTurn();
+    h.askPermission();
+    h.gated.hold = true;
+    final failed = expectLater(
+      h.allow(),
       throwsA(isA<AcpClientApplicationException>()),
     );
-    expect(approval().status, ApprovalStatus.pending);
-    final entry = diagnostics().single;
-    expect(entry.context['approvalId'], _approvalId.value);
-    final record = log.records.singleWhere((r) => r.event == entry.message);
+    await pumpEventQueue();
+    h.gated.held.single.fail();
+    await failed;
+
+    expect(h.approval().status, ApprovalStatus.pending);
+    final entry = h.permissionDiagnostics.single;
+    expect(entry.context['approvalId'], 'permission-7');
+    final record = h.log.records.singleWhere((r) => r.event == entry.message);
     expect(record.context['request_id'], '7');
 
-    final resolved = await client.respondToPermission(_allow);
+    h.gated.hold = false;
+    final resolved = await h.allow();
     expect(resolved.status, ApprovalStatus.selected);
-    expect(transport.sentMessages.whereType<JsonRpcResponse>(), hasLength(1));
+    expect(h.sent(), ['7:selected']);
   });
 
   test('решённый запрос не отвечается второй раз', () async {
-    await startTurn();
-    transport.emitInbound(_permissionRequest());
-    await client.respondToPermission(_allow);
+    await h.startTurn();
+    h.askPermission();
+    await h.allow();
 
-    await expectLater(
-      client.respondToPermission(_allow),
-      throwsA(isA<StateTransitionException>()),
-    );
-    transport.emitInbound(_permissionRequest());
+    await expectLater(h.allow(), throwsNotPending);
+    h.askPermission();
     await pumpEventQueue();
-    expect(transport.sentMessages.whereType<JsonRpcResponse>(), hasLength(1));
-    expect(approval().status, ApprovalStatus.selected);
+    expect(h.sent(), ['7:selected']);
+    expect(h.approval().status, ApprovalStatus.selected);
+  });
+
+  for (final (name, second) in [
+    ('такое же решение', (PermissionHarness h) => h.allow()),
+    ('отказ', (PermissionHarness h) => h.dismiss()),
+  ]) {
+    test('пока решение отправляется, $name отклоняется', () async {
+      await h.startTurn();
+      h.askPermission();
+      h.gated.hold = true;
+      final first = h.allow();
+      // В том же такте: резерв ставится до первого `await`.
+      final rejected = expectLater(second(h), throwsNotPending);
+      await pumpEventQueue();
+      expect(h.gated.held, hasLength(1));
+      h.gated.held.single.release();
+
+      await rejected;
+      expect((await first).status, ApprovalStatus.selected);
+      expect(h.sent(), ['7:selected']);
+      expect(h.approval().status, ApprovalStatus.selected);
+    });
+  }
+
+  test('решения по разным запросам не мешают друг другу', () async {
+    await h.startTurn();
+    h.askPermission();
+    h.askPermission(id: 8);
+    h.gated.hold = true;
+    final decisions = [h.allow(), h.allow(8)];
+    await pumpEventQueue();
+    for (final send in h.gated.held) {
+      send.release();
+    }
+    await Future.wait(decisions);
+
+    expect(h.sent(), ['7:selected', '8:selected']);
+    expect(h.approval(8).status, ApprovalStatus.selected);
   });
 
   test('отключение снимает одобрение, решение никуда не уходит', () async {
-    await startTurn();
-    transport.emitInbound(_permissionRequest());
+    await h.startTurn();
+    h.askPermission();
     // Сессии при отключении удаляются: снятие видят подписчики.
     final published = <AcpSession>[];
-    final subscription = client.sessionChanges.listen(published.add);
+    final subscription = h.client.sessionChanges.listen(published.add);
     addTearDown(subscription.cancel);
-    final disconnected = client.disconnectWorkspace();
+    final disconnected = h.client.disconnectWorkspace();
 
     // В том же такте, до первого `await` отключения.
-    await expectLater(
-      client.respondToPermission(_allow),
-      throwsA(isA<MissingAcpSessionException>()),
-    );
+    await expectLater(h.allow(), throwsA(isA<MissingAcpSessionException>()));
     await disconnected;
     await pumpEventQueue();
     expect(
-      published.first.turns.last.approvals[_approvalId]!.status,
+      published
+          .first
+          .turns
+          .last
+          .approvals[const ApprovalRequestId('permission-7')]!
+          .status,
       ApprovalStatus.cancelled,
     );
-    expect(transport.sentMessages.whereType<JsonRpcResponse>(), isEmpty);
+    expect(h.sent(), isEmpty);
 
-    final entry = diagnostics().single;
+    final entry = h.permissionDiagnostics.single;
     expect(
       entry.message,
       'Pending permission request dropped: ACP workspace was disconnected.',
     );
     expect(entry.context, {
       'sessionId': harnessSession.value,
-      'approvalId': _approvalId.value,
-      'toolCallId': 'call_1',
+      'approvalId': 'permission-7',
+      'toolCallId': 'call_7',
     });
-    final record = log.records.singleWhere((r) => r.event == entry.message);
+    final record = h.log.records.singleWhere((r) => r.event == entry.message);
     expect(record.context['session_id'], harnessSession.value);
-    expect(record.context['tool_call_id'], 'call_1');
+    expect(record.context['tool_call_id'], 'call_7');
   });
 
-  test('решение, не успевшее уйти до смены соединения, устаревает', () async {
-    await startTurn();
-    transport.emitInbound(_permissionRequest());
-    final gate = gated.gate = Completer<void>();
-    final decision = expectLater(
-      client.respondToPermission(_allow),
-      throwsA(
-        isA<StateTransitionException>().having(
-          (error) => error.message,
-          'message',
-          contains('operation is stale'),
-        ),
-      ),
-    );
+  // Очередь прежнего транспорта отклоняет отправку, а у быстрого транспорта
+  // она может и закончиться: исход для хоста один.
+  for (final (name, end) in [
+    ('удалась', (HeldSend send) => send.finish()),
+    ('сорвалась', (HeldSend send) => send.fail()),
+  ]) {
+    test('соединение сменилось, прежняя отправка $name: решение устаревает, '
+        'запрос нового соединения с тем же id ждёт своего', () async {
+      await h.startTurn();
+      h.askPermission();
+      h.gated.hold = true;
+      final decision = expectLater(h.allow(), throwsStale);
+      await pumpEventQueue();
+
+      final next = FakeAcpTransport();
+      addTearDown(next.close);
+      await h.client.connect(next);
+      expect(h.approval().status, ApprovalStatus.cancelled);
+      await h.openSession(next);
+      await h.startTurn(next);
+      h.askPermission(via: next);
+      end(h.gated.held.single);
+      await decision;
+
+      expect(h.approval().status, ApprovalStatus.pending);
+      expect(h.sent(next), isEmpty);
+      await h.allow();
+      expect(h.sent(next), ['7:selected']);
+      await expectLater(h.allow(), throwsNotPending);
+    });
+  }
+
+  test('прежняя отправка не мешает решению нового соединения и не снимает '
+      'его резерв', () async {
+    await h.startTurn();
+    h.askPermission();
+    h.gated.hold = true;
+    final stale = expectLater(h.allow(), throwsStale);
+    await pumpEventQueue();
 
     final next = FakeAcpTransport();
     addTearDown(next.close);
-    final connected = client.connect(next);
-    gate.complete();
-    await decision;
-    await connected;
+    final gatedNext = GatedTransport(next);
+    await h.client.connect(gatedNext);
+    await h.openSession(next);
+    await h.startTurn(next);
+    h.askPermission(via: next);
+    gatedNext.hold = true;
+    final decision = h.allow();
+    await pumpEventQueue();
+    expect(gatedNext.held, hasLength(1));
+    h.gated.held.single.finish();
+    await stale;
 
-    expect(approval().status, ApprovalStatus.cancelled);
-    expect(next.sentMessages.whereType<JsonRpcResponse>(), isEmpty);
+    await expectLater(h.allow(), throwsNotPending);
+    gatedNext.held.single.release();
+    expect((await decision).status, ApprovalStatus.selected);
+    expect(h.sent(next), ['7:selected']);
   });
 }
 
@@ -208,55 +224,3 @@ const _sendFailure = AcpTransportException(
   code: AcpTransportErrorCode.sendFailed,
   message: 'send failed',
 );
-
-JsonRpcMessage _permissionRequest() => JsonRpcMessage.request(
-  id: const JsonRpcId.integer(7),
-  method: sessionRequestPermissionMethod,
-  params: const RequestPermissionRequest(
-    sessionId: harnessSession,
-    toolCall: ToolCallUpdate(
-      toolCallId: ToolCallId('call_1'),
-      title: 'Run call_1',
-      kind: ToolKind.execute,
-    ),
-    options: [
-      PermissionOption(
-        optionId: PermissionOptionId('allow-once'),
-        name: 'Allow once',
-        kind: PermissionOptionKind.allowOnce,
-      ),
-    ],
-  ).toJson(),
-);
-
-/// Задерживает завершение `send`, пока не открыт [gate].
-///
-/// Почему: у `FakeAcpTransport` отправка завершается сразу, а проверить нужно
-/// смену соединения, пока ответ ещё уходит.
-final class _GatedTransport implements AcpTransport {
-  _GatedTransport(this._inner);
-
-  final FakeAcpTransport _inner;
-  Completer<void>? gate;
-
-  @override
-  Stream<JsonRpcMessage> get inbound => _inner.inbound;
-
-  @override
-  Stream<AcpTransportEvent> get events => _inner.events;
-
-  @override
-  AcpTransportState get state => _inner.state;
-
-  @override
-  Future<void> start() => _inner.start();
-
-  @override
-  Future<void> send(JsonRpcMessage message) async {
-    await _inner.send(message);
-    await gate?.future;
-  }
-
-  @override
-  Future<void> close({Duration? timeout}) => _inner.close();
-}

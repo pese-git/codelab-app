@@ -609,6 +609,64 @@ void main() {
       expect(replayed.activeTurn, isNull);
     });
 
+    // Ответ ушёл, когда агент уже закончил ход (change
+    // `serialize-client-sends-and-permission-answers`, design D6).
+    group('settleEndedTurnApproval', () {
+      final answered = _approval.copyWith(
+        status: ApprovalStatus.selected,
+        selectedOptionId: const PermissionOptionId('allow-once'),
+      );
+      final waiting = SessionStateMachine.requestApproval(
+        SessionStateMachine.startTurn(
+          const AcpSession(id: _sessionId, cwd: '/workspace'),
+          _pendingTurn,
+        ).stateOrThrow,
+        _approval,
+      ).stateOrThrow;
+      final ended = SessionStateMachine.completeTurn(
+        waiting,
+        stopReason: StopReason.endTurn,
+      ).stateOrThrow;
+
+      test('records the answer and leaves the next turn alone', () {
+        final next = SessionStateMachine.startTurn(
+          ended,
+          _secondPendingTurn,
+        ).stateOrThrow;
+        final settled = SessionStateMachine.settleEndedTurnApproval(
+          next,
+          answered,
+        ).stateOrThrow;
+
+        expect(settled.turns.first.approvals[_approval.id], answered);
+        expect(settled.turns.first.status, PromptTurnStatus.completed);
+        expect(settled.turns.last, next.turns.last);
+        expect(settled.status, next.status);
+      });
+
+      test(
+        'ignores a running turn, an unknown turn and a settled approval',
+        () {
+          final settled = SessionStateMachine.settleEndedTurnApproval(
+            ended,
+            answered,
+          ).stateOrThrow;
+          for (final (session, approval) in [
+            (waiting, answered),
+            (ended, answered.copyWith(turnId: const PromptTurnId('other'))),
+            (settled, answered.copyWith(status: ApprovalStatus.cancelled)),
+          ]) {
+            final result = SessionStateMachine.settleEndedTurnApproval(
+              session,
+              approval,
+            );
+            expect(result, isA<IgnoredStateTransition<AcpSession>>());
+            expect(result.stateOrThrow, session);
+          }
+        },
+      );
+    });
+
     // Ход, переживший переподключение (change `add-resumed-turn-after-reload`,
     // design D2).
     test('resumeTurn reopens the last replayed turn as running', () {

@@ -102,19 +102,24 @@ PermissionRequestHandler.handleRequest(request)
 респонс: хост → respondToPermission(command)
   // application/permission_request_handler.dart: PermissionRequestHandler.respond
   1. approval = turn.approvals[command.approvalId]
-     нет хода, нет одобрения или оно решено: throw StateTransitionException('permission request is not pending')
+     нет хода, нет одобрения, оно решено, решение по нему уже отправляется или ход отменяется:
+         throw StateTransitionException('permission request is not pending')
   2. SelectPermissionCommand: optionId обязан быть среди approval.options, иначе исключение
      CancelPermissionCommand: outcome cancelled
-  3. отправить ответ агенту (answer)
-  4. requireCurrentGeneration: если соединение сменилось, пока ответ уходил, бросает
+  3. зарезервировать запрос (_answering) до первого await; резерв снимается в конце при любом исходе
+  4. отправить ответ агенту (answer); при сбое одобрение остаётся ждать, решение можно повторить
+  5. requireCurrentGeneration: если соединение сменилось, пока ответ уходил (удачно или нет), бросает
      StateTransitionException('operation is stale: ACP transport was reconnected …'); состояние не трогать
-  5. применить решение к модели хода (selectApproval | cancelApproval); ход снова running
+  6. применить решение к модели хода (selectApproval | cancelApproval); ход снова running
 
 отмена хода: хост → cancelTurn(command)
   // application/acp_client_application.dart: cancelTurn
-  1. отправить уведомление session/cancel
-  2. на каждый ожидающий вопрос хода отправить ответ cancelled
-  3. перевести ход в cancelled
+  1. отмена этого хода уже идёт → вернуть её результат; ничего не отправлять
+  2. зарегистрировать отмену до первого await: respond по вопросам хода теперь отклоняется
+  3. отправить уведомление session/cancel; при сбое снять регистрацию и пробросить ошибку, ход не менять
+  4. дождаться решений, начатых до отмены; проверить поколение
+  5. перевести ход в cancelling (только если активен тот же ход); вопросы становятся cancelled в модели
+  6. на каждый вопрос без ответа отправить ответ cancelled; первую ошибку пробросить после всех
 
 смена соединения или обрыв
   // application/permission_request_handler.dart: PermissionRequestHandler.dropPending (до первого await замены транспорта)
@@ -220,11 +225,13 @@ C->A {"jsonrpc":"2.0","id":"a6","result":{"outcome":{"outcome":"selected","optio
 | Запрос разрешения дошёл уже после обрыва | вопрос не появляется, ответа агенту нет, в журнале `event_ignored` с `kind: permission_request` | `PermissionRequestHandler.handleRequest` |
 | Человек ответил позже обрыва или замены соединения | `respond` падает с `permission request is not pending`, ответ никуда не уходит | `PermissionRequestHandler.dropPending`, `respond` |
 | Человек выбрал вариант, которого нет в запросе | исключение `permission option is not available for this request` | `PermissionRequestHandler._requireOption` |
-| Отмена хода при ожидающем вопросе | `session/cancel`, затем `cancelled` на каждый вопрос | `cancelTurn` |
+| Отмена хода при ожидающем вопросе | `session/cancel`, затем `cancelled` на каждый вопрос без ответа | `cancelTurn` |
+| Второе решение, пока первое отправляется, или решение после начала отмены | `permission request is not pending`, ответ не отправляется | `PermissionRequestHandler.respond` |
+| Вопрос пришёл, пока отправляется `session/cancel` | одобрение создаётся и после перехода в `cancelling` получает `cancelled`; если `session/cancel` не ушёл, человек может ответить | `cancelTurn` |
 | Клиент без порта файлов или терминала | `-32603` «… is not supported by this client.» | `FsRequestHandler`, `TerminalRequestHandler` |
 | Путь или `cwd` вне папки, символическая ссылка внутри папки наружу | вне — `-32602`; ссылка не раскрывается и проходит: проверка лексическая | `resolveWithinWorkingDirectory` ([глава 03](03-agent-requests-fs-terminal.md#что-проверка-не-покрывает)) |
 | Соединение закрыто, процессы терминалов ещё живы | `TerminalRequestHandler._killAll`: `SIGTERM` процессу и потомкам, общий срок 2 с, затем `SIGKILL` выжившим; агент ответа не получит | `_transitionConnection`, `dispose` |
-| Ответ на `terminal/wait_for_exit` отправляется одновременно с ответом на `terminal/kill` по stdio | запись второго ответа в `stdin` агента может упасть `sendFailed`, клиент отвечает `-32603`; воспроизводилось в отмене `exec` ([пример](../../codelab_agent_core/doc/algorithms/execution-sides.md#пример-4-отмена-во-время-exec)) | `codelab_acp_transports`: `StdioAcpTransport.send` |
+| Клиент отправляет несколько сообщений по stdio одновременно | они пишутся в `stdin` агента по очереди, в порядке отправки. `sendFailed` — только если запись не удалась или соединение сбоит; обработчик `terminal/*` и `fs/*` тогда пробует ответить `-32603`, и эта отправка тоже может не пройти | `codelab_acp_transports`: `StdioAcpTransport.send` ([устройство](../../codelab_acp_transports/doc/01-design.md#stdioacptransport-клиент-запускает-агента)) |
 | Команда терминала видит секреты клиента | `Process.start` без `includeParentEnvironment: false`: процесс получает всё окружение клиента, включая `CODELAB_SECRET_*` и `*_API_KEY` | `codelab_client_io`: `IoTerminalProcessRunner.start` ([пределы секретов](../../codelab_agent_core/doc/algorithms/secrets.md)) |
 
 ## Параметры

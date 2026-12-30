@@ -31,6 +31,13 @@ abstract interface class PermissionRequestHost implements ClientRequestHost {
   /// Возобновляет прерванный ход, если сессия ждёт его продолжения.
   AcpSession resumeTurnIfAwaited(AcpSession session);
 
+  /// Отмена хода [turnId] началась и ещё не закончилась.
+  ///
+  /// Почему: пока `session/cancel` отправляется, ход ещё не `cancelling`, но
+  /// решение по его запросу уже нельзя отправить — ACP требует `cancelled`
+  /// (`05-Prompt Turn.md#cancellation`).
+  bool isCancellingTurn(PromptTurnId turnId);
+
   /// Бросает `StateTransitionException`, если соединение сменилось.
   void requireCurrentGeneration(int expectedGeneration);
 
@@ -101,6 +108,11 @@ final class PermissionRequestHandler {
 
   /// Все принятые запросы соединения: повтор того же id игнорируется.
   final _handled = <ApprovalRequestId>{};
+
+  /// Решения, которые сейчас отправляются: второе по тому же запросу
+  /// отклоняется, а отмена хода ждёт их исхода (D5, D6 change
+  /// `serialize-client-sends-and-permission-answers`).
+  final _answering = <ApprovalRequestId, Completer<void>>{};
 
   /// Обрабатывает входящий `session/request_permission`.
   ///
@@ -203,17 +215,23 @@ final class PermissionRequestHandler {
   /// Отправляет агенту решение хоста и применяет его к ходу.
   ///
   /// Состояние меняется только после удачной отправки: при сбое одобрение
-  /// остаётся ждать, и хост может повторить. Бросает
-  /// `MissingAcpSessionException`, если сессии нет;
-  /// `StateTransitionException`, если запрос уже не ждёт ответа, варианта в
-  /// нём нет или соединение сменилось; `AcpClientApplicationException`, если
-  /// ответ не отправлен.
+  /// остаётся ждать, и хост может повторить. Запрос резервируется до первого
+  /// `await`: иначе второе решение или отмена хода отправили бы второй ответ.
+  ///
+  /// Бросает `MissingAcpSessionException`, если сессии нет;
+  /// `StateTransitionException`, если запрос уже не ждёт ответа (решён, решение
+  /// отправляется или ход отменяется), варианта в нём нет или соединение
+  /// сменилось; `AcpClientApplicationException`, если ответ не отправлен.
   Future<ApprovalRequest> respond(RespondToPermissionCommand command) async {
     final generation = _host.generation;
     final session = _host.requireSession(command.sessionId);
     final activeTurn = session.activeTurn;
     final approval = activeTurn?.approvals[command.approvalId];
-    if (activeTurn == null || approval == null || approval.isResolved) {
+    if (activeTurn == null ||
+        approval == null ||
+        approval.isResolved ||
+        _answering.containsKey(approval.id) ||
+        _host.isCancellingTurn(activeTurn.id)) {
       throw const StateTransitionException('permission request is not pending');
     }
 
@@ -233,32 +251,92 @@ final class PermissionRequestHandler {
       ),
     };
 
-    await answer(command.approvalId, response);
+    final reservation = _answering[approval.id] = Completer<void>();
+    try {
+      return await _send(command, approval, response, generation);
+    } finally {
+      // У нового соединения может быть запрос с тем же id одобрения.
+      if (identical(_answering[approval.id], reservation)) {
+        _answering.remove(approval.id);
+      }
+      reservation.complete();
+    }
+  }
+
+  Future<ApprovalRequest> _send(
+    RespondToPermissionCommand command,
+    ApprovalRequest approval,
+    RequestPermissionResponse response,
+    int generation,
+  ) async {
+    try {
+      await answer(command.approvalId, response);
+    } on Object {
+      // Замена соединения сама срывает отправку: для хоста это устаревшее
+      // решение, а не сбой, который можно повторить (D8).
+      _host.requireCurrentGeneration(generation);
+      rethrow;
+    }
     _host.requireCurrentGeneration(generation);
+
+    final resolvedAt = DateTime.now();
+    final session = _host.requireSession(command.sessionId);
+    if (session.activeTurn?.id != approval.turnId) {
+      // Агент закончил ход, пока ответ уходил; активным может быть следующий.
+      final answered = switch (command) {
+        SelectPermissionCommand(:final optionId) => approval.copyWith(
+          status: ApprovalStatus.selected,
+          selectedOptionId: optionId,
+          resolvedAt: resolvedAt,
+        ),
+        CancelPermissionCommand() => approval.copyWith(
+          status: ApprovalStatus.cancelled,
+          resolvedAt: resolvedAt,
+        ),
+      };
+      settleEndedTurn(answered);
+      return answered;
+    }
 
     final resolved = switch (command) {
       SelectPermissionCommand(:final optionId) =>
         SessionStateMachine.selectApproval(
-          _host.requireSession(command.sessionId),
+          session,
           approvalId: command.approvalId,
           optionId: optionId,
-          resolvedAt: DateTime.now(),
+          resolvedAt: resolvedAt,
         ).stateOrThrow,
       CancelPermissionCommand() => SessionStateMachine.cancelApproval(
-        _host.requireSession(command.sessionId),
+        session,
         approvalId: command.approvalId,
-        resolvedAt: DateTime.now(),
+        resolvedAt: resolvedAt,
       ).stateOrThrow,
     };
 
     _host.storeSession(resolved);
-    return resolved.turns.last.approvals[command.approvalId]!;
+    return resolved.activeTurn!.approvals[command.approvalId]!;
+  }
+
+  /// Записывает ответ [answered], если его ход закончился, пока ответ уходил.
+  ///
+  /// Для отмены хода и [respond]: статус одобрения соответствует ответу,
+  /// который получил агент. Активный ход не меняет.
+  void settleEndedTurn(ApprovalRequest answered) {
+    final session = _host.sessionById(answered.sessionId);
+    if (session == null) return;
+    final result = SessionStateMachine.settleEndedTurnApproval(
+      session,
+      answered,
+    );
+    if (result is AppliedStateTransition<AcpSession>) {
+      _host.storeSession(result.state);
+    }
   }
 
   /// Отправляет [response] на запрос [approvalId]; ход не меняет.
   ///
-  /// Для отмены хода: `cancelTurn` отвечает `cancelled` на каждый ждущий
-  /// запрос, а сам ход переводит автоматом. Ошибки — как у [respond].
+  /// Для отмены хода: `cancelTurn` сначала ждёт [decisionsSent], затем отвечает
+  /// `cancelled` на каждый нерешённый запрос. Ошибки — как у [respond].
   Future<void> answer(
     ApprovalRequestId approvalId,
     RequestPermissionResponse response,
@@ -358,11 +436,18 @@ final class PermissionRequestHandler {
     }
   }
 
+  /// Ждёт исхода решений по запросам [approvals], которые уже отправляются.
+  ///
+  /// Ошибок не бросает: их получает вызвавший [respond].
+  Future<void> decisionsSent(Iterable<ApprovalRequestId> approvals) =>
+      Future.wait([for (final id in approvals) ?_answering[id]?.future]);
+
   /// Забывает все запросы соединения: у нового нумерация id начинается заново,
   /// и старый id проглотил бы его запрос.
   void forgetRequests() {
     _pending.clear();
     _handled.clear();
+    _answering.clear();
   }
 
   void _sendCancelled(JsonRpcId requestId) {

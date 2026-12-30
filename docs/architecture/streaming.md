@@ -454,7 +454,7 @@ cancelling
 
 Во время `cancelling` могут прийти поздние события; их семантика ДОЛЖНА быть определена.
 
-В коде `cancelTurn` отправляет `session/cancel`, отвечает `cancelled` на ждущие `session/request_permission` и переводит ход в нетерминальный `cancelling`; незавершённые вызовы помечаются `failed` с `cancelledByClient` (change `fix-prompt-cancel-tool-calls`). Повторная отмена возвращает тот же ход (`session-lifecycle.md` §29).
+В коде `cancelTurn` отправляет `session/cancel`, ждёт решения, которые уже отправляются, переводит ход в нетерминальный `cancelling` и отвечает `cancelled` на `session/request_permission` без ответа; незавершённые вызовы помечаются `failed` с `cancelledByClient` (change `fix-prompt-cancel-tool-calls`). Повторная отмена возвращает тот же ход (`session-lifecycle.md` §29).
 
 ---
 

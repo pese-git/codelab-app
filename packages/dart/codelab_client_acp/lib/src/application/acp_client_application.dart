@@ -186,6 +186,10 @@ final class AcpClientApplication {
   final _pendingRequests = <JsonRpcId, _PendingAcpRequest>{};
   final _sessions = <SessionId, AcpSession>{};
 
+  /// Незаконченные отмены ходов ([cancelTurn]). Записи прежнего соединения не
+  /// действуют: их поколение не совпадает с текущим.
+  final _turnCancellations = <PromptTurnId, _TurnCancellation>{};
+
   /// Буферы реплея `session/load` по id загружаемой сессии.
   ///
   /// Почему: агент повторяет историю уведомлениями `session/update` до ответа
@@ -928,17 +932,31 @@ final class AcpClientApplication {
         ConnectionLostPromptFailure() => failure,
       };
 
+  /// Отменяет активный ход: `session/cancel`, затем `cancelled` на каждый
+  /// запрос разрешения, оставшийся без ответа.
+  ///
+  /// Почему отмена регистрируется до первого `await`: пока сообщения
+  /// отправляются, решение или вторая отмена дали бы агенту второй ответ
+  /// (design.md change `serialize-client-sends-and-permission-answers`, D6).
+  ///
+  /// Как использовать: возвращает ход в `cancelling`; терминальным его делает
+  /// ответ агента на `session/prompt`. Повторный вызов до конца отмены
+  /// возвращает её же результат (D7). Не ушёл `session/cancel` — ход и запросы
+  /// не меняются, отмену можно повторить. Бросает `StateTransitionException`,
+  /// если отменять нечего или соединение сменилось.
   Future<PromptTurn> cancelTurn(CancelTurnCommand command) async {
-    final generation = _generation;
     final session = _requireSession(command.sessionId);
+    final turn = session.turns.lastOrNull;
+    if (turn != null && _isCancellingTurn(turn.id)) {
+      return _turnCancellations[turn.id]!.result.future;
+    }
     final activeTurn = session.activeTurn;
     if (activeTurn?.status == PromptTurnStatus.cancelling) {
       return activeTurn!;
     }
     if (activeTurn == null) {
-      final lastTurn = session.turns.lastOrNull;
-      if (lastTurn?.status == PromptTurnStatus.cancelled) {
-        return lastTurn!;
+      if (turn?.status == PromptTurnStatus.cancelled) {
+        return turn!;
       }
 
       throw const StateTransitionException(
@@ -946,21 +964,69 @@ final class AcpClientApplication {
       );
     }
 
-    final pendingApprovals = activeTurn.approvals.values
-        .where((approval) => !approval.isResolved)
-        .toList(growable: false);
+    final cancellation = _TurnCancellation(_generation);
+    _turnCancellations[activeTurn.id] = cancellation;
+    try {
+      final cancelled = await _cancelActiveTurn(command, activeTurn);
+      cancellation.result.complete(cancelled);
+      return cancelled;
+    } on Object catch (error, stackTrace) {
+      cancellation.result.completeError(error, stackTrace);
+      rethrow;
+    } finally {
+      if (identical(_turnCancellations[activeTurn.id], cancellation)) {
+        _turnCancellations.remove(activeTurn.id);
+      }
+    }
+  }
 
-    await _sendNotification(
-      method: sessionCancelMethod,
-      params: CancelNotification(
-        sessionId: command.sessionId,
-        meta: command.meta,
-      ),
-    );
+  bool _isCancellingTurn(PromptTurnId turnId) =>
+      _turnCancellations[turnId]?.generation == _generation;
 
-    Object? permissionSendError;
-    StackTrace? permissionSendStackTrace;
-    for (final approval in pendingApprovals) {
+  /// Шаги отмены [turn] после её регистрации (D6).
+  Future<PromptTurn> _cancelActiveTurn(
+    CancelTurnCommand command,
+    PromptTurn turn,
+  ) async {
+    final generation = _generation;
+    try {
+      await _sendNotification(
+        method: sessionCancelMethod,
+        params: CancelNotification(
+          sessionId: command.sessionId,
+          meta: command.meta,
+        ),
+      );
+    } on Object {
+      _requireCurrentGeneration(generation);
+      rethrow;
+    }
+    // Решение, отправленное до отмены, — единственный ответ на свой запрос;
+    // не ушло — запрос получит `cancelled` ниже.
+    await _permissionRequests.decisionsSent(turn.approvals.keys);
+    _requireCurrentGeneration(generation);
+
+    // Переход до ответов: запрос, пришедший после него, получает `cancelled`
+    // сразу, а пришедший раньше уже попал в `unanswered`.
+    final session = _requireSession(command.sessionId);
+    final unanswered = [
+      for (final approval in _turnOf(session, turn).approvals.values)
+        if (!approval.isResolved) approval,
+    ];
+    // Агент мог закончить ход раньше, а клиент — начать следующий.
+    if (session.activeTurn?.id == turn.id) {
+      _storeSession(
+        SessionStateMachine.cancelTurn(
+          session,
+          completedAt: DateTime.now(),
+        ).stateOrThrow,
+      );
+    }
+
+    Object? sendError;
+    StackTrace? sendStackTrace;
+    for (final approval in unanswered) {
+      var sent = false;
       try {
         await _permissionRequests.answer(
           approval.id,
@@ -968,28 +1034,35 @@ final class AcpClientApplication {
             outcome: RequestPermissionOutcome.cancelled(),
           ),
         );
+        sent = true;
       } on Object catch (error, stackTrace) {
-        permissionSendError ??= error;
-        permissionSendStackTrace ??= stackTrace;
+        sendError ??= error;
+        sendStackTrace ??= stackTrace;
+      }
+      // В новом соединении тот же id может быть у чужого запроса.
+      _requireCurrentGeneration(generation);
+      if (sent) {
+        _permissionRequests.settleEndedTurn(
+          approval.copyWith(
+            status: ApprovalStatus.cancelled,
+            resolvedAt: DateTime.now(),
+          ),
+        );
       }
     }
-
-    _requireCurrentGeneration(generation);
-    final cancelled = SessionStateMachine.cancelTurn(
-      _requireSession(command.sessionId),
-      completedAt: DateTime.now(),
-    ).stateOrThrow;
-
-    _storeSession(cancelled);
-    if (permissionSendError != null) {
+    if (sendError != null) {
       Error.throwWithStackTrace(
-        permissionSendError,
-        permissionSendStackTrace ?? StackTrace.current,
+        sendError,
+        sendStackTrace ?? StackTrace.current,
       );
     }
 
-    return cancelled.turns.last;
+    return _turnOf(_requireSession(command.sessionId), turn);
   }
+
+  /// Текущее состояние хода [turn]; нет в [session] — последнее известное.
+  PromptTurn _turnOf(AcpSession session, PromptTurn turn) =>
+      session.turns.where((other) => other.id == turn.id).firstOrNull ?? turn;
 
   /// Отключает прежнее назначение до открытия следующего (D4).
   /// Даже отказ фабрики нового транспорта не должен оставить агенту доступ
@@ -2769,6 +2842,9 @@ final class _AgentRequestHost
       _app._resumeTurnIfAwaited(session);
 
   @override
+  bool isCancellingTurn(PromptTurnId turnId) => _app._isCancellingTurn(turnId);
+
+  @override
   void requireCurrentGeneration(int expectedGeneration) =>
       _app._requireCurrentGeneration(expectedGeneration);
 
@@ -2859,6 +2935,18 @@ final class _AgentRequestHost
     requestId: requestId,
     toolCallId: toolCallId,
   );
+}
+
+/// Отмена хода, сообщения которой ещё отправляются.
+final class _TurnCancellation {
+  _TurnCancellation(this.generation) {
+    // Ошибку получает первый вызвавший; повторного вызова может не быть.
+    result.future.ignore();
+  }
+
+  /// Соединение, в котором отмена началась.
+  final int generation;
+  final result = Completer<PromptTurn>();
 }
 
 final class _PendingAcpRequest {
