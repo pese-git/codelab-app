@@ -640,7 +640,8 @@ final class RootSession implements AgentSession {
           'session_id': id.value,
           'reason': 'closing MCP servers failed: ${error.runtimeType}',
         },
-        error: error,
+        // Текст ошибки может нести путь или адрес сервера (§16).
+        error: error.runtimeType,
         stack: stack,
       );
     }

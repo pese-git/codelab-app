@@ -13,6 +13,7 @@ import 'package:http/http.dart' as http;
 import 'package:meta/meta.dart';
 
 import '../cli/serve_args.dart';
+import 'host_shutdown_exception.dart';
 import 'serve_config.dart';
 
 /// Версия бинаря в `agentInfo` ответа `initialize`.
@@ -514,19 +515,23 @@ final class AgentHost {
   /// Сбой одного шага не отменяет следующие: иначе ошибка сервера оставила бы
   /// без владельца сессии рантайма и процессы их MCP-серверов. Каждый сбой
   /// пишется в `serve.shutdown.failed` (шаг и класс ошибки, без её текста),
-  /// первую ошибку [shutdown] бросает в конце.
+  /// о первом [shutdown] сообщает в конце через [HostShutdownException].
   Future<void> shutdown({Duration grace = const Duration(seconds: 5)}) async {
-    (Object, StackTrace)? failure;
+    (HostShutdownException, StackTrace)? failure;
     Future<void> step(String name, FutureOr<void> Function() action) async {
       try {
         await action();
       } on Object catch (error, stack) {
+        final errorClass = error.runtimeType.toString();
         _logger.log(
           LogLevel.error,
           'serve.shutdown.failed',
-          fields: {'step': name, 'error_class': error.runtimeType.toString()},
+          fields: {'step': name, 'error_class': errorClass},
         );
-        failure ??= (error, stack);
+        failure ??= (
+          HostShutdownException(step: name, errorClass: errorClass),
+          stack,
+        );
       }
     }
 

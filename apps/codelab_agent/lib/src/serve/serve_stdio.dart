@@ -6,6 +6,7 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 
 import '../host/agent_host.dart';
 import 'exit_codes.dart';
+import 'serve_failure.dart';
 import 'signals.dart';
 
 /// `codelab-agent serve --stdio`: одно соединение на stdin/stdout процесса.
@@ -37,12 +38,7 @@ Future<int> serveStdio(AgentHost host, Logger logger) async {
             }
           },
           onError: (Object error, StackTrace stack) {
-            logger.log(
-              LogLevel.error,
-              'serve.stdio.failed',
-              error: error,
-              stack: stack,
-            );
+            logServeFailure(logger, 'serve.stdio.failed', error, stack);
             if (!stop.isCompleted) {
               stop.complete(failureExit);
             }

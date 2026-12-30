@@ -383,6 +383,22 @@ void main() {
   });
 
   group('close', () {
+    test('a failure to close servers is logged by its class only', () async {
+      final mcp = FakeMcpConnector(
+        onClose: () => throw StateError('no access to /secret/path'),
+      );
+      final h = harness(const [], mcp: mcp);
+      final session = await h.core.runtime.createSession(
+        SessionSpec(cwd: '/proj', mcpServers: [_stdio('fake')]),
+      );
+
+      await session.close();
+
+      final record = h.logger.eventsOf('mcp.server.failed').single;
+      expect(record.fields['reason'], contains('StateError'));
+      expect('${record.fields} ${record.error}', isNot(contains('/secret')));
+    });
+
     test('transports close after the turn is idle', () async {
       final order = <String>[];
       final blocking = _mcpTool(

@@ -491,7 +491,7 @@ PEM без строки `END` покрывает остаток значения
 | поддерево реестра без схемы листьев, ключи после MVP | `<opaque: edit the file>` | `_Masker` |
 | слой окружения или флагов | `<from …>` вместо значения | `_Masker._leaf` |
 | запись лога агента с секретом в поле | не маскируется; защита — на ревью | `Logger`, `HostLogger` |
-| `error:` записи лога: сырой объект ошибки, `HostLogger` пишет `toString()` и стек | текст исключения попадает в лог целиком, в том числе из внешней библиотеки. Места: `tool.present.error` и `tool.validate.error` (`core/tools/executor.dart`, debug), `mcp.server.failed` (warning, `core/runtime/root_session.dart` при закрытии сессии), записи `core/subagents/subagent_manager.dart` (три места) и `core/tools/tasks/task_list.dart` | `Logger.log`, `HostLogger` |
+| `error:` записи лога: сырой объект ошибки, `HostLogger` пишет `toString()` и стек | текст исключения попадает в лог целиком, в том числе из внешней библиотеки. Места: `tool.present.error` и `tool.validate.error` (`core/tools/executor.dart`, debug), записи `core/subagents/subagent_manager.dart` (три места) и `core/tools/tasks/task_list.dart` | `Logger.log`, `HostLogger` |
 | текст промпта и вывод инструментов в журнале сессии | не маскируется; ключ в разговоре остаётся в файле сессии | [`docs/user/configuration.md`](../../../../../docs/user/configuration.md#что-попадает-в-логи-и-журналы) |
 | уровень лога `trace`: stderr MCP-серверов | попадает в лог без редактирования | там же |
 | значение секрета из хранилища в stdout инструмента | агент не знает, где оно появится; клиент маскирует по шаблону | клиентская сторона |

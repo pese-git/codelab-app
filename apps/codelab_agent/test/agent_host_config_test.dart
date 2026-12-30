@@ -738,9 +738,17 @@ providers:
         onDone: () => sourceClosed = true,
       );
 
+      // Ошибка уходит в `serve.failed` целиком, поэтому текста исходной
+      // ошибки (в нём может быть путь) в ней нет.
       await expectLater(
         host.shutdown(grace: Duration.zero),
-        throwsA(isA<StateError>()),
+        throwsA(
+          isA<HostShutdownException>().having(
+            (error) => '$error',
+            'text',
+            'HostShutdownException: server failed (StateError)',
+          ),
+        ),
       );
       await served;
       await pumpEventQueue();

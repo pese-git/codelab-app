@@ -258,7 +258,8 @@ codelab-agent: defaults: agent.default_model: no model is configured; add a prov
 | `serve.ws.non_loopback` | предупреждение: `--host` не loopback-адрес |
 | `serve.ws.connected`, `serve.ws.disconnected` | клиент подключился и отключился (поле `remote`) |
 | `serve.ws.unauthorized` | отклонён upgrade без верного токена |
-| `serve.ws.upgrade_failed`, `serve.ws.connection_failed` | сбой подключения клиента |
+| `serve.ws.upgrade_failed`, `serve.ws.connection_failed` | сбой подключения клиента; у `connection_failed` — `error_class`, текст только у ошибок транспорта ACP |
+| `serve.stdio.failed` | сбой соединения `--stdio`, код выхода `1`; `error_class` и текст — как у `serve.ws.connection_failed` |
 | `serve.stop` | остановка; поле `exit_code` |
 | `serve.shutdown.failed` | шаг остановки завершился ошибкой, остальные шаги выполнены; поля `step` (`server`, `runtime`, `config_source`, `http`) и `error_class`; процесс выходит с кодом `1`, даже если `serve.stop` записал другой `exit_code` |
 | `serve.config.invalid`, `serve.usage`, `serve.failed` | ошибка конфигурации, использования, неожиданный сбой |

@@ -8,6 +8,7 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 import '../cli/serve_args.dart';
 import '../host/agent_host.dart';
 import 'exit_codes.dart';
+import 'serve_failure.dart';
 import 'signals.dart';
 
 /// `codelab-agent serve --ws`: ACP-клиенты по WebSocket с Bearer-токеном.
@@ -141,12 +142,12 @@ Future<int> serveWs(
               'serve.ws.disconnected',
               fields: {'remote': remote},
             ),
-            onError: (Object error, StackTrace stack) => logger.log(
-              LogLevel.error,
+            onError: (Object error, StackTrace stack) => logServeFailure(
+              logger,
               'serve.ws.connection_failed',
+              error,
+              stack,
               fields: {'remote': remote},
-              error: error,
-              stack: stack,
             ),
           ),
     );
