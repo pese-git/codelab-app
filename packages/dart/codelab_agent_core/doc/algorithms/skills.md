@@ -62,8 +62,9 @@ flowchart TD
 
 ```text
 // runtime/agent_runtime.dart: AgentRuntime._open
-O1. loaded = await Future.wait([_loadProjectFiles(...), _loadSkills(...)])   // параллельно; у навыков свой таймер
-O2. skills = loaded[1].catalog
+O1. (project, skillsLoad) = await SessionExtensionsLoader(...).load()
+        // _loadProjectFiles и _loadSkills параллельно; у навыков свой таймер
+O2. skills = skillsLoad.catalog
 // runtime/agent_runtime.dart: _open → _sessionEnv
 O3. readOnlyRoots = hostFiles == null ? [] : skills.readOnlyRoots(canonicalCwd)
         // каталоги навыков вне рабочей папки: только чтение   (SKL-9)
@@ -79,18 +80,18 @@ O6a. if readOnlyRoots.isNotEmpty and registry.lookup('exec') is ExecTool:
         registry.register(ExecTool(readOnlyRoots: readOnlyRoots, execInReadOnlyRoots: execOnHost))
                                                       // exec получает каталоги навыков; cwd в них — только на машине агента (SKL-9)
 // runtime/agent_runtime.dart: AgentRuntime._open
-O7. configPaths = _sessionConfigPaths(skillsLoad)     // корни и каталоги навыков — защищённые пути   (PERM-11)
+O7. configPaths = skillsLoad.configPaths(services)    // корни и каталоги навыков — защищённые пути   (PERM-11)
 O8. systemPrompt = composeSystemPrompt(PromptInputs(..., skills: skills.modelVisible,
                                                     skillsCatalogMaxChars: settings.skills.catalogMaxChars))
 O9. session = _Session(..., skills: skills, skillsConfig: settings.skills,
                        commands: [...builtin, ...templates, ...skillSlashCommands(skills)])
 
-// runtime/agent_runtime.dart: AgentRuntime._loadSkills
+// runtime/session_extensions_loader.dart: SessionExtensionsLoader._loadSkills
 S1. source = services.skillFiles
     if source == null or not profile.isOn(HostCapability.skills) or not settings.skills.enabled:
-        return _SkillsLoad.none                       // пустой каталог, порт не вызван   (SKL-5, HOST-4)
+        return SessionSkills.none                      // пустой каталог, порт не вызван   (SKL-5, HOST-4)
 S2. projectTrusted = cwdResolved and settings.trustedProjects.any(samePath(root, canonicalCwd))
-S3. phase = await _boundedPhase(cancel, run: source.loadSkills(SkillFilesQuery(
+S3. phase = await _boundedPhase(source.loadSkills(SkillFilesQuery(
         cwd: canonicalCwd, projectTrusted, extraRoots: settings.skills.extraRoots, cancel)))
 S4. switch phase:
         timeout (5 с) → диагностика `timeout` в лог; return none
@@ -104,7 +105,7 @@ S7. лог info skills.loaded(count, names, project: projectTrusted)
 S8. if catalog.modelVisible.isNotEmpty:
         e = skillsCatalogEntries(catalog.modelVisible, settings.skills.catalogMaxChars)
         if e.shortened + e.omitted > 0: лог warning skills.catalog.truncated(shortened, omitted)
-S9. return _SkillsLoad(catalog, files.sessionRoots)
+S9. return SessionSkills(catalog, files.sessionRoots)
 ```
 
 Шаги `O1`–`O9` идут в таком порядке в коде. Инструменты, зависящие от снимка (`O5`, `O6`), регистрируются раньше `agent` и MCP: `register` заменяет одноимённый инструмент на месте, порядок схем (а с ним кэш промпта) не меняется.
@@ -675,13 +676,13 @@ This skill's own files (…) are relative to its directory; …
 
 | Ситуация | Что делает алгоритм | Где в коде |
 |---|---|---|
-| Нет порта `skillFiles` или `skills.enabled: false` | Каталог пустой, порт не вызывается; capability `skills` не сужается | `AgentRuntime._loadSkills`, `build_agent_core.dart` |
+| Нет порта `skillFiles` или `skills.enabled: false` | Каталог пустой, порт не вызывается; capability `skills` не сужается | `SessionExtensionsLoader._loadSkills`, `build_agent_core.dart` |
 | Профиль хоста с `skills: off` | Нет секции каталога, инструмента и команд `skill:*` | `HostProfile`, `composeSystemPrompt` |
 | Проект не в `trusted_projects` | Корни проекта не читаются (`untrusted_project`, info); относительные `extra_roots` тоже; пользовательские корни читаются | `skillRootPlan`, `ProjectFilesLoader._skillRoots` |
 | Проект без раскрытого `realpath` | Считается недоверенным | `_loadSkills` |
 | `skills.extra_roots` в `config.yaml` проекта | Отбрасывается; из `config.local.yaml` читается только у доверенного проекта | `trust.dart`, [глава 09](../09-config-prompts-commands.md) |
 | Недоверенный проект пишет `skills.enabled: true` поверх `false` | Игнорируется, остаётся запрет пользователя; `skills.disabled` объединяется; числовые ключи только уменьшаются | `_lowerSkills` в `config/trust.dart` |
-| Чтение навыков дольше 5 с | Сессия без навыков, диагностика `timeout` | `_boundedPhase`, `_projectFilesTimeout` |
+| Чтение навыков дольше 5 с | Сессия без навыков, диагностика `timeout` | `SessionExtensionsLoader._boundedPhase`, `_phaseTimeout` |
 | Порт бросил исключение | Сессия без навыков, диагностика `unexpected` с типом исключения | `_loadSkills` |
 | Сессию закрыли во время чтения | `CancelledException`, результат выбрасывается | `_boundedPhase` |
 | Корень навыков — ссылка наружу своей области | `outside_root`, корень не читается | `_readSkillRoot` |
@@ -749,7 +750,7 @@ This skill's own files (…) are relative to its directory; …
 
 | Константа | Значение | Где |
 |---|---|---|
-| Таймаут чтения навыков | 5 с | `_projectFilesTimeout` в `agent_runtime.dart` |
+| Таймаут чтения навыков | 5 с | `_phaseTimeout` в `session_extensions_loader.dart` |
 | Подкаталогов в одном корне | 1000 | `ProjectFilesLoader.maxSkillEntries` |
 | Размер `SKILL.md` | 128 КиБ | `maxSkillFileBytes` |
 | Размер тела | 64 КиБ | `_maxBodyBytes` в `skill_catalog.dart` |

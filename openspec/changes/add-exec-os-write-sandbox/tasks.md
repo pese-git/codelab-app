@@ -55,7 +55,7 @@
 - [ ] 1.7 `[agent]` Красные тесты `ExecTool`, `test/tools/exec_tool_sandbox_test.dart`. Сценарии «Заметка об отказе записи», «Сбой песочницы — ошибка инструмента»; `writeProtection` уходит в `ExecOptions`; события `exec.sandbox.lifted` и `exec.sandbox.failed` с `tool_call_id`.
 - [ ] 1.8 `[agent]` Реализация 1.7, `lib/src/tools/builtin/exec.dart`: параметр `ExecWriteGuard? guard`, заметка и текст `sandboxFailed` (D11), события журнала.
 - [ ] 1.9 `[agent]` Красные тесты рантайма, `test/runtime/exec_sandbox_runtime_test.dart`:
-  - guard создаётся на сессию из `_sessionConfigPaths(skillsLoad)` и корня сессии;
+  - guard создаётся на сессию из `SessionSkills.configPaths(services)` и корня сессии;
   - у двух сессий в разных папках разные проектные пути (Q44);
   - `ExecTool` сессии всегда получает guard, в том числе без `readOnlyRoots`;
   - субагент делит guard родителя, если change `add-subagents-and-tasks` уже влит, иначе пункт пропускается;

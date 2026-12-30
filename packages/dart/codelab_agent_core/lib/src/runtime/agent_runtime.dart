@@ -38,12 +38,9 @@ import '../permissions/gate.dart';
 import '../permissions/modes.dart';
 import '../permissions/policy.dart';
 import '../project/project_context.dart';
-import '../project/project_files.dart';
 import '../skills/active_skills.dart' as active;
-import '../skills/catalog_entries.dart';
 import '../skills/skill_commands.dart';
 import '../skills/skill_catalog.dart';
-import '../skills/skill_files.dart';
 import '../skills/skills_config.dart'
     show SkillsConfig, defaultSkillsCatalogMaxChars;
 import '../subagents/child_tools.dart' show subagentWindowOk;
@@ -85,6 +82,7 @@ import 'select_session_model.dart';
 import 'session_actions.dart';
 import 'session_builtin_turn.dart';
 import 'session_compaction.dart';
+import 'session_extensions_loader.dart';
 import 'session_job_notices.dart';
 import 'session_jobs.dart';
 import 'session_mcp_servers.dart';
@@ -94,9 +92,6 @@ import 'session_prompt_expander.dart';
 import 'session_recovery.dart';
 
 /// Кто пишет журналы этого ядра (поле `agent` заголовка, §8.2.1).
-/// Предел фазы чтения файлов проекта в `session/new` (D6).
-const _projectFilesTimeout = Duration(seconds: 5);
-
 const coreAgentVersion = '0.1.1';
 
 const coreAgentInfo = AgentInfo(
@@ -1976,30 +1971,17 @@ final class AgentRuntimeImpl implements AgentRuntime {
     );
     // Файлы проекта читаются до подключения MCP: отменённая загрузка не
     // оставляет за собой процессов серверов (D6).
-    // Фаза навыков идёт параллельно (design.md change `add-agent-skills`,
-    // D1, D16): у каждой свой таймер и свой дочерний токен, медленный корень
-    // навыков не отнимает у сессии `AGENTS.md`.
-    final loaded = await Future.wait<Object>([
-      _loadProjectFiles(
-        id: id,
-        canonicalCwd: canonicalCwd,
-        cwdResolved: cwdResolved,
-        settings: settings,
-        logger: logger,
-        cancel: mcp.cancelToken,
-        catalog: catalog,
-      ),
-      _loadSkills(
-        id: id,
-        canonicalCwd: canonicalCwd,
-        cwdResolved: cwdResolved,
-        settings: settings,
-        logger: logger,
-        cancel: mcp.cancelToken,
-      ),
-    ]);
-    final project = loaded[0] as _ProjectLoad;
-    final skillsLoad = loaded[1] as _SkillsLoad;
+    final (:project, skills: skillsLoad) = await SessionExtensionsLoader(
+      id: id,
+      canonicalCwd: canonicalCwd,
+      cwdResolved: cwdResolved,
+      settings: settings,
+      services: services,
+      profile: profile,
+      models: catalog,
+      logger: logger,
+      cancel: mcp.cancelToken,
+    ).load();
     final skills = skillsLoad.catalog;
     final projectContext = project.context;
     final (:env, :readOnlyRoots, :execOnHost) = await _sessionEnv(
@@ -2094,7 +2076,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
         : null;
     // Один набор защищаемых путей на дерево: политика ребёнка получает его же,
     // а не новый расчёт (SUB-1, D34, D36 Т9).
-    final configPaths = _sessionConfigPaths(skillsLoad);
+    final configPaths = skillsLoad.configPaths(services);
     final pathResolver = switch ((ports.env, services.baseEnv)) {
       (final PathResolver resolver, _) => resolver,
       (_, final PathResolver resolver) => resolver,
@@ -2510,378 +2492,8 @@ final class AgentRuntimeImpl implements AgentRuntime {
       ),
     );
   }
-
-  /// Общая ограниченная фаза открытия сессии (файлы проекта, навыки):
-  /// гонка «ответ порта / отмена сессии / таймаут» на одном `Completer`, чтобы
-  /// исправления гонки не расходились между фазами (design.md change
-  /// `add-agent-skills`, D16).
-  ///
-  /// [run] получает дочерний токен: по таймауту он отменяется, и порт
-  /// перестаёт читать. Возвращает [_PhaseDone], [_PhaseTimeout] или
-  /// [_PhaseFailed] (исключение порта; в лог уходит только его тип). Отмена
-  /// [cancel] (закрытие сессии, `dispose()`) выбрасывает результат и бросает
-  /// `CancelledException`. Таймер и дочерний токен освобождаются всегда.
-  Future<_PhaseResult<T>> _boundedPhase<T>({
-    required CancelToken cancel,
-    required Future<T> Function(CancelToken token) run,
-  }) async {
-    final loadCancel = CancelTokenSource(parent: cancel);
-    final outcome = Completer<T?>();
-    void giveUp() {
-      if (!outcome.isCompleted) {
-        outcome.complete(null);
-      }
-    }
-
-    final timer = services.clock.timer(_projectFilesTimeout, giveUp);
-    unawaited(cancel.onCancel.then((_) => giveUp()));
-    unawaited(
-      Future.sync(() => run(loadCancel.token)).then(
-        (value) {
-          if (!outcome.isCompleted) {
-            outcome.complete(value);
-          }
-        },
-        onError: (Object error, StackTrace stack) {
-          if (!outcome.isCompleted) {
-            outcome.completeError(error, stack);
-          }
-        },
-      ),
-    );
-    try {
-      final result = await outcome.future;
-      cancel.throwIfCancelled();
-      if (result == null) {
-        loadCancel.cancel();
-        return _PhaseTimeout<T>();
-      }
-      return _PhaseDone<T>(result);
-    } on CancelledException {
-      rethrow;
-    } on Object catch (error) {
-      cancel.throwIfCancelled();
-      return _PhaseFailed<T>(error);
-    } finally {
-      timer.cancel();
-      loadCancel.dispose();
-    }
-  }
-
-  /// Читает навыки сессии портом и строит снимок каталога (design.md change
-  /// `add-agent-skills`, D1, D10, D16; capability `agent-skills`, «Порт
-  /// файлов навыков»).
-  ///
-  /// Почему отдельная фаза, а не часть [_loadProjectFiles]: свой таймаут 5 с и
-  /// своя отмена. Порт не вызывается без `services.skillFiles` и при
-  /// выключенной capability. Таймаут и исключение дают пустой снимок и
-  /// `project_files.diagnostic` (`timeout` / `unexpected`, только тип
-  /// исключения); отмена выбрасывает результат и бросает `CancelledException`.
-  /// `skills.loaded` пишется лишь когда порт вернул результат. Тела навыков в
-  /// лог не попадают.
-  Future<_SkillsLoad> _loadSkills({
-    required SessionId id,
-    required String canonicalCwd,
-    required bool cwdResolved,
-    required CoreConfig settings,
-    required Logger logger,
-    required CancelToken cancel,
-  }) async {
-    final source = services.skillFiles;
-    if (source == null ||
-        !profile.isOn(HostCapability.skills) ||
-        !settings.skills.enabled) {
-      return _SkillsLoad.none;
-    }
-    void diagnostic(
-      DiagnosticLevel level,
-      String path,
-      String code,
-      String message, {
-      int? line,
-      int? column,
-    }) => logger.log(
-      level == DiagnosticLevel.info ? LogLevel.debug : LogLevel.warning,
-      'project_files.diagnostic',
-      fields: {
-        'session_id': id.value,
-        'path': path,
-        'line': line,
-        'column': column,
-        'code': code,
-        'message': message,
-      },
-    );
-
-    final projectTrusted =
-        cwdResolved &&
-        settings.trustedProjects.any((root) => samePath(root, canonicalCwd));
-    final phase = await _boundedPhase<SkillFiles>(
-      cancel: cancel,
-      run: (token) => source.loadSkills(
-        SkillFilesQuery(
-          cwd: canonicalCwd,
-          projectTrusted: projectTrusted,
-          extraRoots: settings.skills.extraRoots,
-          cancel: token,
-        ),
-      ),
-    );
-    final SkillFiles files;
-    switch (phase) {
-      case _PhaseTimeout<SkillFiles>():
-        diagnostic(
-          DiagnosticLevel.warning,
-          canonicalCwd,
-          'timeout',
-          'skills were not read within '
-              '${_projectFilesTimeout.inSeconds} s; the session has none',
-        );
-        return _SkillsLoad.none;
-      case _PhaseFailed<SkillFiles>(:final error):
-        diagnostic(
-          DiagnosticLevel.error,
-          canonicalCwd,
-          'unexpected',
-          'skills could not be read: ${error.runtimeType}',
-        );
-        return _SkillsLoad.none;
-      case _PhaseDone<SkillFiles>(:final value):
-        files = value;
-    }
-    final catalog = parseSkills(
-      files,
-      settings.skills,
-      rules: settings.permissions.rules,
-    );
-    for (final item in [...files.diagnostics, ...catalog.diagnostics]) {
-      diagnostic(
-        item.level,
-        item.path,
-        item.code,
-        item.message,
-        line: item.line,
-        column: item.column,
-      );
-    }
-    logger.log(
-      LogLevel.info,
-      'skills.loaded',
-      fields: {
-        'session_id': id.value,
-        'count': catalog.skills.length,
-        'names': [for (final skill in catalog.skills) skill.name],
-        // «Читались ли корни проекта» (D13): как `commands.loaded`.
-        'project': projectTrusted,
-      },
-    );
-    // Лог усечения каталога — один раз на сессию при открытии (создание и
-    // `session/load`): секция одинакова на каждом шаге, повтор был бы шумом
-    // (D6, D17). Считает та же функция, что строит секцию промпта.
-    if (catalog.modelVisible.isNotEmpty) {
-      final entries = skillsCatalogEntries(
-        catalog.modelVisible,
-        settings.skills.catalogMaxChars,
-      );
-      if (entries.shortened + entries.omitted > 0) {
-        logger.log(
-          LogLevel.warning,
-          'skills.catalog.truncated',
-          fields: {
-            'session_id': id.value,
-            'shortened': entries.shortened,
-            'omitted': entries.omitted,
-          },
-        );
-      }
-    }
-    return _SkillsLoad(catalog, files.sessionRoots);
-  }
-
-  /// Политика сессии: значение хоста плюс корни навыков сессии и каталоги
-  /// снимка (D9, D17). Без того и другого — поле хоста как есть.
-  AgentConfigPaths? _sessionConfigPaths(_SkillsLoad load) {
-    final dirs = [for (final s in load.catalog.skills) s.dir];
-    if (load.sessionRoots.isEmpty && dirs.isEmpty) {
-      return services.agentConfigPaths;
-    }
-    return (services.agentConfigPaths ??
-            // Поля хоста нет: регистр файловой системы — по платформе хоста
-            // (macOS и Windows его не различают), как у `agentConfigPathsFor`.
-            AgentConfigPaths(
-              paths: const [],
-              caseInsensitive:
-                  services.platform == 'macos' ||
-                  services.platform == 'windows',
-            ))
-        .withSession(paths: load.sessionRoots, skillDirs: dirs);
-  }
-
-  /// Читает файлы проекта сессии портом и собирает контекст инструкций
-  /// (design.md change `add-agent-project-files`, D1, D4, D5, D6, D14).
-  ///
-  /// Загрузка — одна фаза внутри `_open`, до ответа `session/new`. Ошибки
-  /// файлов порт возвращает диагностикой; непредвиденное исключение порта не
-  /// роняет сессию (она создаётся без файлов), в лог идёт только тип
-  /// исключения. Фаза ограничена [_projectFilesTimeout]: порт, не ответивший
-  /// вовремя, даёт сессию без файлов и диагностику `timeout`. Отмена ([cancel]: `close()` сессии или `dispose()` рантайма)
-  /// выбрасывает результат: сессия не создаётся. В лог не попадает ни
-  /// содержимое файлов, ни фрагменты сообщений исключений (D14).
-  Future<_ProjectLoad> _loadProjectFiles({
-    required SessionId id,
-    required String canonicalCwd,
-    required bool cwdResolved,
-    required CoreConfig settings,
-    required Logger logger,
-    required CancelToken cancel,
-    required ModelCatalog catalog,
-  }) async {
-    final source = services.projectFiles;
-    if (source == null) {
-      return _ProjectLoad.none;
-    }
-    void diagnostic(
-      DiagnosticLevel level,
-      String path,
-      String code,
-      String message, {
-      int? line,
-      int? column,
-    }) => logger.log(
-      level == DiagnosticLevel.info ? LogLevel.debug : LogLevel.warning,
-      'project_files.diagnostic',
-      fields: {
-        'session_id': id.value,
-        'path': path,
-        'line': line,
-        'column': column,
-        'code': code,
-        'message': message,
-      },
-    );
-
-    // Без раскрытого `realpath` доверия нет (D4, приоритет 1).
-    final projectTrusted =
-        cwdResolved &&
-        settings.trustedProjects.any((root) => samePath(root, canonicalCwd));
-    final phase = await _boundedPhase<ProjectFiles>(
-      cancel: cancel,
-      run: (token) => source.load(
-        ProjectFilesQuery(
-          cwd: canonicalCwd,
-          projectTrusted: projectTrusted,
-          contextMaxBytes: settings.projectContextMaxBytes,
-          cancel: token,
-        ),
-      ),
-    );
-    final ProjectFiles files;
-    switch (phase) {
-      case _PhaseTimeout<ProjectFiles>():
-        diagnostic(
-          DiagnosticLevel.warning,
-          canonicalCwd,
-          'timeout',
-          'project files were not read within '
-              '${_projectFilesTimeout.inSeconds} s; the session has none',
-        );
-        return _ProjectLoad.none;
-      case _PhaseFailed<ProjectFiles>(:final error):
-        diagnostic(
-          DiagnosticLevel.error,
-          canonicalCwd,
-          'unexpected',
-          'project files could not be read: ${error.runtimeType}',
-        );
-        return _ProjectLoad.none;
-      case _PhaseDone<ProjectFiles>(:final value):
-        files = value;
-    }
-    for (final item in files.diagnostics) {
-      diagnostic(
-        item.level,
-        item.path,
-        item.code,
-        item.message,
-        line: item.line,
-        column: item.column,
-      );
-    }
-    final context = assembleProjectContext(
-      files.context,
-      settings.projectContextMaxBytes,
-    );
-    if (context != null) {
-      logger.log(
-        LogLevel.info,
-        'project_context.loaded',
-        fields: {
-          'session_id': id.value,
-          'files': [for (final file in context.files) file.path],
-          'bytes': context.bytes,
-          'truncated': context.truncated,
-          'omitted': context.omitted,
-          'root': files.contextRoot.name,
-        },
-      );
-    }
-    // Шаблоны команд: проверка ядром, диагностика без содержимого файлов
-    // (D3, D14). Ошибка шаблона не прерывает создание сессии.
-    final parsed = parseCommandTemplates(files.templates);
-    for (final item in parsed.diagnostics) {
-      diagnostic(
-        item.level,
-        item.path,
-        item.code,
-        item.message,
-        line: item.line,
-        column: item.column,
-      );
-    }
-    logger.log(
-      LogLevel.info,
-      'commands.loaded',
-      fields: {
-        'session_id': id.value,
-        'count': parsed.templates.length,
-        // «Читался ли каталог проекта»: каталог шаблонов проекта читается
-        // только для доверенного проекта (D4).
-        'project': projectTrusted,
-      },
-    );
-    // Определения агентов: та же проверка и тот же канал диагностики. Каталог
-    // моделей сборки решает, существует ли модель определения (D10); тела
-    // определений в лог не пишутся (D14).
-    final agents = parseAgentDefinitions(files.agents, models: catalog);
-    for (final item in agents.diagnostics) {
-      diagnostic(
-        item.level,
-        item.path,
-        item.code,
-        item.message,
-        line: item.line,
-        column: item.column,
-      );
-    }
-    logger.log(
-      LogLevel.info,
-      'agents.loaded',
-      fields: {
-        'session_id': id.value,
-        'names': [for (final agent in agents.agents) agent.name],
-      },
-    );
-    return _ProjectLoad(
-      context,
-      parsed.templates,
-      agents.sessionAgents,
-      agents.subagentAgents,
-    );
-  }
 }
 
-/// Итог фазы файлов проекта: контекст инструкций, шаблоны команд и
-/// определения агентов.
 /// Применённый снимок рантайма: заменяется одним присваиванием (D8).
 ///
 /// Почему запись, а не отдельные поля: шаг, ход и проверка разрешения читают
@@ -2952,27 +2564,6 @@ final class _SessionSubagents {
 
   late final SubagentParent parent;
   late final ChildSessionFactory createChild;
-}
-
-final class _ProjectLoad {
-  const _ProjectLoad(
-    this.context,
-    this.templates,
-    this.agents, [
-    this.subagentAgents = const [],
-  ]);
-
-  /// Порта нет, он упал или не уложился в таймаут: сессия без файлов проекта.
-  static const none = _ProjectLoad(null, [], []);
-
-  /// Определения для типов субагентов (`scope` `subagent` и `both`).
-  final List<AgentDefinition> subagentAgents;
-
-  final ProjectContext? context;
-  final List<CommandTemplate> templates;
-
-  /// Определения для опции `agent` сессии (`scope` `session` и `both`).
-  final List<AgentDefinition> agents;
 }
 
 final class _Session implements AgentSession {
@@ -3751,42 +3342,4 @@ final class _Session implements AgentSession {
   static bool _hasTitle(SessionSnapshot snapshot) => pathToLeaf(
     snapshot,
   ).any((r) => r is SessionInfoRecord && (r.title?.isNotEmpty ?? false));
-}
-
-/// Итог ограниченной фазы открытия сессии (`_boundedPhase`): исчерпывающий
-/// `switch` без приведений типа.
-sealed class _PhaseResult<T> {
-  const _PhaseResult();
-}
-
-/// Порт ответил вовремя.
-final class _PhaseDone<T> extends _PhaseResult<T> {
-  const _PhaseDone(this.value);
-
-  final T value;
-}
-
-/// Фаза не уложилась в таймаут.
-final class _PhaseTimeout<T> extends _PhaseResult<T> {
-  const _PhaseTimeout();
-}
-
-/// Порт фазы бросил исключение; в лог идёт только его тип.
-final class _PhaseFailed<T> extends _PhaseResult<T> {
-  const _PhaseFailed(this.error);
-
-  final Object error;
-}
-
-/// Результат фазы навыков: снимок каталога и корни сессии для PERM-11
-/// (design.md change `add-agent-skills`, D17).
-final class _SkillsLoad {
-  const _SkillsLoad(this.catalog, this.sessionRoots);
-
-  /// Фаза не дала результата (нет порта, `skills.enabled: false`, таймаут,
-  /// исключение): каталог пуст, путей сессии нет (известный предел, Q46 (а)).
-  static final none = _SkillsLoad(SkillCatalog.empty, const []);
-
-  final SkillCatalog catalog;
-  final List<String> sessionRoots;
 }

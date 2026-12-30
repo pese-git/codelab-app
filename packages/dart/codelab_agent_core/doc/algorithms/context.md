@@ -64,7 +64,7 @@ flowchart TD
 | `agentProfile` | имя и тело (`AgentDefinition.prompt`) выбранного агента; `null` для агента `default` |
 | `subagent` | тип, тело типа и назначенный пункт списка задач; только у потомка |
 
-`projectContext` и каталог навыков читаются один раз, при открытии сессии, в ограниченной по времени фазе (`_boundedPhase`, обе фазы идут параллельно). Таймаут или сбой порта дают сессию без файлов проекта, но не ломают её. `assembleProjectContext` режет файлы по бюджету `tools.project_context.max_bytes`: берёт файлы с конца (самые частные), последний влезший усекает и ставит пометку `[file truncated: showing N of M bytes]`, остальные пропускает.
+`projectContext` и каталог навыков читаются один раз, при открытии сессии, в ограниченной по времени фазе (`SessionExtensionsLoader._boundedPhase`, обе фазы идут параллельно). Таймаут или сбой порта дают сессию без файлов проекта, но не ломают её. `assembleProjectContext` режет файлы по бюджету `tools.project_context.max_bytes`: берёт файлы с конца (самые частные), последний влезший усекает и ставит пометку `[file truncated: showing N of M bytes]`, остальные пропускает.
 
 #### Псевдокод
 
@@ -379,7 +379,7 @@ toolResult  toolCallId: call_1, toolName: read, isError: false,
 
 | Ситуация | Что делает алгоритм | Где в коде |
 |---|---|---|
-| чтение `AGENTS.md` не уложилось в таймаут или порт упал | сессия создаётся без секции `project_context`; лог `project_files.diagnostic` с кодом `timeout` или `unexpected` | `_boundedPhase`, `_loadProjectFiles` |
+| чтение `AGENTS.md` не уложилось в таймаут или порт упал | сессия создаётся без секции `project_context`; лог `project_files.diagnostic` с кодом `timeout` или `unexpected` | `SessionExtensionsLoader`: `_boundedPhase`, `_loadProjectFiles` |
 | файлы проекта больше бюджета `tools.project_context.max_bytes` | последний влезший файл усекается с пометкой `[file truncated: …]`, более общие файлы пропускаются; лог `project_context.loaded` с `truncated` и `omitted` | `assembleProjectContext` |
 | бюджет `0` или файлы пусты | секции `project_context` нет, промпт побайтово прежний (PR-3) | `assembleProjectContext` |
 | файл проекта содержит тег `<project-instructions` или `</project-instructions` | оба тега экранируются (`<\project-instructions`, `<\/project-instructions`; без учёта регистра, пробелы допускаются), файл не выходит за свой блок | `_escapeClosingTag` |
