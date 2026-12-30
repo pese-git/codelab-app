@@ -18,8 +18,8 @@
 
 | Метод | Обработчик | Порт | Условие объявления в `initialize` |
 |---|---|---|---|
-| `fs/read_text_file` | `_handleReadTextFileRequest` | `TextFileReader` | `fs.readTextFile` |
-| `fs/write_text_file` | `_handleWriteTextFileRequest` | `TextFileWriter` | `fs.writeTextFile` |
+| `fs/read_text_file` | `FsRequestHandler.handleRead` | `TextFileReader` | `fs.readTextFile` |
+| `fs/write_text_file` | `FsRequestHandler.handleWrite` | `TextFileWriter` | `fs.writeTextFile` |
 | `terminal/create` | `TerminalRequestHandler.handleCreate` | `TerminalProcessRunner` | `terminal` |
 | `terminal/output` | `TerminalRequestHandler.handleOutput` | `TerminalProcessHandle` | `terminal` |
 | `terminal/wait_for_exit` | `TerminalRequestHandler.handleWaitForExit` | `TerminalProcessHandle` | `terminal` |

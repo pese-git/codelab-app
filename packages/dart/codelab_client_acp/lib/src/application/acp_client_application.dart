@@ -18,6 +18,7 @@ import 'acp_client_exceptions.dart';
 import 'application_models.dart';
 import 'background_extension.dart';
 import 'failure_metadata.dart';
+import 'fs_request_handler.dart';
 import 'protocol_frame.dart';
 import 'protocol_frame_recorder.dart';
 import 'session_actions.dart';
@@ -84,8 +85,10 @@ final class AcpClientApplication {
       publishInterval: terminalOutputInterval,
       streamTimer: terminalStreamTimer ?? Timer.new,
     );
+    final requestHost = _AgentRequestHost(this);
+    _fsRequests = FsRequestHandler(host: requestHost);
     _terminalRequests = TerminalRequestHandler(
-      host: _TerminalRequestHost(this),
+      host: requestHost,
       outputs: _terminalOutputs,
       logger: _logger,
     );
@@ -147,9 +150,13 @@ final class AcpClientApplication {
   /// подставляет [_storeSession].
   late final TerminalOutputRegistry _terminalOutputs;
 
+  /// Ответы на запросы `fs/*`. Порты и сессии остаются здесь: обработчик
+  /// читает их через [_AgentRequestHost].
+  late final FsRequestHandler _fsRequests;
+
   /// Процессы терминалов и ответы на запросы `terminal/*`. Соединение, раннер
   /// и сессии остаются здесь: обработчик читает их через
-  /// [_TerminalRequestHost].
+  /// [_AgentRequestHost].
   late final TerminalRequestHandler _terminalRequests;
 
   /// Окно склейки публикаций вывода терминала по умолчанию (`streaming.md`
@@ -1788,9 +1795,9 @@ final class AcpClientApplication {
       case JsonRpcRequest(method: sessionRequestPermissionMethod):
         _handlePermissionRequest(message);
       case JsonRpcRequest(method: fsReadTextFileMethod):
-        unawaited(_handleReadTextFileRequest(message));
+        unawaited(_fsRequests.handleRead(message));
       case JsonRpcRequest(method: fsWriteTextFileMethod):
-        unawaited(_handleWriteTextFileRequest(message));
+        unawaited(_fsRequests.handleWrite(message));
       case JsonRpcRequest(method: terminalCreateMethod):
         unawaited(_terminalRequests.handleCreate(message));
       case JsonRpcRequest(method: terminalOutputMethod):
@@ -2000,218 +2007,6 @@ final class AcpClientApplication {
           'requestId': request.id.toJsonValue(),
           ..._rawPayloadContext('params', request.params),
         },
-      );
-    }
-  }
-
-  /// Handles an incoming `fs/read_text_file` request — no approval step (see
-  /// `openspec/changes/add-acp-fs-client-support/design.md`, Decision 1):
-  /// working-directory containment is the only gate.
-  Future<void> _handleReadTextFileRequest(JsonRpcRequest request) async {
-    final generation = _generation;
-    final lossEpoch = _connectionLossEpoch;
-    final reader = _textFileReader;
-    if (reader == null) {
-      await _sendAcpMethodError(
-        request.id,
-        generation: generation,
-        lossEpoch: lossEpoch,
-        method: fsReadTextFileMethod,
-        error: const AcpProtocolError.internalError(
-          'fs/read_text_file is not supported by this client.',
-        ),
-      );
-      return;
-    }
-
-    try {
-      final readRequest =
-          decodeAcpRequestParams(request) as ReadTextFileRequest;
-      final session = _sessions[readRequest.sessionId];
-      if (session == null) {
-        await _sendAcpMethodError(
-          request.id,
-          generation: generation,
-          lossEpoch: lossEpoch,
-          method: fsReadTextFileMethod,
-          error: AcpProtocolError.invalidAcpParams(
-            method: fsReadTextFileMethod,
-            message: 'Unknown session "${readRequest.sessionId.value}".',
-          ),
-        );
-        return;
-      }
-
-      final resolvedPath = resolveWithinWorkingDirectory(
-        path: readRequest.path,
-        workingDirectory: session.cwd,
-      );
-      final content = await reader.readText(
-        path: resolvedPath,
-        line: readRequest.line,
-        limit: readRequest.limit,
-      );
-      await _sendOperationResponse(
-        generation,
-        fsReadTextFileMethod,
-        encodeAcpResponse(
-          id: request.id,
-          method: fsReadTextFileMethod,
-          result: ReadTextFileResponse(content: content),
-        ),
-        lossEpoch: lossEpoch,
-      );
-    } on PathOutsideWorkingDirectoryFailure catch (error) {
-      _recordDiagnostic(
-        message: 'Rejected fs/read_text_file outside working directory.',
-        severity: DiagnosticSeverity.warning,
-        source: 'application.fs',
-        context: {'requestId': request.id.toJsonValue()},
-      );
-      await _sendAcpMethodError(
-        request.id,
-        generation: generation,
-        lossEpoch: lossEpoch,
-        method: fsReadTextFileMethod,
-        error: AcpProtocolError.invalidAcpParams(
-          method: fsReadTextFileMethod,
-          message: error.toString(),
-        ),
-      );
-    } on FsNotFoundFailure catch (error) {
-      await _sendAcpMethodError(
-        request.id,
-        generation: generation,
-        lossEpoch: lossEpoch,
-        method: fsReadTextFileMethod,
-        error: AcpProtocolError.resourceNotFound('$error'),
-      );
-    } on FsIoFailure catch (error) {
-      await _sendAcpMethodError(
-        request.id,
-        generation: generation,
-        lossEpoch: lossEpoch,
-        method: fsReadTextFileMethod,
-        error: AcpProtocolError.internalError(error.message),
-      );
-    } on Object catch (error) {
-      _recordDiagnostic(
-        message: 'Failed to handle ACP fs/read_text_file request.',
-        severity: DiagnosticSeverity.error,
-        source: 'application.fs',
-        cause: error,
-        context: {'requestId': request.id.toJsonValue()},
-      );
-      await _sendAcpMethodError(
-        request.id,
-        generation: generation,
-        lossEpoch: lossEpoch,
-        method: fsReadTextFileMethod,
-        error: AcpProtocolError.internalError('Failed to read file: $error'),
-      );
-    }
-  }
-
-  /// Handles an incoming `fs/write_text_file` request — see
-  /// [_handleReadTextFileRequest] for why there is no approval step.
-  Future<void> _handleWriteTextFileRequest(JsonRpcRequest request) async {
-    final generation = _generation;
-    final lossEpoch = _connectionLossEpoch;
-    final writer = _textFileWriter;
-    if (writer == null) {
-      await _sendAcpMethodError(
-        request.id,
-        generation: generation,
-        lossEpoch: lossEpoch,
-        method: fsWriteTextFileMethod,
-        error: const AcpProtocolError.internalError(
-          'fs/write_text_file is not supported by this client.',
-        ),
-      );
-      return;
-    }
-
-    try {
-      final writeRequest =
-          decodeAcpRequestParams(request) as WriteTextFileRequest;
-      final session = _sessions[writeRequest.sessionId];
-      if (session == null) {
-        await _sendAcpMethodError(
-          request.id,
-          generation: generation,
-          lossEpoch: lossEpoch,
-          method: fsWriteTextFileMethod,
-          error: AcpProtocolError.invalidAcpParams(
-            method: fsWriteTextFileMethod,
-            message: 'Unknown session "${writeRequest.sessionId.value}".',
-          ),
-        );
-        return;
-      }
-
-      final resolvedPath = resolveWithinWorkingDirectory(
-        path: writeRequest.path,
-        workingDirectory: session.cwd,
-      );
-      await writer.writeText(path: resolvedPath, content: writeRequest.content);
-      _recordDiagnostic(
-        message: 'Wrote file via fs/write_text_file.',
-        severity: DiagnosticSeverity.info,
-        source: 'application.fs',
-        context: {
-          'sessionId': writeRequest.sessionId.value,
-          'requestId': request.id.toJsonValue(),
-        },
-      );
-      await _sendOperationResponse(
-        generation,
-        fsWriteTextFileMethod,
-        encodeAcpResponse(
-          id: request.id,
-          method: fsWriteTextFileMethod,
-          result: const WriteTextFileResponse(),
-        ),
-        lossEpoch: lossEpoch,
-      );
-    } on PathOutsideWorkingDirectoryFailure catch (error) {
-      _recordDiagnostic(
-        message: 'Rejected fs/write_text_file outside working directory.',
-        severity: DiagnosticSeverity.warning,
-        source: 'application.fs',
-        context: {'requestId': request.id.toJsonValue()},
-      );
-      await _sendAcpMethodError(
-        request.id,
-        generation: generation,
-        lossEpoch: lossEpoch,
-        method: fsWriteTextFileMethod,
-        error: AcpProtocolError.invalidAcpParams(
-          method: fsWriteTextFileMethod,
-          message: error.toString(),
-        ),
-      );
-    } on FsIoFailure catch (error) {
-      await _sendAcpMethodError(
-        request.id,
-        generation: generation,
-        lossEpoch: lossEpoch,
-        method: fsWriteTextFileMethod,
-        error: AcpProtocolError.internalError(error.message),
-      );
-    } on Object catch (error) {
-      _recordDiagnostic(
-        message: 'Failed to handle ACP fs/write_text_file request.',
-        severity: DiagnosticSeverity.error,
-        source: 'application.fs',
-        cause: error,
-        context: {'requestId': request.id.toJsonValue()},
-      );
-      await _sendAcpMethodError(
-        request.id,
-        generation: generation,
-        lossEpoch: lossEpoch,
-        method: fsWriteTextFileMethod,
-        error: AcpProtocolError.internalError('Failed to write file: $error'),
       );
     }
   }
@@ -3228,12 +3023,13 @@ final class AcpClientApplication {
   }
 }
 
-/// Доступ [TerminalRequestHandler] к соединению и сессиям ядра.
+/// Доступ [FsRequestHandler] и [TerminalRequestHandler] к соединению и сессиям
+/// ядра.
 ///
 /// Почему отдельный класс: реализуй интерфейс сам [AcpClientApplication], эти
 /// методы попали бы в публичный API пакета.
-final class _TerminalRequestHost implements TerminalRequestHost {
-  const _TerminalRequestHost(this._app);
+final class _AgentRequestHost implements FsRequestHost, TerminalRequestHost {
+  const _AgentRequestHost(this._app);
 
   final AcpClientApplication _app;
 
@@ -3248,6 +3044,12 @@ final class _TerminalRequestHost implements TerminalRequestHost {
 
   @override
   bool get isDisposed => _app._disposed;
+
+  @override
+  TextFileReader? get reader => _app._textFileReader;
+
+  @override
+  TextFileWriter? get writer => _app._textFileWriter;
 
   @override
   TerminalProcessRunner? get runner => _app._terminalProcessRunner;

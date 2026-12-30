@@ -78,9 +78,11 @@ flowchart TD
 
 | Файл | О чём | Строк |
 |---|---|---|
-| `application/acp_client_application.dart` | ядро: соединение, сессии, ходы, одобрения, ответы на `fs/*`, диагностика | ~3400 |
+| `application/acp_client_application.dart` | ядро: соединение, сессии, ходы, одобрения, диагностика | ~3200 |
 | `application/acp_client_exceptions.dart` | `AcpClientApplicationException` и наследники | ~100 |
-| `application/terminal_request_handler.dart` | `TerminalRequestHandler`: ответы на `terminal/*`, реестр процессов, их завершение при обрыве и `dispose`; `TerminalRequestHost` — что обработчик берёт у ядра | ~830 |
+| `application/client_request_host.dart` | `ClientRequestHost`: что обработчики `fs/*` и `terminal/*` берут у ядра | ~60 |
+| `application/fs_request_handler.dart` | `FsRequestHandler`: ответы на `fs/*`; `FsRequestHost` — его порты | ~260 |
+| `application/terminal_request_handler.dart` | `TerminalRequestHandler`: ответы на `terminal/*`, реестр процессов, их завершение при обрыве и `dispose`; `TerminalRequestHost` — что он берёт у ядра сверх общего | ~810 |
 | `application/terminal_output_registry.dart` | `TerminalOutputRegistry`: снимки вывода терминалов, склейка публикаций, потоки `_codelab/terminal/output` и `exit` | ~600 |
 | `application/application_models.dart` | команды (`CreateSessionCommand`, `SendPromptCommand`, `CancelTurnCommand`, `ReconnectCommand`, `RespondToPermissionCommand` и др.), `AcpClientApplicationFailure`, `SessionListPage` | ~150 |
 | `application/use_cases.dart` | сценарии `CreateSession`, `LoadSession`, `SendPrompt`, `CancelTurn`, `Reconnect`, `RespondToPermission`, `SetSessionConfigOption` | ~160 |
