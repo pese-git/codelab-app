@@ -917,9 +917,14 @@ final class AgentRuntimeImpl implements AgentRuntime {
     // Сначала отказ от сигналов и отбрасывание идущей перезагрузки: её
     // результат после `dispose()` не применяется (D8, шаг 2).
     _disposed = true;
-    await _reloader.dispose();
-    _shutdown.cancel(const ShutdownCancel());
     (Object, StackTrace)? failure;
+    try {
+      await _reloader.dispose();
+    } on Object catch (error, stack) {
+      // Ошибка отписки не должна оставлять сессии и их процессы открытыми.
+      failure = (error, stack);
+    }
+    _shutdown.cancel(const ShutdownCancel());
     // Копия: пока ждём закрытия одной сессии, `deleteSession` или неудавшееся
     // открытие убирают из списка другую, и обход самого списка оборвался бы,
     // оставив остальные сессии и их MCP-серверы открытыми.
