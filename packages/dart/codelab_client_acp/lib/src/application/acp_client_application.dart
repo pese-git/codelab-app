@@ -1700,7 +1700,7 @@ final class AcpClientApplication {
   /// current one, so it can be told apart from the connection that
   /// superseded it.
   ///
-  /// Для запросов и ответов `fs/*` и `terminal/*` вызывающий добавляет [method] и
+  /// Для запросов агента и ответов на них вызывающий добавляет [method] и
   /// [requestId] запроса (§16): без них нельзя понять, какой запрос остался
   /// без ответа. Оба поля — не секреты. [reason] по умолчанию
   /// `stale_generation`; `connection_lost` — обрыв без смены поколения.
@@ -1933,6 +1933,21 @@ final class AcpClientApplication {
   }
 
   void _handlePermissionRequest(JsonRpcRequest request) {
+    // Обрыв уже снял ждущие одобрения, но ход закроется позже, в продолжении
+    // `sendPrompt`: одобрение, созданное сейчас, осталось бы без возможности
+    // ответить. Отвечать (в том числе `cancelled`) тоже некому; молчание
+    // разрешением не является (approval-safety «Запрос разрешения после обрыва
+    // соединения»).
+    if (_isConnectionDead) {
+      _logStaleEvent(
+        'permission_request',
+        _generation,
+        method: request.method,
+        requestId: request.id,
+        reason: 'connection_lost',
+      );
+      return;
+    }
     try {
       final permissionRequest =
           decodeAcpRequestParams(request) as RequestPermissionRequest;
@@ -2015,9 +2030,10 @@ final class AcpClientApplication {
   /// хотя бы одной потери ([_connectionLossEpoch] > 0).
   ///
   /// Почему: обрыв без переподключения не меняет поколение, а кадр запроса
-  /// `fs/*` или `terminal/*` мог дойти уже после него: транспорт после сбоя
-  /// продолжает читать поток. Обработчик взял бы свежую эпоху, изменил файл и
-  /// ответил в мёртвый транспорт (§9). Процессы терминалов в этих состояниях
+  /// `fs/*`, `terminal/*` или `session/request_permission` мог дойти уже после
+  /// него: транспорт после сбоя продолжает читать поток. Обработчик изменил бы
+  /// файл или показал вопрос, на который нельзя ответить, и ответил бы в
+  /// мёртвый транспорт (§9). Процессы терминалов в этих состояниях
   /// уже завершает `TerminalRequestHandler`. Начальное Disconnected без единой
   /// потери (ядро без `connect`, транспорт привязан напрямую) обрывом не
   /// считается: запросы там обрабатываются как раньше.

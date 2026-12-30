@@ -84,6 +84,8 @@ onInbound(message)
 ```text
 _handlePermissionRequest(request)
   // application/acp_client_application.dart: _handlePermissionRequest
+  0. соединение потеряно и не заменено: event_ignored (permission_request,
+     connection_lost); return                                             // без разбора и ответа
   1. params = decode(request); approvalId = permission-<id запроса>
      если approvalId в _handledPermissionRequests: return                  // повтор того же id
   2. session = _sessions[params.sessionId]; turn = session?.activeTurn
@@ -215,6 +217,7 @@ C->A {"jsonrpc":"2.0","id":"a6","result":{"outcome":{"outcome":"selected","optio
 | Агент прислал вопрос, а хода нет или ход отменяется | сразу `cancelled`, без показа человеку | `_handlePermissionRequest` |
 | Разбор вопроса упал | `cancelled` и диагностика `error` | `_handlePermissionRequest` |
 | Тот же id вопроса пришёл дважды | второй игнорируется | `_handledPermissionRequests` |
+| Запрос разрешения дошёл уже после обрыва | вопрос не появляется, ответа агенту нет, в журнале `event_ignored` с `kind: permission_request` | `_handlePermissionRequest` |
 | Человек ответил позже обрыва или замены соединения | `respond` падает с `permission request is not pending`, ответ никуда не уходит | `_dropPendingApprovals`, `respondToPermission` |
 | Человек выбрал вариант, которого нет в запросе | исключение `permission option is not available for this request` | `_requirePermissionOption` |
 | Отмена хода при ожидающем вопросе | `session/cancel`, затем `cancelled` на каждый вопрос | `cancelTurn` |
