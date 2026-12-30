@@ -7,8 +7,10 @@ import 'package:codelab_agent_core/codelab_agent_core.dart';
 
 import '../cli/serve_args.dart';
 import '../host/agent_host.dart';
+import '../host/shutdown_steps.dart';
 import 'exit_codes.dart';
 import 'guarded_server_socket.dart';
+import 'serve_failure.dart';
 import 'signals.dart';
 
 /// `codelab-agent serve --ws`: ACP-клиенты по WebSocket с Bearer-токеном.
@@ -64,16 +66,15 @@ Future<int> serveWs(
   // D3: localhost мог разрешиться во внешний адрес. До проверки не
   // объявляем готовность и не подписываемся на входящие подключения.
   if (options.localExec && !socket.address.isLoopback) {
-    try {
-      await socket.close();
-    } finally {
-      await host.shutdown(grace: Duration.zero);
-    }
     logger.log(
       LogLevel.error,
       'serve.usage',
       fields: {'message': localExecLoopbackError},
     );
+    final steps = ShutdownSteps(logger);
+    await steps.run('socket', socket.close);
+    await steps.run('host', () => host.shutdown(grace: Duration.zero));
+    steps.throwIfFailed();
     return usageExit;
   }
   if (!isLoopbackHost(options.host)) {
@@ -170,12 +171,12 @@ Future<int> serveWs(
               'serve.ws.disconnected',
               fields: {'remote': remote},
             ),
-            onError: (Object error, StackTrace stack) => logger.log(
-              LogLevel.error,
+            onError: (Object error, StackTrace stack) => logServeFailure(
+              logger,
               'serve.ws.connection_failed',
+              error,
+              stack,
               fields: {'remote': remote},
-              error: error,
-              stack: stack,
             ),
           ),
     );
@@ -212,11 +213,13 @@ Future<int> serveWs(
 
   final code = await stop.future;
   logger.log(LogLevel.info, 'serve.stop', fields: {'exit_code': code});
-  await socket.close();
-  await requests.cancel();
-  await http.close(force: true);
-  await host.shutdown();
-  await signals.cancel();
+  final steps = ShutdownSteps(logger);
+  await steps.run('socket', socket.close);
+  await steps.run('requests', requests.cancel);
+  await steps.run('http_server', () => http.close(force: true));
+  await steps.run('host', host.shutdown);
+  await steps.run('signals', signals.cancel);
+  steps.throwIfFailed();
   return code;
 }
 

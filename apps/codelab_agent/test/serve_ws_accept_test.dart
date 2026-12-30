@@ -12,7 +12,7 @@ import 'package:test/test.dart';
 import 'support/agent_process.dart';
 import 'support/build_host.dart';
 
-/// Приём соединений `serve --ws` при сбоях сокетов.
+/// Остановка и приём соединений `serve --ws` при сбоях слушающего сокета.
 void main() {
   late Directory temp;
   late RecordingLogger logger;
@@ -20,7 +20,7 @@ void main() {
   late ServeOptions options;
 
   setUp(() async {
-    temp = await Directory.systemTemp.createTemp('agent_ws_accept_');
+    temp = await Directory.systemTemp.createTemp('agent_ws_shutdown_');
     addTearDown(() => temp.delete(recursive: true));
     options = parseServeArgs(
       [
@@ -54,10 +54,36 @@ void main() {
     return (code, (value) => stop(value));
   }
 
+  test('the host stops even when the socket fails to close', () async {
+    final (code, stop) = start(_FakeServerSocket());
+    final failed = expectLater(
+      code,
+      throwsA(
+        isA<HostShutdownException>().having((e) => e.step, 'step', 'socket'),
+      ),
+    );
+    await pumpEventQueue();
+
+    stop(143);
+    await failed;
+
+    await expectLater(
+      host.core.runtime.createSession(SessionSpec(cwd: temp.path)),
+      throwsA(isA<CancelledException>()),
+      reason: 'the runtime is disposed',
+    );
+    final record = logger.eventsOf('serve.shutdown.failed').single;
+    expect(record.fields, {
+      'step': 'socket',
+      'error_class': 'FileSystemException',
+    });
+    expect(record.error, isNull);
+  });
+
   // `dart:io` после ошибки слушающего сокета закрывает его: порт потерян, и
   // живой процесс без порта хуже остановки, которую увидит супервизор.
   test('losing the port stops the agent with code 1', () async {
-    final socket = _FakeServerSocket();
+    final socket = _FakeServerSocket(failOnClose: false);
     final (code, _) = start(socket);
     await pumpEventQueue();
 
@@ -76,7 +102,7 @@ void main() {
   });
 
   test('a dead client socket is dropped and accepting goes on', () async {
-    final socket = _FakeServerSocket();
+    final socket = _FakeServerSocket(failOnClose: false);
     final (code, stop) = start(socket);
     await pumpEventQueue();
 
@@ -99,12 +125,14 @@ void main() {
 /// Слушающий сокет без сети: соединения и ошибки приёма подаёт тест.
 final class _FakeServerSocket extends StreamView<Socket>
     implements ServerSocket {
-  factory _FakeServerSocket() =>
-      _FakeServerSocket._(StreamController<Socket>());
+  factory _FakeServerSocket({bool failOnClose = true}) =>
+      _FakeServerSocket._(StreamController<Socket>(), failOnClose);
 
-  _FakeServerSocket._(this.accepted) : super(accepted.stream);
+  _FakeServerSocket._(this.accepted, this._failOnClose)
+    : super(accepted.stream);
 
   final StreamController<Socket> accepted;
+  final bool _failOnClose;
 
   @override
   InternetAddress get address => InternetAddress.loopbackIPv4;
@@ -115,6 +143,9 @@ final class _FakeServerSocket extends StreamView<Socket>
   @override
   Future<ServerSocket> close() async {
     unawaited(accepted.close());
+    if (_failOnClose) {
+      throw const FileSystemException('close failed', '/secret/path');
+    }
     return this;
   }
 }
