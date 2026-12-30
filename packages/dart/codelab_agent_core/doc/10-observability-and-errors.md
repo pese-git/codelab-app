@@ -60,7 +60,7 @@ flowchart LR
 | Область | События | Где пишутся |
 |---|---|---|
 | `host` | `host.plan` | `lib/src/host/build_agent_core.dart`: профиль, инструменты, что выключено и почему |
-| `session` | `session.append.failed`, `session.leaf.healed`, `session.cycle`, `session.broken_link`, `session.compaction.lost_anchor`, `session.origin.unknown`, `session.model.selected`, `session.model.not_restored` | `lib/src/session/`, `lib/src/runtime/` |
+| `session` | `session.append.failed`, `session.leaf.healed`, `session.cycle`, `session.broken_link`, `session.compaction.lost_anchor`, `session.origin.unknown`, `session.model.selected`, `session.model.not_restored`, `session.close.failed` | `lib/src/session/`, `lib/src/runtime/` |
 | `compaction` | `compaction.done`, `compaction.skipped`, `compaction.cancelled`, `compaction.failed`, `compaction.anchor` | `lib/src/compaction/`, `lib/src/runtime/session_compaction.dart` |
 | `llm` | `llm.retry`, `llm.provider_error`, `llm.provider_error.body`, `llm.provider_error.body_enabled`, `llm.stream.failed`, `llm.finish_reason.unknown`, `llm.stream.event_ignored`, `llm.catalog.default_used` | `lib/src/llm/` (`llm.provider_error*` — `providers/provider_error_log.dart`; `body_enabled` — хосты) |
 | `loop`, `tool` | `loop.empty_response`, `loop.empty_response.stopped`, `tool.validate.error`, `tool.present.error`, `tool.misuse.warned`, `tool.misuse.blocked`, `tool.lock.wait` (`debug`), `tool.lock.cancelled`, `tool.abandon.error` | `lib/src/loop/`, `lib/src/tools/executor.dart` |

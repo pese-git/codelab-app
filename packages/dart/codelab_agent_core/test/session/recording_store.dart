@@ -28,6 +28,9 @@ final class RecordingStore implements SessionStore {
   /// Пока не `null`, [flush] ждёт его завершения: тест удерживает конец хода.
   Future<void>? flushGate;
 
+  /// Сессии, у которых [close] бросает: сбой закрытия журнала.
+  final failCloseOf = <SessionId>{};
+
   /// Сколько записей сейчас ждут [appendGate]: тест дожидается, что запись
   /// дошла до хранилища, не прибегая к таймерам.
   var waiting = 0;
@@ -98,7 +101,12 @@ final class RecordingStore implements SessionStore {
       inner.list(cwd: cwd, cursor: cursor, pageSize: pageSize);
 
   @override
-  Future<void> close(SessionId id) => inner.close(id);
+  Future<void> close(SessionId id) async {
+    if (failCloseOf.contains(id)) {
+      throw StateError('close failed');
+    }
+    await inner.close(id);
+  }
 
   @override
   Future<void> delete(SessionId id) => inner.delete(id);

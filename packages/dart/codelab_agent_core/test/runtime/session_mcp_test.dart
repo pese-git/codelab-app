@@ -490,6 +490,98 @@ void main() {
         expect(mcp.sessions.map((s) => s.closed), [1, 1, 1]);
       },
     );
+
+    test('dispose closes the rest when closing one session fails', () async {
+      final store = RecordingStore();
+      final mcp = FakeMcpConnector();
+      final h = harness(const [], mcp: mcp, sessions: store);
+      final failing = await h.core.runtime.createSession(
+        SessionSpec(cwd: '/proj', mcpServers: [_stdio('a')]),
+      );
+      await h.core.runtime.createSession(
+        SessionSpec(cwd: '/proj', mcpServers: [_stdio('b')]),
+      );
+      store.failCloseOf.add(failing.id);
+
+      // Ошибка доходит до хоста, но только после закрытия остальных.
+      await expectLater(h.core.runtime.dispose(), throwsA(isA<StateError>()));
+
+      expect(mcp.sessions.map((s) => s.closed), [1, 1]);
+      final failed = h.logger.eventsOf('session.close.failed').single;
+      expect(failed.fields, {
+        'session_id': failing.id.value,
+        'error_class': 'StateError',
+      });
+      expect(failed.error, isNull);
+    });
+
+    test('dispose waits for a session that is already being deleted', () async {
+      final exit = Completer<void>();
+      final mcp = FakeMcpConnector()..closeGate = exit.future;
+      final h = harness(const [], mcp: mcp);
+      final session = await h.core.runtime.createSession(
+        SessionSpec(cwd: '/proj', mcpServers: [_stdio('a')]),
+      );
+      final deleted = h.core.runtime.deleteSession('/proj', session.id);
+      await pumpEventQueue();
+      expect(mcp.sessions.single.closed, 1);
+
+      var done = false;
+      final disposed = h.core.runtime.dispose().then((_) => done = true);
+      await pumpEventQueue();
+      expect(done, isFalse, reason: 'the server has not exited yet');
+
+      exit.complete();
+      await deleted;
+      await disposed;
+    });
+
+    test('dispose leaves the error of a deletion to its caller', () async {
+      final exit = Completer<void>();
+      final mcp = FakeMcpConnector()..closeGate = exit.future;
+      final store = RecordingStore();
+      final h = harness(const [], mcp: mcp, sessions: store);
+      final session = await h.core.runtime.createSession(
+        SessionSpec(cwd: '/proj', mcpServers: [_stdio('a')]),
+      );
+      store.failCloseOf.add(session.id);
+      final deleted = expectLater(
+        h.core.runtime.deleteSession('/proj', session.id),
+        throwsA(isA<StateError>()),
+      );
+      await pumpEventQueue();
+      final disposed = h.core.runtime.dispose();
+      await pumpEventQueue();
+
+      exit.complete();
+      await deleted;
+      await expectLater(disposed, completes);
+      expect(h.logger.eventsOf('session.close.failed'), isEmpty);
+    });
+
+    test('dispose waits for the servers of a failed createSession', () async {
+      final exit = Completer<void>();
+      final mcp = FakeMcpConnector()..closeGate = exit.future;
+      final store = RecordingStore()..failAppends = true;
+      final h = harness(const [], mcp: mcp, sessions: store);
+      final created = expectLater(
+        h.core.runtime.createSession(
+          SessionSpec(cwd: '/proj', mcpServers: [_stdio('a')]),
+        ),
+        throwsA(isA<StateError>()),
+      );
+      await pumpEventQueue();
+      expect(mcp.sessions.single.closed, 1);
+
+      var done = false;
+      final disposed = h.core.runtime.dispose().then((_) => done = true);
+      await pumpEventQueue();
+      expect(done, isFalse, reason: 'the server has not exited yet');
+
+      exit.complete();
+      await created;
+      await disposed;
+    });
   });
 
   group('journal', () {

@@ -49,6 +49,10 @@ final class FakeMcpConnector implements McpConnector {
   /// После `replaceServers` чтение `tools` бросает (сбой чужой реализации).
   final bool failToolsReadAfterReplace;
 
+  /// Пока не `null`, `McpSessionTools.close()` ждёт его завершения: сервер,
+  /// который выходит не сразу.
+  Future<void>? closeGate;
+
   final requests = <McpConnectRequest>[];
   final sessions = <FakeMcpSessionTools>[];
 
@@ -74,6 +78,7 @@ final class FakeMcpConnector implements McpConnector {
     final session = FakeMcpSessionTools(
       tools: tools,
       onClose: onClose,
+      closeGate: () => closeGate,
       toolsOnReplace: toolsOnReplace,
       failReplaceWith: failReplaceWith,
       blockReplaceUntil: replaceBlocksUntilCancel ? request.cancel : null,
@@ -123,6 +128,7 @@ final class FakeMcpSessionTools implements McpSessionTools {
     required List<AgentTool> tools,
     required this.servers,
     this.onClose,
+    this.closeGate,
     this.toolsOnReplace,
     this.failReplaceWith,
     this.blockReplaceUntil,
@@ -146,6 +152,9 @@ final class FakeMcpSessionTools implements McpSessionTools {
   var _replacedOnce = false;
 
   final void Function()? onClose;
+
+  /// См. [FakeMcpConnector.closeGate].
+  final Future<void>? Function()? closeGate;
   final List<AgentTool> Function(List<McpServerConfig> servers)? toolsOnReplace;
   final Object? failReplaceWith;
 
@@ -246,6 +255,7 @@ final class FakeMcpSessionTools implements McpSessionTools {
   Future<void> close() async {
     closed++;
     onClose?.call();
+    await closeGate?.call();
     await _changes.close();
   }
 }

@@ -205,7 +205,10 @@ abstract interface class AgentRuntime {
   SubagentsInfo? get subagents;
 
   /// Отменяет идущие ходы, дожидается записи журналов и закрывает потоки
-  /// событий.
+  /// событий. Ждёт и сессии, закрытие которых уже идёт (удаление).
+  ///
+  /// Сбой закрытия одной сессии не мешает закрыть остальные: первая ошибка
+  /// бросается в конце.
   Future<void> dispose();
 }
 
@@ -277,6 +280,9 @@ final class AgentRuntimeImpl implements AgentRuntime {
   @override
   ModelCatalog get models => _applied.catalog;
   final _sessions = <RootSession>[];
+
+  /// Идущие закрытия сессий, уже убранных из [_sessions] ([_detach]).
+  final _detached = <Future<void>>{};
 
   var _disposed = false;
 
@@ -437,8 +443,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
 
   /// Сессия не вернулась вызывающему: серверы MCP, подключённые при сборке,
   /// закрываются, иначе их процессы пережили бы неудавшийся `session/new`.
-  Future<void> _abandon(RootSession session) async {
-    _sessions.remove(session);
+  Future<void> _abandon(RootSession session) => _detach(session, () async {
     try {
       await session.mcp.close();
     } on Object catch (error, stack) {
@@ -452,6 +457,25 @@ final class AgentRuntimeImpl implements AgentRuntime {
         error: error.runtimeType,
         stack: stack,
       );
+    }
+  });
+
+  /// Убирает [session] из списка и ждёт её закрытия [close].
+  ///
+  /// Почему не просто удаление из списка: [dispose] обходит список и не узнал
+  /// бы о закрытии, начатом до него, а хост после `dispose()` может сразу
+  /// завершить процесс и оставить MCP-серверы сессии без владельца.
+  Future<void> _detach(
+    RootSession session,
+    Future<void> Function() close,
+  ) async {
+    _sessions.remove(session);
+    final closing = close();
+    _detached.add(closing);
+    try {
+      await closing;
+    } finally {
+      _detached.remove(closing);
     }
   }
 
@@ -877,8 +901,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       // Сначала закрыть и снять с реестра, потом стирать файлы: живой писатель
       // воссоздал бы журнал следующей записью (DEL-2).
       for (final session in inMemory) {
-        _sessions.remove(session);
-        await session.close();
+        await _detach(session, session.close);
       }
       await _store.delete(id);
       services.logger.log(
@@ -896,13 +919,40 @@ final class AgentRuntimeImpl implements AgentRuntime {
     _disposed = true;
     await _reloader.dispose();
     _shutdown.cancel(const ShutdownCancel());
+    (Object, StackTrace)? failure;
     // Копия: пока ждём закрытия одной сессии, `deleteSession` или неудавшееся
     // открытие убирают из списка другую, и обход самого списка оборвался бы,
     // оставив остальные сессии и их MCP-серверы открытыми.
     for (final session in [..._sessions]) {
-      await session.close();
+      try {
+        await session.close();
+      } on Object catch (error, stack) {
+        // Сбой одной сессии не оставляет открытыми остальные; хост получает
+        // первую ошибку в конце. Текст ошибки может нести путь, в лог идёт
+        // только её класс (§16).
+        session.logger.log(
+          LogLevel.warning,
+          'session.close.failed',
+          fields: {
+            'session_id': session.id.value,
+            'error_class': error.runtimeType.toString(),
+          },
+        );
+        failure ??= (error, stack);
+      }
     }
     _sessions.clear();
+    // Закрытия, начатые не здесь; их ошибку получает тот, кто их начал.
+    for (final closing in [..._detached]) {
+      try {
+        await closing;
+      } on Object {
+        // Для остановки важен только конец закрытия.
+      }
+    }
+    if (failure case (final error, final stack)) {
+      Error.throwWithStackTrace(error, stack);
+    }
   }
 
   // ---- перезагрузка конфигурации (design.md change
