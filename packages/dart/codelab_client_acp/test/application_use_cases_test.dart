@@ -1547,7 +1547,7 @@ void main() {
 
   // Fail-closed (approval-safety): внутренний сбой при обработке запроса
   // разрешения отвечает `cancelled`, а не оставляет агента без ответа и не
-  // выдаёт разрешение. Ветка `catch` в `_handlePermissionRequest`.
+  // выдаёт разрешение. Ветка `catch` в `PermissionRequestHandler.handleRequest`.
   test(
     'answers cancelled when handling a permission request fails internally',
     () async {

@@ -81,13 +81,13 @@ sequenceDiagram
 
 Одобрение привязано к соединению, в котором пришёл запрос. Когда соединение заменяется или рвётся, ответить агенту некуда, и позднее решение ушло бы в чужое соединение. Поэтому ядро клиента снимает ожидающие одобрения синхронно: статус становится `cancelled`, ход выходит из `awaitingApproval`, запрос пропадает из `pendingApprovals` и карточки вызова.
 
-- При замене транспорта (`connect`, `reconnect`): `_dropPendingApprovals('ACP transport was replaced.')` до первого `await` замены — иначе ответ пользователя успел бы уйти в старый транспорт.
-- При неожиданном обрыве установленного соединения: `_dropPendingApprovals('ACP connection was lost.')`.
+- При замене транспорта (`connect`, `reconnect`): `PermissionRequestHandler.dropPending('ACP transport was replaced.')` до первого `await` замены — иначе ответ пользователя успел бы уйти в старый транспорт.
+- При неожиданном обрыве установленного соединения: `PermissionRequestHandler.dropPending('ACP connection was lost.')`.
 - Запрос, дошедший уже после обрыва и до переподключения, в `pendingApprovals` не попадает: ядро клиента отбрасывает его без ответа.
 
 В журнал ядра клиента уходит предупреждение с идентификаторами сессии, одобрения и вызова — без сырых аргументов. Поздний `respond` по снятому одобрению завершается ошибкой и ничего не отправляет. Очередь промптов при этом сохраняется. Запрос нового соединения с тем же JSON-RPC `id` обрабатывается как новый: наборы известных запросов при замене транспорта очищаются.
 
-Решает это `codelab_client_acp` (`acp_client_application.dart`, `_dropPendingApprovals`); слой лишь отражает результат. Тесты слоя — `test/approvals/approvals_dropped_on_connection_change_test.dart`; сценарии — в спецификации «Одобрения привязаны к вызову».
+Решает это `codelab_client_acp` (`permission_request_handler.dart`, `PermissionRequestHandler.dropPending`); слой лишь отражает результат. Тесты слоя — `test/approvals/approvals_dropped_on_connection_change_test.dart`; сценарии — в спецификации «Одобрения привязаны к вызову».
 
 ## Ожидания для Time
 

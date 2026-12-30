@@ -519,7 +519,7 @@ BLoC / представление
 
 Стратегия идемпотентности ДОЛЖНА использовать стабильные идентификаторы или порядковую информацию, если они доступны.
 
-В коде: повторный `session/request_permission` с тем же id JSON-RPC не создаёт второго одобрения (`_handledPermissionRequests`); второй ответ на тот же запрос не находит ожидающего (`response_ignored`); `tool_call` и `tool_call_update` сливаются по `toolCallId`. Чанки — дельты без ключа, ACP не даёт их отличить от следующей дельты с тем же текстом, поэтому они всегда дописываются (`streaming.md` §8).
+В коде: повторный `session/request_permission` с тем же id JSON-RPC не создаёт второго одобрения (`PermissionRequestHandler._handled`); второй ответ на тот же запрос не находит ожидающего (`response_ignored`); `tool_call` и `tool_call_update` сливаются по `toolCallId`. Чанки — дельты без ключа, ACP не даёт их отличить от следующей дельты с тем же текстом, поэтому они всегда дописываются (`streaming.md` §8).
 
 ---
 
@@ -694,7 +694,7 @@ ACP v2
 
 НЕ СЛЕДУЕТ смешивать эти две ответственности.
 
-В коде протокольная проверка — в `codelab_acp_protocol` (`requireAcpObject`, `requireJsonObject`, кодеки моделей); прикладная — в `codelab_client_acp`: результат перехода автомата `StateTransitionResult` (`applied`, `ignored`, `rejected`), `StateTransitionException`, `MissingAcpSessionException`, проверка варианта ответа на разрешение (`_requirePermissionOption`) и containment путей `fs/*` и `terminal/*` (§30).
+В коде протокольная проверка — в `codelab_acp_protocol` (`requireAcpObject`, `requireJsonObject`, кодеки моделей); прикладная — в `codelab_client_acp`: результат перехода автомата `StateTransitionResult` (`applied`, `ignored`, `rejected`), `StateTransitionException`, `MissingAcpSessionException`, проверка варианта ответа на разрешение (`PermissionRequestHandler._requireOption`) и containment путей `fs/*` и `terminal/*` (§30).
 
 ---
 
@@ -748,7 +748,7 @@ SessionReconnecting
 
 Транспорт НЕ ДОЛЖЕН сам решать, какой UX показать.
 
-В коде: `AcpTransportEvent.failure` обрабатывает `AcpClientApplication._handleTransportEvent` — соединение переходит в `ClientConnectionState.failed` (причина — `ConnectionFailureReason` по `AcpTransportErrorCode`), ожидающие запросы снимаются `AcpConnectionLostException`, ожидающие одобрения — `_dropPendingApprovals`; `ClientWorkspace` публикует `ConnectionView.lost`. Автоматического переподключения нет (§5). Строка stdout агента, которая не разбирается как JSON-RPC, роняет клиентский `StdioAcpTransport` с `protocolViolation`, тогда как агентская сторона после плохого кадра продолжает работу (ACP-4, §49).
+В коде: `AcpTransportEvent.failure` обрабатывает `AcpClientApplication._handleTransportEvent` — соединение переходит в `ClientConnectionState.failed` (причина — `ConnectionFailureReason` по `AcpTransportErrorCode`), ожидающие запросы снимаются `AcpConnectionLostException`, ожидающие одобрения — `PermissionRequestHandler.dropPending`; `ClientWorkspace` публикует `ConnectionView.lost`. Автоматического переподключения нет (§5). Строка stdout агента, которая не разбирается как JSON-RPC, роняет клиентский `StdioAcpTransport` с `protocolViolation`, тогда как агентская сторона после плохого кадра продолжает работу (ACP-4, §49).
 
 ---
 

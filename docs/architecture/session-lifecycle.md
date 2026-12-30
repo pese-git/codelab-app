@@ -767,7 +767,7 @@ reconnecting
 
 Автоматически применять старое решение к новому вызову инструмента ЗАПРЕЩЕНО (корневой `AGENTS.md` §10).
 
-В CodeLab выбран первый исход: одобрение привязано к соединению, в котором пришёл запрос (`acp-client-kit`, требование о `SessionView.pendingApprovals`; design.md change `require-project-folder`, D22). При замене транспорта (`reconnect()`, повторный `connect()`) и при неожиданной потере соединения `AcpClientApplication._dropPendingApprovals` снимает каждое ждущее одобрение каждой сессии:
+В CodeLab выбран первый исход: одобрение привязано к соединению, в котором пришёл запрос (`acp-client-kit`, требование о `SessionView.pendingApprovals`; design.md change `require-project-folder`, D22). При замене транспорта (`reconnect()`, повторный `connect()`) и при неожиданной потере соединения `PermissionRequestHandler.dropPending` снимает каждое ждущее одобрение каждой сессии:
 
 * одобрение получает статус `cancelled`, уходит из `pendingApprovals` и карточки вызова, ход выходит из `awaitingApproval`;
 * в диагностику пишется предупреждение с id сессии, одобрения и вызова, без аргументов вызова;

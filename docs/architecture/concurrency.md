@@ -694,7 +694,7 @@ currentToolCall
 
 решение A НЕ ДОЛЖНО завершить B.
 
-В коде несколько запросов `session/request_permission` поддержаны: каждый хранится по своему `ApprovalRequestId` и привязан к своему вызову инструмента; при замене транспорта ожидающие одобрения снимаются (`_dropPendingApprovals`, D22 change `require-project-folder`); политика параллельных запросов — `permissions.md` §35.
+В коде несколько запросов `session/request_permission` поддержаны: каждый хранится по своему `ApprovalRequestId` и привязан к своему вызову инструмента; при замене транспорта ожидающие одобрения снимаются (`PermissionRequestHandler.dropPending`, D22 change `require-project-folder`); политика параллельных запросов — `permissions.md` §35.
 
 ---
 

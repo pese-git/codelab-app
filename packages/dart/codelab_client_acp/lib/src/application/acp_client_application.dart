@@ -4,7 +4,6 @@ import 'dart:convert';
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_acp_transports/codelab_acp_transports.dart';
 
-import '../domain/approval_policy.dart';
 import '../domain/codelab_extensions.dart';
 import '../domain/domain_models.dart';
 import '../domain/fs_access.dart';
@@ -19,6 +18,7 @@ import 'application_models.dart';
 import 'background_extension.dart';
 import 'failure_metadata.dart';
 import 'fs_request_handler.dart';
+import 'permission_request_handler.dart';
 import 'protocol_frame.dart';
 import 'protocol_frame_recorder.dart';
 import 'session_actions.dart';
@@ -87,6 +87,10 @@ final class AcpClientApplication {
     );
     final requestHost = _AgentRequestHost(this);
     _fsRequests = FsRequestHandler(host: requestHost);
+    _permissionRequests = PermissionRequestHandler(
+      host: requestHost,
+      resumeAfterReload: resumeAfterReload,
+    );
     _terminalRequests = TerminalRequestHandler(
       host: requestHost,
       outputs: _terminalOutputs,
@@ -154,6 +158,10 @@ final class AcpClientApplication {
   /// читает их через [_AgentRequestHost].
   late final FsRequestHandler _fsRequests;
 
+  /// Запросы `session/request_permission` и ответы на них. Соединение и сессии
+  /// остаются здесь: обработчик читает их через [_AgentRequestHost].
+  late final PermissionRequestHandler _permissionRequests;
+
   /// Процессы терминалов и ответы на запросы `terminal/*`. Соединение, раннер
   /// и сессии остаются здесь: обработчик читает их через
   /// [_AgentRequestHost].
@@ -176,9 +184,6 @@ final class AcpClientApplication {
   /// Предел снимков освобождённых терминалов на сессию (D6).
   static const maxReleasedTerminalOutputs = TerminalOutputRegistry.maxReleased;
   final _pendingRequests = <JsonRpcId, _PendingAcpRequest>{};
-  final _pendingPermissionRequests =
-      <ApprovalRequestId, _PendingPermissionRequest>{};
-  final _handledPermissionRequests = <ApprovalRequestId>{};
   final _sessions = <SessionId, AcpSession>{};
 
   /// Буферы реплея `session/load` по id загружаемой сессии.
@@ -957,7 +962,7 @@ final class AcpClientApplication {
     StackTrace? permissionSendStackTrace;
     for (final approval in pendingApprovals) {
       try {
-        await _sendPermissionResponse(
+        await _permissionRequests.answer(
           approval.id,
           const RequestPermissionResponse(
             outcome: RequestPermissionOutcome.cancelled(),
@@ -993,9 +998,8 @@ final class AcpClientApplication {
     if (_disposed) return;
     _generation++;
     final previous = _transport;
-    _dropPendingApprovals('ACP workspace was disconnected.');
-    _pendingPermissionRequests.clear();
-    _handledPermissionRequests.clear();
+    _permissionRequests.dropPending('ACP workspace was disconnected.');
+    _permissionRequests.forgetRequests();
     _failPendingRequests(
       const AcpClientApplicationException('ACP workspace was disconnected.'),
     );
@@ -1330,12 +1334,11 @@ final class AcpClientApplication {
     // Одобрения и карты запросов снимаются синхронно, до первого `await`:
     // иначе ответ пользователя успел бы уйти в старый транспорт, а одобрение
     // потом стало бы `cancelled` (агент получил бы allow, состояние —
-    // cancelled), а устаревший id попал бы в `_handledPermissionRequests` и
+    // cancelled), а устаревший id остался бы среди обработанных и
     // проглотил бы запрос нового соединения с тем же JSON-RPC id (ровно один
     // ответ, AGENTS.md §10).
-    _dropPendingApprovals('ACP transport was replaced.');
-    _pendingPermissionRequests.clear();
-    _handledPermissionRequests.clear();
+    _permissionRequests.dropPending('ACP transport was replaced.');
+    _permissionRequests.forgetRequests();
     // До первого живого кадра у загруженной сессии нет activeTurn.
     // Следующая загрузка должна продолжить ожидание и в этом случае.
     _interruptedTurns.addAll(_resumableSessions);
@@ -1405,54 +1408,12 @@ final class AcpClientApplication {
     }
   }
 
+  /// Отправляет агенту решение пользователя по ожидающему одобрению.
+  ///
+  /// Правила и ошибки — [PermissionRequestHandler.respond].
   Future<ApprovalRequest> respondToPermission(
     RespondToPermissionCommand command,
-  ) async {
-    final generation = _generation;
-    final session = _requireSession(command.sessionId);
-    final activeTurn = session.activeTurn;
-    final approval = activeTurn?.approvals[command.approvalId];
-    if (activeTurn == null || approval == null || approval.isResolved) {
-      throw const StateTransitionException('permission request is not pending');
-    }
-
-    final response = switch (command) {
-      SelectPermissionCommand(:final optionId, :final meta) => () {
-        _requirePermissionOption(approval, optionId);
-        return RequestPermissionResponse(
-          outcome: RequestPermissionOutcome.selected(
-            optionId: optionId,
-            meta: meta,
-          ),
-        );
-      }(),
-      CancelPermissionCommand(:final meta) => RequestPermissionResponse(
-        outcome: const RequestPermissionOutcome.cancelled(),
-        meta: meta,
-      ),
-    };
-
-    await _sendPermissionResponse(command.approvalId, response);
-    _requireCurrentGeneration(generation);
-
-    final resolved = switch (command) {
-      SelectPermissionCommand(:final optionId) =>
-        SessionStateMachine.selectApproval(
-          _requireSession(command.sessionId),
-          approvalId: command.approvalId,
-          optionId: optionId,
-          resolvedAt: DateTime.now(),
-        ).stateOrThrow,
-      CancelPermissionCommand() => SessionStateMachine.cancelApproval(
-        _requireSession(command.sessionId),
-        approvalId: command.approvalId,
-        resolvedAt: DateTime.now(),
-      ).stateOrThrow,
-    };
-
-    _storeSession(resolved);
-    return resolved.turns.last.approvals[command.approvalId]!;
-  }
+  ) => _permissionRequests.respond(command);
 
   /// Закрывает ядро клиента: снимает подписки, завершает terminal-процессы и
   /// закрывает транспорт.
@@ -1489,8 +1450,7 @@ final class AcpClientApplication {
     _failPendingRequests(
       const AcpClientApplicationException('ACP application disposed.'),
     );
-    _pendingPermissionRequests.clear();
-    _handledPermissionRequests.clear();
+    _permissionRequests.forgetRequests();
     await Future.wait([
       _terminalRequests.shutdown(),
       _transport.close(timeout: closeTimeout),
@@ -1725,62 +1685,6 @@ final class AcpClientApplication {
         );
   }
 
-  /// Снимает ожидающие одобрения: запрос принадлежит оборванному соединению.
-  ///
-  /// Почему: ответ на `session/request_permission` возможен только в том
-  /// соединении, которое его прислало (D22 change `require-project-folder`);
-  /// без снятия сессия, не восстановленная в новом соединении, навсегда
-  /// сохраняла бы одобрение, на которое некуда ответить, а позднее решение
-  /// ушло бы в чужое соединение (AGENTS.md §9, §10).
-  ///
-  /// Для чего: источник истины сессии — одобрение становится `cancelled`
-  /// (ход возвращается из `awaitingApproval`), поэтому проекции хостов,
-  /// `respondToPermission` и `session/load` видят одно состояние. Следующий
-  /// `session/load` пересоберёт ход по реплею агента. Журнал содержит только
-  /// идентификаторы, без аргументов вызова.
-  void _dropPendingApprovals(String reason) {
-    final dropped = <(AcpSession, ApprovalRequest)>[];
-    for (final session in _sessions.values.toList(growable: false)) {
-      var updated = session;
-      for (final turn in session.turns) {
-        for (final approval in turn.approvals.values) {
-          if (approval.status != ApprovalStatus.pending) {
-            continue;
-          }
-          final result = SessionStateMachine.cancelApproval(
-            updated,
-            approvalId: approval.id,
-            resolvedAt: DateTime.now(),
-          );
-          if (result is AppliedStateTransition<AcpSession>) {
-            updated = result.state;
-            dropped.add((session, approval));
-          }
-        }
-      }
-      if (!identical(updated, session)) {
-        _storeSession(updated);
-      }
-    }
-    // Журнал пишется после цикла: `_recordDiagnostic` пересохраняет сессии из
-    // `_sessions`, и запись внутри цикла была бы затёрта последующим
-    // `_storeSession(updated)` копией без неё.
-    for (final (session, approval) in dropped) {
-      _recordDiagnostic(
-        message: 'Pending permission request dropped: $reason',
-        severity: DiagnosticSeverity.warning,
-        source: 'application.permission',
-        sessionId: session.id.value,
-        toolCallId: approval.toolCall.id.value,
-        context: {
-          'sessionId': session.id.value,
-          'approvalId': approval.id.value,
-          'toolCallId': approval.toolCall.id.value,
-        },
-      );
-    }
-  }
-
   void _failPendingRequests(Object error) {
     for (final pending in _pendingRequests.values) {
       pending.completeError(error);
@@ -1793,7 +1697,7 @@ final class AcpClientApplication {
       case JsonRpcResponse():
         _completePendingRequest(message);
       case JsonRpcRequest(method: sessionRequestPermissionMethod):
-        _handlePermissionRequest(message);
+        _permissionRequests.handleRequest(message);
       case JsonRpcRequest(method: fsReadTextFileMethod):
         unawaited(_fsRequests.handleRead(message));
       case JsonRpcRequest(method: fsWriteTextFileMethod):
@@ -1928,100 +1832,6 @@ final class AcpClientApplication {
           'Failed to decode ACP response for ${pending.method}.',
           cause: error,
         ),
-      );
-    }
-  }
-
-  void _handlePermissionRequest(JsonRpcRequest request) {
-    // Обрыв уже снял ждущие одобрения, но ход закроется позже, в продолжении
-    // `sendPrompt`: одобрение, созданное сейчас, осталось бы без возможности
-    // ответить. Отвечать (в том числе `cancelled`) тоже некому; молчание
-    // разрешением не является (approval-safety «Запрос разрешения после обрыва
-    // соединения»).
-    if (_isConnectionDead) {
-      _logStaleEvent(
-        'permission_request',
-        _generation,
-        method: request.method,
-        requestId: request.id,
-        reason: 'connection_lost',
-      );
-      return;
-    }
-    try {
-      final permissionRequest =
-          decodeAcpRequestParams(request) as RequestPermissionRequest;
-      final approvalId = _approvalRequestId(request.id);
-      if (_handledPermissionRequests.contains(approvalId)) {
-        return;
-      }
-
-      // До проверки активного хода: запрос, отвеченный `cancelled` из-за
-      // отсутствия хода, тоже фиксируется (D4).
-      final toolKindUnrecognized = _logUnrecognizedToolKind(
-        rawToolCall: _rawField(request.params, 'toolCall'),
-        method: request.method,
-        sessionId: permissionRequest.sessionId.value,
-        toolCallId: permissionRequest.toolCall.toolCallId.value,
-      );
-
-      // После переподключения агент заново шлёт ожидающий запрос с новым id
-      // (§13.5, шаг 8): он возобновляет прерванный ход (D5).
-      final known = _sessions[permissionRequest.sessionId];
-      final session = known == null ? null : _resumeTurnIfAwaited(known);
-      final activeTurn = session?.activeTurn;
-      // A cancelling turn answers late permission requests `cancelled` like
-      // a missing turn (05-Prompt Turn.md#cancellation).
-      if (session == null ||
-          activeTurn == null ||
-          activeTurn.status == PromptTurnStatus.cancelling) {
-        _sendCancelledPermissionResponse(request.id);
-        _handledPermissionRequests.add(approvalId);
-        return;
-      }
-
-      final toolCall = _toolCallRecordFromUpdate(
-        permissionRequest.toolCall,
-        known: activeTurn.toolCalls[permissionRequest.toolCall.toolCallId],
-        toolKindUnrecognized: toolKindUnrecognized,
-      );
-      final approval = ApprovalRequest(
-        id: approvalId,
-        sessionId: permissionRequest.sessionId,
-        turnId: activeTurn.id,
-        toolCall: toolCall,
-        options: permissionRequest.options,
-        riskLevel: toolCall.riskLevel,
-        // Ключ `subagent` в запросе — сведения о спрашивающем потомке, не о
-        // вызове `agent` (D43 п. 1): в `toolCall.subagentMeta` не попадает.
-        subagentRequester: subagentMetaOf(permissionRequest.toolCall.meta),
-        critical:
-            _isCritical(permissionRequest.meta) ||
-            _isCritical(permissionRequest.toolCall.meta),
-        requestedAt: DateTime.now(),
-      );
-      final next = SessionStateMachine.requestApproval(
-        session,
-        approval,
-      ).stateOrThrow;
-
-      _pendingPermissionRequests[approval.id] = _PendingPermissionRequest(
-        requestId: request.id,
-      );
-      _handledPermissionRequests.add(approval.id);
-      _storeSession(next);
-    } on Object catch (error) {
-      _sendCancelledPermissionResponse(request.id);
-      _recordDiagnostic(
-        message: 'Failed to handle ACP permission request.',
-        severity: DiagnosticSeverity.error,
-        source: 'application.permission',
-        cause: error,
-        context: {
-          'method': request.method,
-          'requestId': request.id.toJsonValue(),
-          ..._rawPayloadContext('params', request.params),
-        },
       );
     }
   }
@@ -2550,83 +2360,11 @@ final class AcpClientApplication {
           // `sendPrompt` ждал бы вечно, а ход оставался `running` (design D2
           // change `add-connection-and-error-states`).
           _failPendingRequests(AcpConnectionLostException(error.message));
-          _dropPendingApprovals('ACP connection was lost.');
+          _permissionRequests.dropPending('ACP connection was lost.');
         }
       case AcpTransportStateChanged():
         break;
     }
-  }
-
-  Future<void> _sendPermissionResponse(
-    ApprovalRequestId approvalId,
-    RequestPermissionResponse response,
-  ) async {
-    final pending = _pendingPermissionRequests[approvalId];
-    if (pending == null) {
-      throw const StateTransitionException('permission request is not pending');
-    }
-    final generation = _generation;
-
-    try {
-      await _sendTracedMessage(
-        encodeAcpResponse(
-          id: pending.requestId,
-          method: sessionRequestPermissionMethod,
-          result: response,
-        ),
-      );
-    } on Object catch (error) {
-      _recordDiagnostic(
-        message: 'Failed to send ACP response $sessionRequestPermissionMethod.',
-        severity: DiagnosticSeverity.error,
-        source: 'application.permission',
-        cause: error,
-        requestId: pending.requestId.toJsonValue().toString(),
-        context: {
-          'method': sessionRequestPermissionMethod,
-          'requestId': pending.requestId.toJsonValue(),
-          'approvalId': approvalId.value,
-        },
-      );
-      throw AcpClientApplicationException(
-        'Failed to send ACP response $sessionRequestPermissionMethod.',
-        cause: error,
-      );
-    }
-
-    // Соединение могло смениться, пока уходил ответ: карты уже очищены для
-    // нового соединения, и устаревший id в них не возвращается.
-    if (generation == _generation) {
-      _pendingPermissionRequests.remove(approvalId);
-      _handledPermissionRequests.add(approvalId);
-    }
-  }
-
-  void _sendCancelledPermissionResponse(JsonRpcId requestId) {
-    final response =
-        _sendTracedMessage(
-          encodeAcpResponse(
-            id: requestId,
-            method: sessionRequestPermissionMethod,
-            result: const RequestPermissionResponse(
-              outcome: RequestPermissionOutcome.cancelled(),
-            ),
-          ),
-        ).catchError((Object error) {
-          _recordDiagnostic(
-            message:
-                'Failed to send cancelled ACP response $sessionRequestPermissionMethod.',
-            severity: DiagnosticSeverity.error,
-            source: 'application.permission',
-            cause: error,
-            requestId: requestId.toJsonValue().toString(),
-            context: {
-              'method': sessionRequestPermissionMethod,
-              'requestId': requestId.toJsonValue(),
-            },
-          );
-        });
-    unawaited(response);
   }
 
   /// Сырые данные сообщения для диагностики и журнала по базовой политике.
@@ -2785,69 +2523,6 @@ final class AcpClientApplication {
       return protocolComponent;
     }
     return clientComponent;
-  }
-
-  ApprovalRequestId _approvalRequestId(JsonRpcId requestId) {
-    // После reconnect нумерация запросов агента начинается заново.
-    // Старый ответ из UI не должен разрешить новый запрос с тем же RPC id.
-    if (resumeAfterReload) {
-      final value = requestId.toJsonValue();
-      final type = value is String ? 's' : 'n';
-      return ApprovalRequestId('permission-$_generation-$type-$value');
-    }
-    return ApprovalRequestId('permission-${requestId.toJsonValue()}');
-  }
-
-  /// Запись вызова для запроса одобрения; [known] — запись хода с тем же
-  /// `toolCallId`. Риск считает общее правило `ApprovalPolicy` (review 6b,
-  /// L-1): запрос без `kind` берёт вид известного вызова, а риск не ниже
-  /// уже известного.
-  ///
-  /// [toolKindUnrecognized] (D9 change `tolerate-unknown-tool-kind`): вид в
-  /// запросе был незнаком кодеку и сведён к `other`; метка берётся из [known]
-  /// (без записи — `other`), а риск по-прежнему `max(риск записи, unknown)`
-  /// из `kind: other` в DTO. Явный `other` агента признака не получает и
-  /// перезаписывает вид.
-  ToolCallRecord _toolCallRecordFromUpdate(
-    ToolCallUpdate update, {
-    ToolCallRecord? known,
-    bool toolKindUnrecognized = false,
-  }) {
-    final riskLevel = ApprovalPolicy.classifyToolCallUpdateWithin(
-      known,
-      update,
-    );
-    return ToolCallRecord(
-      id: update.toolCallId,
-      title: update.title ?? update.toolCallId.value,
-      kind: toolKindUnrecognized && known != null
-          ? known.kind
-          : update.kind ?? known?.kind ?? ToolKind.other,
-      status: update.status ?? ToolCallStatus.pending,
-      riskLevel: riskLevel,
-      content: update.content ?? const [],
-      locations: update.locations ?? const [],
-      rawInput: update.rawInput,
-      rawOutput: update.rawOutput,
-      // Итог вызова `agent` переносится из известной записи, а ключ запроса —
-      // нет: он описывает спрашивающего потомка (D43 п. 1).
-      subagentMeta: known?.subagentMeta,
-      parentToolCallId: known?.parentToolCallId,
-    );
-  }
-
-  void _requirePermissionOption(
-    ApprovalRequest approval,
-    PermissionOptionId optionId,
-  ) {
-    final hasOption = approval.options.any((option) {
-      return option.optionId == optionId;
-    });
-    if (!hasOption) {
-      throw const StateTransitionException(
-        'permission option is not available for this request',
-      );
-    }
   }
 
   void _requireCurrentGeneration(int expectedGeneration) {
@@ -3040,12 +2715,13 @@ final class AcpClientApplication {
   }
 }
 
-/// Доступ [FsRequestHandler] и [TerminalRequestHandler] к соединению и сессиям
-/// ядра.
+/// Доступ [FsRequestHandler], [PermissionRequestHandler] и
+/// [TerminalRequestHandler] к соединению и сессиям ядра.
 ///
 /// Почему отдельный класс: реализуй интерфейс сам [AcpClientApplication], эти
 /// методы попали бы в публичный API пакета.
-final class _AgentRequestHost implements FsRequestHost, TerminalRequestHost {
+final class _AgentRequestHost
+    implements FsRequestHost, PermissionRequestHost, TerminalRequestHost {
   const _AgentRequestHost(this._app);
 
   final AcpClientApplication _app;
@@ -3073,6 +2749,49 @@ final class _AgentRequestHost implements FsRequestHost, TerminalRequestHost {
 
   @override
   bool get terminalEventsNegotiated => _app._terminalEventsNegotiated;
+
+  @override
+  List<AcpSession> get sessions =>
+      _app._sessions.values.toList(growable: false);
+
+  @override
+  AcpSession? sessionById(SessionId sessionId) => _app._sessions[sessionId];
+
+  @override
+  AcpSession requireSession(SessionId sessionId) =>
+      _app._requireSession(sessionId);
+
+  @override
+  void storeSession(AcpSession session) => _app._storeSession(session);
+
+  @override
+  AcpSession resumeTurnIfAwaited(AcpSession session) =>
+      _app._resumeTurnIfAwaited(session);
+
+  @override
+  void requireCurrentGeneration(int expectedGeneration) =>
+      _app._requireCurrentGeneration(expectedGeneration);
+
+  @override
+  Future<void> sendMessage(JsonRpcMessage message) =>
+      _app._sendTracedMessage(message);
+
+  @override
+  bool logUnrecognizedToolKind({
+    required Object? rawToolCall,
+    required String method,
+    required String sessionId,
+    required String toolCallId,
+  }) => _app._logUnrecognizedToolKind(
+    rawToolCall: rawToolCall,
+    method: method,
+    sessionId: sessionId,
+    toolCallId: toolCallId,
+  );
+
+  @override
+  Map<String, Object?> rawPayloadContext(String key, Object? raw) =>
+      _app._rawPayloadContext(key, raw);
 
   @override
   String? sessionCwd(SessionId sessionId) => _app._sessions[sessionId]?.cwd;
@@ -3127,12 +2846,18 @@ final class _AgentRequestHost implements FsRequestHost, TerminalRequestHost {
     String? source,
     Object? cause,
     Map<String, Object?> context = const {},
+    String? sessionId,
+    String? requestId,
+    String? toolCallId,
   }) => _app._recordDiagnostic(
     message: message,
     severity: severity,
     source: source,
     cause: cause,
     context: context,
+    sessionId: sessionId,
+    requestId: requestId,
+    toolCallId: toolCallId,
   );
 }
 
@@ -3156,12 +2881,6 @@ final class _PendingAcpRequest {
   void complete(Object value) => _completer.complete(value);
 
   void completeError(Object error) => _completer.completeError(error);
-}
-
-final class _PendingPermissionRequest {
-  const _PendingPermissionRequest({required this.requestId});
-
-  final JsonRpcId requestId;
 }
 
 DiagnosticSeverity _mapDiagnosticSeverity(
@@ -3190,14 +2909,6 @@ ConnectionFailureReason _connectionFailureReasonFor(
     AcpTransportErrorCode.disconnected => ConnectionFailureReason.disconnected,
     AcpTransportErrorCode.unknown => ConnectionFailureReason.unknown,
   };
-}
-
-/// `_meta.codelab.critical: true` запроса одобрения: так Dart-агент помечает
-/// опасные команды (`AcpPermissionGate`). Только булево `true` — признак;
-/// чужие значения игнорируются (forward compatibility `_meta`).
-bool _isCritical(Map<String, Object?>? meta) {
-  final codelab = meta?['codelab'];
-  return codelab is Map && codelab['critical'] == true;
 }
 
 /// Классифицирует ошибку `session/prompt` для `PromptTurn.failure`

@@ -2,7 +2,8 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 
 import '../domain/domain_models.dart';
 
-/// Что обработчики запросов агента `fs/*` и `terminal/*` берут у ядра клиента.
+/// Что обработчики запросов агента (`fs/*`, `terminal/*`,
+/// `session/request_permission`) берут у ядра клиента.
 ///
 /// Почему: поколение, эпоха потерь, сессии и отправка ответов общие с
 /// остальным протоколом (подключение, ходы), поэтому владеет ими
@@ -13,8 +14,8 @@ import '../domain/domain_models.dart';
 /// обработчики не импортируют ядро, цикла импортов нет.
 ///
 /// Как использовать: обработчик расширяет его своими портами (`FsRequestHost`,
-/// `TerminalRequestHost`), реализует ядро. Геттеры возвращают текущее
-/// значение, а не снимок.
+/// `TerminalRequestHost`, `PermissionRequestHost`), реализует ядро. Геттеры
+/// возвращают текущее значение, а не снимок.
 abstract interface class ClientRequestHost {
   /// Поколение соединения: растёт при замене транспорта.
   int get generation;
