@@ -260,6 +260,11 @@ final class AcpAgentServer {
   /// Безопасное завершение (§13.10): новые запросы получают `-32603`,
   /// ходы отменяются и дожидаются `TurnEnded` не дольше [grace], сессии
   /// закрываются (журналы дописаны), затем закрываются транспорты.
+  ///
+  /// Сбой закрытия одной сессии или одного соединения не оставляет открытыми
+  /// остальные: первую ошибку [shutdown] бросает в конце. Поэтому хост обязан
+  /// вызвать `runtime.dispose()` и после ошибки: сбой каждой сессии пишет в
+  /// лог именно `dispose()` (`session.close.failed`).
   Future<void> shutdown({Duration grace = const Duration(seconds: 5)}) async {
     _shuttingDown = true;
     final bridges = [..._sessions.values];
@@ -270,12 +275,31 @@ final class AcpAgentServer {
     if (turns.isNotEmpty && grace > Duration.zero) {
       await Future.any([Future.wait(turns), clock.delay(grace)]);
     }
+    (Object, StackTrace)? failure;
     for (final bridge in bridges) {
-      await bridge.close();
+      try {
+        await bridge.close();
+      } on Object catch (error, stack) {
+        failure ??= (error, stack);
+      }
     }
     _sessions.clear();
     for (final connection in [..._connections]) {
-      await connection.close();
+      try {
+        await connection.close();
+      } on Object catch (error, stack) {
+        // Только класс: текст ошибки транспорта может нести адрес или путь.
+        // Саму ошибку получает хост и решает, что о ней писать.
+        _logger.log(
+          LogLevel.warning,
+          'acp.connection.close_failed',
+          fields: {'error_class': error.runtimeType.toString()},
+        );
+        failure ??= (error, stack);
+      }
+    }
+    if (failure case (final error, final stack)) {
+      Error.throwWithStackTrace(error, stack);
     }
   }
 

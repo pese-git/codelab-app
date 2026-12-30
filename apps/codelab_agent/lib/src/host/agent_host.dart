@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
@@ -509,20 +510,38 @@ final class AgentHost {
   /// Безопасное завершение (§13.10): ходы отменяются и ждутся не дольше
   /// [grace], соединения закрываются, общий HTTP-клиент хоста (провайдер LLM
   /// и streamable HTTP MCP-серверов) освобождается после закрытия сессий.
+  ///
+  /// Сбой одного шага не отменяет следующие: иначе ошибка сервера оставила бы
+  /// без владельца сессии рантайма и процессы их MCP-серверов. Каждый сбой
+  /// пишется в `serve.shutdown.failed` (шаг и класс ошибки, без её текста),
+  /// первую ошибку [shutdown] бросает в конце.
   Future<void> shutdown({Duration grace = const Duration(seconds: 5)}) async {
+    (Object, StackTrace)? failure;
+    Future<void> step(String name, FutureOr<void> Function() action) async {
+      try {
+        await action();
+      } on Object catch (error, stack) {
+        _logger.log(
+          LogLevel.error,
+          'serve.shutdown.failed',
+          fields: {'step': name, 'error_class': error.runtimeType.toString()},
+        );
+        failure ??= (error, stack);
+      }
+    }
+
     for (final server in _servers) {
-      await server.shutdown(grace: grace);
+      await step('server', () => server.shutdown(grace: grace));
     }
     _servers.clear();
-    await core.runtime.dispose();
+    await step('runtime', core.runtime.dispose);
     // Источник закрывается ПОСЛЕ `runtime.dispose()`: рантайм владеет подпиской
     // на `changes` и отменяет её сам; закрытый раньше источник оборвал бы
-    // перезагрузку, идущую во время остановки (D7, D13). Закрытие не должно
-    // помешать освободить HTTP-клиент.
-    try {
-      await _source?.close();
-    } finally {
-      _httpClient.close();
+    // перезагрузку, идущую во время остановки (D7, D13).
+    await step('config_source', () => _source?.close());
+    await step('http', _httpClient.close);
+    if (failure case (final error, final stack)) {
+      Error.throwWithStackTrace(error, stack);
     }
   }
 }

@@ -274,7 +274,7 @@ sequenceDiagram
 7. `buildAgentCore` с `gate: const _ConnectionGate()`, `baseEnv: LocalExecutionEnv`, `config: source`, `projectConfig: stdio ? source : null`, `agentConfigPaths: agentConfigPathsFor(...)`, `lastModel: FileLastModelStore`, `mcp: McpClientConnector(...)`, `projectFiles`/`skillFiles`/`hostFiles` — и `configCommand: stdio`. Если сборка бросила исключение, источник закрывается до проброса.
 8. `AcpServerConfig`: `agentInfo` (`codelab-agent`), `detachGrace: Duration.zero` (отсоединение отменяет ход), `localListing` — только по stdio.
 
-Сервер создаёт `createServer()`; `shutdown()` останавливает серверы, затем `runtime.dispose()`, затем закрывает источник конфигурации и в `finally` — HTTP-клиент. Порядок «источник после рантайма» важен: рантайм владеет подпиской на `changes` и отменяет её сам, а закрытый раньше источник оборвал бы перезагрузку, идущую во время остановки.
+Сервер создаёт `createServer()`; `shutdown()` останавливает серверы, затем `runtime.dispose()`, затем закрывает источник конфигурации и HTTP-клиент. Сбой одного шага не отменяет следующие: он пишется в `serve.shutdown.failed` {`step`, `error_class`}, первую ошибку `shutdown()` бросает в конце. Порядок «источник после рантайма» важен: рантайм владеет подпиской на `changes` и отменяет её сам, а закрытый раньше источник оборвал бы перезагрузку, идущую во время остановки.
 
 ### Что меняет транспорт
 

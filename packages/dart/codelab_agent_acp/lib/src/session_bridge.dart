@@ -1041,8 +1041,12 @@ final class SessionBridge {
     // Закрытие сессии останавливает задачи, и `JobSettled` не должен породить
     // кадры в закрывающееся соединение.
     _background?.dispose();
-    await session.close();
-    await _events?.cancel();
+    try {
+      await session.close();
+    } finally {
+      // Мост закрыт и при сбое журнала: событий он больше не проецирует.
+      await _events?.cancel();
+    }
   }
 
   /// Снимает мост, чья сессия уже закрыта и удалена рантаймом

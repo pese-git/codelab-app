@@ -192,6 +192,7 @@ final response = acp.acpXxx.decodeResult(raw);
 |---|---|---|---|
 | `acp.inbound.error` | warning | поток входящих кадров сообщил об ошибке | — (ошибка и стек) |
 | `acp.frame.bad` | warning | ответ клиента на неизвестный id; сбой обработки уведомления | `reason`, `id` или `method` |
+| `acp.connection.close_failed` | warning | соединение не закрылось при `shutdown` | `error_class` |
 | `acp.handler.failed` | error | исключение обработчика, не `AcpRequestError` | `method`, ошибка и стек |
 | `acp.notification.unknown` | info | неизвестное уведомление клиента | `method` |
 | `acp.client_capabilities.absent` | warning | в `initialize` нет `clientCapabilities` | — |
