@@ -110,7 +110,7 @@ void main() {
 
 - В конструктор и в `connect` передаются разные объекты. `connect` закрывает прежний транспорт ядра; если это тот же объект, он закроется до запуска (см. [частые проблемы](#частые-проблемы)).
 - `pump()` — один оборот цикла событий. Кадр запроса уходит транспорту после `await` внутри ядра, поэтому читать `sentMessages` сразу после вызова метода нельзя.
-- `createSession` не проверяет состояние соединения. Тесты, которым `initialize` не нужен, просто вызывают `await transport.start()` и создают ядро с этим транспортом (так делают `fs_access_test.dart` и `terminal_access_test.dart`). Методы, которым нужен `ready` (`listSessions`, `requestUsageLedger`), требуют `connect`.
+- `createSession` не проверяет состояние соединения. Тесты, которым `initialize` не нужен, просто вызывают `await transport.start()` и создают ядро с этим транспортом (так делает `terminal_access_test.dart`). Методы, которым нужен `ready` (`listSessions`, `requestUsageLedger`), требуют `connect`.
 - `tearDown` вызывает `dispose`: он закрывает потоки и завершает процессы.
 - Если тест настраивал журнал через `configureCodeLabLogging`, в `tearDown` нужен `StructlogConfiguration.reset()` из `package:structured_log/structured_log.dart`: настройка глобальная.
 

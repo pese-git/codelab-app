@@ -14,11 +14,8 @@ import 'terminal_output_registry.dart';
 /// Что [TerminalRequestHandler] берёт у ядра клиента сверх [ClientRequestHost].
 ///
 /// Почему: процесс переживает свой запрос, поэтому обработчику нужны ещё
-/// состояние соединения, признак закрытия ядра и раннер текущего поколения.
+/// признак закрытия ядра, раннер текущего поколения и согласованные расширения.
 abstract interface class TerminalRequestHost implements ClientRequestHost {
-  /// Соединение уже потеряно: запрос из очереди выполнять и отвечать некому.
-  bool get isConnectionDead;
-
   /// Ядро клиента закрыто.
   bool get isDisposed;
 
@@ -27,15 +24,6 @@ abstract interface class TerminalRequestHost implements ClientRequestHost {
 
   /// Расширение `terminalEvents` согласовано с агентом.
   bool get terminalEventsNegotiated;
-
-  /// Пишет `event_ignored` о запросе или результате прежнего соединения.
-  void logStaleEvent(
-    String kind,
-    int eventGeneration, {
-    String? method,
-    JsonRpcId? requestId,
-    String? reason,
-  });
 }
 
 /// Процессы терминалов клиента и ответы на запросы агента `terminal/*`.
@@ -347,7 +335,7 @@ final class TerminalRequestHandler {
     // из-за обрыва, не сменяется ошибкой в тот же мёртвый транспорт (§9).
     final lossEpoch = _host.connectionLossEpoch;
     // Кадр дождался в очереди после обрыва: отвечать некому (как у
-    // `terminal/create`, см. [TerminalRequestHost.isConnectionDead]).
+    // `terminal/create`, см. [ClientRequestHost.isConnectionDead]).
     if (_host.isConnectionDead) {
       _host.logStaleEvent(
         'terminal_response',
@@ -437,7 +425,7 @@ final class TerminalRequestHandler {
     // за время ожидания процесса делает ответ устаревшим (§9).
     final lossEpoch = _host.connectionLossEpoch;
     // Кадр дождался в очереди после обрыва: отвечать некому (как у
-    // `terminal/create`, см. [TerminalRequestHost.isConnectionDead]).
+    // `terminal/create`, см. [ClientRequestHost.isConnectionDead]).
     if (_host.isConnectionDead) {
       _host.logStaleEvent(
         'terminal_response',
@@ -542,7 +530,7 @@ final class TerminalRequestHandler {
     // за время ожидания процесса делает ответ устаревшим (§9).
     final lossEpoch = _host.connectionLossEpoch;
     // Кадр дождался в очереди после обрыва: отвечать некому (как у
-    // `terminal/create`, см. [TerminalRequestHost.isConnectionDead]).
+    // `terminal/create`, см. [ClientRequestHost.isConnectionDead]).
     if (_host.isConnectionDead) {
       _host.logStaleEvent(
         'terminal_response',
@@ -631,7 +619,7 @@ final class TerminalRequestHandler {
     // за время ожидания процесса делает ответ устаревшим (§9).
     final lossEpoch = _host.connectionLossEpoch;
     // Кадр дождался в очереди после обрыва: отвечать некому (как у
-    // `terminal/create`, см. [TerminalRequestHost.isConnectionDead]).
+    // `terminal/create`, см. [ClientRequestHost.isConnectionDead]).
     if (_host.isConnectionDead) {
       _host.logStaleEvent(
         'terminal_response',

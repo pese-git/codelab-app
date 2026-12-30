@@ -22,6 +22,14 @@ abstract interface class ClientRequestHost {
   /// Счётчик потерь соединения: растёт и при обрыве без смены поколения.
   int get connectionLossEpoch;
 
+  /// Соединение уже потеряно, а новое не установлено.
+  ///
+  /// Почему: транспорт после сбоя может доставлять кадры дальше, а обрыв не
+  /// меняет [generation]. Обработчик проверяет признак до разбора запроса и
+  /// отбрасывает его: отвечать некому, а действие осталось бы без хозяина
+  /// (`AGENTS.md` §9).
+  bool get isConnectionDead;
+
   /// Рабочая папка сессии — граница для `path` и `cwd`; `null` — сессии нет.
   String? sessionCwd(SessionId sessionId);
 
@@ -44,6 +52,15 @@ abstract interface class ClientRequestHost {
     required AcpProtocolError error,
     required int generation,
     required int lossEpoch,
+  });
+
+  /// Пишет `event_ignored` о запросе или результате прежнего соединения.
+  void logStaleEvent(
+    String kind,
+    int eventGeneration, {
+    String? method,
+    JsonRpcId? requestId,
+    String? reason,
   });
 
   /// Добавляет запись диагностики клиента; маскирование делает ядро.

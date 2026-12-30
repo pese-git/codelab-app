@@ -5,18 +5,23 @@ import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
 import 'package:test/test.dart';
 
+import 'application/terminal_output_harness.dart';
+
 void main() {
   late FakeAcpTransport transport;
   late _RecordingTextFileIo fileIo;
   late AcpClientApplication client;
+  late RecordingLogger log;
 
   setUp(() async {
     transport = FakeAcpTransport();
     fileIo = _RecordingTextFileIo();
+    log = RecordingLogger();
     client = AcpClientApplication(
       transport: FakeAcpTransport(),
       textFileReader: fileIo,
       textFileWriter: fileIo,
+      logger: log,
     );
     // Без `connect` обрыв не меняет состояние соединения; `connect` на уже
     // привязанном транспорте закрыл бы его, поэтому в конструкторе заглушка.
@@ -164,6 +169,20 @@ void main() {
     });
   }
 
+  /// Ответ на запрос 8 не отправлен, но виден в журнале: операция уже началась.
+  void expectResponseIgnored(String name, String reason) {
+    final context = log.records
+        .where((r) => r.event == 'event_ignored')
+        .single
+        .context;
+    expect(context['kind'], 'fs_response');
+    expect(context['reason'], reason);
+    expect(context['method'], 'fs/${name}_text_file');
+    expect(context['request_id'], '8');
+    expect(context['connection_generation'], 1);
+    expect('$context', isNot(contains('/workspace')));
+  }
+
   for (final (name, request) in [
     ('read', _readRequest(id: 8, path: '/workspace/a')),
     ('write', _writeRequest(id: 8, path: '/workspace/a', content: 'x')),
@@ -205,25 +224,38 @@ void main() {
         expect(transport.sentMessages, isEmpty);
         expect(_errors(client, 'application.fs'), isEmpty);
         expect(_errors(client, 'application.protocol'), isEmpty);
+        expectResponseIgnored(name, 'connection_lost');
       });
     }
 
     // У нового агента id запросов начинаются заново: ответ старого запроса
     // подменил бы чужой результат.
-    test('a $name that completes after a new connection is not answered '
-        'there', () async {
-      fileIo.gate = Completer<void>();
-      transport.emitInbound(request);
-      await _pump();
-      final next = FakeAcpTransport();
-      await client.connect(next);
-      next.drainSentMessages();
-      fileIo.gate!.complete();
-      await _pump();
+    for (final lost in [false, true]) {
+      test('a $name that completes after ${lost ? 'a loss and ' : ''}a new '
+          'connection is not answered there', () async {
+        fileIo.gate = Completer<void>();
+        transport.emitInbound(request);
+        await _pump();
+        if (lost) {
+          transport.fail(
+            AcpTransportException(
+              code: AcpTransportErrorCode.disconnected,
+              message: 'lost',
+            ),
+          );
+          await _pump();
+        }
+        final next = FakeAcpTransport();
+        await client.connect(next);
+        next.drainSentMessages();
+        fileIo.gate!.complete();
+        await _pump();
 
-      expect(transport.sentMessages, isEmpty);
-      expect(next.sentMessages, isEmpty);
-    });
+        expect(transport.sentMessages, isEmpty);
+        expect(next.sentMessages, isEmpty);
+        expectResponseIgnored(name, 'stale_generation');
+      });
+    }
 
     test('a $name that completes after dispose is not answered', () async {
       fileIo.gate = Completer<void>();
@@ -235,6 +267,7 @@ void main() {
 
       expect(transport.sentMessages, isEmpty);
       expect(_errors(client, 'application.protocol'), isEmpty);
+      expectResponseIgnored(name, 'stale_generation');
     });
   }
 }

@@ -278,7 +278,8 @@ final class LogRecord {
 }
 
 /// Журнал в памяти; корреляция попадает в контекст под именами
-/// `session_id`, `tool_call_id`, `request_id` (как в `observability.md`).
+/// `session_id`, `tool_call_id`, `request_id`, `connection_generation` (как в
+/// `observability.md`).
 final class RecordingLogger implements Logger {
   RecordingLogger([List<LogRecord>? sink, Map<String, Object?>? context])
     : records = sink ?? <LogRecord>[],
@@ -303,6 +304,7 @@ final class RecordingLogger implements Logger {
     ..._context,
     'session_id': ?sessionId,
     'request_id': ?requestId,
+    'connection_generation': ?connectionGeneration,
     'tool_call_id': ?toolCallId,
     'message_id': ?messageId,
   });

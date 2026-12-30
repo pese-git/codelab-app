@@ -1700,7 +1700,7 @@ final class AcpClientApplication {
   /// current one, so it can be told apart from the connection that
   /// superseded it.
   ///
-  /// Для устаревших ответов на `terminal/*` вызывающий добавляет [method] и
+  /// Для запросов и ответов `fs/*` и `terminal/*` вызывающий добавляет [method] и
   /// [requestId] запроса (§16): без них нельзя понять, какой запрос остался
   /// без ответа. Оба поля — не секреты. [reason] по умолчанию
   /// `stale_generation`; `connection_lost` — обрыв без смены поколения.
@@ -2015,12 +2015,13 @@ final class AcpClientApplication {
   /// хотя бы одной потери ([_connectionLossEpoch] > 0).
   ///
   /// Почему: обрыв без переподключения не меняет поколение, а кадр запроса
-  /// `terminal/*` мог дождаться в очереди inbound уже после него; обработчик
-  /// взял бы свежую эпоху и ответил в мёртвый транспорт (§9). В этих
-  /// состояниях `TerminalRequestHandler` уже завершил процессы. Начальное
-  /// Disconnected без единой потери (ядро без `connect`, транспорт привязан
-  /// напрямую) обрывом не считается: запросы там обрабатываются как раньше.
-  bool get _isTerminalConnectionDead =>
+  /// `fs/*` или `terminal/*` мог дойти уже после него: транспорт после сбоя
+  /// продолжает читать поток. Обработчик взял бы свежую эпоху, изменил файл и
+  /// ответил в мёртвый транспорт (§9). Процессы терминалов в этих состояниях
+  /// уже завершает `TerminalRequestHandler`. Начальное Disconnected без единой
+  /// потери (ядро без `connect`, транспорт привязан напрямую) обрывом не
+  /// считается: запросы там обрабатываются как раньше.
+  bool get _isConnectionDead =>
       _connectionState is ClientConnectionFailed ||
       (_connectionState is ClientConnectionDisconnected &&
           _connectionLossEpoch > 0);
@@ -3040,7 +3041,7 @@ final class _AgentRequestHost implements FsRequestHost, TerminalRequestHost {
   int get connectionLossEpoch => _app._connectionLossEpoch;
 
   @override
-  bool get isConnectionDead => _app._isTerminalConnectionDead;
+  bool get isConnectionDead => _app._isConnectionDead;
 
   @override
   bool get isDisposed => _app._disposed;

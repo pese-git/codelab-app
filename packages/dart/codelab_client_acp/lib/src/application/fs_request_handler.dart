@@ -41,10 +41,23 @@ final class FsRequestHandler {
   ///
   /// Поколение и эпоха потерь запоминаются до первого `await`: если соединение
   /// сменится или оборвётся за время чтения, ответ не отправляется
-  /// ([ClientRequestHost.sendResponse]).
+  /// ([ClientRequestHost.sendResponse]). Запрос, дошедший уже после обрыва,
+  /// отбрасывается до разбора параметров ([ClientRequestHost.isConnectionDead]).
   Future<void> handleRead(JsonRpcRequest request) async {
     final generation = _host.generation;
     final lossEpoch = _host.connectionLossEpoch;
+    // Кадр дошёл уже после обрыва: читать и отвечать некому. `fs_request`, а не
+    // `fs_response`: по журналу видно, что к файлу не обращались.
+    if (_host.isConnectionDead) {
+      _host.logStaleEvent(
+        'fs_request',
+        generation,
+        method: fsReadTextFileMethod,
+        requestId: request.id,
+        reason: 'connection_lost',
+      );
+      return;
+    }
     final reader = _host.reader;
     if (reader == null) {
       await _host.sendError(
@@ -150,10 +163,24 @@ final class FsRequestHandler {
   /// Обрабатывает входящий `fs/write_text_file` по тем же правилам, что
   /// [handleRead].
   ///
-  /// Успешная запись остаётся в диагностике без пути и содержимого.
+  /// Начатая запись при обрыве не прерывается: у порта нет отмены, а файл мог
+  /// бы остаться неполным. Успешная запись остаётся в диагностике без пути и
+  /// содержимого.
   Future<void> handleWrite(JsonRpcRequest request) async {
     final generation = _host.generation;
     final lossEpoch = _host.connectionLossEpoch;
+    // Кадр дошёл уже после обрыва: файл нельзя менять по запросу соединения,
+    // которого нет (см. [handleRead]).
+    if (_host.isConnectionDead) {
+      _host.logStaleEvent(
+        'fs_request',
+        generation,
+        method: fsWriteTextFileMethod,
+        requestId: request.id,
+        reason: 'connection_lost',
+      );
+      return;
+    }
     final writer = _host.writer;
     if (writer == null) {
       await _host.sendError(
