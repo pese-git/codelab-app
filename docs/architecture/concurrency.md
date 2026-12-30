@@ -1158,7 +1158,7 @@ completer.complete(...)
 
 автомат состояний ДОЛЖЕН гарантировать, что повторное завершение или отмена не вызовет второго завершения.
 
-В коде ожидающий запрос `_PendingAcpRequest` завершается один раз, потому что ответ и таймер сначала забирают его из `_pendingRequests` (таймер проверяет `identical`); `CodeLabCodeHighlighter` и `_cancelBuiltin` агента проверяют `isCompleted`.
+В коде ожидающий запрос `_PendingAcpRequest` завершается один раз, потому что ответ и таймер сначала забирают его из `_pendingRequests` (таймер проверяет `identical`); `CodeLabCodeHighlighter` и `SessionBuiltinTurn.cancel` агента проверяют `isCompleted`.
 
 ---
 

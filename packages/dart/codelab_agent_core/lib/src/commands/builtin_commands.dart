@@ -8,13 +8,15 @@
 /// промпта, а тексты ответов фиксированы побайтово. Объявление, разбор, тексты
 /// и порядок действий живут здесь одним `switch` по имени (D1, альтернатива
 /// «класс на команду» отклонена: пять команд с фиксированными текстами не
-/// оправдывают иерархию), а слот хода, события и очередь замен MCP-серверов —
-/// в `AgentSession` (рантайм передаёт сюда только порты-функции).
+/// оправдывают иерархию). Слот хода, отмену и события ведёт
+/// `SessionBuiltinTurn`, очередь замен MCP-серверов — `SessionMcpUpdates`;
+/// сюда сессия передаёт только порты-функции.
 ///
 /// Как использовать: сессия строит [BuiltinCommands] один раз при открытии,
-/// берёт [BuiltinCommands.declare] для `AgentSession.commands`, а на каждый
-/// промпт спрашивает [BuiltinCommands.match]; найденную команду исполняет
-/// [BuiltinCommands.run] и публикует ответ как одно сообщение агента.
+/// берёт [BuiltinCommands.declare] для `AgentSession.commands` и отдаёт
+/// исполнитель в `SessionBuiltinTurn`. Тот на каждый промпт спрашивает
+/// [BuiltinCommands.match], найденную команду исполняет [BuiltinCommands.run] и
+/// публикует ответ как одно сообщение агента.
 library;
 
 import 'dart:convert';
@@ -111,13 +113,13 @@ final class UnknownCall extends BuiltinInvocation {
 
 /// Результат [BuiltinCommands.run].
 ///
-/// Почему sealed: у команды два исхода хода, и сессия обязана обработать оба
+/// Почему sealed: у команды два исхода хода, и вызывающий обязан обработать оба
 /// (текст ответа; провал, о котором ядро уже сообщило `AgentError`).
 sealed class BuiltinReply {
   const BuiltinReply();
 }
 
-/// Ответ командой: сессия публикует его одним сообщением агента.
+/// Ответ командой: `SessionBuiltinTurn` публикует его одним сообщением агента.
 final class BuiltinText extends BuiltinReply {
   const BuiltinText(this.text);
 

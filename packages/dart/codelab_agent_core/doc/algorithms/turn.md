@@ -102,10 +102,10 @@ P1.  if _compaction.background != null: await его       // фоновое с�
 P2.  while _mcpUpdates.work != null: await его           // смена MCP-серверов кончается до хода (D11)
 P3.  if _closed:                                         // закрыли или удалили, пока ждали P1–P2
          throw StateError('the session is closed')       // событий хода нет
-     if _agent.isRunning || _builtinRunning:             // слот хода занят
+     if _agent.isRunning || _builtin.isRunning:          // слот хода занят
          throw StateError('a turn is already running')   // LOOP-10
-P4.  if call = _matchBuiltin(content):                   // встроенная или неизвестная слэш-команда
-         return _runBuiltin(call, content, cancel)      // без модели; см. «Встроенные команды»
+P4.  if call = _builtin.match(content):                  // встроенная или неизвестная слэш-команда
+         return _builtin.run(call, content, cancel)      // без модели; см. «Встроенные команды»
 P5.  _policy.clearTurnGrants()                           // разрешения «на ход» не переходят в новый ход
      _subagents?.beginTurn()
      _tools.approvalWait.reset()
@@ -325,16 +325,16 @@ flowchart TD
 
 **P1–P2. Ожидание фоновой работы.** Сжатие после прошлого хода (`SessionCompaction.afterTurn`, P12) и смена MCP-серверов идут в фоне. Новый ход ждёт их, иначе набор инструментов или транскрипт поменялись бы посреди хода. Отмена `prompt` во время ожидания прерывает само сжатие; ожидание смены MCP-серверов она не сокращает. Ожидание не считается занятым слотом: ход в это время ещё не начался. Поэтому сессию в это время можно закрыть или удалить, и P3 после ожидания проверяет `_closed`: начатый ход уже никто не отменил бы.
 
-**P3. Слот.** Слот занят, если идёт ход модели (`_agent.isRunning`) или встроенная команда (`_builtinRunning`). Проверка и занятие слота не разделены `await`: в `_runBuiltin` флаг `_builtinRunning` ставится синхронно, в `Agent.prompt` — `_turn`. Поэтому два одновременных `prompt` не пройдут оба (`LOOP-10`).
+**P3. Слот.** Слот занят, если идёт ход модели (`_agent.isRunning`) или встроенная команда (`SessionBuiltinTurn.isRunning`). Проверка и занятие слота не разделены `await`: в `SessionBuiltinTurn.run` флаг ставится синхронно, в `Agent.prompt` — `_turn`. Поэтому два одновременных `prompt` не пройдут оба (`LOOP-10`).
 
-**P4. Встроенные команды.** `_matchBuiltin` берёт первый текстовый блок и спрашивает `BuiltinCommands.match`. Порядок разбора:
+**P4. Встроенные команды.** Их ведёт `SessionBuiltinTurn` (`runtime/session_builtin_turn.dart`). `match` берёт первый текстовый блок и спрашивает `BuiltinCommands.match`. Порядок разбора:
 
 1. текст не начинается с `/` или слово после `/` содержит недопустимые символы (`/usr/bin/foo`) — это не команда, промпт идёт модели;
 2. слово совпало с объявленной в сессии встроенной командой (`compact`, `mode`, `model`, `status`, `usage`, `help`; `config` и `mcp` — только если объявлены хостом, `compact` — только при включённом сжатии) — команда;
 3. слово совпало с именем шаблона или с существующим навыком `skill:<имя>` — не встроенная, дальше её раскроет P9;
 4. иначе — неизвестная команда (`UnknownCall`): ответ «неизвестная команда», модель текст не видит.
 
-`_runBuiltin` публикует `TurnStarted`, одно сообщение агента (`MessageStarted`, `MessageDelta`, `MessageEnded`) и `TurnEnded` мимо цикла и мимо писателя журнала: промпт и ответ команды в журнал не пишутся. Команды, которые меняют состояние (`compact`, `mode`, `model`), пишут свои записи (`compaction`, `mode_change`, `model_change`) сами и всегда доводятся до конца. Остальные при отмене сразу завершаются `cancelled`. Сбой команды — `AgentError(hook)` и `TurnEnded(failed)`. Исключение: `/compact` с исходом `CompactionFailed` даёт `BuiltinTurnFailed`, то есть `TurnEnded(failed)` без `AgentError(hook)`: `AgentError(compaction)` к этому моменту уже отправил компактор. В конце `_drainSubscribers` даёт подписчикам получить события до возврата `prompt`: иначе мост ACP ответил бы на `session/prompt` раньше, чем увидел `TurnEnded` (`ACP-3`).
+`SessionBuiltinTurn.run` публикует `TurnStarted`, одно сообщение агента (`MessageStarted`, `MessageDelta`, `MessageEnded`) и `TurnEnded` мимо цикла и мимо писателя журнала: промпт и ответ команды в журнал не пишутся. Команды, которые меняют состояние (`compact`, `mode`, `model`, `rename`), пишут свои записи (`compaction`, `mode_change`, `model_change`, `session_info`) сами и всегда доводятся до конца. Остальные при отмене сразу завершаются `cancelled`. Сбой команды — `AgentError(hook)` и `TurnEnded(failed)`. Исключение: `/compact` с исходом `CompactionFailed` даёт `BuiltinTurnFailed`, то есть `TurnEnded(failed)` без `AgentError(hook)`: `AgentError(compaction)` к этому моменту уже отправил компактор. В конце `_drainSubscribers` даёт подписчикам получить события до возврата `prompt`: иначе мост ACP ответил бы на `session/prompt` раньше, чем увидел `TurnEnded` (`ACP-3`).
 
 ### Подготовка хода (P5–P9)
 
@@ -571,9 +571,9 @@ SessionTitleChanged
 | Ситуация | Что делает алгоритм | Где в коде |
 |---|---|---|
 | Второй `prompt` во время хода | `StateError('a turn is already running')`; через ACP — `-32602` с `turnActive`, лог `acp.prompt.rejected` | `_Session.prompt` (P3), `Agent.prompt`, `_sessionPrompt` |
-| Встроенная команда | исполняется под тем же слотом, без модели и без записи промпта; ход — `TurnStarted`, сообщение, `TurnEnded` | `_matchBuiltin`, `_runBuiltin` |
-| Неизвестная слэш-команда | ответ «неизвестная команда», модель текст не видит; в лог — только число байт слова | `BuiltinCommands.match`, `_runBuiltin` |
-| `session/cancel` во время встроенной команды | команда без состояния — сразу `TurnEnded(cancelled)` без текста; `compact`, `mode`, `model` ждут свою работу и отвечают по факту | `_runBuiltin`, `_cancelBuiltin` |
+| Встроенная команда | исполняется под тем же слотом, без модели и без записи промпта; ход — `TurnStarted`, сообщение, `TurnEnded` | `SessionBuiltinTurn.match`, `run` |
+| Неизвестная слэш-команда | ответ «неизвестная команда», модель текст не видит; в лог — только число байт слова | `BuiltinCommands.match`, `SessionBuiltinTurn.run` |
+| `session/cancel` во время встроенной команды | команда без состояния — сразу `TurnEnded(cancelled)` без текста; `compact`, `mode`, `model`, `rename` ждут свою работу и отвечают по факту | `SessionBuiltinTurn.run`, `cancel` |
 | Шаблон команды | раскрывается до записи в журнал; запись получает `command` | `_expandCommand`, `SessionWriter.noteCommand` |
 | Бюджет исчерпан | перед следующим запросом; `completed` + `budgetExceeded`; ACP — `max_turn_requests` | `_budgetExceeded` (L9), `turnResponse` |
 | Отмена до запроса | `TurnEnded(cancelled)` без нового `StepStarted` | L10, L23 |

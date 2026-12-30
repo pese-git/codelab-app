@@ -210,7 +210,7 @@ flowchart TD
 
 | Группа | События | Кто эмитит |
 |---|---|---|
-| ход | `TurnStarted`, `TurnEnded` | цикл (`TurnEnded` для встроенных команд — сессия) |
+| ход | `TurnStarted`, `TurnEnded` | цикл (для встроенных команд — `SessionBuiltinTurn`) |
 | шаг | `StepStarted`, `ModelRequested`, `StepEnded` | цикл |
 | сообщения | `MessageStarted`, `MessageDelta`, `ThoughtDelta`, `MessageEnded` | цикл |
 | инструменты | `ToolCallStarted`, `ToolCallProgress`, `ToolCallFinished`, `ToolPairingRepaired` | исполнитель и цикл |
@@ -277,7 +277,7 @@ sequenceDiagram
 
 ## Встроенные слэш-команды и слот хода
 
-Сессия исполняет встроенные команды (`compact`, `mode`, `model`, `status`, `usage`, `config`, `mcp`, `help`) прямо в `AgentSession.prompt`, без модели и без записи промпта в журнал. Но они занимают слот хода: пока идёт команда, второй `prompt` получает `StateError` (`LOOP-10`). События такой команды — `TurnStarted`, одно сообщение агента, `TurnEnded` — публикуются мимо цикла. Подробнее о командах — [глава 9](09-config-prompts-commands.md), о доставке событий до возврата `prompt` — [глава 3](03-request-flow.md).
+Сессия исполняет встроенные команды (`compact`, `mode`, `model`, `status`, `usage`, `config`, `mcp`, `rename`, `help`) прямо в `AgentSession.prompt` (`SessionBuiltinTurn`), без модели и без записи промпта в журнал. Но они занимают слот хода: пока идёт команда, второй `prompt` получает `StateError` (`LOOP-10`). События такой команды — `TurnStarted`, одно сообщение агента, `TurnEnded` — публикуются мимо цикла. Подробнее о командах — [глава 9](09-config-prompts-commands.md), о доставке событий до возврата `prompt` — [глава 3](03-request-flow.md).
 
 ## Субагенты используют тот же цикл
 

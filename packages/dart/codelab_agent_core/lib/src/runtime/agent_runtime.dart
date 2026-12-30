@@ -29,7 +29,6 @@ import '../llm/event_stream.dart';
 import '../llm/messages.dart';
 import '../llm/model_catalog.dart';
 import '../llm/model_ref.dart';
-import '../llm/usage.dart';
 import '../llm/stream_function.dart';
 import '../loop/agent.dart';
 import '../loop/agent_events.dart';
@@ -92,6 +91,7 @@ import 'agent_session.dart';
 import 'config_reload.dart';
 import 'select_session_model.dart';
 import 'session_actions.dart';
+import 'session_builtin_turn.dart';
 import 'session_compaction.dart';
 import 'session_jobs.dart';
 import 'session_mcp_servers.dart';
@@ -3117,7 +3117,7 @@ final class _Session implements AgentSession {
     _noticeSubscription = _jobs?.noticesChanged.listen(
       (_) => _steerPendingNotices(),
     );
-    _builtin = BuiltinCommands(
+    final builtinCommands = BuiltinCommands(
       usageReport: (rebuild) async =>
           formatUsageReport(await _usage.report(rebuild: rebuild)),
       reloadConfig: reloadConfig,
@@ -3173,6 +3173,15 @@ final class _Session implements AgentSession {
         cancelled: cancelled,
       ),
     );
+    _builtin = SessionBuiltinTurn(
+      sessionId: id,
+      commands: builtinCommands,
+      currentModel: () => _model,
+      isClosed: () => _closed,
+      publish: _publish,
+      services: services,
+      logger: logger,
+    );
   }
 
   @override
@@ -3185,8 +3194,8 @@ final class _Session implements AgentSession {
   @override
   final List<SlashCommand> commands;
 
-  /// Исполнитель встроенных команд `/config` и `/mcp` (D12).
-  late final BuiltinCommands _builtin;
+  /// Встроенные команды: разбор и исполнение под слотом хода (D12).
+  late final SessionBuiltinTurn _builtin;
 
   /// Операции отчёта журнала usage (design.md change `add-usage-ledger`, D3).
   late final UsageLedgerKeeper _usage;
@@ -3197,20 +3206,6 @@ final class _Session implements AgentSession {
 
   @override
   Future<UsageLedgerReport> usageLedgerInMemory() => _usage.inMemory();
-
-  /// Слот хода занят встроенной командой: второй `prompt` отклоняется так
-  /// же, как во время хода модели (D12, «Слот хода и ход модели»). Отдельный
-  /// от `_agent.isRunning` флаг — команда не ход модели и не откладывает
-  /// замену серверов до `TurnEnded` (D10).
-  var _builtinRunning = false;
-
-  /// Работа идущей команды с записью состояния (`compact`, `mode`, `model`):
-  /// `close()` ждёт её до закрытия журнала, как фоновое сжатие (D14).
-  Future<Object?>? _builtinStateWork;
-
-  /// Сигнал отмены ожидания ответа команды (`session/cancel`, токен
-  /// промпта); перезагрузка, начатая рантаймом, при этом доводится до конца.
-  Completer<void>? _builtinCancel;
 
   @override
   final List<AgentDefinition> agents;
@@ -3558,13 +3553,13 @@ final class _Session implements AgentSession {
     if (_closed) {
       throw StateError('the session is closed');
     }
-    if (_agent.isRunning || _builtinRunning) {
+    if (_agent.isRunning || _builtin.isRunning) {
       throw StateError('a turn is already running');
     }
     // Встроенная команда перехватывается до разворачивания шаблонов под тем
     // же слотом хода; слот занимается без `await` после проверки (D12).
-    if (_matchBuiltin(content) case final call?) {
-      return _runBuiltin(call, content, cancel);
+    if (_builtin.match(content) case final call?) {
+      return _builtin.run(call, content, cancel);
     }
     _policy.clearTurnGrants();
     _subagents?.beginTurn();
@@ -3647,200 +3642,6 @@ final class _Session implements AgentSession {
   void _publishFromRuntime(AgentEvent event) {
     if (!_closed && !_live.isClosed) {
       _live.add(event);
-    }
-  }
-
-  BuiltinInvocation? _matchBuiltin(List<ContentBlock> content) {
-    final index = content.indexWhere((block) => block is TextContent);
-    if (index < 0) {
-      return null;
-    }
-    return _builtin.match((content[index] as TextContent).text);
-  }
-
-  /// Даёт подписчикам `events` получить опубликованные события.
-  ///
-  /// Почему: `events` — `Stream.multi`, он доставляет события цепочкой
-  /// микрозадач. Ход модели отдаёт управление при записи журнала, а у
-  /// встроенной команды записи нет: без паузы `prompt` вернулся бы раньше,
-  /// чем подписчик без паузы подписки (мост ACP) увидел `TurnEnded`, и ответ
-  /// на `session/prompt` стал бы ошибкой (ACP-3, D12). Один оборот цикла
-  /// событий гарантирует, что все микрозадачи доставки выполнены, сколько бы
-  /// звеньев в цепочке ни было. Это не ожидание по времени и не таймер
-  /// ожидания (PKG-6).
-  Future<void> _drainSubscribers() => Future<void>(() {});
-
-  /// Исполняет встроенную команду без модели (CFG-18, D12): события хода
-  /// публикуются мимо писателя журнала, ответ — одно сообщение; ни промпт, ни
-  /// ответ в журнал не пишутся, а запись состояния самой командой
-  /// (`mode_change`, `model_change`, `compaction`) — пишется.
-  ///
-  /// Слот занят на всё время команды. Команды без побочных записей (`status`,
-  /// `help`, `config`, `mcp`, неизвестная) при отмене (`session/cancel`, токен
-  /// промпта) сразу завершают ход `cancelled` без текста; начатая
-  /// перезагрузка доводится до конца — её результат общий.
-  ///
-  /// Команды, меняющие состояние (`compact`, `mode`, `model`), всегда ждут
-  /// свою работу, а ответ строится по факту (D14): применено — сообщение и
-  /// `completed`; отмена пришла до применения — `cancelled` без записи и без
-  /// события смены. Так ни одно событие смены не приходит после `TurnEnded`,
-  /// а `close()` ждёт работу и не оставляет записи после закрытия журнала.
-  Future<TurnResult> _runBuiltin(
-    BuiltinInvocation call,
-    List<ContentBlock> content,
-    CancelToken? cancel,
-  ) async {
-    _builtinRunning = true;
-    final cancelled = _builtinCancel = Completer<void>();
-    // Тот же сигнал отмены токеном для команд с записью: компактор отменяет
-    // запрос суммаризатора и не пишет запись `compaction` (CMP-4), `/mode` и
-    // `/model` не начинают смену.
-    // Родитель — токен промпта: уже отменённый токен отменяет команду до
-    // первого действия, а не через оборот микрозадач (D14).
-    final stopSource = CancelTokenSource(parent: cancel);
-    cancelled.future.then((_) => stopSource.cancel());
-    cancel?.onCancel.then((_) {
-      if (!cancelled.isCompleted) {
-        cancelled.complete();
-      }
-    });
-    // Имя и подкоманда для логов; у неизвестной команды набранного слова нет
-    // ни в одном поле (D4, §16).
-    final (logName, logSub) = switch (call) {
-      final BuiltinCall c => (c.name.name, c.subcommand),
-      UnknownCall() => ('unknown', 'unknown'),
-    };
-    final stateful = call is BuiltinCall && call.name.changesState;
-    try {
-      _ended = null;
-      final now = _services.clock.now();
-      _publish(
-        TurnStarted(
-          id,
-          turnId: TurnId(_services.ids.nextId()),
-          input: [UserMessage(content, timestamp: now)],
-        ),
-      );
-      switch (call) {
-        case UnknownCall(:final nameBytes, :final skillName):
-          _logger.log(
-            LogLevel.info,
-            'command.unknown',
-            fields: {
-              'session_id': id.value,
-              'name_bytes': nameBytes,
-              // Слово неизвестного навыка в лог не идёт, только размер (D18).
-              if (skillName != null) 'source': 'skill',
-            },
-          );
-        case BuiltinCall():
-          _logger.log(
-            LogLevel.info,
-            'command.builtin',
-            fields: {
-              'session_id': id.value,
-              'name': logName,
-              'subcommand': logSub,
-            },
-          );
-      }
-      // Ошибка `run` или порта становится исходом, а не необработанной
-      // ошибкой: после отмены её никто не ждёт.
-      final work = _builtin
-          .run(
-            call,
-            cancelled: () => cancelled.isCompleted,
-            cancel: stopSource.token,
-          )
-          .then<({BuiltinReply? reply, Object? error})>(
-            (reply) => (reply: reply, error: null),
-            onError: (Object error) => (reply: null, error: error),
-          );
-      if (stateful) {
-        _builtinStateWork = work;
-      }
-      final outcome = stateful
-          ? await work
-          : await Future.any<({BuiltinReply? reply, Object? error})?>([
-              work,
-              cancelled.future.then((_) => null),
-            ]);
-      // Отмена порта могла прийти ошибкой раньше сигнала: это отмена, а не
-      // провал команды.
-      // Закрытая сессия: смена, стоявшая в очереди `_serial`, получила
-      // `StateError('the session is closed')` — это следствие отмены закрытием,
-      // а не сбой команды (ложное предупреждение в логе не нужно).
-      if (outcome == null ||
-          ((stopSource.isCancelled || cancelled.isCompleted) &&
-              (outcome.error is CancelledException ||
-                  (_closed && outcome.error is StateError)))) {
-        _logger.log(
-          LogLevel.info,
-          'command.builtin.cancelled',
-          fields: {
-            'session_id': id.value,
-            'name': logName,
-            'subcommand': logSub,
-          },
-        );
-        _publish(
-          TurnEnded(id, reason: TurnEndReason.cancelled, usage: const Usage()),
-        );
-      } else if (outcome.error case final error?) {
-        // Тот же путь, что у сбоя хода модели: `AgentError` и
-        // `TurnEnded(failed)`; мост ACP отвечает `-32603`. В событии и в логе
-        // только класс ошибки: текст может нести путь или значение (§16).
-        final errorClass = error.runtimeType.toString();
-        _logger.log(
-          LogLevel.warning,
-          'command.builtin.failed',
-          fields: {
-            'session_id': id.value,
-            'name': logName,
-            'subcommand': logSub,
-            'error_class': errorClass,
-          },
-        );
-        _publish(
-          AgentError(
-            id,
-            cls: AgentErrorClass.hook,
-            message: 'the built-in command failed ($errorClass)',
-          ),
-        );
-        _publish(
-          TurnEnded(id, reason: TurnEndReason.failed, usage: const Usage()),
-        );
-      } else if (outcome.reply is BuiltinTurnFailed) {
-        // `AgentError(compaction)` уже опубликован компактором (Q9): ход
-        // кончается `failed` без сообщения агента.
-        _publish(
-          TurnEnded(id, reason: TurnEndReason.failed, usage: const Usage()),
-        );
-      } else {
-        final text = (outcome.reply! as BuiltinText).text;
-        final message = AssistantMessage(
-          content: [TextContent(text)],
-          model: _model,
-          usage: const Usage(),
-          stopReason: StopReason.stop,
-          timestamp: now,
-        );
-        _publish(MessageStarted(id, message: message));
-        _publish(MessageDelta(id, delta: text, partial: message));
-        _publish(MessageEnded(id, message: message));
-        _publish(
-          TurnEnded(id, reason: TurnEndReason.completed, usage: const Usage()),
-        );
-      }
-      await _drainSubscribers();
-      final ended = _ended!;
-      return TurnResult(reason: ended.reason, usage: ended.usage);
-    } finally {
-      stopSource.dispose();
-      _builtinCancel = null;
-      _builtinStateWork = null;
-      _builtinRunning = false;
     }
   }
 
@@ -3962,16 +3763,7 @@ final class _Session implements AgentSession {
   @override
   Future<void> cancel() async {
     _agent.abort(const UserCancel());
-    _cancelBuiltin();
-  }
-
-  /// Завершает ожидание ответа идущей встроенной команды (`session/cancel`,
-  /// закрытие сессии): ход заканчивается `cancelled`, слот свободен.
-  void _cancelBuiltin() {
-    final waiting = _builtinCancel;
-    if (waiting != null && !waiting.isCompleted) {
-      waiting.complete();
-    }
+    _builtin.cancel();
   }
 
   @override
@@ -4267,7 +4059,7 @@ final class _Session implements AgentSession {
   Future<void> _close() async {
     _closed = true;
     _mcpUpdates.dropPending();
-    _cancelBuiltin();
+    _builtin.cancel();
     // Идущая замена серверов не должна держать закрытие до `connectTimeout`.
     _mcp.cancelConnections(const ShutdownCancel());
     _agent.abort(const ShutdownCancel());
@@ -4282,7 +4074,7 @@ final class _Session implements AgentSession {
     await _compaction.background;
     // Сжатие или смена по команде не должны писать в журнал после его
     // закрытия (D14): отменённый компактор доходит до выхода, смена — до конца.
-    await _builtinStateWork;
+    await _builtin.stateWork;
     // Начатая смена конфигурации доходит до конца (запись журнала), стоявшие
     // за ней получают StateError.
     await _configTail;
@@ -4437,7 +4229,7 @@ final class _Session implements AgentSession {
   /// занятость: он дописывает свой журнал под каталогом сессии.
   bool get _isBusy =>
       _agent.isRunning ||
-      _builtinRunning ||
+      _builtin.isRunning ||
       (_subagents?.hasLingeringChildren ?? false);
 
   /// Записывает пользовательский заголовок [title] (уже нормализованный) и

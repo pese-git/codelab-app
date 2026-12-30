@@ -293,9 +293,9 @@ B6. если файлов больше 50 (`companionsTruncated`): строка 
 ### Уровень 6. Вызов навыка пользователем: `/skill:<имя> <ввод>`
 
 ```text
-// runtime/agent_runtime.dart: _Session.prompt → _matchBuiltin → _expandCommand
-U1. if _matchBuiltin(content) is call:                // BuiltinCommands.match, порядок D8:
-        return _runBuiltin(call, ...)                 //   встроенная → шаблон → `skill:` → неизвестная
+// runtime/agent_runtime.dart: _Session.prompt → SessionBuiltinTurn.match → _expandCommand
+U1. if _builtin.match(content) is call:               // BuiltinCommands.match, порядок D8:
+        return _builtin.run(call, ...)                //   встроенная → шаблон → `skill:` → неизвестная
         // `skill:<имя>` существующего вызываемого навыка match пропускает (null); неизвестное имя
         // (или навык с `user-invocable: false`) при `skills.skills.isNotEmpty` даёт UnknownCall:
         //   ответ `Unknown skill: <имя>. Run /help to list commands.`, ход без запроса к модели, в журнал не пишется
