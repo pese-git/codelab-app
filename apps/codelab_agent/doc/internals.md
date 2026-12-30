@@ -145,13 +145,15 @@ Usage: codelab-agent secret set|delete|list|migrate
 
 ### `serveWs`
 
-`lib/src/serve/serve_ws.dart`. Токен берётся из переменной `--token-env`; пустой — `serve.usage` и код `64`, до открытия порта, но уже после сборки ядра (в логе есть `host.config.loaded` и `host.plan`). Дальше порт: `HttpServer.bind`; ошибка — `serve.ws.bind_failed` и код `1`. Адрес вне loopback по умолчанию даёт предупреждение `serve.ws.non_loopback`. С `--local-exec` хост проверяет минимум 32 байта токена в UTF-8 до привязки и `HttpServer.address.isLoopback` после неё. При неверном адресе агент закрывает сокет до приёма запросов и возвращает `64`. На каждый запрос:
+`lib/src/serve/serve_ws.dart`. Токен берётся из переменной `--token-env`; пустой — `serve.usage` и код `64`, до открытия порта, но уже после сборки ядра (в логе есть `host.config.loaded` и `host.plan`). Дальше порт: `ServerSocket.bind`; ошибка — `serve.ws.bind_failed` и код `1`. Адрес вне loopback по умолчанию даёт предупреждение `serve.ws.non_loopback`. С `--local-exec` хост проверяет минимум 32 байта токена в UTF-8 до привязки и `ServerSocket.address.isLoopback` после неё. При неверном адресе агент закрывает сокет до приёма запросов и возвращает `64`. На каждый запрос:
 
 1. не WebSocket upgrade — `426`;
-2. заголовок `Authorization` не равен `Bearer <token>` (сравнение за постоянное время, `_sameBytes`) — `401` с `WWW-Authenticate: Bearer realm="codelab-agent"` и `serve.ws.unauthorized`; присланный и верный токен в лог не пишутся;
+2. заголовок `Authorization` повторён или не равен `Bearer <token>` (сравнение за постоянное время, `_sameBytes`) — `401` с `WWW-Authenticate: Bearer realm="codelab-agent"` и `serve.ws.unauthorized`; присланный и верный токен в лог не пишутся;
 3. upgrade — `serve.ws.connected` и `server.serve(WebSocketServerAcpTransport(socket))` без ожидания: каждое подключение — отдельное соединение одного сервера.
 
-Путь запроса не проверяется. Остановка: `serve.stop`, отмена подписки на запросы, `http.close(force: true)`, `host.shutdown()`.
+Путь запроса не проверяется. Остановка: `serve.stop`, закрытие слушающего сокета, отмена подписки на запросы, `http.close(force: true)`, `host.shutdown()`.
+
+Слушающий сокет обёрнут в `GuardedServerSocket`. `HttpServer` настраивает принятый сокет без `try`, и клиент, сразу сбросивший соединение, иначе завершал бы процесс. Теперь закрывается только этот сокет, а в лог идёт `serve.ws.accept_failed`. Ошибка разбора запроса тоже касается только своего клиента: `400` и `serve.ws.request_failed`. Если закрылся сам слушающий сокет, агент пишет `serve.ws.listen_failed` и останавливается с кодом `1`: без порта он бесполезен.
 
 Реальная проверка кодов ответа на запущенном процессе (`--port 18766`, токен `<token>`): запрос без upgrade даёт `426`, upgrade без заголовка `Authorization` — `401`; в логе появляется `warning serve.ws.unauthorized {remote: 127.0.0.1}`.
 

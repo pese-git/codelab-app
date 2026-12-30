@@ -55,7 +55,7 @@ flowchart LR
 | `lib/src/cli/` | разбор аргументов: `serve_args.dart` (флаги `serve`, `ServeOptions`), `config_cli.dart`, `provider_cli.dart`, `mcp_cli.dart`, `secret_cli.dart`, общий `write_cli_support.dart`. Тексты и правила подкоманд — в `codelab_agent_io` |
 | `lib/src/host/agent_host.dart` | `AgentHost.build`: сборка ядра через `buildAgentCore`, хранилище сессий, секреты, MCP, источник конфигурации; `createServer` и `shutdown` |
 | `lib/src/host/serve_config.dart` | `loadServeConfig`, `serveConfigSource`, `logSettings` |
-| `lib/src/serve/` | `serve_stdio.dart`, `serve_ws.dart`, `signals.dart`, `exit_codes.dart` |
+| `lib/src/serve/` | `serve_stdio.dart`, `serve_ws.dart`, `guarded_server_socket.dart`, `signals.dart`, `exit_codes.dart` |
 | `lib/src/log/` | `HostLogger`, приёмники `StderrLogSink` и `FileLogSink` |
 | `test/` | юнит- и процессные тесты; `test/support/` — запуск бинаря и ACP-пир |
 

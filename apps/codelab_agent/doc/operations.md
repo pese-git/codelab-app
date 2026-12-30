@@ -257,6 +257,9 @@ codelab-agent: defaults: agent.default_model: no model is configured; add a prov
 | `mcp.server.connect`, `mcp.server.failed` | `origin` показывает источник конкретного сервера. `config` означает конфигурацию агента, `session` — параметры сессии от клиента |
 | `serve.ws.non_loopback` | предупреждение: `--host` не loopback-адрес |
 | `serve.ws.connected`, `serve.ws.disconnected` | клиент подключился и отключился (поле `remote`) |
+| `serve.ws.accept_failed` | клиент оборвал соединение до приёма; поле `error_class`. Агент продолжает работать |
+| `serve.ws.request_failed` | запрос не разобран (например, повторный заголовок `Upgrade`), клиент получил `400`; поля `remote` и `error_class` |
+| `serve.ws.listen_failed` | слушающий сокет закрылся сам, порт потерян; поле `error_class`, если была ошибка. Агент останавливается с кодом `1` |
 | `serve.ws.unauthorized` | отклонён upgrade без верного токена |
 | `serve.ws.upgrade_failed`, `serve.ws.connection_failed` | сбой подключения клиента |
 | `serve.stop` | остановка; поле `exit_code` |
@@ -300,7 +303,7 @@ codelab-agent: defaults: agent.default_model: no model is configured; add a prov
 | Код | Значение | Что делать |
 |---|---|---|
 | `0` | `--stdio`: клиент закрыл stdin, агент завершился штатно; подкоманда выполнена | — |
-| `1` | неожиданный сбой `serve` (`serve.failed`, `serve.stdio.failed`); не удалось открыть порт (`serve.ws.bind_failed`); `config check` нашёл ошибки; ошибка хранилища в `secret` | смотреть stderr и файл лога |
+| `1` | неожиданный сбой `serve` (`serve.failed`, `serve.stdio.failed`); не удалось открыть порт (`serve.ws.bind_failed`) или порт потерян во время работы (`serve.ws.listen_failed`); `config check` нашёл ошибки; ошибка хранилища в `secret` | смотреть stderr и файл лога |
 | `64` | ошибка использования: неверный или несовместимый флаг, нет транспорта или токена `--ws`, недопустимый корень, короткий токен или внешний адрес с `--ws --local-exec`, невалидная конфигурация, неоткрываемый файл лога, ошибка в `CODELAB_HOME`, рабочий каталог не поддерживается (UNC) | исправить команду или конфигурацию; сообщение — в stderr |
 | `130` | остановка по `SIGINT` (Ctrl+C) | — |
 | `143` | остановка по `SIGTERM` (на Windows не обрабатывается) | — |
