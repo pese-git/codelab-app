@@ -720,6 +720,7 @@ a2c {"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"cwd does not exist
 | сессию открыли в другой папке | запись `custom codelab.cwd_changed {from, to}`; заголовок не меняется | `agent_runtime.dart`: `loadSession` |
 | сбой записи в журнал | ход завершается `failed`, `AgentError(cls: storage)`; до следующего хода писатель молчит; лог `session.append.failed` | `session_writer.dart`: `_guard` |
 | сбой файловой операции | дескриптор закрывается, следующая операция открывает файл заново | `jsonl_session_store.dart`: `_guard` |
+| запись удалась частично, в файле обрывок строки | следующая запись сначала усекает файл до последней целой строки; лог `session.torn_line.dropped` | `jsonl_session_store.dart`: `_dropTornLine` |
 | `index.json` нечитаем | игнорируется, лог `session.index.ignored`, пересчёт из журналов | `jsonl_session_store.dart`: `_readIndex` |
 | курсор списка не разбирается | `-32602 invalid cursor` | `session_store.dart`: `_decodeCursor`; `agent_server.dart`: `_sessionList` |
 | `cwd` фильтра списка записан иначе, чем в заголовке (ссылка, регистр) | сессия в ответ не попадёт: сравнение строк | `jsonl_session_store.dart`: `list` |
