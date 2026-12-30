@@ -159,7 +159,7 @@ record(event)
   // core/session/session_writer.dart: SessionWriter.handle
   1. если event это TurnStarted: failed = false
      если failed: return                           // после сбоя до нового хода писатель молчит
-  2. выбрать запись по типу события                // message, mode_change, task, subagent, session_info; TurnEnded -> шаг 6
+  2. выбрать запись по типу события                // message, task, subagent, session_info; TurnEnded -> шаг 6
   3. append(build, durable)
      // _enqueue: записи встают в одну цепочку (SES-16)
      3.1 id = newRecordId(ids, snapshot.byId.containsKey)
@@ -337,12 +337,13 @@ heal()
 setMode(mode) / setModel(id) / setEffort(effort) / setAgent(name)
   // core/runtime/session_options.dart: SessionOptions.setMode, setModel, setEffort, setAgent
   1. serial(...)                                   // очередь смен: по одной
-  2. setMode:   policy.mode = mode; systemPrompt пересобран; emit ModeChanged   // писатель: mode_change
+  2. setMode:   policy.mode = mode; systemPrompt пересобран; append(mode_change); publish ModeChanged
      setModel:  model = catalog.resolve(id) или ArgumentError; apply(model); append(model_change); rememberLastModel
      setEffort: effort = e; apply(model с уровнем); append(config_change{optionId: effort, value})
      setAgent:  append(config_change{optionId: agent, value: name}); сбой → ошибка вызывающему, ничего не изменилось;
                 затем одним участком без await: агент, инструменты, модель, режим, база;
-                затем append(model_change), если модель сменилась; emit ModeChanged, если сменился режим (и при сбое model_change)
+                затем append(model_change), если модель сменилась; append(mode_change) и publish ModeChanged, если сменился режим
+                (и при сбое model_change); незаписанный раньше режим дописывается до config_change
   3. setMode применяет политику сразу (applyMode, deferPolicy: false); setModel — на ближайшей границе шага идущего хода;
      на границу шага откладывается только режим, который повлёк setAgent (deferPolicy: true); запись в журнал — сразу
 ```
@@ -421,7 +422,7 @@ shutdown(grace)
 
 **Ремонт делится (шаг 2г–д).** Разбор в ядре чинит «в памяти»: синтезирует отсутствующий заголовок, исправляет лист, считает битые ссылки. Хранилище чинит носитель по отчёту `ParsedJournal`: усечение, переписывание, перевод строки. Переписывание — единственное, что меняет существующие строки (SES-1). Оборванная последняя строка — обычный итог падения, а не повод отказать в открытии (SES-5).
 
-**Модель, режим, уровень рассуждения (шаги 3–6).** Модель журнала побеждает, если её знает каталог; иначе берётся модель конфигурации, пишется `session.model.not_restored` и новая `model_change`, чтобы следующая загрузка не повторяла замену. Режим без `mode_change` в журнале — из конфигурации (см. «Создание»). Явный `model` в вызове побеждает журнал и запоминается как последняя выбранная.
+**Модель, режим, уровень рассуждения (шаги 3–6).** Модель журнала побеждает, если её знает каталог; иначе берётся модель конфигурации, пишется `session.model.not_restored` и новая `model_change`, чтобы следующая загрузка не повторяла замену. Режим без `mode_change` в журнале — из конфигурации (см. «Создание»). Если запись режима агента потеряна, действует режим его определения, но только более строгий и не мягче режима конфигурации. Явный `model` в вызове побеждает журнал и запоминается как последняя выбранная.
 
 **Прерванный ход (шаг 7.1).** Вызов без результата не перезапускается: `exec` или `write` мог выполниться наполовину. Он получает результат `interrupted` с текстом «проверьте состояние перед повтором» (SES-10). Результаты пишутся до реплея и до первого нового шага, поэтому первый же `prompt` видит согласованную историю.
 
@@ -728,7 +729,9 @@ a2c {"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"cwd does not exist
 | два процесса пишут одну сессию | блокировки нет; см. ниже | — |
 | два одновременных `session/load` одной сессии, которой нет в памяти | открываются два `_Session` над одним журналом, у каждого свой лист, записи уходят в боковые ветки; первая сессия теряется в `_server._sessions`, её MCP и дескриптор утекают | `agent_server.dart`: `_sessionLoad` |
 | чужое соединение шлёт `session/prompt`, `session/set_mode`, `session/cancel` в сессию | `_bridge(id)` владельца не проверяет: запрос принимается, запросы разрешений уходят владельцу | `agent_server.dart`: `_bridge` |
-| смена режима после сбоя записи, между ходами | `_failed` держится до `TurnStarted`: `set_mode` отвечает успехом, а `mode_change` не пишется | `session_writer.dart`: `handle` |
+| смена режима после сбойного хода | `mode_change` пишется: запрет писателя действует только на записи хода | `session_options.dart`: `_recordMode` |
+| сбой записи `mode_change` | режим действует, `ModeChanged` опубликован, вызывающий получает ошибку; лог `session.append.failed` | `session_options.dart`: `_saveMode` |
+| в журнале есть выбор агента, а `mode_change` после него нет | режим определения, если он строже восстановленного и не мягче режима конфигурации; запись `mode_change`, лог `agent.mode.restored` | `session_options.dart`: `restoreAgent` |
 | остановка хоста во время хода | ход отменяется, ждётся `TurnEnded` не дольше `grace`, затем `close` | `agent_server.dart`: `shutdown` |
 | `sessionPersistence` включена, а хранилище — память | `HostWiringException` при сборке ядра | `build_agent_core.dart` |
 | хост без `--sessions-dir` (сценарий) | `loadSession: false`, `sessionCapabilities: {}`, сессии в памяти | `agent_server.dart`: `_initialize`; `agent_host.dart` |

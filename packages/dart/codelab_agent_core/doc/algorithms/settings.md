@@ -483,7 +483,7 @@ session/set_config_option(sessionId, configId, value) -> configOptions        //
         model, agent с неизвестным значением → -32602 «unknown value: …»
         иначе (в том числе effort у модели без рассуждения) → -32602 «unknown config option: …»
   3. смена идёт через AgentSession под очередью смен (_serial):    // core/runtime/session_options.dart: SessionOptions.setMode, setModel, ...
-        setMode:   policy.mode = mode сразу; системный промпт пересобран; emit ModeChanged → запись mode_change
+        setMode:   policy.mode = mode сразу; системный промпт пересобран; append(mode_change); publish ModeChanged
         setModel:  catalog.resolve(id) или ArgumentError; _apply(model): идёт ход → _pendingModel, на границе шага;
                    append(model_change); rememberLastModel → state/last-model.json
         setEffort: пересобрать модель с уровнем; append(config_change{effort})

@@ -35,9 +35,11 @@ void main() {
   Future<String> ready(
     List<MarkdownFile> agents, {
     List<Map<String, Object?>> steps = const [],
+    JournalStore? sessions,
   }) async {
     final started = h = await ServerHarness.start(
       steps: steps,
+      sessions: sessions,
       projectFiles: _FixedFiles(ProjectFiles(agents: agents)),
       models: FixedModelCatalog([scriptedModel, _thinker]),
     );
@@ -82,6 +84,33 @@ void main() {
         'description': 'The reviewer agent',
       },
     ]);
+  });
+
+  // design.md change `persist-mode-after-journal-failure`, D2.
+  test('session/set_mode with a failed journal write: current_mode_update, '
+      'then an error', () async {
+    final store = JournalStore();
+    final started = h = await ServerHarness.start(sessions: store);
+    await started.initialize();
+    final sessionId = await started.newSession();
+    await started.client.drain();
+    final mark = started.client.received.length;
+    store.appendFailure = StateError('disk full');
+
+    final response = await started.client.request('session/set_mode', {
+      'sessionId': sessionId,
+      'modeId': 'plan',
+    });
+
+    expect(response.errorCode, -32603);
+    final received = started.client.received;
+    expect(
+      TestClient.updates(
+        received.sublist(mark, received.indexOf(response)),
+      ).map((u) => u['sessionUpdate']),
+      ['current_mode_update', 'config_option_update'],
+      reason: 'ответ с ошибкой опций не несёт',
+    );
   });
 
   test('an unknown value is -32602 and nothing changes', () async {
@@ -298,6 +327,38 @@ void main() {
     final response = await set(sessionId, 'plain');
 
     expect(options(response).map((o) => o['id']), isNot(contains('effort')));
+    await h!.client.drain();
+    final turn = await h!.prompt(sessionId, 'Hi');
+    final chunks = [
+      for (final u in TestClient.updates(
+        h!.client.received.take(h!.client.received.indexOf(turn)),
+      ))
+        if (u['sessionUpdate'] == 'agent_message_chunk')
+          (u['content']! as Map)['text'],
+    ];
+    expect(
+      chunks.first,
+      startsWith('Reasoning effort is not supported by scripted/scripted-1;'),
+    );
+  });
+
+  test('a failed write of the model: an error, and the effort note still '
+      'starts the next turn', () async {
+    final store = JournalStore();
+    final sessionId = await ready([
+      agentFile('plain', mode: 'standard', model: 'scripted/scripted-1'),
+    ], sessions: store);
+    await h!.client.request('session/set_config_option', {
+      'sessionId': sessionId,
+      'configId': 'model',
+      'value': 'scripted/thinker',
+    });
+    store.holdWhen = (record) =>
+        record is ModelChangeRecord && (throw StateError('disk full'));
+
+    expect((await set(sessionId, 'plain')).errorCode, -32603);
+    store.holdWhen = null;
+
     await h!.client.drain();
     final turn = await h!.prompt(sessionId, 'Hi');
     final chunks = [

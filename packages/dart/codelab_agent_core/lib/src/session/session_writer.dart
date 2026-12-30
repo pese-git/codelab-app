@@ -46,6 +46,10 @@ typedef RecordBuilder<R extends SessionRecord> =
 /// до записи дошла очередь, то есть после всех предыдущих. Сбой одной записи
 /// уходит её вызывающему и очередь не останавливает.
 ///
+/// Смены опций сессии и заголовок пользователя пишутся прямым [append]: они не
+/// часть хода, сбой хода их не задевает, а ошибка нужна вызывающему
+/// (design.md change `persist-mode-after-journal-failure`, D1).
+///
 /// Как использовать: сессия создаёт писателя над снимком (новым или
 /// открытым), вызывает [handle] для каждого события и [append] — для своих
 /// записей (`model_change`, синтетические результаты); компактор пишет
@@ -183,15 +187,6 @@ final class SessionWriter {
         );
       case ToolCallFinished(:final toolCallId):
         _finished[toolCallId] = event;
-      case ModeChanged(:final mode):
-        await _write(
-          (id, parent, at) => ModeChangeRecord(
-            id: id,
-            parentId: parent,
-            timestamp: at,
-            modeId: mode.value,
-          ),
-        );
       case TaskListChanged(:final change):
         // Восстановление списка не операция: состояние выводится из ветки
         // журнала, запись продублировала бы её (TSK-1, D29).

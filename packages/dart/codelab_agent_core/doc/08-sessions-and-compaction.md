@@ -135,14 +135,13 @@ sequenceDiagram
 | Событие | Запись |
 |---|---|
 | `MessageEnded` | `message`; для результата инструмента — с `outcome`, `diff` и `toolMeta`, помеченная `durable` (SES-9) |
-| `ModeChanged` | `mode_change` |
 | `TaskListChanged` | `task` (операцию `restore` не пишет: список выводится из ветки журнала) |
 | `SubagentStarted`, `SubagentFinished` | `subagent`, обе `durable`; итог пишется до `ToolCallFinished(agent)` (SUB-10) |
 | `JobStarted`, `JobSettled` | `job`, обе `durable`; `running` пишется до `ToolCallFinished(exec)`, итог — до постановки уведомления |
 | `SessionTitleChanged` | `session_info` с `source: auto` |
 | `TurnEnded` | ничего, но `flush` последней записи хода |
 
-`model_change`, `config_change`, `compaction` и служебные `custom` пишут не события, а сама сессия и компактор через `append` и `appendWith`.
+`mode_change`, `model_change`, `config_change`, `compaction` и служебные `custom` пишут не события, а сама сессия и компактор через `append` и `appendWith`.
 
 Три неочевидных решения.
 
@@ -151,6 +150,8 @@ sequenceDiagram
 **Снимок меняется после файла.** `_commit` сначала вызывает `store.append`, и только потом обновляет снимок в памяти. Если запись не удалась, снимок остаётся прежним.
 
 **Сбой записи завершает ход.** Ошибка `handle` не вылетает наружу: писатель логирует `session.append.failed`, зовёт `onFailure`, и сессия отменяет ход причиной `StorageFailure` (`lib/src/cancel/cancel_token.dart`). Цикл завершает ход как `TurnEnded(failed)` с `AgentError(cls: storage)`. До следующего `TurnStarted` писатель молчит, иначе в журнале появилась бы запись с пропуском посередине. Ход, который нельзя сохранить, не продолжается.
+
+На смены опций сессии это не распространяется: `append` пишет их и после сбойного хода, а ошибку получает вызывающий. Если не записался `mode_change`, режим всё равно действует и `ModeChanged` публикуется (`SessionOptions._saveMode`).
 
 ### Точки восстановления
 

@@ -51,7 +51,8 @@ final class SessionOptions {
   /// папки с портом это её собственная неизменная конфигурация (D21 change
   /// `require-project-folder`). [takeMcpUpdate]
   /// забирает накопленное изменение MCP-набора в [registry]; `true` — набор
-  /// изменился. [emit] пишет событие в журнал и отдаёт его подписчикам.
+  /// изменился. [publish] отдаёт событие подписчикам без записи: режим
+  /// в журнал пишет сам класс.
   SessionOptions({
     required SessionId sessionId,
     required Agent agent,
@@ -70,7 +71,7 @@ final class SessionOptions {
     required String Function(ModeId mode, AgentDefinition? agent) compose,
     required bool Function() takeMcpUpdate,
     required bool Function() isClosed,
-    required Future<void> Function(AgentEvent event) emit,
+    required void Function(AgentEvent event) publish,
     required LastModelStore? lastModel,
     required Logger logger,
   }) : _id = sessionId,
@@ -90,7 +91,7 @@ final class SessionOptions {
        _compose = compose,
        _takeMcpUpdate = takeMcpUpdate,
        _isClosed = isClosed,
-       _emit = emit,
+       _publish = publish,
        _lastModel = lastModel,
        _logger = logger;
 
@@ -108,7 +109,7 @@ final class SessionOptions {
   final String Function(ModeId mode, AgentDefinition? agent) _compose;
   final bool Function() _takeMcpUpdate;
   final bool Function() _isClosed;
-  final Future<void> Function(AgentEvent event) _emit;
+  final void Function(AgentEvent event) _publish;
   final LastModelStore? _lastModel;
   final Logger _logger;
 
@@ -356,7 +357,7 @@ final class SessionOptions {
   /// `AgentSession.setMode`.
   Future<ConfigChangeResult> setMode(ModeId mode) => _serial((changeId) async {
     _applyMode(mode, deferPolicy: false);
-    await _emit(ModeChanged(_id, mode: mode, changeId: changeId));
+    await _saveMode(changeId);
     return ConfigChangeResult(changeId: changeId, mode: mode);
   });
 
@@ -379,6 +380,51 @@ final class SessionOptions {
     }
     // Режим plan добавляет свою секцию: промпт меняется со следующего хода.
     _agent.systemPrompt = _compose(mode, _activeAgent);
+  }
+
+  /// Режим сессии не попал в журнал: запись не удалась, и следующий
+  /// [setAgent] должен её дописать (design.md change
+  /// `persist-mode-after-journal-failure`, D3).
+  var _modeUnsaved = false;
+
+  /// Пишет режим сессии и публикует [ModeChanged].
+  ///
+  /// Почему `append`, а не событие через писателя: после сбоя записи писатель
+  /// пропускает события до следующего хода, и строгий режим молча терялся бы
+  /// при загрузке (D1 того же change). Событие уходит и при сбое записи:
+  /// режим уже действует, и клиент должен его видеть (D2).
+  Future<void> _saveMode(int changeId) async {
+    final mode = _mode;
+    try {
+      await _recordMode(mode);
+    } finally {
+      _publish(ModeChanged(_id, mode: mode, changeId: changeId));
+    }
+  }
+
+  /// Пишет `mode_change`; сбой логируется и уходит вызывающему.
+  Future<void> _recordMode(ModeId mode) async {
+    try {
+      await _writer.append(
+        (id, parent, at) => ModeChangeRecord(
+          id: id,
+          parentId: parent,
+          timestamp: at,
+          modeId: mode.value,
+        ),
+      );
+      _modeUnsaved = false;
+    } on Object catch (error, stack) {
+      _modeUnsaved = true;
+      _logger.log(
+        LogLevel.error,
+        'session.append.failed',
+        fields: {'session_id': _id.value},
+        error: error,
+        stack: stack,
+      );
+      rethrow;
+    }
   }
 
   void _flushPendingPolicyMode() {
@@ -473,6 +519,12 @@ final class SessionOptions {
             'not an agent of the session',
           ));
     }
+    // Незаписанный режим — раньше выбора: иначе успешный выбор агента без
+    // своего режима скрыл бы потерю, а база в журнале была бы неверной
+    // (design.md change `persist-mode-after-journal-failure`, D3).
+    if (_modeUnsaved) {
+      await _recordMode(_mode);
+    }
     if (target?.name == _activeAgent?.name) {
       return ConfigChangeResult(changeId: changeId);
     }
@@ -565,7 +617,7 @@ final class SessionOptions {
       // Режим уже действует: сбой записи модели не должен оставить журнал и
       // клиента без него (D3 того же change). Ошибка уходит вызывающему.
       if (modeChanged) {
-        await _emit(ModeChanged(_id, mode: nextMode, changeId: changeId));
+        await _saveMode(changeId);
       }
     }
 
@@ -584,8 +636,16 @@ final class SessionOptions {
   /// режим мягче пола. Пропавшее определение пишет в журнал
   /// `config_change {agent: default}` (как `session.model.not_restored`):
   /// иначе поздний `loadSession` считал бы базу от устаревшего перехода.
+  ///
+  /// [modeRecorded] — после выбора агента в журнале есть `mode_change`. Если
+  /// её нет, а режим определения строже восстановленного, запись потеряна
+  /// (сбой журнала или падение процесса между записями): действует режим
+  /// определения (design.md change `persist-mode-after-journal-failure`, D4).
+  /// Смягчить режим это правило не может. Режим мягче пола конфигурации не
+  /// применяется: его отклонил бы и сам выбор, потери тут нет.
   Future<void> restoreAgent(
     String? name, {
+    required bool modeRecorded,
     required ModeId baseMode,
     required ModelRef baseModel,
   }) async {
@@ -619,6 +679,31 @@ final class SessionOptions {
     _agent
       ..tools = _visibleTools()
       ..systemPrompt = _compose(_mode, definition);
+    final wanted = definition.mode;
+    if (modeRecorded ||
+        wanted == null ||
+        wanted == _mode ||
+        !wanted.fitsFloor(_mode) ||
+        !wanted.fitsFloor(_modeFloor)) {
+      return;
+    }
+    _logger.log(
+      LogLevel.warning,
+      'agent.mode.restored',
+      fields: {
+        'session_id': _id.value,
+        'agent': name,
+        'journal': _mode.value,
+        'mode': wanted.value,
+      },
+    );
+    _applyMode(wanted, deferPolicy: false);
+    try {
+      await _recordMode(wanted);
+    } on Object {
+      // Уже в логе. Режим действует, а следующая загрузка применит то же
+      // правило: отказывать в открытии сессии незачем.
+    }
   }
 }
 

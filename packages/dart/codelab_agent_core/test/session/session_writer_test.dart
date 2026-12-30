@@ -140,28 +140,30 @@ void main() {
     expect(record.attempt, 2);
   });
 
-  test('task, mode and title records', () async {
-    await feed([
-      TaskListChanged(
-        id,
-        items: [TaskItem(id: '1', subject: 'step')],
-        change: TaskChange(
-          op: 'create',
-          actor: const MainActor(),
-          changed: [TaskItem(id: '1', subject: 'step')],
-          deleted: const [],
+  test(
+    'task and title records; a mode change is written by its owner',
+    () async {
+      await feed([
+        TaskListChanged(
+          id,
+          items: [TaskItem(id: '1', subject: 'step')],
+          change: TaskChange(
+            op: 'create',
+            actor: const MainActor(),
+            changed: [TaskItem(id: '1', subject: 'step')],
+            deleted: const [],
+          ),
         ),
-      ),
-      const ModeChanged(id, mode: ModeId.plan),
-      SessionTitleChanged(id, title: 'Go', updatedAt: at),
-    ]);
+        const ModeChanged(id, mode: ModeId.plan),
+        SessionTitleChanged(id, title: 'Go', updatedAt: at),
+      ]);
 
-    final [task, mode, info] = [for (final a in store.appended) a.record];
-    expect((task as TaskRecord).items.single.subject, 'step');
-    expect((mode as ModeChangeRecord).modeId, 'plan');
-    expect((info as SessionInfoRecord).title, 'Go');
-    expect(info.source, 'auto');
-  });
+      final [task, info] = [for (final a in store.appended) a.record];
+      expect((task as TaskRecord).items.single.subject, 'step');
+      expect((info as SessionInfoRecord).title, 'Go');
+      expect(info.source, 'auto');
+    },
+  );
 
   // SESM-6: автозаголовок не перезаписывает пользовательский; решение
   // принимается в очереди записи, по снимку после всех предыдущих записей.

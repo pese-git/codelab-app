@@ -625,9 +625,19 @@ final class SessionBridge {
               !_echoedChanges.contains(result.changeId)) {
             await (_echoWaiters[result.changeId] = Completer<void>()).future;
           }
+        } on Object {
+          // Смена могла подействовать, но не записаться в журнал: тогда
+          // `ModeChanged` уже опубликован, а `changeId` ядро не вернуло. Один
+          // оборот цикла событий доставляет его в проекцию, и клиент видит
+          // настоящий режим до ответа с ошибкой (design.md change
+          // `persist-mode-after-journal-failure`, D2).
+          await Future<void>(() {});
+          rethrow;
         } finally {
           // Эхо запроса (`ownChangeId`) отбрасывается, кадры чужих смен —
-          // например, `/mode` во время запроса — уходят клиенту.
+          // например, `/mode` во время запроса — уходят клиенту. При ошибке
+          // `ownChangeId` нет, и кадр своей смены тоже уходит: ответ с ошибкой
+          // опций не несёт.
           for (final MapEntry(key: id, value: update)
               in _heldConfigUpdates.entries) {
             if (id != ownChangeId) {
@@ -655,9 +665,12 @@ final class SessionBridge {
   /// любых изменений.
   Future<void> setAgent(String name) => _clientChange(() async {
     final before = session.model;
-    final result = await session.setAgent(name);
-    _noteEffort(before);
-    return result;
+    try {
+      return await session.setAgent(name);
+    } finally {
+      // И при ошибке: модель могла смениться, а не записаться только журнал.
+      _noteEffort(before);
+    }
   });
 
   /// Модель по запросу клиента; смена на модель без рассуждения оставляет

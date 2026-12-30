@@ -394,7 +394,7 @@ List<MessageRecord> healInterruptedTurn(SessionSnapshot s, IdGenerator ids, Cloc
 |---|---|---|
 | `MessageEnded` (user, assistant) | `message`; у user-сообщения из steering — поля записи `origin: "steer"` и `steerId` из `MessageStarted.origin` (после MVP, §17.7.5); у сообщений с `LoopNudgeOrigin` — `origin: "loop_nudge"`, `nudge`, `attempt`, с `LoopNoteOrigin` — `origin: "loop_note"`, `nudge` (§5.4.1); после MVP в журнале субагента у сообщения прогона — `origin: "parent_message"`, `run`, `toolCallId` или `origin: "subagent_resume"`, `run`, `failure` (§17.3.8.1) | нет |
 | `MessageEnded` (toolResult) | `message` с полями записи `outcome`, `diff` (после MVP при нескольких файлах — `diffs`, §17.8.9), `toolMeta` и (с этапа 3) `spill` — из `ToolCallFinished` того же вызова (§17.4.5) | **да** (точка восстановления SES-9) |
-| `ModeChanged` | `mode_change` | нет |
+| смена режима (`setMode`, выбор агента); запись идёт раньше события `ModeChanged`, сбой уходит вызывающему (change `persist-mode-after-journal-failure`) | `mode_change` | нет |
 | смена модели (`setConfigOption("model")`, fallback не пишет) | `model_change` | нет |
 | `ConfigOptionChanged` (событие уровня `AgentSession`, дополняет §5.3) | `config_change` | нет |
 | `TaskListChanged` (change `add-subagents-and-tasks`, §17.16.6; до него — `PlanUpdated` → `plan`) | `task`; при `change.op == restore` (список восстановлен из новой ветки или, у читателя, из журнала владельца) — ничего: состояние выводится из ветки (TSK-1) | нет |
@@ -549,7 +549,8 @@ append(sessionId, record, durable):
   потерянным, ход завершается `failed`, сессия переходит в режим только чтения (SESM-11).
 * **Ошибка записи журнала** — ожидаемый сбой окружения: `AgentSession` логирует
   `session.append.failed`, эмитит `AgentError(cls: storage, retrying: false)` и завершает ход
-  `TurnEnded(failed)`: продолжать ход, который нельзя сохранить, нельзя (SES-8).
+  `TurnEnded(failed)`: продолжать ход, который нельзя сохранить, нельзя (SES-8). Смены опций
+  сессии ход не останавливают: их ошибка уходит вызывающему.
 
 **Политика `fsync`** (`sessions.fsync`, §15):
 

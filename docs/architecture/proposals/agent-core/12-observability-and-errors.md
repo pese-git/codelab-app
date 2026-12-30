@@ -229,6 +229,7 @@ D2, «Изменения по итогам ревью»). `body_truncated` — `
 | `agent.selected` | info | `session_id`, `agent`, `source` (путь; `null` для `default`), `model`, `mode`, `mode_applied` (`false` только при отказе по полу; `true`, если у определения нет `mode`, и для `default`), `tools` |
 | `agent.mode.not_applied` | warning | `session_id`, `agent`, `mode`, `floor` |
 | `agent.definition.missing` | warning | `session_id`, `agent` |
+| `agent.mode.restored` | warning | `session_id`, `agent`, `journal`, `mode` |
 
 Уровни диагностик файлов проекта (D3, D6): `outside_root`, `not_utf8`, `unreadable`, `timeout` —
 `warning`; `limit_exceeded` — `warning` для предела 100 файлов каталога шаблонов или агентов

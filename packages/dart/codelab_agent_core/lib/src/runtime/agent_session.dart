@@ -106,7 +106,8 @@ abstract interface class AgentSession {
   ///
   /// Имя вне [agents] и не `default` — [ArgumentError] до любых изменений
   /// (ACP-адаптер отвечает `-32602` сам, до вызова). Повторный выбор текущего
-  /// агента ничего не делает. Закрытая сессия — [StateError].
+  /// агента только дописывает режим, который раньше не записался. Закрытая
+  /// сессия — [StateError].
   ///
   /// Что меняется (всё со следующего шага, идущий вызов инструмента и
   /// остальные вызовы его пакета не прерываются и проверяются прежним набором инструментов и режимом
@@ -129,7 +130,11 @@ abstract interface class AgentSession {
   /// Сбой журнала уходит вызывающему (design.md change
   /// `apply-agent-mode-atomically`, D3). Не записался `config_change` —
   /// ничего не изменилось, вызов можно повторить. Не записался
-  /// `model_change` — выбор уже действует целиком, вместе с режимом.
+  /// `model_change` или `mode_change` — выбор уже действует целиком, вместе
+  /// с режимом, а [ModeChanged] опубликован; незаписанный режим допишет
+  /// следующий вызов. Не удалось и это — агент остаётся прежним; какой агент
+  /// действует, показывает [agent] (design.md change
+  /// `persist-mode-after-journal-failure`, D2, D3).
   Future<ConfigChangeResult> setAgent(String name);
 
   /// Запускает ход; второй вызов во время хода или встроенной команды —
@@ -169,6 +174,10 @@ abstract interface class AgentSession {
 
   /// Действует со следующего вызова инструмента; пишет `mode_change` и
   /// эмитит [ModeChanged].
+  ///
+  /// Сбой журнала уходит вызывающему, но режим уже действует и [ModeChanged]
+  /// опубликован; повторный вызов допишет запись (design.md change
+  /// `persist-mode-after-journal-failure`, D2).
   Future<ConfigChangeResult> setMode(ModeId mode);
 
   /// Заменяет MCP-серверы клиента (`origin: session`) на [servers] — повторный

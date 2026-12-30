@@ -935,6 +935,7 @@ final class AgentRuntimeImpl implements AgentRuntime {
       final base = _agentBaseOf(snapshot, scope.applied.catalog);
       await session._options.restoreAgent(
         restored.config['agent'],
+        modeRecorded: base.modeRecorded,
         baseMode: base.mode ?? settings.permissions.mode ?? profile.defaultMode,
         baseModel:
             base.model ??
@@ -964,8 +965,10 @@ final class AgentRuntimeImpl implements AgentRuntime {
 
   /// База агента из журнала: режим и модель до записи, которая перевела
   /// сессию из `default` в агента (D11). Поля `null` — записей не было, и
-  /// вызывающий берёт значения конфигурации сессии.
-  ({ModeId? mode, ModelRef? model}) _agentBaseOf(
+  /// вызывающий берёт значения конфигурации сессии. `modeRecorded` — после
+  /// последней записи о выборе агента есть `mode_change` (design.md change
+  /// `persist-mode-after-journal-failure`, D4).
+  ({ModeId? mode, ModelRef? model, bool modeRecorded}) _agentBaseOf(
     SessionSnapshot snapshot,
     ModelCatalog catalog,
   ) {
@@ -973,10 +976,12 @@ final class AgentRuntimeImpl implements AgentRuntime {
     ModelRef? model;
     ({ModeId? mode, ModelRef? model}) base = (mode: null, model: null);
     String current = defaultAgentName;
+    var modeRecorded = false;
     for (final record in pathToLeaf(snapshot)) {
       switch (record) {
         case ModeChangeRecord(:final modeId):
           mode = ModeId.values.where((m) => m.value == modeId).firstOrNull;
+          modeRecorded = true;
         case ModelChangeRecord(:final provider, modelId: final id):
           model = catalog.resolve(ModelId('$provider/$id'));
         case ConfigChangeRecord(optionId: 'agent', :final value):
@@ -984,11 +989,12 @@ final class AgentRuntimeImpl implements AgentRuntime {
             base = (mode: mode, model: model);
           }
           current = value;
+          modeRecorded = false;
         default:
           break;
       }
     }
-    return base;
+    return (mode: base.mode, model: base.model, modeRecorded: modeRecorded);
   }
 
   /// Конфигурация сессии: снимок корня, снимок без проекта или конфигурация
@@ -3067,7 +3073,7 @@ final class _Session implements AgentSession {
       compose: (mode, agent) => compose(cwd, mode, agent),
       takeMcpUpdate: () => _mcpUpdates.takeUpdate(),
       isClosed: () => _closed,
-      emit: _sessionEvent,
+      publish: _publish,
       lastModel: services.lastModel,
       logger: logger,
     );
