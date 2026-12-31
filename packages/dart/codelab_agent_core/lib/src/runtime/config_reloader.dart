@@ -111,12 +111,13 @@ final class ConfigReloader {
   /// результат после `dispose()` не применяется (D8, шаг 2).
   Future<void> dispose() async {
     _disposed = true;
-    await _subscription?.cancel();
+    final subscription = _subscription;
     _subscription = null;
     if (_repeat case final repeat? when !repeat.isCompleted) {
       repeat.complete(_discarded());
     }
     _repeat = null;
+    await subscription?.cancel();
   }
 
   ConfigSource _requireSource() =>

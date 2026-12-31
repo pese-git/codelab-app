@@ -523,6 +523,20 @@ void main() {
     });
   });
 
+  test('subscription failure still closes every session', () async {
+    final error = StateError('cancel failed');
+    final rig = await _Rig.create(
+      onCancel: () async {
+        throw error;
+      },
+    );
+    final first = await rig.session();
+    final second = await rig.session();
+    await expectLater(rig.runtime.dispose(), throwsA(same(error)));
+    expect(first.isClosed, isTrue);
+    expect(second.isClosed, isTrue);
+  });
+
   // ---- коалесценция, dispose, подписка -------------------------------------
 
   group('coalescence and lifecycle', () {
@@ -1821,11 +1835,14 @@ void _drop(Map<String, Object?> root, String path) {
 /// Проблемы загрузки возвращает как есть (результат с `issues`), чтобы
 /// `reloadConfig` их увидел; `patch` подменяет `values` (ключ вне реестра).
 final class _FakeSource implements ConfigSource {
-  _FakeSource(this._build);
+  _FakeSource(this._build, {Future<void> Function()? onCancel})
+    : _changes = onCancel == null
+          ? StreamController<void>.broadcast()
+          : StreamController<void>(onCancel: onCancel);
 
   final ConfigLoadResult Function(List<String>? pinned) _build;
   late ConfigLoadResult _initial;
-  final _changes = StreamController<void>.broadcast();
+  final StreamController<void> _changes;
 
   /// Сколько раз вызван `load()`.
   var loads = 0;
@@ -1947,6 +1964,7 @@ final class _Rig {
   });
 
   static Future<_Rig> create({
+    Future<void> Function()? onCancel,
     Map<String, Object?>? user,
     Map<String, Object?>? project,
     String root = '/proj',
@@ -1999,6 +2017,7 @@ final class _Rig {
               projectRoot: root,
               pinnedTrustedProjects: pinned,
             ),
+            onCancel: onCancel,
           )
           ..patch = patchValues
           ..start();
