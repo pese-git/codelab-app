@@ -87,10 +87,7 @@ final class AcpClientApplication {
     );
     final requestHost = _AgentRequestHost(this);
     _fsRequests = FsRequestHandler(host: requestHost);
-    _permissionRequests = PermissionRequestHandler(
-      host: requestHost,
-      resumeAfterReload: resumeAfterReload,
-    );
+    _permissionRequests = PermissionRequestHandler(host: requestHost);
     _terminalRequests = TerminalRequestHandler(
       host: requestHost,
       outputs: _terminalOutputs,
@@ -1003,6 +1000,7 @@ final class AcpClientApplication {
     }
     // Решение, отправленное до отмены, — единственный ответ на свой запрос;
     // не ушло — запрос получит `cancelled` ниже.
+    _requireCurrentGeneration(generation);
     await _permissionRequests.decisionsSent(turn.approvals.keys);
     _requireCurrentGeneration(generation);
 
@@ -1337,23 +1335,27 @@ final class AcpClientApplication {
     // перед connect/reconnect), см. design.md, Decision 6.
     if (_connectionState is ClientConnectionDisconnected ||
         _connectionState is ClientConnectionFailed) {
-      // Потоки `_codelab/terminal/output|exit` закрываем сразу: после разрыва
-      // соединения уведомления по терминалу не отправляются (спека
-      // acp-terminal-client, §9 AGENTS.md). Поколение при самопроизвольном
-      // обрыве не растёт (оно меняется только в `_replaceTransport`), так что
-      // без этого каждый шаг бил бы в мёртвый транспорт и писал ложную
-      // диагностику error. Снимки вывода остаются — они нужны UI; подписки
-      // на `changes` снимет `TerminalOutputRegistry.reset` при новом соединении.
-      // Новые терминалы после обрыва возможны только после reconnect/connect.
-      // Поздний результат `terminal/create`, стартовавшего до обрыва, покрыт
-      // счётчиком [_connectionLossEpoch]: ветка устаревшего результата
-      // убивает такой процесс, в реестр он не попадает.
-      _connectionLossEpoch++;
-      // Reconnect открывает потоки заново только через новые `terminal/create`
-      // (новое поколение), дублей подписок не возникает.
-      _terminalOutputs.stopStreams();
-      _terminalRequests.killOnConnectionLoss();
+      _onConnectionLoss();
     }
+  }
+
+  void _onConnectionLoss() {
+    // Потоки `_codelab/terminal/output|exit` закрываем сразу: после разрыва
+    // соединения уведомления по терминалу не отправляются (спека
+    // acp-terminal-client, §9 AGENTS.md). Поколение при самопроизвольном
+    // обрыве не растёт (оно меняется только в `_replaceTransport`), так что
+    // без этого каждый шаг бил бы в мёртвый транспорт и писал ложную
+    // диагностику error. Снимки вывода остаются — они нужны UI; подписки
+    // на `changes` снимет `TerminalOutputRegistry.reset` при новом соединении.
+    // Новые терминалы после обрыва возможны только после reconnect/connect.
+    // Поздний результат `terminal/create`, стартовавшего до обрыва, покрыт
+    // счётчиком [_connectionLossEpoch]: ветка устаревшего результата
+    // убивает такой процесс, в реестр он не попадает.
+    _connectionLossEpoch++;
+    // Reconnect открывает потоки заново только через новые `terminal/create`
+    // (новое поколение), дублей подписок не возникает.
+    _terminalOutputs.stopStreams();
+    _terminalRequests.killOnConnectionLoss();
   }
 
   /// Помечает сессии с идущим ходом прерванными и возвращает те, что
@@ -2419,7 +2421,14 @@ final class AcpClientApplication {
             }
           }
         }
-        if (_connectionState is! ClientConnectionDisconnected) {
+        // При прямой привязке транспорта connect() не вызывался. Потеря
+        // реальна, хотя переход из Disconnected в Failed невозможен.
+        final direct =
+            _connectionState is ClientConnectionDisconnected &&
+            _connectionLossEpoch == 0;
+        if (direct) {
+          _onConnectionLoss();
+        } else if (_connectionState is! ClientConnectionDisconnected) {
           _transitionConnection(
             ConnectionStateEvent.fail(
               reason: _connectionFailureReasonFor(error.code),
@@ -2428,7 +2437,7 @@ final class AcpClientApplication {
             ),
           );
         }
-        if (wasReady || wasInitializing) {
+        if (wasReady || wasInitializing || direct) {
           // Ответов на запросы оборванного соединения не будет: без этого
           // `sendPrompt` ждал бы вечно, а ход оставался `running` (design D2
           // change `add-connection-and-error-states`).

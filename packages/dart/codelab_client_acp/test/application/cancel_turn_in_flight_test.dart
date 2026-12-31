@@ -9,6 +9,7 @@ import 'package:codelab_acp_testing/codelab_acp_testing.dart';
 import 'package:codelab_client_acp/codelab_client_acp.dart';
 import 'package:test/test.dart';
 
+import 'gated_transport.dart';
 import 'permission_harness.dart';
 
 void main() {
@@ -18,6 +19,33 @@ void main() {
     h = await PermissionHarness.create();
     await h.startTurn();
     h.gated.hold = true;
+  });
+
+  test('stale cancellation independent of new decision', () async {
+    h.askPermission();
+
+    var done = false;
+    final old = expectLater(h.cancelTurn(), throwsStale).whenComplete(() {
+      done = true;
+    });
+    await pumpEventQueue();
+    final next = FakeAcpTransport();
+    addTearDown(next.close);
+    final gated = GatedTransport(next);
+    await h.client.connect(gated);
+    await h.openSession(next);
+    await h.startTurn(next);
+    h.askPermission(via: next);
+    gated.hold = true;
+    final answer = h.allow();
+    await pumpEventQueue();
+    h.gated.held.single.finish();
+    await pumpEventQueue();
+    final independent = done;
+    gated.held.single.release();
+    await answer;
+    await old;
+    expect(independent, isTrue);
   });
 
   /// Доставляет задержанные отправки по порядку, включая новые.

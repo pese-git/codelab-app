@@ -319,7 +319,7 @@ void main() {
     final before = second.sentMessages.length;
 
     await h.cubit.respondToApproval(
-      approvalId: const ApprovalRequestId('permission-701'),
+      approvalId: const ApprovalRequestId('permission-1-n-701'),
       sessionId: const SessionId('s1'),
       optionId: 'allow-once',
     );

@@ -64,7 +64,7 @@ void main() {
       InspectorCategory.protocol,
     ]);
     final approval = entries.first;
-    expect(approval.title, 'Approval permission-1');
+    expect(approval.title, 'Approval permission-1-n-1');
     expect(approval.status, 'pending');
     expect(
       approval.details,

@@ -5,6 +5,8 @@
 
 import 'dart:async';
 
+import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
+
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
 import 'package:codelab_client_acp/codelab_client_acp.dart';
 import 'package:test/test.dart';
@@ -17,6 +19,60 @@ void main() {
   late PermissionHarness h;
 
   setUp(() async => h = await PermissionHarness.create());
+
+  test('прямой транспорт после сбоя не принимает разрешения', () async {
+    await h.startTurn();
+    h.transport.emitEvent(
+      const AcpTransportEvent.failure(
+        AcpTransportException(
+          code: AcpTransportErrorCode.protocolViolation,
+          message: 'lost',
+        ),
+      ),
+    );
+    h.askPermission();
+    await pumpEventQueue();
+    expect(h.turn.approvals, isEmpty);
+    expect(h.sent(), isEmpty);
+  });
+
+  test('число и строка с тем же текстом относятся к разным запросам', () async {
+    await h.startTurn();
+    h.askPermission();
+    final request = permissionRequest(tool: 'other') as JsonRpcRequest;
+    h.transport.emitInbound(
+      JsonRpcMessage.request(
+        id: const JsonRpcId.string('7'),
+        method: request.method,
+        params: request.params,
+      ),
+    );
+    expect(h.turn.approvals, hasLength(2));
+    await h.allow();
+    final remaining = h.turn.approvals.values.singleWhere((a) => !a.isResolved);
+    expect(remaining.toolCall.id, ToolCallId('other'));
+    expect(h.sent(), ['7:selected']);
+  });
+
+  test('старое решение не разрешает новый вызов с тем же RPC id', () async {
+    await h.startTurn();
+    h.askPermission();
+    final old = RespondToPermissionCommand.selected(
+      sessionId: h.session.id,
+      approvalId: h.approval().id,
+      optionId: const PermissionOptionId('allow-once'),
+    );
+    final next = FakeAcpTransport();
+    addTearDown(next.close);
+    await h.client.connect(next);
+    await h.openSession(next);
+    await h.startTurn(next);
+    next.emitInbound(permissionRequest(tool: 'other'));
+    expect(h.turn.approvals.values.single.toolCall.id, ToolCallId('other'));
+    await expectLater(h.client.respondToPermission(old), throwsNotPending);
+    expect(h.sent(next), isEmpty);
+    expect(h.turn.approvals.values.single.status, ApprovalStatus.pending);
+  });
 
   test(
     'запрос без хода получает один cancelled, повтор id — ни одного',
@@ -60,7 +116,7 @@ void main() {
 
     expect(h.approval().status, ApprovalStatus.pending);
     final entry = h.permissionDiagnostics.single;
-    expect(entry.context['approvalId'], 'permission-7');
+    expect(entry.context['approvalId'], 'permission-0-n-7');
     final record = h.log.records.singleWhere((r) => r.event == entry.message);
     expect(record.context['request_id'], '7');
 
@@ -138,7 +194,7 @@ void main() {
           .first
           .turns
           .last
-          .approvals[const ApprovalRequestId('permission-7')]!
+          .approvals[const ApprovalRequestId('permission-0-n-7')]!
           .status,
       ApprovalStatus.cancelled,
     );
@@ -151,7 +207,7 @@ void main() {
     );
     expect(entry.context, {
       'sessionId': harnessSession.value,
-      'approvalId': 'permission-7',
+      'approvalId': 'permission-0-n-7',
       'toolCallId': 'call_7',
     });
     final record = h.log.records.singleWhere((r) => r.event == entry.message);
@@ -176,7 +232,7 @@ void main() {
       final next = FakeAcpTransport();
       addTearDown(next.close);
       await h.client.connect(next);
-      expect(h.approval().status, ApprovalStatus.cancelled);
+      expect(h.turn.approvals.values.single.status, ApprovalStatus.cancelled);
       await h.openSession(next);
       await h.startTurn(next);
       h.askPermission(via: next);

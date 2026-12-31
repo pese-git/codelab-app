@@ -142,7 +142,7 @@ void main() {
     expect(text, isNot(contains('sk-test-leak')));
     expect(text, isNot(contains('rawInput')));
     expect(text, isNot(contains('curl')));
-    expect(text, contains('permission-7'));
+    expect(text, contains('permission-1-n-7'));
   });
 
   test('a resolved approval of another session is unchanged', () async {

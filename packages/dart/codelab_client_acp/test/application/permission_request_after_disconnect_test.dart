@@ -13,9 +13,9 @@ import 'package:test/test.dart';
 
 import 'terminal_output_harness.dart';
 
-const _approvalId = ApprovalRequestId('permission-7');
-
 void main() {
+  const firstId = ApprovalRequestId('permission-1-n-7');
+  const nextId = ApprovalRequestId('permission-2-n-7');
   late RecordingLogger log;
   late FakeAcpTransport transport;
   late AcpClientApplication client;
@@ -156,7 +156,7 @@ void main() {
     transport.emitInbound(_permissionRequest());
     await pumpEventQueue();
 
-    expect(turn().approvals[_approvalId]!.status, ApprovalStatus.pending);
+    expect(turn().approvals[firstId]!.status, ApprovalStatus.pending);
     expect(ignored(), isEmpty);
   });
 
@@ -176,11 +176,11 @@ void main() {
       await startTurn(next);
       next.emitInbound(_permissionRequest());
       await pumpEventQueue();
-      expect(turn().approvals.keys, [_approvalId]);
+      expect(turn().approvals.keys, [nextId]);
       await client.respondToPermission(
         const RespondToPermissionCommand.selected(
           sessionId: harnessSession,
-          approvalId: _approvalId,
+          approvalId: nextId,
           optionId: PermissionOptionId('allow-once'),
         ),
       );

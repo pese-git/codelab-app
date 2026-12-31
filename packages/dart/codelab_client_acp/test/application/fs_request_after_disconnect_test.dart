@@ -165,6 +165,32 @@ void main() {
     expectRequestIgnored(fsWriteTextFileMethod, generation: 1);
   });
 
+  test('прямой транспорт после сбоя не пишет файл', () async {
+    final direct = FakeAcpTransport();
+    addTearDown(direct.close);
+    await direct.start();
+    final app = AcpClientApplication(
+      transport: direct,
+      textFileWriter: files,
+      logger: log,
+    );
+    addTearDown(app.dispose);
+    await _createSession(app, direct);
+    direct.emitEvent(
+      const AcpTransportEvent.failure(
+        AcpTransportException(
+          code: AcpTransportErrorCode.protocolViolation,
+          message: 'lost',
+        ),
+      ),
+    );
+    direct.emitInbound(_request(fsWriteTextFileMethod, _writeParams));
+    await pumpEventQueue();
+    expect(files.calls, isEmpty);
+    expect(direct.drainSentMessages(), isEmpty);
+    expect(ignored().single.context['reason'], 'connection_lost');
+  });
+
   // Ядро без `connect` остаётся в начальном Disconnected; потерь не было,
   // поэтому обрывом это не считается.
   test('контроль: без единой потери соединения запрос выполняется', () async {
