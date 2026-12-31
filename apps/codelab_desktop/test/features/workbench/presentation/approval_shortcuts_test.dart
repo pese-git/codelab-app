@@ -340,7 +340,7 @@ void main() {
       expect(logged, hasLength(1));
       expect(logged.single['level'], 'info');
       expect(logged.single['session_id'], 'session-1');
-      expect(logged.single['request_id'], 'permission-801');
+      expect(logged.single['request_id'], 'permission-1-n-801');
       expect(logged.single['tool_call_id'], 'call-801');
       expect(logged.single['kind'], 'allow_once');
       expect(logged.single['source'], 'shortcut');
@@ -417,7 +417,7 @@ void main() {
       final logged = journal(_answerEvent);
       expect(logged, hasLength(1));
       expect(logged.single['source'], 'button');
-      expect(logged.single['request_id'], 'permission-805');
+      expect(logged.single['request_id'], 'permission-1-n-805');
       expect('${logged.single}', isNot(contains('echo hi')));
       await tearDownApp(tester);
     });
@@ -593,7 +593,7 @@ void main() {
       // Диагностика причины: на момент записи полоса уже показана, поэтому
       // деталь — одна из записей ленты, а не пустая.
       expect(skipped.single['visibility_detail'], isA<String>());
-      expect(skipped.single['request_id'], 'permission-821');
+      expect(skipped.single['request_id'], 'permission-1-n-821');
       expect(skipped.single['session_id'], 'session-1');
 
       // Запрос активен давно, но полосу показали только что: через 100 мс
@@ -635,7 +635,7 @@ void main() {
       final skipped = journal(_skippedEvent);
       expect(skipped, hasLength(1));
       expect(skipped.single['reason'], 'settling');
-      expect(skipped.single['request_id'], 'permission-822');
+      expect(skipped.single['request_id'], 'permission-1-n-822');
 
       await afterSettling(tester);
       await pressAnswerShortcut(tester, CodeLabShortcut.allowOnce);
@@ -671,7 +671,7 @@ void main() {
       expect(prompts, findsOneWidget);
       final skipped = journal(_skippedEvent);
       expect(skipped.single['reason'], 'settling');
-      expect(skipped.single['request_id'], 'permission-824');
+      expect(skipped.single['request_id'], 'permission-1-n-824');
       await tearDownApp(tester);
     });
 
@@ -743,7 +743,7 @@ void main() {
         expect(skipped, hasLength(2));
         for (final entry in skipped) {
           expect(entry['reason'], 'modifiers_not_held');
-          expect(entry['request_id'], 'permission-851');
+          expect(entry['request_id'], 'permission-1-n-851');
           expect(entry['session_id'], 'session-1');
         }
 
@@ -874,7 +874,7 @@ void main() {
       final skipped = journal(_skippedEvent);
       expect(skipped, hasLength(1));
       expect(skipped.single['reason'], 'answer_in_flight');
-      expect(skipped.single['request_id'], 'permission-861');
+      expect(skipped.single['request_id'], 'permission-1-n-861');
       expect(skipped.single['session_id'], 'session-1');
       await tearDownApp(tester);
     });
@@ -1025,7 +1025,7 @@ void main() {
       final skipped = journal(_skippedEvent);
       expect(skipped, hasLength(1));
       expect(skipped.single['reason'], 'no_option');
-      expect(skipped.single['request_id'], 'permission-834');
+      expect(skipped.single['request_id'], 'permission-1-n-834');
       await tearDownApp(tester);
     }, variant: macOS);
   });

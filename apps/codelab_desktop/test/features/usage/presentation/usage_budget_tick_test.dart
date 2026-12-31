@@ -252,7 +252,7 @@ final class _Scene {
 
   /// Запрос разрешения у агента: у сессии появляется ожидающее одобрение;
   /// [meta] — `_meta` вызова (`null` — спрашивает корень, иначе потомок).
-  /// Идентификатор одобрения — `permission-<rpcId>`.
+  /// Идентификатор одобрения — `permission-1-n-<rpcId>`.
   Future<void> ask({int rpcId = 100, Map<String, Object?>? meta}) async {
     agent.emitInbound(
       JsonRpcMessage.request(
@@ -285,7 +285,7 @@ final class _Scene {
   Future<void> respond({int rpcId = 100}) async {
     await tester.runAsync(
       () => cubit.respondToApproval(
-        approvalId: ApprovalRequestId('permission-$rpcId'),
+        approvalId: ApprovalRequestId('permission-1-n-$rpcId'),
         sessionId: const SessionId('s1'),
         optionId: 'allow-once',
       ),
