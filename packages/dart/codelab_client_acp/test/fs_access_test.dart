@@ -1,22 +1,32 @@
+import 'dart:async';
+
 import 'package:codelab_client_acp/codelab_client_acp.dart';
 import 'package:codelab_acp_protocol/codelab_acp_protocol.dart';
 import 'package:codelab_acp_testing/codelab_acp_testing.dart';
 import 'package:test/test.dart';
 
+import 'application/terminal_output_harness.dart';
+
 void main() {
   late FakeAcpTransport transport;
   late _RecordingTextFileIo fileIo;
   late AcpClientApplication client;
+  late RecordingLogger log;
 
   setUp(() async {
     transport = FakeAcpTransport();
-    await transport.start();
     fileIo = _RecordingTextFileIo();
+    log = RecordingLogger();
     client = AcpClientApplication(
-      transport: transport,
+      transport: FakeAcpTransport(),
       textFileReader: fileIo,
       textFileWriter: fileIo,
+      logger: log,
     );
+    // Без `connect` обрыв не меняет состояние соединения; `connect` на уже
+    // привязанном транспорте закрыл бы его, поэтому в конструкторе заглушка.
+    await client.connect(transport);
+    transport.drainSentMessages();
     await _createSession(client, transport);
     transport.drainSentMessages();
   });
@@ -135,7 +145,138 @@ void main() {
       SessionLifecycleStatus.active,
     );
   });
+
+  for (final (name, request) in [
+    ('read', _readRequest(id: 7, path: '/workspace/a', session: 'other')),
+    (
+      'write',
+      _writeRequest(
+        id: 7,
+        path: '/workspace/a',
+        content: 'x',
+        session: 'other',
+      ),
+    ),
+  ]) {
+    test('$name for an unknown session is -32602 and skips the port', () async {
+      transport.emitInbound(request);
+      await _pump();
+
+      expect(fileIo.readCalls, isEmpty);
+      expect(fileIo.writeCalls, isEmpty);
+      final response = transport.sentMessages.single as JsonRpcResponse;
+      expect(response.error!.code, jsonRpcInvalidParamsCode);
+    });
+  }
+
+  /// Ответ на запрос 8 не отправлен, но виден в журнале: операция уже началась.
+  void expectResponseIgnored(String name, String reason) {
+    final context = log.records
+        .where((r) => r.event == 'event_ignored')
+        .single
+        .context;
+    expect(context['kind'], 'fs_response');
+    expect(context['reason'], reason);
+    expect(context['method'], 'fs/${name}_text_file');
+    expect(context['request_id'], '8');
+    expect(context['connection_generation'], 1);
+    expect('$context', isNot(contains('/workspace')));
+  }
+
+  for (final (name, request) in [
+    ('read', _readRequest(id: 8, path: '/workspace/a')),
+    ('write', _writeRequest(id: 8, path: '/workspace/a', content: 'x')),
+  ]) {
+    test('an unexpected $name failure is -32603 with a diagnostic', () async {
+      fileIo.gate = Completer<void>()..future.ignore();
+      transport.emitInbound(request);
+      await _pump();
+      fileIo.gate!.completeError(StateError('boom'));
+      await _pump();
+
+      final response = transport.sentMessages.single as JsonRpcResponse;
+      expect(response.error!.code, jsonRpcInternalErrorCode);
+      expect(_errors(client, 'application.fs'), hasLength(1));
+    });
+
+    // Обрыв без переподключения не меняет поколение: без сверки эпохи потерь
+    // ответ ушёл бы в мёртвый транспорт (`AGENTS.md` §9). Подавление видно по
+    // отсутствию ошибки отправки в диагностике.
+    for (final fails in [false, true]) {
+      test('a $name that ${fails ? 'fails' : 'completes'} after the connection '
+          'is lost is not answered', () async {
+        fileIo.gate = Completer<void>()..future.ignore();
+        transport.emitInbound(request);
+        await _pump();
+        transport.fail(
+          AcpTransportException(
+            code: AcpTransportErrorCode.disconnected,
+            message: 'lost',
+          ),
+        );
+        await _pump();
+        expect(client.connectionState, isA<ClientConnectionFailed>());
+        fails
+            ? fileIo.gate!.completeError(const FsIoFailure('disk is full'))
+            : fileIo.gate!.complete();
+        await _pump();
+
+        expect(transport.sentMessages, isEmpty);
+        expect(_errors(client, 'application.fs'), isEmpty);
+        expect(_errors(client, 'application.protocol'), isEmpty);
+        expectResponseIgnored(name, 'connection_lost');
+      });
+    }
+
+    // У нового агента id запросов начинаются заново: ответ старого запроса
+    // подменил бы чужой результат.
+    for (final lost in [false, true]) {
+      test('a $name that completes after ${lost ? 'a loss and ' : ''}a new '
+          'connection is not answered there', () async {
+        fileIo.gate = Completer<void>();
+        transport.emitInbound(request);
+        await _pump();
+        if (lost) {
+          transport.fail(
+            AcpTransportException(
+              code: AcpTransportErrorCode.disconnected,
+              message: 'lost',
+            ),
+          );
+          await _pump();
+        }
+        final next = FakeAcpTransport();
+        await client.connect(next);
+        next.drainSentMessages();
+        fileIo.gate!.complete();
+        await _pump();
+
+        expect(transport.sentMessages, isEmpty);
+        expect(next.sentMessages, isEmpty);
+        expectResponseIgnored(name, 'stale_generation');
+      });
+    }
+
+    test('a $name that completes after dispose is not answered', () async {
+      fileIo.gate = Completer<void>();
+      transport.emitInbound(request);
+      await _pump();
+      await client.dispose();
+      fileIo.gate!.complete();
+      await _pump();
+
+      expect(transport.sentMessages, isEmpty);
+      expect(_errors(client, 'application.protocol'), isEmpty);
+      expectResponseIgnored(name, 'stale_generation');
+    });
+  }
 }
+
+/// Ошибки диагностики клиента из источника [source].
+Iterable<DiagnosticEntry> _errors(AcpClientApplication client, String source) =>
+    client.diagnostics.where(
+      (d) => d.severity == DiagnosticSeverity.error && d.source == source,
+    );
 
 final class _RecordingTextFileIo implements TextFileReader, TextFileWriter {
   final readCalls = <({String path, int? line, int? limit})>[];
@@ -144,24 +285,31 @@ final class _RecordingTextFileIo implements TextFileReader, TextFileWriter {
   FsIoFailure? writeFailure;
   FsAccessFailure? readFailure;
 
+  /// Если задан, операция ждёт его: тест рвёт соединение, пока она идёт.
+  Completer<void>? gate;
+
   @override
-  Future<String> readText({required String path, int? line, int? limit}) {
+  Future<String> readText({required String path, int? line, int? limit}) async {
     readCalls.add((path: path, line: line, limit: limit));
+    await gate?.future;
     final failure = readFailure;
     if (failure != null) {
-      return Future.error(failure);
+      throw failure;
     }
-    return Future.value(contentToReturn);
+    return contentToReturn;
   }
 
   @override
-  Future<void> writeText({required String path, required String content}) {
+  Future<void> writeText({
+    required String path,
+    required String content,
+  }) async {
     writeCalls.add((path: path, content: content));
+    await gate?.future;
     final failure = writeFailure;
     if (failure != null) {
-      return Future.error(failure);
+      throw failure;
     }
-    return Future.value();
   }
 }
 
@@ -170,12 +318,13 @@ JsonRpcRequest _readRequest({
   required String path,
   int? line,
   int? limit,
+  String session = 'session-1',
 }) {
   return JsonRpcMessage.request(
         id: JsonRpcId.integer(id),
         method: fsReadTextFileMethod,
         params: ReadTextFileRequest(
-          sessionId: const SessionId('session-1'),
+          sessionId: SessionId(session),
           path: path,
           line: line,
           limit: limit,
@@ -188,12 +337,13 @@ JsonRpcRequest _writeRequest({
   required int id,
   required String path,
   required String content,
+  String session = 'session-1',
 }) {
   return JsonRpcMessage.request(
         id: JsonRpcId.integer(id),
         method: fsWriteTextFileMethod,
         params: WriteTextFileRequest(
-          sessionId: const SessionId('session-1'),
+          sessionId: SessionId(session),
           path: path,
           content: content,
         ).toJson(),

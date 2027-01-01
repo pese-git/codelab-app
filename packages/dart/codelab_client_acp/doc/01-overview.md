@@ -78,9 +78,12 @@ flowchart TD
 
 | Файл | О чём | Строк |
 |---|---|---|
-| `application/acp_client_application.dart` | ядро: соединение, сессии, ходы, одобрения, ответы на `fs/*`, диагностика | ~3400 |
+| `application/acp_client_application.dart` | ядро: соединение, сессии, ходы, диагностика | ~3040 |
 | `application/acp_client_exceptions.dart` | `AcpClientApplicationException` и наследники | ~100 |
-| `application/terminal_request_handler.dart` | `TerminalRequestHandler`: ответы на `terminal/*`, реестр процессов, их завершение при обрыве и `dispose`; `TerminalRequestHost` — что обработчик берёт у ядра | ~830 |
+| `application/client_request_host.dart` | `ClientRequestHost`: что обработчики запросов агента берут у ядра | ~75 |
+| `application/fs_request_handler.dart` | `FsRequestHandler`: ответы на `fs/*`; `FsRequestHost` — его порты | ~260 |
+| `application/permission_request_handler.dart` | `PermissionRequestHandler`: запросы `session/request_permission`, ответы на них, снятие одобрений при смене соединения; `PermissionRequestHost` — что он берёт у ядра сверх общего | ~550 |
+| `application/terminal_request_handler.dart` | `TerminalRequestHandler`: ответы на `terminal/*`, реестр процессов, их завершение при обрыве и `dispose`; `TerminalRequestHost` — что он берёт у ядра сверх общего | ~810 |
 | `application/terminal_output_registry.dart` | `TerminalOutputRegistry`: снимки вывода терминалов, склейка публикаций, потоки `_codelab/terminal/output` и `exit` | ~600 |
 | `application/application_models.dart` | команды (`CreateSessionCommand`, `SendPromptCommand`, `CancelTurnCommand`, `ReconnectCommand`, `RespondToPermissionCommand` и др.), `AcpClientApplicationFailure`, `SessionListPage` | ~150 |
 | `application/use_cases.dart` | сценарии `CreateSession`, `LoadSession`, `SendPrompt`, `CancelTurn`, `Reconnect`, `RespondToPermission`, `SetSessionConfigOption` | ~160 |
@@ -89,7 +92,7 @@ flowchart TD
 | `application/standard_error_names.dart` | имена стандартных кодов JSON-RPC для `detail` кадра | ~20 |
 | `domain/domain_models.dart` | `ClientConnectionState`, `AcpSession`, `PromptTurn`, `ApprovalRequest`, `ToolCallRecord`, `DiagnosticEntry` | ~350 |
 | `domain/prompt_turn_id.dart` | `PromptTurnId`: идентификатор хода, общий для моделей и снимка терминала | ~20 |
-| `domain/state_machines.dart` | `ConnectionStateMachine`, `PromptTurnStateMachine`, `SessionStateMachine`, события, `StateTransitionResult` | ~1450 |
+| `domain/state_machines.dart` | `ConnectionStateMachine`, `PromptTurnStateMachine`, `SessionStateMachine`, события, `StateTransitionResult` | ~1620 |
 | `domain/approval_policy.dart` | `ApprovalPolicy`: уровень риска вызова | ~220 |
 | `domain/fs_access.dart` | порты `TextFileReader`/`TextFileWriter`, отказы `FsAccessFailure`, `resolveWithinWorkingDirectory` | ~100 |
 | `domain/terminal_access.dart` | порт `TerminalProcessRunner`, `TerminalProcessHandle`, `TerminalProcessState`, отказы `TerminalAccessFailure` | ~100 |

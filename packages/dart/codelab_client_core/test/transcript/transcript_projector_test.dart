@@ -164,7 +164,7 @@ void main() {
       await agent.application.respondToPermission(
         RespondToPermissionCommand.selected(
           sessionId: agent.sessionId,
-          approvalId: const ApprovalRequestId('permission-1'),
+          approvalId: const ApprovalRequestId('permission-1-n-1'),
           optionId: const PermissionOptionId('allow-once'),
         ),
       );
@@ -193,7 +193,7 @@ void main() {
       await agent.application.respondToPermission(
         RespondToPermissionCommand.selected(
           sessionId: agent.sessionId,
-          approvalId: const ApprovalRequestId('permission-1'),
+          approvalId: const ApprovalRequestId('permission-1-n-1'),
           optionId: const PermissionOptionId('reject-once'),
         ),
       );
@@ -223,7 +223,7 @@ void main() {
       await agent.application.respondToPermission(
         RespondToPermissionCommand.selected(
           sessionId: agent.sessionId,
-          approvalId: const ApprovalRequestId('permission-1'),
+          approvalId: const ApprovalRequestId('permission-1-n-1'),
           optionId: const PermissionOptionId('allow-once'),
         ),
       );
@@ -233,7 +233,7 @@ void main() {
       await agent.application.respondToPermission(
         RespondToPermissionCommand.selected(
           sessionId: agent.sessionId,
-          approvalId: const ApprovalRequestId('permission-2'),
+          approvalId: const ApprovalRequestId('permission-1-n-2'),
           optionId: const PermissionOptionId('allow-once'),
         ),
       );
@@ -257,7 +257,7 @@ void main() {
       await agent.application.respondToPermission(
         RespondToPermissionCommand.selected(
           sessionId: agent.sessionId,
-          approvalId: const ApprovalRequestId('permission-1'),
+          approvalId: const ApprovalRequestId('permission-1-n-1'),
           optionId: const PermissionOptionId('reject-once'),
         ),
       );
@@ -623,7 +623,7 @@ void main() {
       await agent.application.respondToPermission(
         RespondToPermissionCommand.cancelled(
           sessionId: agent.sessionId,
-          approvalId: const ApprovalRequestId('permission-1'),
+          approvalId: const ApprovalRequestId('permission-1-n-1'),
         ),
       );
 
@@ -664,7 +664,7 @@ void main() {
       await agent.application.respondToPermission(
         RespondToPermissionCommand.selected(
           sessionId: agent.sessionId,
-          approvalId: const ApprovalRequestId('permission-1'),
+          approvalId: const ApprovalRequestId('permission-1-n-1'),
           optionId: const PermissionOptionId('allow-once'),
         ),
       );

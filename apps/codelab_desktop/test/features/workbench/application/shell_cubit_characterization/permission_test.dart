@@ -51,7 +51,7 @@ void main() {
 
     final responseFuture = h.nextResponse();
     final respond = h.cubit.respondToApproval(
-      approvalId: const ApprovalRequestId('permission-7'),
+      approvalId: const ApprovalRequestId('permission-1-n-7'),
       sessionId: const SessionId('session-1'),
       optionId: 'allow-once',
     );
@@ -101,7 +101,7 @@ void main() {
 
     final responseFuture = h.nextResponse();
     await h.cubit.respondToApproval(
-      approvalId: const ApprovalRequestId('permission-2'),
+      approvalId: const ApprovalRequestId('permission-1-n-2'),
       sessionId: const SessionId('session-b'),
       optionId: 'reject-once',
     );
@@ -115,7 +115,7 @@ void main() {
     expect(h.cubit.state.isPromptSubmitting, isTrue);
 
     await h.cubit.respondToApproval(
-      approvalId: const ApprovalRequestId('permission-1'),
+      approvalId: const ApprovalRequestId('permission-1-n-1'),
       sessionId: const SessionId('session-a'),
       optionId: 'allow-once',
     );

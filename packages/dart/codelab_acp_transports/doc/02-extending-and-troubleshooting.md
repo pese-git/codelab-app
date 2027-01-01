@@ -10,7 +10,7 @@
 |---|---|---|
 | потоки в памяти | логика кадров и очередь записи без процесса | `stdio_server_transport_test.dart`: `StreamController<List<int>>` как вход, `IOSink` над `StreamController` как выход |
 | настоящий `HttpServer` на loopback | рукопожатие, заголовки, закрытие сокета | `websocket_handshake_rejection_test.dart`, `websocket_server_transport_test.dart` |
-| настоящий процесс | запуск, выход процесса, эскалация сигналов | `test/io/stdio_acp_transport_close_test.dart` (`sh` с `trap` и `kill -0`) |
+| настоящий процесс | запуск, выход процесса, эскалация сигналов | `test/io/stdio_acp_transport_close_test.dart` (`sh` с `trap` и `kill -0`), `test/io/stdio_acp_transport_send_test.dart` (очередь записи, сбой и `close` во время отправки) |
 
 Пара в памяти и `FakeAcpTransport` — для проверки потребителей транспорта, не самого транспорта. `FakeAcpTransport` живёт в [`codelab_acp_testing`](../../codelab_acp_testing/doc/README.md), и этот пакет зависит от него только как `dev_dependency` (`AGENTS.md` репозитория, §5): в обратную сторону `codelab_acp_testing` зависит от транспортов.
 
@@ -379,9 +379,17 @@ transport.events.listen((event) {
 
 **Что сделать.** Проверяйте `state == AcpTransportState.connected` и не отправляйте до завершения `start()`. После `failed` создайте новый транспорт: переподключение — дело прикладного слоя.
 
+### `AcpTransportException(sendFailed): Failed to send ACP message over stdio.`
+
+**Симптом.** `send()` клиентского stdio бросает `sendFailed`, а `state` остаётся `connected`; следующие `send` падают так же.
+
+**Причина.** Запись в stdin агента не удалась: агент закрыл stdin или выходит. Транспорт запоминает ошибку, потому что канал не восстанавливается. Та же ошибка бывает у отправок, не законченных к сбою транспорта, и у сообщения, которое не кодируется (тогда следующие `send` работают). Исходное исключение лежит в `cause`.
+
+**Что сделать.** Закройте транспорт и создайте новый. Причину выхода ищите в событии `failure` и в stderr агента.
+
 ### `AcpTransportException(closed)`
 
-**Симптом.** `start()` или `send()` бросает `closed`: «… is closed».
+**Симптом.** `start()` или `send()` бросает `closed`: «… is closed». У клиентского stdio так же завершается `send`, начатый до `close()` и не успевший записаться.
 
 **Причина.** Транспорт закрыт; повторно использовать его нельзя. У клиентского stdio то же бывает, если `close()` пришёл во время `start()`.
 

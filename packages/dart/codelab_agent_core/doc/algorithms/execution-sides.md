@@ -495,7 +495,7 @@ codelab: timeout after 3s, cancelling the turn
 ⊘ sleep 30 sleep 30
 ```
 
-Кадры после `terminal/create` (путь `cwd` и идентификаторы сокращены):
+Кадры после `terminal/create` (путь `cwd` и идентификаторы сокращены). Они сняты до того, как stdio-транспорт клиента получил очередь записи, и заново не снимались: ошибка `sendFailed` в ответе на `term-3` — поведение прежнего кода.
 
 ```text
 A->C {"jsonrpc":"2.0","id":"term-3","method":"terminal/wait_for_exit","params":{"sessionId":"<session-id>","terminalId":"term-term-2"}}
@@ -511,7 +511,7 @@ A->C {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-
 A->C {"jsonrpc":"2.0","id":4,"result":{"stopReason":"cancelled"}}
 ```
 
-Порядок такой, как в псевдокоде Д: отмена прекращает ожидание `wait_for_exit` (`ClientCallCancelled`), агент шлёт `terminal/kill`, забирает вывод и освобождает терминал; вызов закрыт как `failed` с `_meta.codelab.outcome: "cancelled"`, а `session/prompt` отвечает `stopReason: cancelled` (ACP-5). Ответ клиента на `term-3` пришёл ошибкой `sendFailed`; в четырёх запусках из четырёх. Агент её игнорирует: ожидание уже отменено, а поздний ответ попадает в «неизвестный id». Причина и риск — в разделе «Граничные случаи».
+Порядок такой, как в псевдокоде Д: отмена прекращает ожидание `wait_for_exit` (`ClientCallCancelled`), агент шлёт `terminal/kill`, забирает вывод и освобождает терминал; вызов закрыт как `failed` с `_meta.codelab.outcome: "cancelled"`, а `session/prompt` отвечает `stopReason: cancelled` (ACP-5). В снятом обмене ответ клиента на `term-3` — ошибка `sendFailed` (в четырёх запусках из четырёх на прежнем коде): клиент писал два ответа в stdin агента одновременно. Теперь сообщения идут по очереди, и эта причина ошибки устранена. Ответ на `term-3` агенту в любом случае не нужен: ожидание уже отменено, а поздний ответ попадает в «неизвестный id».
 
 ### Пример 5. Отказ без человека
 
@@ -585,7 +585,7 @@ A->C {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"<session-
 | Отмена хода во время вопроса | `raceCancel` даёт `cancelled`, на проводе запрос не отзывается; клиент отвечает `cancelled` на все свои ожидающие вопросы | `core/permissions/policy.dart`: `_ask` (PERM-4); [`codelab_client_core`, глава 08](../../../codelab_client_core/doc/08-approvals.md) |
 | Отмена хода во время `exec` через клиента | `terminal/kill`, `terminal/output`, `terminal/release`, вызов `failed/cancelled`, `stopReason: cancelled` (пример 4); `fs/*` в полёте завершаются `aborted` (`abortPending`) | `acp/session_bridge.dart`: `cancel`; `acp/acp_client_env.dart`: `abortPending` (ACP-5) |
 | Отмена хода во время `exec` во встроенном агенте | токен хода доходит до `LocalExecutionEnv.exec`, управление возвращается не позже чем через 5 с (ENV-5); кадров `terminal/*` нет | `agent-io/env/local_execution_env.dart`; спецификация `agent-execution-env` |
-| Ответ клиента на `terminal/wait_for_exit` во время `terminal/kill` приходит ошибкой `-32603` `sendFailed` | наблюдается в примере 4 на stdio. Механизм по коду: `send` вызывает `writeln`, пока предыдущий `flush` не завершён; `IOSink` бросает `StateError`, его заворачивают в `sendFailed`. Гонка возможна у любых двух одновременных исходящих сообщений клиента, включая `session/cancel` и ответы на `session/request_permission`. `-32603` в примере — повторная отправка из общего `catch` обработчика; если упадёт и она, ответ теряется, а у вопроса таймаута нет. Зависнет ли агент, не проверено. В примере 4 агент ошибку игнорирует: ожидание уже отменено | `codelab_acp_transports`: `StdioAcpTransport.send`; `codelab_client_acp`: `TerminalRequestHandler.handleWaitForExit` (общий `catch`); см. отчёт, дефект |
+| Клиент отправляет по stdio несколько сообщений одновременно (например, ответы на `terminal/wait_for_exit` и `terminal/kill`) | сообщения пишутся по очереди, в порядке отправки, и не теряются. `sendFailed` остаётся для сбоя канала: агент закрыл stdin или вышел. Кадр с этой ошибкой в примере 4 снят до исправления | `codelab_acp_transports`: `StdioAcpTransport.send` |
 | «Разрешить всегда» после переподключения | хранилище живёт в памяти `AgentSession`. Сессия того же процесса агента (сервер `--ws`, мост передан новому соединению `reattach`) его сохраняет. Новый процесс (`serve --stdio`, новый встроенный агент) собирает сессию заново: хранилище пусто, агент спросит снова. По коду; запуском не проверялось | `core/permissions/pattern.dart`: `PermissionDecisionStore`; `acp/agent_server.dart`: `_sessionLoad` |
 | Headless без интерактива | `--approve reject` по умолчанию отказывает всем (пример 5); `read-only` разрешает только вызовы вида `read` с риском `readOnly`; `allow-all` разрешает всё, кроме критических команд; нет варианта `reject_*` — ход отменяется | `apps/codelab_cli/lib/src/headless/approval_policy.dart`: `decideApproval` |
 | У сессии нет gate (`interactiveApproval` выключена) | любое «спросить» — отказ `no approval interface is available` | `core/permissions/policy.dart`: `_ask` (PERM-5) |

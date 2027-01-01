@@ -19,7 +19,7 @@
 | Показать вопрос человеку | клиент: хост (REPL, TUI, окно app) берёт `PendingApprovalView` из `SessionView` | [`codelab_client_core`, глава 08](../../codelab_client_core/doc/08-approvals.md) |
 | Ответить без человека | клиент, только если хост так устроен: `codelab -p --approve reject, read-only, allow-all`. ACP это разрешает клиенту (`MAY`, `08-Tool Calls.md`). У app автоответа нет: режим разрешений выбирают у агента | `apps/codelab_cli/lib/src/headless/approval_policy.dart`: `decideApproval` |
 | Запомнить «разрешить всегда» | никто на клиенте: клиент передаёт выбранный `optionId`, ключ и память сессии у агента | `domain/approval_policy.dart` только считает риск для показа, ничего не решает |
-| Исполнить `fs/read_text_file`, `fs/write_text_file`, `terminal/*` | клиент, если объявил возможность и агент прислал запрос | `application/acp_client_application.dart`: `_handleInboundMessage`; `terminal/*` — `application/terminal_request_handler.dart` |
+| Исполнить `fs/read_text_file`, `fs/write_text_file`, `terminal/*` | клиент, если объявил возможность и агент прислал запрос | `application/acp_client_application.dart`: `_handleInboundMessage`; `fs/*` — `application/fs_request_handler.dart`, `terminal/*` — `application/terminal_request_handler.dart` |
 | Ограничить путь и `cwd` рабочей папкой | клиент: единственный рубеж для запросов `fs/*` и `terminal/create`; у агента CodeLab есть свой рубеж, у чужого агента может не быть | `domain/fs_access.dart`: `resolveWithinWorkingDirectory` |
 | Показать листинг каталога | никто: в ACP нет такого метода | см. алгоритм исполнения |
 | Выбрать, ходит ли агент к клиенту за файлами | агент: объявленные возможности разрешают запросы, но не обязывают к ним | `embedded-agent` «Локальное исполнение и containment» |
@@ -63,9 +63,9 @@ onInbound(message)
   // application/acp_client_application.dart: _handleInboundMessage
   switch message:
     ответ                                → завершить ожидающий запрос клиента
-    запрос session/request_permission    → _handlePermissionRequest(message)            // синхронно
-    запрос fs/read_text_file             → unawaited(_handleReadTextFileRequest)
-    запрос fs/write_text_file            → unawaited(_handleWriteTextFileRequest)
+    запрос session/request_permission    → _permissionRequests.handleRequest(message)   // синхронно
+    запрос fs/read_text_file             → unawaited(_fsRequests.handleRead)
+    запрос fs/write_text_file            → unawaited(_fsRequests.handleWrite)
     запрос terminal/create               → unawaited(_terminalRequests.handleCreate)
     запрос terminal/output               → unawaited(_terminalRequests.handleOutput)
     запрос terminal/wait_for_exit        → unawaited(_terminalRequests.handleWaitForExit)
@@ -82,10 +82,12 @@ onInbound(message)
 ### Б. Вопрос `session/request_permission`
 
 ```text
-_handlePermissionRequest(request)
-  // application/acp_client_application.dart: _handlePermissionRequest
-  1. params = decode(request); approvalId = permission-<id запроса>
-     если approvalId в _handledPermissionRequests: return                  // повтор того же id
+PermissionRequestHandler.handleRequest(request)
+  // application/permission_request_handler.dart
+  0. соединение потеряно и не заменено: event_ignored (permission_request,
+     connection_lost); return                                             // без разбора и ответа
+  1. params = decode(request); approvalId = permission-<поколение>-<n или s>-<id запроса>
+     если approvalId в _handled: return                                    // повтор того же id
   2. session = _sessions[params.sessionId]; turn = session?.activeTurn
      если сессии нет, хода нет или ход в cancelling:
          ответить cancelled; пометить approvalId обработанным; return      // отказ по умолчанию
@@ -93,37 +95,42 @@ _handlePermissionRequest(request)
                                 riskLevel, subagentRequester, critical, requestedAt)
          // critical — булево true в _meta.codelab запроса или его toolCall
   4. session' = SessionStateMachine.requestApproval(session, approval)       // ход awaitingApproval
-     _pendingPermissionRequests[approvalId] = id запроса
-     _storeSession(session')                                                // хост видит одобрение
+     _pending[approvalId] = id запроса
+     storeSession(session')                                                 // хост видит одобрение
   5. любое исключение в шагах 1–4: ответить cancelled, диагностика error
 
 респонс: хост → respondToPermission(command)
-  // application/acp_client_application.dart: respondToPermission
+  // application/permission_request_handler.dart: PermissionRequestHandler.respond
   1. approval = turn.approvals[command.approvalId]
-     нет хода, нет одобрения или оно решено: throw StateTransitionException('permission request is not pending')
+     нет хода, нет одобрения, оно решено, решение по нему уже отправляется или ход отменяется:
+         throw StateTransitionException('permission request is not pending')
   2. SelectPermissionCommand: optionId обязан быть среди approval.options, иначе исключение
      CancelPermissionCommand: outcome cancelled
-  3. отправить ответ агенту (_sendPermissionResponse)
-  4. _requireCurrentGeneration: если соединение сменилось, пока ответ уходил, бросает
+  3. зарезервировать запрос (_answering) до первого await; резерв снимается в конце при любом исходе
+  4. отправить ответ агенту (answer); при сбое одобрение остаётся ждать, решение можно повторить
+  5. requireCurrentGeneration: если соединение сменилось, пока ответ уходил (удачно или нет), бросает
      StateTransitionException('operation is stale: ACP transport was reconnected …'); состояние не трогать
-  5. применить решение к модели хода (selectApproval | cancelApproval); ход снова running
+  6. применить решение к модели хода (selectApproval | cancelApproval); ход снова running
 
 отмена хода: хост → cancelTurn(command)
   // application/acp_client_application.dart: cancelTurn
-  1. отправить уведомление session/cancel
-  2. на каждый ожидающий вопрос хода отправить ответ cancelled
-  3. перевести ход в cancelled
+  1. отмена этого хода уже идёт → вернуть её результат; ничего не отправлять
+  2. зарегистрировать отмену до первого await: respond по вопросам хода теперь отклоняется
+  3. отправить уведомление session/cancel; при сбое снять регистрацию и пробросить ошибку, ход не менять
+  4. проверить поколение до и после ожидания решений, начатых до отмены
+  5. перевести ход в cancelling (только если активен тот же ход); вопросы становятся cancelled в модели
+  6. на каждый вопрос без ответа отправить ответ cancelled; первую ошибку пробросить после всех
 
 смена соединения или обрыв
-  // application/acp_client_application.dart: _dropPendingApprovals (до первого await замены транспорта)
+  // application/permission_request_handler.dart: PermissionRequestHandler.dropPending (до первого await замены транспорта)
   ожидающие одобрения становятся cancelled в модели; ответа агенту нет: соединения, куда его слать, уже нет
 ```
 
 ### В. Файл и терминал: одна и та же рамка
 
 ```text
-_handleReadTextFileRequest / _handleWriteTextFileRequest / TerminalRequestHandler.handleCreate
-  // application/acp_client_application.dart, terminal_request_handler.dart; domain/fs_access.dart: resolveWithinWorkingDirectory
+FsRequestHandler.handleRead / FsRequestHandler.handleWrite / TerminalRequestHandler.handleCreate
+  // application/fs_request_handler.dart, terminal_request_handler.dart; domain/fs_access.dart: resolveWithinWorkingDirectory
   1. порта нет → ответ -32603 «… is not supported by this client.»
   2. сессия не найдена → ответ -32602 «Unknown session»
   3. путь (fs/*) или cwd (terminal/create) → resolveWithinWorkingDirectory(path, session.cwd)
@@ -212,16 +219,19 @@ C->A {"jsonrpc":"2.0","id":"a6","result":{"outcome":{"outcome":"selected","optio
 
 | Ситуация | Что делает клиент | Где |
 |---|---|---|
-| Агент прислал вопрос, а хода нет или ход отменяется | сразу `cancelled`, без показа человеку | `_handlePermissionRequest` |
-| Разбор вопроса упал | `cancelled` и диагностика `error` | `_handlePermissionRequest` |
-| Тот же id вопроса пришёл дважды | второй игнорируется | `_handledPermissionRequests` |
-| Человек ответил позже обрыва или замены соединения | `respond` падает с `permission request is not pending`, ответ никуда не уходит | `_dropPendingApprovals`, `respondToPermission` |
-| Человек выбрал вариант, которого нет в запросе | исключение `permission option is not available for this request` | `_requirePermissionOption` |
-| Отмена хода при ожидающем вопросе | `session/cancel`, затем `cancelled` на каждый вопрос | `cancelTurn` |
-| Клиент без порта файлов или терминала | `-32603` «… is not supported by this client.» | `_handleReadTextFileRequest` и соседи |
+| Агент прислал вопрос, а хода нет или ход отменяется | сразу `cancelled`, без показа человеку | `PermissionRequestHandler.handleRequest` |
+| Разбор вопроса упал | `cancelled` и диагностика `error` | `PermissionRequestHandler.handleRequest` |
+| Тот же id вопроса пришёл дважды | второй игнорируется | `PermissionRequestHandler._handled` |
+| Запрос разрешения дошёл уже после обрыва | вопрос не появляется, ответа агенту нет, в журнале `event_ignored` с `kind: permission_request` | `PermissionRequestHandler.handleRequest` |
+| Человек ответил позже обрыва или замены соединения | `respond` падает с `permission request is not pending`, ответ никуда не уходит | `PermissionRequestHandler.dropPending`, `respond` |
+| Человек выбрал вариант, которого нет в запросе | исключение `permission option is not available for this request` | `PermissionRequestHandler._requireOption` |
+| Отмена хода при ожидающем вопросе | `session/cancel`, затем `cancelled` на каждый вопрос без ответа | `cancelTurn` |
+| Второе решение, пока первое отправляется, или решение после начала отмены | `permission request is not pending`, ответ не отправляется | `PermissionRequestHandler.respond` |
+| Вопрос пришёл, пока отправляется `session/cancel` | одобрение создаётся и после перехода в `cancelling` получает `cancelled`; если `session/cancel` не ушёл, человек может ответить | `cancelTurn` |
+| Клиент без порта файлов или терминала | `-32603` «… is not supported by this client.» | `FsRequestHandler`, `TerminalRequestHandler` |
 | Путь или `cwd` вне папки, символическая ссылка внутри папки наружу | вне — `-32602`; ссылка не раскрывается и проходит: проверка лексическая | `resolveWithinWorkingDirectory` ([глава 03](03-agent-requests-fs-terminal.md#что-проверка-не-покрывает)) |
 | Соединение закрыто, процессы терминалов ещё живы | `TerminalRequestHandler._killAll`: `SIGTERM` процессу и потомкам, общий срок 2 с, затем `SIGKILL` выжившим; агент ответа не получит | `_transitionConnection`, `dispose` |
-| Ответ на `terminal/wait_for_exit` отправляется одновременно с ответом на `terminal/kill` по stdio | запись второго ответа в `stdin` агента может упасть `sendFailed`, клиент отвечает `-32603`; воспроизводилось в отмене `exec` ([пример](../../codelab_agent_core/doc/algorithms/execution-sides.md#пример-4-отмена-во-время-exec)) | `codelab_acp_transports`: `StdioAcpTransport.send` |
+| Клиент отправляет несколько сообщений по stdio одновременно | они пишутся в `stdin` агента по очереди, в порядке отправки. `sendFailed` — только если запись не удалась или соединение сбоит; обработчик `terminal/*` и `fs/*` тогда пробует ответить `-32603`, и эта отправка тоже может не пройти | `codelab_acp_transports`: `StdioAcpTransport.send` ([устройство](../../codelab_acp_transports/doc/01-design.md#stdioacptransport-клиент-запускает-агента)) |
 | Команда терминала видит секреты клиента | `Process.start` без `includeParentEnvironment: false`: процесс получает всё окружение клиента, включая `CODELAB_SECRET_*` и `*_API_KEY` | `codelab_client_io`: `IoTerminalProcessRunner.start` ([пределы секретов](../../codelab_agent_core/doc/algorithms/secrets.md)) |
 
 ## Параметры

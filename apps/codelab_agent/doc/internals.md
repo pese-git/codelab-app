@@ -151,7 +151,7 @@ Usage: codelab-agent secret set|delete|list|migrate
 2. заголовок `Authorization` повторён или не равен `Bearer <token>` (сравнение за постоянное время, `_sameBytes`) — `401` с `WWW-Authenticate: Bearer realm="codelab-agent"` и `serve.ws.unauthorized`; присланный и верный токен в лог не пишутся;
 3. upgrade — `serve.ws.connected` и `server.serve(WebSocketServerAcpTransport(socket))` без ожидания: каждое подключение — отдельное соединение одного сервера.
 
-Путь запроса не проверяется. Остановка: `serve.stop`, закрытие слушающего сокета, отмена подписки на запросы, `http.close(force: true)`, `host.shutdown()`. Шаги выполняет `ShutdownSteps`: сбой одного не отменяет следующие.
+Путь запроса не проверяется. Остановка: `serve.stop`, закрытие слушающего сокета, отмена подписки на запросы, `http.close(force: true)`, `host.shutdown()`. Затем сервер отменяет подписку на сигналы. `ShutdownSteps` записывает в `serve.shutdown.failed` имя каждого неудавшегося шага и класс ошибки, выполняет оставшиеся шаги и сообщает о первой ошибке через `HostShutdownException`.
 
 Слушающий сокет обёрнут в `GuardedServerSocket`. `HttpServer` настраивает принятый сокет без `try`, и клиент, сразу сбросивший соединение, иначе завершал бы процесс. Теперь закрывается только этот сокет, а в лог идёт `serve.ws.accept_failed`. Ошибка разбора запроса тоже касается только своего клиента: `400` и `serve.ws.request_failed`. Если закрылся сам слушающий сокет, агент пишет `serve.ws.listen_failed` и останавливается с кодом `1`: без порта он бесполезен.
 

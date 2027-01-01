@@ -250,6 +250,28 @@ void main() {
     expect(replacement.sentMessages, isEmpty);
   });
 
+  // approval-safety «Запрос разрешения после обрыва соединения»: `emitEvent`,
+  // потому что после `fail` фейк не принимает входящие кадры.
+  test('a permission request after a connection loss does not resume the '
+      'turn', () async {
+    final replacement = await interruptTurn();
+    await load(replacement);
+    replacement.emitEvent(
+      const AcpTransportEvent.failure(
+        AcpTransportException(
+          code: AcpTransportErrorCode.protocolViolation,
+          message: 'bad frame',
+        ),
+      ),
+    );
+    replacement.emitInbound(_permissionRequest(id: 77));
+    await _pump();
+
+    expect(current().activeTurn, isNull);
+    expect(current().turns.expand((turn) => turn.approvals.values), isEmpty);
+    expect(replacement.sentMessages, isEmpty);
+  });
+
   test(
     'a reused RPC id cannot apply a stale approval after reconnect',
     () async {
