@@ -355,6 +355,7 @@ warning: ~/demo/home/config.yaml:5:5: providers.gw.api_key_secret: secret codela
 | `secrets.file.refused` | warning (раз на процесс и путь) | `file_secret_store.dart` | `path`, `reason`, `mode` или `removed` |
 | `secrets.client.fallback` | warning | `client_secret_access.dart` | `backend`, `reason` |
 | `session.quarantined` | warning | `jsonl_session_store.dart` | `session_id`, `lines`, `truncated` |
+| `session.torn_line.dropped` | warning | `jsonl_session_store.dart` | `session_id`, `bytes` |
 | `session.leaf.healed` | warning | `jsonl_session_store.dart` | `session_id`, `from`, `to` |
 | `session.index.ignored` | debug | `jsonl_session_store.dart` | `path` |
 | `model.last_used.ignored` | warning | `last_model_file.dart` | `path`, `reason` |

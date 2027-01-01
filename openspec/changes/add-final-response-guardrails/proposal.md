@@ -58,7 +58,7 @@
 ## Impact
 
 - **Пакеты** (ADR-0002):
-  - `codelab_agent_core`: `lib/src/loop/final_checks.dart` (новый), `loop/agent_loop.dart` (заметка `Revise` в транскрипте, сброс `held`, `toolOutcomes`), `loop/loop_config.dart` (`TurnInfo.toolOutcomes`), `loop/agent_events.dart` (`LoopNudgeReason.finalCheck`), `session/user_words.dart` (значение `nudge` `final_check`), `runtime/agent_runtime.dart` (сборка хука корня), `config/schema.dart`, `config/core_config.dart`, `config/trust.dart`, `config/settings_registry.dart`;
+  - `codelab_agent_core`: `lib/src/loop/final_checks.dart` (новый), `loop/agent_loop.dart` (заметка `Revise` в транскрипте, сброс `held`, `toolOutcomes`), `loop/loop_config.dart` (`TurnInfo.toolOutcomes`), `loop/agent_events.dart` (`LoopNudgeReason.finalCheck`), `session/user_words.dart` (значение `nudge` `final_check`), `runtime/root_session_builder.dart` (сборка хука корня), `config/schema.dart`, `config/core_config.dart`, `config/trust.dart`, `config/settings_registry.dart`;
   - `codelab_agent_acp`: `event_projection.dart` (`turnResponse`);
   - `codelab_client_acp`: итог хода `PromptTurn.held`;
   - `codelab_client_core`: проекция транскрипта, `ResponseHeldReason`;

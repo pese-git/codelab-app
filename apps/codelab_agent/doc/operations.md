@@ -261,8 +261,10 @@ codelab-agent: defaults: agent.default_model: no model is configured; add a prov
 | `serve.ws.request_failed` | запрос не разобран (например, повторный заголовок `Upgrade`), клиент получил `400`; поля `remote` и `error_class` |
 | `serve.ws.listen_failed` | слушающий сокет закрылся сам, порт потерян; поле `error_class`, если была ошибка. Агент останавливается с кодом `1` |
 | `serve.ws.unauthorized` | отклонён upgrade без верного токена |
-| `serve.ws.upgrade_failed`, `serve.ws.connection_failed` | сбой подключения клиента |
+| `serve.ws.upgrade_failed`, `serve.ws.connection_failed` | сбой подключения клиента; у `connection_failed` — `error_class`, текст только у ошибок транспорта ACP |
+| `serve.stdio.failed` | сбой соединения `--stdio`, код выхода `1`; `error_class` и текст — как у `serve.ws.connection_failed` |
 | `serve.stop` | остановка; поле `exit_code` |
+| `serve.shutdown.failed` | шаг остановки завершился ошибкой, остальные шаги выполнены; поля `error_class` и `step`: у хоста — `server`, `runtime`, `config_source`, `http`; у `--ws` — `socket`, `requests`, `http_server`, `signals`; у `--stdio` — `transport`, `signals`, `stdout`; процесс выходит с кодом `1`, даже если `serve.stop` записал другой `exit_code` |
 | `serve.config.invalid`, `serve.usage`, `serve.failed` | ошибка конфигурации, использования, неожиданный сбой |
 
 Диагностика:
@@ -303,7 +305,7 @@ codelab-agent: defaults: agent.default_model: no model is configured; add a prov
 | Код | Значение | Что делать |
 |---|---|---|
 | `0` | `--stdio`: клиент закрыл stdin, агент завершился штатно; подкоманда выполнена | — |
-| `1` | неожиданный сбой `serve` (`serve.failed`, `serve.stdio.failed`); не удалось открыть порт (`serve.ws.bind_failed`) или порт потерян во время работы (`serve.ws.listen_failed`); `config check` нашёл ошибки; ошибка хранилища в `secret` | смотреть stderr и файл лога |
+| `1` | неожиданный сбой `serve` (`serve.failed`, `serve.stdio.failed`), в том числе ошибка при остановке, даже по сигналу (`serve.shutdown.failed`); не удалось открыть порт (`serve.ws.bind_failed`) или порт потерян во время работы (`serve.ws.listen_failed`); `config check` нашёл ошибки; ошибка хранилища в `secret` | смотреть stderr и файл лога |
 | `64` | ошибка использования: неверный или несовместимый флаг, нет транспорта или токена `--ws`, недопустимый корень, короткий токен или внешний адрес с `--ws --local-exec`, невалидная конфигурация, неоткрываемый файл лога, ошибка в `CODELAB_HOME`, рабочий каталог не поддерживается (UNC) | исправить команду или конфигурацию; сообщение — в stderr |
 | `130` | остановка по `SIGINT` (Ctrl+C) | — |
 | `143` | остановка по `SIGTERM` (на Windows не обрабатывается) | — |

@@ -426,7 +426,7 @@ final class ProjectFilesLoader implements ProjectFilesSource, SkillFilesSource {
   /// лексическая форма (UNC, недопустимый сегмент), попадает в список как есть
   /// и получает диагностику `unresolved_root` (D6 «Ошибка `realpath`»,
   /// change `unify-host-paths`). Исключение здесь было бы fail-open:
-  /// `_PhaseFailed` рантайма превратился бы в `_SkillsLoad.none`, и сессия
+  /// `PhaseFailed` рантайма превратился бы в `SessionSkills.none`, и сессия
   /// открылась бы вовсе без корней навыков под защитой PERM-11. Хост при сборке
   /// такой элемент не пропускает (`agentConfigPathsFor` →
   /// `ConfigUsageException`), так что сюда он доходит только у сессии другой

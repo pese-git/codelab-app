@@ -244,8 +244,8 @@ final class ConfigCommands {
          seam: writeSeam,
        );
 
-  /// Как `_projectFilesTimeout` рантайма (D14 change `add-agent-project-files`): `check` показывает то, что
-  /// увидит сессия.
+  /// Как `_phaseTimeout` загрузчика `SessionExtensionsLoader` ядра (D14 change
+  /// `add-agent-project-files`): `check` показывает то, что увидит сессия.
   static const _defaultTimeout = Duration(seconds: 5);
 
   final ProjectFilesSource? _projectFiles;

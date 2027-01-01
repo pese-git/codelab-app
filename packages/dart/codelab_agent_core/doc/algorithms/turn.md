@@ -24,7 +24,7 @@
 
 ## Участники
 
-Схема показывает, кто кого вызывает и кто видит события. Подписчик у `Agent.emit` один — `_Session._onEvent`: он пишет событие в журнал и публикует его в `AgentSession.events` через `_publish`; на `events` подписан мост ACP.
+Схема показывает, кто кого вызывает и кто видит события. Подписчик у `Agent.emit` один — `RootSession._onEvent`: он пишет событие в журнал и публикует его в `AgentSession.events` через `_publish`; на `events` подписан мост ACP.
 
 ```mermaid
 sequenceDiagram
@@ -51,7 +51,7 @@ sequenceDiagram
 
 ## Псевдокод
 
-Алгоритм состоит из четырёх уровней: ACP-мост, `_Session.prompt`, `runAgentLoop` / `_Turn.run`, `_request` и `_runBatch`. Запись Dart-подобная; комментарии `//` указывают место в коде. Порядок шагов совпадает с кодом, лишние детали (логи, защитные проверки) опущены.
+Алгоритм состоит из четырёх уровней: ACP-мост, `RootSession.prompt`, `runAgentLoop` / `_Turn.run`, `_request` и `_runBatch`. Запись Dart-подобная; комментарии `//` указывают место в коде. Порядок шагов совпадает с кодом, лишние детали (логи, защитные проверки) опущены.
 
 ### Уровень 1: ACP-мост
 
@@ -93,38 +93,42 @@ C2. switch ended.reason:
         failed     -> throw AcpRequestError(-32603, data.codelab {errorClass, message, retryable})
 ```
 
-### Уровень 2: `_Session.prompt`
+### Уровень 2: `RootSession.prompt`
 
 ```text
-// agent_runtime.dart: _Session.prompt
-P1.  if _compaction.background != null: await его       // фоновое сжатие afterTurn прошлого хода
+// root_session.dart: RootSession.prompt
+     call = _builtin.match(content)                      // встроенная или неизвестная слэш-команда
+     // P1–P2 повторяются, пока ждать есть чего
+P1.  if compaction.background != null: await его        // фоновое сжатие afterTurn прошлого хода
          отмена cancel во время ожидания -> cancelBackground: сжатие прерывается, ход идёт с отменённым токеном
-P2.  while _mcpUpdates.work != null: await его           // смена MCP-серверов кончается до хода (D11)
+P2.  while mcpUpdates.work: await его                    // смена MCP-серверов кончается до хода (D11)
+     если call == null и слот свободен: await options.work   // смены режима, модели, усилия, агента
 P3.  if _closed:                                         // закрыли или удалили, пока ждали P1–P2
          throw StateError('the session is closed')       // событий хода нет
-     if _agent.isRunning || _builtinRunning:             // слот хода занят
+     if loopAgent.isRunning || _builtin.isRunning:       // слот хода занят
          throw StateError('a turn is already running')   // LOOP-10
-P4.  if call = _matchBuiltin(content):                   // встроенная или неизвестная слэш-команда
-         return _runBuiltin(call, content, cancel)      // без модели; см. «Встроенные команды»
+P4.  if call != null:
+         return _builtin.run(call, content, cancel)      // без модели; см. «Встроенные команды»
 P5.  _policy.clearTurnGrants()                           // разрешения «на ход» не переходят в новый ход
      _subagents?.beginTurn()
      _tools.approvalWait.reset()
 P6.  _refreshSettings()                                  // budget.* и compaction.* со следующего хода (CFG-16)
-P7.  _ended = null; _agentPending = false
-     _flushPendingPolicyMode()
-     _applyMcpUpdate()                                   // набор MCP-инструментов меняется только между ходами
-P8.  cancel?.onCancel.then(_agent.abort(cancel.reason))  // токен вызывающего отменяет ход
-P9.  message = _expandCommand(content)                   // навык /skill:, затем шаблон; иначе UserMessage(content)
-P9a. leading = уведомления о фоновых задачах из JobManager, ещё не переданные в steer
+P7.  _ended = null
+     options.beginTurn()                                 // SessionOptions: отложенный режим политики и набор агента вступают в силу;
+                                                         // набор MCP-инструментов меняется только между ходами
+P8.  cancel?.onCancel.then(loopAgent.abort(cancel.reason))  // токен вызывающего отменяет ход
+P9.  message = promptExpander.expand(content)            // навык /skill:, затем шаблон; иначе UserMessage(content)
+P9a. leading = _jobNotices?.takeLeading() ?? []          // уведомления о фоновых задачах, ещё не переданные в steer
      // (JobNoticeOrigin(jobId)); каждое встаёт в транскрипт ДО слов пользователя,
      // со своим origin, и не входит в TurnStarted.input (D8)
 P10. try:
-         await _agent.prompt([message], leading: leading)   // уровень 3
+         await loopAgent.prompt([message], leading: leading)  // уровень 3
      finally:
-         _mcpUpdates.startPending()                      // отложенная смена MCP-серверов, пришедшая во время хода
+         _jobNotices?.releaseUndelivered(leading)        // не записанное ходом снова ждёт следующего prompt() (D8)
+         mcpUpdates.startPending()                       // отложенная смена MCP-серверов, пришедшая во время хода
 P11. ended = _ended!                                     // событие TurnEnded, сохранённое _publish
 P12. if !_closed and ended.reason in {completed, maxTokens}:
-         _compaction.afterTurn()                         // оценка выше порога -> сжатие в фоне
+         compaction.afterTurn()                          // оценка выше порога -> сжатие в фоне
 P13. return TurnResult(reason, usage, budgetExceeded, held, subagentUsage)   // поля TurnEnded
 
 // agent.dart: Agent.prompt
@@ -140,8 +144,9 @@ G3. try:
         await _tail                                       // все подписчики обработали все события
     finally: _turn = null; завершить waitForIdle
 
-// agent_runtime.dart: _Session._onEvent — первый и главный подписчик Agent.emit
-E1. await _writer.handle(event)                // запись в журнал раньше любой публикации (SES-8)
+// root_session.dart: RootSession._onEvent — первый и главный подписчик Agent.emit
+E1. await writer.handle(event)                 // запись в журнал раньше любой публикации (SES-8)
+    _jobNotices?.acknowledge(event)            // уведомление о задаче попало в транскрипт -> снять с очереди (D8)
 E2. _publish(event)                            // _turn.add, _live.add; для TurnEnded — _ended = event
 E3. if event is TurnEnded: await _afterTurn()  // автоматический заголовок: SessionTitleChanged
 ```
@@ -323,18 +328,18 @@ flowchart TD
 
 ### Слот хода и встроенные команды (P1–P4)
 
-**P1–P2. Ожидание фоновой работы.** Сжатие после прошлого хода (`SessionCompaction.afterTurn`, P12) и смена MCP-серверов идут в фоне. Новый ход ждёт их, иначе набор инструментов или транскрипт поменялись бы посреди хода. Отмена `prompt` во время ожидания прерывает само сжатие; ожидание смены MCP-серверов она не сокращает. Ожидание не считается занятым слотом: ход в это время ещё не начался. Поэтому сессию в это время можно закрыть или удалить, и P3 после ожидания проверяет `_closed`: начатый ход уже никто не отменил бы.
+**P1–P2. Ожидание фоновой работы.** Сжатие после прошлого хода (`SessionCompaction.afterTurn`, P12) и смена MCP-серверов идут в фоне. Новый ход ждёт их, иначе набор инструментов или транскрипт поменялись бы посреди хода. Так же ход модели ждёт смены режима, модели, усилия и агента, вызванные раньше него: иначе первый шаг после выбора агента с `mode: plan` решался бы по прежнему режиму. Ошибка такой смены уходит её вызывающему, ход она не останавливает. Встроенная команда этих смен не ждёт: шагов хода и инструментов она не исполняет, свою смену ставит в ту же очередь и сразу занимает слот, чтобы её можно было отменить. Отмена `prompt` во время ожидания прерывает само сжатие; остальные ожидания она не сокращает. Ожидание не считается занятым слотом: ход в это время ещё не начался. Поэтому сессию в это время можно закрыть или удалить, и P3 после ожидания проверяет `_closed`: начатый ход уже никто не отменил бы.
 
-**P3. Слот.** Слот занят, если идёт ход модели (`_agent.isRunning`) или встроенная команда (`_builtinRunning`). Проверка и занятие слота не разделены `await`: в `_runBuiltin` флаг `_builtinRunning` ставится синхронно, в `Agent.prompt` — `_turn`. Поэтому два одновременных `prompt` не пройдут оба (`LOOP-10`).
+**P3. Слот.** Слот занят, если идёт ход модели (`loopAgent.isRunning`) или встроенная команда (`SessionBuiltinTurn.isRunning`). Проверка и занятие слота не разделены `await`: в `SessionBuiltinTurn.run` флаг ставится синхронно, в `Agent.prompt` — `_turn`. Поэтому два одновременных `prompt` не пройдут оба (`LOOP-10`).
 
-**P4. Встроенные команды.** `_matchBuiltin` берёт первый текстовый блок и спрашивает `BuiltinCommands.match`. Порядок разбора:
+**P4. Встроенные команды.** Их ведёт `SessionBuiltinTurn` (`runtime/session_builtin_turn.dart`). `match` берёт первый текстовый блок и спрашивает `BuiltinCommands.match`. Порядок разбора:
 
 1. текст не начинается с `/` или слово после `/` содержит недопустимые символы (`/usr/bin/foo`) — это не команда, промпт идёт модели;
 2. слово совпало с объявленной в сессии встроенной командой (`compact`, `mode`, `model`, `status`, `usage`, `help`; `config` и `mcp` — только если объявлены хостом, `compact` — только при включённом сжатии) — команда;
 3. слово совпало с именем шаблона или с существующим навыком `skill:<имя>` — не встроенная, дальше её раскроет P9;
 4. иначе — неизвестная команда (`UnknownCall`): ответ «неизвестная команда», модель текст не видит.
 
-`_runBuiltin` публикует `TurnStarted`, одно сообщение агента (`MessageStarted`, `MessageDelta`, `MessageEnded`) и `TurnEnded` мимо цикла и мимо писателя журнала: промпт и ответ команды в журнал не пишутся. Команды, которые меняют состояние (`compact`, `mode`, `model`), пишут свои записи (`compaction`, `mode_change`, `model_change`) сами и всегда доводятся до конца. Остальные при отмене сразу завершаются `cancelled`. Сбой команды — `AgentError(hook)` и `TurnEnded(failed)`. Исключение: `/compact` с исходом `CompactionFailed` даёт `BuiltinTurnFailed`, то есть `TurnEnded(failed)` без `AgentError(hook)`: `AgentError(compaction)` к этому моменту уже отправил компактор. В конце `_drainSubscribers` даёт подписчикам получить события до возврата `prompt`: иначе мост ACP ответил бы на `session/prompt` раньше, чем увидел `TurnEnded` (`ACP-3`).
+`SessionBuiltinTurn.run` публикует `TurnStarted`, одно сообщение агента (`MessageStarted`, `MessageDelta`, `MessageEnded`) и `TurnEnded` мимо цикла и мимо писателя журнала: промпт и ответ команды в журнал не пишутся. Команды, которые меняют состояние (`compact`, `mode`, `model`, `rename`), пишут свои записи (`compaction`, `mode_change`, `model_change`, `session_info`) сами и всегда доводятся до конца. Остальные при отмене сразу завершаются `cancelled`. Сбой команды — `AgentError(hook)` и `TurnEnded(failed)`. Исключение: `/compact` с исходом `CompactionFailed` даёт `BuiltinTurnFailed`, то есть `TurnEnded(failed)` без `AgentError(hook)`: `AgentError(compaction)` к этому моменту уже отправил компактор. В конце `_drainSubscribers` даёт подписчикам получить события до возврата `prompt`: иначе мост ACP ответил бы на `session/prompt` раньше, чем увидел `TurnEnded` (`ACP-3`).
 
 ### Подготовка хода (P5–P9)
 
@@ -346,10 +351,10 @@ flowchart TD
 
 **P8.** Токен вызывающего связывается с агентом: его отмена вызывает `Agent.abort(reason)` и отменяет токен хода.
 
-**P9. Раскрытие команд.** `_expandCommand` разбирает только первый текстовый блок. Порядок такой:
+**P9. Раскрытие команд.** `SessionPromptExpander.expand` (`runtime/session_prompt_expander.dart`) разбирает только первый текстовый блок. Порядок такой:
 
 1. `/skill:<имя> <аргументы>` — навык с `user-invocable`: подставляется полный текст навыка или короткая строка повтора, если такой навык уже активен;
-2. `/<имя> <аргументы>` — шаблон из `_templates`: `expandCommand` подставляет `$1`, `$2`, `$ARGUMENTS` в тело шаблона; функция чистая и ничего не исполняет;
+2. `/<имя> <аргументы>` — шаблон сессии: `expandCommand` подставляет `$1`, `$2`, `$ARGUMENTS` в тело шаблона; функция чистая и ничего не исполняет;
 3. иначе — `UserMessage(content)` как есть.
 
 Развёрнутый текст ставится первым, остальные блоки (например, картинки) идут за ним в исходном порядке. Исходную команду запоминает `SessionWriter.noteCommand`: запись `message` получит поле `command` с источником, именем и сырыми аргументами. Раскрытие идёт до записи в журнал, поэтому ACP, встроенный режим и CLI ведут себя одинаково. В лог идут имя, источник и размер аргументов в байтах, но не сами аргументы: там мог быть секрет (§16).
@@ -358,7 +363,7 @@ flowchart TD
 
 `Agent` хранит транскрипт между ходами и ведёт единую очередь событий. Цикл получает копию транскрипта (`_Turn._transcript`), `Agent` забирает результат после возврата: `out.history` заменяет транскрипт (после аварийного сжатия), `out.added` дописывается. Транскрипт после хода — это история плюс добавленное, а не старая история плюс все сообщения хода (`LOOP-7`).
 
-`Agent.emit` цепляет доставку к `_tail`: следующее событие не уходит, пока все подписчики не обработали предыдущее. Цикл ждёт каждый `emit` (`LOOP-2`). Первый подписчик — `_Session._onEvent`. Он сначала пишет событие в журнал, потом публикует (E1–E2), поэтому запись всегда опережает любого другого подписчика: мост ACP не покажет клиенту то, чего нет в журнале (`SES-8`).
+`Agent.emit` цепляет доставку к `_tail`: следующее событие не уходит, пока все подписчики не обработали предыдущее. Цикл ждёт каждый `emit` (`LOOP-2`). Первый подписчик — `RootSession._onEvent`. Он сначала пишет событие в журнал, потом публикует (E1–E2), поэтому запись всегда опережает любого другого подписчика: мост ACP не покажет клиенту то, чего нет в журнале (`SES-8`).
 
 ### Начало хода и условие продолжения (L1–L8)
 
@@ -410,7 +415,7 @@ flowchart TD
 
 **L21. Финальный гейт.** Хук `beforeFinalResponse` вернул бы `Accept`, `Revise(note)` (ещё один шаг с заметкой, не больше `maxResponseRevisions` = 2 раз) или `Hold(reason)` (в `TurnEnded.held` попадёт причина). В рантайме хук не регистрируется, поэтому гейт всегда `Accept` (`LOOP-13`). Ветки `Revise` и `Hold` в рантайме недостижимы.
 
-**L22. `prepareNextStep`.** Хук стоит на границе шага после `StepEnded`. Сессия подключает `_takeStepUpdate`: он возвращает `StepUpdate` с новой моделью (после `session/set_config_option` посреди хода), набором инструментов и системным промптом (после обновления MCP или смены агента) или `null`. `_apply` ставит их, и следующий запрос идёт с новыми значениями. Идущий запрос не прерывается. `StepEnded` публикуется до хука, поэтому смена модели видна в `ContextFill` только со следующего шага.
+**L22. `prepareNextStep`.** Хук стоит на границе шага после `StepEnded`. Сессия подключает `SessionOptions.takeStepUpdate`: он возвращает `StepUpdate` с новой моделью (после `session/set_config_option` посреди хода), набором инструментов и системным промптом (после обновления MCP или смены агента) или `null`. `_apply` ставит их, и следующий запрос идёт с новыми значениями. Идущий запрос не прерывается. `StepEnded` публикуется до хука, поэтому смена модели видна в `ContextFill` только со следующего шага.
 
 **L23–L24.** Отмену проверяют ещё раз на границе шага, затем опрашивают steering. Если опрос принёс ввод, цикл возвращается в L7 с `newInput = true` и делает ещё один шаг.
 
@@ -418,7 +423,7 @@ flowchart TD
 
 | Возможность цикла | Подключена в рантайме |
 |---|---|
-| `prepareNextStep` | да, `_takeStepUpdate` |
+| `prepareNextStep` | да, `SessionOptions.takeStepUpdate` |
 | `estimateTokens`, `emergencyCompact` | да, при включённой capability `compaction` |
 | `contextEstimator` | да, всегда |
 | `steering`, `followUp` | очереди `Agent` передаются в цикл, но `Agent.steer` и `Agent.followUp` из рантайма и ACP не вызываются: очереди всегда пусты |
@@ -557,7 +562,7 @@ SessionTitleChanged
 
 `TurnResult(reason: cancelled, usage: input 120 / output 15)`. Путь отмены:
 
-1. `session.cancel()` вызывает `_agent.abort(UserCancel())`, токен хода отменяется (`Agent.abort`).
+1. `session.cancel()` вызывает `loopAgent.abort(UserCancel())`, токен хода отменяется (`Agent.abort`).
 2. Сценарная модель ждала `cancel.onCancel`; получив отмену, она закрывает поток ответом `aborted`. Настоящая функция модели закрывает HTTP-запрос.
 3. `_consume` возвращает сообщение с `stopReason: aborted`. Частичный текст `Partial answer` остаётся в транскрипте и журнале.
 4. L14: для `aborted` `AgentError` не публикуется. `StepEnded` идёт без результатов, `_step` растёт до 2, причина — `_failureReason` → `_cancelledReason` → `cancelled` (отмена не от `StorageFailure`).
@@ -570,11 +575,11 @@ SessionTitleChanged
 
 | Ситуация | Что делает алгоритм | Где в коде |
 |---|---|---|
-| Второй `prompt` во время хода | `StateError('a turn is already running')`; через ACP — `-32602` с `turnActive`, лог `acp.prompt.rejected` | `_Session.prompt` (P3), `Agent.prompt`, `_sessionPrompt` |
-| Встроенная команда | исполняется под тем же слотом, без модели и без записи промпта; ход — `TurnStarted`, сообщение, `TurnEnded` | `_matchBuiltin`, `_runBuiltin` |
-| Неизвестная слэш-команда | ответ «неизвестная команда», модель текст не видит; в лог — только число байт слова | `BuiltinCommands.match`, `_runBuiltin` |
-| `session/cancel` во время встроенной команды | команда без состояния — сразу `TurnEnded(cancelled)` без текста; `compact`, `mode`, `model` ждут свою работу и отвечают по факту | `_runBuiltin`, `_cancelBuiltin` |
-| Шаблон команды | раскрывается до записи в журнал; запись получает `command` | `_expandCommand`, `SessionWriter.noteCommand` |
+| Второй `prompt` во время хода | `StateError('a turn is already running')`; через ACP — `-32602` с `turnActive`, лог `acp.prompt.rejected` | `RootSession.prompt` (P3), `Agent.prompt`, `_sessionPrompt` |
+| Встроенная команда | исполняется под тем же слотом, без модели и без записи промпта; ход — `TurnStarted`, сообщение, `TurnEnded` | `SessionBuiltinTurn.match`, `run` |
+| Неизвестная слэш-команда | ответ «неизвестная команда», модель текст не видит; в лог — только число байт слова | `BuiltinCommands.match`, `SessionBuiltinTurn.run` |
+| `session/cancel` во время встроенной команды | команда без состояния — сразу `TurnEnded(cancelled)` без текста; `compact`, `mode`, `model`, `rename` ждут свою работу и отвечают по факту | `SessionBuiltinTurn.run`, `cancel` |
+| Шаблон команды | раскрывается до записи в журнал; запись получает `command` | `SessionPromptExpander.expand`, `SessionWriter.noteCommand` |
 | Бюджет исчерпан | перед следующим запросом; `completed` + `budgetExceeded`; ACP — `max_turn_requests` | `_budgetExceeded` (L9), `turnResponse` |
 | Отмена до запроса | `TurnEnded(cancelled)` без нового `StepStarted` | L10, L23 |
 | Отмена во время запроса | ответ `aborted`, `StepEnded` без результатов, `cancelled` | L14, `_failureReason` |
@@ -591,11 +596,12 @@ SessionTitleChanged
 | Пустой ответ модели | подсказка и ещё шаг; после `emptyResponseRetries` повторов — видимая заметка и конец хода | L20, `_appendNudge`, `_appendEmptyNote` |
 | Исключение в хуке или подписчике | `AgentError(hook)`, `failed`; `TurnEnded` выходит всегда | L26 |
 | Сбой записи журнала | отмена токена `StorageFailure`, `AgentError(storage)`, ход `failed`, запись прекращается до следующего хода | `_guard`, `_onStorageFailure`, `_cancelledReason` |
-| Смена модели во время хода | запоминается как `_pendingModel`, применяется после `StepEnded` | `_apply`, `_takeStepUpdate` (L22) |
+| Смена модели во время хода | запоминается как `_pendingModel`, применяется после `StepEnded` | `SessionOptions._apply`, `takeStepUpdate` (L22) |
 | Смена MCP-серверов во время хода | откладывается до `TurnEnded`, затем `SessionMcpUpdates.startPending` | `setMcpServers`, P10 |
+| `prompt` вызван сразу после `setAgent`, `setMode`, `setModel` или `setEffort` | ход начинается после конца смены, она действует с первого шага | `SessionOptions.work`, P2 |
 | Сжатие после хода идёт, пришёл новый `prompt` | `prompt` ждёт конца сжатия | P1 |
 | Клиент отменил `prompt`, который ждёт сжатие | сжатие прерывается без записи, ход сразу заканчивается `cancelled` без запроса к модели; сообщение остаётся в журнале, сжатие повторится после следующего удачного хода | P1 |
-| Сессию закрыли или удалили, пока `prompt` ждал сжатие или смену MCP-серверов | `StateError`, ход не начинается, записей и событий нет; ACP — `-32002`, после `session/cancel` — `cancelled` | P3, B4 |
+| Сессию закрыли или удалили, пока `prompt` ждал сжатие, смену MCP-серверов, режима, модели или агента | `StateError`, ход не начинается, записей и событий нет; ACP — `-32002`, после `session/cancel` — `cancelled` | P3, B4 |
 | Ход закончился `failed`, `refused` или `cancelled` | сжатие после хода не запускается | P12 |
 | `close()` вызван в конце хода, до возврата `prompt()` | сжатие после хода не запускается: отменить его было бы некому | P12 |
 | Сбой фонового сжатия после хода | лог `compaction.failed`, `AgentError(compaction)`; ход уже завершён | `session_compaction.dart`: `_runBackground` |
@@ -632,4 +638,4 @@ SessionTitleChanged
 - [`context.md`](context.md), [`tool-call.md`](tool-call.md) — соседние алгоритмы.
 - [`usage.md`](usage.md) — как usage шагов и потомков складывается в `TurnEnded.usage` и уходит клиенту.
 - Нормы: [`agent-loop`](../../../../../openspec/specs/agent-loop/spec.md), [`agent-cancellation`](../../../../../openspec/specs/agent-cancellation/spec.md), [`agent-sessions`](../../../../../openspec/specs/agent-sessions/spec.md), [`agent-slash-commands`](../../../../../openspec/specs/agent-slash-commands/spec.md).
-- Исходный код: [`agent_loop.dart`](../../lib/src/loop/agent_loop.dart), [`agent.dart`](../../lib/src/loop/agent.dart), [`agent_runtime.dart`](../../lib/src/runtime/agent_runtime.dart), [`session_writer.dart`](../../lib/src/session/session_writer.dart); сторона ACP — [`codelab_agent_acp`](../../../codelab_agent_acp/README.md).
+- Исходный код: [`agent_loop.dart`](../../lib/src/loop/agent_loop.dart), [`agent.dart`](../../lib/src/loop/agent.dart), [`root_session.dart`](../../lib/src/runtime/root_session.dart), [`session_writer.dart`](../../lib/src/session/session_writer.dart); сторона ACP — [`codelab_agent_acp`](../../../codelab_agent_acp/README.md).

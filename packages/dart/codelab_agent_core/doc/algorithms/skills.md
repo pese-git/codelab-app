@@ -52,7 +52,7 @@ flowchart TD
     cat -->|"тот же снимок"| sub["субагент"]
 ```
 
-`session/new` и `session/load` проходят одну и ту же дорогу `_open`, поэтому у загруженной сессии каталог строится заново (уровень 10).
+`session/new` и `session/load` проходят одну и ту же дорогу `RootSessionBuilder.build`, поэтому у загруженной сессии каталог строится заново (уровень 10).
 
 ## Псевдокод
 
@@ -61,36 +61,37 @@ flowchart TD
 ### Уровень 1. Открытие сессии: читаем и проверяем навыки
 
 ```text
-// runtime/agent_runtime.dart: AgentRuntime._open
-O1. loaded = await Future.wait([_loadProjectFiles(...), _loadSkills(...)])   // параллельно; у навыков свой таймер
-O2. skills = loaded[1].catalog
-// runtime/agent_runtime.dart: _open → _sessionEnv
+// runtime/root_session_builder.dart: RootSessionBuilder.build
+O1. (project, skillsLoad) = await SessionExtensionsLoader(...).load()
+        // _loadProjectFiles и _loadSkills параллельно; у навыков свой таймер
+O2. skills = skillsLoad.catalog
+// runtime/root_session_builder.dart: build → _sessionEnv
 O3. readOnlyRoots = hostFiles == null ? [] : skills.readOnlyRoots(canonicalCwd)
         // каталоги навыков вне рабочей папки: только чтение   (SKL-9)
 O4. env = BoundedEnv.wrap(baseEnv, cwd, readOnlyRoots: readOnlyRoots, ...)
-// runtime/agent_runtime.dart: _open → _registerSkillTools
+// runtime/root_session_builder.dart: build → _registerSkillTools
 O5. if skills.modelVisible.isNotEmpty:
-        registry.register(SkillTool(skills, sessionId, activeSkills: () => session._activeSkills()))
+        registry.register(SkillTool(skills, sessionId, activeSkills: () => session.promptExpander.activeSkills()))
                                                                   // нет видимых навыков → нет инструмента   (SKL-5)
 O6. if skills.skills.isNotEmpty and registry.lookup('read') is ReadTool:
         registry.register(ReadTool(skills: skills, root: canonicalCwd))   // вывод внутри каталога навыка не огораживается
-// runtime/session_jobs.dart: registerSessionJobs (зовёт _open)
+// runtime/session_jobs.dart: registerSessionJobs (зовёт RootSessionBuilder.build)
 O6a. if readOnlyRoots.isNotEmpty and registry.lookup('exec') is ExecTool:
         registry.register(ExecTool(readOnlyRoots: readOnlyRoots, execInReadOnlyRoots: execOnHost))
                                                       // exec получает каталоги навыков; cwd в них — только на машине агента (SKL-9)
-// runtime/agent_runtime.dart: AgentRuntime._open
-O7. configPaths = _sessionConfigPaths(skillsLoad)     // корни и каталоги навыков — защищённые пути   (PERM-11)
+// runtime/root_session_builder.dart: RootSessionBuilder.build
+O7. configPaths = skillsLoad.configPaths(services)    // корни и каталоги навыков — защищённые пути   (PERM-11)
 O8. systemPrompt = composeSystemPrompt(PromptInputs(..., skills: skills.modelVisible,
                                                     skillsCatalogMaxChars: settings.skills.catalogMaxChars))
-O9. session = _Session(..., skills: skills, skillsConfig: settings.skills,
-                       commands: [...builtin, ...templates, ...skillSlashCommands(skills)])
+O9. session = RootSession(..., skills: skills, skillsConfig: settings.skills,
+                          commands: [...builtin, ...templates, ...skillSlashCommands(skills)])
 
-// runtime/agent_runtime.dart: AgentRuntime._loadSkills
+// runtime/session_extensions_loader.dart: SessionExtensionsLoader._loadSkills
 S1. source = services.skillFiles
     if source == null or not profile.isOn(HostCapability.skills) or not settings.skills.enabled:
-        return _SkillsLoad.none                       // пустой каталог, порт не вызван   (SKL-5, HOST-4)
+        return SessionSkills.none                      // пустой каталог, порт не вызван   (SKL-5, HOST-4)
 S2. projectTrusted = cwdResolved and settings.trustedProjects.any(samePath(root, canonicalCwd))
-S3. phase = await _boundedPhase(cancel, run: source.loadSkills(SkillFilesQuery(
+S3. phase = await _boundedPhase(source.loadSkills(SkillFilesQuery(
         cwd: canonicalCwd, projectTrusted, extraRoots: settings.skills.extraRoots, cancel)))
 S4. switch phase:
         timeout (5 с) → диагностика `timeout` в лог; return none
@@ -104,7 +105,7 @@ S7. лог info skills.loaded(count, names, project: projectTrusted)
 S8. if catalog.modelVisible.isNotEmpty:
         e = skillsCatalogEntries(catalog.modelVisible, settings.skills.catalogMaxChars)
         if e.shortened + e.omitted > 0: лог warning skills.catalog.truncated(shortened, omitted)
-S9. return _SkillsLoad(catalog, files.sessionRoots)
+S9. return SessionSkills(catalog, files.sessionRoots)
 ```
 
 Шаги `O1`–`O9` идут в таком порядке в коде. Инструменты, зависящие от снимка (`O5`, `O6`), регистрируются раньше `agent` и MCP: `register` заменяет одноимённый инструмент на месте, порядок схем (а с ним кэш промпта) не меняется.
@@ -293,25 +294,25 @@ B6. если файлов больше 50 (`companionsTruncated`): строка 
 ### Уровень 6. Вызов навыка пользователем: `/skill:<имя> <ввод>`
 
 ```text
-// runtime/agent_runtime.dart: _Session.prompt → _matchBuiltin → _expandCommand
-U1. if _matchBuiltin(content) is call:                // BuiltinCommands.match, порядок D8:
-        return _runBuiltin(call, ...)                 //   встроенная → шаблон → `skill:` → неизвестная
+// runtime/root_session.dart: RootSession.prompt → SessionBuiltinTurn.match → SessionPromptExpander.expand
+U1. if _builtin.match(content) is call:               // BuiltinCommands.match, порядок D8:
+        return _builtin.run(call, ...)                //   встроенная → шаблон → `skill:` → неизвестная
         // `skill:<имя>` существующего вызываемого навыка match пропускает (null); неизвестное имя
         // (или навык с `user-invocable: false`) при `skills.skills.isNotEmpty` даёт UnknownCall:
         //   ответ `Unknown skill: <имя>. Run /help to list commands.`, ход без запроса к модели, в журнал не пишется
-U2. message = _expandCommand(content)                 // разбирается только первый текстовый блок
+U2. message = promptExpander.expand(content)          // разбирается только первый текстовый блок
 
-// runtime/agent_runtime.dart: _Session._expandSkill(typed)
+// runtime/session_prompt_expander.dart: SessionPromptExpander._expandSkill(typed)
 X1. line = parseCommandLine(typed); if line == null or not line.word.startsWith('skill:'): return null
 X2. skill = skills.skill(line.word без префикса); if skill == null or not skill.userInvocable: return null
 X3. invocation = invokeSkill(skill, line.raw)
-X4. repeated = _activeSkills().any(a.name == skill.name and a.full and a.content == invocation.content)
+X4. repeated = activeSkills().any(a.name == skill.name and a.full and a.content == invocation.content)
 X5. лог info skill.activated(name, via: command, repeated)
     лог info command.expanded(name, source: skill, args_bytes)        // аргументы в лог не идут
 X6. return (text: repeated ? invocation.repeat : invocation.full,
             command: CommandRef(source: 'skill', name: skill.name, args: line.raw))
-U3. UserMessage([TextContent(expanded.text), ...остальные блоки]); _writer.noteCommand(message, command)
-U4. await _agent.prompt([message])                    // дальше обычный ход
+U3. UserMessage([TextContent(expanded.text), ...остальные блоки]); writer.noteCommand(message, command)
+U4. await loopAgent.prompt([message])                 // дальше обычный ход
 
 // skills/skill_invocation.dart: invokeSkill(skill, raw)
 I1. r = substitutePlaceholders(skill.body, raw, splitArguments(raw))   // $1, $2, $ARGUMENTS…; один проход (SKL-8)
@@ -431,7 +432,7 @@ G1. ChildSessionSpec(tools: selectChildTools(parentTools: parent.tools(), type, 
 G2. в selectChildTools:  'skill' входит, только если skills != null and type.allowsTool('skill')
                          // ребёнок берёт инструменты из набора родителя на шаге ∩ набор типа   (SUB-1)
 
-// runtime/agent_runtime.dart: сборка дочерней сессии
+// runtime/child_session_builder.dart: ChildSessionBuilder.create
 G3. каталог ребёнка — тот же неизменяемый снимок родителя; второй загрузки нет
 G4. SkillTool ребёнка = SkillTool(skills, sessionId: childId, activeSkills: () => activeSkills(writer.snapshot, skills, settings.skills))
         // повтор считается по журналу ребёнка; активные навыки родителя ребёнок не наследует
@@ -443,14 +444,14 @@ G5. системный промпт ребёнка собирается тем �
 
 ### Уровень 10. Обновление каталога
 
-Каталог строится только в `_open`. Другого места нет.
+Каталог строится только в `RootSessionBuilder.build`. Другого места нет.
 
 | Событие | Что происходит с каталогом |
 |---|---|
-| `session/new` | `_open` читает навыки через порт и строит новый снимок |
-| `session/load` | `_open` строит снимок заново по текущим файлам. Старые записи журнала проверяются на совпадение с новым снимком (`activeSkills`, отпечаток `compaction.skills`) |
+| `session/new` | `RootSessionBuilder.build` читает навыки через порт и строит новый снимок |
+| `session/load` | `RootSessionBuilder.build` строит снимок заново по текущим файлам. Старые записи журнала проверяются на совпадение с новым снимком (`activeSkills`, отпечаток `compaction.skills`) |
 | Правка `SKILL.md` при живой сессии | Снимок не меняется до закрытия сессии (SKL-4). Новое тело увидит новая сессия или `session/load` |
-| `/config reload` (`reloadConfig`) | Каталог и бюджеты живой сессии не меняются: `_Session.skillsConfig` — снимок значений при открытии. Новые значения `skills.*` действуют на сессии, открытые после перезагрузки |
+| `/config reload` (`reloadConfig`) | Каталог и бюджеты живой сессии не меняются: `RootSession.skillsConfig` — снимок значений при открытии. Новые значения `skills.*` действуют на сессии, открытые после перезагрузки |
 | Смена набора MCP | К навыкам отношения не имеет; набор схем меняется на границе шага ([`mcp.md`](mcp.md)), схема `skill` остаётся |
 
 Пока сессия жива, список команд `skill:*` тоже не меняется, и `available_commands_update` после `session/new` повторно не рассылается.
@@ -675,13 +676,13 @@ This skill's own files (…) are relative to its directory; …
 
 | Ситуация | Что делает алгоритм | Где в коде |
 |---|---|---|
-| Нет порта `skillFiles` или `skills.enabled: false` | Каталог пустой, порт не вызывается; capability `skills` не сужается | `AgentRuntime._loadSkills`, `build_agent_core.dart` |
+| Нет порта `skillFiles` или `skills.enabled: false` | Каталог пустой, порт не вызывается; capability `skills` не сужается | `SessionExtensionsLoader._loadSkills`, `build_agent_core.dart` |
 | Профиль хоста с `skills: off` | Нет секции каталога, инструмента и команд `skill:*` | `HostProfile`, `composeSystemPrompt` |
 | Проект не в `trusted_projects` | Корни проекта не читаются (`untrusted_project`, info); относительные `extra_roots` тоже; пользовательские корни читаются | `skillRootPlan`, `ProjectFilesLoader._skillRoots` |
 | Проект без раскрытого `realpath` | Считается недоверенным | `_loadSkills` |
 | `skills.extra_roots` в `config.yaml` проекта | Отбрасывается; из `config.local.yaml` читается только у доверенного проекта | `trust.dart`, [глава 09](../09-config-prompts-commands.md) |
 | Недоверенный проект пишет `skills.enabled: true` поверх `false` | Игнорируется, остаётся запрет пользователя; `skills.disabled` объединяется; числовые ключи только уменьшаются | `_lowerSkills` в `config/trust.dart` |
-| Чтение навыков дольше 5 с | Сессия без навыков, диагностика `timeout` | `_boundedPhase`, `_projectFilesTimeout` |
+| Чтение навыков дольше 5 с | Сессия без навыков, диагностика `timeout` | `SessionExtensionsLoader._boundedPhase`, `_phaseTimeout` |
 | Порт бросил исключение | Сессия без навыков, диагностика `unexpected` с типом исключения | `_loadSkills` |
 | Сессию закрыли во время чтения | `CancelledException`, результат выбрасывается | `_boundedPhase` |
 | Корень навыков — ссылка наружу своей области | `outside_root`, корень не читается | `_readSkillRoot` |
@@ -707,8 +708,8 @@ This skill's own files (…) are relative to its directory; …
 | Тело навыка содержит `</skill>` | Заменяется на `<\/skill>`, блок не закрывается | `escapeSkillTags` |
 | Файлов навыка больше 50 | Перечислены 50, затем `[more files not listed]` | `ProjectFilesLoader._companions`, `renderSkillBlock` |
 | Повторный `skill` для активного навыка | Строка повтора вместо тела | `SkillTool.execute`, `activeSkills` |
-| Повторная команда с другим вводом при тексте с подстановкой | Тело другое, блок вставляется заново | `invokeSkill`, `_expandSkill` |
-| Повторная команда с тем же текстом | Строка повтора и хвост `ARGUMENTS:` | `_expandSkill` |
+| Повторная команда с другим вводом при тексте с подстановкой | Тело другое, блок вставляется заново | `invokeSkill`, `SessionPromptExpander` |
+| Повторная команда с тем же текстом | Строка повтора и хвост `ARGUMENTS:` | `SessionPromptExpander` |
 | `/skill:<имя>` неизвестного навыка или навыка с `user-invocable: false` | `Unknown skill: …`, без запроса к модели и без записи в журнал | `BuiltinCommands.match` |
 | `/skill:<имя>` при пустом каталоге | Ответ `Unknown command: /skill:<имя>…`: ветки `skill:` нет | `skillBranch`, `BuiltinCommands.match` |
 | Скрыт `permissions.tools.skill: deny` или `permissions.deny skill:<имя>` | Навык не в `modelVisible`; команда остаётся | `parseSkills` |
@@ -749,7 +750,7 @@ This skill's own files (…) are relative to its directory; …
 
 | Константа | Значение | Где |
 |---|---|---|
-| Таймаут чтения навыков | 5 с | `_projectFilesTimeout` в `agent_runtime.dart` |
+| Таймаут чтения навыков | 5 с | `_phaseTimeout` в `session_extensions_loader.dart` |
 | Подкаталогов в одном корне | 1000 | `ProjectFilesLoader.maxSkillEntries` |
 | Размер `SKILL.md` | 128 КиБ | `maxSkillFileBytes` |
 | Размер тела | 64 КиБ | `_maxBodyBytes` в `skill_catalog.dart` |

@@ -49,7 +49,7 @@
 Порядок внутри `prompt`:
 
 1. Состояние хода сбрасывается: `_turnEnded = false`, `_closed.clear()`, `_failure`, `_ended`, `_cancelRequested`, `_turnMoved`. `_closed` чистится именно здесь: id вызова `agent` может повториться в новом ходе (ветки, импорт журнала), и потомки нового вызова не должны отбрасываться.
-2. Если с прошлой смены модели осталась заметка `_effortNote`, она уходит первым `agent_message_chunk` хода.
+2. `_runTurn` дожидается смен настроек, присланных раньше запроса (`_configQueue`): ядро знает только о той, что до него дошла. Ход уже считается идущим, `turnActive` и `session/cancel` действуют. Затем, если со смены модели осталась заметка `_effortNote`, она уходит первым `agent_message_chunk` хода.
 3. Ход запускается в фоне. Если `AgentSession.prompt` бросает исключение, а не завершает ход через `TurnEnded`, пишется `acp.turn.failed {session_id}` и ошибка идёт в ответ как `-32603 Internal error`. Исключение — сессия, которую закрыли или удалили до начала хода (`TurnStarted` не приходил), пока ядро ждало фоновое сжатие или смену MCP-серверов: в лог идёт `acp.prompt.rejected` с `reason: sessionClosed`, ответ — `-32002 Session not found`. Если перед этим пришёл `session/cancel`, ответ в любом случае `cancelled` (ACP-5). Если `prompt` вернулся, а `TurnEnded` не пришёл, `_finishTurn` пишет `acp.turn.failed` и завершает ход `StateError('the turn ended without TurnEnded')` — тоже `Internal error`, а после `session/cancel` — `cancelled`.
 4. Ответ строит `turnResponse` ([глава 3](03-projection-and-client-requests.md#итог-хода)).
 5. В `finally` `_turn = null`; если смена настроек придержала кадры, мост ждёт `_configQueue`, и они уходят до ответа на `session/prompt` (ACP-3).
@@ -106,6 +106,7 @@ a2c {"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}
 
 - `_queued` ставит запросы смены в очередь `_configQueue`: не больше одного клиентского запроса за раз. Ошибка запроса очередь не останавливает.
 - `_clientChange` перед вызовом ядра включает `_clientChangeActive`. Кадры `config_option_update` от `ModeChanged` с `changeId` попадают в `_heldConfigUpdates` по `changeId`, а не в очередь.
+- Если ядро вернуло ошибку, мост ждёт один оборот цикла событий: режим мог смениться, хотя запись в журнал не удалась, и `current_mode_update` должен уйти до ответа с ошибкой. `config_option_update` тогда тоже уходит: ответ с ошибкой опций не несёт.
 - `changeId` своего вызова мост узнаёт только из результата ядра (`ConfigChangeResult.changeId`). Если смена изменила режим, мост ждёт эха (`_echoWaiters`), чтобы `current_mode_update` уже стоял в очереди перед ответом.
 - В `finally` придержанные кадры чужих смен уходят клиенту, а кадр с `changeId` своего запроса отбрасывается.
 - `setEffort` проходит только через `_queued`: смена уровня рассуждения не эмитит `ModeChanged`.

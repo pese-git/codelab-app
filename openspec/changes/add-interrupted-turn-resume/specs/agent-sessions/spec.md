@@ -100,7 +100,6 @@
 |---|---|---|
 | `MessageEnded` (user, assistant) | `message`; у служебных сообщений — `origin` из `MessageStarted.origin` (у хода `/continue` — `turn_resume`) | нет |
 | `MessageEnded` (toolResult) | `message` с `outcome`, `diff`, `toolMeta` вызова | да |
-| `ModeChanged` | `mode_change` | нет |
 | `TaskListChanged` | `task` из `change` (только в журнале корневой сессии); при `change.op == restore` — ничего: состояние выводится из ветки (TSK-1) | нет |
 | `SubagentStarted` | `subagent` со `status: running` | да |
 | `SubagentFinished` | итоговая `subagent` со `status`, `failure`, `report`, `usage` | да |
@@ -119,7 +118,9 @@
 
 Отмена причинами `ShutdownCancel` и `ConnectionLost` `stopMark` НЕ SHALL давать. `TurnEnded` встроенных команд и `TurnEnded`, собранный вне цикла, `stopMark` НЕ SHALL иметь.
 
-Ошибка записи SHALL давать лог `session.append.failed`, `AgentError(cls: storage, retrying: false)` и `TurnEnded(failed)`: ход, который нельзя сохранить, не продолжается (design.md change `add-agent-core-sessions-and-compaction`, D4).
+`mode_change` по событию НЕ SHALL писаться: её пишет смена режима до публикации `ModeChanged` (требование «Запись смены режима»).
+
+Ошибка записи по событию SHALL давать лог `session.append.failed`, `AgentError(cls: storage, retrying: false)` и `TurnEnded(failed)`: ход, который нельзя сохранить, не продолжается (design.md change `add-agent-core-sessions-and-compaction`, D4).
 
 #### Scenario: Побайтово одинаковый журнал
 - **WHEN** один сценарий с вызовами `read`, `edit`, `task_create` и `agent` дважды выполняется на `FakeClock` и `SequentialIdGenerator`

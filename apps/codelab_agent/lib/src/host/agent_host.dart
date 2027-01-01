@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
@@ -12,7 +13,9 @@ import 'package:http/http.dart' as http;
 import 'package:meta/meta.dart';
 
 import '../cli/serve_args.dart';
+import 'host_shutdown_exception.dart';
 import 'serve_config.dart';
+import 'shutdown_steps.dart';
 
 /// Версия бинаря в `agentInfo` ответа `initialize`.
 const agentVersion = '0.1.1';
@@ -509,21 +512,24 @@ final class AgentHost {
   /// Безопасное завершение (§13.10): ходы отменяются и ждутся не дольше
   /// [grace], соединения закрываются, общий HTTP-клиент хоста (провайдер LLM
   /// и streamable HTTP MCP-серверов) освобождается после закрытия сессий.
+  ///
+  /// Сбой одного шага не отменяет следующие: иначе ошибка сервера оставила бы
+  /// без владельца сессии рантайма и процессы их MCP-серверов. Каждый сбой
+  /// пишется в `serve.shutdown.failed` (шаг и класс ошибки, без её текста),
+  /// о первом [shutdown] сообщает в конце через [HostShutdownException].
   Future<void> shutdown({Duration grace = const Duration(seconds: 5)}) async {
+    final steps = ShutdownSteps(_logger);
     for (final server in _servers) {
-      await server.shutdown(grace: grace);
+      await steps.run('server', () => server.shutdown(grace: grace));
     }
     _servers.clear();
-    await core.runtime.dispose();
+    await steps.run('runtime', core.runtime.dispose);
     // Источник закрывается ПОСЛЕ `runtime.dispose()`: рантайм владеет подпиской
     // на `changes` и отменяет её сам; закрытый раньше источник оборвал бы
-    // перезагрузку, идущую во время остановки (D7, D13). Закрытие не должно
-    // помешать освободить HTTP-клиент.
-    try {
-      await _source?.close();
-    } finally {
-      _httpClient.close();
-    }
+    // перезагрузку, идущую во время остановки (D7, D13).
+    await steps.run('config_source', () => _source?.close());
+    await steps.run('http', _httpClient.close);
+    steps.throwIfFailed();
   }
 }
 

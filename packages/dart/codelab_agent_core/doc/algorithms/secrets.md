@@ -238,7 +238,7 @@ env(variable, purpose) -> SecretLookup                      // api_key_env
   3. лог secrets.lookup, если режим отладки
 
 invalidate()
-  // вызывает перезагрузка конфигурации (core/runtime/agent_runtime.dart, шаг 6)
+  // вызывает перезагрузка конфигурации (core/runtime/config_reloader.dart, шаг 6)
   1. поколение += 1; очистить кэш и _inflight
   2. чтение, начатое в старом поколении, отдаёт значение своим вызывающим, но в кэш не кладёт
 ```

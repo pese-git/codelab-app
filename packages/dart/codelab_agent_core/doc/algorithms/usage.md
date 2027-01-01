@@ -171,7 +171,7 @@ B6. SessionWriter на TurnEnded: store.flush                                 //
 ```text
 V1. spawn(spec): дочерняя сессия со своим циклом
       onOwnUsage:    own => handle.ownUsage = own; nested?.ownUsage = own
-      subagentUsage: () => nested.childrenUsage                              // внуки; core/runtime/agent_runtime.dart: сборка ребёнка
+      subagentUsage: () => nested.childrenUsage                              // внуки; core/runtime/child_session_builder.dart: ChildSessionBuilder.create
 V2. handle.usageNow = finalUsage ?? ownUsage + childManager.childrenUsage    // core/subagents/subagent_manager.dart: _Handle.usageNow
       childrenUsage родителя = сумма usageNow по хэндлам хода                // subagent_manager.dart: childrenUsage
 V3. _buildReport: если у ребёнка есть TurnEnded -> handle.finalUsage = ended.usage   // свой + внуки; subagent_manager.dart: _buildReport

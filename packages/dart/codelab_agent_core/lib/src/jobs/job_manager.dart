@@ -80,13 +80,13 @@ import 'terminal_poller.dart';
 /// [maxRunning] обходился бы. [closeAll] отпускает все кольца и очищает
 /// список.
 ///
-/// Как использовать: `_Session` создаёт менеджер при открытии сессии с
-/// включённым фоновым режимом, кладёт в `ToolServices.jobs` и зовёт
-/// [closeAll] в `close()`. `ExecTool` до `spawn` спрашивает [startRefusal],
-/// после `spawn` отдаёт процесс в [start]. Переход состояния — синхронная
-/// проверка «ещё `running`?» и смена состояния до первого `await`: первый
-/// переход выигрывает любую гонку (D4, CON-005). Логгер приходит уже связанным
-/// с `session_id` (`BoundLogger`, D4, «Логи пишет менеджер»).
+/// Как использовать: `RootSessionBuilder` создаёт менеджер при открытии сессии
+/// с включённым фоновым режимом и кладёт в `ToolServices.jobs`; [closeAll]
+/// зовёт `RootSession.close()`. `ExecTool` до `spawn` спрашивает
+/// [startRefusal], после `spawn` отдаёт процесс в [start]. Переход состояния —
+/// синхронная проверка «ещё `running`?» и смена состояния до первого `await`:
+/// первый переход выигрывает любую гонку (D4, CON-005). Логгер приходит уже
+/// связанным с `session_id` (`BoundLogger`, D4, «Логи пишет менеджер»).
 final class JobManager {
   JobManager({
     required Clock clock,

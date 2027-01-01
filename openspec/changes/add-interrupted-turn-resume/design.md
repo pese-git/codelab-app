@@ -22,7 +22,7 @@
   - `LoadSessionResponse` уже несёт `_meta` (`session.dart`, `allowedKeys: {'modes', 'configOptions', '_meta'}`).
 - **Отсоединение.** `SessionBridge.detach`/`reattach`/`resume` (`codelab_agent_acp/lib/src/session_bridge.dart`) переподключают идущий ход в пределах `detachGrace`. По `TurnEnded` новому соединению уходит `session_info_update` с `_meta.codelab.turnEnded` (§13.5, шаг 9).
   - `apps/codelab_agent/lib/src/host/agent_host.dart` и `codelab_embedded/lib/src/assemble.dart` задают `detachGrace: Duration.zero`. Причина — change `cancel-turn-on-ws-disconnect`, D1: клиент не читает `turnEnded`, а ход без клиента не исполняет `fs/*` и `terminal/*`.
-- **Причина отмены теряется по дороге в журнал.** Отмена `session/cancel` идёт так: `SessionBridge.cancel()` → `AgentSession.cancel()` → `_agent.abort(const UserCancel())` (`agent_runtime.dart`, `cancel`). Той же цепочкой с `UserCancel` идут ещё два случая:
+- **Причина отмены теряется по дороге в журнал.** Отмена `session/cancel` идёт так: `SessionBridge.cancel()` → `AgentSession.cancel()` → `loopAgent.abort(const UserCancel())` (`root_session.dart`, `cancel`). Той же цепочкой с `UserCancel` идут ещё два случая:
   - истечение grace — `_expire` → `cancel()`; при grace 0 это закрытие любого транспорта: EOF stdin, закрытый WebSocket, закрытие `InProcessAcpLink` встроенного агента при выходе из desktop или CLI;
   - `AcpAgentServer.shutdown()` по `SIGTERM` — цикл `bridge.cancel()` по мостам.
 
@@ -34,9 +34,9 @@
   - Критический шаблон спрашивает человека без `allow_always` в любом режиме с человеком, а в `autopilot` и без gate отклоняет вызов (PERM-9; `policy.dart`, `_ask`: `gate == null` → `Denied('no approval interface is available')`). У `_ask` уже есть параметр `criticalLabel`.
   - Клиент выделяет такой вопрос по `_meta.codelab.critical` (acp-client-kit «Одобрения привязаны к вызову»). Headless `--approve allow-all` отклоняет его (cli-headless «Политика одобрений headless»).
   - Аргументы перед решением приводятся валидатором (`tools/validator.dart`, `_coerce`), а журнал хранит аргументы модели как есть.
-  - Потомки получают свою `PermissionPolicy` (`agent_runtime.dart`, `childPolicy`).
+  - Потомки получают свою `PermissionPolicy` (`child_session_builder.dart`, `childPolicy`).
 - **Гонки.**
-  - REV-34 (issue #513): в `_sessionLoad` между `await _runtime.loadSession(...)` и `_server._sessions[id] = bridge` второй `session/load` того же id открывает второй `_Session`.
+  - REV-34 (issue #513): в `_sessionLoad` между `await _runtime.loadSession(...)` и `_server._sessions[id] = bridge` второй `session/load` того же id открывает второй `RootSession`.
   - REV-36 (issue #515): блокировки писателя между процессами нет, ключи `sessions.lease` и `sessions.read_only` объявлены без эффекта.
 - **Активные changes, пересекающиеся с этим.**
   - `add-agent-remote-exec` меняет `_sessionLoad`: владелец сессии (REV-35, `sessionNotOwned`) и корни папок (`admitJournalCwd`). Продолжение после разрыва он сознательно не берёт («Не входит»).
@@ -109,7 +109,7 @@
 - `reason: budget` — задан `budgetExceeded`, с видом лимита в `limit`;
 - отмена причинами `ShutdownCancel` и новой `ConnectionLost` (D3a) — `stopMark` нет.
 
-`SessionWriter` пишет `custom` `codelab.turn_stopped` (`data: {reason, limit?}`, `durable`) тогда и только тогда, когда у `TurnEnded` есть `stopMark`. Встроенные команды публикуют `TurnEnded(cancelled | failed)` сами (`agent_runtime.dart`, ветка встроенных команд), без `stopMark`. Поэтому отменённый или сорвавшийся `/compact` отметки не пишет и незавершённый ход не закрывает (S9 ревью). `TurnEnded`, собранный вне цикла (сбой до цикла), тоже без `stopMark`.
+`SessionWriter` пишет `custom` `codelab.turn_stopped` (`data: {reason, limit?}`, `durable`) тогда и только тогда, когда у `TurnEnded` есть `stopMark`. Встроенные команды публикуют `TurnEnded(cancelled | failed)` сами (`session_builtin_turn.dart`), без `stopMark`. Поэтому отменённый или сорвавшийся `/compact` отметки не пишет и незавершённый ход не закрывает (S9 ревью). `TurnEnded`, собранный вне цикла (сбой до цикла), тоже без `stopMark`.
 
 **D3a. Причина отмены.**
 
@@ -171,7 +171,7 @@ Forward compatibility:
      - без gate — существующий отказ `no approval interface is available` (S6 ревью).
    - **Снятие элемента (S3 ревью).** Одно разрешение человека снимает **одно** вхождение пары. Отказ вхождение не снимает: после отказа повтор того же вызова снова спрашивает человека. Иначе модель повторила бы вызов после отказа, и в `bypass` он прошёл бы молча. Два одинаковых вызова в одном параллельном пакете проверяются до снятия, поэтому оба спрашивают человека: одно «разрешить» не исполнит команду дважды.
    - **Срок жизни (S4 ревью, Q3 (б)).** Вхождение живёт до разрешения человека или до закрытия сессии. В первой редакции набор жил до конца первого хода цикла. Ревью показало дыру: если первый ход сразу отменён или упал до запроса к модели, следующее «продолжай» повторило бы `exec` в `bypass` без вопроса. Цена решения: совпадающий вызов в несвязанном позднем ходе спросит человека один раз. Это принято: безопасность — приоритет 1, а набор содержит только прерванные вызовы последнего хода.
-   - **Потомки (S8 ревью).** Набор принадлежит дереву сессии. `PermissionPolicy` потомков (`childPolicy` в `agent_runtime.dart`) получает тот же объект набора, и правило 3a действует на `decide` детей и внуков. Иначе модель обошла бы защиту, поручив повтор субагенту. Вопрос потомка идёт через gate корня, как прежде.
+   - **Потомки (S8 ревью).** Набор принадлежит дереву сессии. `PermissionPolicy` потомков (`childPolicy` в `child_session_builder.dart`) получает тот же объект набора, и правило 3a действует на `decide` детей и внуков. Иначе модель обошла бы защиту, поручив повтор субагенту. Вопрос потомка идёт через gate корня, как прежде.
 
 Почему в политике, а не хуком `beforeToolCall`: хук после политики может только заблокировать вызов, а хук до политики нарушил бы правило «проверка разрешений — первая» (§5.2, §7). Критический шаблон — прецедент.
 
@@ -203,7 +203,7 @@ Forward compatibility:
 
 ### D7. Конкуренция: REV-34 входит, REV-36 — нет
 
-- **REV-34 входит в change.** Без исправления два одновременных `session/load` дают два `_Session` над одним журналом: двойное лечение и `/continue` в обеих копиях.
+- **REV-34 входит в change.** Без исправления два одновременных `session/load` дают два `RootSession` над одним журналом: двойное лечение и `/continue` в обеих копиях.
   - Сервер держит карту `opening: Map<String, Future<SessionBridge>>` и кладёт туда `Future` открытия до первого `await` открытия.
   - Второй запрос сначала проходит все проверки, которые прошёл бы без резерва: `_checkCwd`, а при change `add-agent-remote-exec` — проверку корней и допуск папки журнала (`admitJournalCwd`). Только потом он ждёт `Future` и идёт по ветке уже открытой сессии: «сессия занята», `reattach`, `mcpServers`. Проверки нельзя пропустить, присоединившись к чужому открытию (S10 ревью).
   - Ошибка открытия снимает резерв, ждущий получает ту же ошибку.

@@ -96,13 +96,13 @@ sequenceDiagram
 
 Живая перезагрузка включается, если хост положил в `AgentCoreServices.config` порт `ConfigSource` (`FileConfigSource` в `codelab_agent_io`: наблюдатель файлов `ConfigWatcher` с debounce 300 мс и сравнением sha256, переход на опрос раз в `config.poll_interval`, если события каталога недоступны).
 
-`AgentRuntime.reloadConfig` (`lib/src/runtime/agent_runtime.dart`) работает так:
+`AgentRuntime.reloadConfig` передаёт работу `ConfigReloader` (`lib/src/runtime/config_reloader.dart`), который владеет применённым снимком. Перезагрузка идёт так:
 
 1. `ConfigSource.load` снова читает те же слои. Доверие закреплено на стартовом `initial.config.trustedProjects` (`pinnedTrustedProjects`): новое значение `trusted_projects` в файле не расширяет доверие до перезапуска.
 2. Невалидный конфиг — прежний снимок цел, клиентам ничего не уходит (CFG-15); итог `ConfigReloadOutcome.failed`.
 3. `planConfigReload` (`config_reload_plan.dart`) сравнивает `values` и делит ключи на применяемые (`changedKeys`) и отложенные до перезапуска (`restartRequiredKeys`). Отложены: ключи с `restartRequired` в реестре и ключи вне реестра; любая правка `permissions.*` и `trusted_projects`, в том числе ужесточение, ждёт перезапуска; смена группы «адрес и аутентификация» провайдера; новый stdio-сервер MCP. Это граница безопасности: смягчение прав и отправка секрета на другой адрес на лету не действуют.
 4. `CoreConfig.withDeferred` собирает снимок, подставляя прежние значения отложенных частей (`DeferredConfigParts`: имена серверов и идентификаторы провайдеров берутся из самих снимков, а не из разбора строк ключей). Затем `validateSnapshot` проверяет результат.
-5. Одна атомарная замена записи `_Applied` (снимок, `values`, функция модели, каталог). Между чтением и заменой нет `await`, поэтому «двойного снимка» не бывает. Живые сессии получают новые серверы MCP и список моделей; отложенное логируется `config.reload.restart_required`.
+5. Одна атомарная замена записи `AppliedConfig` (снимок, `values`, функция модели, каталог). Между чтением и заменой нет `await`, поэтому «двойного снимка» не бывает. Живые сессии получают новые серверы MCP и список моделей; отложенное логируется `config.reload.restart_required`.
 
 Итог для клиента — `ConfigApplyReport` (`applied`, `unchanged`, `failed`; списки ключей без значений). Бюджет и параметры сжатия сессия читает из применённого снимка на границе каждого хода, поэтому они действуют «со следующего хода» (CFG-16). `AgentRuntime.configStatus()` отдаёт `ConfigStatus`: время загрузки, источники, последнюю неудачу и ключи, ждущие перезапуска; его показывают `/config` и `codelab config`.
 
@@ -219,7 +219,7 @@ fvm dart run tool/gen_prompts.dart --check  # код выхода 1 при ра�
 
 Сообщение, начинающееся с `/`, может быть тремя вещами: встроенной командой, шаблоном пользователя или текстом для модели. Разбор строки — `parseCommandLine` (`command_line.dart`) — единственное место: слово команды (`^[A-Za-z0-9][A-Za-z0-9:_-]*$`) и остаток строки. `/usr/bin/foo` или ведущий пробел — не команда. Функция чистая: ничего не исполняет и не читает (SKL-8).
 
-Порядок решения в `AgentSession.prompt` (`lib/src/runtime/agent_runtime.dart`):
+Порядок решения в `AgentSession.prompt` (`lib/src/runtime/root_session.dart`):
 
 ```mermaid
 flowchart TD
@@ -233,7 +233,7 @@ flowchart TD
     tpl -->|"NotACommand"| raw["текст уходит модели как есть"]
 ```
 
-**Встроенные команды** — `BuiltinCommands` (`builtin_commands.dart`), один `switch` по имени. Исполняются без модели; тексты ответов фиксированы побайтово. Сессия публикует ответ как одно сообщение агента, ни промпт, ни ответ в журнал не пишутся, а записи состояния самой командой (`mode_change`, `model_change`, `compaction`) пишутся. Слот хода занят на всё время команды.
+**Встроенные команды** — `BuiltinCommands` (`builtin_commands.dart`), один `switch` по имени. Исполняются без модели; тексты ответов фиксированы побайтово. `SessionBuiltinTurn` (`lib/src/runtime/session_builtin_turn.dart`) ведёт слот хода, отмену и события: ответ публикуется как одно сообщение агента, ни промпт, ни ответ в журнал не пишутся, а записи состояния самой командой (`mode_change`, `model_change`, `compaction`) пишутся. Слот хода занят на всё время команды.
 
 | Команда | Что делает | Когда объявлена |
 |---|---|---|

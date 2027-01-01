@@ -742,6 +742,26 @@ void main() {
       expect(rig.logger.eventsOf('compaction.skipped'), hasLength(1));
     });
 
+    test('deleteSession во время команды: SessionBusy, журнал на месте; '
+        'после команды удаление проходит (DEL-2)', () async {
+      final rig = await _Rig.create();
+      final session = await rig.session();
+      rig.gate.arm((r) => r is ModeChangeRecord);
+      final command = rig.ask(session, '/mode plan');
+      await rig.gate.reached;
+
+      await expectLater(
+        rig.runtime.deleteSession('/proj', session.id),
+        throwsA(isA<SessionBusy>()),
+      );
+      rig.gate.release();
+      expect((await command).text, 'Mode: plan.');
+      expect(await rig.records(session), isNotEmpty);
+
+      await rig.runtime.deleteSession('/proj', session.id);
+      expect(rig.logger.eventsOf('session.delete'), hasLength(1));
+    });
+
     test('close() while /mode waits in the queue of changes behind a held '
         'client setMode: cancelled, no AgentError, no failed warning, no '
         'records after the close', () async {

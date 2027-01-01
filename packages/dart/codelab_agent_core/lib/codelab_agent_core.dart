@@ -146,9 +146,10 @@ export 'src/subagents/subagent_types.dart' show builtinSubagentTypes;
 export 'src/subagents/subagents_config.dart' show SubagentsConfig;
 export 'src/skills/skills_config.dart';
 export 'src/runtime/agent_runtime.dart'
-    show AgentRuntime, SessionCwdNotAdmitted, coreAgentVersion;
+    show AgentRuntime, SessionCwdNotAdmitted;
 export 'src/runtime/agent_session.dart';
 export 'src/runtime/config_reload.dart';
+export 'src/runtime/core_agent_info.dart' show coreAgentVersion;
 export 'src/runtime/session_actions.dart';
 export 'src/runtime/select_session_model.dart';
 export 'src/secrets/before_1_note.dart';

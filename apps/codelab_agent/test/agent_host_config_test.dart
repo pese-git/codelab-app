@@ -709,6 +709,64 @@ providers:
       expect(done, isTrue);
     });
 
+    // Почему: ошибка остановки сервера обрывала `shutdown` до
+    // `runtime.dispose()`, и сессии с MCP-серверами оставались без владельца.
+    test('a server that fails to stop does not keep the rest open', () async {
+      final path = writeConfig(providers);
+      final logger = RecordingLogger();
+      final client = _ClosableClient();
+      final host = await buildHost(
+        cwd: temp.path,
+        options(['--config', path]),
+        logger: logger,
+        httpClient: client,
+      );
+      final broken = InProcessAcpLink();
+      final served = expectLater(
+        host.createServer().serve(_FailingCloseTransport(broken.agent)),
+        throwsA(isA<StateError>()),
+      );
+      await broken.client.start();
+      final healthy = InProcessAcpLink();
+      unawaited(host.createServer().serve(healthy.agent));
+      await healthy.client.start();
+      final peer = AcpPeer(healthy.client);
+      await peer.openSession(temp.path);
+      var sourceClosed = false;
+      host.configSource!.changes.listen(
+        (_) {},
+        onDone: () => sourceClosed = true,
+      );
+
+      // Ошибка уходит в `serve.failed` целиком, поэтому текста исходной
+      // ошибки (в нём может быть путь) в ней нет.
+      await expectLater(
+        host.shutdown(grace: Duration.zero),
+        throwsA(
+          isA<HostShutdownException>().having(
+            (error) => '$error',
+            'text',
+            'HostShutdownException: server failed (StateError)',
+          ),
+        ),
+      );
+      await served;
+      await pumpEventQueue();
+
+      expect(healthy.agent.state, AcpTransportState.closed);
+      await expectLater(
+        host.core.runtime.createSession(SessionSpec(cwd: temp.path)),
+        throwsA(isA<CancelledException>()),
+        reason: 'the runtime is disposed',
+      );
+      expect(sourceClosed, isTrue);
+      expect(client.closed, isTrue);
+      final event = logger.eventsOf('serve.shutdown.failed').single;
+      expect(event.level, LogLevel.error);
+      expect(event.fields, {'step': 'server', 'error_class': 'StateError'});
+      expect(event.error, isNull);
+    });
+
     test('config.watch: false still gives a source (/config reload works) '
         'and it is closed after shutdown', () async {
       final path = writeConfig('${providers}config:\n  watch: false\n');
@@ -750,4 +808,44 @@ providers:
       expect(names, isNot(contains('config')));
     });
   });
+}
+
+/// HTTP-клиент, который помнит, что хост его закрыл.
+final class _ClosableClient extends http.BaseClient {
+  var closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) =>
+      throw StateError('no requests expected');
+
+  @override
+  void close() => closed = true;
+}
+
+/// Транспорт, который закрывается, но сообщает об ошибке.
+final class _FailingCloseTransport implements AcpTransport {
+  _FailingCloseTransport(this._inner);
+
+  final AcpTransport _inner;
+
+  @override
+  Stream<JsonRpcMessage> get inbound => _inner.inbound;
+
+  @override
+  Stream<AcpTransportEvent> get events => _inner.events;
+
+  @override
+  AcpTransportState get state => _inner.state;
+
+  @override
+  Future<void> start() => _inner.start();
+
+  @override
+  Future<void> send(JsonRpcMessage message) => _inner.send(message);
+
+  @override
+  Future<void> close({Duration? timeout}) async {
+    await _inner.close(timeout: timeout);
+    throw StateError('close failed: /secret/path');
+  }
 }

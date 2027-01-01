@@ -38,7 +38,7 @@ sequenceDiagram
 - **Конфигурация грузится до логов.** Уровень и файл лога берутся из слитых слоёв (`logSettings`), поэтому проблемы конфигурации пишутся уже в настроенный логгер.
 - **Невалидная конфигурация не доходит до сборки хоста.** `loaded.config == null` — `_reportInvalidConfig`: по строке на проблему в stderr, одно событие `serve.config.invalid` в логе, код `64`. `AgentHost.build` не вызывается, транспорт не открывается.
 - **Ошибки использования приходят из разных мест.** `parseCommandLine`, `parseServeResults`, `loadServeConfig` и `FileLogSink.open` бросают `UsageError`, который `run.dart` печатает в stderr: первые три — без логгера, а ошибка файла лога случается уже при сборке приёмников. `AgentHost.build` бросает его при готовом логгере, поэтому ошибка идёт событием `serve.usage`. Во всех случаях код `64`.
-- **Любое другое исключение `serve`** — `serve.failed` с ошибкой и стеком, код `1`. Подкоманды ловят исключения сами и печатают одну строку `codelab-agent: <команда> failed: <ТипИсключения>`, код `1`: текст исключения мог бы цитировать значение секрета.
+- **Любое другое исключение `serve`** — `serve.failed` с ошибкой и стеком, код `1`. Ошибка остановки приходит сюда как `HostShutdownException`: шаг и класс, без текста исходной ошибки, в котором может быть путь. Подкоманды ловят исключения сами и печатают одну строку `codelab-agent: <команда> failed: <ТипИсключения>`, код `1`: текст исключения мог бы цитировать значение секрета.
 - **`logger.close()` — в `finally`**: файл лога сбрасывается и закрывается при любом выходе.
 
 ## Разбор аргументов
@@ -141,7 +141,7 @@ Usage: codelab-agent secret set|delete|list|migrate
 
 ### `serveStdio`
 
-`lib/src/serve/serve_stdio.dart`. Создаёт `StdioServerAcpTransport` и сервер, подписывается на сигналы, пишет `serve.stdio.start` и запускает `server.serve(transport)`. Процесс завершается, когда сработало одно из трёх: `serve` закончился (клиент закрыл stdin — код `0`), `serve` упал (`serve.stdio.failed`, код `1`) или пришёл сигнал (`130` или `143`). Дальше: `serve.stop {exit_code}`, `host.shutdown()`, закрытие транспорта, сброс stdout.
+`lib/src/serve/serve_stdio.dart`. Создаёт `StdioServerAcpTransport` и сервер, подписывается на сигналы, пишет `serve.stdio.start` и запускает `server.serve(transport)`. Процесс завершается, когда сработало одно из трёх: `serve` закончился (клиент закрыл stdin — код `0`), `serve` упал (`serve.stdio.failed`, код `1`; запись делает `logServeFailure`: класс ошибки и стек, текст только у `AcpTransportException`) или пришёл сигнал (`130` или `143`). Дальше: `serve.stop {exit_code}`, `host.shutdown()`, закрытие транспорта, сброс stdout.
 
 ### `serveWs`
 
@@ -151,7 +151,7 @@ Usage: codelab-agent secret set|delete|list|migrate
 2. заголовок `Authorization` повторён или не равен `Bearer <token>` (сравнение за постоянное время, `_sameBytes`) — `401` с `WWW-Authenticate: Bearer realm="codelab-agent"` и `serve.ws.unauthorized`; присланный и верный токен в лог не пишутся;
 3. upgrade — `serve.ws.connected` и `server.serve(WebSocketServerAcpTransport(socket))` без ожидания: каждое подключение — отдельное соединение одного сервера.
 
-Путь запроса не проверяется. Остановка: `serve.stop`, закрытие слушающего сокета, отмена подписки на запросы, `http.close(force: true)`, `host.shutdown()`. Если шаг остановки завершается ошибкой, сервер записывает в `serve.shutdown.failed` имя шага и класс ошибки, выполняет оставшиеся шаги и сообщает о первой ошибке через `HostShutdownException`.
+Путь запроса не проверяется. Остановка: `serve.stop`, закрытие слушающего сокета, отмена подписки на запросы, `http.close(force: true)`, `host.shutdown()`. Затем сервер отменяет подписку на сигналы. `ShutdownSteps` записывает в `serve.shutdown.failed` имя каждого неудавшегося шага и класс ошибки, выполняет оставшиеся шаги и сообщает о первой ошибке через `HostShutdownException`.
 
 Слушающий сокет обёрнут в `GuardedServerSocket`. `HttpServer` настраивает принятый сокет без `try`, и клиент, сразу сбросивший соединение, иначе завершал бы процесс. Теперь закрывается только этот сокет, а в лог идёт `serve.ws.accept_failed`. Ошибка разбора запроса тоже касается только своего клиента: `400` и `serve.ws.request_failed`. Если закрылся сам слушающий сокет, агент пишет `serve.ws.listen_failed` и останавливается с кодом `1`: без порта он бесполезен.
 

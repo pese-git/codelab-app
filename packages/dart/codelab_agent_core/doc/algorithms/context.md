@@ -50,7 +50,7 @@ flowchart TD
 
 Промпт строит чистая функция `composeSystemPrompt(PromptInputs)` (`lib/src/prompts/compose.dart`). Одинаковые входы дают побайтово одинаковый текст (PR-3). Это нужно кэшу промптов провайдера: любое лишнее изменение в начале промпта обнуляет кэш всего запроса.
 
-Входы `PromptInputs` сессия собирает в `_systemPrompt` (`lib/src/runtime/agent_runtime.dart`):
+Входы `PromptInputs` сессия собирает в `composeSessionPrompt` (`lib/src/runtime/session_system_prompt.dart`):
 
 | Вход | Откуда берётся |
 |---|---|
@@ -64,7 +64,7 @@ flowchart TD
 | `agentProfile` | имя и тело (`AgentDefinition.prompt`) выбранного агента; `null` для агента `default` |
 | `subagent` | тип, тело типа и назначенный пункт списка задач; только у потомка |
 
-`projectContext` и каталог навыков читаются один раз, при открытии сессии, в ограниченной по времени фазе (`_boundedPhase`, обе фазы идут параллельно). Таймаут или сбой порта дают сессию без файлов проекта, но не ломают её. `assembleProjectContext` режет файлы по бюджету `tools.project_context.max_bytes`: берёт файлы с конца (самые частные), последний влезший усекает и ставит пометку `[file truncated: showing N of M bytes]`, остальные пропускает.
+`projectContext` и каталог навыков читаются один раз, при открытии сессии, в ограниченной по времени фазе (`SessionExtensionsLoader._boundedPhase`, обе фазы идут параллельно). Таймаут или сбой порта дают сессию без файлов проекта, но не ломают её. `assembleProjectContext` режет файлы по бюджету `tools.project_context.max_bytes`: берёт файлы с конца (самые частные), последний влезший усекает и ставит пометку `[file truncated: showing N of M bytes]`, остальные пропускает.
 
 #### Псевдокод
 
@@ -117,13 +117,13 @@ composeSystemPrompt(inputs) -> String                     // compose.dart: compo
 
 | Что случилось | Что делает сессия | Когда модель увидит | Где в коде |
 |---|---|---|---|
-| создание сессии | `_systemPrompt` при сборке `Agent` | первый ход | `agent_runtime.dart`: `_open` |
-| загрузка сессии | то же, затем `_restoreAgent` пересобирает промпт для агента из журнала | первый ход после загрузки | `loadSession`, `_restoreAgent` |
-| смена режима | `_applyMode` → `_compose(cwd, mode, агент)`; меняется только секция `modes.plan` | следующий ход | `_applyMode` |
-| смена агента | `_setAgentNow` → новые `tools` и `_compose`; во время хода ждёт границы шага | следующий ход или граница шага | `_setAgentNow`, `_takeStepUpdate` |
-| смена модели | промпт **не пересобирается**: в `PromptInputs` модели нет. Модель влияет на окно и на видимость инструмента `agent` (схемы) | следующий ход или граница шага | `_apply`, `_recheckSubagents` |
-| перезагрузка конфигурации | промпт не пересобирается; `compaction.*` и окно подхватываются с границы хода. Файлы проекта и навыки не перечитываются | граница хода | `_refreshSettings`, `_afterSettingsReloaded` |
-| изменение набора MCP | `_applyMcpUpdate` / `SessionMcpUpdates` (замена, ручное действие) → `_syncAgentTools`: `tools` и `_compose` (секция `mcp`) | граница шага; между ходами — перед ходом | `_applyMcpUpdate`, `_takeStepUpdate` |
+| создание сессии | `composeSessionPrompt` при сборке `Agent` | первый ход | `root_session_builder.dart`: `build` |
+| загрузка сессии | то же, затем `SessionOptions.restoreAgent` пересобирает промпт для агента из журнала | первый ход после загрузки | `loadSession`, `SessionOptions.restoreAgent` |
+| смена режима | `SessionOptions._applyMode` → `_compose(mode, агент)`; меняется только секция `modes.plan` | следующий ход | `SessionOptions._applyMode` |
+| смена агента | `SessionOptions._setAgentNow` → новые `tools` и `_compose`; во время хода ждёт границы шага | следующий ход или граница шага | `_setAgentNow`, `takeStepUpdate` |
+| смена модели | промпт **не пересобирается**: в `PromptInputs` модели нет. Модель влияет на окно и на видимость инструмента `agent` (схемы) | следующий ход или граница шага | `SessionOptions._apply`, `_recheckSubagents` |
+| перезагрузка конфигурации | промпт не пересобирается; `compaction.*` и окно подхватываются с границы хода. Файлы проекта и навыки не перечитываются | граница хода | `_refreshSettings`, `SessionOptions.afterSettingsReloaded` |
+| изменение набора MCP | `SessionOptions._applyMcpUpdate` / `SessionMcpUpdates` (замена, ручное действие) → `SessionOptions.syncTools`: `tools` и `_compose` (секция `mcp`) | граница шага; между ходами — перед ходом | `_applyMcpUpdate`, `takeStepUpdate` |
 
 Если нужное изменение пришло во время хода, оно не вмешивается в идущий запрос. Цикл хода берёт его на границе шага: `prepareNextStep` возвращает `StepUpdate` с моделью, схемами и промптом, а `_Turn._apply` подменяет `_context`. Пока набор инструментов не менялся, `StepUpdate.systemPrompt` пуст, и смена режима посреди хода доходит до модели только со следующего хода.
 
@@ -136,10 +136,10 @@ composeSystemPrompt(inputs) -> String                     // compose.dart: compo
 ```text
 loadSession(id)                                           // agent_runtime.dart: loadSession
   1. snapshot = store.open(id)
-  2. _open(...)                                           // создаёт Agent, системный промпт и инструменты
+  2. RootSessionBuilder.build(...)                        // создаёт Agent, системный промпт и инструменты
   3. SessionRecovery.heal()                               // ремонт прерванного хода: healInterruptedTurn
-  4. history = buildLlmContext(snapshot, skills, skillsConfig)   // _restoreHistory
-  5. _restoreAgent(agent из config_change)                // может пересобрать промпт и схемы
+  4. history = buildLlmContext(snapshot, skills, skillsConfig)   // RootSession.restoreHistory
+  5. SessionOptions.restoreAgent(agent из config_change)  // может пересобрать промпт и схемы
   6. SessionCompaction.adoptLoaded(history)               // Agent.replaceTranscript(_withModel(messages)) и якорь сжатия
 ```
 
@@ -235,7 +235,7 @@ context = LlmContext(
 )
 ```
 
-- **Набор инструментов шага** — `Agent.tools`, то есть `_visibleTools()` сессии: инструменты реестра в порядке регистрации (встроенные, затем MCP-инструменты `mcp__<сервер>__<имя>`), из которых убраны инструменты вне набора выбранного агента (CFG-7). Инструмент `agent` виден, только если эффективное окно модели не меньше `CompactionSettings.minSubagentContextWindow` (32 768 токенов): схема и отчёты детей не должны занимать окно целиком.
+- **Набор инструментов шага** — `Agent.tools`, то есть `SessionOptions._visibleTools()`: инструменты реестра в порядке регистрации (встроенные, затем MCP-инструменты `mcp__<сервер>__<имя>`), из которых убраны инструменты вне набора выбранного агента (CFG-7). Инструмент `agent` виден, только если эффективное окно модели не меньше `CompactionSettings.minSubagentContextWindow` (32 768 токенов): схема и отчёты детей не должны занимать окно целиком.
 - **Схема не меняется внутри пакета вызовов.** Набор обновляется на границе шага (`StepUpdate.tools`), а не посреди шага.
 - **Описание** инструмента берётся из шаблона `tool_descriptions.<имя>` (`lib/src/prompts/prompts.g.dart`), параметры — из самого инструмента.
 - **`cacheKey`** — id сессии (§2.12.1). Провайдер использует его, чтобы повторять один и тот же префикс запроса из кэша. У суммаризатора ключ свой: `<id сессии>:summary`, потому что у него другой системный промпт и нет инструментов.
@@ -379,14 +379,14 @@ toolResult  toolCallId: call_1, toolName: read, isError: false,
 
 | Ситуация | Что делает алгоритм | Где в коде |
 |---|---|---|
-| чтение `AGENTS.md` не уложилось в таймаут или порт упал | сессия создаётся без секции `project_context`; лог `project_files.diagnostic` с кодом `timeout` или `unexpected` | `_boundedPhase`, `_loadProjectFiles` |
+| чтение `AGENTS.md` не уложилось в таймаут или порт упал | сессия создаётся без секции `project_context`; лог `project_files.diagnostic` с кодом `timeout` или `unexpected` | `SessionExtensionsLoader`: `_boundedPhase`, `_loadProjectFiles` |
 | файлы проекта больше бюджета `tools.project_context.max_bytes` | последний влезший файл усекается с пометкой `[file truncated: …]`, более общие файлы пропускаются; лог `project_context.loaded` с `truncated` и `omitted` | `assembleProjectContext` |
 | бюджет `0` или файлы пусты | секции `project_context` нет, промпт побайтово прежний (PR-3) | `assembleProjectContext` |
 | файл проекта содержит тег `<project-instructions` или `</project-instructions` | оба тега экранируются (`<\project-instructions`, `<\/project-instructions`; без учёта регистра, пробелы допускаются), файл не выходит за свой блок | `_escapeClosingTag` |
-| выбранный агент ограничил инструменты | секции инструментов и строки `mcp` считаются по видимому набору (PR-6) | `_systemPrompt` |
+| выбранный агент ограничил инструменты | секции инструментов и строки `mcp` считаются по видимому набору (PR-6) | `composeSessionPrompt` |
 | у сервера MCP нет ни одного включённого инструмента | строки сервера в секции `mcp` нет; если таких серверов нет совсем, нет и секции | `_sections` |
-| окно модели меньше 32 768 | схемы без инструмента `agent`; набор пересчитывается на границе шага при смене модели или окна | `_recheckSubagents` |
-| режим сменился посреди хода | идущий запрос не меняется; промпт со следующего хода | `_applyMode`, `_takeStepUpdate` |
+| окно модели меньше 32 768 | схемы без инструмента `agent`; набор пересчитывается на границе шага при смене модели или окна | `SessionOptions._recheckSubagents` |
+| режим сменился посреди хода | идущий запрос не меняется; промпт со следующего хода | `SessionOptions._applyMode`, `takeStepUpdate` |
 | ответ модели пуст (`stop` или `toolUse` без текста и вызовов; только рассуждения тоже пусты) | в payload не входит, транскрипт сохраняет его; цикл добавляет подсказку или заметку | `isEmptyCompletion`, `buildPayload` |
 | вызов без результата, результат без вызова, результат не рядом с вызовом, повтор id | ремонт `repairToolPairing`, событие `ToolPairingRepaired` | `pairing.dart` |
 | провайдер ответил `badRequest` про парность | один повтор с заново собранным payload | `_Turn._request` |
@@ -395,7 +395,7 @@ toolResult  toolCallId: call_1, toolName: read, isError: false,
 | `cap` больше окна модели | действует окно модели | `effectiveContextWindow` |
 | в журнале неизвестное значение `origin` | сообщение остаётся в контексте, но считается служебным; лог `session.origin.unknown` один раз | `isUserWords` |
 | запись `compaction` без `firstKeptId` на ветке | лог `session.compaction.lost_anchor`; в контексте резюме и записи после сжатия | `keptPath` |
-| долгая сессия переходит через полночь | дата в промпте прежняя до следующей пересборки | `_systemPrompt`, `PromptInputs.today` |
+| долгая сессия переходит через полночь | дата в промпте прежняя до следующей пересборки | `composeSessionPrompt`, `PromptInputs.today` |
 
 ### Параметры части А
 
@@ -895,7 +895,7 @@ compaction.done    info   {trigger: afterTurn, pass: 1, tokens_before: 13033, to
 | второй и третий проход не нашли срез, сорвались или не дали выигрыша | уже записанное остаётся, результат — `Compacted` прошлого прохода | `done ?? …` |
 | сообщение навыков одно поднимает оценку выше порога | давние навыки выбрасываются из записи с конца, нового прохода нет (Q49 (б)) | шаг 8, `skills.reattached(dropped_window)` |
 | аварийное сжатие уже было в этом ходе | `preflight` завершает шаг ответом `overflow` «context window exhausted»; `overflow` остаётся ошибкой шага (CMP-8) | `_compactEmergency`, `_exhausted` |
-| capability `compaction` выключена | ни один триггер не работает, `/compact` не объявлена | `build_agent_core.dart`, `agent_runtime.dart` |
+| capability `compaction` выключена | ни один триггер не работает, `/compact` не объявлена | `build_agent_core.dart`, `root_session_builder.dart` |
 | `/compact` без среза, без выигрыша или при `stale` | ответ `Nothing to compact.`; сбой — завершение команды ошибкой | `BuiltinCommands._compact` |
 | потерян `firstKeptId` на ветке | проекция пишет `warning session.compaction.lost_anchor` и оставляет только записи после сжатия | `keptPath` |
 | файл навыка изменился после сжатия | проекция пишет `skills.reattach.changed`, навык приложен с актуальным телом | `buildLlmContext` |

@@ -36,7 +36,7 @@
 - источник токена отмены `CancelTokenSource` текущего хода;
 - изменяемые между ходами `config`, `systemPrompt` и `tools`.
 
-Агент создаёт сессия: `AgentRuntimeImpl._open` собирает `AgentLoopConfig` (метод `_loopConfig`) и `Agent` в `lib/src/runtime/agent_runtime.dart`. Сразу после создания сессия подписывается первой — `_agent.subscribe(_onEvent)`. Обработчик `_onEvent` пишет событие в журнал (`SessionWriter.handle`) и только потом публикует подписчикам `AgentSession.events`. Поэтому запись в журнал всегда опережает любой другой подписчик (`SES-8`, см. [главу 8](08-sessions-and-compaction.md)).
+Агент создаёт сессия: `RootSessionBuilder.build` собирает `AgentLoopConfig` (метод `_loopConfig`) и `Agent` в `lib/src/runtime/root_session_builder.dart`. Сразу после создания сессия (`RootSession`, `lib/src/runtime/root_session.dart`) подписывается первой — `loopAgent.subscribe(_onEvent)`. Обработчик `_onEvent` пишет событие в журнал (`SessionWriter.handle`) и только потом публикует подписчикам `AgentSession.events`. Поэтому запись в журнал всегда опережает любой другой подписчик (`SES-8`, см. [главу 8](08-sessions-and-compaction.md)).
 
 Метод `Agent.prompt` запускает ход:
 
@@ -157,7 +157,7 @@ flowchart TD
 | `maxCost` | стоимость хода; не проверяется, пока у модели нет цен | нет |
 | `maxDuration` | время хода на часах хоста без ожидания одобрения | нет |
 
-Значения берутся из раздела `budget` конфигурации (`budget.max_steps`, `budget.max_tokens`, `budget.max_cost`, `budget.max_duration`; разбор в `lib/src/config/resolve.dart`). Сессия перечитывает их на границе хода (`_Session._refreshSettings`), поэтому перезагрузка конфигурации действует «со следующего хода».
+Значения берутся из раздела `budget` конфигурации (`budget.max_steps`, `budget.max_tokens`, `budget.max_cost`, `budget.max_duration`; разбор в `lib/src/config/resolve.dart`). Сессия перечитывает их на границе хода (`RootSession._refreshSettings`), поэтому перезагрузка конфигурации действует «со следующего хода».
 
 Проверка делается только на границе шага: после `StepEnded` и до следующего запроса (`LOOP-12`). Лимит не прерывает идущий шаг, и исчерпание лимита — не ошибка: ход завершается причиной `completed` и полем `budgetExceeded`. Для клиента это ACP-ответ `max_turn_requests` ([глава 3](03-request-flow.md)).
 
@@ -189,20 +189,20 @@ flowchart TD
 
 ## Хуки цикла
 
-`AgentLoopConfig` — единственное место, где цикл получает поведение снаружи. Что регистрирует сессия (`AgentRuntimeImpl._open` → `_loopConfig`):
+`AgentLoopConfig` — единственное место, где цикл получает поведение снаружи. Что регистрирует сессия (`RootSessionBuilder.build` → `_loopConfig`):
 
 | Поле | Тип | Что ставит сессия |
 |---|---|---|
-| `stream` | `StreamFunction` | вызов `_streamNow`: функция модели читается заново на каждом шаге из применённого снимка конфигурации ([глава 5](05-llm.md)) |
+| `stream` | `StreamFunction` | вызов `SessionOptions.stream`: функция модели читается заново на каждом шаге из применённого снимка конфигурации ([глава 5](05-llm.md)) |
 | `executor` | `ToolExecutor` | `ToolCallExecutor` с реестром, окружением и очередью путей сессии |
 | `beforeToolCall` | `List<BeforeToolCallHook>` | `[0]` — политика разрешений `policy.asHook`, дальше хуки хоста (`PERM-1`, [глава 7](07-permissions.md)); последним у ACP-хоста — `markInProgress` |
 | `afterToolCall` | `List<AfterToolCallHook>` | хуки хоста |
-| `prepareNextStep` | `PrepareNextStepHook` | `_takeStepUpdate`: новая модель, обновление MCP-инструментов, выбор агента применяются со следующего запроса |
+| `prepareNextStep` | `PrepareNextStepHook` | `SessionOptions.takeStepUpdate`: новая модель, обновление MCP-инструментов, выбор агента применяются со следующего запроса |
 | `estimateTokens`, `emergencyCompact` | оценка и аварийное сжатие | только при capability `compaction` |
 | `contextEstimator`, `compaction`, `contextWindowCap` | заполнение контекста в `StepEnded.context` | оценщик всегда, порог автосжатия — при `compaction` |
 | `budget`, `approvalWait`, `subagentUsage`, `onOwnUsage`, `ancestorBudget` | бюджет | из конфигурации и менеджера субагентов |
 
-Хук `prepareNextStep` стоит на границе шага, и именно поэтому смена модели во время хода (`session/set_config_option`) не прерывает идущий запрос: сессия запоминает `_pendingModel`, а цикл применяет её после `StepEnded`. Хуки `beforeToolCall` и `afterToolCall` — расширение «хук» из [главы 11](11-extending.md): первый вернувший `Block` останавливает цепочку, и вызов получает результат-ошибку.
+Хук `prepareNextStep` стоит на границе шага, и именно поэтому смена модели во время хода (`session/set_config_option`) не прерывает идущий запрос: `SessionOptions` (`lib/src/runtime/session_options.dart`) запоминает `_pendingModel`, а цикл применяет её после `StepEnded`. Хуки `beforeToolCall` и `afterToolCall` — расширение «хук» из [главы 11](11-extending.md): первый вернувший `Block` останавливает цепочку, и вызов получает результат-ошибку.
 
 ## События
 
@@ -210,7 +210,7 @@ flowchart TD
 
 | Группа | События | Кто эмитит |
 |---|---|---|
-| ход | `TurnStarted`, `TurnEnded` | цикл (`TurnEnded` для встроенных команд — сессия) |
+| ход | `TurnStarted`, `TurnEnded` | цикл (для встроенных команд — `SessionBuiltinTurn`) |
 | шаг | `StepStarted`, `ModelRequested`, `StepEnded` | цикл |
 | сообщения | `MessageStarted`, `MessageDelta`, `ThoughtDelta`, `MessageEnded` | цикл |
 | инструменты | `ToolCallStarted`, `ToolCallProgress`, `ToolCallFinished`, `ToolPairingRepaired` | исполнитель и цикл |
@@ -277,11 +277,11 @@ sequenceDiagram
 
 ## Встроенные слэш-команды и слот хода
 
-Сессия исполняет встроенные команды (`compact`, `mode`, `model`, `status`, `usage`, `config`, `mcp`, `help`) прямо в `AgentSession.prompt`, без модели и без записи промпта в журнал. Но они занимают слот хода: пока идёт команда, второй `prompt` получает `StateError` (`LOOP-10`). События такой команды — `TurnStarted`, одно сообщение агента, `TurnEnded` — публикуются мимо цикла. Подробнее о командах — [глава 9](09-config-prompts-commands.md), о доставке событий до возврата `prompt` — [глава 3](03-request-flow.md).
+Сессия исполняет встроенные команды (`compact`, `mode`, `model`, `status`, `usage`, `config`, `mcp`, `rename`, `help`) прямо в `AgentSession.prompt` (`SessionBuiltinTurn`), без модели и без записи промпта в журнал. Но они занимают слот хода: пока идёт команда, второй `prompt` получает `StateError` (`LOOP-10`). События такой команды — `TurnStarted`, одно сообщение агента, `TurnEnded` — публикуются мимо цикла. Подробнее о командах — [глава 9](09-config-prompts-commands.md), о доставке событий до возврата `prompt` — [глава 3](03-request-flow.md).
 
 ## Субагенты используют тот же цикл
 
-Дочерняя сессия — обычная сессия со своим `Agent` и своим `AgentLoopConfig` (`AgentRuntimeImpl._createChildSession`). Особых случаев для потомков в цикле нет. Отличия — только в конфигурации: свой бюджет из `subagents.*`, режим не мягче родительского, шлюз разрешений, который перенаправляет вопросы корню, и хук `ancestorBudget`, который заставляет потомка остановиться, когда исчерпан лимит предка (`SUB-11`). Подробнее — [глава 6](06-tools.md).
+Дочерняя сессия — обычная сессия со своим `Agent` и своим `AgentLoopConfig` (её собирает `ChildSessionBuilder`, `lib/src/runtime/child_session_builder.dart`). Особых случаев для потомков в цикле нет. Отличия — только в конфигурации: свой бюджет из `subagents.*`, режим не мягче родительского, шлюз разрешений, который перенаправляет вопросы корню, и хук `ancestorBudget`, который заставляет потомка остановиться, когда исчерпан лимит предка (`SUB-11`). Подробнее — [глава 6](06-tools.md).
 
 ## Нормы и спецификации
 

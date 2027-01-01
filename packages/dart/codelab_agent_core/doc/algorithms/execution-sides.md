@@ -168,7 +168,7 @@ _wire(cwd) -> (link, bridge, ports)
 
 ```text
 createSession(spec) -> AgentSession
-  // core/runtime/agent_runtime.dart: AgentRuntimeImpl, создание сессии
+  // core/runtime/root_session_builder.dart: RootSessionBuilder.build
   1. execOnHost = hostFiles != null && (ports.env == null || ports.execOnHost)
   2. env = BoundedEnv.wrap(ports.env ?? services.baseEnv, cwd,
                            readOnlyRoots, readOnlyFs: hostFiles, execInReadOnlyRoots: execOnHost)

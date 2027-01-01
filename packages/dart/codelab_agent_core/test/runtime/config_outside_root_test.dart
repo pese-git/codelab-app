@@ -672,6 +672,28 @@ void main() {
       expect(rig.mcp.requests, isEmpty);
     });
 
+    test('a load that completes while dispose() still stops the reload: '
+        'no journal, no models of the folder', () async {
+      final rig = ProjectConfigRig.create(withSource: true);
+      rig.setFolder('/B');
+      final gate = rig.loader.gates['/B'] = Completer<void>();
+      final cancelGate = rig.source!.cancelGate = Completer<void>();
+      final pending = rig.session('/B');
+      final refused = expectLater(pending, throwsA(isA<CancelledException>()));
+      await rig.loader.enteredOf('/B').future;
+      final modelsBefore = rig.modelsForCalls.length;
+
+      // Токен остановки ещё не отменён: отмена подписки ждёт `cancelGate`.
+      final disposed = rig.runtime.dispose();
+      gate.complete();
+      await refused;
+
+      expect(rig.modelsForCalls, hasLength(modelsBefore));
+      expect((await rig.runtime.listSessions()).items, isEmpty);
+      cancelGate.complete();
+      await disposed;
+    });
+
     test('a load that fails after the shutdown is logged with its class '
         'only (debug), not lost (§12)', () async {
       final rig = ProjectConfigRig.create();

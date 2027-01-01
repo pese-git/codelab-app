@@ -26,8 +26,8 @@
   Других адаптеров в ядре нет.
 
 **Чего нет.**
-- Ни `AgentRuntime` (`agent_runtime.dart:1837`, сборка `AgentLoopConfig` корня; `:583` — ребёнка), ни другой хост не передаёт `beforeFinalResponse`.
-- `TurnEnded.held` доходит до `AgentSession` (`agent_runtime.dart:3576`), но `turnResponse` в `codelab_agent_acp/lib/src/event_projection.dart` его не проецирует: `completed` без бюджета всегда даёт голый `end_turn`.
+- Ни `RootSessionBuilder` (`root_session_builder.dart`, `_loopConfig` — сборка `AgentLoopConfig` корня; `ChildSessionBuilder.create` — ребёнка), ни другой хост не передаёт `beforeFinalResponse`.
+- `TurnEnded.held` доходит до `AgentSession` (`root_session.dart`, `RootSession.prompt`), но `turnResponse` в `codelab_agent_acp/lib/src/event_projection.dart` его не проецирует: `completed` без бюджета всегда даёт голый `end_turn`.
 - В схеме конфига `loop.final_response` объявлен непрозрачным `_opaque`, `applied: false`. В реестре настроек он тоже `_opaque`.
 - Клиенты `_meta.codelab.held` не читают.
 
@@ -89,7 +89,7 @@ BeforeFinalResponseHook composeFinalChecks({
 });
 ```
 
-`AgentRuntime` при сборке `AgentLoopConfig` корневой сессии (`agent_runtime.dart:1837`):
+`RootSessionBuilder` при сборке `AgentLoopConfig` корневой сессии (`root_session_builder.dart`, `_loopConfig`):
 - всегда передаёт `beforeFinalResponse: composeFinalChecks(...)`;
 - ставит `maxResponseRevisions` равным верхней границе схемы `5`.
 
@@ -273,7 +273,7 @@ Revise the answer. If you need to verify something, use the tools first.
 
 ### D9. Субагенты, headless и встроенный агент
 
-- **Субагенты.** Гейт есть только у корневой сессии. Ребёнок (`agent_runtime.dart:583`) хука не получает. У отчёта ребёнка свой ремонт по схеме отчёта (§17.3, правило 4 §17.12.4). Отчёт ребёнка для корня — недоверенный результат инструмента в ограде (SUB-7), а не финальный ответ. Пункт `in_progress`, оставленный ребёнком, принадлежит ему (`owner != main`) и `open_tasks` корня не задевает.
+- **Субагенты.** Гейт есть только у корневой сессии. Ребёнок (`ChildSessionBuilder.create`) хука не получает. У отчёта ребёнка свой ремонт по схеме отчёта (§17.3, правило 4 §17.12.4). Отчёт ребёнка для корня — недоверенный результат инструмента в ограде (SUB-7), а не финальный ответ. Пункт `in_progress`, оставленный ребёнком, принадлежит ему (`owner != main`) и `open_tasks` корня не задевает.
 - **Headless.** Одобрять некому, `held` — сигнал CI: код `1` (D7). Политика `--approve` на гейт не влияет: гейт не спрашивает человека.
 - **Встроенный агент** (`codelab_embedded`) идёт тем же `AgentRuntime` и тем же `AcpAgentServer`: поведение совпадает с `codelab-agent serve`.
 

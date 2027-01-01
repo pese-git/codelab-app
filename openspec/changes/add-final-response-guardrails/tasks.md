@@ -59,7 +59,7 @@
   - «Сессия другой папки» — через порт конфигурации папки, как тесты требования «Конфигурация сессии вне корня запуска».
 
   Отдельно: usage шага ревизии входит в `TurnEnded.usage`.
-- [ ] 1.12 `[agent]` Реализация в `agent_runtime.dart`. Корень: `beforeFinalResponse: composeFinalChecks(...)` со снимком конфигурации сессии и `TaskList` сессии, `maxResponseRevisions: 5`. Ребёнок (`:583`) без изменений, комментарий ссылается на D9.
+- [ ] 1.12 `[agent]` Реализация в `root_session_builder.dart`. Корень: `beforeFinalResponse: composeFinalChecks(...)` со снимком конфигурации сессии и `TaskList` сессии, `maxResponseRevisions: 5`. Ребёнок (`ChildSessionBuilder.create`) без изменений, комментарий ссылается на D9.
 
 ## 2. Проекция агента и фикстуры (итерация 2)
 

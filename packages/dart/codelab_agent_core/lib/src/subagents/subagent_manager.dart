@@ -48,9 +48,9 @@ final class SubagentLimitException implements Exception {
 /// 05-agent-loop.md` §5.6; design.md change `add-subagents-and-tasks`, D36
 /// Т2, Т9, Т10).
 ///
-/// Почему не ссылка на сессию родителя: `_Session` приватна, ребёнку нужны
-/// её части, а не объект. Значения-функции читаются при каждом `spawn`
-/// («текущее состояние родителя»), остальное постоянно для сессии.
+/// Почему не ссылка на сессию родителя: `RootSession` — деталь рантайма,
+/// ребёнку нужны её части, а не объект. Значения-функции читаются при каждом
+/// `spawn` («текущее состояние родителя»), остальное постоянно для сессии.
 final class SubagentParent {
   const SubagentParent({
     required this.tools,
@@ -491,7 +491,7 @@ final class SubagentManager {
   /// бюджета хода корня (D4); у менеджера корня `null`.
   final BudgetLimit? Function()? _upstreamBudget;
 
-  /// Части родителя читаются при каждом `spawn`: `_Session` и политика
+  /// Части родителя читаются при каждом `spawn`: `RootSession` и политика
   /// появляются позже менеджера.
   final SubagentParent Function() _parent;
 

@@ -146,10 +146,10 @@ D3. return TaskApplied(change: op 'delete', deleted: [id], snapshot, unblocked)
 
 ### Псевдокод: что происходит с `TaskListChanged`
 
-`publish` — одна точка: `agent.emit(TaskListChanged(...))` (`runtime/agent_runtime.dart`, где создаётся `SessionTaskList`). Подписчики получают событие по порядку, и `apply` не возвращается, пока все не отработали. Поэтому к моменту результата вызова журнал уже записан, а кадр `plan` уже в очереди клиента.
+`publish` — одна точка: `agent.emit(TaskListChanged(...))` (`runtime/root_session_builder.dart`, где создаётся `SessionTaskList`). Подписчики получают событие по порядку, и `apply` не возвращается, пока все не отработали. Поэтому к моменту результата вызова журнал уже записан, а кадр `plan` уже в очереди клиента.
 
 ```text
-// runtime/agent_runtime.dart: _Session._onEvent — подписчики Agent.emit по порядку
+// runtime/root_session.dart: RootSession._onEvent — подписчики Agent.emit по порядку
 P1. session/session_writer.dart: SessionWriter.handle(TaskListChanged(change)):
         если change.op != 'restore':
             append TaskRecord(op, actor, items: change.changed, deleted: change.deleted)   // не durable; в контекст модели не входит
@@ -242,7 +242,7 @@ S3. return root.apply(op, SubagentActor(subagentId),
 | ACP `session/set_config_option` с `configId: "mode"` | Тот же `bridge.setMode`. Ответ — полный список опций; `config_option_update` на эхо запроса не дублируется (`ACP-11`) |
 | Конфигурация `permissions.mode` | Режим **новой** сессии. Ключ применяется при открытии сессии (`restartRequired`: на живую сессию перезагрузка конфигурации его не переносит) |
 | Флаг `codelab-agent serve --permission-mode <id>` | Задаёт тот же режим при запуске; значение проверяется по `ModeId.values` |
-| Журнал | При `loadSession` берётся последняя запись `mode_change` ветки, иначе `permissions.mode`, иначе режим профиля хоста (`standard`) |
+| Журнал | При `loadSession` берётся последняя запись `mode_change` ветки, иначе `permissions.mode`, иначе режим профиля хоста (`standard`). Если после выбора агента записи `mode_change` нет, а режим его определения строже и не мягче режима конфигурации, действует он |
 | Выбор агента | Определение агента с полем `mode` ставит режим при выборе (`setAgent`), но не мягче режима конфигурации (см. «Мягкость») |
 
 Выключается режим теми же путями: `/mode standard`, `session/set_mode` с другим id. Особый случай: если режим `plan` пришёл из конфигурации проекта в сочетании с `ask` (проект `plan`, пользователь `ask` или наоборот), результат — `ask` плюс запрет `write` и `exec` (`PermissionsConfig.extraDeniedTiers`). Смена режима сессии такие запреты **не снимает**: они пришли из проекта, а не из режима.
@@ -252,27 +252,30 @@ S3. return root.apply(op, SubagentActor(subagentId),
 ### Псевдокод: смена режима посреди сессии
 
 ```text
-// runtime/agent_runtime.dart: _Session.setMode(mode)
+// runtime/session_options.dart: SessionOptions.setMode(mode)
 M1. await _serial(changeId)                         // смены конфигурации идут по очереди (тот же замок, что у setModel)
-M2. await _applyMode(mode, changeId, deferPolicy: false)
+M2. _applyMode(mode, deferPolicy: false)            // Q1–Q3, без await
 
-// runtime/agent_runtime.dart: _Session._applyMode
+// runtime/session_options.dart: SessionOptions._applyMode
 Q1. _mode = mode                                    // режим сессии: его видит клиент
 Q2. если deferPolicy и _agent.isRunning:            // только выбор агента во время хода (D11)
         _pendingPolicyMode = mode                   // политика сменится на границе шага
     иначе:
         _pendingPolicyMode = null
         _policy.mode = mode                         // политика сменяется сразу: со следующего вызова инструмента
-Q3. _agent.systemPrompt = _compose(cwd, mode, _activeAgent)
+Q3. _agent.systemPrompt = _compose(mode, _activeAgent)
         // секция modes.plan входит или выходит; промпт пересобирается целиком
-Q4. await _sessionEvent(ModeChanged(id, mode, changeId))
-        // SessionWriter пишет mode_change; _publish; мост ACP → current_mode_update + config_option_update
+
+// снова setMode; выбор агента делает то же после записи model_change
+Q4. await _saveMode(changeId)
+        // append(mode_change), затем _publish(ModeChanged) — и при сбое записи; ошибка уходит вызывающему
+        // мост ACP → current_mode_update + config_option_update
 Q5. return ConfigChangeResult(changeId, mode)
 
 // loop/agent.dart: Agent.prompt — начало хода
 Q6. LoopContext(systemPrompt: systemPrompt, ...)    // промпт читается один раз на ход
 
-// runtime/agent_runtime.dart: _Session._takeStepUpdate — граница шага
+// runtime/session_options.dart: SessionOptions.takeStepUpdate — граница шага
 Q7. _flushPendingPolicyMode()                       // применяет отложенный режим политики
     если сменились MCP, агент или видимость agent (toolsChanged):
         StepUpdate(model:, tools:, systemPrompt: _agent.systemPrompt)
@@ -285,7 +288,7 @@ Q7. _flushPendingPolicyMode()                       // применяет отл
 
 - **Политика меняется сразу.** `_policy.mode = mode` читается при каждом решении, поэтому вызов, начатый после `setMode`, решается новым режимом. Вызовы текущего пакета, которые уже прошли политику, не отзываются.
 - **Промпт меняется со следующего хода.** Идущий ход держит копию промпта, взятую в начале (`Q6`). Новая секция `modes.plan` попадает в запрос только следующего хода либо шага, на границе которого обновился набор инструментов (`Q7`; смена одной модели промпт не обновляет). Значит, пока ход идёт, модель может не знать о режиме `plan`, но попытка записи уже получит отказ — безопасность не зависит от промпта.
-- **Смена записывается и показывается всегда:** запись `mode_change` в журнал (не durable), `current_mode_update` клиенту.
+- **Смена записывается и показывается всегда:** запись `mode_change` в журнал (не durable), `current_mode_update` клиенту. Если запись не удалась, режим действует, а вызывающий получает ошибку и может повторить вызов.
 
 ### Мягкость режимов и правило для субагентов
 
@@ -554,8 +557,8 @@ plan:    type.mode=plan    tools=[read, ls, search]   -> write, запрещен
 | `write`, `edit`, `exec` или любой MCP-инструмент в режиме `plan` | `Denied('plan mode: changes are not allowed')` без вопроса; `outcome: rejected` | `policy.dart: _decide` |
 | Инструмент уровня `network` в режиме `plan` | Спрашивается по общему правилу, не запрещается | `modes.dart: tierDecision` |
 | Режим `autopilot` по флагу запуска | Запреты `plan` не применяются (`modeOverride != null`) | `policy.dart: _decide` |
-| Смена режима во время хода | Политика действует со следующего вызова; промпт — со следующего хода | `agent_runtime.dart: _applyMode` |
-| Выбор агента с режимом мягче режима конфигурации | Режим не меняется, лог `agent.mode.not_applied` | `agent_runtime.dart: setAgent`, `modes.dart: fitsFloor` |
+| Смена режима во время хода | Политика действует со следующего вызова; промпт — со следующего хода | `session_options.dart: _applyMode` |
+| Выбор агента с режимом мягче режима конфигурации | Режим не меняется, лог `agent.mode.not_applied` | `session_options.dart: _setAgentNow`, `modes.dart: fitsFloor` |
 | Журнал содержит неизвестный `modeId` | Игнорируется; берётся режим конфигурации или профиля | `agent_runtime.dart: loadSession` |
 | Модель просит выйти из режима `plan` | Инструмента выхода нет; режим меняет только пользователь или конфигурация | — |
 | Родитель в `ask`, тип `plan` | `alwaysAsk` с запретом `write` и `exec` | `modes.dart: narrow` |

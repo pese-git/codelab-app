@@ -196,8 +196,16 @@ final class FakeRootSource implements ConfigSource {
     return next();
   }
 
+  /// Если задан, отмена подписки на [changes] ждёт его: так тест держит
+  /// `dispose()` рантайма между его началом и отменой токена остановки.
+  Completer<void>? cancelGate;
+
+  late final _changes = StreamController<void>(
+    onCancel: () => cancelGate?.future,
+  );
+
   @override
-  Stream<void> get changes => const Stream.empty();
+  Stream<void> get changes => _changes.stream;
 }
 
 /// Ядро с портом конфигурации папки: корень `/A`, фейковые загрузчик, MCP и

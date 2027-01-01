@@ -394,7 +394,7 @@ List<MessageRecord> healInterruptedTurn(SessionSnapshot s, IdGenerator ids, Cloc
 |---|---|---|
 | `MessageEnded` (user, assistant) | `message`; у user-сообщения из steering — поля записи `origin: "steer"` и `steerId` из `MessageStarted.origin` (после MVP, §17.7.5); у сообщений с `LoopNudgeOrigin` — `origin: "loop_nudge"`, `nudge`, `attempt`, с `LoopNoteOrigin` — `origin: "loop_note"`, `nudge` (§5.4.1); после MVP в журнале субагента у сообщения прогона — `origin: "parent_message"`, `run`, `toolCallId` или `origin: "subagent_resume"`, `run`, `failure` (§17.3.8.1) | нет |
 | `MessageEnded` (toolResult) | `message` с полями записи `outcome`, `diff` (после MVP при нескольких файлах — `diffs`, §17.8.9), `toolMeta` и (с этапа 3) `spill` — из `ToolCallFinished` того же вызова (§17.4.5) | **да** (точка восстановления SES-9) |
-| `ModeChanged` | `mode_change` | нет |
+| смена режима (`setMode`, выбор агента); запись идёт раньше события `ModeChanged`, сбой уходит вызывающему (change `persist-mode-after-journal-failure`) | `mode_change` | нет |
 | смена модели (`setConfigOption("model")`, fallback не пишет) | `model_change` | нет |
 | `ConfigOptionChanged` (событие уровня `AgentSession`, дополняет §5.3) | `config_change` | нет |
 | `TaskListChanged` (change `add-subagents-and-tasks`, §17.16.6; до него — `PlanUpdated` → `plan`) | `task`; при `change.op == restore` (список восстановлен из новой ветки или, у читателя, из журнала владельца) — ничего: состояние выводится из ветки (TSK-1) | нет |
@@ -513,6 +513,8 @@ append(sessionId, record, durable):
    если line содержит '\n' или '\r' → StateError (дефект кодирования)
 2. path := pathOf(sessionId)                                  // §8.9
 3. поставить операцию в очередь queues[path] (Future-цепочка на путь, общая для процесса):
+   0. прошлая запись в path не удалась → усечь файл до последнего '\n' (change drop-torn-journal-line);
+      не вышло → ошибка вызывающему, ничего не дописывать
    a. raf := handles[path] ?? open(path, FileMode.append)    // дескриптор живёт до close()
    b. raf.writeString(line + '\n')                            // одна строка — один вызов write
    c. если durable или policy == always → raf.flush()         // fsync
@@ -549,7 +551,8 @@ append(sessionId, record, durable):
   потерянным, ход завершается `failed`, сессия переходит в режим только чтения (SESM-11).
 * **Ошибка записи журнала** — ожидаемый сбой окружения: `AgentSession` логирует
   `session.append.failed`, эмитит `AgentError(cls: storage, retrying: false)` и завершает ход
-  `TurnEnded(failed)`: продолжать ход, который нельзя сохранить, нельзя (SES-8).
+  `TurnEnded(failed)`: продолжать ход, который нельзя сохранить, нельзя (SES-8). Смены опций
+  сессии ход не останавливают: их ошибка уходит вызывающему.
 
 **Политика `fsync`** (`sessions.fsync`, §15):
 
@@ -1046,7 +1049,7 @@ probeSummary(file, cached?):                       // HEAD = 1 МиБ, TAIL = 25
 
 ## 8.11. Инварианты
 
-1. **SES-1.** Журнал append-only: ни одна операция ядра не переписывает и не удаляет существующие строки, кроме карантина нечитаемых строк при открытии (§8.6, шаг 5).
+1. **SES-1.** Журнал append-only: ни одна операция ядра не переписывает и не удаляет существующие строки, кроме карантина нечитаемых строк при открытии (§8.6, шаг 5). Обрывок неудавшейся записи без `\n`, который отбрасывает следующая запись (§8.5, шаг 3), строкой не считается.
 2. **SES-2.** Первая строка файла — заголовок с `version`; файл с неизвестной версией не открывается и не изменяется.
 3. **SES-3.** `id` записей стабильны и уникальны в файле; ссылки между записями — только по `id`, не по позиции.
 4. **SES-4.** Параллельные `append` одного процесса не перемешивают байты строк; каждая строка в файле — целый JSON-объект или оборванный хвост последней строки.

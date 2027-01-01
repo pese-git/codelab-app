@@ -54,7 +54,7 @@ flowchart TD
 | Конфигурация | `core/config/resolve.dart`, `trust.dart` | разбор и проверка записей, доверие проекту, шаблоны секретов |
 | Порт `McpConnector` | `core/mcp/mcp_connector.dart` | единственная точка входа ядра: «по списку серверов дай инструменты» |
 | Серверы сессии | `core/runtime/session_mcp_servers.dart`, `mcp_server_secrets.dart` | слияние источников, фильтр по capability, подключение, реестр сессии, раскрытие секретов |
-| Смены набора | `core/runtime/session_mcp_updates.dart` | очередь замен, отсрочка до конца хода, порт состояния; сессию и рантайм связывает `core/runtime/agent_runtime.dart` |
+| Смены набора | `core/runtime/session_mcp_updates.dart` | очередь замен, отсрочка до конца хода, порт состояния; создаёт `core/runtime/root_session.dart`, после перезагрузки конфигурации зовёт `core/runtime/agent_runtime.dart` |
 | `McpClientConnector` | `mcp/connector.dart` | реализация порта и супервизор серверов сессии |
 | `McpClient` | `mcp/mcp_client.dart` | протокол MCP одного сервера: эпоха, рукопожатие, список, вызов |
 | `McpTool` | `mcp/mcp_tool.dart` | проекция инструмента сервера в `AgentTool` |
@@ -130,7 +130,7 @@ flowchart TD
 Ядро собирает один список и отдаёт его порту. Фильтры здесь, а не в коннекторе, чтобы правила были одни для ACP, встроенного режима и конфига.
 
 ```text
-// core/runtime/agent_runtime.dart: _open → core/runtime/session_mcp_servers.dart: SessionMcpServers.connect
+// core/runtime/root_session_builder.dart: RootSessionBuilder.build → core/runtime/session_mcp_servers.dart: SessionMcpServers.connect
 1. Реестр сессии = копия базового реестра.
    SessionMcpServers(registry, baseNames: имена базового реестра, cancel: токен, дочерний к shutdown рантайма)
 2. Файлы проекта читаются ДО подключения MCP:
@@ -458,12 +458,12 @@ return rejected     // клиентов этих серверов закрыва
 | `SessionMcpServers.refresh` | после `replaceServers`, `reconnect`, `setEnabled` (хода нет) |
 | `SessionMcpServers.takeUpdate` | на границе шага и перед ходом (шаг 10) |
 
-После `_register` сессия обновляет схемы и промпт (`_Session._syncAgentTools`): `_agent.tools = _visibleTools(); _agent.systemPrompt = _compose(...)`. Схемы и промпт встают вместе, поэтому модель видит согласованный набор.
+После `_register` сессия обновляет схемы и промпт (`SessionOptions.syncTools`): `_agent.tools = _visibleTools(); _agent.systemPrompt = _compose(...)`. Схемы и промпт встают вместе, поэтому модель видит согласованный набор.
 
 ## Шаг 8. Как MCP попадает в системный промпт
 
 ```text
-// core/runtime/agent_runtime.dart: _systemPrompt; core/prompts/compose.dart: _sections
+// core/runtime/session_system_prompt.dart: composeSessionPrompt; core/prompts/compose.dart: _sections
 1. visible = имена инструментов реестра сессии, разрешённые набору агента (agent?.allowsTool)
 2. mcpServers:
      у агента не задан набор tools и это не субагент → mcp.summaries как есть
@@ -617,12 +617,12 @@ try do {
 catch → warning mcp.tools.refresh_failed {reason}; прежний набор остаётся; сервер подключён
 finally _refreshing = false
 
-// core/runtime/agent_runtime.dart: _Session._takeStepUpdate (граница шага) и перед ходом
+// core/runtime/session_options.dart: SessionOptions.takeStepUpdate (граница шага) и перед ходом
 mcpChanged = _applyMcpUpdate():
-    changed = _mcpUpdates.takeUpdate():                 // core/runtime/session_mcp_updates.dart
+    changed = mcpUpdates.takeUpdate():                  // core/runtime/session_mcp_updates.dart
         changed = _servers.takeUpdate()                 // ниже
         если _refreshPending (ручное действие во время хода): _servers.refresh(); changed = true
-    changed → _syncAgentTools(): _agent.tools = _visibleTools(); _agent.systemPrompt = _compose(…); return true
+    changed → syncTools(): _agent.tools = _visibleTools(); _agent.systemPrompt = _compose(…); return true
 → StepUpdate(tools, systemPrompt) для следующего запроса к модели
 
 // mcp/connector.dart: _ConnectedSession.takeUpdate()
@@ -641,7 +641,7 @@ return McpToolsUpdate(tools, servers)
 
 - **Только своя подписка.** В modern уведомление принимается лишь с `_meta.io.modelcontextprotocol/subscriptionId` нашей подписки `subscriptions/listen`; чужое игнорируется. В legacy источник один — общий канал.
 - **Не больше двух чтений на два уведомления подряд.** Повторное уведомление во время чтения ставит флаг, а не запускает параллельный `tools/list`. Иначе старый ответ мог бы перезаписать новый.
-- **Граница шага (D6, [глава 04](../04-turn-loop.md)).** Клиент только помечает сервер «грязным». Реестр, схемы и промпт меняются в `_takeStepUpdate` перед следующим запросом к модели и в начале нового хода (`prompt` вызывает `_applyMcpUpdate` до `_agent.prompt`). Набор, пришедший во время хода, действует со следующего шага, а не посреди пакета вызовов.
+- **Граница шага (D6, [глава 04](../04-turn-loop.md)).** Клиент только помечает сервер «грязным». Реестр, схемы и промпт меняются в `SessionOptions.takeStepUpdate` перед следующим запросом к модели и в начале нового хода (`prompt` вызывает `SessionOptions.beginTurn` до `_agent.prompt`). Набор, пришедший во время хода, действует со следующего шага, а не посреди пакета вызовов.
 - **Если перечитать не удалось** — прежний набор остаётся, в лог идёт `mcp.tools.refresh_failed` без текста ответа сервера.
 - **Если набор не изменился** (после переподключения тот же список) — обновления нет: `_sameDefinitions` сравнивает канонический JSON определений, и кэш префикса промпта у провайдера не ломается.
 
@@ -715,7 +715,7 @@ _fail(server, closed.reason, lived)
   сессия закрыта, нет McpSessionTools или команда отменена в очереди → ничего
   await run(tools)     // reconnect / setEnabled коннектора
   идёт ход → _refreshPending = true      // реестр обновит граница шага
-  иначе → _servers.refresh(); _onToolsChanged()     // _Session._syncAgentTools: tools и systemPrompt
+  иначе → _servers.refresh(); _onToolsChanged()     // SessionOptions.syncTools: tools и systemPrompt
   исключение → warning mcp.server.failed {action, reason: 'MCP action failed: <Тип>'}
 
 // mcp/connector.dart: reconnect(name) / setEnabled(name, enabled)
@@ -738,7 +738,7 @@ setEnabled(true):  state == disabled → manual = true; _attempt(server, registe
 `/config reload`, `/mcp reload` и сигнал `ConfigSource.changes` вызывают `AgentRuntime.reloadConfig`. Для MCP важны два места: что откладывается до перезапуска и как живые сессии приводятся к новому списку.
 
 ```text
-// core/runtime/agent_runtime.dart: reloadConfig → _reloadOnce → _applyLoaded
+// core/runtime/config_reloader.dart: ConfigReloader.reload → _reloadOnce → _applyLoaded
 1. result = await source.load()
 2. result.issues не пуст (или конфиг не вернулся) → итог failed; прежний снимок цел.
    // /mcp reload в этом случае серверы НЕ будит: 'Config reload failed (N issues); MCP servers unchanged. Run /config check.'
@@ -750,7 +750,7 @@ setEnabled(true):  state == disabled → manual = true; _attempt(server, registe
       defer → ключ в restartRequiredKeys; в снимке остаётся прежний элемент
    // удаление сервера, выключение, новый http-сервер без подстановок — применяются
 4. Снимок рантайма заменяется одним присваиванием _applied (без await между чтением и заменой).
-5. Для каждой живой сессии (_handedOut, не закрыта, не изолирована папкой): _mcpUpdates.applyConfig()
+5. agent_runtime.dart: _applyToSessions — для каждой живой сессии (handedOut, не закрыта, не изолирована папкой): mcpUpdates.applyConfig()
 
 // core/runtime/session_mcp_updates.dart: SessionMcpUpdates.applyConfig
 сессия закрыта → return
@@ -800,12 +800,12 @@ await закрыть rejected; _refreshPending = true; _notify() при любы
 ## Шаг 13. Закрытие
 
 ```text
-// core/runtime/agent_runtime.dart: _Session.close
-1. _closed = true; _mcpUpdates.dropPending()
-2. _mcp.cancelConnections(ShutdownCancel) // идущая замена и подключение прерываются
-3. _agent.abort(ShutdownCancel); дождаться простоя хода   // вызов в полёте получает отмену
-4. await _mcpUpdates.work                  // идущая замена доходит до конца: её процессы без владельца не остаются
-5. await _mcp.close()                      // после простоя хода
+// core/runtime/root_session.dart: RootSession.close
+1. _closed = true; mcpUpdates.dropPending()
+2. mcp.cancelConnections(ShutdownCancel) // идущая замена и подключение прерываются
+3. loopAgent.abort(ShutdownCancel); дождаться простоя хода  // вызов в полёте получает отмену
+4. await mcpUpdates.work                   // идущая замена доходит до конца: её процессы без владельца не остаются
+5. await mcp.close()                       // после простоя хода
 
 // core/runtime/session_mcp_servers.dart: SessionMcpServers.close
 _statusClosed = true; отписаться от changes; закрыть _status;   // поздние события не доходят до хоста
@@ -825,7 +825,7 @@ await transport.close()
 // stdio: снимок потомков; закрыть stdin (EOF), ждать 2 с; SIGTERM корню и потомкам, общий срок 5 с; SIGKILL выжившим, ждать код выхода до 2 с (не дольше 9 с от начала закрытия)
 ```
 
-`AgentRuntime.dispose()` отменяет общий токен `shutdown`, родительский для токена каждой сессии, — поэтому подключение, начатое во время `dispose()`, тоже прерывается. Транспорты закрываются после простоя хода: идущий вызов успевает получить отмену, а не обрыв. После `close()` процессов stdio не остаётся.
+`AgentRuntime.dispose()` отменяет общий токен `shutdown`, родительский для токена каждой сессии, — поэтому подключение, начатое во время `dispose()`, тоже прерывается. Транспорты закрываются после простоя хода: идущий вызов успевает получить отмену, а не обрыв. После `close()` процессов stdio не остаётся. `dispose()` ждёт и уже собранные сессии, закрытие которых началось раньше (удаление, сбой записи в журнал при открытии). Сессию, которую остановка застала на подключении серверов, закрывает сборщик; её конца ждёт вызвавший `createSession` или `loadSession`, а не `dispose()`. Сбой закрытия одной сессии пишется в `session.close.failed` и не мешает закрыть остальные; первая ошибка бросается в конце.
 
 ## Разобранный пример на реальных данных
 
@@ -954,7 +954,7 @@ EVENT  ToolCallFinished  outcome=completed
 
 После хода `my.srv` (стоит в списке раньше `my_srv`) присылает `notifications/tools/list_changed` с набором `a`, `b`. Клиент перечитывает список, но реестр пока не меняется: логов `mcp.*` и изменения сводок нет, `my.srv` остаётся `connected`, инструментов у него один.
 
-Следующий `session/prompt` начинается с `_applyMcpUpdate`:
+Следующий `session/prompt` начинается с `SessionOptions._applyMcpUpdate`:
 
 ```text
 mcp.server.state   server=my.srv from=connected to=disabled                                  (debug)
@@ -1051,15 +1051,15 @@ docs      session  stdio      connected  1      -
 | Отмена хода во время вызова | `CancelledException`, исход `cancelled`, поздний ответ игнорируется | `mcp_client.dart: _requestOnce`, `executor.dart: _execute` |
 | Модель не принимает картинки | вместо изображения текст `[image omitted: …]` | `mcp_tool.dart: _project` |
 | `list_changed` во время подключения | после подключения ещё один `tools/list` | `mcp_client.dart: _start`, `_onToolsListChanged` |
-| `list_changed` во время хода | реестр и схемы меняются на границе шага | `agent_runtime.dart: _takeStepUpdate` |
+| `list_changed` во время хода | реестр и схемы меняются на границе шага | `session_options.dart: takeStepUpdate` |
 | `tools/list` после `list_changed` не удался | прежний набор, `mcp.tools.refresh_failed` | `mcp_client.dart: _refreshLoopBody` |
 | Сервер падает сразу после подключения | счёт сбоев не сбрасывается, задержка растёт до 30 с | `connector.dart: _fail` |
 | `/mcp enable` для сервера, отключённого коллизией | пробуется заново; повторная коллизия снова даёт `disabled` | `connector.dart: setEnabled` |
 | `/mcp reload <id>` с неизвестным `id` | `Unknown MCP server: ID. Run /mcp list.` | `builtin_commands.dart: _mcp` |
-| Перезагрузка конфига не прошла проверку | серверы без изменений, `/mcp reload` серверы не будит | `agent_runtime.dart: _applyLoaded`, `builtin_commands.dart: _reloadAll` |
+| Перезагрузка конфига не прошла проверку | серверы без изменений, `/mcp reload` серверы не будит | `config_reloader.dart: _applyLoaded`, `builtin_commands.dart: _reloadAll` |
 | Новый или изменённый stdio-сервер при перезагрузке | отложен до перезапуска, ключ в `restartRequiredKeys` | `config_reload_plan.dart: planConfigReload` |
 | Перезагрузка во время хода | замена откладывается до `TurnEnded` | `session_mcp_updates.dart: applyConfig` |
-| Закрытие сессии во время подключения | подключение прерывается, сервер в `failed` (`connection cancelled`), процессы закрыты | `connector.dart: close`, `session_mcp_servers.dart: cancelConnections`, `agent_runtime.dart: _open` |
+| Закрытие сессии во время подключения | подключение прерывается, сервер в `failed` (`connection cancelled`), процессы закрыты | `connector.dart: close`, `session_mcp_servers.dart: cancelConnections`, `root_session_builder.dart: build` |
 | Сбой самого коннектора | `mcp.server.failed` (`MCP connector failed: <Тип>`), сессия создаётся без MCP | `session_mcp_servers.dart: _connect` |
 
 События лога MCP: `mcp.server.era`, `mcp.server.connect`, `mcp.server.state`, `mcp.server.failed`, `mcp.server.retry`, `mcp.server.skipped`, `mcp.server.stderr` (trace), `mcp.server.closed`, `mcp.tool.invalid`, `mcp.tool.description_truncated`, `mcp.tools.changed`, `mcp.tools.refresh_failed`, `mcp.call.timeout`, `mcp.call.cancelled`, `mcp.message.ignored`. Поля корреляции: `session_id`, `server`, `tool_call_id`, `request_id`.

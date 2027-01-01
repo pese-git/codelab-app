@@ -16,9 +16,9 @@ import 'project_files_loader.dart';
 import 'project_trust.dart';
 import 'skill_roots.dart';
 
-/// Предел каждой фазы по умолчанию: как `_projectFilesTimeout` рантайма
-/// (D14 change `add-agent-project-files`), чтобы `check` и страница показывали
-/// то, что увидит сессия.
+/// Предел каждой фазы по умолчанию: как `_phaseTimeout` загрузчика
+/// `SessionExtensionsLoader` ядра (D14 change `add-agent-project-files`),
+/// чтобы `check` и страница показывали то, что увидит сессия.
 const _defaultPhaseTimeout = Duration(seconds: 5);
 
 /// Сигнатура [loadProjectExtensions]: шов `ConfigCommands` для тестов пути

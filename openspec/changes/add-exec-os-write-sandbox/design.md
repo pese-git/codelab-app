@@ -33,7 +33,7 @@
 
 - `ExecTool.execute` (`tools/builtin/exec.dart`) зовёт `ctx.env.exec(command, ExecOptions(...))`. `ctx.env` — `BoundedEnv` поверх `LocalExecutionEnv`: встроенный агент, `ports.env == null` или `localEnv`. Либо поверх `ListingOverlayEnv`/`AcpClientExecutionEnv`: `serve`, терминал клиента.
 - `LocalExecutionEnv.exec` запускает `Process.start(_shell, ['-c', command], includeParentEnvironment: false)`. Окружение — allowlist (ENV-6). Отмена — снимок дерева процессов (`process_tree.dart`).
-- Политика (`policy.dart`) получает `AgentConfigPaths` сессии от рантайма: `_sessionConfigPaths(skillsLoad)` = поле хоста `.withSession(sessionRoots, skillDirs)`. На каждой проверке политика пересчитывает `AgentConfigScope.resolve`. Проектное правило `.codelab/{config*.yaml, cli.yaml, agents, skills, prompts, hooks}` и `.agents/skills` — предикат `isAgentConfigPath` относительно корня сессии.
+- Политика (`policy.dart`) получает `AgentConfigPaths` сессии от рантайма: `SessionSkills.configPaths(services)` = поле хоста `.withSession(sessionRoots, skillDirs)`. На каждой проверке политика пересчитывает `AgentConfigScope.resolve`. Проектное правило `.codelab/{config*.yaml, cli.yaml, agents, skills, prompts, hooks}` и `.agents/skills` — предикат `isAgentConfigPath` относительно корня сессии.
 - `autopilot` (`modes.dart`, `policy.dart`): критический шаблон и путь конфигурации дают `Denied` без вопроса — `critical command blocked in autopilot: <label>` и `Editing agent configuration requires a human: <path>`. Режим `exec` без критичности разрешает.
 - Признак `SessionHostPorts.execOnHost` (D17 change `add-agent-skills`) — явное «env исполняет на машине агента». Он задаётся по виду env, а не по типу объекта, потому что обёртки скрывают тип.
 

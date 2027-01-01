@@ -48,7 +48,8 @@ typedef FileSync = Future<void> Function(RandomAccessFile file);
 /// переменные окружения хранилище не читает. Файл сессии —
 /// `<root>/<cwdSlug(cwd)>/<created>_<sessionId>.jsonl`; поиск по id — по
 /// суффиксу имени. Ошибка файловой операции уходит вызывающему, а
-/// дескриптор закрывается: следующая операция открывает файл заново.
+/// дескриптор закрывается: следующая операция открывает файл заново, а
+/// следующая запись сначала отбрасывает обрывок неудавшейся.
 final class JsonlSessionStore implements SessionStore {
   JsonlSessionStore({
     required String root,
@@ -78,6 +79,12 @@ final class JsonlSessionStore implements SessionStore {
 
   /// Открытые дескрипторы; живут до [close] или до ошибки операции.
   final _handles = <String, RandomAccessFile>{};
+
+  /// Журналы, последняя запись в которые не удалась: в конце файла мог
+  /// остаться обрывок строки (design.md change `drop-torn-journal-line`, D1).
+  /// Общие для процесса, как [writeQueue]: обрывок одного хранилища мешает и
+  /// другому над тем же каталогом.
+  static final _unfinished = <String>{};
 
   String get _indexPath => '$root/index.json';
 
@@ -391,6 +398,7 @@ final class JsonlSessionStore implements SessionStore {
       await _deleteFile(File('$path.corrupt'));
       await _deleteFile(File('$path.tmp'));
       await _deleteFile(File(path));
+      _unfinished.removeWhere((p) => p == path || p.startsWith('$stem/'));
     });
     _paths.remove(id);
     _childPaths.removeWhere((_, child) => child.startsWith('$stem/'));
@@ -503,8 +511,17 @@ final class JsonlSessionStore implements SessionStore {
   }
 
   /// Одна строка — один вызов `write` (§8.5, шаг 3).
+  ///
+  /// Перед записью после сбоя отбрасывает обрывок: новая строка склеилась бы
+  /// с ним и при [open] ушла бы в карантин, хотя вызов был успешным
+  /// (design.md change `drop-torn-journal-line`, D1).
   Future<void> _write(String path, String line, {required bool durable}) =>
       _guard(path, () async {
+        if (_unfinished.contains(path)) {
+          await _dropTornLine(path);
+        }
+        // Пометка снимается только после успеха всей операции.
+        _unfinished.add(path);
         final handle = _handles[path] ??= await File(
           path,
         ).open(mode: FileMode.append);
@@ -517,7 +534,49 @@ final class JsonlSessionStore implements SessionStore {
         if (sync) {
           await _sync(handle);
         }
+        _unfinished.remove(path);
       });
+
+  /// Усекает журнал до конца последней целой строки.
+  ///
+  /// Строка без `\n` не записана, и вызывающий уже получил ошибку, поэтому
+  /// в `.corrupt` она не идёт (D2, D3 того же change).
+  Future<void> _dropTornLine(String path) async {
+    final file = File(path);
+    if (!await file.exists()) {
+      return;
+    }
+    // Усечение по подложенной ссылке стёрло бы чужой файл.
+    if (!await _insideRoot(file)) {
+      throw const FileSystemException('the journal is outside of the root');
+    }
+    final dropped = await _truncateToLastLine(file);
+    if (dropped > 0) {
+      _logger?.log(
+        LogLevel.warning,
+        'session.torn_line.dropped',
+        fields: {'session_id': _idOf(path)?.value, 'bytes': dropped},
+      );
+    }
+  }
+
+  /// Усекает [file] до последнего `\n` и возвращает число отброшенных байтов.
+  /// Файл с целой последней строкой не открывается на запись.
+  Future<int> _truncateToLastLine(File file) async {
+    final bytes = await file.readAsBytes();
+    final end = bytes.lastIndexOf(0x0a) + 1;
+    if (end == bytes.length) {
+      return 0;
+    }
+    final handle = await file.open(mode: FileMode.append);
+    try {
+      await handle.truncate(end);
+      await handle.flush();
+    } finally {
+      await handle.close();
+    }
+    return bytes.length - end;
+  }
 
   /// Ошибка операции закрывает дескриптор (§8.5, шаг 4).
   Future<void> _guard(String path, Future<void> Function() operation) async {
@@ -614,14 +673,7 @@ final class JsonlSessionStore implements SessionStore {
       flush: true,
     );
     if (parsed.onlyTailBroken) {
-      final bytes = await file.readAsBytes();
-      final handle = await file.open(mode: FileMode.append);
-      try {
-        await handle.truncate(bytes.lastIndexOf(0x0a) + 1);
-        await handle.flush();
-      } finally {
-        await handle.close();
-      }
+      await _truncateToLastLine(file);
     } else {
       final tmp = File('${file.path}.tmp');
       final kept = parsed.keptLines;

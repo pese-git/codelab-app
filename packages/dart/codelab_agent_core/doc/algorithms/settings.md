@@ -419,7 +419,8 @@ resolveConfig(layers, environment, projectRoot, collectAll, pinnedTrustedProject
 
 ```text
 reloadConfig() -> ConfigApplyReport
-  // core/runtime/agent_runtime.dart: reloadConfig, _startReload, _reloadOnce, _applyLoaded
+  // core/runtime/config_reloader.dart: ConfigReloader.reload, _startReload, _reloadOnce, _applyLoaded;
+  // шаги 9–10 — обратный вызов AgentRuntimeImpl._applyToSessions (agent_runtime.dart)
   // вызов: сигнал ConfigWatcher.changes после debounce 300 мс, или /config reload
   1. идёт другая перезагрузка → вызов встаёт в один общий повтор (коалесценция)
   2. result = await source.load()                                  // FileConfigSource: те же слои, окружение и флаги;
@@ -436,7 +437,7 @@ reloadConfig() -> ConfigApplyReport
   6. merged = CoreConfig.withDeferred(previous, loaded, plan.deferred); recheck = merged.validateSnapshot()
         проблемы → failed
   7. models = modelsFor(merged); services.secrets.invalidate()     // кэш секретов сброшен даже без изменённых ключей
-  8. _applied = _Applied(config: merged, stream, catalog, values: plan.appliedValues,
+  8. _applied = AppliedConfig(config: merged, stream, catalog, values: plan.appliedValues,
                          host: previous.host)                      // одна атомарная замена; HostSettings прежние
   9. _notifySessions(previous, next)                               // список моделей изменился → ModelOptionsChanged
  10. session._mcpUpdates.applyConfig() для живых сессий            // серверы MCP из конфига
@@ -482,12 +483,13 @@ session/set_config_option(sessionId, configId, value) -> configOptions        //
         mode с неизвестным id → -32602 «unknown mode: …»
         model, agent с неизвестным значением → -32602 «unknown value: …»
         иначе (в том числе effort у модели без рассуждения) → -32602 «unknown config option: …»
-  3. смена идёт через AgentSession под очередью смен (_serial):    // core/runtime/agent_runtime.dart: _Session.setMode, setModel, ...
-        setMode:   policy.mode = mode сразу; системный промпт пересобран; emit ModeChanged → запись mode_change
+  3. смена идёт через AgentSession под очередью смен (_serial):    // core/runtime/session_options.dart: SessionOptions.setMode, setModel, ...
+        setMode:   policy.mode = mode сразу; системный промпт пересобран; append(mode_change); publish ModeChanged
         setModel:  catalog.resolve(id) или ArgumentError; _apply(model): идёт ход → _pendingModel, на границе шага;
                    append(model_change); rememberLastModel → state/last-model.json
         setEffort: пересобрать модель с уровнем; append(config_change{effort})
-        setAgent:  append(config_change{agent}); затем model_change и смена режима, если у определения они свои
+        setAgent:  append(config_change{agent}); сбой → ошибка, прежний агент; затем вместе агент, инструменты, модель и режим,
+                   потом записи model_change и mode_change, если у определения они свои
   4. ответ — полный список configOptions; отдельный config_option_update его не дублирует (ACP-11);
      смена режима до ответа шлёт current_mode_update
 
@@ -913,22 +915,22 @@ A->C {"id":3,"error":{"code":-32603,"message":"Turn failed: API key secret codel
 | Литеральный ключ, вписанный в файл руками | работает, но `config.secret.in_file`; писатель литерал не запишет, подсказывает `codelab secret set` | `core/config/inline_secrets.dart`; `agent-io/config/config_writer.dart`: `_validate` (CFG-2) |
 | `autopilot` в файле или в `CODELAB_PERMISSION_MODE` | проблема или выход `64`; принимается только флагом (пример 3) | `core/config/validate.dart`; `apps/codelab_agent/lib/src/cli/serve_args.dart` (CFG-4) |
 | Конфиг другой папки сессии не читается | `session/new` и `session/load` отвечают `-32603` с `data.codelab.reason: "projectConfigInvalid"` и однострочным сообщением «файл:строка:столбец: ключ: текст»; журнал сессии не создаётся, другие сессии работают | `core/config/project_config.dart`: `ProjectConfigException`; `acp/agent_server.dart` |
-| Правка файла во время работы | наблюдатель даёт один сигнал через 300 мс после изменения содержимого (sha256, не время); применяется то, что не `restartRequired` (пример 6) | `agent-io/config/config_watcher.dart`; `core/runtime/agent_runtime.dart`: `reloadConfig` |
-| Файл испорчен во время работы | `config.reload.failed`, прежний снимок цел, клиентам ничего; `/config check` показывает проблему (пример 6) | `core/runtime/agent_runtime.dart`: `_applyLoaded` (CFG-15) |
+| Правка файла во время работы | наблюдатель даёт один сигнал через 300 мс после изменения содержимого (sha256, не время); применяется то, что не `restartRequired` (пример 6) | `agent-io/config/config_watcher.dart`; `core/runtime/config_reloader.dart`: `reload` |
+| Файл испорчен во время работы | `config.reload.failed`, прежний снимок цел, клиентам ничего; `/config check` показывает проблему (пример 6) | `core/runtime/config_reloader.dart`: `_applyLoaded` (CFG-15) |
 | Файл не читается как YAML (якорь, тег, дубль ключа, больше 1 MiB, не UTF-8) | проблема файла, ядро не вызывается | `agent-io/config/yaml_reader.dart`, `config_loader.dart`: `_readText` (CFG-21) |
 | `.codelab/config.yaml` — ссылка за пределы `.codelab` | отказ с путём слоя, цель ссылки не называется | `agent-io/config/config_link_containment.dart`: `checkProjectLayer` |
 | Файл `config.yml` вместо `config.yaml` | не читается; предупреждение `config.file.ignored` с подсказкой переименовать | `agent-io/config/config_loader.dart`: `_ignoredYml` |
 | Две копии app или CLI пишут один `config.yaml` | lock и отпечаток: успешная запись одна за другой, остальные — `config file changed during the edit`, код `1` (пример 7) | `agent-io/config/config_writer.dart`: `apply`; `config_write_lock.dart` |
 | Запись в `config.yaml`, пока агент работает | запись идёт через тот же `ConfigWriter`; агент подхватывает её наблюдателем; провайдер с ключом и stdio-MCP ждут перезапуска, страницы app показывают «после перезапуска» | `core/config/config_reload_plan.dart`; `setup/mcp/mcp_restart.dart`: `restartRequiredProviders` |
-| Смена модели посреди хода | запись в журнал сразу, модель вступает на границе шага (пример 9) | `core/runtime/agent_runtime.dart`: `_apply`, `_pendingModel` |
-| Модель сессии исчезла из каталога при перезагрузке | сессия остаётся на прежней функции модели, событие `config.reload.model_orphaned` один раз | `core/runtime/agent_runtime.dart`: `_afterCatalogReplaced` |
+| Смена модели посреди хода | запись в журнал сразу, модель вступает на границе шага (пример 9) | `core/runtime/session_options.dart`: `_apply`, `_pendingModel` |
+| Модель сессии исчезла из каталога при перезагрузке | сессия остаётся на прежней функции модели, событие `config.reload.model_orphaned` один раз | `core/runtime/session_options.dart`: `afterCatalogReplaced` |
 | Опция, которую клиент не знает | агент: `-32602 unknown config option` (пример 8). Клиент: опция неизвестного `type` отбрасывается при разборе, незнакомая `category` приходит как есть; app и CLI показывают любую `select` по её `id` | `acp/agent_server.dart`: `_setConfigOption`; `codelab_acp_protocol/lib/src/acp/session.dart`: `parseSessionConfigOptionList` |
 | Внешний агент без `configOptions` | клиент не может выбрать модель и режим; CLI: `The agent has no "model" option.` | `apps/codelab_cli/lib/src/repl/commands/config_option_support.dart`; `session_setup.dart`: `applyConfigFlag` |
 | `serve --ws`: `/config` | команда не объявляется, ответ как на неизвестную команду; перезагрузка файлов при этом работает | `host/agent_host.dart`: `configCommand: stdio` |
 | `serve --ws` без `--local-exec`, сессия в другой папке | снимок `withoutProject`; проектный слой папки не читается | `host/agent_host.dart`: `projectConfig: agentSide ? source : null` |
 | Сценарий `--llm-script` | слои 2–4 не читаются, источника перезагрузки нет, `/config` нет, `sessions.dir` и `sessions.fsync` дают `config.key.not_applied` | `apps/codelab_agent/lib/src/host/agent_host.dart`; `agent-io/config/config_loader.dart`: `scripted` |
-| Режим сессии и перезапуск | `session/set_mode` пишется в журнал и возвращается при `session/load`; сессия в памяти (`--llm-script` без `--sessions-dir`) умирает с процессом | `core/runtime/agent_runtime.dart`: `_applyMode`; [sessions.md](sessions.md) |
-| Последняя выбранная модель | `state/last-model.json` влияет на выбор модели новой сессии только если `agent.default_model` не задан; явный ключ сильнее | `core/runtime/agent_runtime.dart`: `rememberLastModel`, `selectSessionModel` |
+| Режим сессии и перезапуск | `session/set_mode` пишется в журнал и возвращается при `session/load`; сессия в памяти (`--llm-script` без `--sessions-dir`) умирает с процессом | `core/runtime/session_options.dart`: `_applyMode`; [sessions.md](sessions.md) |
+| Последняя выбранная модель | `state/last-model.json` влияет на выбор модели новой сессии только если `agent.default_model` не задан; явный ключ сильнее | `core/runtime/session_options.dart`: `rememberLastModel`; `core/runtime/select_session_model.dart`: `selectSessionModel` |
 | Агент правит собственный конфиг | вызовы `write` и `edit` по файлам конфигурации — критические действия: вопрос без «разрешить всегда», в `autopilot` отказ (PERM-11) | `agent-io/config/agent_config_paths.dart`; [глава 07 ядра](../07-permissions.md) |
 
 ## Параметры
@@ -1006,7 +1008,7 @@ A->C {"id":3,"error":{"code":-32603,"message":"Turn failed: API key secret codel
 7. Документация: таблицы в [главе 09](../09-config-prompts-commands.md), [настройка агента](../../../../../docs/user/configuration.md), раздел «Параметры» этого документа; списки `applied: false` и `restartRequired` обновляются.
 8. Тесты: `config_schema_test.dart`, `config_validator_positions_test.dart`, тест доверия, тест реестра и тест полноты в `packages/dart/codelab_agent_core/test/config/`; `config_loader_test.dart` в `codelab_agent_io` для источника; если ключ даёт `restartRequired`, тест плана перезагрузки; golden-фикстуры `codelab_acp_testing` — только если ключ меняет кадры ACP.
 
-**Новая ACP-опция сессии.** Опция входит в `sessionConfigOptions` (`acp/config_options.dart`) в порядке важности. Категории `mode`, `model`, `thought_level` использовать можно; придумывать другие имена без `_` нельзя — их резервирует ACP (`13-Session Config Options.md`, «Option Categories»); своя категория только с `_` через OpenSpec change. Обработка значения — ветка в `AcpAgentServer._setConfigOption` и метод на `AgentSession`, исполняемый под очередью смен `_serial` (иначе параллельные запросы перемешают состояние). Смена обязана попасть в журнал сессии (`config_change` с новым `optionId`), чтобы пережить `session/load`; клиентам с `current_mode_update` или `config_option_update` — через проекцию `event_projection.dart` и ACP-11. Придумывать поля протокола нельзя (`AGENTS.md` §3.4): новая опция — это вариант `select`.
+**Новая ACP-опция сессии.** Опция входит в `sessionConfigOptions` (`acp/config_options.dart`) в порядке важности. Категории `mode`, `model`, `thought_level` использовать можно; придумывать другие имена без `_` нельзя — их резервирует ACP (`13-Session Config Options.md`, «Option Categories»); своя категория только с `_` через OpenSpec change. Обработка значения — ветка в `AcpAgentServer._setConfigOption` и метод на `AgentSession`, исполняемый под очередью смен `SessionOptions._serial` (иначе параллельные запросы перемешают состояние). Смена обязана попасть в журнал сессии (`config_change` с новым `optionId`), чтобы пережить `session/load`; клиентам с `current_mode_update` или `config_option_update` — через проекцию `event_projection.dart` и ACP-11. Придумывать поля протокола нельзя (`AGENTS.md` §3.4): новая опция — это вариант `select`.
 
 **Новая настройка клиента.** Порт объявляется в `codelab_client_core` без `dart:io`, правила (лимиты, слияние, зарезервированные значения) — чистыми функциями слоя, реализация на `dart:io` — в `codelab_client_io`, реализация на плагине — в app. Подробно — [рецепт в settings-on-client.md](../../../codelab_client_core/doc/settings-on-client.md).
 

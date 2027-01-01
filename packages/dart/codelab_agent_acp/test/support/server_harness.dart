@@ -569,6 +569,13 @@ final class JournalStore implements SessionStore {
   /// `_codelab/session/delete` — `-32603`).
   Object? deleteFailure;
 
+  /// Сессии, чьё закрытие бросает: одна незакрывшаяся сессия не должна
+  /// прервать остановку сервера (`shutdown_test.dart`).
+  final failCloseOf = <SessionId>{};
+
+  /// Успешно закрытые журналы в порядке закрытия.
+  final closed = <SessionId>[];
+
   /// Ворота записи: пока задан, `append` ждёт его завершения. Так тест
   /// держит ход начавшимся (`turnActive`), а его запись `user` — ещё не в
   /// журнале (`usage_ledger_request_test.dart`, `running`).
@@ -656,7 +663,13 @@ final class JournalStore implements SessionStore {
       inner.list(cwd: cwd, cursor: cursor, pageSize: pageSize);
 
   @override
-  Future<void> close(SessionId id) => inner.close(id);
+  Future<void> close(SessionId id) async {
+    if (failCloseOf.contains(id)) {
+      throw StateError('close failed');
+    }
+    await inner.close(id);
+    closed.add(id);
+  }
 
   @override
   Future<void> delete(SessionId id) async {

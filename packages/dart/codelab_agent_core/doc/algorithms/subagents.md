@@ -73,12 +73,12 @@ T3. types = byName отсортирован по имени                // с
 T4. определение проекта заменяет пользовательское с тем же именем;
     два файла с одним именем в одном каталоге отбрасываются оба
 
-// runtime/agent_runtime.dart: _open → _registerSubagents (сборка сессии)
+// runtime/root_session_builder.dart: RootSessionBuilder.build → runtime/session_subagents.dart: registerSessionSubagents
 T5. if settings.subagents.enabled:
         manager = SubagentManager(tree: SubagentTree(limits: () => settings.subagents), …)
         registry.register(SubagentTool(manager, types, maxDepth: снимок max_depth,
                                        maxConcurrent: settings.subagents.maxConcurrent))
-T6. // runtime/agent_runtime.dart: _visibleTools, _recheckSubagents
+T6. // runtime/session_options.dart: _visibleTools, _recheckSubagents
     на каждом шаге: схема `agent` уходит модели, только если
     effectiveContextWindow(model, cap) >= CompactionSettings.minSubagentContextWindow (32768)
     // subagents/child_tools.dart: subagentWindowOk
@@ -207,7 +207,7 @@ K2. return отобранные инструменты в порядке род�
 #### Дочерняя сессия
 
 ```text
-// runtime/agent_runtime.dart: _createChildSession
+// runtime/child_session_builder.dart: ChildSessionBuilder.create
 F1. childId = newSessionId(); header = SessionHeader(id, cwd, parent: SessionParent(
         sessionId: родитель, rootSessionId: корень, toolCallId, subagentId, agent: type.name, depth))
     journalPath = await store.createChild(header)       // журнал без ссылки на родителя не создаётся
@@ -232,7 +232,7 @@ F6. agent = Agent(
             onOwnUsage:     own => { spec.onOwnUsage(own); nested?.ownUsage = own },
             ancestorBudget: spec.ancestorBudget,
             subagentUsage:  nested == null ? null : () => nested.childrenUsage),
-        systemPrompt: _systemPrompt(cwd, promptMode, registry, …,
+        systemPrompt: composeSessionPrompt(cwd, promptMode, registry, …,
                                     subagent: (name: type.name, body: type.prompt, task: spec.task)),
         tools: registry.tools)
 F7. writer = SessionWriter(store, snapshot: SessionSnapshot.empty(header), …)
@@ -405,7 +405,7 @@ flowchart TD
 
 **E1–E4. Проверки до запуска.** Они стоят до `spawn`, чтобы неверный вызов не тратил слот и счётчик `max_per_turn`. Ошибка проверки — результат `failed`, который модель читает и исправляет. Ограда `untrusted-content` на нём не нужна: текст составил инструмент.
 
-**E6, S1. Лимит запусков.** `max_per_turn` считает запуски всего дерева за ход корня, включая внуков. Счётчик сбрасывает только `beginTurn` корневого менеджера, вызванный из `_Session.prompt`. Менеджер потомка его не сбрасывает.
+**E6, S1. Лимит запусков.** `max_per_turn` считает запуски всего дерева за ход корня, включая внуков. Счётчик сбрасывает только `beginTurn` корневого менеджера, вызванный из `RootSession.prompt`. Менеджер потомка его не сбрасывает.
 
 **S2. Токен потомка.** `CancelTokenSource(parent: ctx.cancel)` делает отмену хода родителя каскадной: она доходит до потомка и его детей (`SUB-6`). Обратного влияния нет: отмена потомка не отменяет родителя и соседей.
 
@@ -622,7 +622,7 @@ tool_call_update  call_1 status=completed content=[text "<тело отчёта 
 | Потомок просит разрешение, у корня нет gate | отказ `no approval interface is available` (`PERM-5`) | `_runLeased` (L4) |
 | Несколько вопросов потомков одновременно | очередь по одному, остальные ждут; отмена ждущего снимает вопрос без кадра | `SubagentQuestionQueue` |
 | Окно модели потомка меньше 32 768 | `agent` не входит в его набор, лог `subagent.unavailable` | `subagentWindowOk`, `selectChildTools` |
-| Окно модели родителя меньше 32 768 | схема `agent` скрыта на шаге, лог `subagent.unavailable`; вернётся при смене модели (`subagent.available`) | `_recheckSubagents`, `_visibleTools` |
+| Окно модели родителя меньше 32 768 | схема `agent` скрыта на шаге, лог `subagent.unavailable`; вернётся при смене модели (`subagent.available`) | `SessionOptions._recheckSubagents`, `_visibleTools` |
 | Глубина достигла `max_depth` | у потомка этой глубины нет `agent`; запуск глубже невозможен по построению | `selectChildTools` |
 | Ждущий детей родитель и `max_concurrent: 1` | слот возвращается дереву, потом родитель встаёт в очередь возвращающихся: взаимоблокировки нет (`SUB-23`) | `_waitBegan`, `_waitEnded`, `_resume` |
 | Потомок пытается изменить чужой пункт списка задач | отказ `Subagents may change only the status of their own tasks.` (`TSK-4`) | `SubagentTaskList.apply` |

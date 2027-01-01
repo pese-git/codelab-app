@@ -33,7 +33,7 @@
 info host.plan {"profile":"agent-serve","tools":["read","write","edit",…,"search"],"off":{"shellExec":"тест без shell","sessionPersistence":"журнал теста в памяти","mcp":"сервис MCP не передан"}}
 ```
 
-Если возможность нужна, передайте порт хосту (`AgentCoreServices`). Профиль может только сужать возможности (HOST-2), расширить его конфигом нельзя. Если инструмент есть в `host.plan`, но модель получает отказ `Tool not available for agent <имя>: <инструмент>`, то набор инструментов сужен определением выбранного агента (`lib/src/runtime/agent_runtime.dart`, `_unavailableText`; [09-config-prompts-commands.md](09-config-prompts-commands.md)).
+Если возможность нужна, передайте порт хосту (`AgentCoreServices`). Профиль может только сужать возможности (HOST-2), расширить его конфигом нельзя. Если инструмент есть в `host.plan`, но модель получает отказ `Tool not available for agent <имя>: <инструмент>`, то набор инструментов сужен определением выбранного агента (`lib/src/runtime/session_options.dart`, `unavailableText`; [09-config-prompts-commands.md](09-config-prompts-commands.md)).
 
 ## `HostWiringException` при сборке
 
