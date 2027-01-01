@@ -110,7 +110,7 @@ void main() {
 
 - В конструктор и в `connect` передаются разные объекты. `connect` закрывает прежний транспорт ядра; если это тот же объект, он закроется до запуска (см. [частые проблемы](#частые-проблемы)).
 - `pump()` — один оборот цикла событий. Кадр запроса уходит транспорту после `await` внутри ядра, поэтому читать `sentMessages` сразу после вызова метода нельзя.
-- `createSession` не проверяет состояние соединения. Тесты, которым `initialize` не нужен, просто вызывают `await transport.start()` и создают ядро с этим транспортом (так делают `fs_access_test.dart` и `terminal_access_test.dart`). Методы, которым нужен `ready` (`listSessions`, `requestUsageLedger`), требуют `connect`.
+- `createSession` не проверяет состояние соединения. Тесты, которым `initialize` не нужен, просто вызывают `await transport.start()` и создают ядро с этим транспортом (так делает `terminal_access_test.dart`). Методы, которым нужен `ready` (`listSessions`, `requestUsageLedger`), требуют `connect`.
 - `tearDown` вызывает `dispose`: он закрывает потоки и завершает процессы.
 - Если тест настраивал журнал через `configureCodeLabLogging`, в `tearDown` нужен `StructlogConfiguration.reset()` из `package:structured_log/structured_log.dart`: настройка глобальная.
 
@@ -270,15 +270,15 @@ test('снимок: повтор игнорируется, возврат A, B, 
 1. **Протокол.** Метод должен быть в схеме ACP. Добавьте DTO запроса и ответа, константу метода и запись в реестр `acpMethodRegistry` в [`codelab_acp_protocol`](../../codelab_acp_protocol/README.md).
 2. **Порт.** Если метод трогает файлы, процессы или сеть, опишите порт в `domain/` (`abstract interface class` и типизированные отказы по образцу `FsAccessFailure`). `dart:io` в пакете запрещён; реализацию пишите в [`codelab_client_io`](../../codelab_client_io/doc/README.md).
 3. **Конструктор и возможность.** Добавьте необязательный параметр порта в `AcpClientApplication` и объявите возможность в `initialize` (`_establishConnection`) только если порт передан. Объявлять то, чего клиент не умеет, нельзя.
-4. **Диспетчер и обработчик.** Добавьте ветку `JsonRpcRequest(method: ...)` в `_handleInboundMessage` и обработчик. Структура по образцу `_handleReadTextFileRequest`:
+4. **Диспетчер и обработчик.** Добавьте ветку `JsonRpcRequest(method: ...)` в `_handleInboundMessage` и класс-обработчик со своим интерфейсом поверх `ClientRequestHost`. Структура по образцу `FsRequestHandler.handleRead`:
    - порт не передан: `-32603` «… is not supported by this client.»;
    - разобрать параметры (`decodeAcpRequestParams`);
    - найти сессию, иначе `-32602` «Unknown session»;
    - для каждого `path` и `cwd` вызвать `resolveWithinWorkingDirectory` до порта;
-   - вызвать порт, ответить `encodeAcpResponse` через `_sendTracedMessage`;
-   - перехватить типизированные отказы порта и ответить через `_sendAcpMethodError` (`resourceNotFound`, `internalError`, `invalidAcpParams`);
+   - вызвать порт, ответить `encodeAcpResponse` через `ClientRequestHost.sendResponse`;
+   - перехватить типизированные отказы порта и ответить через `ClientRequestHost.sendError` (`resourceNotFound`, `internalError`, `invalidAcpParams`);
    - последний `catch` на любое исключение: диагностика `error` и `-32603`.
-5. **Состояние и гонки.** Если метод создаёт ресурс (как процесс), заведите реестр по паре (сессия, идентификатор), завершайте ресурсы в методе вроде `TerminalRequestHandler._killAll` при `disconnected`, `failed` и `dispose`, а ответ отправляйте через проверку поколения (как `_sendOperationResponse`).
+5. **Состояние и гонки.** Если метод создаёт ресурс (как процесс), заведите реестр по паре (сессия, идентификатор), завершайте ресурсы в методе вроде `TerminalRequestHandler._killAll` при `disconnected`, `failed` и `dispose`, а ответ отправляйте через проверку поколения (`ClientRequestHost.sendResponse`).
 6. **Тесты.** Шаблон теста обработчика (проверен прогоном) — ниже. Для ресурсов добавьте тест устаревшего ответа и теста `dispose`.
 7. **Документы.** Таблицы в [главе 03](03-agent-requests-fs-terminal.md#какие-методы-принимает-ядро) и в README пакета; спецификации `acp-*-client`.
 
@@ -404,7 +404,7 @@ final class MemoryTextFiles implements TextFileReader, TextFileWriter {
 | `AcpRequestTimeoutException` | Агент не ответил за `requestTimeout`; `session/prompt` не снимается по таймеру | Для `session/prompt` прервите ход `session/cancel`. Поздний ответ на снятый запрос игнорируется и пишет `response_ignored` в журнал |
 | `StateTransitionException`: «session already has an active prompt turn» | Предыдущий ход не завершён: идёт, ждёт одобрения или отменяется | Дождитесь ответа на предыдущий `session/prompt`; в `cancellingTurn` новый ход начать нельзя, пока агент не ответит на отменённый |
 | После `reconnect` ход остаётся `running` | Ответ на старый запрос уже не придёт, а ядро не помечает ход `failed` из-за смены поколения | Загрузите сессию `loadSession`: последний ход реплея будет показан `cancelled` |
-| `StateTransitionException`: «permission request is not pending» | Одобрение уже решено, снято обрывом или заменой транспорта, либо `approvalId` чужой | Берите `approvalId` из актуального `AcpSession`; после `reconnect` одобрения заново придут от агента |
+| `StateTransitionException`: «permission request is not pending» | Одобрение уже решено, снято обрывом или заменой транспорта, решение по нему ещё отправляется, ход отменяется, либо `approvalId` чужой | Берите `approvalId` из актуального `AcpSession`; дождитесь исхода первого `respondToPermission` — после сбоя отправки его можно повторить; после `reconnect` одобрения заново придут от агента |
 | `StateTransitionException`: «permission option is not available for this request» | `optionId` не из `ApprovalRequest.options` | Выбирайте идентификатор из списка запроса |
 | Агент получил `-32602`, файл не прочитан | `path` или `cwd` вне рабочей папки сессии | В журнале `warning` «Rejected fs/read_text_file outside working directory.» Проверьте `cwd` в `CreateSessionCommand`/`LoadSessionCommand` и путь, который шлёт агент |
 | Агент получил `-32603` «… is not supported by this client.» | Порт не передан ядру | Передайте `textFileReader`, `textFileWriter` или `terminalProcessRunner` в конструктор. Без порта `initialize` честно объявляет возможность `false` |

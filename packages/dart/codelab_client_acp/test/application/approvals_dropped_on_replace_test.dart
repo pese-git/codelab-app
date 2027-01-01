@@ -69,7 +69,7 @@ void main() {
       ),
     );
     await Future<void>.delayed(Duration.zero);
-    const approvalId = ApprovalRequestId('permission-7');
+    const approvalId = ApprovalRequestId('permission-0-n-7');
     expect(
       client.sessionById(_session)!.activeTurn!.approvals[approvalId]!.status,
       ApprovalStatus.pending,

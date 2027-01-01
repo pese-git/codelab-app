@@ -454,7 +454,7 @@ cancelling
 
 Во время `cancelling` могут прийти поздние события; их семантика ДОЛЖНА быть определена.
 
-В коде `cancelTurn` отправляет `session/cancel`, отвечает `cancelled` на ждущие `session/request_permission` и переводит ход в нетерминальный `cancelling`; незавершённые вызовы помечаются `failed` с `cancelledByClient` (change `fix-prompt-cancel-tool-calls`). Повторная отмена возвращает тот же ход (`session-lifecycle.md` §29).
+В коде `cancelTurn` отправляет `session/cancel`, ждёт решения, которые уже отправляются, переводит ход в нетерминальный `cancelling` и отвечает `cancelled` на `session/request_permission` без ответа; незавершённые вызовы помечаются `failed` с `cancelledByClient` (change `fix-prompt-cancel-tool-calls`). Повторная отмена возвращает тот же ход (`session-lifecycle.md` §29).
 
 ---
 
@@ -503,7 +503,7 @@ ACP: агент МОЖЕТ присылать обновления после `s
 * какие id запросов ещё действительны;
 * какие события могли прийти повторно.
 
-В коде замена транспорта отменяет подписки прежнего (`_inboundSubscription`, `_eventSubscription`) и подписывается на новый (`_bindTransport`); ожидающие одобрения снимаются (`_dropPendingApprovals`, `session-lifecycle.md` §52). Подписки `ClientWorkspace` на потоки ядра клиента живут всё время жизни рабочего пространства и не пересоздаются.
+В коде замена транспорта отменяет подписки прежнего (`_inboundSubscription`, `_eventSubscription`) и подписывается на новый (`_bindTransport`); ожидающие одобрения снимаются (`PermissionRequestHandler.dropPending`, `session-lifecycle.md` §52). Подписки `ClientWorkspace` на потоки ядра клиента живут всё время жизни рабочего пространства и не пересоздаются.
 
 ---
 

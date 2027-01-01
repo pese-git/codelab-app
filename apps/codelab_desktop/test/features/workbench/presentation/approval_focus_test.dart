@@ -950,7 +950,7 @@ void main() {
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       await tester.runAsync(
         () => cubit.respondToApproval(
-          approvalId: const ApprovalRequestId('permission-931'),
+          approvalId: const ApprovalRequestId('permission-1-n-931'),
           sessionId: const SessionId('session-1'),
           optionId: 'reject-once',
         ),
@@ -988,7 +988,7 @@ void main() {
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       await tester.runAsync(
         () => cubit.respondToApproval(
-          approvalId: const ApprovalRequestId('permission-931'),
+          approvalId: const ApprovalRequestId('permission-1-n-931'),
           sessionId: const SessionId('session-1'),
           optionId: 'reject-once',
         ),
@@ -1089,7 +1089,7 @@ void main() {
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       await tester.runAsync(
         () => cubit.respondToApproval(
-          approvalId: const ApprovalRequestId('permission-941'),
+          approvalId: const ApprovalRequestId('permission-1-n-941'),
           sessionId: const SessionId('session-1'),
           optionId: 'reject-once',
         ),
@@ -1443,7 +1443,7 @@ void main() {
 
       unawaited(
         cubit.respondToApproval(
-          approvalId: const ApprovalRequestId('permission-1041'),
+          approvalId: const ApprovalRequestId('permission-1-n-1041'),
           sessionId: const SessionId('session-1'),
           optionId: 'allow-once',
         ),
@@ -1479,7 +1479,7 @@ void main() {
       // Фокус сейчас на полосе A, а в истории области позади — кнопка B.
       await tester.runAsync(
         () => cubit.respondToApproval(
-          approvalId: const ApprovalRequestId('permission-1051'),
+          approvalId: const ApprovalRequestId('permission-1-n-1051'),
           sessionId: const SessionId('session-1'),
           optionId: 'reject-once',
         ),

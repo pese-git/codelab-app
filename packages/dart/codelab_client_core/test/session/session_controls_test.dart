@@ -163,7 +163,7 @@ void main() {
       expect(agent.diagnostics.last.source, 'approval');
       expect(
         agent.diagnostics.last.message,
-        'Resolved approval permission-2 (selected).',
+        'Resolved approval permission-1-n-2 (selected).',
       );
 
       await a.respond(

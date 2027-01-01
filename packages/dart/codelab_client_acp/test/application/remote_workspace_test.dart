@@ -189,7 +189,7 @@ void main() {
       await client.respondToPermission(
         const RespondToPermissionCommand.selected(
           sessionId: _session,
-          approvalId: ApprovalRequestId('permission-42'),
+          approvalId: ApprovalRequestId('permission-1-n-42'),
           optionId: PermissionOptionId('once'),
         ),
       );

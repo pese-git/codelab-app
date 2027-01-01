@@ -494,7 +494,7 @@ reason=stale_generation
 
 Это критично для диагностики гонок при переподключении.
 
-В коде: `event_ignored` с `reason: stale_generation` (для ответов на `fs/*` и `terminal/*` после обрыва без смены поколения — `connection_lost`), `kind` (например, `inbound_message`, `transport_event`, `send_prompt_result`, `operation_result`; для `terminal/*` — `terminal_create_request`, `terminal_create_result`, `terminal_response` с `method` и `request_id`) и поколением события; ответ без ожидающего запроса — `response_ignored` с `reason: no_pending_request`. Оба на уровне `debug` (§8).
+В коде: `event_ignored` с `reason: stale_generation` (для запросов `session/request_permission`, запросов и ответов `fs/*` и `terminal/*` после обрыва без смены поколения — `connection_lost`), `kind` (например, `inbound_message`, `transport_event`, `send_prompt_result`, `operation_result`; для `session/request_permission` — `permission_request` (запрос отброшен, вопрос не показан); для `fs/*` — `fs_request` (запрос отброшен, к файлу не обращались) и `fs_response` (операция началась, ответ не отправлен); для `terminal/*` — `terminal_create_request`, `terminal_create_result`, `terminal_response`; у всех этих видов есть `method` и `request_id`) и поколением события; ответ без ожидающего запроса — `response_ignored` с `reason: no_pending_request`. Оба на уровне `debug` (§8).
 
 ---
 

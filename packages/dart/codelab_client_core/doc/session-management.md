@@ -417,7 +417,7 @@ _drain():
 
   `--resume` и `--continue` при запуске всегда вызывают `loadSession` (общая функция `openCliSession`): открытых сессий в новом процессе ещё нет.
 - **Закрытие.** Сессию закрыть нельзя. Выход из REPL или закрытие app вызывает `dispose` и `flushSnapshot`; транспорт закрывается, журнал агента остаётся.
-- **Отмена хода.** `SessionHandle.cancel()` отправляет `session/cancel` и отвечает `cancelled` на ожидающие одобрения. Это не закрытие сессии.
+- **Отмена хода.** `SessionHandle.cancel()` отправляет `session/cancel` и отвечает `cancelled` на запросы разрешений без ответа. Это не закрытие сессии.
 
 Не реализовано: удаление, переименование, ветвление и закрытие сессии.
 
@@ -652,7 +652,7 @@ notice: reconnected: Session <session-1> could not be restored; a new session wa
 | `send` в `detached`-сессию | `PromptFailed`, диагностика, кадра нет, очередь цела | `_SessionHandle.send` |
 | `send` в сессию, пока идёт замена транспорта | промпт встаёт в очередь | `send` (`_Link.reattaching`) |
 | Соединение потеряно (`ConnectionLost`) | очередь сохраняется и сливается после `reconnect` и загрузки сессии | `_canDrain`, `connection_lost_and_retry_test.dart` |
-| Ожидающее одобрение при замене или потере соединения | снимается, поздний `respond` — ошибка | `_dropPendingApprovals` в `codelab_client_acp` |
+| Ожидающее одобрение при замене или потере соединения | снимается, поздний `respond` — ошибка | `PermissionRequestHandler.dropPending` в `codelab_client_acp` |
 | Снимок нечитаем или другой версии | предупреждение `Workspace snapshot is invalid; starting fresh.`, `clear` | `workspace_restorer.dart`: `_readProject` |
 | Ошибка чтения снимка | предупреждение, `null`, восстановления нет | `_readProject` |
 | Активная сессия снимка с `cwd` не равным проекту | не загружается, не активируется, новая не создаётся | `restoreAfterConnect` |

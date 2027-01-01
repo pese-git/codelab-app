@@ -16,7 +16,7 @@ import 'package:codelab_client_acp/codelab_client_acp.dart';
 import 'package:test/test.dart';
 
 const _session = SessionId('session-1');
-const _approvalId = ApprovalRequestId('permission-7');
+const _approvalId = ApprovalRequestId('permission-0-n-7');
 
 const _requester = {
   'id': 'sub_x9',

@@ -1028,7 +1028,7 @@ void main() {
         awaiting
             ?.turns
             .single
-            .approvals[const ApprovalRequestId('permission-42')]
+            .approvals[const ApprovalRequestId('permission-0-n-42')]
             ?.status,
         ApprovalStatus.pending,
       );
@@ -1036,7 +1036,7 @@ void main() {
         awaiting
             ?.turns
             .single
-            .approvals[const ApprovalRequestId('permission-42')]
+            .approvals[const ApprovalRequestId('permission-0-n-42')]
             ?.riskLevel,
         ApprovalRiskLevel.shell,
       );
@@ -1044,7 +1044,7 @@ void main() {
         awaiting
             ?.turns
             .single
-            .approvals[const ApprovalRequestId('permission-42')]
+            .approvals[const ApprovalRequestId('permission-0-n-42')]
             ?.toolCall
             .riskLevel,
         ApprovalRiskLevel.shell,
@@ -1054,7 +1054,7 @@ void main() {
       final result = await RespondToPermission(client)(
         const RespondToPermissionCommand.selected(
           sessionId: SessionId('session-1'),
-          approvalId: ApprovalRequestId('permission-42'),
+          approvalId: ApprovalRequestId('permission-0-n-42'),
           optionId: PermissionOptionId('allow-once'),
         ),
       ).run();
@@ -1110,7 +1110,7 @@ void main() {
     expect(session?.turns.single.approvals, hasLength(1));
     expect(
       session?.turns.single.approvals.keys,
-      contains(const ApprovalRequestId('permission-42')),
+      contains(const ApprovalRequestId('permission-0-n-42')),
     );
     expect(changes.map((session) => session.status), [
       SessionLifecycleStatus.runningTurn,
@@ -1150,7 +1150,7 @@ void main() {
       final turn = result.getOrElse((failure) => fail('$failure'));
       expect(turn.status, PromptTurnStatus.cancelling);
       expect(
-        turn.approvals[const ApprovalRequestId('permission-42')]?.status,
+        turn.approvals[const ApprovalRequestId('permission-0-n-42')]?.status,
         ApprovalStatus.cancelled,
       );
 
@@ -1317,7 +1317,7 @@ void main() {
         session
             ?.turns
             .single
-            .approvals[const ApprovalRequestId('permission-42')]
+            .approvals[const ApprovalRequestId('permission-0-n-42')]
             ?.status,
         ApprovalStatus.cancelled,
       );
@@ -1547,7 +1547,7 @@ void main() {
 
   // Fail-closed (approval-safety): внутренний сбой при обработке запроса
   // разрешения отвечает `cancelled`, а не оставляет агента без ответа и не
-  // выдаёт разрешение. Ветка `catch` в `_handlePermissionRequest`.
+  // выдаёт разрешение. Ветка `catch` в `PermissionRequestHandler.handleRequest`.
   test(
     'answers cancelled when handling a permission request fails internally',
     () async {
@@ -1680,7 +1680,7 @@ void main() {
       final result = await RespondToPermission(client)(
         const RespondToPermissionCommand.selected(
           sessionId: SessionId('session-1'),
-          approvalId: ApprovalRequestId('permission-42'),
+          approvalId: ApprovalRequestId('permission-0-n-42'),
           optionId: PermissionOptionId('missing-option'),
         ),
       ).run();
@@ -1728,7 +1728,7 @@ void main() {
       final result = await RespondToPermission(client)(
         const RespondToPermissionCommand.selected(
           sessionId: SessionId('session-1'),
-          approvalId: ApprovalRequestId('permission-42'),
+          approvalId: ApprovalRequestId('permission-0-n-42'),
           optionId: PermissionOptionId('allow-once'),
         ),
       ).run();
@@ -1742,7 +1742,7 @@ void main() {
             .sessionById(const SessionId('session-1'))
             ?.turns
             .single
-            .approvals[const ApprovalRequestId('permission-42')]
+            .approvals[const ApprovalRequestId('permission-0-n-42')]
             ?.status,
         ApprovalStatus.pending,
       );
@@ -1766,7 +1766,7 @@ void main() {
                 allOf(
                   containsPair('method', sessionRequestPermissionMethod),
                   containsPair('requestId', 42),
-                  containsPair('approvalId', 'permission-42'),
+                  containsPair('approvalId', 'permission-0-n-42'),
                 ),
               ),
         ),
@@ -1866,7 +1866,7 @@ void _approvalRiskGroup() {
         .sessionById(const SessionId('session-1'))
         ?.turns
         .single
-        .approvals[const ApprovalRequestId('permission-42')];
+        .approvals[const ApprovalRequestId('permission-0-n-42')];
 
     test('a request with only toolCallId takes the kind of the known call', () {
       toolCall(ToolKind.execute);

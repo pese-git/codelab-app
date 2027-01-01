@@ -254,21 +254,30 @@ sequenceDiagram
   participant agent as Агент
   host->>core: cancelTurn
   core->>agent: session/cancel
-  core->>agent: ответ cancelled на каждый ожидающий запрос разрешения
+  Note over core: ждёт решения, начатые до отмены
   Note over core: ход cancelling, сессия cancellingTurn
+  core->>agent: ответ cancelled на каждый запрос без ответа
   agent-->>core: последние session/update
   agent-->>core: ответ session/prompt со stopReason cancelled
   core-->>host: ход cancelled, сессия active
 ```
 
-Порядок в коде: сначала `session/cancel` (уведомление), затем для каждого ожидающего одобрения отправляется ответ `cancelled`, затем автомат переводит ход в `cancelling`. При переходе автомат помечает вызовы `pending` и `in_progress` как `failed` с признаком `cancelledByClient` (в ACP нет статуса `cancelled` у вызова), а ожидающие одобрения — `cancelled`.
+Порядок в коде (`cancelTurn`):
+
+1. До первого `await` ядро регистрирует отмену хода. С этого момента `respondToPermission` по запросам этого хода отклоняется.
+2. Отправляет `session/cancel`. Если отправка не удалась, ход и запросы не меняются: решение и отмену можно повторить.
+3. Дожидается решений, отправка которых началась до отмены: такое решение — единственный ответ на свой запрос.
+4. Переводит ход в `cancelling`. Автомат помечает вызовы `pending` и `in_progress` как `failed` с признаком `cancelledByClient` (в ACP нет статуса `cancelled` у вызова), а ожидающие одобрения — `cancelled`.
+5. На каждый запрос без ответа отправляет `cancelled`. Если какая-то отправка не удалась, остальные всё равно уходят, ход остаётся `cancelling`, а первая ошибка пробрасывается в конце.
 
 Краевые случаи:
 
+- повторный `cancelTurn`, пока первый не закончен, ничего не отправляет и возвращает его результат, в том числе ошибку;
 - повторная отмена хода в `cancelling` ничего не отправляет и возвращает тот же ход;
 - отмена без активного хода: если последний ход уже `cancelled`, возвращается он, иначе `StateTransitionException`;
-- запрос `session/request_permission` во время `cancelling` сразу получает ответ `cancelled`, одобрение не создаётся;
-- если ответ на `session/prompt` пришёл раньше, чем `cancelTurn` обновил состояние, автомат игнорирует отмену: ход остаётся таким, каким его закончил агент;
+- запрос `session/request_permission`, пришедший до перехода в `cancelling`, создаёт одобрение и получает `cancelled` на шаге 5; пришедший после перехода получает `cancelled` сразу, одобрение не создаётся;
+- если агент ответил на `session/prompt` раньше перехода, ход остаётся таким, каким его закончил агент, а запросы без ответа всё равно получают `cancelled`; статус одобрения в законченном ходе соответствует ушедшему ответу; начатый после этого следующий ход не отменяется;
+- смена соединения во время отмены даёт `StateTransitionException` «operation is stale»;
 - поздний `tool_call_update` с `completed` снимает признак отмены клиентом.
 
 Реальный обмен (отмена, ответ `cancelled`):
@@ -297,13 +306,13 @@ sequenceDiagram
   core-->>host: sessionChanges
 ```
 
-Что сохраняется в `ApprovalRequest`: `id` (`permission-` и id JSON-RPC запроса), `sessionId`, `turnId`, `toolCall` (запись вызова), `options`, `riskLevel`, `critical` и `subagentRequester`. Риск считает `ApprovalPolicy.classifyToolCallUpdateWithin`: итог — не ниже риска уже известной записи вызова; вид `other`, отсутствующий и `switchMode` дают `unknown`; `execute` — `shell`, `delete` — `destructive`, `fetch` — `network`, `edit` и `move` — `localWrite`, `read`, `search`, `think` — `readOnly`. Строки заголовка, путей и содержимого вызова дополнительно повышают риск по ключевым словам. Признак `critical` берётся из `_meta.codelab.critical: true` запроса или его `toolCall`; только булево `true`.
+Что сохраняется в `ApprovalRequest`: `id` (`permission-<поколение>-<тип>-<id>`, где `n` обозначает число, а `s` строку JSON-RPC), `sessionId`, `turnId`, `toolCall` (запись вызова), `options`, `riskLevel`, `critical` и `subagentRequester`. Риск считает `ApprovalPolicy.classifyToolCallUpdateWithin`: итог — не ниже риска уже известной записи вызова; вид `other`, отсутствующий и `switchMode` дают `unknown`; `execute` — `shell`, `delete` — `destructive`, `fetch` — `network`, `edit` и `move` — `localWrite`, `read`, `search`, `think` — `readOnly`. Строки заголовка, путей и содержимого вызова дополнительно повышают риск по ключевым словам. Признак `critical` берётся из `_meta.codelab.critical: true` запроса или его `toolCall`; только булево `true`.
 
 Реальный запрос и ответ (запрос `id` 7, вызов вида `edit`):
 
 ```text
 A→C {"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"sess-1","toolCall":{"toolCallId":"call_1","title":"Edit README.md","kind":"edit","status":"pending"},"options":[{"optionId":"allow","name":"Allow once","kind":"allow_once"},{"optionId":"reject","name":"Reject","kind":"reject_once"}]}}
-APPROVAL id=permission-7 risk=localWrite
+APPROVAL id=permission-0-n-7 risk=localWrite
 C→A {"jsonrpc":"2.0","id":7,"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
 ```
 
@@ -318,12 +327,13 @@ SESSION active turn=completed approvals=[selected]
 
 Безопасность решений держится на нескольких правилах кода:
 
-- Решение связано с запросом по `approvalId`. `respondToPermission` для запроса, которого нет или который уже решён, бросает `StateTransitionException` («permission request is not pending»). Выбранный `optionId` обязан быть среди `options` запроса, иначе исключение («permission option is not available for this request»).
+- Решение связано с запросом по `approvalId`. `respondToPermission` для запроса, которого нет, который уже решён, по которому решение ещё отправляется или ход которого отменяется, бросает `StateTransitionException` («permission request is not pending»). Выбранный `optionId` обязан быть среди `options` запроса, иначе исключение («permission option is not available for this request»).
 - Запрос без сессии, без активного хода или во время `cancelling` сразу получает `cancelled` (отказ по умолчанию).
 - Любой сбой разбора запроса тоже заканчивается ответом `cancelled` и диагностикой.
-- Каждый запрос отвечается ровно один раз: id решённых и отменённых запросов хранятся в `_handledPermissionRequests`, повтор того же id игнорируется.
+- На запрос уходит один ответ. `PermissionRequestHandler` резервирует запрос до первого `await` отправки (`_answering`), а повтор запроса агента с тем же id игнорирует (`_handled`). После сбоя отправки резерв снимается, и решение можно повторить.
 - При замене транспорта и при потере соединения ожидающие одобрения становятся `cancelled`, а карты запросов очищаются синхронно, до первого `await`. Иначе решение пользователя ушло бы в чужое соединение, а старый id проглотил бы запрос нового соединения с тем же JSON-RPC id.
-- Ответ отправляется до того, как состояние меняется. Если соединение сменилось, пока ответ уходил, состояние не трогается (`_requireCurrentGeneration`).
+- Запрос, дошедший после обрыва и до переподключения, отбрасывается до разбора параметров: одобрение не создаётся, ответ (в том числе `cancelled`) не отправляется, в журнал идёт `event_ignored` с `kind: permission_request` и `reason: connection_lost`. Обрыв снимает одобрения сразу, а ход закрывает чуть позже, поэтому без этой проверки в завершённом ходе оставался бы вопрос, на который нельзя ответить. Отсутствие ответа разрешением не является.
+- Решение пользователя отправляется до того, как состояние меняется. Если соединение сменилось, пока ответ уходил, состояние не трогается, а `respondToPermission` бросает «operation is stale», даже когда сама отправка из-за замены не удалась (`requireCurrentGeneration`).
 
 Исключение для `fs/*` и `terminal/*` — отдельная тема: у них нет одобрения клиента, ограничение — рабочая папка. См. [главу 03](03-agent-requests-fs-terminal.md).
 

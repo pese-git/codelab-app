@@ -18,8 +18,8 @@
 
 | Метод | Обработчик | Порт | Условие объявления в `initialize` |
 |---|---|---|---|
-| `fs/read_text_file` | `_handleReadTextFileRequest` | `TextFileReader` | `fs.readTextFile` |
-| `fs/write_text_file` | `_handleWriteTextFileRequest` | `TextFileWriter` | `fs.writeTextFile` |
+| `fs/read_text_file` | `FsRequestHandler.handleRead` | `TextFileReader` | `fs.readTextFile` |
+| `fs/write_text_file` | `FsRequestHandler.handleWrite` | `TextFileWriter` | `fs.writeTextFile` |
 | `terminal/create` | `TerminalRequestHandler.handleCreate` | `TerminalProcessRunner` | `terminal` |
 | `terminal/output` | `TerminalRequestHandler.handleOutput` | `TerminalProcessHandle` | `terminal` |
 | `terminal/wait_for_exit` | `TerminalRequestHandler.handleWaitForExit` | `TerminalProcessHandle` | `terminal` |
@@ -103,6 +103,15 @@ C→A {"jsonrpc":"2.0","id":1,"result":{}}
 ```
 
 Неабсолютный путь (`README.md` вместо `/work/demo/README.md`) до проверки рабочей папки не доходит: модели `codelab_acp_protocol` требуют абсолютный путь и отклоняют запрос при разборе. Агент получает `-32603 Internal error` с текстом «Failed to read file: … path must be a non-empty absolute path.» Так ядро отвечает сейчас: ошибка в параметрах приходит как внутренняя (`-32603`), а не как `-32602`.
+
+### Запрос и обрыв соединения
+
+Клиент выполняет `fs/*` и отвечает на него только в пределах соединения, из которого пришёл запрос:
+
+- **Запрос дошёл после обрыва.** Транспорт после сбоя (например, после строки не в формате JSON) может доставлять кадры дальше. Такой запрос отбрасывается до разбора параметров и обращения к порту: файл не читается и не меняется, ответа нет.
+- **Обрыв, новое соединение или `dispose` во время операции.** Начатое чтение или запись не прерывается, но ни результат, ни ошибка агенту не отправляются.
+
+В обоих случаях в журнал идёт `event_ignored` с методом и id запроса, без пути и содержимого. По полю `kind` видно, мог ли измениться файл: `fs_request` — к файлу не обращались, `fs_response` — операция уже началась. `reason` — `connection_lost` при обрыве без нового соединения, `stale_generation` после смены соединения или закрытия ядра. После переподключения запросы нового соединения выполняются как обычно.
 
 ### Что проверка не покрывает
 
@@ -319,7 +328,8 @@ sequenceDiagram
 
 | Файл | Что проверяет |
 |---|---|
-| `test/fs_access_test.dart` | чтение, запись, выход за папку, `-32002`, сбой порта |
+| `test/fs_access_test.dart` | чтение, запись, выход за папку, `-32002`, сбой порта, обрыв во время операции |
+| `test/application/fs_request_after_disconnect_test.dart` | `fs/*`, дошедший после обрыва: порт не вызван, ответа нет, `event_ignored`; случай на настоящем WebSocket |
 | `test/terminal_access_test.dart` | весь жизненный цикл `terminal/*`, `outputByteLimit`, завершение при обрыве |
 | `test/application/terminal_stale_response_test.dart` | ответ только в соединение запроса, сбой журнала при завершении |
 | `test/application/terminal_response_after_disconnect_test.dart` | `output`/`wait_for_exit`/`kill`/`release` после обрыва без переподключения: ответа нет, `event_ignored` |

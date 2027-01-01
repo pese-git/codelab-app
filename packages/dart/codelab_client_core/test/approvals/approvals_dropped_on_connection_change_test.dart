@@ -80,6 +80,34 @@ void main() {
     );
   });
 
+  // Обрыв снимает одобрения сразу, а ход закрывает позже: запрос из того же
+  // куска вывода агента застаёт ещё открытый ход. `emitEvent`, потому что после
+  // `fail` фейк не принимает входящие кадры.
+  test(
+    'a request right after the connection loss never becomes pending',
+    () async {
+      agent = KitAgent();
+      await agent.start();
+      final handle = await agent.newSession('s-1');
+      await agent.prompt(handle, 'go');
+
+      agent.transport.emitEvent(
+        const AcpTransportEvent.failure(
+          AcpTransportException(
+            code: AcpTransportErrorCode.protocolViolation,
+            message: 'bad frame',
+          ),
+        ),
+      );
+      agent.requestPermission(id: 7, sessionId: 's-1', toolCallId: 'call_1');
+      expectDropped(handle);
+      await pumpEventQueue();
+
+      expect(handle.current.status, SessionStatusView.failed);
+      expectDropped(handle);
+    },
+  );
+
   const withLoad = AgentCapabilities(loadSession: true);
 
   List<JsonRpcResponse> responsesOf(FakeAcpTransport transport) =>
@@ -114,7 +142,7 @@ void main() {
     expect(text, isNot(contains('sk-test-leak')));
     expect(text, isNot(contains('rawInput')));
     expect(text, isNot(contains('curl')));
-    expect(text, contains('permission-7'));
+    expect(text, contains('permission-1-n-7'));
   });
 
   test('a resolved approval of another session is unchanged', () async {
