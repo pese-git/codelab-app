@@ -123,7 +123,9 @@ AI-agent обязан интерпретировать эти формулиро
 
 * `openspec/specs/`
 * `packages/dart/codelab_acp_protocol/`
-* референсная спецификация ACP — `docs/protocols/acp/` (`protocol/17-Schema.md` — схема сообщений); её НЕ ДОЛЖНЫ менять
+* референсная спецификация ACP — `docs/protocols/acp/` (`protocol/17-Schema.md` — схема сообщений); её ЗАПРЕЩЕНО редактировать вручную.
+
+По явному запросу на обновление референса ACP разрешена синхронизация с официальной публикацией agentclientprotocol.com без локальных правок текста. В коммите или PR ОБЯЗАНЫ указать ревизию upstream и дату выгрузки. После обновления ДОЛЖНЫ проверить ссылки `spec` в фикстурах тестом `packages/dart/codelab_acp_testing/test/fixtures_load_test.dart`.
 
 Если требуемое поведение ACP не определено, агент ДОЛЖЕН остановиться и запросить уточнение либо предложить OpenSpec change.
 
@@ -176,7 +178,7 @@ AI-agent обязан интерпретировать эти формулиро
 │   └── fvm_config.json
 ├── docs/
 │   ├── architecture/
-│   └── protocols/        # референсные спецификации ACP, A2A, MCP, Agent Skills — не изменять
+│   └── protocols/        # референсные спецификации — не изменять (исключение для ACP см. §3.4)
 ├── openspec/
 │   ├── specs/
 │   └── changes/

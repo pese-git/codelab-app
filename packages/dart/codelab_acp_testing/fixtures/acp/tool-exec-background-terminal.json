@@ -9,7 +9,7 @@
     "10-Terminal.md#releasing-terminals",
     "08-Tool Calls.md#terminals",
     "08-Tool Calls.md#updating",
-    "17-Schema.md#terminal-release"
+    "17-Schema.md#terminalrelease"
   ],
   "description": "Фоновый запуск через терминал клиента (change add-background-jobs, итерация 3, agent-acp-server «Внешний режим»): клиент объявил terminal, сервер без localEnv; в режиме bypass модель вызывает exec с run_in_background: true. Агент создаёт терминал (terminal/create с outputByteLimit), встраивает его в вызов и завершает вызов completed с блоком терминала, пока процесс работает, не вызывая terminal/wait_for_exit. job_output опрашивает terminal/output; job_kill шлёт terminal/kill, финальный terminal/output и ровно один terminal/release; модель отвечает текстом, ход завершается end_turn.",
   "goals": [
