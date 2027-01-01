@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:codelab_acp_transports/codelab_acp_transports.dart';
 import 'package:codelab_acp_transports/io.dart';
@@ -134,6 +136,73 @@ void main() {
     final first = await a.openSession(temp.path);
     final second = await b.openSession(temp.path);
     expect(first, isNot(second));
+  });
+
+  // Почему: `HttpServer` настраивает каждый принятый сокет без `try`, и сокет,
+  // который клиент уже оборвал, ронял весь процесс. Токен для этого не нужен.
+  test('clients that reset the connection do not stop the agent', () async {
+    final (agent, port) = await serveWs();
+    // SO_LINGER с нулевым ожиданием: закрытие шлёт RST, а не FIN.
+    final linger = RawSocketOption(
+      Platform.isMacOS ? 0xffff : 1,
+      Platform.isMacOS ? 0x80 : 13,
+      Uint8List.fromList([1, 0, 0, 0, 0, 0, 0, 0]),
+    );
+    for (var i = 0; i < 200; i++) {
+      final socket = await Socket.connect('127.0.0.1', port);
+      socket
+        ..setRawOption(linger)
+        ..destroy();
+    }
+
+    final peer = await connect(port);
+    final init = await peer.call('initialize', {'protocolVersion': 1});
+    expect(init['protocolVersion'], 1);
+    expect(agent.stderrText, isNot(contains('Unhandled exception')));
+  }, skip: Platform.isWindows ? 'POSIX SO_LINGER layout' : null);
+
+  // Почему: `HttpHeaders.value` бросает на повторном заголовке, и один
+  // запрос без токена завершал процесс со всеми сессиями.
+  test('repeated headers get an answer and do not stop the agent', () async {
+    final (agent, port) = await serveWs();
+
+    Future<String> statusOf(List<String> headers) async {
+      final socket = await Socket.connect('127.0.0.1', port);
+      socket.write(
+        [
+          'GET /acp HTTP/1.1',
+          'Host: localhost',
+          'Connection: Upgrade',
+          'Upgrade: websocket',
+          'Sec-WebSocket-Version: 13',
+          'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+          ...headers,
+          '',
+          '',
+        ].join('\r\n'),
+      );
+      try {
+        final first = await socket.first.timeout(const Duration(seconds: 5));
+        return latin1.decode(first).split(' ')[1];
+      } finally {
+        socket.destroy();
+      }
+    }
+
+    expect(await statusOf(['Upgrade: websocket']), '400');
+    expect(
+      await statusOf([
+        'Authorization: Bearer $token',
+        'Authorization: Bearer $token',
+      ]),
+      '401',
+    );
+
+    await agent.stderrContains('serve.ws.request_failed');
+    final peer = await connect(port);
+    await peer.call('initialize', {'protocolVersion': 1});
+    expect(agent.stderrText, isNot(contains('Unhandled exception')));
+    expect(agent.stderrText, isNot(contains(token)));
   });
 
   test('an empty token variable is a usage error', () async {
